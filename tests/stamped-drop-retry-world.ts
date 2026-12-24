@@ -32,8 +32,18 @@ export async function del(pathnames: string | string[]): Promise<void> {
   }
 }
 
+let losing = 0;
+/** The next `n` writes land, but their answer is lost, as when the connection drops after the write. */
+export function loseAnswers(n: number): void {
+  losing = n;
+}
+
 export async function put(pathname: string, body: Uint8Array) {
   files.set(pathname, new Uint8Array(body));
+  if (losing > 0) {
+    losing -= 1;
+    throw new Error("Vercel Blob: the answer was lost after the write");
+  }
   return { pathname, url: `https://blob.test/${pathname}` };
 }
 

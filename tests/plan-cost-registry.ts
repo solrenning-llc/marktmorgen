@@ -1212,21 +1212,30 @@ export const MEASURE_DB_BYTES = 4 * 64 * 256;
  * iYwjc's MÉDIO on #5475), and a kept copy reads the list of removed files whose notes are still to be taken out
  * (UNNOTE_QUEUE_READ_COMMANDS), whose pages are those notes' own, paid ahead the same way.
  */
-/** noteCopy's room taken and given back (two TAKE_DATA), its two SADD, SCARD and two SREM, and stillNoted's SISMEMBER. */
-export const COPY_NOTE_COMMANDS = 2 * takeDataCommands(1) + 6;
+/** noteCopy's room taken and given back (two TAKE_DATA), its two SADD, SCARD and two SREM, and stillNoted's SISMEMBER, HEXISTS, GET and two SREM. */
+export const COPY_NOTE_COMMANDS = 2 * takeDataCommands(1) + 10;
 /** A copy deleted again: the deletion record kept (INCRBY, EXPIRE, RPUSH and EXPIRE, lib/backup-deletions.ts) and, failing, its folder listed for a retry (SADD). */
 export const COPY_DROP_COMMANDS = 5;
 /**
  * One note taken out when its file is removed (lib/pdf-stamp.ts unnoteDropped, unnoteFile), at its worst, a file with
- * that note alone: its file's list read (SRANDMEMBER), its SREM from the buyer's note, its SREM from the list, its room
+ * that note alone: its file's list read (SRANDMEMBER), whether its folder still waits to be deleted (SISMEMBER), its SREM from the buyer's note, its SREM from the list, its room
  * given back (one TAKE_DATA), the list read again empty, and the file put on UNNOTE_QUEUE and taken off it (SADD, SREM).
  * A page of UNNOTE_PAGE notes shares one read, one list SREM and one TAKE_DATA, so it costs less a note.
  */
-export const UNNOTE_COMMANDS = 6 + takeDataCommands(1);
+export const UNNOTE_COMMANDS = 7 + takeDataCommands(1);
 /** Its bytes: the entry read and sent back twice (a person's key, a space and a note, 388 at most), the two keys and the room's script arguments, rounded up. */
 export const UNNOTE_BYTES = 2_048;
 /** A kept copy's read of UNNOTE_QUEUE (lib/pdf-stamp.ts retryUnnotes: SRANDMEMBER). */
 export const UNNOTE_QUEUE_READ_COMMANDS = 1;
+/**
+ * A copy found in the file store with no note, before it is handed over (lib/pdf-stamp.ts stampedDelivery): its own path
+ * asked about (one HEAD), its note asked for (stillNoted), then noted and read again, with what taking the note out
+ * later costs. COPY_NOTE_UNITS public requests are taken before it is noted.
+ */
+export const COPY_FOUND_NOTE_READ =
+  (COPY_NOTE_COMMANDS + 5 + UNNOTE_COMMANDS) * COMMAND
+  + (2 * COPY_NOTE_BYTES + 2_048 + UNNOTE_BYTES) * DB_BYTE
+  + Math.max(micro(R2_CLASS_B_MICRO_USD_PER_MILLION) / 1e6, 0.8 / 1e6);
 export const STORAGE_MEASURE_READ =
   MEASURE_LIST_PAGES * (BLOB_LIST_PAGE + R2_LIST_PAGE)
   + FLY_HOLD_SECONDS * MEMORY_SECOND

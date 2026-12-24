@@ -17,12 +17,13 @@ import * as stamp from "@/lib/pdf-stamp";
 import { erasePerson, erasureScope } from "@/lib/person-erasure";
 import { copyPerson } from "@/lib/person-copy";
 import { PERSON_DATA } from "@/lib/person-data";
-import { COPIES_PER_PERSON, COPY_NOTE_BYTES, COPY_PATH_MOST, UNNOTE_PAGE, UNNOTE_PAGES_PER_CALL } from "@/lib/stamp-cost-rules";
+import { COPIES_PER_PERSON, COPY_NOTE_BYTES, COPY_NOTE_UNITS, COPY_PATH_MOST, UNNOTE_PAGE, UNNOTE_PAGES_PER_CALL } from "@/lib/stamp-cost-rules";
 import { ERASE_STAMPED } from "@/lib/erasure-rules";
 import { RECORD_BYTES_MOST } from "@/lib/backup-deletions";
 import { takeDataCommands } from "@/lib/store-data";
 import type { ProductFile } from "@/lib/product-file";
 import { claimHandle, ensureListId, ensureStatsId, setSubscription, storeForEmail } from "@/lib/store";
+import { storeLiveFence } from "@/lib/store-live-cache";
 import { paidPeriod } from "./billing-period-fixture";
 import * as world from "./stamped-drop-retry-world";
 import { store as redis } from "./redis-stub";
@@ -238,6 +239,87 @@ async function main(): Promise<void> {
   const later = await stamp.stampedDelivery(map, kim, shop, meter);
   is("control: the next copy is kept (its own note counted)", later.kind, "kept");
   is("and it finishes the removed file's notes", [(await redis.pipeline([["SMEMBERS", stamp.UNNOTE_QUEUE]]))[0], Number((await redis.pipeline([["EXISTS", stamp.stampedFileKey(shop.sid, odd)]]))[0]), oddRoom + COPY_NOTE_BYTES - (await slot())], [[], 0, COPY_NOTE_BYTES]);
+  part("A copy found with no note is noted before it is handed over, and given no record");
+  const ann = { reference: "cs_test_a1N2n3A4b5C6", email: "ann@example.com", paidAt: Date.UTC(2026, 10, 24) / 1000 };
+  const annWho = stamp.stampedCopiesKey(shop.sid, ann.email);
+  const atlas = await pdfFile("Atlas.pdf", "2026-11-20T12:00:08.000Z");
+  const fence = await storeLiveFence(shop);
+  const run = async (...command: (string | number)[]) => (await redis.pipeline([command]))[0];
+  const annFirst = await stamp.stampedDelivery(atlas, ann, shop, meter, fence);
+  const annPath = annFirst.kind === "kept" ? annFirst.copy.pathname : "";
+  const annRecord = stamp.copyKey(ann.reference, atlas);
+  is("control: kept, noted and recorded", [annFirst.kind, await run("SCARD", annWho), typeof (await run("GET", annRecord))], ["kept", 1, "string"]);
+  // As a deletion leaves it when the file could not be deleted: its note and record gone, the file waiting for the daily job.
+  await redis.pipeline([["DEL", annWho], ["DEL", stamp.stampedFileKey(shop.sid, atlas)], ["DEL", annRecord]]);
+  const asked: number[] = [];
+  const counted = { take: async (units: number) => (asked.push(units), true), give: async () => {} };
+  const found = await stamp.stampedDelivery(atlas, ann, shop, counted, fence);
+  is("the same copy is handed over, noted again, its note paid for first", [found.kind === "kept" && found.copy.pathname === annPath, await run("SCARD", annWho), asked], [true, 1, [COPY_NOTE_UNITS]]);
+  is("no record names a file that may be about to go", await run("GET", annRecord), null);
+  asked.length = 0;
+  const twice = await stamp.stampedDelivery(atlas, ann, shop, counted, fence);
+  is("the next download finds the note: nothing more to pay, still no record", [twice.kind, asked, await run("GET", annRecord)], ["kept", [], null]);
+  is("so the buyer's next deletion deletes it", [(await erasePerson(shop, ann.email, { kind: "person" })).ok, world.files.has(annPath)], [true, false]);
+  const remade = await stamp.stampedDelivery(atlas, ann, shop, meter, fence);
+  is("control: once the file is gone, the next download makes the copy again", [remade.kind, world.files.has(annPath), typeof (await run("GET", annRecord))], ["kept", true, "string"]);
+  await redis.pipeline([["DEL", annWho], ["DEL", stamp.stampedFileKey(shop.sid, atlas)], ["DEL", annRecord]]);
+  const refused = await stamp.stampedDelivery(atlas, ann, shop, { take: async (units: number) => units !== COPY_NOTE_UNITS, give: async () => {} }, fence);
+  is("a note that is not paid for is not written, and the copy found is not handed over", [refused.kind === "kept" && (await run("GET", annRecord)) === null, Number(await run("SCARD", annWho))], [false, 1]);
+  await redis.pipeline([["DEL", annWho], ["DEL", stamp.stampedFileKey(shop.sid, atlas)], ["DEL", annRecord]]);
+
+  part("A write whose answer was lost is checked against the note too");
+  const ben = { reference: "cs_test_b1E2n3B4c5D6", email: "ben@example.com", paidAt: Date.UTC(2026, 10, 24) / 1000 };
+  const benWho = stamp.stampedCopiesKey(shop.sid, ben.email);
+  const benCopies = () => [...world.files.keys()].filter((path) => path.startsWith(stamp.copyFolder(guide)) && !leftBefore.has(path)).length;
+  const leftBefore = new Set(world.files.keys());
+  world.loseAnswers(1);
+  redis.pipeline = (async (commands: (string | number)[][]) =>
+    commands[0][0] === "SISMEMBER" && commands[0][1] === benWho ? [0, ...commands.slice(1).map(() => null)] : real(commands)) as typeof redis.pipeline;
+  let lost;
+  try {
+    lost = await stamp.stampedDelivery(guide, ben, shop, meter, fence);
+  } finally {
+    redis.pipeline = real as typeof redis.pipeline;
+  }
+  is("the copy that landed is deleted again, and one is sent unkept", [lost.kind, benCopies()], ["fly", 0]);
+
+  part("A store being deleted keeps no new note and no new copy");
+  const cat = { reference: "cs_test_c1A2t3C4d5E6", email: "cat@example.com", paidAt: Date.UTC(2026, 10, 24) / 1000 };
+  const catWho = stamp.stampedCopiesKey(shop.sid, cat.email);
+  const listBefore = await run("SCARD", stamp.stampedFileKey(shop.sid, guide));
+  for (const [label, begin, end] of [
+    ["its deletion begun", ["HSET", fence.erasing, fence.field, Date.now()], ["HDEL", fence.erasing, fence.field]],
+    ["its id gone", ["DEL", fence.live], ["SET", fence.live, fence.ref]],
+  ] as const) {
+    await run(...begin);
+    const late = await stamp.stampedDelivery(guide, cat, shop, meter, fence);
+    is(`${label}: sent unkept, no copy and no note left`, [late.kind, benCopies(), Number(await run("SCARD", catWho)), await run("SCARD", stamp.stampedFileKey(shop.sid, guide))], ["fly", 0, 0, listBefore]);
+    await run(...end);
+  }
+  is("control: with the store live again the copy is kept", (await stamp.stampedDelivery(guide, cat, shop, meter, fence)).kind, "kept");
+
+  part("Copies that could not be deleted with their file keep their buyers' notes until they are gone");
+  const dee = { reference: "cs_test_d1E2e3D4e5F6", email: "dee@example.com", paidAt: Date.UTC(2026, 10, 24) / 1000 };
+  const deeWho = stamp.stampedCopiesKey(shop.sid, dee.email);
+  const deeFile = await pdfFile("Diary.pdf", "2026-11-20T12:00:09.000Z");
+  const deeCopy = await stamp.stampedDelivery(deeFile, dee, shop, meter, fence);
+  const deePath = deeCopy.kind === "kept" ? deeCopy.copy.pathname : "";
+  world.failDeletes(1);
+  await stamp.dropStamped(deeFile, shop);
+  is("control: the copy is still in the file store", world.files.has(deePath), true);
+  is("still noted under the buyer", await run("SCARD", deeWho), 1);
+  is("a try to take the notes out waits for the folder", [await stamp.retryUnnotes(5), await run("SCARD", deeWho)], [0, 1]);
+  redis.pipeline = (async (commands: (string | number)[][]) =>
+    commands[0][0] === "SISMEMBER" && commands[0][1] === stamp.DROP_QUEUE ? ["0"] : real(commands)) as typeof redis.pipeline;
+  try {
+    await stamp.retryUnnotes(5).catch(() => 0);
+  } finally {
+    redis.pipeline = real as typeof redis.pipeline;
+  }
+  is("nor on an answer that is not read exactly", await run("SCARD", deeWho), 1);
+  await stamp.retryStampDrops(5);
+  is("the folder emptied, the notes go too", [world.files.has(deePath), await stamp.retryUnnotes(5), Number(await run("SCARD", deeWho)), (await run("SMEMBERS", stamp.UNNOTE_QUEUE))], [false, 1, 0, []]);
+
   done();
 }
 

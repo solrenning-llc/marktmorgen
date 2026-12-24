@@ -7,6 +7,7 @@ import { plain, serveFile, serveStamped } from "@/lib/serve-file";
 import { offerRefunded, upsellDelivery } from "@/lib/upsell";
 import { OrdersBusy, findPurchase } from "@/lib/buyer-orders";
 import { stampedDelivery, wantsStamp } from "@/lib/pdf-stamp";
+import { storeLiveFence } from "@/lib/store-live-cache";
 import { givePublicRequests, holdPublicRequests } from "@/lib/traffic";
 import type { CopyMeter } from "@/lib/stamp-cost-rules";
 import { renewPath } from "@/lib/membership-access";
@@ -83,7 +84,7 @@ async function deliver(
   sale: { reference: string; email: string | null; paidAt: number },
 ): Promise<Response> {
   if (wantsStamp(product.stamp, file) && sale.email) {
-    const delivery = await stampedDelivery(file, { reference: sale.reference, email: sale.email, paidAt: sale.paidAt }, store, copyMeter(store));
+    const delivery = await stampedDelivery(file, { reference: sale.reference, email: sale.email, paidAt: sale.paidAt }, store, copyMeter(store), await storeLiveFence(store));
     return serveStamped(delivery, file, ordersWords(store.language).downloadProblems.stampNotReady);
   }
   return serveFile(file);

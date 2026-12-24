@@ -247,9 +247,9 @@ async function main(): Promise<void> {
   const reused = await stampedDelivery(fileNow, { reference: "cs_test_PrivacyEarlier000000000001", email: "earlier@example.test", paidAt: Date.now() }, (await storeForEmail(owner))!, meter);
   is("a copy kept before the store filled up is still used (review of #5882, A1)", [earlier.kind, reused.kind, reused.kind === "kept" && earlier.kind === "kept" && reused.copy.pathname === earlier.copy.pathname], ["kept", "kept", true]);
   // Issue #5888, and its review: the note is written for 400 days when a copy is first kept. While it lives, a download
-  // reads it and does not renew it. Once it has expired, the next try to download that finds the copy writes it again
-  // for 400 days, before anything is handed over, so even a try whose download then fails renews it. Its time runs
-  // from the last try to download, at most.
+  // reads it and does not renew it. Once it has expired, a try to download that finds the copy hands it over and
+  // writes no note again (row #3312 of board #5427: a copy found may be waiting to be deleted, and a note would still
+  // name it afterwards). So its time never runs past what the policy says, the last try to download.
   const earlierNote = copyKey("cs_test_PrivacyEarlier000000000001", fileNow);
   const earlierSale = { reference: "cs_test_PrivacyEarlier000000000001", email: "earlier@example.test", paidAt: Date.now() };
   const ttl = async () => ((await redis.pipeline([["TTL", earlierNote]])) as number[])[0];
@@ -269,7 +269,7 @@ async function main(): Promise<void> {
   // stampedDelivery alone, with nothing then handed over: a try to download whose download never reaches the buyer.
   const afterExpiry = await stampedDelivery(fileNow, earlierSale, (await storeForEmail(owner))!, meter);
   const againTtl = await ttl();
-  is("the note lasts about 400 days; a download while it lives does not renew it; a try after it expired, even one never handed over, writes it again for about 400 more (issue #5888; review of #5899, A1 and A2)", [firstTtl > 399 * days && firstTtl <= 400 * days, whileLive.kind, liveTtl <= 100, afterExpiry.kind, againTtl > 399 * days && againTtl <= 400 * days], [true, "kept", true, "kept", true]);
+  is("the note lasts about 400 days; a download while it lives does not renew it; a try after it expired hands over the same copy and writes no note again (issue #5888; review of #5899, A1 and A2; row #3312)", [firstTtl > 399 * days && firstTtl <= 400 * days, whileLive.kind, liveTtl <= 100, afterExpiry.kind, againTtl], [true, "kept", true, "kept", -2]);
   is("the live note keeps its own end: 90 seconds left, as before the download (review of #5899, N10 = N1)", liveTtl, 90);
   await redis.pipeline([["DEL", noRoomKey(folder)]]);
   const lostSale = "cs_test_PrivacyLost00000000000001";

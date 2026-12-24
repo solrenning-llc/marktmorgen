@@ -47,6 +47,7 @@ import { PDFDocument, PDFName, PDFOperator, PDFOperatorNames, degrees, rgb } fro
 import fontkit from "@pdf-lib/fontkit";
 import { loadFonts } from "@/lib/certificate-pdf";
 import { deleteFile, headFile, listFiles, readFileWhole, writeFileWhole } from "@/lib/file-store";
+import type { StoreLiveFence } from "@/lib/live-fence";
 import { VAULT_PREFIX, isVaultPath, keyName } from "@/lib/vault-rules";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
@@ -58,7 +59,7 @@ import { personKey } from "@/lib/person-key";
 import { standingOf } from "@/lib/plan-standing";
 import { storageBrakeFor, storageUsed } from "@/lib/storage-quota";
 import { releaseStorage, reserveStorage } from "@/lib/storage-reservations";
-import { COPIES_PER_PERSON, COPY_NOTE_BYTES, COPY_PATH_MOST, type CopyMeter, FLY_MAX_BYTES, NO_ROOM_NOTE_SECONDS, STORAGE_MEASURE_UNITS, UNNOTE_PAGE, UNNOTE_PAGES_PER_CALL, flyHoldUnits, flyUnits } from "@/lib/stamp-cost-rules";
+import { COPIES_PER_PERSON, COPY_NOTE_BYTES, COPY_NOTE_UNITS, COPY_PATH_MOST, type CopyMeter, FLY_MAX_BYTES, NO_ROOM_NOTE_SECONDS, STORAGE_MEASURE_UNITS, UNNOTE_PAGE, UNNOTE_PAGES_PER_CALL, flyHoldUnits, flyUnits } from "@/lib/stamp-cost-rules";
 import type { LanguageCode } from "@/lib/store-language";
 
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -362,14 +363,22 @@ async function noteCopy(store: DataStore, email: string, member: string): Promis
 }
 
 /**
- * Whether a copy just written is still noted under its buyer: a deletion of the buyer that read the notes between
- * the note and the write took it out and did not see the file, so such a copy is deleted again at once (rule 24: only
- * SISMEMBER's 1 is "noted").
+ * Whether a copy is noted under its buyer now. Asked after it is written too: a deletion of the buyer that read the
+ * notes between the note and the write took it out and did not see the file, so such a copy is deleted again at once
+ * (rule 24: only SISMEMBER's 1 is "noted"). With the store's fence (lib/live-fence.ts), a store whose own deletion has
+ * begun, or is over, has no note either: one written then may have come after the store's walk, and nothing would ever
+ * take it out, so it is taken out here, its room left to the walk. Never throws.
  */
-async function stillNoted(store: DataStore, email: string, member: string): Promise<boolean> {
-  if (!store.sid) return false;
-  const replies = await redisPipeline([["SISMEMBER", stampedCopiesKey(store.sid, email), member]]).then((r) => repliesFor(r, 1), () => null);
-  return replies?.[0] === 1;
+async function stillNoted(store: DataStore, email: string, member: string, fence: StoreLiveFence | null): Promise<boolean> {
+  const fileId = NOTED_COPY.exec(member)?.[3];
+  if (!store.sid || !fileId) return false;
+  const person = personKey(store.sid, email);
+  const reads = [["SISMEMBER", whoKey(store.sid, person), member], ...(fence ? [["HEXISTS", fence.erasing, fence.field], ["GET", fence.live]] : [])];
+  const replies = await redisPipeline(reads).then((r) => repliesFor(r, reads.length), () => null);
+  if (!replies || replies[0] !== 1) return false;
+  if (!fence || (replies[1] === 0 && replies[2] === fence.ref)) return true;
+  await redisPipeline([["SREM", whoKey(store.sid, person), member], ["SREM", byFileKey(store.sid, fileId), `${person} ${member}`]]).catch(() => {});
+  return false;
 }
 
 /**
@@ -422,7 +431,7 @@ export async function forgetStampedPerson(store: DataStore, email: string, found
 
 /**
  * Keeps a copy's record only while the store's data room has space for it (lib/store-data.ts): without it the buyer
- * still gets the copy, and the next download asks the file store for it again (one HEAD) before stamping another.
+ * still gets the copy, and each later download asks the file store for it (one HEAD) before stamping another.
  */
 async function keepRecord(store: DataStore, key: string, copy: ProductFile): Promise<void> {
   if (isRedisConfigured() && (await keepFor(store, COPY_RECORD_BYTES, COPY_RECORD_SECONDS))) {
@@ -516,14 +525,16 @@ async function stampOnTheFly(file: ProductFile, sale: Sale, store: { language?: 
 /**
  * The buyer's stamped copy of a PDF or an EPUB, made on the first download of a sale and kept for the later ones
  * (StampedDelivery says what each answer is). `meter` takes the store's public requests before what a copy spends
- * beyond the download itself: measuring the store's storage, and a copy stamped on the fly (lib/stamp-cost-rules.ts).
- * Never throws.
+ * beyond the download itself: measuring the store's storage, noting a copy found with no note, and a copy stamped on
+ * the fly (lib/stamp-cost-rules.ts). `fence` is the store's (lib/store-live-cache.ts storeLiveFence), so no copy and no
+ * note is left behind for a store being deleted. Never throws.
  */
 export async function stampedDelivery(
   file: ProductFile,
   sale: Sale,
   store: DataStore & { language?: LanguageCode },
   meter: CopyMeter,
+  fence: StoreLiveFence | null = null,
 ): Promise<StampedDelivery> {
   if (!isStampable(file) || !sale.reference || !sale.email) return ORIGINAL;
   if (file.bytes > MAX_STAMP_BYTES) {
@@ -553,6 +564,9 @@ export async function stampedDelivery(
     // The copy's path is made from the sale and the file alone, so with no record (the data room had no space for it,
     // or it expired) a copy made before may still be there: it is asked about first, one HEAD, and handed over as it
     // is, instead of reading the whole original again, stamping it and writing it over the same path (#4237, item 3).
+    // Only while it is noted under its buyer: one with no note is noted first, paid for apart, and one that cannot be
+    // is made again below, unkept. It may be a copy a deletion of the buyer could not delete, waiting for the daily
+    // job, so it is given no record: a record would still name it, for up to 400 days, once the job had deleted it.
     // Only a copy that is not there, or one that cannot be asked about, is made again: kept in the store when it has
     // room (writeWithinStorage, below), or stamped on the fly for this download when it has none (#3899).
     const contentType = epub ? "application/epub+zip" : "application/pdf";
@@ -560,9 +574,10 @@ export async function stampedDelivery(
     const headPath = `${copyFolder(file)}${sha(`${sale.reference}|${file.addedAt}`).slice(0, 24)}/${headLast}`;
     const found = await headFile(headPath).catch(() => null);
     if (found && found.size > 0 && found.contentType === contentType) {
-      const kept: ProductFile = { pathname: headPath, name: file.name, bytes: found.size, contentType, addedAt: new Date().toISOString() };
-      await keepRecord(store, key, kept);
-      return { kind: "kept", copy: kept };
+      const member = `${key} ${headPath}`;
+      const noted = (await stillNoted(store, sale.email, member, fence))
+        || ((await meter.take(COPY_NOTE_UNITS).catch(() => false)) && (await noteCopy(store, sale.email, member)) && (await stillNoted(store, sale.email, member, fence)));
+      if (noted) return { kind: "kept", copy: { pathname: headPath, name: file.name, bytes: found.size, contentType, addedAt: new Date().toISOString() } };
     }
     // A store found without room a moment ago is not listed again on every download: the copy is stamped on the
     // fly, below, outside this block, so nothing that goes wrong there can hand over the original.
@@ -595,8 +610,9 @@ export async function stampedDelivery(
     // always finds it, and a copy whose note is not confirmed is not kept (board #5427, row #3312).
     const member = `${key} ${pathname}`;
     const kept = await writeWithinStorage(file, pathname, stamped.bytes, stamped.contentType, store, meter, () => noteCopy(store, sale.email, member));
-    if (kept === "kept" && !(await stillNoted(store, sale.email, member))) {
-      // The buyer's deletion ran between the note and the write: the copy goes again at once and is sent unkept.
+    if ((kept === "kept" || kept === "failed") && !(await stillNoted(store, sale.email, member, fence))) {
+      // The buyer's deletion, or the store's, ran between the note and the write: the copy goes again at once and is
+      // sent unkept. So does one whose write was not confirmed: it may have landed with its answer lost.
       await dropWrittenCopy(file, pathname);
       return await sendUnkept(file, stamped, meter);
     }
@@ -720,8 +736,12 @@ export async function dropStamped(file: Pick<ProductFile, "pathname" | "name" | 
   try {
     await deleteFolder(folder);
   } catch (error) {
-    if (await noteDrop(folder)) console.error("could not delete stamped copies; put down to be tried again", error);
-    else console.error(`could not delete stamped copies in ${folder}, and nothing will try again: the list could not be written`, error);
+    // The copies may still be there, so their buyers' notes stay: a deletion of one of them must still find theirs.
+    // They are taken out once the folder is emptied (unnoteFile waits for it).
+    if (!(await noteDrop(folder))) console.error(`could not delete stamped copies in ${folder}, and nothing will try again: the list could not be written`, error);
+    else if (store?.sid && !(await putDown(UNNOTE_QUEUE, `${store.sid} ${fileIdOf(file)}`))) console.error("could not delete stamped copies; put down to be tried again, but their buyers' notes could not be", error);
+    else console.error("could not delete stamped copies; put down to be tried again", error);
+    return;
   }
   if (store?.sid) await unnoteDropped(store.sid, fileIdOf(file));
 }
@@ -739,8 +759,9 @@ const UNNOTE_ITEM = /^(\S+) ([0-9a-f]{24})$/;
  * Takes up to `pages` pages of UNNOTE_PAGE entries off a removed file's list, each out of its buyer's note in the same
  * pipeline, and gives back the room of the entries whose removal from the list is confirmed (to the store's data key,
  * by its id: a give-back only shrinks). True only when the list was read empty. A reply not read exactly throws
- * UnknownReplyError, with nothing given back for that page: its entries stay to be tried again. Commands a page:
- * SRANDMEMBER, one SREM a note, one SREM of the list's entries and one TAKE_DATA, paid ahead with each note
+ * UnknownReplyError, with nothing given back for that page: its entries stay to be tried again. While the file's
+ * folder is still on DROP_QUEUE its copies may be there, and the notes stay. Commands a page: SRANDMEMBER, SISMEMBER,
+ * one SREM a note, one SREM of the list's entries and one TAKE_DATA, paid ahead with each note
  * (tests/plan-cost-registry.ts UNNOTE_COMMANDS).
  */
 async function unnoteFile(sid: string, fileId: string, pages: number): Promise<boolean> {
@@ -756,6 +777,12 @@ async function unnoteFile(sid: string, fileId: string, pages: number): Promise<b
     });
     const noted = parsed.flatMap((p) => (p ? [p] : []));
     const stray = entries.filter((_, i) => !parsed[i]);
+    const folder = noted.length ? noted[0].note.slice(noted[0].note.indexOf(" ") + 1).split("/").slice(0, 4).join("/") : "";
+    if (folder) {
+      const waiting = repliesFor(await redisPipeline([["SISMEMBER", DROP_QUEUE, `${folder}/`]]), 1)?.[0];
+      if (waiting === 1) return false;
+      if (waiting !== 0) throw new UnknownReplyError("whether a removed file's stamped copies are deleted");
+    }
     const commands: (string | number)[][] = noted.map((p) => ["SREM", whoKey(sid, p.person), p.note]);
     // Only the entries noteCopy writes were counted: anything else on the list is taken off without giving room back.
     if (noted.length) commands.push(["SREM", list, ...noted.map((p) => p.entry)]);

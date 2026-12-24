@@ -59,6 +59,7 @@ import { plainAmount, formatMoney } from "@/lib/money";
 import { saleOff, salePrice } from "@/lib/store-sale";
 import { sendEmailPinned } from "@/lib/email";
 import { isPaidUp } from "@/lib/billing";
+import { readListingExactly } from "@/lib/catalog";
 import { ERASING_KEY, type Listing, type Store, erasingField, setPastBuyers, storeIdCommand, storeRef } from "@/lib/store";
 import { speech } from "@/lib/buyer-words";
 import { givingWords } from "@/lib/buyer-words/giving";
@@ -792,8 +793,11 @@ export type Paid = {
 };
 export type CaptureResult =
   | { ok: true; paid: Paid; fresh: boolean }
-  /** "confirming": another return of the same order holds its last try right now (captureOrder's "spent"). */
-  | { ok: false; reason: "unknown" | "pending" | "declined" | "mismatch" | "error" | "confirming" };
+  /**
+   * "confirming": another return of the same order holds its last try right now (captureOrder's "spent"). "gone": the
+   * store took the product down since the order was opened, and PayPal was never asked for the money.
+   */
+  | { ok: false; reason: "unknown" | "pending" | "declined" | "mismatch" | "error" | "confirming" | "gone" };
 
 /** Whether PayPal is still being waited on for an order this store opened. */
 export async function stillPending(store: Store, order: string): Promise<boolean> {
@@ -1206,6 +1210,11 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
     return { ok: false, reason: "unknown" };
   };
   if (tries >= CAPTURE_TRIES_PER_ORDER) return standing(order, opened).catch((error) => unread(error, "standing"));
+  // The store may have taken the product down while the buyer was at PayPal: then nothing could be handed over, so the
+  // money is not taken. An order still in pending, or not known to be out of it, may have been paid by an earlier try: that
+  // one is settled below. A product that does not read is not gone: the sale goes on, and the sweep hands it over.
+  const listing = await readListingExactly(store, opened.p).catch(() => "unknown" as const);
+  if (listing === null && !(tries > 0 && (await stillPending(store, order).catch(() => true)))) return { ok: false, reason: "gone" };
   // Watched first: no capture is asked for an order the sweep could not find (watchFirst throws on anything unknown,
   // and a record ended since it was read, or less than a day from thirty past its opening, is no order to take a payment
   // for).

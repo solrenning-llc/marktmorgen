@@ -217,6 +217,10 @@ export const fr: BuyerWords = {
       title: "PayPal n'a pas accepté le paiement",
       body: "Rien n'a été débité. Réessayez avec une autre carte ou un autre compte dans PayPal, ou payez par carte ici.",
     },
+    "paypal-gone": {
+      title: "Ce produit n'est plus vendu ici",
+      body: "Rien n'a été débité. La boutique l'a retiré pendant que vous étiez sur PayPal.",
+    },
     "paypal-confirming": {
       title: "Ce paiement PayPal est en cours de confirmation",
       body: "Un autre onglet ou un deuxième clic est en train de le terminer. Vérifiez vos e-mails pour le reçu avant de payer à nouveau. Si PayPal indique un prélèvement et qu'aucun reçu n'arrive, écrivez à la boutique en répondant au reçu de PayPal.",

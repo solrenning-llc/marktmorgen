@@ -30,6 +30,8 @@ export async function GET(request: NextRequest) {
   // Not settled yet, or the answer was lost on the way: the thanks page says
   // so, and the sweep hands it over if PayPal completes it.
   if (result.reason === "pending" || result.reason === "error") return away(`/@${store.handle}/thanks?paypal=${encodeURIComponent(order)}`);
+  // The product was taken down while the buyer was at PayPal: nothing was charged.
+  if (result.reason === "gone") return away(`/@${store.handle}?status=paypal-gone`);
   if (result.reason === "declined") return away(`/@${store.handle}?status=paypal-declined`);
   // Another load of the same order is taking the payment right now: neither the thanks page (nothing is under watch
   // for this one) nor "could not be matched" (it may be handed over a moment later).

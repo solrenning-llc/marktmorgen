@@ -156,6 +156,11 @@ export const REMIND_EVERY_DAYS = 7;
 export const MAX_SENDS = 1 + MAX_AUTO_REMINDERS;
 /** The least time between two emails about the same request. */
 export const MIN_HOURS_BETWEEN_SENDS = 24;
+/**
+ * Stripe keeps a checkout open from 30 minutes to a day: with less left than this, a request opens no new one, and no
+ * email asks for a payment that can no longer be started (#4692).
+ */
+export const MIN_OPEN_MS = 31 * 60_000;
 
 const DAY = 86_400_000;
 export const ID_PATTERN = /^[0-9a-f]{32}$/;
@@ -268,7 +273,7 @@ export function readDraft(body: Record<string, unknown>, currency: Currency, now
 /**
  * When the next reminder sent by itself is due, or null for none: the k-th
  * is REMIND_EVERY_DAYS × k after the request was first sent, only while it
- * is open, before it expires, within MAX_SENDS and at least
+ * is open, while it can still be paid (MIN_OPEN_MS), within MAX_SENDS and at least
  * MIN_HOURS_BETWEEN_SENDS after the last email about it.
  */
 export function nextReminderAt(request: Pick<PaymentRequest, "state" | "expiresAt" | "autoReminders" | "sent">, now = Date.now()): number | null {
@@ -278,7 +283,7 @@ export function nextReminderAt(request: Pick<PaymentRequest, "state" | "expiresA
   if (done >= request.autoReminders) return null;
   const planned = request.sent[0] + (done + 1) * REMIND_EVERY_DAYS * DAY;
   const at = Math.max(planned, request.sent[request.sent.length - 1] + MIN_HOURS_BETWEEN_SENDS * 3_600_000);
-  return at < request.expiresAt ? at : null;
+  return request.expiresAt - Math.max(at, now) >= MIN_OPEN_MS ? at : null;
 }
 
 /** Whether the creator may send one more email about it by hand now, and if not, why. */
@@ -287,6 +292,7 @@ export function canSendAgain(request: Pick<PaymentRequest, "state" | "expiresAt"
   if (request.sent.length >= MAX_SENDS) return { ok: false, why: `A request is emailed at most ${MAX_SENDS} times, reminders included.` };
   const last = request.sent[request.sent.length - 1] ?? 0;
   if (now - last < MIN_HOURS_BETWEEN_SENDS * 3_600_000) return { ok: false, why: `The last email about it went less than ${MIN_HOURS_BETWEEN_SENDS} hours ago.` };
+  if (request.expiresAt - now < MIN_OPEN_MS) return { ok: false, why: "It ends too soon to be paid now. Make a new request to ask again." };
   return { ok: true };
 }
 

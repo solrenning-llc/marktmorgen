@@ -7,7 +7,7 @@
  * Synthetic only: the in-memory Redis and a stand-in for Stripe, through the real lib/payment-requests.ts.
  */
 import { claimHandle, ensureStatsId, ensureStoreId, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
-import { OPEN_DAYS, readDraft } from "@/lib/payment-request-rules";
+import { MIN_HOURS_BETWEEN_SENDS, OPEN_DAYS, REMIND_EVERY_DAYS, canSendAgain, nextReminderAt, readDraft } from "@/lib/payment-request-rules";
 import { createRequest, requestOf } from "@/lib/payment-request-store";
 import { openRequestCheckout } from "@/lib/payment-requests";
 import { requestWords } from "@/lib/buyer-words/requests";
@@ -112,6 +112,22 @@ async function main(): Promise<void> {
     is("closed by Stripe meanwhile: no other opens", await press(request.id, end - 10 * MINUTE).then(({ answer, opened }) => [answer, opened]), ["ending", 0]);
     sessions.set(kept, { ...sessions.get(kept), status: "open", url: null });
     is("open with no page to give: no other opens, and it is left as it is", [await press(request.id, end - 10 * MINUTE).then(({ answer, opened }) => [answer, opened]), sessions.get(kept)?.status], [["ending", 0], "open"]);
+  }
+
+  part("No email asks for a payment that can no longer be started");
+  {
+    const HOUR = 60 * MINUTE;
+    const request = await made();
+    const end = request.expiresAt;
+    const again = (at: number) => canSendAgain(request, at);
+    is("by hand: 31 minutes left, it goes; a second less, it says why", [again(end - 31 * MINUTE), again(end - 31 * MINUTE + 1000)], [{ ok: true }, { ok: false, why: "It ends too soon to be paid now. Make a new request to ask again." }]);
+    // Sent once, so long before that its first reminder falls due `left` before the end.
+    const due = (left: number, now: number) => nextReminderAt({ ...request, sent: [end - left - REMIND_EVERY_DAYS * 24 * HOUR] }, now);
+    is("by itself: due 31 minutes before the end", due(31 * MINUTE, end - 24 * HOUR), end - 31 * MINUTE);
+    is("due a second later: none", due(31 * MINUTE - 1000, end - 24 * HOUR), null);
+    is("due before, reached by the job with ten minutes left: none", due(2 * HOUR, end - 10 * MINUTE), null);
+    is("(control) reached with an hour left: due", due(2 * HOUR, end - HOUR), end - 2 * HOUR);
+    is("(setup) reminders are further apart than two emails may be", REMIND_EVERY_DAYS * 24 > MIN_HOURS_BETWEEN_SENDS, true);
   }
 
   part("The words");

@@ -39,7 +39,7 @@ import { fromStore, storeBase } from "@/lib/purchase-email";
 import { speechFor } from "@/lib/buyer-words";
 import { requestWords } from "@/lib/buyer-words/requests";
 import { type Store, saleHandles, storeForId, storeIdGone } from "@/lib/store";
-import { type CheckedRequest, type OutsideMethod, type PaymentRequest, statusOf, nextReminderAt, canSendAgain } from "@/lib/payment-request-rules";
+import { type CheckedRequest, type OutsideMethod, type PaymentRequest, MIN_OPEN_MS, statusOf, nextReminderAt, canSendAgain } from "@/lib/payment-request-rules";
 import { changeRequest, delayReminder, dropReminder, dueReminders, holdForCheckout, letGo, markPaid, reminderRequestOf, requestOf, requestRecordKey } from "@/lib/payment-request-store";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { countOf, repliesFor } from "@/lib/redis-reply";
@@ -53,8 +53,6 @@ const DISPLAY_NAME = "branding_settings[display_name]";
 const SESSION_ID = /^cs_(test|live)_[A-Za-z0-9]{10,200}$/;
 /** A checkout already opened for a request is offered again, rather than a second beside it, while it is this young. */
 const REUSE_SECONDS = 23 * 3_600;
-/** Stripe keeps a checkout open from 30 minutes to a day: with less left than this, a request opens no new one (#4692). */
-const MIN_OPEN_SECONDS = 31 * 60;
 
 /** Where a request is opened and paid: the store's own address or domain, /pay/<id>. */
 export function requestLink(store: Store, request: Pick<PaymentRequest, "id">): string {
@@ -238,7 +236,7 @@ export async function openRequestCheckout(store: Store, id: string, origin: stri
   if (!requestsOpen(store) || !store.stripeAccountId) return { ok: false, reason: "closed" };
   const request = await requestOf(store, id);
   if (!request || statusOf(request, now) !== "open") return { ok: false, reason: "gone" };
-  const ending = request.expiresAt - now < MIN_OPEN_SECONDS * 1000;
+  const ending = request.expiresAt - now < MIN_OPEN_MS;
   const held = await holdForCheckout(request.id);
   if (!held) return { ok: false, reason: "busy" };
   try {

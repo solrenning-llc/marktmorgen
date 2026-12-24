@@ -2,6 +2,7 @@ import { normaliseHandle, storeForPage } from "@/lib/store";
 import { postSegment, publishedPosts } from "@/lib/store-blog";
 import { speech } from "@/lib/buyer-words";
 import { SITE_URL } from "@/lib/site-url";
+import { isPlatformHost, requestHost } from "@/lib/request-origin";
 import { blogReadingWords } from "@/lib/buyer-words/blog-reading";
 
 /** Escapes text for the feed: nothing a creator typed is read as markup. */
@@ -10,10 +11,16 @@ const xml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").
 /**
  * A store's blog as an RSS feed (lib/store-blog.ts): the newest posts, each
  * with its title, address, date and first lines, for a reader app or a
- * newsletter tool to follow.
+ * newsletter tool to follow. It has one address, on marktmorgen.com, as the
+ * blog's pages link it: its own has a file's ending, which proxy.ts leaves
+ * alone, so on a creator's domain it is sent there here (lib/domain-gate.ts
+ * does so for the other routes).
  */
-export async function GET(_request: Request, { params }: { params: Promise<{ handle: string }> }) {
+export async function GET(request: Request, { params }: { params: Promise<{ handle: string }> }) {
   const decoded = decodeURIComponent((await params).handle);
+  if (decoded.startsWith("@") && !isPlatformHost(requestHost(request))) {
+    return new Response(null, { status: 307, headers: { Location: `${SITE_URL}/@${normaliseHandle(decoded)}/blog/feed.xml`, "Cache-Control": "no-store" } });
+  }
   const store = decoded.startsWith("@") ? await storeForPage(normaliseHandle(decoded)) : null;
   if (!store || store.posts === 0 || store.suspended) return new Response("Not found", { status: 404 });
   const listing = await publishedPosts(store.statsId, 1).catch(() => null);

@@ -21,6 +21,9 @@ const STORES = "nl:pp:stores";
 type Item = { sender_item_id: string; receiver: string; amount: unknown };
 const batches = new Map<string, Item[]>();
 let reads: string[] = [];
+/** Run once, while PayPal answers the next batch read; and the state its items then have. */
+let whileRead: (() => Promise<unknown>) | null = null;
+let itemsAre = "SUCCESS";
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
@@ -37,10 +40,14 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   const batch = /^\/v1\/payments\/payouts\/(BATCH\d+WATCH)$/.exec(url.pathname)?.[1];
   if (!batch) return json({ name: "RESOURCE_NOT_FOUND" }, 404);
   reads.push(batch);
+  const status = itemsAre;
+  const other = whileRead;
+  whileRead = null;
+  if (other) await other();
   return json({
     batch_header: { payout_batch_id: batch, batch_status: "SUCCESS" },
     total_pages: 1,
-    items: (batches.get(batch) ?? []).map((item, i) => ({ payout_item_id: `ITEM${batch}${i}`, payout_batch_id: batch, transaction_status: "SUCCESS", payout_item: item })),
+    items: (batches.get(batch) ?? []).map((item, i) => ({ payout_item_id: `ITEM${batch}${i}`, payout_batch_id: batch, transaction_status: status, payout_item: item })),
   });
 }) as typeof fetch;
 
@@ -117,6 +124,20 @@ async function main(): Promise<void> {
   await payWithPayPal(store);
   await settlePayPal(store);
   is("and once its one batch is settled", [await open(), await watched()], [[], 0]);
+
+  part("Was RED (read before review): two readings of one batch, the later answer known first");
+  await seed();
+  await payWithPayPal(store);
+  itemsAre = "UNCLAIMED";
+  whileRead = async () => {
+    itemsAre = "SUCCESS";
+    await settlePayPal(store);
+    is("control: the second reading settled it and let the store go", [await open(), await watched()], [[], 0]);
+  };
+  await settlePayPal(store);
+  is("the first writes its line back as still on its way, and the store with it", [await open(), await watched()], [["BATCH1WATCH"], 1]);
+  await settleAllPayPal(Date.now() + 60_000);
+  is("so the daily job settles it, once in the book", [await open(), await watched(), (await redis.pipeline([["HLEN", `nl:aff:${STATS}:payouts`]]))[0]], [[], 0, 1]);
 
   part("The script's own answers");
   const run = (key: string, member: string) => redis.run(["EVAL", UNWATCH_IF_NONE_OPEN, 2, key, STORES, member]);

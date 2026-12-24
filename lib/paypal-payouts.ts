@@ -979,7 +979,9 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
     if (still.length) {
       // Written back only while the store is live (Codex L-20261120-0349): PayPal's answer can take seconds, and an
       // erasure begun meanwhile must not get the batch's affiliates and amounts back. Its people still count as waiting.
-      await redisPipeline([await keepOpenCommand(store, batch, JSON.stringify({ ...sent, lines: still }), false)]);
+      // The store goes back into the daily job with it: another reading may have settled this very batch meanwhile, and
+      // taken the store out with nothing open.
+      await redisPipeline([await keepOpenCommand(store, batch, JSON.stringify({ ...sent, lines: still }), true)]);
       out.waiting += still.length;
     } else {
       await redisPipeline([["HDEL", openKey(statsId), batch]]);

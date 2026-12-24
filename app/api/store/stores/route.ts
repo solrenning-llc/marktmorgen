@@ -132,7 +132,8 @@ export async function POST(request: NextRequest) {
           console.error("putting a deleted store's team, webhooks, keys, assistant notes and files in line failed", queued),
         );
       };
-      // Its team's addresses, invitations and log: nothing else finds them once the record is gone (#4665).
+      // Its team's addresses, invitations and log: the closing walk takes them too, but only once it reaches this
+      // store. What fails here is tried again by the daily line (#4665).
       await dropTeam(result.store).catch(async (error: unknown) => {
         console.error("dropping a deleted store's team failed; put in line to try again", error);
         unsure = true;

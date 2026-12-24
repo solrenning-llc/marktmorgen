@@ -77,7 +77,7 @@ import { STRIPE_VERSION } from "@/lib/stripe-connect";
 import { isSettled } from "@/lib/instant-pay";
 import { SafeFetchError, checkUrl, problemWords, safeFetch } from "@/lib/safe-fetch";
 import { suppressedAmongCommand, wholeErasedReply } from "@/lib/suppression";
-import { ERASING_KEY, MAX_STORE_BYTES, STORE_ID_PATTERN, type Store, erasingField, ownerKey, storeIdCommand, storeRef, storeForHandle, saleHandles } from "@/lib/store";
+import { ERASING_KEY, MAX_STORE_BYTES, STORE_ID_PATTERN, type Store, erasingField, ownerKey, storeIdCommand, storeRef, storeForHandle, storeForHandleExact, saleHandles } from "@/lib/store";
 import { allowanceUsedWords, allowancesUsedStrict, takeAllowance } from "@/lib/store-allowance";
 import { WEBHOOK_ADD_PAUSED_WORDS, WEBHOOK_PAUSED_COUNTED, WEBHOOK_PAUSED_NOT_SENT_WORDS, WEBHOOK_TEST_PAUSED_WORDS, integrationPauseWord } from "@/lib/integration-pause";
 import { namesAddress } from "@/lib/address-match";
@@ -272,6 +272,11 @@ const HELD_WORDS: Record<EndpointHeld, string> = {
 const KEY_UNREAD_WORDS = {
   retrying: "Not sent yet: the state of the API key that added this endpoint could not be read. It will be tried again.",
   failed: "Not sent: the state of the API key that added this endpoint could not be read at any try. Once the key can be read again, you can send it again by hand.",
+};
+/** The same for a store that could not be read exactly, so not known to be closed: the message is kept. */
+const STORE_UNREAD_WORDS = {
+  retrying: "Not sent yet: the store's record could not be read. It will be tried again.",
+  failed: "Not sent: the store's record could not be read at any try. You can send it again by hand.",
 };
 /**
  * A delivery whose month's webhook count could not be made at this try, waiting on the published schedule: the
@@ -808,9 +813,10 @@ function sinceForPrint(address: string, purchase: boolean, madeSecond: number, p
 /** One try of one delivery. Returns the delivery as it stands after it. */
 /**
  * `store` is whose month the try is taken from, before the endpoint is
- * called; "taken" when the caller took it already (a test).
+ * called; "taken" when the caller took it already (a test); null only when it is known to be closed, "unread" when it
+ * could not be read exactly.
  */
-async function attempt(delivery: Delivery, endpoint: Endpoint | undefined, store: Store | null | "taken", now = Date.now()): Promise<Delivery> {
+async function attempt(delivery: Delivery, endpoint: Endpoint | undefined, store: Store | null | "unread" | "taken", now = Date.now()): Promise<Delivery> {
   const next = { ...delivery, attempts: delivery.attempts + 1, lastAt: now };
   if (!endpoint) {
     // Its endpoint removed, or the whole store's webhooks forgotten (its config deleted): the message is not kept
@@ -818,15 +824,23 @@ async function attempt(delivery: Delivery, endpoint: Endpoint | undefined, store
     // this write would otherwise keep the buyers' data in it for DELIVERY_SECONDS more. Nothing can send it again.
     return { ...next, state: "failed", next: 0, lastStatus: 0, lastError: "The endpoint was removed.", body: "", givenUp: true };
   }
+  // The store closed: before anything else is asked of the endpoint, and as an endpoint removed, above, its message (a buyer's name and email) is not kept past it.
+  // A new address does not lead here: a store's old addresses go on leading to it (lib/store.ts, renameHandle).
+  if (!store) return { ...delivery, state: "failed", next: 0, lastAt: now, lastStatus: 0, lastError: "The store could not be found.", body: "", givenUp: true };
   // An endpoint that no longer hears this kind of event is not sent it on a scheduled try either, as by hand
   // (resendDelivery, "not_heard"): its message (a buyer's name and email) never goes on to an address the creator
   // stopped from hearing it, and nothing of the month is taken (webhooks/cron audit, Claude 1, 12/11/2026).
   if (delivery.type !== "test" && !(endpoint.events as string[]).includes(delivery.type)) {
     return { ...delivery, state: "failed", next: 0, lastAt: now, lastStatus: 0, lastError: NOT_HEARD_WORDS };
   }
-  // The store closed: as an endpoint removed, above, its message (a buyer's name and email) is not kept past it.
-  // A new address does not lead here: a store's old addresses go on leading to it (lib/store.ts, renameHandle).
-  if (!store) return { ...delivery, state: "failed", next: 0, lastAt: now, lastStatus: 0, lastError: "The store could not be found.", body: "", givenUp: true };
+  // A store that could not be read is not a closed one (rule 24): the endpoint is not called, the try is counted and
+  // waits on the published schedule, and after the last one the message is kept and can be sent again by hand.
+  if (store === "unread") {
+    const held = { ...next, counted: countedByMonth(delivery) };
+    const retryIn = delivery.type === "test" ? undefined : RETRY_MINUTES[next.attempts - 1];
+    if (retryIn === undefined) return { ...held, state: "failed", next: 0, lastStatus: 0, lastError: STORE_UNREAD_WORDS.failed };
+    return { ...held, state: "retrying", next: now + retryIn * 60_000, lastStatus: 0, lastError: STORE_UNREAD_WORDS.retrying };
+  }
   // Its API key paused or revoked (owner C3-100), read now: nothing is sent, and nothing is counted.
   // A test and a resend ("taken") were checked the same way before they took their delivery.
   let keyHeld: EndpointHeld | null = null;
@@ -935,6 +949,24 @@ async function attempt(delivery: Delivery, endpoint: Endpoint | undefined, store
 }
 
 /**
+ * The store a delivery is sent for. Null, which costs the delivery its message, only when it is known to be gone: a
+ * first "no store" is asked again, exactly, because the store's sign-in address may have changed between the reads of
+ * its public address and of its record, and a record that does not parse is there. "unread" when that second look is not
+ * known either. A Redis call that fails throws, as before. Two commands more, only when the first look found none.
+ */
+async function hookedStore(handle: string): Promise<Store | null | "unread"> {
+  const store = await storeForHandle(handle);
+  if (store) return store;
+  try {
+    return await storeForHandleExact(handle);
+  } catch (error) {
+    if (!(error instanceof UnknownReplyError)) throw error;
+    console.error("WEBHOOK STORE UNREAD: the delivery is held, not sent", handle);
+    return "unread";
+  }
+}
+
+/**
  * Tries a delivery that this caller has claimed (taken off the queue), and
  * writes down how it went, putting it back on the queue for its next try.
  */
@@ -953,10 +985,12 @@ async function runClaimed(statsId: string, id: string, now = Date.now()): Promis
   const endpoint = config?.endpoints.find((e) => e.id === delivery.endpoint);
   // A store that cannot be read just now (a Redis call that failed or timed out) is unknown, never "not found"
   // (CX-123 rule 24): the read throws, the delivery stays on the queue under its lease and is tried again when the
-  // lease ends. Only a store that reads as gone (null) fails the delivery.
-  const store = endpoint && config?.handle ? await storeForHandle(config.handle) : null;
-  const done = await attempt(delivery, endpoint, store && store.statsId === delivery.statsId ? store : null, now);
-  const commands: (string | number)[][] = [["SET", deliveryKey(id), JSON.stringify(done), "EX", DELIVERY_SECONDS]];
+  // lease ends. Only a store that reads as gone (null) fails the delivery (hookedStore).
+  const store = endpoint && config?.handle ? await hookedStore(config.handle) : null;
+  const done = await attempt(delivery, endpoint, store && store !== "unread" && store.statsId !== delivery.statsId ? null : store, now);
+  // Only over the delivery still kept (XX): a store closed while the endpoint was answering took its deliveries away
+  // (forgetStoreWebhooks), and none is written back with a buyer's name and email in it.
+  const commands: (string | number)[][] = [["SET", deliveryKey(id), JSON.stringify(done), "XX", "EX", DELIVERY_SECONDS]];
   commands.push(
     done.state === "retrying" ? ["ZADD", QUEUE_KEY, done.next, `${statsId}|${id}`] : ["ZREM", QUEUE_KEY, `${statsId}|${id}`],
   );

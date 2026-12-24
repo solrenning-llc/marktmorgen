@@ -55,7 +55,7 @@ async function enrol(who: string) {
 
 async function run(now: number): Promise<string[]> {
   mail.sent = [];
-  await sendDripEmails(async (handle) => (handle === store.handle ? store : null), async (id) => (id === courseId ? course : null), origin, now);
+  await sendDripEmails(async (who) => (who === store.handle || who === store.sid ? store : null), async (id) => (id === courseId ? course : null), origin, now);
   return mail.sent.map((m) => m.subject);
 }
 const sessionsAsked = () => stripe.asked.filter((p) => p.startsWith("/checkout/sessions?")).length;

@@ -46,7 +46,7 @@ async function main(): Promise<void> {
     await redis.pipeline([["HSET", `nl:course:${course.id}:students`, emailKey(email), JSON.stringify({ e: email, s: NOW - 36 * 3600, l: NOW })]]);
     return email;
   };
-  const run = () => sendDripEmails(async (handle) => (handle === store.handle ? store : null), async (id) => (id === course.id ? course : null), "https://marktmorgen.com", NOW);
+  const run = () => sendDripEmails(async (who) => (who === store.handle || who === store.sid ? store : null), async (id) => (id === course.id ? course : null), "https://marktmorgen.com", NOW);
   const asked = (email: string) => mail.sesAttempts.filter((m) => m.to.includes(email)).length;
 
   part("SES's reply lost after the request: the email may have gone, and it is not sent again");

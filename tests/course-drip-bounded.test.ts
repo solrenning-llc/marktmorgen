@@ -71,7 +71,7 @@ function fresh(): void {
   ahead = 0;
 }
 const rows = () => [...world.values()];
-const load = async (handle: string) => rows().find((r) => r.store.handle === handle)?.store ?? null;
+const load = async (handle: string) => rows().find((r) => r.store.handle === handle || r.store.sid === handle)?.store ?? null;
 const loadCourse = async (id: string) => rows().find((r) => r.course.id === id)?.course ?? null;
 /** One run that starts nothing new after `seconds` (a second an email). */
 const run = (seconds = 10_000, open = loadCourse) => sendDripEmails(load, open, "https://marktmorgen.com", NOW, Date.now() + seconds * 1000);

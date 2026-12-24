@@ -3,7 +3,7 @@ import { cronAllowed } from "@/lib/request-guard";
 import { isRedisConfigured } from "@/lib/redis";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { isSenderConfigured } from "@/lib/email";
-import { storeForHandleExact } from "@/lib/store";
+import { STORE_ID_PATTERN, storeForHandleExact, storeForIdExact } from "@/lib/store";
 import { readCourseExact } from "@/lib/course";
 import { sendDripEmails } from "@/lib/learn";
 import { SITE_URL } from "@/lib/site-url";
@@ -61,7 +61,7 @@ async function run(request: NextRequest) {
   if (got !== "ours") return Response.json({ ok: false, error: "lock_unknown" }, { status: 503 });
   try {
     // Not walked (the list could not be read): said, never "0 sent"; what comes after still runs.
-    const counts = await sendDripEmails(storeForHandleExact, (id) => readCourseExact(id, "a course with drip emails"), SITE_URL, undefined, Date.now() + DRIP_MS).catch((error: unknown) => {
+    const counts = await sendDripEmails((who) => (STORE_ID_PATTERN.test(who) ? storeForIdExact(who) : storeForHandleExact(who)), (id) => readCourseExact(id, "a course with drip emails"), SITE_URL, undefined, Date.now() + DRIP_MS).catch((error: unknown) => {
       console.error("sending course emails failed", error);
       return null;
     });

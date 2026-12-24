@@ -104,7 +104,7 @@ async function main(): Promise<void> {
   is("every title is still an example, and said", exampleTitlesLeft(kept!), 16);
   is("the product is taken off the store, so no buyer sees an example title", [(await listing()).hidden, weekly.body.hidden], [true, true]);
   const [drips] = await redis.pipeline([["SMEMBERS", DRIP_SET]]);
-  is("the module-opening emails know the course now that modules open later (registerDrip)", (drips as string[]).includes(`${courseId}|breadmaker|${id}`), true);
+  is("the module-opening emails know the course now that modules open later (registerDrip)", (drips as string[]).includes(`${courseId}|${(await storeForEmail(owner))!.sid}|${id}`), true);
 
   part("Published only once every example title is replaced");
   const publish = async (productId: string) => {

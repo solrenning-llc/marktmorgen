@@ -85,7 +85,7 @@ async function main(): Promise<void> {
     await original([["HSET", `nl:course:${course.id}:students`, emailKey(email), JSON.stringify({ e: email, s: NOW - 36 * 3600, l: NOW })]]);
     return email;
   };
-  const run = () => sendDripEmails(async (handle) => (handle === store.handle ? store : null), async (id) => (id === course.id ? course : null), "https://marktmorgen.com", NOW);
+  const run = () => sendDripEmails(async (who) => (who === store.handle || who === store.sid ? store : null), async (id) => (id === course.id ? course : null), "https://marktmorgen.com", NOW);
   const markOf = (email: string) => `nl:course:${course.id}:dripmail:${emailKey(email)}:module000002`;
   const to = (email: string) => mail.sent.filter((m) => m.to.includes(email)).length;
 

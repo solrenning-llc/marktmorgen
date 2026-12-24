@@ -27,7 +27,7 @@
  */
 import { windowCount, windowCountOf } from "@/lib/window-count";
 import { currentMeta } from "@/lib/tier-rules";
-import { saleHandles } from "@/lib/store";
+import { saleHandles, storeIdGone } from "@/lib/store";
 import { createHash, randomBytes } from "node:crypto";
 import { fileUrl } from "@/lib/file-store";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, SESSION_COOKIE, emailForSession, normaliseEmail } from "@/lib/auth";
@@ -1412,11 +1412,23 @@ export async function noteBoughtAgain(store: Store, courseIds: string[], email: 
   }
 }
 
+/**
+ * A course's place on the list of the daily job: under the store's own id, which no change of address moves. It was
+ * the store's address before, and a creator who renamed the store and let the old address go lost every place kept
+ * under it, so their students were told of no module any more. A store with no id, or whose id leads nowhere yet
+ * (ensureStoreId stopped halfway), still has its address there.
+ */
+const dripPlace = (courseId: string, who: string, productId: string) => `${courseId}|${who}|${productId}`;
+const dripName = async (store: Store) => (store.sid && !(await storeIdGone(store.sid)) ? store.sid : store.handle);
+
 /** Remembers that this course opens modules over time, for the daily job. */
 export async function registerDrip(store: Store, product: Listing, course: Course): Promise<void> {
-  const member = `${course.id}|${store.handle}|${product.id}`;
+  const who = await dripName(store);
+  const place = dripPlace(course.id, who, product.id);
+  const older = who === store.handle ? [] : [dripPlace(course.id, store.handle, product.id)];
   const drips = course.modules.some((m) => m.dripDays > 0);
-  await redisPipeline([[drips ? "SADD" : "SREM", DRIP_SET, member]]);
+  if (!drips) await redisPipeline([["SREM", DRIP_SET, place, ...older]]);
+  else await redisPipeline([["SADD", DRIP_SET, place], ...(older.length ? [["SREM", DRIP_SET, ...older]] : [])]);
 }
 
 /** Where the drip run goes on from when the one before ran out of time: a member of DRIP_SET. */
@@ -1432,9 +1444,11 @@ const DRIP_CURSOR = "nl:courses:cursor";
  * and still was not finished lets the next one go first. One course that cannot be read is counted as failed, stays on
  * the list and holds back no other: only a store, product or course that is truly gone comes off it, so `load` and
  * `loadCourse` throw on an answer they cannot read. A store whose email figure is used is asked once, not once a student.
+ *
+ * `load` is given the store's id, or its address for a place kept before the ids were (dripPlace).
  */
 export async function sendDripEmails(
-  load: (handle: string) => Promise<Store | null>,
+  load: (who: string) => Promise<Store | null>,
   loadCourse: (id: string) => Promise<Course | null>,
   origin: string,
   nowSeconds = Math.floor(Date.now() / 1000),
@@ -1478,7 +1492,7 @@ type DripRooms = Map<string, boolean | null>;
 /** One course of the drip run; false when time ran out before its last student. */
 async function dripCourse(
   member: string,
-  load: (handle: string) => Promise<Store | null>,
+  load: (who: string) => Promise<Store | null>,
   loadCourse: (id: string) => Promise<Course | null>,
   origin: string,
   nowSeconds: number,
@@ -1486,14 +1500,21 @@ async function dripCourse(
   rooms: DripRooms,
   counts: { sent: number; courses: number },
 ): Promise<boolean> {
-  const [courseId, handle, productId] = member.split("|");
-  const store = await load(handle);
+  const [courseId, who, productId] = member.split("|");
+  const store = await load(who);
   const product = store ? await readListingExactly(store, productId) : null;
   if (product === "unknown") throw new UnknownReplyError("a product with drip emails");
   const course = product?.course?.id === courseId ? await loadCourse(courseId) : null;
   if (!store || !product || !course) {
     await redisPipeline([["SREM", DRIP_SET, member]]);
     return true;
+  }
+  // A place kept under an address goes under the store's id, once, while that address still leads to the store. When
+  // it was there already, the course is looked at from that one.
+  const name = who === store.sid ? who : await dripName(store);
+  if (name === store.sid && who !== name) {
+    const moved = repliesFor(await redisPipeline([["SADD", DRIP_SET, dripPlace(course.id, name, product.id)], ["SREM", DRIP_SET, member]]), 2);
+    if (moved?.[0] === 0) return true;
   }
   const dripping = course.modules.filter((m) => m.dripDays > 0 && m.lessons.length > 0);
   if (dripping.length === 0) return true;
@@ -1506,12 +1527,12 @@ async function dripCourse(
   // Refusals are not counted: many are an address's own, and stopping at them would hide every student after them, on
   // each of the three days.
   const room = async (): Promise<boolean> => {
-    let left = rooms.get(handle) ?? null;
+    let left = rooms.get(who) ?? null;
     if (left === null) {
       const [email] = (await allowancesUsedStrict(store, ["email"])) ?? [];
       left = !!email && email.used < email.figure;
-      rooms.set(handle, left);
-      if (!left) console.warn("a store's drip emails wait for the next run: its email figure is used or unread", handle);
+      rooms.set(who, left);
+      if (!left) console.warn("a store's drip emails wait for the next run: its email figure is used or unread", who);
     }
     return left;
   };
@@ -1631,7 +1652,7 @@ async function dripCourse(
       }
       const outcome = await sendDripEmail(store, product, unit, student.email, origin);
       if (outcome === "sent") counts.sent += 1;
-      if (outcome === "refused") rooms.set(handle, null);
+      if (outcome === "refused") rooms.set(who, null);
       // A known refusal (nothing taken): its own mark let go (compare-and-delete, never another's; never throws, so
       // the pass goes on), and a later pass sends it; a mark that cannot be let go stays.
       if (outcome === "refused") await releaseMark(mark, value);

@@ -57,7 +57,7 @@ async function openedOn(start: number, who = buyer) {
 /** One run of the daily job at `now`; the subjects of what it sent. */
 async function run(now: number): Promise<string[]> {
   mail.sent = [];
-  await sendDripEmails(async (handle) => (handle === store.handle ? store : null), async (id) => (id === courseId ? current : null), origin, now);
+  await sendDripEmails(async (who) => (who === store.handle || who === store.sid ? store : null), async (id) => (id === courseId ? current : null), origin, now);
   return mail.sent.map((m) => m.subject);
 }
 const subject = (title: string) => `Now open in Drip course: ${title}`;

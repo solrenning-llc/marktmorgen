@@ -3,8 +3,8 @@ import { cronAllowed } from "@/lib/request-guard";
 import { isRedisConfigured } from "@/lib/redis";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { isSenderConfigured } from "@/lib/email";
-import { storeForHandle } from "@/lib/store";
-import { readCourse } from "@/lib/course";
+import { storeForHandleExact } from "@/lib/store";
+import { readCourseExact } from "@/lib/course";
 import { sendDripEmails } from "@/lib/learn";
 import { SITE_URL } from "@/lib/site-url";
 import { sweepTaskUploads } from "@/lib/assignment";
@@ -13,6 +13,7 @@ import { sweepCommunityUploads } from "@/lib/community-files";
 import { noticeHeldStores } from "@/lib/community-held-notice";
 import { settleSubmissionSlots, sweepSubmissions } from "@/lib/submission-store";
 import { runStoreJob } from "@/lib/store-lock-wait";
+import { withCutoff } from "@/lib/fetch-timeout";
 
 /**
  * Run on a schedule by Vercel: tells each student when a module of their
@@ -24,10 +25,16 @@ import { runStoreJob } from "@/lib/store-lock-wait";
  * upload opened and left still held, once its day is over (settleSubmissionSlots). And tells each creator
  * whose community has posts or comments waiting for approval, once a day
  * (lib/community-held-notice.ts, 543 [CM2]).
+ *
+ * The emails start nothing new after DRIP_MS, so everything after them has its turn every day, and the next run goes on
+ * from the course this one stopped at (#4584). Every request is given up inside the function's own time.
  */
+export const maxDuration = 300;
+const DRIP_MS = 200_000;
+const CUTOFF_MS = 285_000;
 export async function GET(request: NextRequest) {
   // A scheduled job: every store write inside it waits the job's wait, not a person's (lib/store-lock-wait.ts, #5010 row 182).
-  return runStoreJob(() => runJob(request));
+  return withCutoff(Date.now() + CUTOFF_MS, () => runStoreJob(() => runJob(request)));
 }
 
 async function runJob(request: NextRequest) {
@@ -42,12 +49,17 @@ async function runJob(request: NextRequest) {
   }
   // One run at a time, on an exact claim (lib/claim-mark.ts): held by another run is busy; an unknown answer
   // runs nothing this time, and the lock is let go at the end only while it still holds this run's own value.
+  // Held longer than maxDuration with room, so no second run starts beside one still at work.
   const lock = claimValue();
-  const got = await claimMark("nl:courses:lock", 300, lock);
+  const got = await claimMark("nl:courses:lock", maxDuration + 30, lock);
   if (got === "taken") return Response.json({ ok: true, busy: true });
   if (got !== "ours") return Response.json({ ok: false, error: "lock_unknown" }, { status: 503 });
   try {
-    const counts = await sendDripEmails(storeForHandle, readCourse, SITE_URL);
+    // Not walked (the list could not be read): said, never "0 sent"; what comes after still runs.
+    const counts = await sendDripEmails(storeForHandleExact, (id) => readCourseExact(id, "a course with drip emails"), SITE_URL, undefined, Date.now() + DRIP_MS).catch((error: unknown) => {
+      console.error("sending course emails failed", error);
+      return null;
+    });
     // Not swept (the list could not be read, or a reply was in an unknown shape): said in the log and the answer,
     // never "0 swept", as the pictures below (#4279); the uploads stay on the list and the next run sweeps them.
     const stale = await sweepTaskUploads((paths) => deleteFile(paths, "site_cleanup")).catch((error: unknown) => {
@@ -79,7 +91,7 @@ async function runJob(request: NextRequest) {
     return Response.json(
       {
         ok: true,
-        ...counts,
+        ...(counts ?? { sent: null, courses: null, dripsFailed: true }),
         unusedUploads: stale === null ? null : stale.length,
         ...(stale === null ? { uploadsFailed: true } : {}),
         unusedPictures: pictures,

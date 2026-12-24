@@ -8,3 +8,8 @@ export async function sendEmail(message: { to: string | string[]; subject: strin
   mail.sent.push({ to: String(message.to), subject: message.subject });
   return true;
 }
+
+export async function sendEmailOutcome(message: { to: string | string[]; subject: string }): Promise<"sent"> {
+  await sendEmail(message);
+  return "sent";
+}

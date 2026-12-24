@@ -105,7 +105,7 @@ async function main(): Promise<void> {
     true,
   );
   const learn = readFileSync("lib/learn.ts", "utf8");
-  is("the drip schedule skips a course whose students it could not read this round, says so, and does not count it", /const read = await studentsOf\(course, 5000\);\n    if \(!read\) \{\n[^}]*console\.error\([^}]*\n      continue;\n    \}\n    counts\.courses \+= 1;/.test(learn), true);
+  is("the drip schedule skips a course whose students it could not read this round, says so, and does not count it", /const read = await studentsOf\(course, Number\.POSITIVE_INFINITY, false\);\n[^\n]*\n  if \(!read\) throw new UnknownReplyError\([^\n]*\n  counts\.courses \+= 1;/.test(learn), true);
 
   done();
 }

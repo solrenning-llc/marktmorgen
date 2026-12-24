@@ -1804,3 +1804,6 @@ def main():
 if __name__ == '__main__':
     from test_contract_command_measurement import check_contract_profiles
     check_contract_profiles(main)
+    # CI runs this file; the script that lets a closing store's domain go is run with it.
+    from test_closing_domain_redis import main as closing_domain_checks
+    closing_domain_checks()

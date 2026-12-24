@@ -22,7 +22,8 @@
 import { readFileSync } from "node:fs";
 import { eraseClosed, markDue, WALK_GAP_MS, WALK_KEY } from "@/lib/closed-store-data";
 import { ERASING_KEY } from "@/lib/store";
-import { claimHandle, ensureStatsId, ensureStoreId, storeForEmail, storeRef } from "@/lib/store";
+import { claimHandle, ensureStatsId, ensureStoreId, setDomain, storeForEmail, storeRef } from "@/lib/store";
+import { domainKey } from "@/lib/domains";
 import { putMember } from "@/lib/team";
 import { claimsKey, hostId } from "@/lib/host-claims";
 import { hostCalendarKeys } from "@/lib/host-calendar";
@@ -82,8 +83,10 @@ async function seed(): Promise<void> {
   if (!(await makeKey(store.sid, "Synthetic key")).ok) throw new Error("Synthetic API key setup failed");
   const answers = readAnswers({ goalCents: 0, skills: "baking", subject: "bread", minutes: 15, audience: "none", timeZone: "UTC" }, store.currency);
   if (!answers.ok || !(await startPath(store, answers.answers)).ok) throw new Error("Synthetic Path setup failed");
+  await setDomain(owner, { name: "fence.example.com", addedAt: "2026-10-30T12:00:00.000Z", liveAt: "" });
   const later = Date.now() + 7 * 86_400_000;
   await original([
+    ["SET", domainKey("fence.example.com"), store.handle],
     // A host's claims on this store's calls, and a host's own calendar (as tests/closing-journey.ts writes them).
     ["HSET", claimsKey(hostId(owner)), "kfenceowner01", `1|2|${later}|${store.sid}:slot`],
     ["HSET", claimsKey(hostId(member)), "kfencehelp001", `1|2|${later}|${store.sid}:slot`],
@@ -166,8 +169,9 @@ async function main() {
     phones: reaches(`nl:phone:cfg:${store.statsId}`),
     path: reaches(`nl:path:${store.sid}`),
     calendar: reaches(hostCalendarKeys(hostId(owner))[0]),
+    domain: reaches(domainKey("fence.example.com")),
     record: reaches("nl:store:owner:"),
-  }, { claims: true, team: true, apiKeys: true, webhooks: true, emailPlatform: true, phones: true, path: true, calendar: true, record: true });
+  }, { claims: true, team: true, apiKeys: true, webhooks: true, emailPlatform: true, phones: true, path: true, calendar: true, domain: true, record: true });
 
   for (let n = 0; n < census.length; n += 1) {
     part(`The lock runs out just before step ${n} (${census[n]}), and the plan tries to start again`);

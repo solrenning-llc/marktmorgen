@@ -138,12 +138,12 @@ async function main(): Promise<void> {
   const givesBack = (list: (string | number)[][]) => list.some((command) => command[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:storage-give-back:"));
   const records = () => redis.keys().filter((name) => name.startsWith("nl:vault:up:")).length;
   // With the record of each upload there; with none of them, when each session is asked of the store's list; and with no
-  // door to any, as a close or an abort stopped at the vault leaves them, when each record is asked for by its path (#5957).
-  for (const what of ["each record there", "each record gone", "each door gone"]) {
+  // door to any, as a close or an abort stopped at the vault, or after it, leaves them (#5957).
+  for (const what of ["each record there", "each record gone", "each door gone", "each door and record gone"]) {
     if (what !== "each record there") {
       for (let i = 0; i < MAX_SUBMISSIONS_PER_PERSON; i += 1) await open(i);
-      if (what === "each door gone") for (const name of redis.keys()) if (name.startsWith("nl:sub:door:")) redis.run(["DEL", name]);
-      if (what === "each record gone") for (const name of redis.keys()) if (name.startsWith("nl:vault:up:") && String(redis.run(["GET", name])).includes("/sub_")) redis.run(["DEL", name]);
+      if (what.startsWith("each door")) for (const name of redis.keys()) if (name.startsWith("nl:sub:door:")) redis.run(["DEL", name]);
+      if (what.endsWith("record gone")) for (const name of redis.keys()) if (name.startsWith("nl:vault:up:") && String(redis.run(["GET", name])).includes("/sub_")) redis.run(["DEL", name]);
     }
     let sent = 0, inside = 0, given = 0, moved = 0, retry = 0;
     asked = 0;
@@ -290,6 +290,29 @@ async function main(): Promise<void> {
   is("while R2 does not cancel it, the erasure is not finished", [await outcome(), records(), (await theirs()).length, over.has(doorless.uploadId)], [GIVEN_UP, kept + 1, 1, false]);
   refuses = 0;
   is("once it does, the upload is given up, its record deleted and its bytes given back", [await outcome(), records(), await theirs(), over.has(doorless.uploadId)], ["done", kept, [], true]);
+  // Stopped a little later: the vault did it, and what the upload reserved was not given back.
+  for (const [what, left] of [["a file joined, and no submission written of it", true], ["given up, or refused for its size", false]] as const) {
+    await open(0);
+    const { record, pathname, uploadId } = theOpen();
+    await send([["DEL", record, ...door()]]);
+    over.add(uploadId);
+    if (left) stored.set(pathname, bytes);
+    is(`control: ${what}: its bytes are held`, await theirs(), [pathname]);
+    refuses = asked + 2;
+    is("while R2 does not say that the file is gone, the erasure is not finished", [await outcome(), await theirs()], [GIVEN_UP, [pathname]]);
+    refuses = 0;
+    is("once it does, its bytes are given back", [await outcome(), await theirs(), stored.has(pathname)], ["done", [], false]);
+  }
+  await open(0);
+  const unsure = theOpen();
+  await send([["DEL", ...door()]]);
+  for (const odd of [null, "1", 2]) {
+    redis.pipeline = (async (list: (string | number)[][]) => (list[0][0] === "EXISTS" && String(list[0][1]).startsWith("nl:sub:rec:") ? [odd] : send(list))) as typeof redis.pipeline;
+    const said = await outcome();
+    redis.pipeline = send;
+    is(`whether it was kept answered ${JSON.stringify(odd)}: not finished, and nothing asked of R2`, [said !== "done", over.has(unsure.uploadId)], [true, false]);
+  }
+  is("(control) answered, it finishes", [await outcome(), await theirs()], ["done", []]);
   const READ: Record<string, (name: string) => (string | number)[]> = {
     string: (name) => ["GET", name], hash: (name) => ["HGETALL", name], zset: (name) => ["ZRANGE", name, 0, -1], set: (name) => ["SMEMBERS", name],
   };

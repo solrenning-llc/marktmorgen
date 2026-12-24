@@ -5,6 +5,7 @@
  * can give). Unknown must never be "nothing to do": the plan must stay pending so a later run gives it its end.
  */
 import { rememberPlan, settlePlans } from "@/lib/plans";
+import { soldEndOf } from "@/lib/fixed-end-rules";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -76,6 +77,12 @@ async function main(): Promise<void> {
   is("and the run reads it as done (Stripe answered with that end)", second.done, 1);
   const [after, afterLine] = await redis.pipeline([["SMEMBERS", "nl:plans:pending"], ["ZRANGE", "nl:plans:retry", 0, -1]]);
   is("the plan leaves the pending set and the line of plans tried again", [(after as string[]).length, (afterLine as string[]).length], [0, 0]);
+
+  part("The studio's own reading of a fixed end: a trial's end that is there and does not read is not \"no trial\"");
+  const fixed = (trial: unknown) => soldEndOf({ metadata: { ends_after: "3", ends_interval: "month" }, billing_cycle_anchor: anchor, trial_end: trial } as Parameters<typeof soldEndOf>[0]);
+  for (const odd of ["1790000000", Number.NaN, -1, {}, false]) is(`${JSON.stringify(odd)} (${typeof odd}): the end is not known`, fixed(odd), 0);
+  is("null, or none said: counted from the anchor", [fixed(null) > anchor, fixed(undefined) === fixed(null)], [true, true]);
+  is("a date: counted from the later one", fixed(anchor + 7 * 86_400) > fixed(null), true);
   Date.now = realNow;
   done();
 }

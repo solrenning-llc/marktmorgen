@@ -19,8 +19,8 @@
  * refuses the call, Stripe down) leaves the line of new plans for a line of
  * its own, ordered by when it is next due, so it is tried again in turn and
  * never stands in front of a plan opened after it. Only the creator's own
- * account refusing us (isAccountRefusal, or a reply that is not its own)
- * counts toward PLAN_GIVE_UP_DAYS: a failure that is not the plan's (Stripe
+ * account refusing us (isAccountRefusal, or a reply that is not its own or
+ * whose dates do not read) counts toward PLAN_GIVE_UP_DAYS: a failure that is not the plan's (Stripe
  * down or busy, our own key refused or missing, a request cut off) starts the
  * count again, so a long outage on our side never slows or flags a plan. A
  * refused plan waits longer each time, and after PLAN_GIVE_UP_DAYS it is never

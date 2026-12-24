@@ -315,6 +315,7 @@ async function main(): Promise<void> {
   // The reviews of #3367 at 9489992283 (Claude 6 A1, Claude 3 LOW 4, rule 27; Claude 6 LEVE 2).
   is("it names the purchase: the checkout that started the plan, so the creator finds the right subscription", (told?.text ?? "").includes("cs_test_dead00000001"), true);
   is("and says, as the code does, that the plan is ended and a payment after its end refunded from the creator's balance", [/end the subscription/i.test(told?.text ?? ""), /from your Stripe balance/i.test(told?.text ?? "")], [true, true]);
+  is("and gives both reasons it can have, a refusal or an answer that does not read", /refused our access or not answered us clearly/.test(told?.text ?? ""), true);
   is("never \"You do not need to do anything else\"", /anything else/i.test(told?.text ?? ""), false);
   is("sent under an idempotency key of its own plan", typeof told?.key === "string" && /plan-stuck/.test(told?.key ?? ""), true);
   is("and nothing about the buyer: no address in it at all", /@/.test(told?.text ?? ""), false);

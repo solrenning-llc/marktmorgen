@@ -4,7 +4,8 @@
  *
  * The daily plans job (lib/plans.ts, settlePlans) gives every payment plan
  * its end at Stripe, on the creator's own account. When that account refuses
- * us for PLAN_GIVE_UP_DAYS (access revoked, the account closed), the job keeps
+ * us for PLAN_GIVE_UP_DAYS (access revoked, the account closed), or answers with
+ * something that does not read (another object, a plan's dates missing), the job keeps
  * trying once a week, and the creator is told once by this email: what could
  * not be done, what it means for the buyer, what they can do in their own
  * Stripe dashboard, and what the job does by itself. It promises only what
@@ -48,7 +49,7 @@ export function stuckPlanWords(storeName: string, product: string | null, accoun
     text: [
       `A buyer is paying for ${what} on a payment plan. When a plan starts, we tell Stripe when it ends, so the buyer is never charged after their last payment.`,
       "",
-      `For ${days} days, the Stripe account ${account} has refused our access, so we could not tell Stripe when this plan ends. Until we can, Stripe may keep charging the buyer after their last payment.`,
+      `For ${days} days, the Stripe account ${account} has refused our access or not answered us clearly, so we could not tell Stripe when this plan ends. Until we can, Stripe may keep charging the buyer after their last payment.`,
       "",
       `The plan started with this checkout: ${session}`,
       "",
@@ -56,7 +57,7 @@ export function stuckPlanWords(storeName: string, product: string | null, accoun
       `- In your Stripe dashboard for the account ${account}, search for the checkout above, open the subscription it started and set it to cancel after the buyer's last payment. Then Stripe never charges past it.`,
       "",
       "What we do by ourselves:",
-      "- We try again once a week. As soon as Stripe answers us for this account, we save the plan's end. If that end has already passed, we end the subscription at once and refund in full, from your Stripe balance, every payment Stripe took after it.",
+      "- We try again once a week. As soon as Stripe gives us a clear answer for this account, we save the plan's end. If that end has already passed, we end the subscription at once and refund in full, from your Stripe balance, every payment Stripe took after it.",
       "",
       "We send this email once for this plan.",
     ].join("\n"),

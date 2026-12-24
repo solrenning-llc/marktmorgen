@@ -1,0 +1,141 @@
+/**
+ * What a store left under an address it lets go of (lib/store.ts, releaseHandle; lib/store-exact.ts, storeForWork). The
+ * jobs and the private podcasts find their store by the address it had when a call was booked, an offer taken or a
+ * feed given. Letting that address go ended all of it at once, with nothing said: a buyer's private feed answered 410
+ * for good, and a booked call's reminder was never sent. The name now holds the id of the store that let it go, for
+ * that store's own work alone, and visitors still find nobody there.
+ *
+ * Synthetic only: Redis is the in-memory stand-in.
+ */
+import { readFileSync } from "node:fs";
+import { GET as feed } from "@/app/api/store/podcast/feed/[token]/route";
+import { GET as play } from "@/app/api/store/podcast/play/[token]/[episode]/route";
+import { storeForReminders } from "@/lib/call-reminders";
+import { exitAnswerForValue } from "@/lib/exit-redirect-rules";
+import { grantImported } from "@/lib/imported-purchases";
+import { editPodcast, newPodcastId, savePodcast } from "@/lib/podcast";
+import { type Podcast } from "@/lib/podcast-rules";
+import { feedToken } from "@/lib/podcast-access";
+import { UnknownReplyError } from "@/lib/redis-reply";
+import {
+  addProduct, claimHandle, ensureStatsId, ensureStoreId, handleForPage, handleLeadsToStore, handleLookup, releaseHandle, releasedStoreId, renameHandle, setPastBuyers, setPodcastEpisodes, setProductPodcast,
+  setStripeAccount, setSubscription, storeFolder, storeForEmail, storeForHandle, storeForHandleExact,
+} from "@/lib/store";
+import { storeForHandleExactly, storeForScheduledWork, storeForWork, storeForWorkExactly } from "@/lib/store-exact";
+import { paidPeriod } from "./billing-period-fixture";
+import { store as redis } from "./redis-stub";
+import { done, is, part } from "./check";
+
+process.env.STRIPE_SECRET_KEY = "sk_test_podcast_only_a_stand_in";
+globalThis.fetch = (async () => new Response(JSON.stringify({ object: "list", data: [], has_more: false }))) as typeof fetch;
+process.env.NIMBUS_DATA_KEY ??= "tests-only-not-a-real-deployment-secret";
+const OWNER = "left@example.com";
+const BUYER = "listener@example.com";
+const KEY = "nl:store:handle:firstname";
+const store = async () => (await storeForEmail(OWNER))!;
+const who = (found: Awaited<ReturnType<typeof storeForWorkExactly>> | null) => (found === null || typeof found === "string" ? found : found.handle);
+const real = redis.pipeline.bind(redis);
+/** The next GET of `key` answers `reply`. */
+const bend = (key: string, reply: unknown[]) => {
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands.length === 1 && commands[0][0] === "GET" && commands[0][1] === key) {
+      redis.pipeline = real;
+      return reply;
+    }
+    return real(commands);
+  }) as typeof redis.pipeline;
+};
+const thrown = (work: Promise<unknown>) => work.then(() => "answered", (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : String(error)));
+
+async function main(): Promise<void> {
+  const setUp = async () => {
+    redis.clear();
+    await claimHandle(OWNER, "firstname", "My Store", "");
+    await ensureStatsId(OWNER);
+    await ensureStoreId(OWNER);
+    await setStripeAccount(OWNER, "acct_1Leftxxxxxxxxx", true);
+    await setSubscription(OWNER, { customerId: "cus_left", subscriptionId: "sub_left", active: true, tier: "pro", period: paidPeriod() });
+  };
+  const move = async () => [(await renameHandle(OWNER, "secondname")).ok, (await releaseHandle(OWNER, "firstname")).ok];
+
+  part("The store's own work goes on under the address it let go of");
+  await setUp();
+  is("renamed, and the old address let go", await move(), [true, true]);
+  is("a job finds the store, by every reader it uses", [who(await storeForWork("firstname")), who(await storeForWorkExactly("firstname")), who(await storeForScheduledWork("firstname")), who(await storeForReminders("firstname"))], Array(4).fill("secondname"));
+  is("and by its address of now", who(await storeForWork("secondname")), "secondname");
+  is("a visitor finds nobody", [await storeForHandle("firstname"), await storeForHandleExact("firstname"), await storeForHandleExactly("firstname"), (await handleForPage("firstname")).store], [null, null, "none", null]);
+  const held = redis.run(["GET", KEY]);
+  is("the name leads to no store, and shows no notice of a closed one", [handleLeadsToStore(held), exitAnswerForValue((await handleLookup("firstname")).released, Date.now()).kind], [false, "none"]);
+  is("nobody else can take it meanwhile", (await claimHandle("other@example.com", "firstname", "Other", "")).ok, false);
+  is("it is held back for thirty days", Math.round(Number(redis.run(["TTL", KEY])) / 86_400), 30);
+
+  part("Only as long as it is that store's to answer for");
+  const sid = (await store()).sid;
+  is("the id is read only as it is written", [held, "released:2026-12-24T12:00:00.000Z", `released: store:${sid}`, `released:x store:${sid}0`, `x store:${sid}`, OWNER, null, 7].map(releasedStoreId), [sid, null, null, null, null, null, null, null]);
+  redis.run(["DEL", KEY]);
+  is("a name no longer held back leads nowhere", [await storeForWork("firstname"), await storeForWorkExactly("firstname")], [null, "none"]);
+  redis.run(["SET", KEY, `released:2026-12-24T12:00:00.000Z store:${"0".repeat(32)}`]);
+  is("a store that is gone is gone", [await storeForWork("firstname"), await storeForWorkExactly("firstname"), await storeForScheduledWork("firstname")], [null, "none", null]);
+  await claimHandle("other@example.com", "othername", "Other", "");
+  redis.run(["SET", KEY, "other@example.com"]);
+  is("a name that somebody else has now is theirs", who(await storeForWork("firstname")), "othername");
+
+  part("What does not read is not known, never gone");
+  await setUp();
+  await move();
+  bend(KEY, []);
+  is("the name: thrown for a scheduled send", await thrown(storeForScheduledWork("firstname")), "unknown");
+  bend(`nl:store:id:${(await store()).sid}`, [7]);
+  is("the id behind it: thrown for a reminder", await thrown(storeForReminders("firstname")), "unknown");
+  bend(KEY, [7]);
+  is("a job that asks for a store or nothing gets nothing", await storeForWork("firstname"), null);
+
+  part("A buyer's private podcast");
+  await setUp();
+  const made = await addProduct(OWNER, "Members' episodes", "", "9");
+  const product = made.ok ? made.product.id : "";
+  const id = newPodcastId();
+  await setProductPodcast(OWNER, product, { id, episodes: 0 });
+  const added = editPodcast({ id, episodes: [] } as Podcast, { op: "add", pathname: `stores/${storeFolder(OWNER)}/${product}/one.mp3`, bytes: 10, contentType: "audio/mpeg", title: "Episode one", notes: "", at: 1 });
+  if (!added.ok) throw new Error("no episode");
+  await savePodcast(added.podcast);
+  await setPodcastEpisodes(OWNER, product, 1);
+  await grantImported((await store()).statsId!, "gift:gft_left", [{ email: BUYER, productId: product, items: null }]);
+  await setPastBuyers(OWNER);
+  const token = (await feedToken(await store(), product, BUYER))!;
+  const grantKey = redis.keys().find((key) => key.startsWith("nl:pod:t:"))!;
+  const grant = () => JSON.parse(String(redis.run(["GET", grantKey]))) as { h: string };
+  const ask = async () => {
+    const answer = await feed(new Request(`https://marktmorgen.com/api/store/podcast/feed/${token}.xml`) as never, { params: Promise.resolve({ token: `${token}.xml` }) });
+    return [answer.status, (await answer.text()).includes("Episode one")];
+  };
+  is("opens", await ask(), [200, true]);
+  is("kept under the store's address", grant().h, "firstname");
+  is("the store moves, and lets the old address go", await move(), [true, true]);
+  const episode = await play(new Request("https://marktmorgen.com/play") as never, { params: Promise.resolve({ token, episode: `${added.podcast.episodes[0].id}.mp3` }) });
+  is("an episode is not refused", [403, 404, 410].includes(episode.status), false);
+  is("the feed still opens, at the very same link", await ask(), [200, true]);
+  is("and is kept under the address of now", grant().h, "secondname");
+  redis.run(["DEL", KEY]);
+  is("so it opens when the old name is free again", await ask(), [200, true]);
+
+  part("A feed's grant deleted while it is read is not written again");
+  redis.run(["SET", grantKey, JSON.stringify({ ...grant(), h: "firstname" })]);
+  redis.run(["SET", KEY, `released:2026-12-24T12:00:00.000Z store:${(await store()).sid}`]);
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands.some((c) => c[0] === "EVAL" && c.some((x) => String(x).includes("secondname")))) redis.run(["DEL", grantKey]);
+    return real(commands);
+  }) as typeof redis.pipeline;
+  await ask();
+  redis.pipeline = real;
+  is("it stays deleted", redis.run(["EXISTS", grantKey]), 0);
+
+  part("The mail job finds every store this way");
+  is("no reader of visitors' addresses in it", /storeForHandle/.test(readFileSync("app/api/cron/mail/route.ts", "utf8")), false);
+  done();
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

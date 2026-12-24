@@ -17,7 +17,7 @@
  *
  * A request that fails throws, as before; its caller says the page could not be read just now.
  */
-import { type Store, STORE_ID_PATTERN, handleLeadsToStore, handleProblem, ownerKey, storeForEmail, storeHandleKey } from "@/lib/store";
+import { type Store, STORE_ID_PATTERN, handleLeadsToStore, releasedStoreId, handleProblem, ownerKey, storeForEmail, storeHandleKey } from "@/lib/store";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 
@@ -41,6 +41,27 @@ export async function storeForHandleExactly(handle: string): Promise<ExactStore>
   // A name that was let go is held, not owned: it leads nowhere on purpose.
   if (ref === null || !handleLeadsToStore(ref)) return "none";
   return (await storeForEmail(ref)) ?? "unknown";
+}
+
+/**
+ * The same, for what a store itself left under an address: a call's reminder in line, an offer being watched, a private
+ * podcast's feed. A creator who renames the store and lets the old address go does not end any of it, so an address let
+ * go leads here to the store that let it go, by the id its key holds (releaseHandle), for as long as the name is held
+ * back (RELEASE_QUARANTINE_DAYS). Never for a visitor's page: those read storeForHandle, and the name leads nowhere.
+ */
+export async function storeForWorkExactly(handle: string): Promise<ExactStore> {
+  if (handleProblem(handle) || !isRedisConfigured()) return "none";
+  const ref = await getExactly(storeHandleKey(handle));
+  if (ref === undefined) return "unknown";
+  if (ref !== null && handleLeadsToStore(ref)) return (await storeForEmail(ref)) ?? "unknown";
+  const sid = releasedStoreId(ref);
+  return sid === null ? "none" : storeForIdExactly(sid);
+}
+
+/** The same, with null for a store that is gone and for one that could not be read, as storeForHandle answers. */
+export async function storeForWork(handle: string): Promise<Store | null> {
+  const found = await storeForWorkExactly(handle);
+  return typeof found === "string" ? null : found;
 }
 
 /** The store with this id, read exactly. */
@@ -70,10 +91,10 @@ export async function storeForRefExactly(ref: string): Promise<ExactStore> {
  * The store behind a public address for a scheduled job's work (app/api/cron/mail): null only when it is confirmed
  * gone; a reply out of shape throws, so a scheduled email, a sequence step or a product update whose store could not
  * be read just now stays in line for a later run, and is never ended as "the store is not here anymore" (rule 24).
- * The same two reads as storeForHandle.
+ * The same two reads as storeForHandle, and two more for an address its store let go of (storeForWorkExactly).
  */
 export async function storeForScheduledWork(handle: string): Promise<Store | null> {
-  const found = await storeForHandleExactly(handle);
+  const found = await storeForWorkExactly(handle);
   if (found === "unknown") throw new UnknownReplyError("a scheduled send's store");
   return found === "none" ? null : found;
 }

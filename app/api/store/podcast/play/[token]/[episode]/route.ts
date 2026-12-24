@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { storeForHandle } from "@/lib/store";
+import { storeForWork } from "@/lib/store-exact";
 import { readListing } from "@/lib/catalog";
 import { readPodcast } from "@/lib/podcast";
 import { feedAllowed, mayListen, readFeedToken } from "@/lib/podcast-access";
@@ -21,7 +21,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
   // A count that could not be read is never "too many requests" (rule 24): a podcast app tries again.
   if (room === "unknown") return limitUnknownResponse();
   if (!room) return new Response("Too many requests.", { status: 429, headers: { "Retry-After": "600" } });
-  const store = await storeForHandle(grant.h);
+  const store = await storeForWork(grant.h);
   const product = store && store.statsId === grant.s ? await readListing(store, grant.p) : null;
   if (!store || !product?.podcast || !(await mayListen(store, product.id, grant.e))) return new Response("Not available.", { status: 403 });
   // One of the store's public requests on the buyers' side (lib/buyer-actions.ts).

@@ -24,7 +24,7 @@ import { placeLine } from "@/lib/call-place";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { type SendOutcome, isSenderConfigured, sendEmailOutcome } from "@/lib/email";
 import type { Listing, Store } from "@/lib/store";
-import { storeForHandleExactly } from "@/lib/store-exact";
+import { storeForWorkExactly } from "@/lib/store-exact";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { listingFinder } from "@/lib/catalog";
 import { readableTime, seatsAt, zoneName, isTimeZone } from "@/lib/call-setup";
@@ -242,7 +242,7 @@ async function remindCreator(store: Store, product: Listing, paid: PaidCall[], c
  * that cannot be read, throws instead, so they are kept for the next run.
  */
 export async function storeForReminders(handle: string): Promise<Store | null> {
-  const found = await storeForHandleExactly(handle);
+  const found = await storeForWorkExactly(handle);
   if (found === "unknown") throw new UnknownReplyError("the store for call reminders");
   return found === "none" ? null : found;
 }

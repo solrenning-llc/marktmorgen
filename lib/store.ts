@@ -976,6 +976,17 @@ const handleKey = (handle: string) => `nl:store:handle:${handle}`;
 export const storeHandleKey = handleKey;
 export const handleLeadsToStore = (raw: unknown): boolean => typeof raw === "string" && raw !== "" && !raw.startsWith(RELEASED_PREFIX);
 
+/**
+ * What an address its own store let go of is held with (releaseHandle): the time, as a closed store's, and the store's
+ * id. It leads no visitor anywhere, as before; the id is for the store's own work under that name alone (lib/store-exact.ts,
+ * storeForWorkExactly), while the name is held back and nobody else can have it.
+ */
+const RELEASED_STORE = /^released:[^ ]+ store:([0-9a-f]{32})$/;
+const releasedBy = (sid: string, at = new Date()): string => `${RELEASED_PREFIX}${at.toISOString()}${STORE_ID_PATTERN.test(sid) ? ` store:${sid}` : ""}`;
+
+/** The id of the store that let an address go, from what its key holds; null for anything else. */
+export const releasedStoreId = (raw: unknown): string | null => (typeof raw === "string" ? RELEASED_STORE.exec(raw)?.[1] ?? null : null);
+
 /** The ids of an account's other stores. Deliberately not under nl:store:owner:. */
 const accountKey = async (email: string) =>
   `nl:account:stores:${(await sha256Hex(`nimbus-account-stores:${email.toLowerCase()}`)).slice(0, 40)}`;
@@ -3286,7 +3297,7 @@ export async function releaseHandle(
       [
         "SET",
         handleKey(handle),
-        `${RELEASED_PREFIX}${new Date().toISOString()}`,
+        releasedBy(store.sid),
         "EX",
         RELEASE_QUARANTINE_DAYS * 24 * 60 * 60,
       ],

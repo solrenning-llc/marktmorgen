@@ -41,7 +41,8 @@ import { sendEmail } from "@/lib/email";
 import { essentialLimitState, withinLimit } from "@/lib/request-guard";
 import { FEED_TOKEN } from "@/lib/podcast-rules";
 import { coursesWords } from "@/lib/buyer-words/courses";
-import { type Listing, MAX_STORE_BYTES, type Store, storeForHandle } from "@/lib/store";
+import { type Listing, MAX_STORE_BYTES, type Store } from "@/lib/store";
+import { storeForWork } from "@/lib/store-exact";
 
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 const addressKey = (email: string) => sha(`nimbus-podcast:${normaliseEmail(email)}`).slice(0, 32);
@@ -114,6 +115,21 @@ async function withGrant(store: Store, token: string, grant: FeedGrant): Promise
   // null: another call wrote it first; hand it out only if it is this address's grant.
   const again = await grantOf(token);
   return again && sameGrant(again, grant) ? token : null;
+}
+
+/**
+ * Puts a feed's grant under the store's present address when the app next asks for it. The feed's own link names no
+ * address and is kept in the listener's app for good, but an address that the store let go of leads to it only while
+ * the name is held back (storeForWork). Written only over a grant still there, so a person's deletion is never undone.
+ * Never throws: the feed answers as before, and the next reading tries again.
+ */
+export async function keepFeedAddress(store: Store, token: string, grant: FeedGrant): Promise<void> {
+  if (grant.h === store.handle) return;
+  try {
+    await orderWrite(store, [["SET", tokenKey(token), JSON.stringify({ ...grant, h: store.handle }), "XX"]]);
+  } catch (error) {
+    console.error("keeping a private feed's address failed", error);
+  }
 }
 
 /** A grant's stored text: null where none, undefined where the reply is unknown. */
@@ -411,7 +427,7 @@ async function ownerOf(sid: string, index: string): Promise<DataOwner> {
   if (token !== null && typeof token !== "string") throw new UnknownReplyError("an old private feed's index");
   const grant = token === null ? null : await readFeedToken(token);
   if (grant && grant.s === sid) {
-    const store = await storeForHandle(grant.h);
+    const store = await storeForWork(grant.h);
     if (store && store.statsId === sid) return store;
   }
   return { statsId: sid };
@@ -436,8 +452,8 @@ export const NOTE_PAGE_KEYS = 1_000;
 export const NOTE_PAGES_PER_RUN = 200;
 /** Stores whose products one run notes at the most: each is a read of its index, its grant and its record, and a script. */
 export const NOTE_STORE_READS = 50;
-/** Commands each of those stores costs: the index's GET, the grant's GET, the handle's GET, the record's GET, the script. */
-export const NOTE_STORE_COMMANDS = 5;
+/** Commands each of those stores costs at the most: the GETs of the index, the grant, the handle, the id behind one let go, and the record; the script. */
+export const NOTE_STORE_COMMANDS = 6;
 /**
  * Commands one run sends at the most: its start's HSETNX and where the walk is (HMGET); per page its SCAN, its cursor's
  * HSET and one SMISMEMBER per store on it, taken at one a name; and NOTE_STORE_READS stores. Priced in

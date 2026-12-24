@@ -11,8 +11,7 @@ import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { isSenderConfigured, sendQueuedShipmentMail } from "@/lib/email";
 import { runShipmentMail } from "@/lib/shipment-mail-outbox";
 import { runOrderConfirmationMail } from "@/lib/order-confirmation-outbox";
-import { storeForHandle } from "@/lib/store";
-import { storeForScheduledWork } from "@/lib/store-exact";
+import { storeForScheduledWork, storeForWork } from "@/lib/store-exact";
 import { advanceAll } from "@/lib/broadcasts";
 import { advanceAnnouncements } from "@/lib/community-mail";
 import { advanceUpdates } from "@/lib/product-updates";
@@ -154,7 +153,7 @@ async function run(request: NextRequest, started: number): Promise<Response> {
     // The reminders buyers asked for themselves on the way back from a
     // checkout (lib/checkout-ask.ts): due an hour after they asked, and few.
     try {
-      await sendAsked(storeForHandle, started + 20_000);
+      await sendAsked(storeForWork, started + 20_000);
     } catch (error) {
       failedPasses.push("sendAsked");
       console.error("sending asked-for checkout reminders failed", error);
@@ -162,14 +161,14 @@ async function run(request: NextRequest, started: number): Promise<Response> {
     // The Store assistant's reminders, asked for with its box at checkout
     // (lib/assistant-reminder.ts): due an hour after the checkout closed.
     try {
-      await sendAssistReminders(storeForHandle, started + 22_000);
+      await sendAssistReminders(storeForWork, started + 22_000);
     } catch (error) {
       failedPasses.push("sendAssistReminders");
       console.error("sending the Store assistant's checkout reminders failed", error);
     }
     let offers = null;
     try {
-      offers = await settlePendingOffers(storeForHandle, Math.max(Date.now(), started + 12_000) + 4_000);
+      offers = await settlePendingOffers(storeForWork, Math.max(Date.now(), started + 12_000) + 4_000);
     } catch (error) {
       failedPasses.push("settlePendingOffers");
       console.error("settling waiting offers failed", error);
@@ -177,7 +176,7 @@ async function run(request: NextRequest, started: number): Promise<Response> {
     if (!isSenderConfigured()) {
       let events = null;
       try {
-        events = await runEventQueue(storeForHandle, started + 43_000, { mail: false });
+        events = await runEventQueue(storeForWork, started + 43_000, { mail: false });
       } catch (error) {
         failedPasses.push("runEventQueue");
         console.error("live event notifications failed", error);
@@ -208,7 +207,7 @@ async function run(request: NextRequest, started: number): Promise<Response> {
     }
     let announcements: number | null = 0;
     try {
-      announcements = await advanceAnnouncements(storeForHandle, deadline);
+      announcements = await advanceAnnouncements(storeForWork, deadline);
     } catch (error) {
       failedPasses.push("advanceAnnouncements");
       announcements = null;
@@ -227,7 +226,7 @@ async function run(request: NextRequest, started: number): Promise<Response> {
     // (lib/waitlist.ts), in the same slot as the creators' other emails.
     let launches: number | null = 0;
     try {
-      launches = await runLaunches(storeForHandle, readListing, deadline);
+      launches = await runLaunches(storeForWork, readListing, deadline);
     } catch (error) {
       failedPasses.push("runLaunches");
       launches = null;
@@ -236,7 +235,7 @@ async function run(request: NextRequest, started: number): Promise<Response> {
     // Pre-orders of products put on sale, handed over and emailed (lib/preorders.ts).
     let preorders: number | null = 0;
     try {
-      preorders = await runPreorderReleases(storeForHandle, readListing, preorderDeps, deadline);
+      preorders = await runPreorderReleases(storeForWork, readListing, preorderDeps, deadline);
     } catch (error) {
       failedPasses.push("runPreorderReleases");
       preorders = null;
@@ -275,7 +274,7 @@ async function run(request: NextRequest, started: number): Promise<Response> {
     // start, so they have at least three seconds, and nothing past forty-three.
     let events = null;
     try {
-      events = await runEventQueue(storeForHandle, Math.min(started + 43_000, Math.max(started + 33_000, Date.now() + 3_000)), { mail: true });
+      events = await runEventQueue(storeForWork, Math.min(started + 43_000, Math.max(started + 33_000, Date.now() + 3_000)), { mail: true });
     } catch (error) {
       failedPasses.push("runEventQueue");
       console.error("live event reminders failed", error);
@@ -283,7 +282,7 @@ async function run(request: NextRequest, started: number): Promise<Response> {
     // Review requests are the least urgent email here: a day late is no harm.
     let reviews = null;
     try {
-      reviews = await sendReviewRequests(storeForHandle, started + 44_000);
+      reviews = await sendReviewRequests(storeForWork, started + 44_000);
     } catch (error) {
       failedPasses.push("sendReviewRequests");
       console.error("sending review requests failed", error);
@@ -337,7 +336,7 @@ async function runWebhooks(deadline: number, cutoff: number, failedPasses: strin
   // email platforms keep their turn, and every request to Google or Zoom is
   // given up by `cutoff`, however long a piece of it would take.
   try {
-    meetings = await withCutoff(cutoff, () => syncMeetings(storeForHandle, Math.min(deadline, Date.now() + 6_000), SITE_URL));
+    meetings = await withCutoff(cutoff, () => syncMeetings(storeForWork, Math.min(deadline, Date.now() + 6_000), SITE_URL));
   } catch (error) {
     failedPasses.push("syncMeetings");
     console.error("keeping meetings in step failed", error);

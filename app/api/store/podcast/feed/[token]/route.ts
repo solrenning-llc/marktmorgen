@@ -1,8 +1,8 @@
 import type { NextRequest } from "next/server";
-import { storeForHandle } from "@/lib/store";
+import { storeForWork } from "@/lib/store-exact";
 import { readListing } from "@/lib/catalog";
 import { readPodcast } from "@/lib/podcast";
-import { FEED_SHARED_SECONDS, feedReadAllowed, listenerOf, mayListen, readFeedToken } from "@/lib/podcast-access";
+import { FEED_SHARED_SECONDS, feedReadAllowed, keepFeedAddress, listenerOf, mayListen, readFeedToken } from "@/lib/podcast-access";
 import { normaliseEmail } from "@/lib/auth";
 import { isResting, recordListener } from "@/lib/traffic";
 import { feedXml } from "@/lib/podcast-rules";
@@ -39,7 +39,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
   if (!(await feedReadAllowed(token))) {
     return new Response("Too many requests.", { status: 429, headers: { "Retry-After": String(FEED_SHARED_SECONDS), "Cache-Control": "no-store" } });
   }
-  const store = await storeForHandle(grant.h);
+  const store = await storeForWork(grant.h);
   const product = store && store.statsId === grant.s ? await readListing(store, grant.p) : null;
   if (!store || !product?.podcast) return new Response("This podcast is no longer here.", { status: 410, headers: { "Cache-Control": "no-store" } });
   const allowed = await mayListen(store, product.id, grant.e);
@@ -54,6 +54,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
   // A subscriber whose app asked today is that day's visit to the store,
   // once (lib/traffic.ts). Never the creator's own feed.
   if (allowed && !own) await recordListener(store, listenerOf(token));
+  if (allowed) await keepFeedAddress(store, token, grant);
   const podcast = allowed ? await readPodcast(product.podcast.id) : null;
   const base = `${SITE_URL}/api/store/podcast/play/${token}`;
   const body = feedXml({

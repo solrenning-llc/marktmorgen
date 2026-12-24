@@ -25,7 +25,7 @@ export const sendQueuedShipmentMail = async () => true;
 export const withCutoff = async <T>(_cutoff: number, work: () => Promise<T>) => work();
 
 // Values passed through, never called by the stand-ins.
-export const storeForHandle = async () => null;
+export const storeForWork = async () => null;
 export const storeForScheduledWork = async () => null;
 export const storeForReminders = async () => null;
 export const readListing = async () => null;

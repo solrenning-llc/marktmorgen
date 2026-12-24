@@ -352,6 +352,7 @@ async function main(): Promise<void> {
     const html = two === "crashed" ? "" : two.html;
     is("the second order does not say it is being handed over", html.includes(HANDING_OVER), false);
     is("the second order shows the purchase and its link", html.includes("Glazing guide") && html.includes("Open what you bought"), true);
+    is("its button says the product to a screen reader", /Open what you bought\s*<span class="sr-only">: (?:<!-- -->)?Glazing guide<\/span>/.test(html), true);
     is("the second order sends the purchase event", two === "crashed" ? null : two.purchaseEvent, true);
     // Claude 5's LOW on #2911 @ f7a1d797: standing behind the product proves the payment and that the buyer holds it,
     // not that this order's own hand-over (its receipt among it) ran, so no receipt is promised for it.

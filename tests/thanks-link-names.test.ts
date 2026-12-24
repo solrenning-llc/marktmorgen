@@ -96,6 +96,7 @@ async function main(): Promise<void> {
       words.openTitle(TITLES[5]), words.openTitle(TITLES[6]), words.downloadTitle(TITLES[7]),
     ];
     is(`${language}: each link names its own product`, drawn.map((l, i) => l.name.startsWith(want[i] ?? "?")), want.map(() => true));
+    is(`${language}: a long name breaks onto another line, never past the card`, drawn.filter((l) => /class="btn /.test(l.tag)).map((l) => / btn-wrap[ "]/.test(l.tag)), want.map(() => true));
     is(`${language}: no two links share a name`, [new Set(drawn.map((l) => l.name)).size, new Set(drawn.map((l) => l.href)).size], [want.length, want.length]);
   }
 

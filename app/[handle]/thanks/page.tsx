@@ -1092,7 +1092,7 @@ export default async function ThanksPage({ params, searchParams }: Params) {
                     href={`/api/store/download?handle=${encodeURIComponent(
                       store.handle,
                     )}&session_id=${encodeURIComponent(sessionId ?? "")}`}
-                    className="btn st-btn btn-lg mt-7"
+                    className="btn st-btn btn-lg btn-wrap mt-7"
                   >
                     {o.downloadTitle(order.product.title)}
                   </a>
@@ -1174,7 +1174,7 @@ export default async function ThanksPage({ params, searchParams }: Params) {
                         href={added.link}
                         rel="noopener noreferrer nofollow"
                         target="_blank"
-                        className="btn st-btn mt-3"
+                        className="btn st-btn btn-wrap mt-3"
                       >
                         {o.openTitle(added.product.title)}
                       <NewTab language={store.language} /></a>
@@ -1185,7 +1185,7 @@ export default async function ThanksPage({ params, searchParams }: Params) {
                       href={`/api/store/download?handle=${encodeURIComponent(store.handle)}&session_id=${encodeURIComponent(
                         sessionId ?? "",
                       )}&item=${added.key}`}
-                      className="btn st-btn mt-3"
+                      className="btn st-btn btn-wrap mt-3"
                     >
                       {o.downloadTitle(added.product.title)}
                     </a>
@@ -1209,7 +1209,7 @@ export default async function ThanksPage({ params, searchParams }: Params) {
                     contents(added.items, added.reference, downloadAt({ item: "upsell", ...(added.slot ? { step: added.slot } : {}) }), t.insideIt)
                   ) : added.product.link ? (
                     <>
-                      <a href={added.product.link} rel="noopener noreferrer nofollow" target="_blank" className="btn st-btn mt-3">
+                      <a href={added.product.link} rel="noopener noreferrer nofollow" target="_blank" className="btn st-btn btn-wrap mt-3">
                         {o.openTitle(added.product.title)}
                       <NewTab language={store.language} /></a>
                       <p className="st-muted mt-3 break-all text-sm">{added.product.link}</p>
@@ -1219,7 +1219,7 @@ export default async function ThanksPage({ params, searchParams }: Params) {
                       href={`/api/store/download?handle=${encodeURIComponent(store.handle)}&session_id=${encodeURIComponent(
                         sessionId ?? "",
                       )}&item=upsell${added.slot ? `&step=${added.slot}` : ""}`}
-                      className="btn st-btn mt-3"
+                      className="btn st-btn btn-wrap mt-3"
                     >
                       {o.downloadTitle(added.product.title)}
                     </a>
@@ -1560,6 +1560,7 @@ async function PayPalThanks({ store, order }: { store: Store; order: string }) {
               {link ? (
                 <a href={link} className="btn st-btn btn-lg mt-7">
                   {product.course ? t.openCourse : t.openWhatYouBought}
+                  <span className="sr-only">: {product.title}</span>
                 </a>
               ) : (
                 <Link href={`/@${store.handle}/orders`} className="btn st-btn btn-lg mt-7">

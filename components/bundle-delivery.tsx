@@ -106,7 +106,7 @@ export function BundleDelivery({
               <Title className="font-semibold">{product.title}</Title>
               {line.course ? (
                 "href" in line.course ? (
-                  <a href={line.course.href} className="btn st-btn mt-3">
+                  <a href={line.course.href} className="btn st-btn btn-wrap mt-3">
                     {named(words.openTitle, words.openCourse)}
                   </a>
                 ) : (
@@ -121,13 +121,13 @@ export function BundleDelivery({
                 )
               ) : product.link ? (
                 <>
-                  <a href={product.link} rel="noopener noreferrer nofollow" target="_blank" className="btn st-btn mt-3">
+                  <a href={product.link} rel="noopener noreferrer nofollow" target="_blank" className="btn st-btn btn-wrap mt-3">
                     {named(words.openTitle, words.openIt)}
                   <NewTab /></a>
                   {kept ? <p className="st-muted mt-2 break-all text-xs">{kept}</p> : null}
                 </>
               ) : line.download ? (
-                <a href={line.download} className="btn st-btn mt-3">
+                <a href={line.download} className="btn st-btn btn-wrap mt-3">
                   {named(words.downloadTitle, words.downloadIt)}
                 </a>
               ) : (

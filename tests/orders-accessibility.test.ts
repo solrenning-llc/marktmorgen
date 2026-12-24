@@ -155,6 +155,9 @@ test("2.5.5: every link standing alone on the page is at least 44 px high, in ev
   }
   const reviews = lonelyLinks(states["a list of purchases"]).filter((l) => l.text.startsWith("Review "));
   assert.deepEqual(reviews.map((l) => l.text), ["Review Weeknight Dinners", "Review Meal Planner"], "each purchase's review link is checked");
+  // 1.4.10: a button with the product's name in it breaks onto another line, never past the card (#4593).
+  const named = [...states["a list of purchases"].matchAll(/class="(btn st-btn btn-block[^"]*)"/g)].map(([, classes]) => classes);
+  assert.deepEqual(named.map((classes) => /\bbtn-wrap\b/.test(classes)), [true, true]);
 });
 
 test("2.4.10: each purchase is a section heading under the page's h1, and each booked call and agreement waiting one under its own heading", async () => {
@@ -330,6 +333,7 @@ test("2.4.10: the Discord entry, each bundle on a purchase and each product of a
       createElement("div", null, createElement("h2", null, "Starter Bundle"), createElement("h3", null, words.whatIsInside),
         createElement(BundleDelivery, { storeName: "Access Studio", missing: 0, showHeading: false, titleAs: "h4", lines: inside.map((id, i) => ({ product: { id, title: ["Recipe Cards", "Shopping List"][i], link: null }, download: `/download/${id}`, course: null })) } as Parameters<typeof BundleDelivery>[0])),
     );
+    assert.equal(panel.match(/class="btn st-btn btn-wrap mt-3"/g)?.length, inside.length, "a long name breaks onto another line");
     const opened4 = headingsOf(panel);
     assert.deepEqual(opened4.slice(2), ["h4:Recipe Cards", "h4:Shopping List"], `each product of the open bundle is a heading under its name: ${opened4.join(" | ")}`);
     noSkip(opened4, "the open bundle");

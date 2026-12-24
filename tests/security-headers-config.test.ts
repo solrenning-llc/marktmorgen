@@ -5,7 +5,8 @@
  * - No `X-Powered-By: Next.js`: it names the framework to every scanner and
  *   helps no visitor. Next sends it unless poweredByHeader is false.
  * - Every page outside the pasted card keeps a Content-Security-Policy with
- *   frame-ancestors and X-Frame-Options; the API keeps its sandbox; HSTS,
+ *   frame-ancestors and X-Frame-Options; the API keeps its sandbox, but for the
+ *   one answer that is a page with a button (/api/store/weekly); HSTS,
  *   nosniff, Referrer-Policy and Permissions-Policy reach all of them.
  * - An address under /embed/ that is not the card (/embed/x, /embed/a/b/c)
  *   is left out of next.config's page rule, and proxy.ts gives a policy only
@@ -17,6 +18,8 @@
  *   rule, as Next matches header sources case-insensitively; the proxy
  *   sends it to the lowercase address.
  */
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import nextConfig from "../next.config";
 import { getPathMatch } from "next/dist/shared/lib/router/utils/path-match";
 import { dynamicPolicy, isDynamicPage, isEmbedPage, staticPolicy } from "@/lib/csp";
@@ -68,6 +71,18 @@ async function main(): Promise<void> {
     const res = await proxy(new NextRequest(`https://marktmorgen.com${path}`, { headers: { host: "marktmorgen.com" } }));
     is(`the proxy serves the card ${path} with its nonce policy`, [res.headers.get("location"), /frame-ancestors \*/.test(res.headers.get("content-security-policy") ?? "")], [null, true]);
   }
+
+  part("an API answer with a button on it: the browser sends the button's form");
+  // A sandboxed document sends no form and takes no style: the stop page's button did nothing.
+  const routes = readdirSync("app/api", { recursive: true, encoding: "utf8" }).filter((file) => /(^|\/)route\.tsx?$/.test(file));
+  const withForm = routes.filter((file) => /<form [^>]*method=/.test(readFileSync(join("app/api", file), "utf8"))).map((file) => `/api/${file.replace(/\/route\.tsx?$/, "")}`);
+  is("(control) the routes are read", [routes.length > 300, withForm.includes("/api/store/weekly")], [true, true]);
+  is(
+    "each may send its form to this site and style itself, and may do nothing else",
+    withForm.map((path) => [path, sent(path).get("content-security-policy"), sent(path).get("x-frame-options")]),
+    withForm.map((path) => [path, "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'", "DENY"]),
+  );
+  is("every other API answer stays sandboxed", routes.map((file) => `/api/${file.replace(/\/route\.tsx?$/, "")}`).filter((path) => !withForm.includes(path) && !/\bsandbox\b/.test(sent(path).get("content-security-policy") ?? "")), []);
 
   part("the card's address in another case");
   /*

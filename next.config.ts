@@ -224,6 +224,19 @@ const nextConfig: NextConfig = {
           { key: "X-Frame-Options", value: "DENY" },
         ],
       },
+      /*
+       * The one answer that is a page: where the stop link of the numbers
+       * emails leads. It holds a button, and under the rule above a browser
+       * refuses to send any form, so pressing "Stop these emails" did nothing.
+       * It may style itself and send its form to this site, and nothing else:
+       * no script, no picture, no frame.
+       */
+      {
+        source: "/api/store/weekly",
+        headers: [
+          { key: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" },
+        ],
+      },
     ];
   },
 

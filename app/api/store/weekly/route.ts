@@ -10,7 +10,7 @@ import { leaveWeeklyTeam, setWeeklyOff, weeklyMemberTokenOk, weeklyTokenOk } fro
  * the button: mail apps open links to check them, and a stop must be a press.
  */
 function page(title: string, body: string, status = 200): Response {
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${title}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;color:#1d1b29}button{font:inherit;padding:.6rem 1.1rem;border-radius:.6rem;border:0;background:#5b3fd6;color:#fff;cursor:pointer}</style></head><body>${body}</body></html>`;
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${title}</title><style>:root{color-scheme:light dark}body{font:1.125rem/1.6 system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;background:#fff;color:#1d1b29}button{font:inherit;min-height:44px;padding:.5rem 1.1rem;border-radius:.6rem;border:2px solid #1d1b29;background:#1d1b29;color:#fff;cursor:pointer}button:focus-visible{outline:3px solid #1d1b29;outline-offset:3px}@media (prefers-color-scheme:dark){body{background:#14121c;color:#f4f2fa}button{background:#f4f2fa;color:#14121c;border-color:#f4f2fa}button:focus-visible{outline-color:#f4f2fa}}</style></head><body><main>${body}</main></body></html>`;
   return new Response(html, { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
 }
 

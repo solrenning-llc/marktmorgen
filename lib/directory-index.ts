@@ -20,6 +20,7 @@
  *   nl:dir:saves    how many times a program was saved or a store taken out: rows built before the last are never shown
  */
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { costsPaused } from "@/lib/plan-standing";
 import type { Store } from "@/lib/store";
 
 const LISTED = "nl:dir:listed";
@@ -64,6 +65,22 @@ export function wouldList(store: Store): boolean {
 export async function rememberListing(store: Store): Promise<void> {
   if (!store.sid || !isRedisConfigured()) return;
   await redisPipeline([[wouldList(store) ? "SADD" : "SREM", LISTED, store.sid], ["INCR", DIRECTORY_SAVES], ["DEL", DIRECTORY_CACHE]]);
+}
+
+/** What the store's record says of whether its program can be on the page: the consent, and the till open (canSell). */
+function onThePage(store: Store): boolean {
+  return wouldList(store) && Boolean(store.stripeAccountId) && store.stripeChargesEnabled && store.subscriptionActive && !costsPaused(store) && !store.suspended;
+}
+
+/**
+ * Drops the kept rows when a listed store stops selling: its plan ended or was not paid, its Stripe account was let go
+ * or stopped taking cards, or it was switched off after notices about its content. The next page is built without it,
+ * and not up to ten minutes later (#5010 row 154). Any other save drops nothing. A failure is logged and the rows run
+ * out by themselves, as before: the change to the store is never lost for it.
+ */
+export async function dropWhenSalesStop(before: Store, after: Store): Promise<void> {
+  if (!onThePage(before) || onThePage(after) || !isRedisConfigured()) return;
+  await redisPipeline([["INCR", DIRECTORY_SAVES], ["DEL", DIRECTORY_CACHE]]).catch((error) => console.error("could not drop the directory's kept rows", error));
 }
 
 /** Takes a store out, whatever it had said. For a store being deleted. */

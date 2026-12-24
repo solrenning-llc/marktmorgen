@@ -109,7 +109,7 @@ test("a line kept before currencies were is never guessed to be in the store's",
   const html = panel(data, [line(undefined)]);
   for (const figure of AFTER_ADS) assert.equal(html.includes(figure), false, figure);
   assert.equal(html.includes(DIFFERS), true);
-  assert.equal(html.includes("75, currency not saved"), true, "its number is shown with no currency on it");
+  assert.equal(html.includes("75, or 7,500 in a currency without cents (currency not saved)"), true, "its number is shown with no currency on it, and what it was typed as is not guessed");
   assert.equal(html.includes("€75"), false);
 });
 
@@ -133,6 +133,25 @@ test("the editor marks the lines that are not counted, and only those", () => {
   assert.equal(mixed.includes("Some of what Meta reported is in USD, so it is not counted with your EUR sales."), true);
   const same = editor([line("eur"), line("eur", { id: "meta-0123456789ab", source: "meta" })]);
   assert.equal(/data-spend-uncounted|data-meta-uncounted/.test(same), false);
+});
+
+test("the Meta section says what was read in the ad account's currency, and that only its lines in the store's are counted", () => {
+  const meta = (currency: string, problem?: string) => ({
+    connected: true, currency, accounts: [], account: { id: "act_1", name: "Harbor Ads", currency: "usd" }, broken: "", expires: 0, by: "",
+    read: { at: 1_798_000_000, day: today, cents: 7500, campaigns: 1, ...(problem ? { problem } : {}) },
+  });
+  const section = (currency: string, lines: AdSpend[], problem?: string) =>
+    renderToStaticMarkup(createElement(AdSpendEditor, { spends: lines, spendsUnread: false, onChange: () => {}, channels: [], meta: meta(currency, problem), canConnectMeta: false, pin: "", currency, today } as never));
+  const COUNTED = "Its lines are counted with what you type";
+  const read = line("usd", { id: "meta-0123456789ab", source: "meta" });
+  const same = section("usd", [read]);
+  assert.deepEqual([same.includes("$75 over the last 30 days"), same.includes(COUNTED)], [true, true], "control: a store in the account's currency");
+  const moved = section("eur", [read]);
+  assert.deepEqual([moved.includes("$75 over the last 30 days"), moved.includes("€75"), moved.includes(COUNTED)], [true, false, false], "a store that moved to euros");
+  assert.equal(section("jpy", [read]).includes("¥7,500"), false, "nor to yen");
+  assert.equal(section("eur", [read], "currency").includes(COUNTED), false, "once the reading said why it stopped");
+  const mixed = section("eur", [read, line("eur", { id: "meta-0123456789ac", source: "meta", channel: "google" })]);
+  assert.deepEqual([mixed.includes(COUNTED), mixed.includes(`${COUNTED}, on Google`)], [true, true], "only the channels of the lines that are counted are named");
 });
 
 test("a page open since before the currency changed cannot add dollars as euros", async () => {

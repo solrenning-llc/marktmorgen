@@ -72,19 +72,19 @@ function MetaAds({
   lines,
   canConnect,
   pin,
-  money,
   onChosen,
 }: {
   meta: MetaAdsView;
   lines: AdSpend[];
   canConnect: boolean;
   pin: string;
-  money: (cents: number) => string;
   onChosen: (meta: MetaAdsView, spends: AdSpend[], metaUnread: boolean) => void;
 }) {
   const [pick, setPick] = useState(meta.account?.id ?? meta.accounts.find((a) => a.currency === meta.currency)?.id ?? meta.accounts[0]?.id ?? "");
   const [busy, setBusy] = useState(false);
   const read = meta.read;
+  // Only the lines in the store's currency are counted with what the creator types (#4704).
+  const counted = lines.filter((line) => line.currency === meta.currency.toLowerCase());
   const soon = meta.expires > 0 && meta.expires * 1000 - nowMs() < 10 * 86_400_000;
   const connectForm = (label: string) =>
     canConnect ? (
@@ -155,7 +155,7 @@ function MetaAds({
             {read?.problem === "currency"
               ? `Not read: this ad account pays in ${meta.account.currency.toUpperCase()} and your store sells in ${meta.currency.toUpperCase()}, and no exchange rate is guessed.${meta.accounts.length > 1 ? " Choose an account in your store's currency below." : ""}`
               : read?.day
-                ? `Read ${longDay(read.at)}: ${money(read.cents)} over the last 30 days${read.campaigns ? `, ${read.campaigns === 1 ? "1 campaign" : `${read.campaigns} campaigns`}` : ""}.${meta.readPaused ? ` ${READ_PAUSED}` : " Read again once a day."}${!meta.readPaused && read.problem === "big" ? " The last try found more ad lines over 30 days than one reading can take; it tries again tomorrow." : !meta.readPaused && read.problem ? " The last try did not reach Meta; it tries again within a few hours." : ""}`
+                ? `Read ${longDay(read.at)}: ${formatMoney(read.cents, meta.account.currency)} over the last 30 days${read.campaigns ? `, ${read.campaigns === 1 ? "1 campaign" : `${read.campaigns} campaigns`}` : ""}.${meta.readPaused ? ` ${READ_PAUSED}` : " Read again once a day."}${!meta.readPaused && read.problem === "big" ? " The last try found more ad lines over 30 days than one reading can take; it tries again tomorrow." : !meta.readPaused && read.problem ? " The last try did not reach Meta; it tries again within a few hours." : ""}`
                 : meta.readPaused
                   ? READ_PAUSED
                   : read?.problem === "big"
@@ -164,9 +164,9 @@ function MetaAds({
                     ? "Meta could not be read yet; it tries again within a few hours."
                     : "Read for the first time within the hour."}
           </p>
-          {lines.length ? (
+          {counted.length ? (
             <p className="mt-1 text-xs text-ink-soft">
-              {`Its lines are counted with what you type, on ${together([...new Set(lines.map((l) => channelName(l.channel)))])}. Each campaign's name is matched to your posts and campaigns as a utm_campaign is: tag your ads' links in Ads Manager with `}
+              {`Its lines are counted with what you type, on ${together([...new Set(counted.map((l) => channelName(l.channel)))])}. Each campaign's name is matched to your posts and campaigns as a utm_campaign is: tag your ads' links in Ads Manager with `}
               <code className="text-[11px]">{"utm_source={{site_source_name}}&utm_campaign={{campaign.name}}"}</code>
               {" and each campaign gets its own row."}
             </p>
@@ -269,8 +269,9 @@ export function AdSpendEditor({
   const [unreadable, setUnreadable] = useState(0);
   const money = (cents: number) => formatMoney(cents, currency);
   // A line kept in another currency is written in its own; one kept before currencies were is only a number, never a
-  // guess (#4704). Neither is counted with this store's money, and the row says so.
-  const written = (spend: AdSpend) => (spend.currency ? formatMoney(spend.cents, spend.currency) : `${formatMoney(spend.cents, currency).replace(/[^\d.,]/g, "")}, currency not saved`);
+  // guess (#4704): not even its decimals are known, so both readings of what was typed are written. Neither is counted with this store's money, and the row says so.
+  const plain = (cents: number, like: string) => formatMoney(cents, like).replace(/[^\d.,]/g, "");
+  const written = (spend: AdSpend) => (spend.currency ? formatMoney(spend.cents, spend.currency) : `${plain(spend.cents, "usd")}, or ${plain(spend.cents, "jpy")} in a currency without cents (currency not saved)`);
   const counts = (spend: AdSpend) => spend.currency === currency.toLowerCase();
   const others = [...new Set(fromMeta.filter((s) => !counts(s)).map((s) => (s.currency ? s.currency.toUpperCase() : "a currency we did not save")))];
 
@@ -314,7 +315,6 @@ export function AdSpendEditor({
           lines={fromMeta}
           canConnect={canConnectMeta}
           pin={pin}
-          money={money}
           onChosen={(next, all, unread) => {
             setMeta(next);
             onChange(all, unread);

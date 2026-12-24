@@ -2440,6 +2440,15 @@ export default function PrivacyPage() {
           </p>
         </div>
         <p>
+          <strong className="text-black">Your own account.</strong> If you log
+          in to Marktmorgen, to run a store or to help run one, you can download
+          a copy of what your account keeps at{" "}
+          <Link href="/account/data" className="text-black underline underline-offset-2 hover:no-underline">
+            marktmorgen.com/account/data
+          </Link>
+          . You do not have to ask anybody.
+        </p>
+        <p>
           If you are in the European Economic Area or the United Kingdom, where
           the General Data Protection Regulation (GDPR) or the UK GDPR applies, or in another
           jurisdiction with similar laws, you may exercise your other rights by

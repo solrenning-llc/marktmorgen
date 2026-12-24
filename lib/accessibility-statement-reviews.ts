@@ -81,6 +81,7 @@ export const STATEMENT_REVIEWS: Readonly<Record<string, { date: string; digest: 
   "page:/[handle]/tip": { date: "November 18, 2026", digest: "eba44788522343cb" },
   "page:/[handle]/waitlist": { date: "November 18, 2026", digest: "eba44788522343cb" },
   "page:/accessibility": { date: "November 18, 2026", digest: "eba44788522343cb" },
+  "page:/account/data": { date: "December 24, 2026", digest: "eba44788522343cb" },
   "page:/affiliate": { date: "November 18, 2026", digest: "eba44788522343cb" },
   "page:/affiliate-programs": { date: "November 18, 2026", digest: "eba44788522343cb" },
   "page:/blog": { date: "November 18, 2026", digest: "eba44788522343cb" },

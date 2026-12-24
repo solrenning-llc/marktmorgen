@@ -713,6 +713,12 @@
       "parameters": []
     },
     {
+      "source": "app/account/data/page.tsx",
+      "status": "AAA review not completed",
+      "routeTemplate": "/account/data",
+      "parameters": []
+    },
+    {
       "source": "app/affiliate-programs/page.tsx",
       "status": "AAA review not completed",
       "routeTemplate": "/affiliate-programs",
@@ -1891,6 +1897,7 @@
     "components/yearly-ask-editor.tsx"
   ],
   "apiRouteSources": [
+    "app/api/account/copy/route.ts",
     "app/api/affiliate/route.ts",
     "app/api/auth/callback/route.ts",
     "app/api/auth/code/route.ts",
@@ -2358,6 +2365,6 @@
   "routeInventory": {
     "generator": "scripts/accessibility-route-inventory.mjs",
     "scope": "Source templates and parameter shapes only. Existing review status is preserved; a route is not an exercised fixture or a passing accessibility test.",
-    "pageTemplates": 162
+    "pageTemplates": 163
   }
 }

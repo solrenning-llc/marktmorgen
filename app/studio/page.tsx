@@ -3917,6 +3917,9 @@ export default async function StudioPage({
               Log out
             </button>
           </form>
+          <Link prefetch={false} href="/account/data" className="btn btn-ghost">
+            Your account&apos;s data
+          </Link>
           <form id="log-out-everywhere" action="/api/auth/signout-all" method="post" className="scroll-mt-32">
             <button
               type="submit"

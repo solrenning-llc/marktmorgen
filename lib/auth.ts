@@ -1082,6 +1082,22 @@ const MAX_DEVICES = 100;
 const devicesKey = async (email: string) =>
   `nl:auth:devices:${(await sha256Hex(`nimbus-auth-devices:${normaliseEmail(email)}`)).slice(0, 40)}`;
 
+/**
+ * What an account's own copy says of where it is logged in (lib/account-copy.ts): how many of its sessions are open,
+ * and how many browsers it has logged in from are remembered (each kept as a one-way hash, so there is nothing more to
+ * show). Read exactly: a reply in any other shape throws, never "none".
+ */
+export async function loggedInWhere(email: string): Promise<{ sessions: number; browsers: number }> {
+  const replies = repliesFor(await redisPipeline([["SMEMBERS", await sessionsKey(normaliseEmail(email))], ["SCARD", await devicesKey(email)]]), 2);
+  const keys = stringList(replies?.[0]);
+  const browsers = countOf(replies?.[1]);
+  if (!keys || browsers === null) throw new UnknownReplyError("where an account is logged in");
+  // A session that ran out leaves its name in the set: only one still there is open.
+  const open = keys.length ? repliesFor(await redisPipeline(keys.map((key) => ["EXISTS", key])), keys.length) : [];
+  if (!open || !open.every((there) => there === 0 || there === 1)) throw new UnknownReplyError("an account's open sessions");
+  return { sessions: open.filter((there) => there === 1).length, browsers };
+}
+
 /** How a session was opened, for the email that tells the creator about it. */
 export type SignInWay = "link" | "code" | "passkey" | "invitation" | "google";
 

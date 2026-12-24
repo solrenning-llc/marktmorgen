@@ -183,6 +183,27 @@ async function writeConfig(host: string, config: Config): Promise<void> {
   if (saved !== "OK") throw new UnknownReplyError("a host's calendar settings write");
 }
 
+/** A person's own calendar for the calls they host, as their account's copy lists it (lib/account-copy.ts). */
+export type HostCalendarCopy = {
+  source: HostSource;
+  /** The Google calendars read for busy times, and the one calls are written to. */
+  read: string[];
+  write: string;
+  /** When their calendar's private link was added, or "" for none. The link itself is kept encrypted and is a way into their calendar, so the copy says it is kept and never shows it. */
+  privateLinkAddedAt: string;
+  /** The busy times last read, start and end in ms. */
+  busy: [number, number][];
+};
+
+export async function hostCalendarCopy(email: string): Promise<HostCalendarCopy | null> {
+  const host = hostId(email);
+  const [cfg, last] = storedReply(await redisPipeline([["MGET", cfgKey(host), goodKey(host)]]), 2);
+  const config = parseConfig(cfg);
+  const good = parseGood(last);
+  if (!config && !good) return null;
+  return { source: config?.source ?? "none", read: config?.read ?? [], write: config?.write ?? "", privateLinkAddedAt: config?.icsAddedAt ?? "", busy: (good?.busy ?? []).map(([start, end]) => [start, end]) };
+}
+
 /** Forgets a host's last reading and last failure, only on a count Redis answered for it. */
 async function forgetReadings(host: string): Promise<void> {
   const [gone] = repliesFor(await redisPipeline([["DEL", goodKey(host), errKey(host)]]), 1) ?? [];

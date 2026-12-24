@@ -7,7 +7,9 @@ import { paidStoreSitemap, sitemapXml } from "@/lib/store-sitemap";
  * /@handle/sitemap.xml, and at /sitemap.xml on the creator's own domain
  * (proxy.ts). Kept by caches for an hour: a product added shows in it soon,
  * and a crawler asking often costs a read an hour, and each read is paid for
- * in the store's public requests first (sitemapUnits).
+ * in the store's public requests first (sitemapUnits). A map with a part left
+ * out (its blog could not be read) is never kept: every crawl reads it again,
+ * paid for the same way, until it is whole.
  *
  * "Not found" only for a store confirmed not there, or suspended: one that
  * could not be read (CX-123 rule 24) is answered 503 with Retry-After, which a
@@ -29,8 +31,9 @@ export async function GET(_request: Request, { params }: { params: Promise<{ han
   // With no room this month, a crawler is told to come back later and nothing is read.
   const entries = await paidStoreSitemap(store);
   if (!entries) return tryLater();
+  // A map with a part left out (its blog could not be read) is served, never kept: the next crawl reads it again.
   return new Response(sitemapXml(entries), {
-    headers: { "Content-Type": "application/xml; charset=utf-8", "Cache-Control": "public, max-age=0, s-maxage=3600, stale-while-revalidate=86400" },
+    headers: { "Content-Type": "application/xml; charset=utf-8", "Cache-Control": entries.partial ? "no-store" : "public, max-age=0, s-maxage=3600, stale-while-revalidate=86400" },
   });
 }
 

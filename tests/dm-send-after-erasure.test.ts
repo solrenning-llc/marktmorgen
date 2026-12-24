@@ -4,7 +4,7 @@ import { makeWorld, seedPerson } from "./erasure-world";
 import { erasePerson } from "@/lib/person-erasure";
 import { normaliseEmail } from "@/lib/auth";
 import { emailKey } from "@/lib/learn";
-import { conversationsOf, pairOf, send } from "@/lib/community-dm";
+import { MAX_REQUESTS, conversationsOf, pairOf, send } from "@/lib/community-dm";
 import { suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { membersFence } from "@/lib/erasure-fence";
 import { dataUsed } from "@/lib/store-data";
@@ -115,6 +115,25 @@ async function main(): Promise<void> {
   is("another message to that request goes", await toCal(0, { ...dm, ask: true }), { ok: true, asked: true });
   is("and leaves it in its first place", (await redis.pipeline([["ZRANGE", place, 0, -1, "WITHSCORES"]]))[0], [pairOf(ivyKey, calKey), "5"]);
 
+  part("DM: a full request list keeps its oldest request when the new one is refused");
+  const kit = normaliseEmail("kit@example.com");
+  await seedPerson(world, kit, null);
+  const kitKey = emailKey(kit);
+  const waiting = `nl:cm:${id}:dm:q:${kitKey}`;
+  const oldest = pairOf(deeKey, kitKey);
+  is("control: the oldest request waits", await send(id, { ...dm, ask: true }, deeKey, kitKey, "the oldest request", store, { fence: fenceFor(dee, kit) }), { ok: true, asked: true });
+  await redis.pipeline([["ZADD", waiting, 1, oldest], ...Array.from({ length: MAX_REQUESTS - 1 }, (_, i) => ["ZADD", waiting, 10 + i, pairOf(i.toString(16).padStart(kitKey.length, "0"), kitKey)])]);
+  const asks = (fence: ReturnType<typeof fenceFor>) => send(id, { ...dm, ask: true }, ivyKey, kitKey, "one more request", store, { fence });
+  await deleted(60);
+  is("somebody just deleted is refused", await asks(fenceFor(ivy, kit)), refusedToIvy);
+  is("and nobody's request left for it", [Number((await redis.pipeline([["ZCARD", waiting]]))[0]), (await conversationsOf(id, deeKey)).some((c) => JSON.stringify(c).includes("the oldest request"))], [MAX_REQUESTS, true]);
+  redis.pipeline = (async (commands: Command[]) => (commands.length === 2 && String(commands[0][1]).startsWith("-- marktmorgen:erased-within:") ? [0, null] : original(commands))) as typeof redis.pipeline;
+  is("nor on an answer nobody knows", await asks(fenceFor(ivy, kit)).then(() => "sent", () => "threw"), "threw");
+  redis.pipeline = original;
+  is("control: still there", Number((await redis.pipeline([["ZCARD", waiting]]))[0]), MAX_REQUESTS);
+  await deleted(3_600);
+  is("control: one who may ask takes the oldest one's place", [await asks(fenceFor(ivy, kit)), Number((await redis.pipeline([["ZCARD", waiting]]))[0]), (await redis.pipeline([["ZSCORE", waiting, oldest]]))[0]], [{ ok: true, asked: true }, MAX_REQUESTS, null]);
+
   part("DM: an answer nobody knows from the write is never taken as sent");
   redis.pipeline = (async (commands: Command[]) => (atWrite(commands) ? [[7]] : original(commands))) as typeof redis.pipeline;
   is("it throws (the route answers 503)", await toCal(0).then(() => "sent", () => "threw"), "threw");
@@ -157,13 +176,32 @@ async function main(): Promise<void> {
   const day = utcDay(Date.now());
   // The day's one try already taken (lib/store-readings.ts, listTryKey), by a reading or a send whose try failed.
   await redis.pipeline([["SET", `nl:list:try:${store.statsId}:${day}`, "1"]]);
+  is("a list another request made meanwhile is found in the store's record", (await membersFence(stale, [gus], Date.now()))?.listId, listId);
+  // The other request is still making it: the record has none at the first look, and has it at a later one.
+  const recordless = (looks: number) => {
+    let reads = 0;
+    redis.pipeline = (async (commands: Command[]) => {
+      const replies = await original(commands);
+      return replies.map((reply: unknown, i: number) => {
+        if (commands[i][0] !== "GET" || typeof reply !== "string" || !reply.includes(`"listId":"${listId}"`) || (reads += 1) > looks) return reply;
+        return reply.replace(`"listId":"${listId}"`, '"listId":null');
+      });
+    }) as typeof redis.pipeline;
+  };
+  recordless(2);
+  try {
+    is("and one still being made is waited for", (await membersFence(stale, [gus], Date.now()))?.listId, listId);
+  } finally { redis.pipeline = original; }
+  recordless(3);
   let refused = false;
   try {
     await membersFence({ ...stale, statsId: store.statsId }, [gus], Date.now());
   } catch {
     refused = true;
-  }
+  } finally { redis.pipeline = original; }
   is("no list to ask: it throws before anything is written (the route answers 503)", refused, true);
+  const ran = (await membersFence(store, [gus], Date.now() - 120_000))?.ranSeconds ?? 0;
+  is("the fence says how long the request has run", ran >= 120 && ran < 180, true);
   is("a message naming nobody needs no list", await membersFence(stale, [""], Date.now()), null);
   done();
 }

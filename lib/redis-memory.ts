@@ -4342,9 +4342,11 @@ export class MemoryRedis {
           return 1;
         }
         // lib/community-files.ts UNDO_PLACE: a take not confirmed undone only if its mark shows it landed (issue #4020).
-        if (key.startsWith("-- marktmorgen:community-picture-place-undo:v1\n") && args[0] === "2" && args.length === 3) {
-          const [, count, mark] = args;
-          if (this.run(["DEL", mark]) !== 1) return 0;
+        if (key.startsWith("-- marktmorgen:community-picture-place-undo:v1\n") && args[0] === "2" && args.length === 4) {
+          const [, count, mark, seconds] = args;
+          const was = this.run(["GET", mark]);
+          this.run(["SET", mark, "undone", "EX", seconds]);
+          if (was !== "1") return 0;
           if (Number(this.run(["DECR", count])) < 0) this.run(["SET", count, "0"]);
           return 1;
         }

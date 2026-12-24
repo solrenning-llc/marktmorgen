@@ -50,13 +50,19 @@ class PicturePlace(unittest.TestCase):
 
     def test_only_a_take_that_landed_is_undone_and_once(self):
         self.run_script("TAKE_PLACE", self.one, 5, SECONDS)
-        self.assertEqual((self.run_script("UNDO_PLACE", self.two), self.counted()), (0, "1"))
-        self.assertEqual((self.run_script("UNDO_PLACE", self.one), self.counted()), (1, "0"))
-        self.assertEqual((self.run_script("UNDO_PLACE", self.one), self.counted()), (0, "0"))
+        self.assertEqual((self.run_script("UNDO_PLACE", self.two, SECONDS), self.counted()), (0, "1"))
+        self.assertEqual((self.run_script("UNDO_PLACE", self.one, SECONDS), self.counted()), (1, "0"))
+        self.assertEqual((self.run_script("UNDO_PLACE", self.one, SECONDS), self.counted()), (0, "0"))
+
+    def test_a_take_that_arrives_after_its_undo_counts_nothing(self):
+        self.redis.command("SET", self.count, 1)
+        self.assertEqual((self.run_script("UNDO_PLACE", self.one, SECONDS), self.counted()), (0, "1"))
+        self.assertTrue(0 < self.redis.command("TTL", self.one) <= SECONDS)
+        self.assertEqual((self.run_script("TAKE_PLACE", self.one, 5, SECONDS), self.counted()), (0, "1"))
 
     def test_an_undo_never_leaves_a_count_under_zero(self):
         self.redis.command("SET", self.one, "1")
-        self.assertEqual((self.run_script("UNDO_PLACE", self.one), self.counted()), (1, "0"))
+        self.assertEqual((self.run_script("UNDO_PLACE", self.one, SECONDS), self.counted()), (1, "0"))
 
     def test_a_place_goes_back_once_however_often_it_is_asked(self):
         self.redis.command("SET", self.count, 2)

@@ -110,11 +110,15 @@ redis.call('DECR', KEYS[1])
 redis.call('DEL', KEYS[2])
 return 0`;
 /**
- * Undoes a take whose reply was not known, only if it landed: its mark taken away gives its place back; no mark, no
- * change. 1 undone, 0 not. KEYS[1] the count, KEYS[2] the mark. Modelled in lib/redis-memory.ts.
+ * Undoes a take whose reply was not known, only if it landed: its mark gives its place back; no mark, no change. The
+ * mark is left as "undone" for TOOK_SECONDS either way, so the same take arriving late, after this, is refused by its
+ * NX and counts nothing. 1 undone, 0 not. KEYS[1] the count, KEYS[2] the mark; ARGV[1] the mark's seconds. Modelled in
+ * lib/redis-memory.ts.
  */
 export const UNDO_PLACE = `-- marktmorgen:community-picture-place-undo:v1
-if redis.call('DEL', KEYS[2]) ~= 1 then return 0 end
+local mark = redis.call('GET', KEYS[2])
+redis.call('SET', KEYS[2], 'undone', 'EX', tonumber(ARGV[1]))
+if mark ~= '1' then return 0 end
 if redis.call('DECR', KEYS[1]) < 0 then redis.call('SET', KEYS[1], 0) end
 return 1`;
 /**
@@ -171,7 +175,7 @@ export async function takePicturePlace(path: string, limit: number): Promise<boo
     // is never kept for good by a take nobody confirmed, nor given back for one that never landed (issue #4020). An
     // undo that fails too leaves the place counted, as before, and says so: never fewer counted than kept.
     console.error("could not count a community picture; a take that landed is undone", error);
-    await redisPipeline([["EVAL", UNDO_PLACE, 2, countKey(folder), took]]).catch((undoError: unknown) =>
+    await redisPipeline([["EVAL", UNDO_PLACE, 2, countKey(folder), took, TOOK_SECONDS]]).catch((undoError: unknown) =>
       console.error("could not undo a community picture's place whose take was not confirmed; it stays counted", undoError),
     );
   }

@@ -19,13 +19,18 @@ const fresh = () => `community/${folder}/picture-${++n}.webp`;
 const count = async () => Number((await redis.pipeline([["GET", COUNT]]))[0] ?? 0);
 const real = redis.pipeline.bind(redis);
 
-/** Runs a take with the first batch answered as `bend` says: sent and then lost, sent and bent, or never sent. */
-async function take(path: string, bend: "lost after" | "bent after" | "lost before" | null, limit = 3): Promise<boolean> {
+/** Runs a take with the first batch answered as `bend` says: sent and then lost, sent and bent, never sent, or late. */
+async function take(path: string, bend: "lost after" | "bent after" | "lost before" | "late" | null, limit = 3): Promise<boolean> {
   let first = true;
+  let late: (string | number)[][] | null = null;
   redis.pipeline = (async (batch: (string | number)[][]) => {
     if (!first || bend === null) return real(batch);
     first = false;
     if (bend === "lost before") throw new Error("synthetic: the request never reached the database");
+    if (bend === "late") {
+      late = batch;
+      throw new Error("synthetic: no reply in time, and the request is still on its way");
+    }
     await real(batch);
     if (bend === "lost after") throw new Error("synthetic: the reply was lost");
     return ["garbled"];
@@ -34,6 +39,7 @@ async function take(path: string, bend: "lost after" | "bent after" | "lost befo
     return await takePicturePlace(path, limit);
   } finally {
     redis.pipeline = real;
+    if (late) await real(late);
   }
 }
 
@@ -72,6 +78,9 @@ async function main(): Promise<void> {
     is("never reached the database: not taken", await take(fresh(), "lost before"), false);
     is("and the count is as it was, not one less", await count(), 1);
 
+    is("arrived only after it was undone: not taken", await take(fresh(), "late"), false);
+    is("and it counts nothing", await count(), 1);
+
     part("A count past the limit is undone in the same step");
     is("two more fill the three", [await take(fresh(), null), await take(fresh(), null), await count()], [true, true, 3]);
     is("a fourth is refused", await take(fresh(), null), false);
@@ -83,7 +92,8 @@ async function main(): Promise<void> {
     is("a take of a path", await take(same, null), true);
     is("a second take of the same path whose reply is lost is undone alone", [await take(same, "lost after"), await count()], [false, 1]);
     const scanned = (await redis.pipeline([["SCAN", "0", "MATCH", `nl:cimg:took:${folder}:*`, "COUNT", "1000"]]))[0] as [string, string[]];
-    is("the first take's mark is still there, the undone one's is not", scanned[1].length, 1);
+    const marks = await redis.pipeline(scanned[1].map((key) => ["GET", key]));
+    is("the first take's mark is still there, and the other says it was undone", marks.map(String).sort(), ["1", "undone"]);
 
     part("A place given back goes back once, whatever happened to the reply");
     for (const bend of ["lost after", "bent after", "lost before", "bent before"] as const) {

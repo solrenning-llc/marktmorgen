@@ -2451,10 +2451,14 @@ export default function PrivacyPage() {
           another store&apos;s team. Deleting the account ends every open
           session and deletes your passkeys, two-step login, recovery address,
           the browsers we remember, your own calendar for calls, partnerships
-          offered to you and your answers to our research. Our invoices to you
-          stay, because tax law makes us keep them. So do the lines about you
-          in the activity log of a store you helped run, until that store is
-          deleted, and one-way counts that stop misuse, for at most 32 days.
+          offered to you and your answers to our research, and gives back our
+          access to the Google account you connected for your calls. Our
+          invoices to you stay, because tax law makes us keep them. So do the
+          lines about you in the activity log of a store you helped run, until
+          that store is deleted, and one-way counts that stop misuse, for at
+          most 32 days. The last records of a store you deleted go within two
+          days, and the times you were booked for calls go two days after the
+          call.
         </p>
         <p>
           If you are in the European Economic Area or the United Kingdom, where

@@ -18,6 +18,7 @@ import { keepRecoveryAddress } from "@/lib/recovery-address";
 import { claimHandle, closeStoreRecord, storeForEmail } from "@/lib/store";
 import { putMember, removeMember } from "@/lib/team";
 import { openLockedSession } from "@/lib/two-step";
+import { seal } from "@/lib/secret-box";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -27,7 +28,11 @@ const SITE = "https://marktmorgen.com";
 const pipe = redis.pipeline.bind(redis);
 const sha = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 40);
 const one = async (...command: (string | number)[]) => (await pipe([command]))[0];
-const mails: { to: string[]; subject: string }[] = [];
+const mails: { to: string[]; subject: string; text: string }[] = [];
+const GOOGLE = () => `nl:meet:conn:hosts:google:h:${hostId(WHO)}`;
+/** The keys given back to Google, and whether Google answers that it took one. */
+const returned: string[] = [];
+let googleAnswers = true;
 
 async function press(session: string | null, options: { sure?: string; origin?: string } = {}) {
   const form = new FormData();
@@ -44,6 +49,7 @@ async function press(session: string | null, options: { sure?: string; origin?: 
 async function account(): Promise<{ session: string; other: string }> {
   redis.clear();
   mails.length = 0;
+  returned.length = 0;
   const session = await openSession(WHO);
   const other = await openSession(WHO);
   await noteSignIn(WHO, undefined, "link", "Chrome");
@@ -55,6 +61,7 @@ async function account(): Promise<{ session: string; other: string }> {
     ["SET", `nl:2fa:${sha(`nimbus-2fa:${WHO}`)}`, JSON.stringify({ s: "SEALED-SECRET", since: Date.UTC(2026, 10, 1), codes: ["a".repeat(64), "b".repeat(64)], last: -1, backup: "old-way@example.test" })],
     ["LPUSH", RESPONSES_KEY, JSON.stringify({ id: "answer-1", createdAt: "2026-11-01T00:00:00.000Z", name: "Maker", email: WHO, country: "US", problem: "Too many tools" })],
     ["SET", `nl:hostcal:cfg:${hostId(WHO)}`, JSON.stringify({ email: WHO, source: "ics", read: [], write: "", ics: "SEALED", icsAddedAt: "2026-11-01T00:00:00.000Z" })],
+    ["SET", GOOGLE(), JSON.stringify({ provider: "google", account: { id: "google-1", email: "private@example.test", name: "Maker" }, access: "", refresh: seal("google-refresh-key", `meet|hosts|google|h:${hostId(WHO)}|refresh`), scope: "calendar.events", connectedAt: Date.UTC(2026, 10, 2), by: WHO })],
   ]);
   return { session, other };
 }
@@ -69,10 +76,16 @@ async function left(): Promise<string[]> {
 
 async function main(): Promise<void> {
   process.env.RESEND_API_KEY = "re_test_actions_only_a_stand_in";
-  globalThis.fetch = (async (_url: string, init?: { body?: string }) => {
+  process.env.NIMBUS_DATA_KEY = "account-erasure-test-key-32-characters";
+  globalThis.fetch = (async (url: string, init?: { body?: string }) => {
+    if (new URL(String(url)).hostname === "oauth2.googleapis.com") {
+      if (!googleAnswers) return new Response("{}", { status: 503 });
+      returned.push(new URLSearchParams(init?.body).get("token") ?? "");
+      return new Response("{}", { status: 200 });
+    }
     try {
-      const mail = JSON.parse(init?.body ?? "") as { to: string | string[]; subject: string };
-      mails.push({ to: [mail.to].flat(), subject: mail.subject });
+      const mail = JSON.parse(init?.body ?? "") as { to: string | string[]; subject: string; text: string };
+      mails.push({ to: [mail.to].flat(), subject: mail.subject, text: mail.text });
     } catch {
       return new Response("{}", { status: 404 });
     }
@@ -90,6 +103,7 @@ async function main(): Promise<void> {
   is("every session is closed", [await sessionEmail(session), await sessionEmail(other)], [null, null]);
   is("nothing of the account is left", await left(), []);
   is("told at the address and at the way back in", mails.map((mail) => [mail.to[0], mail.subject]), [[WHO, "Your Marktmorgen account was deleted"], ["way-back@example.test", "Your Marktmorgen account was deleted"]]);
+  is("and our access to their Google account is given back to Google", [before.yourGoogleCalendarConnection?.googleAccount.id, returned, mails.some((mail) => mail.text.includes("Google"))], ["google-1", ["google-refresh-key"], false]);
   const again = await accountCopy(WHO);
   is("an account made there later inherits nothing", [again.login.recoveryAddress, again.login.passkeys, again.yourCalendarForCalls, again.partnershipsOfferedToYou], [null, [], null, []]);
 
@@ -119,7 +133,8 @@ async function main(): Promise<void> {
   part("a list that cannot be read, or a step not confirmed, is never said as done, and pressing again finishes it");
   console.error = () => {};
   for (const [what, name, prefix, to] of [
-    ["own stores", "SMEMBERS", "nl:account:stores:", "delete-partly"], ["offers", "DEL", "nl:pinv:", "delete-partly"], ["calendar", "DEL", "nl:hostcal:cfg:", "delete-partly"],
+    ["own stores", "SMEMBERS", "nl:account:stores:", "delete-unread"], ["offers", "DEL", "nl:pinv:", "delete-partly"], ["calendar", "DEL", "nl:hostcal:cfg:", "delete-partly"],
+    ["Google", "DEL", "nl:meet:conn:hosts:", "delete-partly"],
     ["recovery address", "DEL", "nl:auth:rec:", "delete-partly"], ["browsers", "DEL", "nl:auth:devices:", "delete-partly"], ["sessions", "SMEMBERS", "nl:auth:sessions:", "delete-partly"],
   ] as const) {
     const { session: unsure } = await account();
@@ -127,10 +142,23 @@ async function main(): Promise<void> {
     redis.pipeline = async (commands: (string | number)[][]) => (await pipe(commands)).map((reply, i) => (commands[i][0] === name && String(commands[i][1]).startsWith(prefix) ? "garbled" : reply));
     const refused = await press(unsure);
     redis.pipeline = pipe;
-    is(`not confirmed: ${what}`, [refused.to, await sessionEmail(unsure), mails.length], [`/account/data?status=${to}`, WHO, 0]);
+    is(`not confirmed: ${what}`, [refused.to, await sessionEmail(unsure), mails.length], [`/account/data?status=${to}`, WHO, ["recovery address", "browsers", "sessions"].includes(what) ? 2 : 0]);
     is(`${what}: pressed again, it is done`, [(await press(unsure)).to, await left()], ["/signin?status=account-deleted", []]);
     if (what === "offers" || what === "calendar") is(`${what}: and both addresses are told`, mails.length, 2);
   }
+  // The sessions did go, and only the answer was lost: this browser is out, so the login page is where it is said.
+  const { session: out } = await account();
+  mails.length = 0;
+  redis.pipeline = async (commands: (string | number)[][]) => (await pipe(commands)).map((reply, i) => (commands[i][0] === "SREM" && String(commands[i][1]).startsWith("nl:auth:sessions:") ? "garbled" : reply));
+  const unheard = await press(out);
+  redis.pipeline = pipe;
+  is("logged out by a deletion that was not confirmed, it is said where they land", [unheard.to, await sessionEmail(out)], ["/signin?status=account-partly", null]);
+  is("and at both addresses, with how to finish", mails.map((mail) => [mail.to[0], mail.subject, mail.text.includes(`${SITE}/account/data`), mail.text.includes("Nobody is logged in")]), [WHO, "way-back@example.test"].map((to) => [to, "Your Marktmorgen account was not fully deleted", true, false]));
+  const { session: apart } = await account();
+  mails.length = 0;
+  googleAnswers = false;
+  is("Google not confirming keeps no key here, and they are told how to end it there", [(await press(apart)).to, await one("EXISTS", GOOGLE()), mails.map((mail) => mail.text.includes("https://myaccount.google.com/connections"))], ["/signin?status=account-deleted", 0, [true, true]]);
+  googleAnswers = true;
   const { session: often } = await account();
   await claimHandle(WHO, "makerhome", "Maker Home", "");
   let last = "";
@@ -148,6 +176,7 @@ async function main(): Promise<void> {
   const page = readFileSync("app/account/data/page.tsx", "utf8");
   is("each answer of the route has its words on the page", [...readFileSync("app/api/account/delete/route.ts", "utf8").matchAll(/"?(delete-[a-z]+)/g)].map((match) => match[1]).concat("delete-stores", "delete-teams", "delete-moving").filter((status) => !page.includes(`"${status}": "`)), []);
   is("and the login page says the account was deleted", /"account-deleted": "Your account was deleted\."/.test(readFileSync("app/signin/page.tsx", "utf8")), true);
+  is("or that it was not all of it", readFileSync("app/signin/page.tsx", "utf8").includes('"account-partly": {'), true);
 }
 
 main().then(done, (error) => {

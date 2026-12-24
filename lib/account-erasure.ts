@@ -18,9 +18,12 @@ import { endAllSessions, forgetBrowsersSeen, isMoving, normaliseEmail } from "@/
 import { forgetResearchPerson } from "@/lib/creator-research-store";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { forgetHostCalendar } from "@/lib/host-calendar";
+import { hostId } from "@/lib/host-claims";
+import { type DisconnectOutcome, disconnectFor } from "@/lib/meet-connect";
 import { forgetOffers } from "@/lib/partner-invites";
 import { discardPasskeys } from "@/lib/passkeys";
 import { forgetMovedRecovery } from "@/lib/recovery-address";
+import { SITE_URL } from "@/lib/site-url";
 import { type Store, accountStoresExact } from "@/lib/store";
 import { memberStoresExact } from "@/lib/team";
 import { discardTwoStep, recoveryAddressOf } from "@/lib/two-step";
@@ -34,6 +37,9 @@ export async function heldByStores(email: string): Promise<{ owned: Store[]; hel
   return { owned, helped: helped.map(({ store }) => store) };
 }
 
+const RECOVERY = "lib/recovery-address.ts";
+const GOOGLE_CALENDAR = "lib/meet-connect.ts";
+
 /**
  * What an account keeps, each with what forgets it, in the order they go: what lets the person in goes after the rest,
  * and the sessions last. The modules are those lib/person-data.ts marks `how: "account"` (tests/account-erasure.test.ts
@@ -43,10 +49,12 @@ export const ACCOUNT_ERASERS: readonly { file: string; forget: (email: string) =
   { file: "app/api/creators/route.ts", forget: forgetResearchPerson },
   { file: "lib/partner-invites.ts", forget: forgetOffers },
   { file: "lib/host-calendar.ts", forget: forgetHostCalendar },
+  // The Google account they connected for their calls: the access is given back to Google, and its keys go.
+  { file: GOOGLE_CALENDAR, forget: (email) => disconnectFor("any", "google", hostId(email)) },
   { file: "lib/passkeys.ts", forget: discardPasskeys },
   { file: "lib/two-step.ts", forget: discardTwoStep },
   // After the two above: it is told of the deletion, so a try cut off before here still knows it.
-  { file: "lib/recovery-address.ts", forget: async (email) => confirmed(await forgetMovedRecovery(email), "the recovery address") },
+  { file: RECOVERY, forget: async (email) => confirmed(await forgetMovedRecovery(email), "the recovery address") },
   { file: "lib/auth.ts", forget: async (email) => {
     await forgetBrowsersSeen(email);
     confirmed((await endAllSessions(email)) !== null, "the sessions");
@@ -58,32 +66,51 @@ function confirmed(done: boolean, what: string): void {
 }
 
 /** Told at the address and at the way back in, as each change to how an account is entered is; one that cannot be sent undoes nothing. */
-async function tell(email: string, wayBack: string): Promise<void> {
+async function tell(email: string, wayBack: string, whole: boolean, googleUnsure: boolean): Promise<void> {
   if (!isSenderConfigured()) return;
   const text = [
-    "Your Marktmorgen account was deleted, as asked for from a browser logged in to it. Nobody is logged in to it any more.",
+    whole
+      ? "Your Marktmorgen account was deleted, as asked for from a browser logged in to it. Nobody is logged in to it any more."
+      : "Most of your Marktmorgen account was deleted, as asked for from a browser logged in to it. We could not confirm the last step.",
     "",
     `When: ${new Date().toISOString().replace("T", " ").slice(0, 16)} UTC`,
     "",
-    "If this was you, there is nothing to do. You can start again with the same address at any time.",
+    whole ? "If this was you, there is nothing to do. You can start again with the same address at any time." : `If this was you, log in and press the button again to finish: ${SITE_URL}/account/data`,
     "If it was not you, reply to this email.",
+    ...(googleUnsure ? ["", "Google did not confirm that it ended our access to the Google account you connected for your calls. We deleted our keys to it. To end the access at Google too: https://myaccount.google.com/connections"] : []),
   ].join("\n");
   for (const to of new Set([email, wayBack].filter(Boolean))) {
-    await sendEmail({ meter: { by: "company" }, from: NIMBUS_FROM, to, replyTo: "support@marktmorgen.com", subject: "Your Marktmorgen account was deleted", text }).catch(() => false);
+    await sendEmail({ meter: { by: "company" }, from: NIMBUS_FROM, to, replyTo: "support@marktmorgen.com", subject: whole ? "Your Marktmorgen account was deleted" : "Your Marktmorgen account was not fully deleted", text }).catch(() => false);
   }
 }
 
 export type Erased = "done" | "stores" | "teams" | "moving";
 
-/** Deletes the account at an address. Throws when a step was not confirmed: some of it may be gone, and asking again finishes it. */
-export async function eraseAccount(raw: string): Promise<Erased> {
+/**
+ * Deletes the account at an address. Throws when a step was not confirmed: some of it may be gone, and asking again
+ * finishes it. `begun` is called once everything that could stop it was read, before the first step.
+ */
+export async function eraseAccount(raw: string, begun: () => void = () => {}): Promise<Erased> {
   const email = normaliseEmail(raw);
   const { owned, helped } = await heldByStores(email);
   if (owned.length) return "stores";
   if (helped.length) return "teams";
   if (await isMoving(email)) return "moving";
   const wayBack = await recoveryAddressOf(email);
-  for (const { forget } of ACCOUNT_ERASERS) await forget(email);
-  await tell(email, wayBack);
+  begun();
+  // Once the way back in was asked to go, no later try can read it: it is told now, however this one ends.
+  let last = false;
+  let googleUnsure = false;
+  try {
+    for (const { file, forget } of ACCOUNT_ERASERS) {
+      if (file === RECOVERY) last = true;
+      const outcome = await forget(email);
+      if (file === GOOGLE_CALENDAR) googleUnsure = (outcome as DisconnectOutcome).view?.providerAccessRemoved === false;
+    }
+  } catch (error) {
+    if (last) await tell(email, wayBack, false, googleUnsure);
+    throw error;
+  }
+  await tell(email, wayBack, true, googleUnsure);
   return "done";
 }

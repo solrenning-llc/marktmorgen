@@ -44,12 +44,14 @@ const INSIDE = [
 /** What goes with the account, and what does not, said before the button. */
 const DELETED = [
   "Your login: every open session, your passkeys, two-step login and your recovery address",
-  "The browsers we remember, and your own calendar for the calls you host",
+  "The browsers we remember, your own calendar for the calls you host, and our access to the Google account you connected for it",
   "Partnerships other stores offered you, and your answers to our research for creators",
 ];
 const STAYS = [
   "Your invoices from us and what you paid us. The law makes us keep them.",
   "Notes in the activity log of a store you helped run. They are that store's, and go with it.",
+  "The last records of a store you deleted. They go within two days of that.",
+  "Times you were booked for in a store you helped run, under a code and not your name. They go two days after the call.",
   "One-way counts that stop misuse. They cannot be turned back into your address, and run out on their own.",
 ];
 

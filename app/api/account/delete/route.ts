@@ -36,8 +36,9 @@ export async function POST(request: NextRequest) {
     if (!(await isFreshSession(id))) return away(`${PAGE}?status=delete-login`);
     const room = await essentialLimitState("account-delete", email, ACCOUNT_DELETES_PER_DAY, 86_400);
     if (room !== "within") return away(`${PAGE}?status=${room === "exceeded" ? "delete-limited" : "delete-unread"}`);
-    started = true;
-    const answer = await eraseAccount(email);
+    const answer = await eraseAccount(email, () => {
+      started = true;
+    });
     if (answer !== "done") return away(`${PAGE}?status=delete-${answer}`);
     const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
     // This browser forgets it too: its session, the code that named it, and the store last opened.
@@ -46,6 +47,9 @@ export async function POST(request: NextRequest) {
   } catch {
     // A fixed label only: an address or a provider's words are never written to the log (rule 30).
     console.error("an account could not be deleted, or not all of it");
-    return away(`${PAGE}?status=${started ? "delete-partly" : "delete-unread"}`);
+    if (!started) return away(`${PAGE}?status=delete-unread`);
+    // Its own session may be one of what went: the page would send this browser to log in with nothing said.
+    const still = await sessionEmail(id).catch(() => "unknown");
+    return away(still ? `${PAGE}?status=delete-partly` : "/signin?status=account-partly");
   }
 }

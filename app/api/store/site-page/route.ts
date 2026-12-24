@@ -14,6 +14,7 @@ import { MAX_FORMS } from "@/lib/forms";
 import { exactReplies } from "@/lib/redis-exact";
 import { claimNewPictures, dropPage, picturesOfFailedDrop, readPage, readPageExact, releasePictures, writePage } from "@/lib/sales-page-store";
 import { deleteOrSweep } from "@/lib/file-drop";
+import { forgetLoosePictures, stillAttachable } from "@/lib/picture-door";
 import { ownsImagePath } from "@/lib/product-image";
 import { pictureChecker } from "@/lib/picture-check";
 import { templateLeft } from "@/lib/template-text";
@@ -319,13 +320,16 @@ export async function POST(request: NextRequest) {
       const fresh = shown.filter((path) => !before.includes(path));
       if (fresh.length) {
         const folder = await imageFolder(ref);
-        if (fresh.some((path) => !ownsImagePath(path, folder))) return refuse("pictures");
+        // One waiting too long to be shown is about to be deleted (lib/loose-pictures.ts): the creator adds it again.
+        if (fresh.some((path) => !ownsImagePath(path, folder)) || !(await stillAttachable(store.sid, fresh))) return refuse("pictures");
         // Fresh from the picture door or already this page's, never a product's, a link's or another page's picture
         // from the shared folder (lib/sales-page-store.ts, claimNewPictures). Only those this save takes from the door
         // are checked in the file store, and once (MR audit gap 1).
         if (!(await claimNewPictures(statsId, key, fresh, pictureChecker(async (units) => (await countStudio(store, "page", units)).ok)))) return refuse("pictures");
       }
       await writePage(statsId, key, page, store);
+      // Shown now, so the daily job has nothing to look at (lib/loose-pictures.ts).
+      await forgetLoosePictures(store.sid, fresh);
       // When it is out, kept on the list so the menu reads nothing more (lib/site-page-rules.ts).
       const from = outFrom(page);
       // Only this page's moment is changed, on the latest list; a page removed meanwhile stays removed.

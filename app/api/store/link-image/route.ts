@@ -5,7 +5,7 @@ import { guardStoreWrite, text } from "@/lib/store-request";
 import { checkedSizes, ownsImagePath } from "@/lib/product-image";
 import { LINK_IMAGE_SIDE, type LinkImage } from "@/lib/store-link";
 import { checkUploadedImage } from "@/lib/uploaded-image";
-import { dropTakenPictures, takePictureDoor } from "@/lib/picture-door";
+import { dropTakenPictures, forgetLoosePictures, takePictureDoor } from "@/lib/picture-door";
 import { refusedJson } from "@/lib/studio-route";
 import { lockedFor } from "@/lib/two-step";
 import { lockRead } from "@/lib/two-step-unknown";
@@ -53,7 +53,7 @@ export async function POST(request: NextRequest) {
       fresh = await takePictureDoor([path]);
       // A link that is not there answers "unknown" before any other refusal. Only a picture fresh from the door is
       // deleted then (dropFresh): one of a product, another link or a page is never touched. A fresh one is not kept for
-      // later: the door's note ends in a day, nothing sweeps such pictures and the studio uploads each under a new
+      // later: the door's note ends in a day and the studio uploads each under a new
       // name (Claude 5's correction on #2657, which withdrew the refusal before the door).
       if (!link) {
         await dropFresh(path);
@@ -81,7 +81,7 @@ export async function POST(request: NextRequest) {
       if (bytes === undefined) {
         // An outage of the file store is unknown, not "not a picture": the creator is told it could not be checked just
         // now, never a bare server error (Claude 3's LOW on #2801). The door's note is taken, so they choose the picture
-        // again, a new upload under a new name; this one would be an orphan nothing sweeps, so it is let go as any refused
+        // again, a new upload under a new name; this one is let go as any refused
         // fresh upload is (dropFresh: only while its own head answers, never a picture of anything else; Claude 4's LOW).
         const checked = await checkUploadedImage(path).catch((error: unknown) => {
           console.error("checking a link picture failed; nothing saved", error);
@@ -105,6 +105,8 @@ export async function POST(request: NextRequest) {
       if (image) await dropFresh(image.path);
       return Response.json({ ok: false, error: result.reason }, { status: result.reason === "unknown" ? 404 : 400 });
     }
+    // Shown now, so the daily job has nothing to look at (lib/loose-pictures.ts).
+    if (image) await forgetLoosePictures(result.store.sid, [image.path]);
     // Best effort, and deliberately after the write.
     if (result.removed && result.removed.path !== image?.path) {
       await deleteOrSweep(result.removed.path, "a replaced link picture");

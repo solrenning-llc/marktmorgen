@@ -103,7 +103,7 @@ import { IMPORTS_PER_SHARE_MONTH, MAX_APPLY_PAGES, PREVIEWS_PER_SHARE_MONTH, SHA
 import { SHARE_FENCE_EXTRA_BYTES, SHARE_FENCE_EXTRA_COMMANDS } from "@/lib/funnel-share-store";
 import { MAX_SECTION_BYTES } from "@/lib/saved-blocks";
 import { MAX_PAGE_BYTES, MAX_PAGE_PICTURES } from "@/lib/sales-page";
-import { PICTURE_DOOR_MAX } from "@/lib/picture-door";
+import { LOOSE_PICTURE_SECONDS, PICTURE_DOOR_MAX } from "@/lib/picture-door";
 import { QUIZ_MONTHLY_SUBMISSIONS } from "@/lib/quiz-usage-rules";
 import { TEAM_LIMITS } from "@/lib/team-scheduling-rules";
 import { HOST_LOCK_OWNER_COMMANDS, HOST_READING_FENCE_BYTES, HOST_READING_FENCE_COMMANDS, SYNC_SECONDS } from "@/lib/host-calendar";
@@ -653,6 +653,22 @@ export function studioBlobMonthly(studio: number): number {
   const check = pictureCheckBlob(MAX_IMAGE_BYTES);
   const page = (MAX_PAGE_PICTURES * (STUDIO_DOOR_BLOB + check)) / (MAX_PAGE_PICTURES + 1);
   return studio * Math.max(STUDIO_DOOR_BLOB, page) + Math.min(studio, PICTURE_DOOR_MAX) * check;
+}
+/**
+ * What one picture's place on the list of loose ones asks of the database at the most (lib/picture-door.ts): the door's
+ * ZADD, a page save's ZMSCORE and the ZREM once it is shown; or, when nothing shows it, the daily job's (lib/loose-pictures.ts):
+ * the store's two reads, its product's listing, the claims' HMGET, the page that claimed it, the claim's script and its
+ * two commands, the backup's record of the deletion (three) and the ZREM.
+ */
+export const LOOSE_PICTURE_COMMANDS = 15;
+/**
+ * The dearest a month of studio pictures nothing shows can be (issues #3950 and #3990): each door a studio request lets
+ * in leaves one, at the most the door lets a file be, kept LOOSE_PICTURE_SECONDS and up to two daily runs more; and the
+ * daily job reads the store's records whole, at most its data room, on each of a month's 31 runs.
+ */
+export function loosePicturesMonthly(studio: number, room: number): number {
+  const days = LOOSE_PICTURE_SECONDS / 86_400 + 2;
+  return studio * ((MAX_IMAGE_BYTES / GB) * STORAGE_PER_GB * (days / 30) + LOOSE_PICTURE_COMMANDS * COMMAND) + 31 * room * DB_BYTE;
 }
 /**
  * One "Simple Operation" of Vercel Blob (a head: a file's details read without its bytes): US$ 0.400 per million on
@@ -2686,6 +2702,18 @@ export const COST_LINES: CostLine[] = [
     basis: "Every upload operation the automatic upload allowance can start, each start priced at the most operations its own path makes: on R2, every page of the vault listing admission reads, the multipart create and complete, and three file measurements; on Vercel Blob, every page of the host file store's listing admission reads, as Advanced Operations at the top regional rate; on Bunny Stream, the read of the store's collection admission makes, at a stated allowance, since no rate for it is cited (tests/vault-open-class-a.test.ts). Two finish or cancel requests per upload: a finish and a confirmed cancel are written down and a repeat answered from that record, an unconfirmed cancel may be asked again inside the two, a finish refused for its piece list asks R2 nothing, and a request past them is refused before R2 is asked (tests/vault-control-once.test.ts). Since 20 November 2026 (Codex L-20261120-0141) every write of an upload's open is fenced on the store, so a provider answering after the store's erasure writes nothing back: each start is priced with UPLOAD_OPEN_FENCE_EXTRA_COMMANDS (12) more database commands at its worst path, held by tests/vault-erasure-fence.test.ts.",
   },
   {
+    id: "loose-pictures",
+    feature: "Studio pictures let in through the picture door that nothing shows: kept until the daily job deletes them, and what that job reads (issues #3950 and #3990)",
+    monthlyUsd: (tier) => loosePicturesMonthly(STORE_ALLOWANCES[tier].studio, DATA_ROOM_BYTES[tier]),
+    sources: [
+      { file: "lib/picture-door.ts", names: ["LOOSE_PICTURE_SECONDS", "noteLoosePicture", "stillAttachable", "forgetLoosePictures"] },
+      { file: "lib/loose-pictures.ts", names: ["sweepLoosePictures", "readListingsExact(store)", "letGoOfUnshown(store.statsId, unshown)"] },
+      { file: "app/api/cron/courses/route.ts", names: ["sweepLoosePictures()"] },
+      { file: "lib/product-image.ts", names: ["MAX_IMAGE_BYTES"] },
+    ],
+    basis: "A door takes a studio request, at most the plan's studio figure a month, a hard ceiling, and lets one picture of at most MAX_IMAGE_BYTES in. Each is counted as never shown: kept LOOSE_PICTURE_SECONDS, then up to two daily runs more, at the dearest storage a file may be in, with LOOSE_PICTURE_COMMANDS commands for its place on the list and its removal (deletions are free on every file store). The daily job reads the records of a store with such pictures once a run: every listing and the pages that claimed one, at most the store's whole data room, on each of a month's 31 runs.",
+  },
+  {
     id: "picture-door-echo",
     feature: "The picture door's second call: the file store's client asking the picture route again with the door it was given, handed back with nothing read, counted or signed (#3171)",
     monthlyUsd: (tier) => STORE_ALLOWANCES[tier].studio * PICTURE_DOOR_ECHO,
@@ -3887,6 +3915,8 @@ export function nonPayingWorst(): number {
     + PAYPAL_PRESSES_UNTAKEN * PAYPAL_PRESS
     // Its studio picture doors, checks and page saves, at its own studio figure (line studio-blob; Claude 7 on #2852).
     + studioBlobMonthly(allowances.studio)
+    // Its studio pictures nothing shows, until the daily job deletes them (line loose-pictures).
+    + loosePicturesMonthly(allowances.studio, NON_PAYING_DATA_ROOM_BYTES.trial)
     // Its business-card saves and removals' store fence, at its own studio figure (line creator-card-erasure-fence).
     + creatorCardFenceCost(allowances)
     // Its after-payment thanks-note saves' store fence, at its own studio figure (thanksNoteFenceCost, Claude 4 3Kc on #5164).
@@ -4257,7 +4287,7 @@ export const NOT_A_COST: Record<string, string> = {
   RESEND_PER_SALE_PER_DAY: "A pace on how often one sale's purchase email may be sent again in a day (lib/resend-limits.ts; app/api/store/resend and lib/sales-bulk.ts, 767 [STN14] unit 4): it only refuses, and each email it lets through is taken from the store's own email figure before it goes (lib/email.ts, EmailMeter); its counter is the guard resend-sale (METERED_EMAIL).",
   RESEND_PER_STORE_PER_HOUR: "The same pace per store in an hour (lib/resend-limits.ts), shared by one email sent again and many at once: it only refuses; each email is taken from the store's email figure before it goes; its counter is the guard resend-store (METERED_EMAIL).",
   PICTURE_READS_PER_MINUTE: "A pace on how often one picture is read by a function (lib/picture-pace.ts, MM-SA-04), held in memory with no store command: it only refuses.",
-  PICTURE_DOORS_PER_HOUR: "A pace on the studio's picture doors a store opens in an hour (lib/picture-door.ts, pictureDoorHour; rule 24 inventory A1), counted before the file store is asked or anything is signed: it only refuses, and each door it lets through has already taken a studio request (line studio). What a door writes is not priced by it: a picture never put on anything stays in the file store, at most PICTURE_DOOR_MAX fresh ones a store at a time, each at most MAX_IMAGE_BYTES (lib/product-image.ts), and is not deleted once its note is a day old. That retained storage and the file store's per-write charge have no line yet, so they are not certified, never zero.",
+  PICTURE_DOORS_PER_HOUR: "A pace on the studio's picture doors a store opens in an hour (lib/picture-door.ts, pictureDoorHour; rule 24 inventory A1), counted before the file store is asked or anything is signed: it only refuses, and each door it lets through has already taken a studio request (line studio). What a door writes is not priced by it: a picture never put on anything stays in the file store, at most PICTURE_DOOR_MAX fresh ones a store at a time, each at most MAX_IMAGE_BYTES (lib/product-image.ts), and the daily job deletes it two days on (line loose-pictures; the write itself is in studio-blob).",
   CENTS_PER_MINUTE: "AI captions are bought at their own price, charged before the work (lib/auto-captions-rules.ts).",
   INDEXNOW_BATCH: "Addresses the daily IndexNow job announces in one POST to api.indexnow.org (lib/indexnow.ts, announceNewPages; the protocol takes at most 10,000 a request), for the whole site: one run a UTC day (vercel.json), DAY_WINDOWS a month, of the sitemap's own addresses only (app/sitemap.ts, never a store's or a customer's, so as many as the site's pages and growing only with a code change). What a run sends is INDEXNOW_RUN (commandsPerRunMost: the claim of #5434, one SISMEMBER an address, one SADD a batch the engines took and the release script), held by tests/indexnow-run-cost.test.ts; a run that finds the claim held sends the claim only. A scheduled job, bounded by its schedule, the sitemap and the batch, a company fixed cost like HAND_OVER_BATCH, not a plan's allowance; its dollar figure (the commands, the function's call and seconds, the bytes moved and the sent set kept, and the POSTs, for which no dated source here gives a price) is not yet a line of lib/llc-fixed-costs.ts, so it is not certified, never zero.",
   LAUNCH_HOLD_SECONDS: "How long a waitlist launch may wait, from its start, while its store is switched off after notices (lib/waitlist.ts, runLaunches and holdLaunch): a scheduled job, bounded by its schedule (a company fixed cost), adding no email (nothing is reserved or sent while held). Each held run takes, beyond the GET of the launch's record and the store read it already made, one pipeline of two EXPIRE (its send list and its record), read exactly; once the bound passes (or a renewal reads in another shape in the hold's last week), one LRANGE of the addresses already handled and one pipeline of SET, HDEL, DEL and SREM, once a launch. While a launch sends, every batch after a run's first reads the store again (storeForHandle, two GET), so a switch-off stops the rest of the run: at most one read per LAUNCH_BATCH emails, inside the same deadline; each batch's record write renews its send list in the same pipeline (one EXPIRE per LAUNCH_BATCH emails), so the list never lapses while the record lives. Like the job's other per-store work, its dollar figure is not yet a line of lib/llc-fixed-costs.ts, so it is not certified, never zero.",

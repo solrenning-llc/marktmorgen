@@ -1,6 +1,6 @@
 import { del, head } from "@/lib/blob";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { essentialLimitState, type LimitState } from "@/lib/request-guard";
 
 /**
@@ -18,8 +18,8 @@ import { essentialLimitState, type LimitState } from "@/lib/request-guard";
  * takes it off, whether that succeeds or not. A picture already on something
  * was taken then (or signed before this list existed, and never written
  * down), so a failed request naming it deletes nothing. Unknown is kept: a
- * file left behind costs storage, a picture deleted from under a product
- * costs the creator's page.
+ * file left behind is found by the daily job, a picture deleted from under a
+ * product costs the creator's page.
  *
  * The same note is what lets a new name onto a record at all (4 November
  * 2026, after a review proved that a picture put on a second record was
@@ -34,23 +34,33 @@ import { essentialLimitState, type LimitState } from "@/lib/request-guard";
  * One list per store's picture folder, so one store's doors never fill
  * another's. Notes older than PICTURE_DOOR_SECONDS are dropped as new ones
  * come in, and the list itself expires a window after its last note; a stale
- * note is never taken, so its file is never deleted by a failure (it costs
- * storage, at most MAX_IMAGE_BYTES in lib/product-image.ts), never deleted
- * wrongly.
+ * note is never taken, so its file is never deleted by a failure, only by the
+ * daily job.
  *
  * Each door is a write to the file store, and a picture never put on anything
- * stays there, so the doors are capped before one is signed (owner rule MR: a
+ * waits there for the daily job, so the doors are capped before one is signed (owner rule MR: a
  * ceiling before every spend; rule 24 inventory A1, 8 November 2026): a store
  * already holding PICTURE_DOOR_MAX fresh notes is refused, counted exactly,
  * never by pushing its oldest out (which let the door open without end), and
  * a store's doors are counted by the hour (PICTURE_DOORS_PER_HOUR) before the
  * file store is asked. A count that cannot be read opens nothing.
+ *
+ * Every picture let in is also on one list for all stores until the record that shows it is saved (issues #3950 and
+ * #3990): a picture never put on anything, or whose save failed, is deleted two days on (lib/loose-pictures.ts).
+ *
+ *   nl:pictures:loose    "<store id>|<path>" by when its door opened (seconds)
  */
 export const PICTURE_DOOR_SECONDS = 24 * 60 * 60;
 /** The most fresh notes a store may hold, nothing taken yet: one more door is refused (PictureDoorFull), none pushed out. */
 export const PICTURE_DOOR_MAX = 1_000;
 /** The doors a store may open in an hour, counted before the file store is asked or anything is signed. */
 export const PICTURE_DOORS_PER_HOUR = 200;
+
+const LOOSE_KEY = "nl:pictures:loose";
+/** How long a picture may wait to be shown by something before the daily job looks at it (lib/loose-pictures.ts). */
+export const LOOSE_PICTURE_SECONDS = 2 * 86_400;
+/** How long after its door a picture may still be put on something: an hour less, so no save ever meets the job. */
+export const LOOSE_ATTACH_SECONDS = LOOSE_PICTURE_SECONDS - 3_600;
 
 /** The store already holds PICTURE_DOOR_MAX fresh doors: nothing was noted, and the door is not opened. */
 export class PictureDoorFull extends Error {
@@ -118,7 +128,7 @@ export async function notePictureDoor(path: string, now = Date.now()): Promise<b
  * note and deleted the product's picture). Nothing is written, so a note
  * still there is on a picture nothing shows, and the creator's retry finds
  * it; a removal that ran with its answer lost leaves a file nothing shows,
- * kept (storage, never a picture deleted from under a record).
+ * kept for the daily job (never a picture deleted from under a record).
  */
 export async function takePictureDoor(paths: string[], now = Date.now()): Promise<Map<string, number>> {
   const unique = [...new Set(paths.filter((path) => typeof path === "string" && doorsKey(path) !== null))];
@@ -194,4 +204,58 @@ export async function returnToDoor(entries: ReadonlyArray<readonly [string, numb
     commands.push(["ZADD", key, at, path], ["EXPIRE", key, PICTURE_DOOR_SECONDS]);
   }
   if (commands.length && isRedisConfigured()) await redisPipeline(commands).catch(() => {});
+}
+
+const loose = (sid: string, path: string) => `${sid}|${path}`;
+const inSeconds = (now: number) => Math.floor(now / 1000);
+
+/** Lists a picture the door is about to sign for. False when Redis does not say it is listed: the door is not opened. */
+export async function noteLoosePicture(sid: string, path: string, now = Date.now()): Promise<boolean> {
+  const added = countOf(repliesFor(await redisPipeline([["ZADD", LOOSE_KEY, inSeconds(now), loose(sid, path)]]), 1)?.[0]);
+  return added === 0 || added === 1;
+}
+
+/**
+ * Whether a page may still be given each of these pictures: one not listed always (it is on something, or is older
+ * than the list), a listed one for LOOSE_ATTACH_SECONDS. A page's own picture whose save failed is claimed for good
+ * (lib/sales-page-store.ts), so without this a save tried again could show one the daily job is deleting. A reply in
+ * any other shape throws, and nothing is saved.
+ */
+export async function stillAttachable(sid: string, paths: string[], now = Date.now()): Promise<boolean> {
+  if (!paths.length) return true;
+  const [scores] = repliesFor(await redisPipeline([["ZMSCORE", LOOSE_KEY, ...paths.map((path) => loose(sid, path))]]), 1) ?? [];
+  if (!Array.isArray(scores) || scores.length !== paths.length) throw new UnknownReplyError("when a page's pictures were let in");
+  return scores.every((score: unknown) => {
+    if (score === null) return true;
+    const at = typeof score === "string" || typeof score === "number" ? Number(score) : NaN;
+    if (score === "" || !Number.isSafeInteger(at) || at < 0) throw new UnknownReplyError("when a page's picture was let in");
+    return inSeconds(now) - at <= LOOSE_ATTACH_SECONDS;
+  });
+}
+
+/**
+ * Takes pictures off the list: after the record that shows them is saved, never before, or a save that failed would
+ * leave them listed nowhere. Best effort: the job reads the store's records before it deletes anything.
+ */
+export async function forgetLoosePictures(sid: string, paths: string[]): Promise<void> {
+  if (!paths.length || !isRedisConfigured()) return;
+  await redisPipeline([["ZREM", LOOSE_KEY, ...paths.map((path) => loose(sid, path))]]).catch((error: unknown) => console.error("pictures now shown stayed on the list of loose ones", error));
+}
+
+/** The pictures let in more than LOOSE_PICTURE_SECONDS ago and still listed, oldest first, by store. Throws when the list does not read. */
+export async function loosePictures(limit: number, now = Date.now()): Promise<Map<string, string[]>> {
+  const found = stringList(repliesFor(await redisPipeline([["ZRANGEBYSCORE", LOOSE_KEY, 0, inSeconds(now) - LOOSE_PICTURE_SECONDS, "LIMIT", 0, limit]]), 1)?.[0]);
+  if (!found) throw new UnknownReplyError("the loose pictures to sweep");
+  const byStore = new Map<string, string[]>();
+  for (const member of found) {
+    const cut = member.indexOf("|");
+    const sid = member.slice(0, cut);
+    byStore.set(sid, [...(byStore.get(sid) ?? []), member.slice(cut + 1)]);
+  }
+  return byStore;
+}
+
+/** Sends pictures that could not be settled to the back of the line, still listed, so they never keep others waiting. */
+export async function laterLoosePictures(sid: string, paths: string[], now = Date.now()): Promise<void> {
+  await redisPipeline([["ZADD", LOOSE_KEY, "XX", ...paths.flatMap((path) => [inSeconds(now), loose(sid, path)])]]).catch(() => undefined);
 }

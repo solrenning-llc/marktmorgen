@@ -4,7 +4,7 @@ import { head, issueSignedToken } from "@/lib/blob";
 import { BlobNotFoundError } from "@vercel/blob";
 import { handleUploadPresigned, type HandleUploadPresignedBody } from "@vercel/blob/client";
 import { studioAccess } from "@/lib/studio-route";
-import { PictureDoorFull, pictureDoorHour } from "@/lib/picture-door";
+import { PictureDoorFull, noteLoosePicture, pictureDoorHour } from "@/lib/picture-door";
 import { isHeader } from "@/lib/store-link";
 import { imageFolder } from "@/lib/store";
 import { IMAGE_CONTENT_TYPES, MAX_IMAGE_BYTES, ownsImagePath } from "@/lib/product-image";
@@ -97,8 +97,9 @@ export async function POST(request: NextRequest) {
         const there = await head(pathname).then(() => true, (error: unknown) => (error instanceof BlobNotFoundError ? false : null));
         if (there === true) throw new Error("invalid");
         if (there === null) throw new Error("could not check whether a picture name is free");
-        // A store already holding PICTURE_DOOR_MAX pictures nothing shows yet is refused, with nothing noted.
-        const noted = await notePictureDoor(pathname).catch((error: unknown) => {
+        // A store already holding PICTURE_DOOR_MAX pictures nothing shows yet is refused, with nothing noted. A picture is
+        // also listed until something shows it, so one nothing ever does is deleted (lib/loose-pictures.ts).
+        const noted = await notePictureDoor(pathname).then(async (ok) => ok && (await noteLoosePicture(store.sid, pathname))).catch((error: unknown) => {
           if (error instanceof PictureDoorFull) return "full";
           console.error("could not note a picture upload", error);
           return false;

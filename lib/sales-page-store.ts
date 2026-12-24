@@ -188,6 +188,28 @@ export async function releasePictures(statsId: string, productId: string, paths:
 }
 
 /**
+ * Which of these pictures no page shows, for the daily job (lib/loose-pictures.ts): those no page claimed, and those
+ * whose page was never saved with them (issue #3990), whose claim is let go here, only while it still names that
+ * page. Read exactly: a claim, a page or a removal in any other shape throws, and nothing is deleted.
+ */
+export async function letGoOfUnshown(statsId: string, paths: string[]): Promise<string[]> {
+  if (paths.length === 0) return [];
+  const [owners] = repliesFor(await redisPipeline([["HMGET", picsKey(statsId), ...paths]]), 1) ?? [];
+  if (!Array.isArray(owners) || owners.length !== paths.length || owners.some((owner) => owner !== null && typeof owner !== "string")) {
+    throw new UnknownReplyError("which pages claimed the loose pictures");
+  }
+  const claimed = new Map(paths.flatMap((path, i) => (owners[i] ? [[path, owners[i] as string] as const] : [])));
+  const shown = new Set<string>();
+  for (const pageId of new Set(claimed.values())) for (const path of picturePaths(await readPage(statsId, pageId))) shown.add(path);
+  const unshown = [...claimed].filter(([path]) => !shown.has(path));
+  if (unshown.length) {
+    const freed = repliesFor(await redisPipeline(unshown.map(([path, pageId]) => ["EVAL", HDEL_IF_EQUAL, 1, picsKey(statsId), path, pageId])), unshown.length);
+    if (!freed || freed.some((reply) => countOf(reply) !== 1)) throw new UnknownReplyError("letting go of a loose picture's claim");
+  }
+  return paths.filter((path) => !shown.has(path));
+}
+
+/**
  * A product's page, or the empty page when Redis confirms none is kept (a GET
  * that answers null). Any other answer (no reply, more than one, a slot that
  * is not a text, a kept record that is not a page) throws UnknownReplyError,

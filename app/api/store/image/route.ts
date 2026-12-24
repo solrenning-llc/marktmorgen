@@ -30,7 +30,7 @@ import {
   ownsImagePath,
 } from "@/lib/product-image";
 import { sniffPhotoType } from "@/lib/store-photo";
-import { dropTakenPictures, takePictureDoor } from "@/lib/picture-door";
+import { dropTakenPictures, forgetLoosePictures, takePictureDoor } from "@/lib/picture-door";
 
 const ACTIONS = new Set(["attach", "remove", "alt", "display"]);
 
@@ -239,6 +239,8 @@ export async function POST(request: NextRequest) {
       }
       return Response.json({ ok: false, error: result.reason }, { status: result.reason === "unknown" ? 404 : 400 });
     }
+    // Shown now, so the daily job has nothing to look at (lib/loose-pictures.ts).
+    await forgetLoosePictures(result.store.sid, imagePaths(image));
     // Best effort, and deliberately after the write.
     // The picture and the smaller copy made of it go together, except a name the new picture still uses.
     const still = new Set(imagePaths(image));

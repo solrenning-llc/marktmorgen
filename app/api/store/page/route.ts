@@ -13,6 +13,7 @@ import { claimNewPictures, readPage, releasePictures, writePage } from "@/lib/sa
 import { deleteOrSweep } from "@/lib/file-drop";
 import { imagePaths, ownsImagePath } from "@/lib/product-image";
 import { pictureChecker } from "@/lib/picture-check";
+import { forgetLoosePictures, stillAttachable } from "@/lib/picture-door";
 
 /**
  * Thirty full blocks as JSON, twice — a page and a second version tested
@@ -109,7 +110,8 @@ export async function POST(request: NextRequest) {
       if (!store.statsId) return Response.json({ ok: false, error: "server_error" }, { status: 500 });
       const folder = await imageFolder(guarded.ref);
       const own = new Set(imagePaths(product.image));
-      if (fresh.some((path) => !ownsImagePath(path, folder) || own.has(path))) {
+      // One waiting too long to be shown is about to be deleted (lib/loose-pictures.ts): the creator adds it again.
+      if (fresh.some((path) => !ownsImagePath(path, folder) || own.has(path)) || !(await stillAttachable(store.sid, fresh))) {
         return Response.json({ ok: false, error: "pictures" }, { status: 400 });
       }
       // Each new one fresh from the picture door or already this page's, never another record's picture from the
@@ -144,6 +146,8 @@ export async function POST(request: NextRequest) {
     }
     if (!marked.ok) return Response.json({ ok: false, error: marked.reason }, { status: 400 });
     if (!marked.store.statsId) return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    // Shown now, so the daily job has nothing to look at (lib/loose-pictures.ts).
+    await forgetLoosePictures(store.sid, fresh);
     // A picture taken off the page is deleted, best effort and only after the
     // page that no longer shows it is written.
     const gone = await releasePictures(marked.store.statsId, id, before.filter((path) => !shown.includes(path))).catch(() => [] as string[]);

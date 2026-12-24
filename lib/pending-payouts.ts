@@ -2,8 +2,9 @@
 export type PendingPayoutBatch = {
   at: number;
   currency: string;
-  /** `r`: the SHA-256 (hex) of the PayPal address the line was sent to, never the address itself (lib/paypal-payouts.ts). */
-  lines: { a: string; c: number; r?: string }[];
+  /** `r`: the SHA-256 (hex) of the PayPal address the line was sent to, never the address itself (lib/paypal-payouts.ts).
+   * `d`: 1 when PayPal last answered for it with another amount or receiver, so it needs the creator's own check. */
+  lines: { a: string; c: number; r?: string; d?: 1 }[];
   /** An HMAC (hex) of the PayPal app (Client ID) the batch was sent from (lib/paypal-payouts.ts); absent on older batches. */
   p?: string;
   /** A batch whose answer was not known (lib/paypal-payouts.ts): when it was last sent again, ms. */
@@ -52,8 +53,9 @@ export function readPendingPayoutBatches(results: unknown): Map<string, PendingP
       if (!record(line) || typeof line.a !== "string" || !line.a.trim() || seen.has(line.a) ||
           !Number.isSafeInteger(line.c) || (line.c as number) <= 0) return unavailable();
       if (line.r !== undefined && (typeof line.r !== "string" || !/^[0-9a-f]{64}$/.test(line.r))) return unavailable();
+      if (line.d !== undefined && line.d !== 1) return unavailable();
       seen.add(line.a);
-      lines.push({ a: line.a, c: line.c as number, ...(typeof line.r === "string" ? { r: line.r } : {}) });
+      lines.push({ a: line.a, c: line.c as number, ...(typeof line.r === "string" ? { r: line.r } : {}), ...(line.d === 1 ? { d: 1 as const } : {}) });
     }
     // The two marks of a batch whose answer was not known, each only in its own shape.
     if (value.t !== undefined && (!Number.isSafeInteger(value.t) || (value.t as number) < 0)) return unavailable();

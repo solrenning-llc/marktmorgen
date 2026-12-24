@@ -15,7 +15,7 @@
  * Test by Codex X8 (X8-20261113-1727 and -1817 reports), transcribed by Claude 2; PayPal, Stripe, Redis and the
  * book are synthetic.
  */
-import { connectPayPal, payWithPayPal, settlePayPal } from "@/lib/paypal-payouts";
+import { paypalChecks, connectPayPal, payWithPayPal, settlePayPal } from "@/lib/paypal-payouts";
 import { readBook } from "@/lib/affiliates";
 import type { Store } from "@/lib/store";
 import { store as redis } from "./redis-stub";
@@ -169,6 +169,7 @@ async function main(): Promise<void> {
   const wrong = await settlePayPal(store);
   tamper = null;
   is("the mismatched line is not booked and stays waiting", [wrong.paid, wrong.waiting, wrong.released], [1, 1, 0]);
+  is("Was RED (read before review): the creator is told to check that payment", (await paypalChecks(store)).manual, 1);
   is("the batch remains open", await fields(), ["BATCH1REC"]);
   const healthy = await settlePayPal(store);
   is("the next healthy read books the line it held, once", [healthy.paid, await paidCents(store), await fields()], [1, 4500, []]);
@@ -243,6 +244,11 @@ async function main(): Promise<void> {
       tamper = null;
       is("neither booked nor released; the other is booked", [held.paid, held.waiting, held.released], [1, 1, 0]);
       is("the book holds only the other's amount, and the batch stays open", [await paidCents(store), await fields()], [1500, ["BATCH1REC"]]);
+      is("Was RED (read before review): the creator is told to check that payment", await paypalChecks(store), { checking: 0, manual: 1 });
+      [...items.values()][0].status = "PENDING";
+      await settlePayPal(store);
+      is("answered with its own figures, still pending: nothing left to check", (await paypalChecks(store)).manual, 0);
+      [...items.values()][0].status = "SUCCESS";
       const later = await settlePayPal(store);
       is("the next healthy read books it, once", [later.paid, await paidCents(store), await fields()], [1, 4500, []]);
     }

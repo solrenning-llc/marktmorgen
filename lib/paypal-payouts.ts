@@ -664,7 +664,11 @@ export async function payoutUnknownMonth(month: string): Promise<Record<UnknownC
   }
 }
 
-/** People in batches whose answer is not known: being asked again, or left for the creator's own check. */
+/**
+ * People in batches whose answer is not known: being asked again, or left for the creator's own check; and, for that
+ * check too, those PayPal answered for with another amount or receiver than theirs, who stay on their way until it
+ * answers with their own (settlePayPal).
+ */
 export async function paypalChecks(store: Store): Promise<{ checking: number; manual: number }> {
   if (!store.statsId || !isRedisConfigured()) throw new Error("Pending payout records are unavailable");
   const out = { checking: 0, manual: 0 };
@@ -672,6 +676,7 @@ export async function paypalChecks(store: Store): Promise<{ checking: number; ma
   // A "?" entry left beside the batch PayPal named for it is that known batch, not one being checked.
   const known = heldUnknowns(open);
   for (const [id, batch] of open) {
+    if (!id.startsWith(UNKNOWN_BATCH_PREFIX)) out.manual += batch.lines.filter((line) => line.d === 1).length;
     if (!id.startsWith(UNKNOWN_BATCH_PREFIX) || known.has(id)) continue;
     if (batch.m === 1) out.manual += batch.lines.length;
     else out.checking += batch.lines.length;
@@ -942,7 +947,9 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
     }
     const still: Sent[] = [];
     let references: Set<string> | undefined;
-    for (const line of sent.lines) {
+    for (const { a, c, r } of sent.lines) {
+      // Its doubt (`d`) only from this answer, never from one before.
+      const line: Sent = { a, c, ...(r ? { r } : {}) };
       const got = statusOf.get(line.a);
       const status = batchStatus === "DENIED" || batchStatus === "CANCELED" ? "FAILED" : got?.status ?? "PENDING";
       // Paid to the receiver it was sent to (#4657): a line that kept the receiver's print is booked only when the
@@ -956,14 +963,14 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
         // Said where the operator reads it (Claude 5's LEVE): the line stays on its way, and the affiliate is left out
         // of the next payouts, until a read names the receiver it was sent to.
         console.error("a PayPal payout item names another receiver than the one its line was sent to; the line stays on its way", batch, line.a, status);
-        still.push(line);
+        still.push({ ...line, d: 1 });
         continue;
       }
       // Booked, or released to be owed again, only for the amount it was sent with (#4417): the book writes our own
       // figure, so an item that names another amount or currency proves neither the payment nor its failure.
       if (itemLevel && got && ((status === PAID && got.item) || NOT_PAID.has(status)) && !sameAmount(got.amount, line.c, sent.currency)) {
         console.error("a PayPal payout item names another amount than the one its line was sent with; the line stays on its way", batch, line.a, status);
-        still.push(line);
+        still.push({ ...line, d: 1 });
         continue;
       }
       if (status === PAID && got?.item) {

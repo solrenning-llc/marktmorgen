@@ -24,6 +24,8 @@ import { addProduct, claimHandle, ensureStatsId, setStripeAccount, setSubscripti
 import { dropReviews, forgetReviewsPerson, parseReview, readReview, reviewId } from "@/lib/reviews";
 import * as summaryRules from "@/lib/review-summary";
 import * as reviewPhoto from "@/lib/review-photo";
+import { sweepTaskUploads } from "@/lib/assignment";
+import { deleteFile } from "@/lib/file-store";
 import { REVIEW_NOTICES } from "@/components/review-form";
 import { GIVING_WORDS } from "@/lib/buyer-words/giving";
 import { PERSON_DATA } from "@/lib/person-data";
@@ -195,6 +197,109 @@ async function main() {
   redis.pipeline = original;
   is("a new review whose kept count reads garbled: the words are saved, the photo refused", unknownStatus, "photoLimit");
   is("no put for it", blobControl.puts.length, 5);
+
+  part("A photo no review holds any more is always deleted, at once or by the daily job (#5467)");
+  const FOUR = "cs_test_reviewphotolimit00004";
+  SESSIONS[FOUR] = { email: "buyer-four@example.com", pi: "pi_ReviewPhotoLimit04" };
+  // The hour's ceiling of one connection is not the one under test either.
+  for (const key of redis.keys()) if (key.startsWith("nl:rl:")) redis.run(["DEL", key]);
+  const idFour = reviewId(statsId, productId, SESSIONS[FOUR].email);
+  const daily = async (at: number) => (await sweepTaskUploads((paths) => deleteFile(paths, "site_cleanup"), at)).filter((path) => path.startsWith("images/"));
+  // The put that failed above left its name to the job as well: taken first.
+  await daily(Date.now() + 2 * 86_400_000);
+  await send(FOUR, { photo: jpeg(1200, 900), text: "Words from four." });
+  const old = (await kept(idFour))!.photo!.path;
+  blobControl.failDel = true;
+  is("replaced while the file store deletes nothing: the buyer's review is saved with the new one", statusOf(await send(FOUR, { photo: jpeg(1000, 800) })), "updated");
+  const now = (await kept(idFour))!.photo!.path;
+  blobControl.failDel = false;
+  is("(control) the old one is still kept", [now !== old, files.has(old), files.has(now)], [true, true, true]);
+  is("the next daily run deletes it, and only it", [await daily(Date.now() + 86_400_000), files.has(old), files.has(now)], [[old], false, true]);
+  blobControl.failDel = true;
+  await send(FOUR, { action: "delete", confirm: "yes" });
+  blobControl.failDel = false;
+  is("a deleted review's photo goes the same way", [await kept(idFour), files.has(now), await daily(Date.now() + 86_400_000), files.has(now)], [null, true, [now], false]);
+  blobControl.lost = true;
+  const before = new Set(files.keys());
+  is("a photo kept by a put that did not answer: the buyer is told it was not added", statusOf(await send(FOUR, { photo: jpeg(900, 700), text: "Again." })), "photoFailed");
+  blobControl.lost = false;
+  const left = [...files.keys()].filter((path) => !before.has(path));
+  is("(control) the file store has it, and no review does", [left.length, (await kept(idFour))?.photo ?? null], [1, null]);
+  is("not deleted within the day, while a late put could still land", [await daily(Date.now() + 3_600_000), files.has(left[0])], [[], true]);
+  is("deleted by the daily job after it", [await daily(Date.now() + 2 * 86_400_000), files.has(left[0])], [left, false]);
+
+  part("A database that does not answer in the middle leaves no photo behind either");
+  const real = redis.pipeline.bind(redis);
+  const reviewsKey = `nl:rev:${statsId}:${productId}`;
+  const writes = (verb: string) => (commands: (string | number)[][]) => commands.some((c) => c[0] === verb && c[1] === reviewsKey);
+  /** One request whose answer is lost: `landed` says whether it was done. What comes after it is answered, unless `deaf`. */
+  const losing = async <T>(which: (commands: (string | number)[][]) => boolean, landed: boolean, work: () => Promise<T>, deaf = false): Promise<T> => {
+    let lost = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (lost && deaf && commands.some((c) => c[0] === "HGET" && c[1] === reviewsKey)) throw new Error("no answer (test)");
+      if (lost || !which(commands)) return real(commands);
+      lost = true;
+      if (landed) await real(commands);
+      throw new Error("no answer (test)");
+    }) as typeof redis.pipeline;
+    try {
+      return await work();
+    } finally {
+      redis.pipeline = real;
+      if (!lost) throw new Error("the request to lose was never made");
+    }
+  };
+  /** A buyer of their own, with a photo on their review: its path, and what sends for them. */
+  let buyers = 0;
+  const withPhoto = async () => {
+    buyers += 1;
+    for (const key of redis.keys()) if (key.startsWith("nl:rl:")) redis.run(["DEL", key]);
+    const session = `cs_test_reviewphotolost0000${buyers}`;
+    SESSIONS[session] = { email: `buyer-lost-${buyers}@example.com`, pi: `pi_ReviewPhotoLost0${buyers}` };
+    const id = reviewId(statsId, productId, SESSIONS[session].email);
+    await send(session, { photo: jpeg(1200, 900), text: `Lost ${buyers}.` });
+    return { id, session, path: (await kept(id))!.photo!.path };
+  };
+  const gone = await withPhoto();
+  is("deleted, the answer lost: said as deleted", await losing(writes("HDEL"), true, async () => statusOf(await send(gone.session, { action: "delete", confirm: "yes" }))), "deleted");
+  is("and its photo is deleted", [await kept(gone.id), files.has(gone.path)], [null, false]);
+  const uncounted = await withPhoto();
+  is("deleted, the stars not counted again: the buyer is told to try again", await losing((commands) => commands.some((c) => c[0] === "HGETALL" && c[1] === reviewsKey), false, async () => statusOf(await send(uncounted.session, { action: "delete", confirm: "yes" }))), "error");
+  is("and its photo is deleted all the same", [await kept(uncounted.id), files.has(uncounted.path)], [null, false]);
+  const still = await withPhoto();
+  is("not deleted: the buyer is told to try again", await losing(writes("HDEL"), false, async () => statusOf(await send(still.session, { action: "delete", confirm: "yes" }))), "error");
+  is("and the review keeps its photo", [(await kept(still.id))?.photo?.path, files.has(still.path)], [still.path, true]);
+
+  const tabs = await withPhoto();
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    // The other tab's photo lands after this one read the review, and before it deletes it.
+    if (!writes("HDEL")(commands) && commands.some((c) => c[0] === "SET" && String(c[1]).startsWith("nl:rev:lock:"))) {
+      redis.pipeline = real;
+      await send(tabs.session, { photo: jpeg(1000, 800), text: "From the other tab." });
+    }
+    return real(commands);
+  }) as typeof redis.pipeline;
+  const held = new Set(files.keys());
+  is("a photo put on in another tab, meanwhile: deleted", statusOf(await send(tabs.session, { action: "delete", confirm: "yes" })), "deleted");
+  redis.pipeline = real;
+  is("with the review, and neither photo stays", [await kept(tabs.id), files.has(tabs.path), [...files.keys()].filter((path) => !held.has(path))], [null, false, []]);
+
+  /** The write of the photo itself, not the one of the words before it. */
+  const photoWrite = (commands: (string | number)[][]) => commands.some((c) => c[0] === "HSET" && c[1] === reviewsKey && commands.length === 3 && [...files.keys()].some((path) => path.startsWith("images/") && !shown.has(path) && String(c[3]).includes(path)));
+  let shown = new Set<string>();
+  const swap = async (landed: boolean, deaf = false) => {
+    const buyer = await withPhoto();
+    shown = new Set(files.keys());
+    const status = await losing(photoWrite, landed, async () => statusOf(await send(buyer.session, { photo: jpeg(1000, 800), text: "Swapped." })), deaf);
+    const fresh = [...files.keys()].filter((path) => !shown.has(path));
+    return { status, on: (await kept(buyer.id))?.photo?.path, old: buyer.path, oldKept: files.has(buyer.path), fresh };
+  };
+  const swapped = await swap(true);
+  is("a photo replaced, the answer lost: the new one is on, and the old one is deleted", [swapped.status, swapped.fresh, swapped.oldKept], ["updated", [swapped.on], false]);
+  const unswapped = await swap(false);
+  is("not replaced: the buyer is told, the old one stays, and the new one is deleted", [unswapped.status, unswapped.on, unswapped.oldKept, unswapped.fresh], ["photoFailed", unswapped.old, true, []]);
+  const unknown = await swap(true, true);
+  is("not known, even read again: neither is deleted, since the review may show either", [unknown.status, unknown.oldKept, unknown.fresh], ["error", true, [unknown.on]]);
 
   part("The kept count goes with the product's reviews");
   is("control: the count is kept on its own hash", redis.keys().includes(countKey), true);

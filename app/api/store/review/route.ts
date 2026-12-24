@@ -97,10 +97,11 @@ export async function POST(request: NextRequest) {
       const before = await readReview(statsId, productId, id);
       // Its words leave the store page's quotes first (lib/store-quotes.ts), so "deleted" never leaves them there.
       if (before) await dropReviewQuote(store, before);
-      const done = await deleteReview(statsId, productId, id, store);
+      // The photo on the review when it went, whatever fails after: no record names it any more.
+      const photos: (ReviewPhoto | null)[] = [];
+      const done = await deleteReview(statsId, productId, id, store, false, (review) => photos.push(review.photo)).finally(() => Promise.all(photos.map(dropReviewPhoto)));
       if (done === "deleted") {
         after(() => refreshStoreQuotes(store));
-        await dropReviewPhoto(before?.photo);
         // Nor quoted in the studio's summary of what customers said (lib/customer-voice.ts) once deleted; a try that
         // failed is made again after the answer.
         if (before?.text) {

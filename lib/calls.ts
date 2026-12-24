@@ -46,7 +46,7 @@
 import type { DepositFigures } from "@/lib/deposit-code";
 import { chargeNow, creatorDueLine, type DueInPerson, dueLines, readDue } from "@/lib/call-deposit";
 import { type CallPlace, placeIcsLines, placeLine, whereOf } from "@/lib/call-place";
-import { admitOrders } from "@/lib/order-admission";
+import { ADMITTED_FIELD, admitOrders, holdCheckout, settleAdmitted, settleHeldCheckout } from "@/lib/order-admission";
 import { askBillingAddress } from "@/lib/billing-address";
 import { CALL_ORDER_UNITS } from "@/lib/order-rules";
 import { countOrder } from "@/lib/orders";
@@ -1408,6 +1408,9 @@ export async function holdAndCheckout(input: {
   const admitted = await admitOrders(store, CALL_ORDER_UNITS);
   // Past the store's orders the buyer is told the call cannot be booked right now, and nothing is charged.
   if (!admitted.ok) return { ok: false, reason: "unavailable" };
+  // No checkout anybody can pay came of it (the time was taken, the lock was not ours): its places go back at once,
+  // or refused bookings alone would fill the store's orders for a day (#3970).
+  const giveBack = () => settleAdmitted(store, admitted.hour, CALL_ORDER_UNITS);
 
   // A lock that cannot be read is not ours: refused, and nothing is opened. It is not let go either (it may be
   // somebody else's); it runs out at its own 15 seconds.
@@ -1416,9 +1419,13 @@ export async function holdAndCheckout(input: {
     lock = await takeLock(store.callsId);
   } catch (error) {
     console.error("taking a call's lock failed", error);
+    await giveBack();
     return { ok: false, reason: "error" };
   }
-  if (!lock) return { ok: false, reason: "taken" };
+  if (!lock) {
+    await giveBack();
+    return { ok: false, reason: "taken" };
+  }
 
   // A team booking's claim on its hosts' time, once taken: let go again if no checkout comes of it.
   let claimed: { hosts: string[]; claim: string } | null = null;
@@ -1477,6 +1484,8 @@ export async function holdAndCheckout(input: {
       const mayComeOff = store.hasDiscounts && shareBps(store) > 0 && !input.code ? await codesMayTakeOff(store.stripeAccountId, store.currency) : [];
       applyShare(body, store, { recurring: false, least: leastPaid(linesTotal(body).cents, mayComeOff) });
     }
+    // The hour its places are held in (lib/order-admission.ts): the sweep gives them back when it closes unpaid.
+    if (admitted.hour !== null) body.set(`metadata[${ADMITTED_FIELD}]`, String(admitted.hour));
     // Kept on the sale last, after the share (keepEmbedSite).
     keepEmbedSite(body, input.embedSite, Boolean(pkg));
 
@@ -1527,8 +1536,11 @@ export async function holdAndCheckout(input: {
     if (!held) {
       // Closed for certain: nobody can pay it, so its hosts get the time back.
       if (await closeUnheld(account, session.id)) opened = false;
+      else await holdCheckout(store, session.id, admitted);
       return { ok: false, reason: "error" };
     }
+    // Its places come back when it closes unpaid, as any checkout's (lib/order-admission.ts, #3970).
+    await holdCheckout(store, session.id, admitted);
     // Once the checkout can no longer be open, the mail job looks at it: a
     // buyer who paid and never came back is confirmed then.
     await planCheck(store.callsId, store.handle, session.id, start, until + 60_000).catch((error) =>
@@ -1543,6 +1555,7 @@ export async function holdAndCheckout(input: {
     if (claimed && !opened) await releaseClaim(claimed.hosts, claimed.claim).catch(() => {});
     // The same for the owner's, when this hold made it: a group call's shared claim another seat holds stays.
     if (owned && owned.fresh && !opened) await releaseClaim([ownerOf(store)], owned.claim).catch(() => {});
+    if (!opened) await giveBack();
     await dropLock(lock);
   }
 }
@@ -2269,7 +2282,12 @@ export async function confirmBooking(input: {
     }
     // Booked: the orders it was admitted as are the window's (lib/orders.ts), once each by its reference, however
     // often this is tried, by the checkout.
-    for (let unit = 1; unit <= CALL_ORDER_UNITS; unit += 1) await countOrder(store, `call:${session}:${unit}`, input.amountCents ?? 0);
+    let counted = true;
+    for (let unit = 1; unit <= CALL_ORDER_UNITS; unit += 1) {
+      if ((await countOrder(store, `call:${session}:${unit}`, input.amountCents ?? 0)) === "unknown") counted = false;
+    }
+    // Counted now, so the places it was admitted with go back, once; a count not confirmed keeps them until their hour ends.
+    if (counted) await settleHeldCheckout(store, session);
     // Booked through an affiliate's link, where the store pays per call that takes place: written down now (once:
     // the lead's HSETNX), earning only once the call's time has passed, it was not refunded and the creator approves
     // it (lib/affiliate-leads.ts).

@@ -2499,6 +2499,9 @@ export const COST_LINES: CostLine[] = [
       { file: "lib/cart-checkout.ts", names: ["holdCheckout(store, session.id, admitted)"] },
       { file: "lib/payment-requests.ts", names: ["holdCheckout(store, session.id, admitted)"] },
       { file: "lib/call-packages.ts", names: ["holdCheckout(store, made.id, admitted)"] },
+      // A booked call's checkout too (#3970): one SET when it opens, and a GETDEL and an EVAL once it is paid and counted. A booking
+      // refused before a checkout opens gives its places back with one EVAL, inside the request that booking a time takes (BOOK_POST_READ).
+      { file: "lib/calls.ts", names: ["holdCheckout(store, session.id, admitted)", "settleHeldCheckout(store, session)", "settleAdmitted(store, admitted.hour, CALL_ORDER_UNITS)"] },
       // An admission that finds no place closes a few checkouts left unpaid (closeAbandoned, #3970): giving a place back is
       // the GETDEL and the EVAL that checkout's own expiry would have cost, once. What is added is a SET NX, an HVALS, a GET
       // and an HGET a refused checkout, inside the public request that asked for it, and at most five MGET (ABANDONED_PAGES) a minute a store.

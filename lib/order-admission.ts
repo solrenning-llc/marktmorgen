@@ -422,6 +422,24 @@ export async function settlePaidCheckout(store: Store, session: { metadata?: Rec
   }
 }
 
+/**
+ * Gives back, once a booked call's orders are counted, the places its checkout held (lib/calls.ts, confirmBooking), by
+ * taking our own record of them (holdCheckout; GETDEL). So it happens once, however often the booking is confirmed, and
+ * whether or not the sweep read the checkout first. Without that record (never written, or a reply that does not read)
+ * the places stay held until their hour leaves the window, never given back twice. Never throws.
+ */
+export async function settleHeldCheckout(store: Store, session: string): Promise<void> {
+  if (!CHECKOUT_SESSION.test(session) || !store.sid || !isRedisConfigured()) return;
+  try {
+    const [taken] = repliesFor(await redisPipeline([["GETDEL", holdMarkKey(session)]]), 1) ?? [undefined];
+    const hour = typeof taken === "string" ? taken.split("|", 1)[0] : "";
+    const holds = heldBy(taken, Number(hour), store);
+    if (holds) await settleAdmitted(store, hour, holds.n, holds.items);
+  } catch (error) {
+    console.error("a booked call's held places could not be given back; they stay held until their hour leaves the window", error);
+  }
+}
+
 /** What releaseExpiredHolds reads of one Checkout Session, as Stripe lists it on the creator's own account. */
 export type ClosedCheckout = { id?: unknown; status?: unknown; payment_status?: unknown; metadata?: Record<string, string> | null };
 

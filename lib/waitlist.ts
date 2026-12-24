@@ -489,7 +489,7 @@ export const LONGEST_HANDLE = 24;
 /**
  * What a place's link to leave is counted at, the same when it is taken and
  * whenever it is given back: as if the store had the longest handle, so a
- * store renamed afterwards never has more given back than was taken.
+ * store renamed afterward never has more given back than was taken.
  */
 const leaveBytes = (sid: string, productId: string, email: string, token: string) =>
   dataBytes([tokenKey(token), JSON.stringify({ s: sid, h: "x".repeat(LONGEST_HANDLE), p: productId, e: email, k: "leave" } satisfies TokenGrant)], 1);

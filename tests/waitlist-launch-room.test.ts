@@ -417,7 +417,7 @@ async function main(): Promise<void> {
     redis.pipeline = real;
     is("and the store has all its emails", [await y.spend(STORE), await y.spend(1)], [true, false]);
 
-    part("Through Amazon: neither taking the figure nor reading it afterwards answers: it waits, never stops");
+    part("Through Amazon: neither taking the figure nor reading it afterward answers: it waits, never stops");
     const u = await launched(5);
     mail.clearCaptured();
     let down = false;

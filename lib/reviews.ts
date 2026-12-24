@@ -330,6 +330,22 @@ async function recount(statsId: string, productId: string): Promise<Summary> {
   return summary;
 }
 
+/**
+ * A review written with another photo, or none, under its product's lock. An answer that did not come may be of a write
+ * that landed, so the review is read again: true when it holds the photo, false when it does not. Not read either, it
+ * throws, and neither photo is deleted: a review may be showing it.
+ */
+async function photoWritten(statsId: string, review: Review): Promise<boolean> {
+  try {
+    await write(statsId, review);
+    return true;
+  } catch (error) {
+    console.error("writing a review's photo did not answer; the review is read again", error);
+    const now = await readReview(statsId, review.productId, review.id);
+    return now !== null && now.photo?.path === review.photo?.path;
+  }
+}
+
 /** Writes a review; `also` goes in the same request (the AI summary's deletion), so a failure fails the write too. */
 async function write(statsId: string, review: Review, also: (string | number)[][] = []): Promise<void> {
   const member = `${review.productId}|${review.id}`;
@@ -548,9 +564,10 @@ function exactWriteReplies(replies: unknown, commands: (string | number)[][]): u
 /**
  * Deletes a buyer's own review. Its stars leave the average with it. One the creator hid leaves its hide behind
  * (hiddenKey), so the same buyer writing it again cannot bring it back into view; `forget` (the person's erasure)
- * leaves nothing behind.
+ * leaves nothing behind. `went` is given the review as it was deleted, as soon as that is known and before anything
+ * else can fail: its photo, which may be another than the one the caller read, is named nowhere from then on.
  */
-export async function deleteReview(statsId: string, productId: string, id: string, room: DataStore, forget = false): Promise<"deleted" | "missing" | "busy"> {
+export async function deleteReview(statsId: string, productId: string, id: string, room: DataStore, forget = false, went?: (review: Review) => void): Promise<"deleted" | "missing" | "busy"> {
   if (!REVIEW_ID_PATTERN.test(id) || !PRODUCT_ID_PATTERN.test(productId)) return "missing";
   const what = "a buyer's review (its deletion)";
   const result = await locked(statsId, productId, async () => {
@@ -575,12 +592,12 @@ export async function deleteReview(statsId: string, productId: string, id: strin
     ];
     // Every reply in its exact shape, or the deletion is unknown: no room given back, and the field is read again
     // (below) before it is said as deleted or thrown.
-    const replies = exactWriteReplies(await redisPipeline(deletion), deletion);
+    const replies = await redisPipeline(deletion).then((answered) => exactWriteReplies(answered, deletion), () => null);
     // Its room given back only once its own HDEL answered that it removed the review: never twice for two
     // deletions racing. A request that failed may still have run the HDEL (an error on another command); the room
     // then stays counted, more than is used, never less.
     if (replies?.[0] === 1) await giveData(room, [{ slot: REVIEWS_SLOT(productId), bytes: reviewBytes(gone) }]);
-    // Replies in an unknown shape: the field is read again, exactly. Confirmed absent means its HDEL ran, so the review
+    // Replies in an unknown shape, or none at all: the field is read again, exactly. Confirmed absent means its HDEL ran, so the review
     // is deleted (the caller drops or hands over its photo; its room stays counted, as above). Still there, or read
     // again in another shape, throws.
     let removed = replies !== null;
@@ -588,6 +605,7 @@ export async function deleteReview(statsId: string, productId: string, id: strin
       const again = repliesFor(await redisPipeline([["HGET", productKey(statsId, productId), id]]), 1);
       removed = again !== null && again[0] === null;
     }
+    if (removed) went?.(gone);
     await recount(statsId, productId);
     if (!removed) throw new UnknownReplyError(what);
     return "deleted" as const;
@@ -602,6 +620,8 @@ async function creatorChange(
   id: string,
   change: (review: Review) => Review,
   room: DataStore | null,
+  /** Only the photo's path changes: a write with no answer is read again, and the numbers, which it never moves, are left. */
+  photoOnly = false,
 ): Promise<Review | "missing" | "busy"> {
   if (!REVIEW_ID_PATTERN.test(id) || !PRODUCT_ID_PATTERN.test(productId)) return "missing";
   return locked(statsId, productId, async () => {
@@ -619,6 +639,7 @@ async function creatorChange(
     // A review hidden or refunded leaves the product's AI summary of its reviews (lib/review-ai-summary.ts) behind:
     // it goes in the same request as the change, so a failure fails the change too.
     // One already hidden or refunded was never counted, so hiding or refunding it takes none away.
+    if (photoOnly) return (await photoWritten(statsId, after)) ? after : ("busy" as const);
     const gone = counted(before) && ((after.hidden && !before.hidden) || (after.refunded && !before.refunded));
     await write(statsId, after, gone ? summaryGone(statsId, productId, before.createdAt) : []);
     // What a shorter answer frees is given back only once it is written.
@@ -655,14 +676,14 @@ const summaryGone = (statsId: string, productId: string, createdAt: number | "al
 /**
  * Puts a photo on a review, or takes it off (null): the buyer's own, or the
  * creator taking one off. What comes back is the photo it displaced, for the
- * caller to delete once this is written.
+ * caller to delete once this is written. "busy" when it was not written: `photo` is then on no review.
  */
 export async function setReviewPhoto(statsId: string, productId: string, id: string, photo: ReviewPhoto | null): Promise<{ review: Review; removed: ReviewPhoto | null } | "missing" | "busy"> {
   let removed: ReviewPhoto | null = null;
   const done = await creatorChange(statsId, productId, id, (review) => {
     removed = review.photo && review.photo.path !== photo?.path ? review.photo : null;
     return { ...review, photo };
-  }, null);
+  }, null, true);
   return typeof done === "string" ? done : { review: done, removed };
 }
 

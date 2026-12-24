@@ -15,7 +15,7 @@ import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { addProduct, addStoreLink, claimHandle, ensureStatsId, imageFolder, setSitePages, storeForEmail } from "@/lib/store";
 import { productIds, readListing } from "@/lib/catalog";
 import { LOOSE_PICTURES_PER_RUN, sweepLoosePictures } from "@/lib/loose-pictures";
-import { LOOSE_ATTACH_SECONDS, LOOSE_PICTURE_SECONDS } from "@/lib/picture-door";
+import { LOOSE_ATTACH_SECONDS, LOOSE_PAGE, LOOSE_PICTURE_SECONDS } from "@/lib/picture-door";
 import { siteKey } from "@/lib/site-page-rules";
 import { store as redis } from "./redis-stub";
 import { files } from "./failure-cleanup-world";
@@ -205,8 +205,8 @@ async function main(): Promise<void> {
   const outside = productIds(full).find((id) => !full.catalog.head.some((listing) => listing.id === id))!;
   const waiting = await shop.upload();
   shop.age(waiting, LATE);
-  const listing = (c: (string | number)[]) => c[0] === "GET" && String(c[1]).endsWith(outside);
-  is("its listing gone: the picture may have been on it, and is kept", [await bent(listing, null, () => sweepLoosePictures()), files.has(waiting)], [0, true]);
+  const listing = (c: (string | number)[]) => c[0] === "MGET" && c.some((key) => String(key).endsWith(outside));
+  is("its listing gone: the picture may have been on it, and is kept", [await bent(listing, [null], () => sweepLoosePictures()), files.has(waiting)], [0, true]);
   shop.age(waiting, LATE);
   is("its listing read: deleted", [await sweepLoosePictures(), files.has(waiting)], [1, false]);
   is("the first product still shows its picture", (await readListing((await storeForEmail(OWNER))!, shop.product))?.image?.path, big);
@@ -229,9 +229,26 @@ async function main(): Promise<void> {
   is("past its minute, what is left waits", [await sweepLoosePictures(clock()), files.has(fourth), files.has(third), next.listedAt(third) !== null], [1, false, true, true]);
   Date.now = clock;
   files.delete = removeFile;
-  is("a run reads this many", LOOSE_PICTURES_PER_RUN, 3_000);
+  is("a run looks at this many", LOOSE_PICTURES_PER_RUN, 60_000);
   redis.run(["DEL", `nl:store:id:${next.store.sid}`]);
   is("a store that is gone: left to its closing, and off the list", [await sweepLoosePictures(), files.has(third), listed()], [0, true, 0]);
+
+  part("More than one reading of the list holds, and each store read once a run (read before review)");
+  {
+    const old = Math.floor(Date.now() / 1000) - LATE;
+    const many = (sid: string, count: number) => Array.from({ length: count }, (_, i) => [old, `${sid}|images/${"a".repeat(24)}/${i.toString(16).padStart(32, "0")}.jpg`]).flat();
+    redis.run(["ZADD", LOOSE, ...many(next.store.sid, LOOSE_PAGE)]);
+    redis.run(["ZADD", LOOSE, ...many(shop.store.sid, 1_050)]);
+    const sent: string[] = [];
+    bend = (commands, replies) => (commands.forEach((c) => sent.push(c[0] === "MGET" ? "listings" : c[0] === "ZRANGEBYSCORE" && c[1] === LOOSE ? "list" : "")), replies);
+    const swept = await sweepLoosePictures();
+    bend = null;
+    is("all of them, in one run", [swept, listed(), sent.filter((c) => c === "list").length], [1_050, 0, 2]);
+    is("the store's products read once, though its pictures go a thousand at a time", sent.filter((c) => c === "listings").length, 1);
+    redis.run(["ZADD", LOOSE, ...many(shop.store.sid, 1_050)]);
+    is("its products not read: every one is kept, at the back of the line", [await bent((c) => c[0] === "MGET", [null], () => sweepLoosePictures()), listed(), await sweepLoosePictures()], [0, 1_050, 0]);
+    redis.run(["DEL", LOOSE]);
+  }
 
   part("The daily courses job runs it, and says when it could not");
   const last = await shop.upload();

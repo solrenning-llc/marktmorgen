@@ -129,7 +129,7 @@ import { BESIDE_POOL_BYTES, DATA_ROOM_BYTES, ENTRY_BYTES, NON_PAYING_DATA_ROOM_B
 import { ORDER_KEY_BYTES } from "@/lib/order-data";
 import { PERSON_RECORD_MONTHS } from "@/lib/joined-stores";
 import { FOLLOWED_FAMILIES } from "@/lib/data-families";
-import { MAX_PRODUCTS } from "@/lib/catalog-rules";
+import { MAX_PRODUCTS, listingReads } from "@/lib/catalog-rules";
 import { SALE_TEXT_LIMITS, SALES_ID_LENGTH, SALES_PAGE, SALES_SAFE_ID_LENGTH, SALES_TITLE_IDS } from "@/lib/api-sales";
 import { BUMP_KEYS, MAX_BUNDLE_ITEMS, MAX_DELIVERED } from "@/lib/bundle-rules";
 import { MAX_TITLE_LENGTH as SALES_LISTING_TITLE } from "@/lib/catalog-rules";
@@ -664,11 +664,12 @@ export const LOOSE_PICTURE_COMMANDS = 15;
 /**
  * The dearest a month of studio pictures nothing shows can be (issues #3950 and #3990): each door a studio request lets
  * in leaves one, at the most the door lets a file be, kept LOOSE_PICTURE_SECONDS and up to two daily runs more; and the
- * daily job reads the store's records whole, at most its data room, on each of a month's 31 runs.
+ * daily job reads the store's records whole, at most its data room, a hundred listings at a command, on each of a
+ * month's 31 runs.
  */
 export function loosePicturesMonthly(studio: number, room: number): number {
   const days = LOOSE_PICTURE_SECONDS / 86_400 + 2;
-  return studio * ((MAX_IMAGE_BYTES / GB) * STORAGE_PER_GB * (days / 30) + LOOSE_PICTURE_COMMANDS * COMMAND) + 31 * room * DB_BYTE;
+  return studio * ((MAX_IMAGE_BYTES / GB) * STORAGE_PER_GB * (days / 30) + LOOSE_PICTURE_COMMANDS * COMMAND) + 31 * (room * DB_BYTE + listingReads(MAX_PRODUCTS) * COMMAND);
 }
 /**
  * One "Simple Operation" of Vercel Blob (a head: a file's details read without its bytes): US$ 0.400 per million on
@@ -2707,11 +2708,11 @@ export const COST_LINES: CostLine[] = [
     monthlyUsd: (tier) => loosePicturesMonthly(STORE_ALLOWANCES[tier].studio, DATA_ROOM_BYTES[tier]),
     sources: [
       { file: "lib/picture-door.ts", names: ["LOOSE_PICTURE_SECONDS", "noteLoosePicture", "stillAttachable", "forgetLoosePictures"] },
-      { file: "lib/loose-pictures.ts", names: ["sweepLoosePictures", "readListingsExact(store)", "letGoOfUnshown(store.statsId, unshown)"] },
+      { file: "lib/loose-pictures.ts", names: ["sweepLoosePictures", "readListings(store)", "letGoOfUnshown(shown.statsId, unshown)"] },
       { file: "app/api/cron/courses/route.ts", names: ["sweepLoosePictures()"] },
       { file: "lib/product-image.ts", names: ["MAX_IMAGE_BYTES"] },
     ],
-    basis: "A door takes a studio request, at most the plan's studio figure a month, a hard ceiling, and lets one picture of at most MAX_IMAGE_BYTES in. Each is counted as never shown: kept LOOSE_PICTURE_SECONDS, then up to two daily runs more, at the dearest storage a file may be in, with LOOSE_PICTURE_COMMANDS commands for its place on the list and its removal (deletions are free on every file store). The daily job reads the records of a store with such pictures once a run: every listing and the pages that claimed one, at most the store's whole data room, on each of a month's 31 runs.",
+    basis: "A door takes a studio request, at most the plan's studio figure a month, a hard ceiling, and lets one picture of at most MAX_IMAGE_BYTES in. Each is counted as never shown: kept LOOSE_PICTURE_SECONDS, then up to two daily runs more, at the dearest storage a file may be in, with LOOSE_PICTURE_COMMANDS commands for its place on the list and its removal (deletions are free on every file store). The daily job reads the records of a store with such pictures once a run: every listing and the pages that claimed one, at most the store's whole data room, on each of a month's 31 runs, once each whatever pictures of it wait, a hundred listings at a command.",
   },
   {
     id: "picture-door-echo",

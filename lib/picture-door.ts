@@ -242,15 +242,26 @@ export async function forgetLoosePictures(sid: string, paths: string[]): Promise
   await redisPipeline([["ZREM", LOOSE_KEY, ...paths.map((path) => loose(sid, path))]]).catch((error: unknown) => console.error("pictures now shown stayed on the list of loose ones", error));
 }
 
-/** The pictures let in more than LOOSE_PICTURE_SECONDS ago and still listed, oldest first, by store. Throws when the list does not read. */
+/** Pictures read at a time off the list. */
+export const LOOSE_PAGE = 3_000;
+
+/** The pictures let in more than LOOSE_PICTURE_SECONDS ago and still listed, oldest first, at most `limit`, by store. Throws when the list does not read. */
 export async function loosePictures(limit: number, now = Date.now()): Promise<Map<string, string[]>> {
-  const found = stringList(repliesFor(await redisPipeline([["ZRANGEBYSCORE", LOOSE_KEY, 0, inSeconds(now) - LOOSE_PICTURE_SECONDS, "LIMIT", 0, limit]]), 1)?.[0]);
-  if (!found) throw new UnknownReplyError("the loose pictures to sweep");
+  const found: string[] = [];
+  while (found.length < limit) {
+    const asked = Math.min(LOOSE_PAGE, limit - found.length);
+    const page = stringList(repliesFor(await redisPipeline([["ZRANGEBYSCORE", LOOSE_KEY, 0, inSeconds(now) - LOOSE_PICTURE_SECONDS, "LIMIT", found.length, asked]]), 1)?.[0]);
+    if (!page) throw new UnknownReplyError("the loose pictures to sweep");
+    found.push(...page);
+    if (page.length < asked) break;
+  }
   const byStore = new Map<string, string[]>();
   for (const member of found) {
     const cut = member.indexOf("|");
     const sid = member.slice(0, cut);
-    byStore.set(sid, [...(byStore.get(sid) ?? []), member.slice(cut + 1)]);
+    const paths = byStore.get(sid) ?? [];
+    paths.push(member.slice(cut + 1));
+    byStore.set(sid, paths);
   }
   return byStore;
 }

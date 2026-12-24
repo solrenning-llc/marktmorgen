@@ -1855,7 +1855,9 @@ export const PLAN_SETTLE_RUN = { readCommandsPerRun: 2, plansPerRun: 200, ownCom
  *   daily until its paid record ends (daysWatchedAtMost, PAID_KEPT_SECONDS).
  * The take-back marks (ZADD and EXPIRE of the refund set, and of the reversed set for a capture reversed, failed or
  * declined) are counted on every refund look, retries included, in PAYPAL_REFUND_KEPT.markCommandsPerRefundLookAtMost
- * (Claude 6 on #3464). The rest of taking a payment back (the buyer's record, a course start) happens once an order
+ * (Claude 6 on #3464). A capture refunded in part writes its own mark each time it is looked at (PARTIAL_MARK, #4706), one
+ * such script: a look at the one is never a look at the other, so its five are inside that same figure, held by
+ * tests/paypal-partial-refund.test.ts. The rest of taking a payment back (the buyer's record, a course start) happens once an order
  * and is not priced apart here: an open gap, never zero. A scheduled job bounded by its schedule and the batch, a
  * company fixed cost like HAND_OVER_BATCH (NOT_A_COST.REFUND_WATCH_BATCH), held by tests/paypal-reversed-access.test.ts.
  */

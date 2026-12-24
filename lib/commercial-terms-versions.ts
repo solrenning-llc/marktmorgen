@@ -11,4 +11,5 @@
  */
 export const PUBLISHED_COMMERCIAL_TERMS: Readonly<Record<number, string>> = Object.freeze({
   29: 'v29:sha256:41cc7b04fd0f8d1741eb5eacafefb1c2b316cf490540b65761fa71ec76afcfde',
+  30: 'v30:sha256:7080a5cb02f3fc7c1a493b4fa92b846947b943d87e9029e886b61a36ad34e86d',
 });

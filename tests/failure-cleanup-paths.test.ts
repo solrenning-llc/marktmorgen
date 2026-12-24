@@ -212,7 +212,7 @@ async function main(): Promise<void> {
     "lib/takedown.ts del(held.link.image.path)": "the same old file again, for a link this notice holds, read from the held record",
     "lib/takedown.ts del(held.picture)": "the kept copy of a held link's picture, after the link went back with its picture copied back to its own address",
     "lib/takedown.ts del(files)": "a held link's kept copy and old file, read from the held record, when its window ended without a counter-notice or after the sender went to court",
-    "lib/review-photo.ts del(photo.path)": "a review's photo, read from the review record, or the one this request stored under a fresh name",
+    "lib/review-photo.ts deleteOrSweep(photo.path, \"a review's photo\")": "a review's photo, read from the review record, or the one this request stored under a fresh name",
   };
   const unexplained = [...new Set(found)].filter((entry) => !Object.hasOwn(REASONS, entry));
   is("every deletion under app/api/store has a reason here", unexplained, []);

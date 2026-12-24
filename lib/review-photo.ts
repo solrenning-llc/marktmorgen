@@ -8,7 +8,9 @@
  * Nothing the form says about the file is believed.
  */
 import { randomBytes } from "node:crypto";
-import { del, put } from "@/lib/blob";
+import { noteTaskUpload } from "@/lib/assignment";
+import { put } from "@/lib/blob";
+import { deleteOrSweep } from "@/lib/file-drop";
 import { imageFolder } from "@/lib/store";
 import { imagePath } from "@/lib/product-image";
 import { imageSize } from "@/lib/image-size";
@@ -40,14 +42,24 @@ export async function reviewPhotoPath(ref: string, type: CheckedPhoto["type"]): 
 /**
  * A checked photo, kept: one put to the file store (a paid operation). The review route makes it only once the
  * review's own write granted it a slot (lib/reviews.ts, saveReview, MAX_REVIEW_PHOTOS); throws when the put fails.
+ * A put that did not answer may still have kept the photo, under a name no review holds: the name goes to the daily job
+ * that deletes uploads nobody keeps, a day later, when a late put has long landed.
  */
 export async function putReviewPhoto(ref: string, checked: CheckedPhoto): Promise<ReviewPhoto> {
   const path = await reviewPhotoPath(ref, checked.type);
-  await put(path, Buffer.from(checked.bytes), { access: "private", contentType: checked.type, addRandomSuffix: false, allowOverwrite: false });
+  try {
+    await put(path, Buffer.from(checked.bytes), { access: "private", contentType: checked.type, addRandomSuffix: false, allowOverwrite: false });
+  } catch (error) {
+    await noteTaskUpload(path).catch((noteError: unknown) => console.error("could not hand a review photo that may have been kept to the daily job", noteError));
+    throw error;
+  }
   return { path, width: checked.width, height: checked.height };
 }
 
-/** Deletes a photo no review points at any more. Best effort. */
+/**
+ * Deletes a photo no review points at any more. One the file store did not delete goes to the daily job, as a replaced
+ * product picture does (lib/file-drop.ts): nothing lists it any more, so nothing else could ever delete it. Never throws.
+ */
 export async function dropReviewPhoto(photo: ReviewPhoto | null | undefined): Promise<void> {
-  if (photo) await del(photo.path).catch((error: unknown) => console.error("could not delete a review's photo", error));
+  if (photo) await deleteOrSweep(photo.path, "a review's photo");
 }

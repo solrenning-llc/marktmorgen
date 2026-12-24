@@ -24,6 +24,8 @@ import { addProduct, claimHandle, ensureStatsId, setStripeAccount, setSubscripti
 import { dropReviews, forgetReviewsPerson, parseReview, readReview, reviewId } from "@/lib/reviews";
 import * as summaryRules from "@/lib/review-summary";
 import * as reviewPhoto from "@/lib/review-photo";
+import { sweepTaskUploads } from "@/lib/assignment";
+import { deleteFile } from "@/lib/file-store";
 import { REVIEW_NOTICES } from "@/components/review-form";
 import { GIVING_WORDS } from "@/lib/buyer-words/giving";
 import { PERSON_DATA } from "@/lib/person-data";
@@ -195,6 +197,36 @@ async function main() {
   redis.pipeline = original;
   is("a new review whose kept count reads garbled: the words are saved, the photo refused", unknownStatus, "photoLimit");
   is("no put for it", blobControl.puts.length, 5);
+
+  part("A photo no review holds any more is always deleted, at once or by the daily job (#5467)");
+  const FOUR = "cs_test_reviewphotolimit00004";
+  SESSIONS[FOUR] = { email: "buyer-four@example.com", pi: "pi_ReviewPhotoLimit04" };
+  // The hour's ceiling of one connection is not the one under test either.
+  for (const key of redis.keys()) if (key.startsWith("nl:rl:")) redis.run(["DEL", key]);
+  const idFour = reviewId(statsId, productId, SESSIONS[FOUR].email);
+  const daily = async (at: number) => (await sweepTaskUploads((paths) => deleteFile(paths, "site_cleanup"), at)).filter((path) => path.startsWith("images/"));
+  // The put that failed above left its name to the job as well: taken first.
+  await daily(Date.now() + 2 * 86_400_000);
+  await send(FOUR, { photo: jpeg(1200, 900), text: "Words from four." });
+  const old = (await kept(idFour))!.photo!.path;
+  blobControl.failDel = true;
+  is("replaced while the file store deletes nothing: the buyer's review is saved with the new one", statusOf(await send(FOUR, { photo: jpeg(1000, 800) })), "updated");
+  const now = (await kept(idFour))!.photo!.path;
+  blobControl.failDel = false;
+  is("(control) the old one is still kept", [now !== old, files.has(old), files.has(now)], [true, true, true]);
+  is("the next daily run deletes it, and only it", [await daily(Date.now() + 86_400_000), files.has(old), files.has(now)], [[old], false, true]);
+  blobControl.failDel = true;
+  await send(FOUR, { action: "delete", confirm: "yes" });
+  blobControl.failDel = false;
+  is("a deleted review's photo goes the same way", [await kept(idFour), files.has(now), await daily(Date.now() + 86_400_000), files.has(now)], [null, true, [now], false]);
+  blobControl.lost = true;
+  const before = new Set(files.keys());
+  is("a photo kept by a put that did not answer: the buyer is told it was not added", statusOf(await send(FOUR, { photo: jpeg(900, 700), text: "Again." })), "photoFailed");
+  blobControl.lost = false;
+  const left = [...files.keys()].filter((path) => !before.has(path));
+  is("(control) the file store has it, and no review does", [left.length, (await kept(idFour))?.photo ?? null], [1, null]);
+  is("not deleted within the day, while a late put could still land", [await daily(Date.now() + 3_600_000), files.has(left[0])], [[], true]);
+  is("deleted by the daily job after it", [await daily(Date.now() + 2 * 86_400_000), files.has(left[0])], [left, false]);
 
   part("The kept count goes with the product's reviews");
   is("control: the count is kept on its own hash", redis.keys().includes(countKey), true);

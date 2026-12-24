@@ -40,14 +40,16 @@
  *
  * Every write to Stripe carries an idempotency key and every call is taken
  * from the closing's budget first (STRIPE_CALLS_PER_MEMBER for each member
- * the cap allows). Nothing here is silent: what was not done is logged and
+ * the cap allows), but for a draft tried again after its member was let go
+ * (draftBack): that write has no key, and it and the read of a refused draft
+ * are one or two calls a day for a draft that waits. Nothing here is silent: what was not done is logged and
  * counted for the creator's notices.
  */
 import { StripeError, onAccount } from "@/lib/stripe-account";
 import { StripeListUnreadable } from "@/lib/stripe-list";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { signedOf } from "@/lib/redis-count";
-import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { type Store, saleHandles, storeFolder, storeForRefExact, storeRef } from "@/lib/store";
 import { standingOf } from "@/lib/plan-standing";
 import { normaliseEmail } from "@/lib/auth";
@@ -323,7 +325,10 @@ async function holdOne(account: string, folder: string, sub: Row, endedAt: numbe
   // Every list read and checked row by row before any write (ownInvoices): a row that is not the member's own decides nothing.
   const customer = idOf(sub.customer);
   const open = ownInvoices(await onAccount("GET", account, `/invoices?${new URLSearchParams({ subscription: id, status: "open", limit: "10" })}`), id, customer, "an open invoice");
-  const drafts = ownInvoices(await onAccount("GET", account, `/invoices?${new URLSearchParams({ subscription: id, status: "draft", limit: "10" })}`), id, customer, "a draft").filter((d) => d.auto_advance !== false);
+  const drafts = ownInvoices(await onAccount("GET", account, `/invoices?${new URLSearchParams({ subscription: id, status: "draft", limit: "10" })}`), id, customer, "a draft");
+  // One a hold kept before, and marked: a run cut short left it so, and it is to go on with the others on a release.
+  const kept = drafts.filter((d) => d.auto_advance === false && Boolean((d.metadata as Record<string, unknown> | null | undefined)?.closing_draft));
+  const going = drafts.filter((d) => d.auto_advance !== false);
   let paid: Record<string, unknown>[] = [];
   if (!plan) {
     const query = new URLSearchParams({ subscription: id, status: "paid", limit: "10" });
@@ -331,14 +336,18 @@ async function holdOne(account: string, folder: string, sub: Row, endedAt: numbe
     paid = ownInvoices(await onAccount("GET", account, `/invoices?${query}`), id, customer, "a paid invoice");
   }
   // A void each; a draft kept now and let go again on a release.
-  if (!(await takeCalls(folder, open.length + 2 * drafts.length))) return "over";
+  if (!(await takeCalls(folder, open.length + 2 * going.length))) return "over";
   for (const invoice of open) {
     await onAccount("POST", account, `/invoices/${encodeURIComponent(invoice.id as string)}/void`, undefined, undefined, `closing-void:${invoice.id}`);
   }
-  for (const invoice of drafts) {
+  // Written down before the first is kept, never after: one kept and written nowhere would stay a draft for good.
+  if (kept.length + going.length) {
+    const [noted] = repliesFor(await redisPipeline([["HSET", workKey(folder), `d:${id}`, [...kept, ...going].map((d) => d.id).join(",")]]), 1) ?? [];
+    if (countOf(noted) === null) throw new UnknownReplyError("the drafts a closing's hold keeps (HSET)");
+  }
+  for (const invoice of going) {
     await onAccount("POST", account, `/invoices/${encodeURIComponent(invoice.id as string)}`, new URLSearchParams({ auto_advance: "false", "metadata[closing_draft]": String(endedAt) }), undefined, `closing-draft:${invoice.id}:${endedAt}`);
   }
-  if (drafts.length) await redisPipeline([["HSET", workKey(folder), `d:${id}`, drafts.map((d) => d.id).join(",")]]);
   const email = memberEmail(sub);
   if (!plan) {
     const period = paid.map((invoice) => paidPeriodOf(invoice, email)).find((p): p is PaidPeriod => p !== null) ?? null;

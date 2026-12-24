@@ -10,7 +10,7 @@
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { claimHandle, setStripeAccount, storeFolder, storeForEmail, storeRef } from "@/lib/store";
-import { releaseHolds, workKey } from "@/lib/closing-holds";
+import { holdCharges, releaseHolds, retryHolds, workKey } from "@/lib/closing-holds";
 
 process.env.STRIPE_SECRET_KEY = "sk_test_closing_draft_back_only";
 
@@ -22,7 +22,7 @@ const DRAFT = "in_ClosingDraft001";
 const SECOND = "in_ClosingDraft002";
 
 type Sub = { id: string; status: string; metadata: Record<string, string>; pause_collection: unknown; customer: { email: string } };
-type Invoice = { id: string; object: "invoice"; status: string; auto_advance: boolean };
+type Invoice = { id: string; object: "invoice"; status: string; auto_advance: boolean; subscription?: string; customer?: string; metadata?: Record<string, string> };
 let sub: Sub;
 let invoices = new Map<string, Invoice>();
 /** How the next writes of each invoice fail, one a write; an empty list is a write that works. */
@@ -42,9 +42,16 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   calls.push(`${method} ${path}`);
   const body = new URLSearchParams(String(init?.body ?? ""));
   if (method === "POST" && path === `/subscriptions/${SUB}`) {
-    if (body.get("metadata[store_hold]") === "") delete sub.metadata.store_hold;
-    sub.pause_collection = null;
+    const hold = body.get("metadata[store_hold]");
+    if (hold) sub.metadata.store_hold = hold;
+    else delete sub.metadata.store_hold;
+    sub.pause_collection = hold ? { behavior: "void" } : null;
     return json(sub);
+  }
+  if (method === "GET" && path === `/subscriptions/${SUB}`) return json(sub);
+  if (method === "GET" && path === "/invoices") {
+    const asked = url.searchParams.get("status");
+    return json({ object: "list", has_more: false, data: [...invoices.values()].filter((i) => i.status === asked) });
   }
   const id = /^\/invoices\/(in_\w+)$/.exec(path)?.[1] ?? "";
   const invoice = invoices.get(id);
@@ -56,6 +63,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     if (how === "outage") throw new TypeError("fetch failed");
     if (how === "refused") return json({ error: { code: "invoice_not_editable", message: "Synthetic refusal" } }, 400);
     invoice.auto_advance = body.get("auto_advance") === "true";
+    invoice.metadata = body.get("metadata[closing_draft]") ? { closing_draft: body.get("metadata[closing_draft]")! } : {};
     if (how === "lost") throw new TypeError("the answer was lost");
     return json(invoice);
   }
@@ -170,6 +178,56 @@ async function main() {
     redis.pipeline = pipeline;
     is("nothing written to Stripe", calls, []);
   }
+  part("A draft is written down before it is kept, so no hold cut short loses one (read before review)");
+  for (const how of ["the note", "the note's answer", "the second draft", "the pause"] as const) {
+    const { store, folder, kept, run } = await setup([DRAFT, SECOND]);
+    await redis.pipeline([["DEL", workKey(folder)], ["HSET", workKey(folder), "calls", 100]]);
+    delete sub.metadata.store_hold;
+    sub.pause_collection = null;
+    Object.assign(sub, { customer: { id: "cus_ClosingDraft01", email: "member@example.com" } });
+    for (const invoice of invoices.values()) Object.assign(invoice, { auto_advance: true, subscription: SUB, customer: "cus_ClosingDraft01" });
+    const pipeline = redis.pipeline;
+    if (how === "the note" || how === "the note's answer") {
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        if (commands.some((c) => c[0] === "HSET" && c[2] === `d:${SUB}`)) {
+          redis.pipeline = pipeline;
+          if (how === "the note's answer") return commands.map(() => null);
+          throw new Error("the database did not answer");
+        }
+        return pipeline.call(redis, commands);
+      }) as typeof redis.pipeline;
+    }
+    if (how === "the second draft") refusals.set(SECOND, ["outage"]);
+    const real = globalThis.fetch;
+    if (how === "the pause") {
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        if (init?.method !== "POST" || !String(input).endsWith(`/subscriptions/${SUB}`)) return real(input, init);
+        globalThis.fetch = real;
+        throw new TypeError("fetch failed");
+      }) as typeof fetch;
+    }
+    const until = Date.now() + 60_000;
+    const first = await holdCharges(store, Number(ENDED_AT), until);
+    redis.pipeline = pipeline;
+    const stopped = [...invoices.values()].filter((i) => !i.auto_advance).map((i) => i.id);
+    const noted = String((await kept()) ?? "").split(",");
+    is(`${how} failed: every draft kept is written down`, [first.failed, stopped.every((id) => noted.includes(id))], [1, true]);
+    is("tried again: held, both kept and both written down", [(await retryHolds(store, Number(ENDED_AT), until)).failed, advancing(), String(await kept()).split(",").sort()], [0, [false, false], [DRAFT, SECOND]]);
+    is("and both go on when the store runs again", [(await run()).done, advancing(), await kept()], [true, [true, true], null]);
+  }
+
+  part("A draft its creator keeps is never let go by a closing");
+  {
+    const { store, folder, kept, run } = await setup([DRAFT, SECOND]);
+    await redis.pipeline([["DEL", workKey(folder)], ["HSET", workKey(folder), "calls", 100]]);
+    delete sub.metadata.store_hold;
+    sub.pause_collection = null;
+    Object.assign(sub, { customer: { id: "cus_ClosingDraft01", email: "member@example.com" } });
+    for (const invoice of invoices.values()) Object.assign(invoice, { auto_advance: invoice.id === SECOND, subscription: SUB, customer: "cus_ClosingDraft01" });
+    is("only the other is written down", [(await holdCharges(store, Number(ENDED_AT), Date.now() + 60_000)).failed, await kept()], [0, SECOND]);
+    is("and only it goes on", [(await run()).done, advancing()], [true, [false, true]]);
+  }
+
   done();
 }
 

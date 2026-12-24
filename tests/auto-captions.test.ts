@@ -213,6 +213,9 @@ async function main(): Promise<void> {
       { status: "paid", payment_intent: "pi_Captions000001" },
       { id: "in_Captions00001", status: "paid", payment_intent: "not_an_intent" },
       { id: "in_Captions00001", status: "paid", payment_intent: "" },
+      { id: "in_Captions00001", status: "paid", payment_intent: 1 },
+      { id: "in_Captions00001", status: "paid", payment_intent: {} },
+      { id: "in_Captions00001", status: "paid" },
     ]) {
       redis.run(["DEL", pending]);
       stripe = [];
@@ -223,6 +226,9 @@ async function main(): Promise<void> {
         [answer.ok, bunny.length, stripePaths().filter((p) => p.endsWith("/pay")).length,
           stripePaths().filter((p) => p.endsWith("/void")).length, redis.run(["GET", pending])],
         [false, 0, 1, 1, null]);
+      // Only this invoice's own answer that it is not paid by a card says the card was declined.
+      const own = receipt && "id" in receipt && receipt.id === "in_Captions00001";
+      if (own) is("and it is not said as a declined card", answer.ok ? "asked" : answer.reason === "declined", false);
     }
   } finally {
     paidReceipt = undefined;

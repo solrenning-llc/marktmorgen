@@ -2117,9 +2117,10 @@ export async function chargeNow(input: {
     // payment whose id is not one, is unknown, neither paid nor declined. The caller asks Stripe what became of it
     // (lib/auto-captions.ts orderCharge) before anything is asked of the supplier.
     if (paid.id !== invoiceId) throw new Error("Stripe answered for another invoice");
-    const intent = typeof paid.payment_intent === "string" ? paid.payment_intent : "";
-    if (paid.status !== "paid" || !intent) throw new BillingError(402, "not_paid", "The invoice was not paid.");
-    if (!PAYMENT_INTENT_PATTERN.test(intent)) throw new Error("the payment of a paid invoice did not read");
+    const intent = paid.payment_intent;
+    // Paid with no payment of its own: from the customer's credit balance.
+    if (paid.status !== "paid" || intent === null) throw new BillingError(402, "not_paid", "The invoice was not paid.");
+    if (typeof intent !== "string" || !PAYMENT_INTENT_PATTERN.test(intent)) throw new Error("the payment of a paid invoice did not read");
     return { ok: true, invoiceId, paymentIntent: intent };
   } catch (error) {
     const declined = error instanceof BillingError && (error.status === 402 || error.code === "card_declined" || error.code === "not_paid");

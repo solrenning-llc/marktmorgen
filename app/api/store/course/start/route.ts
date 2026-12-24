@@ -1,4 +1,4 @@
-import { membersFence } from "@/lib/erasure-fence";
+import { NoDeletedList, membersFence } from "@/lib/erasure-fence";
 import { withinStore } from "@/lib/metered-limits";
 import type { NextRequest } from "next/server";
 import { linkOrigin, originFrom } from "@/lib/request-origin";
@@ -83,7 +83,13 @@ export async function POST(request: NextRequest) {
   if (secret && order.buyerKey && buyerFingerprint(secret) === order.buyerKey) {
     // This browser goes to the course page next, which reads the same answer, then cached.
     const stamp = await stampNow();
-    await touchStudent(course.id, order.email, order.created, store, stamp === "unknown" ? undefined : stamp, undefined, await membersFence(store, [order.email], startedAt));
+    try {
+      await touchStudent(course.id, order.email, order.created, store, stamp === "unknown" ? undefined : stamp, undefined, await membersFence(store, [order.email], startedAt));
+    } catch (error) {
+      // No list of deleted people to ask today: the buyer still gets their course, and its page writes the row later.
+      if (!(error instanceof NoDeletedList)) throw error;
+      console.error("a student's row is left for a later visit", error);
+    }
     const token = await mintPass(store, order.email, [course.id]);
     return away(path, passCookie(store, token, origin.startsWith("https://")));
   }

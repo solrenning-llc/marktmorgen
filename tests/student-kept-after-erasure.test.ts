@@ -17,7 +17,7 @@ import { membersFence } from "@/lib/erasure-fence";
 import { KEEP_STUDENT_ROW, doneLessons, emailKey, markLesson, mintPass, noteStudentStamp, passCookieName, recordEnrollment, redateStudent, touchStudent } from "@/lib/learn";
 import { ERASERS, erasePerson } from "@/lib/person-erasure";
 import { markPassed, passedQuizzes } from "@/lib/quiz";
-import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setProductCourse, setSubscription, storeForEmail, type Store } from "@/lib/store";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, ownerKey, setProductCourse, setSubscription, storeForEmail, storeRef, type Store } from "@/lib/store";
 import { dataKey } from "@/lib/store-data";
 import { ADD_UNLESS_ERASED, DELETION_RUN_SECONDS, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { answering } from "./security/next-headers";
@@ -143,6 +143,25 @@ async function main(): Promise<void> {
     is("a lesson another press marked first is charged once", (await room(w))[0], held);
   }
 
+  part("A store with no list of deleted people whose one try of the day is used");
+  {
+    const w = await world();
+    const cookie = `${passCookieName(w.store)}=${await mintPass(w.store, DANA, "all")}`;
+    const key = await ownerKey(storeRef(w.store));
+    const without = JSON.parse(String(redis.run(["GET", key]))) as Record<string, unknown>;
+    delete without.listId;
+    redis.run(["SET", key, JSON.stringify(without)]);
+    redis.run(["SET", `nl:list:try:${w.store.statsId}:${new Date().toISOString().slice(0, 10)}`, "1"]);
+    const request = new Request(`https://${HOST}/api/store/course/progress`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", host: HOST, origin: `https://${HOST}`, cookie, "x-forwarded-for": "203.0.113.20" },
+      body: new URLSearchParams({ handle: w.store.handle, product: w.product, lesson: w.lesson, done: "1" }).toString(),
+    });
+    answering(request);
+    const response = await POST(request as unknown as NextRequest).finally(() => answering(null));
+    is("the student is told nothing was changed, and the lesson stays as it was", [response.status, /Nothing was changed\./.test(await response.text()), [...await doneLessons(w.course.id, DANA)]], [503, true, []]);
+  }
+
   part("A lesson done by work handed in, or approved");
   const work = (w: World, email: string, asks: boolean) => handIn({ courseId: w.course.id, lessonId: w.lesson, who: emailKey(email), email, task: { review: asks } as Parameters<typeof handIn>[0]["task"], text: "My kiln log", file: null, data: w.store, erasure: { listId: w.store.listId!, email } });
   const keptOf = async (w: World, email: string) => [[...await passedQuizzes(w.course.id, emailKey(email))], [...await doneLessons(w.course.id, email)]];
@@ -192,6 +211,8 @@ async function main(): Promise<void> {
   for (const [file, call] of [
     ["app/[handle]/course/[product]/page.tsx", /touchStudent\([^;]*membersFence\(store, \[email\], startedAt\)\)/],
     ["app/api/store/course/start/route.ts", /touchStudent\([^;]*membersFence\(store, \[order\.email\], startedAt\)\)/],
+    // With no list of deleted people to ask, the buyer still goes on to their course.
+    ["app/api/store/course/start/route.ts", /if \(!\(error instanceof NoDeletedList\)\) throw error;[^}]*}\s*const token = await mintPass/],
     ["app/api/store/course/progress/route.ts", /markLesson\([^;]*membersFence\(store, \[access\.learner\.email\], startedAt\)/],
     ["app/api/store/course/quiz/route.ts", /markLesson\([^;]*membersFence\(store, \[access\.learner\.email\], startedAt\)\)/],
     ["app/api/store/course/route.ts", /review\([^;]*membersFence\(store, \[to\], startedAt\)/],

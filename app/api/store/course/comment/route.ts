@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { DataRoomError } from "@/lib/store-data";
 import { lockedFor } from "@/lib/two-step";
 import { lockRead } from "@/lib/two-step-unknown";
-import { membersFence } from "@/lib/erasure-fence";
+import { NoDeletedList, membersFence } from "@/lib/erasure-fence";
 import { originFrom } from "@/lib/request-origin";
 import { fromAnotherSite } from "@/lib/studio-route";
 import { normaliseHandle, storeForHandle } from "@/lib/store";
@@ -115,6 +115,8 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     // No room in the store's data room: nothing was written (lib/store-data.ts).
     if (error instanceof DataRoomError) return back("noroom");
+    // No list of deleted people to ask: nothing was written, and it can be sent again (lib/erasure-fence.ts).
+    if (error instanceof NoDeletedList) return limitUnknownResponse();
     throw error;
   }
   // Deleted while this request ran: what anyone the course is not open to is told, and nothing was written.

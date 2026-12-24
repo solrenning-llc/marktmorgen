@@ -7,8 +7,9 @@
  * Checked against a stand-in for Stripe; nothing real is reached.
  */
 import { TEST_CONSENT } from "./digital-consent-fixture";
-import { addProduct, claimHandle, ensureStatsId, setFair, setProductIntro, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
+import { addProduct, claimHandle, ensureStatsId, setFair, setProductIntro, setProductExtras, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { readProduct } from "@/lib/catalog";
+import { stockLeft, withStockHold } from "@/lib/stock";
 import { createCheckout } from "@/lib/store-checkout";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -129,6 +130,26 @@ async function main(): Promise<void> {
     missing = noSuch;
     is("then made again", [await open(c.product, c.more), made], ["opened", [c.id]]);
   }
+
+  part("A limited product, the coupon deleted and not made again: Stripe made no checkout, so its unit goes back");
+  await setProductExtras(OWNER, planner.product.id, { stock: 1 });
+  const units = (await storeForEmail(OWNER))!;
+  const last = (await readProduct(units, planner.product.id))!;
+  const buy = async () => {
+    const log = console.error;
+    console.error = () => {};
+    try {
+      return await withStockHold(units, last, () => createCheckout(units, last, "https://marktmorgen.com", "", { country: "MX", digitalConsent: TEST_CONSENT })).then((held) => (held.ok ? "opened" : held.reason), () => "refused");
+    } finally {
+      console.error = log;
+    }
+  };
+  live.delete("mm_fair_30");
+  refuseMaking = true;
+  is("control: one unit is left", await stockLeft(units, last), 1);
+  is("no checkout, and the unit is still there", [await buy(), await stockLeft(units, last)], ["refused", 1]);
+  refuseMaking = false;
+  is("so the next buyer has it, with the coupon made again", [await buy(), await stockLeft(units, last)], ["opened", 0]);
   done();
 }
 

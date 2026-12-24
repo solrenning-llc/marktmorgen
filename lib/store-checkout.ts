@@ -991,9 +991,14 @@ export async function createCheckout(
       if (couponAgain && saysNoCoupon(error, body.get("discounts[0][coupon]"))) {
         // The offer is still on, and its coupon was deleted in the creator's Stripe dashboard (#4377): the same coupon
         // is made again, once, so the buyer pays the price they were shown. Not made again, no checkout opens: it
-        // never opens at the full price.
+        // never opens at the full price. What is thrown then is Stripe's refusal of the checkout, which proves that none
+        // was made (stripeRefusedOpening, lib/stock.ts): a limited product's unit goes back at once.
         console.error("an offer's coupon was deleted at Stripe; made again for this checkout", error);
-        body.set("discounts[0][coupon]", await couponAgain());
+        const again = await couponAgain().catch((failure: unknown) => {
+          console.error("an offer's coupon could not be made again", failure);
+          throw error;
+        });
+        body.set("discounts[0][coupon]", again);
         couponAgain = null;
         continue;
       }

@@ -7,6 +7,7 @@
  */
 import { createECDH } from "node:crypto";
 import { claimHandle, ensureStatsId } from "@/lib/store";
+import { putMember } from "@/lib/team";
 import { addDevice, phoneView } from "@/lib/phone-alerts";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -24,6 +25,7 @@ async function main(): Promise<void> {
   await claimHandle(owner, "phoneexact", "Phone Exact", "");
   const store = (await ensureStatsId(owner))!;
   const cfg = `nl:phone:cfg:${store.statsId}`;
+  for (const address of ["teammate@example.com", "second@example.com", "first@example.com"]) await putMember(store, address, "admin");
   const first = await addDevice(store, owner, "owner", sub(1), ["sale"], "Phone one");
   const second = await addDevice(store, "teammate@example.com", "admin", sub(2), ["sale"], "Phone two");
   if (!first.ok || !second.ok) throw new Error(`synthetic devices: ${JSON.stringify([first, second])}`);

@@ -738,6 +738,16 @@ export async function addDevice(
   if (changed === STORE_GONE) return { ok: false, reason: "gone" };
   const done = outcome as { id: string; created: boolean; label: string } | "full";
   if (done === "full") return { ok: false, reason: "full" };
+  // A person taken off the team while this was being written: their devices were forgotten before this one was there
+  // (forgetPerson), so the team is read again now that it is, and it goes too. A team that does not read is not one
+  // without them: the device stays, and nothing is sent to it unless the team says who they are (rolesOf).
+  if (whoFor(store, person) !== "" && store.sid) {
+    const team = await readTeam(store.sid).catch(() => null);
+    if (team && !team.members.some((member) => member.email === person)) {
+      await forgetPerson(store, person);
+      return { ok: false, reason: "gone" };
+    }
+  }
   // Written down: it is added, and the owner is told of it (the route), even when the view cannot be read just now
   // (Claude 5 on #2882); the studio then keeps the view it has.
   const view = await phoneView(store, person, role).catch((error: unknown) => {

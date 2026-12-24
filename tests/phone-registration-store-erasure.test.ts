@@ -25,6 +25,7 @@ import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { POST as phoneRoute } from "@/app/api/store/phone/route";
 import { PHONE_ADD_TRIES, addDevice } from "@/lib/phone-alerts";
 import { ERASING_KEY, claimHandle, ensureStatsId, ensureStoreId, erasingField, ownerKey, storeIdCommand, storeRef, type Store } from "@/lib/store";
+import { putMember } from "@/lib/team";
 import { LOCKED_UNTIL_STAR_COMMANDS, TAKE_COMMANDS } from "./plan-cost-registry";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -115,6 +116,8 @@ async function main(): Promise<void> {
     part(`${identity} store, live: a device is registered as before`);
     {
       const store = await storeFor(identity);
+      // On its team, as anybody else who registers a phone is; a store from before ids has none to read.
+      if (store.sid) await putMember(store, TEAMMATE, "admin");
       const cfg = `nl:phone:cfg:${store.statsId}`;
       const added = await addDevice(store, TEAMMATE, "admin", subscription, ["report"], "Synthetic device");
       is("added", added.ok, true);
@@ -151,6 +154,7 @@ async function main(): Promise<void> {
   part("Two devices added at once on a live store: both are kept (the fenced write still compares the list)");
   {
     const store = await storeFor("primary");
+    await putMember(store, TEAMMATE, "admin");
     const cfg = `nl:phone:cfg:${store.statsId}`;
     const other = { ...subscription, endpoint: `${subscription.endpoint}-2` };
     let raced = false;

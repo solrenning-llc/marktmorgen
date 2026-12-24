@@ -552,6 +552,8 @@ export async function releaseHolds(store: Store, until: number, nowSeconds = Mat
   const folder = await storeFolder(storeRef(store));
   // The members whose drafts still wait to go on (#4394): the subscription is let go first, so one whose draft then
   // failed has no hold of ours left on Stripe; found by this alone, its draft is tried again before the store is done.
+  // Not for a member whose subscription has ended since (chargeable, below), held or not: letting the draft go on would
+  // charge somebody who has left, so it stays the draft it is, for the creator to send or delete on Stripe.
   const waiting = new Set((await stringsOf(["HKEYS", workKey(folder)], "the drafts a closing's hold kept (HKEYS)")).filter((k) => k.startsWith("d:")).map((k) => k.slice(2)));
   // Each held member's release was taken from the budget with its hold (STRIPE_CALLS_PER_MEMBER): it is never refused for want of it.
   const reached = await eachSold(store, folder, "rc", until, async (rows) => {

@@ -143,6 +143,16 @@ async function main() {
     is("not done, the record kept", [(await run()).done, await kept()], [false, DRAFT]);
   }
 
+  for (const status of ["canceled", "incomplete_expired"]) {
+    part(`A member whose subscription ended (${status}) before the draft went on is never charged by it`);
+    const { run } = await setup();
+    refusals.set(DRAFT, ["refused"]);
+    is("control: not done on the first run", (await run()).done, false);
+    sub.status = status;
+    calls = [];
+    is("done, with the draft left as it is and nothing written", [(await run()).done, advancing(), calls], [true, [false], []]);
+  }
+
   part("A member with no hold and no draft waiting is left alone");
   {
     const { run, folder } = await setup();

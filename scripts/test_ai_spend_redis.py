@@ -173,3 +173,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # CI runs this file; the scripts that keep a checkout reminder's yes are run with it.
+    from test_assist_reminder_redis import main as assist_reminder_checks
+    assist_reminder_checks()

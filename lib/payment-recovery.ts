@@ -317,15 +317,15 @@ async function remindFailed(store: Store, deadline: number): Promise<number> {
         text: mail.text,
         // A member with a question about their payment reaches the creator.
         replyTo: store.email,
-        idempotencyKey: step === 1 ? `nimbus-dun:${account}:${invoiceId}` : `nimbus-dun:${account}:${invoiceId}:${step}`,
       });
       if (outcome === "sent") {
         sent += 1;
         await countSent(store.statsId, "failed");
       }
-      // Known not taken: let go, so the next run tries again. Unknown (a 5xx, a reply lost after the request, or this
-      // key's own once mark still held) may already be in the member's inbox, and the key is kept only a day while
-      // this job runs daily: the mark is kept, so a later run never writes it again.
+      // Known not taken: let go, so the next run tries again. Unknown (a 5xx or a reply lost after the request) may
+      // already be in the member's inbox: the mark is kept, so a later run never writes it again. No idempotency key is
+      // passed: this job's own mark lasts far longer than a sender's day, and a sender's once mark that could not be
+      // written would answer "unknown" with nobody asked, and the notice would never go.
       else if (outcome === "refused") await releaseMark(key, value);
       else console.error("a failed-payment email to a member may have gone; kept as sent", store.handle, invoiceId);
     } catch (error) {
@@ -483,7 +483,6 @@ async function noticeCards(store: Store, deadline: number): Promise<number> {
         subject: mail.subject,
         text: mail.text,
         replyTo: store.email,
-        idempotencyKey: `nimbus-card:${account}:${subId}:${card.id}`,
       });
       if (outcome === "sent") {
         sent += 1;

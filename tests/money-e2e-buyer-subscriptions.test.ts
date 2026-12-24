@@ -309,7 +309,6 @@ async function dunning(store: Store, club: string): Promise<Record<string, unkno
 
   await runDunning();
   is("one email about the failed payment", dunningTo(BUYER).length, 1);
-  is("its idempotency key names the invoice", dunningTo(BUYER)[0]?.key, `nimbus-dun:${ACCOUNT}:${failing.id}`);
   await runDunning();
   is("the job again the same day: no second email", dunningTo(BUYER).length, 1);
 
@@ -347,7 +346,7 @@ async function dunning(store: Store, club: string): Promise<Record<string, unkno
   is("an invoice whose currency does not read: no email (the amount would be guessed)", emails.length, sentBefore);
   pastDue = [expanded(second)];
   await runDunning();
-  is("the next run that reads it: exactly one email", dunningTo(BUYER).filter((e) => e.key === `nimbus-dun:${ACCOUNT}:${second.id}`).length, 1);
+  is("the next run that reads it: exactly one email, about the failed payment", [emails.length - sentBefore, dunningTo(BUYER).length], [1, 2]);
   // It is never paid: voided by the creator, so it leaves the ledger and the dunning list.
   second.status = "void";
   pastDue = [];

@@ -4,14 +4,15 @@
  *
  * Amazon SES answering a 5xx, or its reply lost after the request, may follow
  * acceptance. sendEmail answers false for it as for a refusal, and the job let
- * its once-only mark go on any false. The email's idempotency key is kept only
+ * its once-only mark go on any false. The email's idempotency key was kept only
  * a day (viaAmazon's once mark, EX 86400; Resend's key, 24 hours), while the
  * job runs daily (app/api/cron/plans, 09:00) and an unpaid invoice stays open
- * for weeks: every run inside that day finds the once mark, answers unknown
- * again and lets the job's mark go again, and the first run after it runs out
- * sends the same "your payment didn't go through" email a second time, from
- * the store's email room. A known refusal still lets the mark go, so the email
- * is tried again on the next run rather than never.
+ * for weeks: the first run after it ran out sent the same "your payment didn't
+ * go through" email a second time, from the store's email room. A known refusal
+ * still lets the mark go, so the email is tried again on the next run rather
+ * than never. The job's own mark now does all of it: no key is passed, so a
+ * database that fails right before the sender is asked never reads as "it may
+ * have gone".
  *
  * Synthetic only: the in-memory Redis (tests/redis-stub.ts), the synthetic SES
  * (tests/ses-mail-fixture.ts) and a Stripe stand-in; nothing leaves. The
@@ -73,15 +74,15 @@ async function main(): Promise<void> {
   });
   const asked = (n: string) => mail.sesAttempts.filter((m) => m.to.includes(`member-${n}@example.com`)).length;
 
-  part("SES's reply lost after the request: the member is not written to again once the key's day is over");
+  part("SES's reply lost after the request: the member is not written to again");
   state.pastDue = [failing("aa")];
   mail.setSesOutcome(["lost"]);
   await run();
   is("SES was asked once", asked("aa"), 1);
   shift += DAY / 2;
   await run();
-  is("half a day on, inside the key's day, nothing more", asked("aa"), 1);
-  // The next daily run, after the once mark (EX 86400) has run out.
+  is("half a day on, nothing more", asked("aa"), 1);
+  // The next daily run, after a sender's key of a day would have run out.
   shift += DAY;
   await run();
   is("a day on, the same email is not sent a second time", asked("aa"), 1);
@@ -101,6 +102,16 @@ async function main(): Promise<void> {
   await run();
   is("and never a third time", asked("bb"), 2);
 
+  part("The database failing on a sender's own once mark does not stop an email nobody was asked to send");
+  const pipeline = redis.pipeline;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands.some((c) => String(c[1]).startsWith("nl:ses:once:"))) throw new Error("Redis request timed out");
+    return pipeline.call(redis, commands);
+  }) as typeof redis.pipeline;
+  state.pastDue = [failing("ee")];
+  await run();
+  is("the failed payment is written about", asked("ee"), 1);
+
   part("The notice about a card that ends before the next payment: the same");
   state.pastDue = [];
   const expiring = (n: string) => {
@@ -114,6 +125,10 @@ async function main(): Promise<void> {
       default_payment_method: { id: `pm_Card${n}0000001`, type: "card", card: { brand: "visa", last4: "4242", exp_month: lastMonth.getUTCMonth() + 1, exp_year: lastMonth.getUTCFullYear() } },
     };
   };
+  state.active = [expiring("ff")];
+  await run();
+  is("with that mark failing, it goes too", asked("ff"), 1);
+  redis.pipeline = pipeline;
   for (const [n, outcome, later] of [["cc", "lost", 1], ["dd", "refused", 2]] as const) {
     state.active = [expiring(n)];
     mail.setSesOutcome([outcome]);

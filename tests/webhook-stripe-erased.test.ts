@@ -67,7 +67,8 @@ redis.pipeline = (async (commands: (string | number)[][]) => {
 }) as typeof redis.pipeline;
 
 const PAID = 1_790_000_000;
-const evt = (id: string, type: string, created: number, object: Record<string, unknown>, previous?: Record<string, unknown>) =>
+// A refund here is always its charge's first: Stripe gives the refunded total before it, 0.
+const evt = (id: string, type: string, created: number, object: Record<string, unknown>, previous = type === "charge.refunded" ? { amount_refunded: 0 } : undefined as Record<string, unknown> | undefined) =>
   ({ id, type, created, data: { object, ...(previous ? { previous_attributes: previous } : {}) } });
 const refund = (id: string, email: string, created: number | undefined = PAID) => ({
   id, object: "charge", ...(created === undefined ? {} : { created }), payment_intent: `pi_${id}`, amount: 2900, amount_refunded: 2900, refunded: true, currency: "usd",

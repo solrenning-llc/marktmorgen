@@ -418,21 +418,27 @@ export async function cancelRequest(store: Store, id: string, now = Date.now()):
  * Done under the request's write lock and read again under it (issue #4775): a change holding the lock is waited for,
  * and the request is deleted only as it is once that change is done, never as it was read before. A lock still held
  * after the wait throws LockBusyError, which the route answers as "could not be done right now"; nothing is deleted.
+ * "payable" when it ended less than PAGE_OUTLIVES_MS ago and the buyer had opened its payment page: that page can
+ * still be paid, and a payment of a request that is gone is a payment no record names.
  */
-export async function deleteRequest(store: Store, id: string, now = Date.now()): Promise<"deleted" | "open" | null> {
+export async function deleteRequest(store: Store, id: string, now = Date.now()): Promise<"deleted" | "open" | "payable" | null> {
+  const kept = (request: PaymentRequest) =>
+    statusOf(request, now) === "open" ? "open" : request.state === "open" && request.session !== "" && now < request.expiresAt + PAGE_OUTLIVES_MS ? "payable" : null;
   if (!ID_PATTERN.test(id) || !isRedisConfigured()) return null;
   // Read once without the lock, so a press on a request that is gone or still open costs what it did: the lock (at
   // most 28 commands more, plus the atomic deletion's seven, in ORDER's basis in tests/plan-cost-registry.ts)
   // is taken only for a delete that can happen.
   const seen = await requestOf(store, id);
   if (!seen) return null;
-  if (statusOf(seen, now) === "open") return "open";
+  const stays = kept(seen);
+  if (stays) return stays;
   return withLock(writeKey(id), 10, 5_000, async (held) => {
     const observed = await readRequestSnapshot(id);
     if (!observed || !store.sid || observed.request.sid !== store.sid) return null;
     const { request, raw } = observed;
     if (request.id !== id) throw new UnknownReplyError("a payment request's record");
-    if (statusOf(request, now) === "open") return "open";
+    const staysNow = kept(request);
+    if (staysNow) return staysNow;
     await forget(request, held, raw);
     return "deleted";
   });

@@ -80,6 +80,7 @@ export async function POST(request: NextRequest) {
       const done = await deleteRequest(store, id);
       if (done === null) return refuse("gone", "That request is gone. Reload the page.", 404);
       if (done === "open") return refuse("open", "Cancel the request before deleting it.", 409);
+      if (done === "payable") return refuse("payable", "The buyer opened its payment page before it ended, and may still be paying. You can delete it one hour after it ended.", 409);
       return Response.json({ ok: true });
     }
     return refuse("invalid", "That is not something this page can do.");

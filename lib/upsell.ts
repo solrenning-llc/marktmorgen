@@ -939,10 +939,10 @@ export async function settlePendingOffers(
   // settles it itself on the thanks page.
   const [members] = await redisPipeline([["ZRANGEBYSCORE", PENDING_KEY, 0, Date.now() - 60_000, "LIMIT", 0, 50]]);
   const list = Array.isArray(members) ? (members as unknown[]).map(String) : [];
-  for (const member of list) {
+  for (const entry of list) {
     if (Date.now() >= deadline) break;
-    const [handle, session, slot = "", mark = ""] = member.split("|");
-    const drop = () => redisPipeline([["ZREM", PENDING_KEY, member]]);
+    const [handle, session, slot = "", mark = ""] = entry.split("|");
+    const drop = () => redisPipeline([["ZREM", PENDING_KEY, entry]]);
     const since = CREDIT_MARK.exec(mark)?.[1];
     if (since && handle && SESSION_ID.test(session ?? "") && (!slot || SLOT_PATTERN.test(slot))) {
       counts.checked += 1;
@@ -992,7 +992,7 @@ export async function settlePendingOffers(
       next = nextLookThrown(at, error, Date.now());
     }
     // Only while it is still listed (XX): one the buyer's own page settled and took off meanwhile is never put back.
-    await (next === null ? drop() : redisPipeline([["ZADD", PENDING_KEY, "XX", next, member]])).catch((error) =>
+    await (next === null ? drop() : redisPipeline([["ZADD", PENDING_KEY, "XX", next, entry]])).catch((error) =>
       console.error("writing a waiting offer's next look failed", error),
     );
   }

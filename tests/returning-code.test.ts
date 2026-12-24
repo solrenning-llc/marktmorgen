@@ -207,6 +207,8 @@ async function main(): Promise<void> {
     return { location, session: opened.length > before ? opened.at(-1)! : null, reads: reads - readsBefore, link: linkWrites > writesBefore };
   };
   const back = (status: string, id = productId) => `https://marktmorgen.com/@returnshop/p/${id}?returning=${status}#returning`;
+  /** The same, with the emailed link still theirs to use. */
+  const backWith = (status: string, token: string) => back(status).replace("#", `&rtoken=${token}#`);
 
   part("Typed by someone who paid here before: 'sent', no checkout, and a link to that address only");
   let r = await post({ rcode: "thankyou", remail: " Past.Buyer@Example.com " }, "198.51.100.7");
@@ -278,7 +280,7 @@ async function main(): Promise<void> {
   await atStripe;
   const during = await post({ rtoken: twice }, "198.51.100.31");
   const busy = [during.location, during.session];
-  is("a use while the first one's checkout opens: back to the field as busy, no checkout", busy, [back("busy"), null]);
+  is("a use while the first one's checkout opens: back to the field as busy with its link kept, no checkout", busy, [backWith("busy", twice), null]);
   go();
   const won = await first;
   is("the first goes on to Stripe", won.location, "https://checkout.stripe.com/c/pay/test");
@@ -327,7 +329,7 @@ async function main(): Promise<void> {
   // Each use's session is read from the checkouts opened by then, which the other use's may already be in, so the
   // two are told apart by where each was sent (#5854 N2 of GPT-6.1 Terra and N1 of Gemini 4 Neon).
   const toStripe = pair.filter((p) => p.location === "https://checkout.stripe.com/c/pay/test").length;
-  const toField = pair.filter((p) => p.location === back("busy") || p.location === back("link")).length;
+  const toField = pair.filter((p) => p.location === backWith("busy", both) || p.location === back("link")).length;
   is("one goes on to Stripe, the other back to the field, busy or spent", [toStripe, toField], [1, 1]);
 
   part("A spent link whose delete fails never opens a second checkout");
@@ -398,7 +400,7 @@ async function main(): Promise<void> {
   // so no checkout opens with an address other than the one proved, and the link is left for a purchase without the claim.
   const paired = await linkFor(PAST, productId);
   r = await post({ rtoken: paired, member: "20" }, "198.51.100.60");
-  is("a member claim with the emailed link: 'other', no checkout, nothing read", [r.location, r.session, r.reads], [back("other"), null, 0]);
+  is("a member claim with the emailed link: 'other' with its link kept, no checkout, nothing read", [r.location, r.session, r.reads], [backWith("other", paired), null, 0]);
   r = await post({ rcode: "THANKYOU", remail: PAST, member: "20" }, "198.51.100.61");
   is("a member claim with a typed code: 'other', no link sent, nothing read", [r.location, r.session, r.reads, r.link], [back("other"), null, 0, false]);
   r = await post({ rtoken: paired }, "198.51.100.62");

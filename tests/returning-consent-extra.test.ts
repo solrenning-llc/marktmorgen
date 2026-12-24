@@ -15,6 +15,7 @@ import { readProduct } from "@/lib/catalog";
 import { POST as checkoutRoute } from "@/app/api/store/checkout/route";
 import { type ReturningCode } from "@/lib/returning-code-rules";
 import { sendReturningLink } from "@/lib/returning-code";
+import { createHash } from "node:crypto";
 import { withConsent } from "./digital-consent-fixture";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -62,6 +63,9 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 }) as typeof fetch;
 
 const VIP: ReturningCode = { code: "THANKYOU", coupon: "cpn_ReturnThanks01", off: { kind: "percent", percent: 20 }, endsAt: null, createdAt: 1_790_000_000 };
+
+/** The claim that a use of a link holds while it opens its checkout (lib/returning-code.ts). */
+const CLAIM = (token: string) => `nl:rcode:link:${createHash("sha256").update(`nimbus-rcode:${token}`).digest("hex").slice(0, 40)}:claim`;
 
 /** The email the link would go in, captured instead of sent (the provider is not reachable from tests). */
 const captured: { to: string; text: string }[] = [];
@@ -160,6 +164,29 @@ async function main(): Promise<void> {
   is("one chosen of the two a bundle asks: sent back to choose with the link kept",
     [short.headers.get("location"), opened.length - before],
     [`https://marktmorgen.com/@returnshop/p/${bundle.product.id}?pick=count&rtoken=${token}#buy`, 0]);
+
+  part("The code's own answers keep the link while it may still work");
+  const press = async (id: string, link: string, ip: string, more: [string, string][] = []) => {
+    const form = new FormData();
+    for (const [name, value] of [["handle", "returnshop"], ["product", id], ["rtoken", link], ["billing_country", "US"], ...more]) form.set(name, value);
+    const answer = await checkoutRoute(new NextRequest("https://marktmorgen.com/api/store/checkout", { method: "POST", body: withConsent(form), headers: { host: "marktmorgen.com", "x-forwarded-for": ip } }));
+    await runAfter();
+    return answer.headers.get("location")?.replace("https://marktmorgen.com/@returnshop/p/", "");
+  };
+  const alone = await linkFor(PAST, pastProduct);
+  is("a gift on the form: told, with the link kept", await press(pastProduct, alone, "198.51.100.61", [["gift_to", "friend@example.com"]]), `${pastProduct}?returning=other&rtoken=${alone}#returning`);
+  const line = redis.pipeline;
+  redis.pipeline = (async (commands: (string | number)[][]) => (commands[0][0] === "SET" && commands[0].includes("NX") && commands.length === 1 && String(commands[0][1]).startsWith("nl:rcode:link:") ? ["odd"] : line(commands))) as typeof redis.pipeline;
+  is("an answer that did not come: told, with the link kept", await press(pastProduct, alone, "198.51.100.62"), `${pastProduct}?returning=unknown&rtoken=${alone}#returning`);
+  redis.pipeline = line;
+  redis.run(["SET", CLAIM(alone), "1", "EX", 60]);
+  is("another use of it under way: told, with the link kept", await press(pastProduct, alone, "198.51.100.63"), `${pastProduct}?returning=busy&rtoken=${alone}#returning`);
+  redis.run(["DEL", CLAIM(alone)]);
+  const gone = "0".repeat(64);
+  is("a link that is not there: told, and not kept", await press(pastProduct, gone, "198.51.100.64"), `${pastProduct}?returning=link#returning`);
+  is("none of them opened a checkout", opened.length - before, 0);
+  is("and the link still opens one", await press(pastProduct, alone, "198.51.100.65"), "https://checkout.stripe.com/c/pay/test");
+  opened.pop();
 
   const withBox = new FormData();
   withBox.set("handle", "returnshop");

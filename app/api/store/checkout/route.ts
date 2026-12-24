@@ -198,7 +198,7 @@ export async function POST(request: NextRequest) {
   if (coming.soon && !preorder) return away(`/@${store.handle}/p/${product.id}#waitlist`);
   // Every way back to the product's page to change something and try again keeps the link the buyer came with, so the
   // next try still has its discount (#4742): the box to start access at once, the billing country, a bundle's choice,
-  // a course's new end date.
+  // a course's new end date, and the code's own answers while the link may still work (backToField).
   const linkBack = linkToken && !from ? `&rtoken=${encodeURIComponent(linkToken)}` : "";
   // Refused here rather than at Stripe, so a buyer never reaches a card form
   // for something that could not have been delivered anyway.
@@ -249,7 +249,9 @@ export async function POST(request: NextRequest) {
   // goes back to the field with its reason; nothing is charged, and the
   // buyer can still buy without it.
   let returning: { code: ReturningCode; email: string } | null = null;
-  const backToField = (status: string) => away(`/@${store.handle}/p/${product.id}?returning=${status}#returning`);
+  // The link stays with the buyer while it may still work: another use of it under way, too many tries, an answer that
+  // did not come, or something else on the form to take off. One that is spent, or whose code ended, is not kept.
+  const backToField = (status: string) => away(`/@${store.handle}/p/${product.id}?returning=${status}${["busy", "unknown", "other"].includes(status) ? linkBack : ""}#returning`);
   if (linkToken || typedCode) {
     // Another discount wins this checkout (a sale across the store, a fair price here, an introductory price or a
     // price the buyer names): the code could never go on, so nothing is read, held or emailed for it.
@@ -514,9 +516,9 @@ export async function POST(request: NextRequest) {
     // A ticked box the EU VAT gate refuses for this order: back to the page, as for the product itself.
     if (error instanceof BoxesRefused) {
       const status = error.reason === "refused" ? "abroad" : "country";
-      return away(from ? `/@${store.handle}/${from}/${product.id}?status=${status}` : `/@${store.handle}/p/${product.id}?status=${status}#buy`);
+      return away(from ? `/@${store.handle}/${from}/${product.id}?status=${status}` : `/@${store.handle}/p/${product.id}?status=${status}${linkBack}#buy`);
     }
-    if (error instanceof ReturningCodeRefused) return away(`/@${store.handle}/p/${product.id}?returning=${error.reason}#returning`);
+    if (error instanceof ReturningCodeRefused) return backToField(error.reason);
     console.error("checkout failed", error);
     // A checkout Stripe would not open: counted, and the creator told (lib/checkout-trouble.ts).
     after(() => noteCheckoutTrouble(store, error).catch(() => {}));

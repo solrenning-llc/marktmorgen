@@ -3641,8 +3641,8 @@ export const ERASING_MARK_COMMANDS = 3 + 3 + 1 + 1 + 1 + PAYPAL_PRESS_LOCK_TRIES
  * deleted one DEL each (one DEL more than the fenced-del it replaces).
  */
 export const FENCED_PREPARE_COMMANDS = (1 + MAX_TEAM) * 3 + 2 * 3 + 2 * ((1 + MAX_TEAM) * CLAIM_PAGES + 10) + 1;
-/** A closing store's domain let go of only while it is its own (#4109, lib/domains.ts, DROP_DOMAIN_IF_HELD): the EVAL, its read of the lock, its read of the domain and its DEL. */
-export const DOMAIN_DROP_COMMANDS = 4;
+/** A closing store's domain let go of only while it is its own (#4109, lib/domains.ts, DROP_DOMAIN_IF_HELD): the EVAL, its read of the lock, its read of the domain and its DEL; and, for a store that let an address go, who holds the domain, and the store at that address (two). */
+export const DOMAIN_DROP_COMMANDS = 4 + 3;
 /**
  * What prepareStore reads, for its owner and each of its team as a host, of whether they serve another store before
  * their own calendar goes, read exactly (Claude 6 on #3156): the stores they are on as one of a team

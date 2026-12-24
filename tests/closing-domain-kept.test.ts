@@ -6,7 +6,7 @@
  */
 import { WALK_KEY, eraseClosed, markDue } from "@/lib/closed-store-data";
 import { domainKey, dropClosingDomain, handleForDomain } from "@/lib/domains";
-import { claimHandle, ensureStatsId, ensureStoreId, renameHandle, setDomain, storeForEmail, storeRef } from "@/lib/store";
+import { claimHandle, ensureStatsId, ensureStoreId, releaseHandle, renameHandle, setDomain, storeForEmail, storeRef } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { closeForErasure } from "./closed-for-erasure";
 import { done, is, part } from "./check";
@@ -21,7 +21,7 @@ const OWNER = "closing-domain@example.test";
 const drops = (c: Command) => (c[0] === "EVAL" || c[0] === "DEL") && c.some((x) => String(x) === KEY);
 
 /** A store on the domain, renamed once, whose plan ended and whose data is due to be deleted. */
-async function closing(): Promise<void> {
+async function closing(letGo = false): Promise<void> {
   redis.pipeline = original;
   redis.clear();
   redis.run(["HSET", WALK_KEY, "phase", "idle", "cursor", "0", "started", 1, "finished", 1]);
@@ -30,6 +30,7 @@ async function closing(): Promise<void> {
   await ensureStatsId(OWNER);
   await setDomain(OWNER, { name: NAME, addedAt: "2026-10-30T12:00:00.000Z", liveAt: "" });
   await renameHandle(OWNER, "secondname");
+  if (letGo && !(await releaseHandle(OWNER, "firstname")).ok) throw new Error("the first address was not let go");
   const store = (await storeForEmail(OWNER))!;
   await closeForErasure(OWNER);
   await markDue(storeRef(store), Date.now() - 1000);
@@ -56,6 +57,46 @@ async function main(): Promise<void> {
   await closing();
   await walk();
   is("a domain nobody holds: nothing is written", [await gone(), redis.run(["EXISTS", KEY])], [true, 0]);
+
+  part("Under an address the store let go of");
+  const NEXT = "next-at-address@example.test";
+  /** Another store at the address the closing one let go of, on `domain`. */
+  const next = async (domain: string | null) => {
+    redis.run(["DEL", "nl:store:handle:firstname"]);
+    if (!(await claimHandle(NEXT, "firstname", "The next store there", "")).ok) throw new Error("the address was not taken");
+    if (domain) await setDomain(NEXT, { name: domain, addedAt: "2026-11-30T12:00:00.000Z", liveAt: "" });
+  };
+  for (const held of ["firstname", "?firstname"]) {
+    await closing(true);
+    redis.run(["SET", KEY, held]);
+    await walk();
+    is(`${held}, nobody there since: it goes`, [await gone(), redis.run(["GET", KEY])], [true, null]);
+    for (const domain of [null, "elsewhere.example.com"]) {
+      await closing(true);
+      redis.run(["SET", KEY, held]);
+      await next(domain);
+      await walk();
+      is(`${held}, a store there since, on ${domain ?? "no domain"}: it goes, never left opening that store`, [await gone(), redis.run(["GET", KEY])], [true, null]);
+    }
+    await closing(true);
+    redis.run(["SET", KEY, held]);
+    await next(NAME);
+    await walk();
+    is(`${held}, a store there since that connected this domain: it stays that store's`, [await gone(), redis.run(["GET", KEY])], [true, held]);
+  }
+  for (const held of ["otherstore", "?otherstore"]) {
+    await closing(true);
+    redis.run(["SET", KEY, held]);
+    await walk();
+    is(`${held}, never an address of this store: it stays`, [await gone(), redis.run(["GET", KEY])], [true, held]);
+  }
+  await closing(true);
+  redis.run(["SET", KEY, "firstname"]);
+  await next(null);
+  redis.pipeline = (async (commands: Command[]) => (commands.length === 1 && commands[0][0] === "GET" && commands[0][1] === "nl:store:handle:firstname" ? [7] : original(commands))) as typeof redis.pipeline;
+  await walk();
+  redis.pipeline = original;
+  is("who is there does not read: the store waits, with the domain as it was", [await gone(), redis.run(["GET", KEY])], [false, "firstname"]);
 
   part("Another store proves it while this one closes");
   await closing();

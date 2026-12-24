@@ -99,6 +99,8 @@ import {
   touchMember,
 } from "@/lib/community";
 import { send as sendMessage } from "@/lib/community-dm";
+import { membersFence } from "@/lib/erasure-fence";
+import type { MembersFence } from "@/lib/suppression";
 
 const OPEN_SECONDS = 5 * 60;
 const SHUT_SECONDS = 60;
@@ -896,6 +898,7 @@ export type Viewer =
  * it up before anybody else sees it.
  */
 export async function communityViewer(store: Store, cookies: CookieJar): Promise<Viewer> {
+  const startedAt = Date.now();
   const id = store.community?.id;
   if (!id) return { state: "off" };
   const config = await readConfig(id);
@@ -919,7 +922,7 @@ export async function communityViewer(store: Store, cookies: CookieJar): Promise
   // from the creator, where messages are on (lib/community-dm.ts). Once: the
   // record did not exist before this request, and the one made is theirs.
   if (!existing && member) {
-    await welcome(id, config, member.k, store).catch((error) => console.error("sending a community welcome failed", error));
+    await welcome(id, config, member.k, store, () => membersFence(store, [learner.email], startedAt)).catch((error) => console.error("sending a community welcome failed", error));
   }
   return {
     state: "in",
@@ -937,15 +940,18 @@ export async function communityViewer(store: Store, cookies: CookieJar): Promise
  * Sends the creator's welcome to a member who has just come in for the first
  * time, privately, from the creator — once, whatever happens at the same
  * moment: two first requests both find no record, and the mark lets only one
- * of them send. Nothing is sent while private messages are off.
+ * of them send. Nothing is sent while private messages are off, nor to a
+ * member deleted from the store meanwhile (`against`, lib/erasure-fence.ts,
+ * asked only when there is a welcome to send).
  */
-export async function welcome(id: string, config: CommunityConfig, member: string, room: DataStore): Promise<boolean> {
+export async function welcome(id: string, config: CommunityConfig, member: string, room: DataStore, against?: () => Promise<MembersFence | null>): Promise<boolean> {
   if (!config.welcome.trim() || !config.dm.on) return false;
+  const fence = against ? await against() : null;
   // The welcome's mark, once a member: counted in the store's room (lib/order-data.ts).
   const [first] = await orderWrite(room, [["HSETNX", `nl:cm:${id}:wel`, member, Math.floor(Date.now() / 1000)]]);
   if (Number(first) !== 1) return false;
   // A welcome that does not fit in the store's data room is not sent; the member still comes in.
-  const sent = await sendMessage(id, config.dm, CREATOR, member, config.welcome, room).catch((error) => {
+  const sent = await sendMessage(id, config.dm, CREATOR, member, config.welcome, room, { fence }).catch((error) => {
     if (error instanceof DataRoomError) return { ok: false as const };
     throw error;
   });

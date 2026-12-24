@@ -86,6 +86,8 @@ export async function POST(request: NextRequest) {
   const score = scoreOf(def, read.answers);
   const measured = score && score.answered > 0 ? score : null;
 
+  // Whether the email that asks them to confirm went out, or may have: the page then never says that nothing was sent.
+  let sent = false;
   try {
     // Kept only while nobody the answers name is deleted from the store meanwhile (#4459). Asked before anything is
     // sent: a store with no list to ask throws here (lib/erasure-fence.ts), and "nothing was sent" is then true.
@@ -96,10 +98,11 @@ export async function POST(request: NextRequest) {
       const lead = await leadAffiliate(store, "signup", visitCookies(request, store.handle), read.email);
       const asked = await askToJoin({ store, email: read.email, ip, origin: linkOrigin(request, store), fromForm: true, formId: def.id, formOutcome: outcome?.id, lead }).catch(() => "error" as const);
       joined = asked === "sent";
+      sent = joined || asked === "error";
     }
     const kept = await addResponse(statsId, def.id, { id: randomBytes(16).toString("hex"), at: Math.floor(Date.now() / 1000), page: page?.id ?? "", answers: read.answers, outcome: outcome?.id ?? "", joined, ...(measured ? { score: measured.total, scores: measured.categories } : {}) }, store, fence);
     // The form, or somebody the answers name, was deleted while this request ran: nothing was kept, and nothing follows.
-    if (kept !== "kept") return back(kept === "gone" ? "closed" : "error");
+    if (kept !== "kept") return back(kept === "gone" || sent ? "closed" : "error");
     // A form is not a return: anybody can type an address into it (Revisor 2, #2287). The person comes back by
     // confirming the sign-up the form asked for (lib/store-join.ts, confirmJoin), by paying or by a copy they asked for.
     // Somebody already on the list: the sequences that start with this form start now (lib/flows.ts checks they may be written to).
@@ -119,6 +122,6 @@ export async function POST(request: NextRequest) {
     // The keep was sent and its receipt was lost: the answers may be kept, so never "nothing was sent".
     if (error instanceof UnconfirmedKeep) return back("unsure");
     console.error("keeping a form's answers failed", error);
-    return back("error");
+    return back(sent ? "unsure" : "error");
   }
 }

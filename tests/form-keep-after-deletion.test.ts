@@ -13,10 +13,11 @@ import { parseForm, type FormResponse } from "@/lib/forms";
 import { KEEP_FORM_RESPONSE, addResponse, dropForm, forgetFormsPerson, namedIn, readResponses, writeForm } from "@/lib/form-store";
 import { membersFence } from "@/lib/erasure-fence";
 import { erasePerson } from "@/lib/person-erasure";
-import { claimHandle, ensureStatsId, ensureStoreId, setSitePages, storeForEmail, type Store } from "@/lib/store";
+import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, setSitePages, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { DELETION_RUN_SECONDS, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { dataKey } from "@/lib/store-data";
 import { POST } from "@/app/api/store/form/route";
+import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -26,7 +27,7 @@ const BEN = "ben.late@example.com";
 const PAGE = "pagelate01";
 type Batch = (string | number)[][];
 
-const form = (id: string) =>
+const form = (id: string, offerList = false) =>
   parseForm({
     id,
     name: "Application",
@@ -34,7 +35,7 @@ const form = (id: string) =>
       { id: "email1", type: "email", label: "Email", required: true },
       { id: "friend", type: "short", label: "Who sent you", required: false },
     ],
-    offerList: false,
+    offerList,
   })!;
 
 async function shop(): Promise<Store> {
@@ -49,18 +50,23 @@ async function shop(): Promise<Store> {
 }
 
 /** Sends the form, running `during` once just before the answers are written. Answers where the person was sent. */
-async function send(email: string, friend = "", during?: () => Promise<unknown>): Promise<string> {
+async function send(email: string, friend = "", during?: () => Promise<unknown>, consent = false, lostAfter = false): Promise<string> {
   const real = redis.pipeline.bind(redis);
   let ran = false;
+  let lost = false;
   redis.pipeline = (async (commands: Batch) => {
     if (during && !ran && commands.some((command) => command[1] === KEEP_FORM_RESPONSE)) {
       ran = true;
       await during();
+      const answer = await real(commands);
+      lost = lostAfter;
+      return answer;
     }
+    if (lost) throw new Error("synthetic: the store's records could not be reached");
     return real(commands);
   }) as typeof redis.pipeline;
   try {
-    const body = new URLSearchParams({ handle: "lateforms", form: "lateform01", page: PAGE, q_email1: email, q_friend: friend });
+    const body = new URLSearchParams({ handle: "lateforms", form: "lateform01", page: PAGE, q_email1: email, q_friend: friend, ...(consent ? { consent: "yes" } : {}) });
     const response = await POST(new NextRequest("https://marktmorgen.com/api/store/form", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: body.toString() }));
     if (during && !ran) throw new Error("the answers were never written, so nothing was tested");
     return new URL(response.headers.get("location") ?? "https://nowhere.invalid").search;
@@ -72,6 +78,15 @@ async function send(email: string, friend = "", during?: () => Promise<unknown>)
 const list = (store: Store) => `nl:form:r:${store.statsId}:lateform01`;
 const slot = async (store: Store) => Number(((await redis.pipeline([["HGET", dataKey(store)!, "fr:lateform01"]])) as unknown[])[0] ?? 0);
 const kept = async (store: Store) => (await readResponses(store.statsId, "lateform01")).responses.map((r) => r.answers.email1);
+
+const mailed: string[] = [];
+/** The email service takes what it is asked to send, and its answer is lost. */
+let down = false;
+globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  if (new URL(String(input)).hostname !== "api.resend.com") return new Response("{}", { status: 404 });
+  mailed.push(...[(JSON.parse(String(init?.body)) as { to: string | string[] }).to].flat());
+  return down ? new Response("{}", { status: 500 }) : new Response(JSON.stringify({ id: "email_1" }), { status: 200 });
+}) as typeof fetch;
 
 async function main(): Promise<void> {
   part("The form is deleted while an answer to it is on its way");
@@ -99,6 +114,37 @@ async function main(): Promise<void> {
     is("nor answers of somebody else that give their address, as a deletion of them would take", [await kept(store), new URLSearchParams(friend).get("status")], [[], "error"]);
     await send(BEN, "a friend");
     is("control: somebody else is still heard", await kept(store), [BEN]);
+  }
+
+  part("What the page says once an email went out");
+  {
+    // The person asks to join the list too, so the email that asks them to confirm goes out before the answers are kept.
+    process.env.RESEND_API_KEY = "re_test_actions_only_a_stand_in";
+    const store = await shop();
+    await ensureListId(OWNER);
+    await setSubscription(OWNER, { customerId: "cus_LateForms0001", subscriptionId: "sub_LateForms0001", active: true, period: paidPeriod() });
+    await writeForm(store.statsId!, form("lateform01", true));
+    const status = async (during?: () => Promise<unknown>, consent = true, lostAfter = false) => {
+      mailed.length = 0;
+      const where = new URLSearchParams(await send(ANA, "", during, consent, lostAfter)).get("status");
+      return [mailed, where];
+    };
+    is("control: nothing deleted, the thank-you", await status(), [[ANA], null]);
+    is("the form deleted meanwhile: it takes no answers", await status(() => dropForm(store.statsId!, "lateform01", store)), [[ANA], "closed"]);
+    await writeForm(store.statsId!, form("lateform01", true));
+    // Whether the person was deleted does not read, so nothing is kept.
+    const listId = (await storeForEmail(OWNER))!.listId!;
+    const unread = async () => redis.run(["HSET", suppressedKey(listId), suppressionPrint(listId, ANA), "soon"]);
+    is("whether they were deleted does not read: never that nothing was sent", await status(unread), [[ANA], "unsure"]);
+    is("the same with no email asked for: nothing was sent, and it is said", await status(unread, false), [[], "error"]);
+    redis.run(["HDEL", suppressedKey(listId), suppressionPrint(listId, ANA)]);
+    const before = (await kept(store)).length;
+    is("kept, and what follows fails: the thank-you all the same", [await status(async () => {}, false, true), (await kept(store)).length], [[[], null], before + 1]);
+    is("the person deleted meanwhile: never that nothing was sent", await status(() => erasePerson(store, ANA, { kind: "person" })), [[ANA], "closed"]);
+    down = true;
+    is("the email's own answer is unknown, and the person is deleted: nor then", await status(() => erasePerson(store, ANA, { kind: "person" })), [[ANA], "closed"]);
+    down = false;
+    delete process.env.RESEND_API_KEY;
   }
 
   part("Controls: nothing deleted, or deleted long ago");

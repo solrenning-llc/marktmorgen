@@ -7,9 +7,10 @@
 import { NextRequest } from "next/server";
 import { POST as chatPost } from "@/app/api/store/community/chat/route";
 import { POST as messagesPost } from "@/app/api/store/community/messages/route";
-import { type Member, freshConfig, memberKey, readConfig, saveConfig } from "@/lib/community";
+import { CREATOR, type Member, freshConfig, memberKey, readConfig, saveConfig } from "@/lib/community";
 import { room } from "@/lib/community-chat";
 import { conversationsOf, parseDmSetting } from "@/lib/community-dm";
+import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { mintPass, passCookieName } from "@/lib/learn";
 import { erasePerson } from "@/lib/person-erasure";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setCommunity, setSubscription, storeForEmail, type Store } from "@/lib/store";
@@ -113,6 +114,30 @@ async function main(): Promise<void> {
   is("a key nobody holds (control)", await write(bo, { ...fia, key: memberKey("nobody@erased-route.example") }, "to nobody"), "dmasked");
   is("the reader deleted meanwhile", await erasedMeanwhile(fia, "words for fia", () => write(bo, fia, "words for fia")), "dmasked");
   is("nothing waits for them", (await redis.pipeline([["ZCARD", `nl:cm:${id}:dm:q:${fia.key}`]]))[0], 0);
+  part("Was RED: the creator writes to a member deleted meanwhile");
+  const creator: Joined = { email: CLUB, key: CREATOR, cookie: `${SESSION_COOKIE}=${await openSession(CLUB)}` };
+  const gia = await join("gia@erased-route.example", "Gia");
+  is("answered as for a key nobody holds", await erasedMeanwhile(gia, "words for gia", () => write(creator, gia, "words for gia")), "dmsent");
+  is("no conversation of theirs comes back", (await conversationsOf(id, gia.key)).length, 0);
+
+  part("Was RED: the creator's welcome, its member deleted meanwhile");
+  await saveConfig(id, { ...(await readConfig(id))!, welcome: "Hi, welcome in" });
+  /** A member who holds the ticket and comes in for the first time: no record yet. */
+  const comeIn = async (email: string) => {
+    const k = memberKey(email);
+    const v = (await readConfig(id))!.v;
+    await redis.pipeline([
+      ["SET", `nl:cm:${id}:ok:${k}`, JSON.stringify({ v: 1, ok: true })],
+      ["SET", `nl:cm:${id}:h:${k}`, JSON.stringify({ v, ids: [ticket.product.id], held: [ticket.product.id] })],
+    ]);
+    return { email, key: k, cookie: `${passCookieName(club)}=${await mintPass(club, email, "all")}` };
+  };
+  const hal = await comeIn("hal@erased-route.example");
+  await say(hal, "first words of hal");
+  is("control: a member who comes in is welcomed", (await conversationsOf(id, hal.key)).map((c) => c.messages.map((m) => m.text)), [["Hi, welcome in"]]);
+  const ida = await comeIn("ida@erased-route.example");
+  await erasedMeanwhile(ida, "Hi, welcome in", () => say(ida, "first words of ida"));
+  is("nothing of the welcome is written for them", (await conversationsOf(id, ida.key)).length, 0);
   done();
 }
 

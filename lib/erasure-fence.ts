@@ -1,6 +1,8 @@
 import { type Store, storeForIdExact } from "@/lib/store";
 import { listForNaming } from "@/lib/store-readings";
-import type { MembersFence } from "@/lib/suppression";
+import { redisPipeline } from "@/lib/redis";
+import { repliesFor } from "@/lib/redis-reply";
+import { DELETION_RUN_SECONDS, type MembersFence, erasedWithinCommand } from "@/lib/suppression";
 
 /** Times a store whose list another request may be making is read again. */
 const LIST_LOOKS = 3;
@@ -31,4 +33,21 @@ export async function membersFence(store: Store, emails: string[], startedAt: nu
   }
   if (!listId) throw new Error("a member's message has no list of deleted people to be written against");
   return { listId, emails: named, ranSeconds: (Date.now() - startedAt) / 1000 };
+}
+
+/**
+ * Whether the store deleted this person while a request ran, or shortly before it, asked right after it wrote something
+ * of theirs, so that it is taken back. Not known is yes: what was written is made again the next time they come. A copy
+ * of the store with no list asks its record once, since a deletion makes the list before its mark; with none, nobody
+ * was deleted.
+ */
+export async function deletedDuring(store: Store, email: string, startedAt: number): Promise<boolean> {
+  try {
+    const listId = store.listId ?? (await storeForIdExact(store.sid))?.listId;
+    if (!listId) return false;
+    const seconds = DELETION_RUN_SECONDS + Math.ceil((Date.now() - startedAt) / 1000);
+    return repliesFor(await redisPipeline([erasedWithinCommand(listId, email, seconds)]), 1)?.[0] !== 0;
+  } catch {
+    return true;
+  }
 }

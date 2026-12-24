@@ -95,11 +95,13 @@ import {
   type Space,
   memberKey,
   readConfig,
+  forgetMemberRecord,
   readMember,
+  readMemberRecord,
   touchMember,
 } from "@/lib/community";
 import { send as sendMessage } from "@/lib/community-dm";
-import { membersFence } from "@/lib/erasure-fence";
+import { deletedDuring, membersFence } from "@/lib/erasure-fence";
 import type { MembersFence } from "@/lib/suppression";
 
 const OPEN_SECONDS = 5 * 60;
@@ -918,6 +920,14 @@ export async function communityViewer(store: Store, cookies: CookieJar): Promise
   if (ticket === "unknown") return { state: "unknown", config, email: learner.email, lasting: holdings.lasting };
   if (!ticket) return { state: "closed", config, email: learner.email };
   const member = await touchMember(id, learner.email, existing, store);
+  // Deleted from the store while they were being let in: a deletion writes its mark before it takes anything, so either
+  // it comes after the record just made and takes it, or its mark is seen here and the record is taken back. Said as
+  // not known just now, never as a community that is full; one who comes back a while later is let in.
+  if (!existing && member && (await deletedDuring(store, learner.email, startedAt))) {
+    const made = await readMemberRecord(id, member.k);
+    if (made) await forgetMemberRecord(id, member.k, made.raw, store);
+    return { state: "unknown", config, email: learner.email, lasting: holdings.lasting };
+  }
   // The first time somebody comes in, the creator's welcome, sent privately
   // from the creator, where messages are on (lib/community-dm.ts). Once: the
   // record did not exist before this request, and the one made is theirs.

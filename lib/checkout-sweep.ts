@@ -376,7 +376,7 @@ return #ARGV - 2`;
 const WALK_LATE_SECONDS = 60 * 60;
 /** Whether Stripe refused a list because it has no session of this very id. */
 const saysMissing = (error: unknown, id: string): boolean =>
-  error instanceof StripeError && (error.status === 400 || error.status === 404) && /^No such /.test(error.stripeMessage) && error.stripeMessage.includes(`'${id}'`);
+  error instanceof StripeError && (error.status === 400 || error.status === 404) && (error.code === "resource_missing" || /^No such /.test(error.stripeMessage)) && error.stripeMessage.includes(`'${id}'`);
 
 /**
  * Walks one store's checkouts of the last day of one `kind`, newest first, at most MAX_PAGES_PER_STORE pages a run,
@@ -442,10 +442,12 @@ async function walkDay(store: Store, kind: WalkKind, since: number, deadline: nu
       // so the walk does not go past it (time only moves on, so before the deadline here means no step stopped early).
       if (Date.now() >= deadline) break;
       const last = rows[rows.length - 1];
-      if (listed.has_more !== true || !last || typeof last.id !== "string" || !WALK_SESSION.test(last.id)) {
+      if (listed.has_more === false) {
         ended = true;
         break;
       }
+      // More follow, and nothing here says from where: not the end of the day, so the place stays as it was.
+      if (!last || typeof last.id !== "string" || !WALK_SESSION.test(last.id)) throw new UnknownReplyError("where a page of checkouts goes on from");
       after = last.id;
       place = last.id;
     }

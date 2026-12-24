@@ -31,11 +31,14 @@ const mail = installSesMailFixture({
         return new Response(JSON.stringify(failWith.body), { status: failWith.status });
       }
     }
+    if (url.pathname === "/v1/checkout/sessions" && page) return new Response(JSON.stringify({ object: "list", ...page }));
     return new Response(JSON.stringify({ object: "list", data: [], has_more: false }));
   },
 });
 const OWNER = "sweep-place@example.com";
 const PLACE_ID = "cs_test_sweepplace0000001";
+/** What every page of checkouts answers instead of the empty end of the day. */
+let page: { data: unknown[]; has_more: boolean } | null = null;
 const INDEX = "nl:payreq:stores";
 const CURSOR = "nl:sweep:cursor";
 
@@ -93,6 +96,14 @@ async function main(): Promise<void> {
   }
   part("A place Stripe says it does not have is let go, so the next run starts from the newest");
   for (const status of [400, 404]) is(`${status}`, await walkFrom(stripe(status, `No such checkout.session: '${PLACE_ID}'`)), null);
+  is("said by its code, in other words", await walkFrom({ status: 404, body: { error: { type: "invalid_request_error", code: "resource_missing", message: `There is no checkout '${PLACE_ID}' here` } } }), null);
+  is("a code about something else keeps it", await walkFrom({ status: 404, body: { error: { type: "invalid_request_error", code: "resource_missing", message: "There is no account" } } }), place);
+  part("Was RED (read before review): a page that says more follow, and not from where, is not the end of the day");
+  for (const [label, data] of [["empty", []], ["its last with no id", [{}]], ["its last with an id of something else", [{ id: "pi_notasession00001" }]]] as const) {
+    page = { data: [...data], has_more: true };
+    is(`${label}: the place is kept`, await walkFrom(null), place);
+  }
+  page = null;
   part("The day's sessions read to the end: the place is let go, as before");
   is("no place left", await walkFrom(null), null);
 

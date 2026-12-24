@@ -28,13 +28,14 @@ const next = (span: number) => {
   clock = (Math.floor(clock / span) + 1) * span + 60_000;
 };
 
-const batches: { to: string[]; key: string | null }[] = [];
+const batches: { to: string[]; key: string | null; tags: string }[] = [];
 let answer = 200;
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
   if (url.hostname === "api.resend.com" && url.pathname === "/emails/batch") {
-    const to = (JSON.parse(String(init?.body)) as { to: string[] }[]).map((m) => m.to[0]);
-    batches.push({ to, key: new Headers(init?.headers).get("idempotency-key") });
+    const mails = JSON.parse(String(init?.body)) as { to: string[]; tags?: unknown }[];
+    const to = mails.map((m) => m.to[0]);
+    batches.push({ to, key: new Headers(init?.headers).get("idempotency-key"), tags: JSON.stringify(mails.map((m) => m.tags)) });
     return answer === 200 ? Response.json({ data: to.map((_, i) => ({ id: `synthetic_${i}` })) }) : Response.json({ message: "synthetic" }, { status: answer });
   }
   return new Response("{}", { status: 404 });
@@ -77,6 +78,8 @@ async function launched(n: number, products = 1) {
     pids,
     pay,
     switchOff: (off: boolean) => noteTakedown(owner, null, off),
+    /** Its plan becomes a paid one whose money for the month was never set aside. */
+    unfunded: () => setSubscription(owner, { customerId: `cus_LaunchRoom${id}`, subscriptionId: `sub_LaunchRoom${id}`, active: true, tier: "creator", period: { ...paidPeriod(clock), funded: true } }),
     spend: async (n: number) => (await takeAllowance(await current(), "email", n)).ok,
     cancel: () => setSubscription(owner, { customerId: `cus_LaunchRoom${id}`, subscriptionId: `sub_LaunchRoom${id}`, active: false, tier: "creator", period: paidPeriod(clock) }),
     view: async (pid = pids[0]) => (await waitlistViews(await current(), [pid]))[pid]!,
@@ -119,6 +122,8 @@ async function main(): Promise<void> {
   {
     const s = await launched(STORE + 5);
     is("the first run sends as many as the store has emails", [await run(), wrote().length], [STORE, STORE]);
+    const { listId } = (await storeForEmail("owner1@example.com"))!;
+    is("each names the store's list, so a bounce for good takes the address off it", [Boolean(listId), batches[0].tags.split(`"${listId}"`).length - 1], [true, STORE]);
     const view = await s.view();
     is("the launch waits, with nobody passed over", [view.launch?.cursor, view.launch?.finished, view.launch?.stopped, s.queued()], [STORE, 0, 0, 1]);
     is("everyone is still on the waitlist until it ends", s.waiting(), STORE + 5);
@@ -149,18 +154,57 @@ async function main(): Promise<void> {
     is("then everyone, once", [await run(), wrote().sort()], [30, people(30)]);
   }
 
-  part("A batch tried before goes again as it was, whatever the room is by then");
+  part("A batch tried before goes again as it was, its emails taken from the figure once");
   {
     const s = await launched(STORE + 5);
     answer = 429;
-    is("the service takes nothing for now: nothing counted", [await run(), batches.length], [0, 1]);
+    is("the service takes nothing for now: nothing counted as sent, the figure taken", [await run(), batches.length, (await s.view()).launch?.size, await s.spend(1)], [0, 1, STORE, false]);
     answer = 200;
+    clock += 5 * 60_000;
+    is("the next run needs no room: the same people under the same key", [await run(), batches.length, batches[1].to, batches[1].key], [STORE, 2, batches[0].to, batches[0].key]);
+    is("then it waits for the other five", [(await s.view()).launch?.why, (await s.view()).launch?.size, (await s.view()).launch?.taken], ["room", 0, 0]);
     clock += 31 * DAY;
-    await s.pay("pro");
+    await s.pay();
     next(HOUR);
-    is("with room for all, the same people first, then the rest", [await run(), batches.map((b) => b.to.length)], [STORE + 5, [STORE, STORE, 5]]);
-    is("the same people under the same key, so none is written to twice", [batches[1].to, batches[1].key], [batches[0].to, batches[0].key]);
-    is("and the rest under another", batches[2].key === batches[0].key, false);
+    is("who go next month, under another key", [await run(), batches.length, batches[2].key === batches[0].key], [5, 3, false]);
+    is("and each of the store's emails was taken once: 5 of this month's", [await s.spend(STORE - 5), await s.spend(1)], [true, false]);
+  }
+
+  part("Nobody can tell any more who got it: the launch stops, and the creator is the one to say");
+  {
+    const s = await launched(STORE + 5);
+    answer = 429;
+    await run();
+    clock += 19 * HOUR;
+    is("control: 19 hours on it is tried again under its key", [await run(), batches.length, batches[1].key === batches[0].key], [0, 2, true]);
+    answer = 200;
+    clock += HOUR;
+    is("20 hours on nothing goes any more", [await run(), batches.length], [0, 2]);
+    const view = await s.view();
+    is("stopped, off the queue, everyone still on the waitlist", [Boolean(view.launch?.stopped), view.launch?.why, s.queued(), s.waiting()], [true, "unsure", 0, STORE + 5]);
+    is("the studio says what is not known, and what starting again does", [
+      words(view).includes(`The waitlist email stopped because the email service did not confirm its last group: 0 of ${STORE + 5} went out for certain, and some of that group of ${STORE} may have it too.`),
+      words(view).includes("Everyone we are not certain about is still on the waitlist."),
+      words(view).includes("Some may get the email a second time."),
+    ], [true, true, true]);
+
+    const t = await launched(3);
+    answer = 500;
+    await run();
+    await t.switchOff(true);
+    for (let day = 0; day < 122 && !(await t.view())?.launch?.stopped; day += 1) {
+      next(DAY);
+      await run();
+    }
+    is("the same for one held to its end while the store was switched off", [(await t.view()).launch?.why, t.waiting()], ["unsure", 3]);
+    const u = await launched(3);
+    answer = 429;
+    await run();
+    clock += 5 * 60_000;
+    answer = 422;
+    await run();
+    is("and for one refused as it is after a try whose end is not known", [(await u.view()).launch?.why, u.queued(), u.waiting()], ["unsure", 0, 3]);
+    answer = 200;
   }
 
   part("The size of a batch is not kept: nothing is sent, and it is tried again");
@@ -169,6 +213,14 @@ async function main(): Promise<void> {
     is("nothing goes", [await failing("SET", "nl:wl:", run).catch(() => 0), wrote()], [0, []]);
     is("the launch is where it was", [(await s.view()).launch?.cursor, s.waiting()], [0, 3]);
     is("then everyone, once", [await run(), wrote().sort()], [3, people(3)]);
+  }
+
+  part("The month's money is not set aside: nothing is sent or taken");
+  {
+    const s = await launched(3);
+    await s.unfunded();
+    is("nothing goes, and the launch is owed", [await run(), wrote(), s.queued(), (await s.view()).launch?.size], [0, [], 1, 0]);
+    is("and none of the store's emails were taken", [await s.spend(STORE), await s.spend(1)], [true, false]);
   }
 
   part("Refused as it is by the email service: the launch stops, and whoever was not emailed stays on the waitlist");
@@ -301,18 +353,69 @@ async function main(): Promise<void> {
     next(HOUR);
     is("and next month the rest, each once", [await run(), mail.sent.map((m) => m.to[0]).sort()], [STORE - 15, people(STORE - 5)]);
 
-    part("Through Amazon: a batch tried before whose room is gone waits for room for those same people");
+    part("Through Amazon: a batch tried before goes on though the store's other emails took all the room");
     const t = await launched(30);
     mail.clearCaptured();
-    is("who was already written to cannot be read: nothing goes", [await failing("GET", "nl:ses:did:", run), mail.sent.length], [0, 0]);
-    is("nor the figure be taken: still the same people", [await failing("INCRBY", "nl:allow:email:", run), mail.sent.length, (await t.view()).launch?.size], [0, 0, 30]);
-    is("control: other emails leave room for ten", await t.spend(STORE - 10), true);
-    next(HOUR);
-    is("still nothing goes, and it is said as waiting for emails", [await run(), (await t.view()).launch?.why, (await t.view()).launch?.size], [0, "room", 30]);
+    is("who was already written to cannot be read: nothing goes", [await failing("GET", "nl:ses:did:", run), mail.sent.length, (await t.view()).launch?.size], [0, 0, 30]);
+    is("control: its 30 are taken, and other emails take the rest", [await t.spend(STORE - 29), await t.spend(STORE - 30)], [false, true]);
+    clock += 5 * 60_000;
+    is("all of them, once", [await run(), mail.sent.map((m) => m.to[0]).sort()], [30, people(30)]);
+
+    part("Was sent twice (read before review): Amazon took 74 of 75, and one answer was lost");
+    const v = await launched(STORE);
+    mail.clearCaptured();
+    const send = globalThis.fetch;
+    let asked = 0;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const response = await send(input, init);
+      if (String(input instanceof Request ? input.url : input).includes("/outbound-emails") && (asked += 1) === STORE) throw new TypeError("synthetic: the answer was lost");
+      return response;
+    }) as typeof fetch;
+    is("control: every email reached Amazon, and the batch is not known to have gone", [await run(), mail.sent.length, asked, (await v.view()).launch?.size], [0, STORE, STORE, STORE]);
+    globalThis.fetch = send;
+    clock += 5 * 60_000;
+    is("the next run ends it with nobody written to again, and no room asked for", [await run(), mail.sent.length, Boolean((await v.view()).launch?.finished)], [STORE, STORE, true]);
     clock += 31 * DAY;
-    await t.pay();
+    await v.pay();
     next(HOUR);
-    is("then all of them, once", [await run(), mail.sent.map((m) => m.to[0]).sort()], [30, people(30)]);
+    is("nor a month later", [await run(), mail.sent.length], [0, STORE]);
+
+    part("Was stopped for good (read before review): another email takes the room as the batch is made");
+    const w = await launched(STORE + 45);
+    mail.clearCaptured();
+    let once = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (!once && commands.some((c) => c[0] === "INCRBY" && String(c[1]).startsWith("nl:allow:email:"))) {
+        once = true;
+        await w.spend(1);
+      }
+      return real(commands);
+    }) as typeof redis.pipeline;
+    is("nothing goes, and the launch is still owed", [await run(), mail.sent.length, once, (await w.view()).launch?.stopped, w.queued(), (await w.view()).launch?.size], [0, 0, true, 0, 1, 0]);
+    redis.pipeline = real;
+    clock += 5 * 60_000;
+    is("the next run sends what fits now", [await run(), mail.sent.length], [STORE - 1, STORE - 1]);
+
+    part("The answer that a batch's emails were taken is lost: they go once, or are given back");
+    const x = await launched(5);
+    mail.clearCaptured();
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const replies = await real(commands);
+      if (commands[0][0] === "SET" && String(commands[0][1]).startsWith("nl:wl:") && String(commands[0][2]).includes('"size":5')) throw new Error("synthetic: Redis did not answer");
+      return replies;
+    }) as typeof redis.pipeline;
+    is("written, the answer lost: read back, and they go", [await run(), mail.sent.length], [5, 5]);
+    redis.pipeline = real;
+    is("control: five were taken", [await x.spend(STORE - 5), await x.spend(1)], [true, false]);
+    const y = await launched(5);
+    mail.clearCaptured();
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0][0] === "SET" && String(commands[0][1]).startsWith("nl:wl:") && String(commands[0][2]).includes('"size":5')) throw new Error("synthetic: Redis did not answer");
+      return real(commands);
+    }) as typeof redis.pipeline;
+    is("not written: nothing goes", [await run(), mail.sent.length, (await y.view()).launch?.size], [0, 0, 0]);
+    redis.pipeline = real;
+    is("and the store has all its emails", [await y.spend(STORE), await y.spend(1)], [true, false]);
 
     part("Through Amazon: neither taking the figure nor reading it afterwards answers: it waits, never stops");
     const u = await launched(5);

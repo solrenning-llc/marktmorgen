@@ -365,7 +365,9 @@ export function WaitlistPanel({
       {launch ? (
         <p className="mt-3 text-sm text-ink-soft" role="status">
           {launch.stopped
-            ? `The waitlist email stopped because ${launch.why === "refused" ? "the email service did not accept it" : launch.why === "room" ? "your store ran out of emails to send" : "your store stayed switched off"}: ${launch.sent.toLocaleString("en-US")} of ${launch.total.toLocaleString("en-US")} went out. Whoever did not get it is still on the waitlist. To email them, ${launch.why === "refused" ? "check your note and postal address, " : ""}mark it coming soon again, then put it on sale.`
+            ? launch.why === "unsure"
+              ? `The waitlist email stopped because the email service did not confirm its last group: ${launch.sent.toLocaleString("en-US")} of ${launch.total.toLocaleString("en-US")} went out for certain, and some of that group of ${launch.size.toLocaleString("en-US")} may have it too. Everyone we are not certain about is still on the waitlist. To email all of them, mark it coming soon again, then put it on sale. Some may get the email a second time.`
+              : `The waitlist email stopped because ${launch.why === "refused" ? "the email service did not accept it" : launch.why === "room" ? "your store ran out of emails to send" : "your store stayed switched off"}: ${launch.sent.toLocaleString("en-US")} of ${launch.total.toLocaleString("en-US")} went out. Whoever did not get it is still on the waitlist. To email them, ${launch.why === "refused" ? "check your note and postal address, " : ""}mark it coming soon again, then put it on sale.`
             : launch.finished
               ? launch.total === 0
                 ? "Launched. Nobody on the waitlist had confirmed, so no email went out."

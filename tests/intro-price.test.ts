@@ -16,6 +16,8 @@
  */
 import { TEST_CONSENT } from "./digital-consent-fixture";
 import { MAX_INTRO_COUNT, activeIntro, introCouponId, introLineEnglish, introProblem, parseIntro } from "@/lib/intro-price";
+import { introCouponMonths } from "@/lib/intro-coupon";
+import { addMonthsMs } from "@/lib/allowance-window";
 import { membershipLine } from "@/lib/buyer-words";
 import { LANGUAGE_CODES } from "@/lib/store-language";
 import { addProduct, claimHandle, ensureStatsId, setProductIntro, setProductLink, setStoreTiers, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
@@ -115,6 +117,33 @@ async function main(): Promise<void> {
   is("and no code box beside it: one discount at a time", sent.get("allow_promotion_codes"), null);
   await open();
   is("made once, and used again", coupons.length, 1);
+
+  part("A member brought over from another platform: the introductory price is for the first 3 payments, whenever they begin");
+  const day = 86_400;
+  const from = Date.UTC(2026, 10, 30, 12);
+  const on = (year: number, month: number, date: number, hour = 12) => Date.UTC(year, month, date, hour) / 1000;
+  for (const [label, first, months] of [
+    ["today", null, 3],
+    ["in three days", on(2026, 11, 3), 3],
+    ["a minute before one month", on(2026, 11, 30) - 60, 3],
+    ["in one month", on(2026, 11, 30), 4],
+    ["at the end of February", on(2027, 1, 28), 5],
+    ["in thirteen months", on(2027, 11, 31), 16],
+  ] as const) {
+    is(`first charged ${label}: ${months} months`, introCouponMonths(3, first, from), months);
+    // Stripe takes the coupon off every payment before the day its months end.
+    const paid = (n: number) => addMonthsMs((first ?? from / 1000) * 1000, n);
+    const ends = addMonthsMs(from, months);
+    is("the third payment is before it ends, and the fourth is not", [paid(2) < ends, paid(3) < ends], [true, false]);
+  }
+  is("one payment: that coupon is for the first charge, whenever it is", introCouponMonths(1, on(2027, 5, 1), from), 1);
+  const later = Math.floor(Date.now() / 1000) + 75 * day;
+  sent = await open({ noTrial: true, moved: { firstChargeAt: later } });
+  is("the checkout of one who has paid for 75 more days takes the coupon that lasts two months longer", [sent.get("subscription_data[trial_end]"), sent.get("discounts[0][coupon]"), coupons.at(-1)?.get("duration_in_months")], [String(later), introCouponId("usd", 1500, 5), "5"]);
+  is("and still says three payments", [sent.get("metadata[intro]"), sent.get("subscription_data[metadata][intro]")], ["3", "3"]);
+  sent = await open({ noTrial: true, moved: { firstChargeAt: null } });
+  is("one whose payment is due takes the usual coupon", sent.get("discounts[0][coupon]"), introCouponId("usd", 1500, 3));
+
   sent = await open({ coupon: "winback_coupon_1", noTrial: true });
   is("a come-back offer replaces it", [sent.get("discounts[0][coupon]"), sent.get("metadata[intro]")], ["winback_coupon_1", null]);
   is("one month: the first payment only", (await setProductIntro(OWNER, made.product.id, { cents: 900, count: 1 })).ok, true);

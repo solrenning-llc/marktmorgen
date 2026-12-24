@@ -11,8 +11,25 @@
 import { redisPipeline } from "@/lib/redis";
 import { StripeError, onAccount } from "@/lib/stripe-account";
 import { introCouponId } from "@/lib/intro-price";
+import { addMonthsMs } from "@/lib/allowance-window";
 
 const madeKey = (account: string, id: string) => `nl:intro:c:${account}:${id}`;
+
+/**
+ * How many months the coupon lasts so that it covers the first `count` monthly payments, the first of them taken at
+ * `firstChargeAt` (seconds). Stripe counts a coupon's months from the day the membership begins, not from its first
+ * payment: a member brought over from another platform who has paid there for two more months would otherwise pay the
+ * introductory price once and not the three times the page says. So it lasts the fewest months that end after the last
+ * of those payments. They are counted when the checkout opens: one paid for a little later is never a payment short.
+ * A single payment needs none: that coupon is for the first charge, whenever it is.
+ */
+export function introCouponMonths(count: number, firstChargeAt: number | null, now = Date.now()): number {
+  if (count <= 1 || !firstChargeAt) return count;
+  const last = addMonthsMs(firstChargeAt * 1000, count - 1);
+  let months = count;
+  while (addMonthsMs(now, months) <= last) months += 1;
+  return months;
+}
 
 /** The coupon's id, made on the account if it is not there yet. Throws when Stripe has neither made nor found it. */
 export async function introCoupon(account: string, currency: string, offCents: number, count: number): Promise<string> {

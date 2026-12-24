@@ -24,7 +24,7 @@ import { fairOff } from "@/lib/fair-price";
 import { fairCoupon, memberCoupon, memberCustomer } from "@/lib/fair-coupon";
 import { isMemberPercent, memberKeepsFloor } from "@/lib/member-price-rules";
 import { currencyRule } from "@/lib/money";
-import { introCoupon } from "@/lib/intro-coupon";
+import { introCoupon, introCouponMonths } from "@/lib/intro-coupon";
 import { activeIntro } from "@/lib/intro-price";
 import { activeYearly } from "@/lib/yearly-price";
 import { shippingNow, shipsNowhere } from "@/lib/physical-legal-ship";
@@ -606,7 +606,7 @@ export async function createCheckout(
     body.set("metadata[winback]", "yes");
     mayComeOff.push(extras.coupon === store.winback.coupon ? { kind: "percent", percent: store.winback.percent } : { kind: "unknown" });
   } else if (intro) {
-    body.set("discounts[0][coupon]", await introCoupon(store.stripeAccountId, store.currency, product.priceCents - intro.cents, intro.count));
+    body.set("discounts[0][coupon]", await introCoupon(store.stripeAccountId, store.currency, product.priceCents - intro.cents, introCouponMonths(intro.count, extras.moved?.firstChargeAt ?? null)));
     // What the order says it was: the thanks page and the email read these (lib/purchase-email.ts).
     body.set("metadata[intro]", String(intro.count));
     body.set("metadata[intro_cents]", String(intro.cents));

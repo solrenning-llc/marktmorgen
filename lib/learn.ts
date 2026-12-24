@@ -777,7 +777,8 @@ export async function touchStudent(courseId: string, email: string, startSeconds
     else delete row.x;
   }
   const written = await keepStudentRow(courseId, email, raw, JSON.stringify(row), fence);
-  if (!written && took) await giveData(room, [{ slot: DONE_SLOT(courseId), bytes: took }]);
+  if (written !== true && took) await giveData(room, [{ slot: DONE_SLOT(courseId), bytes: took }]);
+  if (written === "unread") throw new UnknownReplyError("when a student was deleted from the store");
 }
 
 /**
@@ -801,13 +802,17 @@ end
 redis.call("HSET", KEYS[1], ARGV[1], ARGV[3])
 return 1`;
 
-/** Whether a student's row was written (KEEP_STUDENT_ROW). A reply that is none of its answers is unknown and thrown (CX-123 rule 24). */
-async function keepStudentRow(courseId: string, email: string, read: string | null, row: string, fence: MembersFence | null): Promise<boolean> {
+/**
+ * Whether a student's row was written (KEEP_STUDENT_ROW); "unread", with nothing written, when whether they were deleted
+ * does not read, asked only with a fence. A reply that is none of its answers is unknown and thrown (CX-123 rule 24).
+ */
+async function keepStudentRow(courseId: string, email: string, read: string | null, row: string, fence: MembersFence | null): Promise<boolean | "unread"> {
   const gate = fence && fencedBy(fence);
   const command = ["EVAL", KEEP_STUDENT_ROW, gate ? 2 : 1, studentsKey(courseId), ...(gate ? [gate.key] : []), emailKey(email), read ?? "", row, ...(gate ? [gate.print, gate.seconds] : [])];
   const reply = repliesFor(await redisPipeline([command]), 1)?.[0];
   if (reply === 1) return true;
   if (reply === 0 || (gate && reply === -1)) return false;
+  if (gate && reply === -2) return "unread";
   throw new UnknownReplyError("whether a student's row was written");
 }
 
@@ -853,7 +858,7 @@ export async function noteStudentStamp(
     row.x = next;
   }
   // Only over the row read above: Stripe was asked in between, and a student deleted meanwhile stays deleted.
-  if (!(await keepStudentRow(courseId, email, raw, JSON.stringify(row), null)) && took) await giveData(room, [{ slot: DONE_SLOT(courseId), bytes: took }]);
+  if ((await keepStudentRow(courseId, email, raw, JSON.stringify(row), null)) !== true && took) await giveData(room, [{ slot: DONE_SLOT(courseId), bytes: took }]);
 }
 
 /** A stamp as kept on a student row: a whole number of seconds after 1970, or null. */
@@ -901,7 +906,7 @@ export async function redateStudent(course: Course, email: string, start: number
   const next = stamp === "unknown" ? had : stamp === null || had === null ? null : stampOf(stamp);
   // Only over the row read above: a student deleted meanwhile stays deleted, and one whose row changed is looked at again.
   const moved = JSON.stringify({ e: row.e || normaliseEmail(email), s: start, l: row.l, ...(next === null ? {} : { x: next }) });
-  if (!(await keepStudentRow(course.id, email, raw as string, moved, null))) throw new UnknownReplyError("a student's row whose start moved");
+  if ((await keepStudentRow(course.id, email, raw as string, moved, null)) !== true) throw new UnknownReplyError("a student's row whose start moved");
 }
 
 /**
@@ -1038,6 +1043,7 @@ export async function markLesson(courseId: string, email: string, lessonId: stri
     else await needData(room, [{ slot: DONE_SLOT(courseId), bytes }]);
     const kept = await addUnlessErased(doneKey(courseId, email), lessonId, fence);
     if (kept !== "added") await giveData(room, [{ slot: DONE_SLOT(courseId), bytes }]);
+    if (kept === "unread") throw new UnknownReplyError("when a student was deleted from the store");
     return;
   }
   const [removed] = await redisPipeline([["SREM", doneKey(courseId, email), lessonId]]);

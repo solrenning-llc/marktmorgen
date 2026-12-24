@@ -126,7 +126,7 @@ async function main(): Promise<void> {
     const kept = await room(at);
     is("and for the comment, once the name is there", [await write("Four.", undefined, 60), await room(at)], ["erased", kept]);
     print("yesterday");
-    is("a print that does not read never lets a comment in", [await write("Five.", undefined), await said(at)], ["unknown", ["Dana: Three."]]);
+    is("a print that does not read never lets a comment in, and the room goes back", [await write("Five.", undefined), await said(at), await room(at)], ["unknown", ["Dana: Three."], kept]);
   }
   done();
 }

@@ -57,7 +57,7 @@ import { stringList } from "@/lib/redis-reply";
 import { type DataStore, giveData, needData, noteData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
 import { SET_TAKE_COUNT, ZSET_TAKE_COUNT } from "@/lib/redis-take";
-import { DELETION_RUN_SECONDS, type MembersFence, suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { DELETION_RUN_SECONDS, type MembersFence, erasedWithinCommand, suppressedKey, suppressionPrint } from "@/lib/suppression";
 
 /**
  * Where messages are counted in the store's data room (lib/store-data.ts):
@@ -310,7 +310,7 @@ export async function send(
   // and the room just taken comes back.
   if (fresh) {
     try {
-      await dropOldestRequests(id, to, room);
+      await dropOldestRequests(id, to, room, options.fence ?? null);
     } catch (error) {
       await giveData(room, [{ slot: PAIR_SLOT(pair), bytes: taken }]);
       throw error;
@@ -401,11 +401,18 @@ function scoreOrNone(reply: unknown): boolean {
  * whatever it stores stays in the recipient's request list, and the list may
  * hold one past the cap until the next request trims it.
  */
-async function dropOldestRequests(id: string, to: string, room: DataStore): Promise<void> {
+async function dropOldestRequests(id: string, to: string, room: DataStore, fence: MembersFence | null): Promise<void> {
   const what = "a member's oldest private-message requests removed";
   const past = stringList(repliesFor(await redisPipeline([["ZREVRANGE", askedKey(id, to), MAX_REQUESTS - 1, -1]]), 1)?.[0]);
   if (!past) throw new UnknownReplyError(what);
   if (!past.length) return;
+  // Somebody in the new request was just deleted: it will be refused where it is written, so nobody's request leaves for it.
+  if (fence) {
+    const seconds = DELETION_RUN_SECONDS + Math.max(0, Math.ceil(fence.ranSeconds));
+    const gone = repliesFor(await redisPipeline(fence.emails.map((email) => erasedWithinCommand(fence.listId, email, seconds))), fence.emails.length);
+    if (!gone || gone.some((reply) => reply !== 0 && reply !== 1)) throw new UnknownReplyError(what);
+    if (gone.includes(1)) return;
+  }
   // A pair also in their inbox was accepted (inside a follow-up's window, which
   // put its line back): only that stray line goes, never the conversation they
   // accepted. Each place read exactly, a score in text or none.

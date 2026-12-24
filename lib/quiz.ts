@@ -709,7 +709,9 @@ export async function submitQuiz(
 export async function markPassed(courseId: string, who: string, lessonId: string, room: DataStore, fence: MembersFence | null = null): Promise<void> {
   if (!isRedisConfigured()) return;
   // Never refused for room: it follows work already handed in and taken.
-  if ((await addUnlessErased(passedKey(courseId, who), lessonId, fence)) === "added") await noteData(room, [{ slot: TRIES_SLOT(courseId), bytes: dataBytes([lessonId], 1) }]);
+  const kept = await addUnlessErased(passedKey(courseId, who), lessonId, fence);
+  if (kept === "unread") throw new UnknownReplyError("when a student was deleted from the store");
+  if (kept === "added") await noteData(room, [{ slot: TRIES_SLOT(courseId), bytes: dataBytes([lessonId], 1) }]);
 }
 
 /** Takes one pass back, with the room it took: the work it followed is gone (lib/assignment.ts, review). */

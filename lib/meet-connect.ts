@@ -194,6 +194,15 @@ export async function hostConnectionView(statsId: string, host: string): Promise
   return c ? { ...viewOf(c), scope: c.scope } : null;
 }
 
+/** What a host's own Google connection keeps of them, for the copy of their account (lib/account-copy.ts): never a token. Null only when there is none: a reply or a text that does not read throws. */
+export async function hostConnectionCopy(host: string): Promise<{ account: Account; connectedAt: number; scope: string; broken: string } | null> {
+  const replies = exactReply.repliesFor(await redisPipeline([["GET", hostConnectionKey("any", host)]]), 1);
+  if (!replies) throw new exactReply.UnknownReplyError("a host's Google connection");
+  const c = connectionFrom(replies[0], "google");
+  if (!c && replies[0] !== null) throw new exactReply.UnknownReplyError("a host's Google connection");
+  return c && { account: c.account, connectedAt: c.connectedAt, scope: c.scope, broken: c.broken };
+}
+
 /** Where a host's own Google connection is kept, so a team's page can read every host's in one command (lib/host-calendar.ts, prefetchHosts). */
 export function hostConnectionKey(statsId: string, host: string): string {
   return connKey(statsId, "google", host);

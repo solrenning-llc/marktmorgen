@@ -36,7 +36,7 @@ const INSIDE = [
   "How many devices are logged in now, and how many browsers we remember",
   "Your passkeys, and whether two-step login is on",
   "The stores you own, and the stores you help run",
-  "Your own calendar for the calls you host",
+  "Your own calendar for the calls you host, and the Google account you connected for it",
   "Partnerships other stores offered you that wait for your answer",
   "Your answers to our research for creators",
 ];

@@ -13,6 +13,8 @@ import { SITE_URL } from "@/lib/site-url";
 import { loggedInWhere, normaliseEmail } from "@/lib/auth";
 import { researchCopyPerson } from "@/lib/creator-research-store";
 import { hostCalendarCopy } from "@/lib/host-calendar";
+import { hostId } from "@/lib/host-claims";
+import { hostConnectionCopy } from "@/lib/meet-connect";
 import { listPasskeys } from "@/lib/passkeys";
 import { waitingFor } from "@/lib/partner-invites";
 import { ROLE_NAMES } from "@/lib/team-roles";
@@ -29,7 +31,7 @@ const ELSEWHERE = [
   "Your Path, your phone for sale alerts and your notes in a store: they belong to that store and are in its studio.",
   "What you paid Marktmorgen: your invoices are on your store's plan page, and Stripe keeps the payments.",
   "What a store you bought from keeps about you: ask for it at that store, or delete it at " + `${SITE_URL}/privacy/delete.`,
-  "Secrets that let somebody in, such as your login codes, your authenticator app's secret and your calendar's private link. We keep them encrypted or as one-way hashes and never show them.",
+  "Secrets that let somebody in, such as your login codes, your authenticator app's secret, your calendar's private link and the keys to your Google Calendar. We keep them encrypted or as one-way hashes and never show them.",
 ];
 
 const day = (ms: number) => (ms > 0 ? new Date(ms).toISOString() : "");
@@ -39,7 +41,7 @@ export type AccountCopy = Awaited<ReturnType<typeof accountCopy>>;
 
 export async function accountCopy(raw: string, now = Date.now()) {
   const email = normaliseEmail(raw);
-  const [where, passkeys, twoStep, recovery, stores, teams, calendar, offers, research] = await Promise.all([
+  const [where, passkeys, twoStep, recovery, stores, teams, calendar, google, offers, research] = await Promise.all([
     loggedInWhere(email),
     listPasskeys(email),
     twoStepStatus(email),
@@ -47,6 +49,7 @@ export async function accountCopy(raw: string, now = Date.now()) {
     accountStoresExact(email),
     memberStoresExact(email),
     hostCalendarCopy(email),
+    hostConnectionCopy(hostId(email)),
     waitingFor(email),
     researchCopyPerson(email),
   ]);
@@ -70,6 +73,7 @@ export async function accountCopy(raw: string, now = Date.now()) {
       privateLinkAddedAt: calendar.privateLinkAddedAt || null,
       busyTimesLastRead: calendar.busy.map(([start, end]) => ({ from: new Date(start).toISOString(), to: new Date(end).toISOString() })),
     },
+    yourGoogleCalendarConnection: google && { googleAccount: google.account, connectedAt: day(google.connectedAt), allows: google.scope.split(" ").filter(Boolean), stoppedWorking: google.broken || null },
     partnershipsOfferedToYou: offers.map((offer) => ({ store: offer.storeName, share: offer.share, products: offer.titles, offeredAt: day(offer.at) })),
     answersToOurCreatorResearch: research,
     notInThisFile: ELSEWHERE,

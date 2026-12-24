@@ -36,8 +36,9 @@ const text = (value: unknown, max: number) => (typeof value === "string" ? value
  * Only the signed-in buyer of the course, with the lesson open to them, on a
  * lesson whose creator asked for submissions, may open (maySubmit); the file
  * is checked against what the creator asked before anything is spent
- * (checkSubmissionFile); then the buyer action, the month's upload allowance
- * and the plan's storage, in that order. Every later step is for an upload
+ * (checkSubmissionFile); then the buyer action; the month's upload allowance is
+ * read, the plan's storage is reserved, and only then is the allowance taken.
+ * Every later step is for an upload
  * this buyer opened on this lesson of this store, read from the door kept for
  * it, never from the request. Anything that could not be read is refused.
  *

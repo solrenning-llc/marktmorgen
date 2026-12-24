@@ -181,7 +181,7 @@ async function main(): Promise<void> {
   await kept("the store's id answers out of shape", (c) => c[0] === "GET" && c[1] === `nl:store:id:${shop.store.sid}`, 7);
   await kept("which page claimed it does not read", (c) => c[0] === "HMGET" && String(c[1]).startsWith("nl:product:pics:"), "many");
   await kept("the claims are fewer than asked", (c) => c[0] === "HMGET" && String(c[1]).startsWith("nl:product:pics:"), []);
-  await kept("a claim is not a name", (c) => c[0] === "HMGET" && String(c[1]).startsWith("nl:product:pics:"), [5]);
+  await kept("a claim is not a name", (c) => c[0] === "HMGET" && String(c[1]).startsWith("nl:product:pics:"), [0]);
   await kept("the page that claimed it does not read", (c) => c[0] === "GET" && String(c[1]).startsWith("nl:product:page:"), "{");
   await kept("letting the claim go is not confirmed", (c) => c[0] === "EVAL" && c[3] === `nl:product:pics:${shop.store.statsId}`, 0);
   shop.age(doubted, LATE);

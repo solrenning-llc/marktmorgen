@@ -6,7 +6,9 @@
  * (app/api/store/export/route.ts). The terms (app/terms/page.tsx) and the
  * studio's closing card (app/studio/page.tsx) promise that download to the
  * owner before the closing day. Any teammate with the "export" permission (an
- * Admin) could take it first, and the owner was then refused (429). Now, once
+ * Admin) could take it first, and the owner was then refused (429). And each
+ * refused press still counted among the store's files of ten minutes, so the
+ * owner could be asked to wait (#4138, item 9). Now, once
  * the plan has ended, a teammate is refused (403) before anything is counted,
  * and the owner's one download stays theirs. While the plan runs, a teammate
  * with "export" downloads as before.
@@ -71,6 +73,8 @@ async function main(): Promise<void> {
   const byAdmin = await exportStore(a.store, a.admin);
   is("the Admin is refused with a plain sentence, and no file is made", [byAdmin.status, byAdmin.body, byAdmin.type.startsWith("text/plain")], [403, REFUSAL, true]);
   is("nothing is counted for the refused Admin: the ended count was never touched", [await endedCount(a.store), sent.some((command) => String(command[1] ?? "").includes(":ended:"))], [null, false]);
+
+  is("nor among the store's files of ten minutes", sent.some((command) => String(command[1] ?? "").startsWith("nl:rl:export:")), false);
 
   part("(b) The owner then downloads the store's one file");
   const byOwner = await exportStore(a.store, a.owner);

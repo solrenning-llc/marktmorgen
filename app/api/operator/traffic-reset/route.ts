@@ -4,6 +4,7 @@ import { fromAnotherSite, limited } from "@/lib/request-guard";
 import { isOperator } from "@/lib/search-console";
 import { normaliseHandle, storeForHandle } from "@/lib/store";
 import { resetVisits } from "@/lib/traffic-reset";
+import { lockedUntil } from "@/lib/two-step";
 
 /**
  * Lowers a store's visits in its current window (lib/traffic-reset.ts), for
@@ -14,8 +15,12 @@ import { resetVisits } from "@/lib/traffic-reset";
 export async function POST(request: NextRequest) {
   const notFound = new Response("Not found.", { status: 404, headers: { "Cache-Control": "no-store" } });
   if (fromAnotherSite(request)) return notFound;
-  const email = await emailForSession(request.cookies.get(SESSION_COOKIE)?.value ?? "").catch(() => null);
+  const session = request.cookies.get(SESSION_COOKIE)?.value ?? "";
+  const email = await emailForSession(session).catch(() => null);
   if (!isOperator(email)) return notFound;
+  // As app/api/operator/search-console: a session let in without its second step changes nothing for the operator,
+  // and a lock that does not read is never read as free.
+  if ((await lockedUntil(session).catch(() => 1)) > 0) return notFound;
   const body = (await limited(request, 1_000)
     .then((r) => r.json())
     .catch(() => null)) as { handle?: unknown; visits?: unknown } | null;

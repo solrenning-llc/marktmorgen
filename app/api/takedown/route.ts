@@ -3,6 +3,8 @@ import { SESSION_COOKIE, emailForSession } from "@/lib/auth";
 import { originFrom } from "@/lib/request-origin";
 import { fromAnotherSite, limited } from "@/lib/request-guard";
 import { isOperator } from "@/lib/search-console";
+import { lockedUntil } from "@/lib/two-step";
+import { LOCK_UNREAD, lockOrUnread, lockUnreadJson } from "@/lib/two-step-unknown";
 import { type HeldOp, type TakedownAction, TakedownNoticeUnsent, actOnHeld, openReport, sendOwedNotice, takeDown } from "@/lib/takedown";
 
 /**
@@ -22,8 +24,14 @@ export async function POST(request: NextRequest) {
   // The token travels in a support email that replies to the reporter, so holding it proves nothing (#4036): only
   // the operator's session acts, and anybody else is answered exactly as an unknown token is. With no operator
   // configured (DEMO_STUDIO_ADMIN), nobody acts: closed, never open.
-  const email = await emailForSession(request.cookies.get(SESSION_COOKIE)?.value ?? "").catch(() => null);
+  const session = request.cookies.get(SESSION_COOKIE)?.value ?? "";
+  const email = await emailForSession(session).catch(() => null);
   if (!isOperator(email)) return Response.json({ ok: false, error: "gone" }, { status: 404 });
+  // Taking a store or a link down deletes for good, so it waits as "delete" does in a studio (lib/two-step.ts
+  // LOCKED_NEEDS): a session let in without its second step does nothing here (issue #4138, item 1).
+  const locked = await lockOrUnread(lockedUntil(session));
+  if (locked === LOCK_UNREAD) return lockUnreadJson();
+  if (locked > 0) return Response.json({ ok: false, error: "locked" }, { status: 403 });
   let body: Record<string, unknown>;
   try {
     const raw: unknown = await (await limited(request, 4_000)).json();

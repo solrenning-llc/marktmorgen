@@ -3,6 +3,10 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { takedownAnswer } from "@/lib/takedown-response";
+import { LOCK_UNREAD_MESSAGE } from "@/lib/two-step-unknown";
+
+/** Said to an operator let in without the second step (app/api/takedown, "locked"). */
+const LOCKED = "You got in without your second step, so nothing on this page works until two-step login turns off. Nothing was changed. To do it now, log in with your app's code or a passkey.";
 
 type Action = { type: "link"; id: string } | { type: "product"; id: string } | { type: "kit" } | { type: "store"; on: boolean } | { type: "held"; id: string; op: "counter" | "court" | "restore" };
 
@@ -39,6 +43,10 @@ export function TakedownButton({ token, action, label, danger = false, owed = fa
             if (error === "unconfirmed") {
               setSaid("No email was sent: we could not confirm it was taken down, and it is up now. To take it down, use its own button on this page.");
               router.refresh();
+              return;
+            }
+            if (error === "locked" || error === "lock_unread") {
+              setSaid(error === "locked" ? LOCKED : LOCK_UNREAD_MESSAGE);
               return;
             }
             setSaid(answer.nothing ? (owed ? "Nothing to do: that email was already sent." : "Nothing to do: it is already down.")

@@ -221,7 +221,7 @@ async function main(): Promise<void> {
     };
     const racedFile = await download();
     redis.pipeline = pipelineBeforeReadRace;
-    is("the payout landed after the book was read: refused, no address in the answer", [payoutLanded, racedFile.status, racedFile.body.includes("example.com")], [true, 409, false]);
+    is("the payout landed after the book was read: refused, no address in the answer", [payoutLanded, racedFile.status, racedFile.body.includes("@")], [true, 409, false]);
     is("and nothing is kept nor recorded a second time", [racedFile.file, await kept(), (await paidTo())[BEA]], ["", keptBefore, paidBeforeReadRace + 3_000]);
     const now = await download();
     is("control: asked again, the file pays only what is owed after it", now.status, 409);

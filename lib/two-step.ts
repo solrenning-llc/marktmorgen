@@ -86,6 +86,8 @@ export const TWO_STEP_COOKIE = "nl_2fa";
 export const HOLD_SECONDS = 10 * 60;
 const SETUP_SECONDS = 10 * 60;
 const TRIES = 5;
+/** How long a waiting login's count is kept: past the wait itself, so a count that ended never leaves a wait to guess on. */
+const TRIES_SECONDS = HOLD_SECONDS + 60;
 const CODES_PER_HOUR = 10;
 export const RECOVERY_CODES = 10;
 const CODE_LETTERS = "abcdefghjkmnpqrstuvwxyz23456789";
@@ -1054,16 +1056,28 @@ export async function finishSignIn(token: string, typed: string, now = Date.now(
   // The wrong codes a wait from before they had their own key was left with, read only as a whole number (Claude 5 on
   // #2896): any other shape spends the wait, never counts from zero again.
   const tries = typeof hold.n === "number" && Number.isSafeInteger(hold.n) && hold.n >= 0 ? hold.n : TRIES;
-  // Counted before the code is judged (#4590): codes sent at once were each judged on the same count, and then
-  // counted as one. The wait lasts HOLD_SECONDS from its last try, never made again once it was spent.
-  const counted = repliesFor(await redisPipeline([["INCR", triesKey(token)], ["EXPIRE", triesKey(token), HOLD_SECONDS], ["EXPIRE", key, HOLD_SECONDS]]), 3);
-  const count = countOf(counted?.[0]);
-  if (count === null) throw new UnknownReplyError("the codes a waiting login has tried");
-  if (tries + count > TRIES) {
+  if (tries >= TRIES) {
     await redisPipeline([["DEL", key]]);
     return { ok: false, reason: "expired" };
   }
-  const proved = await checkCodeOf(hold.e, typed, now);
+  // Counted before the code is judged (#4590): codes sent at once were each judged on the same count, and then
+  // counted as one. The wait lasts HOLD_SECONDS from its last try, never made again once it was spent, and its count
+  // a minute longer (TRIES_SECONDS). A count with no answer is not known, and nothing is judged.
+  const counted = repliesFor(await redisPipeline([["INCR", triesKey(token)], ["EXPIRE", triesKey(token), TRIES_SECONDS], ["EXPIRE", key, HOLD_SECONDS]]).catch(() => null), 3);
+  const count = countOf(counted?.[0]);
+  if (count === null) throw new UnknownReplyError("the codes a waiting login has tried");
+  // Over, and never judged again. The wait is left to end by itself: another of the five may be being judged right now,
+  // and be the right one.
+  if (tries + count > TRIES) return { ok: false, reason: "expired" };
+  // A code that was not judged is not one of the five.
+  const uncount = () => redisPipeline([["INCRBY", triesKey(token), -1], ["EXPIRE", triesKey(token), TRIES_SECONDS]]).catch(() => undefined);
+  let proved: Awaited<ReturnType<typeof checkCodeOf>>;
+  try {
+    proved = await checkCodeOf(hold.e, typed, now);
+  } catch (error) {
+    await uncount();
+    throw error;
+  }
   const checked = proved.check;
   if (checked === "app" || checked === "recovery") {
     // A right code always names the record it was checked against; without it nothing is proved.
@@ -1077,8 +1091,7 @@ export async function finishSignIn(token: string, typed: string, now = Date.now(
     await endRecoveryAccess(hold.e);
     return { ok: true, email: hold.e, how: checked, byGoogle: hold.g === 1, generation };
   }
-  // Not judged: it is not one of the five.
-  if (checked !== "wrong") await redisPipeline([["INCRBY", triesKey(token), -1], ["EXPIRE", triesKey(token), HOLD_SECONDS]]).catch(() => undefined);
+  if (checked !== "wrong") await uncount();
   return { ok: false, reason: checked };
 }
 

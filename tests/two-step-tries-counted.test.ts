@@ -6,8 +6,7 @@
  */
 import { createHash } from "node:crypto";
 import { NextRequest } from "next/server";
-import { finishSignIn, holdSignIn, heldInfo } from "@/lib/two-step";
-import { TWO_STEP_COOKIE } from "@/lib/two-step";
+import { TWO_STEP_COOKIE, finishSignIn, holdSignIn } from "@/lib/two-step";
 import { POST as codeRoute } from "@/app/api/auth/code/route";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -39,13 +38,18 @@ async function main(): Promise<void> {
   const row: string[] = [];
   for (let i = 0; i < 6; i += 1) row.push(await said(token, "wrong-code"));
   is("five wrong, then over", row, ["wrong", "wrong", "wrong", "wrong", "wrong", "expired"]);
-  is("the waiting login is gone", [get(holdOf(token)), await heldInfo(token)], [null, null]);
   is("and the right code does not open it", await said(token, RIGHT), "expired");
 
   part("Eight at once: five are judged, not eight");
   token = await waiting();
   is("five wrong, three refused", times(await Promise.all(Array.from({ length: 8 }, () => said(token, "wrong-code")))), { expired: 3, wrong: 5 });
-  is("the waiting login is gone", get(holdOf(token)), null);
+  is("and the right code does not open it", await said(token, RIGHT), "expired");
+
+  part("The right code sent twice at once as the fifth: one of the two opens");
+  token = await waiting();
+  for (let i = 0; i < 4; i += 1) await said(token, "wrong-code");
+  is("one opens, the other finds it over", (await Promise.all([said(token, RIGHT), said(token, RIGHT)])).sort(), ["expired", "in"]);
+  is("nothing waits", get(holdOf(token)), null);
 
   part("Fewer than five leave it open to the right code");
   token = await waiting();
@@ -58,16 +62,20 @@ async function main(): Promise<void> {
   is("one opens and one is wrong", [...both].sort(), ["in", "wrong"]);
   is("nothing waits", get(holdOf(token)), null);
 
-  part("Each try gives ten minutes more, and its count ends with it");
+  part("Each try gives the waiting login ten minutes more, and its count never ends before it");
   token = await waiting();
   redis.advance(9 * 60_000);
   await said(token, "wrong-code");
-  is("both last ten minutes from the last try", [redis.run(["TTL", holdOf(token)]), redis.run(["TTL", `${holdOf(token)}:tries`])], [600, 600]);
+  is("ten minutes from the last try, and its count a minute longer", [redis.run(["TTL", holdOf(token)]), redis.run(["TTL", `${holdOf(token)}:tries`])], [600, 660]);
 
   part("A login that was waiting before this: its count goes on");
   token = await waiting();
   redis.run(["SET", holdOf(token), JSON.stringify({ e: EMAIL, n: 3 }), "EX", 600]);
   is("two more, then over", [await said(token, "wrong-code"), await said(token, "wrong-code"), await said(token, "wrong-code")], ["wrong", "wrong", "expired"]);
+  for (const n of [5, 7, "2"]) {
+    redis.run(["SET", holdOf(token), JSON.stringify({ e: EMAIL, n }), "EX", 600]);
+    is(`one left at ${JSON.stringify(n)} is over, and gone`, [await said(token, RIGHT), get(holdOf(token))], ["expired", null]);
+  }
 
   part("Past ten codes in an hour: not judged, and not one of the five");
   token = await waiting();
@@ -78,13 +86,13 @@ async function main(): Promise<void> {
   token = await holdSignIn(EMAIL);
   await said(token, "wrong-code");
   is("the next ones are told to wait", [await said(token, RIGHT), await said(token, RIGHT)], ["limited", "limited"]);
-  is("and are not counted", [get(`${holdOf(token)}:tries`), redis.run(["TTL", `${holdOf(token)}:tries`])], ["1", 600]);
+  is("and are not counted", [get(`${holdOf(token)}:tries`), redis.run(["TTL", `${holdOf(token)}:tries`])], ["1", 660]);
 
   redis.pipeline = (async (commands: Command[]) => {
     if (commands.some((c) => String(c[1]).startsWith("nl:rl:two-step:"))) redis.run(["DEL", `${holdOf(token)}:tries`]);
     return real(commands);
   }) as typeof redis.pipeline;
-  is("a count that ended meanwhile is not left behind for good", [await said(token, RIGHT), redis.run(["TTL", `${holdOf(token)}:tries`])], ["limited", 600]);
+  is("a count that ended meanwhile is not left behind for good", [await said(token, RIGHT), redis.run(["TTL", `${holdOf(token)}:tries`])], ["limited", 660]);
   redis.pipeline = real;
 
   part("A count that cannot be told: the code is not judged");
@@ -96,10 +104,10 @@ async function main(): Promise<void> {
   const down = () => {
     throw new Error("the database did not answer (synthetic)");
   };
-  for (const [name, match, answer] of [["the hour's, not answered", hourly, down], ["the hour's, in another shape", hourly, () => ["x"]], ["its own, in another shape", own, () => ["x", 1, 1]], ["its own, one answer short", own, () => [1, 1]]] as [string, (c: Command) => boolean, () => unknown][]) {
+  for (const [name, match, answer] of [["the hour's, not answered", hourly, down], ["its own, not answered", own, down], ["the hour's, in another shape", hourly, () => ["x"]], ["its own, in another shape", own, () => ["x", 1, 1]], ["its own, one answer short", own, () => [1, 1]]] as [string, (c: Command) => boolean, () => unknown][]) {
     token = await waiting();
     failing(match, answer);
-    is(`${name}: neither right nor wrong`, [await said(token, RIGHT), await said(token, "wrong-code")], ["UnknownReplyError", "UnknownReplyError"]);
+    is(`${name}: neither right nor wrong, however often it is asked`, times([...(await Promise.all(Array.from({ length: 4 }, () => said(token, RIGHT)))), await said(token, "wrong-code"), await said(token, RIGHT)]), { UnknownReplyError: 6 });
     redis.pipeline = real;
     is("and the login still waits for the right code", [get(holdOf(token)) !== null, await said(token, RIGHT)], [true, "in"]);
   }

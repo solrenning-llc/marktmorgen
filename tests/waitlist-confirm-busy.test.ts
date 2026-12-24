@@ -102,6 +102,23 @@ async function main(): Promise<void> {
       is(`${name}: the place is not confirmed`, [tries, JSON.parse(place(email)).ok], [writes, 0]);
       is(`${name}: the next press confirms it`, [await press(link), JSON.parse(place(email)).ok > 0], ["confirmed", true]);
     }
+    for (const [name, answers, odd] of [["the first read", 1, undefined], ["the first read", 1, 7], ["the first read", 1, "{"], ["the read after a change", 2, ["x"]]] as const) {
+      const email = `wait-odd${++changes}@example.com`;
+      await joinWaitlist({ store, product, email, consent: false, ip: `4.4.5.${changes % 250}`, origin: "https://marktmorgen.com" });
+      const link = sent[sent.length - 1].match(/token=([0-9a-f]{48})/)?.[1] ?? "";
+      const real = redis.pipeline.bind(redis);
+      let reads = 0;
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        if (commands[0]?.[0] === "HGET" && commands[0][1] === list && (reads += 1) === answers) return [odd];
+        if (String(commands[0]?.[1]).startsWith("-- marktmorgen:waitlist-confirm:")) redis.run(["HSET", list, email, JSON.stringify({ ...JSON.parse(place(email)), at: 1_790_000_000 })]);
+        return real(commands);
+      }) as typeof redis.pipeline;
+      const status = await press(link);
+      redis.pipeline = real;
+      is(`${name} answered ${JSON.stringify(odd) ?? "nothing"}: press again, never expired`, [status, reads, await press(link)], ["busy", answers, "confirmed"]);
+    }
+    // The month's emails that these joins took are given back, for the parts below.
+    for (const key of redis.keys().filter((k) => k.startsWith("nl:allow:"))) redis.run(["DEL", key]);
     is("(control) a place deleted while the link was pressed is said as expired", await (async () => {
       const email = "wait-gone@example.com";
       await joinWaitlist({ store, product, email, consent: false, ip: "4.4.4.9", origin: "https://marktmorgen.com" });

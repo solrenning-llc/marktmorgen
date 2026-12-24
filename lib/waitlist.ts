@@ -418,11 +418,13 @@ export async function confirmSpot(token: string, store: Store | null): Promise<{
   const grant = await readWaitToken(token);
   if (!grant || grant.k !== "confirm" || !store || store.statsId !== grant.s) return { ok: false };
   const readPlace = async () => {
-    const [raw] = await redisPipeline([["HGET", listKey(grant.s, grant.p), grant.e]]);
+    const raw = repliesFor(await redisPipeline([["HGET", listKey(grant.s, grant.p), grant.e]]), 1)?.[0];
     return { raw, read: parseEntry(raw) };
   };
+  // No place there is a link that ended; a place that does not read is not known to be gone, and is pressed again.
+  const notThere = (raw: unknown): { ok: false; reason?: "busy" } => (raw === null ? { ok: false } : { ok: false, reason: "busy" });
   const first = await readPlace();
-  if (!first.read) return { ok: false };
+  if (!first.read) return notThere(first.raw);
   // Paid before it spends: a press that writes takes WAIT_CONFIRM_UNITS of the store's public requests, or is refused.
   // A press whose first read is already confirmed writes nothing back, and one that is not pays here for both writes.
   const joins = Boolean(first.read.c && store.listId);
@@ -435,7 +437,7 @@ export async function confirmSpot(token: string, store: Store | null): Promise<{
   let entry: WaitEntry | null = null;
   for (let tries = 0; tries < 3 && !entry; tries += 1) {
     const { raw, read } = tries === 0 ? first : await readPlace();
-    if (!read) return { ok: false };
+    if (!read) return notThere(raw);
     if (read.ok) {
       entry = read;
       break;
@@ -453,7 +455,7 @@ export async function confirmSpot(token: string, store: Store | null): Promise<{
       break;
     }
   }
-  // The place changed under every try: the link is as it was, so it is pressed again (#6001).
+  // The place changed, or the link or the place went, under every try: pressed again, which tells which it was (#6001).
   if (!entry) return { ok: false, reason: "busy" };
   // A confirmed place: they came back on their own, so the CRM may keep fields about them again (lib/crm.ts, personReturned; C3-125).
   // When they asked for the place (seconds), not when the link was used: an old link used again is not a return (Codex D, #2287).

@@ -13,8 +13,8 @@ import { POST } from "@/app/api/privacy/erase/route";
 import DeletePage from "@/app/privacy/delete/page";
 import { NextRequest } from "next/server";
 import { isValidElement, type ReactNode } from "react";
-import { MAX_ERASE_STORES } from "@/lib/erasure-rules";
-import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
+import { MAX_ERASE_READS, MAX_ERASE_STORES } from "@/lib/erasure-rules";
+import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, ownerKey, setStripeAccount, setSubscription, storeForEmail, storeRef, type Store } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
 
@@ -124,6 +124,7 @@ test("a link that could not finish keeps saying more stores are left", async () 
   const two = [await paidStore(1), await paidStore(2)];
   for (const store of two) await rememberBuyers(store.sid, [PERSON]);
   const { token } = await ask();
+  await rememberBuyers((await paidStore(3)).sid, [PERSON]);
   const key = redis.keys().find((name) => redis.run(["TYPE", name]) === "string" && String(redis.run(["GET", name])).startsWith(`{"e":"${PERSON}"`))!;
   redis.run(["SET", key, JSON.stringify({ e: PERSON, s: two.map((s) => s.sid), m: true }), "EX", 600]);
   // The first press has no time left after its start: every store stays on the link.
@@ -132,14 +133,70 @@ test("a link that could not finish keeps saying more stores are left", async () 
   assert.deepEqual(await confirmErasure(token), { state: "done", deleted: two.map((s) => s.name), later: [], rest: true });
 });
 
-test("none of the stores read is there, and more know the address: no email, and the log says it", async () => {
+const closed = async (from: number, to: number) => {
+  for (let n = from; n <= to; n += 1) await rememberBuyers(n.toString(16).padStart(32, "0"), [PERSON]);
+};
+
+test("closed stores take no place on a link, and are never said to keep anything", async () => {
+  fresh();
+  // Listed before the open ones: more closed stores than a link covers.
+  await closed(1, MAX_ERASE_STORES + 1);
+  const two = [await paidStore(1), await paidStore(2)];
+  for (const store of two) await rememberBuyers(store.sid, [PERSON]);
+  const { text, token } = await ask();
+  assert.deepEqual((await readErasureLink(token))?.stores.map((s) => s.sid).sort(), two.map((s) => s.sid).sort());
+  assert.ok(!text.includes(MORE), "no other store is there");
+  assert.match(await press(token), /Done\. You were deleted from 2 stores\./);
+});
+
+test("an older link pressed once nothing is left says it is done", async () => {
+  fresh();
+  const store = await paidStore(1);
+  await rememberBuyers(store.sid, [PERSON]);
+  await closed(1, 2);
+  const { token } = await ask();
+  const key = redis.keys().find((name) => redis.run(["TYPE", name]) === "string" && String(redis.run(["GET", name])).startsWith(`{"e":"${PERSON}"`))!;
+  redis.run(["SET", key, JSON.stringify({ e: PERSON, s: [store.sid], m: true }), "EX", 600]);
+  assert.match(await press(token), /Done\. You were deleted from 1 store\./);
+});
+
+for (const marked of [true, false]) test(marked ? "whether another store is left did not read: it is said to be left" : "a link that covered every store reads no list again", async () => {
+  fresh();
+  const store = await paidStore(1);
+  await rememberBuyers(store.sid, [PERSON]);
+  const { token } = await ask();
+  const key = redis.keys().find((name) => redis.run(["TYPE", name]) === "string" && String(redis.run(["GET", name])).startsWith(`{"e":"${PERSON}"`))!;
+  redis.run(["SET", key, JSON.stringify({ e: PERSON, s: [store.sid], ...(marked ? { m: true } : {}) }), "EX", 600]);
+  const original = redis.pipeline;
+  redis.pipeline = (async (commands: (string | number)[][]) =>
+    (await original.call(redis, commands)).map((reply: unknown, i: number) => (commands[i][0] === "SUNION" ? "unread" : reply))) as typeof redis.pipeline;
+  const after = await press(token);
+  redis.pipeline = original;
+  assert.ok(after.includes(marked ? "Other stores still keep your data" : "Done. You were deleted from 1 store."), after);
+});
+
+test("a store whose record does not read: no link to part of the stores, and the log says it", async () => {
   fresh();
   const logged: string[] = [];
   const error = console.error;
   console.error = (...args: unknown[]) => void logged.push(args.map(String).join(" "));
-  for (let n = 1; n <= MAX_ERASE_STORES + 1; n += 1) await rememberBuyers(n.toString(16).padStart(32, "0"), [PERSON]);
-  await askErasureLink({ email: PERSON, ip: "198.51.100.200", origin: "https://marktmorgen.com" });
+  const [one, two] = [await paidStore(1), await paidStore(2)];
+  for (const store of [one, two]) await rememberBuyers(store.sid, [PERSON]);
+  redis.run(["SET", await ownerKey(storeRef(two)), "{"]);
+  await askErasureLink({ email: PERSON, ip: "198.51.100.201", origin: "https://marktmorgen.com" });
   await new Promise((resolve) => setTimeout(resolve, 300));
+  console.error = error;
+  assert.deepEqual([emails.length, logged.some((line) => line.includes("emailing a deletion link failed"))], [0, true]);
+});
+
+test("more stores than one ask looks up, none of the first there: no email, and the log says it", async () => {
+  fresh();
+  const logged: string[] = [];
+  const error = console.error;
+  console.error = (...args: unknown[]) => void logged.push(args.map(String).join(" "));
+  await closed(1, MAX_ERASE_READS + 1);
+  await askErasureLink({ email: PERSON, ip: "198.51.100.200", origin: "https://marktmorgen.com" });
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
   console.error = error;
   assert.deepEqual([emails.length, logged.some((line) => line.includes("more know it"))], [0, true]);
 });

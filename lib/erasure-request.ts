@@ -26,7 +26,7 @@
  * since anything else would depend on which stores know the address, and the
  * page that answer opens always gives the same contact.
  *
- *   nl:erase:link:<hash of a token>  { e: address, s: [store ids still to do] }, an hour
+ *   nl:erase:link:<hash of a token>  { e: address, s: [store ids still to do], m: more stores knew it }, an hour
  */
 import { after } from "next/server";
 import { createHash, randomBytes } from "node:crypto";
@@ -47,6 +47,7 @@ import {
   ERASE_ASKS_PER_IP_HOUR,
   ERASE_LINK_SECONDS,
   ERASE_TOKEN,
+  MAX_ERASE_READS,
   MAX_ERASE_STORES,
 } from "@/lib/erasure-rules";
 
@@ -150,19 +151,9 @@ export async function askErasureLink(input: { email: string; ip: string; origin:
   }
   // Every store: which stores know the address, and the email, only after the answer, for the same reason.
   afterAnswer(async () => {
-    const stores: Store[] = [];
     // One link covers MAX_ERASE_STORES at the most. Past that it says so, in the email and on its page: until #5183 the
     // rest were left out without a word, and the person was told it was done while those stores kept everything.
-    const known = await storesKnownFor(email);
-    const more = known.length > MAX_ERASE_STORES;
-    for (const sid of known.slice(0, MAX_ERASE_STORES)) {
-      // Read exactly (rule 24): a store that is gone (no record) is left out, but one whose record does not read
-      // stops the link (logged by afterAnswer). Left out, the person would be sent a link to part of the stores,
-      // told it was done, and that store would keep everything about them (readErasureLink refuses the same).
-      const store = await storeForIdExactly(sid);
-      if (store === "unknown") throw new Error(`a store that knows the address could not be read (store ${sid})`);
-      if (store !== "none" && store.sid) stores.push(store);
-    }
+    const { stores, more } = await openStoresKnowing(email, MAX_ERASE_STORES);
     if (!stores.length) {
       if (more) throw new Error("none of the stores read for an address is there, and more know it");
       return;
@@ -171,6 +162,27 @@ export async function askErasureLink(input: { email: string; ip: string; origin:
     if (answer.status !== "sent") console.warn(`a deletion link asked for every store was not emailed: ${answer.status} (stores ${stores.map((s) => s.sid).join(",")})`);
   });
   return { status: "sent" };
+}
+
+/**
+ * The first `most` stores that know an address and are still there, and whether another one is. A closed store's id
+ * stays in the person's list until it runs out: it takes no place, and is never said to keep their data. Past
+ * MAX_ERASE_READS ids it is not known whether another is there, and `more` says so rather than hide one.
+ */
+async function openStoresKnowing(email: string, most: number): Promise<{ stores: Store[]; more: boolean }> {
+  const stores: Store[] = [];
+  const known = await storesKnownFor(email);
+  for (const sid of known.slice(0, MAX_ERASE_READS)) {
+    // Read exactly (rule 24): a store that is gone (no record) is left out, but one whose record does not read
+    // stops the link (logged by afterAnswer). Left out, the person would be sent a link to part of the stores,
+    // told it was done, and that store would keep everything about them (readErasureLink refuses the same).
+    const store = await storeForIdExactly(sid);
+    if (store === "unknown") throw new Error(`a store that knows the address could not be read (store ${sid})`);
+    if (store === "none" || !store.sid) continue;
+    if (stores.length === most) return { stores, more: true };
+    stores.push(store);
+  }
+  return { stores, more: known.length > MAX_ERASE_READS };
 }
 
 /**
@@ -351,7 +363,10 @@ export async function confirmErasure(token: string, now = Date.now()): Promise<E
     return { state: "more", deleted, later };
   }
   await redisPipeline([["DEL", key]]);
-  return { state: "done", deleted, later, ...(grant.m ? { rest: true as const } : {}) };
+  // The link was made when more stores knew the address; another link may have finished them since. Not read: said to
+  // be left, so the person asks again rather than believe it is done.
+  const rest = grant.m === true && (await openStoresKnowing(grant.e, 0).then((left) => left.more, () => true));
+  return { state: "done", deleted, later, ...(rest ? { rest: true as const } : {}) };
 }
 
 /** The owner's note: done, not asked. One of the store's own emails (lib/store-allowance-rules.ts, "email"). */

@@ -228,6 +228,8 @@ export const ERASE_LINK_SECONDS = 60 * 60;
 export const ERASE_TOKEN = /^[0-9a-f]{64}$/;
 /** The most stores one request for every store may delete an address from. */
 export const MAX_ERASE_STORES = 60;
+/** How many of the stores that know an address are looked up for one link: closed ones are passed over. */
+export const MAX_ERASE_READS = 600;
 
 
 /** What became of one module's records, for the confirmation and the activity log. */

@@ -256,9 +256,11 @@ export async function runClosingJourney(is: Check, sent: Sent[], stripe: StripeW
   // A synthetic company address: without one the buyers' notice is not sent and the store does not close (lib/company-postal.ts).
   process.env.COMPANY_POSTAL_ADDRESS = "100 Example Street, Example City, NY 10001, United States";
   const files = new Map<string, number>();
+  /** A file in the closing store's folder that was there before the store was: another's (lib/plan-closing.ts, removeStored). */
+  let elder = "";
   const hands: Hands = {
     measure: async (folder) => [...files].filter(([path]) => path.startsWith(`vault/${folder}/`)).reduce((sum, [, n]) => sum + n, 0),
-    list: async (prefix) => [...files.keys()].filter((path) => path.startsWith(prefix)),
+    list: async (prefix, during) => [...files.keys()].filter((path) => path.startsWith(prefix) && (path !== elder || !during || void during.other?.())),
     remove: async (paths) => {
       for (const path of paths) files.delete(path);
     },
@@ -342,7 +344,10 @@ export async function runClosingJourney(is: Check, sent: Sent[], stripe: StripeW
   is("its buyer was told once, by Marktmorgen, at least seven days before its day", [buyerMail.length, buyerMail[0]?.subject, buyerMail[0]?.text.includes("download what can be downloaded")], [1, "closing-shop closes on " + new Date(E + CLOSING_DAYS * DAY + 60_000).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" }), true]);
 
   // ---------------------------------------------------------------- its day
+  elder = `vault/${closeFolder}/elder.pdf`;
+  files.set(elder, 5_000);
   const day = await closeOne(CLOSER, E + CLOSING_DAYS * DAY + 60_000, hands, Number.POSITIVE_INFINITY);
+  is("another store's file in the same folder stays, and does not hold the closing back", files.delete(elder), true);
   is("on its day its files go and it is put in line for the walk", [day.state, [...files.keys()].some((p) => p.includes(closeFolder)), [...files.keys()].some((p) => p.includes(keepFolder))], ["removed", false, true]);
   is("its memberships end at once on its day, not at the end of a period, on its own Stripe account only", stripe.posted.filter((p) => p.body === "DELETE").map((p) => [p.account, p.path.startsWith("/subscriptions/sub_")]), [[close.store.stripeAccountId, true], [close.store.stripeAccountId, true]]);
 

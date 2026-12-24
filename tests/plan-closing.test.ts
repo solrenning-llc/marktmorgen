@@ -542,7 +542,17 @@ async function main(): Promise<void> {
   delete process.env.RESEND_API_KEY;
   is("no sender set up: held, on any day", [(await closeOne(ivy.email, I, hands)).state, (await closeOne(ivy.email, I + 400 * DAY, hands)).state, [...objects.keys()].filter((path) => path.startsWith(`vault/${ivy.folder}/`)).length], ["held", "held", 1]);
   process.env.RESEND_API_KEY = "re_test_a_stand_in_key_for_tests_only";
-  is("a store first written to long after its plan ended still has its week", [(await closeOne(ivy.email, I + 400 * DAY, hands)).note, mailTo(ivy.email)[0].text.includes(`On ${dateWords(I + 407 * DAY)}`), (await closeOne(ivy.email, I + 406 * DAY, hands)).state, (await closeOne(ivy.email, I + 407 * DAY, hands)).state], ["week", true, "waiting", "removed"]);
+  // A file another store left in the same folder is not hers: it stays, and its size does not hold her removal back (removeStored).
+  const elder = `vault/${ivy.folder}/elder.pdf`;
+  const ivyHands: Hands = {
+    ...hands,
+    measure: async (folder) => (await hands.measure(folder)) + (folder === ivy.folder ? 900 * GB : 0),
+    list: async (prefix, during) => {
+      if (elder.startsWith(prefix)) during?.other?.();
+      return hands.list(prefix);
+    },
+  };
+  is("a store first written to long after its plan ended still has its week", [(await closeOne(ivy.email, I + 400 * DAY, hands)).note, mailTo(ivy.email)[0].text.includes(`On ${dateWords(I + 407 * DAY)}`), (await closeOne(ivy.email, I + 406 * DAY, hands)).state, (await closeOne(ivy.email, I + 407 * DAY, ivyHands)).state], ["week", true, "waiting", "removed"]);
 
   part("The daily run");
   const everyone = await closeEnded(Date.now() + 20_000, I + 500 * DAY, hands);

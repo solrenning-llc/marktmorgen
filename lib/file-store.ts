@@ -119,20 +119,26 @@ export async function writeFileWhole(pathname: string, bytes: Uint8Array, conten
   await blob.put(pathname, Buffer.from(bytes), { access: "private", contentType, addRandomSuffix: false, allowOverwrite: true });
 }
 
+/** From when to when (ms) what is asked about was put there; `other` hears of each thing that was not. */
+export type During = { from: number; to: number; other?: () => void };
+
 /**
  * Every path kept under a prefix, in the store the prefix belongs to. Throws when it cannot be read, or when a
  * page is not in its exact shape (CX-123 rule 24): "has more" without a new cursor, a cursor handed out twice, a
  * page that does not say whether more follows, or a path outside the prefix is unknown, never the end of the
  * folder, so a caller deleting what is listed never takes a partial folder for the whole one. `maxPages` (a
  * thousand paths a page) bounds what one listing may ask: a folder with more throws, never read further. `during`
- * (ms) keeps only the files written from one instant to another; one whose own date does not read throws.
+ * (ms) keeps only the files written from one instant to another, and says each one it leaves out to `other`; one whose
+ * own date does not read throws.
  */
-export async function listFiles(prefix: string, maxPages = Number.POSITIVE_INFINITY, during?: { from: number; to: number }): Promise<string[]> {
+export async function listFiles(prefix: string, maxPages = Number.POSITIVE_INFINITY, during?: During): Promise<string[]> {
   if (during && !(Number.isSafeInteger(during.from) && Number.isSafeInteger(during.to))) throw new Error("the time a folder's files were written in could not be read");
   const asked = (at: number) => {
     if (!during) return true;
     if (!Number.isFinite(at)) throw new Error("when a stored file was written could not be read");
-    return at >= during.from && at <= during.to;
+    const inside = at >= during.from && at <= during.to;
+    if (!inside) during.other?.();
+    return inside;
   };
   const out: string[] = [];
   const seen = new Set<string>();

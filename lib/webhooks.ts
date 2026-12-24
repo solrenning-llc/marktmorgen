@@ -824,7 +824,9 @@ async function attempt(delivery: Delivery, endpoint: Endpoint | undefined, store
   if (delivery.type !== "test" && !(endpoint.events as string[]).includes(delivery.type)) {
     return { ...delivery, state: "failed", next: 0, lastAt: now, lastStatus: 0, lastError: NOT_HEARD_WORDS };
   }
-  if (!store) return { ...delivery, state: "failed", next: 0, lastAt: now, lastStatus: 0, lastError: "The store could not be found." };
+  // The store closed: as an endpoint removed, above, its message (a buyer's name and email) is not kept past it.
+  // A new address does not lead here: a store's old addresses go on leading to it (lib/store.ts, renameHandle).
+  if (!store) return { ...delivery, state: "failed", next: 0, lastAt: now, lastStatus: 0, lastError: "The store could not be found.", body: "", givenUp: true };
   // Its API key paused or revoked (owner C3-100), read now: nothing is sent, and nothing is counted.
   // A test and a resend ("taken") were checked the same way before they took their delivery.
   let keyHeld: EndpointHeld | null = null;

@@ -116,6 +116,8 @@ async function main(): Promise<void> {
   await deliverDue(Date.now() + 10_000, t2 + RETRY_MINUTES[0] * 60_000 + 1000);
   const gone = await line();
   is("failed with the words of a store that is gone, and off the queue", [gone?.state, gone?.lastError, await queued()], ["failed", "The store could not be found.", 0]);
+  const keptText = String((await original([["GET", `nl:hooks:d:${gone!.id}`]]))[0]);
+  is("its message is not kept: nothing of the sale is left in the record", [gone?.givenUp, keptText.includes("amount_cents"), (JSON.parse(keptText) as { body?: unknown }).body], [true, false, ""]);
 
   server.close();
   done();

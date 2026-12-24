@@ -12,6 +12,7 @@
 import OpengraphImage from "@/app/[handle]/p/[product]/opengraph-image";
 import { addProduct, claimHandle, ensureStatsId, ensureStoreId, noteTakedown, setProductHidden, setSubscription } from "@/lib/store";
 import { lastCard, wordsOf } from "./og-card-stub";
+import { answering } from "./security/next-headers";
 import { store as redis } from "./redis-stub";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
@@ -20,6 +21,7 @@ const OWNER = "glaze-owner@example.com";
 const TITLE = "Synthetic glazing guide";
 
 async function main(): Promise<void> {
+  answering(new Request("https://marktmorgen.com/@glazeworks"));
   redis.clear();
   await claimHandle(OWNER, "glazeworks", "Glaze Works", "");
   await ensureStatsId(OWNER);

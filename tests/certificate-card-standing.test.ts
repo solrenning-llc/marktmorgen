@@ -63,7 +63,7 @@ async function cardFor(id: string, handle = `@${HANDLE}`): Promise<{ status: num
 
 async function main(): Promise<void> {
   redis.clear();
-  answering(null);
+  answering(new Request("https://marktmorgen.com/"));
   await claimHandle(OWNER, HANDLE, "Card School", "");
   await ensureStatsId(OWNER);
   await setSubscription(OWNER, { customerId: "cus_card00001", subscriptionId: "sub_card00001", active: true, tier: "creator", period: paidPeriod() });
@@ -127,7 +127,7 @@ async function main(): Promise<void> {
   is("past its share, that connection gets no picture", statuses[statuses.length - 1], 503);
   answering(new Request(`https://marktmorgen.com/@${HANDLE}/certificate/${valid.id}/opengraph-image`, { headers: { "x-forwarded-for": "198.51.100.7" } }));
   is("while another connection still does", (await cardFor(valid.id)).status, "image");
-  answering(null);
+  answering(new Request("https://marktmorgen.com/"));
 
   done();
 }

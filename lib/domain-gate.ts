@@ -17,7 +17,10 @@ import type { Store } from "@/lib/store";
  * store's address that a domain also serves makes it itself, before it reads
  * or spends anything (issue #4111): offDomainRedirect for one a visitor
  * opens, offDomainNotFound for the map only that host's crawlers read, and
- * offDomainRobots for that host's crawler rules.
+ * offDomainRobots for that host's crawler rules. Three have nothing to ask:
+ * the blog's feed, whose one address is marktmorgen.com, and the store app's
+ * manifest and icons, whose addresses end in an extension, so proxy.ts never
+ * rewrites them from a domain to the store.
  */
 export const DOMAIN_HEADER = "x-nimbus-domain";
 /** The path and query a visitor asked for on a creator's domain, before it was rewritten. */

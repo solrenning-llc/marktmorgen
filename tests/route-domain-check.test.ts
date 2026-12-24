@@ -29,6 +29,8 @@
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { NextRequest } from "next/server";
+import ProductImage from "@/app/[handle]/p/[product]/opengraph-image";
+import CertificateImage from "@/app/[handle]/certificate/[id]/opengraph-image";
 import StoreLayout from "@/app/[handle]/layout";
 import { GET as goRoute } from "@/app/[handle]/go/[funnel]/route";
 import { GET as certificateRoute } from "@/app/[handle]/certificate/[id]/pdf/route";
@@ -88,12 +90,24 @@ async function main(): Promise<void> {
     await saveCreatorCard(store.statsId!, card, store, await storeLiveFence(store));
   }
 
+  /** A link picture, asked for as Next does: the request is read through next/headers. */
+  const pictureOf = async (url: string, reachedOn: string | null, path: string, draw: () => Promise<unknown>): Promise<Seen> => {
+    answering(asked(url, reachedOn, path));
+    try {
+      const answer = await draw();
+      return answer instanceof Response && answer.status !== 200 ? seen(answer) : { status: 200, location: null, cache: null };
+    } finally {
+      answering(null);
+    }
+  };
   const routes = (handle: string, host: string, reachedOn: string | null) => {
     const base = reachedOn ? `https://${host}` : `https://${host}/@${handle}`;
     const params = <T extends object>(more: T) => ({ params: Promise.resolve({ handle: `@${handle}`, ...more }) });
     return {
       go: async () => seen(await goRoute(asked(`${base}/go/launch?utm_source=x`, reachedOn, "/go/launch?utm_source=x"), params({ funnel: "launch" }))),
       certificate: async () => seen(await certificateRoute(asked(`${base}/certificate/${CERT}/pdf`, reachedOn, `/certificate/${CERT}/pdf`), params({ id: CERT }))),
+      picture: async () => pictureOf(`${base}/p/guide1/opengraph-image`, reachedOn, "/p/guide1/opengraph-image", () => ProductImage(params({ product: "guide1" }))),
+      sheet: async () => pictureOf(`${base}/certificate/${CERT}/opengraph-image`, reachedOn, `/certificate/${CERT}/opengraph-image`, () => CertificateImage(params({ id: CERT }))),
       vcard: async () => seen(await vcardRoute(asked(`${base}/contact/vcard`, reachedOn, "/contact/vcard"), params({}))),
       sitemap: async () => seen(await sitemapRoute(asked(`${base}/sitemap.xml`, reachedOn, "/sitemap.xml"), params({}))),
       robots: async () => read(await robotsRoute(asked(`${base}/robots.txt`, reachedOn, "/robots.txt"), params({}))),
@@ -118,6 +132,8 @@ async function main(): Promise<void> {
     is("the funnel link goes to the same address on marktmorgen.com, with what it carried", await lost.go(), away("/@lostshop/go/launch?utm_source=x"));
     is("the certificate's file too", await lost.certificate(), away(`/@lostshop/certificate/${CERT}/pdf`));
     is("the card's file too", await lost.vcard(), away("/@lostshop/contact/vcard"));
+    is("a product's link picture too", await lost.picture(), away("/@lostshop/p/guide1/opengraph-image"));
+    is("and a certificate's", await lost.sheet(), away(`/@lostshop/certificate/${CERT}/opengraph-image`));
     is("the map is not there for that host, and no cache keeps the answer", await lost.sitemap(), gone);
     is("its rules let crawlers follow the addresses there to marktmorgen.com, and no cache keeps them", await lost.robots(), followAway);
   } finally {
@@ -130,6 +146,7 @@ async function main(): Promise<void> {
   is("the funnel link is sent to marktmorgen.com", await stranger.go(), away("/@proshop/go/launch?utm_source=x"));
   is("the certificate's file too", await stranger.certificate(), away(`/@proshop/certificate/${CERT}/pdf`));
   is("the card's file too", await stranger.vcard(), away("/@proshop/contact/vcard"));
+  is("the two link pictures too", [await stranger.picture(), await stranger.sheet()], [away("/@proshop/p/guide1/opengraph-image"), away(`/@proshop/certificate/${CERT}/opengraph-image`)]);
   is("the map is not there", await stranger.sitemap(), gone);
   is("its rules let crawlers follow the addresses there to marktmorgen.com", await stranger.robots(), followAway);
 
@@ -138,6 +155,7 @@ async function main(): Promise<void> {
   is("the funnel link, with no such funnel, goes to the store on the domain", await own.go(), { status: 307, location: `https://${PRO_DOMAIN}/@proshop`, cache: "no-store" });
   is("a certificate that does not exist is not found, as before", (await own.certificate()).status, 404);
   is("the card's file is given", (await own.vcard()).status, 200);
+  is("the two link pictures are drawn", [(await own.picture()).status, (await own.sheet()).status], [200, 200]);
   is("the map is given", (await own.sitemap()).status, 200);
   is("the rules are given", (await own.robots()).status, 200);
 
@@ -146,6 +164,7 @@ async function main(): Promise<void> {
   is("the funnel link, with no such funnel, goes to the store", await home.go(), { status: 307, location: "https://marktmorgen.com/@lostshop", cache: "no-store" });
   is("a certificate that does not exist is not found", (await home.certificate()).status, 404);
   is("the card's file is given", (await home.vcard()).status, 200);
+  is("the two link pictures are drawn", [(await home.picture()).status, (await home.sheet()).status], [200, 200]);
   is("the map is given", (await home.sitemap()).status, 200);
   is("the rules are given", (await home.robots()).status, 200);
   const spoofed = await proxy(new NextRequest("https://marktmorgen.com/@lostshop/sitemap.xml", { headers: { "x-nimbus-domain": LOST_DOMAIN, "x-nimbus-path": "/x" } }));

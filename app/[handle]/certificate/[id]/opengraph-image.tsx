@@ -1,4 +1,6 @@
 import { ImageResponse } from "next/og";
+import { headers } from "next/headers";
+import { offDomainRedirect } from "@/lib/domain-gate";
 import { normaliseHandle, storeForHandle } from "@/lib/store";
 import { lookColours } from "@/lib/store-look";
 import { storeKey } from "@/lib/learn";
@@ -41,6 +43,9 @@ export default async function OpengraphImage({ params }: Params) {
   }
   const store = decoded.startsWith("@") ? await storeForHandle(normaliseHandle(decoded)).catch(() => null) : null;
   if (!store) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
+  // Asked for on a domain that may not serve the store: sent to marktmorgen.com, nothing read or counted (issue #4111).
+  const away = offDomainRedirect(store, await headers());
+  if (away) return away;
   const now = Date.now();
   const resting = () => plain(503, speech(store).w.restingTitle);
   if (!(await takePublicRequest(store, "public", now, 1))) return resting();

@@ -1,4 +1,6 @@
 import { ImageResponse } from "next/og";
+import { headers } from "next/headers";
+import { offDomainRedirect } from "@/lib/domain-gate";
 import { get } from "@/lib/blob";
 import { normaliseHandle, storeForHandle } from "@/lib/store";
 import { productIdFromAddress, readListing } from "@/lib/catalog";
@@ -92,6 +94,9 @@ export default async function OpengraphImage({ params }: Params) {
     return new Response("Unavailable", { status: 503, headers: { "Cache-Control": "no-store" } });
   }
   if (!store) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
+  // Asked for on a domain that may not serve the store: sent to marktmorgen.com, nothing read or counted (issue #4111).
+  const away = offDomainRedirect(store, await headers());
+  if (away) return away;
   // Paid for as the store's other public pages are, before anything is read or drawn: one of its public requests
   // before its listing is read, the rest of PRODUCT_CARD_UNITS before its picture is read from the file store and the
   // card drawn. A store past its requests gets no card; an address asked again and again (a query string makes each

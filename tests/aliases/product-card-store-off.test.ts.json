@@ -1,1 +1,4 @@
-{ "next/og": "og-card-stub.tsx" }
+{
+  "next/og": "og-card-stub.tsx",
+  "next/headers": "security/next-headers.ts"
+}

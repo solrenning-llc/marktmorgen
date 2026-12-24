@@ -45,7 +45,7 @@ function jpeg(width: number, height: number, bytes = 200_000): Uint8Array {
 async function main(): Promise<void> {
   redis.clear();
   files.clear();
-  answering(null);
+  answering(new Request("https://marktmorgen.com/"));
   await claimHandle(OWNER, HANDLE, "Card Cost", "");
   await ensureStatsId(OWNER);
   await setSubscription(OWNER, { customerId: "cus_cardcost01", subscriptionId: "sub_cardcost01", active: true, tier: "creator", period: paidPeriod() });

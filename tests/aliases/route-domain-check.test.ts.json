@@ -1,3 +1,4 @@
 {
-  "next/headers": "security/next-headers.ts"
+  "next/headers": "security/next-headers.ts",
+  "next/og": "certificate-card-world.ts"
 }

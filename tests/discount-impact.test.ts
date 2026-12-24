@@ -79,6 +79,19 @@ async function main(): Promise<void> {
   ]);
   is("nothing to set beside full price, nothing shown", discountImpact([checkout("ana@example.com", 5, 2000, 0)], new Set(), "usd", NOW), null);
 
+  part("Who bought again: a product, never a tip (#4702)");
+  const again = (later: DiscountSale) => discountImpact([later, checkout("pat@example.com", 10, 1500, 500, { code: "SPRING" })], new Set(), "usd", NOW)?.find((one) => one.kind === "code")?.again;
+  is(
+    "a tip days later is not; a product is, in another currency too, and so is one taken with one click",
+    [
+      again(checkout("pat@example.com", 5, 500, 0, { kind: "tip" })),
+      again(checkout("pat@example.com", 5, 2000, 0)),
+      again({ ...checkout("pat@example.com", 5, 2000, 0), currency: "eur" }),
+      again({ ...checkout("pat@example.com", 5, 900, 0), upsell: true }),
+    ],
+    [0, 1, 1, 1],
+  );
+
   part("Sales in another currency: totals per currency, never converted (22 [E5] unit 2)");
   const abroad: DiscountSale[] = [
     ...sales,

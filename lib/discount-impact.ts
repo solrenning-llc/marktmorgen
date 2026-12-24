@@ -93,19 +93,19 @@ const emailOf = (row: Record<string, unknown>) => {
 /**
  * The table, from the sales read (newest first, as far back as they were
  * read) and the payments refunded. Only checkouts of the last `days` days in
- * the store's currency are grouped; a later sale of any kind to the same
- * address counts as buying again. Null when none of them had a discount, so
+ * the store's currency are grouped; a later sale of any product to the same
+ * address, in any currency, counts as buying again, and a tip does not (#4702). Null when none of them had a discount, so
  * there is nothing to set beside full price. Pure.
  */
 export function discountImpact(sales: DiscountSale[], refunded: Set<string>, currency: string, now: number, days = 90): DiscountRow[] | null {
   const since = now - days * 86_400_000;
   const by = new Map<DiscountKind, DiscountRow & { emails: Set<string>; againEmails: Set<string> }>();
   const checkouts = sales.filter((s) => !s.upsell && s.currency === currency);
-  // Each address's purchases, oldest first, of every kind, to see who came back.
+  // Each address's purchases, of every kind but a tip, to see who came back.
   const times = new Map<string, number[]>();
   for (const s of sales) {
     const email = emailOf(s.row);
-    if (!email) continue;
+    if (!email || (s.row.metadata as Record<string, unknown> | null | undefined)?.kind === "tip") continue;
     times.set(email, [...(times.get(email) ?? []), s.created]);
   }
   for (const sale of checkouts) {

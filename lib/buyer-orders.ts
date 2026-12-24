@@ -47,7 +47,7 @@ import { listingFinder, readListings, sellsAny, sellsThings } from "@/lib/catalo
 import { paidCalls } from "@/lib/calls";
 import { roomsFor } from "@/lib/call-rooms";
 import type { CallSetup } from "@/lib/call-setup";
-import { type BumpKey, bumpsFromMeta, bundleFromMeta } from "@/lib/bundle-rules";
+import { type BumpKey, MAX_BUNDLE_ITEMS, bumpsFromMeta, bundleFromMeta } from "@/lib/bundle-rules";
 import { IMPORTED_REFERENCE, type ImportedPurchase, importedFor, importedFrom, importedKey, importedReference } from "@/lib/imported-purchases";
 import { ordersWords } from "@/lib/buyer-words/orders";
 import { type KeptConsent, readConsentMeta } from "@/lib/digital-consent";
@@ -1514,6 +1514,9 @@ export async function bundleFor(store: Store, token: string, reference: string, 
       const { purchase } = found;
       const items = which === "main" ? purchase.items : (purchase.added.find((added) => added.key === which)?.items ?? null);
       if (!items) return null;
+      // A bundle bought again after it changed lists more than one holds: its longer answer is paid for before it is made.
+      const more = Math.ceil(items.ids.length / MAX_BUNDLE_ITEMS) - 1;
+      if (more > 0 && !(await takePublicRequest(store, "buyer", Date.now(), more * ORDERS_BUNDLE_UNITS))) throw new OrdersBusy();
       const keys = new Map<string, SaleKey | "error">();
       // Nothing brought over from another platform was sold here, so no key is given for it (as on the list).
       if (purchase.kind === "imported") return { purchase, items, keys };

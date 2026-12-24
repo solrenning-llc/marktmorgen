@@ -33,6 +33,14 @@ import { formatMoney } from "@/lib/money";
 export const MIN_BUNDLE_ITEMS = 2;
 /** The most. Enough for a creator's whole shelf of guides; short enough to read on a phone. */
 export const MAX_BUNDLE_ITEMS = 20;
+/**
+ * The most products one purchase lists, five whole bundles: one bought again with PayPal after the creator changed it
+ * lists what every payment bought (#6035). What writes the list (lib/paypal-sales.ts) keeps the last ones bought past it,
+ * and what reads it (lib/imported-purchases.ts) takes no longer list for a purchase. A hundred of the ten-character ids
+ * that the store gives its products stay under the 2 KB that reading one entry is priced at (lib/buyer-orders-rules.ts,
+ * ORDERS_IMPORTED_ENTRY_COMMANDS).
+ */
+export const MAX_PURCHASE_ITEMS = 5 * MAX_BUNDLE_ITEMS;
 
 /** What a product id may look like: every id this site has ever made fits. */
 const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;

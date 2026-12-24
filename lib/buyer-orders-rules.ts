@@ -54,7 +54,7 @@ export const ORDERS_IMPORTED_COMMANDS = 4;
 /**
  * One entry of what was brought over or given, read with the address's whole
  * record, counted in commands: a product id and its { at, job, items, option },
- * items twenty ids at the most (lib/imported-purchases.ts, parse), under 2 KB,
+ * items a hundred ids at the most (lib/bundle-rules.ts, MAX_PURCHASE_ITEMS), under 2 KB,
  * as two commands of a kilobyte.
  */
 export const ORDERS_IMPORTED_ENTRY_COMMANDS = 2;
@@ -210,7 +210,10 @@ export const HOST_SHOWN = 63;
  * public request first), so a link that opens nothing takes nothing more, in
  * place of a download's DOWNLOAD_LOOKUP_UNITS. They pay for the same lookup of
  * one purchase by its reference, and for the answer sent back, every product
- * of the bundle with its address and its key, ORDERS_BUNDLE_BYTES at the most.
+ * of the bundle with its address and its key, ORDERS_BUNDLE_BYTES at the most
+ * for twenty products. A purchase that lists more (lib/bundle-rules.ts,
+ * MAX_PURCHASE_ITEMS) takes them again for each twenty more, or part of it,
+ * before any key is read and the answer is made.
  * The bundle's listings and keys are taken through the meter before they are
  * read. tests/plan-cost-registry.ts prices it (ORDERS_BUNDLE_READ) and
  * tests/plan-cost-registry.test.ts holds the units above it, with a tenth to

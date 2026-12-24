@@ -30,6 +30,7 @@
  * the creator's own PayPal account (lib/paypal-sales.ts). Each is shown for
  * what it is on the list of purchases, never as brought over.
  */
+import { MAX_PURCHASE_ITEMS } from "@/lib/bundle-rules";
 import { rememberBuyers } from "@/lib/buyer-library";
 import { createHash } from "node:crypto";
 import { normaliseEmail } from "@/lib/auth";
@@ -181,7 +182,7 @@ function parse(productId: string, raw: unknown): ImportedPurchase | null {
     if (typeof value.job !== "string" || !value.job || value.job.length > 512) return null;
     if (value.items !== undefined && value.items !== null && !Array.isArray(value.items)) return null;
     const items = value.items ?? [];
-    if (items.length > 20 || items.some((id) => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id))) return null;
+    if (items.length > MAX_PURCHASE_ITEMS || items.some((id) => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id))) return null;
     if (value.option !== undefined && value.option !== null && (typeof value.option !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(value.option))) return null;
     return {
       productId,

@@ -57,6 +57,7 @@ import { EMAIL_PATTERN } from "@/lib/auth";
 import { addressHash, grantImportedOutcomes, importedKey } from "@/lib/imported-purchases";
 import { plainAmount, formatMoney } from "@/lib/money";
 import { saleOff, salePrice } from "@/lib/store-sale";
+import { MAX_PURCHASE_ITEMS } from "@/lib/bundle-rules";
 import { sendEmailPinned } from "@/lib/email";
 import { isPaidUp } from "@/lib/billing";
 import { ERASING_KEY, type Listing, type Store, erasingField, setPastBuyers, storeIdCommand, storeRef } from "@/lib/store";
@@ -1360,7 +1361,7 @@ async function holdInside(store: Store, statsId: string, paid: Paid, items: stri
     const more = items.filter((id) => !held.items.includes(id));
     if (!held.job.startsWith("paypal:") || more.length === 0) return;
     const same = { key, field: paid.product, sha1: createHash("sha1").update(read[0] as string).digest("hex") };
-    if (await orderWriteIfSame({ sid: store.sid, statsId }, [same], [["HSET", key, paid.product, JSON.stringify({ ...held.value, items: [...held.items, ...more] })]])) return;
+    if (await orderWriteIfSame({ sid: store.sid, statsId }, [same], [["HSET", key, paid.product, JSON.stringify({ ...held.value, items: [...held.items, ...more].slice(-MAX_PURCHASE_ITEMS) })]])) return;
   }
   throw new UnknownReplyError("a purchase paid for again with PayPal");
 }
@@ -2019,9 +2020,10 @@ export async function watchPayPal(
     if (kept) {
       // What the payments that stand bought, not what this one did: the bundle may have changed between them. With one
       // not read, too old to be read, or from before the products were kept, what the purchase lists stays too, and no
-      // course is taken away.
+      // course is taken away. One the buyer has from somewhere else too, like a place in a group, still opens: that has a
+      // purchase of its own (lib/imported-purchases.ts), which is not touched.
       const whole = !unread && !ended && stand.length < STANDING_READ_AT_MOST && stand.every((one) => one.b);
-      const keptItems = [...new Set([...(whole ? [] : items), ...stand.flatMap((one) => one.b ?? [])])];
+      const keptItems = [...new Set([...(whole ? [] : items), ...stand.flatMap((one) => one.b ?? [])])].slice(-MAX_PURCHASE_ITEMS);
       try {
         for (const id of whole ? new Set([...items, ...(paid.b ?? [])]) : []) if (id !== kept.product && !keptItems.includes(id)) await dropStart(paid.email, id);
       } catch (error) {
@@ -2055,7 +2057,8 @@ export async function watchPayPal(
       await leave();
       continue;
     }
-    // Held by another payment, refunded too or too old to be read: its own look takes the purchase back, never this one.
+    // Held by another payment that does not stand here. Refunded too, its own look takes the purchase back, never this
+    // one. Too old to be read (PAID_KEPT_SECONDS), it has no look left: nothing says that it was refunded, so it stays.
     if (shared) {
       await leave();
       continue;

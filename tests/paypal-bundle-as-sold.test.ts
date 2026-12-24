@@ -10,11 +10,15 @@
 import { TEST_CONSENT } from "./digital-consent-fixture";
 import { readListing } from "@/lib/catalog";
 import { editCourse, emptyCourse, saveCourse } from "@/lib/course";
-import { importedKey } from "@/lib/imported-purchases";
-import { emailKey, storeKey } from "@/lib/learn";
+import { allowanceWindow } from "@/lib/allowance-window";
+import { bundleFor, ordersLinkFor } from "@/lib/buyer-orders";
+import { ORDERS_BUNDLE_UNITS } from "@/lib/buyer-orders-rules";
+import { MAX_BUNDLE_ITEMS, MAX_PURCHASE_ITEMS } from "@/lib/bundle-rules";
+import { grantImported, importedFor, importedKey, importedReference } from "@/lib/imported-purchases";
+import { emailKey, paidCourses, recordOpenEnrollment, storeKey } from "@/lib/learn";
 import { handOverPayPal, sweepPayPal } from "@/lib/paypal-delivery";
 import { type Paid, captureOrder, openOrder, ownKey } from "@/lib/paypal-sales";
-import { addProduct, claimHandle, ensureListId, ensureStatsId, setPayPalSeller, setProductBundle, setProductCourse, setProductLink, setSubscription, storeForEmail } from "@/lib/store";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, setPayPalSeller, setProductBundle, setProductCourse, setProductLink, setSubscription, storeFolder, storeForEmail } from "@/lib/store";
 import { ownErasureField, suppressedKey } from "@/lib/suppression";
 import { addEndpoint, recentMessages, setSendHooksForTests } from "@/lib/webhooks";
 import { paidPeriod } from "./billing-period-fixture";
@@ -240,6 +244,49 @@ async function main(): Promise<void> {
   is("what was put there meanwhile stays, with what this one bought beside it", await granted("changed@example.com"), ["other00001", a, c]);
   is("(control) it was deleted there", await during("gone@example.com", (key) => redis.run(["HDEL", key, pack])), 0);
   is("a purchase deleted meanwhile is not made again", await granted("gone@example.com"), "none");
+
+  part("A course of the refunded payment that the buyer has a group place in too");
+  await hold([a, b]);
+  await buy("grouped@example.com", pack, async () => undefined);
+  await grantImported(statsId, `group:${"a".repeat(16)}`, [{ email: "grouped@example.com", productId: c, items: null }], 1_700_000_000, (await fresh()).sid!);
+  await recordOpenEnrollment(await fresh(), "grouped@example.com", c, 1_700_000_000);
+  await hold([a, c]);
+  await giveBack(await buy("grouped@example.com", pack, async () => undefined));
+  is("the purchase loses it", await granted("grouped@example.com"), [a, b]);
+  is("the place still opens it", [...(await paidCourses(await fresh(), "grouped@example.com")).keys()].sort(), [b, c].sort());
+
+  part("Two whole bundles, one product apart: more than one bundle holds, and still read");
+  const full: string[] = [];
+  for (let i = 0; i <= MAX_BUNDLE_ITEMS; i += 1) full.push(await product(`Guide ${i}`, false));
+  await hold(full.slice(0, MAX_BUNDLE_ITEMS));
+  await buy("full@example.com", pack, async () => undefined);
+  await hold(full.slice(1));
+  const over = await buy("full@example.com", pack, async () => undefined);
+  const read = async (email: string) => (await importedFor({ ...(await fresh()), pastBuyers: true }, email)).map((p) => p.items);
+  is("every product of both", await read("full@example.com"), [full]);
+  const shop = { ...(await fresh()), pastBuyers: true };
+  const link = (await ordersLinkFor(shop, "full@example.com", "https://marktmorgen.com"))!.split("token=")[1];
+  const counted = `nl:traffic:r:${await storeFolder(OWNER)}:${allowanceWindow(shop)!.id}`;
+  /** Shows the pack on the list of purchases: how many products, and the buyer requests it took. */
+  const show = async () => {
+    const before = Number(redis.run(["GET", counted]) ?? 0);
+    const shown = await bundleFor(shop, link, importedReference(statsId, "full@example.com", pack), "main");
+    return [shown?.items.lines.length, Number(redis.run(["GET", counted])) - before];
+  };
+  const [products, requests] = await show();
+  is("all of them are shown", products, full.length);
+  await giveBack(over);
+  is("and what stands after the second is refunded", await read("full@example.com"), [full.slice(0, MAX_BUNDLE_ITEMS)]);
+  const [fewer, least] = await show();
+  is("a longer list is paid for as a second bundle's answer", [fewer, Number(requests) - Number(least)], [MAX_BUNDLE_ITEMS, ORDERS_BUNDLE_UNITS]);
+  const most = Array.from({ length: MAX_PURCHASE_ITEMS }, (_, i) => `earlier${String(i).padStart(4, "0")}`);
+  const put = (items: string[]) => redis.run(["HSET", importedKey(statsId, "most@example.com"), pack, JSON.stringify({ at: 1, job: "paypal:5O190127TN3647399", items })]);
+  put(most);
+  is("the most a purchase lists is read", await read("most@example.com"), [most]);
+  await buy("most@example.com", pack, async () => undefined);
+  is("past it, the last ones bought are kept, and it is still read", await read("most@example.com"), [[...most, ...full.slice(1)].slice(-MAX_PURCHASE_ITEMS)]);
+  put([...most, "onemore01"]);
+  is("a longer list is no purchase's", await read("most@example.com").catch((error: Error) => error.name), "UnknownReplyError");
 
   part("Held by something other than a PayPal payment: left as it was given");
   await hold([a, b]);

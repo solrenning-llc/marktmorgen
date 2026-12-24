@@ -3543,7 +3543,7 @@ export const PER_PAYMENT_LINES: CostLine[] = [
     monthlyUsd: (tier) => closureCost(tier).total,
     sources: [
       { file: "lib/closed-store-data.ts", names: ["walkPage", "FOLLOWERS", "prepareStore", "decideCalendars", "stopRenewals", "DEL_BATCH", "FOLLOW_BATCH", "RENEWALS_AT_ONCE", "dueForErasure", "CLOSING_UNHELD", "fencedBy", "ownsAnother", "CLAIM_PAGES", "clearClaims", "servesAnother", "claimsLeft"] },
-      { file: "lib/meet-connect.ts", names: ["giveBackForClosing", "USE_READ", "USE_READS"] },
+      { file: "lib/meet-connect.ts", names: ["giveBackForClosing", "endHostConnection", "USE_READ", "USE_READS"] },
       { file: "lib/meta-ads.ts", names: ["giveMetaBackForClosing", "META_FORGET_PASS"] },
       { file: "lib/redis-lock.ts", names: ["applyIfHeld", "CLOSING_FENCED", "FENCED_KEYS"] },
       { file: "lib/closed-store-data.ts", names: ["queueDeleted", "admitDeleted", "BATCH_SWAP", "DELETE_SETTLES_MS", "if (!entry.deleted) await finish(entry, now)", "settleDeletedStore({ ref, sid: entry.sid, email: entry.email, holds: entry.holds ?? [entry.handle] })", "await forgetBoth(entry.statsId ?? null, entry.sid)", "await queueStoreForget(entry.statsId ?? null, entry.sid, Date.now(), typeof entry.community === \"string\" ? entry.community : null)", "await queueUnseenFiles(entry.statsId ?? null, entry.sid, Date.now(), typeof entry.community === \"string\" ? entry.community : null)"] },
@@ -3674,6 +3674,16 @@ export const CLAIMS_LEFT_COMMANDS = 3;
  */
 export const DECIDE_CALENDARS_COMMANDS = (1 + MAX_TEAM) * (SERVED_COMMANDS + 1) + 1;
 /**
+ * Ending the own Google connection of each of a closing store's hosts who serves no other store, at the most (#6026,
+ * lib/meet-connect.ts endHostConnection): its lock (SET, then EVAL, GET, DEL to let it go), its read (GET), its
+ * account's index (SMEMBERS) and the connections there (USE_READS), and its deletion with its place in the index (DEL,
+ * SREM). Such a host is decided when the store is finished, so a closing store also carries one whole run of
+ * decideCalendars (closureCost, prepare).
+ */
+export const END_HOSTS_COMMANDS = (1 + MAX_TEAM) * (4 + 1 + 1 + USE_READS + 2);
+/** The connections those reads bring back, each at its capped 4 KB, and the hosts' own, read at the preparation and again here. */
+export const END_HOSTS_BYTES = (1 + MAX_TEAM) * (2 + USE_READ * USE_READS) * 4 * 1024;
+/**
  * How many reads of a host's team index (a preparation, then each run's decideCalendars) decide whether they serve
  * another store at the most, for an index of `ids` ids, every reply reading (Codex G's MEDIUM on #3660): an index of
  * MEMBER_STORES_READ or fewer is decided by its first read; a longer one is read past, each read taking out of it the
@@ -3713,7 +3723,7 @@ export const STALE_ID_WIRE_BYTES = (MAX_TEAM + 10) * 1024;
 export const CLOSING_GIVE_BACK_COMMANDS = 3 * (1 + 3 + 1 + 3) + 2 * USE_READS + 1 + 3;
 /** The connections those reads bring back, each at its capped 4 KB (tests/store-data-registry.ts), and the store's own three. */
 export const CLOSING_GIVE_BACK_BYTES = (3 + 2 * USE_READ * USE_READS + META_FORGET_PASS) * 4 * 1024;
-export const PREPARE_COMMANDS = (1 + MAX_TEAM) * (2 * CLAIM_PAGES + SERVED_COMMANDS) + CLAIMS_LEFT_COMMANDS + 100 + CLOSE_RECORD_COMMANDS + WALK_START_READ_COMMANDS + PLAN_RUNS_READ_COMMANDS + DUE_READ_COMMANDS + ERASING_MARK_COMMANDS + FENCED_PREPARE_COMMANDS + MAX_TEAM * STALE_ID_COMMANDS + CLOSING_GIVE_BACK_COMMANDS;
+export const PREPARE_COMMANDS = (1 + MAX_TEAM) * (2 * CLAIM_PAGES + SERVED_COMMANDS) + CLAIMS_LEFT_COMMANDS + 100 + CLOSE_RECORD_COMMANDS + WALK_START_READ_COMMANDS + PLAN_RUNS_READ_COMMANDS + DUE_READ_COMMANDS + ERASING_MARK_COMMANDS + FENCED_PREPARE_COMMANDS + MAX_TEAM * STALE_ID_COMMANDS + CLOSING_GIVE_BACK_COMMANDS + 1;
 
 /**
  * Commands one daily visit of a closing store sends at the most (lib/plan-closing.ts, closeOne), outside what a
@@ -3812,7 +3822,7 @@ export function closureCost(tier: Tier, trial = false): { deletes: number; follo
     follows: (kept + outside) * DB_BYTE + (Math.ceil((roomKeys + outside / MARK) / FOLLOW_BATCH) + FOLLOWED_FAMILIES.length * 4) * COMMAND,
     exports: ENDED_STORE_EXPORTS * exportCost(room + MAX_STORE_BYTES),
     lists: ENDED_LIST_DOWNLOADS * endedListDownloadCost(room + MAX_STORE_BYTES),
-    prepare: PREPARE_COMMANDS * COMMAND + (MAX_TEAM * STALE_ID_WIRE_BYTES + CLOSING_GIVE_BACK_BYTES) * DB_BYTE,
+    prepare: (PREPARE_COMMANDS + DECIDE_CALENDARS_COMMANDS + END_HOSTS_COMMANDS) * COMMAND + (MAX_TEAM * STALE_ID_WIRE_BYTES + CLOSING_GIVE_BACK_BYTES + END_HOSTS_BYTES) * DB_BYTE,
     visits: CLOSING_VISIT_DAYS * closingVisitCost(),
     total: 0,
   };

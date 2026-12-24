@@ -861,6 +861,38 @@ export async function giveBackForClosing(statsId: string, hold: ClosingHold): Pr
 }
 
 /**
+ * A person's own Google connection ended because the last store they served is gone (#6026, lib/closed-store-data.ts
+ * decideCalendars): given back as a disconnect does, only when nothing else here uses the account, then forgotten.
+ *
+ * A reply that does not read, a renewal under way or too little time left (`room`) throws, and the person is decided
+ * again on a later run with the connection still kept. What Google answers is only logged: it never keeps the data of
+ * somebody who has no store here any more.
+ */
+export async function endHostConnection(host: string, room: () => void): Promise<void> {
+  await withLock(refreshLockKey("", "google", host), 20, 9_000, async () => {
+    const read = repliesFor(await redisPipeline([["GET", connKey("", "google", host)]]), 1);
+    if (!read || (read[0] !== null && typeof read[0] !== "string")) throw new UnknownReplyError("a host's own Google connection");
+    if (read[0] === null) return;
+    const c = parseConnection(read[0], "google");
+    const left = c ? { token: grantToken("", "google", c, host), accountId: c.account.id } : salvage(read[0], "", "google", host);
+    const use = left.token && left.accountId ? await grantUse("google", left.accountId, hostMember(host)) : "free";
+    if (use === "unread") throw new UnknownReplyError("who else uses a host's own Google account");
+    if (use === "free") {
+      room();
+      const given = left.token
+        ? await revoke("google", left.token).catch((error) => {
+            console.error("giving back a host's own Google access failed", error);
+            return false;
+          })
+        : false;
+      if (!given) console.error("a host's own Google connection was deleted without Google confirming that its access was given back");
+    }
+    const gone = forgotten("", "google", host, left.accountId, hostMember(host));
+    confirmCounts(await redisPipeline(gone), gone.length, "a host's own Google connection's deletion");
+  });
+}
+
+/**
  * Zoom's notice that a user removed the app: every store that user connected
  * forgets the connection. Returns, for each store that did, who to tell.
  *

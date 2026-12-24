@@ -12,12 +12,13 @@ import { createHash } from "node:crypto";
 import { BATCH_KEY, GIVE_BACK_ROOM_MS, WALK_GAP_MS, eraseClosed, markDue, queueDeleted } from "@/lib/closed-store-data";
 import { withCutoff } from "@/lib/fetch-timeout";
 import { ERASING_KEY, claimHandle, createStore, deleteStore, ensureStatsId, ensureStoreId, erasingField, storeForEmail, storeRef } from "@/lib/store";
+import { hostCalendarKeys } from "@/lib/host-calendar";
 import { hostId } from "@/lib/host-claims";
 import { NotConnected, accessFor } from "@/lib/meet-connect";
 import { seal } from "@/lib/secret-box";
 import { store as redis } from "./redis-stub";
 import { closeForErasure } from "./closed-for-erasure";
-import { CLOSING_GIVE_BACK_COMMANDS } from "./plan-cost-registry";
+import { CLOSING_GIVE_BACK_COMMANDS, END_HOSTS_COMMANDS } from "./plan-cost-registry";
 import { done, is, part } from "./check";
 
 process.env.META_APP_ID ??= "tests-only-meta-app";
@@ -40,6 +41,7 @@ let asked: string[] = [];
 /** How long each provider takes to answer, on the test clock (the store lock's time runs with it). */
 let answerMs = 0;
 let refuse = false;
+let unreachable = false;
 /** Done while Zoom renews a token, before it answers. */
 let whileRenewing: () => unknown = () => {};
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -48,6 +50,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const body = new URLSearchParams(String(init?.body ?? ""));
   const said = (what: string, answer: unknown) => {
     asked.push(what);
+    if (unreachable) throw new TypeError("synthetic: fetch failed");
     return refuse ? new Response(JSON.stringify({ error: "server_error" }), { status: 503 }) : new Response(JSON.stringify(answer), { status: 200 });
   };
   if (u.pathname.endsWith("/revoke") && u.hostname.includes("zoom")) return said(`zoom revoke ${u.searchParams.get("token")}`, { status: "success" });
@@ -63,7 +66,7 @@ const ALL = ["google revoke google-refresh", "zoom renew zoom-refresh", "zoom re
 
 function meetConnection(space: string, provider: string, expires = 0, host = ""): string {
   const slot = host ? `|h:${host}` : "";
-  const ctx = (which: string) => `meet|${space}|${provider}|${which}${slot}`;
+  const ctx = (which: string) => `meet|${space}|${provider}${slot}|${which}`;
   return JSON.stringify({
     provider,
     account: { id: `acct-${provider}`, email: "creator@example.test", name: "" },
@@ -307,6 +310,111 @@ async function main(): Promise<void> {
     asked = [];
     await erase(at);
     is("then all three go back, and it is walked", [asked, waiting(), listed(statsId)], [ALL, false, [0, 0, 0]]);
+  }
+
+  // Issue #6026: a person's own Google Calendar connection is kept by the person, and nothing ended it when the last
+  // store they served went.
+  const HOST = hostId(X);
+  const hostConn = `nl:meet:conn:hosts:google:h:${HOST}`;
+  const settings = hostCalendarKeys(HOST)[0]!;
+  const waitingFor = () => (JSON.parse(String(redis.run(["HGET", BATCH_KEY, X]) ?? "{}")) as { calendars?: string[] }).calendars ?? [];
+  const personal = () => [redis.run(["EXISTS", hostConn]), redis.run(["EXISTS", settings]), redis.run(["SISMEMBER", meetUser("google"), `h:${HOST}`])];
+  /** A closing store with no connection of its own, whose owner connected their own Google Calendar. */
+  const withPersonal = async () => {
+    const made = await closing();
+    redis.run(["DEL", ...["google", "zoom"].map((p) => `nl:meet:conn:${made.statsId}:${p}`), `nl:metaads:conn:${made.statsId}`]);
+    redis.run(["SREM", meetUser("google"), made.statsId]);
+    redis.run(["SET", hostConn, meetConnection("hosts", "google", 0, HOST)]);
+    redis.run(["SADD", meetUser("google"), `h:${HOST}`]);
+    redis.run(["SET", settings, "{}"]);
+    return made;
+  };
+  /** The walk to its end: the runs it takes, a gap apart. */
+  const walked = async (at: number, runs = 3) => {
+    for (let i = 0; i < runs; i += 1) await erase(at + i * (WALK_GAP_MS + 1)).catch(() => null);
+  };
+
+  part("The last store a person serves goes: their own Google Calendar connection");
+  {
+    const { at } = await withPersonal();
+    let sent = 0;
+    await answering((commands) => {
+      if (/nl:meet:(conn|user|refresh):/.test(JSON.stringify(commands))) sent += commands.length;
+      return undefined;
+    }, () => walked(at));
+    is("its access goes back, once, and it is deleted with their calendar", [asked, personal(), waitingFor()], [["google revoke google-refresh"], [0, 0, 0], []]);
+    is("within what a closing store is priced at", sent <= END_HOSTS_COMMANDS, true);
+  }
+
+  part("A person with no connection of their own");
+  {
+    const { at } = await withPersonal();
+    redis.run(["DEL", hostConn]);
+    let put = false;
+    await answering((commands) => {
+      if (commands.some((c) => c[0] === "HSET" && c[1] === BATCH_KEY && String(c[3]).includes('"calendars"'))) put = true;
+      return undefined;
+    }, () => walked(at));
+    is("their calendar goes with the store's own keys: nobody is read a second time", [put, redis.run(["EXISTS", settings])], [false, 0]);
+  }
+
+  part("Another store of theirs is still open");
+  {
+    const { at } = await withPersonal();
+    const made = await createStore(X, "stillopen", "Still Open", "");
+    await walked(at);
+    is("set-up: it is", made.ok, true);
+    is("their connection and their calendar stay", [asked, personal(), waitingFor()], [[], [1, 1, 1], []]);
+  }
+
+  part("Another store here uses the same Google account");
+  {
+    const { at } = await withPersonal();
+    redis.run(["SET", `nl:meet:conn:${OTHER}:google`, meetConnection(OTHER, "google")]);
+    redis.run(["SADD", meetUser("google"), OTHER]);
+    await walked(at);
+    is("the access is kept for it, and theirs is deleted here", [asked, personal()], [[], [0, 0, 0]]);
+  }
+
+  for (const how of ["Google refuses", "Google cannot be reached"]) {
+    part(how);
+    const { at } = await withPersonal();
+    refuse = how === "Google refuses";
+    unreachable = !refuse;
+    await walked(at);
+    refuse = unreachable = false;
+    is("it is asked once, and nothing of the person is kept for it", [asked, personal(), waitingFor()], [["google revoke google-refresh"], [0, 0, 0], []]);
+  }
+
+  part("A personal connection that is damaged");
+  {
+    const { at } = await withPersonal();
+    redis.run(["SET", hostConn, JSON.stringify({ ...JSON.parse(meetConnection("hosts", "google", 0, HOST)), provider: "neither" })]);
+    await walked(at);
+    is("the token still inside goes back, and it is deleted", [asked, personal()], [["google revoke google-refresh"], [0, 0, 0]]);
+    const unread = await withPersonal();
+    redis.run(["SET", hostConn, "{"]);
+    await walked(unread.at);
+    is("one with nothing left inside is deleted", [asked, personal().slice(0, 2)], [[], [0, 0]]);
+  }
+
+  part("What does not read, and a run with too little time: they wait, and nothing is lost");
+  {
+    const cases: [string, (commands: (string | number)[][]) => unknown[] | undefined, number][] = [
+      ["whether they are connected", (c) => (c[0][0] === "MGET" && c[0].includes(hostConn) && c[0].length === 2 ? [{ unexpected: true }] : c[0][0] === "GET" && c[0][1] === hostConn ? [{ unexpected: true }] : undefined), 30_000],
+      ["the connection", (c) => (c[0][0] === "GET" && c[0][1] === hostConn ? [{ unexpected: true }] : undefined), 30_000],
+      ["who else uses the account", (c) => (c[0][0] === "SMEMBERS" && String(c[0][1]) === meetUser("google") ? [{ unexpected: true }] : undefined), 30_000],
+      ["the deletion's answer", (c) => (c[0][0] === "DEL" && c[0][1] === hostConn ? [null, null] : undefined), 30_000],
+      ["too little time", () => undefined, GIVE_BACK_ROOM_MS - 1_000],
+    ];
+    for (const [what, answer, ms] of cases) {
+      const { at } = await withPersonal();
+      await answering(answer, () => withCutoff(Date.now() + ms, () => walked(at)));
+      is(`${what}: kept, and still to decide`, [personal(), waitingFor()], [[1, 1, 1], [X]]);
+      asked = [];
+      await walked(at + 4 * (WALK_GAP_MS + 1), 1);
+      is("a later run ends it", [asked, personal(), waitingFor()], [["google revoke google-refresh"], [0, 0, 0], []]);
+    }
   }
 
   done();

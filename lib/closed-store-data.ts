@@ -78,7 +78,7 @@ import { MAX_STORES_PER_ACCOUNT, STORE_ID_PATTERN, STRIPE_ACCOUNT_PATTERN, type 
 import { domainKey } from "@/lib/domains";
 import { dropTeam, memberStoresExact, readTeam } from "@/lib/team";
 import { timeLeft } from "@/lib/fetch-timeout";
-import { giveBackForClosing } from "@/lib/meet-connect";
+import { endHostConnection, giveBackForClosing, hostConnectionKey } from "@/lib/meet-connect";
 import { giveMetaBackForClosing } from "@/lib/meta-ads";
 import { hostCalendarKeys } from "@/lib/host-calendar";
 import { revokeAllKeys } from "@/lib/api-keys";
@@ -146,7 +146,8 @@ export type Batched = {
   unfinished?: number;
   /**
    * Hosts (their emails) whose own calendar was kept at the preparation because whether they serve another store
-   * could not be known (servesAnother): each is read again before the store is finished (decideCalendars), and the
+   * could not be known (servesAnother), or because they connected their own Google Calendar, whose access is given back
+   * outside the store's lock (#6026): each is read again before the store is finished (decideCalendars), and the
    * store stays in the batch, set aside, until each is known (Claude 4 on #3660).
    */
   calendars?: string[];
@@ -410,6 +411,9 @@ export async function deleteSalesTraces(store: Store): Promise<number> {
 
 /** The least time a run must have left to ask a provider for a grant back: Zoom's two calls at their eight seconds, and what follows. */
 export const GIVE_BACK_ROOM_MS = 20_000;
+const giveBackRoom = () => {
+  if (timeLeft() < GIVE_BACK_ROOM_MS) throw new Error("too little time left in this run to give an access back");
+};
 
 /**
  * A store's Google, Zoom and Meta access given back at each of them while its tokens are still here (issue #4012): the
@@ -419,11 +423,8 @@ export const GIVE_BACK_ROOM_MS = 20_000;
  */
 async function giveAccessBack(statsId: string | null, apply: Apply, keep: () => Promise<void>): Promise<void> {
   if (!statsId) return;
-  const room = () => {
-    if (timeLeft() < GIVE_BACK_ROOM_MS) throw new Error("too little time left in this run to give a store's access back");
-  };
-  await giveBackForClosing(statsId, { apply, keep, room });
-  await giveMetaBackForClosing(statsId, { apply, keep, room });
+  await giveBackForClosing(statsId, { apply, keep, room: giveBackRoom });
+  await giveMetaBackForClosing(statsId, { apply, keep, room: giveBackRoom });
 }
 
 /**
@@ -480,12 +481,20 @@ export async function prepareStore(store: Store, now = Date.now()): Promise<Batc
   // (MEMBER_STORES_READ), which nothing bounds, made every closing store they host unerasable (Claude 4 on #3660).
   // One not known is read again before the store is finished (decideCalendars), so a reply that did not read once
   // never keeps a host's calendar, with their private calendar link, for good (Claude 4 on #3660 at af59d74bde).
+  // So is one who connected their own Google Calendar, or for whom that does not read: Google is asked to end that access
+  // when the store is finished, never while its lock is held (#6026).
   const calendars: string[] = [];
+  const last: string[] = [];
   for (const email of hosts) {
     const serves = await servesAnother(email, store.sid);
-    if (serves === false) extra.push(...hostCalendarKeys(hostId(email)));
+    if (serves === false) last.push(email);
     else if (serves === null) calendars.push(email);
   }
+  const connected = last.length ? repliesFor(repliesFor(await redisPipeline([["MGET", ...last.map((email) => hostConnectionKey("", hostId(email)))]]), 1)?.[0], last.length) : [];
+  last.forEach((email, i) => {
+    if (connected && connected[i] === null) extra.push(...hostCalendarKeys(hostId(email)));
+    else calendars.push(email);
+  });
   if (store.domain?.name) extra.push(domainKey(store.domain.name));
   // What the live store holds (its hosts' claims for it, its team, API keys, webhooks, email sync, mail outboxes, phones,
   // its owner's path, its hosts' calendars and its domain) is deleted only under the store's lock, once the record read
@@ -1775,7 +1784,8 @@ async function finishStores(entries: Iterable<[string, Batched]>, finish: Finish
 
 /**
  * The hosts of a walked store whose own calendar was kept because whether they serve another store was not known
- * (prepareStore), read again: one known to serve no other store loses their calendar now, one known to serve another
+ * (prepareStore), or who connected their own Google Calendar, read again: one known to serve no other store loses their
+ * calendar now, that connection first, its access given back at Google (#6026, endHostConnection), one known to serve another
  * keeps it, and one still not known is answered back, to be read again on the next run. A delete not confirmed is not
  * known either (rule 24). The store's record is gone by then, so the store itself is never counted as another.
  */
@@ -1784,7 +1794,10 @@ async function decideCalendars(entry: Batched): Promise<string[]> {
   for (const email of entry.calendars ?? []) {
     const serves = typeof email === "string" ? await servesAnother(email, entry.sid) : null;
     if (serves === true) continue;
-    if (serves === false) {
+    if (serves === false && (await endHostConnection(hostId(email), giveBackRoom).then(() => true, (error) => {
+      console.error("a closed store's host's own Google connection could not be ended; it is decided again on the next run", error);
+      return false;
+    }))) {
       // One DEL of the calendar's keys answers how many it removed: only 0 to that many is a count; anything above it
       // proves nothing, and the host is decided again on the next run (Codex U, U-20261119-0633).
       const keys = hostCalendarKeys(hostId(email));

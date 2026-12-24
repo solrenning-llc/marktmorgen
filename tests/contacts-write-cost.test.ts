@@ -11,7 +11,7 @@
  * by the data room's line and are left out of every count here.
  */
 import { readFileSync } from "node:fs";
-import { CONTACT_COMMANDS_MOST, CONTACT_FENCED_WRITE_CALLS, CONTACT_FENCED_WRITE_IF, CONTACT_WRITE_CALLS, CONTACT_WRITE_IF, leadsKey, noteProduct, takeBackClicks, tokensFor, unsubscribe, upsertContact } from "@/lib/contacts";
+import { CONTACT_COMMANDS_MOST, CONTACT_FENCED_WRITE_CALLS, CONTACT_FENCED_WRITE_IF, CONTACT_WRITE_CALLS, CONTACT_WRITE_IF, leadsKey, noteProducts, takeBackClicks, tokensFor, unsubscribe, upsertContact } from "@/lib/contacts";
 import { store as redis } from "./redis-stub";
 import { ROOM } from "./data-room";
 import { COMMAND, ORDER_CONTACT_WRITE } from "./plan-cost-registry";
@@ -82,10 +82,10 @@ async function main() {
     is("a sign-up at the most: 3 rounds lost, and the 2 reads that read an unknown answer back", t.upsert, t.tries * t.upsertRound + 2);
     is("an unsubscribe round: the link, the row, the script and its 3 calls (row, row written, left)", t.unsubscribeRound, 1 + 1 + 1 + 3);
     is("an unsubscribe at the most", t.unsubscribe, t.tries * t.unsubscribeRound);
-    is("a purchase noted: the row, the checked write (1 + 2) and, once, its read back", [t.noteProductRound, t.noteProduct], [4, t.tries * 4 + 1]);
+    is("an order's sign-up and its products noted, at the dearer row and with the data room's count (#5984)", [t.upsertOrder, t.noteProducts], [2 * (3 + 10 + 3 + 10) + (3 + 10 + 11) + 2, 2 * (1 + 10 + 2 + 10) + (1 + 10 + 3) + 1]);
     is("taking back the permission: the row, the checked write (1 + 2) and, once, its read back", [t.takeBackRound, t.takeBack], [4, t.tries * 4 + 1]);
     is("links for n addresses: per round both reads and one script with 4 calls each (row, print, record, row written)", [t.tokens(1), t.tokens(10)], [t.tries * (2 + 1 + 4), t.tries * (2 + 1 + 10 * 4)]);
-    is("an order's sign-up is inside its own line, order-contact-write", t.upsert * COMMAND <= ORDER_CONTACT_WRITE, true);
+    is("an order's sign-up is inside its own line, order-contact-write", (t.upsertOrder + t.noteProducts) * COMMAND <= ORDER_CONTACT_WRITE, true);
   }
 
   part("one round of each really stays inside its figure");
@@ -101,8 +101,8 @@ async function main() {
     const fencedRound = await measure(() => upsertContact(list, "fenced@example.com", { agreed: true, explicit: true, source: "free", sid, fence: { key: "cost:fence", seconds: 3600 } }, ROOM));
     is("a fenced sign-up (a waitlist confirmation), no race", fencedRound <= CONTACT_COMMANDS_MOST.upsertRound, true);
     is("(control) the fenced sign-up was written", typeof redis.run(["HGET", leadsKey(list), "fenced@example.com"]), "string");
-    const note = await measure(() => noteProduct(list, email, "p2", "Two", { ...ROOM, sid: "", statsId: "", handle: "" }));
-    is("a purchase noted", note <= CONTACT_COMMANDS_MOST.noteProductRound, true);
+    const note = await measure(() => noteProducts(list, email, [{ id: "p2", title: "Two" }], { ...ROOM, sid: "", statsId: "", handle: "" }));
+    is("a purchase noted", note <= 4, true);
     const token = (await tokensFor(list, [email], "h")).get(email) ?? "";
     is("control: the link exists", token.length > 0, true);
     const second = await measure(() => tokensFor(list, [email, "other@example.com"], "h"));

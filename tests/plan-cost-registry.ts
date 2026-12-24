@@ -493,15 +493,12 @@ export const ORDER_COST = 2 * PER_EMAIL + ORDER_COMPUTE + ORDER_LIBRARY + ORDER_
  * coordinator's cost finding: until then a quarter of ORDER_COMPUTE was declared for it and never held, and its worst is
  * more than half). Its worst is one checkout handing over MAX_DELIVERED products (lib/bundle-rules.ts: the product, each
  * bump, a bundle's items for the product and for each bump, and the affiliate's extras; Claude 6's review of #5026, which
- * found the cart's MAX_CART too small): with the box ticked, one upsertContact and a noteProduct for
- * every other product; without it, a noteProduct for every product, each at CONTACT_COMMANDS_MOST (lib/contacts.ts,
- * held in tests/contacts-write-cost.test.ts). Each of those commands moves at most one contact row
+ * found the cart's MAX_CART too small): with the box ticked, one upsertContact and one noteProducts for
+ * every other product; without it, that noteProducts alone, each at CONTACT_COMMANDS_MOST (lib/contacts.ts,
+ * held in tests/contacts-write-cost.test.ts; one write for all of them since #5984, and with the data room's count). Each of those commands moves at most one contact row
  * (CONTACT_READ_BYTES), counted as that many bytes; held in tests/order-compute-shares.test.ts.
  */
-export const ORDER_CONTACT_WRITE_COMMANDS = Math.max(
-  CONTACT_COMMANDS_MOST.upsert + (MAX_DELIVERED - 1) * CONTACT_COMMANDS_MOST.noteProduct,
-  MAX_DELIVERED * CONTACT_COMMANDS_MOST.noteProduct,
-);
+export const ORDER_CONTACT_WRITE_COMMANDS = CONTACT_COMMANDS_MOST.upsertOrder + CONTACT_COMMANDS_MOST.noteProducts;
 export const ORDER_CONTACT_WRITE = ORDER_CONTACT_WRITE_COMMANDS * (COMMAND + CONTACT_READ_BYTES * DB_BYTE);
 
 /** The shapes requests are costed at: wall seconds held at 2 GB, and CPU seconds. Review ceilings, not measurements. */
@@ -2465,12 +2462,12 @@ export const COST_LINES: CostLine[] = [
     feature: "The contacts a paid order puts on the creator's list (lib/buyer-list.ts putOnList): the buyer signed up with every product, or the products noted on someone already on the list",
     monthlyUsd: (tier) => ORDERS_INCLUDED[tier] * ORDER_CONTACT_WRITE,
     sources: [
-      { file: "lib/buyer-list.ts", names: ["putOnList", "upsertContact(", "noteProduct("] },
+      { file: "lib/buyer-list.ts", names: ["putOnList", "upsertContact(", "noteProducts("] },
       { file: "lib/contacts.ts", names: ["CONTACT_COMMANDS_MOST", "CONTACT_READ_BYTES"] },
       { file: "lib/bundle-rules.ts", names: ["export const MAX_DELIVERED", "deliveredIds"] },
       { file: "lib/order-rules.ts", names: ["ORDERS_INCLUDED"] },
     ],
-    basis: "Every order of the plan's figure at its worst contact write: one checkout's MAX_DELIVERED products (the product, each bump, a bundle's items for each, the affiliate's extras) put on the list, one upsertContact and a noteProduct for every other product, or a noteProduct for every product, whichever is more (ORDER_CONTACT_WRITE_COMMANDS), each command moving at most one contact row (CONTACT_READ_BYTES). Priced in its own line since 21 November 2026 (Claude 5's decision), not inside ORDER_COMPUTE, where a quarter was declared for it and never held; held in tests/order-compute-shares.test.ts and tests/contacts-write-cost.test.ts.",
+    basis: "Every order of the plan's figure at its worst contact write: one checkout's MAX_DELIVERED products (the product, each bump, a bundle's items for each, the affiliate's extras) put on the list, one upsertContact and one noteProducts for all the others (ORDER_CONTACT_WRITE_COMMANDS), each command moving at most one contact row (CONTACT_READ_BYTES). Priced in its own line since 21 November 2026 (Claude 5's decision), not inside ORDER_COMPUTE, where a quarter was declared for it and never held; held in tests/order-compute-shares.test.ts and tests/contacts-write-cost.test.ts.",
   },
   {
     id: "orders",

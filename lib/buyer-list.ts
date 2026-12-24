@@ -15,7 +15,7 @@
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { countOf, repliesFor } from "@/lib/redis-reply";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
-import { noteProduct, orderRoom, upsertContact } from "@/lib/contacts";
+import { noteProducts, orderRoom, upsertContact } from "@/lib/contacts";
 import { enroll } from "@/lib/flows";
 import type { Store } from "@/lib/store";
 import { personReturned } from "@/lib/crm";
@@ -97,18 +97,14 @@ export async function putOnList(store: Store, order: ListedOrder): Promise<"done
         title: first.title,
       }, orderRoom(store));
       await enroll(store, order.email, { joined: added.joined, productId: first.id });
-      for (const item of rest) {
-        if (await noteProduct(store.listId, order.email, item.id, item.title, store)) {
-          await enroll(store, order.email, { joined: false, productId: item.id });
-        }
+      if (await noteProducts(store.listId, order.email, rest, store)) {
+        for (const item of rest) await enroll(store, order.email, { joined: false, productId: item.id });
       }
     } else {
       // Someone already on the list who buys without the box: nobody new is
       // added, but a sequence about what they bought starts for them.
-      for (const got of products) {
-        if (await noteProduct(store.listId, order.email, got.id, got.title, store)) {
-          await enroll(store, order.email, { joined: false, productId: got.id });
-        }
+      if (await noteProducts(store.listId, order.email, products, store)) {
+        for (const got of products) await enroll(store, order.email, { joined: false, productId: got.id });
       }
     }
     // A paid order: they came back on their own, so the CRM may keep fields about them again (lib/crm.ts, personReturned; C3-125),

@@ -8,7 +8,7 @@
  *     inside ORDER_COMPUTE (Claude 5's decision of 21 November 2026). Its worst is one checkout handing over
  *     MAX_DELIVERED products (lib/bundle-rules.ts: the product, each bump, a bundle's items for each and the
  *     affiliate's extras; Claude 6's review of #5026) put on the list (lib/buyer-list.ts putOnList): with the box
- *     ticked, one upsertContact and a noteProduct for every other product; without it, a noteProduct for every product.
+ *     ticked, one upsertContact and one noteProducts for all the others; without it, that noteProducts alone.
  *     Each is counted at CONTACT_COMMANDS_MOST (lib/contacts.ts), which tests/contacts-write-cost.test.ts checks
  *     against the real scripts. Both callers of putOnList hand over at most MAX_DELIVERED products;
  *   - the shares one paid cart order can spend together inside ORDER_COMPUTE (its stock holds, its stock confirmation
@@ -66,10 +66,8 @@ part("What one order hands to putOnList is at most MAX_DELIVERED products");
 part("An order's contact write at its worst (lib/buyer-list.ts putOnList, MAX_DELIVERED products)");
 {
   const t = CONTACT_COMMANDS_MOST;
-  const ticked = t.upsert + (MAX_DELIVERED - 1) * t.noteProduct;
-  const unticked = MAX_DELIVERED * t.noteProduct;
-  const worst = Math.max(ticked, unticked);
-  is("putOnList writes the contact the way this test counts it", /upsertContact\(/.test(source("lib/buyer-list.ts")) && /noteProduct\(/.test(source("lib/buyer-list.ts")), true);
+  const worst = t.upsertOrder + t.noteProducts;
+  is("putOnList writes the contact the way this test counts it", /upsertContact\(/.test(source("lib/buyer-list.ts")) && /noteProducts\(/.test(source("lib/buyer-list.ts")), true);
   is("RED: ORDER_CONTACT_WRITE_COMMANDS is that worst", contactCommands, worst);
   is("RED: its own line prices at least every one of those commands", typeof contactLine === "number" && contactLine >= worst * COMMAND, true);
   is("and it is no longer a share of ORDER_COMPUTE", contactShare, undefined);
@@ -89,7 +87,7 @@ part("An offer after paying is an order of its own, so its watch is not added to
 {
   const upsell = source("lib/upsell.ts");
   is("lib/upsell.ts admits the offer as one more order before anything is charged", /admitOrders\(store, 1\)/.test(upsell), true);
-  is("and it neither puts anybody on the list nor touches stock", /from "@\/lib\/(buyer-list|stock)"|upsertContact\(|noteProduct\(/.test(upsell), false);
+  is("and it neither puts anybody on the list nor touches stock", /from "@\/lib\/(buyer-list|stock)"|upsertContact\(|noteProducts\(/.test(upsell), false);
   is("its watch stays inside one ORDER_COMPUTE", OFFER_WATCH_SHARE_OF_ORDER_COMPUTE <= 1, true);
 }
 

@@ -1,11 +1,11 @@
 /**
  * A product noted on a contact counted in the contacts' slot is written only over the row it read (Claude 1 cloud's
- * LEVE on #2576, lib/contacts.ts noteProduct): it was a plain HSET of a row read before, so a label taken off in
+ * LEVE on #2576, lib/contacts.ts noteProducts): it was a plain HSET of a row read before, so a label taken off in
  * between came back, and the slot was counted from a row that was no longer there. Now the row is written with the
  * contacts' compare-and-set and read again when it changed; the slot follows what was written. Real code with the
- * stand-in Redis; the label change is made right after noteProduct's read.
+ * stand-in Redis; the label change is made right after noteProducts's read.
  */
-import { leadsKey, noteProduct, parseContact } from "@/lib/contacts";
+import { leadsKey, noteProducts, parseContact } from "@/lib/contacts";
 import { claimHandle, ensureListId, ensureStatsId, storeForEmail } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -38,14 +38,14 @@ async function main(): Promise<void> {
     }
     return answer;
   }) as typeof redis.pipeline;
-  await noteProduct(list, email, "prod000777", "Spice Chart", store);
+  await noteProducts(list, email, [{ id: "prod000777", title: "Spice Chart" }], store);
   redis.pipeline = pipeline;
   const after = parseContact(((await pipeline([["HGET", key, email]])) as string[])[0])!;
   is("the label taken off stays off", after.tags, ["early"]);
   is("and the product is noted on the row as it now stands", after.ids, ["prod000777"]);
 
   // Codex X5's MEDIUM and Claude 1 cloud rev-pares's MÉDIO on #2576: changed under it on every try, the product was
-  // not written but noteProduct answered as if it had been, so lib/buyer-list.ts putOnList marked the checkout done
+  // not written but noteProducts answered as if it had been, so lib/buyer-list.ts putOnList marked the checkout done
   // and no later run noted it. It must say the write is not confirmed, so the claim is let go and tried again.
   part("Changed under it on every try: never answered as noted, and noted once on the next try");
   let changes = 0;
@@ -57,11 +57,11 @@ async function main(): Promise<void> {
     }
     return answer;
   }) as typeof redis.pipeline;
-  const busy = await noteProduct(list, email, "prod000888", "Recipe Box", store).then(() => "answered", (error: unknown) => (error instanceof Error ? error.name : "threw"));
+  const busy = await noteProducts(list, email, [{ id: "prod000888", title: "Recipe Box" }], store).then(() => "answered", (error: unknown) => (error instanceof Error ? error.name : "threw"));
   redis.pipeline = pipeline;
   is("the write is said not confirmed, never noted", busy, "UnknownReplyError");
   is("and the product is not on the row", parseContact(((await pipeline([["HGET", key, email]])) as string[])[0])!.ids.includes("prod000888"), false);
-  is("the next try notes it", await noteProduct(list, email, "prod000888", "Recipe Box", store), true);
+  is("the next try notes it", await noteProducts(list, email, [{ id: "prod000888", title: "Recipe Box" }], store), true);
   is("once", parseContact(((await pipeline([["HGET", key, email]])) as string[])[0])!.ids.filter((id) => id === "prod000888"), ["prod000888"]);
 
   // Codex P's MEDIUM on #2576: a row counted on the order (r "o") was written with a plain HSET of the row read
@@ -82,7 +82,7 @@ async function main(): Promise<void> {
     }
     return answer;
   }) as typeof redis.pipeline;
-  const mayWrite = await noteProduct(list, otto, "prod000999", "Bread Guide", store);
+  const mayWrite = await noteProducts(list, otto, [{ id: "prod000999", title: "Bread Guide" }], store);
   redis.pipeline = pipeline;
   const ottoAfter = parseContact(((await pipeline([["HGET", key, otto]])) as string[])[0])!;
   is("the unsubscribe stays", ottoAfter.unsub, true);
@@ -99,7 +99,7 @@ async function main(): Promise<void> {
     }
     return answer;
   }) as typeof redis.pipeline;
-  const ottoBusy = await noteProduct(list, otto, "prod001000", "Cake Guide", store).then(() => "answered", (error: unknown) => (error instanceof Error ? error.name : "threw"));
+  const ottoBusy = await noteProducts(list, otto, [{ id: "prod001000", title: "Cake Guide" }], store).then(() => "answered", (error: unknown) => (error instanceof Error ? error.name : "threw"));
   redis.pipeline = pipeline;
   is("the write is said not confirmed", ottoBusy, "UnknownReplyError");
   is("and the product is not on the row", parseContact(((await pipeline([["HGET", key, otto]])) as string[])[0])!.ids.includes("prod001000"), false);
@@ -111,11 +111,11 @@ async function main(): Promise<void> {
   await pipeline([["HSET", key, ada, orderRow(false)]]);
   const slotBefore = await slot();
   const lenBefore = Buffer.byteLength(((await pipeline([["HGET", key, ada]])) as string[])[0]);
-  is("noted", await noteProduct(list, ada, "prod001001", "Pie Guide", store), true);
+  is("noted", await noteProducts(list, ada, [{ id: "prod001001", title: "Pie Guide" }], store), true);
   const lenAfter = Buffer.byteLength(((await pipeline([["HGET", key, ada]])) as string[])[0]);
   const grown = lenAfter - lenBefore;
   is("the slot grew by what the order write charges for it", (await slot()) - slotBefore, Math.ceil((grown * 5) / 4 / 16) * 16);
-  is("noting it again changes nothing", await noteProduct(list, ada, "prod001001", "Pie Guide", store), true);
+  is("noting it again changes nothing", await noteProducts(list, ada, [{ id: "prod001001", title: "Pie Guide" }], store), true);
   is("and charges nothing", (await slot()) - slotBefore, Math.ceil((grown * 5) / 4 / 16) * 16);
   done();
 }

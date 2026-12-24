@@ -41,7 +41,7 @@ import { MAX_CONTACT_NAME, MAX_IMPORT, MAX_LEADS, leadsKey, readTags } from "@/l
 import { liftCommand, suppressCommand, suppressedAmongCommand, suppressedKey, suppressionPrint, wholeErasedReply } from "@/lib/suppression";
 import { NO_COMPANY_MARK, companyGoneKey } from "@/lib/crm-companies";
 import { joinedCommands } from "@/lib/joined-stores";
-import { DataRoomError, type DataStore, countData, dataKey, giveData, needData } from "@/lib/store-data";
+import { DataRoomError, type DataStore, countData, dataKey, giveData, needData, takeDataCommands } from "@/lib/store-data";
 import { type DataOwner, fieldReleaseBytes, orderWriteIfSame, releaseOrderData } from "@/lib/order-data";
 import { CONTACT_IMPORT_WORK } from "@/lib/contact-import-rules";
 import { DATA_STEP_BYTES, dataBytes, utf8Length } from "@/lib/store-data-rules";
@@ -477,9 +477,10 @@ export const CONTACT_FENCED_WRITE_CALLS = CONTACT_WRITE_CALLS + 2;
  * (review of #3448, 9 November 2026; held in tests/contacts-write-cost.test.ts and named in
  * tests/plan-cost-registry.ts). Each is CONTACT_WRITE_TRIES rounds lost to a change made in between, and, once, the
  * read back of an answer in another shape; a sign-up a public request pays for pays each round past its first
- * (upsertPublic). The room's own charge scripts (lib/store-data.ts) are left out: the data
- * room's line prices them. A sign-up (upsertContact) is a public request's work, not an order's, unless its room is
- * an order's (orderRoom): there the checks add two reads inside ORDER_WRITE_IF_SAME, inside the order's own compute.
+ * (upsertPublic). The room's own charge scripts (lib/store-data.ts) are left out of those figures. The two figures an
+ * order pays for (upsertOrder and noteProducts, #5984) leave nothing out: each is the dearer of its two kinds of row,
+ * one an order wrote, written and charged by ORDER_WRITE_IF_SAME, and one counted in the contacts' slot, whose count
+ * and give-back (takeDataCommands) go with each round.
  */
 export const CONTACT_COMMANDS_MOST = {
   tries: CONTACT_WRITE_TRIES,
@@ -497,9 +498,26 @@ export const CONTACT_COMMANDS_MOST = {
   /** unsubscribe: the link, the row, the script and the 3 calls it makes there (the row, the row written, the left count). */
   unsubscribeRound: 1 + 1 + 1 + 3,
   unsubscribe: CONTACT_WRITE_TRIES * (1 + 1 + 1 + 3),
-  /** noteProduct and takeBackClicks: the row, and the checked write (CAS_HSET: the script and its HGET and HSET). */
-  noteProductRound: 1 + 1 + 2,
-  noteProduct: CONTACT_WRITE_TRIES * (1 + 1 + 2) + 1,
+  /**
+   * upsertContact for an order. An order's row: a round lost is its 3 reads, the script and its 2 checks; the one written
+   * adds what ORDER_WRITE makes at the most for the store joined (5, and 2 for its day), the row (7), both lifted marks
+   * (3 and 4), both counts (7 each) and the room (3). A row in the contacts' slot: its 3 reads, its count, the script and
+   * its 2 checks, and its give-back; the one written has all of CONTACT_WRITE_CALLS and no give-back; and the read back.
+   */
+  upsertOrder: Math.max(
+    (CONTACT_WRITE_TRIES - 1) * (3 + 1 + 2) + (3 + 1 + 2 + (5 + 2) + 7 + (3 + 4) + (7 + 7) + 3),
+    (CONTACT_WRITE_TRIES - 1) * (3 + takeDataCommands(1) + (1 + 2) + takeDataCommands(1)) + (3 + takeDataCommands(1) + 1 + CONTACT_WRITE_CALLS) + 2,
+  ),
+  /**
+   * noteProducts, however many products. An order's row: a round lost is the row, the script and its check; the one
+   * written adds the row written (7) and the room (3). A row in the contacts' slot: the row, its count, the checked write
+   * (CAS_HSET: the script and its HGET, and its HSET once written) and its give-back; and, once, the read back.
+   */
+  noteProducts: Math.max(
+    (CONTACT_WRITE_TRIES - 1) * (1 + 1 + 1) + (1 + 1 + 1 + 7 + 3),
+    (CONTACT_WRITE_TRIES - 1) * (1 + takeDataCommands(1) + (1 + 1) + takeDataCommands(1)) + (1 + takeDataCommands(1) + (1 + 2)) + 1,
+  ),
+  /** takeBackClicks: the row, and the checked write (CAS_HSET: the script and its HGET and HSET). */
   takeBackRound: 1 + 1 + 2,
   takeBack: CONTACT_WRITE_TRIES * (1 + 1 + 2) + 1,
   /**
@@ -747,12 +765,14 @@ async function writeRowIf(
 }
 
 /**
- * Notes that someone already on the list got a product, without adding
+ * Notes that someone already on the list got these products, without adding
  * anyone who is not. Says whether they may be written to. A row that changed
- * under every try throws UnknownReplyError, the product not noted.
+ * under every try throws UnknownReplyError, the products not noted.
+ * All in one write (#5984): an order can hand over MAX_DELIVERED products, and
+ * each was a read and a checked write of the same row.
  */
-export async function noteProduct(listId: string, rawEmail: string, productId: string, title: string, order: DataStore): Promise<boolean> {
-  if (!isRedisConfigured() || !listId) return false;
+export async function noteProducts(listId: string, rawEmail: string, products: { id: string; title: string }[], order: DataStore): Promise<boolean> {
+  if (!isRedisConfigured() || !listId || !products.length) return false;
   const email = normaliseEmail(rawEmail);
   const key = leadsKey(listId);
   // Written only over the row it was decided from (consent audit of 9 November 2026): an unsubscribe, a complaint
@@ -761,13 +781,15 @@ export async function noteProduct(listId: string, rawEmail: string, productId: s
     const [raw] = await redisPipeline([["HGET", key, email]]);
     const before = parseContact(raw);
     if (!before || typeof raw !== "string") return false;
-    if (before.ids.includes(productId)) return mailable(before);
-    const next: Contact = {
-      ...before,
-      lastAt: new Date().toISOString(),
-      ids: [...before.ids, productId].slice(-MAX_TITLES),
-      titles: (before.titles.includes(title) ? before.titles : [...before.titles, title]).slice(-MAX_TITLES),
-    };
+    // One after another, as if each had been noted on its own.
+    let { ids, titles } = before;
+    for (const { id, title } of products) {
+      if (ids.includes(id)) continue;
+      ids = [...ids, id].slice(-MAX_TITLES);
+      titles = (titles.includes(title) ? titles : [...titles, title]).slice(-MAX_TITLES);
+    }
+    if (ids === before.ids) return mailable(before);
+    const next: Contact = { ...before, lastAt: new Date().toISOString(), ids, titles };
     const value = JSON.stringify(next);
     // A row counted in the contacts' slot (Contact.r "c", #2576) stays counted there: written over the row read
     // (casWrite) and its slot counted at what it changed. Any other is an order's: counted at what the record grew by

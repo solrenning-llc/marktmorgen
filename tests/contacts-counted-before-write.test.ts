@@ -8,7 +8,7 @@
  * order's listing is tried again. A row that changed under it gives back what
  * was counted for it. Real code with the stand-in Redis; synthetic data.
  */
-import { leadsKey, noteProduct, parseContact } from "@/lib/contacts";
+import { leadsKey, noteProducts, parseContact } from "@/lib/contacts";
 import { dataKey } from "@/lib/store-data";
 import { claimHandle, ensureListId, ensureStatsId, storeForEmail } from "@/lib/store";
 import { store as redis } from "./redis-stub";
@@ -48,7 +48,7 @@ async function main(): Promise<void> {
     }
     return pipeline(commands);
   }) as typeof redis.pipeline;
-  const outcome = await noteProduct(list, email, "prod000501", "Soup Book", store).then(
+  const outcome = await noteProducts(list, email, [{ id: "prod000501", title: "Soup Book" }], store).then(
     (answer) => `answered ${answer}`,
     (error: unknown) => (error instanceof Error ? error.name : "threw"),
   );
@@ -58,7 +58,7 @@ async function main(): Promise<void> {
   is("not confirmed, it says so and writes nothing", [outcome, noted], ["UnknownReplyError", false]);
 
   part("The next try notes it once and counts it once");
-  is("noted", await noteProduct(list, email, "prod000501", "Soup Book", store), true);
+  is("noted", await noteProducts(list, email, [{ id: "prod000501", title: "Soup Book" }], store), true);
   const counted = slot() - start;
   is("on the row once", (await ids()).filter((id) => id === "prod000501"), ["prod000501"]);
   is("counted", counted > 0, true);
@@ -76,12 +76,12 @@ async function main(): Promise<void> {
     }
     return answer;
   }) as typeof redis.pipeline;
-  is("noted on the second round", await noteProduct(list, email, "prod000502", "Stew Book", store), true);
+  is("noted on the second round", await noteProducts(list, email, [{ id: "prod000502", title: "Stew Book" }], store), true);
   redis.pipeline = pipeline;
   const after = parseContact(((await pipeline([["HGET", key, email]])) as string[])[0])!;
   is("the label added stays", after.tags, ["vip", "late"]);
   is("the product is on the row", after.ids.includes("prod000502"), true);
-  // The label was written outside noteProduct, uncounted; the slot holds one count of the product's growth (the same
+  // The label was written outside noteProducts, uncounted; the slot holds one count of the product's growth (the same
   // size as the first one's, give or take the two commas of a second item in each list), not the lost round's too.
   const grown = slot() - beforeRace;
   is("counted once, not twice", Math.abs(grown - counted) <= 4, true);

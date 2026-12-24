@@ -2,7 +2,7 @@
  * A contact's row is written only over what was read (consent audit of 9 November 2026, ALTO 1; the race
  * proofs are the auditor's, aud-consent-proof-unsub-race, extended here to every writer it named).
  *
- * upsertContact, noteProduct (lib/contacts.ts) and stopCounting (lib/mail-clicks.ts) read a contact, decide,
+ * upsertContact, noteProducts (lib/contacts.ts) and stopCounting (lib/mail-clicks.ts) read a contact, decide,
  * then wrote the row with a plain HSET. An unsubscribe through the link, a spam complaint or a deletion that
  * landed between the read and the write was undone: the person came back as agreeing and was selected by the
  * next send, and a deleted person came back with the token whose record was deleted (a dead unsubscribe link).
@@ -13,7 +13,7 @@
  * (tokensFor, so sendTo): a row that exists for an address the store deleted is never written to, and a mark
  * that cannot be read stops the send for a retry, never "nobody deleted".
  */
-import { CONTACT_FENCED_WRITE_IF, CONTACT_WRITE_IF, forgetContactPerson, leadsKey, noteProduct, orderRoom, readUnsubToken, stopWriting, tokensFor, unsubscribe, upsertContact } from "@/lib/contacts";
+import { CONTACT_FENCED_WRITE_IF, CONTACT_WRITE_IF, forgetContactPerson, leadsKey, noteProducts, orderRoom, readUnsubToken, stopWriting, tokensFor, unsubscribe, upsertContact } from "@/lib/contacts";
 import { stopCounting } from "@/lib/mail-clicks";
 import { sendTo } from "@/lib/mail";
 import { suppressCommand, suppressedKey, suppressionPrint } from "@/lib/suppression";
@@ -31,7 +31,7 @@ import { done, is, part } from "./check";
 type Commands = (string | number)[][];
 const handle = "race-shop";
 const real = redis.pipeline.bind(redis);
-// The order's store with its room's fields (noteProduct and orderRoom take a DataStore since #2576: a contact counted
+// The order's store with its room's fields (noteProducts and orderRoom take a DataStore since #2576: a contact counted
 // in the contacts' slot stays counted there when an order writes it).
 const OWNER = { ...ROOM, statsId: "race_stats", handle };
 
@@ -72,12 +72,12 @@ const paid = async () => true;
 async function main() {
   redis.clear();
 
-  part("noteProduct (a purchase without the box)");
+  part("noteProducts (a purchase without the box)");
   {
     const list = "race_note_unsub", email = "buyer@example.com";
     const token = await setup(list, email);
     const race = raceAt(rowRead(list, 1), () => unsubscribe(token));
-    const mailable = await noteProduct(list, email, "prod_1", "Guide", OWNER);
+    const mailable = await noteProducts(list, email, [{ id: "prod_1", title: "Guide" }], OWNER);
     redis.pipeline = real;
     is("control: the race ran", race.ran(), true);
     const after = (await readUnsubToken(token))?.contact;
@@ -89,7 +89,7 @@ async function main() {
     const list = "race_note_complaint", email = "spam@example.com";
     const token = await setup(list, email);
     const race = raceAt(rowRead(list, 1), () => stopWriting(list, email, "complained"));
-    await noteProduct(list, email, "prod_3", "Course", OWNER);
+    await noteProducts(list, email, [{ id: "prod_3", title: "Course" }], OWNER);
     redis.pipeline = real;
     is("control: the race ran", race.ran(), true);
     const after = (await readUnsubToken(token))?.contact;
@@ -99,7 +99,7 @@ async function main() {
     const list = "race_note_erase", email = "erased@example.com";
     await setup(list, email);
     const race = raceAt(rowRead(list, 1), () => erase(list, email));
-    const mailable = await noteProduct(list, email, "prod_5", "Course", OWNER);
+    const mailable = await noteProducts(list, email, [{ id: "prod_5", title: "Course" }], OWNER);
     redis.pipeline = real;
     is("control: the race ran", race.ran(), true);
     is("a person deleted between its read and its write is not put back on the list", [row(list, email), mailable], [null, false]);
@@ -193,7 +193,7 @@ async function main() {
     const list = "race_healthy", email = "ok@example.com";
     const token = await setup(list, email);
     await unsubscribe(token);
-    await noteProduct(list, email, "prod_4", "Pack", OWNER);
+    await noteProducts(list, email, [{ id: "prod_4", title: "Pack" }], OWNER);
     const c = (await readUnsubToken(token))?.contact;
     is("a purchase after an unsubscribe is noted and the unsubscribe stays", [c?.unsub, c?.ids], [true, ["prod_4"]]);
     const fresh = await upsertContact(list, "fresh@example.com", { agreed: true, explicit: true, source: "free", productId: "prod_9", title: "Guide" }, orderRoom(OWNER));
@@ -216,7 +216,7 @@ async function main() {
   {
     const list = "race_unsub_note", email = "leaving.buyer@example.com";
     const token = await setup(list, email);
-    const race = raceAt(rowRead(list, 1), () => noteProduct(list, email, "prod_11", "Guide", OWNER));
+    const race = raceAt(rowRead(list, 1), () => noteProducts(list, email, [{ id: "prod_11", title: "Guide" }], OWNER));
     await unsubscribe(token);
     redis.pipeline = real;
     is("control: the race ran", race.ran(), true);

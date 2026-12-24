@@ -121,7 +121,8 @@ export type KeepOutcome = "kept" | "email" | "version" | "limited" | "closed";
  * What keeping one buyer's yes is billed, at most once a checkout (Claude 2 lpgvy's LOW on #5081): the daily limit's
  * count (withinEssentialLimit: INCR and EXPIRE) and the fenced step below, its EVAL and the eight calls it makes (HGET,
  * GET, HGET, TIME, SET, ZADD, SADD, EXPIRE; TIME only for an address deleted from the store before). A store gone,
- * moved or erasing stops it after fewer. Inside the checkout's own order
+ * moved or erasing stops it after fewer. Not in it: a store with no email list yet is given its list's id first, once
+ * in its life (ensureListId: its record read twice and written once, under its lock). Inside the checkout's own order
  * (line orders, ORDER_COMPUTE in tests/plan-cost-registry.ts); measured in tests/assist-reminder-after-erasure.test.ts
  * and held with an order's other shares in tests/order-compute-shares.test.ts.
  */

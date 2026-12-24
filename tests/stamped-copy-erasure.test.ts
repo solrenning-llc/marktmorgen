@@ -136,10 +136,12 @@ async function main(): Promise<void> {
   is("sent on the fly", past.kind, "fly");
   is("not noted, and nothing kept", [Number((await redis.pipeline([["SCARD", patWho]]))[0]), [...world.files.keys()].filter((p) => p.startsWith(stamp.copyFolder(guide))).length], [COPIES_PER_PERSON, 0]);
 
-  part("A copy whose path is longer than a note may hold is not kept");
+  part("A name longer than a note may hold: the copy's path is cut (keyName), so it fits the note, and the copy is kept and noted");
   const longName = await pdfFile(`${"L".repeat(COPY_PATH_MOST)}.pdf`, "2026-11-20T12:00:07.000Z");
   const long = await stamp.stampedDelivery(longName, { reference: "cs_test_z9A8m7Q6r5T4", email: "zoe@example.com", paidAt: Date.UTC(2026, 10, 23) / 1000 }, shop, meter);
-  is("sent on the fly, nothing kept", [long.kind, [...world.files.keys()].filter((p) => p.startsWith(stamp.copyFolder(longName))).length], ["fly", 0]);
+  const longKept = [...world.files.keys()].filter((p) => p.startsWith(stamp.copyFolder(longName)));
+  is("kept once, under a path the note may hold", [long.kind, longKept.length, longKept.every((p) => Buffer.byteLength(p, "utf8") <= COPY_PATH_MOST)], ["kept", 1, true]);
+  is("and noted under its buyer", (await stamp.stampedCopiesOf(shop.sid, "zoe@example.com")).paths, longKept);
 
   part("What the note and its deletion cost stays inside what is counted for them");
   const member = 54 + 1 + COPY_PATH_MOST;

@@ -19,7 +19,7 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { DataRoomError } from "@/lib/store-data";
 import { withinLimit } from "@/lib/request-guard";
 import { isPaidUp } from "@/lib/billing";
-import { type AddResult, upsertContact } from "@/lib/contacts";
+import { type AddResult, leadsKey, mailable, parseContact, upsertContact } from "@/lib/contacts";
 import { ERASING_KEY, STORE_ID_PATTERN, erasingField, ownerKey, storeIdCommand, storeRef, type Store } from "@/lib/store";
 import { repliesFor } from "@/lib/redis-reply";
 import { takePublicRequest } from "@/lib/traffic";
@@ -193,7 +193,14 @@ export async function confirmJoin(token: string, store: Store | null): Promise<C
     if (error instanceof DataRoomError) return { joined: false, gotProduct: false, full: true };
     throw error;
   });
-  if ("gone" in added && added.gone) return { ok: false, reason: "expired" };
+  if ("gone" in added && added.gone) {
+    // Another press of the same button may have written the address and used the link up in between: the person is on
+    // the list, and is told so. A person deleted in between is not on it, and the link has expired.
+    const [raw] = await redisPipeline([["HGET", leadsKey(store.listId), grant.e]]);
+    const contact = parseContact(raw);
+    if (!contact || !mailable(contact)) return { ok: false, reason: "expired" };
+    return { ok: true, grant, added: { joined: false, gotProduct: false, full: false } };
+  }
   if (added.full) return { ok: false, reason: "full" };
   await redisPipeline([["DEL", tokenKey(token)]]);
   // A confirmed sign-up: they came back on their own, so the CRM may keep fields about them again (lib/crm.ts, personReturned; C3-125).

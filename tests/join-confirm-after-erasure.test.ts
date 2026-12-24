@@ -12,7 +12,7 @@
 import { advance, store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { claimHandle, ensureListId, ensureStatsId, setJoin, setSubscription, storeForEmail } from "@/lib/store";
-import { leadsKey, upsertContact } from "@/lib/contacts";
+import { leadsKey, parseContact, upsertContact } from "@/lib/contacts";
 import { suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { erasePerson } from "@/lib/person-erasure";
 import { askToJoin, confirmJoin } from "@/lib/store-join";
@@ -111,6 +111,46 @@ async function main(): Promise<void> {
   is("the new link joins", (await confirmJoin(token, store)).ok, true);
   is("the address is on the list, as it asked again", typeof redis.run(["HGET", leads, PERSON]), "string");
   is("its own new yes lifted the print", print(), 0);
+
+  part("the button pressed twice at once: both are told they joined, and it is one join");
+  redis.run(["HDEL", leads, PERSON]);
+  later(3_600_000);
+  token = await ask();
+  // The second press reads the link before the first uses it up, and writes after.
+  const line = redis.pipeline.bind(redis);
+  let first: Awaited<ReturnType<typeof confirmJoin>> | null = null;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    const replies = await line(commands);
+    if (!first && isLink(commands)) {
+      redis.pipeline = line as typeof redis.pipeline;
+      first = await confirmJoin(token, store);
+    }
+    return replies;
+  }) as typeof redis.pipeline;
+  const second = await confirmJoin(token, store);
+  redis.pipeline = line as typeof redis.pipeline;
+  const words = (result: Awaited<ReturnType<typeof confirmJoin>> | null) => (result?.ok ? (result.added.joined ? "joined" : "on the list") : result?.reason);
+  is("the first joins, the second is on the list already", [words(first), words(second)], ["joined", "on the list"]);
+  is("a third press, with the link used up, is told it expired", words(await confirmJoin(token, store)), "expired");
+
+  part("the same, with the person off the list again before the second write");
+  redis.run(["HDEL", leads, PERSON]);
+  later(3_600_000);
+  token = await ask();
+  first = null;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    const replies = await line(commands);
+    if (!first && isLink(commands)) {
+      redis.pipeline = line as typeof redis.pipeline;
+      first = await confirmJoin(token, store);
+      const left = parseContact(redis.run(["HGET", leads, PERSON]))!;
+      redis.run(["HSET", leads, PERSON, JSON.stringify({ ...left, unsub: true })]);
+    }
+    return replies;
+  }) as typeof redis.pipeline;
+  const late = await confirmJoin(token, store);
+  redis.pipeline = line as typeof redis.pipeline;
+  is("someone who left in between is not told they joined", [words(first), words(late)], ["joined", "expired"]);
   Date.now = realNow;
   done();
 }

@@ -1779,10 +1779,15 @@ export async function resendDelivery(store: Store, deliveryId: string, now = Dat
   // delivery it took (best effort: a give-back that fails leaves it taken, never one sent twice). The mark keeps the
   // original's expiry in its own step (RESEND_MARK), so whatever fails after it, the original still goes when it
   // would have; and it keeps when it was made (resentAt), so the next press knows this one is under way.
+  const mark = JSON.stringify({ ...before, resentAs: againId, resentAt: now });
   let marked: "saved" | "changed";
   try {
-    marked = compareAndSetReply(await redisPipeline([["EVAL", RESEND_MARK, 1, deliveryKey(deliveryId), raw, JSON.stringify({ ...before, resentAs: againId, resentAt: now }), DELIVERY_SECONDS]]), "a webhook resend's mark");
+    marked = compareAndSetReply(await redisPipeline([["EVAL", RESEND_MARK, 1, deliveryKey(deliveryId), raw, mark, DELIVERY_SECONDS]]), "a webhook resend's mark");
   } catch (error) {
+    // The mark may have been written and only its answer lost. Nothing goes on an unknown mark, so it is taken off
+    // again, only while the original still holds this very one: left there, it would refuse every press for
+    // RESEND_IN_FLIGHT_MS.
+    await redisPipeline([["EVAL", RESEND_MARK, 1, deliveryKey(deliveryId), mark, raw, DELIVERY_SECONDS]]).catch(() => undefined);
     await giveAllowance(store, "webhook", 1, now).catch(() => undefined);
     if (!(error instanceof UnknownReplyError)) throw error;
     return { ok: false, reason: "unavailable" };

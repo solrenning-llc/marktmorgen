@@ -17,7 +17,7 @@
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
-import { MAX_ATTEMPTS, RESEND_IN_FLIGHT_MS, RETRY_MINUTES, addEndpoint, deliverDue, emitEvent, resendDelivery, setSendHooksForTests, webhooksView } from "@/lib/webhooks";
+import { MAX_ATTEMPTS, RESEND_IN_FLIGHT_MS, RESEND_MARK, RETRY_MINUTES, addEndpoint, deliverDue, emitEvent, resendDelivery, setSendHooksForTests, webhooksView } from "@/lib/webhooks";
 import { claimHandle, ensureStatsId, setSubscription, storeForEmail } from "@/lib/store";
 import { allowanceUsed } from "@/lib/store-allowance";
 import { paidPeriod } from "./billing-period-fixture";
@@ -126,6 +126,32 @@ async function main(): Promise<void> {
     is("a mark from before resentAt (none kept) whose resend is gone: sent again, as before", old.ok && old.delivery.state, "delivered");
   }
 
+  part("The answer to the mark is lost");
+  for (const [n, landed, shape] of [[5, true, "lost"], [6, true, "odd"], [7, false, "lost"], [8, false, "odd"]] as const) {
+    const failed = await failAll(`cs_fl_000${n}`);
+    // Each case in a fresh minute: the limit is held below.
+    redis.run(["DEL", `nl:rl:hooks:test:${one.statsId}`]);
+    const used = await allowanceUsed(one, "webhook");
+    const before = calls;
+    const line = redis.pipeline;
+    let times = 0;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0][0] !== "EVAL" || commands[0][1] !== RESEND_MARK) return line(commands);
+      times += 1;
+      if (times > 1) return line(commands);
+      if (landed) await line(commands);
+      if (shape === "lost") throw new Error("synthetic: the answer was lost");
+      return [{ odd: true }];
+    }) as typeof redis.pipeline;
+    const said = await resendDelivery(one, failed.id).then((r) => (r.ok ? r.delivery.state : r.reason), () => "threw");
+    redis.pipeline = line;
+    is(`${landed ? "written" : "not written"}, ${shape}: nothing is sent, and the month's count is given back`,
+      [said, calls - before, (await allowanceUsed(one, "webhook")) - used], [shape === "lost" ? "threw" : "unavailable", 0, 0]);
+    is("the original is as it was, with no mark", (await readOriginal(failed.id)).resentAs, undefined);
+    is("and can be sent again at once", await resendDelivery(one, failed.id).then((r) => (r.ok ? r.delivery.state : r.reason)), "delivered");
+  }
+
+  redis.run(["DEL", `nl:rl:hooks:test:${one.statsId}`]);
   part("Two presses at once send once; the one that lost keeps no delivery of the month");
   {
     const failed = await failAll("cs_fl_0003");

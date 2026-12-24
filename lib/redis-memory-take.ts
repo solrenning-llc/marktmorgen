@@ -1,7 +1,7 @@
 /**
  * A mirror, for lib/redis-memory.ts, of the scripts the tests' stand-in Redis runs (tests/redis-take-scripts.ts): the
  * scripts of lib/redis-take.ts and their kin (lib/card-update.ts, lib/sales-goal.ts, lib/live-fence.ts,
- * lib/store-live-cache.ts, lib/community.ts's CAS_MEMBER, lib/payment-recovery-report.ts, lib/recent-sales.ts), each
+ * lib/store-live-cache.ts, lib/community.ts's CAS_MEMBER, lib/payment-recovery-report.ts, lib/recent-sales.ts, lib/learn.ts's NOTE_BOUGHT_AGAIN), each
  * as the same plain commands in one step. Before 22/11/2026 they lived only in the stand-in, so `next dev`, the demo
  * store and the Mobile render job, which use MemoryRedis with no test stub, refused them (#4969). Keyed by the name on
  * the script's first line (`-- marktmorgen:<name>`), in alphabetical order (AGENTS.md AC (q)).
@@ -40,6 +40,13 @@ export const TAKE_SCRIPTS: Readonly<Record<string, TakeScript>> = {
     if (run(["HGET", members, member]) !== was) return 0;
     run(["HSET", members, member, next]);
     run(listed === "1" ? ["ZADD", dir, at, member] : ["ZREM", dir, member]);
+    return 1;
+  },
+  // lib/learn.ts NOTE_BOUGHT_AGAIN: an order's note that its buyer bought courses again, and its mark, together.
+  "note-bought-again:v1": (run, [mark, kept, ...courses], [student, seconds]) => {
+    for (const course of courses) run(["SADD", course, student]);
+    run(["DEL", kept]);
+    run(["SET", mark, "noted", "EX", seconds]);
     return 1;
   },
   "recent-feed-live:v2": (run, [live, erasing, feed], [field, json, seconds, ref]) => {

@@ -1380,13 +1380,26 @@ type DripStart = { open: number; stamp: number | null | "unknown" } | "shut" | "
 const againKey = (courseId: string) => `nl:course:${courseId}:again`;
 
 /**
- * Notes, when a paid checkout is confirmed, that a student whose row holds an earlier day bought one of these courses
- * again, for the drip job to read their start. A student never seen has no row and nothing to move. Never throws.
- * True when it is known: written, or nothing to write. False when a reply does not read exactly (CX-123 rule 24):
- * the write may not have landed, so the caller (lib/purchase-email.ts, confirmOnce) keeps nothing as done and its
- * next pass notes it again; SADD and DEL repeat harmlessly (Codex G and Codex L on #3369).
+ * The note and its mark in one step (issue #5675): either both are there or neither is, so a pass whose answer was
+ * lost finds the mark, and never notes again, or finds nothing, and notes for the first time. The mark is written
+ * last: a script that stops at an error keeps what it wrote before it.
+ * KEYS[1] the order's mark, KEYS[2] the buyer's kept answer, then one set for each course bought again.
+ * ARGV[1] the student, ARGV[2] the seconds the mark is kept. Answers 1.
  */
-export async function noteBoughtAgain(store: Store, courseIds: string[], email: string, paidSeconds: number): Promise<boolean> {
+export const NOTE_BOUGHT_AGAIN = `-- marktmorgen:note-bought-again:v1
+for i = 3, #KEYS do redis.call("SADD", KEYS[i], ARGV[1]) end
+redis.call("DEL", KEYS[2])
+redis.call("SET", KEYS[1], "noted", "EX", ARGV[2])
+return 1`;
+
+/**
+ * Notes, when a paid checkout is confirmed, that a student whose row holds an earlier day bought one of these courses
+ * again, for the drip job to read their start, and marks the order as noted (`mark`) in the same step. A student
+ * never seen has no row and nothing to move: only the mark is written. Never throws. True when it is known to be
+ * done. False when a reply does not read exactly (CX-123 rule 24): the caller (lib/purchase-email.ts, confirmOnce)
+ * sends nothing, and its next pass reads the mark to know (Codex G and Codex L on #3369).
+ */
+export async function noteBoughtAgain(store: Store, courseIds: string[], email: string, paidSeconds: number, mark: { key: string; seconds: number }): Promise<boolean> {
   if (!isRedisConfigured() || !courseIds.length) return true;
   if (!Number.isFinite(paidSeconds)) return false;
   const field = emailKey(email);
@@ -1399,11 +1412,13 @@ export async function noteBoughtAgain(store: Store, courseIds: string[], email: 
       const row = studentTimes(raw);
       return row !== null && row.s < Math.floor(paidSeconds);
     });
-    if (!again.length) return true;
     // The buyer's kept answer is let go with it, so the drip job's read asks Stripe and sees this purchase.
-    const commands = [...again.map((id) => ["SADD", againKey(id), field]), ["DEL", paidCacheKey(store, email)]];
-    const written = repliesFor(await redisPipeline(commands), commands.length);
-    return written !== null && written.every((reply) => reply === 0 || reply === 1);
+    const [done] = repliesFor(await redisPipeline([
+      again.length
+        ? ["EVAL", NOTE_BOUGHT_AGAIN, again.length + 2, mark.key, paidCacheKey(store, email), ...again.map(againKey), field, mark.seconds]
+        : ["SET", mark.key, "noted", "EX", mark.seconds],
+    ]), 1) ?? [];
+    return done === (again.length ? 1 : "OK");
   } catch (error) {
     console.error("noting a course bought again failed", error);
     return false;

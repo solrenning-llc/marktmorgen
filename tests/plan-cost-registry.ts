@@ -351,17 +351,18 @@ const MEMORY_SECOND = (micro(VERCEL_MEMORY_MICRO_USD_PER_GB_HOUR) * VERCEL_FUNCT
 /**
  * A paid order's note for the drip job that its buyer bought a course again (lib/learn.ts, noteBoughtAgain; #3369,
  * priced on the Claude 4 AA finding of 21 November 2026): one HGET of the buyer's student row for each course the order
- * hands over, MAX_DELIVERED at the most since every product handed over may be a course, then one SADD for each course
- * whose row holds an earlier day and one DEL of the buyer's kept answer. Each row read back is STUDENT_ROW_BYTES at the
- * most; the SADD and DEL replies are integers. It runs once an order (Claude 1's MEDIUM on #5034): under the
- * confirmation's "sending" claim, after one GET of the order's note mark, and the mark is then written (one SET), so a
- * pass after a refused email reads the mark instead of noting again. The mark's bytes, kept NOTE_MARK_SECONDS, are a
+ * hands over, MAX_DELIVERED at the most since every product handed over may be a course, then one script (issue #5675)
+ * with one SADD for each course whose row holds an earlier day, one DEL of the buyer's kept answer and the SET of the
+ * order's note mark. Each row read back is STUDENT_ROW_BYTES at the
+ * most; the script answers an integer. It runs once an order (Claude 1's MEDIUM on #5034): under the
+ * confirmation's "sending" claim, after one GET of the order's note mark, which the script writes with the note, so a
+ * pass after a refused email or a lost answer reads the mark instead of noting again. The mark's bytes, kept NOTE_MARK_SECONDS, are a
  * part of the "nl:confirm:" family in tests/store-data-registry.ts, priced with the data room by partAverage (issue
  * #5668, held in tests/confirm-marks-kept.test.ts), never here a second time. Its own line (order-bought-again), outside ORDER_COST:
  * orders past a plan are not sold (lib/commercial-margin.ts, overage "not-sold"), so it is paid on the plan's orders and
  * the trial's. Held over the commands the real code sends at that worst in tests/note-bought-again-cost.test.ts.
  */
-export const ORDER_BOUGHT_AGAIN_COMMANDS = 2 * MAX_DELIVERED + 1 + 2;
+export const ORDER_BOUGHT_AGAIN_COMMANDS = 1 + MAX_DELIVERED + (1 + MAX_DELIVERED + 2);
 export const ORDER_BOUGHT_AGAIN_BYTES = MAX_DELIVERED * STUDENT_ROW_BYTES;
 export const ORDER_BOUGHT_AGAIN = ORDER_BOUGHT_AGAIN_COMMANDS * COMMAND + ORDER_BOUGHT_AGAIN_BYTES * DB_BYTE;
 /**
@@ -2453,12 +2454,12 @@ export const COST_LINES: CostLine[] = [
     feature: "A paid order's note that its buyer bought a course again, for the drip job (lib/learn.ts, noteBoughtAgain; #3369)",
     monthlyUsd: (tier) => ORDERS_INCLUDED[tier] * ORDER_BOUGHT_AGAIN,
     sources: [
-      { file: "lib/learn.ts", names: ["noteBoughtAgain", "againKey"] },
+      { file: "lib/learn.ts", names: ["noteBoughtAgain", "NOTE_BOUGHT_AGAIN", "againKey"] },
       { file: "lib/purchase-email.ts", names: ["noteBoughtAgain", "noteMarkKey", "NOTE_MARK_SECONDS"] },
       { file: "lib/bundle-rules.ts", names: ["MAX_DELIVERED"] },
       { file: "lib/api-read-rules.ts", names: ["STUDENT_ROW_BYTES"] },
     ],
-    basis: "Every order of the plan's figure at its worst: every product it hands over a course whose student row for the buyer holds an earlier day, so MAX_DELIVERED HGETs each reading a row of STUDENT_ROW_BYTES, as many SADDs and one DEL, with the GET and SET of the order's note mark (ORDER_BOUGHT_AGAIN_COMMANDS, held over the real code in tests/note-bought-again-cost.test.ts). Once an order: under the confirmation's claim, and a later pass reads the mark instead (tests/course-repurchase-confirm-note.test.ts). Orders past the plan are not sold, so none is paid past it; the trial's orders pay it in nonPayingWorst. The drip job's SMEMBERS and SREM of the set are its run's, and the person's erasure's SREM is the erasure's. The mark itself, kept 40 days, is priced with the data room (the \"nl:confirm:\" family of tests/store-data-registry.ts, issue #5668), not here.",
+    basis: "Every order of the plan's figure at its worst: every product it hands over a course whose student row for the buyer holds an earlier day, so MAX_DELIVERED HGETs each reading a row of STUDENT_ROW_BYTES, and one script with as many SADDs, one DEL and the SET of the order's note mark, after that mark's GET (ORDER_BOUGHT_AGAIN_COMMANDS, held over the real code in tests/note-bought-again-cost.test.ts). Once an order: under the confirmation's claim, and a later pass reads the mark instead (tests/course-repurchase-confirm-note.test.ts). Orders past the plan are not sold, so none is paid past it; the trial's orders pay it in nonPayingWorst. The drip job's SMEMBERS and SREM of the set are its run's, and the person's erasure's SREM is the erasure's. The mark itself, kept 40 days, is priced with the data room (the \"nl:confirm:\" family of tests/store-data-registry.ts, issue #5668), not here.",
   },
   {
     id: "order-contact-write",

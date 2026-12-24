@@ -638,13 +638,20 @@ export async function confirmPurchase(
 ): Promise<ConfirmOutcome> {
   const read: { session?: SessionRecord; items?: number } = {};
   const outcome = await confirmOnce(store, sessionId, known, read);
-  // Confirmed now, so it is one of the month's orders (lib/orders.ts): once,
-  // by the checkout, and not at all when its sale paid a share.
-  if (outcome === "sent") {
+  // One of the month's orders (lib/orders.ts): once, by the checkout, and not
+  // at all when its sale paid a share. One whose email did not go is one too
+  // (issue #5685; confirmOnce answers "failed" only of a checkout it read as
+  // paid): counted only with its email, a store whose emails kept failing for
+  // longer than a checkout's place is held was sold more orders than its plan
+  // has. The pass that sends the email finds it counted. Not while its amount
+  // does not read: whether its share covers it is not known then.
+  if (outcome === "sent" || (outcome === "failed" && chargeReads(read.session ?? {}))) {
     const paid = typeof read.session?.amount_total === "number" ? read.session.amount_total : 0;
     // A count not confirmed keeps the place its checkout was admitted with until its hours end, never given back as
     // if counted (lib/orders.ts, countOrder).
-    if ((await countOrder(store, `checkout:${sessionId}`, paid, Date.now())) === "unknown") return outcome;
+    const counted = await countOrder(store, `checkout:${sessionId}`, paid, Date.now());
+    // A pass whose email failed again finds the order counted by the one before it, and goes no further.
+    if (counted === "unknown" || (outcome === "failed" && !counted)) return outcome;
     // The hour its checkout was held in gives it back, now that it is counted (lib/order-admission.ts): once per
     // checkout, however many runs answer "sent" for it; a Stripe recovery copy only by taking its original's record,
     // so a place given back at expiry is never given back twice.
@@ -723,28 +730,21 @@ async function confirmOnce(
   const notOurs = await takeTurn(key, turn);
   if (notOurs) return notOurs;
   let sent = false;
-  // True while the course note may have landed with its mark not known to be written.
-  let noteUnmarked = false;
   try {
     // A course in it bought again by a student whose row holds an earlier day: the drip job reads their start once, so
     // the modules open again from this purchase are announced even if the course is not opened (Codex G on #3369).
-    // Noted before the email, whatever the email does; a note not known to have landed takes no mark, so this checkout
-    // is never kept as sent without it and the next pass notes it again (Codex G and Codex L on #3369). Noted under the
-    // claim, so two passes at once never both note it, and kept as noted (noteMarkKey), so a pass after a refused email
-    // reads one mark instead of noting again (Claude 1's MEDIUM on #5034): once an order, as ORDER_BOUGHT_AGAIN prices it.
+    // Noted before the email, whatever the email does; a note not known to have landed sends nothing, so this checkout
+    // is never kept as sent without it (Codex G and Codex L on #3369). Noted under the claim, so two passes at once
+    // never both note it, and marked as noted (noteMarkKey) in the same step as the note, so the next pass, after a
+    // refused email or an answer that was lost, reads one mark instead of noting again (Claude 1's MEDIUM on #5034;
+    // issue #5675): once an order, as ORDER_BOUGHT_AGAIN prices it.
     // Inside the try, so a Redis call that throws before the note is started (the read of its mark) has the finally
     // below try to let the claim go, instead of leaving it taken (issue #5667).
     if (buyer && courseIds.length && typeof session.created === "number") {
       const noteMark = noteMarkKey(sessionId);
       const [kept] = await redisPipeline([["GET", noteMark]]);
-      if (kept !== "noted") {
-        noteUnmarked = true;
-        const noted = kept === null && (await noteBoughtAgain(store, courseIds, buyer, session.created));
-        const [marked] = noted ? await redisPipeline([["SET", noteMark, "noted", "EX", NOTE_MARK_SECONDS]]) : [null];
-        noteUnmarked = false;
-        // Not sent, so the finally below lets the claim go.
-        if (marked !== "OK") return "failed";
-      }
+      // Not sent, so the finally below lets the claim go.
+      if (kept !== "noted" && !(kept === null && (await noteBoughtAgain(store, courseIds, buyer, session.created, { key: noteMark, seconds: NOTE_MARK_SECONDS })))) return "failed";
     }
     sent = await sendEmail({ meter: { by: "order", store }, tags: stopTags(store),
       from: fromStore(store),
@@ -758,11 +758,7 @@ async function confirmOnce(
     // Sent: kept, so nobody sends it again. Not sent: let go, so the next
     // pass of the job, or the next open of the thanks page, tries again; a
     // release that fails too leaves the claim to end by itself, in its 15 minutes.
-    // A throw with the note started and its mark not known (the mark's write lost) keeps the claim those 15 minutes
-    // too, as before #5667's change: the note may have landed with no mark, and a claim let go would have every pass
-    // note again in that time, not the once an order that ORDER_BOUGHT_AGAIN prices (#5669 A1 of GPT-6.1 Terra; the
-    // note and its mark as one step, which would end that wait: issue #5675).
-    if (sent || !noteUnmarked) await endTurn(key, turn, sent);
+    await endTurn(key, turn, sent);
   }
   // A paid order confirmed while the store asks for reviews goes on the list
   // to be asked, once (lib/review-ask.ts). Nothing is asked of a trial that

@@ -153,6 +153,13 @@ const SCRIPTS: Record<string, Script> = {
     run(["DEL", set, ...plain]);
     return [members, values, gone];
   },
+  // lib/learn.ts NOTE_BOUGHT_AGAIN: an order's note that its buyer bought courses again, and its mark, together.
+  "note-bought-again:v1": (run, [mark, kept, ...courses], [student, seconds]) => {
+    for (const course of courses) run(["SADD", course, student]);
+    run(["DEL", kept]);
+    run(["SET", mark, "noted", "EX", seconds]);
+    return 1;
+  },
   "recent-feed-live:v2": (run, [live, erasing, feed], [field, json, seconds, ref]) => {
     if (run(["GET", live]) !== ref || Number(run(["HEXISTS", erasing, field])) === 1) return "gone";
     run(["SET", feed, json, "EX", seconds]);

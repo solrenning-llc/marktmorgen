@@ -2,7 +2,8 @@
  * The cost of noteBoughtAgain (lib/learn.ts), the mark a paid checkout leaves for the daily drip job when a student
  * whose row holds an earlier day bought a course again (PR #3369). It runs on every confirmed paid checkout with a
  * course in it (lib/purchase-email.ts, confirmOnce): one HGET of the student's row for each course the order hands
- * over, one SADD for each course bought again, and one DEL of the buyer's kept answer. An order hands over at most
+ * over, then one script with one SADD for each course bought again, one DEL of the buyer's kept answer and the SET of
+ * the order's mark (issue #5675). An order hands over at most
  * MAX_DELIVERED products (lib/bundle-rules.ts), so every one may be a course. Until this line it had no price in the
  * registry (the Claude 4 AA finding of 21 November 2026, relayed by Claude 4 3rC): unknown is never zero.
  *
@@ -43,26 +44,32 @@ async function main(): Promise<void> {
   let sent = 0;
   let read = 0;
   const real = redis.pipeline.bind(redis);
+  // The script's EVAL and each command it runs are billed; it runs one for each of its keys (held below).
   redis.pipeline = async (list) => {
-    sent += list.length;
+    for (const command of list) sent += command[0] === "EVAL" ? 1 + Number(command[2]) : 1;
     const replies = await real(list);
     for (const reply of replies) if (typeof reply === "string") read += Buffer.byteLength(reply);
     return replies;
   };
   let known: boolean;
   try {
-    known = await noteBoughtAgain(store, courseIds, buyer, paid);
+    known = await noteBoughtAgain(store, courseIds, buyer, paid, { key: "nl:confirm:cs_test_cost:noted", seconds: 600 });
   } finally {
     redis.pipeline = real;
   }
   is("it is noted for every course", known, true);
   console.log(`  at that worst: ${sent} commands and ${read} bytes read back, against ${String(commands)} and ${String(bytes)}`);
-  is("it is the worst: every course read, noted, and the kept answer let go", sent, 2 * MAX_DELIVERED + 1);
-  is("with the note mark's GET and SET around it (lib/purchase-email.ts), the line's commands", commands, sent + 2);
+  is("it is the worst: every course read, then one script that notes each, lets the kept answer go and writes the mark", sent, 2 * MAX_DELIVERED + 3);
+  is("with the note mark's GET before it (lib/purchase-email.ts), the line's commands", commands, sent + 1);
   const markPart = (FAMILIES["nl:confirm:@lib/purchase-email.ts"]?.parts ?? []).find((p) => "per" in p && /noteMarkKey/.test(p.what));
   is("the mark is priced, with the data room, for as long as it is kept", markPart && "per" in markPart ? markPart.days * 86_400 >= NOTE_MARK_SECONDS : false, true);
   is("ORDER_BOUGHT_AGAIN_COMMANDS covers every command it sends", typeof commands === "number" && sent <= commands, true);
   is("ORDER_BOUGHT_AGAIN_BYTES covers every row it reads back", typeof bytes === "number" && read <= bytes, true);
+
+  const { TAKE_SCRIPTS } = await import("@/lib/redis-memory-take");
+  let ran = 0;
+  TAKE_SCRIPTS["note-bought-again:v1"](() => ((ran += 1), 1), Array.from({ length: MAX_DELIVERED + 2 }, (_, i) => `k${i}`), ["s", "600"]);
+  is("the script runs one command for each of its keys, as counted above", ran, MAX_DELIVERED + 2);
 
   part("The registry prices it on every order");
   is("one order at its worst, its commands and its bytes", typeof perOrder === "number" && typeof commands === "number" && typeof bytes === "number" && perOrder >= commands * COMMAND + bytes * DB_BYTE - 1e-15, true);

@@ -62,7 +62,7 @@ async function boughtAgain(sessions: Record<string, unknown>[], row: Record<stri
   await registerDrip(store, product, current);
   await recordEnrollment(store, buyer, product.id, first);
   await redis.pipeline([["HSET", rowKey, emailKey(buyer), JSON.stringify(row)]]);
-  await noteBoughtAgain(store, [courseId], buyer, second);
+  await noteBoughtAgain(store, [courseId], buyer, second, { key: "nl:confirm:cs_test_again:noted", seconds: 600 });
 }
 
 async function main() {

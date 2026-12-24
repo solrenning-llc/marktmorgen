@@ -47,6 +47,9 @@ redis.pipeline = async (commands) => {
   return [...replies.slice(0, hit), picked.reply, ...replies.slice(hit)];
 };
 
+/** The one script that notes a purchase and marks its order (lib/learn.ts, NOTE_BOUGHT_AGAIN). */
+const noting = (c: (string | number)[]) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:note-bought-again:v1\n");
+
 const OWNER = "owner@example.com";
 const BUYER = "buyer-again@example.com";
 const courseId = "7".repeat(32);
@@ -93,7 +96,7 @@ async function main(): Promise<void> {
   part("Bought again, the note's write lost once");
   await openedBefore();
   const dropped = "cs_test_confirmnote0dropped1";
-  lost = { match: (c) => c[0] === "SADD" && c[1] === again, reply: "QUEUED" };
+  lost = { match: noting, reply: "QUEUED" };
   const outcome = await confirmPurchase(store, dropped, checkout(dropped) as never);
   is("the confirmation is not kept as sent while the note is unknown", redis.run(["GET", confirmationKey(dropped)]) === "sent" && noted() === 0, false);
   if (outcome !== "sent") is("tried again: sent", await confirmPurchase(store, dropped, checkout(dropped) as never), "sent");
@@ -127,24 +130,47 @@ async function main(): Promise<void> {
     is("the note mark's read lost: and the purchase is noted", noted(), 1);
   }
 
-  part("Bought again, Redis lost on the note mark's write: noted with no mark, so the claim is kept its 15 minutes and no pass notes again in them (#5669 A1)");
-  {
-    const id = "cs_test_confirmnote0lostset1";
+  part("Bought again, the note written and its answer lost: its mark is there with it, so the next pass sends and never notes again (issue #5675)");
+  for (const [how, id] of [["an odd answer", "cs_test_confirmnote0oddans01"], ["no answer", "cs_test_confirmnote0noansw01"]] as const) {
     await openedBefore();
     const noteMark = `${confirmationKey(id)}:noted`;
-    broken = (c) => c[0] === "SET" && c[1] === noteMark;
+    let landed = false;
+    const plain = redis.pipeline;
+    redis.pipeline = async (commands) => {
+      const replies = await plain(commands);
+      if (landed || !commands.some(noting)) return replies;
+      landed = true;
+      if (how === "no answer") throw new Error("synthetic: the answer was lost");
+      return ["QUEUED"];
+    };
     rowReads = 0;
-    const threw = await confirmPurchase(store, id, checkout(id) as never).then(() => false, () => true);
-    is("the note mark's write lost: that pass fails", threw && broken === null, true);
-    is("the note mark's write lost: the purchase was noted, with no mark", [noted(), rowReads, redis.run(["GET", noteMark])], [1, 1, null]);
-    const held = redis.run(["PTTL", confirmationKey(id)]) as number;
-    is("the note mark's write lost: the claim is kept, for at most its 15 minutes", [/^\d{13}\.\d{9}$/.test(String(redis.run(["GET", confirmationKey(id)]))), held > 0 && held <= 15 * 60 * 1000], [true, true]);
-    is("the note mark's write lost: a pass in those minutes sends nothing", await confirmPurchase(store, id, checkout(id) as never), "already");
-    is("the note mark's write lost: and does not note again", rowReads, 1);
-    // The claim's 15 minutes over.
-    redis.run(["DEL", confirmationKey(id)]);
-    is("the note mark's write lost: once they are over, the next pass sends", await confirmPurchase(store, id, checkout(id) as never), "sent");
-    is("the note mark's write lost: and the purchase is noted, its mark kept", [noted(), redis.run(["GET", noteMark])], [1, "noted"]);
+    is(`${how}: that pass sends nothing and is tried again`, [await confirmPurchase(store, id, checkout(id) as never), landed], ["failed", true]);
+    redis.pipeline = plain;
+    is(`${how}: the purchase is noted, with its mark`, [noted(), redis.run(["GET", noteMark])], [1, "noted"]);
+    is(`${how}: its claim is let go, never held for 15 minutes`, redis.run(["GET", confirmationKey(id)]), null);
+    is(`${how}: the next pass sends`, await confirmPurchase(store, id, checkout(id) as never), "sent");
+    is(`${how}: and does not note again`, rowReads, 1);
+  }
+
+  part("Bought again, a mark that reads as neither noted nor missing: nothing is noted on a guess");
+  {
+    const id = "cs_test_confirmnote0oddmark1";
+    await openedBefore();
+    lost = { match: (c) => c[0] === "GET" && c[1] === `${confirmationKey(id)}:noted`, reply: 1 };
+    rowReads = 0;
+    is("that pass sends nothing, and reads no row", [await confirmPurchase(store, id, checkout(id) as never), rowReads, noted()], ["failed", 0, 0]);
+    is("the next pass sends, the purchase noted", [await confirmPurchase(store, id, checkout(id) as never), noted()], ["sent", 1]);
+  }
+
+  part("Bought again, the note never written: no mark either");
+  {
+    const id = "cs_test_confirmnote0nowrite1";
+    await openedBefore();
+    broken = noting;
+    is("that pass sends nothing", await confirmPurchase(store, id, checkout(id) as never), "failed");
+    is("nothing is noted, and nothing says it is", [noted(), redis.run(["GET", `${confirmationKey(id)}:noted`]), redis.run(["GET", confirmationKey(id)])], [0, null, null]);
+    is("the next pass sends", await confirmPurchase(store, id, checkout(id) as never), "sent");
+    is("and the purchase is noted", noted(), 1);
   }
 
   part("Two passes at once: the note runs once");

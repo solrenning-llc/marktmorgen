@@ -12,6 +12,8 @@
  * (lib/upsell.ts, takeUpsell, and its confirmation, confirmOffer):
  *
  *   - control: a healthy order is counted once and its place given back;
+ *   - a checkout whose confirmation email the sender refuses is counted all
+ *     the same, once, and its place given back (issue #5685);
  *   - a count that keeps failing, or a count key that is not a whole number:
  *     the place stays held, so count + held still covers the order;
  *   - a paid offer whose confirmation email the sender refused is still one
@@ -168,6 +170,54 @@ async function main(): Promise<void> {
     is("admitted: one place held", (await held()) - before[1], 1);
     is("confirmed", await confirmPurchase(store, id, session), "sent");
     is("counted once, and its place given back", [(await counted()) - before[0], (await held()) - before[1]], [1, 0]);
+  }
+
+  part("A paid checkout whose confirmation email the sender refuses is one of the month's orders all the same (issue #5685)");
+  {
+    const before = [await counted(), await held()];
+    const { id, session } = await paidCheckout();
+    let sent = 0;
+    const measured = async () => {
+      sent = 0;
+      redis.pipeline = async (commands: Commands) => {
+        for (const c of commands) if (isCount([c]) || String(c[1]).startsWith("nl:confirm-room:")) sent += 1;
+        return plain(commands);
+      };
+      const outcome = await confirmPurchase(store, id, session);
+      healthy();
+      return outcome;
+    };
+    senderRefuses = true;
+    is("not confirmed", await measured(), "failed");
+    is("counted, and its place given back", [(await counted()) - before[0], (await held()) - before[1]], [1, 0]);
+    is("tried again and refused again", [await measured(), sent], ["failed", 1]);
+    is("still counted once, its place given back once", [(await counted()) - before[0], (await held()) - before[1]], [1, 0]);
+    senderRefuses = false;
+    is("then sent", await measured(), "sent");
+    is("and never counted twice", [(await counted()) - before[0], (await held()) - before[1]], [1, 0]);
+  }
+
+  part("The same, its count failing while the email does: its place stays held until it is counted");
+  {
+    const before = [await counted(), await held()];
+    const { id, session } = await paidCheckout();
+    senderRefuses = true;
+    countFails();
+    is("not confirmed", await confirmPurchase(store, id, session), "failed");
+    healthy();
+    is("not counted, its place held", [(await counted()) - before[0], (await held()) - before[1]], [0, 1]);
+    is("the next pass, refused again", await confirmPurchase(store, id, session), "failed");
+    is("counts it, and gives its place back", [(await counted()) - before[0], (await held()) - before[1]], [1, 0]);
+    senderRefuses = false;
+  }
+
+  part("A checkout still unpaid, whose confirmation fails, is no order");
+  {
+    const before = await counted();
+    const { id, session } = await paidCheckout();
+    const unpaid = { ...(session as Record<string, unknown>), payment_status: "unpaid" } as never;
+    is("nothing is sent", await confirmPurchase(store, id, unpaid), "skip");
+    is("nothing is counted", (await counted()) - before, 0);
   }
 
   part("A paid checkout whose count keeps failing keeps its place held");

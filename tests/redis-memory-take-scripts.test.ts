@@ -49,6 +49,10 @@ const CASES: Record<string, Case[]> = {
     { what: "as read, taken off the directory", setup: [["HSET", "k:m", "u1", "old"], ["ZADD", "k:dir", 1, "u1"]], keys: ["k:m", "k:dir"], argv: ["u1", "old", "new", "0", 1700000000] },
     { what: "changed meanwhile", setup: [["HSET", "k:m", "u1", "other"]], keys: ["k:m", "k:dir"], argv: ["u1", "old", "new", "1", 1700000000] },
   ],
+  "note-bought-again:v1": [
+    { what: "two courses, one noted before", setup: [["SADD", "k:c1", "s1"], ["SADD", "k:c1", "s2"], ["SET", "k:kept", "x"]], keys: ["k:mark", "k:kept", "k:c1", "k:c2"], argv: ["s1", 600] },
+    { what: "no kept answer", setup: [], keys: ["k:mark", "k:kept", "k:c1"], argv: ["s1", 600] },
+  ],
   "recent-feed-live:v2": [
     { what: "a live store", setup: [["SET", "k:live", "ref1"]], keys: ["k:live", "k:erasing", "k:feed"], argv: ["f1", "[]", 300, "ref1"] },
     { what: "an id key holding another ref", setup: [["SET", "k:live", "ref2"]], keys: ["k:live", "k:erasing", "k:feed"], argv: ["f1", "[]", 300, "ref1"] },

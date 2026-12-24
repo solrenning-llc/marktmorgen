@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import uuid
+import test_note_bought_again_redis
 from test_form_opportunity_redis import Redis
 
 
@@ -99,3 +100,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # A paid order's note and its mark, on the same server: this file is one the CI already runs.
+    test_note_bought_again_redis.main()

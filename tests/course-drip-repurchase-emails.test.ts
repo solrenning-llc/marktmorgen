@@ -192,7 +192,7 @@ async function main() {
   await recordEnrollment(store, buyer, product.id, first);
   await openedOn(first);
   // The new purchase's confirmation notes it (lib/purchase-email.ts, confirmOnce).
-  await noteBoughtAgain(store, [courseId], buyer, second);
+  await noteBoughtAgain(store, [courseId], buyer, second, { key: "nl:confirm:cs_test_again:noted", seconds: 600 });
   is("before the new Month 1 opens, nothing is announced", await run(second + 29 * DAY), []);
   is("Month 1 is announced the day the page opens it again, 30 days after buying again", await run(second + 30 * DAY), [subject("Month 1")]);
   is("the studio's start follows the purchase that stands", (await studentDates(courseId, buyer))?.since, second);
@@ -296,7 +296,7 @@ async function main() {
     await recordEnrollment(store, buyer, product.id, first);
     // The row as the page left it before the refund: the first purchase's later end.
     await redis.pipeline([["HSET", `nl:course:${courseId}:students`, emailKey(buyer), JSON.stringify({ e: buyer, s: first, l: first, x: endOld })]]);
-    await noteBoughtAgain(store, [courseId], buyer, second);
+    await noteBoughtAgain(store, [courseId], buyer, second, { key: "nl:confirm:cs_test_again:noted", seconds: 600 });
     is("Month 1 goes, inside the new purchase's access", await run(second + 30 * DAY), [subject("Month 1")]);
     is("Month 2 opens after the new purchase's end: not sent, although the row's old stamp runs later", await run(second + 60 * DAY), []);
     current = course;

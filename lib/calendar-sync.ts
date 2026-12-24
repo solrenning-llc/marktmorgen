@@ -744,7 +744,7 @@ export type BookedCall = {
   email: string | null;
   name: string | null;
   moves: number;
-  /** The second it was bought, on Stripe's clock; absent or null, any deletion of its buyer leaves them unnamed. */
+  /** The second it was paid for, on Stripe's clock (lib/calls.ts, boughtAt); absent or null, any deletion of its buyer leaves them unnamed. */
   bought?: number | null;
   /** The buyer deleted their details from the store (lib/suppression.ts): the time stays, the person is not named. */
   erased?: boolean;

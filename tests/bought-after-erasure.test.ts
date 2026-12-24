@@ -36,11 +36,11 @@ globalThis.fetch = (async (input: string | URL | Request) => {
   return new Response(JSON.stringify({ object: "list", data, has_more: false }), { status: 200 });
 }) as typeof fetch;
 
-const call = (email: string, name: string, i: number, created: unknown) => ({
+const call = (email: string, name: string, i: number, created: unknown, charged?: unknown) => ({
   id: `cs_test_backcall${String(i).padStart(6, "0")}`, object: "checkout.session", status: "complete", payment_status: "paid", mode: "payment",
   created, amount_total: 5000, currency: "usd", customer_details: { email, name },
   metadata: { store: "camebackstore", kind: "call", product: "nolisting", start: String((NOW + (i + 1) * DAY) * 1000), end: String((NOW + (i + 1) * DAY + 1800) * 1000) },
-  payment_intent: { id: `pi_backcall${i}`, status: "succeeded", latest_charge: { refunded: false, amount_refunded: 0 } },
+  payment_intent: { id: `pi_backcall${i}`, status: "succeeded", latest_charge: { refunded: false, amount_refunded: 0, ...(charged === undefined ? {} : { created: charged }) } },
 });
 const membership = (id: string, email: string, start: number, product: string) => ({
   id, status: "active", start_date: start, billing_cycle_anchor: start, trial_end: null, metadata: { store: "camebackstore", product },
@@ -107,6 +107,18 @@ async function main(): Promise<void> {
       again();
       sessions = [call(ANN, "Ann After", 2, created)];
       is(`${label}: not named`, names((await ask()).text), []);
+    }
+
+    // The checkout page was open when they deleted their details, and they paid on it afterward.
+    for (const [label, created, charged, named] of [
+      ["opened before the deletion and paid after it", DELETED - 600, DELETED + 600, true],
+      ["opened and paid before it", DELETED - 600, DELETED - 300, false],
+      ["paid at a second that does not read, opened before it", DELETED - 600, "soon", false],
+      ["paid at a second that does not read, opened after it", DELETED + 600, "soon", true],
+    ] as const) {
+      again();
+      sessions = [call(ANN, "Ann After", 2, created, charged)];
+      is(`${label}: ${named ? "named" : "not named"}`, names((await ask()).text), named ? ["Ann After"] : []);
     }
 
     sessions = [call(ANN, "Ann After", 2, DELETED + DAY), call(BO, "Bo Booker", 3, NOW - DAY)];

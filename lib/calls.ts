@@ -334,7 +334,7 @@ export async function paidCalls(store: Store): Promise<
     /** The affiliate a lead is credited to once the call has taken place (lib/affiliate-leads.ts), and the payment; empty otherwise. */
     lead: string;
     pi: string;
-    /** The second its checkout was made, on Stripe's clock (lib/suppression.ts, cameBackSince); null when it does not read. */
+    /** The second it was paid for, on Stripe's clock (boughtAt; lib/suppression.ts, cameBackSince); null when it does not read. */
     bought: number | null;
     /** The package the session came from (metadata[package], packageOf; lib/call-packages.ts); empty otherwise. */
     pkg: string;
@@ -374,6 +374,19 @@ export const DISPUTE_READS_PER_READING = 5;
 function disputedCharge(row: SessionRow): boolean {
   const payment = row.payment_intent as { latest_charge?: { disputed?: unknown } | null } | null | undefined;
   return !!payment && typeof payment === "object" && !!payment.latest_charge && typeof payment.latest_charge === "object" && payment.latest_charge.disputed === true;
+}
+
+/**
+ * The second a booking was paid for, on Stripe's clock: its charge's (the payment read with its latest charge
+ * expanded). A checkout page can stay open for hours, and somebody may delete their details while it is open and then
+ * pay: that is bought after the deletion. The checkout's own second when nothing was charged (a free booking); null
+ * when neither reads.
+ */
+function boughtAt(row: SessionRow): number | null {
+  const second = (value: unknown) => (Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : null);
+  const payment = row.payment_intent as { latest_charge?: { created?: unknown } | null } | null | undefined;
+  const charge = payment && typeof payment === "object" ? payment.latest_charge : null;
+  return second(charge && typeof charge === "object" ? charge.created : null) ?? second(row.created);
 }
 
 /**
@@ -426,7 +439,7 @@ function callFromRow(row: SessionRow, handles: Set<string>): CallRow | "refunded
     // The package a session came from (lib/call-packages.ts), whose confirmation writes it down there.
     pkg: packageOf(meta),
     pi: paymentOf(row.payment_intent),
-    bought: Number.isSafeInteger(row.created) && (row.created as number) > 0 ? (row.created as number) : null,
+    bought: boughtAt(row),
     due: readDue(meta),
     cancel: readCancelPromise(meta),
   };

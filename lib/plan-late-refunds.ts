@@ -90,7 +90,7 @@ export function refundsSettled(list: unknown, intent: string, amount: number, cu
   const seen = new Set<string>();
   for (const item of read.data) {
     const row = objectOf(item);
-    if (!row || row.object !== "refund" || typeof row.id !== "string" || !/^re_[A-Za-z0-9]{6,128}$/.test(row.id) ||
+    if (!row || row.object !== "refund" || typeof row.id !== "string" || !/^(re|pyr)_[A-Za-z0-9]{6,128}$/.test(row.id) ||
         seen.has(row.id) || idOf(row.payment_intent) !== intent || !whole(row.amount) || row.amount === 0 || row.currency !== currency) return "unknown";
     seen.add(row.id);
     if (row.status === "pending" || row.status === "requires_action") pending = true;

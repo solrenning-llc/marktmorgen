@@ -98,7 +98,7 @@ const LIVE = ["active", "trialing", "past_due", "unpaid", "paused"];
 /** The live statuses a letter may say "goes on and renews as usual" of; "unpaid" and "paused" do not. */
 const RENEWS = ["active", "trialing", "past_due"];
 const ENDED = ["canceled", "incomplete_expired"];
-const REFUND_ID = /^re_[A-Za-z0-9]{6,128}$/;
+const REFUND_ID = /^(re|pyr)_[A-Za-z0-9]{6,128}$/;
 const OBJECT_ID = /^[a-z]{2,4}_[A-Za-z0-9]{6,128}$/;
 
 /**

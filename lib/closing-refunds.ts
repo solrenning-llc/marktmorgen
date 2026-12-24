@@ -46,7 +46,7 @@ import { paidPeriods, savePaidPeriod, takeCalls, workKey } from "@/lib/closing-h
 import { disputeTakes } from "@/lib/retained-revenue";
 
 const INTENT_ID = /^pi_[A-Za-z0-9]{6,64}$/;
-const REFUND_ID = /^re_[A-Za-z0-9]{3,252}$/;
+const REFUND_ID = /^(re|pyr)_[A-Za-z0-9]{3,252}$/;
 const lockKey = (folder: string) => `nl:closing:refund:${folder}`;
 const LOCK_SECONDS = 120;
 type Row = Record<string, unknown>;

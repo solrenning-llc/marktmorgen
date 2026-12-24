@@ -121,7 +121,7 @@ export type WaysToPay =
       /** Where to switch more on, in the creator's own Stripe dashboard. */
       dashboard: string;
     }
-  /** Stripe could not be asked just now. */
+  /** Stripe could not be asked just now, or did not give the whole list. */
   | { state: "unknown"; dashboard: string }
   /** No Stripe account connected yet. */
   | { state: "none" };
@@ -155,6 +155,12 @@ export function pickConfig(configs: Config[]): Config | null {
     live[0] ??
     null
   );
+}
+
+/** Whether a configuration says what pickConfig asks of it. Stripe leaves out, or gives as null, a link it does not have. */
+function configReads(config: Record<string, unknown>): boolean {
+  const link = (value: unknown) => value === undefined || value === null || typeof value === "string";
+  return typeof config.active === "boolean" && typeof config.is_default === "boolean" && link(config.parent) && link(config.application);
 }
 
 function wayOf(type: string): WayToPay {
@@ -193,9 +199,10 @@ export async function readWaysToPay(store: Store): Promise<WaysToPay> {
   if (!store.stripeAccountId) return { state: "none" };
   const dashboard = paymentMethodsPage();
   try {
-    const listed = await onAccount("GET", store.stripeAccountId, "/payment_method_configurations?limit=20");
-    const configs = Array.isArray(listed.data) ? (listed.data as Config[]) : [];
-    const config = pickConfig(configs);
+    // Which one the checkouts use is told only by all of them (#4714): one on a later page, or one that cannot be read,
+    // may be the one linked to the platform. An account has a handful, so one page of 100 holds them.
+    const page = readStripePage(await onAccount("GET", store.stripeAccountId, "/payment_method_configurations?limit=100"), configReads);
+    const config = page.hasMore || page.unreadable ? null : pickConfig(page.rows);
     if (!config) return { state: "unknown", dashboard };
     return waysFrom(config, dashboard);
   } catch (error) {

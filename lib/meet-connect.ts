@@ -877,8 +877,7 @@ export async function endHostConnection(host: string, room: () => void): Promise
     const left = c ? { token: grantToken("", "google", c, host), accountId: c.account.id } : salvage(read[0], "", "google", host);
     const use = left.token && left.accountId ? await grantUse("google", left.accountId, hostMember(host)) : "free";
     if (use === "unread") throw new UnknownReplyError("who else uses a host's own Google account");
-    if (use === "free") {
-      room();
+    const giveBack = async () => {
       const given = left.token
         ? await revoke("google", left.token).catch((error) => {
             console.error("giving back a host's own Google access failed", error);
@@ -886,9 +885,18 @@ export async function endHostConnection(host: string, room: () => void): Promise
           })
         : false;
       if (!given) console.error("a host's own Google connection was deleted without Google confirming that its access was given back");
+    };
+    if (use === "free") {
+      room();
+      await giveBack();
     }
     const gone = forgotten("", "google", host, left.accountId, hostMember(host));
     confirmCounts(await redisPipeline(gone), gone.length, "a host's own Google connection's deletion");
+    // Of two leaving at once each finds the other: asked again once this one is gone, so the later gives the grant back.
+    if (use === "free" || !left.token || !left.accountId) return;
+    const now = await grantUse("google", left.accountId).catch(() => "unread" as const);
+    if (now === "free") await giveBack();
+    else if (now === "unread") console.error("who else uses a host's own Google account did not read once their connection was gone; its access may stay open at Google");
   });
 }
 

@@ -19,6 +19,7 @@ import { seal } from "@/lib/secret-box";
 import { store as redis } from "./redis-stub";
 import { closeForErasure } from "./closed-for-erasure";
 import { CLOSING_GIVE_BACK_COMMANDS, END_HOSTS_COMMANDS } from "./plan-cost-registry";
+import { dropTeam, putMember } from "@/lib/team";
 import { done, is, part } from "./check";
 
 process.env.META_APP_ID ??= "tests-only-meta-app";
@@ -350,12 +351,57 @@ async function main(): Promise<void> {
   {
     const { at } = await withPersonal();
     redis.run(["DEL", hostConn]);
-    let put = false;
+    redis.run(["SREM", meetUser("google"), `h:${HOST}`]);
+    await walked(at);
+    is("their calendar goes with the store, and Google is asked nothing", [asked, personal(), waitingFor()], [[], [0, 0, 0], []]);
+  }
+
+  part("A consent at Google that finishes while the store is being closed");
+  {
+    const { at } = await withPersonal();
+    redis.run(["DEL", hostConn]);
+    let finished = false;
     await answering((commands) => {
-      if (commands.some((c) => c[0] === "HSET" && c[1] === BATCH_KEY && String(c[3]).includes('"calendars"'))) put = true;
+      if (!finished && commands.some((c) => c[0] === "HSET" && c[1] === BATCH_KEY)) {
+        finished = true;
+        redis.run(["SET", hostConn, meetConnection("hosts", "google", 0, HOST)]);
+      }
       return undefined;
     }, () => walked(at));
-    is("their calendar goes with the store's own keys: nobody is read a second time", [put, redis.run(["EXISTS", settings])], [false, 0]);
+    is("set-up: the connection was written after the closing looked at the person", finished, true);
+    is("it is ended too", [asked, personal(), waitingFor()], [["google revoke google-refresh"], [0, 0, 0], []]);
+  }
+
+  part("The last store a person serves is deleted from the studio");
+  {
+    redis.clear();
+    asked = [];
+    await claimHandle(X, "closinggrants", "Closing Grants", "");
+    const made = await createStore(X, "secondgrants", "Second Grants", "");
+    if (!made.ok) throw new Error("setup: no second store");
+    const ref = storeRef(made.store);
+    await ensureStatsId(ref);
+    const MATE = "mate@example.com";
+    const mate = hostId(MATE);
+    const owned = (await storeForEmail(ref))!;
+    if (!(await putMember(owned, MATE, "admin"))) throw new Error("setup: no teammate");
+    const theirs = (host: string) => [`nl:meet:conn:hosts:google:h:${host}`, hostCalendarKeys(host)[0]!];
+    for (const host of [mate, HOST]) {
+      redis.run(["SET", theirs(host)[0], meetConnection("hosts", "google", 0, host)]);
+      redis.run(["SET", theirs(host)[1], "{}"]);
+      redis.run(["SADD", meetUser("google"), `h:${host}`]);
+    }
+    await answering((commands) => (commands[0][0] === "GET" && commands[0][1] === `nl:team:${made.store.sid}` ? [{ unexpected: true }] : undefined), async () => {
+      is("a team that does not read: the store is not deleted", await deleteStore(ref, queueDeleted).then((r) => r.ok, () => false), false);
+    });
+    is("deleted", (await deleteStore(ref, queueDeleted)).ok, true);
+    // The team's own list goes before the store is finished: who was on it is read from what the deletion kept.
+    await dropTeam(owned);
+    const left = (host: string) => theirs(host).map((key) => redis.run(["EXISTS", key]));
+    await walked(Date.now() + 1);
+    is("the teammate's connection and calendar are gone, and the owner's stay with their other store", [left(mate), left(HOST)], [[0, 0], [1, 1]]);
+    is("the owner still uses that Google account, so its access stays", [asked, redis.run(["SMEMBERS", meetUser("google")])], [[], [`h:${HOST}`]]);
+    is("and nothing is left to decide", redis.run(["HGET", BATCH_KEY, ref]), null);
   }
 
   part("Another store of theirs is still open");
@@ -374,6 +420,23 @@ async function main(): Promise<void> {
     redis.run(["SADD", meetUser("google"), OTHER]);
     await walked(at);
     is("the access is kept for it, and theirs is deleted here", [asked, personal()], [[], [0, 0, 0]]);
+  }
+
+  part("Another store here on the same Google account disconnects at the same moment");
+  {
+    const { at } = await withPersonal();
+    redis.run(["SET", `nl:meet:conn:${OTHER}:google`, meetConnection(OTHER, "google")]);
+    redis.run(["SADD", meetUser("google"), OTHER]);
+    let left = false;
+    await answering((commands) => {
+      if (!left && commands[0][0] === "DEL" && commands[0][1] === hostConn) {
+        left = true;
+        redis.run(["DEL", `nl:meet:conn:${OTHER}:google`]);
+        redis.run(["SREM", meetUser("google"), OTHER]);
+      }
+      return undefined;
+    }, () => walked(at));
+    is("each found the other, so the last to go gives the access back", [left, asked, personal()], [true, ["google revoke google-refresh"], [0, 0, 0]]);
   }
 
   for (const how of ["Google refuses", "Google cannot be reached"]) {

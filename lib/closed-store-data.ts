@@ -78,7 +78,7 @@ import { MAX_STORES_PER_ACCOUNT, STORE_ID_PATTERN, STRIPE_ACCOUNT_PATTERN, type 
 import { domainKey } from "@/lib/domains";
 import { dropTeam, memberStoresExact, readTeam } from "@/lib/team";
 import { timeLeft } from "@/lib/fetch-timeout";
-import { endHostConnection, giveBackForClosing, hostConnectionKey } from "@/lib/meet-connect";
+import { endHostConnection, giveBackForClosing } from "@/lib/meet-connect";
 import { giveMetaBackForClosing } from "@/lib/meta-ads";
 import { hostCalendarKeys } from "@/lib/host-calendar";
 import { revokeAllKeys } from "@/lib/api-keys";
@@ -481,23 +481,14 @@ export async function prepareStore(store: Store, now = Date.now()): Promise<Batc
   // (MEMBER_STORES_READ), which nothing bounds, made every closing store they host unerasable (Claude 4 on #3660).
   // One not known is read again before the store is finished (decideCalendars), so a reply that did not read once
   // never keeps a host's calendar, with their private calendar link, for good (Claude 4 on #3660 at af59d74bde).
-  // So is one who connected their own Google Calendar, or for whom that does not read: Google is asked to end that access
-  // when the store is finished, never while its lock is held (#6026).
+  // So is one known to serve no other: their own Google connection may still be finishing (its consent page open while
+  // this runs), so it is read, and Google asked to end the access, only once the record is gone and no connection is
+  // kept for this store any more, and never while the store's lock is held (#6026).
   const calendars: string[] = [];
-  const last: string[] = [];
-  for (const email of hosts) {
-    const serves = await servesAnother(email, store.sid);
-    if (serves === false) last.push(email);
-    else if (serves === null) calendars.push(email);
-  }
-  const connected = last.length ? repliesFor(repliesFor(await redisPipeline([["MGET", ...last.map((email) => hostConnectionKey("", hostId(email)))]]), 1)?.[0], last.length) : [];
-  last.forEach((email, i) => {
-    if (connected && connected[i] === null) extra.push(...hostCalendarKeys(hostId(email)));
-    else calendars.push(email);
-  });
+  for (const email of hosts) if ((await servesAnother(email, store.sid)) !== true) calendars.push(email);
   if (store.domain?.name) extra.push(domainKey(store.domain.name));
   // What the live store holds (its hosts' claims for it, its team, API keys, webhooks, email sync, mail outboxes, phones,
-  // its owner's path, its hosts' calendars and its domain) is deleted only under the store's lock, once the record read
+  // its owner's path and its domain) is deleted only under the store's lock, once the record read
   // there again says its plan does not run (below). Deleted here, before that read, a plan started in between kept the
   // record but left the store partly wiped (Codex X4's MEDIUM on #3643). Any of these that fails throws there, before
   // the record goes: the record stays, its entry stays pending, and the walk tries the store again later.
@@ -786,11 +777,13 @@ export const DELETE_SETTLES_MS = 60 * 60 * 1000;
  * under its lock before its record goes, so its keys named by its ids (its page photo, its list, its data room...) are
  * erased by the walk as a closed store's are (Claude 6's probe P3 on #3643, rule 30). Until then they stayed for good,
  * with nothing naming them. It waits for the next walk to begin (`queued`). Only HSET's own count is a write: any
- * other answer throws, and the store is not deleted (rule 24).
+ * other answer throws, and the store is not deleted (rule 24). Its owner and its team, read whole while it is still
+ * there, are decided when the walk ends as a closed store's are (decideCalendars, #6026).
  */
 export async function queueDeleted(store: Store, now = Date.now()): Promise<Batched> {
   const ref = storeRef(store);
   const { marks } = await marksOf(store);
+  const team = store.sid ? await readTeam(store.sid) : { members: [] };
   const entry: Batched = {
     ref,
     email: store.email,
@@ -805,6 +798,7 @@ export async function queueDeleted(store: Store, now = Date.now()): Promise<Batc
     at: now,
     deleted: true,
     queued: true,
+    calendars: [store.email, ...team.members.map((m) => m.email)],
     ...(store.community?.id ? { community: store.community.id } : {}),
   };
   const written = repliesFor(await redisPipeline([["HSET", BATCH_KEY, ref, JSON.stringify(entry)]]), 1)?.[0];

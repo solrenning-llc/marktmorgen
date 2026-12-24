@@ -20,7 +20,7 @@ const prefixOf = (name: string) => name.slice(0, name.lastIndexOf("@"));
 const byPrefix = new Map<string, (typeof FAMILIES)[string][]>();
 for (const [name, family] of Object.entries(FAMILIES)) byPrefix.set(prefixOf(name), [...(byPrefix.get(prefixOf(name)) ?? []), family]);
 /** What the prepare step and the file removal reach directly, as lib/closed-store-data.ts and lib/plan-closing.ts do. */
-const STEPS = new Set(["prepare", "files"]);
+const STEPS = new Set(["prepare", "files", "finish"]);
 /** The store's own records the closing keeps as the company's, and why. */
 const KEPT_AS_COMPANY: Record<string, string> = {
   "nl:ppsell:tell": "The company's line of canceled PayPal orders whose notices the sender refused: two members an order, each gone once sent, once its store is gone or is another store now (retryPayPalCancelNotices in lib/paypal-delivery.ts), or within thirty days (lib/paypal-sales.ts).",

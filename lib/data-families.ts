@@ -308,7 +308,7 @@ export const CLOSING: Readonly<Record<string, Closing>> = {
   // A kept event (lib/webhook-outbox.ts) lives a week at most; a closed store's is let go by the replay (its store gone).
   "nl:hookout:": X(7), "nl:hookout:due": I,
   "nl:host:claims:": D("prepare"),
-  "nl:hostcal:cfg:": D("prepare"), "nl:hostcal:err:": D("prepare"), "nl:hostcal:good:": D("prepare"), "nl:hostcal:lock:": D("prepare"),
+  "nl:hostcal:cfg:": D("finish"), "nl:hostcal:err:": D("finish"), "nl:hostcal:good:": D("finish"), "nl:hostcal:lock:": D("finish"),
   "nl:house:seed": C, "nl:house:seed:lock": C,
   "nl:imp:buy:": E, "nl:imp:who:": E,
   "nl:import:": X(14), "nl:imports:active": I, "nl:imports:busy:": E, "nl:imports:cf:": E, "nl:imports:cf:lock:": E,

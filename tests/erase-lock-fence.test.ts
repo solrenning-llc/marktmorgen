@@ -10,7 +10,7 @@
  * (fencedBy, applyIfHeld, CLOSING_FENCED in lib/redis-lock.ts). Before, those deletes were bare pipelines: when the
  * lock ran out between a renewal and a delete (a paused function, a slow network), the plan could start again in that
  * moment, through the real writer, and the delete still landed on the store that runs again: its team, its hosts'
- * claims, its keys for the API, its webhooks, its email platform, its phones, its Path, its hosts' calendars, and at
+ * claims, its keys for the API, its webhooks, its email platform, its phones, its Path, and at
  * the last step its address and its id.
  *
  * Here, every pipeline the record's lock covers that changes the database is found on a first run (the census), and
@@ -165,9 +165,10 @@ async function main() {
     emailPlatform: reaches(`nl:esync:cfg:${store.statsId}`),
     phones: reaches(`nl:phone:cfg:${store.statsId}`),
     path: reaches(`nl:path:${store.sid}`),
+    // A host's own calendar is the host's, not the store's: decided when the store is finished (#6026).
     calendar: reaches(hostCalendarKeys(hostId(owner))[0]),
     record: reaches("nl:store:owner:"),
-  }, { claims: true, team: true, apiKeys: true, webhooks: true, emailPlatform: true, phones: true, path: true, calendar: true, record: true });
+  }, { claims: true, team: true, apiKeys: true, webhooks: true, emailPlatform: true, phones: true, path: true, calendar: false, record: true });
 
   for (let n = 0; n < census.length; n += 1) {
     part(`The lock runs out just before step ${n} (${census[n]}), and the plan tries to start again`);

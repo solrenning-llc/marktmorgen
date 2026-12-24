@@ -3676,13 +3676,13 @@ export const DECIDE_CALENDARS_COMMANDS = (1 + MAX_TEAM) * (SERVED_COMMANDS + 1) 
 /**
  * Ending the own Google connection of each of a closing store's hosts who serves no other store, at the most (#6026,
  * lib/meet-connect.ts endHostConnection): its lock (SET, then EVAL, GET, DEL to let it go), its read (GET), its
- * account's index (SMEMBERS) and the connections there (USE_READS), and its deletion with its place in the index (DEL,
+ * account's index (SMEMBERS) and the connections there (USE_READS), both once more when somebody else had it, and its deletion with its place in the index (DEL,
  * SREM). Such a host is decided when the store is finished, so a closing store also carries one whole run of
  * decideCalendars (closureCost, prepare).
  */
-export const END_HOSTS_COMMANDS = (1 + MAX_TEAM) * (4 + 1 + 1 + USE_READS + 2);
-/** The connections those reads bring back, each at its capped 4 KB, and the hosts' own, read at the preparation and again here. */
-export const END_HOSTS_BYTES = (1 + MAX_TEAM) * (2 + USE_READ * USE_READS) * 4 * 1024;
+export const END_HOSTS_COMMANDS = (1 + MAX_TEAM) * (4 + 1 + 2 * (1 + USE_READS) + 2);
+/** The connections those reads bring back, each at its capped 4 KB, and the hosts' own. */
+export const END_HOSTS_BYTES = (1 + MAX_TEAM) * (1 + 2 * USE_READ * USE_READS) * 4 * 1024;
 /**
  * How many reads of a host's team index (a preparation, then each run's decideCalendars) decide whether they serve
  * another store at the most, for an index of `ids` ids, every reply reading (Codex G's MEDIUM on #3660): an index of

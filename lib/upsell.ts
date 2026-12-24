@@ -779,10 +779,6 @@ export async function findOfferCharge(
 }
 
 /**
- * Deletes an offer's record only while it is still exactly the orphan claim that was read (ARGV[1]): a record
- * written since — naming the customer, a payment or an answer — is never taken off.
- */
-/**
  * How an offer went, written only while its record is still exactly the one read before Stripe was asked (#5285 row
  * #4537, Codex X6): the buyer's thanks page and the five-minute job settle the same offer, so a write from an older
  * read never undoes what the other wrote meanwhile (a "paid" put back to "pending"). KEYS[1] the record; ARGV[1] the
@@ -794,15 +790,31 @@ if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
 redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
 return 1`;
 
-/** Writes the offer's new record over the one read: true when written, false when another settle changed it first. */
+/**
+ * Writes the offer's new record over the one read: true when written, false when another settle changed it first.
+ * An answer that was lost, or in another shape, is unknown (rule 24): the record is read back, and holding what was to
+ * be written it is written, so a paid offer is still handed over (each step of that is done once: afterPaid). Holding
+ * anything else, or not read, it throws: settleOne answers UNREAD and the offer is looked at again.
+ */
 async function rewriteUpsell(session: string, slot: string, read: UpsellRecord, next: UpsellRecord): Promise<boolean> {
-  const replies = repliesFor(await redisPipeline([["EVAL", WRITE_IF_READ, 1, recordKey(session, slot), JSON.stringify(read), JSON.stringify(next), RECORD_SECONDS]]), 1);
-  if (replies && replies[0] === 1) return true;
-  if (replies && replies[0] === 0) return false;
-  // A reply in another shape is unknown (rule 24): settleOne answers UNREAD and the offer is looked at again.
+  const key = recordKey(session, slot);
+  const wanted = JSON.stringify(next);
+  let answer: unknown;
+  try {
+    answer = repliesFor(await redisPipeline([["EVAL", WRITE_IF_READ, 1, key, JSON.stringify(read), wanted, RECORD_SECONDS]]), 1)?.[0];
+  } catch (error) {
+    console.error("writing how an offer went was not answered; its record is read back", error);
+  }
+  if (answer === 1) return true;
+  if (answer === 0) return false;
+  if (repliesFor(await redisPipeline([["GET", key]]), 1)?.[0] === wanted) return true;
   throw new UnknownReplyError("writing how an offer went");
 }
 
+/**
+ * Deletes an offer's record only while it is still exactly the orphan claim that was read (ARGV[1]): a record
+ * written since — naming the customer, a payment or an answer — is never taken off.
+ */
 const ORPHAN_RELEASE = `-- marktmorgen:upsell-orphan-release:v1
 if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
 return 0`;
@@ -858,17 +870,19 @@ async function settleOne(
     const id = typeof pi.id === "string" ? pi.id : record.pi;
     // The offer leaves the job's watch only once its write landed (Claude 2 lpgvy's MEDIUM on #5343): a settle that
     // lost the race to a write that left it pending (the job's "processing") keeps it watched, so the next look settles
-    // it; one that lost to a "paid" or "failed" leaves the unwatching to the settle that wrote it.
+    // it (UNREAD to the job, which never takes the status of a write that was lost for an offer with nothing left to
+    // settle); one that lost to a "paid" or "failed" leaves the unwatching to the settle that wrote it.
     if (pi.status === "succeeded") {
       // Another settle that wrote first also hands the purchase over: this one stops here.
-      if (!(await rewriteUpsell(session, slot, record, { ...record, pi: id, state: "paid" }))) return pi.status;
+      if (!(await rewriteUpsell(session, slot, record, { ...record, pi: id, state: "paid" }))) return UNREAD;
       await unwatchPending(store, session, slot);
       const target = await readListing(store, record.product);
       const email = typeof pi.receipt_email === "string" ? pi.receipt_email : "";
       // Under the id it was asked for by, so an answer that leaves its own out is still counted once.
       await afterPaid(store, session, slot, target, { ...pi, id }, email);
     } else if (pi.status === "requires_payment_method" || pi.status === "canceled") {
-      if (await rewriteUpsell(session, slot, record, { ...record, pi: id, state: "failed" })) await unwatchPending(store, session, slot);
+      if (!(await rewriteUpsell(session, slot, record, { ...record, pi: id, state: "failed" }))) return UNREAD;
+      await unwatchPending(store, session, slot);
     } else {
       // Still pending: told as checking while Stripe says processing, as not confirmed while it waits on the buyer.
       const waiting = pi.status === "processing" ? "processing" : pi.status === "requires_action" ? undefined : record.waiting;

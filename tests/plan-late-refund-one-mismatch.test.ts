@@ -24,7 +24,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
         id: r.id, object: "invoice", subscription, status: "paid", created: 200, amount_paid: r.paid, paid_out_of_band: false, currency: r.currency,
         charge: {
           id: `ch_${r.id.slice(3)}`, object: "charge", payment_intent: intentOf(r.id), invoice: null, amount: r.charged, amount_refunded: 0, disputed: false,
-          currency: r.chargeCurrency, balance_transaction: { amount: r.charged, currency: r.chargeCurrency }, refunds: { object: "list", data: [], has_more: false },
+          currency: r.chargeCurrency, balance_transaction: { amount: r.charged, currency: r.chargeCurrency, source: `ch_${r.id.slice(3)}` }, refunds: { object: "list", data: [], has_more: false },
         },
       })),
     });

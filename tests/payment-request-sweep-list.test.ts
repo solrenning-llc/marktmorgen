@@ -5,14 +5,16 @@
  * between the two had just put the store there: the removal took it off again, and nothing confirmed that request's
  * payment, or sent its receipt, unless the buyer came back to the page. Now the removal looks again, in one step.
  */
-import { SETTLE_IF_NONE_OPEN, openCount, settleStoreList, storesWithRequests } from "@/lib/payment-request-store";
+import { PAGE_OUTLIVES_MS, SETTLE_IF_NONE_OPEN, openCount, settleStoreList, storesWithRequests } from "@/lib/payment-request-store";
 import { done, is, part } from "./check";
 import { store as redis } from "./redis-stub";
 
 const [SID, OTHER] = ["a".repeat(32), "b".repeat(32)];
 const STORES = "nl:payreq:stores";
 const open = (sid: string) => `nl:payreq:o:${sid}`;
-const NOW = 1_000;
+const NOW = 1_800_000_000_000;
+/** Ended long enough ago that no page opened for it can still be paid. */
+const LONG_AGO = NOW - PAGE_OUTLIVES_MS;
 
 async function main(): Promise<void> {
   const real = redis.pipeline;
@@ -28,7 +30,7 @@ async function main(): Promise<void> {
         meanwhile = undefined;
         await now();
       }
-      if (commands.some((command) => command[0] === "ZCARD")) counted = true;
+      if (commands.some((command) => command[0] === "ZCOUNT")) counted = true;
       return real(commands);
     }) as typeof redis.pipeline;
     try {
@@ -44,7 +46,7 @@ async function main(): Promise<void> {
   };
 
   part("A request made after the count, before the removal");
-  await start(["expired", NOW - 1]);
+  await start(["expired", LONG_AGO]);
   let made = 0;
   await settle(async () => {
     made += 1;
@@ -53,8 +55,18 @@ async function main(): Promise<void> {
   is("it was made in between, and is open", [made, await openCount(SID, NOW)], [1, 1]);
   is("its store is still on the sweep's list", await listed(), [SID, OTHER]);
 
+  part("A request that ended with its payment page still open (#6027)");
+  for (const [when, until] of [["now", NOW], ["31 minutes ago", NOW - 31 * 60_000]] as const) {
+    await start(["ended", until]);
+    is(`ended ${when}: not open any more`, await openCount(SID, NOW), 0);
+    await settle();
+    is(`ended ${when}: the store stays, as the page can still be paid`, await listed(), [SID, OTHER]);
+  }
+  await start(["ended", NOW + 1]);
+  is("a request not ended yet is open", await openCount(SID, NOW), 1);
+
   part("Controls");
-  await start(["expired", NOW - 1]);
+  await start(["expired", LONG_AGO]);
   const last = (await settle()).at(-1);
   is("with no open request the store leaves, and no other does", await listed(), [OTHER]);
   is("by the one step that looks again", last, ["EVAL", SETTLE_IF_NONE_OPEN, 2, open(SID), STORES, SID]);

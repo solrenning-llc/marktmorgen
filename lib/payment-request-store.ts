@@ -67,6 +67,12 @@ const recordKey = (id: string) => `nl:payreq:r:${id}`;
 export const requestRecordKey = recordKey;
 const storeKey = (sid: string) => `nl:payreq:s:${sid}`;
 const openKey = (sid: string) => `nl:payreq:o:${sid}`;
+/**
+ * How long an ended request stays in that set: a page opened in its last moments can still be paid for 31 minutes
+ * (lib/payment-requests.ts, MIN_OPEN_SECONDS), and the five-minute job confirms it only while the store is on its list.
+ * It is never counted as open meanwhile.
+ */
+export const PAGE_OUTLIVES_MS = 60 * 60_000;
 const personSet = (sid: string, email: string) => `nl:payreq:p:${sid}:${personKey(sid, email)}`;
 const DUE = "nl:payreq:due";
 const STORES = "nl:payreq:stores";
@@ -177,12 +183,12 @@ export async function createRequest(store: Store, draft: RequestDraft, now = Dat
     // waits for the record and deletes it, and a creation held up past the lock writes nothing (writeRecord).
     held = await fencedLock.takeLock(writeKey(request.id), 10, 5_000);
     const counts = await redisPipeline([
-      ["ZREMRANGEBYSCORE", openKey(store.sid), "-inf", String(now)],
+      ["ZREMRANGEBYSCORE", openKey(store.sid), "-inf", String(now - PAGE_OUTLIVES_MS)],
       ["ZREMRANGEBYSCORE", storeKey(store.sid), "-inf", String(now - KEEP_DAYS * DAY)],
       ["ZADD", openKey(store.sid), String(request.expiresAt), request.id],
       ["ZADD", storeKey(store.sid), String(request.createdAt), request.id],
       ["SADD", person, request.id],
-      ["ZCARD", openKey(store.sid)],
+      ["ZCOUNT", openKey(store.sid), `(${now}`, "+inf"],
       ["ZCARD", storeKey(store.sid)],
       ["SCARD", person],
       ["EXPIRE", openKey(store.sid), keep],
@@ -390,7 +396,7 @@ export async function requestsOfPerson(store: Pick<Store, "sid">, email: string)
 /** How many of the store's requests are open now. */
 export async function openCount(sid: string, now = Date.now()): Promise<number> {
   if (!isRedisConfigured() || !sid) throw new Error("Payment request count unavailable");
-  const result = await redisPipeline([["ZREMRANGEBYSCORE", openKey(sid), "-inf", String(now)], ["ZCARD", openKey(sid)]]);
+  const result = await redisPipeline([["ZREMRANGEBYSCORE", openKey(sid), "-inf", String(now - PAGE_OUTLIVES_MS)], ["ZCOUNT", openKey(sid), `(${now}`, "+inf"]]);
   if (!Array.isArray(result) || result.length !== 2 || !result.every((n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0)) throw new Error("Payment request count could not be verified");
   return result[1] as number;
 }
@@ -573,7 +579,7 @@ export const SETTLE_IF_NONE_OPEN = `-- marktmorgen:payreq-settle-if-none:v1
 if redis.call("ZCARD", KEYS[1]) > 0 then return 0 end
 return redis.call("SREM", KEYS[2], ARGV[1])`;
 
-/** Leaves a store off that list once it has no open request. */
+/** Leaves a store off that list once it has no open request, nor one that ended with a page still open to be paid. */
 export async function settleStoreList(sid: string, now = Date.now()): Promise<void> {
   if ((await openCount(sid, now).catch(() => 1)) !== 0) return;
   await redisPipeline([["EVAL", SETTLE_IF_NONE_OPEN, 2, openKey(sid), STORES, sid]]).catch(() => undefined);

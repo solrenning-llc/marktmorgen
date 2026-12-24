@@ -142,6 +142,12 @@ async function main(): Promise<void> {
   is("the plan's open requests are all in use", await openCount(store.sid, now), limit);
   const over = await createRequest(store, (readDraft(draftBody({ email: "late@example.com" }), "usd", now) as { ok: true; draft: Parameters<typeof createRequest>[1] }).draft, now);
   is("one more is refused, with a sentence, and leaves nothing behind", [over.ok, over.ok ? "" : over.reason, await openCount(store.sid, now), (await listRequests(store, now))!.length], [false, "open", limit, limit]);
+  // Requests that ended a moment ago stay in the store's set while a page opened for them can still be paid (#6027).
+  const ended = await paidStore("requests-ended@example.com", "endedcoach");
+  await redis.pipeline(Array.from({ length: limit }, (_, i) => ["ZADD", `nl:payreq:o:${ended.sid}`, now, `ended${i}`]));
+  const next = await createRequest(ended, (readDraft(draftBody(), "usd", now) as { ok: true; draft: Parameters<typeof createRequest>[1] }).draft, now);
+  is("they take none of the plan's open requests", [next.ok, await openCount(ended.sid, now)], [true, 1]);
+  is("and making one takes none of them out", (await redis.pipeline([["ZCARD", `nl:payreq:o:${ended.sid}`]]))[0], limit + 1);
   // A person's own cap, on a larger plan where the store's is far away.
   const big = await paidStore("requests-big@example.com", "bigcoach", "pro");
   const one = (readDraft(draftBody({ email: "same@example.com" }), "usd", now) as { ok: true; draft: Parameters<typeof createRequest>[1] }).draft;

@@ -109,14 +109,14 @@ async function main(): Promise<void> {
   link = linkIn(sent.slice(from).map((m) => m.text).join("\n"));
   is("the support inbox got the takedown link", link !== "", true);
   is("the takedown link points at this site", link.startsWith(`${SITE_URL}/`), true);
-  // Whoever reads the token off that host acts with it, no session asked:
+  // The token alone acts on nothing: the page and its route also ask for the operator's own session (#4138, item 1).
   const token = link.split("/takedown/")[1] ?? "";
   const acted = await takedownRoute(new NextRequest(`${SITE_URL}/api/takedown`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ token, action: { type: "store", on: true } }),
   }));
-  console.log("takedown with the leaked token:", acted.status, await acted.text(), "suspended:", (await readStore(shop.handle))?.suspended ?? null);
+  is("the token with no session is refused as a link that is gone, and the store stays up", [acted.status, await acted.json(), Boolean((await readStore(shop.handle))?.suspended)], [404, { ok: false, error: "gone" }, false]);
   console.log("links seen:", sent.map((m) => linkIn(m.text)).filter(Boolean));
 
   done();

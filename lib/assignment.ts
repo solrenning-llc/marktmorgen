@@ -550,7 +550,7 @@ export async function handIn(input: {
   }
   if (wrote !== 1) throw new UnknownReplyError("whether a hand-in was written");
   if (grown < 0) await giveData(input.data, [{ slot: TASKS_SLOT(courseId), bytes: -grown }]);
-  // Their print was just read absent, in the step that wrote the work: only a deletion that began since is asked for.
+  // Their print was just read absent, or of a deletion that is over, in the step that wrote the work: only a deletion that began since is asked for.
   if (!task.review) await finish(courseId, lessonId, who, input.email, input.data, { listId: input.erasure.listId, emails: [input.erasure.email], ranSeconds: 0 });
   const replaced = before?.file && before.file.path !== input.file?.path ? before.file : null;
   let freedBytes = 0;

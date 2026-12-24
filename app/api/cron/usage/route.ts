@@ -320,10 +320,12 @@ async function visitsRun(started: number): Promise<VisitsRun> {
 
 export async function GET(request: NextRequest) {
   // A scheduled job: every store write inside it waits the job's wait, not a person's (lib/store-lock-wait.ts, #5010 row 182).
-  return withCutoff(Date.now() + CUTOFF_MS, () => runStoreJob(() => runJob(request)));
+  return runStoreJob(() => runJob(request));
 }
 
-async function runJob(request: NextRequest) {
+const runJob = (request: NextRequest) => withCutoff(Date.now() + CUTOFF_MS, () => oneRun(request));
+
+async function oneRun(request: NextRequest) {
   if (!(await cronAllowed(request))) {
     return new Response("Unauthorized", { status: 401, headers: { "Cache-Control": "no-store" } });
   }

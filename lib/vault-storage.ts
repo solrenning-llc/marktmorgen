@@ -1,4 +1,4 @@
-import { reserveStorage, bindStorage, releaseStorage, retireStorage } from "@/lib/storage-reservations";
+import { reserveStorage, bindStorage, releaseStorage, retireStorage, storageHeldBy } from "@/lib/storage-reservations";
 import { storageUsedToday, type StorageUse } from "@/lib/storage-quota";
 import { openVaultUpload, closeVaultUpload, abortVaultUpload, eraseVaultUpload, vaultReservationId, vaultUploadThere, retireVaultSession, retireExpiredVaultSession, forgetVaultUploadRecord, headVault, type ClosedUpload } from "@/lib/vault";
 import { readVaultPath, UPLOAD_SECONDS } from "@/lib/vault-rules";
@@ -64,7 +64,7 @@ async function deadUpload(pathname: string): Promise<boolean> {
 }
 /**
  * Closes an upload, and gives back what it reserved. `over` on a refusal: the upload is confirmed to be gone with nothing
- * kept (deadUpload), so nothing can close it or give it up any more, and what its opener holds for it can be let go
+ * kept (deadUpload) and what it reserved given back, so nothing is left to close or give up, and what its opener holds for it can be let go
  * (lib/submission-store.ts closeSubmissionDoor, #5988).
  */
 export async function closeReservedVault(pathname: string, etags: string[]): Promise<ClosedUpload & { over?: true }> {
@@ -79,9 +79,24 @@ export async function closeReservedVault(pathname: string, etags: string[]): Pro
   // read back as gone and the object as absent. A refusal with the record still there (a wrong part count, a
   // provider's refusal) keeps the upload open and its bytes held, and an answer that cannot be read gives nothing back.
   // Asked too when the record was gone before this close: an earlier one deleted both and could not confirm it.
-  if (result.reason !== "invalid" || !(await deadUpload(pathname))) return result;
-  await release(pathname, id);
+  if (result.reason !== "invalid" || !(await deadUpload(pathname)) || !(await giveBackDead(pathname, id))) return result;
   return { ...result, over: true };
+}
+/**
+ * Gives back what an upload that is over reserved: by its id, or, with its record already gone (an earlier close that
+ * could not confirm it), by what the store's list still holds for its file. True only once it is off that list.
+ */
+async function giveBackDead(pathname: string, id: string | undefined): Promise<boolean> {
+  const folder = readVaultPath(pathname)?.folder;
+  if (!folder) return true;
+  try {
+    const held = id ?? (await storageHeldBy(folder, pathname))?.id;
+    if (held) await releaseStorage(folder, held);
+    return true;
+  } catch (error) {
+    console.error("storage reservation retained", error);
+    return false;
+  }
 }
 /**
  * Gives an upload up, and gives back what it reserved. With `owed`, for a person's erasure (eraseVaultUpload), that is

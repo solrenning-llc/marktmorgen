@@ -29,6 +29,8 @@ Object.assign(process.env, { R2_ACCOUNT_ID: "0123456789abcdef0123456789abcdef", 
 /** The files R2 has, by path, with their bytes, and how many bytes it finds in the next one finished. */
 const stored = new Map<string, number>();
 let arrives = BYTES;
+/** What R2 says that a file is. */
+let sends = TYPE;
 /** Whether R2 says what a file is after it deleted it: false, it does not answer. */
 let answers = true;
 let sessions = 0;
@@ -45,7 +47,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     return new Response("<CompleteMultipartUploadResult/>");
   }
   if (init?.method === "HEAD") {
-    if (stored.has(path)) return new Response(null, { headers: { "content-length": String(stored.get(path)), "content-type": TYPE } });
+    if (stored.has(path)) return new Response(null, { headers: { "content-length": String(stored.get(path)), "content-type": sends } });
     return new Response(null, { status: answers ? 404 : 503 });
   }
   if (init?.method === "DELETE") {
@@ -88,6 +90,9 @@ async function main(): Promise<void> {
     keys("nl:sub:who:").reduce((sum, name) => sum + Number(redis.run(["ZCARD", name])), 0),
     keys("nl:sub:door:").length,
   ];
+  /** The lines of the daily sweep, and what the store's list of uploads under way still reserves. */
+  const lines = () => Number(redis.run(["ZCARD", "nl:sub:due"]));
+  const reserved = () => (JSON.parse(String(redis.run(["GET", `nl:storage:pending:${folder}`]) ?? "[]")) as { pathname?: string }[]).length;
   const room = () => Number(redis.run(["HGET", String(dataKey(SHOP)), "#"]) ?? 0);
 
   part("A file of another size than declared: its place, entry and room come back with the refusal");
@@ -101,6 +106,7 @@ async function main(): Promise<void> {
   is("(control) and the file is deleted", [deleted, stored.size], [1, 0]);
   is("nothing of it is held any more", await holds(), [0, 0, 0]);
   is("nor any room", room() < held, true);
+  is("nor a line for the daily sweep to delete a file that is not there", lines(), 0);
   is("so the buyer may open as many as before", [await open(), await open(), await open()].every((path) => path.startsWith("vault/")), true);
   is("(control) and no more than that", [MAX_WAITING_PER_BUYER, await open()], [3, "busy"]);
   is("closed or given up once more, it is not known, and takes nothing from the others", [await close(wrong), await giveUp(wrong), await holds()], [{ ok: false, reason: "unknown" }, "unknown", [3, 3, 3]]);
@@ -118,6 +124,46 @@ async function main(): Promise<void> {
   is("given up, its place comes back", [await giveUp(paths[1]), await holds()], ["done", [1, 1, 1]]);
   arrives = BYTES;
   is("a file of the size declared is kept, with its place", [(await close(paths[2])).ok, stored.size, (await holds()).slice(0, 2)], [true, 1, [1, 1]]);
+  is("(control) with its line for the end of its keeping time; the one given up after a refused close has its own", lines(), 2);
+
+  part("What it reserved in the store does not go back: the upload is not over, and closing again finishes it");
+  const pipeline = redis.pipeline.bind(redis);
+  type Command = (string | number)[];
+  /** Runs `work` with every request that `hit` finds in lost, before it runs or after. */
+  const losing = async <T,>(hit: (c: Command) => boolean, landed: boolean, work: () => Promise<T>): Promise<T> => {
+    redis.pipeline = (async (commands: Command[]) => {
+      if (!commands.some(hit)) return pipeline(commands);
+      if (landed) await pipeline(commands);
+      throw new Error("the database did not answer (synthetic)");
+    }) as typeof redis.pipeline;
+    try {
+      return await work();
+    } finally {
+      redis.pipeline = pipeline;
+    }
+  };
+  arrives = BYTES + 1;
+  const before = await holds();
+  const listed = (c: Command) => c.some((x) => String(x) === `nl:storage:pending:${folder}`);
+  const stuck = await open();
+  is("(control) one more is under way", [reserved(), (await holds())[0]], [1, Number(before[0]) + 1]);
+  is("the list does not answer: refused, and its place is kept", [await losing(listed, false, () => close(stuck)), (await holds())[2], reserved()], [{ ok: false, reason: "invalid" }, 1, 1]);
+  is("closed again: refused the same, with nothing of it held", [await close(stuck), await holds(), reserved(), lines()], [{ ok: false, reason: "invalid" }, before, 0, 2]);
+
+  part("A file of another type than declared: the same");
+  arrives = BYTES;
+  sends = "image/png";
+  is("refused, with nothing of it held", [await close(await open()), await holds(), reserved(), lines()], [{ ok: false, reason: "invalid" }, before, 0, 2]);
+  sends = TYPE;
+  arrives = BYTES + 1;
+
+  part("The place does not go back: the door comes back, and closing again finishes it");
+  const live = (c: Command) => c[0] === "ZREM" && String(c[1]).startsWith("nl:sub:live:");
+  const lost = await open();
+  is("lost before it ran", [await losing(live, false, () => close(lost)), (await holds())[2]], [{ ok: false, reason: "invalid" }, 1]);
+  is("closed again", [await close(lost), await holds(), reserved()], [{ ok: false, reason: "invalid" }, before, 0]);
+  const late = await open();
+  is("lost after it ran: no door comes back for a place that is gone", [await losing(live, true, () => close(late)), await holds()], [{ ok: false, reason: "invalid" }, before]);
   done();
 }
 

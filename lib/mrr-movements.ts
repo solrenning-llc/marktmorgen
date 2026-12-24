@@ -73,6 +73,7 @@ type Line = {
 };
 export type Invoice = {
   status?: unknown;
+  billing_reason?: unknown;
   created?: unknown;
   subscription?: unknown;
   customer?: unknown;
@@ -136,16 +137,22 @@ const INVOICE_STATUSES = new Set(["draft", "open", "paid", "uncollectible", "voi
 /**
  * What each membership was charged at, and from when, from its invoices.
  * Either shape Stripe has given a line: the older one with the price on it,
- * and the newer one with the subscription under `parent`. Paid invoices only.
+ * and the newer one with the subscription under `parent`. Paid invoices only, but
+ * for the months before a membership's first paid one: those keep the price
+ * of the earliest period billed and not paid, when there is one, so a pause
+ * at the start of what is read is not drawn at a price set after it.
  */
 export function pricesFrom(invoices: Invoice[], subs: Map<string, Sub>): Map<string, Entry[]> {
   const out = new Map<string, Entry[]>();
+  const unpaid = new Map<string, Entry>();
   for (const invoice of invoices) {
     if (!invoice || typeof invoice !== "object") throw new UnreadInvoiceError("an invoice");
     // Only a paid invoice proves what a member was charged: a draft, a void one or one never paid changes no month
     // (#4695). A status Stripe does not document is unknown, never taken for unpaid.
     if (typeof invoice.status !== "string" || !INVOICE_STATUSES.has(invoice.status)) throw new UnreadInvoiceError("an invoice's status");
-    if (invoice.status !== "paid") continue;
+    const paid = invoice.status === "paid";
+    // A period's own bill says the price the membership was at. One for a change (or by hand) says only what was asked.
+    if (!paid && (invoice.billing_reason !== "subscription_cycle" || invoice.lines?.has_more === true)) continue;
     const fromInvoice = ref(invoice.subscription, "an invoice's subscription") || ref(obj(obj(invoice.parent, "an invoice's parent")?.subscription_details, "an invoice's subscription details")?.subscription, "an invoice's subscription");
     const lines = invoice.lines === undefined || invoice.lines === null ? [] : invoice.lines.data;
     if (!Array.isArray(lines)) throw new UnreadInvoiceError("an invoice's lines");
@@ -193,10 +200,15 @@ export function pricesFrom(invoices: Invoice[], subs: Map<string, Sub>): Map<str
       const value = unit ? perMonth(unit * quantity, interval, count) : perMonth(amount, sub.interval, sub.count);
       const at = num(obj(line.period, "an invoice line's period")?.start, "an invoice line's period") || num(invoice.created, "an invoice's date");
       if (!at) throw new UnreadInvoiceError("an invoice line with no time");
-      out.set(id, [...(out.get(id) ?? []), { at, value }]);
+      if (paid) out.set(id, [...(out.get(id) ?? []), { at, value }]);
+      else if (at < (unpaid.get(id)?.at ?? Infinity)) unpaid.set(id, { at, value });
     }
   }
   for (const entries of out.values()) entries.sort((a, b) => a.at - b.at);
+  for (const [id, first] of unpaid) {
+    const entries = out.get(id) ?? [];
+    if (!entries.length || first.at < entries[0].at) out.set(id, [first, ...entries]);
+  }
   return out;
 }
 

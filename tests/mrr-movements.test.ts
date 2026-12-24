@@ -74,6 +74,22 @@ for (const status of ["draft", "open", "uncollectible", "void"]) {
 const paidSixty = movementsFrom(subs, pricesFrom([...invoices, { status: "paid", created: at(2026, 7, 20), lines: { data: [old(at(2026, 7, 20), 6000)] } }], new Map(subs.map((s) => [s.id, s]))), "usd", NOW);
 is("paid: July shows it", paidSixty.months.find((m) => m.month === "2026-07")?.expansion, 4000);
 
+part("Months before the first paid invoice keep the price they were billed at");
+{
+  const both = new Map(subs.map((s) => [s.id, s]));
+  const bill = (status: string, m: number, unit: number, billing_reason = "subscription_cycle"): Invoice => ({ status, billing_reason, created: at(2026, m, 5), lines: { data: [old(at(2026, m, 5), unit)] } });
+  const row = (list: Invoice[], month: string) => movementsFrom(subs, pricesFrom(list, both), "usd", NOW).months.find((m) => m.month === month);
+  const moved = (list: Invoice[]) => ["2026-06", "2026-09"].map((m) => [row(list, m)?.new, row(list, m)?.expansion]);
+  // Ana joins in June at $20, is paused with her invoices void, and comes back in September at $40.
+  const paused = [bill("void", 6, 2000), bill("void", 7, 2000), bill("void", 8, 2500), bill("paid", 9, 4000)];
+  is("the pause at $20, then the move to $40, whichever way they are listed", [moved(paused), moved([...paused].reverse())], [[[2000, 0], [0, 2000]], [[2000, 0], [0, 2000]]]);
+  is("only the earliest of them, and only up to the paid one", pricesFrom(paused, both).get("sub_ana")?.map((e) => e.value), [2000, 4000]);
+  is("nobody paid any: the first bill's price", pricesFrom(paused.slice(0, 3), both).get("sub_ana")?.map((e) => e.value), [2000]);
+  is("a change nobody paid is not that price", pricesFrom([bill("void", 6, 6000, "subscription_update"), bill("paid", 9, 4000)], both).get("sub_ana")?.map((e) => e.value), [4000]);
+  is("nor is a bill cut short", pricesFrom([{ ...bill("void", 6, 6000), lines: { data: [old(at(2026, 6, 5), 6000)], has_more: true } }, bill("paid", 9, 4000)], both).get("sub_ana")?.map((e) => e.value), [4000]);
+  is("one after the first paid one changes nothing", pricesFrom([bill("paid", 6, 2000), bill("void", 7, 6000)], both).get("sub_ana")?.map((e) => e.value), [2000]);
+}
+
 part("Month by month");
 const moves = movementsFrom(subs, prices, "usd", NOW);
 const row = (month: string) => moves.months.find((m) => m.month === month)!;

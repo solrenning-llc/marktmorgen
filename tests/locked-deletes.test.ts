@@ -508,6 +508,7 @@ async function main(): Promise<void> {
     "stream/captions": ["act:products:remove"],
     "team": ["need:team"],
     "resend": ["act:orders:resend"],
+    "vault": ["not:an upload still under way canceled, which never deletes a finished file"],
     "waitlist": ["need:send"],
     "webhooks": ["need:settings"],
   };
@@ -654,6 +655,7 @@ async function main(): Promise<void> {
     "stores": { delete: "need:delete", select: "open:a person choosing which of their own stores the studio shows" },
     "stream/captions": { add: "open:adds", auto: "need:billing", quote: "open:reads", remove: "act:products" },
     "team": { invite: "need:team", leave: "open:a member leaving a team they were invited to, which deletes nothing of the store", remove: "need:team", revoke: "need:team", role: "need:team", "two-step": "need:team" },
+    "vault": { abort: "open:an upload still under way canceled; a finished file is never deleted by it", done: "open:adds", open: "lockedFor", sign: "open:adds" },
     "waitlist": { launch: "need:send", soon: "open:takes the mark off and emails nobody on the waitlist; paid pre-orders get the fixed delivery email" },
     "webhooks": "need:settings",
     "course/task": "not:a student replacing or taking back their own handed-in work",

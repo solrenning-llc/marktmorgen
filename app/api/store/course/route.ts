@@ -41,6 +41,7 @@ import { EMAIL_PATTERN } from "@/lib/auth";
 import { dropQuiz, readQuiz, readQuizFor, resetTries, saveQuiz, setupOf } from "@/lib/quiz";
 import { CERT_ID_PATTERN, courseIndexes, withdrawCertificate } from "@/lib/certificate";
 import { hasProduct, productIds, readListing } from "@/lib/catalog";
+import { attachable, forgetLooseUpload } from "@/lib/loose-uploads";
 import { leavesNothingToHandOver } from "@/lib/product-option";
 import { communityOf, courseChanged, unindexCourse } from "@/lib/community-index";
 import { LockBusyError, withLock } from "@/lib/redis-lock";
@@ -498,6 +499,8 @@ export async function POST(request: NextRequest) {
           file = { pathname, name: record.name, bytes: record.bytes, contentType: record.type, addedAt: new Date().toISOString() };
         } else {
           if (!ownsPath(pathname, folder, lessonId)) return Response.json({ ok: false, error: "invalid" }, { status: 400 });
+          // Waiting for two days, it is about to be deleted by the daily job (lib/loose-uploads.ts).
+          if (!(await attachable(pathname))) return Response.json({ ok: false, error: "upload_old" }, { status: 409 });
           const found = await head(pathname);
           file = {
             pathname,
@@ -569,6 +572,7 @@ export async function POST(request: NextRequest) {
       }
       await save(result.course);
       const lessons = lessonCount(result.course);
+      if (edit.op === "media") await forgetLooseUpload(edit.file.pathname);
       if (lessons !== courseInfo.lessons) await setCourseLessons(ref, id, lessons);
       if (edit.op === "lesson-remove") {
         await dropBody(course.id, edit.lessonId, store);

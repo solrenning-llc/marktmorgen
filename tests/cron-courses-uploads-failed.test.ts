@@ -15,7 +15,7 @@ Object.assign(process.env, { RESEND_API_KEY: "re_test_cron_courses_uploads_faile
 delete process.env.CRON_SECRET;
 globalThis.fetch = (async () => new Response("{}", { status: 404 })) as typeof fetch;
 
-type Answer = { ok: boolean; unusedUploads?: number | null; uploadsFailed?: boolean; unusedPictures?: number | null };
+type Answer = { ok: boolean; unusedUploads?: number | null; uploadsFailed?: boolean; unusedPictures?: number | null; looseUploads?: number | null; looseUploadsFailed?: boolean };
 const run = async () => (await (await coursesCron(new NextRequest("https://local.example/api/cron/courses"))).json()) as Answer;
 
 async function main() {
@@ -34,6 +34,18 @@ async function main() {
   redis.pipeline = realPipeline;
   is("never \"0 swept\": unusedUploads is null", failed.unusedUploads, null);
   is("and the failure is said", failed.uploadsFailed, true);
+
+  part("#3936: files uploaded and never put on anything are swept in the same run, their list too");
+  redis.clear();
+  const none = await run();
+  is("0 swept, no failure said", [none.looseUploads, none.looseUploadsFailed ?? false], [0, false]);
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands.some((c) => c[0] === "ZRANGEBYSCORE" && c[1] === "nl:vault:loose")) throw new Error("synthetic: Redis request timed out");
+    return realPipeline(commands);
+  }) as typeof redis.pipeline;
+  const unread = await run();
+  redis.pipeline = realPipeline;
+  is("a list that cannot be read is said, and the rest of the run goes on", [unread.ok, unread.looseUploads, unread.looseUploadsFailed, unread.unusedUploads], [true, null, true, 0]);
   done();
 }
 main();

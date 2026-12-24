@@ -11,6 +11,7 @@ import { audioPlayedBy } from "@/lib/podcast";
 import { takesLastDelivery } from "@/lib/product-option";
 import { refusedJson } from "@/lib/studio-route";
 import { lockedFor } from "@/lib/two-step";
+import { attachable, forgetLooseUpload } from "@/lib/loose-uploads";
 import { forgetFreshUpload, retireFreshUpload } from "@/lib/vault";
 
 /**
@@ -87,6 +88,8 @@ export async function POST(request: NextRequest) {
         if (!audio) return Response.json({ ok: false, error: "server_error" }, { status: 500 });
         if (audio.has(pathname)) return Response.json({ ok: false, error: "in_use" }, { status: 400 });
       }
+      // Waiting for two days, it is about to be deleted by the daily job (lib/loose-uploads.ts).
+      if (!(await attachable(pathname))) return Response.json({ ok: false, error: "upload_old" }, { status: 409 });
 
       const found = await head(pathname);
       file = {
@@ -108,6 +111,7 @@ export async function POST(request: NextRequest) {
         { status: result.reason === "unknown" ? 404 : 400 },
       );
     }
+    if (file) await forgetLooseUpload(file.pathname);
 
     // Best effort, and deliberately after the write. A file left behind costs
     // a fraction of a cent; a product pointing at nothing costs a sale.

@@ -21,6 +21,7 @@ export const STUDIO_MESSAGES: Record<string, string> = {
   storage_setup: PLANS_ON_SALE
     ? `A store without a plan holds up to ${SETUP_GB} GB, and this file does not fit in what is left. Start your plan to add more; trial storage is capped by the plan you choose.`
     : `A store holds up to ${SETUP_GB} GB until its plan starts, and this file does not fit in what is left. Plans are not on sale yet; until they are, delete a file you do not need to make room.`,
+  upload_old: "This file was uploaded too long ago and never added, so it can no longer be used. Choose the file again.",
   upload_refresh: "Reload this page, then choose your file again.",
   // Fair prices limited to more products than they can be (lib/fair-price.ts, MAX_FAIR_PRODUCTS): nothing was saved.
   fair_products: `Fair prices can be limited to ${MAX_FAIR_PRODUCTS} products at most. Nothing was saved. Pick fewer, or choose every product.`,

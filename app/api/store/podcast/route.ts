@@ -5,6 +5,7 @@ import { setPodcastEpisodes, setProductPodcast, storeFolder, storeForEmail } fro
 import { guardStoreWrite, text } from "@/lib/store-request";
 import { ownsPath } from "@/lib/product-file";
 import { readListing } from "@/lib/catalog";
+import { attachable, forgetLooseUpload } from "@/lib/loose-uploads";
 import { leavesNothingToHandOver } from "@/lib/product-option";
 import { LockBusyError, withLock } from "@/lib/redis-lock";
 import { UnknownReplyError } from "@/lib/redis-reply";
@@ -63,6 +64,8 @@ export async function POST(request: NextRequest) {
         // The product's own file and its other episodes share this folder: none of them is a new episode's audio,
         // so removing this episode later can never delete them.
         if (product.file?.pathname === pathname || podcast.episodes.some((episode) => episode.pathname === pathname)) return fail("in_use");
+        // Waiting for two days, it is about to be deleted by the daily job (lib/loose-uploads.ts).
+        if (!(await attachable(pathname))) return fail("upload_old", 409);
         const found = await head(pathname);
         edit = { op: "add", pathname, bytes: found.size, contentType: found.contentType, title: body.title, notes: body.notes, at: Math.floor(Date.now() / 1000) };
       } else if (action === "edit") {
@@ -89,6 +92,7 @@ export async function POST(request: NextRequest) {
         return Response.json({ ok: false, error: "last_delivery", product: product.title }, { status: 409 });
       }
       await savePodcast(result.podcast);
+      if (edit.op === "add") await forgetLooseUpload(edit.pathname);
       await setPodcastEpisodes(ref, id, result.podcast.episodes.length);
       // Audio the product's file or another episode still uses (written before the check above) is kept.
       const gone = result.removed;

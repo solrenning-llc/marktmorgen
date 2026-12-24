@@ -2,6 +2,7 @@ import { serviceRefusedJson, withinServiceWhy } from "@/lib/metered-limits";
 import { reserveStoreUpload, reserveUploadControl, uploadBudgetCouldOpen } from "@/lib/upload-budget";
 import { openReservedVault, closeReservedVault, abortReservedVault } from "@/lib/vault-storage";
 import { storeLiveFence } from "@/lib/store-live-cache";
+import { forgetLooseUpload, noteLooseUpload } from "@/lib/loose-uploads";
 import type { NextRequest } from "next/server";
 import { deliveredFile, readDelivery, readKind } from "@/lib/catalog";
 import { ITEM_ID_PATTERN, findLesson, readCourses } from "@/lib/course";
@@ -103,6 +104,8 @@ export async function POST(request: NextRequest) {
       const opened = await openReservedVault({ folder, ownerId, name: safeFileName(text(body.name, 200)), bytes, type, multipart: true, fence }, storageBrakeFor(standing, store.tier), undefined, admit);
       if (!opened.ok && opened.reason === "budget") return fail("upload_budget_unavailable", 503);
       if (!opened.ok) return fail(opened.reason === "off" ? "off" : opened.reason === "invalid" ? "invalid" : "files_unavailable", opened.reason === "off" ? 404 : opened.reason === "invalid" ? 400 : 503);
+      // Listed before the browser is given the path: a file nothing is ever made of is deleted by the daily job (#3936).
+      await noteLooseUpload(opened.upload.pathname);
       return Response.json({ ok: true, upload: opened.upload }, { headers: { "Cache-Control": "no-store" } });
     }
 
@@ -141,6 +144,7 @@ export async function POST(request: NextRequest) {
       if (aborted === "tries") return fail("upload_tries", 409);
       if (aborted === "busy") return fail("upload_busy", 409);
       if (aborted !== true) return fail("files_unavailable", 503);
+      await forgetLooseUpload(pathname);
       return Response.json({ ok: true });
     }
 

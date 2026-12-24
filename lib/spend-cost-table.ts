@@ -170,6 +170,14 @@ export const UPLOAD_REQUESTS_PER_OPEN = 1 + VAULT_CONTROL_CALLS_PER_UPLOAD;
  * since what the open sends besides them was never counted (#4019), never zero.
  */
 export const UPLOAD_OPEN_FENCE_EXTRA_COMMANDS = 12;
+/**
+ * Database commands an upload start adds since its path is listed until its file is on something (lib/loose-uploads.ts,
+ * issue #3936): the listing, the read before an attach and the taking off after it, or, at its worst path, the daily
+ * job's whole settling of a file that never was (the store and its products or courses read exactly, one session left
+ * open canceled, the path taken off). Held by tests/loose-uploads.test.ts. The one file measurement that cancel may
+ * make is inside UPLOAD_OPEN_CLASS_B_OPS (the cancellation after a completion no longer measures); its deletions are free.
+ */
+export const UPLOAD_LOOSE_COMMANDS = 30;
 
 /** The most a month of upload starts and signed pieces can cost, in whole micro-USD. */
 export function uploadOperationsMicroUsd(opens: number, controlRequests: number, piecesPerControl: number): number | null {
@@ -178,7 +186,7 @@ export function uploadOperationsMicroUsd(opens: number, controlRequests: number,
   const classA = BigInt(opens) * BigInt(UPLOAD_OPEN_CLASS_A_OPS) + BigInt(controlRequests) * BigInt(piecesPerControl);
   const classB = BigInt(opens) * BigInt(UPLOAD_OPEN_CLASS_B_OPS);
   const requests = BigInt(opens) * BigInt(UPLOAD_REQUESTS_PER_OPEN) + BigInt(controlRequests);
-  const fenced = BigInt(opens) * BigInt(UPLOAD_OPEN_FENCE_EXTRA_COMMANDS);
+  const fenced = BigInt(opens) * BigInt(UPLOAD_OPEN_FENCE_EXTRA_COMMANDS + UPLOAD_LOOSE_COMMANDS);
   const blobAdvanced = BigInt(opens) * BigInt(UPLOAD_OPEN_BLOB_ADVANCED_OPS);
   const streamReads = BigInt(opens) * BigInt(UPLOAD_OPEN_STREAM_API_READS);
   const total = ceilDiv(classA * BigInt(R2_CLASS_A_MICRO_USD_PER_MILLION), million) + ceilDiv(classB * BigInt(R2_CLASS_B_MICRO_USD_PER_MILLION), million)

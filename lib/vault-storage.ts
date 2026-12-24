@@ -2,6 +2,13 @@ import { reserveStorage, bindStorage, releaseStorage, retireStorage } from "@/li
 import { storageUsedToday, type StorageUse } from "@/lib/storage-quota";
 import { openVaultUpload, closeVaultUpload, abortVaultUpload, eraseVaultUpload, vaultReservationId, retireVaultSession, retireExpiredVaultSession, forgetVaultUploadRecord, headVault } from "@/lib/vault";
 import { readVaultPath, UPLOAD_SECONDS } from "@/lib/vault-rules";
+import type { StoreLiveFence } from "@/lib/live-fence";
+
+/** Cancels, at the file store, at most one upload of this folder left open past its day, and gives back what it reserved. */
+export function retireOneSession(folder: string, fence?: StoreLiveFence): Promise<boolean> {
+  return retireStorage(folder, Date.now() - UPLOAD_SECONDS * 1000,
+    async row => !!row.pathname && !!row.uploadId && retireExpiredVaultSession(row.pathname, row.uploadId), fence);
+}
 
 /**
  * Opens one upload against the folder's storage. With the store's fence (input.fence, lib/live-fence.ts), every write
@@ -21,8 +28,7 @@ export async function openReservedVault(input: Parameters<typeof openVaultUpload
   measure ??= () => storageUsedToday(input.folder, limit);
   const fence = input.fence;
   // Opportunistic cleanup is bounded to one session per admission attempt.
-  await retireStorage(input.folder, Date.now() - UPLOAD_SECONDS * 1000,
-    async row => !!row.pathname && !!row.uploadId && retireExpiredVaultSession(row.pathname, row.uploadId), fence);
+  await retireOneSession(input.folder, fence);
   const entry = await reserveStorage(input.folder, input.bytes, limit, async () => {
     const held = await measure();
     if (held.available !== true) throw new Error("storage_unknown");

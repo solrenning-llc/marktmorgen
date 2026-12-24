@@ -39,6 +39,8 @@ export const withinStore=async()=>state.rateAllowed;
 export const fromAnotherSite=()=>false;
 export const limited=async(request:Request)=>request;
 export const rememberFolderOwner=async()=>{};
+export const noteLooseUpload=async()=>{};
+export const forgetLooseUpload=async()=>{};
 export const isVaultConfigured=()=>state.vaultConfigured;
 export const isStreamConfigured=()=>true;
 /** As lib/vault-storage.ts: cleanup and the storage measurement (provider listings) run first, recorded here as one

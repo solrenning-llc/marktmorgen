@@ -10,6 +10,7 @@ import { SITE_URL } from "@/lib/site-url";
 import { sweepTaskUploads } from "@/lib/assignment";
 import { deleteFile } from "@/lib/file-store";
 import { sweepCommunityUploads } from "@/lib/community-files";
+import { sweepLooseUploads } from "@/lib/loose-uploads";
 import { noticeHeldStores } from "@/lib/community-held-notice";
 import { settleSubmissionSlots, sweepSubmissions } from "@/lib/submission-store";
 import { runStoreJob } from "@/lib/store-lock-wait";
@@ -19,7 +20,8 @@ import { runStoreJob } from "@/lib/store-lock-wait";
  * course opens for them. Once per student and module, one run at a time.
  * And deletes files students uploaded for an assignment and never handed
  * in (lib/assignment.ts), and community pictures never put in a post
- * (lib/community-files.ts), a day on. And deletes the files buyers sent for
+ * (lib/community-files.ts), a day on, and the files a creator uploaded and never put on a product, a lesson or an
+ * episode (lib/loose-uploads.ts), two days on. And deletes the files buyers sent for
  * review whose keeping time ended, and their records (lib/submission-store.ts), and sets back the room a buyer's
  * upload opened and left still held, once its day is over (settleSubmissionSlots). And tells each creator
  * whose community has posts or comments waiting for approval, once a day
@@ -59,6 +61,10 @@ async function runJob(request: NextRequest) {
       console.error("could not sweep unused community pictures", error);
       return null;
     });
+    const loose = await sweepLooseUploads().catch((error: unknown) => {
+      console.error("could not sweep uploads never put on anything", error);
+      return null;
+    });
     // Not swept (the list could not be read exactly): said, never "0 deleted"; the next run sweeps.
     const submissions = await sweepSubmissions(Math.floor(Date.now() / 1000)).catch((error: unknown) => {
       console.error("could not sweep submissions past their keeping time", error);
@@ -84,6 +90,8 @@ async function runJob(request: NextRequest) {
         ...(stale === null ? { uploadsFailed: true } : {}),
         unusedPictures: pictures,
         ...(pictures === null ? { picturesFailed: true } : {}),
+        looseUploads: loose,
+        ...(loose === null ? { looseUploadsFailed: true } : {}),
         expiredSubmissions: submissions,
         ...(submissions === null ? { submissionsFailed: true } : {}),
         submissionSlots: slots,

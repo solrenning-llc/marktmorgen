@@ -37,6 +37,7 @@ const KNOWN: Record<string, { reads: number; why: string }> = {
   "lib/store-copy.ts": { reads: 1, why: "a store copy copies every product" },
   "lib/calls.ts": { reads: 1, why: "the weekly sessions read every call product" },
   "lib/demo-seed.ts": { reads: 4, why: "the demo store finds its seeded products by title; a demo store holds a handful" },
+  "lib/loose-uploads.ts": { reads: 1, why: "an uploaded lesson file is deleted by the daily job only once no course of the store names it" },
   "app/api/store/product/route.ts": { reads: 1, why: "saving a product finds which products the change silences" },
   "app/api/store/file/route.ts": { reads: 1, why: "a file's access checks every course" },
   "app/api/store/vault/route.ts": { reads: 1, why: "the vault's access checks every course" },

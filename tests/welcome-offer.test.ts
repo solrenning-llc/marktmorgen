@@ -21,6 +21,7 @@ import { readListing } from "@/lib/catalog";
 import { discountKindOf, entryOf } from "@/lib/discount-impact";
 import { addProduct, claimHandle, ensureStatsId, setProductLink, setStripeAccount, setSubscription, setWelcomeOffer, storeForEmail } from "@/lib/store";
 import { allowanceUsed } from "@/lib/store-allowance";
+import { erasePerson } from "@/lib/person-erasure";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
@@ -264,6 +265,45 @@ async function main(): Promise<void> {
   is("after the erasure answered, no reminder holding their address waits in the queue", (await waitingFor("race@example.com")).length, 0);
   await sendWelcomeReminders(Date.now() + 10_000, raceAt + 301);
   is("and nothing is sent to them after", to("race@example.com"), 0);
+
+  // The erasure is halfway when the try fails: it has looked for the reminder at its hour and found nothing, as the try
+  // had taken it, and has not deleted the mark yet. The put-back must not count on that mark.
+  const halfAt = await scheduled("half@example.com");
+  const whole = redis.pipeline.bind(redis);
+  let looked!: () => void;
+  const hasLooked = new Promise<void>((resolve) => { looked = resolve; });
+  let goOn!: () => void;
+  const mayGoOn = new Promise<void>((resolve) => { goOn = resolve; });
+  let erasing: ReturnType<typeof erasePerson> | null = null;
+  await claimDown(
+    () => sendWelcomeReminders(Date.now() + 10_000, halfAt + 1),
+    async () => {
+      const failing = redis.pipeline;
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        const reply = await whole(commands);
+        if (commands[0]?.[0] === "ZRANGEBYSCORE" && commands[0]?.[1] === "nl:wo:due") { looked(); await mayGoOn; }
+        return reply;
+      }) as typeof redis.pipeline;
+      erasing = erasePerson(store, "half@example.com", { kind: "person" });
+      await hasLooked;
+      redis.pipeline = failing;
+    },
+  );
+  goOn();
+  is("erased halfway through a failed try: the erasure is done, and nothing holding their address waits", [(await erasing!).ok, (await waitingFor("half@example.com")).length], [true, 0]);
+
+  // The store itself is gone when the try fails: whether the person was erased from it cannot be asked.
+  const closedAt = await scheduled("closed@example.com");
+  const idKey = `nl:store:id:${store.sid}`;
+  const [idWas] = await redis.pipeline([["GET", idKey]]);
+  const closedRun = await claimDown(
+    () => sendWelcomeReminders(Date.now() + 10_000, closedAt + 1),
+    async () => {
+      await redis.pipeline([["DEL", idKey]]);
+    },
+  );
+  await redis.pipeline([["SET", idKey, String(idWas)]]);
+  is("a store gone during a failed try: dropped, not put back", [closedRun.retried, closedRun.dropped, (await waitingFor("closed@example.com")).length], [0, 1, 0]);
 
   // The same while the email service is asked, and it says no: never put back either.
   const sendRaceAt = await scheduled("sendrace@example.com");

@@ -111,10 +111,13 @@ async function main(): Promise<void> {
   const runOne = redis.run.bind(redis);
   let commands = 0;
   redis.run = ((c: (string | number)[]) => { commands += 1; return runOne(c); }) as typeof redis.run;
-  const scheduled = await scheduleReminder(store, keptClaim, keptToken, keptBegan + HOUR).finally(() => { redis.run = runOne; });
+  // The offered product read from its own record, as in a store with more products than its record holds whole.
+  const large = { ...store, catalog: { ...store.catalog, inline: null, head: [], id: store.catalog.id ?? "catWelcome1" } } as typeof store;
+  await runOne(["SET", `nl:catalog:${large.catalog.id}:l:${paid.product.id}`, JSON.stringify(await readListing(store, paid.product.id))]);
+  const scheduled = await scheduleReminder(large, keptClaim, keptToken, keptBegan + HOUR).finally(() => { redis.run = runOne; });
   console.log(`  a reminder scheduled: ${commands} commands, a script's own counted`);
   is("scheduled", scheduled, true);
-  is("in at most 7 commands, inside the free copy's order (line orders)", commands <= 7, true);
+  is("in at most 8 commands, inside the free copy's order (line orders)", commands, 8);
   const [flatKept] = await redis.pipeline([["ZRANGEBYSCORE", "nl:wo:due", "-inf", "+inf"]]);
   is("and queued", (flatKept as string[]).filter((m) => (JSON.parse(m) as { e?: string }).e === kept).length, 1);
 

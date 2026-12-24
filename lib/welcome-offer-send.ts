@@ -150,16 +150,26 @@ async function again(v: DueReminder, score: string): Promise<boolean> {
   if (typeof v.i !== "string" || !v.i || typeof v.e !== "string" || !v.e) return false;
   const member = JSON.stringify({ ...v, a: tries + 1 });
   try {
-    // Put back, then whether the person's mark is still there, in that order. An erasure deletes the mark before it
-    // looks for the reminder at its hour (forgetWelcomePerson), and the reminder is off the queue while its send is in
-    // flight. So the mark gone means the person was erased meanwhile, and the reminder, which holds their address,
-    // is taken out again; the mark still there means an erasure after this finds it at its hour (Claude 3 on #3214).
-    const replies = repliesFor(await redisPipeline([["ZADD", DUE_KEY, score, member], ["EXISTS", remindedKey(v.i, v.e)]]), 2);
+    // The store's list, whose prints say who was erased. Without it there is no asking, so it is not put back.
+    const listId = v.s ? (await storeForId(v.s))?.listId : null;
+    if (!listId) return false;
+    // Put back, then whether the person's mark is still there and whether they were erased, in that order. The
+    // reminder is off the queue while its send is in flight. An erasure writes the person's print before anything of
+    // theirs goes (lib/person-erasure.ts), then looks for the reminder at the hour the mark keeps, and deletes the mark
+    // last (forgetWelcomePerson). So a print or no mark means they were erased, or are being erased, and the reminder,
+    // which holds their address, is taken out again; the mark there and no print means an erasure that starts after
+    // this finds it at its hour (Claude 3 on #3214).
+    const replies = repliesFor(await redisPipeline([
+      ["ZADD", DUE_KEY, score, member],
+      ["EXISTS", remindedKey(v.i, v.e)],
+      ["HEXISTS", suppressedKey(listId), suppressionPrint(listId, v.e)],
+    ]), 3);
     const added = replies?.[0];
     const kept = replies ? countOf(replies[1]) : null;
+    const erased = replies ? countOf(replies[2]) : null;
     // 1 put back; 0 one just like it already waits. Anything else is unknown: not counted as put back.
-    if ((added === 1 || added === 0) && kept === 1) return true;
-    if (kept !== 0) console.error("putting a welcome offer reminder back answered in no known shape");
+    if ((added === 1 || added === 0) && kept === 1 && erased === 0) return true;
+    if (kept !== 0 && erased !== 1) console.error("putting a welcome offer reminder back answered in no known shape");
   } catch (error) {
     console.error("putting a welcome offer reminder back failed", error);
   }

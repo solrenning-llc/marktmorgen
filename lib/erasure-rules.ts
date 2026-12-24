@@ -136,7 +136,10 @@ export const ERASE_SUBMISSIONS: readonly [number, number] = [301, 140_000];
 // ERASE_SUBMISSIONS: 575 before them.
 // And (review of #3929) the read of the note of the carts the person was reminded of (lib/checkout-recovery.ts,
 // forgetRecoveryPerson), one SMEMBERS, the note deleted inside the marks' one DEL: 576 before ERASE_SUBMISSIONS.
-export const ERASE_FIXED_COMMANDS = 576 + ERASE_SUBMISSIONS[0];
+// And (review of #6010) the lock of the person's Discord account (lib/discord-access.ts, forgetDiscordPerson): asked for
+// three times at the most, let go in one EVAL of two calls, and the account read again under it, seven commands. Four
+// take the place of the EXPIREs that Codex L on #4871 took away, still counted until then; three more: 579.
+export const ERASE_FIXED_COMMANDS = 579 + ERASE_SUBMISSIONS[0];
 /**
  * Bytes every erasure moves whatever the store: keys, small records, a sync log's jobs, the store's own record read
  * again, and those commands; 310,000 before (Claude 3 on #3473) the memberships whose invitations wait to be deleted

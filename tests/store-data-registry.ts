@@ -679,6 +679,7 @@ export const FAMILIES: Record<string, Family> = {
   "nl:dc:addr:@lib/discord-store.ts": { what: "The Discord account an address brought in", parts: [item(KEY, "One a buyer.", "membership")] },
   "nl:dc:due@lib/discord-store.ts": company("Discord members to check next", "One sorted set for every store, a member each: an order's."),
   "nl:dc:mem:@lib/discord-store.ts": { what: "Each person given roles", parts: [item(512, "One a buyer: their roles.", "membership")] },
+  "nl:dc:mlock:@lib/discord-access.ts": short("One Discord account's join, check or deletion at a time, six minutes at the most", "request", 1, 128),
   "nl:dc:prod:@lib/discord-store.ts": { what: "The roles a product gives: counted with its product (PRODUCT_SIDE_BYTES)", room: ["lib/store.ts"] },
   "nl:dc:srv:@lib/discord-store.ts": { what: "The creator's server", parts: [capped(2 * KB, "One a store.")] },
   "nl:dc:state:@lib/discord-store.ts": short("A trip to Discord and back, ten minutes", "integration", 1, 512),

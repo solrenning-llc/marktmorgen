@@ -18,6 +18,7 @@
 import { holdsProductsOrThrow } from "@/lib/community-access";
 import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
+import { LockBusyError, releaseLock, takeLock, type Held } from "@/lib/redis-lock";
 import { emailKey, storeKey } from "@/lib/learn";
 import type { Store } from "@/lib/store";
 import { storeForIdExactly } from "@/lib/store-exact";
@@ -41,6 +42,46 @@ import {
 } from "@/lib/discord-store";
 
 const cacheKey = (store: Store, email: string, productId: string) => `nl:dc:ok:${storeKey(store)}:${emailKey(email)}:${productId}`;
+
+/**
+ * How long one Discord account's lock lasts: past the 300 seconds that a request here may run at the most, so it never
+ * runs out on somebody still at work, whatever Discord takes to answer.
+ */
+export const MEMBER_LOCK_SECONDS = 360;
+/**
+ * When a join or a deletion asks for the lock again, in milliseconds: few times, each one command. A check asks once,
+ * as the line brings that person back.
+ */
+export const MEMBER_LOCK_WAITS = [1_500, 3_000];
+
+/**
+ * Runs `work` with these Discord accounts of the store held, each one once: a join, a check and a deletion of the same
+ * account read its row, call Discord for its roles and write the row, and one at a time none of them gives or takes a
+ * role that another's row does not say (review of #6010, GPT-6.1 Terra). Throws LockBusyError when one stays held.
+ */
+async function withMembers<T>(room: string, userIds: string[], waits: number[], work: () => Promise<T>): Promise<T> {
+  // Always in the same order, so two joins that change accounts never wait for each other.
+  const [first, ...rest] = [...new Set(userIds)].sort();
+  const held = await heldAfter(`nl:dc:mlock:${room}:${first}`, waits);
+  try {
+    return rest.length ? await withMembers(room, rest, waits, work) : await work();
+  } finally {
+    await releaseLock(held);
+  }
+}
+
+/** The lock at `key`, asked for now and once after each of `waits`. */
+async function heldAfter(key: string, waits: number[]): Promise<Held> {
+  for (const wait of waits) {
+    try {
+      return await takeLock(key, MEMBER_LOCK_SECONDS, 0);
+    } catch (error) {
+      if (!(error instanceof LockBusyError)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+  return takeLock(key, MEMBER_LOCK_SECONDS, 0);
+}
 
 /** Which of these products the address holds now. Throws when Stripe cannot be asked. */
 export async function heldProducts(store: Store, email: string, ids: string[]): Promise<string[]> {
@@ -71,16 +112,32 @@ export async function joinServer(input: { store: Store; email: string; accessTok
   }
   const wanted = rolesFor(held, byProduct);
   if (!wanted.length) return { ok: false, reason: "none" };
+  try {
+    const before = await accountOf(room, email);
+    return await withMembers(room, before ? [user.id, before] : [user.id], MEMBER_LOCK_WAITS, () => placeMember({ ...input, sid: store.sid!, room, server, held, wanted, before }));
+  } catch (error) {
+    if (!(error instanceof UnknownReplyError || error instanceof LockBusyError)) throw error;
+    console.error("reading a buyer's Discord accounts failed", error);
+    return { ok: false, reason: "failed" };
+  }
+}
+
+/** joinServer's changes, made with the buyer's account, and the one they joined with before, held (withMembers). */
+async function placeMember(input: {
+  store: Store; email: string; accessToken: string; user: { id: string; name: string }; now?: number;
+  sid: string; room: string; server: NonNullable<Awaited<ReturnType<typeof readServer>>>; held: string[]; wanted: string[]; before: string | null;
+}): Promise<Joined> {
+  const { store, email, accessToken, user, sid, room, server, held, wanted, before } = input;
   const reason = `Marktmorgen: bought from ${store.name}`.slice(0, 200);
 
   // One Discord account per address: one brought in before gives its roles up. Every account is read before anything
   // is changed, and an unknown read is not "none" (CX-123 rule 24): the join fails, so a guess never leaves the earlier
   // account its roles while this one is given them too.
-  let before: string | null;
   let old: Member | null = null;
   let mine: Member | null;
   try {
-    before = await accountOf(room, email);
+    // Another account came in for this address since it was read, and is not held here.
+    if ((await accountOf(room, email)) !== before) return { ok: false, reason: "failed" };
     if (before && before !== user.id) old = await readMember(room, before);
     mine = await readMember(room, user.id);
     if (before && before !== user.id) {
@@ -94,10 +151,10 @@ export async function joinServer(input: { store: Store; email: string; accessTok
         // Its record then lists only the roles Discord still gives it: one taken is not held any more, so the next
         // check (rolesDiff(member.r, wanted)) gives it back while the buyer still holds it, and the failed one stays
         // on the record to be taken later (#4087 review).
-        if (old) await keepMember(room, store.sid, before, { ...old, r: kept }, input.now);
+        if (old) await keepMember(room, sid, before, { ...old, r: kept }, input.now);
         return { ok: false, reason: "failed" };
       }
-      await forgetMember(room, store.sid, before, email);
+      await forgetMember(room, sid, before, email);
     }
   } catch (error) {
     if (!(error instanceof UnknownReplyError)) throw error;
@@ -120,7 +177,7 @@ export async function joinServer(input: { store: Store; email: string; accessTok
   }
   const at = Math.floor((input.now ?? Date.now()) / 1000);
   // A role no longer held whose take failed stays in `r`, as checkMember keeps it, so the next check takes it back.
-  await keepMember(room, store.sid, user.id, { e: email, n: user.name, p: held, r: given, at: mine?.at || at, checked: at }, input.now);
+  await keepMember(room, sid, user.id, { e: email, n: user.name, p: held, r: given, at: mine?.at || at, checked: at }, input.now);
   return { ok: true, serverId: server.id, added: placed === "added", roles: wanted.length };
 }
 
@@ -142,6 +199,17 @@ export async function checkMember(sid: string, userId: string, now = Date.now())
     return "gone";
   }
   const room = storeKey(store);
+  try {
+    return await withMembers(room, [userId], [], () => checkHeld(store, room, sid, userId, now));
+  } catch (error) {
+    // Being joined, deleted or checked at this moment: the lease of the line (dueMembers) brings them back.
+    if (error instanceof LockBusyError) return "later";
+    throw error;
+  }
+}
+
+/** checkMember with the person's account held (withMembers). */
+async function checkHeld(store: Store, room: string, sid: string, userId: string, now: number): Promise<Checked> {
   // Read exactly: an unknown server, member or roles read throws (sweepDiscord keeps the person in line), never read
   // as "gone" (dropped from the checks, roles never taken back) or "no product gives a role" (a paying buyer's roles taken).
   // The row is read with its text: every write below is made only over it (keepCheckedMember, #4660).
@@ -216,12 +284,20 @@ export async function checkMember(sid: string, userId: string, now = Date.now())
     return "gone";
   }
   if (!(await keepCheckedMember(room, sid, userId, row.raw, { ...member, p: held, r: given, checked: at }, now))) {
-    // Erased or disconnected while this check gave them a role: whoever deleted the row took back the roles it named,
-    // not this one, and no record is left to take it back by later, so it is taken back here. A rejoin's row stays,
-    // and names the roles it was given itself.
-    if (!(await readMember(room, userId))) {
-      for (const role of diff.add.filter((r) => given.includes(r))) {
-        if ((await takeRole(server.id, userId, role, "Marktmorgen: access ended")) === "failed") console.error(`a Discord role given while its member was deleted could not be taken back (store ${sid})`);
+    // The store disconnected the server while this check gave them a role (forgetServer does not wait for a check; a
+    // join and an erasure do, withMembers). Whoever deleted the row, or wrote it over, knew the roles it named, not this
+    // one, and no later check would take it back, so it is taken back here unless the row there now names it (review of
+    // #6010).
+    const added = diff.add.filter((role) => given.includes(role));
+    if (added.length) {
+      try {
+        const there = await readMember(room, userId);
+        for (const role of added.filter((one) => !there?.r.includes(one))) {
+          if ((await takeRole(server.id, userId, role, "Marktmorgen: access ended")) === "failed") console.error(`a Discord role given while its member was deleted or joined again could not be taken back (store ${sid})`);
+        }
+      } catch (error) {
+        // Never thrown on: the sweep would put a deleted person's Discord id back in the line of checks.
+        console.error(`a Discord role given while its member was deleted or joined again was not checked (store ${sid})`, error);
       }
     }
     return "gone";
@@ -268,7 +344,10 @@ export async function forgetDiscordPerson(store: Store, email: string, productId
   const userId = await accountOf(room, email);
   let records = 0;
   let rolesLeft = false;
-  if (userId) {
+  // Held while it is done, so a check or a join that is under way ends first, and what it gave is taken back here. One
+  // that stays held throws, and this part is said not finished.
+  if (userId) await withMembers(room, [userId], MEMBER_LOCK_WAITS, async () => {
+    if ((await accountOf(room, email)) !== userId) throw new LockBusyError("the person joined with another Discord account meanwhile");
     const [server, member] = await Promise.all([readServerOrThrow(room), readMember(room, userId)]);
     if (member && server) {
       for (const role of member.r.slice(0, ERASE_ROLE_CALLS)) {
@@ -279,7 +358,7 @@ export async function forgetDiscordPerson(store: Store, email: string, productId
     }
     await forgetMember(room, store.sid, userId, email);
     records += 1;
-  }
+  });
   if (productIds.length) {
     const keys = productIds.map((id) => cacheKey(store, email, id));
     const gone = countOf(repliesFor(await redisPipeline([["DEL", ...keys]]), 1)?.[0]);

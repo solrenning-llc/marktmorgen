@@ -176,19 +176,19 @@ async function main(): Promise<void> {
   stripe = "active";
   await plain([["DEL", `nl:dc:ok:${room}:${emailKey(BEA_MAIL)}:${productId}`]]);
   const realLine = redis.pipeline;
+  let rejoining: ReturnType<typeof joinServer> | null = null;
   redis.pipeline = (async (commands: (string | number)[][]) => {
     if (commands.some((c) => c[0] === "ZREM" && c[1] === "nl:dc:due" && c[2] === beaEntry)) {
-      // She presses the button again just before the line is cleared for her.
+      // She presses the button again just before the line is cleared for her: her join waits for the check to end.
       redis.pipeline = realLine;
-      const rejoined = await joinServer({ store, email: BEA_MAIL, accessToken: "t", user: { id: BEA, name: "Bea" } });
-      is("set-up: she is back in the server, in line", [rejoined.ok, (await score(beaEntry)) !== null], [true, true]);
-      redis.pipeline = (async (c2: (string | number)[][]) => realLine(c2)) as typeof redis.pipeline;
+      rejoining = joinServer({ store, email: BEA_MAIL, accessToken: "t", user: { id: BEA, name: "Bea" } });
     }
     return realLine(commands);
   }) as typeof redis.pipeline;
   clock += DUE_LEASE_SECONDS * 1_000 + 2_000;
   await sweepDiscord(Date.now() + 30_000, clock);
   redis.pipeline = realLine;
+  is("she is back in the server", (await rejoining!)?.ok, true);
   is("she holds the role", (await readMember(room, BEA))?.r, [ROLE]);
   is("and is still in line, so a later refund is checked", (await score(beaEntry)) !== null, true);
   part("What the line costs, counted (Claude 7 on #4239): a company fixed cost of the scheduled job, never zero");

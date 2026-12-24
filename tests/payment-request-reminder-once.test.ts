@@ -39,23 +39,30 @@ const aDayPasses = (...keys: string[]) => {
 };
 
 /**
- * Makes the next write of this request's record fail once it is armed, as a Redis timeout would: armed only
- * after the email was handed over, so a write before the hand-over still goes through.
+ * Makes the next writes of this request's record fail, as a Redis timeout would: with nothing written, or (`lands`)
+ * with the write done and its answer lost. "after" the email was handed over, a write before it still goes through;
+ * "before" it, the first ones fail.
  */
 const realPipeline = redis.pipeline.bind(redis);
 let failWriteOf = "";
 let armedAt = -1;
+let failures = 0;
+let lands = false;
 redis.pipeline = ((commands: (string | number)[][]) => {
   const write = commands.find((c) => c[0] === "EVAL" && c.some((a) => typeof a === "string" && a === `nl:payreq:r:${failWriteOf}`));
   if (failWriteOf && write && fixture.sesAttempts.length > armedAt) {
-    failWriteOf = "";
-    return Promise.reject(new Error("synthetic: the request's write timed out"));
+    failures -= 1;
+    if (!failures) failWriteOf = "";
+    const timedOut = () => Promise.reject(new Error("synthetic: the request's write timed out"));
+    return lands ? realPipeline(commands).then(timedOut) : timedOut();
   }
   return realPipeline(commands);
 }) as typeof redis.pipeline;
-const failNextWriteAfterSend = (id: string) => {
+const failWrites = (id: string, when: "before" | "after", times: number, landed: boolean) => {
   failWriteOf = id;
-  armedAt = fixture.sesAttempts.length;
+  armedAt = when === "after" ? fixture.sesAttempts.length : -1;
+  failures = times;
+  lands = landed;
 };
 
 const DAY = 86_400_000;
@@ -88,12 +95,12 @@ async function main(): Promise<void> {
   const store = await paidStore("reminder-once@example.com", "reminderonce");
   const firstDay = now + REMIND_EVERY_DAYS * DAY + 1;
 
-  part("An unknown answer, then the write that records it fails");
+  part("An unknown answer, then the write that records it fails at every try");
   const id = await request(store, "buyer@example.com", now);
   const toBuyer = () => handed("buyer@example.com");
   is("set-up: the request went", toBuyer(), 1);
   fixture.setSesOutcome("server-error");
-  failNextWriteAfterSend(id);
+  failWrites(id, "after", 3, false);
   const failed = await sendDueReminders(Date.now() + 10_000, firstDay).then(() => "", (error: unknown) => String(error));
   is("the run stopped on the failed write", failed.includes("synthetic"), true);
   is("the reminder was handed to the sender once", toBuyer(), 2);
@@ -120,6 +127,50 @@ async function main(): Promise<void> {
   await sendDueReminders(Date.now() + 10_000, firstDay + DAY + 1);
   is("and sent the day after", [toRefused(), (await readRequest(other))!.sent.length], [3, 2]);
 
+  part("The answer to a write is lost, before and after the email");
+  for (const [name, when, landed] of [["before, the write done", "before", true], ["before, nothing written", "before", false], ["after, the write done", "after", true], ["after, nothing written", "after", false]] as const) {
+    for (const outcome of ["ok", "refused"] as const) {
+      const email = `${when}-${landed ? "landed" : "not"}-${outcome}@example.com`;
+      const lost = await request(store, email, now);
+      fixture.setSesOutcome(outcome);
+      failWrites(lost, when, 1, landed);
+      const said = await sendRequestEmail(store, (await readRequest(lost))!, firstDay);
+      const kept = (await readRequest(lost))!;
+      fixture.setSesOutcome("ok");
+      is(`${name}, ${outcome}: handed over once, and written down as it went`, [failures, said.sent, handed(email), kept.sent.length, kept.sendingAt], [0, outcome === "ok", 2, outcome === "ok" ? 2 : 1, undefined]);
+    }
+  }
+  {
+    // The first write lands, its answer lost, and another press writes that attempt down as sent before it is looked at again.
+    const taken = await request(store, "taken@example.com", now);
+    const was = (await readRequest(taken))!;
+    failWrites(taken, "before", 1, true);
+    const one = sendRequestEmail(store, was, firstDay);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const two = await sendRequestEmail(store, was, firstDay + 5);
+    is("taken as sent by another press meanwhile: the email it says went does go, once", [two.sent, (await one).sent, handed("taken@example.com"), (await readRequest(taken))!.sent], [true, true, 2, [now, firstDay]]);
+  }
+  {
+    // Deleted between the daily job's read and the email.
+    const gone = await request(store, "gone@example.com", now);
+    const due = async () => (await realPipeline([["ZSCORE", "nl:payreq:due", `${store.sid}|${gone}`]]))[0];
+    is("control: its reminder is on the list", (await due()) !== null, true);
+    const line = redis.pipeline;
+    let deleted = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      // The write's lock, taken once the job has read the request.
+      if (!deleted && commands.some((c) => c[0] === "SET" && c.includes("NX") && String(c[1]).includes(gone))) {
+        deleted = true;
+        await realPipeline([["DEL", `nl:payreq:r:${gone}`], ["ZREM", "nl:payreq:due", `${store.sid}|${gone}`]]);
+      }
+      return line(commands);
+    }) as typeof redis.pipeline;
+    await sendDueReminders(Date.now() + 10_000, firstDay);
+    redis.pipeline = line;
+    is("a request deleted meanwhile: no email, and its reminder does not come back", [deleted, handed("gone@example.com"), await due()], [true, 1, null]);
+  }
+
+  // Pressed at the very same millisecond, and at the next one.
   part("Two workers completing the same reminder advance its number once");
   const overlap = await request(store, "overlap@example.com", now);
   const before = (await readRequest(overlap))!;
@@ -131,6 +182,7 @@ async function main(): Promise<void> {
   const first = sendRequestEmail(store, before, firstDay);
   await atSender;
   try {
+    await sendRequestEmail(store, before, firstDay);
     await sendRequestEmail(store, before, firstDay + 1);
   } finally {
     release();

@@ -73,28 +73,52 @@ function withoutAttempt(request: PaymentRequest): PaymentRequest {
   return rest;
 }
 
+/** Times a change of a request's record is asked for in all when its answer fails, and the pause before each more. */
+const CHANGE_TRIES = 3;
+const CHANGE_PAUSE_MS = 200;
+
+/**
+ * changeRequest, asked again when it throws: its write may have landed with its answer lost. `change` is told so
+ * (`again`), and has to answer the same for a write of its own that it finds there. Throws the last failure.
+ */
+async function changeSurely<T>(store: Store, id: string, change: (current: PaymentRequest, again: boolean) => { next: PaymentRequest | null; answer: T }, now: number): ReturnType<typeof changeRequest<T>> {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return await changeRequest(store, id, (current) => change(current, tries > 1), now);
+    } catch (error) {
+      if (tries >= CHANGE_TRIES) throw error;
+      await new Promise((resolve) => setTimeout(resolve, CHANGE_PAUSE_MS * tries));
+    }
+  }
+}
+
 /**
  * Emails a request, or a reminder of it, to the person it is for, from the
  * store's name, with replies going to the creator. Taken from the store's
  * emails for the month before it goes. Writes down when it went, or why it
- * did not, and when the next reminder is due.
+ * did not, and when the next reminder is due. `closed` when it is no longer
+ * open; `missing` when its record was not found.
  */
-export async function sendRequestEmail(store: Store, request: PaymentRequest, now = Date.now()): Promise<{ sent: boolean; request: PaymentRequest; closed?: true }> {
+export async function sendRequestEmail(store: Store, request: PaymentRequest, now = Date.now()): Promise<{ sent: boolean; request: PaymentRequest; closed?: true; missing?: true }> {
   const startedAt = Date.now();
   const ordinal = request.sent.length;
   // The attempt is written onto the request before the email goes (Codex L, MEDIUM, review of #4501): an outcome
   // whose write then fails leaves it there, and the next try records that email as sent at its attempt, handing
   // nothing over again, since the senders forget the idempotency key after a day. Only a certain refusal, written
-  // down, lets the same email go again. A write that fails here throws before anything is handed over.
-  const begun = await changeRequest(store, request.id, (current) => {
+  // down, lets the same email go again. A write whose answer is lost is looked at again: with this very attempt on the
+  // record (still open, or taken as sent by another press meanwhile), the email goes, so none is written down that
+  // nobody was asked to send. It throws, with nothing handed over, only when no answer came to any of CHANGE_TRIES.
+  const begun = await changeSurely(store, request.id, (current, again) => {
     // Payment/cancellation may win while the caller waits for this lock. Carry the caller's clock forward by
     // the real wait too: expiry during admission is closed even when `now` was sampled before the wait.
     if (statusOf(current, now + Math.max(0, Date.now() - startedAt)) !== "open") return { next: null, answer: "closed" as const };
+    const ours = current.sendingAt === now ? current.sent.length === ordinal : !current.sendingAt && current.sent.length === ordinal + 1 && current.sent[ordinal] === now;
+    if (again && ours) return { next: null, answer: "go" as const };
     if (current.sent.length !== ordinal) return { next: null, answer: "moved" as const };
     if (current.sendingAt) return { next: { ...withoutAttempt(current), sent: [...current.sent, current.sendingAt], failed: "" }, answer: "recorded" as const };
     return { next: { ...current, sendingAt: now, failed: "" }, answer: "go" as const };
   }, now);
-  if (!begun) return { sent: false, request };
+  if (!begun) return { sent: false, request, missing: true };
   if (begun.answer === "closed") return { sent: false, request: begun.request, closed: true };
   if (begun.answer === "recorded") {
     console.error("a payment request email may have gone before its outcome was written; recorded as sent, not sent again", request.id, ordinal);
@@ -147,7 +171,8 @@ export async function sendRequestEmail(store: Store, request: PaymentRequest, no
   // Written onto the record as it is now, not as it was read before the email
   // went: a payment made while it was being sent stays paid (MM-SA-02).
   const failed = "Not sent: your store's emails for this month may be used, or email could not be sent just now. You can send it again from here.";
-  const done = await changeRequest(store, request.id, (current) => {
+  // Asked again when its answer fails: a certain refusal that is not written down would read as sent at the next try.
+  const done = await changeSurely(store, request.id, (current) => {
     // A second press while this one waited for the sender wrote this attempt down as sent (above): right, unless the
     // sender has now certainly refused it. Then it is taken off again, so the page never says sent for one that was not.
     const takenAsSent = current.sent.length === ordinal + 1 && current.sent[ordinal] === now && !current.sendingAt;
@@ -247,6 +272,8 @@ export async function sendDueReminders(deadline: number, now = Date.now()): Prom
         // A confirmed closed request is terminal (its id/expiry are never reused or extended): remove only its
         // own due member. Never recreate tomorrow's reminder after payment, cancellation or expiry won admission.
         if (done.closed) await dropReminder(sid, id);
+        // Deleted, with its person or by the creator, since it was read above: its line on the list does not come back.
+        else if (done.missing && (await reminderGone(sid, id))) await dropReminder(sid, id);
         // Still open but not sent (allowance used or sender refused): tried again tomorrow, never sooner.
         else await delayReminder(sid, id, now + RETRY_MS);
         counts.skipped += 1;

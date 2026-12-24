@@ -219,6 +219,50 @@ async function main(): Promise<void> {
   is("without the permission, when nobody uses the login", [await consent("permission"), revokedFor], ["permission", [USER_1]]);
   is("without an ad account, when nobody uses the login", [await consent("accounts"), revokedFor], ["accounts", [USER_1, USER_1]]);
 
+  part("A consent whose connection is refused at the last step follows the same rule");
+  // What the step that keeps the connection answers: 0, the person was deleted meanwhile; 2, the store is gone.
+  const refusedAt = async (answer: 0 | 2) => {
+    const real = redis.pipeline.bind(redis);
+    redis.pipeline = (async (commands: (string | number)[][]) =>
+      commands.some((c) => c[0] === "EVAL" && c.some((v) => String(v).startsWith("nl:metaads:gone:"))) ? [answer] : real(commands)) as typeof redis.pipeline;
+    try {
+      return await consent("");
+    } finally {
+      redis.pipeline = real as typeof redis.pipeline;
+    }
+  };
+  revokedFor.length = 0;
+  await connect(b2, USER_1);
+  is("the person deleted, while another store uses the login: kept", [await refusedAt(0), revokedFor], ["removed", []]);
+  is("the store gone, while another store uses the login: kept", [await refusedAt(2), revokedFor], ["closed", []]);
+  await disconnectMeta(b2.statsId!);
+  revokedFor.length = 0;
+  is("the person deleted, and nobody uses the login: given back", [await refusedAt(0), revokedFor], ["removed", [USER_1]]);
+  is("the store gone, and nobody uses the login: given back", [await refusedAt(2), revokedFor], ["closed", [USER_1, USER_1]]);
+
+  part("The answer to the deletion is lost");
+  for (const lost of [1, 2]) {
+    redis.clear();
+    granted.clear();
+    revokedFor.length = 0;
+    const alone = await makeStore(`lost-${lost}@example.com`, `lost-${lost}`);
+    await connect(alone, USER_1);
+    const real = redis.pipeline.bind(redis);
+    let left = lost;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const reply = await real(commands);
+      if (left > 0 && commands.some((c) => c[0] === "DEL" && String(c[1]).startsWith("nl:metaads:conn:"))) {
+        left -= 1;
+        throw new Error("synthetic: the answer was lost");
+      }
+      return reply;
+    }) as typeof redis.pipeline;
+    const said = await disconnectMeta(alone.statsId!).then((r) => r && r.metaAccess, () => "failed");
+    redis.pipeline = real as typeof redis.pipeline;
+    is(lost === 1 ? "once: asked again, and the permission goes back" : "twice: said as failed, never as disconnected", [said, revokedFor], lost === 1 ? ["removed", [USER_1]] : ["failed", []]);
+    is("asked again later: nothing is connected", await disconnectMeta(alone.statsId!), false);
+  }
+
   part("A give-back that fails is never told as given back (Claude 4 2Wb's note on #4159 @585ae77e6e)");
   for (const answer of ["error", "odd"] as const) {
     redis.clear();
@@ -251,6 +295,11 @@ async function main(): Promise<void> {
   const unsureNotice = atUnsure < 0 ? "" : studio.slice(atUnsure, atUnsure + 400);
   is("and that notice says it could not be confirmed and the permission was kept", [/could not confirm/i.test(unsureNotice), unsureNotice.includes("we kept its permission at Meta"), /Another store still uses/.test(unsureNotice), /given back/i.test(unsureNotice)], [true, true, false, false]);
 
+  is("the route sends a disconnect that found nothing connected to its own studio notice, and emails nobody", [/if \(gone === false\) return back\(origin, store, "not-connected"\);/.test(routes), /if \(!store\.statsId\) return back\(origin, store, "not-connected"\);/.test(routes)], [true, true]);
+  const atNone = studio.indexOf('"not-connected": {', studio.indexOf("const META_NOTICES"));
+  const noneNotice = atNone < 0 ? "" : studio.slice(atNone, studio.indexOf("},", atNone));
+  is("and that notice says so, with the way to remove the permission, never given back", [/not connected here/.test(noneNotice), /Facebook settings/.test(noneNotice), /given back|disconnected"/i.test(noneNotice)], [true, true, false]);
+
   const failedLine = accountChangeWords({ kind: "metaads-disconnected", failed: true }).line;
   is("a failed give-back is said as not removed, with the way to remove it, never given back", [/could not remove its permission at Meta/.test(failedLine), /given back/i.test(failedLine), /Facebook settings/.test(failedLine)], [true, false, true]);
   is("the route sends a failed give-back to its own studio notice", routes.includes('failed ? "disconnected-not-removed" :'), true);
@@ -274,7 +323,7 @@ async function main(): Promise<void> {
   const route = flat(readFileSync("app/api/integrations/meta/disconnect/route.ts", "utf8"));
   is("the help center never promises an unconditional give-back", /Disconnecting gives the permission back to Meta and deletes/.test(help), false);
   is("it says when the permission goes back", help.includes("Disconnecting deletes what was read and gives the permission back to Meta only when we can confirm no other store uses this Meta login; what you typed stays."), true);
-  is("the disconnect route's comment says the same condition", [/gives the permission back \(lib\/meta-routes\.ts\)/.test(route), route.includes("only when no other store is confirmed to use the same Meta login")], [false, true]);
+  is("the disconnect route's comment says the same condition", [/gives the permission back \(lib\/meta-routes\.ts\)/.test(route), route.includes("only when it is confirmed that no other store uses the same Meta login")], [false, true]);
 
   done();
 }

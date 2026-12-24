@@ -1421,8 +1421,6 @@ export async function registerDrip(store: Store, product: Listing, course: Cours
 
 /** Where the drip run goes on from when the one before ran out of time: a member of DRIP_SET. */
 const DRIP_CURSOR = "nl:courses:cursor";
-/** Refusals in a row after which a store is left for the next run: each try costs a mark written and taken back. */
-export const DRIP_REFUSALS_IN_A_ROW = 20;
 
 /**
  * Tells each student when a module opens for them. Once per student and
@@ -1474,8 +1472,8 @@ export async function sendDripEmails(
   return counts;
 }
 
-/** A store's email figure during one run: false once it is used or cannot be read, and its refusals in a row. */
-type DripRooms = Map<string, { room: boolean | null; refused: number }>;
+/** Whether each store had an email left when last asked in one run: false once its figure is used or cannot be read, null to ask again. */
+type DripRooms = Map<string, boolean | null>;
 
 /** One course of the drip run; false when time ran out before its last student. */
 async function dripCourse(
@@ -1505,15 +1503,17 @@ async function dripCourse(
   if (!read) throw new UnknownReplyError("a course's students for its drip emails");
   counts.courses += 1;
   // Whether the store has an email left, asked once a run and again after a refusal, before any mark is written.
-  const allowance = rooms.get(handle) ?? { room: null, refused: 0 };
-  rooms.set(handle, allowance);
+  // Refusals are not counted: many are an address's own, and stopping at them would hide every student after them, on
+  // each of the three days.
   const room = async (): Promise<boolean> => {
-    if (allowance.room === null) {
+    let left = rooms.get(handle) ?? null;
+    if (left === null) {
       const [email] = (await allowancesUsedStrict(store, ["email"])) ?? [];
-      allowance.room = !!email && email.used < email.figure && allowance.refused < DRIP_REFUSALS_IN_A_ROW;
-      if (!allowance.room) console.warn("a store's drip emails wait for the next run: its email figure is used or unread, or its emails are being refused", handle);
+      left = !!email && email.used < email.figure;
+      rooms.set(handle, left);
+      if (!left) console.warn("a store's drip emails wait for the next run: its email figure is used or unread", handle);
     }
-    return allowance.room;
+    return left;
   };
   const { students } = read;
   const within = (at: number) => at <= nowSeconds && at >= nowSeconds - 3 * 86_400;
@@ -1631,8 +1631,7 @@ async function dripCourse(
       }
       const outcome = await sendDripEmail(store, product, unit, student.email, origin);
       if (outcome === "sent") counts.sent += 1;
-      allowance.refused = outcome === "refused" ? allowance.refused + 1 : 0;
-      if (outcome === "refused") allowance.room = null;
+      if (outcome === "refused") rooms.set(handle, null);
       // A known refusal (nothing taken): its own mark let go (compare-and-delete, never another's; never throws, so
       // the pass goes on), and a later pass sends it; a mark that cannot be let go stays.
       if (outcome === "refused") await releaseMark(mark, value);

@@ -15,7 +15,7 @@ import { NextRequest } from "next/server";
 import { GET as cron, maxDuration } from "@/app/api/cron/courses/route";
 import { KIND } from "@/lib/catalog";
 import type { Course } from "@/lib/course";
-import { DRIP_REFUSALS_IN_A_ROW, emailKey, recordEnrollment, sendDripEmails } from "@/lib/learn";
+import { emailKey, recordEnrollment, sendDripEmails } from "@/lib/learn";
 import { claimHandle, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { takeAllowance } from "@/lib/store-allowance";
 import { paidPeriod } from "./billing-period-fixture";
@@ -206,34 +206,37 @@ async function main(): Promise<void> {
     is("the other store's student is emailed", got(b), [1]);
   }
 
-  part("Emails refused one after the other: the store waits for the next run");
+  part("Many addresses refused one after the other hide no student after them");
   {
     fresh();
-    const [a, b] = [await shop("a", DRIP_REFUSALS_IN_A_ROW + 10), await shop("b", 1)];
-    mail.setSesOutcome([...Array(DRIP_REFUSALS_IN_A_ROW).fill("refused"), "ok"]);
-    is("one email is sent, the other store's", (await run()).sent, 1);
-    is("so many tries and no more", mail.sesAttempts.filter((m) => a.students.some((s) => m.to.includes(s))).length, DRIP_REFUSALS_IN_A_ROW);
-    is("which reaches its student", got(b), [1]);
+    const a = await shop("a", 31);
+    mail.setSesOutcome([...Array(30).fill("refused"), "ok"]);
+    is("the last student is emailed in the same run", [(await run()).sent, got(a)[30]], [1, 1]);
     is("and no mark of a refused one stays", marks(), 1);
-    mail.setSesOutcome([...Array(5).fill("refused"), "ok", ...Array(DRIP_REFUSALS_IN_A_ROW - 1).fill("refused"), "ok"]);
-    await run();
-    is("an email that goes starts the count again: every other one is tried", got(a).reduce((sum, n) => sum + n, 0), DRIP_REFUSALS_IN_A_ROW + 10 - 5 - (DRIP_REFUSALS_IN_A_ROW - 1));
+    mail.setSesOutcome("ok");
+    is("so the next run tries each of them again", [(await run()).sent, got(a).every((n) => n === 1)], [30, true]);
   }
 
-  part("Two courses of one store share its count");
+  part("A store's figure used by its first course is not asked again for its second");
   {
     fresh();
-    const [a, b] = [await shop("a", DRIP_REFUSALS_IN_A_ROW), await shop("b", 5)];
+    const [a, b] = [await shop("a", 3), await shop("b", 5)];
     // The second course is the first store's too.
     redis.run(["SREM", LIST, b.member]);
-    const member = b.member.replace(b.store.handle, a.store.handle);
-    redis.run(["SADD", LIST, member]);
+    redis.run(["SADD", LIST, b.member.replace(b.store.handle, a.store.handle)]);
     (a.store.catalog as unknown as { items: unknown[]; inline: unknown[] }).items.push(...b.store.catalog.items);
     (a.store.catalog as unknown as { items: unknown[]; inline: unknown[] }).inline.push(...(b.store.catalog as unknown as { inline: unknown[] }).inline);
     for (const email of b.students) await recordEnrollment(a.store, email, b.store.catalog.items[0].id, NOW - 36 * 3600);
-    mail.setSesOutcome("refused");
+    while ((await takeAllowance(a.store, "email", 50)).ok);
+    while ((await takeAllowance(a.store, "email", 1)).ok);
+    let asked = 0;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands.some((c) => c.some((part) => String(part).startsWith("nl:allow:email:")))) asked += 1;
+      return original(commands);
+    }) as typeof redis.pipeline;
     await run();
-    is("no try in the second once the first reached it", mail.sesAttempts.length, DRIP_REFUSALS_IN_A_ROW);
+    redis.pipeline = original;
+    is("one ask, and nobody tried", [asked, mail.sesAttempts.length], [1, 0]);
   }
 
   part("The job: what comes after the emails has its turn");

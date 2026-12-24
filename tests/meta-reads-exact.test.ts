@@ -244,6 +244,38 @@ test("chooseAccount: a choice whose reply is lost was written with its generatio
   assert.equal(Number(await gen()), before + 1);
 });
 
+test("finishMeta: a connection kept is due in the daily pass, whatever is lost after the write that keeps it (#5883)", async () => {
+  const { statsId } = await fresh();
+  const store = (await storeForEmail(OWNER))!;
+  const storeFor = async (sid: string) => (sid === store.sid ? { statsId, currency: "usd", email: OWNER, handle: store.handle } : null);
+  // Read today, and the pass left its mark: until the generation moves on, no run looks at any store.
+  assert.equal((await readMetaDue(Date.now() + 10_000, storeFor)).read, 1);
+  const before = Number((await gen()) ?? 0);
+  const asked = insightCalls;
+  const earlier = await conn(statsId);
+  assert.equal((await readMetaDue(Date.now() + 10_000, storeFor)).read, 0);
+  assert.equal(insightCalls, asked, "nothing more is asked today");
+  assert.ok((await real([["GET", "nl:metaads:pass"]]))[0], "and the pass left its mark");
+  // Connected again. The write that keeps it runs, its answer is lost, and nothing sent after it arrives.
+  let kept = false;
+  redis.pipeline = (async (commands: Command[]) => {
+    if (kept) throw new Error("synthetic: the connection to Redis was lost");
+    const answer = await real(commands);
+    kept = commands.some((command) => command[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:meta-finish:"));
+    if (kept) throw new Error("synthetic: the answer was lost");
+    return answer;
+  }) as typeof redis.pipeline;
+  const seen = await settle(() => finishMeta({ statsId, sid: store.sid, code: "good-code", redirect: "https://marktmorgen.com/api/integrations/meta/callback", by: OWNER, owner: { email: OWNER, handle: store.handle }, currency: "usd", startedAt: Date.now() } as Parameters<typeof finishMeta>[0]));
+  redis.pipeline = real;
+  assert.ok(kept && seen.error instanceof Error, "the creator is told it is not known");
+  const back = await conn(statsId);
+  assert.notDeepEqual(back, earlier, "though the connection was kept");
+  // This person has two ad accounts and is asked which one; with one, it is chosen in the connection kept.
+  await real([["SET", connKey(statsId), JSON.stringify({ ...back, account: "act_333" })]]);
+  assert.equal(Number(await gen()), before + 1);
+  assert.equal((await readMetaDue(Date.now() + 10_000, storeFor)).read, 1, "the next run reads it, not one of tomorrow's");
+});
+
 test("chooseAccount: choosing the account it already reads leaves the daily pass's generation as it is", async () => {
   const { statsId } = await fresh();
   const before = await gen();

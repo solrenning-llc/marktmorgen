@@ -381,6 +381,9 @@ if type(wrote) == "table" and wrote.err then return -1 end
 for i = 3, #KEYS do redis.call("DEL", KEYS[i]) end
 return 1`;
 
+/** The lines of CHOOSE_IF_CONNECTED that count `gen` on to `nextgen` exactly as INCR would, or answer -1. */
+const NEXT_GENERATION = CHOOSE_IF_CONNECTED.slice(CHOOSE_IF_CONNECTED.indexOf("local nextgen"), CHOOSE_IF_CONNECTED.indexOf("local wrote"));
+
 /**
  * KEYS[1] the connection, KEYS[2] the last read's record, KEYS[3] the stores connected, KEYS[4] the stores the Meta
  * user connected, KEYS[5] that user's deletion mark (forgetMetaUser); ARGV[1] the new connection, ARGV[2] the cutoff:
@@ -398,9 +401,14 @@ return 1`;
  * key must hold ARGV[6], the store's ref). The OAuth answer can come back after the store's erasure began or ended;
  * a store erasing, gone or moved is 2, and nothing is written: the erased store's sealed token, its Meta user and its
  * owner's addresses never come back. -2 when the record of a store from before ids does not read.
+ *
+ * Since v3 (#5883) the daily pass's generation, KEYS[8] (GEN_KEY), moves on in the write that keeps the connection,
+ * one MSET as CHOOSE_IF_CONNECTED does it: a connection kept is always read by the next pass, with no second write
+ * whose lost answer left it waiting for the next UTC day. A generation INCR would refuse, or an MSET Redis refuses,
+ * is -1 with nothing written. As many calls as before, the separate INCR counted.
  */
-const FINISH_UNLESS_GONE = `-- marktmorgen:meta-finish:v2
-if #KEYS ~= 7 or #ARGV ~= 6 or #ARGV[2] > 16 or not string.match(ARGV[2], "^[1-9]%d*$") or ARGV[3] == "" or ARGV[4] == "" or ARGV[6] == "" then return -1 end
+const FINISH_UNLESS_GONE = `-- marktmorgen:meta-finish:v3
+if #KEYS ~= 8 or #ARGV ~= 6 or #ARGV[2] > 16 or not string.match(ARGV[2], "^[1-9]%d*$") or ARGV[3] == "" or ARGV[4] == "" or ARGV[6] == "" then return -1 end
 if redis.call("HGET", KEYS[7], ARGV[4]) then return 2 end
 if ARGV[5] == "" then
   if redis.call("GET", KEYS[6]) ~= ARGV[6] then return 2 end
@@ -417,7 +425,10 @@ for i = 3, 4 do
   local kind = redis.call("TYPE", KEYS[i])["ok"]
   if kind ~= "set" and kind ~= "none" then return redis.error_reply("WRONGTYPE Operation against a key holding the wrong kind of value") end
 end
-redis.call("SET", KEYS[1], ARGV[1])
+local gen = redis.pcall("GET", KEYS[8])
+if type(gen) == "table" then return -1 end
+${NEXT_GENERATION}local wrote = redis.pcall("MSET", KEYS[1], ARGV[1], KEYS[8], nextgen)
+if type(wrote) == "table" and wrote.err then return -1 end
 redis.call("DEL", KEYS[2])
 redis.call("SADD", KEYS[3], ARGV[3])
 redis.call("SADD", KEYS[4], ARGV[3])
@@ -630,7 +641,7 @@ export async function finishMeta(input: {
   if (!owner) return { ok: false, error: "closed" };
   const fence = await storeLiveFence(owner);
   if (fence.statsId === null) throw new UnknownReplyError("keeping a Meta connection only while its store is live");
-  const keys = [connKey(input.statsId), readKey(input.statsId), STORES_KEY, userKey(user), goneKey(user), fence.live, fence.erasing];
+  const keys = [connKey(input.statsId), readKey(input.statsId), STORES_KEY, userKey(user), goneKey(user), fence.live, fence.erasing, GEN_KEY];
   const replies = repliesFor(await redisPipeline([["EVAL", FINISH_UNLESS_GONE, keys.length, ...keys, JSON.stringify(connection), input.startedAt - GONE_MARGIN_MS, input.statsId, fence.field, fence.statsId, fence.ref]]), 1);
   const kept = replies ? countOf(replies[0]) : null;
   // The store's erasure began, or it is gone or moved, while Meta answered: nothing is kept. Its Meta permission is not
@@ -642,12 +653,7 @@ export async function finishMeta(input: {
     await call("DELETE", "/me/permissions", {}, token).catch(() => ({}));
     return { ok: false, error: "removed" };
   }
-  // Due now: the daily pass's mark no longer holds (readMetaDue). Moved on once the connection is kept, never before,
-  // so a pass that reads the new generation already finds the store.
-  // Its reply confirmed too (CX-123 rule 24; main's exact write, Claude 6 on #3069): a count, or it throws before anything
-  // of the old connection is given back, unlisted or deleted (merged with main of 15 November 2026, Claude 1 cloud O).
-  const bumped = repliesFor(await redisPipeline([["INCR", GEN_KEY]]), 1);
-  if (!bumped || countOf(bumped[0]) === null) throw new UnknownReplyError("a Meta connection written");
+  // Kept, and due now: the daily pass's mark no longer holds (readMetaDue), as the same write moved its generation on.
   // Another person's token in its place: theirs is given back.
   if (before && before.user !== user) {
     await giveBack(input.statsId, before).catch(() => {});
@@ -1036,9 +1042,9 @@ function sameHost(link: string): boolean {
  * then reads only the mark and the generation, one command, instead of two
  * keys of every connected store (1 + 2M commands, 288 runs a day, for a read
  * owed once a day). Whatever makes a store due before then moves GEN_KEY on
- * (another account chosen, in the same write: CHOOSE_IF_CONNECTED; a new
- * connection, right after it is kept: #5883), so the next run no longer finds
- * its mark and walks. A run that did not see every store
+ * in the same write (another account chosen: CHOOSE_IF_CONNECTED; a new
+ * connection: FINISH_UNLESS_GONE), so the next run no longer finds its mark
+ * and walks. A run that did not see every store
  * exactly (out of time, a reply it could not read, a store it could not look
  * up) or asked Meta for anything leaves no mark: the next run walks, as before.
  */

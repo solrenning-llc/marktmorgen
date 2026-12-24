@@ -97,6 +97,23 @@ function evalShape(args: string[]): { keys: string[]; argv: string[] } {
 const REDIS_MAX = BigInt("9223372036854775807");
 const REDIS_MIN = -REDIS_MAX - BigInt(1);
 
+/**
+ * lib/meta-ads.ts NEXT_GENERATION: the daily pass's generation counted on by one, exactly, as the script does on its
+ * digits (GPT-6.1 Terra on #5877); null where the script answers -1: a key of another kind, or a value INCR refuses.
+ */
+function nextGeneration(call: (command: (string | number)[]) => unknown, key: string): string | null {
+  let gen: unknown;
+  try {
+    gen = call(["GET", key]);
+  } catch (error) {
+    if (!(error instanceof Error && error.message.startsWith("WRONGTYPE"))) throw error;
+    return null;
+  }
+  const held = gen === null ? BigInt(0) : typeof gen === "string" && /^(0|-?[1-9][0-9]*)$/.test(gen) ? BigInt(gen) : null;
+  if (held === null || held < REDIS_MIN || held >= REDIS_MAX) return null;
+  return String(held + BigInt(1));
+}
+
 /** A whole number as Redis reads one for INCR and INCRBY: plain digits, no sign but "-", no "-0", no leading zero, in signed 64 bits; anything else is null. */
 function redisInteger(text: string | undefined): bigint | null {
   if (text === undefined || !/^(0|-?[1-9][0-9]*)$/.test(text)) return null;
@@ -4356,20 +4373,12 @@ export class MemoryRedis {
           if (call(["GET", keys[0]]) !== argv[0]) return 0;
           // Counted exactly, as the script does on its digits (GPT-6.1 Terra on #5877); the stand-in's own INCR also
           // counts exactly now, in signed 64 bits (issue #5895), but this script does its own sum, as the real one does.
-          let gen: unknown;
-          try {
-            gen = call(["GET", keys[1]]);
-          } catch (error) {
-            if (!(error instanceof Error && error.message.startsWith("WRONGTYPE"))) throw error;
-            return -1;
-          }
-          const held = gen === null ? BigInt(0) : typeof gen === "string" && /^(0|-?[1-9][0-9]*)$/.test(gen) ? BigInt(gen) : null;
-          const top = BigInt("9223372036854775807");
-          if (held === null || held < -top - BigInt(1) || held >= top) return -1;
+          const next = nextGeneration(call, keys[1]);
+          if (next === null) return -1;
           // One MSET, billed once; the stand-in has none, so it writes the two keys as MSET would (no time to live left).
           this.scriptCalls += 1;
           this.run(["SET", keys[0], argv[1]]);
-          this.run(["SET", keys[1], String(held + BigInt(1))]);
+          this.run(["SET", keys[1], next]);
           for (const drop of keys.slice(2)) call(["DEL", drop]);
           return 1;
         }
@@ -4388,10 +4397,10 @@ export class MemoryRedis {
         // otherwise, -2 for a record from before ids that does not read, as SET_IF_STORE_LIVE reads them) and no deletion
         // of its Meta user is at or after the cutoff; -1 for a call of any other shape, as the script answers. Every call
         // inside it is counted as Upstash bills a script (scriptCalls).
-        if (key.startsWith("-- marktmorgen:meta-finish:v2\n")) {
+        if (key.startsWith("-- marktmorgen:meta-finish:v3\n")) {
           const { keys, argv } = evalShape(args);
-          if (keys.length !== 7 || argv.length !== 6 || !/^[1-9][0-9]{0,15}$/.test(argv[1]) || argv[2] === "" || argv[3] === "" || argv[5] === "") return -1;
-          const [conn, read, stores, user, goneMark, live, erasing] = keys;
+          if (keys.length !== 8 || argv.length !== 6 || !/^[1-9][0-9]{0,15}$/.test(argv[1]) || argv[2] === "" || argv[3] === "" || argv[5] === "") return -1;
+          const [conn, read, stores, user, goneMark, live, erasing, generation] = keys;
           const [connection, cutoff, statsId, field, fenceStatsId, ref] = argv;
           const call = (command: (string | number)[]) => {
             this.scriptCalls += 1;
@@ -4420,7 +4429,12 @@ export class MemoryRedis {
             const kind = call(["TYPE", set]);
             if (kind !== "set" && kind !== "none") throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
           }
-          call(["SET", conn, connection]);
+          const next = nextGeneration(call, generation);
+          if (next === null) return -1;
+          // One MSET, billed once, as in CHOOSE_IF_CONNECTED above.
+          this.scriptCalls += 1;
+          this.run(["SET", conn, connection]);
+          this.run(["SET", generation, next]);
           call(["DEL", read]);
           call(["SADD", stores, statsId]);
           call(["SADD", user, statsId]);

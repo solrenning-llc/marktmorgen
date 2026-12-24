@@ -7,7 +7,7 @@
  *   - a live store: connected, as before;
  *   - the store's erasure begun (its erasing mark set) while Meta answered: "closed", nothing kept, nothing indexed;
  *   - the store erased (its id key gone) while Meta answered: the same;
- *   - its Meta permission is not given back for it (the same login may serve another store; #4159);
+ *   - its Meta permission is given back, unless another store here still uses that login (#4011);
  *   - with no store passed, the store is read by its id, and a store gone keeps nothing;
  *   - the store's fence costs two calls more inside the one script, and no command outside it.
  * Synthetic: the in-memory Redis and a Graph stand-in; no network.
@@ -93,7 +93,21 @@ async function main(): Promise<void> {
     const result = await finishMeta(input(store, true));
     is("closed", result.ok ? "connected" : result.error, "closed");
     is("no connection, and the store in neither index", await left(store.statsId!), [0, 0, 0]);
-    is("its Meta permission is not given back for it", gaveBack, 0);
+    is("its Meta permission is given back: no store here uses that login", gaveBack, 1);
+  }
+
+  part("The same, while another store is connected with that Meta login");
+  {
+    const store = await fresh();
+    await claimHandle("meta-other@example.com", "metaother", "Meta Other", "");
+    await ensureStatsId("meta-other@example.com");
+    await ensureStoreId("meta-other@example.com");
+    const other = (await storeForEmail("meta-other@example.com"))!;
+    is("the other store is connected", (await finishMeta({ ...input(other, true), by: other.email })).ok, true);
+    during = async () => { await redis.pipeline([["HSET", ERASING_KEY, await erasingField(storeRef(store)), String(Date.now())]]); };
+    const result = await finishMeta(input(store, true));
+    is("closed", result.ok ? "connected" : result.error, "closed");
+    is("the permission stays, as the other store reads its ads with it", [gaveBack, ...(await left(other.statsId!))], [0, 1, 1, 1]);
   }
 
   part("The store erased while Meta answered: nothing kept");

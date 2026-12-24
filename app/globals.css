@@ -4374,7 +4374,7 @@ fieldset:disabled .cm-poll-row {
 }
 .cm-search::placeholder {
   color: inherit;
-  opacity: 0.6;
+  opacity: 1;
 }
 .cm-search:hover {
   border-color: color-mix(in srgb, currentColor 34%, transparent);

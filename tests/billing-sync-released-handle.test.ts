@@ -12,9 +12,7 @@
  *   - the other way round, the store that holds the old name now, or a
  *     customer that is not the store's own, is never written to.
  *
- * (The daily job's step 1 has the same gap for a canceled plan; its step 2
- * asks about such a store on its own once step 1 no longer marks as seen
- * what it could not apply, which is #3216's change to lib/billing-sync.ts.)
+ * (The other readers of a plan named by an address let go: tests/released-address-plan.test.ts.)
  */
 import { recordUnpaidRenewal } from "@/lib/billing-sync";
 import { claimHandle, ensureStatsId, releaseHandle, renameHandle, setSubscription, storeForEmail } from "@/lib/store";

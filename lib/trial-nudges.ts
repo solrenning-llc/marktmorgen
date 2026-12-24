@@ -35,7 +35,8 @@ import { TRIAL_DAYS } from "@/lib/plan";
 import { productCount } from "@/lib/catalog";
 import { nextChecks, storeChecks } from "@/lib/store-coach";
 import { studioPath } from "@/lib/studio-route";
-import { SUBSCRIPTION_PATTERN, type Store, storeForHandle } from "@/lib/store";
+import { SUBSCRIPTION_PATTERN, type Store } from "@/lib/store";
+import { storeOfSubscription } from "@/lib/subscription-store";
 import { claimWhileStoreLive } from "@/lib/store-live-cache";
 import { firstSaleKey, soldBeforeUnknownKey } from "@/lib/yearly-offer";
 
@@ -291,7 +292,7 @@ async function nudgeOne(
   const due = id ? dueNudge(subscription, nowSeconds) : null;
   const handle = (subscription.metadata as Record<string, string> | null | undefined)?.store;
   if (!due || !handle) return "done";
-  const store = await storeForHandle(handle);
+  const store = await storeOfSubscription(subscription, handle, (one) => one.subscriptionId === id);
   // Only the store this subscription is written down on, and only one that has not sold.
   if (!store || store.subscriptionId !== id || !store.email) return "done";
   // Not known whether it sold (CX-123 rule 24): no "has not sold yet" email, and the store is said as failed.

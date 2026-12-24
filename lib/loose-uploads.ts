@@ -16,12 +16,12 @@
  */
 import { storeKeysOf } from "@/lib/delivery";
 import { audioPlayedBy } from "@/lib/podcast";
-import { productIdFor, readKindExact, readListingExactly } from "@/lib/catalog";
+import { idsOfKind, productIdFor, readListingExactly, readListings } from "@/lib/catalog";
 import { filesInCourse, readCoursesExact } from "@/lib/course";
 import { deleteFile } from "@/lib/file-store";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
-import { type Store, storeForRefExact } from "@/lib/store";
+import { type Store, storeForRefExact, storeRef } from "@/lib/store";
 import { storeLiveFence } from "@/lib/store-live-cache";
 import { retireOneSession } from "@/lib/vault-storage";
 import { isVaultPath, readVaultPath } from "@/lib/vault-rules";
@@ -31,8 +31,8 @@ const LOOSE_KEY = "nl:vault:loose";
 export const LOOSE_SECONDS = 2 * 86_400;
 /** How long after its upload was opened a file may still be put on something: an hour less, so no attach meets the job. */
 export const ATTACH_SECONDS = LOOSE_SECONDS - 3_600;
-/** How many paths one run reads, and how long it may go on: what is left waits for the next day's run. */
-export const LOOSE_PER_RUN = 300;
+/** How many paths are read at a time, and how long one run may go on: what is left waits for the next day's run. */
+export const LOOSE_PAGE = 300;
 const LOOSE_RUN_MS = 60_000;
 
 const seconds = (now: number) => Math.floor(now / 1000);
@@ -61,15 +61,29 @@ export async function attachable(path: string, now = Date.now()): Promise<boolea
 /**
  * Takes a path off the list: its file is on something now, or its upload was canceled. After the record that names it
  * is saved, never before, or a save that failed would leave the file listed nowhere. Best effort: the job reads the
- * store's record before it deletes anything.
+ * store's record before it deletes anything. Whether it is known to be off the list.
  */
-export async function forgetLooseUpload(path: string): Promise<void> {
-  if (!isVaultPath(path) || !isRedisConfigured()) return;
-  await redisPipeline([["ZREM", LOOSE_KEY, path]]).catch((error: unknown) => console.error("an attached file stayed on the list of loose uploads", error));
+export async function forgetLooseUpload(path: string): Promise<boolean> {
+  if (!isVaultPath(path) || !isRedisConfigured()) return true;
+  const gone = await redisPipeline([["ZREM", LOOSE_KEY, path]]).then(
+    (replies) => countOf(repliesFor(replies, 1)?.[0]),
+    (error: unknown) => (console.error("an attached file stayed on the list of loose uploads", error), null),
+  );
+  return gone !== null;
+}
+
+/** The files on the lessons of every course of a store. A course of its list that is not there, or does not read, throws: it may name one. */
+async function lessonFiles(store: Store): Promise<Set<string>> {
+  const ids = idsOfKind(store, "course");
+  // A hundred at a command (LISTINGS_PER_MGET), and the courses after them the same.
+  const courses = (await readListings(store, ids)).flatMap((product) => (product.course ? [product.course.id] : []));
+  const read = await readCoursesExact(courses, "the courses a loose upload may be in");
+  if (courses.length !== ids.length || courses.some((id) => !read.has(id))) throw new UnknownReplyError("a course a loose upload may be in");
+  return new Set([...read.values()].flatMap((course) => filesInCourse(course).map((file) => file.pathname)));
 }
 
 /** Whether anything of this store names the file, read exactly: a record that does not read throws, never "no". */
-async function usedBy(store: Store, ownerId: string, path: string): Promise<boolean> {
+async function usedBy(store: Store, ownerId: string, path: string, lessons: Map<string, Set<string>>): Promise<boolean> {
   const productId = productIdFor(store, ownerId);
   if (productId) {
     const product = await readListingExactly(store, productId);
@@ -79,18 +93,19 @@ async function usedBy(store: Store, ownerId: string, path: string): Promise<bool
     return [product.file, ...product.options.map((option) => option.file)].some((file) => file?.pathname === path) || audio.has(path);
   }
   // Not a product's or an option's of this store: a lesson's, or that of something the creator has removed since.
-  const courses = (await readKindExact(store, "course")).flatMap((product) => (product.course ? [product.course.id] : []));
-  const read = await readCoursesExact(courses, "the courses a loose upload may be in");
-  return [...read.values()].some((course) => filesInCourse(course).some((file) => file.pathname === path));
+  // Read once a run: no path the run may delete can be put on a lesson any more (ATTACH_SECONDS).
+  const files = lessons.get(storeRef(store)) ?? (await lessonFiles(store));
+  lessons.set(storeRef(store), files);
+  return files.has(path);
 }
 
 /** Deletes one listed path's file unless the store uses it: whether it did. Throws when that cannot be told or done. */
-async function settle(path: string): Promise<boolean> {
+async function settle(path: string, lessons: Map<string, Set<string>>): Promise<boolean> {
   const parts = readVaultPath(path);
   const ref = parts ? (await storeKeysOf([parts.folder]))[0] : null;
   const store = ref ? await storeForRefExact(ref) : null;
   // No store behind the folder any more: its closing deletes the whole folder (lib/closed-store-data.ts).
-  if (!parts || !store || (await usedBy(store, parts.ownerId, path))) return false;
+  if (!parts || !store || (await usedBy(store, parts.ownerId, path, lessons))) return false;
   await deleteFile(path, "site_cleanup");
   // The parts of an upload that never finished are kept, and billed, apart from the files (issue #4237, item 2).
   await retireOneSession(parts.folder, await storeLiveFence(store)).catch((error: unknown) => console.error("an upload session left open could not be canceled; the store's next upload tries again", error));
@@ -102,21 +117,27 @@ async function settle(path: string): Promise<boolean> {
  * how many paths it deleted. One that could not be settled goes to the back of the line, still listed, so a store
  * whose record does not read never keeps the others waiting. Throws when the list itself does not read.
  */
-export async function sweepLooseUploads(now = Date.now(), limit = LOOSE_PER_RUN): Promise<number> {
+export async function sweepLooseUploads(now = Date.now(), page = LOOSE_PAGE): Promise<number> {
   if (!isRedisConfigured()) return 0;
   const started = Date.now();
-  const paths = stringList(repliesFor(await redisPipeline([["ZRANGEBYSCORE", LOOSE_KEY, 0, seconds(now) - LOOSE_SECONDS, "LIMIT", 0, limit]]), 1)?.[0]);
-  if (!paths) throw new UnknownReplyError("the loose uploads to sweep");
+  const lessons = new Map<string, Set<string>>();
   let swept = 0;
-  for (const path of paths) {
-    if (Date.now() - started > LOOSE_RUN_MS) break;
-    try {
-      if (await settle(path)) swept += 1;
-      await forgetLooseUpload(path);
-    } catch (error) {
-      console.error("a loose upload could not be settled; a later run tries again", error);
-      await redisPipeline([["ZADD", LOOSE_KEY, "XX", seconds(now), path]]).catch(() => undefined);
+  for (;;) {
+    // Every path read leaves the front of the line, off the list or to its back, so the next page is new ones.
+    const paths = stringList(repliesFor(await redisPipeline([["ZRANGEBYSCORE", LOOSE_KEY, 0, seconds(now) - LOOSE_SECONDS, "LIMIT", 0, page]]), 1)?.[0]);
+    if (!paths) throw new UnknownReplyError("the loose uploads to sweep");
+    for (const path of paths) {
+      if (Date.now() - started > LOOSE_RUN_MS) return swept;
+      try {
+        if (await settle(path, lessons)) swept += 1;
+        // Still at the front of the line, it would be read again and again: the rest waits for the next run.
+        if (!(await forgetLooseUpload(path))) return swept;
+      } catch (error) {
+        console.error("a loose upload could not be settled; a later run tries again", error);
+        const moved = await redisPipeline([["ZADD", LOOSE_KEY, "XX", seconds(now), path]]).then((replies) => countOf(repliesFor(replies, 1)?.[0]), () => null);
+        if (moved === null) return swept;
+      }
     }
+    if (paths.length < page) return swept;
   }
-  return swept;
 }

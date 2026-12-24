@@ -105,7 +105,13 @@ export async function POST(request: NextRequest) {
       if (!opened.ok && opened.reason === "budget") return fail("upload_budget_unavailable", 503);
       if (!opened.ok) return fail(opened.reason === "off" ? "off" : opened.reason === "invalid" ? "invalid" : "files_unavailable", opened.reason === "off" ? 404 : opened.reason === "invalid" ? 400 : 503);
       // Listed before the browser is given the path: a file nothing is ever made of is deleted by the daily job (#3936).
-      await noteLooseUpload(opened.upload.pathname);
+      try {
+        await noteLooseUpload(opened.upload.pathname);
+      } catch (error) {
+        // Not known to be listed: the session just opened is canceled, and the room it holds given back, not kept for a day.
+        await abortReservedVault(opened.upload.pathname).catch(() => false);
+        throw error;
+      }
       return Response.json({ ok: true, upload: opened.upload }, { headers: { "Cache-Control": "no-store" } });
     }
 

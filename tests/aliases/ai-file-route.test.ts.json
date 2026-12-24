@@ -1,1 +1,1 @@
-{ "@/lib/ai-file-pdf": "ai-file-pdf-count-stub.ts" }
+{ "@/lib/ai-file-pdf": "ai-file-pdf-count-stub.ts", "@/lib/blob": "storage-provider-stub.ts", "@/lib/upload-budget": "loose-uploads-budget-world.ts" }

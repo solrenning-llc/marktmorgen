@@ -10,12 +10,13 @@
 import { createHash } from "node:crypto";
 import { NextRequest } from "next/server";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
-import { addOption, addProduct, claimHandle, ensureStatsId, removeProduct, setSubscription, storeFolder, storeForEmail } from "@/lib/store";
+import { addOption, addProduct, claimHandle, ensureStatsId, removeProduct, setProductCourse, setSubscription, storeFolder, storeForEmail } from "@/lib/store";
 import { readDelivery } from "@/lib/catalog";
-import { readCourse } from "@/lib/course";
 import { readPodcast } from "@/lib/podcast";
 import { ATTACH_SECONDS, LOOSE_SECONDS, attachable, noteLooseUpload, sweepLooseUploads } from "@/lib/loose-uploads";
 import { UnknownReplyError } from "@/lib/redis-reply";
+import { LISTINGS_PER_MGET, MAX_PRODUCTS } from "@/lib/catalog-rules";
+import { emptyCourse, readCourse, saveCourse } from "@/lib/course";
 import { UPLOAD_LOOSE_COMMANDS } from "@/lib/spend-cost-table";
 import { store as redis } from "./redis-stub";
 import { paidPeriod } from "./billing-period-fixture";
@@ -94,6 +95,9 @@ async function ask(route: (request: NextRequest) => Promise<Response>, path: str
 
 /** Opens an upload as the studio does; its path. */
 async function open(ownerId: string, name = "guide.pdf", type = "application/pdf"): Promise<string> {
+  // The hour's limits and the month's calls have tests of their own.
+  const limits = redis.keys().filter((key) => key.startsWith("nl:rl:") || key.startsWith("nl:allow:"));
+  if (limits.length) redis.run(["DEL", ...limits]);
   const opened = await ask(vault, "vault", { action: "open", ownerId, name, bytes: 5, type, multipart: true });
   if (!opened.upload) throw new Error(`not opened: ${opened.error}`);
   return opened.upload.pathname;
@@ -274,12 +278,77 @@ async function main(): Promise<void> {
   is("the product gone, its file goes too", [await sweep(9) >= 1, objects.has(orphan)], [true, false]);
   const folder = await storeFolder(OWNER);
   const closed = await upload(id, "closed.pdf");
+  const owned = (await redis.pipeline([["GET", `nl:store:folder-owner:${folder}`]]))[0] as string;
   await redis.pipeline([["DEL", `nl:store:folder-owner:${folder}`]]);
   is("no store behind the folder: left to its closing, and off the list", [await sweep(3), objects.has(closed), await listed(closed)], [0, true, false]);
   redis.pipeline = (async () => [7]) as unknown as typeof redis.pipeline;
   const unread = await sweepLooseUploads().then(String, (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : String(error)));
   redis.pipeline = real as typeof redis.pipeline;
   is("a list that does not read is said, never 0", unread, "unknown");
+
+  part("one run goes on past its first page, and never round in circles (read before review)");
+  await redis.pipeline([["SET", `nl:store:folder-owner:${folder}`, owned]]);
+  const several = [await upload(id, "p1.pdf"), await upload(id, "p2.pdf"), await upload(id, "p3.pdf")];
+  is("three files, read one at a time, in one run", [await sweepLooseUploads(Date.now() + 3 * DAY, 1), several.some((path) => objects.has(path))], [3, false]);
+  const quiet = console.error;
+  console.error = () => undefined;
+  for (const [what, command] of [["taken off the list", "ZREM"], ["put to its back", "ZADD"]] as const) {
+    const path = await upload(id, "stays.pdf");
+    if (command === "ZADD") refuse = (method) => (method === "DELETE" ? new Response(null, { status: 503 }) : null);
+    let reads = 0;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0][0] === "ZRANGEBYSCORE") reads += 1;
+      return commands[0][0] === command ? [null] : real(commands);
+    }) as typeof redis.pipeline;
+    await sweepLooseUploads(Date.now() + 3 * DAY, 1);
+    redis.pipeline = real as typeof redis.pipeline;
+    refuse = null;
+    is(`one that cannot be ${what} ends the run`, [reads, await listed(path)], [1, true]);
+    await sweep(9);
+  }
+
+  part("an upload whose listing fails is not left open (read before review)");
+  const open_ = sessions.size;
+  redis.pipeline = (async (commands: (string | number)[][]) => (commands[0][0] === "ZADD" && commands[0][1] === "nl:vault:loose" ? [null] : real(commands))) as typeof redis.pipeline;
+  const refused_ = await ask(vault, "vault", { action: "open", ownerId: id, name: "guide.pdf", bytes: 5, type: "application/pdf", multipart: true }).catch(() => ({ status: 500, ok: false }));
+  redis.pipeline = real as typeof redis.pipeline;
+  console.error = quiet;
+  is("refused, and its session canceled at the file store", [refused_.ok === true, sessions.size - open_], [false, 0]);
+
+  part("a store with many courses: a hundred at a command, and each has to be there (read before review)");
+  let lastCourse = "";
+  let lastProduct = "";
+  for (let i = 0; i < 230; i += 1) {
+    const one = await addProduct(OWNER, `Course ${i}`, "", "9", null);
+    if (!one.ok) throw new Error(`no product ${one.reason}`);
+    const outline_ = emptyCourse();
+    await setProductCourse(OWNER, one.product.id, { id: outline_.id, lessons: 0 });
+    await saveCourse(outline_, one.store);
+    lastCourse = outline_.id;
+    lastProduct = one.product.id;
+  }
+  await ask(course, "course", { action: "edit", id: lastProduct, op: "lesson-add", moduleId: (await readCourse(lastCourse))!.modules[0].id, title: "First" });
+  const other = await upload((await readCourse(lastCourse))!.modules[0].lessons.at(-1)!.id, "other.pdf");
+  const many = (await storeForEmail(OWNER))!.catalog;
+  const asked: string[] = [];
+  redis.pipeline = (async (commands: (string | number)[][]) => (asked.push(...commands.map((c) => String(c[0]))), real(commands))) as typeof redis.pipeline;
+  const outlineOf = (await redis.pipeline([["GET", `nl:course:${lastCourse}`]]))[0] as string;
+  asked.length = 0;
+  await redis.pipeline([["DEL", `nl:course:${lastCourse}`]]);
+  is("a course of its list that is not there may name the file: kept", [await sweep(3), objects.has(other)], [0, true]);
+  await redis.pipeline([["SET", `nl:course:${lastCourse}`, outlineOf]]);
+  const listingKey = `nl:catalog:${many.id}:l:${lastProduct}`;
+  const listing = (await redis.pipeline([["GET", listingKey]]))[0] as string;
+  await redis.pipeline([["DEL", listingKey]]);
+  is("nor is anything deleted while one of its products is not there", [Boolean(listing), await sweep(5.01), objects.has(other)], [true, 0, true]);
+  await redis.pipeline([["SET", listingKey, listing]]);
+  asked.length = 0;
+  const from = redis.scriptCalls;
+  is("all there, and none names it: deleted", [many.items.length > 200, await sweep(8), objects.has(other)], [true, 1, false]);
+  redis.pipeline = real as typeof redis.pipeline;
+  is("three reads of the products and three of the courses", asked.filter((c) => c === "MGET").length, 6);
+  const atMost = asked.length + redis.scriptCalls - from + 1 + 2 * (MAX_PRODUCTS / LISTINGS_PER_MGET - 3);
+  is(`with ${MAX_PRODUCTS} courses, ${atMost} commands, inside the ${UPLOAD_LOOSE_COMMANDS} priced`, atMost <= UPLOAD_LOOSE_COMMANDS, true);
 
   done();
 }

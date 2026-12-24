@@ -173,11 +173,11 @@ export const UPLOAD_OPEN_FENCE_EXTRA_COMMANDS = 12;
 /**
  * Database commands an upload start adds since its path is listed until its file is on something (lib/loose-uploads.ts,
  * issue #3936): the listing, the read before an attach and the taking off after it, or, at its worst path, the daily
- * job's whole settling of a file that never was (the store and its products or courses read exactly, one session left
+ * job's whole settling of a file that never was (the store and its product, or every course of its at MAX_PRODUCTS, a hundred at a command, read exactly, one session left
  * open canceled, the path taken off). Held by tests/loose-uploads.test.ts. The one file measurement that cancel may
  * make is inside UPLOAD_OPEN_CLASS_B_OPS (the cancellation after a completion no longer measures); its deletions are free.
  */
-export const UPLOAD_LOOSE_COMMANDS = 30;
+export const UPLOAD_LOOSE_COMMANDS = 60;
 
 /** The most a month of upload starts and signed pieces can cost, in whole micro-USD. */
 export function uploadOperationsMicroUsd(opens: number, controlRequests: number, piecesPerControl: number): number | null {

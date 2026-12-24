@@ -7,6 +7,7 @@ import { AI_FILE_SAVE_BYTES, readFileDraft, readOutlineInput } from "@/lib/ai-fi
 import { reviewDone } from "@/lib/ai-draft-review";
 import { attachDraftFile, fileTargetProblem, grantFileSave, saveAiFile, saveGivenBack, sectionRequests, takeFileSave, writeFileOutline, writeFileSections, type FileSaveIo } from "@/lib/ai-file";
 import { readListing } from "@/lib/catalog";
+import { forgetLooseUpload, noteLooseUpload } from "@/lib/loose-uploads";
 import { costPauseCode, standingOf } from "@/lib/plan-standing";
 import { isVaultConfigured, writeVault } from "@/lib/vault";
 import { deleteFile, headFile } from "@/lib/file-store";
@@ -129,7 +130,11 @@ export async function POST(request: NextRequest) {
         })
       ).id,
     releaseRoom: (folder, id) => releaseStorage(folder, id),
-    write: (pathname, bytes) => writeVault(pathname, bytes, "application/pdf"),
+    // Listed until the product is seen to hold it (lib/loose-uploads.ts): a PDF left behind goes two days on.
+    write: async (pathname, bytes) => {
+      await noteLooseUpload(pathname);
+      return writeVault(pathname, bytes, "application/pdf");
+    },
     measure: async (pathname) => {
       const found = await headFile(pathname);
       return { size: found.size, contentType: found.contentType };
@@ -147,5 +152,6 @@ export async function POST(request: NextRequest) {
     if (saveGivenBack(saved.error)) await grantFileSave(store, run).catch(() => false);
     return fail(saved.error, saved.error === "failed" ? 502 : saved.error === "upload_budget_unavailable" || saved.error === "storage_unknown" || saved.error === "unconfirmed" ? 503 : 409);
   }
+  await forgetLooseUpload(saved.file.pathname);
   return Response.json({ ok: true, file: { name: saved.file.name, bytes: saved.file.bytes }, pages: saved.pages });
 }

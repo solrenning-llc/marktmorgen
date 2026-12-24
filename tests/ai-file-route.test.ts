@@ -26,6 +26,7 @@ import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
 // The same module lib/ai-file.ts reads as @/lib/ai-file-pdf (tests/aliases/ai-file-route.test.ts.json), so its count is the PDFs drawn.
 import { drawings } from "./ai-file-pdf-count-stub";
+import { storageAnswers } from "./storage-provider-stub";
 
 const OWNER = "file.route@example.com";
 const ORIGIN = "https://marktmorgen.com";
@@ -50,6 +51,8 @@ const VAULT = { R2_ACCOUNT_ID: "c".repeat(32), R2_ACCESS_KEY_ID: "FILEROUTEKEY00
 
 async function main(): Promise<void> {
   redis.clear();
+  // The host's own file store does not answer, but where a part below says it does.
+  storageAnswers.fail = true;
   process.env.ANTHROPIC_API_KEY = `sk-ant-api03-${"x".repeat(40)}`;
   await claimHandle(OWNER, "fileroute", "File Route", "");
   await ensureStatsId(OWNER);
@@ -128,6 +131,39 @@ async function main(): Promise<void> {
   unknownFor = null;
   // The mark's reply could not be read: it may or may not be kept, so the run cannot say that it can be saved.
   is("the parts written still come back, said as not to be made into a file", [tail.ok, tail.value?.sections?.length, tail.saveable], [true, 2, false]);
+
+  part("A PDF left behind by a save that failed is on the list the daily job goes through (lib/loose-uploads.ts)");
+  {
+    const before = globalThis.fetch;
+    const kept = new Map<string, { bytes: number; type: string }>();
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (!url.hostname.endsWith(".r2.cloudflarestorage.com")) return before(input, init);
+      const key = url.pathname.slice(`/${VAULT.R2_BUCKET}/`.length);
+      const method = init?.method ?? "GET";
+      if (method === "GET") return new Response('<?xml version="1.0"?><ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>', { headers: { "content-type": "application/xml" } });
+      if (method === "PUT") return kept.set(key, { bytes: (init?.body as Uint8Array).byteLength, type: new Headers(init?.headers).get("content-type") ?? "" }), new Response(null, { status: 200, headers: { ETag: '"x"' } });
+      // The file store does not delete: the save's own cleaning up fails.
+      if (method === "DELETE") return new Response(null, { status: 503 });
+      const found = kept.get(key);
+      return found ? new Response(null, { status: 200, headers: { "content-length": String(measured ?? found.bytes), "content-type": found.type } }) : new Response(null, { status: 404 });
+    }) as typeof fetch;
+    storageAnswers.fail = false;
+    let measured: number | null = 1;
+    const listed = () => redis.run(["ZRANGE", "nl:vault:loose", 0, -1]) as string[];
+    const save = async (runId: string) => {
+      advance(61_000);
+      redis.run(["SET", `nl:ai:file:${store.statsId}:${runId}`, "1"]);
+      return json(await ask({ action: "save", product: draft.product.id, run: runId, draft: text, checks: [true, true, true] }));
+    };
+    const [failed] = await save("fileroutefails001");
+    is("not saved, and the PDF is still at the file store: listed", [failed, kept.size, listed()], [502, 1, [...kept.keys()]]);
+    measured = null;
+    const [savedStatus] = await save("fileroutesaves001");
+    is("one that is saved is not", [savedStatus, kept.size, listed().length], [200, 2, 1]);
+    storageAnswers.fail = true;
+    globalThis.fetch = before;
+  }
 
   done();
 }

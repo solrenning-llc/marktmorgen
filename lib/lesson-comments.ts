@@ -95,13 +95,13 @@ function confirmedCommentWrite(reply: unknown, hasParent: boolean): boolean {
     && (hasParent ? values[4] >= 1 : values[4] === 0);
 }
 
-function confirmedCommentRefusal(reply: unknown): "parent" | "replies" | "full" | "erased" | null {
+function confirmedCommentRefusal(reply: unknown): "parent" | "replies" | "full" | "erased" | "unknown" | null {
   if (!Array.isArray(reply) || reply.length !== 5) return null;
   try {
     const code = dataSlot(reply, 0);
-    if (![1, 2, 4, 5].includes(typeof code === "number" ? code : 0)) return null;
+    if (![1, 2, 3, 4, 5].includes(typeof code === "number" ? code : 0)) return null;
     for (let index = 1; index < 5; index += 1) if (dataSlot(reply, index) !== 0) return null;
-    return code === 1 ? "parent" : code === 2 ? "replies" : code === 4 ? "full" : "erased";
+    return code === 1 ? "parent" : code === 2 ? "replies" : code === 4 ? "full" : code === 5 ? "erased" : "unknown";
   } catch {
     return null;
   }
@@ -112,13 +112,14 @@ function confirmedCommentRefusal(reply: unknown): "parent" | "replies" | "full" 
  * canonical root parent is still under this lesson and below its answer cap;
  * a root is admitted only while the lesson is below its own cap. Exact
  * positive refusal codes mean that nothing was written: 1 parent gone, 2
- * replies full, 4 lesson full, 5 its student deleted from the store in the
- * last ARGV[10] seconds (#4406: the deletion's first step is the student's
- * print, on Redis's clock, and it takes their comments after it). KEYS[5] the
- * store's prints and ARGV[9] the student's, only for a student's comment.
- * Every other non-write receipt is unknown, a print that is not whole seconds
- * among them. The print is billed 1 more (HGET), and 1 more (TIME) for a
- * student who has one; lib/redis-memory.ts runs it the same way.
+ * replies full, 3 something it checks does not read (a print that is not
+ * whole seconds among them), 4 lesson full, 5 its student deleted from the
+ * store in the last ARGV[10] seconds (#4406: the deletion's first step is the
+ * student's print, on Redis's clock, and it takes their comments after it).
+ * KEYS[5] the store's prints and ARGV[9] the student's, only for a student's
+ * comment. Every other non-write receipt is unknown. The print is billed 1
+ * more (HGET), and 1 more (TIME) for a student who has one;
+ * lib/redis-memory.ts runs it the same way.
  */
 export const ADD_LESSON_COMMENT = `-- marktmorgen:lesson-comments-add:v3
 if KEYS[5] then

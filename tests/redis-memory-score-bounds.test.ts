@@ -8,7 +8,9 @@ import { MemoryRedis } from "@/lib/redis-memory";
 // every call in real Redis (#3591, Claude 2 cloud G, HIGH).
 const notFloat = { message: "ERR min or max is not a float" };
 
-for (const bad of ["undefined", "NaN", "", "abc", "1x", "("]) {
+// "" and "(" alone are not here: Redis 7.4 reads them as 0 (zslParseRange's strtod reads nothing and stops at the end),
+// and so does the stand-in since the review of #5995; tests/redis-memory-zorder.test.ts holds every bound to Redis 7.4.
+for (const bad of ["undefined", "NaN", "abc", "1x", "  ", "1 "]) {
   test(`ZREMRANGEBYSCORE refuses the bound ${JSON.stringify(bad)} and touches nothing`, () => {
     const store = new MemoryRedis();
     store.run(["ZADD", "z", 1, "a", 2, "b"]);
@@ -28,4 +30,12 @@ test("ZREMRANGEBYSCORE keeps Redis's valid bounds: infinities, numbers and exclu
   assert.equal(store.run(["ZREMRANGEBYSCORE", "z", "-inf", "inf"]), 1);
   store.run(["ZADD", "z", 6, "f"]);
   assert.equal(store.run(["ZREMRANGEBYSCORE", "z", "-inf", 6]), 1);
+});
+
+test('ZREMRANGEBYSCORE reads the bounds "" and "(" as 0, as Redis 7.4 does', () => {
+  const store = new MemoryRedis();
+  store.run(["ZADD", "z", -1, "a", 0, "b", 1, "c"]);
+  assert.equal(store.run(["ZREMRANGEBYSCORE", "z", "(", "+inf"]), 1); // c only
+  assert.equal(store.run(["ZREMRANGEBYSCORE", "z", "", "+inf"]), 1); // b
+  assert.deepEqual(store.run(["ZRANGE", "z", "0", "-1"]), ["a"]);
 });

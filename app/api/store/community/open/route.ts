@@ -4,6 +4,7 @@ import { storeForHandle } from "@/lib/store";
 import { mintPass, passCookie, storeKey } from "@/lib/learn";
 import { openCommunityLink } from "@/lib/community-access";
 import { restingAway, takeBuyerReadExact } from "@/lib/buyer-actions";
+import { askToSwitch } from "@/lib/pass-switch";
 import { communityWords } from "@/lib/buyer-words/community";
 import { limitUnknownResponse, unknownLimit } from "@/lib/request-guard";
 
@@ -45,8 +46,14 @@ async function open(request: NextRequest, seen: { language?: unknown }): Promise
   // A count that could not be read is never "resting" or "too many" (rule 24): it could not be checked just now.
   if (taken === "unknown") return limitUnknownResponse();
   if (!taken) return restingAway(origin, store);
+  // A browser that is here as somebody else is asked first (lib/pass-switch.ts).
+  const asked = await askToSwitch(request, store, grant.e);
+  if (asked) return asked;
   const pass = await mintPass(store, grant.e, "all");
   const headers = new Headers({ Location: `${origin}/@${store.handle}/community`, "Cache-Control": "no-store" });
   headers.append("Set-Cookie", passCookie(store, pass, origin.startsWith("https://")));
   return new Response(null, { status: 303, headers });
 }
+
+/** The button of the page that asks first: the same link, opened. */
+export const POST = GET;

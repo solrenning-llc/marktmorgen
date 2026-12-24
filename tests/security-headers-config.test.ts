@@ -6,7 +6,8 @@
  *   helps no visitor. Next sends it unless poweredByHeader is false.
  * - Every page outside the pasted card keeps a Content-Security-Policy with
  *   frame-ancestors and X-Frame-Options; the API keeps its sandbox, but for the
- *   one answer that is a page with a button (/api/store/weekly); HSTS,
+ *   answers that are a page with a button (/api/store/weekly and the links of
+ *   lib/pass-switch.ts); HSTS,
  *   nosniff, Referrer-Policy and Permissions-Policy reach all of them.
  * - An address under /embed/ that is not the card (/embed/x, /embed/a/b/c)
  *   is left out of next.config's page rule, and proxy.ts gives a policy only
@@ -75,8 +76,8 @@ async function main(): Promise<void> {
   part("an API answer with a button on it: the browser sends the button's form");
   // A sandboxed document sends no form and takes no style: the stop page's button did nothing.
   const routes = readdirSync("app/api", { recursive: true, encoding: "utf8" }).filter((file) => /(^|\/)route\.tsx?$/.test(file));
-  const withForm = routes.filter((file) => /<form [^>]*method=/.test(readFileSync(join("app/api", file), "utf8"))).map((file) => `/api/${file.replace(/\/route\.tsx?$/, "")}`);
-  is("(control) the routes are read", [routes.length > 300, withForm.includes("/api/store/weekly")], [true, true]);
+  const withForm = routes.filter((file) => /<form [^>]*method=|await askToSwitch\(/.test(readFileSync(join("app/api", file), "utf8"))).map((file) => `/api/${file.replace(/\/route\.tsx?$/, "")}`);
+  is("(control) the routes are read", [routes.length > 300, withForm.includes("/api/store/weekly"), withForm.includes("/api/store/letters/open")], [true, true, true]);
   is(
     "each may send its form to this site and style itself, and may do nothing else",
     withForm.map((path) => [path, sent(path).get("content-security-policy"), sent(path).get("x-frame-options")]),

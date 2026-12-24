@@ -5,6 +5,7 @@ import { mintPass, passCookie, storeKey } from "@/lib/learn";
 import { readLetterGrant, spendLetterOpen } from "@/lib/letter-access";
 import { letterWords } from "@/lib/buyer-words/letters";
 import { restingAway, takeBuyerReadExact } from "@/lib/buyer-actions";
+import { askToSwitch } from "@/lib/pass-switch";
 import { limitUnknownResponse, unknownLimit } from "@/lib/request-guard";
 
 /** The browser's first language, as a store language code ("es" from "es-MX,es;q=0.9"); the default when it names none of them. */
@@ -60,6 +61,12 @@ export async function GET(request: NextRequest) {
   // A count that could not be read is never "resting" or "too many" (rule 24): it could not be checked just now.
   if (taken === "unknown") return limitUnknownResponse();
   if (!taken) return restingAway(origin, store);
+  // A browser that is here as somebody else is asked first (lib/pass-switch.ts).
+  const asked = await askToSwitch(request, store, grant.e).catch((error: unknown) => {
+    console.error("reading who a browser is here as failed", error);
+    return busy(store.language);
+  });
+  if (asked) return asked;
   // The link's count of opens read only in its exact shape (CX-123 rule 24): an unknown count lets no browser in, and
   // the buyer is told in the store's words to try again, never shown a bare server error.
   let spent: boolean;
@@ -75,3 +82,6 @@ export async function GET(request: NextRequest) {
   headers.append("Set-Cookie", passCookie(store, pass, origin.startsWith("https://")));
   return new Response(null, { status: 303, headers });
 }
+
+/** The button of the page that asks first: the same link, opened. */
+export const POST = GET;

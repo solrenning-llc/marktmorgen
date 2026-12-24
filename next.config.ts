@@ -225,18 +225,19 @@ const nextConfig: NextConfig = {
         ],
       },
       /*
-       * The one answer that is a page: where the stop link of the numbers
-       * emails leads. It holds a button, and under the rule above a browser
+       * The answers that are a page with a button: where the stop link of the
+       * numbers emails leads, and the question a link sent to somebody else
+       * asks first (lib/pass-switch.ts). Under the rule above a browser
        * refuses to send any form, so pressing "Stop these emails" did nothing.
-       * It may style itself and send its form to this site, and nothing else:
-       * no script, no picture, no frame.
+       * They may style themselves and send their form to this site, and
+       * nothing else: no script, no picture, no frame.
        */
-      {
-        source: "/api/store/weekly",
+      ...["/api/store/weekly", "/api/store/letters/open", "/api/store/community/open", "/api/store/course/open"].map((source) => ({
+        source,
         headers: [
           { key: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" },
         ],
-      },
+      })),
     ];
   },
 

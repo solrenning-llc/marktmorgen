@@ -82,6 +82,8 @@ export const reserveUploadControl = async () => (state.events.push("control"), s
 let opened = 0;
 /** The vault's name for the record of an open upload (lib/vault.ts), which the erasure deletes with its door. */
 export const vaultUploadRecordKey = (pathname: string): string => `nl:vault:up:${pathname}`;
+/** Whether that record is there, which the erasure asks of an entry with no door: this vault keeps none. */
+export const vaultUploadThere = async () => false;
 export const openReservedVault = async (input: { folder: string; ownerId: string; name: string; fence?: unknown }) => {
   state.events.push("vault:open");
   state.vaultFence = input.fence;

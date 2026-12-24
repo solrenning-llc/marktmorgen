@@ -40,7 +40,7 @@ import { reserveStoreUpload, reserveUploadControl, type UploadStore } from "@/li
 import { abortReservedVault, closeReservedVault, openReservedVault } from "@/lib/vault-storage";
 import { giveStorageBack } from "@/lib/storage-reservations";
 import type { StoreLiveFence } from "@/lib/live-fence";
-import { deleteVault, signPieces, vaultUploadRecordKey, type OpenedUpload } from "@/lib/vault";
+import { deleteVault, signPieces, vaultUploadRecordKey, vaultUploadThere, type OpenedUpload } from "@/lib/vault";
 import { withLock } from "@/lib/redis-lock";
 import { isSuppressed } from "@/lib/suppression";
 import { STUDIO_UNIT_SENT_BYTES } from "@/lib/sent-bytes";
@@ -1027,10 +1027,13 @@ export async function forgetSubmissionsPerson(
   for (const entry of entries) {
     try {
       const door = await readDoorById(folder, entry.id);
+      // An upload may be open with no door: a close or an abort takes the door off first, and one still at the vault, or
+      // stopped there, leaves the upload's record, its pieces and what it reserved (#5957). The entry names its path.
+      const open = door?.pathname ?? (entry.pathname && (await vaultUploadThere(entry.pathname)) ? entry.pathname : null);
       // Only the vault's own true is a cancel (lib/vault.ts eraseVaultUpload): without it the erasure is not finished, and
       // pressing again asks the vault again.
-      if (door && (await steps.abortReservedVault(door.pathname, owed)) !== true) throw new Error("a submission upload could not be given up");
-      given.push({ entry, pathname: door?.pathname ?? entry.pathname, open: door?.pathname ?? null });
+      if (open && (await steps.abortReservedVault(open, owed)) !== true) throw new Error("a submission upload could not be given up");
+      given.push({ entry, pathname: open ?? entry.pathname, open });
     } catch (error) {
       stopped = { error };
       break;

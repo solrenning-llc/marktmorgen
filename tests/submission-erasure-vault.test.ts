@@ -137,11 +137,13 @@ async function main(): Promise<void> {
   const writesDown = (list: (string | number)[][]) => list.some((command) => command[0] === "SET" && /^nl:vault:ctl:.*:abort$/.test(String(command[1])) && String(command[2]).includes('"answered"'));
   const givesBack = (list: (string | number)[][]) => list.some((command) => command[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:storage-give-back:"));
   const records = () => redis.keys().filter((name) => name.startsWith("nl:vault:up:")).length;
-  // With the record of each upload there, and with none of them, when each session is asked of the store's list.
-  for (const what of ["each record there", "each record gone"]) {
-    if (what === "each record gone") {
+  // With the record of each upload there; with none of them, when each session is asked of the store's list; and with no
+  // door to any, as a close or an abort stopped at the vault leaves them, when each record is asked for by its path (#5957).
+  for (const what of ["each record there", "each record gone", "each door gone"]) {
+    if (what !== "each record there") {
       for (let i = 0; i < MAX_SUBMISSIONS_PER_PERSON; i += 1) await open(i);
-      for (const name of redis.keys()) if (name.startsWith("nl:vault:up:") && String(redis.run(["GET", name])).includes("/sub_")) redis.run(["DEL", name]);
+      if (what === "each door gone") for (const name of redis.keys()) if (name.startsWith("nl:sub:door:")) redis.run(["DEL", name]);
+      if (what === "each record gone") for (const name of redis.keys()) if (name.startsWith("nl:vault:up:") && String(redis.run(["GET", name])).includes("/sub_")) redis.run(["DEL", name]);
     }
     let sent = 0, inside = 0, given = 0, moved = 0, retry = 0;
     asked = 0;
@@ -279,6 +281,21 @@ async function main(): Promise<void> {
     is("pressed again, the file is deleted, and it finishes", [await outcome(), stored.has(pathname), await theirs()], ["done", false, []]);
   }
 
+  part("An upload whose door is gone, and its record there: a close or an abort still at the vault, or stopped there (#5957)");
+  await open(0);
+  const doorless = theOpen();
+  const door = () => redis.keys().filter((name) => name.startsWith("nl:sub:door:"));
+  await send([["DEL", ...door()]]);
+  refuses = asked + 1;
+  is("while R2 does not cancel it, the erasure is not finished", [await outcome(), records(), (await theirs()).length, over.has(doorless.uploadId)], [GIVEN_UP, kept + 1, 1, false]);
+  refuses = 0;
+  is("once it does, the upload is given up, its record deleted and its bytes given back", [await outcome(), records(), await theirs(), over.has(doorless.uploadId)], ["done", kept, [], true]);
+  const READ: Record<string, (name: string) => (string | number)[]> = {
+    string: (name) => ["GET", name], hash: (name) => ["HGETALL", name], zset: (name) => ["ZRANGE", name, 0, -1], set: (name) => ["SMEMBERS", name],
+  };
+  const naming = redis.keys().filter((name) => name.includes(doorless.pathname) || JSON.stringify(redis.run(READ[String(redis.run(["TYPE", name]))](name))).includes(doorless.pathname));
+  is("nothing left names its file but the sweep's list, which has it deleted", naming.map((name) => name.split(":").slice(0, 3).join(":")), ["nl:sub:due"]);
+
   part("An upload whose record is gone, and its door there (#5979)");
   const doorsLeft = () => redis.keys().filter((name) => name.startsWith("nl:sub:door:")).length;
   await open(0);
@@ -293,6 +310,16 @@ async function main(): Promise<void> {
   ], [{ ok: false, reason: "invalid" }, false, kept, 1]);
   silent = false;
   is("the person's erasure finishes", [await outcome(), doorsLeft(), await theirs()], ["done", 0, []]);
+  // A file kept has no door and no record either: it is not an upload any more, and goes with the erasure's own files.
+  await open(0);
+  const sound = theOpen().pathname;
+  arrives = bytes;
+  is("control: a file of the size declared is kept", (await closeSubmissionDoor({ store: SHOP, data: SHOP, folder: FOLDER, courseId: COURSE, lessonId: "lesson0000ab", who: WHO, note: "" } as Parameters<typeof closeSubmissionDoor>[0], sound, tags, Math.floor(Date.now() / 1000), steps)).ok, true);
+  const before = asked;
+  const handed: string[] = [];
+  await forget(handed);
+  is("the vault is asked nothing about it, and the erasure is given it to delete", [asked - before, handed], [0, [sound]]);
+  stored.delete(sound);
   await open(0);
   const lapsed = theOpen();
   await send([["DEL", lapsed.record]]);

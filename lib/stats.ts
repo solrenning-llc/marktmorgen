@@ -470,7 +470,7 @@ export async function readToday(store: Store, now = Date.now()): Promise<Today> 
       })
       .catch(() => null);
     // Only while the store is live: one erased while its sales were read gets no copy of them back (#5262).
-    if (sales && (await setWhileStoreLive(store, todaySalesKey(statsId, date), JSON.stringify(sales), TODAY_SALES_SECONDS)) === "gone") sales = null;
+    if (sales && (await setWhileStoreLive(store, todaySalesKey(statsId, date), JSON.stringify(sales), TODAY_SALES_SECONDS).catch(() => "unknown")) === "gone") sales = null;
   }
   return {
     date,

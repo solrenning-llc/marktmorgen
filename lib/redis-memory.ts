@@ -1073,11 +1073,21 @@ export class MemoryRedis {
           this.run(["HSET", pitches, id, after]);
           return 1;
         }
+        // lib/outreach.ts PITCH_DROP_IF_READ: a draft and its stop link taken away over the exact record read.
+        if (key.startsWith("-- marktmorgen:outreach-pitch-drop:v1\n") && (args[0] === "1" || args[0] === "2") && args.length === 3 + Number(args[0])) {
+          const [pitches, link] = args.slice(1, 1 + Number(args[0]));
+          const [id, before] = args.slice(-2);
+          if (this.run(["HGET", pitches, id]) !== before) return 0;
+          this.run(["HDEL", pitches, id]);
+          if (link) this.run(["DEL", link]);
+          return 1;
+        }
         // lib/outreach.ts PITCH_START_IF_LIVE: a new pitch, the day's count and its stop link, while the store is live.
-        if (key.startsWith("-- marktmorgen:outreach-pitch-start:v1\n") && Number(args[0]) >= 5 && args.length >= 1 + Number(args[0]) + 7) {
+        if (key.startsWith("-- marktmorgen:outreach-pitch-start:v1\n") && Number(args[0]) >= 7 && args.length >= 1 + Number(args[0]) + 9) {
           const keys = args.slice(1, 1 + Number(args[0]));
-          const [field, statsId, ref, id, pitch, link, seconds, ...letGo] = args.slice(1 + keys.length);
-          const [live, erasing, pitches, day, stop, ...closed] = keys;
+          const [field, statsId, ref, id, pitch, link, seconds, domain, pageDomain, ...pairs] = args.slice(1 + keys.length);
+          const [live, erasing, stops, stopAll, pitches, day, stop, ...closed] = keys;
+          const letGo = pairs.filter((_, i) => i % 2 === 0);
           if (this.run(["HGET", erasing, field]) !== null) return 0;
           const raw = this.run(["GET", live]);
           if (statsId === "") {
@@ -1092,6 +1102,11 @@ export class MemoryRedis {
             }
             if (record === null || typeof record !== "object") return -1;
             if ((record as { statsId?: unknown }).statsId !== statsId) return 0;
+          }
+          for (const one of [domain, pageDomain]) if (this.run(["SISMEMBER", stops, one]) === 1 || this.run(["SISMEMBER", stopAll, one]) === 1) return "stopped";
+          for (const [i, one] of letGo.entries()) {
+            const kept = this.run(["HGET", pitches, one]);
+            if (kept !== null && kept !== pairs[2 * i + 1]) return "changed";
           }
           this.run(["HSET", pitches, id, pitch]);
           this.run(["INCR", day]);
@@ -1117,6 +1132,13 @@ export class MemoryRedis {
           if (this.run(["HEXISTS", erasing, field]) === 1) return "gone";
           this.scriptCalls += 1;
           return this.run(["SET", sender, record]);
+        }
+        // lib/outreach.ts STOP_IF_STORE_LIVE: a business closed to one store while that store is there.
+        if (key.startsWith("-- marktmorgen:outreach-stop-live:v1\n") && args[0] === "2" && args.length === 4) {
+          const [, live, stops, domain] = args;
+          if (this.run(["EXISTS", live]) !== 1) return 0;
+          this.run(["SADD", stops, domain]);
+          return 1;
         }
         if (key.startsWith("-- marktmorgen:essential-below:v1\n") && args[0] === "1" && args.length === 4) {
           const [, counter, below, window] = args;

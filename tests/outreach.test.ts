@@ -337,7 +337,7 @@ async function main(): Promise<void> {
     const original = redis.pipeline.bind(redis);
     let markedDuringStop = false;
     redis.pipeline = (async (commands: (string | number)[][]) => {
-      if (!markedDuringStop && commands.some((command) => command[0] === "SADD" && command[2] === domain)) {
+      if (!markedDuringStop && commands.some((command) => command[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:outreach-stop-live:v1\n") && command.at(-1) === domain)) {
         markedDuringStop = true;
         is(`marked ${marked} during the stop`, (await setPitchStatus(store, answered.pitch.id, marked, NOW + 177))?.status, marked);
       }

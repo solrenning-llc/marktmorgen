@@ -8,7 +8,8 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { ERASING_KEY, claimHandle, ensureStatsId, ensureStoreId, erasingField, setSubscription, storeForEmail, storeIdCommand, storeRef } from "@/lib/store";
-import { type PageReader, editPitch, listPitches, saveSender, setPitchStatus, startPitch } from "@/lib/outreach";
+import { type PageReader, dropPitch, editPitch, linkKey, listPitches, saveSender, setPitchStatus, startPitch, stopFromLink } from "@/lib/outreach";
+import { MAX_PITCHES } from "@/lib/outreach-rules";
 import { store as redis } from "./redis-stub";
 import { paidPeriod } from "./billing-period-fixture";
 
@@ -162,3 +163,97 @@ test("a live store: a second draft takes the first one's place, with the first o
   assert.equal(counts.length, day === later ? 1 : 2);
   assert.ok(Number(redis.run(["TTL", counts[0]])) > 0);
 });
+
+const pitchesKey = (store: Shop) => `nl:outreach:${store.statsId}:pitches`;
+/** Everything the store keeps of its pitches, read as it is. */
+const kept = (store: Shop) => [redis.run(["HGETALL", pitchesKey(store)]), outreachKeys()];
+const roomUsed = (store: Shop) => redis.run(["HGETALL", `nl:data:${store.sid}`]);
+
+for (const change of ["marked sent", "edited"] as const) {
+  test(`a draft ${change} while the one that would take its place is written stays, with its stop link`, async () => {
+    const store = await fresh();
+    const { id, stop } = await drafted(store);
+    let then: unknown;
+    whileWriting = async () => {
+      await (change === "edited" ? editPitch(store, id, "My own subject", "") : setPitchStatus(store, id, "sent", NOW + 10));
+      then = kept(store);
+    };
+    assert.deepEqual(await startPitch(store, INPUT, { reader, now: NOW + 60 }), { ok: false, reason: "unavailable" });
+    assert.deepEqual(kept(store), then);
+    assert.equal(typeof redis.run(["GET", linkKey(stop)]), "string");
+  });
+}
+
+test("the oldest of a full list, answered while a new one is written, is not pushed out", async () => {
+  const store = await fresh();
+  const { id } = await drafted(store);
+  await setPitchStatus(store, id, "sent", NOW + 10);
+  const old = JSON.parse(String(redis.run(["HGET", pitchesKey(store), id]))) as Record<string, unknown>;
+  for (let i = 1; i < MAX_PITCHES; i += 1) redis.run(["HSET", pitchesKey(store), `other${i}`, JSON.stringify({ ...old, id: `other${i}`, domain: `other${i}.com`, status: "replied" })]);
+  redis.run(["HSET", pitchesKey(store), id, JSON.stringify({ ...old, domain: "first.com" })]);
+  whileWriting = () => setPitchStatus(store, id, "deal", NOW + 20).then(() => undefined);
+  assert.deepEqual(await startPitch(store, INPUT, { reader, now: NOW + 60 }), { ok: false, reason: "unavailable" });
+  const now = await listPitches(store);
+  assert.deepEqual([now.length, now.find((p) => p.id === id)?.status], [MAX_PITCHES, "deal"]);
+});
+
+for (const everyone of [false, true]) {
+  test(`a business that asks ${everyone ? "every store" : "this store"} to stop while a new pitch to it is written gets none`, async () => {
+    const store = await fresh();
+    const { id } = await drafted(store);
+    await dropPitch(store, id);
+    const before = [roomUsed(store), outreachKeys()];
+    const stops = everyone ? "nl:outreach:stop:all" : `nl:outreach:${store.statsId}:stop`;
+    whileWriting = () => void redis.run(["SADD", stops, "copperoak.com"]);
+    assert.deepEqual(await startPitch(store, INPUT, { reader, now: NOW }), { ok: false, reason: "stopped" });
+    redis.run(["DEL", stops]);
+    assert.deepEqual([await listPitches(store), roomUsed(store), outreachKeys()], [[], ...before]);
+  });
+}
+
+test("a draft marked sent while it is taken away stays, with its stop link", async () => {
+  const store = await fresh();
+  const { id, stop } = await drafted(store);
+  assert.equal(await beforeTheWrite(() => setPitchStatus(store, id, "sent", NOW + 10).then(() => undefined), () => dropPitch(store, id)), false);
+  assert.deepEqual([(await listPitches(store)).map((p) => p.status), typeof redis.run(["GET", linkKey(stop)])], [["sent"], "string"]);
+});
+
+test("a draft edited while it is taken away goes, with its stop link", async () => {
+  const store = await fresh();
+  const { id, stop } = await drafted(store);
+  assert.equal(await beforeTheWrite(() => editPitch(store, id, "My own subject", "").then(() => undefined), () => dropPitch(store, id)), true);
+  assert.deepEqual([await listPitches(store), redis.run(["GET", linkKey(stop)])], [[], null]);
+  assert.equal(await dropPitch(store, id), false);
+});
+
+for (const everyone of [false, true]) {
+  test(`a stop pressed as the store is erased leaves nothing of the store${everyone ? ", and still closes the business to every other" : ""}`, async () => {
+    const store = await fresh();
+    const { stop } = await drafted(store);
+    const real = redis.pipeline;
+    // Erased just before the stop is written, after the link and the pitch were read.
+    redis.pipeline = async (commands) => {
+      if (commands.some((c) => c[0] === "SADD" || String(c[1]).startsWith("-- marktmorgen:outreach-stop-live:"))) await erase(store, "gone");
+      return real.call(redis, commands);
+    };
+    try {
+      assert.equal(await stopFromLink(stop, everyone), true);
+    } finally {
+      redis.pipeline = real;
+    }
+    assert.deepEqual(outreachKeys(), everyone ? ["nl:outreach:stop:all"] : []);
+  });
+}
+
+for (const old of ["a store from before ids", "a link written before it kept the store's id"]) {
+  test(`${old}: a stop is kept and said done`, async () => {
+    const store = await fresh();
+    const made = await startPitch(old.startsWith("a store") ? { ...store, sid: "" } : store, INPUT, { reader, now: NOW });
+    if (!made.ok) throw new Error(made.reason);
+    const link = JSON.parse(String(redis.run(["GET", linkKey(made.pitch.stop)]))) as Record<string, unknown>;
+    if (old.startsWith("a store")) assert.equal(link.i, "");
+    else redis.run(["SET", linkKey(made.pitch.stop), JSON.stringify({ ...link, i: undefined })]);
+    assert.equal(await stopFromLink(made.pitch.stop, false), true);
+    assert.equal(redis.run(["SISMEMBER", `nl:outreach:${store.statsId}:stop`, "copperoak.com"]), 1);
+  });
+}

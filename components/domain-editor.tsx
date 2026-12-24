@@ -17,6 +17,7 @@ const MESSAGES: Record<string, string> = {
   has_one: "Your store already has a domain. Remove it first to add another.",
   plan: "Your own domain is part of Pro.",
   unavailable: "Domains are not answering just now. Nothing was changed; try again in a moment.",
+  unsure: "We could not tell if your domain was added. It is on this page so you can check it, or remove it and add it again.",
   unfinished: "Your store no longer opens on this domain, but removing it did not finish. Try removing it again in a moment.",
   none: "There is no domain on your store yet.",
   signed_out: "Your session ended. Log in again.",
@@ -79,7 +80,9 @@ export function DomainEditor({
         className="mt-4 space-y-3"
         onSubmit={async (e) => {
           e.preventDefault();
-          if (await act({ action: "connect", name })) router.refresh();
+          await act({ action: "connect", name });
+          // Read again either way: an answer that did not come may have left the domain here, to check or remove.
+          router.refresh();
         }}
       >
         <label className="block">

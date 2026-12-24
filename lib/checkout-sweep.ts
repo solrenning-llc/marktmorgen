@@ -387,9 +387,10 @@ const saysMissing = (error: unknown, id: string): boolean =>
  * before the deadline: one cut short by the deadline is read again next run. An order that failed is read again on
  * the walk's next round, not the next run (it never holds the walk up). Throws, as before, when Stripe cannot be
  * asked or answers a page that is not a list; a place Stripe no longer knows is let go then, so the next run starts
- * from the newest instead of failing the same way.
+ * from the newest instead of failing the same way. Answers whether this run alone read the day whole, from the newest
+ * to the end.
  */
-async function walkDay(store: Store, kind: WalkKind, since: number, deadline: number, counts: SweepCounts, handle: (rows: SessionRecord[]) => Promise<void>): Promise<void> {
+async function walkDay(store: Store, kind: WalkKind, since: number, deadline: number, counts: SweepCounts, handle: (rows: SessionRecord[]) => Promise<void>): Promise<boolean> {
   const account = store.stripeAccountId as string;
   const key = walkKey(kind, account, store);
   const now = Math.floor(Date.now() / 1000);
@@ -457,6 +458,7 @@ async function walkDay(store: Store, kind: WalkKind, since: number, deadline: nu
       : place !== kept ? ["SET", key, `${began}|${place}`, "EX", CONFIRM_WITHIN_SECONDS] : null;
     if (write) await redisPipeline([write]).catch((error) => console.error("keeping the checkout sweep's place failed", store.handle, kind, describe(error)));
   }
+  return ended && !resumed;
 }
 
 export type SweepCounts = {
@@ -581,7 +583,10 @@ async function sweepStore(store: Store, counts: SweepCounts, deadline: number, r
   };
   // The day's completed checkouts, walked page by page across runs (walkDay): every paid order of the day is read,
   // however many sessions of other kinds came after it (audit A2, 9 November 2026).
-  await walkDay(store, "complete", since, deadline, counts, async (rows) => {
+  // Whether one of them is for a payment request: its receipt may still have to go again (see the end of the pass).
+  let forRequest = false;
+  const dayRead = await walkDay(store, "complete", since, deadline, counts, async (rows) => {
+    if (rows.some((row) => row.metadata?.kind === "request")) forRequest = true;
     // Asked in one round trip: which of the paid ones were already confirmed.
     const paid = rows.filter((row) => isSettled(row) && typeof row.id === "string");
     // This is independent of the email's sent mark and cannot hold up an
@@ -854,8 +859,10 @@ async function sweepStore(store: Store, counts: SweepCounts, deadline: number, r
       await startAbandonedWorkflows(store, rows).catch((error) => console.error("starting abandoned-checkout workflows failed", store.handle, error));
     }
   });
-  // A store with no open payment request left comes off their list (settleStoreList counts the open ones itself).
-  if (requesting) await settleStoreList(store.sid).catch(() => undefined);
+  // A store with no open payment request left comes off their list (settleStoreList counts the open ones itself), once
+  // the day's checkouts were read whole and none was for a request (#4728): a paid request is not open, and one whose
+  // receipt the sender refused is tried again only while a store that sells nothing else is on that list.
+  if (requesting && dayRead && !forRequest) await settleStoreList(store.sid).catch(() => undefined);
 }
 
 /**

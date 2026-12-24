@@ -48,6 +48,7 @@ import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { fairOff } from "@/lib/fair-price";
 import { admitOrders } from "@/lib/order-admission";
 import { countOrder } from "@/lib/orders";
+import { personReturned } from "@/lib/crm";
 import { randomBytes } from "node:crypto";
 import { orderWrite } from "@/lib/order-data";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
@@ -789,6 +790,8 @@ export type Paid = {
    * refund watch reads the capture as that account, whatever account the store has connected since.
    */
   m?: string;
+  /** When the order was opened, in seconds (added 24 December 2026; absent on orders paid before): what says that a buyer deleted before it came back (deliverPayPal). */
+  opened?: number;
 };
 export type CaptureResult =
   | { ok: true; paid: Paid; fresh: boolean }
@@ -1146,6 +1149,7 @@ async function settle(order: string, opened: Opened, captureId: string, email: s
     cents: opened.c,
     currency: opened.cur,
     at: Math.floor(Date.now() / 1000),
+    opened: opened.at,
     handle: opened.h,
     ...(MERCHANT_ID.test(opened.m) ? { m: opened.m } : {}),
     ...(opened.meta ? { meta: opened.meta } : {}),
@@ -1342,6 +1346,9 @@ export async function deliverPayPal(input: {
   const items = product.bundle?.length ? product.bundle : null;
   await grantImported(store.statsId, `paypal:${paid.order}`, [{ email: paid.email, productId: product.id, items }], paid.at, store.sid);
   if (!store.pastBuyers) await setPastBuyers(storeRef(store));
+  // Somebody deleted from the store who opened this order after that came back: the creator's fields about them can be
+  // written again, as after a card order (#6024). One opened before the deletion, or at a time not kept, changes nothing.
+  await personReturned(store.statsId, paid.email, (paid.opened ?? 0) * 1000);
   for (const id of [product.id, ...(items ?? [])]) await input.recordStart(paid.email, id, paid.at);
   const go = !input.mayEmail || (await input.mayEmail());
   const link = go ? ((await input.ordersLink(paid.email)) ?? `${base}/orders`) : "";

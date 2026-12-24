@@ -653,7 +653,7 @@ export default async function ThanksPage({ params, searchParams }: Params) {
   const paidAs = order.state === "paid" && order.product.recurring ? paidEveryOf((order.record.metadata ?? {}) as Record<string, string>, order.product.recurring) : null;
   const paidPhrase = paidAs ? everyPhrase(store, paidAs.interval, paidAs.count) : speech(store).w.every("month");
   // The first charge after a free trial or a move, as the checkout made it, whatever the product costs now (#4723).
-  const firstCents = order.state === "paid" && order.product.recurring ? firstChargeCents(order.record.metadata as Record<string, string> | null | undefined) : null;
+  const firstCents = order.state === "paid" && order.product.recurring ? firstChargeCents(order.record) : null;
   // A membership's introductory price, as its checkout carried it (lib/intro-price.ts).
   const introPaid = order.state === "paid" && order.product.recurring ? introOf((order.record.metadata ?? {}) as Record<string, string>) : null;
   // A membership whose discount came off its first charge, said as the confirmation email says it, never "$10 a month"

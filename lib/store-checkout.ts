@@ -753,8 +753,10 @@ export async function createCheckout(
       body.set("subscription_data[trial_period_days]", String(membership.trialDays));
       body.set("metadata[trial_days]", String(membership.trialDays));
     }
-    // Nothing taken today: what the first charge will be, for the words after paying (#4723).
-    if (body.has("metadata[first_charge]") || body.has("metadata[trial_days]")) {
+    // Nothing taken today: what the first charge will be, for the words after paying (#4723). Not kept beside a coupon
+    // or a code: whether it still comes off a charge taken days or weeks from now is Stripe's to work out.
+    const discounted = body.has("discounts[0][coupon]") || body.has("discounts[0][promotion_code]");
+    if (!discounted && (body.has("metadata[first_charge]") || body.has("metadata[trial_days]"))) {
       body.set(`metadata[${FIRST_CENTS_KEY}]`, body.get("line_items[0][price_data][unit_amount]") ?? "");
     }
     // A membership that ends by itself after so many payments is given its

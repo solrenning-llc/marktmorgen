@@ -8,7 +8,7 @@
  * Synthetic store, mocked Stripe.
  */
 import { TEST_CONSENT } from "./digital-consent-fixture";
-import { addProduct, claimHandle, editProduct, ensureStatsId, setProductLink, setProductYearly, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
+import { addProduct, claimHandle, editProduct, ensureStatsId, setProductIntro, setProductLink, setProductYearly, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { readListing, readProduct } from "@/lib/catalog";
 import { createCheckout } from "@/lib/store-checkout";
 import { confirmationFor } from "@/lib/purchase-email";
@@ -31,6 +31,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     checkouts.push(new URLSearchParams(String(init?.body)));
     return answer({ id: `cs_test_${"t".repeat(24)}`, url: "https://checkout.stripe.com/c/pay/test" });
   }
+  if (path === "/promotion_codes" && url.searchParams.get("code") === "SPRING") return answer({ object: "list", data: [{ object: "promotion_code", id: "promo_spring", active: true, code: "SPRING" }], has_more: false });
+  if (path === "/coupons" && method === "POST") return answer({ id: new URLSearchParams(String(init?.body)).get("id") });
   if (method === "GET") return answer({ object: "list", data: [], has_more: false });
   return answer({ error: { message: `no stand-in for ${method} ${path}` } }, 404);
 }) as typeof fetch;
@@ -99,10 +101,36 @@ async function main(): Promise<void> {
     is(`an order that keeps ${JSON.stringify(kept)} says nothing of a first charge`, [emailOf(order) !== "", said(order), emailOf(order).includes("trial ends")], [true, [], false]);
   }
 
+  part("A discount: how much comes off a later charge is not worked out here, so no amount is said");
+  const typed = (more: object) => {
+    const body = confirmationFor(changed, { ...session, metadata: metadataOf(sent), ...more } as never, Date.now() / 1000, [], [listed])?.text ?? "";
+    return [body !== "", body.includes("$200")];
+  };
+  is("a code typed on Stripe's page", typed({ discounts: [{ coupon: null, promotion_code: "promo_1" }] }), [true, false]);
+  is("a list that does not read", typed({ discounts: "promo_1" }), [true, false]);
+  is("the box was there, and Stripe says nothing of discounts", typed({ allow_promotion_codes: true }), [true, false]);
+  is("the box was there, and nothing was typed", [typed({ allow_promotion_codes: true, discounts: [] }), typed({ allow_promotion_codes: true, discounts: null })], [[true, true], [true, true]]);
+  await createCheckout(changed, (await readProduct(changed, made.product.id))!, "https://marktmorgen.com", "", { coupon: "welcome_1", welcome: true, digitalConsent: TEST_CONSENT } as never);
+  const welcome = checkouts.pop()!;
+  is("a trial opened with a coupon keeps no figure", [welcome.get("discounts[0][coupon]"), welcome.get("metadata[trial_days]"), welcome.has("metadata[first_cents]")], ["welcome_1", "7", false]);
+  await createCheckout({ ...changed, hasDiscounts: true }, (await readProduct(changed, made.product.id))!, "https://marktmorgen.com", "", { code: "SPRING", digitalConsent: TEST_CONSENT } as never);
+  const linked = checkouts.pop()!;
+  is("nor one opened from a link with a code", [linked.get("discounts[0][promotion_code]"), linked.get("metadata[trial_days]"), linked.has("metadata[first_cents]")], ["promo_spring", "7", false]);
+
   part("A membership charged today keeps no such figure");
   await editProduct(OWNER, made.product.id, "Supper Club", "", "25", { ...month, trialDays: 0 });
   await createCheckout(changed, (await readProduct(changed, made.product.id))!, "https://marktmorgen.com", "", { digitalConsent: TEST_CONSENT });
   is("its checkout says none", [checkouts[3].get("line_items[0][price_data][unit_amount]"), checkouts[3].has("metadata[first_cents]")], ["2500", false]);
+
+  part("Moved from another platform to a membership with an introductory price");
+  is("the yearly price goes, and the first three months cost $5", [(await setProductYearly(OWNER, made.product.id, null)).ok, (await setProductIntro(OWNER, made.product.id, { cents: 500, count: 3 })).ok], [true, true]);
+  const intro = (await storeForEmail(OWNER))!;
+  const introProduct = (await readProduct(intro, made.product.id))!;
+  await createCheckout(intro, introProduct, "https://marktmorgen.com", "", { moved: { firstChargeAt: moved }, digitalConsent: TEST_CONSENT } as never);
+  const joined = checkouts[4];
+  is("its coupon is on the checkout, and no figure is kept", [joined.get("discounts[0][coupon]"), joined.get("metadata[first_charge]"), joined.has("metadata[first_cents]")], ["mm_intro_usd_2000_3", String(moved), false]);
+  const joinedText = confirmationFor(intro, { ...session, metadata: metadataOf(joined) } as never, Date.now() / 1000, [], [(await readListing(intro, made.product.id))!])?.text ?? "";
+  is("the email never says the first payment is $25", [joinedText !== "", /first payment[^\n]*\$25/.test(joinedText)], [true, false]);
 
   done();
 }

@@ -72,9 +72,13 @@ export const FIRST_CENTS_KEY = "first_cents";
 /**
  * What the first charge after a membership's free trial, or on the day a moved one renews, costs: the figure its
  * checkout was made with, kept on the order (#4723). Never the price the product has now, which the creator may have
- * changed since. Null when the order carries none that reads: the amount is then left unsaid.
+ * changed since. Null when the order carries none that reads, or when a code was typed on Stripe's page, or may have
+ * been (the box was there and Stripe did not say): the amount is then left unsaid.
  */
-export function firstChargeCents(meta: Record<string, string> | null | undefined): number | null {
-  const kept = meta?.[FIRST_CENTS_KEY];
+export function firstChargeCents(session: { metadata?: unknown; discounts?: unknown; allow_promotion_codes?: unknown }): number | null {
+  const { discounts } = session;
+  const none = discounts === undefined ? session.allow_promotion_codes !== true : discounts === null || (Array.isArray(discounts) && discounts.length === 0);
+  if (!none) return null;
+  const kept = (session.metadata as Record<string, unknown> | null | undefined)?.[FIRST_CENTS_KEY];
   return typeof kept === "string" && /^[1-9][0-9]{0,11}$/.test(kept) ? Number(kept) : null;
 }

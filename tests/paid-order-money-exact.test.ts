@@ -2,7 +2,7 @@
  * A paid checkout is read with its own money and its own date, or not at all (#4802, #4801, Codex X5).
  *
  * One whose amount or currency did not read was accepted at 0, or in the store's currency; one whose creation time
- * did not read opened a download link with no end. Synthetic store, Redis and Stripe only.
+ * did not read closed its download link at once, or left it with no end. Synthetic store, Redis and Stripe only.
  */
 import { addProduct, claimHandle, ensureStatsId, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { readOrder } from "@/lib/store-checkout";

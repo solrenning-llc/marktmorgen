@@ -79,5 +79,5 @@ test("it sends only true, false or null, and the editor mounts it where it belon
   assert.match(source, /const VALUE: Record<PublicationAnswer, boolean \| null> = \{ yes: true, no: false, unset: null \};/);
   assert.match(source, /body: JSON\.stringify\(\{ id: product\.id, publication: VALUE\[next\] \}\)/);
   const editor = readFileSync("components/product-editor.tsx", "utf8");
-  assert.match(editor, /\{product\.shipping \|\| product\.call \|\| product\.callPackage \? null : <PublicationChoice product=\{product\} \/>\}/);
+  assert.match(editor, /\{product\.shipping \|\| product\.call \? null : <PublicationChoice product=\{product\} \/>\}/);
 });

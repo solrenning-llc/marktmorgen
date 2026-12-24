@@ -2904,7 +2904,7 @@ export function ProductEditor({
                 <ShippingEditor product={product} />
                 {product.shipping ? <PhysicalLegalEditor product={product} /> : null}
                 {/* Whether it is an e-publication, for EU and UK VAT (789 [IV1] step 3, unit 5b): only while VAT there can be collected. */}
-                {product.shipping || product.call || product.callPackage ? null : <PublicationChoice product={product} />}
+                {product.shipping || product.call ? null : <PublicationChoice product={product} />}
                 {/* Shipped at several prices: sizes or versions, each shipped the same way. */}
                 {product.shipping ? (
                   <OptionsBlock

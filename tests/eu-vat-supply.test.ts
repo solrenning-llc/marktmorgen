@@ -34,7 +34,17 @@ test("a file, a link, license keys, a course, a private podcast and a membership
 
 test("a live call and a package of calls are delivered by a person, never taken for an electronically supplied service", () => {
   assert.equal(euSupplyOf({ ...base, call: { minutes: 30 } as unknown as P["call"] }), "human");
-  assert.equal(euSupplyOf({ ...base, callPackage: { calls: 3 } as unknown as P["callPackage"] }), "human");
+  const pack = { callPackage: { calls: 3 } as unknown as P["callPackage"] };
+  assert.equal(euSupplyOf({ ...base, call: { minutes: 30 } as unknown as P["call"], ...pack }), "human");
+});
+
+test("a package's settings left on a product that is no longer a call decide nothing: what it hands over does", () => {
+  const pack = { callPackage: { calls: 3 } as unknown as P["callPackage"] };
+  assert.equal(euSupplyOf({ ...base, ...pack }), "unknown");
+  assert.equal(euSupplyOf({ ...base, ...pack, link: "https://example.com/x" }), "ess");
+  assert.equal(euSupplyOf({ ...base, ...pack, file: { name: "a.pdf" } as P["file"] }), "ess");
+  const members = new Map([["a", { ...base, ...pack, link: "https://example.com/x" }]]);
+  assert.equal(euSupplyOf({ ...base, bundle: ["a"] }, members), "ess");
 });
 
 test("a product that ships is goods, whatever else it carries", () => {

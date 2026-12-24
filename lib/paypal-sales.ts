@@ -48,13 +48,13 @@ import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { fairOff } from "@/lib/fair-price";
 import { admitOrders } from "@/lib/order-admission";
 import { countOrder } from "@/lib/orders";
-import { randomBytes } from "node:crypto";
-import { orderWrite } from "@/lib/order-data";
+import { createHash, randomBytes } from "node:crypto";
+import { orderWrite, orderWriteIfSame } from "@/lib/order-data";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { releaseLock } from "@/lib/redis-lock";
 import { HSET_IF_EQUAL, UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { EMAIL_PATTERN } from "@/lib/auth";
-import { addressHash, grantImported, importedKey } from "@/lib/imported-purchases";
+import { addressHash, grantImportedOutcomes, importedKey } from "@/lib/imported-purchases";
 import { plainAmount, formatMoney } from "@/lib/money";
 import { saleOff, salePrice } from "@/lib/store-sale";
 import { sendEmailPinned } from "@/lib/email";
@@ -71,6 +71,8 @@ const API = /^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.PAYPAL_API_BASE ?? ""
     : "https://api-m.paypal.com";
 const TIMEOUT_MS = 20_000;
 const ORDER_ID = /^[A-Z0-9]{10,36}$/;
+/** The payments of one address for one bundle that a refund reads to know what still stands: past them nothing is taken away. */
+const STANDING_READ_AT_MOST = 8;
 /** The refunded mark's score as this file writes it (ZADD with String(now)): whole seconds, nothing else. */
 const REDIS_SCORE = /^[1-9]\d{0,11}$/;
 /**
@@ -1325,6 +1327,44 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
  */
 export type PayPalReceipt = { from: string; to: string; subject: string; text: string; replyTo?: string; idempotencyKey: string };
 
+/** The products inside a purchase as its record lists them, and the record's own text; null when it does not read. */
+function heldIn(raw: unknown): { value: Record<string, unknown>; job: string; items: string[] } | null {
+  let value: unknown;
+  try {
+    value = typeof raw === "string" ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const { job, items } = value as { job?: unknown; items?: unknown };
+  if (typeof job !== "string") return null;
+  return { value: value as Record<string, unknown>, job, items: Array.isArray(items) ? items.filter((item): item is string => typeof item === "string") : [] };
+}
+
+/**
+ * A bundle paid for again with PayPal after the creator changed it: its purchase was written once, by the first
+ * payment, so what this one bought beside that is added to it (#6035). Only to a PayPal payment's own purchase, which
+ * the refund watch reads against every payment that stands (watchPayPal); one brought over or given stays as it was
+ * given. Written over the record as it was read, up to three times, so nothing another writer put there is lost and a
+ * record deleted meanwhile (the person's erasure) stays deleted. A record that does not read, or that changes each time,
+ * is unknown and throws: the order stays owed its hand-over, and the next sweep does it again.
+ */
+async function holdInside(store: Store, statsId: string, paid: Paid, items: string[]): Promise<void> {
+  const key = importedKey(statsId, paid.email);
+  for (let tries = 0; tries < 3; tries += 1) {
+    const read = repliesFor(await redisPipeline([["HGET", key, paid.product]]), 1);
+    if (!read) throw new UnknownReplyError("a purchase paid for again with PayPal");
+    if (read[0] === null) return;
+    const held = heldIn(read[0]);
+    if (!held) throw new UnknownReplyError("a purchase paid for again with PayPal");
+    const more = items.filter((id) => !held.items.includes(id));
+    if (!held.job.startsWith("paypal:") || more.length === 0) return;
+    const same = { key, field: paid.product, sha1: createHash("sha1").update(read[0] as string).digest("hex") };
+    if (await orderWriteIfSame({ sid: store.sid, statsId }, [same], [["HSET", key, paid.product, JSON.stringify({ ...held.value, items: [...held.items, ...more] })]])) return;
+  }
+  throw new UnknownReplyError("a purchase paid for again with PayPal");
+}
+
 /**
  * Hands a paid PayPal purchase over, once: written down under the buyer's
  * PayPal address, a course dated from today, and the receipt emailed with
@@ -1355,7 +1395,8 @@ export async function deliverPayPal(input: {
   const { store, paid, product, base } = input;
   if (!store.statsId) return false;
   const items = insideOrder(paid, product);
-  await grantImported(store.statsId, `paypal:${paid.order}`, [{ email: paid.email, productId: product.id, items }], paid.at, store.sid);
+  const [written] = await grantImportedOutcomes(store.statsId, `paypal:${paid.order}`, [{ email: paid.email, productId: product.id, items }], paid.at, store.sid);
+  if (items && written !== "taken") await holdInside(store, store.statsId, paid, items);
   if (!store.pastBuyers) await setPastBuyers(storeRef(store));
   for (const id of [product.id, ...(items ?? [])]) await input.recordStart(paid.email, id, paid.at);
   const go = !input.mayEmail || (await input.mayEmail());
@@ -1898,17 +1939,20 @@ export async function watchPayPal(
     // Only what this very payment gave is taken back. A payment refunded in full no longer stands either way, so it
     // leaves this buyer's own payments too, read exactly, and is never later taken for one that keeps the purchase
     // (Codex G on #2791).
-    if ((v as { job: string }).job !== `paypal:${order}`) {
+    const listed = (v as { items?: unknown }).items;
+    items = Array.isArray(listed) ? listed.filter((item): item is string => typeof item === "string") : [];
+    const holder = /^paypal:(.+)$/.exec((v as { job: string }).job)?.[1];
+    // A bundle another PayPal payment holds may have in it what only this one bought (holdInside): read below against
+    // every payment that stands, as this one's own purchase is.
+    const shared = holder !== undefined && holder !== order && (paid.b ?? items).length > 0;
+    if (holder !== order && !shared) {
       // The payment that stands now gets its course back, in case this one's course removal ran after it was handed
       // over (Codex G's M1 on #2791); an HSETNX, nothing for a course still there.
-      const standing = /^paypal:(.+)$/.exec((v as { job: string }).job)?.[1];
-      if (standing && on.restoreStart) {
-        const other = ORDER_ID.test(standing) ? await readPaidExact(standing) : "unknown";
-        const listedItems = (v as { items?: unknown }).items;
-        const otherItems = Array.isArray(listedItems) ? listedItems.filter((item): item is string => typeof item === "string") : [];
+      if (holder && on.restoreStart) {
+        const other = ORDER_ID.test(holder) ? await readPaidExact(holder) : "unknown";
         try {
           if (other === "unknown") throw new Error("the standing payment could not be read");
-          if (other && other.product === paid.product) for (const id of [other.product, ...otherItems]) await on.restoreStart(other.email, id, other.at);
+          if (other && other.product === paid.product) for (const id of [other.product, ...items]) await on.restoreStart(other.email, id, other.at);
         } catch (error) {
           console.error("giving a standing PayPal payment its course back failed; looked at again in an hour", error);
           await watchAt(now + 3600, order).catch(() => undefined);
@@ -1923,8 +1967,6 @@ export async function watchPayPal(
       await leave();
       continue;
     }
-    const listed = (v as { items?: unknown }).items;
-    items = Array.isArray(listed) ? listed.filter((item): item is string => typeof item === "string") : [];
     // Another payment of this address for the same product still stands: it keeps it.
     const own = ownKey(statsId, paid.email, paid.product);
     // Read exactly too (rule 30): the SREM answers 0 or 1 and the other payments are a list of text; anything else is
@@ -1935,9 +1977,12 @@ export async function watchPayPal(
       await watchAt(now + 3600, order);
       continue;
     }
-    // Another payment that stands keeps it; one that cannot be read leaves it unknown, looked at again in an hour.
-    let kept: Paid | null = null;
+    // Another payment that stands keeps it; one that cannot be read leaves it unknown, looked at again in an hour. Of a
+    // bundle each one that stands is read, since each may have bought other products (#6035): STANDING_READ_AT_MOST.
+    const bundle = (paid.b ?? items).length > 0;
+    const stand: Paid[] = [];
     let unread = false;
+    let ended = false;
     for (const other of others as string[]) {
       // An id that is not an order id is not "no payment": unknown, so the access stays and the order is looked at
       // again (Codex G on #2791).
@@ -1950,7 +1995,9 @@ export async function watchPayPal(
         unread = true;
         continue;
       }
-      if (read) {
+      // Its record ended by its age (PAID_KEPT_SECONDS): it does not keep the purchase, and what it bought is not known.
+      if (!read) ended = true;
+      else {
         // A payment already seen refunded in full does not keep it, however long its record stays (Codex G on #2791).
         const seen = repliesFor(await redisPipeline([["ZSCORE", refundedKey(statsId), other]]), 1);
         // The mark's score is whole seconds, as written here; "", " ", "0x10" or "1e309" is not one, and is unknown.
@@ -1959,43 +2006,57 @@ export async function watchPayPal(
           continue;
         }
         if (seen[0] !== null) continue;
-        kept = read;
-        break;
+        stand.push(read);
+        if (!bundle || stand.length === STANDING_READ_AT_MOST) break;
       }
     }
+    stand.sort((one, two) => one.at - two.at);
+    const kept: Paid | undefined = stand.find((one) => one.order === holder) ?? stand[0];
     if (!kept && unread) {
       await watchAt(now + 3600, order);
       continue;
     }
     if (kept) {
-      // What the payment that stands bought, not what this one did: the bundle may have changed between the two. A
-      // record from before the products were kept has the ones on the purchase, as before.
-      const keptItems = kept.b ?? items;
+      // What the payments that stand bought, not what this one did: the bundle may have changed between them. With one
+      // not read, too old to be read, or from before the products were kept, what the purchase lists stays too, and no
+      // course is taken away.
+      const whole = !unread && !ended && stand.length < STANDING_READ_AT_MOST && stand.every((one) => one.b);
+      const keptItems = [...new Set([...(whole ? [] : items), ...stand.flatMap((one) => one.b ?? [])])];
       try {
-        // Only when it is the one other payment: a third may have bought what this one does not hold.
-        for (const id of others.length === 1 ? items : []) if (id !== kept.product && !keptItems.includes(id)) await dropStart(paid.email, id);
+        for (const id of whole ? new Set([...items, ...(paid.b ?? [])]) : []) if (id !== kept.product && !keptItems.includes(id)) await dropStart(paid.email, id);
       } catch (error) {
         console.error("taking away a course only a refunded PayPal payment held failed; looked at again in an hour", error);
         await watchAt(now + 3600, order).catch(() => undefined);
         continue;
       }
-      // Its course back too (an HSETNX), in case an earlier pass took it away before this payment was seen.
+      // Their courses back too (an HSETNX), in case an earlier pass took one away before its payment was seen: the
+      // earliest payment first, which is the one a course starts from.
       if (on.restoreStart) {
         try {
-          for (const id of [kept.product, ...keptItems]) await on.restoreStart(kept.email, id, kept.at);
+          for (const one of stand) for (const id of [one.product, ...(one.b ?? items)]) await on.restoreStart(one.email, id, one.at);
         } catch (error) {
           console.error("giving a kept PayPal purchase its course back failed; looked at again in an hour", error);
           await watchAt(now + 3600, order).catch(() => undefined);
           continue;
         }
       }
+      const record = JSON.stringify({ ...(shared || kept.order === holder ? v : { at: kept.at, job: `paypal:${kept.order}` }), items: keptItems.length ? keptItems : null });
+      if (record === given) {
+        await leave();
+        continue;
+      }
       // Only over the grant read above (#4756): a grant deleted since (the person's erasure) stays deleted, one changed
       // since is left as it is, and either way the order stays watched for a new read; an unknown answer too.
-      const replaced = repliesFor(await redisPipeline([["EVAL", HSET_IF_EQUAL, 1, importedKey(statsId, paid.email), paid.product, given as string, JSON.stringify({ at: kept.at, job: `paypal:${kept.order}`, items: keptItems.length ? keptItems : null })]]), 1);
+      const replaced = repliesFor(await redisPipeline([["EVAL", HSET_IF_EQUAL, 1, importedKey(statsId, paid.email), paid.product, given as string, record]]), 1);
       if (!replaced || replaced[0] !== 1) {
         await watchAt(now + 3600, order).catch(() => undefined);
         continue;
       }
+      await leave();
+      continue;
+    }
+    // Held by another payment, refunded too or too old to be read: its own look takes the purchase back, never this one.
+    if (shared) {
       await leave();
       continue;
     }

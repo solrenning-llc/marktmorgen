@@ -11,6 +11,7 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { accountChangeWords } from "@/lib/account-notice";
 import { captureOrder, openOrder, paypalReady, sellsThroughPayPal } from "@/lib/paypal-sales";
 import { savedOfferIssues } from "@/lib/funnel-offer-review";
 import { funnelPaymentsAvailable } from "@/lib/funnel-review-issues";
@@ -86,12 +87,14 @@ async function main(): Promise<void> {
   is("the tax editor says PayPal goes away as tax on top is chosen", /paypal && enabled && !included\s*\? "With tax added on top, PayPal is not offered at checkout, because a PayPal payment would not include the tax\."/.test(editor), true);
   const studio = readFileSync(join(process.cwd(), "app/studio/page.tsx"), "utf8");
   is("the studio tells the tax editor whether the store sells through PayPal", studio.includes("paypal={sellsThroughPayPal(store)}"), true);
-  is("after connecting PayPal, a store with tax on top is not told a PayPal button now shows", /params\.paypal === "ready" && taxOnTop\(store\) \? paypalReadyTaxOnTop\(Boolean\(store\.stripeAccountId\)\)/.test(studio), true);
+  is("after connecting PayPal, a store with tax on top is not told a PayPal button now shows", /params\.paypal === "ready" && taxOnTop\(store\) \? paypalReadyTaxOnTop\(Boolean\(store\.stripeAccountId\), isSellingConfigured\(\)\)/.test(studio), true);
   // Claude 1 2as's LEVE on #5243: the notice names the section and the choice as the studio prints them.
   is("that notice names the studio's own section and choice", studio.includes("stripe ? \"Under Tax and invoices, choose \\u201cMy prices already include it\\u201d to show the PayPal button.\"") && editor.includes("Tax and invoices") && editor.includes("My prices already include it"), true);
   is("the connected PayPal box says it is not offered while tax is on top", /\{taxOnTop\(store\) \? \(\s*<p className="mt-2 text-sm text-ink">\s*Not offered at checkout while tax is added on top of your prices/.test(studio), true);
 
   // Claude 6 hsz3's LEVE on #5243: without Stripe the tax choice cannot be made, so connecting Stripe comes first.
+  is("with card payments off for the platform, it never says \"connect Stripe\"", studio.includes("!cards ? \"Changing that needs Stripe, which is not available on Marktmorgen right now.\""), true);
+  is("the email about the connection says nothing of what buyers see", accountChangeWords({ kind: "paypal-connected" }).line.includes("Buyers can now pay"), false);
   is("without Stripe, the PayPal notice says to connect Stripe first", studio.includes(": \"To show the PayPal button, connect Stripe, then under Tax and invoices choose \\u201cMy prices already include it\\u201d.\""), true);
 
   part("The funnel review names the real cause (a store selling by PayPal alone, with tax on top)");
@@ -142,8 +145,8 @@ async function main(): Promise<void> {
   const tried = await openOrder({ ...late, tax: { ...late.tax, enabled: false } }, (await readListing(late, added.product.id))!, "https://marktmorgen.com", { digitalConsent: TEST_CONSENT });
   if (!tried.ok) throw new Error("no tried order");
   await redis.pipeline([["INCR", `nl:ppsell:try:${tried.order}`]]);
-  // Claude 6 UoHAG's LEVE on #5243: tried and let go (a declined try takes it out of pending) is "tax", not the thanks page.
-  is("an order tried and let go (not under watch) is said as \"tax\"", await captureOrder(late, tried.order), { ok: false, reason: "tax" });
+  // Tried and let go: a declined try is, and so is a payment of another amount, so "nothing was charged" is not said.
+  is("an order tried and let go (not under watch) is not said to have charged nothing", await captureOrder(late, tried.order), { ok: false, reason: "unknown" });
   await redis.pipeline([["ZADD", `nl:ppsell:pending:${late.statsId}`, Math.floor(Date.now() / 1000), tried.order]]);
   is("an order tried and still under watch goes to the thanks page, as a pending one", await captureOrder(late, tried.order), { ok: false, reason: "pending" });
   is("PayPal is still not asked", captures, asked);

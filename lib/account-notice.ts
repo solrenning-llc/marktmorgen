@@ -64,7 +64,7 @@ export function accountChangeWords(change: AccountChange): { subject: string; li
     case "paypal-connected":
       return {
         subject: "A PayPal account was connected to your store",
-        line: "A PayPal account was connected to your store. Buyers can now pay it directly with PayPal.",
+        line: "A PayPal account was connected to your store. Your studio shows whether buyers see the PayPal button.",
       };
     case "paypal-disconnected":
       return {

@@ -1225,19 +1225,11 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
   // alone, without the tax (Claude 7's LEVE on #5243). Nothing is asked of PayPal and nothing is written. One never
   // tried is "tax": the buyer is told nothing was charged (the coordinator's triple audit). One tried before is read
   // where it stands, as a spent one is (Claude 6 UoHAG's LEVE): paid is shown as paid; still under watch, the sweep
-  // reads PayPal's own order and the buyer goes to the thanks page; let go (a declined try), it is "tax" too.
-  if (taxOnTop(store)) {
-    if (tries === 0) return { ok: false, reason: "tax" };
-    let stands: CaptureResult;
-    try {
-      stands = await standing(order, opened);
-    } catch (error) {
-      // A read that does not answer is not "let go": the buyer is told it did not go through, as on every other path.
-      return unread(error, "standing");
-    }
-    return stands.ok || stands.reason === "pending" ? stands : { ok: false, reason: "tax" };
-  }
-  if (tries >= CAPTURE_TRIES_PER_ORDER) return standing(order, opened).catch((error) => unread(error, "standing"));
+  // reads PayPal's own order and the buyer goes to the thanks page; let go, it is "unknown" as any other: a payment
+  // of another amount or payee is let go too, so "nothing was charged" could be false.
+  const onTop = taxOnTop(store);
+  if (onTop && tries === 0) return { ok: false, reason: "tax" };
+  if (onTop || tries >= CAPTURE_TRIES_PER_ORDER) return standing(order, opened).catch((error) => unread(error, "standing"));
   // Watched first: no capture is asked for an order the sweep could not find (watchFirst throws on anything unknown,
   // and a record ended since it was read, or less than a day from thirty past its opening, is no order to take a payment
   // for).

@@ -42,6 +42,6 @@ export async function POST(request: Request) {
     return apiOk({ data: done.value });
   } catch (error) {
     console.error("api: adding a lead failed", error);
-    return apiError(502, "unavailable", "The list could not be changed just now. Nothing was changed; try again in a moment.");
+    return apiError(502, "unavailable", "The list could not be changed just now. Send the same request again in a moment.");
   }
 }

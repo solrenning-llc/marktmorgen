@@ -3,7 +3,8 @@
  * one API request, at the most, as Upstash bills it, and its line in the cost registry ("api-write-owed").
  *
  *   - The note itself: read with the contact (SMEMBERS), added to and given its end before the write (SADD, EXPIRE),
- *     cleared after it (SREM); for a product given, the one SET NX that takes its email. At most OWE_COMMANDS.
+ *     the contact read again once written (HGET), and the note cleared (SREM). At most OWE_COMMANDS, which is also
+ *     what taking a gift's email needs when it is let go for a retry.
  *   - The follow-up a retry finishes: a contact request starts at most 1 + MAX_CONTACT_TAGS moments, as a new contact
  *     with its labels always could; a label request at most one more than its own labels (an owed "joined"). That one
  *     more sequence check is priced here at its dearest: every active workflow of the dearest plan already started

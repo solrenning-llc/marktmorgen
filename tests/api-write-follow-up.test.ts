@@ -31,10 +31,13 @@ import { paidPeriod } from "./billing-period-fixture";
 import { ROOM } from "./data-room";
 
 type Commands = (string | number)[][];
+/** Whether the email service refuses what it is asked to send. */
+let refuse = false;
 const emails: { to: string | string[]; subject: string }[] = [];
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
   if (url.hostname === "api.resend.com") {
+    if (refuse) return new Response(JSON.stringify({ name: "validation_error", message: "synthetic: not accepted" }), { status: 422 });
     emails.push(JSON.parse(String(init?.body)) as { to: string; subject: string });
     return new Response(JSON.stringify({ id: "email_1" }));
   }
@@ -47,6 +50,14 @@ let fault: { match: (commands: Commands) => boolean; when: "before" | "after" } 
 /** Holds the next request that reaches its gift until it is let go (once), and runs one thing after the next note is kept. */
 let odd: { command: string; reply: unknown } | null = null;
 let hold: (() => Promise<void>) | null = null;
+/** The contact whose row changes right before each write of it, and the list it is on. */
+let changing = "";
+/** The contact taken off the list right before the next write of it. */
+let leaving = "";
+let changingList = "";
+let moments = 0;
+/** The answer of the next mark that takes an email is lost after it was written; with "both", so is the read after it. */
+let lostMark: "set" | "both" | "read" | null = null;
 let between: (() => Promise<void>) | null = null;
 redis.pipeline = (async (commands: Commands) => {
   if (hold && grantsGift(commands)) {
@@ -61,9 +72,24 @@ redis.pipeline = (async (commands: Commands) => {
     await run();
     return kept;
   }
+  if (lostMark && commands[0]?.[0] === (lostMark === "read" ? "GET" : "SET") && String(commands[0][1]).startsWith("nl:api:told:")) {
+    const kept = lostMark;
+    lostMark = kept === "both" ? "read" : null;
+    if (kept !== "read") await real(commands);
+    throw new Error("synthetic: the mark's answer was lost");
+  }
   const hit = fault && fault.match(commands) ? fault : null;
   if (hit) fault = null;
   if (hit?.when === "before") throw new Error("synthetic: the database did not answer");
+  if (leaving && commands.some((c) => c[0] === "EVAL" && c.includes(changingList) && c.includes(leaving))) {
+    // Taken off the list in the same moment.
+    await real([["HDEL", changingList, leaving]]);
+  }
+  if (changing && commands.some((c) => c[0] === "EVAL" && c.includes(changingList) && c.includes(changing))) {
+    // A visit noted in the same moment: the row is not the one that was read.
+    const row = parseContact((await real([["HGET", changingList, changing]]))[0])!;
+    await real([["HSET", changingList, changing, JSON.stringify({ ...row, lastAt: new Date(Date.now() + ++moments).toISOString() })]]);
+  }
   const replies = await real(commands);
   if (odd && commands.some((c) => String(c[1]).startsWith("nl:api:owe:"))) {
     const { command, reply } = odd;
@@ -90,6 +116,8 @@ const call = async (handler: (r: Request) => Promise<Response>, key: string, bod
 
 async function main(): Promise<void> {
   process.env.RESEND_API_KEY = "re_test_api_write_only_a_stand_in";
+  // The company's day is counted only when it has a ceiling.
+  process.env.MARKETING_DAILY_CAP = "1000";
   redis.clear();
   const OWNER = "follow-up@example.com";
   await claimHandle(OWNER, "followup", "Follow Up Studio", "");
@@ -102,6 +130,7 @@ async function main(): Promise<void> {
   await setProductLink(OWNER, guide.product.id, "https://example.com/guide");
   let store = (await storeForEmail(OWNER))!;
   const list = store.listId!;
+  changingList = leadsKey(list);
   for (const flow of [
     { name: "Welcome", trigger: "joined" },
     { name: "VIP", trigger: "tagged", tag: "vip" },
@@ -112,6 +141,7 @@ async function main(): Promise<void> {
     await setFlowActive(store, saved.flows.find((f) => f.name === flow.name)!.id, true);
   }
   const flows = await readFlows(list);
+  const ten = Array.from({ length: MAX_CONTACT_TAGS }, (_, i) => `full-${i}`);
   const id = (name: string) => flows.find((f) => f.name === name)!.id;
   store = (await storeForEmail(OWNER))!;
   const writer = await makeKey(store.sid!, "Sync", Date.now(), true);
@@ -229,6 +259,92 @@ async function main(): Promise<void> {
   Date.now = clock;
   is("taken back and given again: its own email", [takeBack.status, anew.json.data?.status, anew.json.data?.emailed, sent("fay@example.com")], [200, "given", true, 2]);
 
+  part("#4035: the mark that takes the email, its answer lost");
+  lostMark = "set";
+  const kept = await call(postAccess, twoKey.key, { email: "kit@example.com", product: book.product.id, notify: true });
+  is("read back as its own, the email goes", [kept.json.data?.status, kept.json.data?.emailed, sent("kit@example.com")], ["given", true, 1]);
+  lostMark = "both";
+  const unknown = await call(postAccess, twoKey.key, { email: "lou@example.com", product: book.product.id, notify: true });
+  is("not read back either: nothing is sent, and the API says to try again", [unknown.status, unknown.json.error, sent("lou@example.com"), lostMark], [502, "unavailable", 0, null]);
+
+  part("#4035: an email that did not go can go with a retry");
+  /** Every count of emails sent: the company's day and the store's month. */
+  const counts = async () => {
+    const keys = ((await real([["SCAN", "0", "MATCH", "nl:mail:*", "COUNT", 100_000]]))[0] as [string, string[]])[1].filter((k) => /^nl:mail:(day|used):/.test(k)).sort();
+    return await Promise.all(keys.map(async (k) => [k, Number((await real([["GET", k]]))[0])]));
+  };
+  const placesBefore = await counts();
+  refuse = true;
+  const turned = await call(postAccess, twoKey.key, { email: "moe@example.com", product: book.product.id, notify: true });
+  refuse = false;
+  is("the email service refused it: given, no email said", [turned.status, turned.json.data?.status, turned.json.data?.emailed], [200, "given", false]);
+  is("its place in the day and in the store's month is given back", [placesBefore.length >= 2, await counts()], [true, placesBefore]);
+  const later = await call(postAccess, twoKey.key, { email: "moe@example.com", product: book.product.id, notify: true });
+  is("the same request sends it, once", [later.json.data?.status, later.json.data?.emailed, sent("moe@example.com")], ["already", true, 1]);
+  await call(postAccess, twoKey.key, { email: "moe@example.com", product: book.product.id, notify: true });
+  is("and never again", sent("moe@example.com"), 1);
+
+  let paused = false;
+  fault = {
+    match: (commands) => {
+      // The read right after the pause's: whether the buyer was deleted since.
+      if (paused) return true;
+      paused = commands.some((c) => String(c[1]).startsWith("nl:mail:pause"));
+      return false;
+    },
+    when: "before",
+  };
+  const stopped = await call(postAccess, twoKey.key, { email: "rae@example.com", product: book.product.id, notify: true });
+  is("whether they were deleted since could not be read: given, and no email", [stopped.status, stopped.json.data?.status, stopped.json.data?.emailed, sent("rae@example.com"), fault], [200, "given", false, 0, null]);
+  const resumed = await call(postAccess, twoKey.key, { email: "rae@example.com", product: book.product.id, notify: true });
+  is("the same request sends it", [resumed.json.data?.status, resumed.json.data?.emailed, sent("rae@example.com")], ["already", true, 1]);
+
+  // Out of the month's emails, and what was taken past it could not be put back: it stops before the service is asked.
+  const month = ((await real([["SCAN", "0", "MATCH", "nl:mail:used:*", "COUNT", 100_000]]))[0] as [string, string[]])[1].find((k) => k.includes(`:${two.listId}:`))!;
+  const [spent] = await real([["GET", month]]);
+  await real([["SET", month, "100000000"]]);
+  fault = { match: (commands) => commands.length === 1 && commands[0][0] === "DECRBY" && commands[0][1] === month, when: "before" };
+  const broke = await call(postAccess, twoKey.key, { email: "sol@example.com", product: book.product.id, notify: true });
+  is("given, and no email", [broke.status, broke.json.data?.emailed ?? broke.json.error, sent("sol@example.com"), fault], [200, false, 0, null]);
+  await real([["SET", month, String(spent)]]);
+  const freed = await call(postAccess, twoKey.key, { email: "sol@example.com", product: book.product.id, notify: true });
+  is("the same request sends it once there is room", [freed.json.data?.status, freed.json.data?.emailed, sent("sol@example.com")], ["already", true, 1]);
+
+  part("Somebody on the list who had not agreed joins as somebody new does");
+  await upsertContact(list, "ned@example.com", { agreed: false, explicit: true, source: "free" }, ROOM);
+  is("there, not agreeing", (await readContact(list, "ned@example.com"))?.agreed, false);
+  const agrees = await call(postLead, writer.key, { email: "ned@example.com", agreed: true });
+  is("added, and the welcome starts", [agrees.json.data?.status, await flowsStartedFor(flows, "ned@example.com")], ["added", [id("Welcome")]]);
+
+  part("A label the write did not keep starts nothing, and the API says to try again");
+  await upsertContact(list, "oda@example.com", { agreed: true, explicit: true, source: "free" }, ROOM);
+  for (const [what, path, body] of [
+    ["adding them again", postLead, { email: "oda@example.com", tags: ["vip"], agreed: true }],
+    ["adding a label", postLabels, { email: "oda@example.com", add: ["vip"] }],
+  ] as const) {
+    changing = "oda@example.com";
+    const lostRace = await call(path, writer.key, body);
+    changing = "";
+    is(`${what}, the contact changed at each try: not said done`, [lostRace.status, lostRace.json.error, await flowsStartedFor(flows, "oda@example.com")], [503, "unavailable", []]);
+  }
+  const settled = await call(postLabels, writer.key, { email: "oda@example.com", add: ["vip"] });
+  is("the same request writes it and starts its sequence", [settled.status, settled.json.data?.labels, await flowsStartedFor(flows, "oda@example.com")], [200, ["vip"], [id("VIP")]]);
+
+  await upsertContact(list, "quinn@example.com", { agreed: true, explicit: true, source: "free" }, ROOM);
+  leaving = "quinn@example.com";
+  const left = await call(postLabels, writer.key, { email: "quinn@example.com", add: ["vip"] });
+  leaving = "";
+  is("taken off the list meanwhile: said so, and nothing starts", [left.status, left.json.error, await flowsStartedFor(flows, "quinn@example.com")], [404, "not_on_list", []]);
+
+  part("A label written in other letters, or past the most a contact keeps, is not owed twice");
+  await call(postLead, writer.key, { email: "pam@example.com", tags: ten.slice(1), agreed: true });
+  fault = { match: readsFlows, when: "before" };
+  await call(postLabels, writer.key, { email: "pam@example.com", add: ["Warm"] });
+  is("noted once, in small letters", [await noteOf("warm"), await noteOf("Warm")], [true, false]);
+  await call(postLabels, writer.key, { email: "pam@example.com", add: ["over"] });
+  is("a label that does not fit is not noted", await noteOf("over"), false);
+  is("and the one owed started", (await flowsStartedFor(flows, "pam@example.com")).includes(id("Warm")), true);
+
   part("#3979, #4077: two requests for one person never clear what the other still owes");
   await upsertContact(list, "jo@example.com", { agreed: true, explicit: true, source: "free" }, ROOM);
   let other: { status: number } = { status: 0 };
@@ -247,7 +363,6 @@ async function main(): Promise<void> {
   is("and its retry starts it", (await flowsStartedFor(flows, "jo@example.com")).sort(), [id("VIP"), id("Warm")].sort());
 
   part("Only a label the contact keeps starts its sequence");
-  const ten = Array.from({ length: MAX_CONTACT_TAGS }, (_, i) => `full-${i}`);
   await call(postLead, writer.key, { email: "kim@example.com", tags: ten, agreed: true });
   const past = await call(postLead, writer.key, { email: "kim@example.com", tags: ["warm"], agreed: true });
   is("a label past the most a contact keeps starts nothing", [past.status, (await flowsStartedFor(flows, "kim@example.com")).includes(id("Warm"))], [200, false]);
@@ -292,7 +407,7 @@ async function main(): Promise<void> {
   is("asked again: already, and no second email", [plainAgain.json.data?.status, plainAgain.json.data?.emailed, emails.length], ["already", false, beforePlain + 1]);
   const owed = ((await real([["SCAN", "0", "MATCH", "nl:api:owe:*", "COUNT", 1000]]))[0] as [string, string[]])[1];
   const [ttl] = await real([["TTL", owed[0]]]);
-  is("no note is left behind but the one of the label taken off, and that one ends by itself", [owed.length, (ttl as number) > 0 && (ttl as number) <= 86_400], [1, true]);
+  is("no note is left behind but the one of the label taken off and of the contact taken off, and they end by themselves", [owed.length, (ttl as number) > 0 && (ttl as number) <= 86_400], [2, true]);
 
   done();
 }

@@ -30,15 +30,16 @@ import { MAX_CONTACT_NAME, changeLabels, importContactRows, leadsKey, parseConta
 import { enroll } from "@/lib/flows";
 import { grantUnlessErased, importedFor, takeGiven } from "@/lib/imported-purchases";
 import { suppressedAmong, suppressedKey, suppressionPrint } from "@/lib/suppression";
-import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
+import { NIMBUS_FROM, type SendOutcome, isSenderConfigured, sendEmailOutcome } from "@/lib/email";
 import { mailDay, releaseDay, reserveDay } from "@/lib/mail";
 import { pauseForSending } from "@/lib/mail-health";
 import { isPaidUp } from "@/lib/billing";
-import { reserveMoved } from "@/lib/imports";
+import { releaseMoved, reserveMoved } from "@/lib/imports";
 import { storeBase } from "@/lib/purchase-email";
 import { accessWords } from "@/lib/buyer-words/access";
 import { redisPipeline } from "@/lib/redis";
-import { countWithin, repliesFor, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, countWithin, repliesFor, stringList } from "@/lib/redis-reply";
+import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { withinLimit } from "@/lib/request-guard";
 import { takeAllowance } from "@/lib/store-allowance";
 import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
@@ -59,7 +60,8 @@ export const GIVES_PER_DAY = 1_000;
  *                                  each member goes once its start went through, so two requests for one person never
  *                                  clear what the other still owes. Starting twice starts nobody twice (lib/flows.ts).
  *   nl:api:told:<statsId>:<hash>   The access email of one gift, taken by the one request that sends it. That it is
- *                                  owed is kept in the gift's own record (`mail`), written in the same step.
+ *                                  owed is kept in the gift's own record (`mail`), written in the same step. Let go
+ *                                  again when nothing was handed to the email service, so a retry can send it.
  *
  * Both are named by a one-way hash of the address, never the address, and gone by themselves after OWE_SECONDS.
  */
@@ -69,13 +71,16 @@ const oweKey = (listId: string, email: string) => `nl:api:owe:${listId}:${hashed
 const toldKey = (statsId: string, email: string, gift: { productId: string; at: number }) => `nl:api:told:${statsId}:${hashed(statsId, `${email}\n${gift.productId}\n${gift.at}`)}`;
 /**
  * The commands one API request sends for this at the most: a contact's set read (SMEMBERS), added to and given its end
- * (SADD, EXPIRE) and cleared (SREM). A gift sends one (SET NX). Priced, with one more sequence check, on every API
- * request of each plan (tests/plan-cost-registry.ts, line api-write-owed; tests/api-write-follow-up-cost.test.ts).
+ * (SADD, EXPIRE) and cleared (SREM), and the contact read again after its write (HGET). A gift sends as many when its
+ * mark's answer is lost and nothing is sent: SET NX, GET, and the script that lets it go, three as billed. Priced,
+ * with one more sequence check, on every API request of each plan (tests/plan-cost-registry.ts, line api-write-owed;
+ * tests/api-write-follow-up-cost.test.ts).
  */
-export const OWE_COMMANDS = 4;
+export const OWE_COMMANDS = 5;
 
 const JOINED = "j";
-const labelMoment = (tag: string) => `t:${tag}`;
+/** A label however it is written (sameLabel), so one spelled another way is one member and not one more. */
+const labelMoment = (tag: string) => `t:${tag.toLowerCase()}`;
 const sameLabel = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const holds = (labels: string[], tag: string) => labels.some((l) => sameLabel(l, tag));
 
@@ -176,7 +181,8 @@ export async function addLead(store: Store, body: Record<string, unknown>): Prom
   }
   // The labels the contact holds after this write, at the most a contact keeps: only those start anything.
   const labels = readTags([...(had?.tags ?? []), ...tags]);
-  const fresh = [...(had ? [] : [JOINED]), ...labels.filter((t) => !had || !holds(had.tags, t)).map(labelMoment)];
+  // Somebody there who had not agreed (a free download, a buyer) joins with this request, as somebody new does.
+  const fresh = [...(had?.agreed || had?.unsub ? [] : [JOINED]), ...labels.filter((t) => !had || !holds(had.tags, t)).map(labelMoment)];
   if (fresh.length > 0 && !(await noteOwed(owe, fresh))) return fail("unavailable");
   const [outcome] = await importContactRows(listId, [{ email, name, tags }], store);
   if (outcome === "left" || outcome === "full") {
@@ -184,8 +190,13 @@ export async function addLead(store: Store, body: Record<string, unknown>): Prom
     if (fresh.length > 0) await redisPipeline([["SREM", owe, ...fresh]]);
     return fail(outcome === "left" ? "unsubscribed" : "list_full");
   }
+  // What the contact holds now. One changed at the same moment (a purchase, another request) keeps that change, and a
+  // label asked for may not be written: said, and nothing owed is cleared, so the same request writes it.
+  const now = repliesFor(await redisPipeline([["HGET", leadsKey(listId), email]]), 1);
+  const kept = now ? parseContact(now[0]) : null;
+  if (!kept?.agreed || kept.unsub || labels.some((t) => holds(tags, t) && !holds(kept.tags, t))) return fail("unavailable");
   const due = [...new Set([...earlier, ...fresh])];
-  if (!(await settleOwed({ ...store, listId }, email, owe, due, labels))) return fail("unavailable");
+  if (!(await settleOwed({ ...store, listId }, email, owe, due, kept.tags))) return fail("unavailable");
   return { ok: true, value: { email, status: outcome === "added" ? "added" : "already" } };
 }
 
@@ -210,16 +221,22 @@ export async function changeLeadLabels(store: Store, body: Record<string, unknow
   const before = parseContact(read[0]);
   if (!before) return fail("not_on_list");
   const same = sameLabel;
-  // Each label this request adds, noted before it is written.
-  const fresh = add.filter((a) => !holds(before.tags, a)).map(labelMoment);
+  const changed = (tags: string[]) => {
+    const kept = tags.filter((t) => !remove.some((r) => same(r, t)));
+    return readTags([...kept, ...add.filter((a) => !kept.some((k) => same(k, a)))]);
+  };
+  // Each label this request adds, noted before it is written: only those the contact keeps, at the most one keeps.
+  const fresh = changed(before.tags).filter((t) => !holds(before.tags, t)).map(labelMoment);
   if (fresh.length > 0 && !(await noteOwed(owe, fresh))) return fail("unavailable");
   let after = before.tags;
-  await changeLabels(store.listId, [email], (tags) => {
-    const kept = tags.filter((t) => !remove.some((r) => same(r, t)));
-    const next = readTags([...kept, ...add.filter((a) => !kept.some((k) => same(k, a)))]);
+  const written = await changeLabels(store.listId, [email], (tags) => {
+    const next = changed(tags);
     after = next;
     return next.length === tags.length && next.every((t, i) => same(t, tags[i])) ? "same" : next;
   }, store);
+  if (written.gone.length) return fail("not_on_list");
+  // Changed by others at each try: nothing was written.
+  if (!written.changed.length && !written.same.length) return fail("unavailable");
   const due = [...new Set([...earlier, ...fresh])];
   if (!(await settleOwed(store, email, owe, due, after))) return fail("unavailable");
   return { ok: true, value: { email, labels: after } };
@@ -260,7 +277,7 @@ function senderAddress(): string {
 /**
  * Gives a product to an address, with no payment, as an import gives one.
  * "already" when that address has it given already; the email, when asked
- * for, goes only with a new one.
+ * for, goes once: with a new one, or with a retry when it could not go then.
  */
 export async function giveAccess(
   store: Store,
@@ -297,9 +314,19 @@ export async function giveAccess(
   if (!before) return fail("deleted");
   const shop = { ...store, statsId, pastBuyers: true };
   // The email a gift was asked to send goes once: by the request that gave it, or, when its answer was lost, by the
-  // next one asking the same (#4035). Nothing is owed on a gift made without `notify`, or a day after it.
-  const owedEmail = async (gift: { productId: string; at: number }) =>
-    notify && Math.floor(Date.now() / 1000) - gift.at < OWE_SECONDS && (await claimTold(toldKey(statsId, email, gift))) && (await sendGiven(store, product, email, notDeleted));
+  // next one asking the same (#4035). Nothing is owed on a gift made without `notify`, or a day after it. The one that
+  // takes it lets it go when nothing was handed to the email service, and keeps it when that is not known.
+  const owedEmail = async (gift: { productId: string; at: number }): Promise<boolean> => {
+    if (!notify || Math.floor(Date.now() / 1000) - gift.at >= OWE_SECONDS) return false;
+    const key = toldKey(statsId, email, gift);
+    const mine = claimValue();
+    const claimed = await claimMark(key, OWE_SECONDS, mine);
+    if (claimed === "unknown") throw new UnknownReplyError("whether a gift's email is taken");
+    if (claimed === "taken") return false;
+    const outcome = await sendGiven(store, product, email, notDeleted);
+    if (outcome === "refused") await releaseMark(key, mine);
+    return outcome === "sent";
+  };
   const givenBefore = async () => {
     const held = (await importedFor(shop, email)).find((p) => p.productId === product.id);
     if (!held) return null;
@@ -327,21 +354,18 @@ export async function giveAccess(
   return { ok: true, value: { email, product: product.id, status: "given", emailed: await owedEmail({ productId: product.id, at }) } };
 }
 
-/** Takes the sending of one gift's email: true for the one request that may send it, so it goes once at the most. */
-async function claimTold(key: string): Promise<boolean> {
-  const replies = repliesFor(await redisPipeline([["SET", key, "1", "NX", "EX", OWE_SECONDS]]), 1);
-  return replies !== null && replies[0] === "OK";
-}
-
-/** The access email of a product given, inside the store's emails, never to somebody deleted, a paused store or past the day. */
-async function sendGiven(store: Store, product: { id: string; title: string; course?: unknown }, email: string, notDeleted: () => Promise<boolean | null>): Promise<boolean> {
+/**
+ * The access email of a product given, inside the store's emails, never to somebody deleted, a paused store or past the
+ * day. "refused" when nothing was sent.
+ */
+async function sendGiven(store: Store, product: { id: string; title: string; course?: unknown }, email: string, notDeleted: () => Promise<boolean | null>): Promise<SendOutcome> {
   // And just before the email, as an import's emails are: deleted since, or unknown, nothing is sent.
   const day = mailDay();
   // A pause read in an unknown shape is not "no pause" (CX-123 rule 24, Claude 6's MEDIUM on #2687): no email.
-  if (!store.sid || (await pauseForSending(store.sid)) !== null || (await notDeleted()) !== true || !(await reserveDay(1, day))) return false;
+  if (!store.sid || (await pauseForSending(store.sid)) !== null || (await notDeleted()) !== true || !(await reserveDay(1, day))) return "refused";
   if ((await reserveMoved(store, 1)) < 1) {
     await releaseDay(1, day);
-    return false;
+    return "refused";
   }
   const a = accessWords(store.language);
   const base = storeBase(store);
@@ -355,7 +379,7 @@ async function sendGiven(store: Store, product: { id: string; title: string; cou
     a.sentBy(store.name),
   ].join("\n");
   const subject = a.subject(product.title, store.name).slice(0, 200);
-  return await sendEmail({ meter: { by: "monthly" },
+  const outcome = await sendEmailOutcome({ meter: { by: "monthly" },
     from: `"${store.name.replace(/["\\<>\r\n]/g, "").trim().slice(0, 60) || "A store"} via Marktmorgen" <${senderAddress()}>`,
     to: email,
     subject,
@@ -363,6 +387,11 @@ async function sendGiven(store: Store, product: { id: string; title: string; cou
     html: givenEmailHtml(store, subject, text),
     replyTo: store.email,
   });
+  // Known not to have gone: its place in the day and in the store's month is given back.
+  if (outcome === "refused") {
+    await Promise.all([releaseDay(1, day), releaseMoved(store, 1)]).catch((error) => console.error("giving back an access email's place failed", error));
+  }
+  return outcome;
 }
 
 /** Takes back a product the API gave. Anything else (a sale, an import, a gift) is not the API's to take. */

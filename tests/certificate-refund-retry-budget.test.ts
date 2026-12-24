@@ -65,7 +65,7 @@ const startFrom = (at: number): number => {
 // One reading of the real clock, so a run that crosses midnight UTC at the end of a month still checks the start
 // it took (#5827 A2 and A3).
 const ranAt = realNow();
-const startOf = startFrom(ranAt);
+let startOf = startFrom(ranAt);
 let shift = startOf - ranAt;
 Date.now = () => realNow() + shift;
 const dayOf = () => Math.floor((Date.now() - startOf) / DAY_MS);
@@ -149,60 +149,23 @@ async function storeWith(owner: string, handle: string, account: string, courses
   return { store: (await storeForEmail(owner))!, handle, products, courseIds };
 }
 
-async function main(): Promise<void> {
-  redis.clear();
-  const exported = pass as unknown as Record<string, unknown>;
-  const publicName = (certificates as unknown as { publicName: (c: Certificate) => string | null }).publicName;
-  const record = async (id: string) => (await readCertificate(id)) as Certificate | null;
-  const stands = async (id: string) => ((await record(id))?.withdrawnAt ?? 0) === 0;
-  const issue = async (shop: Shop, email: string, name: string) => {
-    const course = { id: shop.courseIds[0], certificate: true, startsAt: null, modules: [] } as unknown as Course;
-    const issued = await issueCertificate({ store: storeKey(shop.store), productId: shop.products[0], course, title: "Course 1", creator: "A school", email, who: emailKey(email), name, room: { ...ROOM, statsId: shop.store.statsId } });
-    if (!issued.ok) throw new Error("not issued");
-    return issued.certificate.id;
-  };
-  const run = (shop: Shop) => pass.withdrawRefundedCertificates(shop.store, Date.now() + 60_000).catch(() => -1);
-  const total = async (shop: Shop) => Number((await redis.pipeline([["GET", `nl:certrefunds:n:${shop.store.statsId}:${new Date(Date.now()).toISOString().slice(0, 7)}`]]))[0] ?? 0);
-  const checks = exported.CERTIFICATE_REFUND_CHECKS_PER_MONTH as Record<string, number>;
-  const retries = exported.CERTIFICATE_REFUND_RETRY_CHECKS_PER_MONTH as Record<string, number> | undefined;
-  const tiers = ["creator", "pro", "scale"] as const;
+const exported = pass as unknown as Record<string, unknown>;
+const publicName = (certificates as unknown as { publicName: (c: Certificate) => string | null }).publicName;
+const record = async (id: string) => (await readCertificate(id)) as Certificate | null;
+const stands = async (id: string) => ((await record(id))?.withdrawnAt ?? 0) === 0;
+const issue = async (shop: Shop, email: string, name: string) => {
+  const course = { id: shop.courseIds[0], certificate: true, startsAt: null, modules: [] } as unknown as Course;
+  const issued = await issueCertificate({ store: storeKey(shop.store), productId: shop.products[0], course, title: "Course 1", creator: "A school", email, who: emailKey(email), name, room: { ...ROOM, statsId: shop.store.statsId } });
+  if (!issued.ok) throw new Error("not issued");
+  return issued.certificate.id;
+};
+const run = (shop: Shop) => pass.withdrawRefundedCertificates(shop.store, Date.now() + 60_000).catch(() => -1);
+const total = async (shop: Shop) => Number((await redis.pipeline([["GET", `nl:certrefunds:n:${shop.store.statsId}:${new Date(Date.now()).toISOString().slice(0, 7)}`]]))[0] ?? 0);
+const checks = exported.CERTIFICATE_REFUND_CHECKS_PER_MONTH as Record<string, number>;
+const retries = exported.CERTIFICATE_REFUND_RETRY_CHECKS_PER_MONTH as Record<string, number> | undefined;
 
-  part("The test starts in a month of 31 days, whatever the day it runs (#5826; #5827 A1 of GPT-6.1 Terra)");
-  // Read for a day in each month of a year, so a start in a shorter month fails here in every month, not only in the
-  // one month that reaches it (a start in February failed only in January).
-  const daysIn = (at: number) => {
-    const day = new Date(at);
-    return new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth() + 1, 0)).getUTCDate();
-  };
-  const days = Array.from({ length: 12 }, (_, month) => Date.UTC(2027, month, 15, 12));
-  const starts = days.map((at) => [at, startFrom(at)]);
-  is("each start is in a month of 31 days", starts.every(([, start]) => daysIn(start) === 31), true);
-  is("each start is the first day, 06:00 UTC, after the day the test runs", starts.every(([at, start]) => {
-    const day = new Date(start);
-    return start > at && day.getUTCDate() === 1 && day.getUTCHours() === 6 && day.getUTCMinutes() === 0;
-  }), true);
-  is("each start is at most two months ahead", starts.every(([at, start]) => start - at < 63 * DAY_MS), true);
-  const january = new Date(starts[0][1]).toISOString();
-  is("a run on 15 January starts on 1 March, past February", january, "2027-03-01T06:00:00.000Z");
-  is("this run starts so too", startOf === startFrom(ranAt) && daysIn(startOf) === 31, true);
-
-  part("The month's checks keep a part for rows tried again, inside the same total");
-  is("the part for rows tried again is a named, exported figure for each plan", tiers.every((tier) => Number.isSafeInteger(retries?.[tier]) && (retries?.[tier] ?? 0) > 0), true);
-  is("it is a part of the month's checks, so the rows read for the first time keep most of them", tiers.every((tier) => (retries?.[tier] ?? Infinity) * 2 < checks[tier]), true);
-  const most = exported.CERTIFICATE_REFUND_RETRY_MAX_SECONDS;
-  is("the longest wait before a row is tried again is a named, exported time", typeof most === "number" && most >= (exported.CERTIFICATE_REFUND_RETRY_SECONDS as number), true);
-  is("a wait never outlives the set of rows handled that keeps it (fifteen days after the last write)", typeof most === "number" && most < CERTIFICATE_REFUND_LOOKBACK_SECONDS * 2 + 86_400, true);
-
-  // The owner's US$ 66 (BROADCAST-262; coordinator's decision, option (a), #4827 6934185062); US$ 65 before.
-  part("The line prices the part for rows tried again, and the Store plan's first year given back stays under US$ 66");
-  const line = COST_LINES.find((one) => one.id === "certificate-refund-pass");
-  is("the line names the part for rows tried again and the longest wait", Boolean(line?.sources.some((s) => s.file === "lib/certificate-refunds.ts" && ["CERTIFICATE_REFUND_RETRY_CHECKS_PER_MONTH", "CERTIFICATE_REFUND_RETRY_MAX_SECONDS"].every((name) => s.names.includes(name)))), true);
-  {
-    const kept = (paidStorageBytes("creator") / GB) * STORAGE_PER_GB * ((CLOSING_DAYS + WARN_WEEK_DAYS) / 30);
-    const year = worstCost("creator") + providerFeeUsd(PRICES_WITHOUT_COMMISSION.creator.year) + kept;
-    is(`the first year given back is under US$ 66 (US$ ${year.toFixed(4)})`, year < 66, true);
-  }
-
+/** Every row left unknown and every healthy refund, from the first day of the month `startOf` gives. */
+async function scenario(): Promise<void> {
   // Two Store stores: one where the row left unknown is a checkout of five courses, one where it is of one (the control).
   const five = await storeWith("five@example.com", "fiveschool", "acct_1TestRetryFive", 6, "f5");
   const one = await storeWith("one@example.com", "oneschool", "acct_1TestRetryOne", 1, "a1");
@@ -312,6 +275,62 @@ async function main(): Promise<void> {
   is("still the same month (day 10)", new Date(Date.now()).toISOString().slice(0, 7), wideMonth);
   is("a healthy full refund on day 10 is withdrawn within the month (no name on the page)", publicName((await record(zoeWideId))!), null);
   is("the month's checks taken still stay within the Store plan's total", (await total(wide)) <= checks.creator, true);
+}
+
+async function main(): Promise<void> {
+  redis.clear();
+  const tiers = ["creator", "pro", "scale"] as const;
+
+  part("The test starts in a month of 31 days, whatever the day it runs (#5826; #5827 A1 of GPT-6.1 Terra)");
+  // Read for a day in each month of a year, so a start in a shorter month fails here in every month, not only in the
+  // one month that reaches it (a start in February failed only in January).
+  const daysIn = (at: number) => {
+    const day = new Date(at);
+    return new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth() + 1, 0)).getUTCDate();
+  };
+  const days = Array.from({ length: 12 }, (_, month) => Date.UTC(2027, month, 15, 12));
+  const starts = days.map((at) => [at, startFrom(at)]);
+  is("each start is in a month of 31 days", starts.every(([, start]) => daysIn(start) === 31), true);
+  is("each start is the first day, 06:00 UTC, after the day the test runs", starts.every(([at, start]) => {
+    const day = new Date(start);
+    return start > at && day.getUTCDate() === 1 && day.getUTCHours() === 6 && day.getUTCMinutes() === 0;
+  }), true);
+  is("each start is at most two months ahead", starts.every(([at, start]) => start - at < 63 * DAY_MS), true);
+  const january = new Date(starts[0][1]).toISOString();
+  is("a run on 15 January starts on 1 March, past February", january, "2027-03-01T06:00:00.000Z");
+  is("this run starts so too", startOf === startFrom(ranAt) && daysIn(startOf) === 31, true);
+
+  part("The month's checks keep a part for rows tried again, inside the same total");
+  is("the part for rows tried again is a named, exported figure for each plan", tiers.every((tier) => Number.isSafeInteger(retries?.[tier]) && (retries?.[tier] ?? 0) > 0), true);
+  is("it is a part of the month's checks, so the rows read for the first time keep most of them", tiers.every((tier) => (retries?.[tier] ?? Infinity) * 2 < checks[tier]), true);
+  const most = exported.CERTIFICATE_REFUND_RETRY_MAX_SECONDS;
+  is("the longest wait before a row is tried again is a named, exported time", typeof most === "number" && most >= (exported.CERTIFICATE_REFUND_RETRY_SECONDS as number), true);
+  is("a wait never outlives the set of rows handled that keeps it (fifteen days after the last write)", typeof most === "number" && most < CERTIFICATE_REFUND_LOOKBACK_SECONDS * 2 + 86_400, true);
+
+  // The owner's US$ 66 (BROADCAST-262; coordinator's decision, option (a), #4827 6934185062); US$ 65 before.
+  part("The line prices the part for rows tried again, and the Store plan's first year given back stays under US$ 66");
+  const line = COST_LINES.find((one) => one.id === "certificate-refund-pass");
+  is("the line names the part for rows tried again and the longest wait", Boolean(line?.sources.some((s) => s.file === "lib/certificate-refunds.ts" && ["CERTIFICATE_REFUND_RETRY_CHECKS_PER_MONTH", "CERTIFICATE_REFUND_RETRY_MAX_SECONDS"].every((name) => s.names.includes(name)))), true);
+  {
+    const kept = (paidStorageBytes("creator") / GB) * STORAGE_PER_GB * ((CLOSING_DAYS + WARN_WEEK_DAYS) / 30);
+    const year = worstCost("creator") + providerFeeUsd(PRICES_WITHOUT_COMMISSION.creator.year) + kept;
+    is(`the first year given back is under US$ 66 (US$ ${year.toFixed(4)})`, year < 66, true);
+  }
+
+  // The whole scenario on the real clock, then as if it ran on the 15th of each month of a year, so a change to how it
+  // uses its start fails whatever the month it runs in (#5841).
+  for (const at of [ranAt, ...days]) {
+    if (at !== ranAt) {
+      redis.clear();
+      sessions.length = refunds.length = 0;
+      unreadable.clear();
+      triedOn.clear();
+      startOf = startFrom(at);
+      shift = startOf - realNow();
+      part(`Run on ${new Date(at).toISOString().slice(0, 10)}, starting on ${new Date(startOf).toISOString().slice(0, 10)}`);
+    }
+    await scenario();
+  }
 
   Date.now = realNow;
   done();

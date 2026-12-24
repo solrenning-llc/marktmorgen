@@ -257,6 +257,26 @@ async function main(): Promise<void> {
   is("no more than the two asked for", count(), 3);
   is(`and at most ${MAX_SENDS} emails in all, by hand too`, [(await remindNow(big, rid, now + 40 * 86_400_000)).ok, (await remindNow(big, rid, now + 41 * 86_400_000)).ok], [true, false]);
   is("an expired request takes no payment and no reminder", [statusOf((await readRequest(rid))!, now + (OPEN_DAYS + 1) * 86_400_000), (await remindNow(big, rid, now + (OPEN_DAYS + 1) * 86_400_000)).ok], ["expired", false]);
+  part("The daily reminders leave an ended request in the store's set while its page can still be paid (#6027)");
+  {
+    const setOf = `nl:payreq:o:${big.sid}`;
+    /** The request's place in the store's set after the reminders ran `after` its end, with it due and put to `state`. */
+    const placeAfter = async (after: number, state: "open" | "canceled"): Promise<unknown> => {
+      const draft = readDraft(draftBody({ email: `ended-${state}-${after}@example.com`, autoReminders: 2 }), "usd", now);
+      const made = draft.ok ? await createRequest(big, draft.draft, now) : null;
+      if (!made?.ok) throw Error("Synthetic ended request was refused");
+      const { id, expiresAt } = made.request;
+      if (state === "canceled") await redis.pipeline([["SET", `nl:payreq:r:${id}`, JSON.stringify({ ...made.request, state, closedAt: now })]]);
+      await redis.pipeline([["ZADD", setOf, expiresAt, id], ["ZADD", "nl:payreq:due", expiresAt, `${big.sid}|${id}`]]);
+      await sendDueReminders(Date.now() + 10_000, expiresAt + after);
+      is(`(setup) ${state}, ${after / 60_000} minutes after: the reminders took it off their own list`, await redis.pipeline([["ZSCORE", "nl:payreq:due", `${big.sid}|${id}`]]), [null]);
+      return (await redis.pipeline([["ZSCORE", setOf, id]]))[0] === null ? "gone" : "there";
+    };
+    is("30 minutes after its end it is still there", await placeAfter(30 * 60_000, "open"), "there");
+    is("an hour after, when no page can be paid any more, it goes", await placeAfter(60 * 60_000, "open"), "gone");
+    is("a canceled one goes at once", await placeAfter(30 * 60_000, "canceled"), "gone");
+  }
+
   part("An uncertain provider response keeps its source without another send");
   const unknownDraft = readDraft(draftBody({ email: "uncertain@example.com" }), "usd", now);
   if (!unknownDraft.ok) throw Error("Synthetic uncertainty draft was refused");

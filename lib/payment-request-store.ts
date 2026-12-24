@@ -124,7 +124,10 @@ const SAVE =
  */
 async function writeRecord(held: fencedLock.Held, request: PaymentRequest, mode: "new" | "edit", now: number): Promise<"saved" | "lost" | "gone"> {
   const member = `${request.sid}|${request.id}`;
-  const open = mode === "edit" && statusOf(request, now) === "open" ? String(request.expiresAt) : "";
+  // Neither paid nor canceled, it keeps its place until PAGE_OUTLIVES_MS past its end, as settleStoreList counts it: a
+  // page opened just before the end may still be paid, and the daily reminders write an ended request back (#6027).
+  const waits = request.state === "open" && now < request.expiresAt + PAGE_OUTLIVES_MS;
+  const open = mode === "edit" && waits ? String(request.expiresAt) : "";
   const next = mode === "edit" ? nextReminderAt(request, now) : null;
   const reply = exactReply.repliesFor(
     await redisPipeline([[

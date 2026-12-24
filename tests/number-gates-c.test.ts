@@ -492,8 +492,8 @@ async function main(): Promise<void> {
       counter = { match: isOpen, reply: Array.isArray(reply) ? [null, ...reply] : reply };
       const from = seen.length;
       const got = await read(openIt);
-      // A gone link with an unknown count is still unknown: nothing tells it from a link that is there.
-      is(`${label}: 503 "nothing was changed", no pass, no cookie`, [got, passes(from)], [{ status: 503, store: "no-store", cookie: false, location: null, body: en.error }, 0]);
+      // The link is read, and its store known, before its opens are counted: said in the language of the store.
+      is(`${label}: 503 "nothing was changed", no pass, no cookie`, [got, passes(from)], [{ status: 503, store: "no-store", cookie: false, location: null, body: es.error }, 0]);
     }
     // The store is known once the link is read: what fails after that is said in its language.
     counter = { match: (commands) => commands[0]?.[0] === "SET" && key(commands[0]).startsWith("nl:learn:"), reply: "throw" };

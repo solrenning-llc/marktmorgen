@@ -62,7 +62,8 @@ export async function GET(request: NextRequest) {
   if (taken === "unknown") return limitUnknownResponse();
   if (!taken) return restingAway(origin, store);
   // A browser that is here as somebody else is asked first (lib/pass-switch.ts).
-  const asked = await askToSwitch(request, store, grant.e).catch((error: unknown) => {
+  const to = `${origin}/@${store.handle}/letters/${grant.l}`;
+  const asked = await askToSwitch(request, store, grant.e, to).catch((error: unknown) => {
     console.error("reading who a browser is here as failed", error);
     return busy(store.language);
   });
@@ -78,7 +79,7 @@ export async function GET(request: NextRequest) {
   }
   if (!spent) return gone(store.language);
   const pass = await mintPass(store, grant.e, "all");
-  const headers = new Headers({ Location: `${origin}/@${store.handle}/letters/${grant.l}`, "Cache-Control": "no-store" });
+  const headers = new Headers({ Location: to, "Cache-Control": "no-store" });
   headers.append("Set-Cookie", passCookie(store, pass, origin.startsWith("https://")));
   return new Response(null, { status: 303, headers });
 }

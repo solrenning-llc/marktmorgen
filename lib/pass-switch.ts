@@ -5,6 +5,8 @@
  * the sender's address (#4602). There the link asks first, and only a press on this site's own page changes it.
  *
  * A browser nobody is known in, or that is here as the same address, opens the link as before, with nothing to press.
+ * The creator, signed in, stays the creator in their own store: taken to what the link opens, and given no pass, which
+ * would make the browser the buyer's once they sign out. Asking spends none of the link's opens.
  */
 import type { NextRequest } from "next/server";
 import { passSwitchWords } from "@/lib/buyer-words/pass-switch";
@@ -15,13 +17,16 @@ import { LANGUAGES, parseLanguage } from "@/lib/store-language";
 
 const escape = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-/** The page to answer with instead of opening the link, or null when it may open. `email` is who the link was sent to. */
-export async function askToSwitch(request: NextRequest, store: Store, email: string): Promise<Response | null> {
+/**
+ * What to answer instead of opening the link, or null when it may open. `email` is who the link was sent to, `to` the
+ * address it opens. Throws when who the browser is here as cannot be read: that is not "nobody" (CX-123 rule 24).
+ */
+export async function askToSwitch(request: NextRequest, store: Store, email: string, to: string): Promise<Response | null> {
   // The button below. A press from another site never gets here (proxy.ts, guardApi).
   if (request.method === "POST") return null;
-  const here = await learnerFrom(store, request.cookies);
-  // The creator stays the creator in their own store, whatever pass their browser holds.
-  if (!here || here.owner || normaliseEmail(here.email) === normaliseEmail(email)) return null;
+  const here = await learnerFrom(store, request.cookies, true);
+  if (here?.owner) return new Response(null, { status: 303, headers: { Location: to, "Cache-Control": "no-store" } });
+  if (!here || normaliseEmail(here.email) === normaliseEmail(email)) return null;
   const words = passSwitchWords(store.language);
   const html =
     `<!doctype html><html lang="${LANGUAGES[parseLanguage(store.language)].locale}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +

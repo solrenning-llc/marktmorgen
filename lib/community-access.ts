@@ -1046,6 +1046,23 @@ export async function requestCommunityLink(input: {
   return sent ? "sent" : "error";
 }
 
+/** Who an emailed link is for, spending no open; null for a link that is gone. An answer that does not read is thrown, never "gone" (rule 24). */
+export async function readCommunityLink(token: string): Promise<LinkGrant | null> {
+  if (!TOKEN_PATTERN.test(token) || !isRedisConfigured()) return null;
+  const raw = repliesFor(await redisPipeline([["GET", linkKey(token)]]), 1)?.[0];
+  if (typeof raw !== "string" && raw !== null) throw new UnknownReplyError("a community link");
+  return raw === null ? null : communityGrant(raw);
+}
+
+function communityGrant(raw: string): LinkGrant | null {
+  try {
+    const grant = JSON.parse(raw) as LinkGrant;
+    return typeof grant.e === "string" && typeof grant.h === "string" && typeof grant.k === "string" ? grant : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Spends one open of an emailed link, and says who it was for. An answer
  * not in its exact shape gives no pass and is thrown: it is neither an
@@ -1065,12 +1082,7 @@ export async function openCommunityLink(token: string): Promise<LinkGrant | null
   const opens = replies && (replies[1] === "OK" || replies[1] === null) ? incremented(replies[2]) : null;
   if (!replies || (typeof raw !== "string" && raw !== null) || opens === null) throw new UnknownReplyError("a community link's opens");
   if (typeof raw !== "string" || opens > MAX_LINK_OPENS) return null;
-  try {
-    const grant = JSON.parse(raw) as LinkGrant;
-    return typeof grant.e === "string" && typeof grant.h === "string" && typeof grant.k === "string" ? grant : null;
-  } catch {
-    return null;
-  }
+  return communityGrant(raw);
 }
 
 /**

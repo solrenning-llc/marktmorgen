@@ -30,7 +30,7 @@ import { currentMeta } from "@/lib/tier-rules";
 import { saleHandles } from "@/lib/store";
 import { createHash, randomBytes } from "node:crypto";
 import { fileUrl } from "@/lib/file-store";
-import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, SESSION_COOKIE, emailForSession, normaliseEmail } from "@/lib/auth";
+import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, SESSION_COOKIE, emailForSession, normaliseEmail, sessionEmail } from "@/lib/auth";
 import { NIMBUS_FROM, sendEmail, serviceMailKnownUnavailable } from "@/lib/email";
 import { coursesWords } from "@/lib/buyer-words/courses";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
@@ -133,8 +133,9 @@ export async function mintPass(store: Store, email: string, scope: string[] | "a
 
 async function readPass(store: Store, token: string | undefined): Promise<Pass | null> {
   if (!token || !TOKEN_PATTERN.test(token) || !isRedisConfigured()) return null;
-  const [raw] = await redisPipeline([["GET", passKey(token)]]);
-  if (typeof raw !== "string") return null;
+  const raw = repliesFor(await redisPipeline([["GET", passKey(token)]]), 1)?.[0];
+  if (raw === null) return null;
+  if (typeof raw !== "string") throw new UnknownReplyError("a browser's pass");
   try {
     const pass = JSON.parse(raw) as Pass;
     if (pass.k !== storeKey(store) || typeof pass.e !== "string") return null;
@@ -159,13 +160,20 @@ export type Learner = {
 
 type CookieJar = { get(name: string): { value: string } | undefined };
 
-/** Whoever this browser belongs to, as far as this store is concerned. */
-export async function learnerFrom(store: Store, cookies: CookieJar): Promise<Learner | null> {
-  const signedIn = await emailForSession(cookies.get(SESSION_COOKIE)?.value).catch(() => null);
+/**
+ * Whoever this browser belongs to, as far as this store is concerned. A session, or a pass, that cannot be read counts
+ * as none; with `exact` it is thrown instead, for whoever must not take "not known" for "nobody" (lib/pass-switch.ts).
+ */
+export async function learnerFrom(store: Store, cookies: CookieJar, exact = false): Promise<Learner | null> {
+  const session = cookies.get(SESSION_COOKIE)?.value;
+  const signedIn = await (exact ? sessionEmail(session) : emailForSession(session).catch(() => null));
   if (signedIn && normaliseEmail(signedIn) === normaliseEmail(store.email)) {
     return { email: signedIn, scope: "all", owner: true };
   }
-  const pass = await readPass(store, cookies.get(passCookieName(store))?.value);
+  const pass = await readPass(store, cookies.get(passCookieName(store))?.value).catch((error: unknown) => {
+    if (!exact && error instanceof UnknownReplyError) return null;
+    throw error;
+  });
   if (pass) return { email: pass.e, scope: pass.c, owner: false };
   // Signed in to Marktmorgen with this address: the address is already proved.
   if (signedIn) return { email: signedIn, scope: "all", owner: false };
@@ -1341,6 +1349,23 @@ export async function sendCourseLink(store: Store, product: Listing, email: stri
   });
 }
 
+/** Who and what an emailed link is for, spending no open; null for a link that is gone. An answer that does not read is thrown, never "gone" (rule 24). */
+export async function readCourseLink(token: string): Promise<LinkGrant | null> {
+  if (!TOKEN_PATTERN.test(token) || !isRedisConfigured()) return null;
+  const raw = repliesFor(await redisPipeline([["GET", linkKey(token)]]), 1)?.[0];
+  if (typeof raw !== "string" && raw !== null) throw new UnknownReplyError("a course link");
+  return raw === null ? null : courseGrant(raw);
+}
+
+function courseGrant(raw: string): LinkGrant | null {
+  try {
+    const grant = JSON.parse(raw) as LinkGrant;
+    return typeof grant.e === "string" && typeof grant.h === "string" && typeof grant.p === "string" ? grant : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Spends one open of an emailed link, and says who and what it was for. */
 export async function openCourseLink(token: string): Promise<LinkGrant | null> {
   if (!TOKEN_PATTERN.test(token) || !isRedisConfigured()) return null;
@@ -1349,12 +1374,7 @@ export async function openCourseLink(token: string): Promise<LinkGrant | null> {
   // The opens in their exact shape (CX-123 rule 24): an unknown count opens nothing.
   const opens = windowCountOf(replies, 1, 3);
   if (typeof raw !== "string" || opens === null || opens > MAX_LINK_OPENS) return null;
-  try {
-    const grant = JSON.parse(raw) as LinkGrant;
-    return typeof grant.e === "string" && typeof grant.h === "string" && typeof grant.p === "string" ? grant : null;
-  } catch {
-    return null;
-  }
+  return courseGrant(raw);
 }
 
 // ------------------------------------------------------------ drip emails

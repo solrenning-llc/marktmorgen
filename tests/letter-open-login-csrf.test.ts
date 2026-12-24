@@ -45,6 +45,12 @@ async function main(): Promise<void> {
   const put = (door: (typeof DOORS)[number]) => {
     redis.run(["SET", door.key, JSON.stringify({ e: SENDER, k: storeKey(store), h: store.handle, l: "b".repeat(20), p: "abc12345" }), "EX", 3600]);
   };
+  /** The link as just sent: none of its opens spent, and the hour's limits of requests put back. */
+  const fresh = (door: (typeof DOORS)[number]) => {
+    const old = redis.keys().filter((key) => (key.includes(door.key.split(":").pop() as string) && key !== door.key) || key.startsWith("nl:rl:"));
+    if (old.length) redis.run(["DEL", ...old]);
+    put(door);
+  };
   const ask = (path: string, method: "GET" | "POST", cookie?: string, more: Record<string, string> = {}) =>
     new NextRequest(`${SITE}${path}?token=${TOKEN}`, { method, headers: { host: "marktmorgen.com", ...(cookie ? { cookie } : {}), ...more } });
   const passes = () => redis.keys().filter((key) => key.startsWith("nl:learn:pass:")).length;
@@ -78,7 +84,43 @@ async function main(): Promise<void> {
     const signedIn = await door.get(ask(door.path, "GET", session));
     is("a browser signed in to Marktmorgen as another address is asked too", [signedIn.status, given(signedIn), (await signedIn.text()).includes("someone@example.com")], [200, false, true]);
     const creator = `${SESSION_COOKIE}=${await openSession(OWNER)}`;
-    is("the creator stays the creator at their own store, so is not asked", (await door.get(ask(door.path, "GET", creator))).status, 303);
+    const own = passes();
+    const byCreator = await door.get(ask(door.path, "GET", `${creator}; ${mine}`));
+    is("the creator at their own store is not asked, goes to what the link opens, and gets no pass", [byCreator.status, new URL(byCreator.headers.get("location")!).pathname.startsWith(`/@${store.handle}`), given(byCreator), passes() - own], [303, true, false, 0]);
+
+    // The link's own opens, ten: asking spends none of them.
+    fresh(door);
+    for (let i = 0; i < 12; i += 1) await door.get(ask(door.path, "GET", mine));
+    is("asked twelve times and then pressed: it opens", (await door.post(ask(door.path, "POST", mine))).status, 303);
+    for (let i = 0; i < 9; i += 1) await door.get(ask(door.path, "GET", theirs));
+    is("after ten opens it is used up", (await door.get(ask(door.path, "GET", theirs))).status, 410);
+
+    // Who the browser is here as does not read: not "nobody". Nothing is changed, and nothing of the link is spent.
+    fresh(door);
+    for (const [what, prefix, cookie] of [["its pass", "nl:learn:pass:", mine], ["its session", "nl:auth:session:", session]] as const) {
+      const real = redis.pipeline.bind(redis);
+      for (const [how, reply] of [["in another shape", 7], ["lost", undefined]] as const) {
+        let hit = 0;
+        redis.pipeline = (async (commands: (string | number)[][]) => {
+          const at = commands.findIndex((c) => c[0] === "GET" && String(c[1]).startsWith(prefix));
+          if (at < 0) return real(commands);
+          hit += 1;
+          if (reply === undefined) throw new Error("lost");
+          return ((await real(commands)) as unknown[]).map((r, k) => (k === at ? reply : r));
+        }) as typeof redis.pipeline;
+        const unread = await door.get(ask(door.path, "GET", cookie));
+        redis.pipeline = real as typeof redis.pipeline;
+        is(`${what} ${how}: try again, no pass`, [hit > 0, unread.status, given(unread)], [true, 503, false]);
+      }
+    }
+    // The link itself does not read: never said as expired.
+    const real = redis.pipeline.bind(redis);
+    redis.pipeline = (async (commands: (string | number)[][]) => ((await real(commands)) as unknown[]).map((r, k) => (commands[k][1] === door.key ? 7 : r))) as typeof redis.pipeline;
+    is("the link does not read: try again, never expired", (await door.get(ask(door.path, "GET"))).status, 503);
+    redis.pipeline = real as typeof redis.pipeline;
+    redis.run(["DEL", door.key]);
+    is("a link that is gone: expired", (await door.get(ask(door.path, "GET"))).status, 410);
+    put(door);
   }
 
   part("The words, in each language a store can speak");
@@ -92,7 +134,7 @@ async function main(): Promise<void> {
   part("Nobody can tell who the browser is here as");
   const real = redis.pipeline.bind(redis);
   const door = DOORS[0];
-  redis.run(["DEL", ...redis.keys().filter((key) => key.endsWith(":opens"))]);
+  fresh(door);
   redis.pipeline = (async (commands: (string | number)[][]) => {
     if (commands.length === 1 && String(commands[0][1]).startsWith("nl:learn:pass:")) throw new Error("lost");
     return real(commands);

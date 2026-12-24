@@ -49,6 +49,7 @@ import { countOrder } from "@/lib/orders";
 import { createHash, randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
+import { erasedWithinCommand } from "@/lib/suppression";
 import { StripeError, onAccount } from "@/lib/stripe-account";
 import {
   type FunnelStep,
@@ -115,7 +116,8 @@ const recordKey = (session: string, slot = "") => (slot ? `nl:upsell:${session}:
 const slotsKey = (session: string) => `nl:upsell-slots:${session}`;
 /**
  * Every offer waiting on Stripe, across all stores, scored by when it began:
- * members are "<store handle>|<checkout>|<slot>".
+ * members are "<store handle>|<checkout>|<slot>", with a mark after them for a paid one kept for its affiliate
+ * credit (creditMember) or for its email (mailMember).
  */
 const PENDING_KEY = "nl:upsell:pending";
 /** How long an offer waiting on the bank is looked at before the job lets it be. */
@@ -211,6 +213,55 @@ async function creditAgain(store: Store, session: string, slot: string): Promise
   const meta = pi.metadata as Record<string, string> | null;
   if (meta?.parent !== session || (meta?.step ?? "") !== slot) return;
   await noteCharge(store, pi);
+}
+
+/**
+ * A paid offer whose confirmation email was refused, nothing sent (confirmOffer, "failed"): kept in the job's list as
+ * `<member>|mail:<when the offer began>`, and asked for again as that offer's own looks would have been
+ * (nextLookUnsettled), so an offer's looks, waiting and then for its email, stay inside OFFER_WATCH_LOOKS_MOST (#6030).
+ */
+const MAIL_MARK = /^mail:(\d{13})$/;
+const mailMember = (handle: string, session: string, slot: string, at: number) => `${pendingMember(handle, session, slot)}|mail:${at}`;
+
+/** Sends a paid offer's confirmation, and answers whether it is to be asked for again: only when it is known not to have gone. */
+async function mailOffer(store: Store, session: string, target: Listing, pi: Record<string, unknown>, email: string): Promise<boolean> {
+  const reference = typeof pi.id === "string" ? pi.id : "";
+  const { amountCents, currency } = chargedExactly(pi);
+  // A bundle added this way: its products, from the list on its own payment.
+  const listed = bundleFromMeta(pi.metadata as Record<string, string> | null, "bundle");
+  const items = listed.length ? (await contentsOf(store, listed).catch(() => null))?.items : undefined;
+  const metadata = (pi.metadata as Record<string, string> | null) ?? null;
+  try {
+    return (await confirmOffer(store, { reference, parent: session, product: target, email, amountCents, currency, items, metadata })) === "failed";
+  } catch (error) {
+    // Its own mark, and the provider's key for it, keep a second ask from being a second email.
+    console.error("sending an offer's confirmation failed", error);
+    return true;
+  }
+}
+
+/**
+ * Asks again for the email of a paid offer kept by afterPaid, from Stripe's own record of its payment; never charges,
+ * counts or credits. Answers whether to ask once more. Nothing is sent for an offer refunded since, a product the
+ * creator removed, or a person deleted from this store since the offer began. Throws while any of that is unknown.
+ */
+async function mailAgain(store: Store, session: string, slot: string, at: number): Promise<boolean> {
+  const record = await readUpsell(session, slot);
+  if (!record || record.state !== "paid" || !record.pi || !store.stripeAccountId) return false;
+  const pi = await onAccount("GET", store.stripeAccountId, `/payment_intents/${encodeURIComponent(record.pi)}?expand[]=latest_charge`);
+  const meta = pi.metadata as Record<string, string> | null;
+  const email = typeof pi.receipt_email === "string" ? pi.receipt_email : "";
+  if (pi.id !== record.pi || meta?.parent !== session || (meta?.step ?? "") !== slot || !email) return false;
+  if (await givenBack(store.stripeAccountId, pi)) return false;
+  const target = await readListing(store, record.product);
+  if (!target) return false;
+  if (store.listId) {
+    const since = Math.ceil((Date.now() - at) / 1000) + 60;
+    const erased = repliesFor(await redisPipeline([erasedWithinCommand(store.listId, email, since)]), 1)?.[0];
+    if (erased === 1) return false;
+    if (erased !== 0) throw new Error("whether the buyer was deleted since did not read");
+  }
+  return mailOffer(store, session, target, pi, email);
 }
 
 async function unwatchPending(store: Store, session: string, slot: string): Promise<void> {
@@ -657,7 +708,7 @@ export async function takeUpsell(input: {
       await unwatchPending(store, session, slot);
       // Its place is given back only once the offer is counted (or covered by its share): a count not confirmed
       // keeps it held until its hours end, never given back as if counted (lib/orders.ts, countOrder).
-      if ((await afterPaid(store, session, slot, target, pi, email)) !== "unknown") await settleAdmitted(store, admitted.hour);
+      if ((await afterPaid(store, session, slot, target, pi, email, Date.now())) !== "unknown") await settleAdmitted(store, admitted.hour);
       return { kind: "done" };
     }
     const next = pi.next_action as { redirect_to_url?: { url?: unknown } } | null;
@@ -711,30 +762,35 @@ export async function takeUpsell(input: {
 }
 
 /**
+ * What Stripe charged, read exactly (CX-123 rule 24; audit R48): a whole number of cents, never below zero, in a
+ * three-letter currency. Anything else is null, and the confirmation leaves its "Paid" line out (lib/purchase-email.ts
+ * offerConfirmationFor), never "$0" or the store's own currency.
+ */
+function chargedExactly(pi: Record<string, unknown>): { amountCents: number | null; currency: string | null } {
+  const exact = Number.isSafeInteger(pi.amount) && Number(pi.amount) >= 0 && typeof pi.currency === "string" && /^[a-z]{3}$/.test(pi.currency);
+  return { amountCents: exact ? Number(pi.amount) : null, currency: exact ? String(pi.currency) : null };
+}
+
+/**
  * What follows an offer being paid, wherever that is learned: the affiliate
  * the order came through is credited, the buyer gets its confirmation, it is
  * one of the month's orders, and the creator's phone hears of the sale
  * (lib/sale-events.ts). None can undo the payment, so none failing is passed
  * on. Answers what counting it answered (lib/orders.ts, countOrder). `target` is null when the creator removed the
- * product since: with no listing there is no email and no notice, and the paid offer is still counted.
+ * product since: with no listing there is no email and no notice, and the paid offer is still counted. An email that was
+ * refused is asked for again by the job (mailMember), by `at`, when the offer began.
  */
-async function afterPaid(store: Store, session: string, slot: string, target: Listing | null, pi: Record<string, unknown>, email: string): Promise<boolean | "unknown"> {
+async function afterPaid(store: Store, session: string, slot: string, target: Listing | null, pi: Record<string, unknown>, email: string, at: number): Promise<boolean | "unknown"> {
   await creditCharge(store, session, slot, pi);
   const reference = typeof pi.id === "string" ? pi.id : "";
-  // What Stripe charged, read exactly (CX-123 rule 24; audit R48): a whole number of cents, never below zero, in a
-  // three-letter currency. Anything else is null, and the confirmation leaves its "Paid" line out (lib/purchase-email.ts
-  // offerConfirmationFor), never "$0" or the store's own currency.
-  const exact = Number.isSafeInteger(pi.amount) && Number(pi.amount) >= 0 && typeof pi.currency === "string" && /^[a-z]{3}$/.test(pi.currency);
-  const amountCents = exact ? Number(pi.amount) : null;
-  const currency = exact ? String(pi.currency) : null;
-  // A bundle added this way: its products, from the list on its own payment.
-  const listed = bundleFromMeta(pi.metadata as Record<string, string> | null, "bundle");
-  const items = listed.length ? (await contentsOf(store, listed).catch(() => null))?.items : undefined;
-  const metadata = (pi.metadata as Record<string, string> | null) ?? null;
-  if (target) {
-    await confirmOffer(store, { reference, parent: session, product: target, email, amountCents, currency, items, metadata }).catch((error) =>
-      console.error("sending an offer's confirmation failed", error),
-    );
+  const { amountCents } = chargedExactly(pi);
+  if (target && (await mailOffer(store, session, target, pi, email))) {
+    const next = nextLookUnsettled(at, Date.now());
+    if (next !== null) {
+      await redisPipeline([["ZADD", PENDING_KEY, next, mailMember(store.handle, session, slot, at)]]).catch((error) =>
+        console.error("listing an offer whose email did not go failed", error),
+      );
+    }
   }
   // One of the month's orders, by its own payment, whether or not it has an email to go to: it was paid (#4738).
   // An amount not read exactly is counted as an order no share covered (this branch, audit R48): while COMMISSION_LIVE
@@ -899,7 +955,7 @@ async function settleOne(
       const target = await readListing(store, record.product);
       const email = typeof pi.receipt_email === "string" ? pi.receipt_email : "";
       // Under the id it was asked for by, so an answer that leaves its own out is still counted once.
-      await afterPaid(store, session, slot, target, { ...pi, id }, email);
+      await afterPaid(store, session, slot, target, { ...pi, id }, email, record.at);
     } else if (pi.status === "requires_payment_method" || pi.status === "canceled") {
       if (!(await rewriteUpsell(session, slot, record, { ...record, pi: id, state: "failed" }))) return UNREAD;
       await unwatchPending(store, session, slot);
@@ -972,6 +1028,21 @@ export async function settlePendingOffers(
         if (Date.now() - Number(since) > PENDING_WATCH_MS) await drop().catch(() => undefined);
         else await redisPipeline([["ZADD", PENDING_KEY, Date.now(), creditMember(handle, session, slot, Number(since))]]).catch(() => undefined);
       }
+      continue;
+    }
+    const mailed = MAIL_MARK.exec(mark)?.[1];
+    if (mailed && handle && SESSION_ID.test(session ?? "") && (!slot || SLOT_PATTERN.test(slot))) {
+      counts.checked += 1;
+      const again = await storeFor(handle)
+        .then((store) => (store ? mailAgain(store, session, slot, Number(mailed)) : true))
+        .catch((error) => {
+          console.error("asking again for a paid offer's email failed", error);
+          return true;
+        });
+      const look = again ? nextLookUnsettled(Number(mailed), Date.now()) : null;
+      await (look === null ? drop() : redisPipeline([["ZADD", PENDING_KEY, "XX", look, entry]])).catch((error) =>
+        console.error("writing the next look at a paid offer's email failed", error),
+      );
       continue;
     }
     if (!handle || !SESSION_ID.test(session ?? "") || (slot && !SLOT_PATTERN.test(slot))) {

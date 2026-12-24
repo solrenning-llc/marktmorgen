@@ -321,7 +321,8 @@ export const STOCK_CONFIRM_SHARE_OF_ORDER_COMPUTE = 0.12;
  * said written over the record read: a script and its two calls, read back when that was not answered; the
  * store's record and the run's share of reading the list), and Stripe reads of the creator's account, which bill no API
  * call. Measured in tests/upsell-settle-late.test.ts and held to a declared share of ORDER_COMPUTE, an offer being its
- * own order (line orders); what is left of ORDER_COMPUTE is more than the offer's own answer takes, measured there too.
+ * own order (line orders). One paid whose email was refused is asked for again in the looks its watch had left
+ * (mailAgain), never more in all (tests/offer-email-asked-again.test.ts); what is left of ORDER_COMPUTE is more than the offer's own answer takes, measured there too.
  */
 export const OFFER_WATCH_LOOKS_MOST = 11;
 export const OFFER_WATCH_LOOK_COMMANDS_MOST = 10;
@@ -2533,7 +2534,7 @@ export const COST_LINES: CostLine[] = [
       // An offer still waiting on Stripe is looked at by the five-minute job less often the longer it waits (WATCH_AFTER_MS),
       // and a bank payment still processing past its second day once a day until its seventh: OFFER_WATCH_LOOKS_MOST x
       // OFFER_WATCH_LOOK_COMMANDS_MOST commands at most, inside OFFER_WATCH_SHARE_OF_ORDER_COMPUTE.
-      { file: "lib/upsell.ts", names: ["settlePendingOffers", "WATCH_AFTER_MS", "nextLook", "PROCESSING_WATCH_MS = 7 * 24", "PROCESSING_RECHECK_MS = 24 * 60"] },
+      { file: "lib/upsell.ts", names: ["settlePendingOffers", "mailAgain", "WATCH_AFTER_MS", "nextLook", "PROCESSING_WATCH_MS = 7 * 24", "PROCESSING_RECHECK_MS = 24 * 60"] },
       // A contact an order writes is written only over the row it was decided from (consent audit of 9 November 2026; review of #3448): its worst case, a script counted as 1 plus the calls inside it, held in tests/contacts-write-cost.test.ts.
       { file: "lib/contacts.ts", names: ["CONTACT_COMMANDS_MOST", "CONTACT_FENCED_WRITE_CALLS", "CONTACT_WRITE_CALLS"] },
     ],

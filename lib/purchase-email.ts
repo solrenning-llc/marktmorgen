@@ -51,7 +51,7 @@ import { resendGroupReceipt, settleGroup } from "@/lib/group-buy";
 import { ordersLinkFor } from "@/lib/buyer-orders";
 import { saleHandles } from "@/lib/store";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
+import { NIMBUS_FROM, isSenderConfigured, sendEmail, sendEmailOutcome, type SendOutcome } from "@/lib/email";
 import { stopTags } from "@/lib/mail-health-rules";
 import { StripeError, onAccount } from "@/lib/stripe-account";
 import { isSettled } from "@/lib/instant-pay";
@@ -905,8 +905,10 @@ export function offerConfirmationFor(store: Store, offer: TakenOffer, key: SaleK
  * the offer's own answer and the thanks page settling it gets there first.
  * Its license key is given here if nothing gave it yet: the same key the
  * thanks page and the list of purchases show, because a sale only gets one.
+ * "failed" is a known refusal, nothing taken: its mark is let go, and the job asks again (lib/upsell.ts, mailAgain).
+ * "unknown" may have gone (a server error, or its answer lost): its mark stays, and it is never sent a second time.
  */
-export async function confirmOffer(store: Store, offer: TakenOffer): Promise<ConfirmOutcome> {
+export async function confirmOffer(store: Store, offer: TakenOffer): Promise<ConfirmOutcome | "unknown"> {
   if (!canConfirm(store) || !INTENT_ID_PATTERN.test(offer.reference) || !offer.email) return "skip";
   const mark = confirmationKey(offer.reference);
   const [seen] = await redisPipeline([["GET", mark]]);
@@ -936,9 +938,9 @@ export async function confirmOffer(store: Store, offer: TakenOffer): Promise<Con
   if (!letter) return "skip";
   const [claimed] = await redisPipeline([["SET", mark, "sending", "NX", "EX", SENDING_MARK_SECONDS]]);
   if (claimed === null) return "already";
-  let sent = false;
+  let outcome: SendOutcome = "refused";
   try {
-    sent = await sendEmail({ meter: { by: "order", store }, tags: stopTags(store),
+    outcome = await sendEmailOutcome({ meter: { by: "order", store }, tags: stopTags(store),
       from: fromStore(store),
       to: letter.to,
       subject: letter.subject,
@@ -947,10 +949,10 @@ export async function confirmOffer(store: Store, offer: TakenOffer): Promise<Con
       idempotencyKey: `nimbus-confirm:${offer.reference}`,
     });
   } finally {
-    await redisPipeline(sent ? [["SET", mark, "sent", "EX", SENT_MARK_SECONDS]] : [["DEL", mark]]);
+    await redisPipeline(outcome === "refused" ? [["DEL", mark]] : [["SET", mark, "sent", "EX", SENT_MARK_SECONDS]]);
   }
   // Counted by the caller, which knows it was paid, whether or not this email went (lib/upsell.ts, afterPaid).
-  return sent ? "sent" : "failed";
+  return outcome === "refused" ? "failed" : outcome === "sent" ? "sent" : "unknown";
 }
 
 /**

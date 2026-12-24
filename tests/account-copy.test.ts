@@ -40,7 +40,7 @@ async function main(): Promise<void> {
   part("an account that keeps nothing yet has a copy that says so");
   redis.clear();
   const empty = await accountCopy(WHO);
-  is("nothing is made up", [empty.email, empty.storesYouOwn, empty.storesYouHelpRun, empty.login.passkeys, empty.login.recoveryAddress, empty.yourCalendarForCalls, empty.partnershipsOfferedToYou, empty.answersToOurCreatorResearch], [WHO, [], [], [], null, null, [], []]);
+  is("nothing is made up", [empty.email, empty.storesYouOwn, empty.storesYouHelpRun, empty.login.passkeys, empty.login.recoveryAddress, empty.yourCalendarForCalls ?? empty.yourGoogleCalendarConnection, empty.partnershipsOfferedToYou, empty.answersToOurCreatorResearch], [WHO, [], [], [], null, null, [], []]);
 
   part("everything the account keeps is in the file");
   redis.clear();
@@ -62,6 +62,7 @@ async function main(): Promise<void> {
     ["LPUSH", RESPONSES_KEY, JSON.stringify({ id: "answer-1", createdAt: "2026-11-01T00:00:00.000Z", name: "Maker", email: WHO, country: "US", problem: "Too many tools" })],
     ["SET", `nl:hostcal:cfg:${hostId(WHO)}`, JSON.stringify({ email: WHO, source: "ics", read: ["family"], write: "work", ics: "SEALED-LINK", icsAddedAt: "2026-11-01T00:00:00.000Z" })],
     ["SET", `nl:hostcal:good:${hostId(WHO)}`, JSON.stringify({ at: 1, source: "ics", busy: [[1_000, 2_000]] })],
+    ["SET", `nl:meet:conn:hosts:google:h:${hostId(WHO)}`, JSON.stringify({ provider: "google", account: { id: "google-1", email: "private@example.test", name: "Maker M" }, access: "SEALED-ACCESS", refresh: "SEALED-REFRESH", scope: "calendar.freebusy calendar.events", connectedAt: Date.UTC(2026, 10, 2), by: WHO })],
   ]);
   const offered = await offerPartnership(WHO, { sid: boss!.sid, storeName: "Boss Shop", handle: "bossshop", share: { percent: 20, products: ["0123456789abcdef"] }, titles: ["A guide"] });
   if (!offered.ok) throw new Error(`no offer: ${offered.reason}`);
@@ -72,9 +73,10 @@ async function main(): Promise<void> {
   is("their passkey, as the policy lists it", file.login.passkeys, [{ name: "My laptop", addedAt: passkey.createdAt, lastUsedAt: passkey.lastUsedAt, connections: ["internal"], synced: true, publicKey: "PUBLIC-HALF", timesUsed: 4 }]);
   is("the stores they own and the one they help run", [file.storesYouOwn.map((s) => s.address), file.storesYouHelpRun], [[`${SITE}/@makerhome`, `${SITE}/@makertwo`], [{ name: "Boss Shop", address: `${SITE}/@bossshop`, role: "Editor" }]]);
   is("their calendar, with its times", file.yourCalendarForCalls, { source: "ics", calendarsRead: ["family"], calendarWrittenTo: "work", privateLinkAddedAt: "2026-11-01T00:00:00.000Z", busyTimesLastRead: [{ from: "1970-01-01T00:00:01.000Z", to: "1970-01-01T00:00:02.000Z" }] });
+  is("the Google account they connected for it", file.yourGoogleCalendarConnection, { googleAccount: { id: "google-1", email: "private@example.test", name: "Maker M" }, connectedAt: "2026-11-02T00:00:00.000Z", allows: ["calendar.freebusy", "calendar.events"], stoppedWorking: null });
   is("what was offered to them", file.partnershipsOfferedToYou.map((o) => [o.store, o.products]), [["Boss Shop", ["A guide"]]]);
   is("what they told our research", file.answersToOurCreatorResearch.map((answer) => [answer.name, answer.problem]), [["Maker", "Too many tools"]]);
-  is("nothing that lets somebody in: no session, no app secret, no recovery code, no private link", [session, "SEALED-SECRET", "a".repeat(64), "SEALED-LINK"].filter((secret) => answered.body.includes(secret)), []);
+  is("nothing that lets somebody in: no session, no app secret, no recovery code, no private link", [session, "SEALED-SECRET", "a".repeat(64), "SEALED-LINK", "SEALED-ACCESS", "SEALED-REFRESH"].filter((secret) => answered.body.includes(secret)), []);
   is("and the file says what it leaves out, and where that is", file.notInThisFile.length >= 4, true);
   // Run out by itself: Redis drops the session, and its name stays in the account's set.
   await pipe([["DEL", await sessionKeyOf(gone)]]);
@@ -88,7 +90,7 @@ async function main(): Promise<void> {
 
   part("a part that cannot be read gives no file, never one that says none");
   console.error = () => {};
-  for (const [what, prefix] of [["passkeys", "nl:pk:"], ["recovery address", "nl:auth:rec:"], ["own stores", "nl:account:stores:"], ["calendar", "nl:hostcal:cfg:"], ["offers", "nl:pinv:"], ["open sessions", "nl:auth:sessions:"], ["remembered browsers", "nl:auth:devices:"], ["research answers", "nl:creators:"]] as const) {
+  for (const [what, prefix] of [["passkeys", "nl:pk:"], ["recovery address", "nl:auth:rec:"], ["own stores", "nl:account:stores:"], ["calendar", "nl:hostcal:cfg:"], ["Google connection", "nl:meet:conn:hosts:"], ["offers", "nl:pinv:"], ["open sessions", "nl:auth:sessions:"], ["remembered browsers", "nl:auth:devices:"], ["research answers", "nl:creators:"]] as const) {
     redis.pipeline = async (commands: (string | number)[][]) => {
       const replies = await pipe(commands);
       return replies.map((reply, i) => (commands[i].slice(1).some((word) => String(word).startsWith(prefix)) ? "garbled" : reply));
@@ -97,11 +99,13 @@ async function main(): Promise<void> {
     redis.pipeline = pipe;
     is(`unread: ${what}`, [refused.status, refused.to], [303, "/account/data?status=unread"]);
   }
+  const forgetAsks = async () => pipe([["DEL", ...(await pipe([["SCAN", "0", "MATCH", "nl:rl:*", "COUNT", 10_000]]) as [[string, string[]]])[0][1]]]);
+  await forgetAsks();
   redis.pipeline = async (commands: (string | number)[][]) => (await pipe(commands)).map((reply, i) => (commands[i][0] === "EXISTS" && String(commands[i][1]).startsWith("nl:auth:session:") ? 2 : reply));
   const uncounted = await ask(session);
   redis.pipeline = pipe;
   is("unread: whether a session is still open", [uncounted.status, uncounted.to], [303, "/account/data?status=unread"]);
-  await pipe([["DEL", ...(await pipe([["SCAN", "0", "MATCH", "nl:rl:*", "COUNT", 10_000]]) as [[string, string[]]])[0][1]]]);
+  await forgetAsks();
   let last = "";
   for (let i = 0; i <= ACCOUNT_COPIES_PER_DAY; i += 1) last = (await ask(session)).to;
   is("asked again and again, it says to wait", last, "/account/data?status=limited");
@@ -109,7 +113,7 @@ async function main(): Promise<void> {
 
   part("no module that keeps something of an account is left out unsaid");
   // The file that reads or names each module marked "account" (lib/person-data.ts): a new one fails here until the copy has it, or says where it is.
-  const copied = ["lib/auth.ts", "lib/passkeys.ts", "lib/two-step.ts", "lib/recovery-address.ts", "lib/partner-invites.ts", "lib/team.ts", "lib/store.ts", "app/api/creators/route.ts"];
+  const copied = ["lib/auth.ts", "lib/passkeys.ts", "lib/two-step.ts", "lib/recovery-address.ts", "lib/partner-invites.ts", "lib/meet-connect.ts", "lib/team.ts", "lib/store.ts", "app/api/creators/route.ts"];
   const elsewhere = {
     "lib/affiliates.ts": "an affiliate's account in a store's program, with its own page",
     "lib/affiliate-hub.ts": "the same affiliate's sign-in",

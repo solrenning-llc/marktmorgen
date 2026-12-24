@@ -190,6 +190,7 @@ export const PERSON_DATA: PersonData[] = [
   { file: "lib/passkeys.ts", how: "account", what: "An account's passkeys" },
   { file: "lib/two-step.ts", how: "account", what: "An account's two-step sign-in" },
   { file: "lib/recovery-address.ts", how: "account", what: "An account's recovery address" },
+  { file: "lib/meet-connect.ts", how: "account", what: "The Google Calendar a person connected for the calls they host, one for every store they host on; a store's own Google or Zoom belongs to the store" },
   { file: "lib/partner-invites.ts", how: "account", what: "Invitations to Marktmorgen's partner offer, by a one-way hash" },
   { file: "lib/creator-invites.ts", how: "account", what: "Which store invited which store" },
   { file: "lib/team.ts", how: "account", what: "A store's team and invitations" },

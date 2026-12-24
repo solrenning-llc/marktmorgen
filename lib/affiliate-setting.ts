@@ -67,6 +67,11 @@ export type AffiliateSetting = {
    */
   payday: number;
   /**
+   * When that day was chosen, or the program was switched back on, in seconds: a payday before it was never one of this
+   * store's (lib/affiliate-payday.ts, paydayDue). Missing for a day chosen before it was kept.
+   */
+  paydayOn?: number;
+  /**
    * How many days a sale waits before it can be paid out, so the creator's
    * refund window passes first. 0 means a sale can be paid as soon as it is
    * made. This is the creator's own protection: money paid to an affiliate
@@ -325,6 +330,7 @@ export function parseAffiliateSetting(raw: unknown, now: number = Date.now()): A
     // neither. Missing means no promised day and no wait, which is what those
     // programmes have always done.
     payday: whole(value.payday, NO_PAYDAY, MAX_PAYDAY) ?? NO_AFFILIATES.payday,
+    ...(Number.isSafeInteger(value.paydayOn) && Number(value.paydayOn) > 0 ? { paydayOn: Number(value.paydayOn) } : {}),
     hold: whole(value.hold, 0, MAX_HOLD_DAYS) ?? NO_AFFILIATES.hold,
     buyers: value.buyers === true,
     ...(value.autoApprove === true ? { autoApprove: true } : {}),

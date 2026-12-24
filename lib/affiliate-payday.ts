@@ -38,7 +38,7 @@ const CLAIM_SECONDS = 40 * 86_400;
  * becomes the month's own (CLAIM_SECONDS) only once the email went, or may have; a run stopped before that (the
  * function's 60 s, a read that failed) leaves a hold that runs out, and a run on one of the next days
  * (PAYDAY_CATCH_UP_DAYS) does it then. A store that pays by itself has the month kept before its press instead (payday),
- * so the press, priced once a month, is never made twice.
+ * so the press is made once a payday at the most.
  * Nobody is paid twice on it: payWithPayPal re-reads who is already on their way and holds its own lock.
  */
 const HOLD_SECONDS = 15 * 60;
@@ -318,19 +318,23 @@ export function autoPayEmail(paid: Awaited<ReturnType<typeof payWithPayPal>>, cu
  */
 export const PAYDAY_CATCH_UP_DAYS = 3;
 
-/** The payday that is due: one today, or the last one, at most PAYDAY_CATCH_UP_DAYS days ago; its month, and whether it is past. Null when none is. */
-export function paydayDue(payday: number, now: Date): { month: string; past: boolean } | null {
+/**
+ * The payday that is due: one today, or the last one, at most PAYDAY_CATCH_UP_DAYS days ago; its month, and whether it is
+ * past. Null when none is. A day that had ended when the creator chose it (`since`, in seconds: the setting's paydayOn)
+ * was no payday of theirs: choosing the 28th on the 1st waits for this month's 28th.
+ */
+export function paydayDue(payday: number, now: Date, since = 0): { month: string; past: boolean } | null {
   if (payday < 1) return null;
   for (let back = 0; back <= PAYDAY_CATCH_UP_DAYS; back += 1) {
     const day = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - back));
-    if (day.getUTCDate() === payday) return { month: monthOf(day), past: back > 0 };
+    if (day.getUTCDate() === payday) return day.getTime() / 1000 + 86_400 > since ? { month: monthOf(day), past: back > 0 } : null;
   }
   return null;
 }
 
 /** One store, if its payday is due (paydayDue) and anybody is owed. True when sent; "failed" when its auto-pay paid nobody by an error. */
 async function payday(store: Store, now: Date): Promise<boolean | "failed"> {
-  const due = affiliatesOn(store) ? paydayDue(store.affiliates.payday, now) : null;
+  const due = affiliatesOn(store) ? paydayDue(store.affiliates.payday, now, store.affiliates.paydayOn) : null;
   if (!due) return false;
   const { month } = due;
   if (!store.statsId || !store.email) return false;
@@ -369,12 +373,12 @@ async function payday(store: Store, now: Date): Promise<boolean | "failed"> {
   // Paid by itself only on a book read whole: refunds and disputes, and every membership and plan payment (audit A1),
   // and a PayPal link that was read (above). Otherwise the creator gets the email to pay by hand, which says what was not checked.
   if (auto) {
-    // The press is the month's work and the email only its report, and the press takes no integration unit: it is
-    // priced once a month (PAYPAL_PRESSES_UNTAKEN, Claude 6 on #4488). So the month is kept for good BEFORE the press,
-    // and only once Redis confirms it: an email refused at the store's figure, a press whose outcome is not known, or
-    // a run stopped mid-press never lets a later run this month press again. Not confirmed kept, nothing is pressed;
-    // the hold runs out and a later run tries again. Whoever a press did not pay stays owed: in the next payday's
-    // batch and on the studio's own press, never dropped.
+    // The press is the payday's work and the email only its report, and the press takes no integration unit: it is
+    // priced once a payday, two in a month at the most, the last month's being late (PAYPAL_PRESSES_UNTAKEN, Claude 6
+    // on #4488). So the payday's month is kept for good BEFORE the press, and only once Redis confirms it: an email
+    // refused at the store's figure, a press whose outcome is not known, or a run stopped mid-press never lets a later
+    // run press again for it. Not confirmed kept, nothing is pressed; the hold runs out and a later run tries again.
+    // Whoever a press did not pay stays owed: in the next payday's batch and on the studio's own press, never dropped.
     if (!(await keepMonth(live, month))) throw new UnknownReplyError("a store's payday month, kept before its auto-pay");
     const paid = await payWithPayPal(store);
     const { subject, text } = autoPayEmail(paid, book.currency, paypalLeftOut(book, away), due.past);

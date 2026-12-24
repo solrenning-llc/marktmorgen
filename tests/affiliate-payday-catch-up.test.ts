@@ -8,21 +8,25 @@
  * (claimMonth) is not taken, so nothing is ever sent twice; and a page that does not read ends the run as not
  * complete instead of throwing.
  *
- * A store that pays by itself is pressed once a month at most (Claude 6 on #4488): payday's auto-pay takes no
- * integration unit and is priced once a month (PAYPAL_PRESSES_UNTAKEN). In the worst month the store's email figure is
+ * A store that pays by itself is pressed once a payday at most (Claude 6 on #4488): payday's auto-pay takes no
+ * integration unit and is priced once a payday, two in a month at the most (PAYPAL_PRESSES_UNTAKEN). In the worst month the store's email figure is
  * used up, so the payday email is refused; the month must still be kept, or the next day's run claims it again and
  * presses again. Whoever was not paid stays owed, for the next payday or the studio's press.
  *
  * Synthetic store, affiliate and sale; Resend and PayPal are stand-ins that keep what was asked; MemoryRedis.
  */
 import { mock } from "node:test";
+import { NextRequest } from "next/server";
 import { NO_AFFILIATES, parseAffiliateSetting } from "@/lib/affiliate-setting";
+import { POST as affiliatesRoute } from "@/app/api/store/affiliates/route";
+import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import * as paydayJob from "@/lib/affiliate-payday";
-import { claimHandle, ensureStatsId, setAffiliateSetting, setStripeAccount, storeForEmail } from "@/lib/store";
+import { claimHandle, ensureStatsId, ensureStoreId, setAffiliateSetting, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { connectPayPal, onTheirWay, payableLines, setAutoPay } from "@/lib/paypal-payouts";
 import { readBook } from "@/lib/affiliates";
 import { forceAllowance } from "@/lib/store-allowance";
 import { PAYPAL_PRESSES_UNTAKEN } from "./plan-cost-registry";
+import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -130,6 +134,53 @@ async function main(): Promise<void> {
   is("a store that pays by itself: one press, and its email says which payday it is about", [presses, texts.length, texts[0].includes("This is about your last affiliate payday")], [1, 1, true]);
   await at("2027-03-28T14:00:00Z");
   is("March's own payday is the second press of the month, the most there can be", [presses, texts[1].includes("It is your affiliate payday")], [PAYPAL_PRESSES_UNTAKEN, true]);
+  mock.timers.setTime(NOW.getTime());
+
+  part("A payday chosen after its day had passed is not a late one");
+  /** The program saved on the studio's own page: the payday, and whether it is on. */
+  const choose = async (iso: string, day: number, enabled = true, more: Record<string, unknown> = {}) => {
+    mock.timers.setTime(Date.parse(iso));
+    const session = await openSession(OWNER);
+    const response = await affiliatesRoute(
+      new NextRequest("https://marktmorgen.com/api/store/affiliates", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: `${SESSION_COOKIE}=${session}`, host: "marktmorgen.com", origin: "https://marktmorgen.com" },
+        body: JSON.stringify({ action: "settings", enabled, percent: 20, days: 30, rule: "last", payday: day, hold: 0, recurring: 0, secondTier: 0, bonuses: [], rates: {}, ...more }),
+      }),
+    );
+    if (response.status !== 200) throw new Error(`not saved: ${response.status} ${await response.text()}`);
+    return (await storeForEmail(OWNER))!.affiliates.paydayOn;
+  };
+  const pay = () => setSubscription(OWNER, { customerId: "cus_Payday001", subscriptionId: "sub_Payday001", active: true, tier: "creator", period: paidPeriod() });
+  const begin = async (day: number) => {
+    mock.timers.setTime(Date.parse("2027-02-20T10:00:00Z"));
+    await storeWithPayday(day);
+    await ensureStoreId(OWNER);
+    await pay();
+    await connectPayPal((await storeForEmail(OWNER))!, CLIENT, SECRET);
+    await setAutoPay((await storeForEmail(OWNER))!, true);
+  };
+  for (const day of [26, 27, 28]) {
+    await begin(10);
+    is(`the ${day}th chosen on March 1: when is kept`, await choose("2027-03-01T10:00:00Z", day), Date.parse("2027-03-01T10:00:00Z") / 1000);
+    await at("2027-03-01T14:00:00Z");
+    await at("2027-03-02T14:00:00Z");
+    is(`nothing is paid and nobody is written to before March ${day}`, [presses, sent.length], [0, 0]);
+    mock.timers.setTime(Date.parse("2027-03-20T10:00:00Z"));
+    await pay();
+    await at(`2027-03-${day}T14:00:00Z`);
+    is(`and March ${day} is kept`, presses, 1);
+  }
+  await begin(10);
+  const moved = await choose("2027-02-28T20:00:00Z", 28);
+  is("another field saved later, or a date sent with the request, does not move it", [await choose("2027-03-01T09:00:00Z", 28, true, { hold: 1, paydayOn: 5 }), moved], [moved, Date.parse("2027-02-28T20:00:00Z") / 1000]);
+  await at("2027-03-01T14:00:00Z");
+  is("chosen on its own day, after that day's run: the next day keeps it", presses, 1);
+  await begin(28);
+  is("(control) a day chosen before this was kept has no date", await choose("2027-03-01T09:00:00Z", 28), undefined);
+  await choose("2027-03-01T09:10:00Z", 28, false);
+  is("switched back on: counted from then", await choose("2027-03-01T09:20:00Z", 28), Date.parse("2027-03-01T09:20:00Z") / 1000);
+  is("no payday, no date", await choose("2027-03-01T09:30:00Z", 0), undefined);
   mock.timers.setTime(NOW.getTime());
 
   part("A page of stores that does not read ends the run as not complete");

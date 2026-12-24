@@ -9,6 +9,13 @@ import { done, is, part } from "./check";
 part("The words are kept as they read");
 is("lines, lists, cells and spaces", pageWords("<div>Hi,\n  there</div><p>One<br>two</p><ul>\n<li>a</li>\n<li>b</li><li></li></ul><table><tr><td>x</td><td>y</td></tr></table>"), "Hi, there\n\nOne\ntwo\n\n- a\n\n- b\n\nx y");
 is("character references, each read once", pageWords("a &amp;lt; b &#233; &#xE9; &nbsp;&rsquo;&bogus; &#0;&#xD800;c &NBSP;d"), "a &lt; b é é ’&bogus; c d");
+is("letters, signs and quotes of the languages people write in, capitals apart from small ones", [
+  pageWords("&Eacute;t&eacute; &Ntilde;o&ntilde;o &Uuml;ber &szlig; &ccedil;a &Oslash;&oslash; &yuml;&Yuml; &OElig;uvre"),
+  pageWords("&iquest;Qu&eacute;? &iexcl;Hola! 5&ordm; 20&deg; &frac12; 3&times;2 x&sup2; &bdquo;ja&ldquo; &AMP; &toString;"),
+], ["Été Ñoño Über ß ça Øø ÿŸ Œuvre", "¿Qué? ¡Hola! 5º 20° ½ 3×2 x² „ja“ & &toString;"]);
+is("a reference to a line break or a tab is a space, as a page shows it", pageWords("a&#10;b&#9;c&#x0D;d"), "a b c d");
+is("the lines of a page's own plain text stay lines", pageWords("<pre>Order 12\n  two  mugs\r\nThanks</pre>a\nb<pre>c</pre></pre>d\ne"), "Order 12\ntwo mugs\nThanks\na b\nc\n\nd e");
+is("marks that turn the direction of the words are left out", pageWords("pay \u202emoc.elpmaxe&#x202E;\u2066x\u2069\u200f <img alt='a\u202eb'>"), "pay moc.elpmaxex [ab]");
 is("a sign that is no tag", pageWords("I <3 it, 1 < 2"), "I <3 it, 1 < 2");
 is("a letter that grows when made small does not move the rest", pageWords(`${"İ".repeat(9)}<style>p{}</style>after`), `${"İ".repeat(9)}after`);
 is("a picture is its description", pageWords('<img src="https://t.example/p.gif" alt="Our logo"><img src="https://t.example/q.gif">Hi'), "[Our logo] Hi");
@@ -22,12 +29,37 @@ is("scripts, styles, comments and titles, closed or not", [
 ], ["ok", "ok", "ok", "ok"]);
 is("a form and its button leave their words alone", pageWords('<form action="https://evil.example"><input value="x"><button>Sign in</button></form>'), "Sign in");
 
+is("a tag ends where a browser ends it", [
+  pageWords('<img alt="a > b" src="https://t.example/p.gif">c'),
+  pageWords(`<p title='1 > 0'>d</p title="x>y">e`),
+  pageWords("<p title=it's>f"),
+  pageWords("<style>a{}</styles>b</style >g"),
+  pageWords("<!-->h<!-- i -->j<!doctype html><?xml x?></ k>l"),
+  pageWords("<scripts>m<my-style>n"),
+], ["[a > b] c", "d\ne", "f", "g", "hjl", "mn"]);
+
 part("A link says where it really leads");
 is("beside its label", pageWords('Go <a class="b" href="https://evil.example/login?a=1&amp;b=2">stripe.com/login</a> now'), "Go stripe.com/login (https://evil.example/login?a=1&b=2) now");
 is("a name written before the site, or a look-alike letter, does not hide it", [
   pageWords("<a href='https://stripe.com@evil.example/x'>pay</a>"),
   pageWords('<a href="https://str\u0456pe.com">pay</a>'),
 ], ["pay (https://evil.example/x)", "pay (https://xn--strpe-p2e.com/)"]);
+is("the first address of the tag counts, and only a real one", [
+  pageWords('<a href="https://evil.example/1" href="https://stripe.com">pay</a>'),
+  pageWords('<a title=" href=https://stripe.com" href="https://evil.example/2">pay</a>'),
+  pageWords("<a data-href='https://stripe.com' href = https://evil.example/3 class=b>pay</a>"),
+  pageWords('<a title="a>b"href="https://evil.example/4">pay</a>'),
+  pageWords('<A/HREF=https://evil.example/5>pay</A>'),
+  pageWords('<a href=https://evil.example/6"\'>pay</a>'),
+], ["1", "2", "3", "4", "5", "6%22'"].map((n) => `pay (https://evil.example/${n})`));
+is("one written so that only a browser reads it is read as a browser does", [
+  pageWords('<a href="//evil.example/a">pay</a>'),
+  pageWords('<a href="https:evil.example/a">pay</a>'),
+  pageWords('<a href="https:\\\\evil.example\\a">pay</a>'),
+  pageWords('<a href="\\\\evil.example/a">pay</a>'),
+  pageWords('<a href="/&#9;/evil.example/a">pay</a>'),
+  pageWords('<a href=" ht\ttps://evil&#10;.exam\nple/a&#13; ">pay</a>'),
+], Array(6).fill("pay (https://evil.example/a)"));
 is("once when the label is the address", [pageWords('<a href="https://a.example">https://a.example</a>'), pageWords("<a href=mailto:jo@example.com>jo@example.com</a>"), pageWords('<a href="tel:+15551234">+15551234</a>')], ["https://a.example", "jo@example.com", "+15551234"]);
 is("one that would run something, or leads nowhere here, is only its label", [pageWords('<a href="javascript:alert(1)">x</a>'), pageWords('<a href=" JaVaScRiPt:alert(1)">x</a>'), pageWords('<a href="/login">x</a>'), pageWords('<a href="https://">x</a>'), pageWords('<a href="data:text/html,1">x</a>')], ["x", "x", "x", "x", "x"]);
 is("one never closed still says it", pageWords('<a href="https://a.example/1">one<a href="https://a.example/2">two'), "one (https://a.example/1) two (https://a.example/2)");
@@ -36,8 +68,8 @@ is("a mail address with hidden marks in it is shown without them", pageWords('<a
 part("Any page takes about as long as its length");
 {
   const started = performance.now();
-  for (const piece of ["<", "<a ", "<style>", "<!--", '<a href="', "</a>", "&#", "<li>", " \n", "<a href=https://a.example>"]) pageWords(piece.repeat(Math.ceil(400_000 / piece.length)));
-  is("ten pages of 400,000 characters of one thing in under ten seconds", performance.now() - started < 10_000, true);
+  for (const piece of ["<", "<a ", "<style>", "<!--", '<a href="', "</a>", "&#", "<li>", " \n", "<a href=https://a.example>", "<a b", "<a b=c ", "<a x='>'>", "<pre>\n", "/", "<//"]) pageWords(piece.repeat(Math.ceil(400_000 / piece.length)));
+  is("sixteen pages of 400,000 characters of one thing in under ten seconds", performance.now() - started < 10_000, true);
 }
 
 done();

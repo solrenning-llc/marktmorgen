@@ -6,7 +6,8 @@ import { normaliseHandle, storeForPage } from "@/lib/store";
 import { lookStyle } from "@/lib/store-look";
 import { CREATOR, readMembers } from "@/lib/community";
 import { communityVisitor } from "@/lib/community-page";
-import { MAX_MESSAGE_TEXT, mayMessage, otherIn, thread } from "@/lib/community-dm";
+import { MAX_MESSAGE_TEXT, mayMessage, pairOf, thread } from "@/lib/community-dm";
+import { otherNamed } from "@/lib/member-name";
 import { CommunityBar, Face, PostText, authorName, communityNotices, storeWhen } from "@/components/community-parts";
 import { communityWords } from "@/lib/buyer-words/community";
 import { LANGUAGES } from "@/lib/store-language";
@@ -23,8 +24,6 @@ export async function generateMetadata({ params }: Params): Promise<Metadata> {
   const store = decoded.startsWith("@") ? await storeForPage(normaliseHandle(decoded)).catch(() => null) : null;
   return { title: `${communityWords(store?.language).messageLink} — Marktmorgen`, robots: { index: false, follow: false } };
 }
-
-const PAIR = /^(creator|[0-9a-f]{12,64})\.(creator|[0-9a-f]{12,64})$/;
 
 /**
  * One conversation.
@@ -47,15 +46,13 @@ export default async function MessageThreadPage({ params, searchParams }: Params
   if (viewer.state !== "in") redirect(home);
   const { config, owner, key, canWrite } = viewer;
   if (!config.dm.on) redirect(`${home}?n=dmoff`);
-  if (!PAIR.test(pair)) redirect(`${box}?n=gone`);
-
-  const other = otherIn(pair, key);
-  if (!other) redirect(`${box}?n=gone`);
   const id = store.community.id;
+  const other = otherNamed(id, pair, key);
+  if (!other) redirect(`${box}?n=gone`);
   // No messages yet is not a missing conversation: it is one about to start,
   // opened from somebody's name in the members list. It is only refused when
   // these two may not write to each other at all.
-  const talk = (await thread(id, key, pair)) ?? { messages: [], pending: false };
+  const talk = (await thread(id, key, pairOf(key, other))) ?? { messages: [], pending: false };
 
   const query = await searchParams;
   const w = communityWords(store.language);
@@ -139,7 +136,7 @@ export default async function MessageThreadPage({ params, searchParams }: Params
           <form action="/api/store/community/messages" method="post" className="mt-6">
             <input type="hidden" name="handle" value={store.handle} />
             <input type="hidden" name="action" value="send" />
-            <input type="hidden" name="to" value={other} />
+            <input type="hidden" name="pair" value={pair} />
             <label htmlFor="dm-text" className="sr-only">{w.writeTo(name)}</label>
             <textarea
               id="dm-text"

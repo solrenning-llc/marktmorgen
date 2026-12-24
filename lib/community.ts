@@ -27,6 +27,8 @@
  * moderation list and for the announcement emails they asked for. No other
  * member ever sees it: the directory shows the name a member chose, and only
  * when they chose to be listed.
+ * The key itself never leaves the server either, since it is a plain hash of
+ * the address: a page or an answer says lib/member-name.ts's name for them.
  *
  * Feeds are read a page at a time by post number, which is unique and only
  * grows, so a page never repeats or skips a post however many are written

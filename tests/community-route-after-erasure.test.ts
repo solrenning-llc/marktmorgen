@@ -8,6 +8,7 @@ import { NextRequest } from "next/server";
 import { POST as chatPost } from "@/app/api/store/community/chat/route";
 import { POST as messagesPost } from "@/app/api/store/community/messages/route";
 import { type Member, freshConfig, memberKey, readConfig, saveConfig } from "@/lib/community";
+import { pairName } from "@/lib/member-name";
 import { room } from "@/lib/community-chat";
 import { conversationsOf, parseDmSetting } from "@/lib/community-dm";
 import { mintPass, passCookieName } from "@/lib/learn";
@@ -58,7 +59,7 @@ async function main(): Promise<void> {
   };
   const write = async (who: Joined, to: Joined, text: string) => {
     const form = new FormData();
-    for (const [name, value] of Object.entries({ handle: club.handle, action: "send", to: to.key, text })) form.set(name, value);
+    for (const [name, value] of Object.entries({ handle: club.handle, action: "send", pair: pairName(id, who.key, to.key), text })) form.set(name, value);
     const response = await messagesPost(new NextRequest("https://marktmorgen.com/api/store/community/messages", { method: "POST", headers: headers(who), body: form }));
     return new URL(response.headers.get("location") ?? "https://none.example", "https://marktmorgen.com").searchParams.get("n");
   };

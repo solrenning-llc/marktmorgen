@@ -134,7 +134,7 @@ export default async function CommunityLeaderboardPage({ params, searchParams }:
               const member = members.get(s.key);
               const name = member?.n || w.aMember;
               return (
-                <li key={s.key} className={`st-card flex items-center gap-3 px-4 py-3 ${s.key === key ? "cm-me" : ""}`}>
+                <li key={i} className={`st-card flex items-center gap-3 px-4 py-3 ${s.key === key ? "cm-me" : ""}`}>
                   <span className="w-7 shrink-0 text-center font-bold tabular-nums">{i + 1}</span>
                   <Face store={store} author={s.key} name={name} size={36} />
                   <span className="min-w-0 flex-1">

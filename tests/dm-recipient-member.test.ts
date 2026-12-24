@@ -17,6 +17,7 @@ import { NextRequest } from "next/server";
 import { POST as messagesPost } from "@/app/api/store/community/messages/route";
 import { freshConfig, memberKey, readConfig, saveConfig, type Member } from "@/lib/community";
 import { pairOf, parseDmSetting } from "@/lib/community-dm";
+import { pairName } from "@/lib/member-name";
 import { emailKey, mintPass, passCookieName } from "@/lib/learn";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setCommunity, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
@@ -72,7 +73,7 @@ async function main(): Promise<void> {
     const form = new FormData();
     form.set("handle", club.handle);
     form.set("action", "send");
-    form.set("to", to);
+    form.set("pair", pairName(cid, senderKey, to));
     form.set("text", "Hello there");
     const response = await messagesPost(new NextRequest("https://marktmorgen.com/api/store/community/messages", { method: "POST", headers: { cookie }, body: form }));
     return response.headers.get("location") ?? `status ${response.status}`;
@@ -111,7 +112,7 @@ async function main(): Promise<void> {
     await redis.pipeline([["HSET", members, k, JSON.stringify({ k, e: email, n: "Quiet", h: "quiet", dir: false, mail: false, at: 1, seen: 1, muted: false, removed: false, t: "", q: [], qa: 0, qq: [], s: [] } satisfies Member)]]);
     return k;
   };
-  const sameShape = (location: string, a: string, b: string) => location.split(pairOf(senderKey, a)).join("<pair>").split(pairOf(senderKey, b)).join("<pair>");
+  const sameShape = (location: string, a: string, b: string) => location.split(pairName(cid, senderKey, a)).join("<pair>").split(pairName(cid, senderKey, b)).join("<pair>");
 
   part("Past the day's openings: a member and a key nobody holds get the same answer");
   {

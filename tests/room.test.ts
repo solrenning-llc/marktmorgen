@@ -36,8 +36,8 @@ import { paidPeriod } from "./billing-period-fixture";
 
 const ROOM = "c".repeat(32);
 const OTHER = "d".repeat(32);
-const ANA = "a1a1a1a1a1a1";
-const BIA = "b2b2b2b2b2b2";
+const ANA = "a1".repeat(16);
+const BIA = "b2b2b2b2b2b2".padEnd(32, "0");
 const open = parseChatSetting({ on: true });
 
 let commands = 0;

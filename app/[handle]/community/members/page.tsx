@@ -6,7 +6,8 @@ import { normaliseHandle, storeForPage } from "@/lib/store";
 import { lookStyle } from "@/lib/store-look";
 import { CREATOR, directory, directorySize } from "@/lib/community";
 import { communityVisitor } from "@/lib/community-page";
-import { mayMessage, pairOf } from "@/lib/community-dm";
+import { mayMessage } from "@/lib/community-dm";
+import { pairName } from "@/lib/member-name";
 import { DIRECTORY_PAGE } from "@/lib/community-text";
 import { CommunityBar, CreatorBadge, Face, LevelBadge } from "@/components/community-parts";
 import { levelOf, pointsOf } from "@/lib/community-points";
@@ -61,7 +62,7 @@ export default async function CommunityMembersPage({ params, searchParams }: Par
     if (who === key || mayMessage(config.dm, key, who)) return null;
     return (
       <p className="mt-1">
-        <Link href={`${home}/messages/${pairOf(key, who)}`} className="cm-quiet-link cm-mini text-xs font-semibold">
+        <Link href={`${home}/messages/${pairName(id, key, who)}`} className="cm-quiet-link cm-mini text-xs font-semibold">
           {w.messageLink}
         </Link>
       </p>
@@ -126,8 +127,8 @@ export default async function CommunityMembersPage({ params, searchParams }: Par
               </div>
             </li>
           ) : null}
-          {page.members.map((m) => (
-            <li key={m.k} className="st-card flex items-center gap-3 p-4">
+          {page.members.map((m, i) => (
+            <li key={i} className="st-card flex items-center gap-3 p-4">
               <Face store={store} author={m.k} name={m.n} size={44} />
               <div className="min-w-0">
                 <p className="flex flex-wrap items-center gap-2 font-bold">

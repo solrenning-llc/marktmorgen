@@ -7,6 +7,7 @@ import { lookStyle } from "@/lib/store-look";
 import { CREATOR, readMembers } from "@/lib/community";
 import { communityVisitor } from "@/lib/community-page";
 import { type Conversation, inbox } from "@/lib/community-dm";
+import { pairName } from "@/lib/member-name";
 import { CommunityBar, Face, authorName, communityNotices, storeWhen } from "@/components/community-parts";
 import { communityWords } from "@/lib/buyer-words/community";
 import { LANGUAGES } from "@/lib/store-language";
@@ -57,9 +58,9 @@ export default async function MessagesPage({ params, searchParams }: Params) {
 
   const list = (rows: Conversation[], request: boolean) => (
     <ul className="mt-3 space-y-2">
-      {rows.map((c) => (
-        <li key={c.pair}>
-          <Link href={`${home}/messages/${c.pair}`} className="cm-dm-row">
+      {rows.map((c, i) => (
+        <li key={i}>
+          <Link href={`${home}/messages/${pairName(id, key, c.other)}`} className="cm-dm-row">
             <Face store={store} author={c.other} name={nameOf(c.other)} size={40} />
             <span className="min-w-0 flex-1">
               <span className="flex flex-wrap items-center gap-x-2">
@@ -79,7 +80,7 @@ export default async function MessagesPage({ params, searchParams }: Params) {
               <form action="/api/store/community/messages" method="post">
                 <input type="hidden" name="handle" value={store.handle} />
                 <input type="hidden" name="action" value="accept" />
-                <input type="hidden" name="pair" value={c.pair} />
+                <input type="hidden" name="pair" value={pairName(id, key, c.other)} />
                 <button type="submit" className="cm-pill">
                   {w.accept}
                   <span className="sr-only">: {nameOf(c.other)}</span>
@@ -88,7 +89,7 @@ export default async function MessagesPage({ params, searchParams }: Params) {
               <form action="/api/store/community/messages" method="post">
                 <input type="hidden" name="handle" value={store.handle} />
                 <input type="hidden" name="action" value="decline" />
-                <input type="hidden" name="pair" value={c.pair} />
+                <input type="hidden" name="pair" value={pairName(id, key, c.other)} />
                 <button type="submit" className="cm-quiet-link cm-mini cm-danger text-xs font-semibold">
                   {w.declineForGood}
                   <span className="sr-only">: {nameOf(c.other)}</span>

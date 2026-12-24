@@ -10,11 +10,11 @@ import {
   accept,
   decline,
   mayMessage,
-  otherIn,
   pairOf,
   send,
   unblock,
 } from "@/lib/community-dm";
+import { otherNamed } from "@/lib/member-name";
 import { restingAway, takeBuyerAction } from "@/lib/buyer-actions";
 import { DataRoomError } from "@/lib/store-data";
 import { membersFence } from "@/lib/erasure-fence";
@@ -22,10 +22,6 @@ import { communityWords } from "@/lib/buyer-words/community";
 
 /** How far a request got before something failed: the store's language once read, and whether a write had begun. */
 type Progress = { language?: unknown; writing: boolean };
-
-/** A member key, or the creator. */
-const WHO = /^(creator|[0-9a-f]{12,64})$/;
-const PAIR = /^(creator|[0-9a-f]{12,64})\.(creator|[0-9a-f]{12,64})$/;
 
 /**
  * Private messages: writing one, and answering a request for one.
@@ -85,9 +81,12 @@ async function act(request: NextRequest, progress: Progress): Promise<Response> 
   // One of the store's buyer actions, or the creator's studio requests, before anything is written (lib/buyer-actions.ts).
   if (!(await takeBuyerAction(store, owner ? "owner" : "buyer"))) return restingAway(origin, store);
 
+  // The conversation, by its name here (lib/member-name.ts): only one this person is in.
+  const pair = field("pair", 70);
+  const to = otherNamed(id, pair, key);
+  if (!to) return back(box, "gone");
+
   if (action === "send") {
-    const to = field("to", 70);
-    if (!WHO.test(to)) return back(box, "gone");
     const allowed = mayMessage(config.dm, key, to);
     if (allowed) return back(box, allowed.reason === "between" ? "dmbetween" : "dmoff");
     // A muted member reads what was said to them and writes nothing. The
@@ -96,7 +95,7 @@ async function act(request: NextRequest, progress: Progress): Promise<Response> 
     if (!owner && !viewer.member?.n) return back(`${home}/you`, "name");
     if (!owner && !(await within(id, key, "dm"))) return back(box, "slow");
     const text = field("text", MAX_MESSAGE_TEXT);
-    if (!text) return back(`${box}/${pairOf(key, to)}`, "empty");
+    if (!text) return back(`${box}/${pair}`, "empty");
     // Starting a conversation is limited harder than continuing one: the cost
     // of a stranger is in the opening, not in the tenth message of a talk
     // somebody chose to have. So the day's openings are counted only when this
@@ -115,8 +114,7 @@ async function act(request: NextRequest, progress: Progress): Promise<Response> 
     // creator removed, gets nothing written under it (no request waiting where
     // nobody can read or decline it, no room taken). The sender is answered
     // exactly as for a member they have not written to yet, in the same state:
-    // a key is a plain hash of an address, so a different answer would tell
-    // who is a member. With requests on, that is a request sent, or "slow"
+    // whether somebody is still a member is not theirs to learn. With requests on, that is a request sent, or "slow"
     // past the day's openings (counted as for a member); with requests off, or
     // from the creator, the message sent into the conversation.
     let them: Awaited<ReturnType<typeof readMember>> = null;
@@ -124,7 +122,7 @@ async function act(request: NextRequest, progress: Progress): Promise<Response> 
       them = await readMember(id, to);
       if (!them || them.removed) {
         const asking = config.dm.ask && key !== CREATOR;
-        if (!asking) return back(`${box}/${pairOf(key, to)}`, "dmsent");
+        if (!asking) return back(`${box}/${pair}`, "dmsent");
         const ok = typeof started === "function" ? await started() : started;
         return back(box, ok ? "dmasked" : "slow");
       }
@@ -141,14 +139,14 @@ async function act(request: NextRequest, progress: Progress): Promise<Response> 
       sent = await send(id, config.dm, key, to, text, store, { mayAsk: started, fence });
     } catch (error) {
       // No room in the store's data room: nothing was sent (lib/store-data.ts).
-      if (error instanceof DataRoomError) return back(`${box}/${pairOf(key, to)}`, "noroom");
+      if (error instanceof DataRoomError) return back(`${box}/${pair}`, "noroom");
       throw error;
     }
     // Deleted while this request ran, and nothing was written. Its writer is told what anyone not in the community is;
     // when it was its reader, the writer is answered as for a key nobody holds, above, which tells nothing about them.
     if (!sent.ok && sent.reason === "erased") {
       if (!owner && sent.email === viewer.email) return back(home, "out");
-      return config.dm.ask && key !== CREATOR ? back(box, "dmasked") : back(`${box}/${pairOf(key, to)}`, "dmsent");
+      return config.dm.ask && key !== CREATOR ? back(box, "dmasked") : back(`${box}/${pair}`, "dmsent");
     }
     if (!sent.ok) {
       const why =
@@ -166,24 +164,20 @@ async function act(request: NextRequest, progress: Progress): Promise<Response> 
       // "declined" answers exactly as success does, on purpose: somebody who
       // was turned down learns that their message went, and nothing else.
       // Telling them they were declined turns a quiet no into an argument.
-      return back(why === "dmsent" || why === "slow" ? box : `${box}/${pairOf(key, to)}`, why);
+      return back(why === "dmsent" || why === "slow" ? box : `${box}/${pair}`, why);
     }
-    return sent.asked ? back(box, "dmasked") : back(`${box}/${pairOf(key, to)}`, "dmsent");
+    return sent.asked ? back(box, "dmasked") : back(`${box}/${pair}`, "dmsent");
   }
-
-  const pair = field("pair", 140);
-  if (!PAIR.test(pair) || !otherIn(pair, key)) return back(box, "gone");
 
   progress.writing = true;
   if (action === "accept") {
-    return (await accept(id, key, pair)) ? back(`${box}/${pair}`, "dmaccepted") : back(box, "gone");
+    return (await accept(id, key, pairOf(key, to))) ? back(`${box}/${pair}`, "dmaccepted") : back(box, "gone");
   }
   if (action === "decline") {
-    return (await decline(id, key, pair, store)) ? back(box, "dmdeclined") : back(box, "gone");
+    return (await decline(id, key, pairOf(key, to), store)) ? back(box, "dmdeclined") : back(box, "gone");
   }
   if (action === "unblock") {
-    const other = otherIn(pair, key);
-    if (other && other !== CREATOR) await unblock(id, key, other, store);
+    if (to !== CREATOR) await unblock(id, key, to, store);
     return back(box, "dmunblocked");
   }
   return back(box, "gone");

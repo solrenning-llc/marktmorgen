@@ -5,7 +5,8 @@ import { notFound, redirect } from "next/navigation";
 import { normaliseHandle, storeForPage } from "@/lib/store";
 import { lookStyle } from "@/lib/store-look";
 import { postNumbers, readMembers, readPosts } from "@/lib/community";
-import { SEARCH_CONVERSATIONS, SEARCH_MESSAGES, mayMessage, pairOf, requestCount, searchMessages, searchedConversations } from "@/lib/community-dm";
+import { SEARCH_CONVERSATIONS, SEARCH_MESSAGES, mayMessage, requestCount, searchMessages, searchedConversations } from "@/lib/community-dm";
+import { pairName } from "@/lib/member-name";
 import { readLessonRef } from "@/lib/community-index";
 import { checkUnits, searchUnits } from "@/lib/community-read-rules";
 import { takePublicRequest } from "@/lib/traffic";
@@ -347,15 +348,15 @@ export default async function CommunitySearchPage({ params, searchParams }: Para
 
             {tab === "member" ? (
               <ul className="mt-5 grid gap-3 sm:grid-cols-2">
-                {people.map((person) => (
-                  <li key={person.k} className="st-card flex items-center gap-3 p-4">
+                {people.map((person, i) => (
+                  <li key={i} className="st-card flex items-center gap-3 p-4">
                     <Face store={store} author={person.k} name={person.n} size={44} />
                     <div className="min-w-0">
                       <p className="cm-text font-bold">{person.n}</p>
                       {person.h ? <p className="st-muted text-xs font-semibold">{`@${person.h}`}</p> : null}
                       {person.k !== key && !mayMessage(config.dm, key, person.k) ? (
                         <p className="mt-1">
-                          <Link href={`${home}/messages/${pairOf(key, person.k)}`} className="cm-quiet-link cm-mini text-xs font-semibold">
+                          <Link href={`${home}/messages/${pairName(id, key, person.k)}`} className="cm-quiet-link cm-mini text-xs font-semibold">
                             {w.messageLink}
                           </Link>
                         </p>
@@ -384,8 +385,8 @@ export default async function CommunitySearchPage({ params, searchParams }: Para
 
             {tab === "dm" ? (
               <ul className="mt-5 space-y-3">
-                {mine.map((h) => (
-                  <li key={`${h.pair}.${h.message.at}.${h.message.a}`} className="st-card p-4">
+                {mine.map((h, i) => (
+                  <li key={i} className="st-card p-4">
                     <p className="text-xs font-bold">
                       {h.message.a === key ? w.youTo(nameOf(h.other)) : nameOf(h.message.a)}
                     </p>
@@ -393,7 +394,7 @@ export default async function CommunitySearchPage({ params, searchParams }: Para
                     <p className="st-muted mt-1 text-xs font-semibold">
                       {at(h.message.at)}
                       {" · "}
-                      <Link href={`${home}/messages/${h.pair}`} className="cm-quiet-link underline underline-offset-4">{w.openConversation}</Link>
+                      <Link href={`${home}/messages/${pairName(id, key, h.other)}`} className="cm-quiet-link underline underline-offset-4">{w.openConversation}</Link>
                     </p>
                   </li>
                 ))}

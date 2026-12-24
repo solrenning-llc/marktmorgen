@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { memberName } from "@/lib/member-name";
 import Link from "next/link";
 import { cookies } from "next/headers";
 import { notFound, redirect } from "next/navigation";
@@ -53,7 +54,7 @@ export default async function CommunityChatPage({ params }: Params) {
   const members = await readMembers(id, page.messages.map((m) => m.a).filter((a) => a !== CREATOR));
   const names: Record<string, string> = {};
   for (const message of page.messages) {
-    names[message.a] = message.a === CREATOR ? store.name : members.get(message.a)?.n || message.n || w.aMember;
+    names[memberName(id, message.a)] = message.a === CREATOR ? store.name : members.get(message.a)?.n || message.n || w.aMember;
   }
   // Leave for this page to ask what is new for the next ten minutes, counted
   // toward the store's visits (lib/chat-grant.ts): at the pace of a talking
@@ -88,10 +89,10 @@ export default async function CommunityChatPage({ params }: Params) {
           resting={given === "resting"}
           quiet={quiet}
           labelledBy="room-title"
-          first={page.messages}
+          first={page.messages.map((message) => ({ ...message, a: memberName(id, message.a) }))}
           names={names}
           cursor={page.cursor}
-          me={key}
+          me={memberName(id, key)}
           canWrite={canWrite || owner}
           owner={owner}
           creatorOnly={config.chat.creatorOnly}

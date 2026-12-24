@@ -22,6 +22,7 @@
  * count within the ceiling still goes through, and one past it is refused as
  * before.
  */
+import { pairName } from "@/lib/member-name";
 import { NextRequest } from "next/server";
 import { POST as creatorsRoute } from "@/app/api/creators/route";
 import { RESPONSES_KEY } from "@/lib/creator-research-store";
@@ -448,9 +449,9 @@ async function main(): Promise<void> {
           body: new URLSearchParams({ handle: club.handle, ...fields }).toString(),
         }),
       );
-    const send = () => post({ action: "send", to: "creator", text: `A private message ${(n += 1)}` })();
+    const send = () => post({ action: "send", pair: pairName(cid, memberKey, "creator"), text: `A private message ${(n += 1)}` })();
     // The day's openings are read only for a new request: a message to the creator never is one.
-    const opening = () => post({ action: "send", to: OTHER, text: `A private message ${(n += 1)}` })();
+    const opening = () => post({ action: "send", pair: pairName(cid, memberKey, OTHER), text: `A private message ${(n += 1)}` })();
     const dmWrites = (from: number) => wroteSince(from, (c) => key(c).includes(":dm:"));
     // An opening is known only once the pair is read (send's checks), so for it the reads come first: none may write.
     const READS = new Set(["SISMEMBER", "EXISTS", "ZCARD", "ZSCORE", "LLEN", "LINDEX", "GET", "HGET", "SCARD"]);

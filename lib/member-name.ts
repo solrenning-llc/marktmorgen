@@ -33,8 +33,9 @@ const PAIR = /^(creator|[0-9a-f]{32})\.(creator|[0-9a-f]{32})$/;
 export const pairName = (room: string, a: string, b: string): string => pairOf(memberName(room, a), memberName(room, b));
 
 /**
- * The key of the other person in a conversation's name, or "" when it is not one of this person's conversations here:
- * a made-up one, one of another community, or one kept from before the names (their own key is not in it).
+ * The key of the other person in a conversation's name, or "" when this person's own name here is not in it: a
+ * stranger's, one of another community, or one kept from before the names. A made-up other half gives a key nobody
+ * holds, which every reader and form takes as somebody who is not a member.
  */
 export function otherNamed(room: string, pair: string, who: string): string {
   const other = PAIR.test(pair) ? otherIn(pair, memberName(room, who)) : "";

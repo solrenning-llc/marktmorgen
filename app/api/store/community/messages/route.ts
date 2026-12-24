@@ -81,7 +81,7 @@ async function act(request: NextRequest, progress: Progress): Promise<Response> 
   // One of the store's buyer actions, or the creator's studio requests, before anything is written (lib/buyer-actions.ts).
   if (!(await takeBuyerAction(store, owner ? "owner" : "buyer"))) return restingAway(origin, store);
 
-  // The conversation, by its name here (lib/member-name.ts): only one this person is in.
+  // The conversation, by its name here (lib/member-name.ts): only one with this person's own name in it.
   const pair = field("pair", 70);
   const to = otherNamed(id, pair, key);
   if (!to) return back(box, "gone");

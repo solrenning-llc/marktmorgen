@@ -59,6 +59,8 @@ export const ABANDONED_SECONDS = 30 * 60;
 /** The most checkouts one admission closes, and how often a store's admissions may do it. */
 export const ABANDONED_CLOSED_MOST = 20;
 export const ABANDONED_EVERY_SECONDS = 60;
+/** Pages of a hundred open checkouts read for them at the most: others on the account (tips, the creator's own) may come first. */
+export const ABANDONED_PAGES = 5;
 
 /**
  * KEYS[1] the month's count, KEYS[2] the store's open hours, KEYS[3] the
@@ -228,6 +230,8 @@ export type Admission = { ok: true; hour: number | null } | { ok: false; reason:
 
 type ConfirmationAdmission = { hour: number | null; bytes: number; window: string; windowEnd: number; captured: number; share: number; owner: string; folder: string | null; accountId: string | null; reference?: string };
 const confirmationAdmissions = new WeakMap<object, ConfirmationAdmission>();
+/** What each admission holds: its orders, and the products each hands over (holdCheckout writes it down). */
+const admittedFor = new WeakMap<object, { n: number; items: number }>();
 
 function confirmationEvidence(store: Store, window: { id: string; start: number; end: number } | null, hour: number | null, folder: string | null, n: number, items: number, now: number): ConfirmationAdmission | null {
   try {
@@ -327,6 +331,7 @@ export async function admitOrders(given: Store, n = 1, now = Date.now(), items =
     if ((answer === 0 || answer === 2) && (await closeAbandoned(store, folder, needs, now)) > 0) answer = await admit();
     if (answer === 1) {
       const result: Admission={ok:true,hour};
+      admittedFor.set(result,{n,items});
       if(evidence) confirmationAdmissions.set(result,evidence);
       return result;
     }
@@ -357,7 +362,7 @@ export async function settleAdmitted(store: Store, hour: unknown, n = 1, items =
 
 /**
  * Our own record that a checkout we opened holds a place (#3970; review of #4232, Claude 2 cloud B's MEDIUM):
- * `<hour>|<store sid>`, written by the checkout that opened it right after Stripe answers with its id
+ * `<hour>|<store sid>|<orders>|<products each>`, written by the checkout that opened it right after Stripe answers with its id
  * (holdCheckout), and taken by the sweep with GETDEL only once it has read as matching (releaseExpiredHolds). A Checkout
  * Session's metadata is the creator's to write on their own account, so a closed one with our hour copied into
  * it, but no record of ours, gives nothing back: it can never lower the figure below what was admitted (the
@@ -366,7 +371,12 @@ export async function settleAdmitted(store: Store, hour: unknown, n = 1, items =
  */
 const holdMarkKey = (session: string) => `nl:orders:held:${session}`;
 const CHECKOUT_SESSION = /^cs_(?:test|live)_[A-Za-z0-9]{10,200}$/;
-const holdMark = (hour: number, store: Store) => `${hour}|${store.sid}`;
+const holdMark = (hour: number, store: Store, { n, items }: { n: number; items: number }) => `${hour}|${store.sid}|${n}|${items}`;
+/** What the record says this store's checkout of that hour holds, or null when it is not of them. One written before it said how much ("hour|sid") holds the least: one order of one product. */
+const heldBy = (mark: unknown, hour: number, store: Store): { n: number; items: number } | null => {
+  const read = typeof mark === "string" ? /^(\d{1,9})\|([^|]+)(?:\|([1-9]\d{0,3})\|([1-9]\d{0,3}))?$/.exec(mark) : null;
+  return read && Number(read[1]) === hour && read[2] === store.sid ? { n: Number(read[3] ?? 1), items: Number(read[4] ?? 1) } : null;
+};
 const holdSeconds = (hour: number, nowSeconds: number) => Math.max(60, (hour + OPEN_HOURS + 1) * 3_600 - nowSeconds);
 
 /**
@@ -378,7 +388,7 @@ export async function holdCheckout(store: Store, session: unknown, admitted: Adm
   if (!admitted.ok || admitted.hour === null || typeof session !== "string" || !CHECKOUT_SESSION.test(session) || !store.sid) return;
   try {
     if (!isRedisConfigured()) return;
-    await redisPipeline([["SET", holdMarkKey(session), holdMark(admitted.hour, store), "EX", holdSeconds(admitted.hour, Math.floor(now / 1000))]]);
+    await redisPipeline([["SET", holdMarkKey(session), holdMark(admitted.hour, store, admittedFor.get(admitted) ?? { n: 1, items: 1 }), "EX", holdSeconds(admitted.hour, Math.floor(now / 1000))]]);
   } catch (error) {
     console.error("a checkout's held place could not be recorded; it stays held until its hour leaves the window", error);
   }
@@ -406,7 +416,7 @@ export async function settlePaidCheckout(store: Store, session: { metadata?: Rec
   try {
     if (!isRedisConfigured()) return;
     const [taken] = repliesFor(await redisPipeline([["GETDEL", holdMarkKey(original)]]), 1) ?? [undefined];
-    if (taken === holdMark(Number(hour), store)) await settleAdmitted(store, hour, 1, items);
+    if (heldBy(taken, Number(hour), store)) await settleAdmitted(store, hour, 1, items);
   } catch (error) {
     console.error("a recovered checkout's place could not be given back; it stays held until its hour leaves the window", error);
   }
@@ -423,9 +433,8 @@ export type ClosedCheckout = { id?: unknown; status?: unknown; payment_status?: 
  *
  * Only a checkout we recorded as holding a place in this store at that hour (holdCheckout) gives one back, and
  * only once: its record is taken (GETDEL), so a forged or edited session, another store's or one read again
- * gives nothing. Gives back one order and the room of one product: the least any admitted checkout held, so it
- * never gives back more than the checkout held (a purchase for several people, or a bundle, keeps the rest until
- * its hour leaves the window, as before). A lost reply leaves the place held until its hour leaves the window,
+ * gives nothing. Gives back what that record says the checkout held (a purchase for several people holds a place for
+ * each, a bundle the room of each of its products), never more. A lost reply leaves the place held until its hour leaves the window,
  * never given back twice. An answer that does not read gives nothing back. A checkout whose hour has left the
  * window costs no command.
  *
@@ -457,16 +466,19 @@ export async function releaseExpiredHolds(store: Store, rows: readonly ClosedChe
     const [marks] = repliesFor(await redisPipeline([["MGET", ...due.map((row) => holdMarkKey(row.id))]]), 1) ?? [undefined];
     const read = Array.isArray(marks) && marks.length === due.length && marks.every((mark) => mark === null || typeof mark === "string") ? (marks as (string | null)[]) : null;
     if (!read) return 0;
-    const ours = due.filter((row, i) => read[i] === holdMark(row.hour, store));
+    const ours = due.filter((row, i) => heldBy(read[i], row.hour, store));
     if (!ours.length) return 0;
     // GETDEL: whoever takes the record gives the place back, so two sweeps reading the same page give it once.
     const taken = repliesFor(await redisPipeline(ours.map((row) => ["GETDEL", holdMarkKey(row.id)])), ours.length);
     if (!taken) return 0;
-    const giving = ours.filter((row, i) => taken[i] === holdMark(row.hour, store));
+    const giving = ours.flatMap((row, i) => {
+      const holds = heldBy(taken[i], row.hour, store);
+      return holds ? [{ ...row, ...holds }] : [];
+    });
     if (!giving.length) return 0;
     const folder = await storeFolder(storeRef(store));
     const given = repliesFor(
-      await redisPipeline(giving.map((row) => ["EVAL", SETTLE_ADMITTED, 2, openKey(folder), heldKey(folder), String(row.hour), 1, orderDataBytes(1)])),
+      await redisPipeline(giving.map((row) => ["EVAL", SETTLE_ADMITTED, 2, openKey(folder), heldKey(folder), String(row.hour), row.n, row.n * orderDataBytes(row.items)])),
       giving.length,
     );
     return given ? given.filter((answer) => answer === 1).length : 0;
@@ -507,33 +519,50 @@ const closingKey = (folder: string) => `nl:orders:closing:${folder}`;
  * a checkout closed here has a link that opens a copy of it, as one closed by itself has; a copy holds no place, here
  * or there.
  *
- * Commands: one pipeline of a SET NX, an HVALS, a GET and an HGET an admission with no place; then, at most once in
- * ABANDONED_EVERY_SECONDS a store and only when something is held, one MGET, and releaseExpiredHolds for at most
- * ABANDONED_CLOSED_MOST, of the hundred opened last before that. Answers how many places were given back. Never throws.
+ * Commands: an HVALS, a GET and an HGET an admission with no place, and a SET NX when closing could make one; then, at
+ * most once in ABANDONED_EVERY_SECONDS a store, one MGET a page (at most ABANDONED_PAGES, opened last before that), and
+ * releaseExpiredHolds for at most ABANDONED_CLOSED_MOST. Answers how many places were given back. Never throws.
  */
 async function closeAbandoned(store: Store, folder: string, needs: { count: string; orders: number; room: string; bytes: number }, now: number): Promise<number> {
   try {
     const account = store.stripeAccountId;
     if (!account || !store.sid) return 0;
-    const [turn, held, paid, used] = repliesFor(await redisPipeline([["SET", closingKey(folder), "1", "NX", "EX", ABANDONED_EVERY_SECONDS], ["HVALS", openKey(folder)], ["GET", needs.count], ["HGET", needs.room, "#"]]), 4) ?? [];
-    if (turn !== "OK" || !Array.isArray(held) || !held.length) return 0;
+    const [held, paid, used] = repliesFor(await redisPipeline([["HVALS", openKey(folder)], ["GET", needs.count], ["HGET", needs.room, "#"]]), 3) ?? [];
+    if (!Array.isArray(held) || !held.length) return 0;
     // Counts as the admission itself reads them (ADMIT_ORDERS): none written is none, and one that does not read closes nothing.
     const read = (value: unknown) => (value === null ? 0 : typeof value === "string" && /^\d{1,15}$/.test(value) ? Number(value) : NaN);
     if (!(read(paid) <= needs.orders) || !(read(used) <= needs.bytes)) return 0;
+    // The minute's turn is taken only by a buyer it can serve: one it cannot (more people than are left) leaves it to the next.
+    const [turn] = repliesFor(await redisPipeline([["SET", closingKey(folder), "1", "NX", "EX", ABANDONED_EVERY_SECONDS]]), 1) ?? [];
+    if (turn !== "OK") return 0;
     const before = Math.floor(now / 1000) - ABANDONED_SECONDS;
-    const page = await onAccount("GET", account, `/checkout/sessions?status=open&limit=100&created[lte]=${before}`);
     const handles = saleHandles(store);
-    const open = (Array.isArray(page.data) ? (page.data as (ClosedCheckout & { created?: unknown })[]) : []).filter(
-      (row) => row && row.status === "open" && typeof row.id === "string" && CHECKOUT_SESSION.test(row.id) && typeof row.created === "number" && row.created <= before && typeof row.metadata?.store === "string" && handles.has(row.metadata.store),
-    );
-    if (!open.length) return 0;
-    const [marks] = repliesFor(await redisPipeline([["MGET", ...open.map((row) => holdMarkKey(row.id as string))]]), 1) ?? [];
-    if (!Array.isArray(marks)) return 0;
-    // The oldest first: the least likely to be somebody still typing a card number.
-    const ours = open.filter((row, i) => marks[i] === holdMark(Number(row.metadata?.[ADMITTED_FIELD]), store)).reverse().slice(0, ABANDONED_CLOSED_MOST);
+    // Newest first, as Stripe lists them; read on only while too few of ours were found among the others on the account.
+    let ours: string[] = [];
+    let after = "";
+    for (let pages = 0; pages < ABANDONED_PAGES && ours.length < ABANDONED_CLOSED_MOST; pages += 1) {
+      const page = await onAccount("GET", account, `/checkout/sessions?status=open&limit=100&created[lte]=${before}${after ? `&starting_after=${encodeURIComponent(after)}` : ""}`);
+      const rows = Array.isArray(page.data) ? (page.data as (ClosedCheckout & { created?: unknown })[]) : [];
+      const open = rows.filter(
+        (row) => row && row.status === "open" && typeof row.id === "string" && CHECKOUT_SESSION.test(row.id) && typeof row.created === "number" && row.created <= before && typeof row.metadata?.store === "string" && handles.has(row.metadata.store)
+          // An invitation to move a membership or to come back keeps its one checkout's address and gives it again to
+          // whoever opens the invitation (lib/move-members.ts, lib/winback-send.ts): closed here, it would open nothing.
+          && !Object.hasOwn(row.metadata, "moved") && !Object.hasOwn(row.metadata, "winback"),
+      );
+      if (open.length) {
+        const [marks] = repliesFor(await redisPipeline([["MGET", ...open.map((row) => holdMarkKey(row.id as string))]]), 1) ?? [];
+        if (!Array.isArray(marks)) return 0;
+        ours.push(...open.filter((row, i) => heldBy(marks[i], Number(row.metadata?.[ADMITTED_FIELD]), store)).map((row) => row.id as string));
+      }
+      const last = rows[rows.length - 1]?.id;
+      if (page.has_more !== true || typeof last !== "string" || !last) break;
+      after = last;
+    }
+    // The oldest of them first: the least likely to be somebody still typing a card number.
+    ours = ours.reverse().slice(0, ABANDONED_CLOSED_MOST);
     const closed = await Promise.all(
-      ours.map((row) =>
-        onAccount("POST", account, `/checkout/sessions/${encodeURIComponent(row.id as string)}/expire`, new URLSearchParams()).then(
+      ours.map((id) =>
+        onAccount("POST", account, `/checkout/sessions/${encodeURIComponent(id)}/expire`, new URLSearchParams()).then(
           (done) => (done.status === "expired" ? (done as ClosedCheckout) : null),
           () => null,
         ),

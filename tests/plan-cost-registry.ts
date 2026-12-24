@@ -2501,8 +2501,8 @@ export const COST_LINES: CostLine[] = [
       { file: "lib/call-packages.ts", names: ["holdCheckout(store, made.id, admitted)"] },
       // An admission that finds no place closes a few checkouts left unpaid (closeAbandoned, #3970): giving a place back is
       // the GETDEL and the EVAL that checkout's own expiry would have cost, once. What is added is a SET NX, an HVALS, a GET
-      // and an HGET a refused checkout, inside the public request that asked for it, and one MGET a minute a store at most.
-      { file: "lib/order-admission.ts", names: ["closeAbandoned", "ABANDONED_CLOSED_MOST", "ABANDONED_EVERY_SECONDS"] },
+      // and an HGET a refused checkout, inside the public request that asked for it, and at most five MGET (ABANDONED_PAGES) a minute a store.
+      { file: "lib/order-admission.ts", names: ["closeAbandoned", "ABANDONED_CLOSED_MOST", "ABANDONED_EVERY_SECONDS", "ABANDONED_PAGES"] },
       // A paid Stripe recovery copy gives its original's place back only by taking that record, one GETDEL once, so a
       // place given back at expiry is never given back twice (review of #4232, Claude 4 cloud X): inside that order's work.
       { file: "lib/order-admission.ts", names: ["settlePaidCheckout", "recovered_from"] },

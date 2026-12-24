@@ -7,7 +7,7 @@
  * The figure is a ceiling of cost, so what matters as much is what is never given back: a checkout Stripe did not close,
  * one that is not ours, one opened a moment ago. Synthetic; Stripe is a stand-in for fetch.
  */
-import { ABANDONED_CLOSED_MOST, ABANDONED_EVERY_SECONDS, ABANDONED_SECONDS, ADMITTED_FIELD, admitOrders, holdCheckout, settleAdmitted } from "@/lib/order-admission";
+import { ABANDONED_CLOSED_MOST, ABANDONED_EVERY_SECONDS, ABANDONED_PAGES, ABANDONED_SECONDS, ADMITTED_FIELD, admitOrders, holdCheckout, settleAdmitted } from "@/lib/order-admission";
 import { ORDERS_INCLUDED } from "@/lib/order-rules";
 import { dataKey } from "@/lib/store-data";
 import { dataRoomFor, orderDataBytes } from "@/lib/store-data-rules";
@@ -61,7 +61,9 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     const status = url.searchParams.get("status");
     const until = Number(url.searchParams.get("created[lte]"));
     const rows = sessions.filter((s) => s.status === status && s.created <= until).sort((a, b) => b.created - a.created);
-    return listing() ?? Response.json({ object: "list", data: rows.slice(0, Number(url.searchParams.get("limit"))), has_more: rows.length > 100 });
+    const from = rows.findIndex((s) => s.id === url.searchParams.get("starting_after")) + 1;
+    const limit = Number(url.searchParams.get("limit"));
+    return listing() ?? Response.json({ object: "list", data: rows.slice(from, from + limit), has_more: rows.length > from + limit });
   }
   return Response.json({ object: "list", data: [], has_more: false });
 }) as typeof fetch;
@@ -85,8 +87,8 @@ const buyer = async () => {
   return admitted.ok ? "admitted" : admitted.reason;
 };
 /** Opens a checkout as lib/store-checkout.ts does: admitted, opened at Stripe with its hour, and recorded as holding a place. */
-async function open(): Promise<Session> {
-  const admitted = await admitOrders(store, 1, clock);
+async function open(orders = 1, items = 1): Promise<Session> {
+  const admitted = await admitOrders(store, orders, clock, items);
   if (!admitted.ok || admitted.hour === null) throw new Error(`not opened: ${JSON.stringify(admitted)}`);
   const row: Session = { id: `cs_test_left${String((n += 1)).padStart(12, "0")}`, created: Math.floor(clock / 1000), status: "open", payment_status: "unpaid", metadata: { store: store.handle, [ADMITTED_FIELD]: String(admitted.hour) } };
   sessions.push(row);
@@ -213,9 +215,67 @@ async function main(): Promise<void> {
     const moved = { ...real[0], metadata: { ...real[0].metadata, [ADMITTED_FIELD]: String(Number(hour) - 1) } };
     // Ours, with the store's name on it changed: closing it would give nothing back.
     const renamed = { ...real[1], metadata: { ...real[1].metadata, store: "somebodyelse" } };
-    sessions.push(moved, renamed);
+    // One whose record is another store's.
+    const elsewhere = { ...real[2], metadata: { ...real[2].metadata } };
+    redis.run(["SET", `nl:orders:held:${elsewhere.id}`, `${hour}|${"9".repeat(32)}|1|1`]);
+    sessions.push(moved, renamed, elsewhere);
     minutes(ABANDONED_SECONDS / 60 + 1);
     is("paused, none closed, every place still held", [await buyer(), asked, held()], ["paused", ["list"], LIMIT]);
+  }
+
+  part("Checkouts that hold no place, opened later, do not hide the ones that do (read before review)");
+  {
+    const others = (many: number) => Array.from({ length: many }, (_, i): Session => ({ id: `cs_test_tip${String(i).padStart(13, "0")}`, created: Math.floor(clock / 1000), status: "open", payment_status: "unpaid", metadata: { store: store.handle, kind: "tip" } }));
+    await freshStore();
+    await fill();
+    minutes(1);
+    sessions.push(...others(250));
+    minutes(ABANDONED_SECONDS / 60 + 1);
+    is("250 tips opened after them: read past, and the buyer is admitted", [await buyer(), closed(), asked.filter((a) => a === "list").length], ["admitted", ABANDONED_CLOSED_MOST, 3]);
+    await freshStore();
+    await fill();
+    minutes(1);
+    sessions.push(...others(100 * ABANDONED_PAGES + 1));
+    minutes(ABANDONED_SECONDS / 60 + 1);
+    is("and no further than so many pages", [await buyer(), closed(), asked], ["paused", 0, Array(ABANDONED_PAGES).fill("list")]);
+  }
+
+  part("A checkout gives back all it held, and no more (read before review)");
+  {
+    const bytes = () => redis.keys().filter((k) => k.startsWith("nl:orders:open:") && k.endsWith(":b")).flatMap((k) => redis.run(["HVALS", k]) as string[]).reduce((sum, v) => sum + Number(v), 0);
+    await freshStore();
+    await open(LIMIT - 1, 2);
+    await open();
+    asked = [];
+    is("control: full, one of them a purchase for many people", [await buyer(), held(), bytes()], ["paused", LIMIT, (LIMIT - 1) * orderDataBytes(2) + orderDataBytes(1)]);
+    minutes(ABANDONED_SECONDS / 60 + 1);
+    is("both closed: only the buyer's own place is held", [await buyer(), closed(), held(), bytes()], ["admitted", 2, 1, orderDataBytes(1)]);
+
+    await freshStore();
+    await fill();
+    for (const row of sessions) redis.run(["SET", `nl:orders:held:${row.id}`, `${row.metadata[ADMITTED_FIELD]}|${store.sid}`]);
+    minutes(ABANDONED_SECONDS / 60 + 1);
+    is("a record from before it said how much gives one place", [await buyer(), closed(), held()], ["admitted", ABANDONED_CLOSED_MOST, LIMIT - ABANDONED_CLOSED_MOST + 1]);
+  }
+
+  part("The minute's turn is left to a buyer it can serve (read before review)");
+  {
+    await freshStore();
+    await fill(5);
+    const folder = (redis.keys().find((k) => k.startsWith("nl:orders:open:") && !k.endsWith(":b")) as string).slice("nl:orders:open:".length);
+    redis.run(["SET", `nl:orders:n:${folder}:${allowanceWindow(store, clock)!.id}`, LIMIT - 1]);
+    minutes(ABANDONED_SECONDS / 60 + 1);
+    is("a purchase for more people than are left: paused, and Stripe is not asked", [(await admitOrders(store, 3, clock)).ok, asked], [false, []]);
+    is("a buyer for the last place, the same minute: admitted", [await buyer(), closed()], ["admitted", 5]);
+  }
+
+  part("A checkout whose address an invitation keeps is not closed (read before review)");
+  {
+    await freshStore();
+    await fill();
+    sessions.forEach((row, i) => (row.metadata[i % 2 ? "moved" : "winback"] = "yes"));
+    minutes(ABANDONED_SECONDS / 60 + 1);
+    is("paused, none closed", [await buyer(), closed(), held()], ["paused", 0, LIMIT]);
   }
 
   part("A reply from Redis that does not read frees nothing");

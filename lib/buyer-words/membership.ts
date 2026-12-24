@@ -142,6 +142,7 @@ const en = {
   pauseNotices: {
     paused: { title: "Your membership is paused", body: "An email with the dates is on its way to your inbox." },
     resumed: { title: "Your membership is on again", body: "The payment went through, and everything it includes is open to you again." },
+    removed: { title: "Your membership will not be paused", body: "The pause was taken off before it started. Your membership goes on as before, and this took no payment." },
     cannot: {
       title: "That membership cannot be paused right now",
       body: "Nothing was changed. A membership can be paused once a year, when it is paid monthly and running normally.",
@@ -152,7 +153,7 @@ const en = {
     },
     unconfirmed: {
       title: "We could not confirm the change",
-      body: "Stripe's answer did not say whether it went through. Look at your membership below before you try again: it shows how it is now.",
+      body: "We do not know whether it went through. Check your membership below before you try again. If it is not listed, open this page again in a few minutes.",
     },
   } as Record<string, Notice>,
   cancelNote:
@@ -535,6 +536,7 @@ const es: MembershipWords = {
   pauseNotices: {
     paused: { title: "Tu membresía está en pausa", body: "Te llega un correo con las fechas." },
     resumed: { title: "Tu membresía está activa de nuevo", body: "El pago se hizo, y todo lo que incluye vuelve a estar abierto para ti." },
+    removed: { title: "Tu membresía no se pausará", body: "La pausa se quitó antes de empezar. Tu membresía sigue como antes, y esto no cobró nada." },
     cannot: {
       title: "Esa membresía no se puede pausar ahora",
       body: "No se cambió nada. Una membresía se puede pausar una vez al año, si se paga cada mes y funciona con normalidad.",
@@ -545,7 +547,7 @@ const es: MembershipWords = {
     },
     unconfirmed: {
       title: "No pudimos confirmar el cambio",
-      body: "La respuesta de Stripe no dijo si se hizo. Mira tu membresía abajo antes de intentarlo de nuevo: muestra cómo está ahora.",
+      body: "No sabemos si se hizo. Mira tu membresía abajo antes de intentarlo de nuevo. Si no aparece, vuelve a abrir esta página en unos minutos.",
     },
   } as Record<string, Notice>,
   cancelNote: "Si cancelas, la membresía sigue activa hasta el final del periodo que ya pagaste, y no se cobra nada más.",
@@ -911,6 +913,7 @@ const fr: MembershipWords = {
   pauseNotices: {
     paused: { title: "Votre abonnement est en pause", body: "Un e-mail avec les dates arrive dans votre boîte." },
     resumed: { title: "Votre abonnement a repris", body: "Le paiement est passé, et tout ce qu'il comprend vous est de nouveau ouvert." },
+    removed: { title: "Votre abonnement ne sera pas mis en pause", body: "La pause a été annulée avant de commencer. Votre abonnement continue comme avant, et rien n'a été débité pour cela." },
     cannot: {
       title: "Cet abonnement ne peut pas être mis en pause pour l'instant",
       body: "Rien n'a été modifié. Un abonnement peut être mis en pause une fois par an, s'il est payé chaque mois et fonctionne normalement.",
@@ -921,7 +924,7 @@ const fr: MembershipWords = {
     },
     unconfirmed: {
       title: "Nous n'avons pas pu confirmer le changement",
-      body: `La réponse de Stripe ne disait pas s'il a été fait. Regardez votre abonnement ci-dessous avant de réessayer${S}: il montre où il en est maintenant.`,
+      body: "Nous ne savons pas s'il a été fait. Regardez votre abonnement ci-dessous avant de réessayer. S'il n'apparaît pas, rouvrez cette page dans quelques minutes.",
     },
   } as Record<string, Notice>,
   cancelNote: "Si vous annulez, l'abonnement reste actif jusqu'à la fin de la période déjà payée, et plus rien n'est débité.",
@@ -1288,6 +1291,7 @@ const de: MembershipWords = {
   pauseNotices: {
     paused: { title: "Ihre Mitgliedschaft ist pausiert", body: "Eine E-Mail mit den Daten ist unterwegs." },
     resumed: { title: "Ihre Mitgliedschaft läuft wieder", body: "Die Zahlung ist durchgegangen, und alles, was dazugehört, ist wieder für Sie offen." },
+    removed: { title: "Ihre Mitgliedschaft wird nicht pausiert", body: "Die Pause wurde aufgehoben, bevor sie begann. Ihre Mitgliedschaft läuft weiter wie bisher, und dafür wurde nichts abgebucht." },
     cannot: {
       title: "Diese Mitgliedschaft kann gerade nicht pausiert werden",
       body: "Es wurde nichts geändert. Eine Mitgliedschaft kann einmal im Jahr pausiert werden, wenn sie monatlich bezahlt wird und normal läuft.",
@@ -1298,7 +1302,7 @@ const de: MembershipWords = {
     },
     unconfirmed: {
       title: "Wir konnten die Änderung nicht bestätigen",
-      body: "Die Antwort von Stripe sagte nicht, ob sie durchging. Sehen Sie sich Ihre Mitgliedschaft unten an, bevor Sie es noch einmal versuchen: Dort steht, wie sie jetzt ist.",
+      body: "Wir wissen nicht, ob sie durchging. Sehen Sie sich Ihre Mitgliedschaft unten an, bevor Sie es noch einmal versuchen. Steht sie dort nicht, öffnen Sie diese Seite in ein paar Minuten noch einmal.",
     },
   } as Record<string, Notice>,
   cancelNote:
@@ -1680,6 +1684,7 @@ const it: MembershipWords = {
   pauseNotices: {
     paused: { title: "Il tuo abbonamento è in pausa", body: "Ti arriva un'email con le date." },
     resumed: { title: "Il tuo abbonamento è di nuovo attivo", body: "Il pagamento è andato a buon fine, e tutto ciò che include è di nuovo aperto per te." },
+    removed: { title: "Il tuo abbonamento non verrà sospeso", body: "La pausa è stata tolta prima che iniziasse. Il tuo abbonamento continua come prima, e per questo non è stato addebitato nulla." },
     cannot: {
       title: "Questo abbonamento non può essere messo in pausa ora",
       body: "Non è stato cambiato nulla. Un abbonamento si può mettere in pausa una volta l'anno, se è pagato ogni mese e funziona normalmente.",
@@ -1690,7 +1695,7 @@ const it: MembershipWords = {
     },
     unconfirmed: {
       title: "Non abbiamo potuto confermare il cambio",
-      body: "La risposta di Stripe non diceva se è andato a buon fine. Guarda il tuo abbonamento qui sotto prima di riprovare: mostra com'è adesso.",
+      body: "Non sappiamo se è andato a buon fine. Guarda il tuo abbonamento qui sotto prima di riprovare. Se non compare, riapri questa pagina tra qualche minuto.",
     },
   } as Record<string, Notice>,
   cancelNote: "Se annulli, l'abbonamento resta attivo fino alla fine del periodo che hai già pagato, e non ti viene addebitato altro.",
@@ -2056,6 +2061,7 @@ const nl: MembershipWords = {
   pauseNotices: {
     paused: { title: "Je lidmaatschap is gepauzeerd", body: "Er is een e-mail met de data onderweg." },
     resumed: { title: "Je lidmaatschap loopt weer", body: "De betaling is gelukt, en alles wat erbij hoort is weer open voor je." },
+    removed: { title: "Je lidmaatschap wordt niet gepauzeerd", body: "De pauze is eraf gehaald voordat ze begon. Je lidmaatschap loopt door zoals eerst, en hiervoor is niets afgeschreven." },
     cannot: {
       title: "Dat lidmaatschap kan nu niet worden gepauzeerd",
       body: "Er is niets veranderd. Een lidmaatschap kan één keer per jaar worden gepauzeerd, als het per maand wordt betaald en gewoon loopt.",
@@ -2066,7 +2072,7 @@ const nl: MembershipWords = {
     },
     unconfirmed: {
       title: "We konden de wijziging niet bevestigen",
-      body: "Het antwoord van Stripe zei niet of die gelukt is. Kijk hieronder naar je lidmaatschap voordat je het opnieuw probeert: daar staat hoe het nu is.",
+      body: "We weten niet of die gelukt is. Kijk hieronder naar je lidmaatschap voordat je het opnieuw probeert. Staat het er niet bij, open deze pagina dan over een paar minuten opnieuw.",
     },
   } as Record<string, Notice>,
   cancelNote: "Als je opzegt, loopt het lidmaatschap door tot het einde van de periode die je al hebt betaald, en wordt er niets meer afgeschreven.",
@@ -2430,6 +2436,7 @@ const pt: MembershipWords = {
   pauseNotices: {
     paused: { title: "A sua subscrição está em pausa", body: "Vai receber um e-mail com as datas." },
     resumed: { title: "A sua subscrição voltou a estar ativa", body: "O pagamento foi efetuado, e tudo o que inclui está de novo disponível para si." },
+    removed: { title: "A sua subscrição não será pausada", body: "A pausa foi retirada antes de começar. A sua subscrição continua como antes, e nada foi cobrado por isso." },
     cannot: {
       title: "Essa subscrição não pode ser pausada agora",
       body: "Nada foi alterado. Uma subscrição pode ser pausada uma vez por ano, se for paga todos os meses e estiver a funcionar normalmente.",
@@ -2440,7 +2447,7 @@ const pt: MembershipWords = {
     },
     unconfirmed: {
       title: "Não conseguimos confirmar a mudança",
-      body: "A resposta do Stripe não disse se ela foi feita. Veja a sua subscrição abaixo antes de tentar de novo: mostra como está agora.",
+      body: "Não sabemos se ela foi feita. Veja a sua subscrição abaixo antes de tentar de novo. Se não aparecer, volte a abrir esta página dentro de alguns minutos.",
     },
   } as Record<string, Notice>,
   cancelNote: "Se cancelar, a subscrição mantém-se ativa até ao fim do período que já pagou, e não é cobrado mais nada.",

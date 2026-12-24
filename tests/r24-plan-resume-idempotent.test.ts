@@ -240,11 +240,11 @@ async function main(): Promise<void> {
   reset();
   const early = PERIOD_END - DAY;
   const offFirst = await resumeMembership(store, token, SUB, early);
-  is("the first is taken off", [offFirst, sub.pause_collection], [{ ok: true }, null]);
+  is("the first is taken off", [offFirst, sub.pause_collection], [{ ok: true, early: true }, null]);
   const again = pausedSub();
   sub = { ...again, metadata: { ...(again.metadata as Record<string, string>), paused_at: String(NOW + 3600) } };
   const offAgain = await resumeMembership(store, token, SUB, early);
-  is("the new pause is a resume of its own: a new key, carried out, never the first one's saved answer", [offAgain, keys()[0] !== keys()[1], sub.pause_collection], [{ ok: true }, true, null]);
+  is("the new pause is a resume of its own: a new key, carried out, never the first one's saved answer", [offAgain, keys()[0] !== keys()[1], sub.pause_collection], [{ ok: true, early: true }, true, null]);
 
   part("The resume's record: the key a press sent, written before it is sent (Codex G on #3090)");
   const record = `nl:tier:resume:${SUB}:${PERIOD_END}:${addMonths(PERIOD_END, 2)}:sent`;

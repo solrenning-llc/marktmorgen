@@ -12,7 +12,7 @@
  * doors read (lib/membership-access.ts, memberState).
  */
 import { onAccount, StripeError } from "@/lib/stripe-account";
-import { withLock } from "@/lib/redis-lock";
+import { LockBusyError, withLock } from "@/lib/redis-lock";
 import { redisPipeline } from "@/lib/redis";
 import { repliesFor } from "@/lib/redis-reply";
 import { grantOf, ownedSub, type SubRow } from "@/lib/membership-manage";
@@ -35,7 +35,8 @@ const SUB_PATTERN = /^sub_[A-Za-z0-9]{6,64}$/;
  * lib/yearly-fallback.ts), from reading the membership to Stripe's answer. Resuming inside a pause starts a new
  * period with a payment (`billing_cycle_anchor=now`), and Stripe charges for every such request it carries out, so
  * two presses that both read the membership as paused must not both send it: the second waits, then reads it as it
- * is. A lock that cannot be taken, or Redis that cannot be asked, changes nothing and answers "error".
+ * is. A lock another press still holds changes nothing here and answers "unconfirmed": that press may be making the
+ * change right now. Redis that cannot be asked changes nothing and answers "error".
  *
  * The lock is a lease (MEMBERSHIP_LOCK_SECONDS), let go when the first press returns, so on its own it cannot stop
  * a request whose answer never came, or a press held past the lease, from being sent a second time while Stripe
@@ -50,13 +51,13 @@ const membershipLockKey = (subscription: string) => `nl:tier:${subscription}:loc
 const MEMBERSHIP_LOCK_SECONDS = 120;
 const MEMBERSHIP_LOCK_WAIT_MS = 5_000;
 
-/** Runs one change to a membership under its lock; a lock not taken (or not askable) is "error", never a change. */
-async function underLock<T>(subscription: string, what: string, work: () => Promise<T | { ok: false; reason: "error" }>): Promise<T | { ok: false; reason: "error" }> {
+/** Runs one change to a membership under its lock; one not taken is never a change: "unconfirmed" while another press holds it, else "error". */
+async function underLock<T>(subscription: string, what: string, work: () => Promise<T | { ok: false; reason: "error" }>): Promise<T | { ok: false; reason: "error" | "unconfirmed" }> {
   try {
     return await withLock(membershipLockKey(subscription), MEMBERSHIP_LOCK_SECONDS, MEMBERSHIP_LOCK_WAIT_MS, work);
   } catch (error) {
     console.error(`${what} could not take the membership's lock`, error);
-    return { ok: false, reason: "error" };
+    return { ok: false, reason: error instanceof LockBusyError ? "unconfirmed" : "error" };
   }
 }
 
@@ -228,9 +229,12 @@ async function nextResumeTry(subscription: string, pause: PauseSpan, pauseId: st
 const refusedForCertain = (error: unknown) =>
   error instanceof StripeError && error.status >= 400 && error.status < 500 && error.status !== 409 && error.code !== "idempotency_error";
 
-/** "error" when nothing was changed; "unconfirmed" when Stripe was asked and its answer does not say whether it was. */
+/**
+ * "error" when nothing was changed; "unconfirmed" when that is not known: Stripe was asked and its answer does not say,
+ * or another press is still making a change. `early` is a pause taken off before it started, which takes no payment.
+ */
 export type PauseResult = { ok: true; from: number; until: number } | { ok: false; reason: "expired" | "cannot" | "error" | "unconfirmed" };
-export type ResumeResult = { ok: true } | { ok: false; reason: "expired" | "cannot" | "declined" | "error" | "unconfirmed" };
+export type ResumeResult = { ok: true; early?: true } | { ok: false; reason: "expired" | "cannot" | "declined" | "error" | "unconfirmed" };
 
 async function memberSub(store: Store, token: string, subscription: string): Promise<{ sub: SubRow & PauseSub; account: string; customer: string } | "expired" | null> {
   if (!SUB_PATTERN.test(subscription)) return null;
@@ -286,7 +290,10 @@ export async function pauseMembership(store: Store, token: string, subscription:
           "metadata[paused_at]": String(now),
         }),
         undefined,
-        `nimbus-pause:${subscription}:${from}`,
+        // This press's own key: Stripe refuses a key sent again with another `paused_at`, so with one key for the pause
+        // a try that never landed left every later one refused for a day. Two presses never pause twice: each reads the
+        // membership under the lock first, and a pause takes no payment.
+        `nimbus-pause:${subscription}:${from}:${now}`,
       );
       if (!answersFor(reply, subscription, { from, until })) throw new Error(`Stripe's answer does not show the pause that was asked (${subscription})`);
     } catch (error) {
@@ -310,7 +317,7 @@ export async function pauseMembership(store: Store, token: string, subscription:
  */
 export async function resumeMembership(store: Store, token: string, subscription: string, now = Math.floor(Date.now() / 1000)): Promise<ResumeResult> {
   // Read and changed under the membership's lock: a second press reads it after the first's change, no longer paused.
-  const done = await underLock(subscription, "resuming a membership", async (): Promise<Extract<ResumeResult, { ok: false }> | { ok: true; account: string; customer: string }> => {
+  const done = await underLock(subscription, "resuming a membership", async (): Promise<Extract<ResumeResult, { ok: false }> | { ok: true; account: string; customer: string; early: boolean }> => {
     let found: Awaited<ReturnType<typeof memberSub>>;
     try {
       found = await memberSub(store, token, subscription);
@@ -372,16 +379,23 @@ export async function resumeMembership(store: Store, token: string, subscription
       if (refused) await nextResumeTry(subscription, pause, pauseId);
       if (error instanceof StripeError && error.status === 402) return { ok: false, reason: "declined" };
       console.error("resuming a membership failed", error);
+      // It may have gone through: the doors ask Stripe again rather than keep a member out who has paid.
+      if (!refused) await askAgain(store, found.account, found.customer, subscription);
       return { ok: false, reason: refused ? "error" : "unconfirmed" };
     }
-    return { ok: true, account: found.account, customer: found.customer };
+    return { ok: true, account: found.account, customer: found.customer, early: now < pause.from };
   });
   if (!done.ok) return done;
-  await forgetStatus(done.account, subscription).catch(() => null);
+  await askAgain(store, done.account, done.customer, subscription);
+  return done.early ? { ok: true, early: true } : { ok: true };
+}
+
+/** After a resume that went through, or may have: what was kept of the membership goes. */
+async function askAgain(store: Store, account: string, customer: string, subscription: string): Promise<void> {
+  await forgetStatus(account, subscription).catch(() => null);
   // The course and community doors keep what they read (ten and five minutes): a member back in after a pause is
   // let in at once, as the page tells them, not minutes later. A failure here changes nothing of the resume.
-  await forgetDoors(store, done.account, done.customer).catch((error) => console.error("asking the doors again after a resume failed", error));
-  return { ok: true };
+  await forgetDoors(store, account, customer).catch((error) => console.error("asking the doors again after a resume failed", error));
 }
 
 /** Lets the course and community doors ask Stripe again for this member, as a tier switch does (lib/tier-switch.ts). */

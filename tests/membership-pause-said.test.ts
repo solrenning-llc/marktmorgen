@@ -11,6 +11,7 @@ import { NextRequest } from "next/server";
 import { POST } from "@/app/api/store/manage/pause/route";
 import { LANGUAGE_CODES } from "@/lib/store-language";
 import { membershipWords } from "@/lib/buyer-words/membership";
+import { emailKey, storeKey } from "@/lib/learn";
 import { requestManageLink } from "@/lib/membership-manage";
 import { pauseMembership, resumeMembership } from "@/lib/membership-pause";
 import { addMonths } from "@/lib/membership-pause-rules";
@@ -39,6 +40,9 @@ let sub: Sub = fresh();
 let answer: (applied: Sub) => unknown = (applied) => applied;
 let status = 200;
 let changes = 0;
+/** What each change asked, and the first body sent under each key: Stripe refuses the key with another one. */
+const sent: URLSearchParams[] = [];
+const keys = new Map<string, string>();
 const emails: string[] = [];
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -56,6 +60,10 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (path === `/subscriptions/${SUB}` && method === "POST") {
     changes += 1;
     const body = new URLSearchParams(String(init?.body));
+    sent.push(body);
+    const key = new Headers(init?.headers).get("idempotency-key") ?? "";
+    if ((keys.get(key) ?? String(body)) !== String(body)) return json({ error: { type: "idempotency_error" } }, 400);
+    keys.set(key, String(body));
     const until = body.get("pause_collection[resumes_at]");
     const applied = { ...sub, metadata: { ...(sub.metadata as object), pause_from: body.get("metadata[pause_from]") ?? "" }, pause_collection: until ? { behavior: "void", resumes_at: Number(until) } : null };
     return json(answer(applied), status);
@@ -70,6 +78,7 @@ async function main(): Promise<void> {
     redis.clear();
     emails.length = 0;
     changes = 0;
+    keys.clear();
     status = 200;
     answer = (applied) => applied;
     sub = state;
@@ -121,8 +130,10 @@ async function main(): Promise<void> {
     is(`answered with ${what}: not known to be done`, [await resumeMembership(store, token, SUB, NOW), changes], [{ ok: false, reason: "unconfirmed" }, 1]);
   }
   {
-    const { token } = await world(pausedSub());
-    is("answered with no pause: on again", await press(token, "resume"), "resumed");
+    const { token } = await world(pausedSub(NOW - DAY));
+    is("answered with no pause: on again, with a payment", [await press(token, "resume"), sent.at(-1)?.get("billing_cycle_anchor")], ["resumed", "now"]);
+    const early = await world(pausedSub());
+    is("taken off before it started: said so, and no payment is asked for or told", [await press(early.token, "resume"), sent.at(-1)?.has("billing_cycle_anchor")], ["pause-removed", false]);
   }
 
   part("What the member is told when it is not known");
@@ -134,10 +145,33 @@ async function main(): Promise<void> {
     status = 400;
     is(`${action}, refused by Stripe: that nothing changed`, await press(refused.token, action), "error");
   }
+  {
+    const { token } = await world(fresh());
+    redis.run(["SET", `nl:tier:${SUB}:lock`, "another press", "EX", 60]);
+    is("another press is still making its change: not told that nothing was changed", [await press(token, "pause"), changes], ["pause-unconfirmed", 0]);
+  }
+  {
+    const { store, token } = await world(fresh());
+    status = 500;
+    const lost = await pauseMembership(store, token, SUB, 1, NOW);
+    status = 200;
+    is("a pause that never landed can be asked for again", [lost.ok, (await pauseMembership(store, token, SUB, 1, NOW + 60)).ok], [false, true]);
+  }
+  for (const [what, code, left] of [["not known", 500, 0], ["refused", 400, 2]] as const) {
+    const { store, token } = await world(pausedSub(NOW - DAY));
+    const kept = [`nl:member:status:acct_1TestClub000001:${SUB}`, `nl:learn:paid:${storeKey(store)}:${emailKey("member@example.com")}`];
+    for (const key of kept) redis.run(["SET", key, "none", "EX", 600]);
+    status = code;
+    await press(token, "resume");
+    is(`a resume ${what}: what the doors kept of the member ${left ? "stays" : "goes, so they ask Stripe again"}`, kept.filter((key) => redis.run(["GET", key]) !== null).length, left);
+  }
+  is("the page draws the notice of a pause taken off early", readFileSync("app/[handle]/manage/page.tsx", "utf8").includes('"pause-removed": "removed"'), true);
   is("the page draws that notice for it", readFileSync("app/[handle]/manage/page.tsx", "utf8").includes('"pause-unconfirmed": "unconfirmed"'), true);
   for (const language of LANGUAGE_CODES) {
-    const notice = membershipWords(language).pauseNotices.unconfirmed;
-    is(`${language}: its own words`, [Boolean(notice?.title && notice.body), language === "en" || notice?.title !== membershipWords("en").pauseNotices.unconfirmed.title], [true, true]);
+    for (const which of ["unconfirmed", "removed"]) {
+      const notice = membershipWords(language).pauseNotices[which];
+      is(`${language}, ${which}: its own words`, [Boolean(notice?.title && notice.body), language === "en" || notice?.title !== membershipWords("en").pauseNotices[which].title], [true, true]);
+    }
   }
   done();
 }

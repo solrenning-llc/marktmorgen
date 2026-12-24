@@ -63,7 +63,7 @@ export async function POST(request: NextRequest) {
   const said: Record<string, string> = { cannot: "cannot-pause", declined: "resume-declined", unconfirmed: "pause-unconfirmed" };
   if (action === "resume") {
     const result = await resumeMembership(store, token, subscription);
-    return back(result.ok ? "resumed" : said[result.reason] ?? result.reason);
+    return back(result.ok ? (result.early ? "pause-removed" : "resumed") : said[result.reason] ?? result.reason);
   }
   const result = await pauseMembership(store, token, subscription, months);
   // Paused instead of leaving, from the page that asked why (lib/leave-flow.ts).

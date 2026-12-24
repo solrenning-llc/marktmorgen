@@ -65,7 +65,7 @@ export default async function ManagePage({ params, searchParams }: Params) {
   const say = speech(store);
   const { w } = say;
   const m = membershipWords(store.language);
-  const pauseNotice: Record<string, string> = { paused: "paused", resumed: "resumed", "cannot-pause": "cannot", "resume-declined": "declined", "pause-unconfirmed": "unconfirmed" };
+  const pauseNotice: Record<string, string> = { paused: "paused", resumed: "resumed", "pause-removed": "removed", "cannot-pause": "cannot", "resume-declined": "declined", "pause-unconfirmed": "unconfirmed" };
   const notice =
     token && !live
       ? m.manageNotices.expired

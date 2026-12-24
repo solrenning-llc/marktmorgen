@@ -113,7 +113,8 @@ async function main(): Promise<void> {
     const at = await shop();
     const key = await ownerKey(storeRef(at.store));
     const kept = String(redis.run(["GET", key]));
-    const { listId: _gone, ...without } = JSON.parse(kept) as Record<string, unknown>;
+    const without = JSON.parse(kept) as Record<string, unknown>;
+    delete without.listId;
     redis.run(["SET", key, JSON.stringify(without)]);
     redis.run(["SET", `nl:list:try:${at.store.statsId}:${new Date().toISOString().slice(0, 10)}`, "1"]);
     is("the student is told nothing was posted, never a broken page", [await post(at, DANA, { name: "Dana", text: "Hello." }), await said(at)], ["503 Nothing was changed.", []]);

@@ -68,7 +68,7 @@
  */
 import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, countWithin, repliesFor, stringList } from "@/lib/redis-reply";
-import { CREATOR, type Comment, type CommunityImage, type NewPost, type Post, addComment, createPost, newItemId, readComment, readPost } from "@/lib/community";
+import { CREATOR, type Comment, type CommunityImage, type NewPost, type Post, PostNotWritten, addComment, createPost, newItemId, readComment, readPost } from "@/lib/community";
 import { type Poll, parsePoll } from "@/lib/community-polls";
 import { ITEM_ID, MAX_COMMENT_TEXT, MAX_POST_TEXT, MAX_POST_TITLE, cleanLine } from "@/lib/community-text";
 import { removeCommunityImage } from "@/lib/community-files";
@@ -343,7 +343,11 @@ async function hold(id: string, held: Held, room: DataStore, now: number): Promi
   const json = JSON.stringify(held);
   const picture = held.img ? JSON.stringify({ a: held.a, p: held.img.path }) : null;
   // The record and its places (and its picture's line), kept until it is gone by itself.
-  await needData(room, [{ until: (now + KEEP_SECONDS) * 1000, bytes: dataBytes([json, picture], picture ? 4 : 3) }]);
+  // Before its own write: a room that cannot be counted is PostNotWritten (Claude 3 wtXk on #5442), so the route gives
+  // its picture back as for a post; full keeps its own DataRoomError.
+  await needData(room, [{ until: (now + KEEP_SECONDS) * 1000, bytes: dataBytes([json, picture], picture ? 4 : 3) }]).catch((error: unknown) => {
+    throw error instanceof DataRoomError ? error : new PostNotWritten(error, held.kind === "comment" ? "a held community comment" : "a held community post");
+  });
   const written = repliesFor(await redisPipeline([["SET", itemKey(id, held.id), json, "EX", KEEP_SECONDS, "NX"]]), 1);
   if (!written || written[0] !== "OK") throw new UnknownReplyError("writing a held community item");
   const placing: (string | number)[][] = [

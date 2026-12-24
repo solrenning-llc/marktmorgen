@@ -12,6 +12,7 @@ import {
   type CommunityImage,
   addComment,
   createPost,
+  PostNotWritten,
   deleteComment,
   deletePost,
   editComment,
@@ -274,6 +275,8 @@ export async function POST(request: NextRequest) {
           waiting = await holdPost(id, { space: chosen.id, author: key, title, text, img, kind: "post", poll }, store);
         } catch (error) {
           if (error instanceof DataRoomError && img) await dropCommunityImage(img.path);
+          // Certainly not held (it failed before its own write): the picture is the member's again, as for a post.
+          else if (error instanceof PostNotWritten && img) await untakeCommunityUpload(img.path, key).catch(() => {});
           throw error;
         }
         if (!waiting.ok) {
@@ -282,14 +285,18 @@ export async function POST(request: NextRequest) {
         }
         return back(fromPage, "held", `held-${waiting.held.id}`);
       }
-      // Not given back if this fails: the post may have been written anyway,
-      // and a picture must never end up in two posts.
+      // Given back only when certainly not written (PostNotWritten, DataRoomError); a failure of the write itself keeps
+      // it: the post may exist, and a picture must never end up in two posts.
       let made: Awaited<ReturnType<typeof createPost>>;
       try {
         made = await createPost(id, { space: chosen.id, author: key, title, text, img, kind: announce ? "announcement" : "post", poll }, store);
       } catch (error) {
         // No room in the store's data room: nothing was written, and the picture goes back.
         if (error instanceof DataRoomError && img) await dropCommunityImage(img.path);
+        // Certainly not written (it failed before the post's own write): the picture is the member's again, listed for
+        // the sweep, which deletes it and gives its place back a day later unless they post it again (issue #3974).
+        // A failure of the write itself still keeps it: the post may exist.
+        else if (error instanceof PostNotWritten && img) await untakeCommunityUpload(img.path, key).catch(() => {});
         throw error;
       }
       if (!made.ok) {

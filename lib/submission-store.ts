@@ -430,8 +430,8 @@ async function takePlace(place: Place, until: number, nowSeconds: number): Promi
   return true;
 }
 
-/** Gives a place back: on the lesson, and the buyer's entry in the store, with or without its path. */
-async function givePlace(place: Place, pathname?: string): Promise<void> {
+/** Gives a place back: on the lesson, and the buyer's entry in the store, with or without its path. Answers whether the place was still there. */
+async function givePlace(place: Place, pathname?: string): Promise<boolean> {
   const who = whoKey(place.folder, place.who);
   const replies = repliesFor(
     await redisPipeline([
@@ -442,6 +442,7 @@ async function givePlace(place: Place, pathname?: string): Promise<void> {
     pathname ? 3 : 2,
   );
   if (!replies || replies.some((reply) => countOf(reply) === null)) throw new UnknownReplyError("a buyer's submission place given back");
+  return replies[0] === 1;
 }
 
 // -------------------------------------------------------------------- doors
@@ -789,19 +790,27 @@ export async function closeSubmissionDoor(
   }
   const place: Place = { folder: door.folder, courseId: door.courseId, lessonId: door.lessonId, who: door.who, id: door.id };
   const settle = () => settleBuyerRoom(where.data, place, nowSeconds);
+  /**
+   * With the file confirmed gone: the place, the entry and the room come back, and the file's line leaves the sweep's
+   * list, where it would only ask for a delete. When an erasure took the place first, the line is its own and stays.
+   */
+  const letGo = async () => {
+    if (await givePlace(place, pathname)) await redisPipeline([["ZREM", DUE_KEY, dueMember(door.folder, pathname)]]).catch(() => undefined);
+    await settle();
+  };
   const closed = await steps.closeReservedVault(pathname, etags);
   if (!closed.ok) {
     // Over at the vault with nothing kept (a file of the wrong size, deleted with its record): it can be neither closed
     // nor given up again, so the door stays gone, and the buyer's place, entry and room come back now, not a day later
-    // (#5988). The file's line on the sweep's list costs it one delete, as an upload never completed does.
-    if (closed.over) await givePlace(place, pathname).then(settle, () => undefined);
+    // (#5988). Not confirmed, the door comes back while the place is there, and closing again lets go of both.
+    if (closed.over) await letGo().catch(() => putBackSubmissionDoor(door, pathname, nowSeconds));
     else await putBackSubmissionDoor(door, pathname, nowSeconds);
     return { ok: false, reason: closed.reason };
   }
   const drop = async () => {
     const gone = await steps.deleteVault([pathname]).catch(() => false);
     if (gone) {
-      await givePlace(place, pathname).then(settle, () => undefined);
+      await letGo().catch(() => undefined);
       return;
     }
     // Not confirmed deleted (review of #3570, Claude 1 cloud): the file goes back on the sweep's list, due now, so it

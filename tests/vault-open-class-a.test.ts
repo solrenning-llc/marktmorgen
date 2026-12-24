@@ -135,6 +135,27 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   throw new Error(`unexpected request ${method} ${url}`);
 }) as typeof fetch;
 
+test("a start whose file is of another size, closed as often as it may be, stays inside the price too", async () => {
+  const folder = "fedcba9876543210fedcba9876543210";
+  const old = `vault/${folder}/oldproduct/0011223344556677-old.zip`;
+  completed.add(old);
+  original(["SET", "nl:storage:pending:" + folder, JSON.stringify([{ id: "b".repeat(32), bytes: 1, at: Date.now() - UPLOAD_SECONDS * 1000 - 1, pathname: old, uploadId: "gone-session" }])]);
+  const opened = await openReservedVault({ folder, ownerId: "product01", name: "a.zip", bytes: 2, type: "application/zip", multipart: true }, storageBrakeFor("paid", "scale"), undefined, async () => true);
+  assert.equal(opened.ok, true);
+  if (!opened.ok) return;
+  // The object answers as there after its delete, so every close asks what is there again.
+  const said: string[] = [];
+  for (let i = 0; i < 5; i += 1) {
+    const closed = await closeReservedVault(opened.upload.pathname, ["0".repeat(32)]);
+    said.push(closed.ok ? "ok" : closed.reason);
+  }
+  assert.deepEqual(said, ["invalid", "invalid", "tries", "tries", "tries"]);
+  assert.ok(count("B") > 0 && count("B") <= UPLOAD_OPEN_CLASS_B_OPS, `Class B on the path: ${count("B")}; priced: ${UPLOAD_OPEN_CLASS_B_OPS}`);
+  billed.length = 0;
+  storageAnswers.pages = [];
+  streamReads = 0;
+});
+
 test("one upload start never costs more R2 operations than the cost table prices for it", async () => {
   // An expired reservation of an earlier start, bound to a session the store already completed.
   original(["SET", "nl:storage:pending:" + FOLDER, JSON.stringify([{ id: "a".repeat(32), bytes: 1, at: Date.now() - UPLOAD_SECONDS * 1000 - 1, pathname: OLD_PATH, uploadId: "gone-session" }])]);

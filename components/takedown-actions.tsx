@@ -5,8 +5,8 @@ import { useRouter } from "next/navigation";
 import { takedownAnswer } from "@/lib/takedown-response";
 import { LOCK_UNREAD_MESSAGE } from "@/lib/two-step-unknown";
 
-/** Said to an operator let in without the second step (app/api/takedown, "locked"). */
-const LOCKED = "You got in without your second step, so nothing on this page works until two-step login turns off. Nothing was changed. To do it now, log in with your app's code or a passkey.";
+/** Said to an operator whose session is locked: let in by the recovery address or without the second step (app/api/takedown, "locked"). */
+const LOCKED = "You got in through your recovery address or without your second step, so nothing on this page works until the lock ends. Nothing was changed. To do it now, log in with your app's code or a passkey.";
 
 type Action = { type: "link"; id: string } | { type: "product"; id: string } | { type: "kit" } | { type: "store"; on: boolean } | { type: "held"; id: string; op: "counter" | "court" | "restore" };
 

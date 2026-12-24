@@ -118,7 +118,7 @@ const ACCOUNT_LOCKS: Record<string, RegExp> = {
   "app/api/store/address/route.ts": /\byour sign-in address\b/,
   // The operator's own Search Console connection is a site setting; the note's "settings" covers it.
   "app/api/operator/search-console/route.ts": /\bsettings\b/,
-  // The operator's too: a store or a link taken down is deleted for good, and a store's count of visits is a setting (#4138).
+  // The operator's too: a link can be deleted for good and a store switched off, and a store's count of visits is a setting (#4138).
   "app/api/operator/traffic-reset/route.ts": /\bsettings\b/,
   "app/api/takedown/route.ts": /\bdelete anything for good\b/,
 };

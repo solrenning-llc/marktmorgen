@@ -1,7 +1,7 @@
 /**
  * The operator's own doors wait for the second step (issue #4138, item 1). A session let in without it (lib/two-step.ts)
- * may delete nothing in a studio, yet it could take a store down here, which deletes links and files for good, or lower
- * a store's visits. Now neither acts for it; the button on the notice's page says why and what to do; and a lock that
+ * may delete nothing in a studio, yet it could delete a link and its file for good here, switch a store off, or lower a
+ * store's visits. Now neither acts for it; the button on the notice's page says why and what to do; and a lock that
  * does not read is never read as free. The operator with the second step acts as before, and anybody else is answered
  * exactly as before.
  */
@@ -121,7 +121,7 @@ async function main(): Promise<void> {
   part("What the button says");
   const network = globalThis.fetch;
   for (const [error, status, words] of [
-    ["locked", 403, "You got in without your second step, so nothing on this page works until two-step login turns off. Nothing was changed. To do it now, log in with your app's code or a passkey."],
+    ["locked", 403, "You got in through your recovery address or without your second step, so nothing on this page works until the lock ends. Nothing was changed. To do it now, log in with your app's code or a passkey."],
     ["lock_unread", 503, "We couldn't check your sign-in right now. Nothing was changed. Try again in a minute."],
     ["error", 500, "It did not work. Try again."],
   ] as const) {

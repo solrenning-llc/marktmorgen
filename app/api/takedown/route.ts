@@ -27,8 +27,8 @@ export async function POST(request: NextRequest) {
   const session = request.cookies.get(SESSION_COOKIE)?.value ?? "";
   const email = await emailForSession(session).catch(() => null);
   if (!isOperator(email)) return Response.json({ ok: false, error: "gone" }, { status: 404 });
-  // Taking a store or a link down deletes for good, so it waits as "delete" does in a studio (lib/two-step.ts
-  // LOCKED_NEEDS): a session let in without its second step does nothing here (issue #4138, item 1).
+  // This door can delete a link and its file for good and switch a store off, so it waits as "delete" does in a studio
+  // (lib/two-step.ts LOCKED_NEEDS): a session let in without its second step does nothing here (issue #4138, item 1).
   const until = await lockRead(lockedUntil(session));
   if (until instanceof Response) return until;
   if (until > 0) return Response.json({ ok: false, error: "locked" }, { status: 403 });

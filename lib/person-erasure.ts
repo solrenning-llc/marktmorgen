@@ -102,6 +102,7 @@ import { forgetReviewsPerson } from "@/lib/reviews";
 import { dropReviewQuotes, keepStoreQuotes } from "@/lib/store-quotes";
 import { forgetVoicePerson } from "@/lib/customer-voice";
 import { forgetLibraryPerson } from "@/lib/buyer-library";
+import { joinedCommands } from "@/lib/joined-stores";
 import { forgetNoted } from "@/lib/erasure-index";
 import { forgetRequestsPerson } from "@/lib/payment-request-store";
 import { forgetAgreementsPerson } from "@/lib/agreement-store";
@@ -116,21 +117,22 @@ import { forgetOrderConfirmationMail } from "@/lib/order-confirmation-outbox";
  * (the FTC's rule on consumer reviews forbids suppressing them, lib/reviews.ts),
  * nor take away what an import gave a buyer for a purchase made elsewhere.
  */
-type Eraser = { module: string; only?: ErasureBy; last?: true; run: (scope: ErasureScope, files: string[], notes: Set<ErasureNote>) => Promise<number> };
+type Eraser = { module: string; only?: ErasureBy; waits?: string[] | "all"; run: (scope: ErasureScope, files: string[], notes: Set<ErasureNote>) => Promise<number> };
 
 /** Something the creator should know, said with the result. */
 export type ErasureNote = "discord-roles" | "email-platform";
 
 /**
- * Every eraser, in the order they run. The `last` ones hold what a person's
- * next deletion link is sent by: their row on the store's list, and the store
- * in their library (`knows` and storesKnownFor, lib/erasure-request.ts). Each
- * runs only once everything before it, the files too, is done (#4601): a
- * deletion that stopped part way leaves the person able to ask again, and the
- * team able to find them, however long after. The row goes before the library,
- * which is one request with nothing left to finish after it. Modules that read
- * the row to find what they keep (the key of a person's links, their place in
- * a sequence) come before it.
+ * Every eraser, in the order they run. The last two hold what a person's next
+ * deletion link is sent by, their row on the store's list and the store in
+ * their library (`knows` and storesKnownFor, lib/erasure-request.ts), and go
+ * once the files are done too, so a deletion that stopped part way leaves the
+ * person able to ask again (#4601). The store in the library, a one-way hash
+ * of the address that nothing writes to them by, waits for everything else.
+ * The row does not: it would go on being written to, exported and advertised
+ * to. When something is left, the note that keeps the person found goes in
+ * its place, in the same request (`owed`). It waits only for the module that
+ * finds the key of their links by it.
  */
 export const ERASERS: Eraser[] = [
   { module: "lib/order-confirmation-outbox.ts", run: (s) => forgetOrderConfirmationMail(s.statsId, s.email) },
@@ -241,14 +243,18 @@ export const ERASERS: Eraser[] = [
   // The month's summary of what customers say quotes their reviews (rule 28): it goes after them, and a reading under way is not kept.
   { module: "lib/customer-voice.ts", run: (s) => forgetVoicePerson(s.statsId) },
   { module: "lib/erasure-index.ts", run: (s) => forgetNoted(s.statsId, s.email) },
-  { module: "lib/contacts.ts", last: true, run: (s) => forgetContactPerson(s.listId, s.email, s.store) },
-  { module: "lib/buyer-library.ts", last: true, run: (s) => forgetLibraryPerson(s.sid, s.email) },
+  {
+    module: "lib/contacts.ts",
+    waits: ["lib/mail-clicks.ts"],
+    run: (s) => forgetContactPerson(s.listId, s.email, s.store, s.owed ? joinedCommands(s.sid, s.email) : []),
+  },
+  { module: "lib/buyer-library.ts", waits: "all", run: (s) => forgetLibraryPerson(s.sid, s.email) },
 ];
 
 export type ErasureResult =
   | { ok: true; parts: ErasedPart[]; records: number; notes: ErasureNote[] }
   | { ok: false; reason: "email" | "unavailable" | "limit"; message?: string }
-  /** `failed` is what could not be deleted; `waiting`, what was left for the next try because of it (`last`, ERASERS). */
+  /** `failed` is what could not be deleted; `waiting`, what was left for the next try because of it (`waits`, ERASERS). */
   | { ok: false; reason: "incomplete"; parts: ErasedPart[]; failed: string[]; waiting: string[] };
 
 /** Works out where one person may be found in one store. */
@@ -412,8 +418,7 @@ export async function erasePerson(
   const notes = new Set<ErasureNote>();
   const erase = async (eraser: Eraser) => {
     if (eraser.only && eraser.only !== by.kind) return;
-    // What the next deletion link is sent by stays while anything else is still to be deleted (#4601).
-    if (eraser.last && failed.length) {
+    if (eraser.waits === "all" ? failed.length : eraser.waits?.some((module) => failed.includes(module))) {
       waiting.push(eraser.module);
       return;
     }
@@ -424,7 +429,7 @@ export async function erasePerson(
       failed.push(eraser.module);
     }
   };
-  for (const eraser of ERASERS) if (!eraser.last) await erase(eraser);
+  for (const eraser of ERASERS) if (!eraser.waits) await erase(eraser);
   // The person's files (#4808). The paths a step found are kept, under the person's deletion print (never the address),
   // until each is deleted or queued for the daily job: a repeat erasure finds nothing more through the records already
   // deleted, so it reads them from there first. Deleted now; if the file store does not answer, handed to the daily
@@ -461,7 +466,8 @@ export async function erasePerson(
       if ((count === null || count > unique.length) && !failed.includes(FILES_PART)) failed.push(FILES_PART);
     }
   }
-  for (const eraser of ERASERS) if (eraser.last) await erase(eraser);
+  scope.owed = failed.length > 0;
+  for (const eraser of ERASERS) if (eraser.waits) await erase(eraser);
   const records = parts.reduce((sum, p) => sum + p.records, 0);
   // The team's own deletions go in its activity log; a person's own is told to the owner by email (lib/erasure-request.ts).
   // What really happened, never more (#4333): a deletion with a part that could not finish says it is not complete, how

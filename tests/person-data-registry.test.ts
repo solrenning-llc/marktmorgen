@@ -47,7 +47,7 @@ const called = [...source.matchAll(/import \{ ([^}]+) \} from "@\/lib\/([a-z0-9-
 const forgetters = called.filter((c) => /^forget[A-Z]/.test(c.name));
 is("each forget function the erasure imports is exported by its module", forgetters.filter((c) => !new RegExp(`export async function ${c.name}\\(`).test(read(c.file))).map((c) => `${c.file}: ${c.name}`), []);
 is("and each is one of the modules it runs", forgetters.filter((c) => !run.has(c.file)).map((c) => c.file), []);
-is("what the next deletion link is sent by is forgotten last, after the modules that read the list's row (#4601)", [ERASERS.slice(-2).map((e) => e.module), ERASERS.filter((e) => e.last).length], [["lib/contacts.ts", "lib/buyer-library.ts"], 2]);
+is("what the next deletion link is sent by is forgotten last, after the modules that read the list's row (#4601)", [ERASERS.slice(-2).map((e) => e.module), ERASERS.filter((e) => e.waits).length], [["lib/contacts.ts", "lib/buyer-library.ts"], 2]);
 is("the fingerprint is written before any eraser runs", source.indexOf("suppressCommand(scope.listId") < source.indexOf("for (const eraser of ERASERS)"), true);
 const community = read("lib/community-erasure.ts");
 const viaCommunity = PERSON_DATA.filter((d) => d.how === "erased" && d.via === "lib/community-erasure.ts").map((d) => d.file);

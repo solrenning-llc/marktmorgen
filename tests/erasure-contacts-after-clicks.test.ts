@@ -1,6 +1,6 @@
 /**
  * A person's erasure keeps the list's row while lib/mail-clicks.ts could not
- * finish (lib/person-erasure.ts, `last`): the row's token is the only way to
+ * finish (lib/person-erasure.ts, `waits`): the row's token is the only way to
  * the key their links carried (nl:mail:mk:<key>, kept 400 days), so deleting
  * the row first would leave that key behind for good. The retry deletes both.
  *
@@ -49,8 +49,8 @@ test("the list's row is erased after the module that reads its token, and waits 
   const at = (module: string) => ERASERS.findIndex((e) => e.module === module);
   assert.ok(at("lib/mail-clicks.ts") >= 0 && at("lib/contacts.ts") >= 0);
   assert.ok(at("lib/mail-clicks.ts") < at("lib/contacts.ts"), "a module can only wait for one that runs before it");
-  assert.equal(ERASERS.find((e) => e.module === "lib/contacts.ts")?.last, true, "it waits for everything before it");
-  assert.equal(ERASERS.find((e) => e.module === "lib/mail-clicks.ts")?.last, undefined);
+  assert.deepEqual(ERASERS.find((e) => e.module === "lib/contacts.ts")?.waits, ["lib/mail-clicks.ts"]);
+  assert.equal(ERASERS.find((e) => e.module === "lib/mail-clicks.ts")?.waits, undefined);
 });
 
 test("the erasure stays incomplete when the link use could not be erased, keeps the row, and a retry deletes the link key", async () => {

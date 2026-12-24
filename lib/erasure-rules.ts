@@ -48,6 +48,8 @@ export type ErasureScope = {
   communityId: string | null;
   /** The checkout-ask count paid for before the erasers run. */
   checkoutAsks?: number;
+  /** Something of the person could not be deleted yet, so the note they are found by when they ask again is still needed (#4601). */
+  owed?: boolean;
 };
 
 /** Who asked: the store's team in the studio, or the person, by their emailed link. */

@@ -1755,9 +1755,12 @@ return 0`;
  * token in its unsubscribe link, and its place in the list's counts. What
  * stays is lib/suppression.ts's fingerprint, written before this by the
  * erasure, so the address is never written to again. Answers how many
- * records went. Safe to run twice.
+ * records went. Safe to run twice. `inPlace`: what is written in the same
+ * request as the row goes, before it (while the erasure still has something
+ * to finish, the note the person is found by, #4601); nothing when no row
+ * is there. Each is one that answers 0 or 1.
  */
-export async function forgetContactPerson(listId: string | null, rawEmail: string, room?: DataStore): Promise<number> {
+export async function forgetContactPerson(listId: string | null, rawEmail: string, room?: DataStore, inPlace: (string | number)[][] = []): Promise<number> {
   if (!listId || !isRedisConfigured()) return 0;
   const email = normaliseEmail(rawEmail);
   for (let tries = 0; tries < 3; tries += 1) {
@@ -1773,12 +1776,14 @@ export async function forgetContactPerson(listId: string | null, rawEmail: strin
     // find the token by, so the token is never left behind a deleted row (Claude 5 on #2576). The token goes even
     // when the row changed in between: the person is being deleted, and the next try takes the row.
     const commands: (string | number)[][] = [
+      ...inPlace,
       ["EVAL", CONTACT_FORGET, 3, leadsKey(listId), agreedKey(listId), unsubKey(listId), email, raw, contact?.agreed ? "1" : "0", contact?.agreed && contact.unsub ? "1" : "0"],
     ];
     if (contact?.t) commands.push(["DEL", tokenKey(contact.t)]);
     const replies = exactReplies(await redisPipeline(commands), commands.length, "a contact's deletion");
-    if (contact?.t) replyCount(replies[1], "a contact's token deletion");
-    const done = replies[0];
+    if (inPlace.some((_, i) => replies[i] !== 0 && replies[i] !== 1)) throw new UnknownReply("what takes a contact's place");
+    if (contact?.t) replyCount(replies[inPlace.length + 1], "a contact's token deletion");
+    const done = replies[inPlace.length];
     if (done === 0) continue;
     if (done !== 1) throw new UnknownReply("a contact's deletion");
     if (!contact) return 1;

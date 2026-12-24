@@ -77,9 +77,10 @@ export function sampleFrom(data: StatsData): Sample | null {
   if (!band) return null;
   const sample: Sample = { band, converted: rate(Math.min(t.sales, t.visitors), t.visitors) };
   if (t.checkouts >= MIN_CHECKOUTS) sample.paid = rate(Math.min(t.sales, t.checkouts), t.checkouts);
-  // Only from refunds read in full: a partial reading, or numbers kept from before the reading said so, is no rate at
-  // all, never a 0% (#4726). A full reading with no refunds is 0%.
-  const refunds = data.cashflowComplete === true && data.refunds ? data.refunds.d90.reduce((sum, r) => sum + r.refunds, 0) : null;
+  // Only from refunds read in full (`refundsRead`): a partial reading, or numbers kept from before the reading said so,
+  // is no rate at all, never a 0% (#4726). A full reading with no refunds is 0%. Not `cashflowComplete`: that is also
+  // false when a refund has no sale to be set beside, as a membership's first payment has none.
+  const refunds = data.discounts?.refundsRead === true && data.refunds ? data.refunds.d90.reduce((sum, r) => sum + r.refunds, 0) : null;
   if (refunds !== null && t.sales >= MIN_SALES) sample.refunded = rate(Math.min(refunds, t.sales), t.sales);
   const buyers = data.buyers?.d90;
   if (buyers && buyers.buyers >= MIN_BUYERS) sample.returning = rate(Math.min(buyers.returning, buyers.buyers), buyers.buyers);

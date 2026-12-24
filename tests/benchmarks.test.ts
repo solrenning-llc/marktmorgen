@@ -22,6 +22,7 @@ const data = (visitors: number, checkouts: number, sales: number, refunds: numbe
     sales: "ok",
     partial: false,
     cashflowComplete: true,
+    discounts: { rows: [], refundsRead: true, elsewhere: [], codes: [] },
     totals: { d90: { visitors, views: visitors * 2, checkouts, sales, cents: sales * 2000 } },
     refunds: { d7: [], d30: [], d90: [{ source: "", refunds, cents: refunds * 2000 }] },
     buyers: { d90: { buyers, orders: sales, cents: sales * 2000, returning, repeat: 0 } },
@@ -36,8 +37,9 @@ async function main(): Promise<void> {
   is("the four rates", sampleFrom(data(1_000, 50, 20, 2, 18, 6)), { band: "a", converted: 0.02, paid: 0.4, refunded: 0.1, returning: 0.3333 });
   // Refunds read in part, or numbers kept from before the reading said so: no refund rate, never a 0% (#4726).
   const unread = { band: "a", converted: 0.02, paid: 0.4, returning: 0.3333 };
-  is("refunds read in part, with none among what was read: no refund rate, the others kept", sampleFrom(data(1_000, 50, 20, 0, 18, 6, { cashflowComplete: false })), unread);
-  is("numbers kept from before: the same", sampleFrom(data(1_000, 50, 20, 0, 18, 6, { cashflowComplete: undefined })), unread);
+  is("refunds read in part, with none among what was read: no refund rate, the others kept", sampleFrom(data(1_000, 50, 20, 0, 18, 6, { discounts: { rows: [], refundsRead: false } })), unread);
+  is("numbers kept from before: the same", sampleFrom(data(1_000, 50, 20, 0, 18, 6, { discounts: undefined })), unread);
+  is("a refund read in full that has no sale of its own, as a membership's has none: counted", sampleFrom(data(1_000, 50, 20, 2, 18, 6, { cashflowComplete: false })), { band: "a", converted: 0.02, paid: 0.4, refunded: 0.1, returning: 0.3333 });
   is("refunds read in full, and none: 0%", sampleFrom(data(1_000, 50, 20, 0, 18, 6)), { band: "a", converted: 0.02, paid: 0.4, refunded: 0, returning: 0.3333 });
   is("too few visitors: nothing", sampleFrom(data(200, 50, 20, 0, 20, 5)), null);
   is("too few checkouts, sales or buyers: only the rates that mean something", sampleFrom(data(1_000, 5, 3, 1, 3, 1)), { band: "a", converted: 0.003 });

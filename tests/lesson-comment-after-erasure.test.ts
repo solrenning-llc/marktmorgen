@@ -15,7 +15,7 @@ import { emailKey, recordOpenEnrollment } from "@/lib/learn";
 import { ADD_LESSON_COMMENT, CLAIM_LESSON_NAME, addComment, commenterName, lessonComments } from "@/lib/lesson-comments";
 import { membersFence } from "@/lib/erasure-fence";
 import { erasePerson } from "@/lib/person-erasure";
-import { addProduct, claimHandle, ensureStatsId, ensureStoreId, setProductCourse, storeForEmail, type Store } from "@/lib/store";
+import { addProduct, claimHandle, ensureStatsId, ensureStoreId, ownerKey, setProductCourse, storeForEmail, storeRef, type Store } from "@/lib/store";
 import { dataKey } from "@/lib/store-data";
 import { DELETION_RUN_SECONDS, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { POST } from "@/app/api/store/course/comment/route";
@@ -72,6 +72,7 @@ async function post(at: Shop, email: string, fields: Record<string, string>, scr
       body: new URLSearchParams({ handle: "lessonshop", product: at.product, lesson: at.lesson, ...fields }).toString(),
     }));
     if (during && !ran) throw new Error("the moment never came, so nothing was tested");
+    if (response.status === 503) return `503 ${/Nothing was changed\./.exec(await response.text())?.[0] ?? "said nothing"}`;
     const to = new URL(response.headers.get("location") ?? "https://nowhere.invalid");
     return `${to.pathname.replace(at.product, "P").replace(at.lesson, "L")}${to.search}`;
   } finally {
@@ -105,6 +106,19 @@ async function main(): Promise<void> {
     const list = at.store.listId!;
     redis.run(["HSET", suppressedKey(list), suppressionPrint(list, OWNER), String(Math.floor(Date.now() / 1000))]);
     is("the creator's comment is written without a print to ask", [await post(at, OWNER, { text: "Welcome." }), (await said(at)).length], ["/@lessonshop/course/P/L?c=posted", 2]);
+  }
+
+  part("A store with no list of deleted people whose one try of the day is used");
+  {
+    const at = await shop();
+    const key = await ownerKey(storeRef(at.store));
+    const kept = String(redis.run(["GET", key]));
+    const { listId: _gone, ...without } = JSON.parse(kept) as Record<string, unknown>;
+    redis.run(["SET", key, JSON.stringify(without)]);
+    redis.run(["SET", `nl:list:try:${at.store.statsId}:${new Date().toISOString().slice(0, 10)}`, "1"]);
+    is("the student is told nothing was posted, never a broken page", [await post(at, DANA, { name: "Dana", text: "Hello." }), await said(at)], ["503 Nothing was changed.", []]);
+    redis.run(["SET", key, kept]);
+    is("control: with its list back, it is posted", [await post(at, DANA, { name: "Dana", text: "Hello." }), await said(at)], ["/@lessonshop/course/P/L?c=posted", ["Dana: Hello."]]);
   }
 
   part("The two writes themselves");

@@ -60,6 +60,31 @@ async function main() {
   }
   reset([page([invoice("in_old", { created: now / 1000 - 61 * 86_400, status_transitions: { paid_at: now / 1000 - 31 * 86_400 } })])]);
   is("one paid before the window is not", (await recoveryReport(store, true, now))?.recovered, 0);
+  part("An odd row paid before the window hides no figure");
+  {
+    const old = { created: now / 1000 - 500 * 86_400, status_transitions: { paid_at: now / 1000 - 31 * 86_400 } };
+    for (const [name, odd] of [
+      ["no currency", { currency: undefined }], ["no attempt count", { attempt_count: null }],
+      ["a reason not known", { billing_reason: "a_reason_of_years_ago" }], ["no amount", { amount_paid: undefined }],
+    ] as const) {
+      reset([page([invoice(), invoice("in_old", { ...old, ...odd })])]);
+      let asked = 0;
+      const line = redis.pipeline;
+      redis.pipeline = async (commands) => {
+        asked += commands.filter((c) => c[0] === "EXISTS" && String(c[1]) === sentKey(store.stripeAccountId!, "in_old")).length;
+        return line(commands);
+      };
+      const report = await recoveryReport(store, true, now);
+      redis.pipeline = line;
+      is(`${name}: the renewal paid now is still counted, and the old row is asked nothing`, [report?.recovered, report?.cents, report?.complete, asked], [1, 1234, true, 0]);
+      reset([page([invoice(), invoice("in_new", odd)])]);
+      await refuses(`the same row paid inside the window, ${name}`);
+    }
+    reset([page([invoice(), invoice("in_old", old), invoice("in_old", old)])]);
+    await refuses("an old row listed twice");
+    reset([page([invoice(), invoice("not-an-invoice", old)])]);
+    await refuses("an old row with no name of its own");
+  }
   part("An incomplete invoice page is not a complete zero result");
   for (const [name, reply] of [
     ["missing envelope", {}], ["null envelope", null], ["array envelope", []],

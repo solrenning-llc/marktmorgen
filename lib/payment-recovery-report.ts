@@ -96,6 +96,17 @@ function invoiceEvidence(raw: unknown, now: number): raw is Invoice {
   return true;
 }
 
+/**
+ * Whether an invoice was certainly paid before the 30 days this report is about. Nothing of it is counted, so nothing
+ * else of it has to be known: years of old invoices are listed too, and one odd row among them hides no figure.
+ */
+function paidBefore(raw: unknown, since: number): boolean {
+  const invoice = raw as Invoice | null | undefined;
+  if (typeof invoice?.id !== "string" || !/^in_[A-Za-z0-9]+$/.test(invoice.id)) return false;
+  const paidAt = invoice.status_transitions?.paid_at;
+  return natural(paidAt) && paidAt > 0 && paidAt < since;
+}
+
 /** A cached report is evidence too; malformed JSON is not a cache miss. */
 function reportEvidence(raw: unknown, store: Store, now: number): raw is RecoveryReport {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
@@ -113,10 +124,13 @@ function countEvidence(raw: unknown): number {
   return Number(raw);
 }
 
+/** Where the report's 30 days begin, in Unix seconds. */
+const windowStart = (now: number) => Math.floor(now / 1000) - 30 * DAY;
+
 /** Pure: the recovered renewals among a store's paid invoices, given which were emailed about. */
 export function recoveredFrom(invoices: Invoice[], handles: Set<string>, currency: string, emailed: Set<string>, now: number) {
   if (!Number.isFinite(now)) throw unknownReport();
-  const since = Math.floor(now / 1000) - 30 * DAY;
+  const since = windowStart(now);
   const out = { recovered: 0, cents: 0, afterEmail: 0, afterEmailCents: 0, elsewhere: 0 };
   const seen = new Set<string>();
   for (const invoice of invoices) {
@@ -162,6 +176,7 @@ export async function recoveryReport(store: Store, fresh = false, now = Date.now
       if (report.v === 3) return report;
     }
   }
+  const since = windowStart(now);
   const invoices: Invoice[] = [];
   const seen = new Set<string>();
   let after = "";
@@ -176,10 +191,11 @@ export async function recoveryReport(store: Store, fresh = false, now = Date.now
         typeof listed.has_more !== "boolean" || (listed.has_more && listed.data.length === 0)) throw unknownReport();
     const rows = listed.data as Invoice[];
     for (const invoice of rows) {
-      if (!invoiceEvidence(invoice, now) || seen.has(invoice.id as string)) throw unknownReport();
+      const old = paidBefore(invoice, since);
+      if ((!old && !invoiceEvidence(invoice, now)) || seen.has(invoice.id as string)) throw unknownReport();
       seen.add(invoice.id as string);
+      if (!old) invoices.push(invoice);
     }
-    invoices.push(...rows);
     const last = rows[rows.length - 1];
     if (!listed.has_more) {
       complete = true;

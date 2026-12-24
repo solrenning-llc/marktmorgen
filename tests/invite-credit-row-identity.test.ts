@@ -13,7 +13,7 @@
  */
 import { claimHandle, setSubscription, storeForEmail } from "@/lib/store";
 import { ALL_KEY, OWED_KEY, byKey, creditKey } from "@/lib/creator-invites";
-import { settleInvites } from "@/lib/creator-invite-credit";
+import { creditOnPlan, settleInvites } from "@/lib/creator-invite-credit";
 import { INVITE_HOLD_DAYS } from "@/lib/creator-invite-rules";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
@@ -31,6 +31,7 @@ let invoices: Row[] = [];
 let refunds: Row[] = [];
 let history: Row[] = [];
 let posts = 0;
+let account: Row = {};
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
@@ -39,6 +40,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   const list = (data: Row[]) => Response.json({ object: "list", data, has_more: false });
   if (path === "/invoices") return list(url.searchParams.get("customer") === INVITED ? invoices : []);
   if (path === "/refunds") return list(refunds);
+  if (path === `/customers/${INVITER}`) return Response.json(account);
   if (path === `/customers/${INVITER}/balance_transactions`) {
     if (init?.method !== "POST") return list(history);
     posts += 1;
@@ -158,6 +160,17 @@ async function main(): Promise<void> {
   invoices = [invoice({ payments: { object: "list", data: [{ payment: { type: "charge", charge: "ch_identity" } }], has_more: false } })];
   refunds = [refund({ charge: "ch_identity" })];
   is("a payment that is a charge: its refund names the charge", (await run()).slice(0, 2), [true, "done 4500"]);
+
+  part("The credit the studio shows is the balance of the customer asked about");
+  const inviter = (await storeForEmail("inviter@example.com"))!;
+  const shown = async (extra: Row) => {
+    account = { id: INVITER, object: "customer", balance: -5_000, currency: "usd", ...extra };
+    return creditOnPlan(inviter);
+  };
+  is("(control) its own balance", await shown({}), { cents: 5_000, currency: "usd" });
+  is("another customer's: nothing shown", await shown({ id: OTHER }), null);
+  is("one without an id: nothing shown", await shown({ id: undefined }), null);
+  is("a deleted customer's: nothing shown", await shown({ deleted: true }), null);
   done();
 }
 

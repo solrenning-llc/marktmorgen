@@ -523,7 +523,8 @@ export async function creditOnPlan(store: Store): Promise<{ cents: number; curre
   const customer = await customerFor(store);
   if (!customer) return null;
   const found = await onPlatformAt(INVITE_STRIPE_VERSION, "GET", `/customers/${customer}`);
-  if (found.deleted === true) return null;
+  // Another customer's balance is never shown as this store's (#4716).
+  if (found.id !== customer || found.deleted === true) return null;
   // Read exactly, like the invoices above: a balance that is not a whole number, or a currency that is neither three
   // lowercase letters nor Stripe's null (a customer with no currency yet), is unknown, so nothing is shown.
   const { balance, currency } = found as { balance?: unknown; currency?: unknown };

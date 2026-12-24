@@ -457,7 +457,7 @@ export async function prepareStore(store: Store, now = Date.now()): Promise<Batc
   const calendars = [...new Set(hosts)];
   if (store.domain?.name) extra.push(domainKey(store.domain.name));
   // What the live store holds (its hosts' claims for it, its team, API keys, webhooks, email sync, mail outboxes, phones,
-  // its owner's path, its hosts' calendars and its domain) is deleted only under the store's lock, once the record read
+  // its owner's path and its domain) is deleted only under the store's lock, once the record read
   // there again says its plan does not run (below). Deleted here, before that read, a plan started in between kept the
   // record but left the store partly wiped (Codex X4's MEDIUM on #3643). Any of these that fails throws there, before
   // the record goes: the record stays, its entry stays pending, and the walk tries the store again later.
@@ -491,7 +491,9 @@ export async function prepareStore(store: Store, now = Date.now()): Promise<Batc
     // for the next (clearClaims, Claude 4 on #3660). The key of that place goes with the store's other keys below.
     const claimsPlace = await clearClaims(store, hosts.map(hostId), own, keep, apply);
     await keep();
-    await dropTeam(store, apply);
+    // The team's record stays until the walk, which deletes it with the store's other keys: it is the only place that
+    // names the hosts whose calendars are decided at the finish, and a preparation that stops here is run again from it.
+    await dropTeam(store, apply, true);
     if (store.sid) await revokeAllKeys(store.sid, apply);
     await forgetStoreWebhooks(store.statsId, apply);
     await forgetStoreSync(store.statsId, apply);

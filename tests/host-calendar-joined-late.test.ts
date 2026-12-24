@@ -162,6 +162,37 @@ async function main(): Promise<void> {
     is(elsewhere ? "on another live store: kept" : "on no other store: gone", theirs.filter((key) => redis.run(["EXISTS", key]) === 1).length, left);
   }
 
+  // The preparation takes the teammates off their index, then the walk's entry and the store's record are written and
+  // deleted: one that stops anywhere is run again, and must still find who the hosts were (their emails are nowhere else).
+  part("A walk that stops anywhere once still finds every host the next time");
+  for (const lost of [false, true]) {
+    let stopped = 0;
+    const left: number[] = [];
+    for (let nth = 1; nth < 400; nth += 1) {
+      const HELPER = "helper@example.com";
+      const theirs = hostCalendarKeys(hostId(HELPER));
+      const { at } = await world(async (closing) => { if (!(await putMember(closing, HELPER, "admin"))) throw new Error("setup: no helper"); });
+      for (const key of theirs) redis.run(["SET", key, "test"]);
+      let sent = 0, failed = false;
+      redis.pipeline = (async (commands: Command[]) => {
+        sent += 1;
+        if (sent !== nth) return original.call(redis, commands);
+        failed = true;
+        if (lost) await original.call(redis, commands);
+        throw new Error("synthetic: the database did not answer");
+      }) as typeof redis.pipeline;
+      await walk(at, 0).catch(() => null);
+      redis.pipeline = original;
+      if (!failed) break;
+      stopped += 1;
+      // A lock taken by the step that stopped has run out by the next walk.
+      redis.advance(130_000);
+      for (let again = 1; again <= 4; again += 1) await walk(at, again);
+      if (theirs.some((key) => redis.run(["EXISTS", key]) === 1) || kept() !== 0 || redis.run(["HLEN", BATCH_KEY]) !== 0) left.push(nth);
+    }
+    is(`${lost ? "the request landed, its answer lost" : "the request never landed"}: no calendar left behind`, [stopped > 20, left], [true, []]);
+  }
+
   part("Its cost");
   {
     const { at } = await world();

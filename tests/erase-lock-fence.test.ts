@@ -159,7 +159,9 @@ async function main() {
   const reaches = (prefix: string) => [...touched].some((k) => k.startsWith(prefix));
   is("it reaches every step that deletes", {
     claims: reaches(claimsKey(hostId(owner))) && reaches(claimsKey(hostId(member))),
-    team: reaches(`nl:team:${store.sid}`),
+    team: reaches("nl:team:of:"),
+    // The team's record names the hosts until the store is finished; the walk deletes it with the store's other keys.
+    teamRecord: reaches(`nl:team:${store.sid}`),
     apiKeys: reaches(`nl:api:keys:${store.sid}`),
     webhooks: reaches(`nl:hooks:cfg:${store.statsId}`),
     emailPlatform: reaches(`nl:esync:cfg:${store.statsId}`),
@@ -168,7 +170,7 @@ async function main() {
     // A host's own calendar is the host's, not the store's: decided when the store is finished (#5209).
     calendar: reaches(hostCalendarKeys(hostId(owner))[0]),
     record: reaches("nl:store:owner:"),
-  }, { claims: true, team: true, apiKeys: true, webhooks: true, emailPlatform: true, phones: true, path: true, calendar: false, record: true });
+  }, { claims: true, team: true, teamRecord: false, apiKeys: true, webhooks: true, emailPlatform: true, phones: true, path: true, calendar: false, record: true });
 
   for (let n = 0; n < census.length; n += 1) {
     part(`The lock runs out just before step ${n} (${census[n]}), and the plan tries to start again`);

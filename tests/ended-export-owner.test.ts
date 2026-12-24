@@ -51,9 +51,9 @@ async function aStore(ended: boolean): Promise<{ store: Store; owner: string; ad
   return { store, owner, admin };
 }
 
-async function exportStore(store: Store, email: string): Promise<{ status: number; body: string; type: string }> {
+async function exportStore(store: Store, email: string, what = "store"): Promise<{ status: number; body: string; type: string }> {
   const cookie = `${SESSION_COOKIE}=${await openSession(email)}`;
-  const response = await exportRoute(new NextRequest("https://marktmorgen.com/api/store/export?what=store", { headers: { "x-nimbus-store": store.sid, cookie } }));
+  const response = await exportRoute(new NextRequest(`https://marktmorgen.com/api/store/export?what=${what}`, { headers: { "x-nimbus-store": store.sid, cookie } }));
   return { status: response.status, body: await response.text(), type: response.headers.get("Content-Type") ?? "" };
 }
 
@@ -75,6 +75,9 @@ async function main(): Promise<void> {
   is("nothing is counted for the refused Admin: the ended count was never touched", [await endedCount(a.store), sent.some((command) => String(command[1] ?? "").includes(":ended:"))], [null, false]);
 
   is("nor among the store's files of ten minutes", sent.some((command) => String(command[1] ?? "").startsWith("nl:rl:export:")), false);
+
+  const sales = await exportStore(a.store, a.admin, "sales");
+  is("the sales alone are still the Admin's to download, as the refusal says (no payment account here, so none)", [sales.status, sales.body], [400, "Connect Stripe or PayPal first: sales are read from them."]);
 
   part("(b) The owner then downloads the store's one file");
   const byOwner = await exportStore(a.store, a.owner);

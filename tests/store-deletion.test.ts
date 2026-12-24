@@ -36,10 +36,10 @@ async function main(): Promise<void> {
   const home = (await storeForEmail(owner))!;
 
   part("What may be deleted");
-  is("an account's first store, never", (await deleteStore(owner)).ok ? "deleted" : (await deleteStore(owner) as { reason: string }).reason, "first");
   const made = await createStore(owner, "maker-spare", "Maker Spare", "");
   if (!made.ok) throw new Error("no second store");
   const spare = made.store;
+  is("an account's first store, never while it has another", (await deleteStore(owner) as { reason?: string }).reason, "others");
   const full = await createStore(owner, "maker-full", "Maker Full", "");
   if (!full.ok) throw new Error("no third store");
   await addProduct(storeRef(full.store), "A product", "", "9", null);

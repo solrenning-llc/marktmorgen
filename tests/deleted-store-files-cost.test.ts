@@ -28,7 +28,7 @@ import { FORGET_TRIES, type ForgetWork, queueStoreForget, retryStoreForgets } fr
 import { claimHandle, createStore, imageFolder, setCommunity, storeFolder, storeRef } from "@/lib/store";
 import { communityFolder } from "@/lib/community-image";
 import { TIERS } from "@/lib/plan";
-import { BLOB_ADVANCED_OPERATION, COMMAND, DELETED_STORE_FILES_NOTES, PER_PAYMENT_LINES } from "./plan-cost-registry";
+import { BLOB_ADVANCED_OPERATION, COMMAND, DELETED_STORE_FILES_NOTES, DELETED_STORE_FOLDERS, PER_PAYMENT_LINES } from "./plan-cost-registry";
 import { calls, files } from "./deleted-store-files-cost-world";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -74,7 +74,7 @@ async function main(): Promise<void> {
   // that its files were seen to, the delete's and its one round's (Claude 6's MEDIUM on 8a05d01969).
   const listPages = folders * (pages ?? NaN);
   const deleteCalls = (folders * (pages ?? NaN) * 1000) / (batch ?? NaN);
-  const pass = (listPages + deleteCalls) * BLOB_ADVANCED_OPERATION + 2 * COMMAND;
+  const pass = (listPages + deleteCalls) * BLOB_ADVANCED_OPERATION + (2 + DELETED_STORE_FOLDERS - 1) * COMMAND;
   const passes = FORGET_TRIES + (latePasses ?? NaN);
   const priced = TIERS.map((tier) => line?.monthlyUsd(tier) ?? 0);
   is("it prices every pass and both notes, at every plan, never zero", [DELETED_STORE_FILES_NOTES, priced.map((usd) => Number.isFinite(usd) && usd > 0 && Math.abs(usd - (passes * pass + DELETED_STORE_FILES_NOTES * COMMAND)) < 1e-12)], [2, TIERS.map(() => true)]);

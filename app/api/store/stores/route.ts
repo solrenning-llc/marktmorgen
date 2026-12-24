@@ -5,12 +5,12 @@ import { forgetStoreReadings } from "@/lib/store-readings";
 import { away, creatorFrom, storeCookie } from "@/lib/studio-route";
 import { limited } from "@/lib/request-guard";
 import { forgetStoreWorkflows } from "@/lib/flows";
-import { type Store, deleteStore, imageFolder, storeFolder, storeRef } from "@/lib/store";
+import { type Store, deleteStore, firstPlaceOf, imageFolder, storeFolder, storeRef } from "@/lib/store";
 import { deleteFile, listFiles } from "@/lib/file-store";
 import { isVaultConfigured } from "@/lib/vault";
 import { communityFolder } from "@/lib/community-image";
 import { forgetPictures } from "@/lib/community-files";
-import { queueDeleted } from "@/lib/closed-store-data";
+import { EarlierStoreWaitsError, queueDeleted } from "@/lib/closed-store-data";
 import { dropTeam } from "@/lib/team";
 import { forgetStoreSync } from "@/lib/email-sync";
 import { forgetStorePhones } from "@/lib/phone-alerts";
@@ -21,7 +21,7 @@ import { revokeAllKeys } from "@/lib/api-keys";
 import { endLapsed, findStoreSubscriptions, isBillingConfigured } from "@/lib/billing";
 import { forgetPath } from "@/lib/path";
 import { noteStoreFilesForgotten, queueStoreForget } from "@/lib/store-forget-retry";
-import { DELETED_STORE_DELETE_BATCH, DELETED_STORE_LIST_PAGES } from "@/lib/deleted-store-files";
+import { DELETED_STORE_DELETE_BATCH, DELETED_STORE_LIST_PAGES, firstStoreStands } from "@/lib/deleted-store-files";
 import { forgetStoreCalendar } from "@/lib/calendar-sync";
 import { forgetMemory } from "@/lib/assistant-memory-store";
 
@@ -40,6 +40,7 @@ import { forgetMemory } from "@/lib/assistant-memory-store";
 async function forgetStoreFiles(store: Store): Promise<boolean> {
   const ref = storeRef(store);
   const folder = await storeFolder(ref);
+  const first = store.extra ? null : await firstPlaceOf(ref);
   const prefixes = [
     `images/${await imageFolder(ref)}/`,
     `stores/${folder}/`,
@@ -51,6 +52,8 @@ async function forgetStoreFiles(store: Store): Promise<boolean> {
     let paths: string[];
     try {
       paths = await listFiles(prefix, DELETED_STORE_LIST_PAGES);
+      // An account's first store: its owner may have opened another in the same folders since (lib/deleted-store-files.ts).
+      if (first && paths.length && !prefix.startsWith("community/") && (await firstStoreStands(first))) continue;
     } catch (error) {
       console.error(`a deleted store's files under ${prefix.split("/")[0]}/ could not be listed; they go in line to try again`, error);
       listedAll = false;
@@ -76,8 +79,9 @@ async function forgetStoreFiles(store: Store): Promise<boolean> {
  *
  *   action=select   opens the store named by `?store=` in the studio, and
  *                   remembers it as the one to open next time
- *   action=delete   deletes that store, when it is one of the owner's other
- *                   stores with nothing in it yet (lib/store.ts, deleteStore);
+ *   action=delete   deletes that store, when there is nothing in it yet and,
+ *                   for the account's first store, it is the only one left
+ *                   (lib/store.ts, deleteStore);
  *                   `confirm` must be its address, typed
  *
  * A plain form post either way, so the switcher works without JavaScript.
@@ -146,8 +150,9 @@ export async function POST(request: NextRequest) {
       // Its files: an empty store still keeps pictures (links, pages, emails, its community's posts) that app/api/image
       // hands to anybody with the address; its record is gone now, so only this and the line find them. A folder not
       // listed puts the store in the line, with its community, which lists every folder again (#4348).
+      const place = result.store.extra ? null : await firstPlaceOf(ref);
       const putInLine = async () => {
-        await queueStoreForget(result.store.statsId ?? null, result.store.sid, Date.now(), result.store.community?.id ?? null).catch((queued: unknown) =>
+        await queueStoreForget(result.store.statsId ?? null, result.store.sid, Date.now(), result.store.community?.id ?? null, place).catch((queued: unknown) =>
           console.error("putting a deleted store's webhooks, keys, assistant notes and files in line failed", queued),
         );
       };
@@ -172,11 +177,13 @@ export async function POST(request: NextRequest) {
           await putInLine();
         }),
       ]);
-      // Back to the owner's first store, and the switcher forgets this one.
-      const response = away(origin, unsure ? "/studio?stores=partly" : "/studio?stores=deleted");
+      // Back to the owner's first store (or, with none left, to where one is opened), and the switcher forgets this one.
+      const last = result.store.extra ? "" : "-last";
+      const response = away(origin, unsure ? "/studio?stores=partly" : `/studio?stores=deleted${last}`);
       response.headers.append("Set-Cookie", storeCookie("", request).replace(/Max-Age=\d+/, "Max-Age=0"));
       return response;
     } catch (error) {
+      if (error instanceof EarlierStoreWaitsError) return away(origin, studio("stores=waiting"));
       console.error("deleting a store failed", error);
       return away(origin, studio("stores=error"));
     }

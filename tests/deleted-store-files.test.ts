@@ -127,9 +127,9 @@ async function main(): Promise<void> {
     // Since Claude 6's MEDIUM on 8a05d01969, every folder listed is noted (lib/store-forget-retry.ts), not passed over.
     route.replace(/\s+/g, " ").includes(".then((listedAll) => listedAll ? noteStoreFilesForgotten(result.store.sid).catch("),
     route.replace(/\s+/g, " ").includes(") : putInLine(), ),"),
-    route.includes("await queueStoreForget(result.store.statsId ?? null, result.store.sid, Date.now(), result.store.community?.id ?? null)"),
+    route.includes("await queueStoreForget(result.store.statsId ?? null, result.store.sid, Date.now(), result.store.community?.id ?? null, place)"),
   ], [true, true, true, true, true]);
-  is("and the daily line's own work deletes them too", readFileSync("lib/store-forget-retry.ts", "utf8").includes("await removeDeletedStoreFiles(sid, community, undefined, until);"), true);
+  is("and the daily line's own work deletes them too", readFileSync("lib/store-forget-retry.ts", "utf8").includes("await removeDeletedStoreFiles(sid, community, undefined, until, place);"), true);
 
   // Review of #4348 (Claude 7), MÉDIO 1: Blob was taken as set up only from BLOB_READ_WRITE_TOKEN, and its folders were
   // passed over otherwise. @vercel/blob 2.8.0 also signs in with an OIDC token (from the environment or the request)

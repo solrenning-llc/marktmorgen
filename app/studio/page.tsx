@@ -786,6 +786,10 @@ const STORES_NOTICES: Record<string, { title: string; body: string }> = {
     title: "The store was deleted",
     body: "Its addresses answer nothing for 30 days, and then anyone may take them. Your other stores are as they were.",
   },
+  "deleted-last": {
+    title: "Your store was deleted",
+    body: "Its addresses answer nothing for 30 days, and then anyone may take them. You are still logged in, and you can take a new address below.",
+  },
   partly: {
     title: "The store was deleted, but a last step was not confirmed",
     body: "We could not confirm one last step, such as holding back its addresses for 30 days or taking it off its team's lists. Your other stores are as they were.",
@@ -818,9 +822,13 @@ const STORES_NOTICES: Record<string, { title: string; body: string }> = {
     title: "This store still has its own domain",
     body: "Remove the domain first. Nothing was deleted.",
   },
-  first: {
-    title: "An account's first store cannot be deleted",
-    body: "It is the home of your account. Nothing was deleted.",
+  others: {
+    title: "Your first store is deleted last",
+    body: "Your account still has other stores. Delete those first. Then you can delete this one. Nothing was deleted.",
+  },
+  waiting: {
+    title: "This store cannot be deleted just yet",
+    body: "The records of the store you had before are still being erased. That usually takes a day or two. Try again then. Nothing was deleted.",
   },
   error: {
     title: "Something went wrong on our side",
@@ -3776,7 +3784,7 @@ export default async function StudioPage({
                 </section>
               ) : null}
 
-              {store.extra && may("delete") ? (
+              {(store.extra || view?.owned === 1) && may("delete") ? (
                 <details className="mt-8 border-t border-line pt-6">
                   <summary className="cursor-pointer text-sm font-bold text-ink underline underline-offset-2">
                     Delete this store
@@ -3784,7 +3792,7 @@ export default async function StudioPage({
                   <p className="mt-3 text-sm text-ink-soft">
                     {productCount(store) > 0 || paid || store.domain
                       ? "A store can be deleted only while it has no products, no plan running and no domain of its own, so nothing a buyer paid for is lost with it. Remove those first."
-                      : `Its address, marktmorgen.com/@${store.handle}, answers nothing for 30 days, and then anyone may take it. Your other stores are not touched. This cannot be undone.`}
+                      : `Its address, marktmorgen.com/@${store.handle}, answers nothing for 30 days, and then anyone may take it. ${store.extra ? "Your other stores are not touched." : "You stay logged in, with no store."} This cannot be undone.`}
                   </p>
                   {productCount(store) === 0 && !paid && !store.domain ? (
                     <form action={`/api/store/stores${pin}`} method="post" className="mt-4 flex flex-wrap items-end gap-3">

@@ -11,7 +11,7 @@
  * reply was lost may never have forgotten anything), and puts it in this
  * line only when that try fails.
  *
- *   nl:forget:q                 hash  "<statsId>|<sid>" → { tries, first, last }: tried again daily
+ *   nl:forget:q                 hash  "<statsId>|<sid>" → { tries, first, last, community, place }: tried again daily
  *   nl:forget:kept              hash  the same, given up: never read by the daily run
  *
  * A given-up entry leaves the line for nl:forget:kept, so the daily HGETALL
@@ -64,6 +64,7 @@ import { MAX_KEYS, revokeAllKeys } from "@/lib/api-keys";
 import { MEMORY_FORGET_COMMANDS, forgetMemory } from "@/lib/assistant-memory-store";
 import { OutOfTime, removeDeletedStoreFiles } from "@/lib/deleted-store-files";
 import { COMMUNITY_ID } from "@/lib/community-text";
+import type { FirstPlace } from "@/lib/store";
 
 /** Tries in all, the first one at the delete included: a week of daily runs and one more. */
 export const FORGET_TRIES = 8;
@@ -99,10 +100,19 @@ const SID = /^[0-9a-f]{32}$/;
 
 /**
  * `community`: the deleted store's community id, the one folder of its files not made from its id
- * (lib/deleted-store-files.ts); `late`: passes of this round the deadline cut off; `files: false`: a round started
+ * (lib/deleted-store-files.ts); `place`: where an account's first store kept its files, which its id does not say
+ * (lib/store.ts firstPlaceOf: hashes, never the address); `late`: passes of this round the deadline cut off; `files: false`: a round started
  * after one was given up or after its files were seen to (nl:forget:files), which forgets the keys only.
  */
-type Entry = { tries: number; first: number; last: number; community?: string; late?: number; files?: false };
+type Entry = { tries: number; first: number; last: number; community?: string; place?: FirstPlace; late?: number; files?: false };
+
+/** An account's first store's place as firstPlaceOf makes it, undefined when the row names none, null for anything else. */
+function placeOf(value: unknown): FirstPlace | undefined | null {
+  if (value === undefined) return undefined;
+  const { files, images, record } = (value ?? {}) as Partial<Record<keyof FirstPlace, unknown>>;
+  if (typeof files !== "string" || typeof images !== "string" || typeof record !== "string") return null;
+  return /^[0-9a-f]{32}$/.test(files) && /^[0-9a-f]{24}$/.test(images) && /^nl:store:owner:[0-9a-f]{40}$/.test(record) ? { files, images, record } : null;
+}
 
 function parseEntry(raw: unknown): Entry | null {
   if (typeof raw !== "string") return null;
@@ -112,9 +122,12 @@ function parseEntry(raw: unknown): Entry | null {
     const community = typeof v.community === "string" && COMMUNITY_ID.test(v.community) ? { community: v.community } : {};
     if (v.late !== undefined && (!Number.isSafeInteger(v.late) || (v.late as number) < 0)) return null;
     if (v.files !== undefined && v.files !== false) return null;
+    // A place that does not read is an entry in an unknown shape: its files are not said to be gone, it is given up and counted.
+    const place = placeOf(v.place);
+    if (place === null) return null;
     const late = v.late ? { late: v.late as number } : {};
     const files = v.files === false ? { files: false as const } : {};
-    return { tries: v.tries as number, first: v.first as number, last: v.last as number, ...community, ...late, ...files };
+    return { tries: v.tries as number, first: v.first as number, last: v.last as number, ...community, ...(place ? { place } : {}), ...late, ...files };
   } catch {
     return null;
   }
@@ -145,7 +158,7 @@ export async function noteStoreFilesForgotten(sid: string): Promise<void> {
  * already in line keeps its count. Throws when the line cannot be written,
  * so the caller says so.
  */
-export async function queueStoreForget(statsId: string | null, sid: string, now = Date.now(), community: string | null = null): Promise<void> {
+export async function queueStoreForget(statsId: string | null, sid: string, now = Date.now(), community: string | null = null, place: FirstPlace | null = null): Promise<void> {
   const field = fieldOf(statsId, sid);
   if (!field || !isRedisConfigured()) throw new Error("a deleted store's forgetting could not be put in line");
   // Given up before, or its files already seen to (the walk starting another round): its keys are tried again, its
@@ -154,7 +167,7 @@ export async function queueStoreForget(statsId: string | null, sid: string, now 
   const givenUp = presence(replies?.[0]);
   const filesSeen = presence(replies?.[1]);
   if (givenUp === null || filesSeen === null) throw new Error("reading whether a deleted store's forgetting was given up, or its files seen to, answered in an unknown shape");
-  const entry: Entry = { tries: 1, first: now, last: now, ...(community && COMMUNITY_ID.test(community) ? { community } : {}), ...(givenUp === 1 || filesSeen === 1 ? { files: false as const } : {}) };
+  const entry: Entry = { tries: 1, first: now, last: now, ...(community && COMMUNITY_ID.test(community) ? { community } : {}), ...(place ? { place } : {}), ...(givenUp === 1 || filesSeen === 1 ? { files: false as const } : {}) };
   const [added] = await redisPipeline([["HSETNX", QUEUE, field, JSON.stringify(entry)]]);
   const n = countOf(added);
   if (n === null) throw new Error("putting a deleted store's forgetting in line answered in an unknown shape");
@@ -185,14 +198,14 @@ export async function queueStoreForget(statsId: string | null, sid: string, now 
  * exactly: one in another shape throws, and the admission waits for the next run (rule 24). At most three reads and
  * queueStoreForget's three writes.
  */
-export async function queueUnseenFiles(statsId: string | null, sid: string, now = Date.now(), community: string | null = null): Promise<void> {
+export async function queueUnseenFiles(statsId: string | null, sid: string, now = Date.now(), community: string | null = null, place: FirstPlace | null = null): Promise<void> {
   const field = fieldOf(statsId, sid);
   if (!field || !isRedisConfigured()) throw new Error("whether a deleted store's files were seen to could not be read");
   const replies = repliesFor(await redisPipeline([["HEXISTS", FILES, sid], ["HEXISTS", KEPT, field], ["HEXISTS", QUEUE, field]]), 3);
   const seen = replies?.map(presence) ?? null;
   if (!seen || seen.some((one) => one === null)) throw new Error("reading whether a deleted store's files were seen to answered in an unknown shape");
   if (seen.includes(1)) return;
-  const entry: Entry = { tries: 1, first: now, last: now, ...(community && COMMUNITY_ID.test(community) ? { community } : {}) };
+  const entry: Entry = { tries: 1, first: now, last: now, ...(community && COMMUNITY_ID.test(community) ? { community } : {}), ...(place ? { place } : {}) };
   const n = countOf((await redisPipeline([["HSETNX", QUEUE, field, JSON.stringify(entry)]]))[0]);
   if (n === null) throw new Error("putting a deleted store's files in line answered in an unknown shape");
   if (n === 1) await redisPipeline([["HINCRBY", monthKey(monthOf(now)), "queued", 1], ["EXPIRE", monthKey(monthOf(now)), MONTH_SECONDS]]);
@@ -203,7 +216,7 @@ export async function queueUnseenFiles(statsId: string | null, sid: string, now 
  * lib/api-keys.ts, lib/assistant-memory-store.ts). The assistant's notes give
  * their room back to the store's data room, which outlives the store.
  */
-export type ForgetWork = (statsId: string | null, sid: string, community: string | null, until: number, files: boolean) => Promise<void>;
+export type ForgetWork = (statsId: string | null, sid: string, community: string | null, until: number, files: boolean, place: FirstPlace | null) => Promise<void>;
 /** The Redis forgets alone: what the closing walk's admission does again (lib/closed-store-data.ts, admitDeleted). */
 export const forgetBoth = async (statsId: string | null, sid: string): Promise<void> => {
   // Independent families must all be attempted, even while one cannot be read.
@@ -222,13 +235,13 @@ export const forgetBoth = async (statsId: string | null, sid: string): Promise<v
  * pictures, anything left in its folders (lib/deleted-store-files.ts), stopped at the line's deadline (OutOfTime) so a
  * slow file store cannot run into the closing job's own time.
  */
-const forgetTry: ForgetWork = async (statsId, sid, community, until, files) => {
+const forgetTry: ForgetWork = async (statsId, sid, community, until, files, place) => {
   let redisFailure: { error: unknown } | null = null;
   try { await forgetBoth(statsId, sid); } catch (error) { redisFailure = { error }; }
   // Readable file folders are independent of the Redis families. Give them their bounded turn even when one of
   // those families failed; otherwise the whole round can be spent without listing a single readable folder.
   // OutOfTime still propagates directly, so the existing late-pass bound and unspent try stay in force.
-  if (files) await removeDeletedStoreFiles(sid, community, undefined, until);
+  if (files) await removeDeletedStoreFiles(sid, community, undefined, until, place);
   if (redisFailure) throw redisFailure.error;
 };
 
@@ -263,7 +276,7 @@ export async function retryStoreForgets(deadline: number, now = Date.now(), work
     try {
       if (!known) throw new Error("an entry in an unknown shape");
       const filesToo = entry?.files !== false;
-      await work(statsId, sid, entry?.community ?? null, deadline, filesToo);
+      await work(statsId, sid, entry?.community ?? null, deadline, filesToo, entry?.place ?? null);
       // Its files deleted: noted before the round leaves the line, so a round the walk starts later does not list
       // them again; a note not confirmed throws, and this try counts as failed (Claude 6's MEDIUM on 8a05d01969).
       if (filesToo) await noteStoreFilesForgotten(sid);
@@ -282,7 +295,7 @@ export async function retryStoreForgets(deadline: number, now = Date.now(), work
       out.done += 1;
     } else {
       const error = failed.error;
-      const carried = { ...(entry?.community ? { community: entry.community } : {}), ...(entry?.files === false ? { files: false as const } : {}) };
+      const carried = { ...(entry?.community ? { community: entry.community } : {}), ...(entry?.place ? { place: entry.place } : {}), ...(entry?.files === false ? { files: false as const } : {}) };
       if (known && entry && error instanceof OutOfTime && (entry.late ?? 0) < FORGET_LATE_PASSES) {
         // Cut off by the deadline, not failed: left for the next run, its tries untouched (review of #4348, MÉDIO 2),
         // up to FORGET_LATE_PASSES times a round; past them a cut-off pass is a failed try, so the round ends.

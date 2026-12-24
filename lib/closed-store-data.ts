@@ -74,7 +74,7 @@ import { readAllListings } from "@/lib/catalog";
 import { readCourses } from "@/lib/course";
 import { readFlows } from "@/lib/flows";
 import { FINAL_INDEX, finalScoreOf } from "@/lib/closing-holds";
-import { MAX_STORES_PER_ACCOUNT, STORE_ID_PATTERN, STRIPE_ACCOUNT_PATTERN, type Store, accountStores, closeStoreRecord, ERASING_KEY, erasingField, erasingSince, handleLeadsToStore, saleHandles, settleDeletedStore, storeExactly, storeFolder, storeForEmailSeen, storeForRefExact, storeHandleKey, storeRecordAt, storeRef } from "@/lib/store";
+import { MAX_STORES_PER_ACCOUNT, STORE_ID_PATTERN, STRIPE_ACCOUNT_PATTERN, type Store, accountStores, closeStoreRecord, ERASING_KEY, erasingField, erasingSince, firstPlaceOf, handleLeadsToStore, saleHandles, settleDeletedStore, storeExactly, storeFolder, storeForEmailSeen, storeForRefExact, storeHandleKey, storeRecordAt, storeRef } from "@/lib/store";
 import { domainKey } from "@/lib/domains";
 import { dropTeam, memberStoresExact, readTeam } from "@/lib/team";
 import { hostCalendarKeys } from "@/lib/host-calendar";
@@ -750,15 +750,30 @@ async function servesAnother(email: string, sid: string): Promise<boolean | null
  */
 export const DELETE_SETTLES_MS = 60 * 60 * 1000;
 
+/** The walk still holds the entry of an account's store before this one, under the same key (queueDeleted): nothing was written. */
+export class EarlierStoreWaitsError extends Error {}
+
 /**
  * A store deleted from the studio (lib/store.ts deleteStore, app/api/store/stores): what the walk needs of it, written
  * under its lock before its record goes, so its keys named by its ids (its page photo, its list, its data room...) are
  * erased by the walk as a closed store's are (Claude 6's probe P3 on #3643, rule 30). Until then they stayed for good,
  * with nothing naming them. It waits for the next walk to begin (`queued`). Only HSET's own count is a write: any
  * other answer throws, and the store is not deleted (rule 24).
+ *
+ * An account's first store is kept under its owner's address, and so is its entry. The one its owner opens after it has
+ * the same: while the walk still holds the entry of the one before, this throws EarlierStoreWaitsError and writes
+ * nothing, since an entry written over it would lose that store's ids for good. Its own entry, left by a try that
+ * stopped, is written again.
  */
 export async function queueDeleted(store: Store, now = Date.now()): Promise<Batched> {
   const ref = storeRef(store);
+  if (!store.extra) {
+    const kept = repliesFor(await redisPipeline([["HGET", BATCH_KEY, ref]]), 1);
+    const raw = kept?.[0];
+    const before = typeof raw === "string" ? json(raw) : null;
+    if (!kept || (raw !== null && !before)) throw new UnknownReplyError("the walk entry of an account's store before this one");
+    if (before && before.sid !== store.sid) throw new EarlierStoreWaitsError("an account's store before this one is still being erased");
+  }
   const { marks } = await marksOf(store);
   const entry: Batched = {
     ref,
@@ -774,6 +789,8 @@ export async function queueDeleted(store: Store, now = Date.now()): Promise<Batc
     at: now,
     deleted: true,
     queued: true,
+    // Its owner's own calendar goes with the last store they serve, decided once this one is walked (decideCalendars).
+    ...(store.extra ? {} : { calendars: [store.email] }),
     ...(store.community?.id ? { community: store.community.id } : {}),
   };
   const written = repliesFor(await redisPipeline([["HSET", BATCH_KEY, ref, JSON.stringify(entry)]]), 1)?.[0];
@@ -816,6 +833,9 @@ async function swapEntry(ref: string, read: string, next: string): Promise<boole
  * lookup (family "prepare") is not erased by the walk. A forget that fails leaves the entry waiting, since the walk
  * erases the API keys' list that leads to the lookups, and goes in the line the daily job tries again
  * (queueStoreForget). Each step can run again; one not confirmed leaves the entry waiting and the run unsure.
+ *
+ * The record of another store at the key of an account's first one (its owner opened a store again) says this one's is
+ * gone, as in startableBatch, which then has it walked by its own ids only (marksOnly).
  */
 async function admitDeleted(entries: Map<string, Batched>, raws: Map<string, string>, now: number, deadline: number): Promise<{ admitted: number; sure: boolean }> {
   let admitted = 0;
@@ -840,7 +860,8 @@ async function admitDeleted(entries: Map<string, Batched>, raws: Map<string, str
       sure = false;
       continue;
     }
-    if (!standing) {
+    const first = ref === entry.email ? await firstPlaceOf(ref) : null;
+    if (!standing || (first && standing.sid !== entry.sid)) {
       let settled: boolean;
       try {
         settled = await settleDeletedStore({ ref, sid: entry.sid, email: entry.email, holds: entry.holds ?? [entry.handle] });
@@ -862,7 +883,7 @@ async function admitDeleted(entries: Map<string, Batched>, raws: Map<string, str
         sure = false;
         try {
           // Its community too, checked there against COMMUNITY_ID, so the round lists its pictures as well.
-          await queueStoreForget(entry.statsId ?? null, entry.sid, Date.now(), typeof entry.community === "string" ? entry.community : null);
+          await queueStoreForget(entry.statsId ?? null, entry.sid, Date.now(), typeof entry.community === "string" ? entry.community : null, first);
         } catch (queued) {
           console.error("putting a deleted store's webhooks, keys and assistant notes in line failed", queued);
         }
@@ -871,7 +892,7 @@ async function admitDeleted(entries: Map<string, Batched>, raws: Map<string, str
       // Its files, when the delete's own try neither noted them as seen to nor put them in line (a request cut off part
       // way): put in line now, before its entry joins the walk; not confirmed, the entry waits (Codex X6's LOW on #4348).
       try {
-        await queueUnseenFiles(entry.statsId ?? null, entry.sid, Date.now(), typeof entry.community === "string" ? entry.community : null);
+        await queueUnseenFiles(entry.statsId ?? null, entry.sid, Date.now(), typeof entry.community === "string" ? entry.community : null, first);
       } catch (error) {
         console.error("whether a deleted store's files were seen to could not be confirmed; its walk waits", error);
         sure = false;

@@ -1030,6 +1030,17 @@ export async function imageFolder(email: string): Promise<string> {
   return (await sha256Hex(`nimbus-images:${email.toLowerCase()}`)).slice(0, 24);
 }
 
+/**
+ * Where the files of an account's first store are, and the key its record is kept under: all three are hashes made
+ * from its owner's address, so what still has to delete the files of one its owner deleted (lib/store-forget-retry.ts)
+ * keeps these and never the address. The account's next first store has the same three.
+ */
+export type FirstPlace = { files: string; images: string; record: string };
+
+export async function firstPlaceOf(email: string): Promise<FirstPlace> {
+  return { files: await storeFolder(email), images: await imageFolder(email), record: await ownerKey(email) };
+}
+
 /** A record's held links, and the entries it could not read, kept as they are (lib/takedown-hold.ts). */
 function heldOf(value: Record<string, unknown>): Pick<Store, "heldLinks" | "heldUnread"> {
   const all = [...(Array.isArray(value.heldLinks) ? value.heldLinks : []), ...(Array.isArray(value.heldUnread) ? value.heldUnread : [])];
@@ -2465,7 +2476,8 @@ return 1`;
  * and the walk tries again on its next run (rule 24).
  */
 export async function settleDeletedStore(gone: { ref: string; sid: string; email: string; holds: string[] }): Promise<boolean> {
-  if (!STORE_ID_PATTERN.test(gone.sid) || gone.ref !== extraRef(gone.sid)) return false;
+  // Its own key: "#<id>", or its owner's address for an account's first store.
+  if (!STORE_ID_PATTERN.test(gone.sid) || (gone.ref !== extraRef(gone.sid) && gone.ref !== gone.email)) return false;
   const released = `${RELEASED_PREFIX}${new Date().toISOString()}`;
   const holds = gone.holds.map((handle) => ["EVAL", DELETED_HOLD, 1, handleKey(handle), gone.ref, released, RELEASE_QUARANTINE_DAYS * 24 * 60 * 60]);
   const removals = [
@@ -2481,10 +2493,10 @@ export async function settleDeletedStore(gone: { ref: string; sid: string; email
 export type DeleteResult =
   /** `unsure`: the record is gone, but its addresses' holds and its places' release were not confirmed (rule 24). */
   | { ok: true; store: Store; unsure?: true }
-  | { ok: false; reason: "none" | "first" | "products" | "paying" | "assistant" | "assistant_due" | "domain" | "closing" };
+  | { ok: false; reason: "none" | "others" | "products" | "paying" | "assistant" | "assistant_due" | "domain" | "closing" };
 
 /**
- * Deletes one of an account's other stores, while there is nothing in it to
+ * Deletes one of an account's stores, while there is nothing in it to
  * lose.
  *
  * Only a store with no products, no subscription in good standing and no
@@ -2498,7 +2510,9 @@ export type DeleteResult =
  * more and does not hold it. Its addresses are let go the way a released address
  * is — dark for a month before anyone else may take them — so a link
  * already shared leads nowhere rather than to a stranger. An account's first
- * store is its home, and is never deleted here.
+ * store goes last, once it is the account's only one: the others are made from
+ * it (createStore). Until 24 December 2026 it was never deleted here, so a
+ * creator who never took a plan could not take their store down (#4586).
  *
  * Its records named by its ids (its page photo, its list, its data room...)
  * are erased as a closed store's are, by the closing walk (Claude 6's probe
@@ -2519,7 +2533,8 @@ export async function deleteStore(email: string, queue: (store: Store) => Promis
   // Under the store's lock, so a product added in the same instant is either
   // seen here or never written.
   const result = await withStore<DeleteResult>(email, async (store, _save, held) => {
-    if (!store.extra) return { ok: false, reason: "first" };
+    // Read exactly: stores that could not be read throw, never "it has no other".
+    if (!store.extra && (await accountStoresExact(store.email)).some((other) => other.sid !== store.sid)) return { ok: false, reason: "others" };
     if (productCount(store) > 0) return { ok: false, reason: "products" };
     if (store.subscriptionActive) return { ok: false, reason: "paying" };
     if (store.assistantPlan?.active && !store.assistantPlan.cancelsAtEnd) return { ok: false, reason: "assistant" };

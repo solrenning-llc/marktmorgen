@@ -178,6 +178,13 @@ async function placeMember(input: {
   const at = Math.floor((input.now ?? Date.now()) / 1000);
   // A role no longer held whose take failed stays in `r`, as checkMember keeps it, so the next check takes it back.
   await keepMember(room, sid, user.id, { e: email, n: user.name, p: held, r: given, at: mine?.at || at, checked: at }, input.now);
+  // A Disconnect that was over before that write had nobody to forget: with the server gone, or another in its place,
+  // the person goes too, with the link from their address (#4669). Not read: they stay, and their next check looks again.
+  const now = await readServerOrThrow(room).catch(() => server);
+  if (now?.id !== server.id) {
+    await forgetMember(room, sid, user.id, email);
+    return { ok: false, reason: now ? "failed" : "off" };
+  }
   return { ok: true, serverId: server.id, added: placed === "added", roles: wanted.length };
 }
 
@@ -215,6 +222,11 @@ async function checkHeld(store: Store, room: string, sid: string, userId: string
   // The row is read with its text: every write below is made only over it (keepCheckedMember, #4660).
   const [server, row] = await Promise.all([readServerOrThrow(room), readMemberRow(room, userId)]);
   const member = row?.member ?? null;
+  if (!server && member) {
+    // Written after the whole Disconnect (joinServer): forgotten with the link from their address, not only off the line.
+    await forgetMember(room, sid, userId, member.e);
+    return "gone";
+  }
   if (!server || !row || !member) {
     await dropDue(sid, userId);
     // A rejoin between the member read and dropDue wrote a fresh entry that dropDue just took off (Claude 1 cloud's

@@ -66,7 +66,7 @@ import { MEET_STORES, RETRY_MINUTES, callRefunded, dropScope, dueScopes, retryRe
 import { type PaidCall, isCallProduct, paidCalls, tellNewLink } from "@/lib/calls";
 import { eventStillWants, readEventScope } from "@/lib/event-meetings";
 import type { Store } from "@/lib/store";
-import { isClaimId, isHostId, releaseClaim } from "@/lib/host-claims";
+import { isClaimId, isHostId, moveClaimId, releaseClaim } from "@/lib/host-claims";
 
 const BATCH = 40;
 const REFUND_PAGES = 2;
@@ -655,9 +655,10 @@ async function refundsOf(store: Store, callsId: string, deadline: number): Promi
       if (!dispute) {
         await markBookingsChanged(callsId).catch((error: unknown) => console.error("marking the bookings changed failed", error));
       }
-      // A team booking refunded in full gives its hosts their time back, on every store.
+      // A team booking refunded in full gives its hosts their time back, on every store: the one it was sold at, and the
+      // one it was moved to, which has a claim of its own.
       const hosts = (meta.hosts ?? "").split(",").filter(isHostId);
-      if (hosts.length && isClaimId(meta.claim)) await releaseClaim(hosts, meta.claim).catch(() => {});
+      if (hosts.length && isClaimId(meta.claim)) await releaseClaim(hosts, meta.claim, ...(moved ? [moveClaimId(callsId, sessionId, moved.s)] : [])).catch(() => {});
       await redisPipeline([["SADD", seenKey(callsId), id], ["SREM", seenKey(callsId), callMark(id)], keepSeen()]);
       passed();
     }

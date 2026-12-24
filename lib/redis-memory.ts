@@ -3433,7 +3433,7 @@ export class MemoryRedis {
           if (this.run(["GET", handle]) !== home || this.run(["GET", id]) !== home || this.run(["GET", target]) !== value) return 0;
           return this.run(["DEL", target]);
         }
-        if (key.startsWith("-- marktmorgen:host-claim:v2\n")) return this.hostClaim(args);
+        if (key.startsWith("-- marktmorgen:host-claim:v3\n")) return this.hostClaim(args);
         // lib/api-keys.ts RECORD_SWAP: each record written only over exactly the text read; nothing for one gone.
         if (key.startsWith("-- marktmorgen:api-key-record-swap:v1\n") && args[0] === "1" && (args.length - 2) % 3 === 0) {
           const [, list, ...triples] = args;
@@ -5782,8 +5782,8 @@ export class MemoryRedis {
     const [now, s, e] = argv.slice(0, 3).map(Number);
     const claim = argv[3];
     const hold = Number(argv[4]);
-    const ref = argv[5];
-    if (!Number.isFinite(now) || !Number.isFinite(s) || !Number.isFinite(e) || e <= s || !Number.isFinite(hold) || claim === "" || argv.length !== 6 + 4 * keys.length || keys.length === 0) return [-3, 0];
+    const [ref, own] = [argv[5], (argv[6] ?? "").split(",")];
+    if (!Number.isFinite(now) || !Number.isFinite(s) || !Number.isFinite(e) || e <= s || !Number.isFinite(hold) || claim === "" || argv.length !== 7 + 4 * keys.length || keys.length === 0) return [-3, 0];
     for (let i = 0; i < keys.length; i += 1) {
       this.live(keys[i]);
       const held = this.data.get(keys[i]);
@@ -5792,7 +5792,7 @@ export class MemoryRedis {
     const drops: string[][] = [];
     const paid: boolean[] = [];
     for (let i = 0; i < keys.length; i += 1) {
-      const [gap, d0, d1, cap] = argv.slice(6 + i * 4, 10 + i * 4).map(Number);
+      const [gap, d0, d1, cap] = argv.slice(7 + i * 4, 11 + i * 4).map(Number);
       if (![gap, d0, d1, cap].every(Number.isFinite) || gap < 0) return [-3, i + 1];
       const held = this.data.get(keys[i]);
       const stale: string[] = [];
@@ -5804,7 +5804,7 @@ export class MemoryRedis {
         if ((u > 0 && u < now) || b < now - 172_800_000) stale.push(field);
         else if (field === claim) {
           if (u === 0) paid[i] = true;
-        } else {
+        } else if (!own.includes(field)) {
           if (s < b + gap && e + gap > a) return [-1, i + 1];
           if (a >= d0 && a < d1) today += 1;
         }

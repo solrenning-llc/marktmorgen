@@ -17,7 +17,7 @@ import { erasePerson } from "@/lib/person-erasure";
 import { QUIZ_TRY, attemptOf, passedQuizzes, readQuiz, saveQuiz, setupOf, type Quiz } from "@/lib/quiz";
 import { quizUsageKey } from "@/lib/quiz-usage-rules";
 import { allowanceWindow } from "@/lib/allowance-window";
-import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setProductCourse, setSubscription, storeForEmail, type Store } from "@/lib/store";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setProductCourse, setSubscription, ownerKey, storeForEmail, storeRef, type Store } from "@/lib/store";
 import { dataKey } from "@/lib/store-data";
 import { DELETION_RUN_SECONDS, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { answering } from "./security/next-headers";
@@ -119,6 +119,21 @@ async function main(): Promise<void> {
     is("they are sent where anyone the course is not open to is sent", where, "303 /@keptschool/course/P");
     is("control: another student's try is marked", [await attempt(w, HAL, await pass(w, HAL)), await spent(w), [...await passedQuizzes(w.course.id, emailKey(HAL))]], ["303 /@keptschool/course/P/L?quiz=marked", 1, [w.lesson]]);
     is("control: and finishing the course is kept for them", keptOf(w, HAL).some((key) => key === "fin:who"), true);
+  }
+
+  part("A store with no list of deleted people whose one try of the day is used");
+  {
+    const w = await world();
+    const cookie = await pass(w, DANA);
+    const key = await ownerKey(storeRef(w.store));
+    const kept = String(redis.run(["GET", key]));
+    const without = JSON.parse(kept) as Record<string, unknown>;
+    delete without.listId;
+    redis.run(["SET", key, JSON.stringify(without)]);
+    redis.run(["SET", `nl:list:try:${w.store.statsId}:${new Date().toISOString().slice(0, 10)}`, "1"]);
+    is("the student is told so, never shown a broken page, and nothing is counted", [await attempt(w, DANA, cookie), keptOf(w, DANA), await spent(w)], ["503", [], 0]);
+    redis.run(["SET", key, kept]);
+    is("control: with its list back, the try is marked", await attempt(w, DANA, cookie), "303 /@keptschool/course/P/L?quiz=marked");
   }
 
   part("The marks that a course was opened and finished, written after its student is deleted");

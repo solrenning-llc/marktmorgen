@@ -3,14 +3,14 @@ import type { NextRequest } from "next/server";
 import { DataRoomError } from "@/lib/store-data";
 import { DATA_FULL_BUYER_WORDS } from "@/lib/store-data-rules";
 import { cookies } from "next/headers";
-import { membersFence } from "@/lib/erasure-fence";
+import { NoDeletedList, membersFence } from "@/lib/erasure-fence";
 import { originFrom } from "@/lib/request-origin";
 import { fromAnotherSite } from "@/lib/studio-route";
 import { normaliseHandle, storeForHandle } from "@/lib/store";
 import { findLesson, isOpen, readCourse } from "@/lib/course";
 import { courseAccess, emailKey, markLesson } from "@/lib/learn";
 import { MAX_QUESTIONS, heldBack, passedForGate, readAnswers, readQuizFor, submitQuiz } from "@/lib/quiz";
-import { clientAddress, limited, withinLimit } from "@/lib/request-guard";
+import { clientAddress, limited, limitUnknownResponse, withinLimit } from "@/lib/request-guard";
 import { restingAway, takeBuyerRead } from "@/lib/buyer-actions";
 import { QUIZ_TRIES_PER_CONNECTION_MINUTE, QUIZ_TRIES_PER_STUDENT_HOUR, QUIZ_TRY_UNITS } from "@/lib/quiz-usage-rules";
 import { readCourseListing } from "@/lib/catalog";
@@ -80,6 +80,8 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     // No room in the store's data room: the try was not counted (lib/store-data.ts).
     if (error instanceof DataRoomError) return new Response(DATA_FULL_BUYER_WORDS, { status: 409, headers: { "Cache-Control": "no-store" } });
+    // No list of deleted people to ask: no try was counted, and it can be sent again (lib/erasure-fence.ts).
+    if (error instanceof NoDeletedList) return limitUnknownResponse();
     throw error;
   }
   if (!result.ok && result.reason === "usage_limit") return new Response("This store has reached its monthly quiz submission allowance. It resets at the start of the next UTC month.", { status: 429, headers: { "Cache-Control": "no-store" } });

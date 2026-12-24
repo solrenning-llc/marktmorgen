@@ -65,7 +65,6 @@ export default async function StudioAffiliatesPage({ searchParams }: Params) {
       : Promise.resolve({ state: "unavailable" as const }),
     // Payments whose answer from PayPal is not known (lib/paypal-payouts.ts): counted, never guessed.
     paypalChecks(store).catch(() => null),
-    // Payout files downloaded and not yet written down: "Mark as paid" writes down exactly one of them.
     heldPayFiles(store),
   ]);
   // Partnerships other creators here have offered this one, waiting to be

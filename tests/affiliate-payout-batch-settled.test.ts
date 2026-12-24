@@ -1,13 +1,14 @@
 /**
- * The payout batch file is handed out only on a book that its "I paid" confirmation would accept (first money review
- * of #3378 by Claude 2, 9 November 2026, comment 6736820606).
+ * The payout batch file is handed out only on a settled book (first money review of #3378 by Claude 2, 9 November
+ * 2026, comment 6736820606).
  *
  * HIGH: GET app/api/store/affiliates/payout-batch built the file from payableLines without checking refundsChecked or
  * invoicesChecked, while the POST that records the batch refused with 409. The creator downloaded the file, paid it in
  * their own PayPal, the confirmation was refused, nothing was recorded, and the next download carried the same lines:
  * the same batch paid twice. Probe: GET 200 with `sara.pay@example.com,30.00,USD`, POST 409 `invoices`, GET 200 again.
- * Now the GET refuses on exactly the POST's conditions, with the same reason, before any line is written, and the
- * studio does not offer the files then.
+ * Now the GET refuses before any line is handed out, and the studio does not offer the files then. Since #4479 the POST
+ * writes down exactly the lines of a file that was handed out, so it asks nothing of Stripe: a payment already made is
+ * recorded whatever cannot be read now.
  *
  * MEDIUM: past the kept invoices' ceiling (INVOICES_KEPT_MAX_LINES or INVOICES_KEPT_MAX_BYTES) the store was held for
  * good while every word said "try again in a moment". Now the book says so (invoicesPastCeiling), every reading after,
@@ -119,12 +120,12 @@ async function setUp(): Promise<{ product: string; terms: Record<string, string>
 }
 
 const owner = async () => `${SESSION_COOKIE}=${await openSession(OWNER)}`;
-async function download(provider = "paypal"): Promise<{ status: number; body: string }> {
+async function download(provider = "paypal"): Promise<{ status: number; body: string; file: string }> {
   const response = await downloadBatch(new NextRequest(`https://marktmorgen.com/api/store/affiliates/payout-batch?provider=${provider}`, { headers: { cookie: await owner() } }));
-  return { status: response.status, body: await response.text() };
+  return { status: response.status, body: await response.text(), file: response.headers.get("x-payout-file") ?? "" };
 }
-async function confirm(): Promise<{ status: number; error?: string }> {
-  const response = await recordBatch(new NextRequest("https://marktmorgen.com/api/store/affiliates/payout-batch", { method: "POST", headers: { "content-type": "application/json", cookie: await owner() }, body: JSON.stringify({ date: new Date().toISOString().slice(0, 10), reference: "PayPal batch 1" }) }));
+async function confirm(file: string): Promise<{ status: number; error?: string }> {
+  const response = await recordBatch(new NextRequest("https://marktmorgen.com/api/store/affiliates/payout-batch", { method: "POST", headers: { "content-type": "application/json", cookie: await owner() }, body: JSON.stringify({ date: new Date().toISOString().slice(0, 10), reference: "PayPal batch 1", file }) }));
   return { status: response.status, error: ((await response.json()) as { error?: string }).error };
 }
 const ADDRESS = /sara\.pay@example\.com/;
@@ -143,30 +144,31 @@ function studio(props: Record<string, unknown>): string {
 }
 
 async function main(): Promise<void> {
-  part("HIGH: invoices not all read — the GET refuses as the POST does, with no line handed out");
+  part("HIGH: invoices not all read — the GET refuses, with no line handed out");
   await setUp();
   invoicesUnreadable = true;
   const first = await download();
   is("GET: 409, no address in what is answered", [first.status, ADDRESS.test(first.body)], [409, false]);
-  is("GET says why, in the words the studio gives the POST's refusal", /membership and plan payment/.test(first.body), true);
-  is("POST: 409 invoices", await confirm(), { status: 409, error: "invoices" });
+  is("GET says why, in the studio's words", /membership and plan payment/.test(first.body), true);
   const again = await download("worksheet");
   is("GET again (worksheet): still 409, no address", [again.status, ADDRESS.test(again.body)], [409, false]);
   invoicesUnreadable = false;
   const healthy = await download();
   is("healthy control: read whole, the file is handed out with Sara's line", [healthy.status, ADDRESS.test(healthy.body)], [200, true]);
+  invoicesUnreadable = true;
+  is("a file handed out and paid is written down even while the payments cannot be read: the money was sent", await confirm(healthy.file), { status: 200 });
+  invoicesUnreadable = false;
 
-  part("HIGH, the sibling: refunds not all read — the GET refuses as the POST does");
+  part("HIGH, the sibling: refunds not all read — the GET refuses");
   await setUp();
   refundsUnreadable = true;
   const refunds = await download();
   is("GET: 409, no address", [refunds.status, ADDRESS.test(refunds.body)], [409, false]);
   is("GET says refunds could not all be checked", /refund/i.test(refunds.body), true);
-  is("POST: 409 refunds", await confirm(), { status: 409, error: "refunds" });
   refundsUnreadable = false;
 
-  part("HIGH: the studio does not offer the batch files on a book the confirmation would refuse");
-  const offered = /PayPal Payouts file|Worksheet for Wise|I have paid this batch/;
+  part("HIGH: the studio does not offer the batch files on a book that is not settled");
+  const offered = /PayPal Payouts file|Worksheet for Wise|I have paid a file/;
   is("whole: the files are offered (control)", offered.test(studio({})), true);
   const noInvoices = studio({ invoicesChecked: false });
   is("invoices not all read: no file offered", offered.test(noInvoices), false);
@@ -191,7 +193,6 @@ async function main(): Promise<void> {
   const ceilingGet = await download();
   is("GET: 409, no address", [ceilingGet.status, ADDRESS.test(ceilingGet.body)], [409, false]);
   is("GET: reloading will not help, and paying by hand still works", [/try again in a moment/i.test(ceilingGet.body), /will not/.test(ceilingGet.body), /Mark as paid/.test(ceilingGet.body)], [false, true, true]);
-  is("POST: 409 invoices_ceiling", await confirm(), { status: 409, error: "invoices_ceiling" });
   if (!(await connectPayPal(store, CLIENT, SECRET)).ok) throw new Error("PayPal stand-in not connected");
   payouts.length = 0;
   is("the PayPal press: nothing sent, the ceiling given as the reason", await payWithPayPal(store), { ok: false, reason: "invoices_ceiling" });

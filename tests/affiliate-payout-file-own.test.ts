@@ -1,12 +1,12 @@
 /**
  * A downloaded payout file has an id of its own and thirty days of its own (#4479; lib/affiliate-payouts.ts
- * keepPayFile). A payout is written once for each file and affiliate, so a file for the same amounts earned again
- * must never take the id of one already written down: the creator would pay it and the book would go on owing it.
+ * keepPayFile), with a day and a code that end its own name. The same balance downloaded again is one file waiting, and the same
+ * amounts earned again are a new file: a retry of the one written down must never be taken for it.
  * And a later download never gives an earlier file more time.
  * The real routes and payout writer over the Redis stub; Stripe answered by a synthetic fetch.
  */
 import { NextRequest } from "next/server";
-import { PAY_FILE_SECONDS, heldPayFiles, payoutIdForFileLine } from "@/lib/affiliate-payouts";
+import { heldPayFiles, parsePayFile, PAY_FILE_SECONDS } from "@/lib/affiliate-payouts";
 import { NO_AFFILIATES } from "@/lib/affiliate-setting";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { claimHandle, ensureStatsId, ensureStoreId, setAffiliateSetting, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
@@ -47,7 +47,7 @@ async function main(): Promise<void> {
 
   const download = async () => {
     const response = await GET(new NextRequest("https://marktmorgen.com/api/store/affiliates/payout-batch?provider=paypal", { headers: { cookie } }));
-    return { status: response.status, body: await response.text(), file: response.headers.get("x-payout-file") ?? "" };
+    return { status: response.status, body: await response.text(), file: response.headers.get("x-payout-file") ?? "", name: /filename="([^"]+)"/.exec(response.headers.get("content-disposition") ?? "")?.[1] ?? "" };
   };
   const confirm = async (payload: Record<string, unknown>) => {
     const body = JSON.stringify(payload);
@@ -88,18 +88,23 @@ async function main(): Promise<void> {
   is("both pay Ana $30, each under an id of its own", [first.body.includes(",30.00,USD,"), before.body.includes(",30.00,USD,"), before.file !== first.file], [true, true, true]);
   is("one waits, the last", await waiting(), [before.file]);
 
-  part("The same amount earned again is written down as a new payout");
-  // Its line went in the book, the files could not be let go after it, and Ana then earned the same amount again.
-  const id = payoutIdForFileLine(before.file, ANA);
-  await redis.pipeline([
-    ["HSET", payoutsKey, id, JSON.stringify({ id, aff: ANA, cents: 3_000, currency: "usd", date, reference: "x", at: Date.now() })],
-    ["HSET", sales, "cs_2", sale("cs_2", ANA, 10_000)],
-  ]);
+  const listed = (await heldPayFiles(store))?.[0];
+  is("it is listed as the name of the file downloaded ends: its day and a code of its own", [/^\d{4}-\d\d-\d\d-[0-9A-F]{6}$/.test(listed?.name ?? ""), before.name === `paypal-payouts-rye-${listed?.name}.csv`, first.name === before.name], [true, true, false]);
+
+  const line = { a: ANA, c: 3_000 };
+  const text = (lines: object[]) => JSON.stringify({ at: 2, readAt: 1, currency: "usd", lines });
+  is("a text that names an affiliate twice is no payout file; once, it is", [parsePayFile(text([line, line])), parsePayFile(text([line]))?.lines], [null, [line]]);
+
+  part("The same amount earned again is a new file, and the old one is never taken for it");
+  is("written down", (await confirm({ date, reference: "x", file: before.file })).data.written, 1);
+  await redis.pipeline([["HSET", sales, "cs_2", sale("cs_2", ANA, 10_000)]]);
   await new Promise((resolve) => setTimeout(resolve, 5));
   const same = await download();
   is("the same amount, another id", [same.body.includes(",30.00,USD,"), same.file !== before.file], [true, true]);
+  const retried = await confirm({ date, reference: "x", file: before.file });
+  is("the first file again: refused, nothing written", [retried.status, retried.data.error, await paidTo()], [409, "file", { [ANA]: 3_000 }]);
   const written = await confirm({ date, reference: "x", file: same.file });
-  is("written now, $60 in all, nothing owed", [written.data.written, await paidTo(), written.data.left], [1, { [ANA]: 6_000 }, 0]);
+  is("the new one: written, $60 in all", [written.data.written, await paidTo()], [1, { [ANA]: 6_000 }]);
 
   part("A file runs out thirty days after its own download, whatever was downloaded since");
   const month = PAY_FILE_SECONDS * 1000;
@@ -116,6 +121,17 @@ async function main(): Promise<void> {
   await redis.pipeline([["HSET", sales, "cs_5", sale("cs_5", ANA, 10_000)]]);
   const third = await download();
   is("the next download lets it go", ((await redis.pipeline([["HKEYS", files]]))[0] as string[]).sort(), [second.file, third.file].sort());
+
+  part("At most three wait, and the oldest is let go first");
+  await age(second.file, 2_000);
+  await age(third.file, 1_000);
+  await redis.pipeline([["HSET", sales, "cs_6", sale("cs_6", ANA, 10_000)]]);
+  const fourth = await download();
+  is("three wait", await waiting(), [fourth.file, third.file, second.file]);
+  await age(fourth.file, 500);
+  await redis.pipeline([["HSET", sales, "cs_7", sale("cs_7", ANA, 10_000)]]);
+  const fifth = await download();
+  is("a fourth takes the place of the oldest", await waiting(), [fifth.file, fourth.file, third.file]);
   done();
 }
 

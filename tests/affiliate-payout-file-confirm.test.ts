@@ -13,11 +13,10 @@
  *   - while the automatic PayPal payout holds the store's payout lock, nothing is written;
  *   - a file superseded by a later one already written down (every file is a snapshot of the whole balance) is
  *     refused, never written on top of it (review of #3906, Claude 1, MEDIUM 2);
- *   - a file that overlaps a PayPal payment on its way, or a payout written after it was downloaded, is refused;
- *   - `left` is what the next file would pay, not every row's balance (review of #3906, LEVE 3).
+ *   - a file that overlaps a PayPal payment on its way, or a payout written after it was downloaded, is refused.
+ * What one step writes, and what stops it, is in tests/affiliate-payout-file-one-step.test.ts.
  */
 import { NextRequest } from "next/server";
-import { payoutIdForFileLine } from "@/lib/affiliate-payouts";
 import { readBook } from "@/lib/affiliates";
 import { NO_AFFILIATES } from "@/lib/affiliate-setting";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
@@ -123,7 +122,7 @@ async function main(): Promise<void> {
   is("$30 for Ana, nothing for Bea", await paidTo(), { [ANA]: 3_000 });
   is("the $75 nobody sent is still owed", await owed(), { [ANA]: 4_500, [BEA]: 3_000 });
   const winner = first.data.ok ? first.data : second.data;
-  is("the answer says what was written and what is still owed", [winner.written, winner.cents, winner.left], [1, 3_000, 7_500]);
+  is("the answer says what was written, whole", [winner.written, winner.cents, winner.gone, winner.others], [1, 3_000, 0, 0]);
 
   part("Confirmed again later: written once");
   const again = await confirm({ date: "2026-11-12", reference: "PayPal batch 1", file: file.file });
@@ -144,7 +143,7 @@ async function main(): Promise<void> {
   const f2 = await download();
   is("f2 pays Ana $75, f1's $45 included", f2.body.includes(",75.00,USD,"), true);
   const paidF2 = await confirm({ date: "2026-11-12", reference: "PayPal batch 2", file: f2.file });
-  is("f2 is written down", [paidF2.status, paidF2.data.cents, paidF2.data.left], [200, 10_500, 0]);
+  is("f2 is written down, and f1 is let go with it", [paidF2.status, paidF2.data.cents, paidF2.data.others], [200, 10_500, 1]);
   is("nobody is owed anything", await owed(), { [ANA]: 0, [BEA]: 0 });
   const paidF1 = await confirm({ date: "2026-11-12", reference: "PayPal batch 1b", file: f1.file });
   is("f1 is refused afterward", [paidF1.status, paidF1.data.ok], [409, false]);
@@ -178,17 +177,17 @@ async function main(): Promise<void> {
   is("the existing recorded amounts are unchanged", await paidTo(), paidBefore);
   is("the file remains available once the book can be checked", (await confirm({ date: "2026-11-12", reference: "x", file: f5.file })).status, 200);
 
-  // Codex L on #3906 @7c02e69d1d (MEDIUM, money): another payout made at the kept file's exact millisecond overlaps the
-  // balance the file was read from, and strict ">" let the confirmation write the file's line on top of it.
-  part("A file overlapping a payout made at the very millisecond the file was kept is refused");
+  // Codex L on #3906 @7c02e69d1d (MEDIUM, money): another payout made at the exact millisecond the file's book was read
+  // overlaps that balance, and strict ">" let the confirmation write the file's line on top of it.
+  part("A file overlapping a payout made at the very millisecond its book was read is refused");
   // The payout written by hand above is dated a second ahead; it is moved to the past, its amount unchanged, so only the
   // payout at the same millisecond can make this file stale.
   await redis.pipeline([["HSET", payoutsKey, "abcdefabcdef", JSON.stringify({ id: "abcdefabcdef", aff: BEA, cents: 3_000, currency: "usd", date: "2026-11-12", reference: "cash", at: 1 })]]);
   await redis.pipeline([["HSET", sales, "cs_bea3", sale("cs_bea3", BEA, 10_000)]]);
   const f6 = await download();
   is("f6 pays Bea thirty dollars", [f6.status, f6.body.includes(",30.00,USD,")], [200, true]);
-  const keptAt = (JSON.parse(String((await redis.pipeline([["HGET", `nl:affpay:${statsId}`, f6.file]]))[0])) as { at: number }).at;
-  await redis.pipeline([["HSET", payoutsKey, "fafafafafafa", JSON.stringify({ id: "fafafafafafa", aff: BEA, cents: 3_000, currency: "usd", date: "2026-11-12", reference: "cash", at: keptAt })]]);
+  const readAt = (JSON.parse(String((await redis.pipeline([["HGET", `nl:affpay:${statsId}`, f6.file]]))[0])) as { readAt: number }).readAt;
+  await redis.pipeline([["HSET", payoutsKey, "fafafafafafa", JSON.stringify({ id: "fafafafafafa", aff: BEA, cents: 3_000, currency: "usd", date: "2026-11-12", reference: "cash", at: readAt })]]);
   const paidSame = await paidTo();
   const sameMs = await confirm({ date: "2026-11-12", reference: "x", file: f6.file });
   is("refused as out of date, nothing written", [sameMs.status, sameMs.data.error, await paidTo()], [409, "stale", paidSame]);
@@ -196,8 +195,10 @@ async function main(): Promise<void> {
   await redis.pipeline([["HDEL", payoutsKey, "fafafafafafa"]]);
   is("control: without that payout the same file is written down", (await confirm({ date: "2026-11-12", reference: "x", file: f6.file })).status, 200);
   const paidBeforeReadRace = (await paidTo())[BEA] ?? 0;
-  part("A payout between the book read and keeping its file still makes that file stale");
+  part("A payout between the book read and keeping its file: no file is handed out");
   await redis.pipeline([["HSET", sales, "cs_bea4", sale("cs_bea4", BEA, 10_000)]]);
+  const kept = async () => (await redis.pipeline([["HKEYS", `nl:affpay:${statsId}`]]))[0];
+  const keptBefore = await kept();
   const pipelineBeforeReadRace = redis.pipeline;
   const actualNow = Date.now;
   let clock = actualNow() + 100_000;
@@ -220,16 +221,11 @@ async function main(): Promise<void> {
     };
     const racedFile = await download();
     redis.pipeline = pipelineBeforeReadRace;
-    is("the fixture placed the concurrent payout after a readable book snapshot", [payoutLanded, racedFile.status, racedFile.body.includes(",30.00,USD,")], [true, 200, true]);
-    const [racedRaw] = await redis.pipeline([["HGET", `nl:affpay:${statsId}`, racedFile.file]]);
-    const readRace = await confirm({ date: "2026-11-12", reference: "file after stale read", file: racedFile.file });
-    is("a payout during the book read is not recorded a second time from its file",
-      [readRace.status, readRace.data.error, (await paidTo())[BEA]], [409, "stale", paidBeforeReadRace + 3_000]);
-    // Remove only this attempted file's deterministic lines after the race assertion, keeping the metadata cases independent.
-    const racedLines = (JSON.parse(String(racedRaw)) as { lines: { a: string }[] }).lines;
-    for (const line of racedLines) await redis.pipeline([["HDEL", payoutsKey, payoutIdForFileLine(racedFile.file, line.a)]]);
-    const legacy = JSON.parse(String(racedRaw)) as Record<string, unknown>;
-    delete legacy.readAt;
+    is("the payout landed after the book was read: refused, no address in the answer", [payoutLanded, racedFile.status, racedFile.body.includes("example.com")], [true, 409, false]);
+    is("and nothing is kept nor recorded a second time", [racedFile.file, await kept(), (await paidTo())[BEA]], ["", keptBefore, paidBeforeReadRace + 3_000]);
+    const now = await download();
+    is("control: asked again, the file pays only what is owed after it", now.status, 409);
+    const legacy: Record<string, unknown> = { at: Date.now(), currency: "usd", lines: [{ a: BEA, c: 3_000 }] };
     const legacyId = "edededededededededededed";
     await redis.pipeline([["HSET", `nl:affpay:${statsId}`, legacyId, JSON.stringify(legacy)]]);
     const paidBeforeLegacy = await paidTo();

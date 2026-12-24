@@ -91,7 +91,7 @@ async function main(): Promise<void> {
   const book = await readBook(store);
   is("every payment named after its product", book.lines.filter((l) => l.how === "recurring").every((l) => /^Supper Club \d+$/.test(l.title)), true);
   const away = await onTheirWay(store);
-  const want = (provider: "paypal" | "worksheet") => batchFile(provider, payableLines(book, away), store, new Date().toISOString().slice(0, 10)).body;
+  const want = (provider: "paypal" | "worksheet") => batchFile(provider, payableLines(book, away), store, "2026-11-12-ABCDEF").body;
 
   for (const provider of ["paypal", "worksheet"] as const) {
     part(`The payout file (${provider})`);

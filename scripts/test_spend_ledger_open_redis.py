@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import uuid
+import test_pay_file_redis
 from test_form_opportunity_redis import Redis
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -163,3 +164,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # A payout file's two scripts, on the same server: this file is one the CI already runs.
+    test_pay_file_redis.main()

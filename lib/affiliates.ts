@@ -2903,15 +2903,25 @@ export async function addPayoutOnce(store: Store, input: PayoutInput & { id: str
   throw new UnknownReplyError("a payout written down once");
 }
 
+/** Every payout written in the store's book, read exactly as readBook reads it: UnknownReplyError when it does not read whole. */
+export async function readPayoutsExact(statsId: string): Promise<Payout[]> {
+  return hashPairsExact(await redisPipeline([["HGETALL", payoutsKey(statsId)]]), "the payouts written down").map(([, raw]) => exactPayout(raw));
+}
+
 /**
- * Every payout written in the store's book, read exactly as readBook reads it (hashPairsExact, exactPayout):
- * UnknownReplyError when the reply is not a list of field and value pairs or when a row does not read as a payout,
- * so a file is never written down, nor dropped, against a book that could not be checked.
+ * The payouts that write down a file's lines (WRITE_PAY_FILE, lib/affiliate-payouts.ts), each under a new id, with the
+ * data room they take, taken here for all (DataRoomError when they do not fit). `give` gives back that of those not written.
  */
-export async function readPayoutsExact(store: Store): Promise<Payout[]> {
-  if (!store.statsId) throw new Error("a store's payouts need its statsId");
-  return hashPairsExact(await redisPipeline([["HGETALL", payoutsKey(store.statsId)]]), "the payouts written down")
-    .map(([, raw]) => exactPayout(raw));
+export async function filePayouts(store: Store, inputs: PayoutInput[]): Promise<{ keys: [people: string, payouts: string]; lines: { id: string; json: string }[]; give: (places: number[]) => Promise<void> }> {
+  const statsId = store.statsId as string;
+  const lines = inputs.map((input) => {
+    const payout = payoutOf(input, randomBytes(6).toString("hex"));
+    return { id: payout.id, json: JSON.stringify(payout) };
+  });
+  const room = (some: typeof lines) => [{ slot: PAYOUTS_SLOT, bytes: some.reduce((sum, line) => sum + dataBytes([line.id, line.json], 1), 0) }];
+  await needData(store, room(lines));
+  const give = async (places: number[]) => void (places.length && (await giveData(store, room(places.map((at) => lines[at])))));
+  return { keys: [peopleKey(statsId), payoutsKey(statsId)], lines, give };
 }
 
 /**

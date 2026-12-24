@@ -1,20 +1,19 @@
 /**
- * A payout the creator writes down ("Mark as paid", or a payout file confirmed) is said as written only on the exact
- * answer of a new field written (CX-123 rule 24). Synthetic only: the in-memory Redis double, the real
- * lib/affiliates.ts, lib/affiliate-payouts.ts and the real route app/api/store/affiliates/route.ts.
+ * A payout the creator writes down ("Mark as paid") is said as written only on the exact answer of a new field
+ * written (CX-123 rule 24); a payout file's own exact answer is in tests/affiliate-payout-file-one-step.test.ts.
+ * Synthetic only: the in-memory Redis double, the real lib/affiliates.ts and app/api/store/affiliates/route.ts.
  *
  * (MEDIUM, money) addPayout used to send its HSET and return the payout whatever Redis answered. A reply missing or
  * of another shape, with nothing written, was reported as "recorded": the book still owed the affiliate the same
  * amount, so the next payout file, or the PayPal payment on payday (readBook), paid it a second time. HSET answering
  * 0 means the field already existed and was overwritten, which loses the payout that was there: never "written".
- * Now each of these throws UnknownReplyError: the route answers 503 "unavailable", the batch says it failed, and the
+ * Now each of these throws UnknownReplyError: the route answers 503 "unavailable", and the
  * creator's retry reads the book again, so nothing is written down twice.
  */
 import { NextRequest } from "next/server";
 import { claimHandle, ensureStatsId, ensureStoreId, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { addPayout } from "@/lib/affiliates";
-import { recordBatch } from "@/lib/affiliate-payouts";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { POST as affiliatesRoute } from "@/app/api/store/affiliates/route";
 import { store as redis } from "./redis-stub";
@@ -84,28 +83,9 @@ async function main(): Promise<void> {
   payoutReply = undefined;
   is("(the book holds only the one written)", await payouts(), 1);
 
-  part("A payout file confirmed: an unknown write is never counted as written");
-  const book = {
-    rows: [{ affiliate: { id: A, email: "aff@example.com", paypal: "", status: "approved" }, payable: 2500, owed: 2500, held: 0, flags: [] }],
-    lines: [],
-    payouts: [],
-    refundsChecked: true,
-    invoicesChecked: true,
-    currency: store.currency,
-    elsewhere: 0,
-  } as unknown as Parameters<typeof recordBatch>[1];
-  payoutReply = { reply: null };
-  const batch = await recordBatch(store, book, { date: "2026-11-03", reference: "Batch" }).then(
-    (r) => `written ${r.written}`,
-    (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : `threw ${String(error)}`),
-  );
-  payoutReply = undefined;
-  is("the batch does not count a line whose write is not known", batch, "unknown");
-  is("(the book holds only the one written)", await payouts(), 1);
-
   part("A retry is a new payout under a new id, never HSET's 0 and never a 503");
-  // Each payout's id is drawn fresh (randomBytes) on every call, so a double click on "Mark as paid" or a payout
-  // file confirmed again never writes over an id already there: HSET answers 1, and 0 stays an overwrite.
+  // Each payout's id is drawn fresh (randomBytes) on every call, so a double click on "Mark as paid" never
+  // writes over an id already there: HSET answers 1, and 0 stays an overwrite.
   const press = async () => {
     const r = await affiliatesRoute(
       new NextRequest("https://marktmorgen.com/api/store/affiliates", {
@@ -122,10 +102,7 @@ async function main(): Promise<void> {
   const first = await addPayout(store, input);
   const second = await addPayout(store, input);
   is("the same payout written twice draws two ids", Boolean(first && second && first.id !== second.id && /^[0-9a-f]{12}$/.test(first.id)), true);
-  const again = async () => (await recordBatch(store, book, { date: "2026-11-05", reference: "Batch" })).written;
-  is("a payout file confirmed is written", await again(), 1);
-  is("and confirmed again, written under a new id, never thrown", await again(), 1);
-  is("(every one in the book)", await payouts(), 7);
+  is("(every one in the book)", await payouts(), 5);
   done();
 }
 

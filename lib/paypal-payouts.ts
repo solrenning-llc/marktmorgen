@@ -33,9 +33,9 @@ import { createHmac } from "node:crypto";
 import { types } from "node:util";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { canSeal, deriveKey, seal, unseal } from "@/lib/secret-box";
-import { type Affiliate, type Book, BOOK_STRIPE_PAGES, addPayoutOnce, bookSizes, payAddress, payoutIdForItem, payoutReference, payoutReferences, readBook, readPayoutsExact } from "@/lib/affiliates";
+import { type Affiliate, type Book, BOOK_STRIPE_PAGES, addPayoutOnce, bookSizes, filePayouts, payAddress, payoutIdForItem, payoutReference, payoutReferences, readBook, readPayoutsExact } from "@/lib/affiliates";
 import { type BookSizes, bookWork } from "@/lib/api-read-rules";
-import { type BatchLine, batchTotal, dropPayFiles, keepPayFile, owedLinesWhere, payoutIdForFileLine, payoutNote, readPayFile } from "@/lib/affiliate-payouts";
+import { type BatchLine, WRITE_PAY_FILE, batchTotal, keepPayFile, owedLinesWhere, payFileGuard, payoutNote, readPayFiles } from "@/lib/affiliate-payouts";
 import { plainAmount } from "@/lib/money";
 import { takeAllowance } from "@/lib/store-allowance";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
@@ -425,9 +425,8 @@ export async function onTheirWay(store: Store): Promise<Set<string>> {
  * Why what the book says is owed cannot be paid from it, or null when it can: "refunds" while refunds and disputes
  * were not all read from Stripe, "invoices" while the membership and plan payments were not, and "invoices_ceiling"
  * while those are past what the book can keep between readings (Book.invoicesPastCeiling), which reloading does not
- * change. The one test every way of paying a batch makes first: the file (GET payout-batch), its confirmation (POST),
- * the PayPal press and payday (review of #3378 by Claude 2, HIGH: a file handed out that its confirmation would refuse
- * could be paid twice).
+ * change. The one test every way of paying a batch makes first: the file (GET payout-batch), the PayPal press and payday.
+ * A file handed out is written down without it (confirmPayFile): exactly what it paid, whatever is read since.
  */
 export function unsettledBook(book: Pick<Book, "refundsChecked" | "invoicesChecked" | "invoicesPastCeiling" | "unlinkedInvoices">): "refunds" | "invoices" | "invoices_ceiling" | "invoices_unlinked" | null {
   if (!book.refundsChecked) return "refunds";
@@ -793,87 +792,73 @@ export async function payWithPayPal(store: Store): Promise<PayResult> {
 }
 
 export type FileConfirmed =
-  /** written: lines written now, cents their amount; held: lines already in the book (a retry after a lost answer). */
-  | { ok: true; written: number; cents: number; held: number }
-  /** "unrecorded": lines whose affiliate has no record any more could not go in the book; how many and how much, never whose. */
-  | { ok: false; reason: "unrecorded"; written: number; cents: number; held: number; unrecorded: number; unrecordedCents: number }
-  /**
-   * "file": no kept file under that id (never downloaded, already written down, run out or unreadable); "stale": one
-   * of its affiliates has a PayPal payment on its way or a payout written after the file was downloaded, so writing
-   * it would pay the same commission twice; "busy": the store's payouts are being written by another request.
-   */
+  /** gone, goneCents: the lines not written, whose affiliate has no record any more; others: the files let go with it. */
+  | { ok: true; written: number; cents: number; gone: number; goneCents: number; others: number }
+  /** Nothing written. "file": none kept under that id; "stale": somebody in it was paid since its book was read; "busy": the payouts are being written by another request. */
   | { ok: false; reason: "file" | "stale" | "busy" };
 
-/** Lines written between two renewals of the payout lock while a file is written down. */
-const LINES_PER_HOLD = 20;
-
 /**
- * keepPayFile under the store's payout lock, so two downloads at once never keep more than MAX_PAY_FILES. `readAt` is
- * taken before the book is read, not after taking this lock. LockBusyError when the lock stays taken.
+ * Whether an affiliate of `ids` was paid, or is being paid through PayPal, since the book read at `readAt` (the same
+ * millisecond included), and how many payouts there are. Asked under the payout lock.
  */
-export async function keepPayFileLocked(store: Store, lines: BatchLine[], readAt: number): Promise<string> {
-  if (!store.statsId || !isRedisConfigured()) throw new Error("Payout records are unavailable");
-  return withLock(`nl:pp:${store.statsId}:lock`, 120, 5_000, () => keepPayFile(store, lines, Date.now(), readAt));
+async function paidSince(store: Store, ids: Set<string>, readAt: number): Promise<{ paid: boolean; payouts: number }> {
+  const [away, payouts] = await Promise.all([onTheirWay(store), readPayoutsExact(store.statsId as string)]);
+  return { paid: [...ids].some((id) => away.has(id)) || payouts.some((payout) => ids.has(payout.aff) && payout.at >= readAt), payouts: payouts.length };
 }
 
 /**
- * Writes down a payout file the creator says they paid in their own provider (app/api/store/affiliates/payout-batch,
- * POST): exactly the lines it had when it was handed out (keepPayFile), never what the book says is owed now.
- *
- * Under the payout lock that payWithPayPal and settlePayPal hold. Each line is written once, under an id named by the
- * file and the affiliate, and the files go only after every line is in the book: a double click or a retry writes
- * nothing twice. A line whose affiliate has no record any more cannot be written: the others are, the files stay, and
- * the answer is "unrecorded" with how many lines and how much, so it never looks complete.
- *
- * "stale", with nothing written, when one of its affiliates has a PayPal payment on its way or a payout written at or
- * after the book read began, other than this file's own lines: every file is a snapshot of the whole balance, so it
- * overlaps whatever was paid since. For the same reason every kept file goes once one is written down. The lock is
- * renewed every LINES_PER_HOLD lines; lost, the writing stops as "busy" and a retry writes the rest once.
+ * keepPayFile under the store's payout lock, for a file made from the book read at `readAt`. LockBusyError when the
+ * lock stays taken or is lost, and when somebody in the file was paid since: such a file would pay them again.
  */
-export async function confirmPayFile(store: Store, file: string, input: { date: string; reference: string }): Promise<FileConfirmed> {
+export async function keepPayFileLocked(store: Store, lines: BatchLine[], readAt: number): Promise<{ id: string; at: number }> {
+  if (!store.statsId || !isRedisConfigured()) throw new Error("Payout records are unavailable");
+  return withLock(`nl:pp:${store.statsId}:lock`, 120, 5_000, async (held) => {
+    if ((await paidSince(store, new Set(lines.map((line) => line.affiliate.id)), readAt)).paid) throw new LockBusyError("paid since the book was read");
+    const kept = await keepPayFile(store, held, lines, readAt);
+    if (kept === null) throw new LockBusyError("the payout lock was lost before the file was kept");
+    return kept;
+  });
+}
+
+/**
+ * Writes down a payout file the creator says they paid: exactly the lines it was handed out with, never what is owed now.
+ *
+ * All in one step, or nothing: while the payout lock is still this request's, the file still kept, and the book has as
+ * many payouts as were just checked, so one written by hand meanwhile (which takes no lock) stops it. The file goes in
+ * the same step, and with it the others that pay any of the same people: each holds their whole balance, to pay again.
+ */
+export async function confirmPayFile(store: Store, id: string, input: { date: string; reference: string }): Promise<FileConfirmed> {
   if (!store.statsId || !isRedisConfigured()) throw new Error("Payout records are unavailable");
   const statsId = store.statsId;
-  try {
-    return await withLock(`nl:pp:${statsId}:lock`, 120, 5_000, async (held): Promise<FileConfirmed> => {
-      const kept = await readPayFile(statsId, file);
-      if (!kept) return { ok: false, reason: "file" };
-      const inFile = new Set(kept.lines.map((line) => line.a));
-      const away = await onTheirWay(store);
-      if ([...inFile].some((id) => away.has(id))) return { ok: false, reason: "stale" };
-      // From the start of the book's reading, the same millisecond included; only this file's own lines are exempt.
-      const since = (await readPayoutsExact(store)).some(
-        (payout) => inFile.has(payout.aff) && payout.at >= kept.readAt && payout.id !== payoutIdForFileLine(file, payout.aff),
-      );
-      if (since) return { ok: false, reason: "stale" };
-      const reference = payoutReference(input.reference);
-      let written = 0;
-      let cents = 0;
-      let already = 0;
-      let unrecorded = 0;
-      let unrecordedCents = 0;
-      for (const [index, line] of kept.lines.entries()) {
-        if (index > 0 && index % LINES_PER_HOLD === 0 && !(await holdLock(held))) return { ok: false, reason: "busy" };
-        const result = await addPayoutOnce(store, { id: payoutIdForFileLine(file, line.a), aff: line.a, cents: line.c, currency: kept.currency, date: input.date, reference });
-        if (result === "gone") {
-          unrecorded += 1;
-          unrecordedCents += line.c;
-        } else if (result === "held") {
-          // Already in the book under this file's own id (a retry): never counted as written now.
-          already += 1;
-        } else {
-          written += 1;
-          cents += line.c;
-        }
-      }
-      // Kept while a line the file paid is not in the book: dropping it would erase the only record of that payment.
-      if (unrecorded > 0) return { ok: false, reason: "unrecorded", written, cents, held: already, unrecorded, unrecordedCents };
-      await dropPayFiles(statsId);
-      return { ok: true, written, cents, held: already };
-    });
-  } catch (error) {
+  return withLock(`nl:pp:${statsId}:lock`, 120, 5_000, async (held): Promise<FileConfirmed> => {
+    const files = await readPayFiles(statsId);
+    const asked = files.find((one) => one.id === id);
+    if (!asked?.file) return { ok: false, reason: "file" };
+    const { currency, lines, readAt } = asked.file;
+    const inFile = new Set(lines.map((line) => line.a));
+    const since = await paidSince(store, inFile, readAt);
+    if (since.paid) return { ok: false, reason: "stale" };
+    const others = files.filter((one) => one !== asked && one.file?.lines.some((line) => inFile.has(line.a))).map((one) => one.id);
+    const { keys, args } = await payFileGuard(store, held);
+    const book = await filePayouts(store, lines.map((line) => ({ aff: line.a, cents: line.c, currency, ...input })));
+    const written = lines.flatMap((line, at) => [line.a, book.lines[at].id, book.lines[at].json]);
+    const command = ["EVAL", WRITE_PAY_FILE, 6, ...keys, ...book.keys, ...args, id, asked.raw, since.payouts, 1 + others.length, id, ...others, ...written];
+    const answer = repliesFor(await redisPipeline([command]), 1)?.[0];
+    if (answer === 2 || answer === 3) {
+      await book.give(lines.map((_, at) => at));
+      return { ok: false, reason: "busy" };
+    }
+    // Anything but {1, places} may have written it or not: the room stays counted, and a retry is told which.
+    const places = Array.isArray(answer) && answer[0] === 1 ? answer.slice(1).map((at) => Number(at) - 1) : null;
+    if (!places || places.some((at) => !lines[at])) throw new UnknownReplyError("a payout file written down");
+    await book.give(places);
+    const cents = lines.reduce((total, line) => total + line.c, 0);
+    const goneCents = places.reduce((total, at) => total + lines[at].c, 0);
+    return { ok: true, written: lines.length - places.length, cents: cents - goneCents, gone: places.length, goneCents, others: others.length };
+  }).catch((error): FileConfirmed => {
     if (error instanceof LockBusyError) return { ok: false, reason: "busy" };
     throw error;
-  }
+  });
 }
 
 /**

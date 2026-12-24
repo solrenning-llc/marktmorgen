@@ -5,8 +5,7 @@ import { AffiliateCommissionHistory, INVOICES_CEILING_TEXT, INVOICES_UNLINKED_TE
 import { AffiliateUnconfirmed, type WaitingLine } from "@/components/affiliate-unconfirmed";
 import type { AffiliateCommissionLine as LineView } from "@/lib/affiliate-commission-view";
 
-import { useState, useSyncExternalStore } from "react";
-import { browserZone } from "@/lib/local-clock";
+import { useState, useTransition } from "react";
 import { EmailInput } from "@/components/email-input";
 import { useRouter } from "next/navigation";
 import { Icon } from "@/components/icons";
@@ -50,7 +49,6 @@ import { MAX_NOTICE_DAYS, MIN_NOTICE_DAYS, noticeLines } from "@/lib/affiliate-n
 import { IDLE_WARN_DAYS, MAX_IDLE_DAYS, MIN_IDLE_DAYS } from "@/lib/affiliate-idle-rules";
 import { type HeldOne, heldLines, readHeld, undoWords } from "@/lib/affiliate-bulk-words";
 
-const noop = () => () => {};
 
 const MESSAGES: Record<string, string> = {
   ...STUDIO_MESSAGES,
@@ -88,7 +86,6 @@ const MESSAGES: Record<string, string> = {
   nothing: "Nobody is owed anything right now, so there was nothing to write down.",
   file: "This payout file can no longer be checked, so no new payout was recorded. If you already paid it, check each affiliate’s recorded payments and use their payout form to record only any missing amounts from that file. Do not pay it again or confirm a new file for that payment. If you have not paid it, download a new file.",
   busy: "Payments to your affiliates are being written down right now, so nothing was saved. Try again in a minute.",
-  unrecorded: "Not every line of that file could be written down, because an affiliate in it is no longer on your list. The file was kept. Compare it with each affiliate’s recorded payments, and do not pay it again.",
   stale: "That file is out of date, so no new payout was recorded: another payment overlaps the balance in the file. If you paid this file too, check each affiliate’s recorded payments and record only any missing amounts from that file by hand. Otherwise, download a new file.",
   refunds:
     "Stripe could not be asked about refunds just now, so what is owed is not settled. Try again in a moment rather than record a payout against a guess.",
@@ -188,57 +185,37 @@ async function postUndo(payload: Record<string, unknown>): Promise<{ ok: true; u
   }
 }
 
-/** A file written down only in part, and what to do. Counts and an amount only: the screen never names a person gone. */
-function unrecordedMessage(inBook: number, unrecorded: number, cents: number, currency: string): string {
+/** A payout file written down. gone: its lines whose affiliate is no longer on the list; others: files let go with it. */
+type FileWritten = { written: number; gone: number; goneCents: number; others: number };
+
+/** What the creator still has to know once a file is written down, in counts and an amount; "" when there is nothing. */
+export function writtenNote({ written, gone, goneCents, others }: FileWritten, currency: string): string {
   const lines = (n: number) => `${n} ${n === 1 ? "line" : "lines"}`;
-  return `${lines(unrecorded)} of that file (${money(cents, currency)}) could not be written down, because the affiliate is no longer on your list. ${inBook ? `The other ${lines(inBook)} ${inBook === 1 ? "is" : "are"} in your records. ` : ""}The file was kept. Compare it with each affiliate’s recorded payments, and do not pay it again.`;
+  const rest = written ? `The other ${lines(written)} ${written === 1 ? "is" : "are"} in your records. ` : "";
+  const missing = `${lines(gone)} of that file (${money(goneCents, currency)}) could not be written down, because the affiliate is no longer on your list. ${rest}Do not pay the file again.`;
+  const [which, it, was] = others === 1 ? ["Another downloaded file", "it", "was"] : [`${others} other downloaded files`, "them", "were"];
+  const replaced = `${which} paid some of the same people for the same commission and ${was} taken off the list. Do not pay ${it}: download a new file for what is still owed.`;
+  return [gone ? missing : "", others ? replaced : ""].filter(Boolean).join(" ");
 }
 
-/**
- * When a payout file was downloaded, as the creator's own clock says it, with the zone named (FZ): in UTC on the
- * server's first drawing (no zone known there), then redrawn in the browser's zone once the page is open. Pure.
- */
-export function downloadedWords(at: number, zone?: string): string {
-  const parts = { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" } as const;
-  if (zone && zone !== "UTC" && zone !== "Etc/UTC") {
-    try {
-      return new Date(at).toLocaleString("en-US", { ...parts, timeZone: zone, timeZoneName: "short" });
-    } catch {
-      // A zone the browser names but cannot use: UTC, said as UTC, as on the server.
-    }
-  }
-  return `${new Date(at).toLocaleString("en-US", { ...parts, timeZone: "UTC" })} UTC`;
-}
+const BATCH_UNKNOWN = "We could not confirm that this file was written down. Do not pay it again. Reload the page: if the file is no longer in the list, its payouts are in your records.";
 
 /**
- * Writing down a whole batch the creator has just paid in their own provider.
- * Separate from `post` because it answers with how many payouts it wrote, and
- * because it is the one call that touches several affiliates at once.
- * It takes the chosen file itself, so the part that could not be written down is
- * shown in the file's own currency, never the store's current one.
+ * Writing down a file the creator has just paid in their own provider. An answer that did not arrive never reads as
+ * nothing written: the creator would pay it again.
  */
-export async function postBatch(batch: { date: string; reference: string }, file: { id: string; currency: string }): Promise<{ written: number; held: number; left: number | null } | { error: string }> {
+export async function postBatch(batch: { date: string; reference: string }, file: { id: string }): Promise<FileWritten | { error: string }> {
   try {
     const response = await fetch("/api/store/affiliates/payout-batch", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ date: batch.date, reference: batch.reference, file: file.id }),
     });
-    const data = (await response.json().catch(() => ({}))) as {
-      ok?: boolean;
-      error?: string;
-      written?: number;
-      held?: number;
-      unrecorded?: number;
-      unrecordedCents?: number;
-      left?: number | null;
-    };
-    const count = (n: unknown) => (Number.isSafeInteger(n) && (n as number) >= 0 ? (n as number) : 0);
-    if (data.ok) return { written: count(data.written), held: count(data.held), left: typeof data.left === "number" ? data.left : null };
-    if (data.error === "unrecorded" && count(data.unrecorded) > 0) return { error: unrecordedMessage(count(data.written) + count(data.held), count(data.unrecorded), count(data.unrecordedCents), file.currency) };
-    return { error: MESSAGES[data.error ?? ""] ?? MESSAGES.server_error };
+    const data = (await response.json().catch(() => ({}))) as FileWritten & { ok?: boolean; error?: string };
+    if (data.ok) return data;
+    return { error: (data.error !== "server_error" && MESSAGES[data.error ?? ""]) || BATCH_UNKNOWN };
   } catch {
-    return { error: MESSAGES.server_error };
+    return { error: BATCH_UNKNOWN };
   }
 }
 
@@ -375,12 +352,13 @@ export function AffiliateStudio({
   const [batchDate, setBatchDate] = useState(today);
   const [batchReference, setBatchReference] = useState("");
   const [batchFileId, setBatchFileId] = useState("");
-  // Known only in the browser: the file times are drawn in UTC first, and in this zone once the page is open.
-  const zone = useSyncExternalStore<string | undefined>(noop, () => browserZone(), () => undefined);
-  // The file picked. A lone file needs no pick; of several none is taken by default, so a hurried click never writes
-  // down the newest instead of the one paid.
+  // A lone file needs no pick; of several, none is taken by default. One picked and then gone is never swapped for another.
   const files = payFiles ?? [];
-  const chosenFile = files.find((file) => file.id === batchFileId) ?? (files.length === 1 ? files[0] : null);
+  const chosenFile = batchFileId ? (files.find((file) => file.id === batchFileId) ?? null) : files.length === 1 ? files[0] : null;
+  // Until the files are read again, the list on screen may be the one from before the last download.
+  const [readingFiles, startReading] = useTransition();
+  const readFiles = () => startReading(() => router.refresh());
+  const [batchNote, setBatchNote] = useState("");
 
   async function act(where: string, payload: Record<string, unknown>, confirmation: string | ((state: string) => string)): Promise<boolean> {
     setBusy(where);
@@ -465,7 +443,7 @@ export function AffiliateStudio({
                 </p>
               ) : null}
               <div className="mt-4 flex flex-wrap gap-3">
-                <form action="/api/store/affiliates/payout-batch" method="get">
+                <form action="/api/store/affiliates/payout-batch" method="get" onSubmit={() => setBatchOpen(false)}>
                   <StoreField />
                   <input type="hidden" name="provider" value="paypal" />
                   <button type="submit" className="btn btn-secondary btn-sm">
@@ -473,7 +451,7 @@ export function AffiliateStudio({
                     PayPal Payouts file
                   </button>
                 </form>
-                <form action="/api/store/affiliates/payout-batch" method="get">
+                <form action="/api/store/affiliates/payout-batch" method="get" onSubmit={() => setBatchOpen(false)}>
                   <StoreField />
                   <input type="hidden" name="provider" value="worksheet" />
                   <button type="submit" className="btn btn-secondary btn-sm">
@@ -487,6 +465,15 @@ export function AffiliateStudio({
                 worksheet into that template — and fill in the name column yourself: Wise wants the name on your affiliate&rsquo;s
                 bank account, and we never asked them for it.
               </p>
+            </div>
+          ) : null}
+          {batchNote ? (
+            <p className="notice mt-4 text-sm" role="status">{batchNote}</p>
+          ) : null}
+          {owedNow.length || files.length || payFiles === null || batchOpen ? (
+            <div className="mt-5 rounded-2xl border border-line bg-paper p-4">
+              <h3 className="font-semibold text-ink">Write down a file you paid</h3>
+              <p className="mt-1 text-sm leading-relaxed text-ink-soft">Once you have paid a downloaded file in PayPal, Wise or your bank, write it down here so nobody is paid twice.</p>
               {batchOpen ? (
                 <form
                   className="mt-4 rounded-xl border-2 border-violet-brand/30 bg-white p-3"
@@ -496,20 +483,20 @@ export function AffiliateStudio({
                       setError({ where: "batch", text: "Pick the file you paid." });
                       return;
                     }
+                    setBatchFileId(chosenFile.id);
                     setBusy("batch");
                     setError(null);
                     const done = await postBatch({ date: batchDate, reference: batchReference }, chosenFile);
                     setBusy(null);
+                    readFiles();
                     if ("error" in done) {
                       setError({ where: "batch", text: done.error });
                       return;
                     }
                     setBatchOpen(false);
                     setBatchReference("");
-                    toast(
-                      `${done.written} ${done.written === 1 ? "payout" : "payouts"} written down.${done.held ? ` ${done.held} ${done.held === 1 ? "was" : "were"} already in your records.` : ""}${done.left ? ` ${money(done.left, currency)} is still owed and goes in the next file.` : ""}`,
-                    );
-                    router.refresh();
+                    toast(`${done.written} ${done.written === 1 ? "payout" : "payouts"} written down.`);
+                    setBatchNote(writtenNote(done, chosenFile.currency));
                   }}
                 >
                   <div className="grid gap-3 sm:grid-cols-[10rem_minmax(0,1fr)]">
@@ -541,24 +528,23 @@ export function AffiliateStudio({
                   {files.length > 0 ? (
                     <label className="mt-3 block" htmlFor="batch-f">
                       <span className="field-label">File you paid</span>
-                      <select id="batch-f" value={chosenFile?.id ?? ""} onChange={(e) => setBatchFileId(e.target.value)} className="field" required>
-                        {files.length > 1 ? (
-                          <option value="" disabled>
-                            Pick the file you paid
-                          </option>
+                      <select id="batch-f" value={chosenFile?.id ?? ""} onChange={(e) => setBatchFileId(e.target.value)} className="field" disabled={readingFiles} required>
+                        {files.length > 1 || !chosenFile ? (
+                          <option value="" disabled>Pick the file you paid</option>
                         ) : null}
                         {files.map((file) => (
                           <option key={file.id} value={file.id}>
-                            {`Downloaded ${downloadedWords(file.at, zone)}: ${file.people} ${file.people === 1 ? "affiliate" : "affiliates"}, ${money(file.cents, file.currency)}`}
+                            {`${file.name}: ${file.people} ${file.people === 1 ? "affiliate" : "affiliates"}, ${money(file.cents, file.currency)}`}
                           </option>
                         ))}
                       </select>
+                      <span className="mt-1 block text-xs text-ink-soft">Each one is how the name of the file you downloaded ends.</span>
                     </label>
                   ) : (
                     <p className="mt-3 text-sm text-ink-soft" role="status">
                       {payFiles === null
                         ? "Your downloaded payout files could not be read just now, so nothing can be written down. Reload the page in a minute."
-                        : "No payout file is waiting. Download the PayPal file or the worksheet first, pay it, then come back here."}
+                        : "No payout file is waiting to be written down. If you already paid one, do not pay it again: check each affiliate’s recorded payments. To pay what is owed now, download a new file."}
                     </p>
                   )}
                   <p className="mt-2 text-xs text-ink-soft">
@@ -566,8 +552,8 @@ export function AffiliateStudio({
                     still owed and goes in the next file. It records a payment you already made; no money moves from here.
                   </p>
                   <div className="mt-3 flex flex-wrap gap-2">
-                    <button type="submit" className="btn btn-primary btn-sm" disabled={busy !== null || files.length === 0} aria-busy={busy === "batch"}>
-                      Write the batch down
+                    <button type="submit" className="btn btn-primary btn-sm" disabled={busy !== null || readingFiles || files.length === 0} aria-busy={busy === "batch" || readingFiles}>
+                      {readingFiles ? "Reading your files…" : "Write the file down"}
                     </button>
                     <button type="button" className="btn btn-ghost btn-sm" onClick={() => setBatchOpen(false)}>
                       Cancel
@@ -582,12 +568,14 @@ export function AffiliateStudio({
                     setBatchDate(today);
                     setBatchReference("");
                     setBatchFileId("");
+                    setBatchNote("");
+                    setError(null);
                     setBatchOpen(true);
                     // A file downloaded since this page loaded is listed once the page reads them again.
-                    router.refresh();
+                    readFiles();
                   }}
                 >
-                  I have paid this batch
+                  I have paid a file
                 </button>
               )}
               {errorAt("batch")}

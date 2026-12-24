@@ -1,25 +1,24 @@
 /**
- * A payout file written down only in part never looks complete (Codex N1 on #3906 @fcfbff44c4, MEDIUM, money, and its
- * two LOWs; the shape of Codex L's fix candidate, L-20261120-2139).
+ * A payout file whose affiliate is no longer on the list, and what the studio says and offers for the files kept
+ * (#4479; Codex N1 on #3906 @fcfbff44c4, MEDIUM, money).
  *
- *   - A file pays Ana and Bea, and Bea's affiliate record is gone before "Write the batch down": Ana's line is written,
- *     the answer is a 409 "unrecorded" naming how many lines and how much could not be written (never who), and the
- *     file is kept, never dropped while a line it paid is not in the book. A retry writes nothing twice and refuses the
- *     same way.
- *   - A line already in the book (a retry after a lost answer) is counted apart, never as written now (LOW 2).
- *   - With more than one file waiting, the studio never confirms the newest one by default (LOW 1).
+ *   - A file pays Ana and Bea, and Bea's affiliate record is gone before it is written down: Ana's line is written, and
+ *     the answer counts Bea's apart, how many and how much, never who. The studio says so and keeps it on screen.
+ *   - An answer that did not arrive never reads as nothing written: the creator would pay the file again.
+ *   - Files kept can be written down when nobody is owed anything, and while the book is not settled.
+ *   - With more than one file waiting, none is picked for the creator, and while they are read again none can be sent.
  *
  * The real route, the real readBook and the real payout writer over the Redis stub; Stripe answered by a synthetic fetch.
  */
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { NextRequest } from "next/server";
-import { payoutIdForFileLine } from "@/lib/affiliate-payouts";
-import { NO_AFFILIATES } from "@/lib/affiliate-setting";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { NO_AFFILIATES, parseAffiliateSetting } from "@/lib/affiliate-setting";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { claimHandle, ensureStatsId, ensureStoreId, setAffiliateSetting, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { GET, POST } from "@/app/api/store/affiliates/payout-batch/route";
-import { downloadedWords, postBatch } from "@/components/affiliate-studio";
+import { AffiliateStudio, postBatch, writtenNote } from "@/components/affiliate-studio";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
@@ -88,71 +87,71 @@ async function main(): Promise<void> {
   ]);
   const kept = async (id: string) => (await redis.pipeline([["HEXISTS", `nl:affpay:${statsId}`, id]]))[0];
 
-  part("A line whose affiliate is gone: the file is not written down as complete");
+  part("A line whose affiliate is gone is counted apart, never as written");
   const file = await download();
   is("the file pays Ana and Bea $30 each", [file.status, file.body.split(",30.00,USD,").length - 1], [200, 2]);
   await redis.pipeline([["HDEL", `nl:aff:${statsId}:people`, BEA]]);
   const partial = await confirm({ date: "2026-11-20", reference: "PayPal batch 7", file: file.file });
-  is("refused as unrecorded, with what was and was not written",
-    [partial.status, partial.data.ok, partial.data.error, partial.data.written, partial.data.unrecorded, partial.data.unrecordedCents],
-    [409, false, "unrecorded", 1, 1, 3_000]);
-  is("the answer never names the affiliate that is gone", JSON.stringify(partial.data).includes(BEA) || JSON.stringify(partial.data).includes("bea@"), false);
-  is("Ana's line is in the book", await paidTo(), { [ANA]: 3_000 });
-  is("the file is kept", await kept(file.file), 1);
-
-  part("A retry writes nothing twice and refuses the same way");
+  is("written, with what could not be", [partial.status, partial.data], [200, { ok: true, written: 1, cents: 3_000, gone: 1, goneCents: 3_000, others: 0 }]);
+  is("Ana's line is in the book, Bea's is not", await paidTo(), { [ANA]: 3_000 });
+  is("the file is used up", await kept(file.file), 0);
   const retry = await confirm({ date: "2026-11-20", reference: "PayPal batch 7", file: file.file });
-  is("refused again, Ana's line already in the book",
-    [retry.status, retry.data.error, retry.data.written, retry.data.held, retry.data.unrecorded], [409, "unrecorded", 0, 1, 1]);
-  is("Ana is still paid once", await paidTo(), { [ANA]: 3_000 });
-  is("the file is still kept", await kept(file.file), 1);
+  is("a retry writes nothing", [retry.status, retry.data.error, await paidTo()], [409, "file", { [ANA]: 3_000 }]);
 
-  part("A line already in the book is counted apart, never as written now");
-  await redis.pipeline([["DEL", `nl:affpay:${statsId}`], ["HSET", sales, "cs_ana2", sale("cs_ana2", ANA, 10_000)]]);
-  const solo = await download();
-  is("the next file pays Ana $30", [solo.status, solo.body.includes(",30.00,USD,"), solo.body.split(",USD,").length - 1], [200, true, 1]);
-  // The same line written by a first confirmation whose answer was lost: its deterministic id, before the retry.
-  await redis.pipeline([["HSET", payoutsKey, payoutIdForFileLine(solo.file, ANA), JSON.stringify({
-    id: payoutIdForFileLine(solo.file, ANA), aff: ANA, cents: 3_000, currency: "usd", date: "2026-11-20", reference: "PayPal batch 8", at: Date.now(),
-  })]]);
-  const lost = await confirm({ date: "2026-11-20", reference: "PayPal batch 8", file: solo.file });
-  is("written down, nothing written now, one line already there", [lost.status, lost.data.ok, lost.data.written, lost.data.cents, lost.data.held], [200, true, 0, 0, 1]);
-  is("Ana is paid $60 in all, never $90", await paidTo(), { [ANA]: 6_000 });
+  part("What the studio says after a file is written down");
+  is("whole: nothing more to say", writtenNote({ written: 2, gone: 0, goneCents: 0, others: 0 }, "usd"), "");
+  const goneWords = writtenNote({ written: 1, gone: 1, goneCents: 3_000, others: 0 }, "usd");
+  is("a line not written: how much, in the file's own currency, and never to pay it again", [/1 line of that file \(\$30(\.00)?\)/.test(goneWords), goneWords.includes("The other 1 line is in your records."), goneWords.includes("Do not pay the file again.")], [true, true, true]);
+  is("in yen for a file in yen", /¥3,000/.test(writtenNote({ written: 0, gone: 1, goneCents: 3_000, others: 0 }, "jpy")), true);
+  is("other files let go: not to be paid", writtenNote({ written: 1, gone: 0, goneCents: 0, others: 2 }, "usd"), "2 other downloaded files paid some of the same people for the same commission and were taken off the list. Do not pay them: download a new file for what is still owed.");
 
-  part("The studio never confirms the newest file by default");
-  const studio = readFileSync(join(process.cwd(), "components/affiliate-studio.tsx"), "utf8");
-  is("no fallback to the newest of several files", /\?\? files\[0\] \?\? null/.test(studio), false);
-  is("one file is taken as it is; several need a choice", studio.includes("files.length === 1 ? files[0] : null"), true);
-  is("the choice is required, with no file picked at first", [studio.includes('<option value="" disabled>'), studio.split("\n").some((line) => line.includes('id="batch-f"') && /\brequired>/.test(line))], [true, true]);
-  is("the partial answer has its own message", /unrecorded: /.test(studio), true);
-
-  part("The part not written down is shown in the file's own currency (Codex X6 on #3906, MEDIUM)");
-  // A USD file confirmed after the store switched to JPY: $30.00, never ¥3,000.
+  part("An answer that did not arrive never reads as nothing written");
   const realFetch = globalThis.fetch;
   const sent: unknown[] = [];
-  globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
-    sent.push(JSON.parse(String(init?.body)));
-    return new Response(JSON.stringify({ error: "unrecorded", written: 1, held: 0, unrecorded: 1, unrecordedCents: 3_000 }), { status: 409 });
-  }) as typeof fetch;
+  const answers = async (reply: () => Response) => {
+    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      sent.push(JSON.parse(String(init?.body)));
+      return reply();
+    }) as typeof fetch;
+    const got = await postBatch({ date: "2026-11-20", reference: "PayPal batch 9" }, { id: "f-usd" });
+    return "error" in got ? got.error : got;
+  };
+  const json = (body: unknown, status: number) => () => new Response(JSON.stringify(body), { status });
   try {
-    const usd = await postBatch({ date: "2026-11-20", reference: "PayPal batch 9" }, { id: "f-usd", currency: "usd" });
-    const message = "error" in usd ? usd.error : "";
-    is("a USD file's part is said in dollars, not in the store's yen", [/\(\$30(\.00)?\)/.test(message), /¥/.test(message)], [true, false]);
+    is("written", await answers(json({ ok: true, written: 2, cents: 6_000, gone: 0, goneCents: 0, others: 1 }, 200)), { ok: true, written: 2, cents: 6_000, gone: 0, goneCents: 0, others: 1 });
     is("the request names the chosen file, with the date and reference typed", sent[0], { date: "2026-11-20", reference: "PayPal batch 9", file: "f-usd" });
-    const jpy = await postBatch({ date: "2026-11-20", reference: "PayPal batch 9" }, { id: "f-jpy", currency: "jpy" });
-    is("a JPY file's part is said in yen", "error" in jpy && /¥3,000/.test(jpy.error), true);
+    for (const [what, reply] of [
+      ["no connection", () => { throw new TypeError("offline"); }],
+      ["our error", json({ ok: false, error: "server_error" }, 500)],
+      ["a page that is not an answer", () => new Response("<html>", { status: 502 })],
+    ] as [string, () => Response][]) {
+      const words = String(await answers(reply));
+      is(`${what}: not confirmed, and not to be paid again`, [words.startsWith("We could not confirm that this file was written down. Do not pay it again."), /nothing was saved/.test(words)], [true, false]);
+    }
+    is("busy: nothing was saved", /nothing was saved/.test(String(await answers(json({ ok: false, error: "busy" }, 409)))), true);
+    is("a full store has its own words", /store is full/.test(String(await answers(json({ ok: false, error: "store_full" }, 409)))), true);
   } finally {
     globalThis.fetch = realFetch;
   }
-  is("the studio confirms with the chosen file itself, never with the store's currency", [studio.includes("postBatch({ date: batchDate, reference: batchReference }, chosenFile)"), /postBatch\([^)]*\),\s*currency\)/.test(studio)], [true, false]);
 
-  part("A file's download time is said in the creator's own zone, named (FZ; Claude 2 gallant's LEVE on #3906)");
-  const at = Date.UTC(2026, 10, 24, 0, 30); // 21h30 on 23 November in Fortaleza
-  is("in Fortaleza: the day and hour there, with the zone", downloadedWords(at, "America/Fortaleza"), "Nov 23, 2026, 9:30 PM GMT-3");
-  is("in New York: the day and hour there, with the zone", downloadedWords(at, "America/New_York"), "Nov 23, 2026, 7:30 PM EST");
-  is("no zone known (the server's first drawing): UTC, said as UTC", downloadedWords(at), "Nov 24, 2026, 12:30 AM UTC");
-  is("a zone that does not exist: UTC, never a wrong hour", downloadedWords(at, "Mars/Olympus"), "Nov 24, 2026, 12:30 AM UTC");
-  is("the picker draws each file with the browser's zone, read after mount", [studio.includes("Downloaded ${downloadedWords(file.at, zone)}"), studio.includes("useSyncExternalStore<string | undefined>(noop, () => browserZone(), () => undefined)"), /timeZone: "UTC" \}\)\} UTC: \$\{file\.people/.test(studio)], [true, true, false]);
+  part("Files kept can be written down whatever the book says now");
+  const row = {
+    affiliate: { id: ANA, email: "ana@example.com", code: "ana", status: "approved", appliedAt: 1, decidedAt: 2, note: "" },
+    clicks: 1, sales: 1, earned: 3000, paid: 0, owed: 3000, waiting: 0, payable: 3000, held: 0, flags: [], paidClicks: 0, link: "https://example.com/?via=ana",
+  };
+  const held = { id: "a1".repeat(12), name: "2026-11-20-A1A1A1", currency: "usd", people: 1, cents: 3_000 };
+  const studioWith = (props: Record<string, unknown>) =>
+    renderToStaticMarkup(createElement(AppRouterContext.Provider, { value: {} as never }, createElement(AffiliateStudio, {
+      handle: "rye", setting: parseAffiliateSetting({ enabled: true }), products: [], rows: [row] as never, lines: [], payouts: [],
+      refundsChecked: true, invoicesChecked: true, today: "2026-11-20", pendingPayoutsChecked: true, payFiles: [held], ...props,
+    } as never)));
+  const offers = (html: string) => [html.includes("PayPal Payouts file"), html.includes("I have paid a file")];
+  is("somebody owed: a file to download and one to write down", offers(studioWith({})), [true, true]);
+  is("nobody owed now, a file waiting: it can still be written down", offers(studioWith({ rows: [{ ...row, owed: 0, payable: 0 }] })), [false, true]);
+  is("Stripe not read whole, a file waiting: the same", offers(studioWith({ refundsChecked: false })), [false, true]);
+  is("the files could not be read: the place to write one down stays", offers(studioWith({ rows: [{ ...row, owed: 0, payable: 0 }], payFiles: null })), [false, true]);
+  is("nobody owed and no file: neither", offers(studioWith({ rows: [{ ...row, owed: 0, payable: 0 }], payFiles: [] })), [false, false]);
+
   done();
 }
 

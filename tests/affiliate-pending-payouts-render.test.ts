@@ -20,7 +20,7 @@ function render(checked: boolean) {
 test("unknown pending exposure hides new-batch controls without hiding recovery export", () => {
   const html=render(false);
   assert.match(html,/Pending payments could not be checked/);
-  assert.doesNotMatch(html,/Provider controls|Pay everyone at once|PayPal Payouts file|I have paid this batch/);
+  assert.doesNotMatch(html,/Provider controls|Pay everyone at once|PayPal Payouts file|I have paid a file/);
   assert.match(html,/Download everything/);
   assert.match(html,/affiliate@example.com/);
 });

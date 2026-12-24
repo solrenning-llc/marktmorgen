@@ -1,13 +1,13 @@
 /**
  * A store's own domain keeps its proof looked for (#4110). It was looked for once: a domain that ran out and was bought
  * by somebody else stayed the store's, and links with one-time tokens went on being made on it. Now the record is
- * looked for every day: the day it is gone no link is made on the domain and the creator is told; seven days after
- * that the domain serves nothing. Found again, it is as before. A DNS that could not say changes nothing.
+ * looked for every day: the day it is gone no link is made on the domain and the creator is told; once the day they
+ * were given is over, the domain serves nothing. Found again, it is as before. A DNS that could not say changes nothing.
  * Synthetic only: the DNS, Vercel and the email service are stand-ins; nothing real is asked.
  */
 import dns from "node:dns/promises";
 import { NextRequest } from "next/server";
-import { DOMAIN_GRACE_DAYS, DOMAIN_GRACE_UNTOLD_DAYS, watchDomain, watchDomains } from "@/lib/domain-watch";
+import { DOMAIN_GRACE_DAYS, DOMAIN_GRACE_UNTOLD_DAYS, DOMAIN_STOP_TOLD_DAYS, watchDomain, watchDomains } from "@/lib/domain-watch";
 import { domainKey, domainStatus, handleForDomain, proofRecord } from "@/lib/domains";
 import { proveDomain, unprove } from "@/lib/domain-proof";
 import { domainCheck } from "@/lib/checkup-rules";
@@ -26,7 +26,10 @@ process.env.VERCEL_API_TOKEN = "test-token";
 process.env.VERCEL_PROJECT_ID = "prj_test4110";
 process.env.NIMBUS_DATA_KEY ??= "tests-only-not-a-real-deployment-secret";
 const DAY = 86_400_000;
-const NOW = Date.now();
+// Early in a UTC day, so "the end of the last day" is hours after seven days to the minute.
+const NOW = Math.floor(Date.now() / DAY) * DAY + 9 * 3_600_000;
+/** The first moment after the last day a creator told at `at` was given. */
+const over = (at: number) => (Math.floor((at + DOMAIN_GRACE_DAYS * DAY) / DAY) + 1) * DAY;
 const LIVE = "2026-11-01T10:00:00.000Z";
 
 /** The DNS: the names whose record is there, and what it says of the others. */
@@ -66,6 +69,10 @@ const at = (host: string) => new NextRequest(`https://${host}/api/orders`, { met
 const proofs = (s: Store) => [s.domain?.liveAt, s.domain?.proofGoneAt, s.domain?.proofToldAt];
 const iso = (ms: number) => new Date(ms).toISOString();
 
+const id = (owner: string) => owner.replace(/\W/g, "").padEnd(14, "0");
+const onStudio = (owner: string, active: boolean) =>
+  setSubscription(owner, { customerId: `cus_${id(owner)}`, subscriptionId: `sub_${id(owner)}`, active, tier: "scale", period: paidPeriod() });
+
 /** A store with its domain proved, seen live, and its record in the DNS. */
 async function shop(handle: string): Promise<{ owner: string; name: string; host: string }> {
   const owner = `${handle}@example.com`;
@@ -73,6 +80,7 @@ async function shop(handle: string): Promise<{ owner: string; name: string; host
   await claimHandle(owner, handle, handle, "");
   await ensureStatsId(owner);
   await ensureStoreId(owner);
+  await onStudio(owner, true);
   await setDomain(owner, { name, addedAt: LIVE, liveAt: LIVE });
   redis.run(["SET", domainKey(name), handle]);
   const proof = proofRecord(await read(owner), name);
@@ -113,7 +121,7 @@ async function main(): Promise<void> {
   is("and the checkup names it, without saying the store does not open", domainCheck(name, status)?.found, `The TXT record that proves ${name} is yours is missing.`);
 
   part("The days in between: told once, still opening");
-  is("the next day and the last one", [await look(NOW + DAY), await look(NOW + DOMAIN_GRACE_DAYS * DAY - 1)], ["waiting", "waiting"]);
+  is("the next day, seven days on, and the last moment of the day the email named", [await look(NOW + DAY), await look(NOW + DOMAIN_GRACE_DAYS * DAY), await look(over(NOW) - 1)], ["waiting", "waiting", "waiting"]);
   is("nothing moved", [proofs(await read(owner)), held(name), mails.length], [["", iso(NOW), iso(NOW)], "harbor", 1]);
 
   part("The record comes back in time");
@@ -124,7 +132,7 @@ async function main(): Promise<void> {
   part("Was RED: it does not come back, so the domain serves nothing");
   records.delete(host);
   await look(NOW);
-  is("stopped", await look(NOW + DOMAIN_GRACE_DAYS * DAY), "stopped");
+  is("stopped once that day is over", await look(over(NOW)), "stopped");
   is("the key is a claim not proved, and it lapses", [held(name), Number(redis.run(["TTL", domainKey(name)])) > 0], ["?harbor", true]);
   is("the store says it is not live", proofs(await read(owner)), ["", undefined, undefined]);
   is("and the creator is told that too", [mails.length, mails[2]?.subject], [3, `Your store no longer opens at ${name}`]);
@@ -140,13 +148,50 @@ async function main(): Promise<void> {
   is("still not told on day 8: waiting", [await look(NOW + 8 * DAY), held(name)], ["waiting", "harbor"]);
   mail.setSesOutcome("ok");
   is("told on day 9: the days count from there", [await look(NOW + 9 * DAY), proofs(await read(owner))], ["waiting", ["", iso(NOW), iso(NOW + 9 * DAY)]]);
-  is("day 15 is inside them, day 16 is not", [await look(NOW + 15 * DAY), await look(NOW + 16 * DAY)], ["waiting", "stopped"]);
+  is("day 16 is the last of them, day 17 is not", [await look(NOW + 16 * DAY), await look(NOW + 17 * DAY)], ["waiting", "stopped"]);
   redis.run(["SET", domainKey(name), "harbor"]);
   await setDomain(owner, { name, addedAt: LIVE, liveAt: LIVE });
   mail.setSesOutcome("refused");
   await look(NOW);
   is("never told: let go after the longer time", [await look(NOW + (DOMAIN_GRACE_UNTOLD_DAYS - 1) * DAY), await look(NOW + DOMAIN_GRACE_UNTOLD_DAYS * DAY)], ["waiting", "stopped"]);
+
+  part("That it stopped is told until the email goes");
+  let sent = mails.length;
+  is("the next day, refused again: still owed", [await look(NOW + 31 * DAY), mails.length - sent, proofs(await read(owner))], ["none", 0, ["", iso(NOW), undefined]]);
   mail.setSesOutcome("ok");
+  redis.run(["DEL", domainKey(name)]);
+  is("the day after, the claim lapsed: told, and settled", [await look(NOW + 34 * DAY), mails.length - sent, mails.at(-1)?.subject, proofs(await read(owner))], ["none", 1, `Your store no longer opens at ${name}`, ["", undefined, undefined]]);
+  is("once", [await look(NOW + 35 * DAY), mails.length - sent], ["none", 1]);
+  const kept = redis.pipeline;
+  const again = async () => {
+    redis.run(["SET", domainKey(name), "harbor"]);
+    await setDomain(owner, { name, addedAt: LIVE, liveAt: "", proofGoneAt: iso(NOW), proofToldAt: iso(NOW) });
+    sent = mails.length;
+  };
+  await again();
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    const replies = await kept.call(redis, commands);
+    if (String(commands[0][1]).startsWith("-- marktmorgen:domain-unprove:v1")) throw new Error("the answer was lost (test)");
+    return replies;
+  }) as typeof redis.pipeline;
+  is("the stop's own answer lost: nothing said yet", [await look(over(NOW)).catch((error: Error) => error.message), held(name), mails.length - sent], ["the answer was lost (test)", "?harbor", 0]);
+  redis.pipeline = kept;
+  is("said the next day", [await look(over(NOW) + DAY), mails.length - sent, (await read(owner)).domain?.proofGoneAt], ["none", 1, undefined]);
+  await again();
+  redis.run(["SET", domainKey(name), "?harbor"]);
+  is("never past the last day it is tried", [await look(NOW + DOMAIN_STOP_TOLD_DAYS * DAY), mails.length - sent, (await read(owner)).domain?.proofGoneAt], ["none", 0, undefined]);
+
+  part("A plan with no domain of its own: the same look, and no email that would not be true");
+  await onStudio(owner, false);
+  await setDomain(owner, { name, addedAt: LIVE, liveAt: LIVE });
+  redis.run(["SET", domainKey(name), "harbor"]);
+  sent = mails.length;
+  is("gone: no link, no email, no days counted", [await look(NOW), proofs(await read(owner)), mails.length - sent], ["gone", ["", iso(NOW), undefined], 0]);
+  await onStudio(owner, true);
+  is("back on Studio while it is missing: told then, with days from then", [await look(NOW + 20 * DAY), (await read(owner)).domain?.proofToldAt, mails.length - sent], ["waiting", iso(NOW + 20 * DAY), 1]);
+  await onStudio(owner, false);
+  is("off it again: it stops, with nothing said", [await look(NOW + 40 * DAY), held(name), mails.length - sent, proofs(await read(owner))], ["stopped", "?harbor", 1, ["", undefined, undefined]]);
+  await onStudio(owner, true);
 
   part("What is not this store's to look at");
   is("a claim not proved", await look(NOW), "none");
@@ -169,6 +214,7 @@ async function main(): Promise<void> {
   const before = mails.length;
   is("waiting, the other's key as it is, no email", [await look(NOW + 8 * DAY), held(name), mails.length - before], ["waiting", "somebodyelse", 0]);
   redis.pipeline = plain;
+  is("the next day it is another's, and the creator is told", [await look(NOW + 9 * DAY), held(name), mails.length - before], ["none", "somebodyelse", 1]);
 
   part("What is found is written only on the same domain");
   await setDomain(owner, { name: "other.harbor.example", addedAt: LIVE, liveAt: LIVE });
@@ -202,6 +248,44 @@ async function main(): Promise<void> {
   const paged = await watchDomains(Date.now() + 60_000);
   redis.pipeline = real;
   is("stores on two pages are all looked at", [paged.found + paged.waiting, paged.complete], [3, true]);
+
+  part("Time that runs out inside a page: the next run goes on after the last store looked at");
+  redis.clear();
+  // More stores than are looked at together, on two pages; the clock runs out after each group.
+  const names = Array.from({ length: 30 }, (_, i) => `shop${String(i).padStart(2, "0")}`);
+  for (const one of [...names, "zulu"]) await shop(one);
+  const all = (redis.run(["SCAN", "0", "MATCH", "nl:store:owner:*", "COUNT", 400]) as [string, string[]])[1];
+  const zulu = all.find((key) => String(redis.run(["GET", key])).includes("zulu"))!;
+  const first = all.filter((key) => key !== zulu);
+  let second = [zulu];
+  const looked = new Map<string, number>();
+  const clock = Date.now;
+  let ahead = 0;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands[0][0] === "SCAN") return [commands[0][1] === "0" ? ["88", first] : ["0", second]];
+    const key = String(commands[0][1]);
+    if (commands[0][0] === "GET" && key.startsWith("nl:domain:")) {
+      looked.set(key, (looked.get(key) ?? 0) + 1);
+      ahead += 1_000;
+    }
+    return real.call(redis, commands);
+  }) as typeof redis.pipeline;
+  Date.now = () => clock() + ahead;
+  const daily: boolean[] = [];
+  for (let run = 0; run < 3; run += 1) daily.push((await watchDomains(Date.now() + 9_500)).complete);
+  is("three runs of one group each, every store of the page once", [daily, looked.size, [...looked.values()].every((times) => times === 1)], [[false, false, false], 30, true]);
+  is("then the next page's", [(await watchDomains(Date.now() + 9_500)).complete, looked.get(domainKey("shop.zulu.example"))], [true, 1]);
+  redis.run(["SET", "nl:domain-watch:cursor", "0|not-a-store-of-the-page"]);
+  await watchDomains(Date.now() + 9_500);
+  is("a last store no longer there: the page from its start", looked.size === 31 && [...looked.values()].filter((times) => times === 2).length, 10);
+  const lastOne = first.at(-1)!;
+  redis.run(["SET", "nl:domain-watch:cursor", `0|${(JSON.parse(String(redis.run(["GET", lastOne]))) as { statsId: string }).statsId}`]);
+  second = [zulu, lastOne];
+  const zuluBefore = looked.get(domainKey("shop.zulu.example"))!;
+  await watchDomains(Date.now() + 9_500);
+  is("a store seen again on the next page hides none before it", looked.get(domainKey("shop.zulu.example")), zuluBefore + 1);
+  Date.now = clock;
+  redis.pipeline = real;
 
   part("The creator's own press of Check again, through the real route");
   redis.clear();

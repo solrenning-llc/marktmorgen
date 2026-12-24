@@ -5,9 +5,10 @@ import { settleHeld } from "@/lib/takedown";
 import { watchDomains } from "@/lib/domain-watch";
 import { runStoreJob } from "@/lib/store-lock-wait";
 
-export const maxDuration = 120;
-/** When the domains' check stops, from the start of the run: a store in hand still ends inside maxDuration. */
-const DOMAINS_UNTIL_MS = 90_000;
+export const maxDuration = 300;
+/** The domains' check has this long of its own, however long the links took, up to this long after the run began: the stores in hand still end inside maxDuration. */
+const DOMAINS_MS = 90_000;
+const DOMAINS_UNTIL_MS = 240_000;
 
 /**
  * Run every day by Vercel: links held after a copyright notice (lib/takedown-hold.ts) go back once their
@@ -31,7 +32,7 @@ async function runJob(request: NextRequest) {
     console.error("settling held links failed", error);
     return null;
   });
-  const domains = await watchDomains(started + DOMAINS_UNTIL_MS).catch((error) => {
+  const domains = await watchDomains(Math.min(Date.now() + DOMAINS_MS, started + DOMAINS_UNTIL_MS)).catch((error) => {
     console.error("looking for the domains' proofs again failed", error);
     return null;
   });

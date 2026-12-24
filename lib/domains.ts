@@ -167,7 +167,8 @@ export async function domainHolder(name: string): Promise<string | null> {
 }
 
 /**
- * Whether the domain is proved to be the store's: always for one connected before proofs were asked for. Throws
+ * Whether the domain is proved to be the store's. One connected before proofs were asked for counts as proved until the
+ * daily look (lib/domain-watch.ts), which asks for the record of every domain and gives its creator the same days. Throws
  * UnknownReplyError when that cannot be read, never "not proved".
  */
 export async function domainProved(name: string): Promise<boolean> {

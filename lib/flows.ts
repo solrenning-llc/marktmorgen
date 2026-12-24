@@ -468,6 +468,18 @@ export class FlowsBusy extends FlowWriteUnconfirmed {
   }
 }
 
+/** Runs WRITE_FLOWS_IF: true when written, false when the list was no longer `expected`; an answer not known throws. */
+async function replaceFlows(listId: string, json: string, expected: string | null): Promise<boolean> {
+  let replies: unknown;
+  try {
+    replies = await redisPipeline([["EVAL", WRITE_FLOWS_IF, 1, flowsKey(listId), expected === null ? "0" : "1", expected === null ? "" : createHash("sha1").update(expected, "utf8").digest("hex"), json]]);
+  } catch {
+    throw new FlowWriteUnconfirmed();
+  }
+  if (!Array.isArray(replies) || replies.length !== 1 || (replies[0] !== 0 && replies[0] !== 1)) throw new FlowWriteUnconfirmed();
+  return replies[0] === 1;
+}
+
 /** The workflows changed between their read and this write: nothing was written. */
 class FlowsChanged extends Error {
   constructor() {
@@ -487,19 +499,11 @@ async function writeFlows(store: Store, listId: string, flows: Flow[], expected:
   // write and its room is never counted short (Claude 4 on #1927), and a save alone is counted once.
   const grows = Math.max(0, bytes - before);
   if (grows > 0) await needData(store, [{ slot: "wf:defs", bytes: grows }]);
-  let replies: unknown;
-  try {
-    replies = await redisPipeline([["EVAL", WRITE_FLOWS_IF, 1, flowsKey(listId), expected === null ? "0" : "1", expected === null ? "" : createHash("sha1").update(expected, "utf8").digest("hex"), json]]);
-  } catch {
-    throw new FlowWriteUnconfirmed();
-  }
-  if (!Array.isArray(replies) || replies.length !== 1) throw new FlowWriteUnconfirmed();
-  if (replies[0] === 0) {
+  if (!(await replaceFlows(listId, json, expected))) {
     // Nothing was written: only what this write took is given back; what the other change kept stays counted by it.
     if (grows > 0) await giveData(store, [{ slot: "wf:defs", bytes: grows }]);
     throw new FlowsChanged();
   }
-  if (replies[0] !== 1) throw new FlowWriteUnconfirmed();
   // Confirmed: it replaced exactly what was read, so what it freed is given back (never throws; left counted if not).
   if (before > bytes) await giveData(store, [{ slot: "wf:defs", bytes: before - bytes }]);
 }
@@ -814,8 +818,10 @@ export async function forgetWorkflowPerson(store: Store, rawEmail: string): Prom
   const flows = await readFlowListStrict(store.listId);
   const person = personOf(email);
   const commands: (string | number)[][] = [];
-  // Take the queued steps and leases away before deleting their records, including a legacy run with no stamp.
-  for (const flow of flows) commands.push(...queuedOf(store, flow, [email]), ...forgetPersonCommands(store.listId, flow.id, person), ["DEL", enrolledKey(flow.id, email)]);
+  // The claim first: a start under way queues its first step only while its claim stands (FLOW_QUEUED), so one that
+  // queued before this is taken out by the ZREM below, and one after it is refused. Then the queued steps and leases,
+  // before their records, including a legacy run with no stamp.
+  for (const flow of flows) commands.push(["DEL", enrolledKey(flow.id, email)], ...queuedOf(store, flow, [email]), ...forgetPersonCommands(store.listId, flow.id, person));
   await erase(commands);
   return { flows: flows.length };
 }
@@ -826,11 +832,28 @@ async function purgeFlow(store: Store, flow: Flow): Promise<void> {
   const people = await runPeople(flow.id);
   const commands: (string | number)[][] = [];
   for (const { person, email } of people) {
+    // The claim first, as in forgetWorkflowPerson.
+    commands.push(["DEL", `nl:mail:enr:${flow.id}:${person}`]);
     if (email) commands.push(...queuedOf(store, flow, [email]));
-    commands.push(...forgetPersonCommands(store.listId, flow.id, person), ["DEL", `nl:mail:enr:${flow.id}:${person}`]);
+    commands.push(...forgetPersonCommands(store.listId, flow.id, person));
   }
   commands.push(forgetIndexCommand(flow.id), ["DEL", statsKey(flow.id)]);
   await erase(commands);
+}
+
+/**
+ * Turns off every workflow of a store that is being deleted, and says which they were. A run opens only while its
+ * workflow is on (FLOW_RUN_OPEN), so a start already under way writes nobody back after their runs are taken away
+ * (#6031). The byte or so it adds takes no room: the store's own count goes with it.
+ */
+async function turnAllOff(listId: string): Promise<Flow[]> {
+  return changing(async () => {
+    const { flows, raw } = await readFlowListRaw(listId);
+    if (!flows.some((flow) => flow.active)) return flows;
+    const off = flows.map((flow) => ({ ...flow, active: false }));
+    if (!(await replaceFlows(listId, JSON.stringify(off), raw))) throw new FlowsChanged();
+    return off;
+  });
 }
 
 /**
@@ -840,7 +863,7 @@ async function purgeFlow(store: Store, flow: Flow): Promise<void> {
  */
 export async function forgetStoreWorkflows(store: Store): Promise<void> {
   if (!store.listId || !isRedisConfigured()) return;
-  const flows = await readFlowListStrict(store.listId);
+  const flows = await turnAllOff(store.listId);
   // Their runs first, while the workflows are still listed, so a run that fails is found again on the next try.
   for (const flow of flows) await purgeFlow(store, flow);
   // Then the workflows (Codex G and Revisor 2 on #1927): a save already under way finds its workflow gone and keeps no

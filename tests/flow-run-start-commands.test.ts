@@ -51,10 +51,10 @@ async function main(): Promise<void> {
   const last = billed.findIndex(({ batch }) => batch.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:flow-queued:v1\n")));
   is("the run's record and its first step's queueing were both seen, in that order", first >= 0 && last > first, true);
   const start = billed.slice(first, last + 1).reduce((sum, { commands }) => sum + commands, 0);
-  // openRuns: the EVAL of FLOW_RUN_OPEN, then GET of the claim, HGET of the deletion's mark, DEL, HSET, EXPIRE of the
-  // run, RPUSH and EXPIRE of its log and ZADD of the index inside it, then ZREMRANGEBYSCORE and EXPIRE of the index
-  // (11); FLOW_QUEUED: the EVAL, then GET, SET, ZADD and HINCRBY inside it (5).
-  is("measured: 16 commands", start, 16);
+  // openRuns: the EVAL of FLOW_RUN_OPEN, then GET of the claim, HGET of the deletion's mark, GET of the store's
+  // workflows, DEL, HSET, EXPIRE of the run, RPUSH and EXPIRE of its log and ZADD of the index inside it, then
+  // ZREMRANGEBYSCORE and EXPIRE of the index (12); FLOW_QUEUED: the EVAL, then GET, SET, ZADD and HINCRBY inside it (5).
+  is("measured: 17 commands", start, 17);
   is(`within RUN_START_COMMANDS (${RUN_START_COMMANDS})`, start <= RUN_START_COMMANDS, true);
   done();
 }

@@ -1093,8 +1093,8 @@ export class MemoryRedis {
           return this.run(["INCR", counter]);
         }
         // lib/flow-runs.ts FLOW_RUN_OPEN: a run opened only while its start is still claimed and its person not deleted.
-        if (key.startsWith("-- marktmorgen:flow-run-open:v1\n") && args[0] === "5" && args.length === 15) {
-          const [, run, log, index, claimKey, erased, claim, print, stamp, within, email, gen, started, keep, person] = args;
+        if (key.startsWith("-- marktmorgen:flow-run-open:v1\n") && args[0] === "6" && args.length === 17) {
+          const [, run, log, index, claimKey, erased, listed, claim, print, stamp, within, email, gen, started, keep, person, flowId] = args;
           // Each call billed right before it runs: the TIME only when the mark is a second.
           const call = (command: (string | number)[]) => {
             this.scriptCalls += 1;
@@ -1112,6 +1112,15 @@ export class MemoryRedis {
               call(["DEL", claimKey]);
               return 0;
             }
+          }
+          let on = false;
+          try {
+            const flows: unknown = JSON.parse(String(call(["GET", listed]) ?? "[]"));
+            on = Array.isArray(flows) && flows.some((flow: { id?: unknown; active?: unknown } | null) => flow?.id === flowId && flow.active === true);
+          } catch {}
+          if (!on) {
+            call(["DEL", claimKey]);
+            return 0;
           }
           call(["DEL", run, log]);
           call(["HSET", run, "email", email, "status", "running", "step", "0", "note", "", "startedAt", stamp, "updatedAt", stamp, "gen", gen]);

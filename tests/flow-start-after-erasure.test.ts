@@ -6,7 +6,7 @@
  */
 import { forgetContactPerson, upsertContact } from "@/lib/contacts";
 import { listRuns, openRuns, personOf, readRun, runsToday } from "@/lib/flow-runs";
-import { enroll, forgetWorkflowPerson, saveFlow, setFlowActive } from "@/lib/flows";
+import { enroll, forgetStoreWorkflows, forgetWorkflowPerson, removeFlow, saveFlow, setFlowActive } from "@/lib/flows";
 import { claimHandle, ensureListId, ensureStatsId, setMailSettings, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { suppressCommand } from "@/lib/suppression";
 import { ERASURE_SECONDS } from "@/lib/waitlist";
@@ -100,6 +100,52 @@ async function main(): Promise<void> {
     is("the day's count", (await started()) - today, what === "the queue" ? 1 : 0);
   }
 
+  part("The first step is queued between two of the deletion's own commands");
+  {
+    // The deletion's commands go in one request, and Redis may run another request's between any two of them.
+    const between = async (email: string, after: number): Promise<number> => {
+      let sent = 0, open = false;
+      redis.pipeline = (async (commands: Command[]) => {
+        if (open || !commands.some(WRITES.find(([what]) => what === "the queue")![1])) return original.call(redis, commands);
+        open = true;
+        let queue: unknown[] | null = null;
+        redis.pipeline = (async (own: Command[]) => {
+          const replies: unknown[] = [];
+          for (const one of own) {
+            if (one[0] === "DEL" || one[0] === "ZREM") {
+              if (sent === after) queue = await original.call(redis, commands);
+              sent += 1;
+            }
+            replies.push(...(await original.call(redis, [one])));
+          }
+          return replies;
+        }) as typeof redis.pipeline;
+        await original.call(redis, [suppressCommand(list, email)]);
+        await forgetWorkflowPerson(store, email);
+        redis.pipeline = original;
+        await forgetContactPerson(list, email);
+        return queue ?? original.call(redis, commands);
+      }) as typeof redis.pipeline;
+      try {
+        await enroll(store, email, { joined: true });
+      } finally {
+        redis.pipeline = original;
+      }
+      return sent;
+    };
+    await join("count@example.com");
+    const steps = await between("count@example.com", -1);
+    is("(control) the deletion has several commands", steps > 4, true);
+    const left: string[][] = [];
+    for (let after = 0; after < steps; after += 1) {
+      const email = `between-${after}@example.com`;
+      await join(email);
+      await between(email, after);
+      left.push(traces(email));
+    }
+    is("nothing of theirs is left, wherever it lands", left.flat(), []);
+  }
+
   part("The creator takes them out of the workflows only, with no deletion's mark");
   {
     const email = "taken-out@example.com";
@@ -146,6 +192,68 @@ async function main(): Promise<void> {
       is(`${JSON.stringify(reply)} throws`, outcome instanceof Error, true);
     }
     is("nobody else was touched", (await listRuns(flowId, 50)).length, 2);
+  }
+
+  // Issue #6031: the start is on no list between its claim and its run, so a deletion that looks for runs misses it.
+  for (const [who, take] of [["workflow is removed", (id: string) => removeFlow(store, id)], ["store's workflows are deleted", () => forgetStoreWorkflows(store)]] as const) {
+    for (const [what, at] of WRITES) {
+      part(`The ${who} right before ${what}`);
+      const again = await saveFlow(store, { name: "Once more", trigger: "joined", steps: [{ delayHours: 0, subject: "Welcome", body: "Hello." }] });
+      const id = again.ok ? again.flows.find((flow) => flow.name === "Once more")!.id : "";
+      for (const flow of again.ok ? again.flows : []) await setFlowActive(store, flow.id, flow.id === id);
+      const email = `${who.slice(0, 5).trim()}-${what.replace("the ", "")}@example.com`;
+      await join(email);
+      const landed = await crossing(at, async () => { await take(id); }, () => enroll(store, email, { joined: true }));
+      const kept = traces(email).filter((key) => /^nl:(wf:|mail:(enr:|flow))/.test(key));
+      is("it landed, and nothing of the person stays in any workflow", [landed, kept], [true, []]);
+    }
+    // And the other way around: the start, held right before its run, goes on between each two commands of the deletion.
+    part(`A start goes on in the middle, when the ${who}`);
+    const left: [number, string[]][] = [];
+    let steps = 0;
+    for (let nth = 0; nth <= steps; nth += 1) {
+      const again = await saveFlow(store, { name: "Once more", trigger: "joined", steps: [{ delayHours: 0, subject: "Welcome", body: "Hello." }] });
+      const id = again.ok ? again.flows.find((flow) => flow.name === "Once more")!.id : "";
+      for (const flow of again.ok ? again.flows : []) await setFlowActive(store, flow.id, flow.id === id);
+      const email = `${who.slice(0, 5).trim()}-middle-${nth}@example.com`;
+      await join(email);
+      let go = () => {};
+      const gate = new Promise<void>((resolve) => { go = resolve; });
+      let reached = () => {};
+      const held = new Promise<void>((resolve) => { reached = resolve; });
+      let going = false;
+      let seen = 0;
+      let start: Promise<unknown> = Promise.resolve();
+      redis.pipeline = (async (commands: Command[]) => {
+        if (commands.some(WRITES[0][1])) {
+          reached();
+          await gate;
+        } else if (going && seen++ === nth) {
+          going = false;
+          go();
+          await start;
+        }
+        return original.call(redis, commands);
+      }) as typeof redis.pipeline;
+      try {
+        start = enroll(store, email, { joined: true });
+        await held;
+        going = true;
+        await take(id);
+      } finally {
+        redis.pipeline = original;
+      }
+      // Still to go: this deletion had no more commands than `nth`, so the ones before were all of them.
+      if (going) {
+        go();
+        await start;
+        break;
+      }
+      steps = nth + 1;
+      const kept = traces(email).filter((key) => /^nl:(wf:|mail:(enr:|flow))/.test(key));
+      if (kept.length) left.push([nth, kept]);
+    }
+    is("nothing of the person stays, wherever it goes on", [steps > 3, left], [true, []]);
   }
 }
 

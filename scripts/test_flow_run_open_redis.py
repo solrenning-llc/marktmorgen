@@ -21,8 +21,9 @@ class FlowRunOpen(unittest.TestCase):
     def setUp(self):
         self.redis = Redis()
         prefix = "marktmorgen:integration:flow-run-open:" + uuid.uuid4().hex + ":"
-        self.run_key, self.log, self.index, self.claim, self.marks = self.keys = [
-            prefix + name for name in ("run", "log", "index", "claim", "marks")]
+        self.run_key, self.log, self.index, self.claim, self.marks, self.flows = self.keys = [
+            prefix + name for name in ("run", "log", "index", "claim", "marks", "flows")]
+        self.redis.command("SET", self.flows, '[{"id":"other","active":false,"steps":[]},{"id":"flow1","active":true,"steps":[{"id":"s"}]}]')
         self.redis.command("SET", self.claim, "pending")
         self.redis.command("HSET", self.run_key, "open", "an older run")
         self.redis.command("RPUSH", self.log, "older")
@@ -34,7 +35,7 @@ class FlowRunOpen(unittest.TestCase):
             self.redis.close()
 
     def open(self):
-        return self.redis.command("EVAL", self.SCRIPT, len(self.keys), *self.keys, "pending", "print", 1700000000, 900, "a@example.com", "gen1", "started", 1000, "person")
+        return self.redis.command("EVAL", self.SCRIPT, len(self.keys), *self.keys, "pending", "print", 1700000000, 900, "a@example.com", "gen1", "started", 1000, "person", "flow1")
 
     def state(self):
         return [self.redis.command("HGET", self.run_key, "email"), self.redis.command("LRANGE", self.log, 0, -1),
@@ -62,6 +63,13 @@ class FlowRunOpen(unittest.TestCase):
             self.redis.command("SET", self.claim, "pending")
             self.mark(ago)
             self.assertEqual([self.open(), self.state()], [0, [None, ["older"], None, None]], ago)
+
+    def test_a_workflow_that_is_not_on_in_the_list_opens_nothing(self):
+        for held in (None, "", "{", "null", "7", "[]", "[7,null]", "{}", '[{"id":"flow1","active":false}]', '[{"id":"flow1"}]',
+                     '[{"id":"flow1","active":"true"}]', '[{"id":"flow2","active":true}]'):
+            self.redis.command("SET", self.claim, "pending")
+            self.redis.command(*(("DEL", self.flows) if held is None else ("SET", self.flows, held)))
+            self.assertEqual([self.open(), self.state()], [0, [None, ["older"], None, None]], held)
 
     def test_a_deletion_long_over_does_not_refuse(self):
         self.mark(960)

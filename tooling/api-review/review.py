@@ -5643,17 +5643,19 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
 
 # The command one step of a test's run is started with (RA (e)): in network, mount and IPC namespaces of its own
 # (unshare), where launch, run as root, leaves the run nothing to write but its folder and an empty /dev/shm, and nothing
-# in /run, brings the loopback interface up, sets the size limit of each file (TEST_FILE_BYTES), drops to the run's
-# unprivileged user, with no groups and with no_new_privs (so no setuid program gives privileges back), and starts the
-# step under timeout, with only TEST_PATH, HOME and TMPDIR (the run's folder, so a test's own files are never in the
-# tree it reads) and LANG.
+# to find outside SYSTEM_FOLDERS but that folder and what it is given to read, brings the loopback interface up, sets the
+# size limit of each file (TEST_FILE_BYTES), drops to the run's unprivileged user, with no groups and with no_new_privs
+# (so no setuid program gives privileges back), and starts the step under timeout, with only TEST_PATH, HOME and TMPDIR
+# (the run's folder, so a test's own files are never in the tree it reads) and LANG.
 TEST_PATH = "/usr/local/bin:/usr/bin:/bin"   # the fixed PATH of a test's run
 TEST_KILL_SECONDS = 10                       # timeout's wait between SIGTERM and SIGKILL
 UNSHARE = (found := shutil.which("unshare", path=TEST_PATH)) and os.path.abspath(found)
 SIOCGIFFLAGS, SIOCSIFFLAGS, IFF_UP, PR_SET_NO_NEW_PRIVS = 0x8913, 0x8914, 0x1, 38
-MS_RDONLY, MS_NOSUID, MS_NODEV, MS_NOEXEC, MS_BIND = 1, 2, 4, 8, 4096         # mount(2)
+MS_NOSUID, MS_NODEV, MS_BIND = 2, 4, 4096                                     # mount(2)
 SYS_MOUNT_SETATTR, AT_FDCWD, AT_RECURSIVE, MOUNT_ATTR_RDONLY = 442, -100, 0x8000, 1   # mount_setattr(2), Linux 5.12
 SHM_BYTES = 1 << 30                          # the run's own /dev/shm, held in its memory limit
+# What of / a run still finds: the system's programs and what they read. Every other folder there is an empty one.
+SYSTEM_FOLDERS = ("bin", "sbin", "lib", "lib32", "lib64", "libx32", "usr", "etc", "opt", "nix", "dev", "proc", "sys")
 
 
 class LaunchOps:
@@ -5664,20 +5666,36 @@ class LaunchOps:
         args = [ctypes.c_long(a) if isinstance(a, int) else a for a in args]
         if getattr(self.libc, name)(*args) == -1:
             e = ctypes.get_errno(); raise OSError(e, f"{name}: {os.strerror(e)}")
-    def read_only_but(self, folder):
-        """Makes every mount of the run's mount namespace read-only, then folder, a mount of its own, writable again, and
-        /dev/shm an empty one: /tmp and the other folders every user can write are not the run's, so it leaves nothing
-        in them, takes nothing another run left, and its disk is what folder_bytes counts. /run is an empty one nobody
-        can write: the sockets of the system's services are files there, which a network namespace does not hide, and
-        one that every user may call (the resolver of names) would reach the network for the run."""
+    def read_only_but(self, folder, reads):
+        """Makes every mount of the run's mount namespace read-only but folder, a mount of its own, and /dev/shm, an empty
+        one: /tmp and the other folders every user can write are not the run's, so it leaves nothing in them, takes
+        nothing another run left, and its disk is what folder_bytes counts. Of / it finds only SYSTEM_FOLDERS, folder and
+        reads (folders too): every other folder there, as /run, /tmp, /var and /home, is an empty one nobody can write. A
+        socket of the system's services is a file, which a network namespace does not hide, and one on a read-only
+        mount still answers: one that every user may call would reach the network, or change data, for the run."""
+        def mount(source, target, kind=None, flags=MS_BIND, data=None):
+            self.call("mount", os.fsencode(source), os.fsencode(target), kind, flags, data)
         def read_only(path, recursive, on):
             attr = struct.pack("QQQQ", MOUNT_ATTR_RDONLY if on else 0, 0 if on else MOUNT_ATTR_RDONLY, 0, 0)
             self.call("syscall", SYS_MOUNT_SETATTR, AT_FDCWD, os.fsencode(path), AT_RECURSIVE if recursive else 0,
                       attr, len(attr))
-        self.call("mount", os.fsencode(folder), os.fsencode(folder), None, MS_BIND, None)
+        # Each held open first, so it is still there to be mounted once the folder it is in is covered.
+        umask = os.umask(0o022)   # the folders made on the way to these are for the run's user to go through
+        kept = [(path, os.open(path, os.O_PATH | os.O_DIRECTORY)) for path in (folder, *reads)]
+        covered = {e.path for e in os.scandir("/") if e.is_dir(follow_symlinks=False) and e.name not in SYSTEM_FOLDERS}
+        for path in sorted(covered): mount("tmpfs", path, b"tmpfs", MS_NOSUID | MS_NODEV, b"mode=755")
+        for path, fd in kept:
+            if "/" + path.split("/")[1] in covered: os.makedirs(path, exist_ok=True)
+            mount(f"/proc/self/fd/{fd}", path); os.close(fd)
+        os.umask(umask)
         read_only("/", True, True); read_only(folder, False, False)
-        self.call("mount", b"tmpfs", b"/dev/shm", b"tmpfs", MS_NOSUID | MS_NODEV, b"mode=1777,size=%d" % SHM_BYTES)
-        self.call("mount", b"tmpfs", b"/run", b"tmpfs", MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC, b"mode=755")
+        mount("tmpfs", "/dev/shm", b"tmpfs", MS_NOSUID | MS_NODEV, b"mode=1777,size=%d" % SHM_BYTES)
+    def sockets(self):
+        """The paths of the sockets that the run still finds, of those bound by their full path in the network namespace of
+        the program that started it, the system's: its own has none yet."""
+        with open(f"/proc/{os.getppid()}/net/unix", encoding="utf-8", errors="surrogateescape") as f:
+            named = [line.rstrip("\n").split(None, 7)[7:] for line in f]   # seven fields, then the path, when it has one
+        return sorted({path for of in named for path in of if path.startswith("/") and os.path.lexists(path)})
     def loopback_up(self):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             flags = struct.unpack("16sh", fcntl.ioctl(s, SIOCGIFFLAGS, struct.pack("16sh", b"lo", 0)))[1]
@@ -5688,23 +5706,46 @@ class LaunchOps:
     def ids(self): return os.getuid(), os.geteuid(), os.getgid(), os.getegid(), os.getgroups()
     def regain(self): os.setuid(0)
     def enter(self, folder): os.chdir(folder)
-    def execute(self, command, env): os.execvpe(command[0], command, env)
+    def execute(self, command, env):
+        # This interpreter ignores these two, which a command started by it would too: a writer in a pipeline would not end
+        # with its reader, nor a program at the size limit of its file.
+        for one in (signal.SIGPIPE, signal.SIGXFSZ): signal.signal(one, signal.SIG_DFL)
+        os.execvpe(command[0], command, env)
+
+
+def refused(uid, gid, copy, seconds, reads, step):
+    """Why no step can be run with these, as isolated and launch take them, or None."""
+    def full(path, folders): return (isinstance(path, str) and re.fullmatch(r"(/[^/]+){%d,}" % folders, path)
+                                     and not {".", ".."} & set(path.split("/")))
+    if not all(type(n) is int and n > 0 for n in (uid, gid, seconds)):
+        return f"its user, its group and its seconds are not three whole numbers above zero: {uid!r}, {gid!r}, {seconds!r}"
+    if not full(copy, 2): return f"the copy is not a full path to a folder in the run's own: {copy!r}"
+    own = os.path.dirname(copy) + "/"
+    for path in reads:
+        if not full(path, 1): return f"what it reads is not a full path: {path!r}"
+        if own.startswith(path + "/") or path.startswith(own): return f"what it reads holds the run's folder, or is in it: {path!r}"
+    if not step: return "it has no command"
 
 
 def launch(argv, ops=None):
     """Run as root inside the run's own namespaces, by the command isolated() gives: argv is the user's uid, its gid, the
-    copy (the working directory), the run's seconds, then the step's command. The run's folder is the copy's parent, HOME
-    and TMPDIR of the step. Leaves nothing the run can write but that folder and an empty /dev/shm, and nothing in /run,
-    brings the loopback interface up (the only one there: no site, proxy or API is reachable), sets the size limit of
-    each file the run writes, sets no_new_privs, drops to uid and gid with no other group, checks that every id is now theirs and that
-    root cannot be taken back, enters the copy as that user, and only then starts the step, under timeout (seconds, then
-    SIGKILL after TEST_KILL_SECONDS), with an environment of TEST_PATH, HOME, TMPDIR and LANG=C.UTF-8 only. Any failure
-    ends it before the step starts."""
+    copy (the working directory), the run's seconds, how many folders it is given to read, those folders, then the
+    step's command. The run's folder is the copy's parent, HOME and TMPDIR of the step. Leaves nothing the run can write
+    but that folder and an empty /dev/shm, and of / nothing to find but SYSTEM_FOLDERS, that folder and what it is given
+    to read, with no socket of the system's in any of it; brings the loopback interface up (the only one there: no site,
+    proxy or API is reachable), sets the size limit of each file the run writes, sets no_new_privs, drops to uid and gid
+    with no other group, checks that every id is now theirs and that root cannot be taken back, enters the copy as that
+    user, and only then starts the step, under timeout (seconds, then SIGKILL after TEST_KILL_SECONDS), with an
+    environment of TEST_PATH, HOME, TMPDIR and LANG=C.UTF-8 only. Any failure ends it before the step starts."""
     ops = ops or LaunchOps()
-    uid, gid, copy, seconds, command = int(argv[0]), int(argv[1]), argv[2], int(argv[3]), list(argv[4:])
-    if uid == 0 or gid == 0 or not command: raise SystemExit("no test runs: the run's user is root, or it has no command")
-    folder = os.path.dirname(copy)
-    ops.read_only_but(folder)   # the launcher of test_steps makes its bundle beside the copy
+    (uid, gid), copy, seconds, of = map(int, argv[:2]), argv[2], int(argv[3]), 5 + int(argv[4])
+    reads, command = argv[5:of], argv[of:]
+    why = refused(uid, gid, copy, seconds, reads, command)
+    if why: raise SystemExit(f"no test runs: {why}")
+    folder = os.path.dirname(copy)   # the launcher of test_steps makes its bundle there, beside the copy
+    ops.read_only_but(folder, reads)
+    found = ops.sockets()
+    if found: raise SystemExit(f"no test runs: it would find sockets of the system's: {', '.join(found)}")
     ops.loopback_up()
     ops.file_limit(TEST_FILE_BYTES)
     ops.no_new_privs()
@@ -5719,26 +5760,28 @@ def launch(argv, ops=None):
     ops.execute(["timeout", "-k", str(TEST_KILL_SECONDS), str(seconds), *command], env)
 
 
-def isolated(step, copy, uid, gid, seconds=TEST_SECONDS):
+def isolated(step, copy, uid, gid, seconds=TEST_SECONDS, reads=()):
     """The command that runs step (a list of arguments, as test_steps gives it) isolated, with copy as its working
     directory: copy is a full path as it is written (no . or .. part and no / at its end), and its parent folder, not
-    the root, is the run's alone, since it is all the run can write. unshare makes network, mount and IPC namespaces of
+    the root, is the run's alone, since it is all the run can write. reads are the folders outside SYSTEM_FOLDERS that it
+    is given to read, by their full paths, none of them in the run's folder nor holding it. unshare makes network, mount and IPC namespaces of
     its own, and in them this interpreter runs launch (from this file, with -I, so nothing of the copy or of the
     environment is imported), as root until it drops to uid and gid. No other process may run as uid meanwhile: a
     process may signal those of its own user, whatever run they are of."""
     if not UNSHARE: raise SystemExit(f"no test runs: unshare is not on {TEST_PATH}")
-    if not re.fullmatch(r"(/[^/]+){2,}", copy) or {".", ".."} & set(copy.split("/")):
-        raise ValueError(f"the copy is not a full path to a folder in the run's own: {copy!r}")
+    why = refused(uid, gid, copy, seconds, reads, step)
+    if why: raise ValueError(f"no test runs: {why}")
     here = os.path.dirname(os.path.abspath(__file__))
     return [UNSHARE, "--net", "--mount", "--ipc", "--", sys.executable, "-I", "-c",
             "import sys; sys.path.insert(0, sys.argv[1]); import review; review.launch(sys.argv[2:])",
-            here, str(uid), str(gid), copy, str(seconds), *step]
+            here, str(uid), str(gid), copy, str(seconds), str(len(reads)), *reads, *step]
 
 
 def own_copy(folder, uid, gid):
     """Gives folder and everything under it to uid and gid, links themselves and never what they lead to, so the run's
     user can write there (a test writes its own files, and the .ts launcher its bundle beside the copy). The folders are
-    listed one at a time from a list of their own, as remove_copy lists them."""
+    listed one at a time from a list of their own, as remove_copy lists them. A folder that is a link is refused."""
+    if not stat.S_ISDIR(os.lstat(folder.rstrip("/")).st_mode): raise NotADirectoryError(f"not a folder, or a link to one: {folder!r}")
     todo = [folder]
     os.lchown(folder, uid, gid)
     while todo:

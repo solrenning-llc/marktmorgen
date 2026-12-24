@@ -13,7 +13,7 @@ import { is } from "./check";
  */
 export const RUNNER_CANNOT = [
   "on the system's own control groups, a run that starts more processes than its limit is held to it, one past its memory is ended and said so, and none of their processes, nor their groups, is left",
-  "a step really isolated runs as its user with no group and no way back to root, sees one network interface, the loopback, which works, writes its own folder and an empty /dev/shm and nothing else, not even what is open to every user, finds nothing in /run, holds each file to its limit, has only the environment it is given, and is ended at its time",
+  "a step really isolated runs as its user with no group and no way back to root, sees one network interface, the loopback, which works, writes its own folder and an empty /dev/shm and nothing else, finds of the folders open to every user, and of /run, nothing but the way to its own and to what it is given to read, calls no socket there, does not start when it would find one, holds each file to its limit, has only the environment it is given, and is ended at its time",
 ];
 
 /**

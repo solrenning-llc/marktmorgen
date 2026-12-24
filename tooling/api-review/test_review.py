@@ -6700,14 +6700,14 @@ def launched(path, args=(), tmp="tmp", cut=300, **how):
     """What the commands of path gave, run as a caller runs them: the exit code of the last one run, the output, with
     OWN where a directory mkdtemp made for this run beside the copy is named, and the errors. The run's environment is
     this one's without the test environment's account, which tests/api-review-tool.test.ts runs this file with, and
-    with the directory for temporary files that tmp names: "tmp", the one beside the copy; "copy", the copy itself
-    (RA (e)); None, not set. The errors are cut to their first cut characters; None keeps them whole."""
+    with the directory for temporary files that tmp names: "tmp", one beside the copy; "run", the run's folder, which
+    holds the copy (RA (e)); "copy", the copy itself; None, not set. The errors are cut to their first cut characters; None keeps them whole."""
     env = {k: v for k, v in os.environ.items() if k not in ("STRIPE_DEMO_ACCOUNT_ID", "TMPDIR")}
-    if tmp: env["TMPDIR"] = {"tmp": os.path.join(WORK, "tmp"), "copy": ONE}[tmp]
+    if tmp: env["TMPDIR"] = {"tmp": os.path.join(WORK, "tmp"), "run": WORK, "copy": ONE}[tmp]
     codes, out, err = stepped(review.test_steps(path, args, packages=PACKAGES, **how), ONE, env)
     return codes[-1] if len(codes) == 2 else codes, re.sub(OWN + "/", "OWN/", out), err[:cut]
-RAN_TEST = [launched("tests/probe.test.ts", ["x=1", "--eval", "-p"], tmp="copy"), launched("tests/.test.ts")]
-RAN_COPY, RAN_NONE = launched("lib/probe.ts", ["a"], tmp="copy"), launched("lib/probe.ts", ["a"], tmp=None)
+RAN_TEST = [*[launched("tests/probe.test.ts", ["x=1", "--eval", "-p"], tmp=tmp) for tmp in ("run", "copy")], launched("tests/.test.ts")]
+RAN_COPY, RAN_RUN, RAN_NONE = [launched("lib/probe.ts", ["a"], tmp=tmp) for tmp in ("copy", "run", None)]
 os.rename(os.path.join(ONE, "tests", "test-config.mjs"), os.path.join(WORK, "test-config.mjs"))
 RAN_BARE = launched("lib/probe.ts")
 os.rename(os.path.join(WORK, "test-config.mjs"), os.path.join(ONE, "tests", "test-config.mjs"))
@@ -6718,9 +6718,9 @@ def seen(path, tmp):
     try: below, beside, temporary = [names if names is None else sorted(re.sub(OWN.replace(re.escape(WORK + os.sep), "^") + "$", "OWN", n) for n in names)
                                      for names in json.loads(out)]
     except ValueError: return code, out, err
-    wanted = (sorted(tree(ONE)), sorted(os.listdir(WORK) + ["OWN"]), {"tmp": ["kept"], "copy": sorted(os.listdir(ONE)), None: None}[tmp])
+    wanted = (sorted(tree(ONE)), sorted(os.listdir(WORK) + ["OWN"]), {"tmp": ["kept"], "run": sorted(os.listdir(WORK) + ["OWN"]), "copy": sorted(os.listdir(ONE)), None: None}[tmp])
     return code, [got == want or got for got, want in zip((below, beside, temporary), wanted)], err
-RAN_SEEN = [seen(path, tmp) for path in ("lib/sees.ts", "tests/sees.test.ts") for tmp in ("copy", "tmp", None)]
+RAN_SEEN = [seen(path, tmp) for path in ("lib/sees.ts", "tests/sees.test.ts") for tmp in ("run", "copy", "tmp", None)]
 RAN_ENDS = [launched(p)[0] for p in ("lib/three.ts", "lib/killed.ts")] + [
     (code, "Cannot find module" in err) for code, out, err in [launched("lib/broken.ts", cut=None)]]
 RAN_OLD = ([launched(p) for p in ("lib/asks.ts", "lib/namer.ts")]
@@ -6732,16 +6732,16 @@ check("the launcher runs one tests/*.test.ts file as the repository's runner doe
       " of GPT-6.1 Terra): bundled by esbuild as CommonJS, named as that runner names it, the file's name and .cjs (#5690"
       " A1 of GPT-6.1 Terra),"
       " into a directory mkdtemp made for this run beside the copy, also when the directory for temporary files is the"
-      " copy itself (RA (e)), with the arguments after it, those node would read as its own options included, and the"
+      " run's folder, which holds the copy (RA (e)), or the copy itself, with the arguments after it, those node would read as its own options included, and the"
       " aliases (the test's own, of tests/aliases/) and the test environment of tests/test-config.mjs; a file of the"
       " commit at tests/.run-one.mjs is read by the test as the commit has it (#5672 A2 of GPT-6.1 Terra)",
-      RAN_TEST, [(0, "ran OWN/probe.test.ts.cjs string x=1,--eval,-p acct_fixtureDemo undefined aliased the commit's own", ""), (0, "ran acct_fixtureDemo", "")])
+      RAN_TEST, [(0, "ran OWN/probe.test.ts.cjs string x=1,--eval,-p acct_fixtureDemo undefined aliased the commit's own", "")] * 2 + [(0, "ran acct_fixtureDemo", "")])
 check("the launcher runs another .ts bundled as CommonJS, as CI's runner bundles a test, as bundle.cjs, into a"
       " directory mkdtemp made"
-      " for this run beside the copy, whether the directory for temporary files is the copy itself or not set, with the"
+      " for this run beside the copy, whether the directory for temporary files is the run's folder, the copy itself or not set, with the"
       " arguments after it, in the environment as it is, and with no tests/test-config.mjs in the copy; no require is"
       " put in globalThis",
-      [RAN_COPY, RAN_NONE, RAN_BARE], [(0, "ran OWN/bundle.cjs string a undefined undefined", "")] * 2
+      [RAN_COPY, RAN_RUN, RAN_NONE, RAN_BARE], [(0, "ran OWN/bundle.cjs string a undefined undefined", "")] * 3
                                       + [(0, "ran OWN/bundle.cjs string  undefined undefined", "")])
 check("in another .ts, an older (CommonJS) module bundled in it reads the bundle's require, __filename and __dirname,"
       " as in CI's runner: its require() of a part of node, by a name esbuild cannot read, answers, and its require() of"
@@ -6754,9 +6754,10 @@ check("another .ts whose name has 255 characters, the most the system takes, run
       RAN_LONG, (0, "ran bundle.cjs", ""))
 check("while a file runs, a tests/*.test.ts or another .ts, the copy holds what it held and nothing more (a test finds"
       " nothing generated in the tree it examines), the one new thing beside the copy is the directory made for this"
-      " run, and the directory for temporary files, when there is one, holds what it held: when it is the copy itself"
-      " (RA (e); #5672 A5 of GPT-6.1 Terra), when it is another directory, and when it is not set",
-      RAN_SEEN, [(0, [True, True, True], "")] * 6)
+      " run, and the directory for temporary files, when there is one, holds what it held, save that one when it is the"
+      " run's folder (RA (e)): then, when it is the copy itself (#5672 A5 of GPT-6.1 Terra), when it is another"
+      " directory, and when it is not set",
+      RAN_SEEN, [(0, [True, True, True], "")] * 8)
 check("the launcher ends with the exit code of the file it ran, and with 1 when a signal ended the file or the bundling"
       " failed, where it then runs nothing (node is not asked for a bundle that was not made)",
       RAN_ENDS, [3, 1, (1, False)])
@@ -12574,27 +12575,49 @@ else:
 # The isolated command of one step (RA (e)): its form, the order and the checks of launch with fake operations, and the
 # real no_new_privs and file size limit in a child; the namespaces and the change of user are checked at the end, where
 # this run may make them.
-check("a step runs under unshare, in network, mount and IPC namespaces of its own, by this interpreter with -I running"
-      " launch from this file, with the user, the copy and the seconds before the step; a copy that is not a full"
-      " path, as it is written, to a folder below another is refused",
-      (review.isolated(["node", "t.mjs"], "/w/copy", 996, 995, 600),
-       [caught(lambda: review.isolated(["node"], c, 996, 995)) for c in ("w/copy", "/copy", "/w/", "/w/../copy", "//w")]),
-      ([review.UNSHARE, "--net", "--mount", "--ipc", "--", sys.executable, "-I", "-c",
-        "import sys; sys.path.insert(0, sys.argv[1]); import review; review.launch(sys.argv[2:])",
-        os.path.dirname(os.path.abspath(review.__file__)), "996", "995", "/w/copy", "600", "node", "t.mjs"],
-       [f"ValueError: the copy is not a full path to a folder in the run's own: {c!r}"
-        for c in ("w/copy", "/copy", "/w/", "/w/../copy", "//w")]))
-real_unshare, review.UNSHARE = review.UNSHARE, None
-try: no_unshare = caught(lambda: review.isolated(["node"], "/w/copy", 996, 995))
+import socket
+real_unshare, review.UNSHARE = review.UNSHARE, "/sbin/unshare"
+GOOD = [996, 995, "/r/w/copy", 600, ["/p"], ["node"]]   # user, group, copy, seconds, what it reads, step
+REFUSED = [(at, bad) for at in (0, 1, 3) for bad in (0, -1)] + [
+    (2, c) for c in ("w/copy", "/copy", "/w/", "/w/../copy", "/w/./copy", "//w")] + [
+    (4, [c]) for c in ("p", "/", "/p/", "/p/../q", "/r", "/r/w", "/r/w/p", "/r/w/copy")] + [(5, [])]   # which of them, and what makes it refused
+RUNS = [[*GOOD[:at], bad, *GOOD[at + 1:]] for at, bad in REFUSED]
+WHY = ([f"its user, its group and its seconds are not three whole numbers above zero: {n}" for n in
+        ("0, 995, 600", "-1, 995, 600", "996, 0, 600", "996, -1, 600", "996, 995, 0", "996, 995, -1")]
+       + [f"the copy is not a full path to a folder in the run's own: {c!r}" for at, c in REFUSED if at == 2]
+       + [f"what it reads is not a full path: {c!r}" for c in ("p", "/", "/p/", "/p/../q")]
+       + [f"what it reads holds the run's folder, or is in it: {c!r}" for c in ("/r", "/r/w", "/r/w/p", "/r/w/copy")] + ["it has no command"])
+try:
+    FORMS = (review.isolated(["node", "t.mjs"], "/w/copy", 996, 995, 600),
+             review.isolated(["node"], "/w2/copy", 996, 995, reads=["/w", "/w22"])[-8:],
+             [caught(lambda: review.isolated(step, copy, uid, gid, seconds, reads)) for uid, gid, copy, seconds, reads, step in RUNS],
+             [caught(lambda: review.isolated(["node"], "/w/copy", *n)) for n in ((True, 995), (996, "995"), (996, 995, 1.5))])
+    review.UNSHARE = None
+    no_unshare = caught(lambda: review.isolated(["node"], "/w/copy", 996, 995))
 finally: review.UNSHARE = real_unshare
+check("a step runs under unshare, in network, mount and IPC namespaces of its own, by this interpreter with -I running"
+      " launch from this file, with the user, the copy, the seconds and the folders it is given to read before the step; a"
+      " user, a group or a time that is not a whole number above zero, a copy that is not a full path, as it is written,"
+      " to a folder below another, a folder to read that is not one or that holds the run's or is in it, and an empty"
+      " step are refused",
+      FORMS,
+      (["/sbin/unshare", "--net", "--mount", "--ipc", "--", sys.executable, "-I", "-c",
+        "import sys; sys.path.insert(0, sys.argv[1]); import review; review.launch(sys.argv[2:])",
+        os.path.dirname(os.path.abspath(review.__file__)), "996", "995", "/w/copy", "600", "0", "node", "t.mjs"],
+       ["996", "995", "/w2/copy", "600", "2", "/w", "/w22", "node"],
+       [f"ValueError: no test runs: {why}" for why in WHY],
+       [f"ValueError: no test runs: its user, its group and its seconds are not three whole numbers above zero: {n}"
+        for n in ("True, 995, 600", "996, '995', 600", "996, 995, 1.5")]))
 check("no step runs where unshare is not on the fixed PATH", no_unshare, "SystemExit: no test runs: unshare is not on /usr/local/bin:/usr/bin:/bin")
 class FakeOps:
     """LaunchOps that record each call; ids and regain say what a dropped process would, unless told otherwise."""
-    def __init__(self, ids=None, regains=False, fail=None): self.calls, self._ids, self.regains, self.fail = [], ids, regains, fail
+    def __init__(self, ids=None, regains=False, fail=None, found=()):
+        self.calls, self._ids, self.regains, self.fail, self.found = [], ids, regains, fail, list(found)
     def _do(self, *call):
         self.calls.append(call)
         if self.fail == call[0]: raise PermissionError(1, "Operation not permitted")
-    def read_only_but(self, copy): self._do("read_only_but", copy)
+    def read_only_but(self, folder, reads): self._do("read_only_but", folder, reads)
+    def sockets(self): self._do("sockets"); return self.found
     def loopback_up(self): self._do("loopback_up")
     def file_limit(self, size): self._do("file_limit", size)
     def no_new_privs(self): self._do("no_new_privs")
@@ -12605,34 +12628,50 @@ class FakeOps:
         if not self.regains: raise PermissionError(1, "Operation not permitted")
     def enter(self, folder): self._do("enter", folder)
     def execute(self, command, env): self._do("execute", command, env)
-def launched(argv, **how):
+def launch_of(argv, **how):
     ops = FakeOps(**how)
     try: review.launch(argv, ops); said = "done"
     except SystemExit as e: said = str(e)
     except PermissionError as e: said = f"PermissionError {e.errno}"
     return said, ops.calls
 env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/w", "TMPDIR": "/w", "LANG": "C.UTF-8"}
-check("launch leaves nothing to write but the copy's parent folder, brings the loopback up, limits each file, sets"
-      " no_new_privs, drops to the run's user with no group, checks every id and that root cannot be taken back, and only then starts the step under timeout, with only PATH, HOME,"
-      " TMPDIR and LANG",
-      launched(["996", "995", "/w/copy", "600", "node", "t.mjs"]),
-      ("done", [("read_only_but", "/w"), ("loopback_up",), ("file_limit", review.TEST_FILE_BYTES), ("no_new_privs",), ("drop", 996, 995), ("ids",), ("regain",), ("enter", "/w/copy"),
+LAUNCH = ["996", "995", "/w/copy", "600", "2", "/p", "/q", "node", "t.mjs"]
+check("launch leaves nothing to write but the copy's parent folder, nor to find but it and what it is given to read, sees"
+      " that no socket of the system's is there, brings the loopback up, limits each file, sets no_new_privs, drops to"
+      " the run's user with no group, checks every id and that root cannot be taken back, and only then starts the step"
+      " under timeout, with only PATH, HOME, TMPDIR and LANG",
+      launch_of(LAUNCH),
+      ("done", [("read_only_but", "/w", ["/p", "/q"]), ("sockets",), ("loopback_up",), ("file_limit", review.TEST_FILE_BYTES), ("no_new_privs",), ("drop", 996, 995), ("ids",), ("regain",), ("enter", "/w/copy"),
                 ("execute", ["timeout", "-k", "10", "600", "node", "t.mjs"], env)]))
-def started(argv, **how): return any(c[0] == "execute" for c in launched(argv, **how)[1])
-check("launch never starts the step as root, with no command, with an id that is not the user's, when root can be taken"
-      " back, or when a step before fails",
-      [launched(a)[0] for a in (["0", "995", "/w", "600", "x"], ["996", "0", "/w", "600", "x"], ["996", "995", "/w", "600"])]
-      + [started(["996", "995", "/w", "600", "x"], **h) for h in ({"ids": (996, 0, 995, 995, [])}, {"ids": (996, 996, 995, 995, [0])}, {"regains": True},
-                                                                   {"fail": "read_only_but"}, {"fail": "loopback_up"}, {"fail": "file_limit"}, {"fail": "no_new_privs"}, {"fail": "drop"}, {"fail": "enter"})],
-      ["no test runs: the run's user is root, or it has no command"] * 3 + [False] * 9)
+def started(**how): return any(c[0] == "execute" for c in launch_of(LAUNCH, **how)[1])
+LAUNCH_REFUSED = [launch_of([str(uid), str(gid), copy, str(seconds), str(len(reads)), *reads, *step]) for uid, gid, copy, seconds, reads, step in RUNS]
+check("launch refuses what isolated refuses, before it changes anything, and never starts the step with an id that is not"
+      " the user's, when root can be taken back, when it would find a socket of the system's, or when a step before fails",
+      (LAUNCH_REFUSED, launch_of(LAUNCH, found=["/etc/a.sock", "/opt/b.sock"])[0],
+       [started(**h) for h in ({"ids": (996, 0, 995, 995, [])}, {"ids": (996, 996, 995, 995, [0])}, {"regains": True}, {"found": ["/etc/a.sock"]},
+                               *({"fail": one} for one in ("read_only_but", "sockets", "loopback_up", "file_limit", "no_new_privs", "drop", "enter")))]),
+      ([(f"no test runs: {why}", []) for why in WHY], "no test runs: it would find sockets of the system's: /etc/a.sock, /opt/b.sock",
+       [False] * 11))
+SOCKETS = os.path.join(TMP, "sockets"); os.mkdir(SOCKETS); real_ppid = os.getppid
+with socket.socket(socket.AF_UNIX) as bound, socket.socket(socket.AF_UNIX) as gone, socket.socket(socket.AF_UNIX) as unseen, socket.socket(socket.AF_UNIX) as near:
+    here = os.getcwd(); os.chdir(SOCKETS); os.getppid = os.getpid
+    try:
+        for one, name in ((bound, SOCKETS + "/a b"), (gone, SOCKETS + "/gone"), (unseen, "\0api-review" + SOCKETS), (near, "api-review-near")): one.bind(name)
+        os.unlink(SOCKETS + "/gone")
+        found = [path for path in review.LaunchOps().sockets() if SOCKETS in path or "api-review-near" in path]
+    finally: os.chdir(here); os.getppid = real_ppid
+check("the sockets a run would find are those bound by a full path that is still there, whatever its name", found, [SOCKETS + "/a b"])
 real_ops = subprocess.run([sys.executable, "-I", "-c", "import errno, sys; sys.path.insert(0, sys.argv[1]); import review\n"
                            "review.TEST_FILE_BYTES = 1000; ops = review.LaunchOps(); ops.file_limit(1000); ops.no_new_privs()\n"
                            "print([l.split()[1] for l in open('/proc/self/status') if l.startswith('NoNewPrivs:')][0])\n"
                            "import os, tempfile\nfd, path = tempfile.mkstemp(); os.unlink(path); print(os.write(fd, b'x' * 1000))\n"
-                           "try: os.write(fd, b'x'); print('written')\nexcept OSError as e: print(errno.errorcode[e.errno])",
+                           "try: os.write(fd, b'x'); print('written')\nexcept OSError as e: print(errno.errorcode[e.errno])\n"
+                           "sys.stdout.flush(); ops.execute(['sh', '-c', 'grep SigIgn: /proc/self/status'], {'PATH': review.TEST_PATH})",
                            os.path.dirname(os.path.abspath(review.__file__))], capture_output=True, text=True)
-check("no_new_privs is set, and a file is written up to the size limit and not one byte past it, in the process itself"
-      " (RA (e))", (real_ops.returncode, real_ops.stdout.split()), (0, ["1", "1000", "EFBIG"]))
+check("no_new_privs is set, a file is written up to the size limit and not one byte past it, in the process itself, and"
+      " what it becomes ignores neither the end of its reader (SIGPIPE) nor that limit (SIGXFSZ) (RA (e))",
+      (real_ops.returncode, real_ops.stdout.split()[:4], [int(real_ops.stdout.split()[-1], 16) >> one - 1 & 1 for one in (signal.SIGPIPE, signal.SIGXFSZ)]),
+      (0, ["1", "1000", "EFBIG", "SigIgn:"], [0, 0]))
 check("a system call that fails is an error that names it, so no step starts without what it was to set",
       caught(lambda: review.LaunchOps().call("prctl", -1, 0, 0, 0, 0)), "OSError: [Errno 22] prctl: Invalid argument")
 OWN = os.path.join(TMP, "own"); os.makedirs(os.path.join(OWN, "a/b"))
@@ -12640,16 +12679,21 @@ os.makedirs(os.path.join(TMP, "own-outside")); open(os.path.join(TMP, "own-outsi
 open(os.path.join(OWN, "a/b/f"), "w").write("x"); os.symlink(os.path.join(TMP, "own-outside"), os.path.join(OWN, "a/up")); os.symlink(os.path.join(TMP, "fb-outside"), os.path.join(OWN, "flink"))
 real_lchown, owned = os.lchown, []
 os.lchown = lambda path, uid, gid: owned.append((os.path.relpath(path, OWN), uid, gid))
-try: review.own_copy(OWN, 996, 995)
+try:
+    review.own_copy(OWN, 996, 995); all_owned, owned[:] = sorted(owned), []
+    LINKED = [caught(lambda: review.own_copy(path, 996, 995)) for path in (os.path.join(OWN, "a/up"), os.path.join(OWN, "a/up/"))]
 finally: os.lchown = real_lchown
-check("own_copy gives the copy and everything under it to the run's user, each link itself and never what it leads to",
-      sorted(owned), sorted((p, 996, 995) for p in (".", "a", "a/b", "a/b/f", "a/up", "flink")))
+check("own_copy gives the copy and everything under it to the run's user, each link itself and never what it leads to; a"
+      " folder that is itself a link is refused, with nothing given",
+      (all_owned, LINKED, owned), (sorted((p, 996, 995) for p in (".", "a", "a/b", "a/b/f", "a/up", "flink")),
+       [f"NotADirectoryError: not a folder, or a link to one: {path!r}" for path in (os.path.join(OWN, "a/up"), os.path.join(OWN, "a/up/"))], []))
 
 # One step really isolated, where this run may make namespaces and change its user (root).
 STEP_CHECK = ("a step really isolated runs as its user with no group and no way back to root, sees one network interface,"
-              " the loopback, which works, writes its own folder and an empty /dev/shm and nothing else, not even what is open"
-              " to every user, finds nothing in /run, holds each file to its limit, has only the environment it is given, and is ended at its"
-              " time")
+              " the loopback, which works, writes its own folder and an empty /dev/shm and nothing else, finds of the folders open"
+              " to every user, and of /run, nothing but the way to its own and to what it is given to read, calls no socket"
+              " there, does not start when it would find one, holds each file to its limit, has only the environment it is"
+              " given, and is ended at its time")
 STEP = r"""
 import errno, os, socket, sys
 def tried(call):
@@ -12662,14 +12706,17 @@ def loopback():
 print(os.getresuid(), os.getresgid(), os.getgroups(), tried(lambda: os.setuid(0)))
 print([n for _, n in socket.if_nameindex()], tried(loopback))
 print(os.path.samefile(os.getcwd(), sys.argv[1]), tried(lambda: write("in-copy")), tried(lambda: write("../beside")), os.listdir("/dev/shm"), tried(lambda: write("/dev/shm/x")), os.listdir("/run"), tried(lambda: write("/run/x")))
-print([tried(lambda: write(os.path.join(d, "api-review-probe"))) for d in sys.argv[2:]])
+reads, others = sys.argv[2], sys.argv[3:]
+print(open(os.path.join(reads, "given")).read(), tried(lambda: write(os.path.join(reads, "x"))))
+print([tried(lambda: write(os.path.join(d, "api-review-probe"))) for d in others], os.listdir("/tmp") if sys.argv[1].startswith("/tmp/") else [])
+with socket.socket(socket.AF_UNIX) as s: print(tried(lambda: s.connect(os.path.join(others[0], "s"))))
 print(sorted(m[4] for m in map(str.split, open("/proc/self/mountinfo")) if "ro" not in m[5].split(",")) == sorted(["/dev/shm", os.path.dirname(sys.argv[1])]))
 print(tried(lambda: write("big", (1 << 20) + 1)), os.path.getsize("big"))
 print(sorted(set(os.environ) - {"LC_CTYPE"}), os.environ["HOME"] == os.environ["TMPDIR"] == os.path.dirname(sys.argv[1]), os.umask(0) >= 0)
 """
-def isolated_step(command, copy, seconds):
+def isolated_step(command, copy, seconds, reads=()):
     """The command isolated() gives, run with files held to 1 MiB: its code and what it wrote."""
-    step = review.isolated(command, copy, 65534, 65534, seconds); at = step.index("-c") + 1
+    step = review.isolated(command, copy, 65534, 65534, seconds, reads); at = step.index("-c") + 1
     step[at] = step[at].replace("import review;", "import review; review.TEST_FILE_BYTES = 1 << 20;")
     r = subprocess.run(step, capture_output=True, text=True, stdin=subprocess.DEVNULL,
                        env={"SECRET": "s", "PATH": "/none"}, extra_groups=[0, 4], timeout=60)
@@ -12683,15 +12730,22 @@ def cannot_isolate():
 if cannot_isolate(): cannot_run(STEP_CHECK, cannot_isolate())
 else:
     os.chmod(TMP, 0o711)
-    copy, open_folder = os.path.join(TMP, "step/copy"), os.path.join(TMP, "step-open")
-    os.makedirs(copy); os.mkdir(open_folder); os.chmod(open_folder, 0o777)
+    copy, open_folder, given = [os.path.join(TMP, name) for name in ("step/copy", "step-open", "step-given")]
+    os.makedirs(copy); os.mkdir(given); os.mkdir(open_folder); os.chmod(open_folder, 0o777)
+    with open(os.path.join(given, "given"), "w") as f: f.write("given")
     review.own_copy(os.path.dirname(copy), 65534, 65534); marker = tempfile.NamedTemporaryFile(dir="/dev/shm")
+    service = socket.socket(socket.AF_UNIX); service.bind(os.path.join(open_folder, "s")); service.listen(); os.chmod(os.path.join(open_folder, "s"), 0o777)
+    before = os.umask(0o077)   # however strict the one the program runs with
+    try: STEP_RAN = isolated_step(["python3", "-c", STEP, copy, given, open_folder, "/tmp", "/var/tmp"], copy, 30, [given])
+    finally: os.umask(before)
     check(STEP_CHECK,
-          [isolated_step(["python3", "-c", STEP, copy, open_folder, "/tmp", "/var/tmp"], copy, 30),
+          [STEP_RAN, isolated_step(["true"], copy, 30, [open_folder]),
            isolated_step(["sleep", "30"], copy, 1)[0], os.path.exists(os.path.join(copy, "in-copy")), os.listdir(open_folder)],
           [(0, ["(65534, 65534, 65534) (65534, 65534, 65534) [] EPERM", "['lo'] done", "True done done [] done [] EROFS",
-                "['EROFS', 'EROFS', 'EROFS']", "True", "EFBIG 1048576", "['HOME', 'LANG', 'PATH', 'TMPDIR'] True True"]),
-           124, True, []])
+                "given EROFS", f"['ENOENT', 'EROFS', 'ENOENT'] {[TMP.split('/')[2]] if TMP.startswith('/tmp/') else []}", "ENOENT",
+                "True", "EFBIG 1048576", "['HOME', 'LANG', 'PATH', 'TMPDIR'] True True"]),
+           (1, f"no test runs: it would find sockets of the system's: {open_folder}/s\n"), 124, True, ["s"]])
+    service.close()
     marker.close()
 shutil.rmtree(TMP, ignore_errors=True)
 text, status = report(checks, failures, not_run)

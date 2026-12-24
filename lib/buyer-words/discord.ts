@@ -28,6 +28,7 @@ const en = {
     failed: { title: "Discord did not let you in just now", body: "Nothing was changed. Try again in a few minutes. If it keeps happening, the store's owner may need to check the server's settings." },
     off: { title: "This store has no Discord server connected", body: "Nothing was changed. The store's owner can tell you where its community is." },
     expired: { title: "That took too long", body: "For your safety, the way back from Discord works for ten minutes. Press the button again." },
+    browser: { title: "Start again in this browser", body: "For your safety, you come back from Discord in the browser where you pressed the button, and this is another one. Nothing was changed. Open your order here and press the button again." },
   } satisfies Record<string, Notice>,
 };
 
@@ -56,6 +57,7 @@ const es: DiscordWords = {
     failed: { title: "Discord no te dejó entrar ahora", body: "No se cambió nada. Inténtalo de nuevo en unos minutos. Si sigue pasando, puede que el dueño de la tienda tenga que revisar la configuración del servidor." },
     off: { title: "Esta tienda no tiene un servidor de Discord conectado", body: "No se cambió nada. El dueño de la tienda puede decirte dónde está su comunidad." },
     expired: { title: "Pasó demasiado tiempo", body: "Por tu seguridad, la vuelta desde Discord funciona durante diez minutos. Pulsa el botón otra vez." },
+    browser: { title: "Empieza de nuevo en este navegador", body: "Por tu seguridad, la vuelta desde Discord funciona en el navegador donde pulsaste el botón, y este es otro. No se cambió nada. Abre tu pedido aquí y pulsa el botón otra vez." },
   },
 };
 
@@ -77,6 +79,7 @@ const fr: DiscordWords = {
     failed: { title: "Discord ne vous a pas laissé entrer pour l'instant", body: "Rien n'a été modifié. Réessayez dans quelques minutes. Si cela se reproduit, le propriétaire de la boutique devra peut-être vérifier les réglages du serveur." },
     off: { title: "Aucun serveur Discord n'est relié à cette boutique", body: "Rien n'a été modifié. Le propriétaire de la boutique peut vous dire où se trouve sa communauté." },
     expired: { title: `C'était trop long`, body: `Pour votre sécurité, le retour depuis Discord fonctionne dix minutes. Appuyez de nouveau sur le bouton.` },
+    browser: { title: "Recommencez dans ce navigateur", body: "Pour votre sécurité, le retour depuis Discord fonctionne dans le navigateur où vous avez appuyé sur le bouton, et celui-ci en est un autre. Rien n'a été modifié. Ouvrez votre commande ici et appuyez de nouveau sur le bouton." },
   },
 };
 
@@ -98,6 +101,7 @@ const de: DiscordWords = {
     failed: { title: "Discord hat Sie gerade nicht hineingelassen", body: "Nichts wurde geändert. Versuchen Sie es in ein paar Minuten erneut. Passiert es wieder, muss die Inhaberin oder der Inhaber des Shops vielleicht die Einstellungen des Servers prüfen." },
     off: { title: "Mit diesem Shop ist kein Discord-Server verbunden", body: "Nichts wurde geändert. Die Inhaberin oder der Inhaber des Shops kann Ihnen sagen, wo die Community ist." },
     expired: { title: "Das hat zu lange gedauert", body: "Zu Ihrer Sicherheit funktioniert der Rückweg von Discord zehn Minuten lang. Tippen Sie erneut auf die Schaltfläche." },
+    browser: { title: "Beginnen Sie in diesem Browser noch einmal", body: "Zu Ihrer Sicherheit funktioniert der Rückweg von Discord in dem Browser, in dem Sie auf die Schaltfläche getippt haben, und dies ist ein anderer. Nichts wurde geändert. Öffnen Sie Ihre Bestellung hier und tippen Sie erneut auf die Schaltfläche." },
   },
 };
 
@@ -119,6 +123,7 @@ const it: DiscordWords = {
     failed: { title: "Discord non ti ha fatto entrare per ora", body: "Non è cambiato nulla. Riprova tra qualche minuto. Se succede ancora, il titolare del negozio potrebbe dover controllare le impostazioni del server." },
     off: { title: "Questo negozio non ha un server Discord collegato", body: "Non è cambiato nulla. Il titolare del negozio può dirti dov'è la sua community." },
     expired: { title: "È passato troppo tempo", body: "Per la tua sicurezza, il ritorno da Discord funziona per dieci minuti. Premi di nuovo il pulsante." },
+    browser: { title: "Ricomincia in questo browser", body: "Per la tua sicurezza, il ritorno da Discord funziona nel browser in cui hai premuto il pulsante, e questo è un altro. Non è cambiato nulla. Apri qui il tuo ordine e premi di nuovo il pulsante." },
   },
 };
 
@@ -140,6 +145,7 @@ const nl: DiscordWords = {
     failed: { title: "Discord liet je nu niet binnen", body: "Er is niets veranderd. Probeer het over een paar minuten opnieuw. Gebeurt het weer, dan moet de eigenaar van de winkel misschien de instellingen van de server nakijken." },
     off: { title: "Deze winkel heeft geen Discord-server gekoppeld", body: "Er is niets veranderd. De eigenaar van de winkel kan je vertellen waar de community is." },
     expired: { title: "Dat duurde te lang", body: "Voor je veiligheid werkt de weg terug van Discord tien minuten. Druk opnieuw op de knop." },
+    browser: { title: "Begin opnieuw in deze browser", body: "Voor je veiligheid werkt de weg terug van Discord in de browser waarin je op de knop drukte, en dit is een andere. Er is niets veranderd. Open je bestelling hier en druk opnieuw op de knop." },
   },
 };
 
@@ -162,6 +168,7 @@ const pt: DiscordWords = {
     failed: { title: "O Discord não o deixou entrar de momento", body: "Nada foi alterado. Tente de novo dentro de alguns minutos. Se voltar a acontecer, o dono da loja poderá ter de verificar as definições do servidor." },
     off: { title: "Esta loja não tem um servidor de Discord ligado", body: "Nada foi alterado. O dono da loja pode dizer-lhe onde está a comunidade." },
     expired: { title: "Demorou demasiado", body: "Para sua segurança, o regresso do Discord funciona durante dez minutos. Carregue de novo no botão." },
+    browser: { title: "Comece de novo neste navegador", body: "Para sua segurança, o regresso do Discord funciona no navegador onde carregou no botão, e este é outro. Nada foi alterado. Abra aqui a sua encomenda e carregue de novo no botão." },
   },
 };
 

@@ -402,7 +402,22 @@ export async function dueMembers(now = Date.now(), limit = DISCORD_DUE_PER_RUN):
 
 export type Trip =
   | { k: "install"; sid: string; by: string; redirect: string }
-  | { k: "join"; sid: string; email: string; redirect: string; back: string };
+  /** `at`: the address the buyer pressed the button on, the site's or the store's own domain (linkOrigin). */
+  | { k: "join"; sid: string; email: string; redirect: string; back: string; at: string };
+
+/**
+ * The cookie that ties a buyer's trip to the browser that pressed the button (#4602), as GOOGLE_STATE_COOKIE does for a
+ * login: a trip somebody else began, sent as a link, would put this person's Discord account in under that buyer's
+ * purchase. It is kept on the address the button was pressed on, and sent only to the way back.
+ */
+export const JOIN_COOKIE = "nl_dcj";
+export const DISCORD_RETURN_PATH = "/api/discord/callback";
+
+/** Set as the trip begins; with no token, ended as it is over. */
+export function joinCookie(token = ""): string {
+  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+  return `${JOIN_COOKIE}=${token}; Path=${DISCORD_RETURN_PATH}; Max-Age=${token ? STATE_SECONDS : 0}; HttpOnly; SameSite=Lax${secure}`;
+}
 
 /** A state for one trip to Discord's page and back. */
 export async function startTrip(trip: Trip): Promise<string> {
@@ -412,9 +427,14 @@ export async function startTrip(trip: Trip): Promise<string> {
 }
 
 /** The trip a state stands for, once. */
-export async function takeTrip(token: string): Promise<Trip | null> {
+export const takeTrip = (token: string): Promise<Trip | null> => tripOf("GETDEL", token);
+
+/** The same, left to be taken: whose browser it is, and at which address, is told first. */
+export const readTrip = (token: string): Promise<Trip | null> => tripOf("GET", token);
+
+async function tripOf(command: "GET" | "GETDEL", token: string): Promise<Trip | null> {
   if (!/^[0-9a-f]{48}$/.test(token)) return null;
-  const [raw] = await redisPipeline([["GETDEL", stateKey(token)]]);
+  const [raw] = await redisPipeline([[command, stateKey(token)]]);
   const trip = parse<Trip>(raw);
   return trip && (trip.k === "install" || trip.k === "join") ? trip : null;
 }

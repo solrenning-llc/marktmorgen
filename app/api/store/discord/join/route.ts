@@ -1,12 +1,12 @@
 import { withinStore } from "@/lib/metered-limits";
 import type { NextRequest } from "next/server";
-import { originFrom } from "@/lib/request-origin";
+import { linkOrigin, originFrom } from "@/lib/request-origin";
 import { normaliseHandle, storeForHandle } from "@/lib/store";
 import { fromAnotherSite, limited, clientAddress, unknownLimit, limitUnknownResponse } from "@/lib/request-guard";
 import { readOrder } from "@/lib/store-checkout";
 import { ordersGrantExactly } from "@/lib/buyer-orders";
 import { authorizeUrl, isDiscordConfigured, redirectUri } from "@/lib/discord";
-import { readServerOrThrow, startTrip } from "@/lib/discord-store";
+import { joinCookie, readServerOrThrow, startTrip } from "@/lib/discord-store";
 import { storeKey } from "@/lib/learn";
 
 /**
@@ -67,6 +67,6 @@ export async function POST(request: NextRequest) {
   }
   if (!email) return page("none");
   const redirect = redirectUri(origin);
-  const state = await startTrip({ k: "join", sid: store.sid, email, redirect, back: `/@${store.handle}` });
-  return new Response(null, { status: 303, headers: { Location: authorizeUrl("join", state, redirect), "Cache-Control": "no-store" } });
+  const state = await startTrip({ k: "join", sid: store.sid, email, redirect, back: `/@${store.handle}`, at: linkOrigin(request, store) });
+  return new Response(null, { status: 303, headers: { Location: authorizeUrl("join", state, redirect), "Set-Cookie": joinCookie(state), "Cache-Control": "no-store" } });
 }

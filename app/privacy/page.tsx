@@ -1393,7 +1393,9 @@ export default function PrivacyPage() {
           <strong className="text-black">Discord access.</strong> When a
           creator connects their Discord server, a buyer of a product that
           gives roles there can press &ldquo;Join the Discord&rdquo; and agree
-          on Discord&apos;s own page. Discord then tells us their Discord
+          on Discord&apos;s own page. A cookie keeps that trip to the browser
+          they pressed it in, for ten minutes at most; it holds a random number
+          and nothing about them. Discord then tells us their Discord
           account&apos;s id and name, and lets us put them in that one server.
           We keep, with the creator&apos;s records, that id and name, the
           address that bought, which of the creator&apos;s products it held

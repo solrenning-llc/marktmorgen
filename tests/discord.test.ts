@@ -245,7 +245,7 @@ async function main(): Promise<void> {
   is("disconnect still reaches the existing provider cleanup", [disconnected.status, discord.includes(`DELETE /users/@me/guilds/${SERVER}`)], [200, true]);
 
   part("A trip to Discord's page");
-  const state = await startTrip({ k: "join", sid: store.sid, email: "ana@example.com", redirect: "r", back: "/" });
+  const state = await startTrip({ k: "join", sid: store.sid, email: "ana@example.com", redirect: "r", back: "/", at: "https://marktmorgen.com" });
   is("is read once", [(await takeTrip(state))?.k, await takeTrip(state)], ["join", null]);
 
   done();

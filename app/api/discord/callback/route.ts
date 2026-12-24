@@ -4,7 +4,7 @@ import { SESSION_COOKIE, emailForSession } from "@/lib/auth";
 import { noticeCreator } from "@/lib/account-notice";
 import { exchange, isDiscordConfigured, leaveServer, whoIs } from "@/lib/discord";
 import { joinServer } from "@/lib/discord-access";
-import { forgetServer, readServerOrThrow, saveServer, takeTrip } from "@/lib/discord-store";
+import { DISCORD_RETURN_PATH, JOIN_COOKIE, forgetServer, joinCookie, readServerOrThrow, readTrip, saveServer, takeTrip } from "@/lib/discord-store";
 import { storeKey } from "@/lib/learn";
 import { logTeam } from "@/lib/team";
 import { PERMISSION_WORDS } from "@/lib/team-roles";
@@ -20,7 +20,10 @@ const CODE = /^[A-Za-z0-9._~-]{1,512}$/;
  * who added the bot to a server, or a buyer who agreed to be put in one.
  * Reached by a top-level navigation from Discord, so not a same-site
  * request; the state, used once and for ten minutes, is what proves the trip
- * began here, and for a creator, the same signed-in person must be back.
+ * began here, and for a creator, the same signed-in person must be back; for
+ * a buyer, the same browser (JOIN_COOKIE, #4602). Discord always sends back to
+ * this site's own address, so a buyer who pressed the button on the store's
+ * own domain is sent on there, where their browser keeps the cookie.
  */
 export async function GET(request: NextRequest) {
   if (!isDiscordConfigured()) return new Response("Not found.", { status: 404 });
@@ -29,7 +32,21 @@ export async function GET(request: NextRequest) {
   if (counted === "unknown") return limitUnknownResponse();
   if (!counted) return away(origin, "/");
   const params = request.nextUrl.searchParams;
-  const trip = await takeTrip(params.get("state") ?? "");
+  const state = params.get("state") ?? "";
+  let trip = await readTrip(state);
+  if (trip?.k === "join") {
+    const sentOn = params.has("on");
+    if (trip.at !== origin && !sentOn) {
+      const on = new URLSearchParams({ state, on: "1" });
+      for (const name of ["code", "error"]) if (params.has(name)) on.set(name, params.get(name) ?? "");
+      return away(trip.at, `${DISCORD_RETURN_PATH}?${on}`);
+    }
+    if (trip.at !== origin || request.cookies.get(JOIN_COOKIE)?.value !== state) {
+      const store = await storeForId(trip.sid).catch(() => null);
+      return away(origin, store ? `/@${store.handle}/discord?status=browser` : "/");
+    }
+  }
+  if (trip) trip = await takeTrip(state);
   if (!trip) return away(origin, "/?discord=expired");
   const store = await storeForId(trip.sid).catch(() => null);
   if (!store) return away(origin, "/");
@@ -37,7 +54,11 @@ export async function GET(request: NextRequest) {
   const declined = Boolean(params.get("error")) || !code;
 
   if (trip.k === "join") {
-    const page = (status: string, server?: string) => away(origin, `/@${store.handle}/discord?status=${status}${server ? `&server=${server}` : ""}`);
+    const page = (status: string, server?: string) => {
+      const response = away(origin, `/@${store.handle}/discord?status=${status}${server ? `&server=${server}` : ""}`);
+      response.headers.append("Set-Cookie", joinCookie());
+      return response;
+    };
     if (declined) return page("declined");
     if (!CODE.test(code)) return page("failed");
     const granted = await exchange(code, trip.redirect);

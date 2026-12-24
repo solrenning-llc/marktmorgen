@@ -57,12 +57,12 @@ def go(g, *change, key=KEY):
         except SystemExit as e:
             args = type(e.code) is int   # argparse's, which says it on stderr; any other is the program's own
             usage, wrong = err.getvalue().rstrip("\n").rpartition("\n")[::2] if args else (err.getvalue(), e.code)
-            return wrong if not out.getvalue() and usage == (USAGE if args else "") else (wrong, usage, out.getvalue())
+            return wrong if not out.getvalue() and " ".join(usage.split()) == (USAGE if args else "") else (wrong, usage, out.getvalue())
     return (out.getvalue(), err.getvalue()) if err.getvalue() else out.getvalue()
 
 
-with contextlib.redirect_stdout(io.StringIO()) as said, contextlib.suppress(SystemExit): T.main(["--help"])
-USAGE = said.getvalue().split("\n\n")[0]
+# Written here, never read from the program: what it adds to its own usage is then seen too.
+USAGE = "usage: app_token.py [-h] --app APP --key KEY --repo REPO --permission PERMISSION"
 
 
 def part(text): return json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)))

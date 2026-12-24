@@ -408,15 +408,16 @@ export type Trip =
 /**
  * The cookie that ties a buyer's trip to the browser that pressed the button (#4602), as GOOGLE_STATE_COOKIE does for a
  * login: a trip somebody else began, sent as a link, would put this person's Discord account in under that buyer's
- * purchase. It is kept on the address the button was pressed on, and sent only to the way back.
+ * purchase. It is kept on the address the button was pressed on, and sent only to the way back. Each trip has a cookie
+ * of its own, named by its state's first characters: a button pressed again, or in a second tab, does not end the first.
  */
-export const JOIN_COOKIE = "nl_dcj";
+export const joinCookieName = (token: string): string => `nl_dcj_${token.slice(0, 12)}`;
 export const DISCORD_RETURN_PATH = "/api/discord/callback";
 
-/** Set as the trip begins; with no token, ended as it is over. */
-export function joinCookie(token = ""): string {
+/** Set as the trip begins; ended as it is over. */
+export function joinCookie(token: string, over = false): string {
   const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
-  return `${JOIN_COOKIE}=${token}; Path=${DISCORD_RETURN_PATH}; Max-Age=${token ? STATE_SECONDS : 0}; HttpOnly; SameSite=Lax${secure}`;
+  return `${joinCookieName(token)}=${over ? "" : token}; Path=${DISCORD_RETURN_PATH}; Max-Age=${over ? 0 : STATE_SECONDS}; HttpOnly; SameSite=Lax${secure}`;
 }
 
 /** A state for one trip to Discord's page and back. */
@@ -436,7 +437,9 @@ async function tripOf(command: "GET" | "GETDEL", token: string): Promise<Trip | 
   if (!/^[0-9a-f]{48}$/.test(token)) return null;
   const [raw] = await redisPipeline([[command, stateKey(token)]]);
   const trip = parse<Trip>(raw);
-  return trip && (trip.k === "install" || trip.k === "join") ? trip : null;
+  // A buyer's trip with no address is from before they were kept: the button is pressed again.
+  if (trip?.k === "join") return typeof trip.at === "string" ? trip : null;
+  return trip?.k === "install" ? trip : null;
 }
 
 /**

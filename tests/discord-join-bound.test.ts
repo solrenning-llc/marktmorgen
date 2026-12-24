@@ -71,6 +71,8 @@ async function arrive(url: string, cookie = ""): Promise<{ to: string; set: stri
   const response = await back(new NextRequest(url, { headers: { host: new URL(url).host, ...(cookie ? { cookie } : {}) } }));
   return { to: response.headers.get("location") ?? `HTTP ${response.status}`, set: response.headers.get("set-cookie") ?? "" };
 }
+/** The name a trip's own cookie goes by. */
+const named = (trip: Trip): string => `nl_dcj_${trip.state.slice(0, 12)}`;
 const agreed = (state: string) => `${SITE}/api/discord/callback?code=synthetic_code&state=${state}`;
 const page = (origin: string, status: string) => `${origin}/@clubhouse/discord?status=${status}`;
 
@@ -97,18 +99,35 @@ async function main(): Promise<void> {
 
   part("The same browser: in, as before");
   let trip = await press(SITE);
-  is("the cookie is for the way back alone, out of the page's reach, ten minutes at most", trip.set, `nl_dcj=${trip.state}; Path=/api/discord/callback; Max-Age=600; HttpOnly; SameSite=Lax`);
+  is("the cookie is for the way back alone, out of the page's reach, ten minutes at most", trip.set, `${named(trip)}=${trip.state}; Path=/api/discord/callback; Max-Age=600; HttpOnly; SameSite=Lax`);
   let answer = await arrive(agreed(trip.state), `other=1; ${trip.cookie}`);
   is("the buyer is in", [answer.to, joined.length], [`${page(SITE, "joined")}&server=${SERVER}`, 1]);
-  is("and the cookie is ended", answer.set, "nl_dcj=; Path=/api/discord/callback; Max-Age=0; HttpOnly; SameSite=Lax");
+  is("and the cookie is ended", answer.set, `${named(trip)}=; Path=/api/discord/callback; Max-Age=0; HttpOnly; SameSite=Lax`);
   is("the trip was for once", (await arrive(agreed(trip.state), trip.cookie)).to, `${SITE}/?discord=expired`);
+
+  part("The button pressed twice, or in two tabs: either way back works");
+  joined.length = 0;
+  trip = await press(SITE);
+  const second = await press(SITE);
+  const both = `${trip.cookie}; ${second.cookie}`;
+  is("the first one, though the second was pressed after it", [(await arrive(agreed(trip.state), both)).to, joined.length], [`${page(SITE, "joined")}&server=${SERVER}`, 1]);
+  is("and the second", [(await arrive(agreed(second.state), both)).to, joined.length], [`${page(SITE, "joined")}&server=${SERVER}`, 2]);
+
+  part("A trip begun before addresses were kept: the button is pressed again");
+  trip = await press(SITE);
+  const stateKey = `nl:dc:state:${createHash("sha256").update(`nimbus-discord:${trip.state}`).digest("hex").slice(0, 40)}`;
+  const [raw] = await redis.pipeline([["GET", stateKey]]);
+  const { at, ...old } = JSON.parse(String(raw)) as { at?: string };
+  await redis.pipeline([["SET", stateKey, JSON.stringify(old)]]);
+  is("(control) the address was there", at, SITE);
+  is("never sent to an address that is not one", (await arrive(agreed(trip.state), trip.cookie)).to, `${SITE}/?discord=expired`);
 
   part("Discord's page sent to somebody else: their account is not put in");
   joined.length = 0;
   asked.length = 0;
   trip = await press(SITE);
   const other = await press(SITE);
-  is("no cookie, an empty one, or another trip's", [(await arrive(agreed(trip.state))).to, (await arrive(agreed(trip.state), "nl_dcj=")).to, (await arrive(agreed(trip.state), other.cookie)).to], [page(SITE, "browser"), page(SITE, "browser"), page(SITE, "browser")]);
+  is("no cookie, an empty one, or another trip's", [(await arrive(agreed(trip.state))).to, (await arrive(agreed(trip.state), `${named(trip)}=`)).to, (await arrive(agreed(trip.state), other.cookie)).to], [page(SITE, "browser"), page(SITE, "browser"), page(SITE, "browser")]);
   is("Discord is asked nothing", [asked, joined], [[], []]);
   answer = await arrive(`${SITE}/api/discord/callback?error=access_denied&state=${trip.state}`, trip.cookie);
   is("the trip is still the buyer's: they can say no", answer.to, page(SITE, "declined"));

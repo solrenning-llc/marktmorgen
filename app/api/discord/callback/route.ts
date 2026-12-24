@@ -4,7 +4,7 @@ import { SESSION_COOKIE, emailForSession } from "@/lib/auth";
 import { noticeCreator } from "@/lib/account-notice";
 import { exchange, isDiscordConfigured, leaveServer, whoIs } from "@/lib/discord";
 import { joinServer } from "@/lib/discord-access";
-import { DISCORD_RETURN_PATH, JOIN_COOKIE, forgetServer, joinCookie, readServerOrThrow, readTrip, saveServer, takeTrip } from "@/lib/discord-store";
+import { DISCORD_RETURN_PATH, forgetServer, joinCookie, joinCookieName, readServerOrThrow, readTrip, saveServer, takeTrip } from "@/lib/discord-store";
 import { storeKey } from "@/lib/learn";
 import { logTeam } from "@/lib/team";
 import { PERMISSION_WORDS } from "@/lib/team-roles";
@@ -21,7 +21,7 @@ const CODE = /^[A-Za-z0-9._~-]{1,512}$/;
  * Reached by a top-level navigation from Discord, so not a same-site
  * request; the state, used once and for ten minutes, is what proves the trip
  * began here, and for a creator, the same signed-in person must be back; for
- * a buyer, the same browser (JOIN_COOKIE, #4602). Discord always sends back to
+ * a buyer, the same browser (joinCookieName, #4602). Discord always sends back to
  * this site's own address, so a buyer who pressed the button on the store's
  * own domain is sent on there, where their browser keeps the cookie.
  */
@@ -41,7 +41,7 @@ export async function GET(request: NextRequest) {
       for (const name of ["code", "error"]) if (params.has(name)) on.set(name, params.get(name) ?? "");
       return away(trip.at, `${DISCORD_RETURN_PATH}?${on}`);
     }
-    if (trip.at !== origin || request.cookies.get(JOIN_COOKIE)?.value !== state) {
+    if (trip.at !== origin || request.cookies.get(joinCookieName(state))?.value !== state) {
       const store = await storeForId(trip.sid).catch(() => null);
       return away(origin, store ? `/@${store.handle}/discord?status=browser` : "/");
     }
@@ -56,7 +56,7 @@ export async function GET(request: NextRequest) {
   if (trip.k === "join") {
     const page = (status: string, server?: string) => {
       const response = away(origin, `/@${store.handle}/discord?status=${status}${server ? `&server=${server}` : ""}`);
-      response.headers.append("Set-Cookie", joinCookie());
+      response.headers.append("Set-Cookie", joinCookie(state, true));
       return response;
     };
     if (declined) return page("declined");

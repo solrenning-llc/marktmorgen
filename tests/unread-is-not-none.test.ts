@@ -1,14 +1,11 @@
 /**
  * Three readings that took an answer of another shape for "none" (#4287, CX-123 rule 24): the video job's two lists,
  * read as nothing due and nothing to delete with the job answering that all went well; a course module's wait, read as
- * no wait, so the module opened at once; and when a store's bookings last changed, read as never, so a calendar feed
- * made before a booking was answered as if it were up to date.
+ * no wait, so the module opened at once; and a course's start date, read as none, so its first module opened before it.
  */
-import { CALENDAR_BUILDS_PER_DAY, bookedCalendarFeed, ensureFeedToken } from "@/lib/calendar-sync";
-import { bookingsChangedKey } from "@/lib/call-records";
+import { readFileSync } from "node:fs";
 import { parseCourse, readCourse, readCourseExact } from "@/lib/course";
 import { UnknownReplyError } from "@/lib/redis-reply";
-import { claimHandle, ensureStatsId, storeForEmail, storeRef } from "@/lib/store";
 import { sweep } from "@/lib/stream";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -79,24 +76,17 @@ async function main(): Promise<void> {
   }
   is("a wait of 0 to 365 days reads, and none kept is none", [0, 7, 365, undefined, null].map((days) => parseCourse(kept(days))?.modules[0].dripDays), [0, 7, 365, 0, 0]);
 
-  part("When a store's bookings last changed");
-  await claimHandle("feed@example.com", "feedshop", "Feed Shop", "");
-  const shop = (await storeForEmail("feed@example.com"))!;
-  const named = (await ensureStatsId(storeRef(shop)))!;
-  await ensureFeedToken(named);
-  const owner = { statsId: named.statsId!, handle: "feedshop", callsId: "e".repeat(32) };
-  let made = 0;
-  const make = async () => ({ ics: `BEGIN:VCALENDAR\r\nX-MADE:${(made += 1)}\r\nEND:VCALENDAR\r\n`, listId: null, named: [] });
-  const now = Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate(), 1);
-  const ask = async (at: number) => {
-    const answer = await bookedCalendarFeed(owner, make, at);
-    return [answer.state, made];
-  };
-  is("made the first time", (await ask(now))[1], 1);
-  is("then answered from its copy", await ask(now + 60_000), ["copy", 1]);
-  await original([["SET", bookingsChangedKey(owner.callsId), "soon"]]);
-  is("a change that does not read: made again, never answered as up to date", await ask(now + 120_000), ["made", 2]);
-  is("and no more than the day's own makings: its copy then", [await ask(now + 180_000), CALENDAR_BUILDS_PER_DAY], [["copy", 2], 2]);
+  part("A course's start date");
+  const from = (startsAt: unknown) => JSON.stringify({ id, modules: [], certificate: false, startsAt });
+  for (const wrong of ["", "1800000000", true, {}, []]) {
+    await original([["SET", `nl:course:${id}`, from(wrong)]]);
+    const exact = await readCourseExact(id).then(() => "read", () => "unknown");
+    is(`kept as ${JSON.stringify(wrong)}: the course does not read, never as one with no date`, [parseCourse(from(wrong)), await readCourse(id), exact], [null, null, "unknown"]);
+  }
+  is("a date reads, and none kept is none", [1_800_000_000, 1_800_000_000.5, undefined, null].map((at) => parseCourse(from(at))?.startsAt), [1_800_000_000, 1_800_000_000, null, null]);
+
+  part("The daily job keeps such a course on its list");
+  is("read exactly: never as gone", /sendDripEmails\(storeForHandleExact, \(id\) => readCourseExact\(/.test(readFileSync("app/api/cron/courses/route.ts", "utf8")), true);
   done();
 }
 

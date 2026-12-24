@@ -353,8 +353,10 @@ export function parseCourse(raw: unknown): Course | null {
     const modules = Array.isArray(value.modules)
       ? value.modules.map(parseModule).filter((m): m is CourseModule => m !== null).slice(0, MAX_MODULES)
       : [];
-    const startsAt =
-      typeof value.startsAt === "number" && Number.isFinite(value.startsAt) ? Math.floor(value.startsAt) : null;
+    // No date is a course that starts when each student joins; one that does not read is never that (parseModule).
+    const start = value.startsAt ?? null;
+    if (start !== null && (typeof start !== "number" || !Number.isFinite(start))) throw new UnknownReplyError("a course's start");
+    const startsAt = start === null ? null : Math.floor(start);
     const shelf = readShelf(value.shelf);
     const months = readCertificateMonths(value.certificateMonths);
     const nextStep = keptNextStep(value.nextStep);

@@ -619,7 +619,7 @@ export function StorePixels({
       <button
         ref={settingsLink}
         type="button"
-        className="st-footer-link text-xs font-semibold"
+        className="st-footer-link inline-flex min-h-11 items-center text-xs font-semibold"
         onClick={() => {
           if (state === "on") {
             writeChoice(handle, "no");

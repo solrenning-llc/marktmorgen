@@ -210,7 +210,7 @@ export default async function LessonPage({ params, searchParams }: Params) {
         {/* 295 [SQ6]: "Focus mode" hides everything here marked group-data-[focus=on]/focus:hidden. */}
         <LessonFocus words={{ focusOn: w.focusOn, focusOff: w.focusOff, focusOnSaid: w.focusOnSaid, focusOffSaid: w.focusOffSaid }}>
         <p className="text-sm group-data-[focus=on]/focus:hidden">
-          <Link href={base} className="st-footer-link font-semibold">{product.title}</Link>
+          <Link href={base} className="st-footer-link inline-flex min-h-11 items-center font-semibold">{product.title}</Link>
           <span className="st-muted">{w.crumb(moduleNumber, unit.title)}</span>
         </p>
 

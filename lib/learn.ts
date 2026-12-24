@@ -1366,14 +1366,15 @@ function courseGrant(raw: string): LinkGrant | null {
   }
 }
 
-/** Spends one open of an emailed link, and says who and what it was for. */
+/** Spends one open of an emailed link, and says who and what it was for. An answer that does not read is thrown, never "expired" (rule 24). */
 export async function openCourseLink(token: string): Promise<LinkGrant | null> {
   if (!TOKEN_PATTERN.test(token) || !isRedisConfigured()) return null;
   const replies = await redisPipeline([["GET", linkKey(token)], ...windowCount(opensKey(token), LINK_SECONDS)]);
   const raw = repliesFor(replies, 3)?.[0];
   // The opens in their exact shape (CX-123 rule 24): an unknown count opens nothing.
   const opens = windowCountOf(replies, 1, 3);
-  if (typeof raw !== "string" || opens === null || opens > MAX_LINK_OPENS) return null;
+  if ((typeof raw !== "string" && raw !== null) || opens === null) throw new UnknownReplyError("a course link's opens");
+  if (raw === null || opens > MAX_LINK_OPENS) return null;
   return courseGrant(raw);
 }
 

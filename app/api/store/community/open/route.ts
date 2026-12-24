@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { originFrom } from "@/lib/request-origin";
-import { storeForHandle } from "@/lib/store";
+import { storeForHandleExact } from "@/lib/store";
 import { mintPass, passCookie, storeKey } from "@/lib/learn";
 import { openCommunityLink, readCommunityLink } from "@/lib/community-access";
 import { restingAway, takeBuyerReadExact } from "@/lib/buyer-actions";
@@ -33,7 +33,7 @@ async function open(request: NextRequest, seen: { language?: unknown }): Promise
   const origin = originFrom(request);
   const token = request.nextUrl.searchParams.get("token") ?? "";
   const grant = await readCommunityLink(token);
-  const store = grant ? await storeForHandle(grant.h) : null;
+  const store = grant ? await storeForHandleExact(grant.h) : null;
   seen.language = store?.language;
   const gone = () =>
     new Response("This link has expired or was already used too many times. Open the community page and ask for a new one.", {

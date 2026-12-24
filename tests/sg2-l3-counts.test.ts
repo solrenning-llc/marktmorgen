@@ -26,7 +26,7 @@
  *     way and emailed a course link. An unknown count is now "limited".
  *   - openCourseLink (lib/learn.ts) read the opens of an emailed link as
  *     under MAX_LINK_OPENS on the same replies, and opened it. An unknown
- *     count now opens nothing.
+ *     count now opens nothing, and is thrown, never said as an expired link.
  *   - studentPage (lib/learn.ts) read an unknown HLEN as 0 students in all.
  *     It is now null, as for the other counts of that page.
  *   - runImport (lib/imports.ts) read an unknown LLEN of the rows still to
@@ -253,7 +253,7 @@ void (async () => {
   for (const [label, reply] of BAD_COUNTERS) {
     const replies = Array.isArray(reply) ? [grant, ...reply] : reply;
     rule = { when: opens, reply: replies };
-    is(`openCourseLink, ${label}: not opened`, await outcome(() => openCourseLink(token)), null);
+    is(`openCourseLink, ${label}: not opened`, await outcome(() => openCourseLink(token)), "rejected: UnknownReplyError");
   }
   rule = { when: opens, reply: [grant, 10, 0] };
   is("openCourseLink: the tenth open still opens", (await openCourseLink(token))?.p, "p_course");

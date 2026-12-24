@@ -118,6 +118,26 @@ async function main(): Promise<void> {
     redis.pipeline = (async (commands: (string | number)[][]) => ((await real(commands)) as unknown[]).map((r, k) => (commands[k][1] === door.key ? 7 : r))) as typeof redis.pipeline;
     is("the link does not read: try again, never expired", (await door.get(ask(door.path, "GET"))).status, 503);
     redis.pipeline = real as typeof redis.pipeline;
+    // Nor the count of its opens, nor the store it names: neither is an expired link either.
+    const opensOf = (c: (string | number)[]) => c[0] === "INCR" && String(c[1]).includes(door.key.split(":").pop() as string);
+    for (const [what, hit] of [["the count of its opens", opensOf], ["the store it names", (c: (string | number)[]) => c[0] === "GET" && c[1] === `nl:store:handle:${store.handle}`]] as const) {
+      for (const [how, reply] of [["in another shape", ["x"]], ["lost", undefined]] as const) {
+        fresh(door);
+        let asked = 0;
+        redis.pipeline = (async (commands: (string | number)[][]) => {
+          const at = commands.findIndex(hit);
+          if (at < 0) return real(commands);
+          asked += 1;
+          if (reply === undefined) throw new Error("lost");
+          return ((await real(commands)) as unknown[]).map((r, k) => (k === at ? reply : r));
+        }) as typeof redis.pipeline;
+        const unread = await door.get(ask(door.path, "GET"));
+        redis.pipeline = real as typeof redis.pipeline;
+        is(`${what} ${how}: try again, never expired, no pass`, [asked > 0, unread.status, given(unread)], [true, 503, false]);
+      }
+    }
+    fresh(door);
+    is("and the link still opens", (await door.get(ask(door.path, "GET"))).status, 303);
     redis.run(["DEL", door.key]);
     is("a link that is gone: expired", (await door.get(ask(door.path, "GET"))).status, 410);
     put(door);

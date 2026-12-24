@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { originFrom } from "@/lib/request-origin";
-import { storeForHandle } from "@/lib/store";
+import { storeForHandleExact } from "@/lib/store";
 import { mintPass, openCourseLink, passCookie, readCourseLink, storeKey } from "@/lib/learn";
 import { readListing } from "@/lib/catalog";
 import { restingAway, takeBuyerReadExact } from "@/lib/buyer-actions";
@@ -25,7 +25,7 @@ async function open(request: NextRequest): Promise<Response> {
   const origin = originFrom(request);
   const token = request.nextUrl.searchParams.get("token") ?? "";
   const grant = await readCourseLink(token);
-  const store = grant ? await storeForHandle(grant.h) : null;
+  const store = grant ? await storeForHandleExact(grant.h) : null;
   const gone = () =>
     new Response("This link has expired or was already used too many times. Open the course page and ask for a new one.", {
       status: 410,

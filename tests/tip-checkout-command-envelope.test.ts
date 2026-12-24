@@ -3,17 +3,18 @@
  *
  * A tip checkout is the "tip" public request (tests/plan-cost-registry.ts, `tip: PUBLIC`). Its Redis work is measured
  * here on the real route, POST /api/store/tip, and must stay within the dearest public request of the model, a later
- * page (tests/traffic-cost.ts, COMMANDS.laterPage + COMMANDS.laterCount, 18). Every command is billed as Upstash bills
+ * page (tests/traffic-cost.ts, COMMANDS.laterPage + COMMANDS.laterCount, 18), for every store that has its ids. Every command is billed as Upstash bills
  * it, by the registry's rule (tests/plan-cost-registry.ts, rule 964c): one a plain command, and an EVAL as one plus
  * the calls its script makes. Both the buyer's first checkout in the window, the worst case (its counters also get
  * their expiry), and a later one are measured. Measured on 23 November 2026: 11 and 10, the tip mark written by
  * setWhileStoreLive (Codex L-20261119-1636). (Counted as max(1, calls) before the coordinator's triple audit
- * 7091737647, which gave 10 and 9.)
+ * 7091737647, which gave 10 and 9.) A store from before ids with no statistics id is given one by its first tip
+ * checkout, under the store's lock: 22 commands, once in that store's life, and 10 from then on.
  *
  * Synthetic store, Redis stand-in and Stripe stub only; nothing real is called.
  */
 import { NextRequest } from "next/server";
-import { claimHandle, ensureStatsId, setStripeAccount, setSubscription, setTips, storeForEmail } from "@/lib/store";
+import { claimHandle, ensureStatsId, ownerKey, setStripeAccount, setSubscription, setTips, storeForEmail, storeRef } from "@/lib/store";
 import { POST } from "@/app/api/store/tip/route";
 import { BILLING_COUNTRY_FIELD } from "@/lib/eu-vat-evidence";
 import { store as redis } from "./redis-stub";
@@ -24,6 +25,8 @@ import { done, is, part } from "./check";
 process.env.STRIPE_SECRET_KEY = "sk_test_tip_envelope_only";
 const OPENED = `cs_test_${"v".repeat(24)}`;
 const ENVELOPE = COMMANDS.laterPage + COMMANDS.laterCount;
+/** What giving a store its statistics id adds, once: its lock, its record read and written, and the id's own writes. */
+const GIVES_ID = 12;
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
@@ -79,6 +82,18 @@ async function main() {
   is("it opens Stripe's page", [later.status, later.location], [303, "https://checkout.stripe.com/c/pay/test"]);
   is(`its ${later.commands} commands stay within one public request's ${ENVELOPE}`, later.commands > 0 && later.commands <= ENVELOPE, true);
   is("and are no more than the first's", later.commands <= first.commands, true);
+
+  part("A store from before ids: its first tip checkout ever gives it its statistics id");
+  const key = await ownerKey(storeRef((await storeForEmail(OWNER))!));
+  const record = JSON.parse(String(redis.run(["GET", key]))) as Record<string, unknown>;
+  delete record.sid;
+  delete record.statsId;
+  redis.run(["SET", key, JSON.stringify(record)]);
+  const old = await checkout();
+  is("it opens Stripe's page", [old.status, old.location], [303, "https://checkout.stripe.com/c/pay/test"]);
+  is(`its ${old.commands} commands, at most ${GIVES_ID} more than another's`, old.commands > ENVELOPE && old.commands <= later.commands + GIVES_ID, true);
+  const next = await checkout();
+  is(`the next one's ${next.commands} are any store's`, [next.location, next.commands], ["https://checkout.stripe.com/c/pay/test", later.commands]);
   done();
 }
 

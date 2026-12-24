@@ -10,7 +10,7 @@
  * What is checked, synthetic data only (Stripe is a stand-in; the sender and the model are never reached):
  *   - control: a live store's open checkout gets its yes marked as put back (r: 1) and one new queue member;
  *   - erased during the Stripe read (closeStoreRecord, then the walk deleting the yes and its queue member): "skip",
- *     and no yes, no queue member;
+ *     and no yes, no queue member (the real walk leaves the yes to run out in three days: here it goes at once);
  *   - its erasing mark set during the read: "skip", the yes not rewritten and no new queue member;
  *   - its id key repointed to another ref (an account move) during the read: the same;
  *   - the person's own erasure (forgetAssistReminderPerson) during the read: "skip", the yes not recreated;
@@ -121,7 +121,7 @@ function sameMemberQueued(store: Store, session: string): [string, unknown][] {
   return queued(session);
 }
 
-/** What the store's closing walk does to a reminder after closeStoreRecord: its yes and its queue member go. */
+/** Stricter than the store's closing walk, which takes the queue member and lets the yes run out in three days (lib/data-families.ts): both go, so a yes written back shows. */
 function walkDeletes(session: string): void {
   redis.run(["DEL", assistRemindKey(session)]);
   for (const member of redis.run(["ZRANGEBYSCORE", QUEUE, "-inf", "+inf"]) as string[]) if (member.includes(session)) redis.run(["ZREM", QUEUE, member]);

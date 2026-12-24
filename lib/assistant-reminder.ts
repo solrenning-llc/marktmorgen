@@ -320,7 +320,8 @@ const dayWords = (store: Store, ms: number) =>
  * A checkout still open when its reminder came due, put back in the queue in one step only while its store is live
  * (#5010 row 86, Codex L-20261119-1255, HIGH). remindFromConsent reads the consent, then waits on the creator's Stripe
  * account; the store's erasure can begin or end in that wait, and two plain commands after it (SET of the consent,
- * ZADD of the queue member) wrote the buyer's address and the queue entry back under a store that no longer exists.
+ * ZADD of the queue member) put a queue entry back under a store that no longer exists, and wrote back the address of
+ * a person deleted from the store in the same wait.
  * The fence is the rule of lib/live-fence.ts (store-cache-live:v3): the store's erasing field absent, and its id key
  * still holding this very store's ref (ARGV[2] ""), or, for a store from before ids, its owner's record still carrying
  * its statsId (ARGV[2]). The consent is written over only while it is still there (SET XX): the person's own erasure

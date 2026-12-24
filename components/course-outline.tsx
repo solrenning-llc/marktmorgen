@@ -85,7 +85,7 @@ export function CourseOutline({
             {unit.lessons.length === 0 ? (
               <p className="st-muted mt-1 text-sm">{w.noLessons}</p>
             ) : (
-              <ol className="mt-2 space-y-1">
+              <ol className="mt-1">
                 {unit.lessons.map((lesson) => {
                   const waiting = open && Boolean(held?.has(lesson.id));
                   // What holds it shut: a quiz to pass, or work to hand in (lib/assignment-rules.ts).
@@ -97,19 +97,19 @@ export function CourseOutline({
                   const label = `${lesson.title}${lesson.video ? w.video : ""}`;
                   return (
                     <li key={lesson.id} className="flex items-start gap-2 text-sm">
-                      <span aria-hidden="true" className="w-5 shrink-0 text-center">{mark}</span>
+                      <span aria-hidden="true" className="w-5 shrink-0 py-3 text-center">{mark}</span>
                       <span className="min-w-0 flex-1">
                         {reachable ? (
                           <Link
                             href={`${base}/${lesson.id}`}
                             aria-current={here ? "page" : undefined}
-                            className={`break-words underline-offset-2 hover:underline ${here ? "font-bold underline" : ""}`}
+                            className={`inline-block min-h-11 min-w-11 break-words py-3 underline-offset-2 hover:underline ${here ? "font-bold underline" : ""}`}
                             style={{ color: "var(--st-text)" }}
                           >
                             {label}
                           </Link>
                         ) : (
-                          <span className="st-muted break-words">{label}</span>
+                          <span className="st-muted inline-block break-words py-3">{label}</span>
                         )}
                         {isDone ? <span className="sr-only">{w.doneHidden}</span> : null}
                         {lesson.quiz ? (

@@ -347,12 +347,12 @@ export default async function LessonPage({ params, searchParams }: Params) {
             {lesson.files.length ? (
               <div className="mt-6 rounded-2xl px-5 py-4" style={{ border: "1px solid var(--st-line)" }}>
                 <h2 className="st-label">{w.downloads}</h2>
-                <ul className="mt-2 space-y-2">
+                <ul className="mt-1">
                   {lesson.files.map((file, i) => (
                     <li key={file.pathname} className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
                       <a
                         href={`/api/store/course/file?h=${encodeURIComponent(store.handle)}&p=${product.id}&l=${lesson.id}&i=${i}`}
-                        className="min-w-0 break-all font-semibold underline underline-offset-2"
+                        className="inline-block min-h-11 min-w-11 break-all py-3 font-semibold underline underline-offset-2"
                         style={{ color: "var(--st-text)" }}
                       >
                         {file.name}

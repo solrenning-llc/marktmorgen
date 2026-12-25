@@ -13,7 +13,7 @@ console.error = () => {};
 type Commands = (string | number)[][];
 const original = redis.pipeline.bind(redis);
 /** The next write of a store's record is lost before it runs, or its answer after; the read after it can fail too. */
-let fault: "before" | "after" | "after, then unread" | "before, then unread" | "after, then unread twice" | null = null;
+let fault: "before" | "after" | "after, then unread" | "before, then unread" | "after, then unread twice" | "first only" | "second only" | null = null;
 let failRead = "";
 /** The next id written on its own fails. */
 let idFails = false;
@@ -37,6 +37,9 @@ redis.pipeline = (async (commands: Commands) => {
     const kind = fault;
     fault = null;
     if (kind.startsWith("after")) await original(commands);
+    // Redis stopped after the first command, or did the second and not the first.
+    if (kind === "first only") await original(commands.slice(0, 1));
+    if (kind === "second only") await original(commands.slice(1));
     if (kind.includes("unread")) {
       failRead = String(record);
       failures = kind.endsWith("twice") ? 2 : 3;
@@ -89,6 +92,15 @@ async function main(): Promise<void> {
   fault = "before";
   await said(createStore(third, "lostidtwo", "Id", ""));
   is("a store that was not made leaves no id", ids(), before);
+  const cut = "address-lost-cut@example.com";
+  fault = "first only";
+  is("only the id was written: the store is not made, and its id goes", [await said(claimHandle(cut, "lostcut", "Cut", "")), ids(), key("lostcut")], ["failed", before, null]);
+  fault = "second only";
+  is("the record was written and not its id: made, and the id is written again", [await said(claimHandle(cut, "lostcut", "Cut", "")), redis.run(["GET", `nl:store:id:${(await storeForEmail(cut))!.sid}`])], ["ok", cut]);
+  fault = "first only";
+  is("one more store: the same", [await said(createStore(cut, "lostcuttwo", "Cut", "")), ids(), (await accountStores(cut)).length], ["failed", before + 1, 1]);
+  fault = "second only";
+  is("and the same", [await said(createStore(cut, "lostcuttwo", "Cut", "")), await leads("lostcuttwo"), ids()], ["ok", "lostcuttwo", before + 2]);
 
   part("Another tab moves the store again before the lost answer is looked into");
   fault = "after";

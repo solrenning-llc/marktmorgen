@@ -8,7 +8,9 @@
  * places, since the studio page needs a signed-in store to draw.
  */
 import { readFileSync } from "node:fs";
+import { communityWords } from "@/lib/buyer-words/community";
 import { PLAN_TITLES } from "@/lib/plan";
+import { LANGUAGE_CODES } from "@/lib/store-language";
 import { done, is } from "./check";
 
 const topic = readFileSync("components/topic-page.tsx", "utf8");
@@ -42,11 +44,18 @@ for (const file of [
   "components/review-studio.tsx",
   "components/topic-page.tsx",
   "lib/broadcasts.ts",
+  "lib/buyer-words/community.ts",
   "lib/checkup-rules.ts",
   "lib/community-mail.ts",
   "lib/product-updates.ts",
 ]) {
   is(`${file} never calls the plan "Pro"`, read(file).match(/.{0,40}(?<![\w$.])Pro(?![\w]).{0,40}/g) ?? [], []);
+}
+
+// The community's own words, read by the store's owner in every language: typed there, so held to the plans' titles.
+for (const code of LANGUAGE_CODES) {
+  const words = communityWords(code);
+  is(`${code}: emailing an announcement is part of the plans by their titles`, [words.emailNeedsPro, words.notices.noemail].map((text) => [PLAN_TITLES.pro, PLAN_TITLES.scale].every((title) => text.includes(title))), [true, true]);
 }
 
 done();

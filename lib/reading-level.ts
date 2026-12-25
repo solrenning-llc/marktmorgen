@@ -117,14 +117,15 @@ export function wordsOf(text: string): string[] {
  * terms page writes them (Codex X6's LOW 3 on #4612).
  */
 export const INITIALISMS: ReadonlySet<string> = new Set([
-  "AA", "AAA", "AI", "API", "DSA", "EEA", "EIN", "EPUB", "EU", "EUR", "FAQ", "ICS", "ID", "IOSS", "IP", "IRS", "ISO", "ITIN", "JPEG",
-  "JSON", "NVDA", "OSS", "SEO", "SKU", "SSO", "UI", "UK", "URL", "US", "USA", "USD", "UTC", "UX", "VAT", "WCAG",
+  "AA", "AAA", "ACH", "AI", "API", "DSA", "EEA", "EIN", "EPUB", "EU", "EUR", "FAQ", "ICS", "ID", "IOSS", "IP", "IRS", "ISO", "ITIN", "JPEG",
+  "JSON", "MOV", "NVDA", "OSS", "SEO", "SKU", "SSO", "UI", "UK", "URL", "US", "USA", "USD", "UTC", "UTM", "UX", "VAT", "WCAG",
 ]);
 
 /**
  * Syllables of one English word, by vowel groups:
- *   - an all-capital word of two to five letters is an initialism read letter
- *     by letter ("AI" 2, "PDF" 3, "W" counted as 3: "double-u");
+ *   - an all-capital word of two to five letters with no vowel, or on the
+ *     list above, is an initialism read letter by letter ("AI" 2, "PDF" 3,
+ *     "W" counted as 3: "double-u");
  *   - a hyphenated word is the sum of its parts;
  *   - otherwise, lower case, drop a possessive "'s" and a contraction's tail,
  *     then drop a final silent "e" (but keep "-le" after a consonant, as in

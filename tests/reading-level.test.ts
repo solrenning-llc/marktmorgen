@@ -80,7 +80,7 @@ function unitChecks(): void {
   // A word in capitals is read as the word it is, not letter by letter (Codex X6's LOW 3 on #4612): a terms page's
   // "THESE" or "CLAIM" is one syllable. Initialisms stay spelled out: those with no vowel, and the ones this product
   // writes with a vowel (INITIALISMS).
-  exact.push(["THESE", 1], ["CLAIM", 1], ["TERMS", 1], ["NOTICE", 2], ["ALL", 1], ["API", 3], ["FAQ", 3], ["EU", 2], ["VAT", 3], ["IDs", 2], ["HTML", 4], ["CSV", 3], ["ISO", 3], ["JSON", 4], ["JPEG", 4], ["EPUBs", 4]);
+  exact.push(["THESE", 1], ["CLAIM", 1], ["TERMS", 1], ["NOTICE", 2], ["ALL", 1], ["API", 3], ["FAQ", 3], ["EU", 2], ["VAT", 3], ["IDs", 2], ["HTML", 4], ["CSV", 3], ["ISO", 3], ["JSON", 4], ["JPEG", 4], ["EPUBs", 4], ["ACH", 3], ["UTM", 3], ["MOV", 3]);
   for (const [word, want] of exact) is(`syllablesOf(${JSON.stringify(word)})`, syllablesOf(word), want);
 
   part("Syllables: known misses of the heuristic, held to one syllable a word");

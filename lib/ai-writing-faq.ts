@@ -7,8 +7,7 @@
  * leaves out paid AI writing), and nothing kept until the creator saves. The
  * plan is named by PLAN_TITLES, as the pricing page, the platform pages and
  * the studio's start-a-plan card name it, never by "Pro", the internal billing
- * id (#4499; other studio screens that still say "Pro" are #5010 row 166). No figure. Shown first in the page's own
- * "Questions" block.
+ * id (#4499). No figure. Shown first in the page's own "Questions" block.
  */
 import { PLANS_ON_SALE } from "@/lib/opening";
 import { PLAN_TITLES } from "@/lib/plan";

@@ -190,6 +190,17 @@ async function main(): Promise<void> {
       if (kind === "contacts") is("everybody added is covered by the slow start", (completed?.counts.added ?? 0) + (completed?.counts.maybeAdded ?? 0) >= PER_STEP * 2 - 1, true);
     }
   }
+  part("(control) a repeated buyer nobody deleted is named in the report");
+  {
+    const rows = [["2", "twice-kept@example.com", "The Guide", "paid"], ["3", "twice-kept@example.com", "The Guide", "paid"]];
+    const started = await startImport(store, OWNER, "purchases", { expected: rows.length, file: "orders.csv", agreed: true });
+    if (!started.ok) throw new Error(`purchases not started: ${started.reason}`);
+    await addRows(store, started.job.id, rows);
+    await finishUpload(store, started.job.id);
+    const completed = await run(started.job.id);
+    const report = completed ? await reportCsv(completed) : "";
+    is("with the row it repeats", [report.includes("The same buyer and product as row 2"), report.includes("twice-kept@example.com")], [true, true]);
+  }
   done();
 }
 main().catch((e) => { console.error(e); process.exit(1); });

@@ -51,6 +51,7 @@ function sub(id: string, over: Record<string, unknown> = {}, invoice: Record<str
       customer: `cus_${id.slice(4)}`,
       status: "open",
       amount_due: 2900,
+      amount_remaining: 2900,
       hosted_invoice_url: `https://invoice.stripe.com/i/${id}`,
       next_payment_attempt: NOW + 3 * DAY,
       ...invoice,
@@ -104,7 +105,11 @@ async function main() {
     is("the first payment after a trial is told apart", first?.afterTrial, true);
 
     is("not an invoice already paid", failedPlan(sub("sub_paid000001", {}, { status: "paid" })), null);
-    is("not one with nothing on it", failedPlan(sub("sub_zero000001", {}, { amount_due: 0 })), null);
+    is("not one with nothing on it", failedPlan(sub("sub_zero000001", {}, { amount_due: 0, amount_remaining: 0 })), null);
+    // Paid in part (#4419): Stripe's page asks for what is left, and so does the email.
+    is("its amount is what is still owed, not the whole invoice", failedPlan(sub("sub_part000001", {}, { amount_paid: 1000, amount_remaining: 1900 }))?.amountCents, 1900);
+    is("nothing left to pay: no email", failedPlan(sub("sub_part000002", {}, { amount_paid: 2900, amount_remaining: 0 })), null);
+    is("a balance that is not a whole number, or below zero, says nothing", [undefined, null, "1900", 19.5, -1].map((left) => failedPlan(sub("sub_part000003", {}, { amount_remaining: left }))), [null, null, null, null, null]);
     is("not one with no page to pay on", failedPlan(sub("sub_nopage0001", {}, { hosted_invoice_url: null })), null);
     is("not one with no address", failedPlan(sub("sub_noaddr0001", { customer: { email: "" } })), null);
     is("not a subscription that is not past due", failedPlan(sub("sub_active0001", { status: "active" })), null);
@@ -113,6 +118,8 @@ async function main() {
 
   part("What the email says");
   {
+    const part = failedPlanEmail(failedPlan(sub("sub_part000004", {}, { amount_paid: 1000, amount_remaining: 1900 })) as NonNullable<ReturnType<typeof failedPlan>>);
+    is("paid in part: the email names what is left ($19), not the whole ($29)", [/\$19\b/.test(part.text), /\$29\b/.test(part.text)], [true, false]);
     const renewal = failedPlanEmail(failedPlan(sub("sub_renewal01")) as NonNullable<ReturnType<typeof failedPlan>>);
     is("the subject names the plan", renewal.subject, "Your Marktmorgen payment did not go through");
     is("it says the amount", renewal.text.includes("The payment of $29 for your Marktmorgen plan did not go through."), true);

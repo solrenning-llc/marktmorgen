@@ -9,6 +9,10 @@
  *     member "the card on file won't be tried again" and price the payment in
  *     the store's currency, both guessed. Nothing is sent, claimed or changed
  *     at Stripe on such a row; the email goes on the next whole row;
+ *   - an invoice paid in part owes what is left of it (`amount_remaining`),
+ *     which is what the page to pay on asks for (#4419): the email names that
+ *     balance, never the whole invoice. Nothing left needs no email, and a
+ *     balance that is not a whole number says nothing;
  *   - a running membership says whether it is ending or paused
  *     (`cancel_at_period_end`, `cancel_at`, `pause_collection`, each null or
  *     false when not). Missing or of another shape, it was read as "running,
@@ -75,7 +79,7 @@ async function main(): Promise<void> {
   const failing = (n: string, invoice: Record<string, unknown>) => ({
     id: `sub_RtfFail${n}`, status: "past_due", metadata: meta,
     customer: { id: `cus_RtfFail${n}`, email: `fail${n}@example.com` },
-    latest_invoice: { id: `in_RtfFail${n}`, status: "open", amount_due: 2900, currency: "usd", hosted_invoice_url: `https://invoice.stripe.com/i/f${n}`, next_payment_attempt: null, ...invoice },
+    latest_invoice: { id: `in_RtfFail${n}`, status: "open", amount_due: 2900, amount_remaining: 2900, currency: "usd", hosted_invoice_url: `https://invoice.stripe.com/i/f${n}`, next_payment_attempt: null, ...invoice },
   });
   const odd: [string, string, Record<string, unknown>][] = [
     ["0001", "no next_payment_attempt", { next_payment_attempt: undefined }],
@@ -84,12 +88,28 @@ async function main(): Promise<void> {
     ["0004", "no currency", { currency: undefined }],
     ["0005", "currency as a number", { currency: 840 }],
     ["0006", "currency as an empty word", { currency: "" }],
+    ["0011", "no amount_remaining", { amount_remaining: undefined }],
+    ["0012", "amount_remaining as text", { amount_remaining: "2900" }],
+    ["0013", "amount_remaining with a fraction", { amount_remaining: 29.5 }],
+    ["0014", "amount_remaining below zero", { amount_remaining: -2900 }],
   ];
   state.pastDue = odd.map(([n, , invoice]) => failing(n, invoice));
   await run();
   for (const [n, what] of odd) {
     is(`${what}: no email, no claim, nothing changed at Stripe`, [to(`fail${n}@example.com`).length, await markOf(`in_RtfFail${n}`), saved.includes(`sub_RtfFail${n}`)], [0, null, false]);
   }
+
+  part("An invoice paid in part: the email names what is left (#4419)");
+  state.pastDue = [
+    failing("0021", { amount_due: 10_000, amount_paid: 4000, amount_remaining: 6000 }),
+    failing("0022", { amount_due: 10_000, amount_paid: 10_000, amount_remaining: 0 }),
+    failing("0023", { amount_due: 10_000, amount_paid: 0, amount_remaining: 10_000 }),
+  ];
+  await run();
+  const names = (n: string) => to(`fail${n}@example.com`).map((m) => [/\$60\b/.test(m.text), /\$100\b/.test(m.text)]);
+  is("$40 of $100 paid: one email, for $60", names("0021"), [[true, false]]);
+  is("nothing left to pay: no email, no claim, nothing changed at Stripe", [names("0022"), await markOf("in_RtfFail0022"), saved.includes("sub_RtfFail0022")], [[], null, false]);
+  is("nothing paid yet: one email, for the whole $100", names("0023"), [[false, true]]);
 
   part("Healthy invoices send exactly as before");
   const later = Math.floor(Date.UTC(2030, 2, 14, 12) / 1000);

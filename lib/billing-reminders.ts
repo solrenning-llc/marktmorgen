@@ -172,13 +172,14 @@ export function failedPlan(subscription: Record<string, unknown>): FailedPlan | 
   const customer = subscription.customer as { email?: unknown } | string | null;
   const email = customer && typeof customer === "object" && typeof customer.email === "string" ? customer.email.trim() : "";
   const invoice = subscription.latest_invoice as
-    | { id?: unknown; status?: unknown; amount_due?: unknown; hosted_invoice_url?: unknown; next_payment_attempt?: unknown; billing_reason?: unknown }
+    | { id?: unknown; status?: unknown; amount_remaining?: unknown; hosted_invoice_url?: unknown; next_payment_attempt?: unknown; billing_reason?: unknown }
     | string
     | null;
   // Only the subscription's own invoice (#4449): another subscription's or customer's never gives this email its link.
   if (!invoice || typeof invoice !== "object" || !ownLatestInvoice(subscription, invoice as Record<string, unknown>)) return null;
   const invoiceId = typeof invoice.id === "string" && INVOICE_ID.test(invoice.id) ? invoice.id : "";
-  const amountCents = typeof invoice.amount_due === "number" ? invoice.amount_due : 0;
+  // What is still owed, which is what the page to pay on asks for (#4419): an invoice paid in part owes its balance.
+  const amountCents = Number.isSafeInteger(invoice.amount_remaining) ? (invoice.amount_remaining as number) : 0;
   const payUrl = typeof invoice.hosted_invoice_url === "string" ? invoice.hosted_invoice_url : "";
   // Only an invoice still open, with money on it, a page to pay it on and an
   // address to write to. Anything else is Stripe's to settle.

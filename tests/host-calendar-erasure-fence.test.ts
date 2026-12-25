@@ -28,6 +28,7 @@ import { seal } from "@/lib/secret-box";
 import { ERASING_KEY, type Store, claimHandle, ensureStatsId, ensureStoreId, erasingField, setSubscription, storeForEmail, storeIdCommand, storeRef } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
 import { HOST_CALENDAR_ROUTE_EXTRA_COMMANDS, TAKE_COMMANDS } from "./plan-cost-registry";
+import { inviteMember, spendInvite } from "@/lib/team";
 import { store as redis } from "./redis-stub";
 import { state } from "./host-calendar-late-refresh-world";
 
@@ -49,10 +50,20 @@ function idToken(email: string): string {
   const part64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
   return `${part64({ alg: "none" })}.${part64({ iss: "https://accounts.google.com", aud: "client-id.apps.googleusercontent.com", exp: Math.floor(Date.now() / 1000) + 3600, sub: `sub-${email}`, email, email_verified: true })}.sig`;
 }
-globalThis.fetch = (async (input: string | URL | Request) => {
+/** How long a token Google gives lives, in seconds, and whose account it is. */
+let tokenLives = 3600;
+let tokenOf = OWNER;
+/** The last email sent. */
+let mail = "";
+process.env.RESEND_API_KEY = "re_test_invite_two_step_only_a_stand_in";
+globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
   const answer = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
-  if (url.pathname === "/google/token") return answer({ access_token: "at-host", refresh_token: "rt-host", expires_in: 3600, scope: GOOGLE_HOST_SCOPES.join(" "), id_token: idToken(OWNER) });
+  if (url.pathname === "/google/token") return answer({ access_token: "at-host", refresh_token: "rt-host", expires_in: tokenLives, scope: GOOGLE_HOST_SCOPES.join(" "), id_token: idToken(tokenOf) });
+  if (url.hostname === "api.resend.com") {
+    mail = String(init?.body ?? "");
+    return answer({ id: "email_1" });
+  }
   if (url.pathname === "/google/calendar/v3/users/me/calendarList") {
     await duringList();
     return answer({ items: [{ id: OWNER, summary: "Mine", primary: true, accessRole: "owner" }, { id: "team@group.calendar.google.com", summary: "Team", accessRole: "writer" }] });
@@ -92,12 +103,14 @@ const seedIcs = () => redis.pipeline([
   ["SET", ERR, JSON.stringify({ at: Date.now(), message: "synthetic" }), "EX", 600],
 ]);
 
-async function connectGoogle(shop: Store): Promise<void> {
-  const session = await openSession(OWNER);
-  const url = await beginConsent("google", { statsId: shop.statsId!, sid: shop.sid!, sessionCookie: session, email: OWNER, host: HOST, scopes: GOOGLE_HOST_SCOPES });
-  const taken = await takeConsent("google", new URL(url).searchParams.get("state") ?? "", { sessionCookie: session, email: OWNER });
+async function connectGoogle(shop: Store, email = OWNER): Promise<void> {
+  tokenOf = email;
+  const HOST = hostId(email);
+  const session = await openSession(email);
+  const url = await beginConsent("google", { statsId: shop.statsId!, sid: shop.sid!, sessionCookie: session, email, host: HOST, scopes: GOOGLE_HOST_SCOPES });
+  const taken = await takeConsent("google", new URL(url).searchParams.get("state") ?? "", { sessionCookie: session, email });
   assert.ok(taken, "consent taken");
-  const done = await finishConsent("google", { statsId: taken.statsId, code: "good", verifier: taken.verifier, by: OWNER, owner: { email: shop.email, handle: shop.handle }, host: taken.host, startedAt: taken.at });
+  const done = await finishConsent("google", { statsId: taken.statsId, code: "good", verifier: taken.verifier, by: email, owner: { email: shop.email, handle: shop.handle }, host: taken.host, startedAt: taken.at });
   assert.equal(done.ok, true, "the host's Google Calendar is connected");
 }
 
@@ -256,9 +269,26 @@ test("a store from before ids is told by its owner's record", async () => {
   await removeHostIcs(old, OWNER);
   assert.equal(JSON.parse(String(await cfg())).ics, "", "its own record: written");
   await seedIcs();
-  await assert.doesNotReject(() => removeHostIcs({ ...old, statsId: "s0000000000000000-another" } as Store, OWNER));
-  assert.ok(JSON.parse(String(await cfg())).ics.length > 0, "a record that names another store: nothing written");
+  assert.equal(await setHostSource(old, OWNER, "none"), null);
+  assert.equal(JSON.parse(String(await cfg())).source, "none", "its own record: written");
+  await seedIcs();
+  assert.equal(await setHostSource({ ...old, statsId: "s0000000000000000-another" } as Store, OWNER, "none"), "unavailable");
+  assert.equal(JSON.parse(String(await cfg())).source, "ics", "a record that names another store: nothing written");
 });
+
+for (const how of ["erasing", "moved"] as const) {
+  test(`what a host takes away from a store ${how} is taken away, since their calendar may serve another store`, async () => {
+    const shop = await shopWithHost();
+    await erase(shop, how);
+    await seedIcs();
+    await disconnectHostGoogle(shop, OWNER);
+    const left = JSON.parse(String(await cfg())) as { ics: string; read: string[]; write: string };
+    assert.deepEqual([left.ics.length > 0, left.read, left.write, await readings()], [true, [], "", [null, null]], "Google's calendars, and what was read");
+    await seedIcs();
+    await removeHostIcs(shop, OWNER);
+    assert.deepEqual([JSON.parse(String(await cfg())).ics, await readings()], ["", [null, null]], "the private address, and what was read");
+  });
+}
 
 /** Runs `ask`, with `other` landing after what `ask` read and before what it writes. */
 async function between<T>(other: () => Promise<unknown>, ask: () => Promise<T>): Promise<T> {
@@ -302,14 +332,35 @@ test("a change that landed first is never undone, and what was asked is never sa
   const added = await between(() => setHostSource(shop, OWNER, "none"), () => addHostIcs(shop, OWNER, ICS, "UTC", {}, state.now));
   assert.ok(!added.ok && /changed somewhere else/.test(added.message));
   assert.equal(JSON.parse(String(await cfg())).source, "none");
-  const asks: (() => Promise<unknown>)[] = [() => removeHostIcs(shop, OWNER), () => disconnectHostGoogle(shop, OWNER)];
-  for (const ask of asks) {
-    await seedIcs();
-    await assert.rejects(() => between(() => setHostSource(shop, OWNER, "none"), ask), UnknownReplyError);
-    assert.equal(JSON.parse(String(await cfg())).source, "none");
-    await ask();
+  // What takes something away is taken from the settings as the other change left them.
+  await connectGoogle(shop);
+  const team = "team@group.calendar.google.com";
+  await seedIcs();
+  await between(() => setHostCalendars(shop, OWNER, [team], team), () => removeHostIcs(shop, OWNER));
+  const without = JSON.parse(String(await cfg())) as { ics: string; read: string[]; write: string };
+  assert.deepEqual([without.ics, without.read, without.write], ["", [team], team]);
+  await seedIcs();
+  await between(() => setHostSource(shop, OWNER, "none"), () => disconnectHostGoogle(shop, OWNER));
+  const off = JSON.parse(String(await cfg())) as { source: string; ics: string; read: string[]; write: string };
+  assert.deepEqual([off.source, off.ics.length > 0, off.read, off.write], ["none", true, [], ""], "disconnecting Google leaves the address");
+  // Changed again before the second try: said as not done, and nothing of either change is lost.
+  await seedIcs();
+  let turns = 0;
+  const real = redis.pipeline.bind(redis);
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (String(commands[0]?.[1]).startsWith("-- marktmorgen:host-config-live:v1\n")) {
+      turns += 1;
+      await real([["SET", CFG, JSON.stringify({ ...JSON.parse(String((await real([["GET", CFG]]))[0])), write: `turn-${turns}` })]]);
+    }
+    return real(commands);
+  }) as typeof redis.pipeline;
+  try {
+    await assert.rejects(() => removeHostIcs(shop, OWNER), UnknownReplyError);
+  } finally {
+    redis.pipeline = real;
   }
-  assert.ok(JSON.parse(String(await cfg())).ics.length > 0, "disconnecting Google leaves the address");
+  const last = JSON.parse(String(await cfg())) as { ics: string; write: string };
+  assert.deepEqual([turns, last.ics.length > 0, last.write], [2, true, "turn-2"]);
 });
 
 test("the first settings of a host, made twice at once, keep the one that landed", async () => {
@@ -342,6 +393,8 @@ test("an unknown answer from the fenced write is never told as done", async () =
 /** Billed as Upstash bills it: a plain command is one; a script is one plus every redis.call written in it. */
 const billed = (command: (string | number)[]): number =>
   command[0] === "EVAL" ? 1 + (String(command[1]).match(/redis\.call\(/g) ?? []).length : 1;
+/** One of the day's essential studio requests as tests/plan-cost-registry.ts prices it: every action here takes one ("member"). */
+const ESSENTIAL = 40;
 /** One integration unit as tests/plan-cost-registry.ts prices it, with the host calendar route's measured extra. */
 const UNIT = 10 + TAKE_COMMANDS + HOST_CALENDAR_ROUTE_EXTRA_COMMANDS;
 
@@ -400,4 +453,53 @@ test("row 150 (b): every action of the route, iCal and Google, measured against 
   }
   console.log(`MEASURED ics-remove=${remove.commands} unit=${UNIT}`);
   assert.ok(remove.commands > 0 && remove.commands <= UNIT, `ics-remove bills ${remove.commands}, over one priced integration unit's ${UNIT}`);
+});
+
+test("the same by a member of the team whose Google token is renewed each time: inside what each action takes", async () => {
+  const MEMBER = "host-on-the-team@example.com";
+  await shopWithHost();
+  await setSubscription(OWNER, { customerId: "cus_FencedHost0001", subscriptionId: "sub_FencedHost0001", active: true, tier: "pro", cycle: "month", period: paidPeriod() });
+  const shop = (await storeForEmail(OWNER))!;
+  const invited = await inviteMember(shop, MEMBER, "editor", ORIGIN);
+  assert.ok(invited.ok, JSON.stringify(invited));
+  const joined = await spendInvite(/token=([0-9a-f]{64})/.exec(mail)?.[1] ?? "");
+  assert.ok(joined.ok, JSON.stringify(joined));
+  tokenLives = 1;
+  try {
+    const session = await openSession(MEMBER);
+    await connectGoogle(shop, MEMBER);
+    const team = "team@group.calendar.google.com";
+    const actions: [string, Record<string, unknown>, number][] = [
+      ["source google", { action: "source", source: "google" }, ESSENTIAL + UNIT],
+      ["calendars", { action: "calendars", read: [team], write: team }, ESSENTIAL + UNIT],
+      ["check", { action: "check" }, ESSENTIAL + UNIT],
+      ["ics-add", { action: "ics-add", url: ICS }, ESSENTIAL + UNIT],
+      ["ics-remove", { action: "ics-remove" }, ESSENTIAL],
+      ["source none", { action: "source", source: "none" }, ESSENTIAL + UNIT],
+      ["disconnect", { action: "disconnect" }, ESSENTIAL],
+    ];
+    const real = redis.pipeline.bind(redis);
+    for (const [words, body, room] of actions) {
+      for (const key of redis.keys().filter((k) => k.startsWith("nl:rl:"))) redis.run(["DEL", key]);
+      let commands = 0;
+      redis.pipeline = (async (batch: (string | number)[][]) => {
+        for (const command of batch) commands += billed(command);
+        return real(batch);
+      }) as typeof redis.pipeline;
+      try {
+        const response = await POST(new NextRequest(`${ORIGIN}/api/store/host-calendar?store=${shop.sid}`, {
+          method: "POST",
+          headers: { host: "marktmorgen.com", origin: ORIGIN, cookie: `${SESSION_COOKIE}=${session}`, "content-type": "application/json" },
+          body: JSON.stringify({ tz: "UTC", ...body }),
+        }));
+        assert.equal(response.status, 200, `${words} answered ${response.status}`);
+      } finally {
+        redis.pipeline = real;
+      }
+      console.log(`MEASURED member ${words}=${commands} room=${room}`);
+      assert.ok(commands > 0 && commands <= room, `${words} bills ${commands}, over the ${room} it takes`);
+    }
+  } finally {
+    tokenLives = 3600;
+  }
 });

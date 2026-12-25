@@ -98,11 +98,21 @@ class HostConfigLive(unittest.TestCase):
     def test_a_gone_erasing_or_moved_store_writes_nothing(self):
         self.assertEqual(self.write("ics", reading="a-reading"), 0)
         self.redis.command("SET", self.live, "ref-2")
-        self.assertEqual(self.write("remove"), 0)
+        self.assertEqual(self.write("source"), 0)
         self.redis.command("SET", self.live, "ref-1")
         self.redis.command("HSET", self.erasing, "field", "1")
         self.assertEqual(self.write("choices"), 0)
         self.untouched()
+
+    def test_taking_away_needs_no_store_but_never_puts_anything_back(self):
+        self.redis.command("HSET", self.erasing, "field", "1")
+        self.assertEqual(self.write("remove", seen="older"), -2)
+        self.untouched()
+        self.assertEqual(self.write("remove"), 1)
+        self.assertEqual(self.kept(), ["new", None, None])
+        self.redis.command("DEL", self.config)
+        self.assertEqual(self.write("remove"), -2)
+        self.assertIsNone(self.redis.command("GET", self.config))
 
     def test_a_store_from_before_ids_is_told_by_its_record(self):
         self.assertEqual(self.write(stats_id="stats-1"), 0)

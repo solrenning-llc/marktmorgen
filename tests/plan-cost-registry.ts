@@ -523,12 +523,15 @@ export const SHAPES = {
 
 /**
  * The commands a team host's calendar change or check takes beyond one integration unit (#5010 row 150 (b), Claude 6
- * z5v4's sweep): every action of POST /api/store/host-calendar, measured whole through the route on a paying store at
- * its worst (the session read twice, the store, the two rate limits, the integration unit's take, the settings read,
+ * z5v4's sweep): every action of POST /api/store/host-calendar, measured whole through the route on a paying store,
+ * by its owner (the session read twice, the store, the two rate limits, the integration unit's take, the settings read,
  * the write fenced on the store (HOST_CONFIG_IF_STORE_LIVE, rows 54 to 56 and 179) or the reading kept and its lock, the Google
  * connection where it is read, and the page answered after it), each script billed as one plus every redis.call
  * written in it. With iCal: ics-add 23, check 21, ics-remove 19. With Google connected (Claude 2's LEVE on eb475eee2d):
- * calendars 27, check 25, source google 26, source none 24, disconnect 25. The largest, 27, against the unit's 10 + TAKE_COMMANDS = 14
+ * calendars 27, check 25, source google 26, source none 24, disconnect 25. A member of the team whose Google token is renewed each
+ * time bills more, 52 at the most: every action also takes one of the day's essential studio requests, priced at 40
+ * commands (the "studio" line), which covers taking something away alone (36 and 32) and, with this unit, all the rest.
+ * The largest of the owner's, 27, against the unit's 10 + TAKE_COMMANDS = 14
  * (tests/host-calendar-erasure-fence.test.ts fails above). Any integration unit may be one of these requests, so every
  * unit is priced with them, as the studio's keep is (coordinator 964c, e931).
  */

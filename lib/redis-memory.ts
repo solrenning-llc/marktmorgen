@@ -971,16 +971,18 @@ export class MemoryRedis {
         // written only while the store that asked is live and not being erased (lib/live-fence.ts's rule).
         if (key.startsWith("-- marktmorgen:host-config-live:v1\n") && args[0] === "5" && args.length === 14) {
           const [, live, erasing, config, good, failure, field, statsId, ref, value, mode, reading, seconds, seen] = args;
-          if (this.run(["HGET", erasing, field]) !== null) return 0;
-          if (statsId === "") {
-            if (this.run(["GET", live]) !== ref) return 0;
-          } else {
-            const raw = this.run(["GET", live]);
-            if (raw === null) return 0;
-            let record: unknown;
-            try { record = JSON.parse(String(raw)); } catch { return -1; }
-            if (!record || typeof record !== "object") return -1;
-            if ((record as { statsId?: unknown }).statsId !== statsId) return 0;
+          if (mode !== "remove") {
+            if (this.run(["HGET", erasing, field]) !== null) return 0;
+            if (statsId === "") {
+              if (this.run(["GET", live]) !== ref) return 0;
+            } else {
+              const raw = this.run(["GET", live]);
+              if (raw === null) return 0;
+              let record: unknown;
+              try { record = JSON.parse(String(raw)); } catch { return -1; }
+              if (!record || typeof record !== "object") return -1;
+              if ((record as { statsId?: unknown }).statsId !== statsId) return 0;
+            }
           }
           const held = this.run(["GET", config]);
           if ((held === null ? "" : createHash("sha1").update(String(held)).digest("hex")) !== seen) return -2;

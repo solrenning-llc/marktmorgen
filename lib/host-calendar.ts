@@ -195,18 +195,23 @@ const readConfig = async (host: string): Promise<Config | null> => (await readHe
  * change was made from (ARGV[8], the SHA-1 of the text read, "" for none), and nothing was written. The whole record is
  * written, so without that a change made from an older reading would put back what another change had just taken away,
  * a removed private calendar address among it. A person who still serves another store may
- * repeat the change from that store; a request from the erased one never writes again.
+ * repeat the change from that store; a request from the erased one never writes again, except to take something away
+ * ("remove"): that asks nothing of the store, because it writes only over the very text it read, which a closing walk
+ * has deleted or has yet to, and so never puts anything back. Refused with the store, the address of a host who also
+ * serves another store would stay, and be said to be removed.
  */
 const HOST_CONFIG_IF_STORE_LIVE = `-- marktmorgen:host-config-live:v1
-if redis.call("HGET", KEYS[2], ARGV[1]) then return 0 end
-if ARGV[2] == "" then
-  if redis.call("GET", KEYS[1]) ~= ARGV[3] then return 0 end
-else
-  local raw = redis.call("GET", KEYS[1])
-  if not raw then return 0 end
-  local ok, record = pcall(cjson.decode, raw)
-  if not ok or type(record) ~= "table" then return -1 end
-  if record["statsId"] ~= ARGV[2] then return 0 end
+if ARGV[5] ~= "remove" then
+  if redis.call("HGET", KEYS[2], ARGV[1]) then return 0 end
+  if ARGV[2] == "" then
+    if redis.call("GET", KEYS[1]) ~= ARGV[3] then return 0 end
+  else
+    local raw = redis.call("GET", KEYS[1])
+    if not raw then return 0 end
+    local ok, record = pcall(cjson.decode, raw)
+    if not ok or type(record) ~= "table" then return -1 end
+    if record["statsId"] ~= ARGV[2] then return 0 end
+  end
 end
 local held = redis.call("GET", KEYS[3])
 if (held and redis.sha1hex(held) or "") ~= ARGV[8] then return -2 end
@@ -224,7 +229,7 @@ return 1`;
 type FencedWrite = { kind: "ics"; reading: string } | { kind: "choices" } | { kind: "source" } | { kind: "remove" };
 
 /**
- * Writes `config`, made from `held`, for `host`, fenced on `store` (HOST_CONFIG_IF_STORE_LIVE): "kept"; "gone"; "changed"
+ * Writes `config`, made from `held`, for `host`, fenced on `store` unless it only takes away (HOST_CONFIG_IF_STORE_LIVE): "kept"; "gone"; "changed"
  * when another change landed since `held` was read, with nothing written; or throws when unknown.
  */
 async function writeConfigWhileLive(
@@ -631,18 +636,23 @@ export async function addHostIcs(store: Store, email: string, raw: string, tz: s
 }
 
 /**
- * Forgets a host's iCal address and what was read from it, in one step fenced on the store. A store gone, moved or
- * being erased writes nothing: the closing walk has removed (or will remove) the settings, and what was asked for, the
- * address forgotten, holds; a snapshot read before the walk is never written back after it.
+ * Writes what `less` leaves of a host's settings, and forgets what was read from their calendars. Another change that
+ * landed after the reading is read, and `less` taken from it, once more; a second one is said as not done. True when
+ * there were settings: none kept, or none left after a closing walk, is nothing to take away from.
  */
+async function takeAway(store: Pick<Store, "email" | "sid" | "extra" | "statsId">, host: string, less: (config: Config) => Config): Promise<boolean> {
+  for (let tries = 2; tries > 0; tries -= 1) {
+    const held = await readHeld(host);
+    if (!held.config) return false;
+    if ((await writeConfigWhileLive(store, host, held, less(held.config), { kind: "remove" })) === "kept") return true;
+  }
+  throw changedMeanwhile();
+}
+
+/** Forgets a host's iCal address and what was read from it, in one step, whatever became of the store it is asked from. */
 export async function removeHostIcs(store: Pick<Store, "email" | "sid" | "extra" | "statsId">, email: string): Promise<void> {
   if (!store.statsId) return;
-  const host = hostId(email);
-  const held = await readHeld(host);
-  const { config } = held;
-  if (!config) return;
-  const kept = await writeConfigWhileLive(store, host, held, { ...config, ics: "", icsAddedAt: "", source: config.source === "ics" ? "none" : config.source }, { kind: "remove" });
-  if (kept === "changed") throw changedMeanwhile();
+  await takeAway(store, hostId(email), (config) => ({ ...config, ics: "", icsAddedAt: "", source: config.source === "ics" ? "none" : config.source }));
 }
 
 /**
@@ -657,14 +667,8 @@ export async function disconnectHostGoogle(store: Pick<Store, "email" | "sid" | 
   if (!store.statsId) return true;
   const host = hostId(email);
   const { providerAccessRemoved } = await disconnectFor(store.statsId, "google", host);
-  const held = await readHeld(host);
-  const { config } = held;
-  // The settings and what was read, in one step fenced on the store: one gone, moved or being erased writes nothing, and
-  // its closing walk forgets them (removeHostIcs). With no settings kept there is only what was read to forget.
-  if (config) {
-    const kept = await writeConfigWhileLive(store, host, held, { ...config, read: [], write: "", source: config.source === "google" ? "none" : config.source }, { kind: "remove" });
-    if (kept === "changed") throw changedMeanwhile();
-  } else await forgetReadings(host);
+  // The settings and what was read, in one step (takeAway). With no settings kept there is only what was read to forget.
+  if (!(await takeAway(store, host, (config) => ({ ...config, read: [], write: "", source: config.source === "google" ? "none" : config.source })))) await forgetReadings(host);
   return providerAccessRemoved;
 }
 

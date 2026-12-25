@@ -33,8 +33,8 @@ const isPlace = (place: unknown): place is number => typeof place === "number" &
 
 /**
  * One vote, or its taking back, in one step with the poll's end (recordVote). KEYS[1] the poll's votes; ARGV the
- * recipient's place, the answer's index ("" to take it back) and the end in seconds. Answers {fields changed, EXPIREAT's
- * answer}. A vote whose end did not set (EXPIREAT other than 1, or an error from it) is undone in the same step: the key it made is
+ * recipient's place, the answer's index ("" to take it back) and the end in seconds. Answers {fields added (0 when a vote
+ * replaces another) or taken out, EXPIREAT's answer}. A vote whose end did not set (EXPIREAT other than 1, or an error from it) is undone in the same step: the key it made is
  * deleted, an answer it replaced is put back, a field it added is taken out, so no vote is kept without its end.
  * Modelled by lib/redis-memory.ts.
  */

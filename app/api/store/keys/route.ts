@@ -6,6 +6,7 @@ import { originFrom } from "@/lib/request-origin";
 import {
   MAX_KEY_FILE_BYTES,
   MAX_KEY_LENGTH,
+  WaitingKeysUnreadableError,
   activeKeys,
   addKeys,
   clearPool,
@@ -113,6 +114,7 @@ export async function POST(request: NextRequest) {
 
     return Response.json({ ok: false, error: "invalid" }, { status: 400 });
   } catch (error) {
+    if (error instanceof WaitingKeysUnreadableError) return Response.json({ ok: false, error: "waiting_unread" }, { status: 503 });
     // The set-up is kept on the product, in the store record, which refuses
     // to grow past its ceiling; the keys themselves live in records of their own.
     if (error instanceof StoreFullError) return Response.json({ ok: false, error: "store_full" }, { status: 409 });

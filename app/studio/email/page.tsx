@@ -379,7 +379,7 @@ export default async function StudioEmailPage({ searchParams }: Params) {
               held: viewMay(view, "send") ? ((await listHeld(store.listId, 500).catch(() => null))?.length ?? null) : null,
             }}
             switchedOff={Boolean(store.suspended)}
-            assignees={viewMay(view, "send") ? [store.email.toLowerCase(), ...(await readTeam(store.sid).catch(() => ({ members: [] as { email: string; role: Parameters<typeof can>[0] }[] }))).members.filter((m) => can(m.role, "orders")).map((m) => m.email.toLowerCase())] : []}
+            assignees={viewMay(view, "send") ? [store.email.toLowerCase(), ...(await readTeam(store.sid).catch(() => ({ members: [] as { email: string; role: Parameters<typeof can>[0] }[] }))).members.filter((m) => can(m.role, "orders")).map((m) => m.email.toLowerCase())] : undefined}
           />
           {can(role, "send") ? (
             <AutomationDraftBox ai={ai} />

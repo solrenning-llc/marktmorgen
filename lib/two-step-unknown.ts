@@ -55,17 +55,18 @@ const escape = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCode
 /**
  * The answer for a route reached by a form or a link: a small page in plain
  * words, with a way back (`back`, an address on this site; `to`, where it
- * leads, said in the link). Light and dark, text far above 7:1, a link at
+ * leads, said in the link; `reload`, for an address that finishes what it
+ * began when it is opened again). Light and dark, text far above 7:1, a link at
  * least 44px tall, nothing that moves.
  */
-export function lockUnreadPage(back: string, to: string): Response {
+export function lockUnreadPage(back: string, to: string, reload = false): Response {
   const html =
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
     `<meta name="robots" content="noindex"><title>Try again in a minute</title>` +
     `<style>:root{color-scheme:light dark}body{font:1.125rem/1.6 system-ui,sans-serif;max-width:36rem;margin:3rem auto;padding:0 1rem;background:#fff;color:#1d1b29}` +
     `a{color:inherit;display:inline-block;min-height:44px;padding:.5rem 0;text-decoration:underline;text-underline-offset:.2em}a:focus-visible{outline:3px solid currentColor;outline-offset:3px}` +
     `@media (prefers-color-scheme:dark){body{background:#14121c;color:#f4f2fa}}</style></head>` +
-    `<body><main><h1>Try again in a minute</h1><p>${escape(LOCK_UNREAD_MESSAGE)}</p><p><a href="${escape(back)}">Back to ${escape(to)}</a></p></main></body></html>`;
+    `<body><main><h1>Try again in a minute</h1><p>${escape(LOCK_UNREAD_MESSAGE)}</p>${reload ? "<p>To finish what you started, reload this page in a minute.</p>" : ""}<p><a href="${escape(back)}">Back to ${escape(to)}</a></p></main></body></html>`;
   return new Response(html, { status: 503, headers: { ...HEADERS, "Content-Type": "text/html; charset=utf-8" } });
 }
 

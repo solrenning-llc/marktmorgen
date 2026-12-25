@@ -108,7 +108,9 @@ async function main(): Promise<void> {
   for (const back of settings) {
     asked = [];
     const res = await back.go(free);
-    is(back.name, [res.status, (await res.text()).includes("Nothing was changed."), asked], [503, true, []]);
+    const said = await res.text();
+    is(back.name, [res.status, said.includes("Nothing was changed."), said.includes("To finish what you started, reload this page in a minute."), asked], [503, true, true, []]);
+    is(`${back.name}: the way back`, /href="([^"]*)">Back to ([^<]*)</.exec(said)?.slice(1), back.name === "Discord" ? [`${ORIGIN}/`, "Marktmorgen"] : [`${ORIGIN}/studio`, "your studio"]);
     // The state was not spent: the same address, opened again once the lock reads, sends the code.
     const failing = redis.pipeline;
     redis.pipeline = real;

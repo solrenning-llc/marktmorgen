@@ -7,6 +7,8 @@ import { isOperator } from "@/lib/search-console";
 import { TakedownButton } from "@/components/takedown-actions";
 import { heldByNotice, openReport, reportedProduct, unsentNotices } from "@/lib/takedown";
 import { NewTab } from "@/components/new-tab";
+import { lockedUntil } from "@/lib/two-step";
+import { LOCK_UNREAD, LOCK_UNREAD_MESSAGE, lockOrUnread } from "@/lib/two-step-unknown";
 
 export const metadata: Metadata = { title: "A notice — Marktmorgen", robots: { index: false, follow: false } };
 
@@ -24,8 +26,18 @@ export default async function TakedownPage({ params }: Params) {
   const { token } = await params;
   // Only the operator sees the notice (the reporter's name, address, telephone) and its buttons: the token alone,
   // which a reply to the support email hands the reporter, opens nothing (#4036). No operator configured: nobody.
-  const email = await emailForSession((await cookies()).get(SESSION_COOKIE)?.value).catch(() => null);
+  const session = (await cookies()).get(SESSION_COOKIE)?.value ?? "";
+  const email = await emailForSession(session).catch(() => null);
   if (!isOperator(email)) notFound();
+  // A login let in without its second step reads no more here than it may do (app/api/takedown).
+  const until = await lockOrUnread(lockedUntil(session));
+  if (until === LOCK_UNREAD || until > 0) {
+    return (
+      <LegalPage title="This notice is not shown right now" eyebrow="A notice" effective={null} legalNav={false}>
+        <p role="status">{until === LOCK_UNREAD ? LOCK_UNREAD_MESSAGE : "You got in through your recovery address or without your second step, so this notice stays closed until the lock ends. To read it now, log in with your app's code or a passkey."}</p>
+      </LegalPage>
+    );
+  }
   const opened = await openReport(token);
   if (!opened) notFound();
   const { report, store } = opened;

@@ -537,7 +537,7 @@ export function EmailStudio(props: {
             <History readFailed={props.broadcastsReadFailed ?? false} writeUnconfirmed={writeUnconfirmed} onWriteUnconfirmed={onWriteUnconfirmed} flowsReadFailed={props.flowsReadFailed ?? false} broadcasts={props.broadcasts} products={props.products} canSend={props.canSend} onOpen={openDraft} currency={props.currency} />
             {props.canSend ? (
               <AiOn value={props.ai ?? { on: false, left: 0 }}>
-                <Flows initialSequence={props.initialSequence} writeUnconfirmed={writeUnconfirmed} onWriteUnconfirmed={onWriteUnconfirmed} flows={props.flows} readFailed={props.flowsReadFailed ?? false} products={props.products} currency={props.currency} sells={props.sells} courses={props.courses ?? []} calls={props.calls ?? []} paidProducts={props.paidProducts} automation={props.automation} limits={props.workflowLimits} assignees={props.assignees ?? []} />
+                <Flows initialSequence={props.initialSequence} writeUnconfirmed={writeUnconfirmed} onWriteUnconfirmed={onWriteUnconfirmed} flows={props.flows} readFailed={props.flowsReadFailed ?? false} products={props.products} currency={props.currency} sells={props.sells} courses={props.courses ?? []} calls={props.calls ?? []} paidProducts={props.paidProducts} automation={props.automation} limits={props.workflowLimits} assignees={props.assignees} />
               </AiOn>
             ) : null}
           </>
@@ -2129,7 +2129,7 @@ function Flows({
   paidProducts,
   automation = { forms: [], fields: [], stages: [] },
   limits,
-  assignees = [],
+  assignees: knownAssignees,
 }: {
   initialSequence?: LibrarySequenceDraft;
   limits?: WorkflowLimits;
@@ -2149,6 +2149,8 @@ function Flows({
   /** Whether the store sells anything for money, so a first purchase can happen at all. */
   sells: boolean;
 }) {
+  // Not handed over (a login held back from the team's addresses) is not "nobody": the draft's check is told so.
+  const assignees = knownAssignees ?? [];
   const router = useRouter();
   const [refreshing, startRefresh] = useTransition();
   const refreshFlows = () => startRefresh(() => router.refresh());
@@ -2367,7 +2369,7 @@ function Flows({
     productId: draft.productId, tag: draft.triggerTag, formId: draft.formId, ...(draft.trigger === "form" && draft.formOutcome ? { formOutcome: draft.formOutcome } : {}), ...(draft.trigger === "stage" ? { stageId: draft.stageId } : {}),
     goal: goalOf(draft) ?? undefined,
     steps: draftSteps,
-  }, { products, courses, paidProducts, flows, ...automation, assignees }) : [];
+  }, { products, courses, paidProducts, flows, ...automation, assignees: knownAssignees }) : [];
   const conditionText = (when: StepCondition) => conditionShort(when, products);
 
   // Which of the two starter sequences this store has no sequence for yet.
@@ -2875,7 +2877,7 @@ function Flows({
                       <option value="note">Writes a note on their page</option>
                       <option value="notify">Emails you who reached it</option>
                       <option value="wait">Only waits (for a branch)</option>
-                      {assignees.length ? <option value="assign">Makes a teammate responsible for their deal</option> : null}
+                      {assignees.length || s.kind === "assign" ? <option value="assign">Makes a teammate responsible for their deal</option> : null}
                       {automation.stages.length ? <option value="next">Sets the next action and its due date on their deal</option> : null}
                       {(automation.stages.length && assignees.length > 1) || s.kind === "rotate" ? <option value="rotate">Gives their deal to the teammate with the fewest open deals</option> : null}
                     </select>
@@ -3001,7 +3003,7 @@ function Flows({
                   <label className="mt-3 block">
                     <span className="text-sm text-ink-soft">Who becomes responsible</span>
                     <select className="field mt-1" value={s.actionAssignee} onChange={(e) => setStep(s.editorKey, { actionAssignee: e.target.value })}>
-                      {assignees.map((email) => (
+                      {[...new Set([...(knownAssignees || !s.actionAssignee ? [] : [s.actionAssignee]), ...assignees])].map((email) => (
                         <option key={email} value={email}>{email}</option>
                       ))}
                     </select>

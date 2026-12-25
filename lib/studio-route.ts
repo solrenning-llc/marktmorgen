@@ -325,10 +325,11 @@ export function refusedJson(reason: Refusal, message = ""): Response {
  * Discord; issue #3940): what to answer when this session may not make one, or null to go on. A session let in without
  * its second step waits, as studioAccess has it wait where the trip begins: it may have been locked, or be another
  * session, since. Asked before the provider's code is spent, so nothing is connected or kept.
+ * `back`: where the page for a lock that does not read leads, for a return that is not only a creator's.
  */
-export async function lockedReturn(session: string, origin: string): Promise<Response | null> {
+export async function lockedReturn(session: string, origin: string, back = { to: "your studio", path: "/studio" }): Promise<Response | null> {
   const until = await lockOrUnread(lockedUntil(session));
-  if (until === LOCK_UNREAD) return lockUnreadPage(`${origin}/studio`, "your studio");
+  if (until === LOCK_UNREAD) return lockUnreadPage(`${origin}${back.path}`, back.to, true);
   return until > 0 ? away(origin, "/studio?two-step=locked") : null;
 }
 

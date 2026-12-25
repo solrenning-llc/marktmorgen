@@ -7,6 +7,7 @@
  */
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/takedown/route";
+import TakedownPage from "@/app/takedown/[token]/page";
 import { POST as RESET } from "@/app/api/operator/traffic-reset/route";
 import { TakedownButton } from "@/components/takedown-actions";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
@@ -18,6 +19,7 @@ import { readReport } from "@/lib/takedown-rules";
 import { openLockedSession } from "@/lib/two-step";
 import { find, mount, texts } from "./client-hooks";
 import { store as redis } from "./redis-stub";
+import { answering } from "./security/next-headers";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
 
@@ -89,10 +91,25 @@ async function main(): Promise<void> {
     return [response.status, (await redis.pipeline([["GET", visits]]))[0]];
   };
 
+  /** What the notice's page hands the browser, as text; "not found" when it answers so. */
+  const page = async (cookie: string) => {
+    answering(new Request(`${ORIGIN}/takedown/${token}`, { headers: { cookie: `${SESSION_COOKIE}=${cookie}` } }));
+    try {
+      return JSON.stringify(await TakedownPage({ params: Promise.resolve({ token }) }), (key, value: unknown) => (key === "_owner" || key === "_store" || key === "type" ? undefined : value));
+    } catch {
+      return "not found";
+    } finally {
+      answering(null);
+    }
+  };
+  const REPORTER = String(NOTICE.email);
+  const holds = (html: string) => [html.includes(REPORTER), html.includes("operatorlock"), html.includes("this notice stays closed"), html.includes("We couldn't check your sign-in")];
+
   part("Let in without the second step");
   const locked = await openLockedSession(operator, Date.now() + 5 * 86_400_000);
   is("the store is not taken down", [await act(locked), await suspended()], [{ status: 403, body: { ok: false, error: "locked" } }, false]);
   is("its visits are not lowered", await lower(locked), [404, "900"]);
+  is("the page shows neither who reported nor the store, and says why", holds(await page(locked)), [false, false, true, false]);
 
   part("A lock that does not read is never free");
   const mine = await openSession(operator);
@@ -105,16 +122,21 @@ async function main(): Promise<void> {
   }) as typeof redis.pipeline;
   const unread = await act(mine);
   const kept = await lower(mine);
+  const closed = holds(await page(mine));
   redis.pipeline = real;
   console.error = quiet;
   is("the store is not taken down, and it is asked to try again", [unread.status, (unread.body as { error?: string }).error, await suspended()], [503, "lock_unread", false]);
   is("its visits are not lowered", kept, [503, "900"]);
+  is("the page shows neither, and asks to try again", closed, [false, false, false, true]);
 
   part("Anybody else is answered as an unknown token, locked or not");
   const other = await openLockedSession("another-creator@example.com", Date.now() + 5 * 86_400_000);
   is("another creator's locked session learns nothing", await act(other), { status: 404, body: { ok: false, error: "gone" } });
 
+  is("nor from the page", await page(other), "not found");
+
   part("With the second step");
+  is("the page shows who reported and the store", holds(await page(mine)), [true, true, false, false]);
   is("the visits are lowered", await lower(mine), [200, "10"]);
   is("the store is taken down", [(await act(mine)).status, await suspended()], [200, true]);
 

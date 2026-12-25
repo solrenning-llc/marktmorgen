@@ -31,7 +31,7 @@ export async function GET(request: NextRequest) {
   // Read before the state is taken, which works once: a lock that does not read spends nothing, and the same address
   // finishes it a moment later. What it says counts below, for a creator: a buyer joining waits for no lock.
   const session = request.cookies.get(SESSION_COOKIE)?.value ?? "";
-  const locked = await lockedReturn(session, origin);
+  const locked = await lockedReturn(session, origin, { to: "Marktmorgen", path: "/" });
   if (locked?.status === 503) return locked;
   const params = request.nextUrl.searchParams;
   const trip = await takeTrip(params.get("state") ?? "");

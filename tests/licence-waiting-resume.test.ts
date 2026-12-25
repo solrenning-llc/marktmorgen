@@ -12,14 +12,17 @@ import { done, is, part } from "./check";
 
 const real = redis.pipeline.bind(redis);
 const letters: string[] = [];
-globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
-  if (new URL(String(url)).pathname !== "/emails") throw new Error("Only synthetic email requests are expected");
+globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+  // The creator's Stripe account, with no refund and no lost dispute: read before anybody in line is served.
+  if (new URL(String(input)).hostname === "api.stripe.com") return new Response(JSON.stringify({ object: "list", data: [], has_more: false }), { status: 200 });
+  if (new URL(String(input)).pathname !== "/emails") throw new Error("Only synthetic email requests are expected");
   letters.push(String(init?.body));
   return new Response(JSON.stringify({ id: "email_resume_fixture" }), { status: 200 });
 }) as typeof fetch;
 
 async function main() {
   process.env.RESEND_API_KEY = "re_test_only"; // Existing allowlisted synthetic account, never a supplier credential.
+  process.env.STRIPE_SECRET_KEY = "sk_test_licence_sale_mark";
   redis.clear();
   await claimHandle(owner, "keysresume", "Keys Resume", "");
   await ensureStatsId(owner);

@@ -844,7 +844,15 @@ async function planSaleOf(
 }
 
 export async function revokeRefunded(store: Store, deadline: number): Promise<number> {
-  if (!storeHasKeys(store) || !isRedisConfigured()) return 0;
+  return (await readRefunds(store, deadline)).revoked;
+}
+
+/**
+ * One pass of revokeRefunded. `through`: every refund since the last run was read to the end, and each full one was
+ * taken back or, still on its way, holds its sale.
+ */
+async function readRefunds(store: Store, deadline: number): Promise<{ revoked: number; through: boolean }> {
+  if (!storeHasKeys(store) || !isRedisConfigured()) return { revoked: 0, through: true };
   const account = store.stripeAccountId as string;
   const now = Math.floor(Date.now() / 1000);
   // The walk's place, read exactly (rule 24): only GET's exact null is "no place yet"; another shape stops the run with
@@ -866,6 +874,8 @@ export async function revokeRefunded(store: Store, deadline: number): Promise<nu
   // A refund whose sale could not be told for sure is left unread, and the
   // anchor stays, so the next run looks at it again.
   let unsure = false;
+  // One on its way is read again too, but there is nothing more to know about it now.
+  let onItsWay = false;
   let lostRead: LostRead | null = null;
   const handles = saleHandles(store);
 
@@ -904,7 +914,7 @@ export async function revokeRefunded(store: Store, deadline: number): Promise<nu
       // One whose charge does not read as refunded in full yet proves nothing, and keeps the place from moving past it.
       const actionNeeded = refund.object !== "dispute" && refund.status === "requires_action";
       if (actionNeeded && !refundedInFull(refund.charge)) {
-        unsure = true;
+        onItsWay = true;
         continue;
       }
       const givesBack = rowGivesBack(refund) || actionNeeded;
@@ -1101,7 +1111,7 @@ export async function revokeRefunded(store: Store, deadline: number): Promise<nu
         continue;
       }
       if (held) {
-        unsure = true;
+        onItsWay = true;
         continue;
       }
       revoked += here;
@@ -1136,15 +1146,15 @@ export async function revokeRefunded(store: Store, deadline: number): Promise<nu
   // the one it started from, so the next run reads the same window and the lost disputes' kept place still counts; its
   // refunds already read are kept as long (reviews of #2158). Otherwise nothing is written: a place that cannot move
   // lapses as it always did, and the read refunds, kept sixty-one days after the last one, always outlive it.
-  const done = complete && !unsure && lookups > 0 && Date.now() < deadline;
-  if (done) await redisPipeline([["SET", refundAnchorKey(store), String(Math.max(newest, anchor)), "EX", REFUND_LOOKBACK_SECONDS * 2]]);
+  const through = complete && !unsure && lookups > 0 && Date.now() < deadline;
+  if (through && !onItsWay) await redisPipeline([["SET", refundAnchorKey(store), String(Math.max(newest, anchor)), "EX", REFUND_LOOKBACK_SECONDS * 2]]);
   else if (!(Number(anchorRaw) > 0)) {
     await redisPipeline([
       ["SET", refundAnchorKey(store), String(anchor), "EX", REFUND_LOOKBACK_SECONDS * 2],
       ["EXPIRE", refundSeenKey(store), REFUND_LOOKBACK_SECONDS * 2 + 86_400],
     ]);
   }
-  return revoked;
+  return { revoked, through };
 }
 
 export type KeyCheck = "valid" | "revoked" | "unknown";
@@ -1265,14 +1275,32 @@ function waitingEmail(raw: string): string | null {
   return typeof email === "string" ? email : null;
 }
 
+/** How long an upload waits on Stripe for the store's refunds before it serves whoever is in line. */
+const UPLOAD_REFUNDS_MS = 10_000;
+
+/** Whether the store's refunds were just read to the end (readRefunds); false too when Stripe or Redis did not answer. */
+async function refundsRead(store: Store): Promise<boolean> {
+  try {
+    return (await readRefunds(store, Date.now() + UPLOAD_REFUNDS_MS)).through;
+  } catch (error) {
+    console.error("reading a store's refunds before serving waiting buyers failed", store.handle, error);
+    return false;
+  }
+}
+
 /**
  * Gives every waiting buyer a key from the uploaded pool, and emails it. A line that does not read is not "nobody waits"
  * (unknown), and a buyer whose record does not read keeps their place, counted (unread), so the creator is told.
+ *
+ * The store's refunds are read first, whenever somebody waits: the five-minute job reads them only while some product
+ * hands out keys (storeHasKeys), so with the only one switched off and on again, a buyer refunded in between was still
+ * in line, unmarked. Refunds that are not known to have been read serve nobody (unknown), and the next upload goes on.
  */
 async function serveWaiting(store: Store, product: Listing, origin: string): Promise<{ served: number; unread: number; unknown: boolean }> {
   const raw = repliesFor(await redisPipeline([["HGETALL", waitingKey(store, product)]]).catch(() => null), 1)?.[0];
   const flat = stringList(raw);
   if (!flat || flat.length % 2 !== 0) return { served: 0, unread: 0, unknown: true };
+  if (flat.length && !(await refundsRead(store))) return { served: 0, unread: 0, unknown: true };
   let served = 0;
   let unread = 0;
   for (let i = 0; i + 1 < flat.length; i += 2) {
@@ -1282,7 +1310,20 @@ async function serveWaiting(store: Store, product: Listing, origin: string): Pro
       unread += 1;
       continue;
     }
-    const given = await keyForSale(store, product, reference, email);
+    let given: SaleKey | null;
+    try {
+      // An answer lost on the way may have given the key, and taken the place in line with it: read back, so the buyer
+      // is still written to. One buyer who cannot be read holds nobody else up.
+      given = await keyForSale(store, product, reference, email).catch(async (error: unknown) => {
+        const kept = await keyOfSale(store, product, reference);
+        if (kept?.state !== "issued") throw error;
+        return kept;
+      });
+    } catch (error) {
+      console.error("giving a waiting buyer their key failed", store.handle, error);
+      unread += 1;
+      continue;
+    }
     // A sale refunded while it waited is given nothing, and lets its place go: the next buyer is still served.
     if (!given) continue;
     if (given.state !== "issued") break;

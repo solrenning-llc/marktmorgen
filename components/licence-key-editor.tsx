@@ -44,7 +44,7 @@ const MESSAGES: Record<string, string> = {
   off: "License keys are off for this product.",
   signed_out: "Your session ended. Log in again.",
   store_full: "Your store has reached the most it can hold. Remove something, or shorten a long list of choices, first.",
-  waiting_unread: "We could not read who is waiting for keys. Some keys may already be saved. Send the same list again to try finishing the upload.",
+  waiting_unread: "We could not check who is waiting for keys, or who was refunded. Some keys may already be saved. Send the same list again to try finishing the upload.",
   server_error: "Something went wrong on our side. Nothing was changed; try again in a moment.",
 };
 

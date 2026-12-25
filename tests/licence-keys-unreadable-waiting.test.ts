@@ -32,7 +32,11 @@ redis.pipeline = (async (batch: Command[]) => {
   if (waitingReply === undefined) return replies;
   return replies.map((reply, i) => (batch[i][0] === "HGETALL" && String(batch[i][1]).endsWith(":waiting") ? waitingReply : reply));
 }) as typeof redis.pipeline;
-globalThis.fetch = (async () => new Response(JSON.stringify({ id: "email_stand_in" }), { status: 200 })) as typeof fetch;
+globalThis.fetch = (async (input: unknown) => {
+  // The creator's Stripe account, with no refund and no lost dispute: read before anybody in line is served.
+  if (new URL(String(input)).hostname === "api.stripe.com") return new Response(JSON.stringify({ object: "list", data: [], has_more: false }), { status: 200 });
+  return new Response(JSON.stringify({ id: "email_stand_in" }), { status: 200 });
+}) as typeof fetch;
 
 async function main(): Promise<void> {
   process.env.STRIPE_SECRET_KEY = "sk_test_licence_unreadable_stand_in";

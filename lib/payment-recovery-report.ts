@@ -187,7 +187,8 @@ export async function recoveryReport(store: Store, fresh = false, now = Date.now
   if (ours.length && isRedisConfigured()) {
     const found = await redisPipeline(ours.map((i) => ["EXISTS", sentKey(account, i.id as string)]));
     if (!Array.isArray(found) || found.length !== ours.length || found.some(value => value !== 0 && value !== 1)) throw unknownReport();
-    // The mark is only proof the email went out; it is credited for the payment only when the time the mark starts
+    // The mark says that a pass took this invoice's email on, just before sending it, not that the email arrived (one left
+    // by a pass cut off there stays). It is credited for the payment only when the time the mark starts
     // with (lib/claim-mark.ts) comes before the invoice's paid_at (#4431). A legacy "1" gives no time, and a mark taken
     // after the payment does not show the email came first: neither is credited, and the attempt count still decides.
     const marked = ours.filter((_, n) => found[n] === 1);

@@ -102,6 +102,35 @@ async function main(): Promise<void> {
     is("and the long one ends", got(a), Array(9).fill(1));
   }
 
+  part("A long course listed twice lets the next one go first too");
+  {
+    fresh();
+    const [a, b] = [await shop("a", 9), await shop("b", 2)];
+    const again = a.member.replace(`|${a.store.handle}|`, "|zz-old-address|");
+    redis.run(["SADD", LIST, again]);
+    const both = async (who: string) => (who === "zz-old-address" ? a.store : load(who));
+    const twice = () => sendDripEmails(both, loadCourse, "https://marktmorgen.com", NOW, Date.now() + 4_000);
+    await twice();
+    is("the place kept is the other course's", redis.run(["GET", CURSOR]), b.course.id);
+    await twice();
+    is("whose students are emailed on the next run", got(b), [1, 1]);
+  }
+
+  part("The place cannot be written down: the emails that went out are still said");
+  {
+    fresh();
+    await shop("a", 5);
+    const log = console.error;
+    console.error = () => {};
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0][0] === "SET" && commands[0][1] === CURSOR) throw new Error("fetch failed");
+      return original(commands);
+    }) as typeof redis.pipeline;
+    is("the counts", await run(3), { sent: 3, courses: 1, failed: 0, pending: 1 });
+    redis.pipeline = original;
+    console.error = log;
+  }
+
   part("Stopped further on, the next run starts at that very course");
   {
     fresh();

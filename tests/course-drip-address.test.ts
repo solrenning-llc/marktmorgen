@@ -11,7 +11,7 @@ import { GET as courses } from "@/app/api/cron/courses/route";
 import { emptyCourse, saveCourse, type Course } from "@/lib/course";
 import { emailKey, recordEnrollment, registerDrip } from "@/lib/learn";
 import { readListing } from "@/lib/catalog";
-import { addProduct, claimHandle, ensureStoreId, releaseHandle, renameHandle, setProductCourse, setSubscription, storeForEmail } from "@/lib/store";
+import { addProduct, claimHandle, ensureStoreId, moveAccount, releaseHandle, renameHandle, setProductCourse, setSubscription, storeForEmail } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
 import { installSesMailFixture } from "./ses-mail-fixture";
@@ -20,6 +20,7 @@ import { done, is, part } from "./check";
 const mail = installSesMailFixture();
 process.env.CRON_SECRET = "drip-address-secret";
 const OWNER = "drip-address@example.com";
+const NEW_OWNER = "drip-address-new@example.com";
 const LIST = "nl:courses:drip";
 const NOW = Math.floor(Date.now() / 1000);
 const HALF_A_DAY = 12 * 3_600;
@@ -109,6 +110,41 @@ async function main(): Promise<void> {
   const fifth = await student();
   await job();
   is("its student is told, and the place stays", [told(fifth), listed()], [1, [place("firstname")]]);
+
+  part("Whether the id leads to the store does not read: the place stays under the address");
+  const whole = redis.pipeline.bind(redis);
+  redis.pipeline = (async (commands: (string | number)[][]) => (commands[0]?.[0] === "EXISTS" && String(commands[0][1]).startsWith("nl:store:id:") ? ["odd"] : whole(commands))) as typeof redis.pipeline;
+  await job();
+  redis.pipeline = whole;
+  is("listed as it was", listed(), [place("firstname")]);
+
+  for (const [what, under] of [["the store's id", () => store().then((s) => s.sid as string)], ["its address", async () => "firstname"]] as const) {
+    part(`The owner's address changes while the job looks for the store by ${what}`);
+    await setUp();
+    const who = await under();
+    redis.run(["DEL", LIST]);
+    redis.run(["SADD", LIST, place(who)]);
+    const last = await student();
+    const key = who === "firstname" ? "nl:store:handle:firstname" : `nl:store:id:${who}`;
+    let moved = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const replies = await whole(commands);
+      if (!moved && commands[0]?.[0] === "GET" && commands[0][1] === key) {
+        moved = true;
+        redis.pipeline = whole;
+        await moveAccount(OWNER, NEW_OWNER);
+      }
+      return replies;
+    }) as typeof redis.pipeline;
+    const log = console.error;
+    console.error = () => {};
+    const answer = (await (await job()).json()) as { failed?: number };
+    console.error = log;
+    redis.pipeline = whole;
+    is("said as failed, and the course stays on the list", [moved, answer.failed, listed()], [true, 1, [place(who)]]);
+    await job();
+    is("the next run tells its student", told(last), 1);
+  }
 
   part("A store that is gone");
   await setUp();

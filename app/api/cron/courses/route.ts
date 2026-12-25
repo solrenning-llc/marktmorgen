@@ -3,7 +3,9 @@ import { cronAllowed } from "@/lib/request-guard";
 import { isRedisConfigured } from "@/lib/redis";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { isSenderConfigured } from "@/lib/email";
-import { STORE_ID_PATTERN, storeForHandleExact, storeForIdExact } from "@/lib/store";
+import { STORE_ID_PATTERN, type Store } from "@/lib/store";
+import { storeForHandleExactly, storeForIdExactly } from "@/lib/store-exact";
+import { UnknownReplyError } from "@/lib/redis-reply";
 import { readCourseExact } from "@/lib/course";
 import { sendDripEmails } from "@/lib/learn";
 import { SITE_URL } from "@/lib/site-url";
@@ -32,6 +34,14 @@ import { withCutoff } from "@/lib/fetch-timeout";
 export const maxDuration = 300;
 const DRIP_MS = 200_000;
 const CUTOFF_MS = 285_000;
+
+/** The store of a course's place, by its id or its address; null only when it is known to be gone, never while its owner's address changes. */
+async function dripStore(who: string): Promise<Store | null> {
+  const store = await (STORE_ID_PATTERN.test(who) ? storeForIdExactly(who) : storeForHandleExactly(who));
+  if (store === "unknown") throw new UnknownReplyError("a store with drip emails");
+  return store === "none" ? null : store;
+}
+
 export async function GET(request: NextRequest) {
   // A scheduled job: every store write inside it waits the job's wait, not a person's (lib/store-lock-wait.ts, #5010 row 182).
   return runStoreJob(() => runJob(request));
@@ -61,7 +71,7 @@ async function run(request: NextRequest) {
   if (got !== "ours") return Response.json({ ok: false, error: "lock_unknown" }, { status: 503 });
   try {
     // Not walked (the list could not be read): said, never "0 sent"; what comes after still runs.
-    const counts = await sendDripEmails((who) => (STORE_ID_PATTERN.test(who) ? storeForIdExact(who) : storeForHandleExact(who)), (id) => readCourseExact(id, "a course with drip emails"), SITE_URL, undefined, Date.now() + DRIP_MS).catch((error: unknown) => {
+    const counts = await sendDripEmails(dripStore, (id) => readCourseExact(id, "a course with drip emails"), SITE_URL, undefined, Date.now() + DRIP_MS).catch((error: unknown) => {
       console.error("sending course emails failed", error);
       return null;
     });

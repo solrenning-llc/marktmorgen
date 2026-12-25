@@ -27,7 +27,7 @@
  */
 import { windowCount, windowCountOf } from "@/lib/window-count";
 import { currentMeta } from "@/lib/tier-rules";
-import { saleHandles, storeIdGone } from "@/lib/store";
+import { saleHandles, storeIdExists } from "@/lib/store";
 import { createHash, randomBytes } from "node:crypto";
 import { fileUrl } from "@/lib/file-store";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, SESSION_COOKIE, emailForSession, normaliseEmail } from "@/lib/auth";
@@ -1416,10 +1416,10 @@ export async function noteBoughtAgain(store: Store, courseIds: string[], email: 
  * A course's place on the list of the daily job: under the store's own id, which no change of address moves. It was
  * the store's address before, and a creator who renamed the store and let the old address go lost every place kept
  * under it, so their students were told of no module any more. A store with no id, or whose id leads nowhere yet
- * (ensureStoreId stopped halfway), still has its address there.
+ * (ensureStoreId stopped halfway) or is not known to, still has its address there.
  */
 const dripPlace = (courseId: string, who: string, productId: string) => `${courseId}|${who}|${productId}`;
-const dripName = async (store: Store) => (store.sid && !(await storeIdGone(store.sid)) ? store.sid : store.handle);
+const dripName = async (store: Store) => (store.sid && (await storeIdExists(store.sid)) ? store.sid : store.handle);
 
 /** Remembers that this course opens modules over time, for the daily job. */
 export async function registerDrip(store: Store, product: Listing, course: Course): Promise<void> {
@@ -1427,7 +1427,7 @@ export async function registerDrip(store: Store, product: Listing, course: Cours
   const place = dripPlace(course.id, who, product.id);
   const older = who === store.handle ? [] : [dripPlace(course.id, store.handle, product.id)];
   const drips = course.modules.some((m) => m.dripDays > 0);
-  if (!drips) await redisPipeline([["SREM", DRIP_SET, place, ...older]]);
+  if (!drips) await redisPipeline([["SREM", DRIP_SET, ...[store.sid, store.handle].filter(Boolean).map((name) => dripPlace(course.id, String(name), product.id))]]);
   else await redisPipeline([["SADD", DRIP_SET, place], ...(older.length ? [["SREM", DRIP_SET, ...older]] : [])]);
 }
 
@@ -1465,6 +1465,8 @@ export async function sendDripEmails(
   const walk = [...members.slice(first), ...members.slice(0, first)];
   const late = () => Date.now() >= until;
   const rooms: DripRooms = new Map();
+  // A course listed twice (under the store's id, and under an address it has let go) is one course: the next one is another.
+  const idOf = (member: string) => member.split("|")[0];
   let next: string | null = null;
   for (const [i, member] of walk.entries()) {
     let whole = false;
@@ -1479,10 +1481,10 @@ export async function sendDripEmails(
     }
     if (whole) continue;
     counts.pending = walk.length - i;
-    next = (i === 0 && walk.length > 1 ? walk[1] : member).split("|")[0];
+    next = idOf(i === 0 ? (walk.find((other) => idOf(other) !== idOf(member)) ?? member) : member);
     break;
   }
-  if (next !== null || from) await redisPipeline([next === null ? ["DEL", DRIP_CURSOR] : ["SET", DRIP_CURSOR, next, "EX", 30 * 86_400]]);
+  if (next !== null || from) await redisPipeline([next === null ? ["DEL", DRIP_CURSOR] : ["SET", DRIP_CURSOR, next, "EX", 30 * 86_400]]).catch((error: unknown) => console.error("keeping where the course emails go on from failed; the next run starts where this one did", error));
   return counts;
 }
 

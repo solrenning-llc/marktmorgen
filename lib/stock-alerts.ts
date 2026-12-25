@@ -27,7 +27,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { noteForErasure } from "@/lib/erasure-index";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, countsWithin, repliesFor, stringList } from "@/lib/redis-reply";
 import { MAX_STOCK_ALERTS, stockAlertSignup } from "@/lib/stock-alert-rules";
 import { type DataChange, type DataStore, giveData, takeData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
@@ -317,12 +317,11 @@ export async function clearStockAlerts(store: DataStore, productId: string, emai
     return [{ email, entry }];
   });
   if (!places.length) return 0;
-  const gone = repliesFor(
-    await redisPipeline(places.flatMap(({ email, entry }) => [["HDEL", key, email], ["DEL", tokenKey(entry.t)]])),
-    places.length * 2,
-  );
-  // Every reply a count: one out of shape is unknown, never "not there" (rule 24), so the restock job keeps its batch.
-  if (!gone || gone.some((reply) => countOf(reply) === null)) throw new UnknownReplyError("clearing a back-in-stock list");
+  const clears = places.flatMap(({ email, entry }) => [["HDEL", key, email], ["DEL", tokenKey(entry.t)]]);
+  const gone = countsWithin(await redisPipeline(clears), clears);
+  // Every reply a count its own command could give: any other is unknown, never "not there" (rule 24, #5234), so the
+  // restock job keeps its batch.
+  if (!gone) throw new UnknownReplyError("clearing a back-in-stock list");
   const cleared = places.filter((_, i) => gone[i * 2] === 1);
   const leave = (email: string): Grant => ({ s: sid, p: productId, e: email, k: "leave" });
   if (cleared.length) await giveData(store, [{ slot: slotOf(productId), bytes: cleared.reduce((sum, p) => sum + placeBytes(p.email, p.entry, leave(p.email)), 0) }], now);
@@ -337,15 +336,10 @@ export async function clearStockAlerts(store: DataStore, productId: string, emai
 export async function forgetStockAlertPerson(sid: string | null, productIds: string[], email: string): Promise<number> {
   if (!sid || !productIds.length || !isRedisConfigured()) return 0;
   const address = normaliseEmail(email);
-  const replies = repliesFor(await redisPipeline(productIds.map((p) => ["HDEL", listKey(sid, p), address])), productIds.length);
-  if (!replies) throw new UnknownReplyError("forgetting a person's back-in-stock places");
-  let gone = 0;
-  for (const reply of replies) {
-    const n = countOf(reply);
-    if (n === null) throw new UnknownReplyError("forgetting a person's back-in-stock places");
-    gone += n;
-  }
-  return gone;
+  const commands = productIds.map((p) => ["HDEL", listKey(sid, p), address]);
+  const gone = countsWithin(await redisPipeline(commands), commands);
+  if (!gone) throw new UnknownReplyError("forgetting a person's back-in-stock places");
+  return gone.reduce((sum, n) => sum + n, 0);
 }
 
 /**

@@ -132,6 +132,12 @@ export function countWithin(reply: unknown, command: readonly (string | number)[
   return count <= most ? count : null;
 }
 
+/** Every reply of a pipeline of deletions or writes, each a count its own command could give (countWithin); null otherwise. */
+export function countsWithin(replies: unknown, commands: readonly (readonly (string | number)[])[]): number[] | null {
+  const counts = repliesFor(replies, commands.length)?.map((reply, i) => countWithin(reply, commands[i]));
+  return counts && !counts.includes(null) ? (counts as number[]) : null;
+}
+
 /**
  * A pipeline's replies, only when there is exactly one for each command sent,
  * as a fresh plain list. Each reply is read from the list's own data slot:

@@ -108,6 +108,16 @@ async function main(): Promise<void> {
   part("After the restock email, the addresses it went to are deleted with their links");
   const kim = await ask("kim@example.com");
   if (!kim.ok) throw new Error("not asked");
+  // An answer its own command could not give (#5234) proves nothing: two for one address, or for one link.
+  const place = JSON.parse(String(redis.run(["HGET", listKey, "dana@example.com"]))) as { t: string };
+  const linkKey = `nl:sa:t:${createHash("sha256").update(place.t).digest("hex")}`;
+  for (const [command, key] of [["DEL", linkKey], ["HDEL", listKey]]) {
+    const undo = answer(command, key, 2);
+    // The other command of the pair does its work: the place is put back for the next one.
+    is(`${command} answered 2: not cleared`, await rejects(() => clearStockAlerts(store, pid, ["dana@example.com"])), "unknown");
+    undo();
+    redis.run(["HSET", listKey, "dana@example.com", JSON.stringify(place)]);
+  }
   is("one cleared, one still waiting to confirm", await clearStockAlerts(store, pid, ["dana@example.com"]), 1);
   is("dana is gone, kim still waits", [redis.run(["HEXISTS", listKey, "dana@example.com"]), redis.run(["HEXISTS", listKey, "kim@example.com"])], [0, 1]);
   is("dana's leave link is gone too", await leaveStockAlert(dana.leave, store), false);
@@ -149,6 +159,11 @@ async function main(): Promise<void> {
   await confirmStockAlert(first.confirm, s3);
   const places = await stockAlertsOf(s3.statsId, [a.product.id, b.product.id], "ADA@example.com");
   is("the copy shows each place, never the secret in its links", [places.length, places.map((p) => p.product).sort(), places.every((p) => !("t" in p) && p.asked > 0), places.filter((p) => p.confirmed > 0).length], [2, [a.product.id, b.product.id].sort(), true, 1]);
+  for (const reply of [2, null, "1"]) {
+    const undone = answer("HDEL", `nl:sa:${s3.statsId}:${b.product.id}`, reply);
+    is(`one list answering ${JSON.stringify(reply)}: not forgotten`, await rejects(() => forgetStockAlertPerson(s3.statsId, [b.product.id], "ada@example.com")), "unknown");
+    undone();
+  }
   is("forgetting takes them off every list of the store", await forgetStockAlertPerson(s3.statsId, [a.product.id, b.product.id], "ada@example.com"), 2);
   is("and nobody else", [await stockAlertsOf(s3.statsId, [a.product.id, b.product.id], "ada@example.com"), redis.run(["HEXISTS", `nl:sa:${s3.statsId}:${a.product.id}`, "bo@example.com"])], [[], 1]);
   is("the erasure runs it, the copy reads it, the register says so", [

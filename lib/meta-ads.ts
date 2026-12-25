@@ -45,7 +45,7 @@
  */
 import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, countsWithin, repliesFor, stringList } from "@/lib/redis-reply";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { type Store, storeForId, storeForIdExact } from "@/lib/store";
 import { storeLiveFence } from "@/lib/store-live-cache";
@@ -668,7 +668,7 @@ export async function finishMeta(input: {
     await redisPipeline([["SREM", userKey(before.user), input.statsId]]).catch(() => {});
   }
   // Lines of an account no longer read go.
-  if (before && before.account !== connection.account) confirmDeleted(await redisPipeline([["DEL", linesKey(input.statsId)]]), 1, "the lines of an account no longer read");
+  if (before && before.account !== connection.account) await deleteConfirmed([["DEL", linesKey(input.statsId)]], "the lines of an account no longer read");
   const view = (await metaView(input.statsId, input.currency)) as MetaAdsView;
   return { ok: true, view, account: view.account };
 }
@@ -716,19 +716,19 @@ export async function disconnectMeta(statsId: string): Promise<MetaAccount | nul
   if (!c) return false;
   // Forgotten here whatever Meta says: a give-back that fails must not keep a connection the creator ended.
   await giveBack(statsId, c).catch((error) => console.error("giving the Meta permission back failed", error));
-  confirmDeleted(await forget(statsId, c.user), 5, "a Meta connection's deletion");
+  await forget(statsId, c.user);
   return c.accounts.find((a) => a.id === c.account) ?? null;
 }
 
-/** Forgets one store's connection and what was read from it; answers the deletion's own replies. */
-async function forget(statsId: string, user: string): Promise<unknown[]> {
-  return redisPipeline([
+/** Forgets one store's connection and what was read from it, each deletion confirmed. */
+async function forget(statsId: string, user: string): Promise<void> {
+  await deleteConfirmed([
     ["DEL", connKey(statsId)],
     ["DEL", readKey(statsId)],
     ["DEL", linesKey(statsId)],
     ["SREM", STORES_KEY, statsId],
     ["SREM", userKey(user), statsId],
-  ]);
+  ], "a Meta connection's deletion");
 }
 
 // ---- Meta's notice that a person removed the app ---------------------------------------
@@ -782,10 +782,12 @@ export function signedNotice(raw: unknown): { user: string; issuedAt: number } |
   }
 }
 
-/** Every reply of one deletion pipeline confirmed by its own count, or UnknownReplyError: never taken as done unseen. */
-function confirmDeleted(replies: unknown, commands: number, what: string): void {
-  const answered = repliesFor(replies, commands);
-  if (!answered || answered.some((reply) => countOf(reply) === null)) throw new UnknownReplyError(what);
+/**
+ * Sends one pipeline of deletions, every reply confirmed by a count its own command could give, or UnknownReplyError:
+ * never taken as done unseen, nor on an answer such as two for one key (#5234, Codex G-20261119-2121).
+ */
+async function deleteConfirmed(commands: (string | number)[][], what: string): Promise<void> {
+  if (!countsWithin(await redisPipeline(commands), commands)) throw new UnknownReplyError(what);
 }
 
 /**
@@ -848,17 +850,17 @@ export async function forgetMetaUser(
         kept.push(statsId);
         continue;
       }
-      confirmDeleted(await forget(statsId, user), 5, "a Meta connection's deletion");
+      await forget(statsId, user);
       forgot.push({ statsId, owner: c.owner });
     }
     const walked = pass.filter((statsId) => !kept.includes(statsId));
     if (stores.length > pass.length) {
-      if (walked.length) confirmDeleted(await redisPipeline([["SREM", userKey(user), ...walked]]), 1, "a Meta user's walked stores");
+      if (walked.length) await deleteConfirmed([["SREM", userKey(user), ...walked]], "a Meta user's walked stores");
       throw new MetaIncompleteForget(forgot, "more stores than one pass walks; the next callback walks the rest");
     }
     if (kept.length) {
-      if (walked.length) confirmDeleted(await redisPipeline([["SREM", userKey(user), ...walked]]), 1, "a Meta user's walked stores");
-    } else confirmDeleted(await redisPipeline([["DEL", userKey(user)]]), 1, "a Meta user's index deletion");
+      if (walked.length) await deleteConfirmed([["SREM", userKey(user), ...walked]], "a Meta user's walked stores");
+    } else await deleteConfirmed([["DEL", userKey(user)]], "a Meta user's index deletion");
   } catch (error) {
     throw error instanceof MetaIncompleteForget ? error : new MetaIncompleteForget(forgot, error);
   }

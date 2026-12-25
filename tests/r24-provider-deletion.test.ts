@@ -9,8 +9,8 @@ import { strict as assert } from "node:assert";
 import { createHash, createHmac } from "node:crypto";
 import { test } from "node:test";
 import { NextRequest } from "next/server";
-import { forgetUser } from "@/lib/meet-connect";
-import { forgetMetaUser, readMetaDue } from "@/lib/meta-ads";
+import { disconnect, forgetUser } from "@/lib/meet-connect";
+import { disconnectMeta, forgetMetaUser, readMetaDue } from "@/lib/meta-ads";
 import { POST as metaDeauthorize } from "@/app/api/integrations/meta/deauthorize/route";
 import { store as redis } from "./redis-stub";
 
@@ -154,6 +154,43 @@ for (const [label, reply] of [["a missing envelope", []], ["a number", [5]], ["t
       assert.equal(sent.some((c) => c[0] === "SREM"), false, "no SREM");
     } finally { restore(); }
     assert.equal(redis.run(["SISMEMBER", META_STORES, "mstats3"]), 1);
+  });
+}
+
+/** Answers `reply` to every `op` on one key, as a database that answered something else would. */
+function bend(op: string, key: string, reply: unknown) {
+  redis.pipeline = (async (commands: Command[]) => {
+    const out = (await real(commands)) as unknown[];
+    return commands.map((c, i) => (c[0] === op && c[1] === key ? reply : out[i]));
+  }) as typeof redis.pipeline;
+}
+/** #5234 (Codex G-20261119-2121): each deletion names one key or one member, so only 0 or 1 can be its own answer. */
+const META = "10150000000000009";
+const ZOOM = "zu-9";
+const DELETIONS: [string, string, string, () => Promise<unknown>][] = [
+  ...(["nl:metaads:conn:cstats", "nl:metaads:read:cstats", "nl:stats:cstats:spend:meta"].map((key) => ["DEL", key]).concat([["SREM", META_STORES], ["SREM", metaUserKey(META)]]) as [string, string][]).flatMap(
+    ([op, key]): [string, string, string, () => Promise<unknown>][] => [
+      ["Meta disconnected", op, key, () => disconnectMeta("cstats")],
+      ["Meta's notice", op, key, () => forgetMetaUser(META)],
+    ],
+  ),
+  ["Meta's notice", "DEL", metaUserKey(META), () => forgetMetaUser(META)],
+  ...([["DEL", zoomConnKey("cstats")], ["DEL", "nl:meet:test:cstats:zoom"], ["SREM", zoomUserKey(ZOOM)]] as [string, string][]).flatMap(
+    ([op, key]): [string, string, string, () => Promise<unknown>][] => [
+      ["Zoom disconnected", op, key, () => disconnect("cstats", "zoom")],
+      ["Zoom's notice", op, key, () => forgetUser("zoom", ZOOM)],
+    ],
+  ),
+];
+for (const [who, op, key, run] of DELETIONS) {
+  test(`${who}: ${op} ${key.replace(/[0-9a-f]{40}/, "…")} answered 2 is not a deletion done`, async () => {
+    redis.clear();
+    seedZoom(ZOOM, "cstats");
+    seedMeta(META, "cstats");
+    bend(op, key, 2);
+    try {
+      await assert.rejects(run);
+    } finally { restore(); }
   });
 }
 

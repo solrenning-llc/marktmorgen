@@ -55,7 +55,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, countsWithin, repliesFor, stringList } from "@/lib/redis-reply";
 import * as exactReply from "@/lib/redis-reply";
 import { type Held, LockBusyError, setIfHeld, withLock } from "@/lib/redis-lock";
 import { canSeal, seal, unseal } from "@/lib/secret-box";
@@ -573,10 +573,12 @@ function salvage(raw: string, statsId: string, provider: MeetProvider, host: str
   return { token: grantToken(statsId, provider, { refresh: v.refresh, access: v.access }, host), accountId: typeof account === "string" ? account : "" };
 }
 
-/** Each reply of a pipeline that deletes, confirmed by its own count (DEL, SREM), or UnknownReplyError: never taken as done unseen. */
-function confirmCounts(replies: unknown, commands: number, what: string): void {
-  const answered = repliesFor(replies, commands);
-  if (!answered || answered.some((reply) => countOf(reply) === null)) throw new UnknownReplyError(what);
+/**
+ * Sends one pipeline that deletes, each reply confirmed by a count its own command could give (DEL, SREM), or
+ * UnknownReplyError: never taken as done unseen, nor on an answer such as two for one key (#5234).
+ */
+async function deleteConfirmed(commands: (string | number)[][], what: string): Promise<void> {
+  if (!countsWithin(await redisPipeline(commands), commands)) throw new UnknownReplyError(what);
 }
 
 /**
@@ -631,7 +633,7 @@ export async function disconnectFor(statsId: string, provider: MeetProvider, hos
             ["DEL", testKey(statsId, provider)],
             ...(left.accountId ? [["SREM", userKey(provider, left.accountId), statsId]] : []),
           ];
-      confirmCounts(await redisPipeline(gone), gone.length, "a meeting connection's deletion");
+      await deleteConfirmed(gone, "a meeting connection's deletion");
       return { view: null, providerAccessRemoved: Boolean(left.token) };
     }
     // Forgotten here whatever the provider says: a revoke that fails must not
@@ -644,16 +646,15 @@ export async function disconnectFor(statsId: string, provider: MeetProvider, hos
     if (!removed) console.error("a meeting connection was disconnected here without the provider confirming its access was given back", provider, host ? "host" : "store");
     const view: DisconnectedView = removed ? viewOf(c) : { ...viewOf(c), providerAccessRemoved: false };
     if (host) {
-      confirmCounts(await redisPipeline([["DEL", connKey(statsId, provider, host)]]), 1, "a meeting connection's deletion");
+      await deleteConfirmed([["DEL", connKey(statsId, provider, host)]], "a meeting connection's deletion");
       return { view, providerAccessRemoved: removed };
     }
-    confirmCounts(
-      await redisPipeline([
+    await deleteConfirmed(
+      [
         ["DEL", connKey(statsId, provider)],
         ["DEL", testKey(statsId, provider)],
         ["SREM", userKey(provider, c.account.id), statsId],
-      ]),
-      3,
+      ],
       "a meeting connection's deletion",
     );
     return { view, providerAccessRemoved: removed };
@@ -725,7 +726,7 @@ export async function forgetUser(
         if (got[0] !== null && !found) throw new UnknownReplyError("a meeting connection");
         const unlist = ["SREM", userKey(provider, accountId), statsId];
         if (!found || found.account.id !== accountId) {
-          confirmCounts(await redisPipeline([unlist]), 1, "a meeting account's store leaving its index");
+          await deleteConfirmed([unlist], "a meeting account's store leaving its index");
           return null;
         }
         // Connected again after the removal: its new connection stays, and so does its place in the index. Read by
@@ -733,7 +734,7 @@ export async function forgetUser(
         // begun before the removal is not a new grant, however late its keep landed (Claude 7 on #3333). A connection
         // kept before its flow's start was written is taken as begun FLOW_MS before it was kept, the earliest it can.
         if (known && grantBegan(found) - GONE_MARGIN_MS > (removedAt as number)) return null;
-        confirmCounts(await redisPipeline([["DEL", connKey(statsId, provider)], ["DEL", testKey(statsId, provider)], unlist]), 3, "a meeting connection's deletion");
+        await deleteConfirmed([["DEL", connKey(statsId, provider)], ["DEL", testKey(statsId, provider)], unlist], "a meeting connection's deletion");
         return found;
       });
       if (c) forgot.push({ statsId, owner: c.owner, account: viewOf(c).account });

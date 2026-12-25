@@ -967,7 +967,7 @@ export const FAMILIES: Record<string, Family> = {
   "nl:ppsell:o:@lib/paypal-places.ts": { what: "A PayPal order opened, let go of", parts: [capped(0, "Deleted only: counted with lib/paypal-sales.ts.")] },
   "nl:ppsell:paid:@lib/paypal-places.ts": { what: "A PayPal order paid, read", parts: [capped(0, "Read only: counted with lib/paypal-sales.ts.")] },
   "nl:ppsell:pending:@lib/paypal-places.ts": { what: "Orders whose payment PayPal holds, read", parts: [capped(0, "Read only: counted with lib/paypal-sales.ts.")] },
-  "nl:ppsell:places:@lib/paypal-places.ts": short("Unpaid PayPal orders that hold a place, at most two days", "order", 2, MARK, KIND("paypal")),
+  "nl:ppsell:places:@lib/paypal-places.ts": short("Unpaid PayPal orders that hold a place, until two days after the last one opened", "order", 2, MARK, KIND("paypal")),
   "nl:ppsell:refunded:@lib/paypal-sales.ts": short("Orders PayPal refunded", "order", 400, MARK, KIND("paypal")),
   "nl:ppsell:try:@lib/paypal-sales.ts": short("How many times a PayPal order's capture was asked for (at most CAPTURE_TRIES_PER_ORDER), until thirty days from its opening", "order", 30, MARK, KIND("paypal")),
   "nl:ppsell:shut:@lib/paypal-places.ts": short("An unpaid PayPal order let go of in a full store, three days", "order", 3, MARK, KIND("paypal")),

@@ -326,10 +326,10 @@ export async function admitOrders(given: Store, n = 1, now = Date.now(), items =
       return own && Object.hasOwn(own, "value") ? own.value : undefined;
     };
     let answer = await admit();
-    // Full: the places of checkouts nobody is paying any more are taken back, and this buyer is asked for once more.
+    // Full: the places of checkouts nobody is paying any more are taken back, and this buyer is asked for again after each lot.
     // Only where that can be enough: orders already paid, or a data room already used, leave no place to take back.
-    const needs = { n, own: n * orderDataBytes(items), count: countKey(folder, window.id), orders: limit - n, room, bytes: dataRoomFor(store, now / 1000) - n * orderDataBytes(items) };
-    if ((answer === 0 || answer === 2) && (await closeAbandoned(store, folder, needs, now)) > 0) answer = await admit();
+    const needs = { count: countKey(folder, window.id), orders: limit - n, room, bytes: dataRoomFor(store, now / 1000) - n * orderDataBytes(items) };
+    if (isFull(answer)) answer = await closeAbandoned(store, folder, needs, now, answer, admit);
     if (answer === 1) {
       const result: Admission={ok:true,hour};
       admittedFor.set(result,{n,items});
@@ -337,7 +337,7 @@ export async function admitOrders(given: Store, n = 1, now = Date.now(), items =
       return result;
     }
     // The figure is reached, or the data room has no space for this order's records: either way the store rests.
-    if (answer === 0 || answer === 2) return { ok: false, reason: "paused" };
+    if (isFull(answer)) return { ok: false, reason: "paused" };
     return { ok: false, reason: "unavailable" };
   } catch (error) {
     console.error("could not admit an order", error);
@@ -417,7 +417,9 @@ export async function settlePaidCheckout(store: Store, session: { metadata?: Rec
   try {
     if (!isRedisConfigured()) return;
     const [taken] = repliesFor(await redisPipeline([["GETDEL", holdMarkKey(original)]]), 1) ?? [undefined];
-    if (heldBy(taken, Number(hour), store)) await settleAdmitted(store, hour, 1, items);
+    // All it held: a purchase for several held a place each, and its copy admits each of them anew when it is taken.
+    const holds = heldBy(taken, Number(hour), store);
+    if (holds) await settleAdmitted(store, hour, holds.n, holds.items);
   } catch (error) {
     console.error("a recovered checkout's place could not be given back; it stays held until its hour leaves the window", error);
   }
@@ -532,6 +534,9 @@ export class OrdersPausedError extends Error {
   }
 }
 
+/** An admission's answer that found no place: the month's figure (0) or the data room (2) is full. */
+const isFull = (answer: unknown) => answer === 0 || answer === 2;
+
 const closingKey = (folder: string) => `nl:orders:closing:${folder}`;
 
 /** Lets go of PayPal orders of a full store left unpaid since `before`, and gives their places back; how many. A failure gives none and is logged. */
@@ -563,25 +568,30 @@ async function closeAbandonedPayPal(statsId: string, folder: string, before: num
  *
  * Commands: an HVALS, a GET and an HGET an admission with no place, and a SET NX when closing could make one; then, at
  * most once in ABANDONED_EVERY_SECONDS a store, one MGET a page (at most ABANDONED_PAGES, opened last before that), and
- * releaseExpiredHolds for at most ABANDONED_CLOSED_MOST. Answers how many places were given back. Never throws.
+ * releaseExpiredHolds for at most ABANDONED_CLOSED_MOST (an MGET more), and at most two more admissions.
+ * `admit` asks for this buyer again: once PayPal's places came back, so that Stripe is asked only when those were not
+ * enough, and once Stripe's did. Answers what the last asking answered: `full`, the first one's, when no place came
+ * back, and undefined when it is not known. Never throws.
  */
-async function closeAbandoned(store: Store, folder: string, needs: { n: number; own: number; count: string; orders: number; room: string; bytes: number }, now: number): Promise<number> {
+async function closeAbandoned(store: Store, folder: string, needs: { count: string; orders: number; room: string; bytes: number }, now: number, full: unknown, admit: () => Promise<unknown>): Promise<unknown> {
+  let answer = full;
+  // An asking that fails may still have taken the place: said as not known, never as full.
+  const again = () => admit().catch((error: unknown) => void console.error("could not admit an order", error));
   try {
     const account = store.stripeAccountId;
-    if ((!account && !store.statsId) || !store.sid) return 0;
+    if ((!account && !store.statsId) || !store.sid) return answer;
     const [held, paid, used] = repliesFor(await redisPipeline([["HVALS", openKey(folder)], ["GET", needs.count], ["HGET", needs.room, "#"]]), 3) ?? [];
-    if (!Array.isArray(held) || !held.length) return 0;
+    if (!Array.isArray(held) || !held.length) return answer;
     // Counts as the admission itself reads them (ADMIT_ORDERS): none written is none, and one that does not read closes nothing.
     const read = (value: unknown) => (value === null ? 0 : typeof value === "string" && /^\d{1,15}$/.test(value) ? Number(value) : NaN);
-    if (!(read(paid) <= needs.orders) || !(read(used) <= needs.bytes)) return 0;
+    if (!(read(paid) <= needs.orders) || !(read(used) <= needs.bytes)) return answer;
     // The minute's turn is not spent on a buyer whom the orders paid or the data kept already leave no place for.
     const [turn] = repliesFor(await redisPipeline([["SET", closingKey(folder), "1", "NX", "EX", ABANDONED_EVERY_SECONDS]]), 1) ?? [];
-    if (turn !== "OK") return 0;
+    if (turn !== "OK") return answer;
     const before = Math.floor(now / 1000) - ABANDONED_SECONDS;
     // PayPal orders nobody came back for first: they are closed here, with nothing asked of PayPal (lib/paypal-places.ts).
-    const given = store.statsId ? await closeAbandonedPayPal(store.statsId, folder, before, now) : 0;
-    // Enough only when they free this order's room too: a bundle takes more of it than the orders let go of may have held.
-    if ((given >= needs.n && given * orderDataBytes(1) >= needs.own) || !account) return given;
+    if (store.statsId && (await closeAbandonedPayPal(store.statsId, folder, before, now)) > 0) answer = await again();
+    if (!isFull(answer) || !account) return answer;
     const handles = saleHandles(store);
     // Newest first, as Stripe lists them; read on only while too few of ours were found among the others on the account.
     let ours: string[] = [];
@@ -597,7 +607,7 @@ async function closeAbandoned(store: Store, folder: string, needs: { n: number; 
       );
       if (open.length) {
         const [marks] = repliesFor(await redisPipeline([["MGET", ...open.map((row) => holdMarkKey(row.id as string))]]), 1) ?? [];
-        if (!Array.isArray(marks)) return given;
+        if (!Array.isArray(marks)) return answer;
         ours.push(...open.filter((row, i) => heldBy(marks[i], Number(row.metadata?.[ADMITTED_FIELD]), store)).map((row) => row.id as string));
       }
       const last = rows[rows.length - 1]?.id;
@@ -614,9 +624,9 @@ async function closeAbandoned(store: Store, folder: string, needs: { n: number; 
         ),
       ),
     );
-    return given + (await releaseExpiredHolds(store, closed.filter((row) => row !== null), handles, now));
+    return (await releaseExpiredHolds(store, closed.filter((row) => row !== null), handles, now)) > 0 ? await again() : answer;
   } catch (error) {
     console.error("a full store's abandoned checkouts could not be closed; their places stay held", error);
-    return 0;
+    return answer;
   }
 }

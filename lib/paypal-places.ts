@@ -6,7 +6,7 @@
  * a small plan. PayPal takes a payment only when this site asks it to (captureOrder, lib/paypal-sales.ts), so letting go
  * of our own record of an order is enough to close it: a buyer who comes back later is told that nothing was charged.
  *
- *   nl:ppsell:places:<statsId>   order -> when it was admitted, in unix seconds; gone within two days
+ *   nl:ppsell:places:<statsId>   order -> when it was admitted, in unix seconds; the list is gone two days after the store's last PayPal order
  *
  *   nl:ppsell:shut:<order>       an order let go of, for as long as its buyer could still come back; three days
  *

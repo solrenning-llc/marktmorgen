@@ -11,12 +11,12 @@ import { NextRequest } from "next/server";
 import { TEST_CONSENT } from "./digital-consent-fixture";
 import { GET as paypalReturn } from "@/app/api/store/paypal/return/route";
 import { readListing } from "@/lib/catalog";
-import { ABANDONED_CLOSED_MOST, ABANDONED_EVERY_SECONDS, ABANDONED_SECONDS, admitOrders } from "@/lib/order-admission";
+import { ADMIT_ORDERS, ABANDONED_CLOSED_MOST, ABANDONED_EVERY_SECONDS, ABANDONED_SECONDS, admitOrders } from "@/lib/order-admission";
 import { ORDERS_INCLUDED } from "@/lib/order-rules";
 import { sweepPayPal } from "@/lib/paypal-delivery";
 import { openOrder } from "@/lib/paypal-sales";
 import { erasePerson } from "@/lib/person-erasure";
-import { addProduct, claimHandle, ensureStatsId, setPayPalSeller, setProductLink, setSubscription, storeForEmail, type Store } from "@/lib/store";
+import { addProduct, claimHandle, ensureStatsId, setPayPalSeller, setProductLink, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { orderDataBytes } from "@/lib/store-data-rules";
 import { store as redis } from "./redis-stub";
 import { paidPeriod } from "./billing-period-fixture";
@@ -38,10 +38,16 @@ let paying: "COMPLETED" | "PENDING" | "not approved" = "COMPLETED";
 let taken = "49.00";
 let made = 0;
 let captures = 0;
+/** Requests for the store's open Stripe checkouts; every one of them fails. */
+let listedAtStripe = 0;
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
   const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
   if (url.hostname === "api.resend.com") return json({ id: "e" });
+  if (url.hostname === "api.stripe.com" && url.pathname === "/v1/checkout/sessions") {
+    listedAtStripe += 1;
+    return json({ error: { type: "api_error", message: "synthetic: Stripe is down" } }, 500);
+  }
   if (url.hostname !== "api-m.paypal.com") return json({ object: "list", data: [], has_more: false });
   if (url.pathname === "/v1/oauth2/token") return json({ access_token: "A21AApartner", token_type: "Bearer", expires_in: 32400 });
   if (url.pathname === "/v2/checkout/orders" && init?.method === "POST") {
@@ -206,7 +212,7 @@ async function main(): Promise<void> {
     is("a full store lets go of the others, and its buyer is not told that nothing was charged", [await buyer(), has(`nl:ppsell:o:${order}`), (await comesBack(order)) === "paypal-declined"], ["admitted", true, false]);
   }
 
-  part("However many of those are the oldest, the unpaid ones behind them are found");
+  part("Twenty of those, all older, do not hide the unpaid ones behind them");
   for (const kind of ["held by PayPal", "paid and not counted"] as const) {
     await freshStore();
     paying = kind === "held by PayPal" ? "PENDING" : "COMPLETED";
@@ -300,7 +306,33 @@ async function main(): Promise<void> {
     is(`${name}: paused, every place held`, [await around(match, "refused", none, buyer), held()], ["paused", LIMIT]);
   }
 
-  part("The list keeps two days at most, and an hour out of the window frees nothing twice");
+  part("A buyer who needs more places than PayPal's orders give back is still let in when that leaves room");
+  {
+    process.env.STRIPE_SECRET_KEY = "sk_test_full_store_stand_in";
+    const again = async (n: number) => {
+      const admitted = await admitOrders(store, n, clock);
+      return admitted.ok ? "admitted" : admitted.reason;
+    };
+    const nearlyFull = async () => {
+      await freshStore();
+      await setStripeAccount(OWNER, "acct_1TestPlacesBack", true);
+      store = (await storeForEmail(OWNER))!;
+      await fill(1);
+      minutes(HALF_HOUR + 1);
+      await fill(LIMIT - 2);
+      listedAtStripe = 0;
+    };
+    await nearlyFull();
+    is("one place free and one given back make the two they need, and no checkout at Stripe is looked for", [held(), await again(2), listedAtStripe, held()], [LIMIT - 1, "admitted", 0, LIMIT]);
+    await nearlyFull();
+    is("where they do not, Stripe is asked, and a failure there leaves the store paused with the place still given back", [await again(3), listedAtStripe > 0, held()], ["paused", true, LIMIT - 2]);
+    await nearlyFull();
+    let asks = 0;
+    const second = (c: Command) => c[0] === "EVAL" && c[1] === ADMIT_ORDERS && (asks += 1) === 2;
+    is("the second asking's answer lost: never said as paused, and Stripe is not asked", [await around(second, "lost", none, () => again(2)), listedAtStripe], ["unavailable", 0]);
+  }
+
+  part("Each order opened drops those of over two days ago, and an hour out of the window frees nothing twice");
   {
     await freshStore();
     await fill(3);

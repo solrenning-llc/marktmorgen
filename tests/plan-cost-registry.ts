@@ -2504,7 +2504,8 @@ export const COST_LINES: CostLine[] = [
       { file: "lib/calls.ts", names: ["holdCheckout(store, session.id, admitted)", "settleHeldCheckout(store, session)", "settleAdmitted(store, admitted.hour, CALL_ORDER_UNITS)"] },
       // An admission that finds no place closes a few checkouts left unpaid (closeAbandoned, #3970): giving a place back is
       // the GETDEL and the EVAL that checkout's own expiry would have cost, once. What is added is a SET NX, an HVALS, a GET
-      // and an HGET a refused checkout, inside the public request that asked for it, and at most five MGET (ABANDONED_PAGES) a minute a store.
+      // and an HGET a refused checkout, inside the public request that asked for it, and, a minute a store, at most five MGET (ABANDONED_PAGES),
+      // the one of the giving back and, when places came back, at most two more admission scripts (PayPal's first, then Stripe's).
       { file: "lib/order-admission.ts", names: ["closeAbandoned", "ABANDONED_CLOSED_MOST", "ABANDONED_EVERY_SECONDS", "ABANDONED_PAGES"] },
       // A PayPal order's place (#3970, lib/paypal-places.ts): a ZADD, a ZREMRANGEBYSCORE and an EXPIRE when it opens, and a ZSCORE, a
       // ZREM and an EVAL once it is counted, inside that order's own work. A full store lets go of those left unpaid with three reads a

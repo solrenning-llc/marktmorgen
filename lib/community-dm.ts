@@ -265,11 +265,11 @@ export async function send(
   }
 
   // Its room first (DataRoomError when it does not fit). A conversation at
-  // MAX_MESSAGES lets its oldest go, and that one's room comes back.
+  // MAX_MESSAGES lets its oldest go: when that one was the larger, what is left over comes back once it is gone.
   const [length, oldest] = await redisPipeline([["LLEN", chatKey(id, pair)], ["LINDEX", chatKey(id, pair), 0]]);
   const dropped = Number(length) >= MAX_MESSAGES && typeof oldest === "string" ? dataBytes([oldest], 1) : 0;
   const taken = dataBytes([JSON.stringify(message)], 1) + (already ? 0 : PAIR_BYTES) - dropped;
-  await needData(room, [{ slot: PAIR_SLOT(pair), bytes: taken }]);
+  await needData(room, [{ slot: PAIR_SLOT(pair), bytes: Math.max(0, taken) }]);
 
   // A full request list makes room before the new request goes in, and the
   // requests that leave it go whole (rule 30). Unknown: nothing new is written
@@ -278,7 +278,7 @@ export async function send(
     try {
       await dropOldestRequests(id, to, room);
     } catch (error) {
-      await giveData(room, [{ slot: PAIR_SLOT(pair), bytes: taken }]);
+      if (taken > 0) await giveData(room, [{ slot: PAIR_SLOT(pair), bytes: taken }]);
       throw error;
     }
   }
@@ -296,11 +296,10 @@ export async function send(
     ["HSET", readKey(id, pair), from, message.at],
   ]);
   if (!written) {
-    // What was taken is given back; less when an older message was to go for it, that one stays and counts again.
-    if (taken < 0) await noteData(room, [{ slot: PAIR_SLOT(pair), bytes: -taken }]);
-    else await giveData(room, [{ slot: PAIR_SLOT(pair), bytes: taken }]);
+    if (taken > 0) await giveData(room, [{ slot: PAIR_SLOT(pair), bytes: taken }]);
     return { ok: false, reason: "gone" };
   }
+  if (taken < 0) await giveData(room, [{ slot: PAIR_SLOT(pair), bytes: taken }]);
   if (asking && (await acceptedMeanwhile(id, to, pair))) return { ok: true, asked: false };
   return { ok: true, asked: asking };
 }
@@ -379,7 +378,7 @@ async function dropOldestRequests(id: string, to: string, room: DataStore): Prom
   if (pairs.length) await giveData(room, pairs.map((pair) => ({ slot: PAIR_SLOT(pair), bytes: 0, set: true })));
 }
 
-/** Accepts a request: it becomes an ordinary conversation. */
+/** Accepts a request: it becomes an ordinary conversation. Only while both are still members (#6058). */
 export async function accept(id: string, who: string, pair: string): Promise<boolean> {
   if (!otherIn(pair, who)) return false;
   const [held] = await redisPipeline([["ZSCORE", askedKey(id, who), pair]]);
@@ -387,15 +386,16 @@ export async function accept(id: string, who: string, pair: string): Promise<boo
   // The inbox line goes in before the request line comes out. A follow-up request racing this yes writes its line back
   // with ZADD NX and then reads the inbox (send): in either order of the two writers' commands, it either sees the
   // pair in the inbox and takes its own stray line out, or its line is taken out here.
-  await redisPipeline([
+  const written = await memberWrite(id, [who, otherIn(pair, who)!], [
     ["ZADD", inboxKey(id, who), Number(held) || now(), pair],
     ["ZREM", askedKey(id, who), pair],
   ]);
-  return true;
+  return written !== null;
 }
 
 /**
- * Declines a request: it goes, and that person cannot open another.
+ * Declines a request: it goes, and that person cannot open another. When one of the two is no longer a member it goes
+ * all the same, and nobody is written down as declined (#6058).
  *
  * The messages themselves go with it. Keeping an unwanted message that its
  * reader said no to, in case somebody later wants to read it, is not a
@@ -406,16 +406,22 @@ export async function decline(id: string, who: string, pair: string, room: DataS
   if (!other) return false;
   const [held] = await redisPipeline([["ZSCORE", askedKey(id, who), pair]]);
   if (held === null || held === undefined) return false;
-  await redisPipeline([
+  // The person declined takes a little room, never refused: saying no must always work. Counted first, so a deletion
+  // that takes the line right after it is written gives this back too.
+  await noteData(room, [{ slot: DECLINED_SLOT, bytes: DECLINED_BYTES }]);
+  const going: (string | number)[][] = [
     ["ZREM", askedKey(id, who), pair],
     ["ZREM", inboxKey(id, other), pair],
-    ["DEL", chatKey(id, pair), readKey(id, pair)],
-    ["ZADD", shutAtKey(id, who), Date.now(), other],
-  ]);
-  // The conversation's room comes back; the person declined takes a little,
-  // never refused: saying no must always work.
+    ["DEL", chatKey(id, pair)],
+    ["DEL", readKey(id, pair)],
+  ];
+  const written = await memberWrite(id, [who, other], [...going, ["ZADD", shutAtKey(id, who), Date.now(), other]]);
+  if (!written) {
+    await giveData(room, [{ slot: DECLINED_SLOT, bytes: DECLINED_BYTES }]);
+    await redisPipeline(going);
+  }
+  // The conversation's room comes back.
   await giveData(room, [{ slot: PAIR_SLOT(pair), bytes: 0, set: true }]);
-  await noteData(room, [{ slot: DECLINED_SLOT, bytes: DECLINED_BYTES }]);
   // Bounded, so one person's refusals cannot grow without end. Dropping the
   // oldest is the right way round: somebody who declined five hundred people
   // is far likelier to meet a new stranger than the first one again.
@@ -484,10 +490,11 @@ export type Thread = {
 
 /**
  * One conversation, oldest message first, and whether this person still has
- * to accept it. Reading it marks it read.
+ * to accept it. Reading it marks it read, while both are still members (#6058).
  */
 export async function thread(id: string, who: string, pair: string): Promise<Thread | null> {
-  if (!otherIn(pair, who)) return null;
+  const other = otherIn(pair, who);
+  if (!other) return null;
   const [raw, asked, listed] = await redisPipeline([
     ["LRANGE", chatKey(id, pair), -MESSAGE_PAGE, -1],
     ["ZSCORE", askedKey(id, who), pair],
@@ -496,7 +503,7 @@ export async function thread(id: string, who: string, pair: string): Promise<Thr
   const messages = (Array.isArray(raw) ? raw : []).map(parseMessage).filter((m): m is Message => m !== null);
   if (!messages.length) return null;
   const last = messages[messages.length - 1];
-  await redisPipeline([["HSET", readKey(id, pair), who, last.at]]).catch(() => {});
+  await memberWrite(id, [who, other], [["HSET", readKey(id, pair), who, last.at]]).catch(() => null);
   // Pending only while it waits and is not in their inbox: one accepted while a
   // follow-up was on its way can sit in both lists, and it was accepted.
   return { messages, pending: asked !== null && asked !== undefined && (listed === null || listed === undefined) };

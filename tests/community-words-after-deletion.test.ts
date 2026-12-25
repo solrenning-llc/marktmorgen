@@ -9,10 +9,11 @@
  * scripts/test_community_member_write_redis.py. Every person here is synthetic, and nothing outside is reached.
  */
 import { createECDH, randomBytes } from "node:crypto";
-import { CREATOR, memberKey, touchMember } from "@/lib/community";
+import { CREATOR, type CommunityConfig, memberKey, touchMember } from "@/lib/community";
+import { welcome } from "@/lib/community-access";
 import { type Challenge, checkIn, joinChallenge } from "@/lib/community-challenges";
 import { parseChatSetting, say } from "@/lib/community-chat";
-import { parseDmSetting, send } from "@/lib/community-dm";
+import { accept, decline, parseDmSetting, send, thread } from "@/lib/community-dm";
 import { forgetCommunityPerson } from "@/lib/community-erasure";
 import { MEMBER_WRITE, memberWrite } from "@/lib/community-member-write";
 import { rememberDevice } from "@/lib/community-push";
@@ -38,7 +39,7 @@ key.generateKeys();
 const device = { endpoint: "https://fcm.googleapis.com/fcm/send/device-1", keys: { p256dh: key.getPublicKey().toString("base64url"), auth: randomBytes(16).toString("base64url") } };
 
 const real = redis.pipeline.bind(redis);
-const writes = (batch: Batch) => batch.some((c) => String(c[1]).startsWith("-- marktmorgen:community-member-write:"));
+const writes = (batch: Batch) => batch.some((c) => c[0] === "EVAL" && (String(c[1]).startsWith("-- marktmorgen:community-member-write:") || c.includes(`nl:cm:${ID}:wel`)));
 let act: (() => Promise<unknown>) | null = null;
 /** Lets this many of these writes go first. */
 let first = 0;
@@ -69,6 +70,14 @@ const everything = () => redis.keys().map((key) => [key, ["GET", "HGETALL", "LRA
 const naming = () => everything().filter(([key, text]) => `${key} ${text}`.includes(ana)).map(([key]) => key);
 const used = async () => (await dataUsed(ROOM))?.used ?? 0;
 
+const pair = [ana, ben].sort().join(".");
+/** A request from Ben to Ana waiting, then what Ana does with it. */
+const asked = async (does: () => Promise<unknown>) => {
+  await send(ID, DM, ben, ana, "Hello Ana", ROOM);
+  return does();
+};
+const GREETING = { welcome: "Welcome, all of you", dm: DM } as unknown as CommunityConfig;
+
 async function main(): Promise<void> {
   const doing: [string, () => Promise<unknown>, unknown, unknown, number][] = [
     ["a private message of theirs", () => send(ID, DM, ana, ben, "Hello Ben", ROOM), { ok: true, asked: true }, { ok: false, reason: "gone" }, 0],
@@ -78,6 +87,10 @@ async function main(): Promise<void> {
     ["joining a challenge", () => joinChallenge(ID, RUN, ana, ROOM), "joined", "notmember", 0],
     ["checking in", () => checkIn(ID, RUN, ana, ROOM), "checked", "notmember", 1],
     ["a device for notifications", () => rememberDevice(ID, ana, device, ROOM), "added", "norecord", 0],
+    ["accepting a message", () => asked(() => accept(ID, ana, pair)), true, false, 1],
+    ["declining one", () => asked(() => decline(ID, ana, pair, ROOM)), true, true, 1],
+    ["opening one", () => asked(() => thread(ID, ana, pair).then((read) => read?.messages.length)), 1, 1, 1],
+    ["being welcomed", () => welcome(ID, GREETING, ana, ROOM), true, false, 0],
   ];
   part("Each on its way when the member's deletion finishes");
   for (const [name, does, kept, refused, before] of doing) {
@@ -115,13 +128,32 @@ async function main(): Promise<void> {
 
   part("A message past the most a conversation keeps, refused: the room is as it was");
   await world();
-  const pair = [ana, ben].sort().join(".");
-  await send(ID, DM, ben, ana, "x".repeat(900), ROOM);
-  redis.run(["RPUSH", `nl:cm:${ID}:dm:${pair}`, ...Array.from({ length: 499 }, (_, i) => JSON.stringify({ a: ben, text: "y", at: i + 1 }))]);
+  const fill = async () => {
+    await send(ID, DM, ben, ana, "x".repeat(900), ROOM);
+    redis.run(["RPUSH", `nl:cm:${ID}:dm:${pair}`, ...Array.from({ length: 499 }, (_, i) => JSON.stringify({ a: ben, text: "y", at: i + 1 }))]);
+  };
+  await fill();
   const full = await used();
   act = async () => redis.run(["HDEL", `nl:cm:${ID}:m`, ana]);
   is("refused", await send(ID, DM, ben, ana, "z", ROOM), { ok: false, reason: "gone" });
   is("nothing written, and the room the same", [redis.run(["LLEN", `nl:cm:${ID}:dm:${pair}`]), await used()], [500, full]);
+  await touchMember(ID, ANA, null, ROOM);
+  const again = await used();
+  is("control: written, the larger one goes and what it took more comes back", [(await send(ID, DM, ben, ana, "z", ROOM)).ok, redis.run(["LLEN", `nl:cm:${ID}:dm:${pair}`]), (await used()) < again], [true, 500, true]);
+  await world();
+  await fill();
+  await erase();
+  const gone = await used();
+  await world();
+  await fill();
+  act = erase;
+  is("refused as the whole deletion finishes: no room is left taken", [await send(ID, DM, ben, ana, "z", ROOM), await used()], [{ ok: false, reason: "gone" }, gone]);
+
+  part("A message left by somebody no longer a member");
+  await world();
+  await asked(async () => redis.run(["HDEL", `nl:cm:${ID}:m`, ben]));
+  is("is not accepted", await accept(ID, ana, pair), false);
+  is("can be declined: it goes, and nobody is written down", [await decline(ID, ana, pair, ROOM), redis.keys().filter((name) => name.includes(":dm:"))], [true, []]);
 
   part("The write itself");
   is("control: the script names itself", MEMBER_WRITE.startsWith("-- marktmorgen:community-member-write:v1\n"), true);
@@ -129,7 +161,7 @@ async function main(): Promise<void> {
   is("the creator alone needs no record", await memberWrite(ID, [CREATOR], [["ZADD", "nl:cm:x:t", 1, "a"]]), [1]);
   is("each reply in order", await memberWrite(ID, [ana, ben, ana], [["RPUSH", "nl:cm:x:l", "a"], ["RPUSH", "nl:cm:x:l", "b"], ["LTRIM", "nl:cm:x:l", -1, -1]]), [1, 2, "OK"]);
   is("one of the two gone: null, nothing written", [await memberWrite(ID, [ana, "f".repeat(32)], [["RPUSH", "nl:cm:x:l", "c"]]), redis.run(["LRANGE", "nl:cm:x:l", 0, -1])], [null, ["b"]]);
-  is("another command is not written with it", await memberWrite(ID, [ana], [["DEL", "nl:cm:x:l"]]).catch((error: Error) => error.message), "not a command a member's words are written with: DEL");
+  is("another command is not written with it", await memberWrite(ID, [ana], [["SET", "nl:cm:x:l", "a"]]).catch((error: Error) => error.message), "not a command a member's words are written with: SET");
   for (const odd of [null, [], [null], [[2]], [[1]], [[1, 1, 1]], [[0, 0]], [[-1]], ["OK"]]) {
     redis.pipeline = (async () => odd) as unknown as typeof redis.pipeline;
     is(`answered ${JSON.stringify(odd)}: unknown`, await memberWrite(ID, [ana], [["RPUSH", "nl:cm:x:l", "c"]]).catch((error: Error) => error.constructor.name), "UnknownReplyError");

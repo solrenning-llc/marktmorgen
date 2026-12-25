@@ -14,7 +14,7 @@ import { forgetGrantPerson } from "@/lib/chat-grant";
 import { forgetVoicePerson, keptMonths } from "@/lib/customer-voice";
 import { allKey, certificateCount } from "@/lib/certificate";
 import { roomSize } from "@/lib/community-chat";
-import { forgetAccessPerson } from "@/lib/community-access";
+import { forgetAccessPerson, forgetWelcomePerson } from "@/lib/community-access";
 import { store as redis } from "./redis-stub";
 
 const sid = "synthetic-num-erasure";
@@ -70,13 +70,15 @@ for (const [label, replies] of [
 }
 
 for (const [label, replies] of [
-  ["text first count", ["1", 0]],
-  ["null second count", [1, null]],
-  ["fraction first count", [0.5, 0]],
-  ["one reply of two", [1]],
+  ["text count", ["1"]],
+  ["null count", [null]],
+  ["fraction count", [0.5]],
+  ["reply cut off", []],
+  ["reply too many", [1, 1]],
 ] as [string, unknown[]][]) {
-  test(`the community access answers: a ${label} throws, never counts as 0`, async () => {
+  test(`the community access answers and the welcome: a ${label} throws, never counts as 0`, async () => {
     await assert.rejects(() => withReplies(replies, () => forgetAccessPerson("c-synthetic", email, ["s1"], ["p1"])));
+    await assert.rejects(() => withReplies(replies, () => forgetWelcomePerson("c-synthetic", "m1")));
   });
 }
 
@@ -84,9 +86,9 @@ test("the community access answers: healthy and confirmed absence", async () => 
   redis.clear();
   assert.equal(await forgetAccessPerson("c-synthetic", email, ["s1"], ["p1"]), 0, "nothing kept: 0, as Redis answers it");
   const original = redis.pipeline;
-  redis.pipeline = async (commands) => (commands.length === 2 && commands[0][0] === "DEL" && commands[1][0] === "HDEL" ? [2, 1] : original.call(redis, commands));
+  redis.pipeline = async (commands) => (commands.length === 1 && commands[0][0] === "DEL" ? [2] : original.call(redis, commands));
   try {
-    assert.equal(await forgetAccessPerson("c-synthetic", email, ["s1"], ["p1"]), 3, "what DEL and HDEL said they removed");
+    assert.equal(await forgetAccessPerson("c-synthetic", email, ["s1"], ["p1"]), 2, "what DEL said it removed");
   } finally {
     redis.pipeline = original;
   }

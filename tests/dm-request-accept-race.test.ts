@@ -106,7 +106,8 @@ async function main(): Promise<void> {
     await send(id, setting, "gus", "hal", "hi hal", ROOM);
     sent.length = 0;
     is("hal accepts", await accept(id, "hal", "gus.hal"), true);
-    const writes = sent.flat().filter((c) => (c[0] === "ZADD" || c[0] === "ZREM") && String(c[3] ?? c[2]).includes("gus.hal")).map((c) => `${c[0]} ${String(c[1]).split(":").at(-2)}`);
+    // Both in the one write kept to people who are still members (lib/community-member-write.ts), in this order.
+    const writes = sent.flat().filter((c) => c[0] === "EVAL" && c.includes("gus.hal")).flatMap((c) => c.flatMap((word, i) => (word === "ZADD" || word === "ZREM" ? [`${word} ${String(c[2 + Number(c[i + 1])]).split(":").at(-2)}`] : [])));
     is("the inbox line goes in first, then the request line goes", writes, ["ZADD i", "ZREM q"]);
   }
 

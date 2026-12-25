@@ -12,7 +12,7 @@ import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 
 /** The commands this writes with. */
-const COMMANDS = new Set(["RPUSH", "LTRIM", "ZADD", "ZREMRANGEBYRANK", "HSET", "HSETNX", "EXPIREAT"]);
+const COMMANDS = new Set(["RPUSH", "LTRIM", "ZADD", "ZREMRANGEBYRANK", "HSET", "HSETNX", "EXPIREAT", "ZREM", "DEL"]);
 
 /**
  * KEYS[1] the community's members, then every key the commands write. ARGV[1] how many members, then their keys; then
@@ -21,13 +21,13 @@ const COMMANDS = new Set(["RPUSH", "LTRIM", "ZADD", "ZREMRANGEBYRANK", "HSET", "
  * nothing written; else {1, each reply}.
  */
 export const MEMBER_WRITE = `-- marktmorgen:community-member-write:v1
-local allowed = {RPUSH = 1, LTRIM = 1, ZADD = 1, ZREMRANGEBYRANK = 1, HSET = 1, HSETNX = 1, EXPIREAT = 1}
+local allowed = {RPUSH = 1, LTRIM = 1, ZADD = 1, ZREMRANGEBYRANK = 1, HSET = 1, HSETNX = 1, EXPIREAT = 1, ZREM = 1, DEL = 1}
 local count = tonumber(ARGV[1])
 if not count or count < 0 or count > 2 or #ARGV < count + 4 then return {-1} end
 local calls, at = {}, count + 2
 while at <= #ARGV do
   local key, words = KEYS[tonumber(ARGV[at + 1]) or 0], tonumber(ARGV[at + 2])
-  if not allowed[ARGV[at]] or not key or key == KEYS[1] or not words or words < 1 or at + 2 + words > #ARGV then return {-1} end
+  if not allowed[ARGV[at]] or not key or key == KEYS[1] or not words or words < (ARGV[at] == 'DEL' and 0 or 1) or at + 2 + words > #ARGV then return {-1} end
   local call = {ARGV[at], key}
   for i = 1, words do call[i + 2] = ARGV[at + 2 + i] end
   calls[#calls + 1] = call

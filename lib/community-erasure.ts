@@ -40,7 +40,7 @@ import { forgetChatPerson } from "@/lib/community-chat";
 import { forgetGrantPerson } from "@/lib/chat-grant";
 import { forgetRsvpsPerson } from "@/lib/community-events";
 import { forgetChallengesPerson } from "@/lib/community-challenges";
-import { forgetAccessPerson } from "@/lib/community-access";
+import { forgetAccessPerson, forgetWelcomePerson } from "@/lib/community-access";
 import { unindexMember } from "@/lib/community-index";
 import type { DataStore } from "@/lib/store-data";
 import { forgetHeldPerson } from "@/lib/community-approval";
@@ -113,6 +113,7 @@ export async function forgetCommunityPerson(id: string, who: string, email: stri
   // given in between stayed for good, after the deletion was said to be done (#4788, #4789).
   await step(() => forgetPointsPerson(id, who));
   await step(() => forgetNoticesPerson(id, who));
+  await step(() => forgetWelcomePerson(id, who));
   // Their devices, messages, lines in the room and challenges are written the same way (lib/community-member-write.ts, #6058).
   await step(() => forgetPushPerson(id, who, room));
   await step(() => forgetDmPerson(id, who, room));

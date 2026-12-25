@@ -48,6 +48,13 @@ class MemberWrite(unittest.TestCase):
         self.assertEqual(self.redis.command("HGET", self.days, "ana"), "2")
         self.assertGreater(self.redis.command("TTL", self.days), 0)
 
+    def test_what_a_no_takes_away(self):
+        self.write(["ana"], ("RPUSH", 2, "one"), ("ZADD", 3, 1, "a"))
+        self.assertEqual(self.write(["ana"], ("ZREM", 3, "a"), ("DEL", 2)), [1, 1, 1])
+        self.assertEqual(self.write(["ana"], ("DEL", 2)), [1, 0])
+        self.assertEqual(self.redis.command("EXISTS", self.chat), 0)
+        self.assertEqual(self.redis.command("EXISTS", self.room), 0)
+
     def test_nothing_once_one_is_gone(self):
         self.redis.command("HDEL", self.members, "ben")
         for people in (["ben"], ["ana", "ben"], ["ben", "ana"]):
@@ -60,7 +67,7 @@ class MemberWrite(unittest.TestCase):
 
     def test_a_call_it_does_not_take_writes_nothing(self):
         good = ("RPUSH", 2, "one")
-        for calls in ([good, ("DEL", 2, "x")], [good, ("RPUSH", 9, "x")], [good, ("RPUSH", 1, "x")], [good, ("RPUSH", 2)], []):
+        for calls in ([good, ("SET", 2, "x")], [good, ("ZREM", 3)], [good, ("RPUSH", 9, "x")], [good, ("RPUSH", 1, "x")], [good, ("RPUSH", 2)], []):
             self.assertEqual(self.write(["ana"], *calls), [-1], calls)
         self.assertEqual(self.write(["ana", "ben", "cat"], good), [-1])
         for words in (["1", "ana", "RPUSH", "2", "2", "one"], ["x", "RPUSH", "2", "1", "one"], ["-1", "RPUSH", "2", "1", "one"], ["1", "ana", "RPUSH", "2", "x", "one"]):

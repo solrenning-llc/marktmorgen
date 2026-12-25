@@ -59,7 +59,7 @@ import { NIMBUS_FROM, sendEmail } from "@/lib/email";
 import { communityWords } from "@/lib/buyer-words/community";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
-import { orderWrite } from "@/lib/order-data";
+import { orderWriteIfSame } from "@/lib/order-data";
 import { type DataStore, DataRoomError } from "@/lib/store-data";
 import { StripeBodyTooLarge, StripeError, onAccount } from "@/lib/stripe-account";
 import { STRIPE_TIMEOUT_MS } from "@/lib/fetch-timeout";
@@ -933,17 +933,28 @@ export async function communityViewer(store: Store, cookies: CookieJar): Promise
   };
 }
 
+/** Who has been welcomed, and when: once each (welcome). */
+const welcomedKey = (id: string) => `nl:cm:${id}:wel`;
+
 /**
  * Sends the creator's welcome to a member who has just come in for the first
  * time, privately, from the creator — once, whatever happens at the same
  * moment: two first requests both find no record, and the mark lets only one
- * of them send. Nothing is sent while private messages are off.
+ * of them send. Nothing is sent while private messages are off. The mark is
+ * kept only while their record is still the one read here, in the same step
+ * (#6058); one that changed meanwhile is read once more.
  */
 export async function welcome(id: string, config: CommunityConfig, member: string, room: DataStore): Promise<boolean> {
   if (!config.welcome.trim() || !config.dm.on) return false;
   // The welcome's mark, once a member: counted in the store's room (lib/order-data.ts).
-  const [first] = await orderWrite(room, [["HSETNX", `nl:cm:${id}:wel`, member, Math.floor(Date.now() / 1000)]]);
-  if (Number(first) !== 1) return false;
+  let marked: unknown[] | null = null;
+  for (let tries = 0; marked === null && tries < 2; tries += 1) {
+    const raw = repliesFor(await redisPipeline([["HGET", `nl:cm:${id}:m`, member]]), 1)?.[0];
+    if (typeof raw !== "string") return false;
+    const same = { key: `nl:cm:${id}:m`, field: member, sha1: createHash("sha1").update(raw).digest("hex") };
+    marked = await orderWriteIfSame(room, [same], [["HSETNX", welcomedKey(id), member, Math.floor(Date.now() / 1000)]]);
+  }
+  if (Number(marked?.[0]) !== 1) return false;
   // A welcome that does not fit in the store's data room is not sent; the member still comes in.
   const sent = await sendMessage(id, config.dm, CREATOR, member, config.welcome, room).catch((error) => {
     if (error instanceof DataRoomError) return { ok: false as const };
@@ -1075,20 +1086,23 @@ export async function openCommunityLink(token: string): Promise<LinkGrant | null
 
 /**
  * Forgets the answers kept about whether one address may come into the
- * community and its spaces, and the mark that it was welcomed
- * (lib/community-erasure.ts).
+ * community and its spaces (lib/community-erasure.ts).
  */
 export async function forgetAccessPerson(id: string, email: string, spaceIds: string[], productIds: string[]): Promise<number> {
   if (!isRedisConfigured()) return 0;
   const key = emailKey(email);
   const replies = await redisPipeline([
     ["DEL", okKey(id, email), holdingsKey(id, email), ...spaceIds.map((space) => `nl:cm:${id}:sp:ok:${space}:${key}`), ...productIds.map((p) => courseDoorKey(id, p, email))],
-    ["HDEL", `nl:cm:${id}:wel`, key],
   ]);
-  // DEL's and HDEL's own counts only (CX-123 rule 24): any other answer throws, so the erasure is never reported done on it.
-  const exact = repliesFor(replies, 2);
-  const removed = countOf(exact?.[0]);
-  const welcomed = countOf(exact?.[1]);
-  if (removed === null || welcomed === null) throw new UnknownReplyError("the community access answers forgotten");
-  return removed + welcomed;
+  // DEL's own count only (CX-123 rule 24): any other answer throws, so the erasure is never reported done on it.
+  const removed = countOf(repliesFor(replies, 1)?.[0]);
+  if (removed === null) throw new UnknownReplyError("the community access answers forgotten");
+  return removed;
+}
+
+/** Forgets that a member was welcomed: once their record is gone, as the mark is written only while it is there (welcome). */
+export async function forgetWelcomePerson(id: string, who: string): Promise<number> {
+  const removed = countOf(repliesFor(await redisPipeline([["HDEL", welcomedKey(id), who]]), 1)?.[0]);
+  if (removed === null || removed > 1) throw new UnknownReplyError("a member's welcome forgotten");
+  return removed;
 }

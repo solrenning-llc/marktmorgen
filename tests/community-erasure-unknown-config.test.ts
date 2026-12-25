@@ -96,13 +96,13 @@ async function main(): Promise<void> {
     part(`The setup is stored damaged: ${what}`);
     healthy();
     redis.clear();
-    await real([["SET", cfgKey, stored], ["SET", okKey, "1"], ["SET", productOk, "1"], ["HSET", `nl:cm:${CM}:wel`, emailKey(EMAIL), "1"]]);
+    await real([["SET", cfgKey, stored], ["SET", okKey, "1"], ["SET", productOk, "1"], ["HSET", `nl:cm:${CM}:wel`, "mem1", "1"]]);
     const viewer = await communityViewer({ community: { id: CM, on: true } } as unknown as Store, { get: () => undefined });
     is("the community is off for everyone, so no space's answer is read or written", viewer.state, "off");
     is("the erasure finishes instead of staying incomplete for good", await rejects(() => forgetCommunityPerson(CM, "mem1", EMAIL, ["prod1"])), false);
     is("the community's own answer about them is gone", await exists(okKey), false);
     is("the answer for the product they bought is gone", await exists(productOk), false);
-    is("the welcome kept for them is gone", Number((await real([["HEXISTS", `nl:cm:${CM}:wel`, emailKey(EMAIL)]]))[0]), 0);
+    is("the welcome kept for them is gone", Number((await real([["HEXISTS", `nl:cm:${CM}:wel`, "mem1"]]))[0]), 0);
     is("the damaged setup is left as it is, for the creator", (await real([["GET", cfgKey]]))[0], stored);
     is("pressing again finishes too", await rejects(() => forgetCommunityPerson(CM, "mem1", EMAIL, ["prod1"])), false);
   }

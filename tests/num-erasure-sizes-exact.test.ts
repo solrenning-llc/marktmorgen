@@ -176,7 +176,7 @@ test("a member's community deletion: an unknown room-leave answer still lets the
       () => forgetCommunityPerson(community, member, email, []),
     ),
   );
-  assert.ok(sent.includes(`HDEL nl:cm:${community}:wel`), "the access answers are still forgotten in the same pass");
+  assert.ok(sent.includes(`HDEL nl:cm:${community}:wel`), "the welcome is still forgotten in the same pass");
   assert.ok(sent.some((s) => s.startsWith(`ZRANGEBYSCORE nl:cm:${community}:evs`)), "the RSVPs are still forgotten in the same pass");
 });
 

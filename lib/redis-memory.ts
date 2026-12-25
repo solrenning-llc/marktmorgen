@@ -1295,7 +1295,7 @@ export class MemoryRedis {
             const [name, place, size] = argv.slice(at, at + 3);
             const target = keys[Number(place) - 1];
             const words = Number(size);
-            if (!["RPUSH", "LTRIM", "ZADD", "ZREMRANGEBYRANK", "HSET", "HSETNX", "EXPIREAT"].includes(name) || !target || target === keys[0] || !(words >= 1) || at + 3 + words > argv.length) return [-1];
+            if (!["RPUSH", "LTRIM", "ZADD", "ZREMRANGEBYRANK", "HSET", "HSETNX", "EXPIREAT", "ZREM", "DEL"].includes(name) || !target || target === keys[0] || !(words >= (name === "DEL" ? 0 : 1)) || at + 3 + words > argv.length) return [-1];
             calls.push([name, target, ...argv.slice(at + 3, at + 3 + words)]);
             at += 3 + words;
           }

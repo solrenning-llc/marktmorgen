@@ -1770,7 +1770,7 @@ export class MemoryRedis {
           this.run(["SET", record, next]);
           return 1;
         }
-        // lib/paypal-sales.ts PAYPAL_LET_GO_DECLINED: a declined try's pending entry let go of only while no other try was counted since its own.
+        // lib/paypal-sales.ts PAYPAL_LET_GO_DECLINED: an order's pending entry let go of only once every admitted try of it was declined.
         if (key.startsWith("-- marktmorgen:paypal-let-go-declined:v1\n") && args[0] === "3" && args.length === 7) {
           const [, tries, pending, refused, order, bound, until] = args;
           this.scriptCalls += 1; // INCR of the declined tries.

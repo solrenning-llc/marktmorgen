@@ -9,7 +9,9 @@
  *    them, out of every sweep until their records ended. Now each goes to the back of the line too.
  * 2. LOW 2 (Claude 6's second money review of #3404, with Claude 3's LOW 2): a declined capture let go of the order's
  *    pending entry whenever its own watchFirst had added it, even when another return had since counted a try and was
- *    taking the payment under the same entry. Now the entry is let go of only while no other try has been counted.
+ *    taking the payment under the same entry. Now the entry is let go of only once every try
+ *    of the order was declined; and the sweep, told by PayPal that an order was declined, puts it back when a try came
+ *    in meanwhile.
  * 3. NIT (same review): the return page let an error captureOrder does not turn into an answer (a Redis connection
  *    failure) become a bare server error. Now the buyer is sent to the store's notice, as for an answer not known.
  *
@@ -24,7 +26,7 @@ import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
 import { NextRequest } from "next/server";
 import { GET as paypalReturn } from "@/app/api/store/paypal/return/route";
-import { COMMAND, ORDER_COMPUTE, PAYPAL_CAPTURE_WATCH } from "./plan-cost-registry";
+import { COMMAND, ORDER_COMPUTE, PAYPAL_CAPTURE_WATCH, PAYPAL_PENDING_SWEEP } from "./plan-cost-registry";
 
 const PARTNER_CLIENT = "AZpartnerClientId0123456789";
 const PARTNER_SECRET = "EPpartnerSecret0123456789";
@@ -177,7 +179,7 @@ async function main(): Promise<void> {
     await redis.pipeline([["ZREM", pendingKey, ...blockers]]);
   }
 
-  // 2. LOW 2: a declined try lets go of the pending entry only while no other try has been counted since its own.
+  // 2. LOW 2: a declined try lets go of the pending entry only once every admitted try of the order was declined.
   for (const how of ["PayPal refuses the capture", "PayPal's answer says the capture was declined"] as const) {
     part(`A declined try (${how}) never lets go of the entry another try is taking the payment under`);
     const lone = await open();
@@ -229,6 +231,42 @@ async function main(): Promise<void> {
     } finally {
       console.error = logged;
     }
+  }
+
+  for (const [name, said] of [["declined", (o: string) => completed(o, "49.00", "DECLINED", "swept@example.com")], ["voided", (o: string) => ({ id: o, status: "VOIDED" })]] as const) {
+    part(`The sweep reads an order as ${name} while its buyer comes back and pays: the order stays under watch`);
+    const order = await open();
+    console.error = () => undefined;
+    // A first try whose answer was lost: the order is in pending.
+    captureWith = () => ({ status: 500, body: {} });
+    await captureOrder(store, order);
+    orders.set(order, said(order));
+    captureWith = (o) => ({ status: 201, body: completed(o, "49.00", "COMPLETED", "swept@example.com") });
+    let second: string | null = null;
+    handed = [];
+    await withRedis(async (commands) => {
+      if (second !== null || !commands.some((c) => c[0] === "ZREM" && c[1] === pendingKey && c[2] === order)) return null as unknown as unknown[];
+      second = "asked";
+      const taken = await withRedis((inner) => (settleOf(inner, order) ? inner.map(() => 2) : null), () => captureOrder(store, order));
+      second = taken.ok ? "paid" : taken.reason;
+      return null as unknown as unknown[];
+    }, () => watchPayPal(store, Date.now() + 10_000, on));
+    is("PayPal took the second try, which could not be written down; the sweep keeps the order", [second, await stillPending(store, order), handed.includes(order)], ["error", true, false]);
+    await watchPayPal(store, Date.now() + 10_000, on);
+    is("and hands it over on its next run", [handed.filter((o) => o === order).length, await stillPending(store, order)], [1, false]);
+
+    const lone = await open();
+    captureWith = () => ({ status: 500, body: {} });
+    await captureOrder(store, lone);
+    orders.set(lone, said(lone));
+    const sent: Commands = [];
+    await withRedis((commands) => {
+      sent.push(...commands.filter((c) => c.map(String).some((word) => word.includes(lone))));
+      return null;
+    }, () => watchPayPal(store, Date.now() + 10_000, on));
+    is("with nobody coming back, it is let go of", await stillPending(store, lone), false);
+    is("at the reads and the write tests/plan-cost-registry.ts names", [sent.filter((c) => c[0] === "GET").length, sent.filter((c) => c[0] !== "GET").length], [PAYPAL_PENDING_SWEEP.ownReadsPerOrder, PAYPAL_PENDING_SWEEP.ownWritesPerOrderAtMost - 1]);
+    console.error = logged;
   }
 
   // Claude 2's LEVE on #5335 (row #3404 of #5285): with the try counted in one step and the order put in pending in a

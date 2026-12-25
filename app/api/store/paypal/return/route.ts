@@ -27,7 +27,8 @@ export async function GET(request: NextRequest) {
     result = await captureOrder(store, order);
   } catch (error) {
     // An error of captureOrder's own reads and writes before it asked PayPal for the money (Redis lost after the store
-    // was read, for one): nothing was taken, and the buyer gets the store's notice, not a bare server error (Claude 6's
+    // was read, for one): this request took nothing (an earlier one of the same order may have; the sweep hands that one
+    // over, and the notice tells the buyer what to do if money was taken), and the buyer gets the store's notice, not a bare server error (Claude 6's
     // NIT on #3404, row #3404 of #5285). Logged without the buyer's details: the store and the error's own name and words.
     console.error("taking a PayPal payment on return failed", store.handle, error instanceof Error ? `${error.name}: ${error.message}` : typeof error);
     return away(`/@${store.handle}?status=paypal-error`);

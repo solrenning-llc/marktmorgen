@@ -931,18 +931,11 @@ export async function paypalOrdersOf(statsId: string | null, productIds: string[
 }
 
 /**
- * An order's own record, read exactly (rule 24): null only when GET answers exactly null (never opened here, or its
- * 30 days are over); a reply cut short or of another shape, or a record that does not read, is "unknown", never
- * expired: the watch keeps such an order and the capture refuses it, both for now.
- */
-async function readOpened(order: string): Promise<Opened | null | "unknown"> {
-  const read = repliesFor(await redisPipeline([["GET", orderKey(order)]]), 1);
-  return read ? openedFrom(read[0]) : "unknown";
-}
-
-/**
- * An order's record and how many times its capture was asked for (watchFirst), in one round trip, for captureOrder:
- * a return past CAPTURE_TRIES_PER_ORDER then writes nothing at all. The count read exactly (rule 24): none is 0, a
+ * An order's own record and how many times its capture was asked for (watchFirst), in one round trip. The record read
+ * exactly (rule 24): null only when GET answers exactly null (never opened here, or its 30 days are over); a reply cut
+ * short or of another shape, or a record that does not read, is "unknown", never expired: the watch keeps such an order
+ * and the capture refuses it, both for now. With the count, a return past CAPTURE_TRIES_PER_ORDER writes nothing at
+ * all, and the watch knows whether a try came after what it asked PayPal. The count read exactly (rule 24): none is 0, a
  * string of digits is that number; anything else, or no answer, is "unknown", never 0.
  */
 async function readOpenedAndTries(order: string): Promise<{ opened: Opened | null | "unknown"; tries: number | "unknown" }> {
@@ -1654,7 +1647,16 @@ export async function watchPayPal(
         () => undefined,
         (error: unknown) => console.error("putting a pending PayPal order back in line failed; it stays where it was", error),
       );
-    const opened = await readOpened(order);
+    const { opened, tries } = await readOpenedAndTries(order);
+    // Lets go of the entry on what PayPal said of the order, unless a buyer came back since the tries were read: that try
+    // may be taking the payment under this entry. A try is counted in the step that puts the order in pending
+    // (watchFirst), so one counted before the ZREM is seen by the GET after it, and one counted after has put the order
+    // back itself. A count that does not read is taken for a new try: the order is only asked about once more.
+    const settledAt = async (seen: number | "unknown") => {
+      const after = repliesFor(await redisPipeline([["ZREM", pendingKey(statsId), order], ["GET", tryKey(order)]]), 2);
+      if (after && typeof seen === "number" && (after[1] === null ? 0 : after[1]) === (seen === 0 ? 0 : String(seen))) return;
+      await redisPipeline([["ZADD", pendingKey(statsId), String(now), order]]);
+    };
     // Not read just now: kept, and asked about on a later run (rule 24), never dropped as expired. At the back of the
     // line, as every order kept here is (later): a batch of orders that do not read never keeps a newer, paid one out of
     // every sweep (Claude 6's second money review of #3404, MEDIUM; row #3404 of #5285).
@@ -1700,7 +1702,7 @@ export async function watchPayPal(
     // other answer (approved, created, saved, completed without its captures, no status) is kept and asked again
     // (CX-123 rule 24; review of Codex G on #2681). A kept order is let go when its record ends (30 days).
     if (!capture) {
-      if (done.status === "VOIDED") await redisPipeline([["ZREM", pendingKey(statsId), order]]);
+      if (done.status === "VOIDED") await settledAt(tries);
       else {
         // Overdue on PayPal's readable word that nothing was taken: canceled (cancelOrder takes it off the list once its
         // mark is written). Anything else, or a cancellation that did not write, goes to the back of the line (later,
@@ -1756,7 +1758,7 @@ export async function watchPayPal(
       continue;
     }
     // Declined, failed, or not what was asked: nothing is handed over.
-    await redisPipeline([["ZREM", pendingKey(statsId), order]]);
+    await settledAt(tries);
   }
 
   const dropStart = on.dropStart;

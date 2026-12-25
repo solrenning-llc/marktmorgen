@@ -1915,11 +1915,13 @@ export const PAYPAL_REFUND_KEPT = {
  * pendingKey; Claude 6's second money review of #3392, LEVE 6), run by the same five-minute job:
  * - listReadsPerStoreRun: one ZRANGEBYSCORE of the store's pending list a run;
  * - ordersPerStoreRun: at most PENDING_SWEEP_BATCH orders read from it a run;
- * - ownReadsPerOrder: the opened order's GET and the paid record's GET;
+ * - ownReadsPerOrder: the opened order's GET, its count of tries (GET, again once it is let go of on PayPal's word) and
+ *   the paid record's GET;
  * - payPalReadsPerOrder: one GET of the order at PayPal (no dated source here gives PayPal's price per API call: an open
  *   gap, never zero);
- * - ownWritesPerOrderAtMost: one write of the list, ZREM when the order is settled elsewhere, voided, declined or past
- *   its record, or ZADD XX to the back of the list when it is still waited on (LEVE 1).
+ * - ownWritesPerOrderAtMost: the write of the list, ZREM when the order is settled elsewhere, voided, declined or past
+ *   its record, or ZADD XX to the back of the list when it is still waited on (LEVE 1), and
+ *   one ZADD more when its buyer came back while PayPal was asked (settledAt).
  * Writing a paid order down and handing it over is the order's own work (line orders, settle). Each order stays at
  * most 30 days, its opened record's life. A scheduled job bounded by its schedule and the batch, a company fixed cost
  * like REFUND_WATCH_BATCH (NOT_A_COST.PENDING_SWEEP_BATCH), held by tests/paypal-reversed-access.test.ts.
@@ -1927,9 +1929,9 @@ export const PAYPAL_REFUND_KEPT = {
 export const PAYPAL_PENDING_SWEEP = {
   listReadsPerStoreRun: 1,
   ordersPerStoreRun: 25,
-  ownReadsPerOrder: 2,
+  ownReadsPerOrder: 4,
   payPalReadsPerOrder: 1,
-  ownWritesPerOrderAtMost: 1,
+  ownWritesPerOrderAtMost: 2,
 } as const;
 /**
  * The store's webhooks told of a PayPal payment refunded in full ("refund.issued", lib/paypal-delivery.ts, from the

@@ -3,7 +3,7 @@
  * holds the invited person's address, and stayed until it ran out, up to seven days after the store was deleted.
  * Real team functions on MemoryRedis; the invitation email is kept by a stand-in for the provider.
  */
-import { claimHandle, ensureStatsId, ensureStoreId, setSubscription, storeForEmail, storeIdCommand } from "@/lib/store";
+import { claimHandle, ensureStatsId, ensureStoreId, moveAccount, setSubscription, storeForEmail, storeIdCommand } from "@/lib/store";
 import { dropTeam, inviteMember, peekInvite, putMember, readTeam, revokeInvite, spendInvite } from "@/lib/team";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
@@ -23,6 +23,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 const tokenTo = (to: string) => /\/signin\/join\?token=([0-9a-f]{64})/.exec([...mails].reverse().find((m) => m.to === to)?.text ?? "")?.[1] ?? "";
 
 const OWNER = "owner@invitegone.example";
+const NEW_OWNER = "new-owner@invitegone.example";
 const ANN = "ann@invitegone.example";
 const BEN = "ben@invitegone.example";
 const CLEO = "cleo@invitegone.example";
@@ -92,6 +93,28 @@ async function main() {
   is("it fails", await invite(ANN).then(() => "invited", () => "failed"), "failed");
   redis.pipeline = real;
   is("and no key names them", links(), []);
+  is("what landed is in the owner's list, to be taken back there", (await readTeam((await shop()).sid)).invites.map((i) => i.email), [ANN]);
+
+  part("The owner's address changes while somebody is being invited");
+  await fresh();
+  await putMember(await shop(), CLEO, "support");
+  const moving = await shop();
+  let read = false;
+  let written = false;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    const replies = await real(commands);
+    written ||= writesTeam(commands);
+    if (written && !read && commands[0][0] === "GET" && commands[0][1] === storeIdCommand(moving.sid)[1]) {
+      read = true;
+      redis.pipeline = real;
+      await moveAccount(OWNER, NEW_OWNER);
+    }
+    return replies;
+  }) as typeof redis.pipeline;
+  is("the invitation is made", (await inviteMember(moving, ANN, "editor", "https://marktmorgen.com")).ok, true);
+  redis.pipeline = real;
+  const kept = await readTeam(moving.sid);
+  is("and the store keeps its team", [read, (await storeForEmail(NEW_OWNER))?.sid === moving.sid, kept.members.map((m) => m.email), kept.invites.map((i) => i.email)], [true, true, [CLEO], [ANN]]);
 
   part("The store is deleted while somebody is being invited");
   await fresh();

@@ -661,13 +661,14 @@ export async function inviteMember(
         ["SET", key, JSON.stringify({ sid: store.sid, id: invite.id, email, role }), "EX", INVITE_SECONDS],
       ]);
     } catch (error) {
-      // Whether it was written is not known: the person's address is not left behind on the chance that it was.
+      // Whether it was written is not known: the link nobody was sent is not left behind on the chance that it was. An
+      // invitation that did land is in the owner's list, to be taken back there, and goes with the store.
       await redisPipeline([["DEL", key]]).catch(() => {});
       throw error;
     }
     // Deleted meanwhile: what was just written would name the person with no store left to delete it. A store that does
-    // not read is not gone.
-    if ((await storeForIdExact(store.sid).catch(() => store)) === null) {
+    // not read is not gone, nor one whose owner's address changes right now: its team is never deleted for that.
+    if ((await storeForIdExactly(store.sid).catch(() => "unknown" as const)) === "none") {
       await redisPipeline([["DEL", key], ["DEL", teamKey(store.sid)]]);
       throw new Error("the store was deleted while somebody was being invited to it");
     }

@@ -620,6 +620,14 @@ export function StatsPanel({
   // Disputes the bank holds or the buyer won, by the channel of the sale disputed; only once every page was read.
   const disputes90 = new Map((data.disputesComplete ? data.disputes?.d90 ?? [] : []).map((row) => [row.source || "direct", row]));
   const withDisputeColumn = disputes90.size > 0;
+  // A channel with nothing sold or renewed in the 90 days still has its row when money was given back or is disputed
+  // there: the totals of the table are what was kept. "unrecorded" is no channel; the note under the table says it.
+  const channelRows = [
+    ...data.revenueBySource,
+    ...[...new Set([...refunds90.keys(), ...disputes90.keys()])]
+      .filter((source) => source !== "unrecorded" && !data.revenueBySource.some((row) => row.source === source))
+      .map((source) => ({ source, cents: 0, sales: 0, renewalCents: 0, renewals: 0 })),
+  ];
   // The few things worth acting on, in words (lib/insights.ts).
   const insights = range === "all" ? [] : insightsFrom(data, range, spendsKnown ?? [], 4, insightContext);
   const sid = useStudioStore();
@@ -942,8 +950,8 @@ export function StatsPanel({
         />
       ) : null}
 
-      {data.revenueBySource.length > 0 && (!paidFiguresComplete(data) || data.renewals?.partial || data.cashflowComplete !== true) ? <p className="mt-6 text-sm text-ink-soft" role="status">The 90-day money-by-source table waits for complete purchase, renewal and refund readings.</p> : null}
-      {paidFiguresComplete(data) && !data.renewals?.partial && data.cashflowComplete === true && data.revenueBySource.length ? (
+      {channelRows.length > 0 && (!paidFiguresComplete(data) || data.renewals?.partial || data.cashflowComplete !== true) ? <p className="mt-6 text-sm text-ink-soft" role="status">The 90-day money-by-source table waits for complete purchase, renewal and refund readings.</p> : null}
+      {paidFiguresComplete(data) && !data.renewals?.partial && data.cashflowComplete === true && channelRows.length ? (
         <div className="mt-6 overflow-x-auto" tabIndex={0} role="region" aria-labelledby="numbers-revenue-source">
           <table className="w-full text-left text-sm">
             <caption id="numbers-revenue-source" className="text-left text-sm font-bold text-ink">
@@ -980,7 +988,7 @@ export function StatsPanel({
               </tr>
             </thead>
             <tbody>
-              {data.revenueBySource.map((row) => (
+              {channelRows.map((row) => (
                 <tr key={row.source} className="border-b border-line/60">
                   <th scope="row" className="py-1 pr-3 font-medium text-ink">
                     {channelName(row.source)}
@@ -1369,7 +1377,7 @@ export function StatsPanel({
                   Bought
                 </th>
                 {withProductRefunds ? (
-                  <th scope="col" className="whitespace-nowrap py-1.5 pl-3 text-right font-semibold" title="Refunds given in the last 90 days">
+                  <th scope="col" className="whitespace-nowrap py-1.5 pl-3 text-right font-semibold" title="Refunds of sales, given in the last 90 days; refunds of renewals are not here, as renewals are not in Sales">
                     Refunded
                   </th>
                 ) : null}
@@ -1402,6 +1410,7 @@ export function StatsPanel({
             Paid is sales for every 100 checkouts started; Bought is sales for every 100 page views, and is left out while a
             product sells more than its page is visited, as when buyers pay from your store&apos;s front page. A free product&apos;s
             checkouts are the addresses asked for, and it has no sales.
+            {withProductRefunds ? " Refunded is for sales: what was given back of a renewal is under Where the money came from." : ""}
           </p>
         </div>
       ) : null}

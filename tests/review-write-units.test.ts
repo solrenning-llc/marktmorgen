@@ -8,13 +8,14 @@ import { NextRequest } from "next/server";
 import { POST } from "@/app/api/store/review/route";
 import { VOICE_KEEP, keptMonths, quotedReviewMarks, voiceMark, type VoiceSummary } from "@/lib/customer-voice";
 import { REVIEW_WRITE_UNITS } from "@/lib/review-summary";
-import { readReview, reviewId, saveReview } from "@/lib/reviews";
+import { readReview, reviewId, saveReview, setReviewPhoto } from "@/lib/reviews";
 import { addProduct, claimHandle, ensureStatsId, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { publicVisitLimit, requestLimitFor } from "@/lib/traffic-rules";
 import { paidPeriod } from "./billing-period-fixture";
 import { COMMANDS } from "./traffic-cost";
 import { store as redis } from "./redis-stub";
 import { afterTasks } from "./next-server-after-world";
+import { blobControl, files, put } from "./review-photo-limit-blob";
 import { done, is, part } from "./check";
 
 process.env.STRIPE_SECRET_KEY = "sk_test_review_write_units_only";
@@ -178,6 +179,8 @@ async function main() {
   part("Words rewritten from another tab just before: the words that went are the ones no summary may keep");
   const lock = `nl:voice:lock:${statsId}`;
   const turn = `nl:rev:lock:${statsId}:${productId}`;
+  const sentLast = blobControl.puts.at(-1)!;
+  const other = sentLast.replace(/[0-9a-f](?=[^/]*$)/, (c) => (c === "0" ? "1" : "0"));
   /** Just before the form's own write or deletion takes the product's lock, another tab saves `text`; and a summary of it is being read. */
   const meanwhile = async (text: string, fields: Record<string, string>) => {
     let done = false;
@@ -185,6 +188,12 @@ async function main() {
       if (!done && sent.some(([name, at]) => name === "SET" && at === turn)) {
         done = true;
         await saveReview(statsId, { productId, email: BUYER, reference: SESSION, pi: "pi_ReviewWriteUnits01", rating: 4, text, name: "", paidAt: 1 }, (await storeForEmail(OWNER))!);
+        // Before a deletion, a photo of its own too: that is the file that must go.
+        if (fields.action === "delete") {
+          await put(other, new Uint8Array(3));
+          const on = await setReviewPhoto(statsId, productId, reviewId(statsId, productId, BUYER), { path: other, width: 1200, height: 900 });
+          if (!on?.review.photo) throw new Error("the other tab's photo was not put");
+        }
         redis.run(["SET", lock, "reader", "EX", 600]);
       }
       return counted.call(redis, sent);
@@ -199,6 +208,7 @@ async function main() {
   is("set-up: the mark is of the words themselves", quotedReviewMarks({ themes: [{ examples: [{ source: "review", text: "One" }] }] } as unknown as VoiceSummary), [voiceMark("One")]);
   is("rewritten: the other tab's words are not kept in a summary", await meanwhile("The other tab's words, long enough", { text: "Words number ten, long enough" }), [true, "updated", 0]);
   is("deleted: nor are they", [await meanwhile("The other tab's newer words", { action: "delete", confirm: "yes" }), await words()], [[true, "deleted", 0], null]);
+  is("nor is the photo the other tab had just put on it", [other !== sentLast, files.has(other)], [true, false]);
   is("set-up: written again", await send({ text: "Words number eleven, long enough" }), "saved");
 
   part("The order was refunded since");

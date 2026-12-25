@@ -677,6 +677,10 @@ export async function addDevice(
 /**
  * A phone's browser replaced its subscription by itself (the service worker
  * hears "pushsubscriptionchange"): the device keeps its place and its choices.
+ * When the new address is already a device of this person's here (they turned
+ * it on again while the renewal was waiting to be asked once more), that one
+ * stays, with the old one's choices and name, and the old one goes: one address
+ * is never kept twice, or each alert would arrive twice.
  */
 export async function renewDevice(store: Store, who: string, oldEndpoint: string, raw: unknown): Promise<"renewed" | "missing" | "invalid"> {
   const keys = vapidKeys();
@@ -685,7 +689,13 @@ export async function renewDevice(store: Store, who: string, oldEndpoint: string
   if (!subscription) return "invalid";
   const renewed = await changeConfig(store, (config) => {
     const device = config?.devices.find((d) => d.endpoint === oldEndpoint && isMine(store, d, who));
-    return config && device ? { ...config, devices: config.devices.map((d) => (d.id === device.id ? { ...d, ...subscription, kid: keys.kid } : d)) } : null;
+    if (!config || !device) return null;
+    const again = config.devices.find((d) => d.id !== device.id && d.endpoint === subscription.endpoint && isMine(store, d, who));
+    const kept = again ? { ...again, events: device.events, label: device.label } : device;
+    return {
+      ...config,
+      devices: config.devices.flatMap((d) => (again && d.id === device.id ? [] : [d.id === kept.id ? { ...kept, ...subscription, kid: keys.kid } : d])),
+    };
   });
   return renewed ? "renewed" : "missing";
 }
@@ -706,25 +716,28 @@ export const PHONE_RENEW_LIST_UNITS = 11;
  * a statsId holds no device and is passed over. A store whose write is not known (renewDevice threw) makes the whole
  * renewal "unknown", never "renewed", so the route answers 503 and the browser or the studio asks again; the stores it
  * could write stay renewed. `stores` is the person's own and their teams' (app/api/store/phone), each once. `closed`
- * says of a store whether this session may not act on it (a team that asks for the second step): it is passed over,
- * as it would be if it were the one asked about.
+ * says of a store whether this session may not act on it (a team that asks for the second step): it is not changed,
+ * as it would not be if it were the one asked about, and `passed` counts the ones that do hold the old address, so the
+ * page can say that their notifications need turning on again there.
  */
-export async function renewDeviceEverywhere(stores: readonly Store[], who: string, oldEndpoint: string, raw: unknown, closed: (store: Store) => Promise<boolean> = async () => false): Promise<{ result: "renewed" | "missing" | "invalid" | "unknown"; renewed: number }> {
-  if (!readSubscription(raw)) return { result: "invalid", renewed: 0 };
+export async function renewDeviceEverywhere(stores: readonly Store[], who: string, oldEndpoint: string, raw: unknown, closed: (store: Store) => Promise<boolean> = async () => false): Promise<{ result: "renewed" | "missing" | "invalid" | "unknown"; renewed: number; passed: number }> {
+  if (!readSubscription(raw)) return { result: "invalid", renewed: 0, passed: 0 };
   let renewed = 0;
+  let passed = 0;
   let unknown = false;
   const seen = new Set<string>();
   for (const store of stores) {
     if (!store.statsId || seen.has(store.statsId)) continue;
     seen.add(store.statsId);
     try {
-      if (!(await closed(store)) && (await renewDevice(store, who, oldEndpoint, raw)) === "renewed") renewed += 1;
+      if (await closed(store)) passed += (await findDevice(store, who, oldEndpoint)) ? 1 : 0;
+      else if ((await renewDevice(store, who, oldEndpoint, raw)) === "renewed") renewed += 1;
     } catch (error) {
       console.error("phone alerts: a store's devices could not be renewed; asked again", error);
       unknown = true;
     }
   }
-  return { result: unknown ? "unknown" : renewed > 0 ? "renewed" : "missing", renewed };
+  return { result: unknown ? "unknown" : renewed > 0 || passed > 0 ? "renewed" : "missing", renewed, passed };
 }
 
 /** Which device, if any, a subscription belongs to: how the studio knows "this device". */

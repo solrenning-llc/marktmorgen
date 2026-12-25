@@ -39,7 +39,7 @@ async function main(): Promise<void> {
 
   part("One renewal reaches every store of the person that held the old endpoint");
   const renewed = await renewDeviceEverywhere([own, team], person, sub("old").endpoint, sub("new"));
-  is("renewed on both", renewed, { result: "renewed", renewed: 2 });
+  is("renewed on both", renewed, { result: "renewed", renewed: 2, passed: 0 });
   is("RED: the store the cookie did not name has the new endpoint too", (await endpoints(team.statsId!)).map((d) => d.endpoint), [sub("new").endpoint]);
   is("each keeps its own events", [(await endpoints(own.statsId!))[0].events, (await endpoints(team.statsId!))[0].events], [["sale"], ["message"]]);
 
@@ -58,7 +58,7 @@ async function main(): Promise<void> {
 
   part("A store that never held it is left alone");
   const missing = await renewDeviceEverywhere([own, team], person, sub("not-here").endpoint, sub("x"));
-  is("missing everywhere", missing, { result: "missing", renewed: 0 });
+  is("missing everywhere", missing, { result: "missing", renewed: 0, passed: 0 });
   done();
 }
 

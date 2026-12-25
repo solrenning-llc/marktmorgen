@@ -65,11 +65,15 @@ export async function POST(request: NextRequest) {
     if (action === "renew") {
       // Every store this person can open, not only the one asked about (issue #4490): their own and their teams'. A
       // list that could not be read in full leaves the renewal unknown (503), so it is asked again, never said done.
-      // The lists are paid for before they are read, and each other store's devices, as a studio request of its own,
+      // The store asked about first, on the request already paid for: near the month's figure it is still renewed. The
+      // lists are paid for before they are read, and each other store's devices, as a studio request of its own,
       // before any of them is walked.
+      const old = text(body.old, 1000);
+      const here = await renewDeviceEverywhere([store], who, old, body.subscription);
+      if (here.result === "invalid") return Response.json({ ok: false, renewed: 0, error: "invalid" }, { status: 400 });
       const refused = async (units: number) => {
         const counted = units > 0 ? await countStudio(store, null, units) : { ok: true as const };
-        return counted.ok ? null : Response.json({ ok: false, error: counted.reason }, { status: counted.reason === "unknown" ? 503 : 429 });
+        return counted.ok ? null : Response.json({ ok: false, renewed: here.renewed, error: counted.reason }, { status: counted.reason === "unknown" ? 503 : 429 });
       };
       const unpaid = await refused(PHONE_RENEW_LIST_UNITS);
       if (unpaid) return unpaid;
@@ -79,20 +83,21 @@ export async function POST(request: NextRequest) {
       const again = exact ? null : await refused(PHONE_RENEW_LIST_UNITS);
       if (again) return again;
       const teams = exact ?? (await memberStores(who).catch(() => []));
-      const stores = [store, ...(owned ?? []), ...teams.map((m) => m.store)];
-      const others = new Set(stores.flatMap((s) => (s.statsId && s.statsId !== store.statsId ? [s.statsId] : []))).size;
-      const short = await refused(others);
+      const others = [...(owned ?? []), ...teams.map((m) => m.store)].filter((s) => s.statsId && s.statsId !== store.statsId);
+      const short = await refused(new Set(others.map((s) => s.statsId)).size);
       if (short) return short;
       // A team store that asks for the second step is closed to a session without it here too (lib/studio-route.ts).
       const session = request.cookies.get(SESSION_COOKIE)?.value;
       const closed = async (one: Store) => {
         const team = teams.find((m) => m.store.statsId === one.statsId);
-        return !!team && one.statsId !== store.statsId && (await teamTwoStepBlocks(team.store, who, team.role, session));
+        return !!team && (await teamTwoStepBlocks(team.store, who, team.role, session));
       };
-      const done = await renewDeviceEverywhere(stores, who, text(body.old, 1000), body.subscription, closed);
-      const result = done.result !== "invalid" && (owned === null || exact === null) ? "unknown" : done.result;
+      const there = await renewDeviceEverywhere(others, who, old, body.subscription, closed);
+      const results = [here.result, there.result];
+      const result = owned === null || exact === null || results.includes("unknown") ? "unknown" : results.includes("renewed") ? "renewed" : "missing";
       const status = result === "renewed" ? 200 : result === "unknown" ? 503 : 400;
-      return Response.json({ ok: result === "renewed", renewed: done.renewed, error: result === "renewed" ? undefined : result }, { status });
+      // `passed`: stores that keep the old address because this session has no second step there; the page says so.
+      return Response.json({ ok: result === "renewed", renewed: here.renewed + there.renewed, passed: there.passed, error: result === "renewed" ? undefined : result }, { status });
     }
     return Response.json({ ok: false, error: "invalid" }, { status: 400 });
   } catch (error) {

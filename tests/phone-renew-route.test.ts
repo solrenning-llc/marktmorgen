@@ -62,6 +62,8 @@ async function main(): Promise<void> {
   await addDevice(stranger, "stranger@example.com", "owner", sub("old"), ["sale"], "Phone");
   const session = await openSession(PERSON);
   const renew = async (old: string, next: string, raw?: unknown) => {
+    // The door's own count of quick presses is not what is under test.
+    for (const key of [...data.keys()]) if (key.startsWith("nl:rl:")) data.delete(key);
     const response = await POST(
       new NextRequest(`${ORIGIN}/api/store/phone?store=${own.sid}`, {
         method: "POST",
@@ -69,7 +71,7 @@ async function main(): Promise<void> {
         body: JSON.stringify({ action: "renew", old: sub(old).endpoint, subscription: raw ?? sub(next) }),
       }),
     );
-    return { status: response.status, body: (await response.json()) as { ok: boolean; renewed?: number; error?: string } };
+    return { status: response.status, body: (await response.json()) as { ok: boolean; renewed?: number; passed?: number; error?: string } };
   };
   const used = () => allowanceUsed(own, "studio");
 
@@ -82,7 +84,7 @@ async function main(): Promise<void> {
     return real(commands);
   }) as typeof redis.pipeline;
   const first = await renew("old", "new").finally(() => { redis.pipeline = real; });
-  is("answered renewed, on all four", first, { status: 200, body: { ok: true, renewed: 4 } });
+  is("answered renewed, on all four", first, { status: 200, body: { ok: true, renewed: 4, passed: 0 } });
   is("each store's devices read once, the asking store's too", [cfgReads.length, new Set(cfgReads).size], [4, 4]);
   is("their own two and the two they help run", await endpoints(...mine), [["new"], ["new"], ["new", "theirs"], ["new"]]);
   is("each with its own events", [(await devices(own))[0].events, (await devices(team))[0].events], [["sale"], ["message"]]);
@@ -98,21 +100,23 @@ async function main(): Promise<void> {
   const beforeUnread = await used();
   const unread = await renew("new", "two");
   is("and the lists are paid for twice, since they are read twice", (await used()) - beforeUnread, 2 * PHONE_RENEW_LIST_UNITS + 2);
-  is("a team that does not read: 503", unread, { status: 503, body: { ok: false, renewed: 3, error: "unknown" } });
+  is("a team that does not read: 503", unread, { status: 503, body: { ok: false, renewed: 3, passed: 0, error: "unknown" } });
   is("and every store that reads is renewed", await endpoints(...mine), [["two"], ["two"], ["two", "theirs"], ["new"]]);
   data.set(ownersKey!, teamRecord);
-  is("asked again, the one left is renewed", [await renew("new", "two"), await endpoints(team2)], [{ status: 200, body: { ok: true, renewed: 1 } }, [["two"]]]);
+  is("asked again, the one left is renewed", [await renew("new", "two"), await endpoints(team2)], [{ status: 200, body: { ok: true, renewed: 1, passed: 0 } }, [["two"]]]);
 
   part("A team store that asks for the second step is closed to a session without it, whichever store is asked");
   const asks = { ...JSON.parse(String(teamRecord)), requireTwoStep: true };
   data.set(ownersKey!, JSON.stringify(asks));
-  is("passed over; the others are renewed", [await renew("two", "gate"), await endpoints(...mine)], [
-    { status: 200, body: { ok: true, renewed: 3 } },
+  is("passed over, and said; the others are renewed", [await renew("two", "gate"), await endpoints(...mine)], [
+    { status: 200, body: { ok: true, renewed: 3, passed: 1 } },
     [["gate"], ["gate"], ["gate", "theirs"], ["two"]],
   ]);
+  is("one that never held the old address is not said", await renew("gate", "other"), { status: 200, body: { ok: true, renewed: 3, passed: 0 } });
+  is("(setup) and back", (await renew("other", "gate")).body.renewed, 3);
   data.set(ownersKey!, teamRecord);
-  is("(control) once it no longer asks, it is reached", [await renew("two", "gate"), await endpoints(team2)], [{ status: 200, body: { ok: true, renewed: 1 } }, [["gate"]]]);
-  is("(setup) back", (await renew("gate", "two")).body, { ok: true, renewed: 4 });
+  is("(control) once it no longer asks, it is reached", [await renew("two", "gate"), await endpoints(team2)], [{ status: 200, body: { ok: true, renewed: 1, passed: 0 } }, [["gate"]]]);
+  is("(setup) back", (await renew("gate", "two")).body, { ok: true, renewed: 4, passed: 0 });
 
   const accountRead = (commands: (string | number)[][]) => commands.length === 2 && commands[0][0] === "GET" && commands[1][0] === "SMEMBERS";
   redis.pipeline = (async (commands: (string | number)[][]) => (accountRead(commands) ? [{ odd: true }, null] : real(commands))) as typeof redis.pipeline;
@@ -120,15 +124,23 @@ async function main(): Promise<void> {
   is("not a subscription is invalid, whatever did not read: never asked again", bad, { status: 400, body: { ok: false, renewed: 0, error: "invalid" } });
   const listless = await renew("two", "three").finally(() => { redis.pipeline = real; });
   is("the person's own list does not read: 503, the rest renewed", [listless, await endpoints(...mine)], [
-    { status: 503, body: { ok: false, renewed: 3, error: "unknown" } },
+    { status: 503, body: { ok: false, renewed: 3, passed: 0, error: "unknown" } },
     [["three"], ["two"], ["three", "theirs"], ["three"]],
   ]);
 
   part("Refusals");
-  is("nothing held it: missing", await renew("nowhere", "x"), { status: 400, body: { ok: false, renewed: 0, error: "missing" } });
+  is("nothing held it: missing", await renew("nowhere", "x"), { status: 400, body: { ok: false, renewed: 0, passed: 0, error: "missing" } });
   is("not a subscription: invalid", await renew("three", "x", { endpoint: "http://127.0.0.1/" }), { status: 400, body: { ok: false, renewed: 0, error: "invalid" } });
 
-  part("Paid for before anything is walked");
+  part("Turned on again on the new address before the renewal came");
+  const before2 = await devices(own);
+  await addDevice(own, PERSON, "owner", sub("again"), ["sale", "message"], "Phone");
+  is("(setup) both addresses are kept", await endpoints(own), [["three", "again"]]);
+  is("one device stays for that address, with the choices and the name it had", [(await renew("three", "again")).body.ok, (await devices(own)).map(({ endpoint, events }) => [endpoint, events])], [true, [[sub("again").endpoint, before2[0].events]]]);
+  is("(setup) back on the old one", [(await renew("again", "three")).body.ok, await endpoints(own)], [true, [["three"]]]);
+  is("(setup) every store on one address again", [await renew("two", "three"), await endpoints(second)].length, 2);
+
+  part("The other stores are paid for before any is walked; the one asked about already is");
   // Room for the lists, and one short of the three other stores.
   const month = [...data.keys()].filter((k) => k.startsWith("nl:allow:studio:"));
   is("(setup) one month's figure", month.length, 1);
@@ -136,15 +148,15 @@ async function main(): Promise<void> {
   const held = data.get(month[0]);
   data.set(month[0], String(limit - PHONE_RENEW_LIST_UNITS - 2));
   const spent = await renew("three", "four");
-  is("refused, and no device changed", [spent.status, spent.body.ok, await endpoints(...mine)], [429, false, [["three"], ["two"], ["three", "theirs"], ["three"]]]);
+  is("refused, and no other store's device changed: the one asked about is renewed, on the request already paid for", [spent.status, spent.body.ok, spent.body.renewed, await endpoints(...mine)], [429, false, 1, [["four"], ["three"], ["three", "theirs"], ["three"]]]);
   let listsRead = 0;
   data.set(month[0], String(limit - PHONE_RENEW_LIST_UNITS + 1));
   redis.pipeline = (async (commands: (string | number)[][]) => {
     if (accountRead(commands)) listsRead += 1;
     return real(commands);
   }) as typeof redis.pipeline;
-  const early = await renew("three", "four").finally(() => { redis.pipeline = real; });
-  is("no room for the lists: refused before they are read", [early.status, listsRead], [429, 0]);
+  const early = await renew("four", "five").finally(() => { redis.pipeline = real; });
+  is("no room for the lists: refused before they are read, the store asked about renewed", [early.status, listsRead, await endpoints(own)], [429, 0, [["five"]]]);
   data.set(month[0], held);
   done();
 }

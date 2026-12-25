@@ -173,14 +173,15 @@ export function PhoneAlertsPanel({ view: initial }: { view: PhoneView }) {
           await old.unsubscribe().catch(() => false);
           subscription = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(initial.publicKey) });
           const body = JSON.stringify({ action: "renew", old: old.endpoint, subscription: subscription.toJSON() });
-          const renew = () => fetch("/api/store/phone", { method: "POST", headers: { "Content-Type": "application/json" }, body }).then((answer) => answer.status, () => 503);
-          let status = await renew();
-          if (status === 503) {
+          const renew = () => fetch("/api/store/phone", { method: "POST", headers: { "Content-Type": "application/json" }, body }).then(async (answer) => ({ status: answer.status, passed: answer.ok ? Number(((await answer.json().catch(() => null)) as { passed?: unknown } | null)?.passed) || 0 : 0 }), () => ({ status: 503, passed: 0 }));
+          let answer = await renew();
+          if (answer.status === 503) {
             await new Promise((wait) => setTimeout(wait, RENEW_AGAIN_MS));
-            status = await renew();
+            answer = await renew();
           }
-          // 400: no store held the old one, so there is nothing to say.
-          missed = status !== 200 && status !== 400;
+          // 400: no store held the old one, so there is nothing to say. A store passed over (its team asks for the
+          // second step this session does not have) still holds it.
+          missed = (answer.status !== 200 && answer.status !== 400) || answer.passed > 0;
         }
         // This store may have been reached even when another was not.
         const found = await send({ action: "find", endpoint: subscription.endpoint }, null);

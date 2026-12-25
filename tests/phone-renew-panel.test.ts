@@ -42,7 +42,7 @@ const DEVICE = { id: "pd_here", label: "This browser", events: ["report"], added
 const VIEW = { publicKey: KEY, devices: [DEVICE], allowed: ["report"] };
 
 /** The panel opened once, each renewal answered in turn (0: no answer at all). */
-async function opened(answers: number[], found: string | null = DEVICE.id) {
+async function opened(answers: number[], found: string | null = DEVICE.id, passed = 0) {
   held = subscription("old", OLD);
   waits.length = 0;
   const asked: { action: string; old?: string }[] = [];
@@ -52,7 +52,7 @@ async function opened(answers: number[], found: string | null = DEVICE.id) {
     if (body.action === "find") return new Response(JSON.stringify({ ok: true, id: found }), { status: 200 });
     const status = answers.shift();
     if (!status) throw new TypeError("fetch failed");
-    return new Response(JSON.stringify({ ok: status === 200 }), { status });
+    return new Response(JSON.stringify({ ok: status === 200, passed }), { status });
   }) as typeof fetch;
   const panel = await mount(PhoneAlertsPanel as never, { view: VIEW } as never);
   for (let i = 0; i < 20; i += 1) {
@@ -73,6 +73,9 @@ async function main(): Promise<void> {
   is("no answer, then done: the same", await opened([0, 200]), { asked: ["renew", "renew", "find"], old: true, waits: [5_000], on: true, said: false, false: false });
   is("503 twice: this store was reached and reads as on, and the creator is told of the others", await opened([503, 503]), { asked: ["renew", "renew", "find"], old: true, waits: [5_000], on: true, said: true, false: false });
   is("503 twice, this store not reached: reads as off, and told", await opened([503, 503], null), { asked: ["renew", "renew", "find"], old: true, waits: [5_000], on: false, said: true, false: false });
+
+  const left = await opened([200], DEVICE.id, 1);
+  is("a store passed over still has the old address: this one reads as on, and the creator is told", [left.on, left.said, left.waits], [true, true, []]);
 
   part("Refused");
   is("the month's figure is spent: not asked again, and told", await opened([429], null), { asked: ["renew", "find"], old: true, waits: [], on: false, said: true, false: false });

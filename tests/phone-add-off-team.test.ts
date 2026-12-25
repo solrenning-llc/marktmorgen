@@ -9,7 +9,7 @@ import * as nextServer from "next/server";
 import { NextRequest } from "next/server";
 import { POST as phoneRoute } from "@/app/api/store/phone/route";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
-import { PHONE_ADD_TRIES, addDevice, forgetPerson } from "@/lib/phone-alerts";
+import { PHONE_ADD_TRIES, PHONE_ADD_TRY_COMMANDS, addDevice, forgetPerson } from "@/lib/phone-alerts";
 import { claimHandle, ensureStatsId, ensureStoreId, setSubscription, storeForEmail } from "@/lib/store";
 import { STORE_COOKIE } from "@/lib/studio-route";
 import { putMember, removeMember } from "@/lib/team";
@@ -86,30 +86,81 @@ async function main(): Promise<void> {
   redis.pipeline = real;
   is("no read of it", asked.includes(team), false);
 
-  part("The whole request of a person on the team fits what one is priced at");
-  const token = await openSession(MATE);
-  const held = (nextServer as unknown as { afterTasks: unknown[] }).afterTasks;
-  const sent: Batch = [];
-  let lost = 0;
+  part("Taken off the team while the write's answer is lost: nothing of theirs is kept");
+  await putMember(store, MATE, "admin");
   redis.pipeline = (async (batch: Batch) => {
-    sent.push(...batch);
-    if (lost < PHONE_ADD_TRIES - 1 && writes(batch)) {
-      lost += 1;
-      await real([["SET", cfg, JSON.stringify({ handle: store.handle, devices: [], n: lost })]]);
-    }
-    return real(batch);
+    if (!writes(batch)) return real(batch);
+    await real(batch);
+    redis.pipeline = real;
+    await removeMember(store, MATE);
+    await forgetPerson(store, MATE);
+    await real(batch.map((c) => c.map((part, i) => (i === 9 ? String(redis.run(["GET", cfg]) ?? "") : part))));
+    throw new Error("no answer (test)");
   }) as typeof redis.pipeline;
-  const response = await phoneRoute(new NextRequest("https://marktmorgen.com/api/store/phone", {
-    method: "POST",
-    headers: { "content-type": "application/json", "user-agent": "Synthetic phone", cookie: `${SESSION_COOKIE}=${token}; ${STORE_COOKIE}=${store.sid}` },
-    body: JSON.stringify({ action: "add", subscription: sub(7), events: ["report"] }),
-  }));
+  const said = await addDevice(store, MATE, "admin", sub(8), ["report"], "Eight").then(() => "added", () => "threw");
   redis.pipeline = real;
-  held.length = 0;
-  const billed = sent.reduce((sum, c) => sum + (c[0] === "EVAL" ? 1 + (String(c[1]).match(/redis\.call\(/g) ?? []).length : 1), 0);
-  // Such a request is one of the day's essential ones, priced at 40 commands (tests/plan-cost-registry.ts, line "studio").
-  is(`its commands, ${billed} and the locked session's most, are inside the 40 it is priced at`, billed + LOCKED_UNTIL_STAR_COMMANDS <= 40, true);
-  is("added, at its most tries", [response.status, people().includes(MATE), lost], [200, true, PHONE_ADD_TRIES - 1]);
+  is("said as not known, and taken off", [said, people().includes(MATE)], ["threw", false]);
+
+  part("The only phone that hears sales, refused: the store is not left as one that hears them");
+  await putMember(store, MATE, "admin");
+  redis.pipeline = (async (batch: Batch) => {
+    const reply = await real(batch);
+    if (writes(batch)) {
+      redis.pipeline = real;
+      await removeMember(store, MATE);
+    }
+    return reply;
+  }) as typeof redis.pipeline;
+  const refused = await addDevice(store, MATE, "admin", sub(9), ["sale"], "Nine");
+  redis.pipeline = real;
+  is("refused, not kept, no sales listened for", [refused, people().includes(MATE), (await storeForEmail(OWNER))?.phoneSales ?? false], [{ ok: false, reason: "gone" }, false, false]);
+  await putMember(store, MATE, "admin");
+  const heard = await addDevice(store, MATE, "admin", sub(9), ["sale"], "Nine");
+  is("(control) on the team: added, and sales listened for", [heard.ok, (await storeForEmail(OWNER))?.phoneSales], [true, true]);
+
+  part("The whole request of a person on the team fits what one is priced at");
+  const held = (nextServer as unknown as { afterTasks: unknown[] }).afterTasks;
+  // The most a script runs is every call in its text. The phone's own write is counted as it runs: its fence reads the
+  // store by one of its two ways (PHONE_ADD_TRY_COMMANDS), and a try that loses writes nothing.
+  const billedOf = (sent: Batch) => sent.reduce((sum, c) => sum + (c[0] !== "EVAL" ? 1 : writes([c]) ? PHONE_ADD_TRY_COMMANDS : 1 + (String(c[1]).match(/redis\.call\(/g) ?? []).length), 0);
+  for (const events of [["report"], ["sale"]]) {
+    for (const leaves of [false, true]) {
+      await putMember(store, MATE, "admin");
+      await forgetPerson((await storeForEmail(OWNER))!, MATE);
+      const fresh = (await storeForEmail(OWNER))!;
+      const token = await openSession(MATE);
+      const sent: Batch = [];
+      let lost = 0;
+      redis.pipeline = (async (batch: Batch) => {
+        sent.push(...batch);
+        if (lost < PHONE_ADD_TRIES - 1 && writes(batch)) {
+          lost += 1;
+          await real([["SET", cfg, JSON.stringify({ handle: store.handle, devices: [], n: lost })]]);
+        }
+        const reply = await real(batch);
+        if (leaves && writes(batch) && (reply as unknown[])[0] === 1) {
+          const counting = redis.pipeline;
+          redis.pipeline = real;
+          await removeMember(store, MATE);
+          redis.pipeline = counting;
+        }
+        return reply;
+      }) as typeof redis.pipeline;
+      const response = await phoneRoute(new NextRequest("https://marktmorgen.com/api/store/phone", {
+        method: "POST",
+        headers: { "content-type": "application/json", "user-agent": "Synthetic phone", cookie: `${SESSION_COOKIE}=${token}; ${STORE_COOKIE}=${store.sid}` },
+        body: JSON.stringify({ action: "add", subscription: sub(7), events }),
+      }));
+      redis.pipeline = real;
+      held.length = 0;
+      const billed = billedOf(sent) - lost;
+      const name = `${events[0]}, ${leaves ? "taken off meanwhile" : "staying"}`;
+      is(`${name}: (control) sales were not listened for before`, fresh.phoneSales ?? false, false);
+      // Such a request is one of the day's essential ones, priced at 40 commands (tests/plan-cost-registry.ts, line "studio").
+      is(`${name}: its commands, ${billed} and the locked session's most, are inside the 40 it is priced at`, billed + LOCKED_UNTIL_STAR_COMMANDS <= 40, true);
+      is(`${name}: at its most tries`, [response.status, people().includes(MATE), lost], [leaves ? 400 : 200, !leaves, PHONE_ADD_TRIES - 1]);
+    }
+  }
   done();
 }
 

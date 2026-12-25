@@ -11,7 +11,7 @@
  * of lib/live-fence.ts store-keep-live:v1, built by lib/store-live-cache.ts storeLiveFence) read in the same step as
  * the compare-and-set. A store being erased, erased, whose id key now names another ref, or (from before ids) whose
  * record now carries another statsId gets nothing written, and the registration answers "gone" (the route's
- * 503). A live store registers as before, kept with no expiry as before.
+ * 400). A live store registers as before, kept with no expiry as before.
  *
  * The studio's whole request that adds a device (POST /api/store/phone, action add) is measured against the studio
  * unit's envelope (coordinator's fence rule, 23/11 00:53 UTC), at one try and at its most, PHONE_ADD_TRIES: on main,

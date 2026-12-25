@@ -300,7 +300,8 @@ const STORE_GONE = Symbol("the store is gone or being erased");
  * returns null to write nothing. A write whose answer is not known is read back: our own text is written, the text
  * read is not (and it goes again), anything else throws. With `fence` (a registration, addDevice), the write is
  * ADD_DEVICE_IF_LIVE: a store gone, moved or being erased answers STORE_GONE and nothing is written, a lost try
- * takes the list's text from the script's answer instead of reading it again, and it tries PHONE_ADD_TRIES times.
+ * takes the list's text from the script's answer instead of reading it again, and it tries PHONE_ADD_TRIES times. The
+ * store's note of whether sales are heard (wrote) is then left to addDevice, which first asks whether the person stays.
  */
 async function changeConfig(store: Store, change: (config: Config | null) => Config | null): Promise<Config | null>;
 async function changeConfig(store: Store, change: (config: Config | null) => Config | null, fence: StoreLiveFence): Promise<Config | null | typeof STORE_GONE>;
@@ -317,7 +318,7 @@ async function changeConfig(store: Store, change: (config: Config | null) => Con
       ? ["EVAL", ADD_DEVICE_IF_LIVE, 3, fence.live, fence.erasing, cfgKey(statsId), fence.field, fence.statsId ?? "", fence.ref, raw ?? "", text]
       : ["EVAL", COMPARE_AND_SET, 1, cfgKey(statsId), raw ?? "", text];
     const saved = repliesFor(await redisPipeline([command]), 1)?.[0];
-    if (saved === 1) return wrote(store, next);
+    if (saved === 1) return fence ? next : wrote(store, next);
     if (fence && saved === 0) return STORE_GONE;
     if (Array.isArray(saved) && saved[0] === -1) {
       // The fenced script hands back the list as it now is: read exactly, as readConfigText reads it (configOf).
@@ -328,7 +329,7 @@ async function changeConfig(store: Store, change: (config: Config | null) => Con
       continue;
     }
     const back = repliesFor(await redisPipeline([["GET", cfgKey(statsId)]]), 1)?.[0];
-    if (back === text) return wrote(store, next);
+    if (back === text) return fence ? next : wrote(store, next);
     if (back !== raw) throw new UnknownReplyError("the phone devices saved");
   }
   throw new Error("The phone devices kept changing while being saved.");
@@ -710,7 +711,7 @@ export async function addDevice(
   // before ids is known by its statsId, which addDevice already needs above.
   const fence = await storeLiveFence(store);
   let outcome: { id: string; created: boolean; label: string } | "full" = "full";
-  const changed = await changeConfig(store, (read) => {
+  const add = (read: Config | null): Config | null => {
     const config = read ?? { handle: store.handle, devices: [] };
     const same = config.devices.find((d) => d.endpoint === subscription.endpoint);
     if (same) {
@@ -733,21 +734,31 @@ export async function addDevice(
     }
     outcome = { id: fresh.id, created: true, label: fresh.label };
     return { ...config, devices: [...config.devices, fresh] };
-  }, fence);
+  };
+  // A person taken off the team while this was being written: their devices were forgotten before this one was there
+  // (forgetPerson), so the team is read again now that it is, and it goes too. A team that does not read is not one
+  // without them: the device stays, and nothing is sent to it unless the team says who they are (rolesOf).
+  const leftMeanwhile = async (): Promise<boolean> => {
+    if (whoFor(store, person) === "" || !store.sid) return false;
+    const team = await readTeam(store.sid).catch(() => null);
+    if (!team || team.members.some((member) => member.email === person)) return false;
+    await forgetPerson(store, person);
+    return true;
+  };
+  let changed: Config | null | typeof STORE_GONE;
+  try {
+    changed = await changeConfig(store, add, fence);
+  } catch (error) {
+    // Whether it was written is not known, and a person who left cannot come back to take it off.
+    await leftMeanwhile().catch((failed: unknown) => console.error("phone alerts: a device of a person who left could not be taken off", failed));
+    throw error;
+  }
   // The store is gone or being erased: nothing was written, whatever the last try decided.
   if (changed === STORE_GONE) return { ok: false, reason: "gone" };
   const done = outcome as { id: string; created: boolean; label: string } | "full";
   if (done === "full") return { ok: false, reason: "full" };
-  // A person taken off the team while this was being written: their devices were forgotten before this one was there
-  // (forgetPerson), so the team is read again now that it is, and it goes too. A team that does not read is not one
-  // without them: the device stays, and nothing is sent to it unless the team says who they are (rolesOf).
-  if (whoFor(store, person) !== "" && store.sid) {
-    const team = await readTeam(store.sid).catch(() => null);
-    if (team && !team.members.some((member) => member.email === person)) {
-      await forgetPerson(store, person);
-      return { ok: false, reason: "gone" };
-    }
-  }
+  if (await leftMeanwhile()) return { ok: false, reason: "gone" };
+  if (changed) await wrote(store, changed);
   // Written down: it is added, and the owner is told of it (the route), even when the view cannot be read just now
   // (Claude 5 on #2882); the studio then keeps the view it has.
   const view = await phoneView(store, person, role).catch((error: unknown) => {

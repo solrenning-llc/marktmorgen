@@ -18,7 +18,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { UnknownReplyError } from "@/lib/redis-reply";
-import { remindAbandoned } from "@/lib/checkout-recovery";
+import { remindAbandoned, remindAssisted } from "@/lib/checkout-recovery";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, setProductLink, setRecovery, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { suppressCommand } from "@/lib/suppression";
 import { forgetNoted } from "@/lib/erasure-index";
@@ -340,4 +340,33 @@ test("a deletion that finishes before the stop link is written leaves no link an
   assert.equal((await redis.pipeline([["GET", key]]))[0], null, "no stop link with the address is kept");
   assert.notEqual(await markOf(id), "sent", "the checkout is not marked as sent");
   assert.equal(outcome, "skip", "a deleted address is a skip, not an unknown");
+});
+
+test("a person deleted while the assistant's sentence is written gets no reminder, and no link is kept (#4768)", async () => {
+  const store = await shop();
+  const { id, email } = fresh();
+  const before = sent.length;
+  let wrote = 0;
+  const outcome = await remindAssisted(store, left(id, email), {
+    email,
+    why: "You asked for one reminder.",
+    note: async () => {
+      wrote += 1;
+      await redis.pipeline([suppressCommand(store.listId!, email)]);
+      await forgetNoted(store.statsId, email);
+      return ["A neutral sentence."];
+    },
+  });
+  assert.deepEqual([wrote, outcome, sent.slice(before)], [1, "skip", []]);
+  assert.deepEqual(redis.keys().filter((key) => key.startsWith("nl:recover:link:") && String(redis.run(["GET", key])).includes(email)), []);
+});
+
+test("a store read before it had a list: its deleted people are still found (#4768)", async () => {
+  const store = await shop();
+  const { id, email } = fresh();
+  const before = sent.length;
+  await redis.pipeline([suppressCommand(store.listId!, email)]);
+  const outcome = await remindAbandoned({ ...store, listId: null }, left(id, email));
+  assert.deepEqual([outcome, sent.slice(before)], ["skip", []]);
+  assert.deepEqual(redis.keys().filter((key) => key.startsWith("nl:recover:link:") && String(redis.run(["GET", key])).includes(email)), []);
 });

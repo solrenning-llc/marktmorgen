@@ -443,9 +443,9 @@ export async function sendReviewRequests(
     }
     const claimNow = held.claim;
     const token = await mintReviewLink(store, entry.reference, email);
-    const stop = await stopLink(store, email);
+    const stop = token === null ? null : await stopLink(store, email);
     // Deleted from the store since the check above: dropped, as the check drops them.
-    if (stop === null) {
+    if (token === null || stop === null) {
       await releaseMark(held.key, held.claim);
       await drop(member);
       continue;
@@ -513,12 +513,22 @@ export async function sendReviewRequests(
       undone = true;
       continue;
     }
+    // Who was deleted from the store while the batch was prepared is read once more (#4464): their order leaves the
+    // list. Not known: nobody's email goes now, and they are asked again later. Read while the claims are still short,
+    // so a claim that cannot be let go in the same outage lapses in CLAIM_SECONDS and never reads as sent. The share of
+    // the allowance of an email that does not go is given back, as for a claim not stretched.
+    const erased = await suppressedAmong(store.listId, prepared.map((item) => item.email)).catch(() => null);
+    const standing = prepared.filter((item) => erased !== null && !erased.has(item.email));
+    const left = prepared.filter((item) => !standing.includes(item));
+    unheld += left.length;
+    await unclaim(left, erased === null ? nowSeconds + RETRY_SECONDS.sender : null);
+    if (erased !== null) for (const item of left) await drop(item.member);
     // Each claim stretched to SENT_MARK_SECONDS, confirmed, just before its batch goes (Codex T on #4360): from here
     // on the email may have gone, and a claim found stretched is never sent again. One not stretched (another run's
     // by now, or a reply not read) goes back to waiting, its own claim let go, and is not sent on this run; its share
     // of the allowance is given back once the batch is decided.
     ready = [];
-    for (const item of prepared) {
+    for (const item of standing) {
       const key = claimKeyOf(item.stage, item.entry.reference);
       if ((await holdLock({ key, token: item.claim, ttlSeconds: SENT_MARK_SECONDS }).catch(() => false)) || (await stretchLanded(key, item.claim))) {
         ready.push(item);
@@ -528,16 +538,6 @@ export async function sendReviewRequests(
       await releaseMark(key, item.claim);
       await later(item.member, nowSeconds + RETRY_SECONDS.sender).catch(() => undefined);
     }
-    // Who was deleted from the store while the batch was prepared is read once more, just before it goes (#4464): their
-    // order leaves the list. Not known: nobody's email goes now, and they are asked again later. The share of the
-    // allowance of an email that does not go is given back, as for a claim not stretched.
-    const erased = ready.length ? await suppressedAmong(store.listId, ready.map((item) => item.email)).catch(() => null) : new Set<string>();
-    const kept = ready.filter((item) => erased !== null && !erased.has(item.email));
-    const held = ready.filter((item) => !kept.includes(item));
-    ready = kept;
-    unheld += held.length;
-    await unclaim(held, erased === null ? nowSeconds + RETRY_SECONDS.sender : null);
-    if (erased !== null) for (const item of held) await drop(item.member);
     if (!ready.length) {
       undone = true;
       continue;

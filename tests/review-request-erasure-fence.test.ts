@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { grantUnlessErased } from "@/lib/order-data";
 import { erasePerson } from "@/lib/person-erasure";
+import { mintReviewLink } from "@/lib/review-proof";
 import { sendReviewRequests } from "@/lib/review-requests";
 import { ASK_DUE_KEY, askMember, scheduleReviewAsk } from "@/lib/review-ask";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, setMailSettings, setProductLink, setReviewAsk, setStripeAccount, setSubscription, storeForEmail, storeForHandle } from "@/lib/store";
@@ -71,7 +72,8 @@ async function setup() {
 }
 
 type Commands = (string | number)[][];
-const grants = () => redis.keys().filter((key) => key.startsWith("nl:rev:stop:"));
+/** Every link with the buyer's address in it: the stop link and the link to write the review. */
+const grants = () => redis.keys().filter((key) => key.startsWith("nl:rev:stop:") || key.startsWith("nl:rev:link:"));
 const writesLink = (commands: Commands) => commands[0]?.[0] === "EVAL" && commands.some((c) => c.some((part) => String(part).startsWith("nl:rev:stop:")));
 /** The last look is the only call that is one HMGET of the store's deleted people. */
 const lastLook = (commands: Commands) => commands.length === 1 && commands[0][0] === "HMGET" && String(commands[0][1]).startsWith("nl:erased:");
@@ -107,6 +109,14 @@ async function race(when: (commands: Commands) => boolean, before: boolean) {
 }
 const GONE = { erased: true, result: { sent: 0, dropped: 1, waiting: 0 }, left: null, emails: 0, grants: 0, month: 0, looks: 0 };
 
+const writesReviewNote = (commands: Commands) => commands[0]?.[0] === "ZADD" && String(commands[0][3]).startsWith("nl:rev:link:");
+const writesReviewLink = (commands: Commands) => commands[0]?.[0] === "EVAL" && commands.some((c) => c.some((part) => String(part).startsWith("nl:rev:link:")));
+test("deleted around the review link's own note or write: that link, with the address in it, is not kept either", async () => {
+  assert.deepEqual(await race(writesReviewNote, true), GONE);
+  assert.deepEqual(await race(writesReviewNote, false), GONE);
+  assert.deepEqual(await race(writesReviewLink, true), GONE);
+  assert.deepEqual(await race(writesReviewLink, false), GONE);
+});
 test("deleted right before the stop link is written: no link, no email, and the order leaves the list", async () => {
   assert.deepEqual(await race(writesLink, true), GONE);
 });
@@ -148,13 +158,72 @@ test("an erasure note, a link or a last look not answered whole sends nothing no
   for (const reply of [[], [null], [[]]]) assert.deepEqual(await unknown(lastLook, reply), ASKED_AGAIN);
 });
 
-test("(control) nobody deleted: one email, one link", async () => {
+test("(control) nobody deleted: one email, its stop link and its review link", async () => {
   const r = await race(() => false, true);
-  assert.deepEqual([r.result, r.emails, r.grants, r.month], [{ sent: 1, dropped: 0, waiting: 0 }, 1, 1, 1]);
+  assert.deepEqual([r.result, r.emails, r.grants, r.month], [{ sent: 1, dropped: 0, waiting: 0 }, 1, 2, 1]);
 });
 
 test("a store with no contact list has deleted nobody: its link is written", async () => {
   redis.clear();
   assert.equal(await grantUnlessErased({ statsId: "statsofnolist" }, person, ["SET", "nl:rev:stop:nolist", "{}", "EX", 60]), true);
   assert.equal(redis.run(["GET", "nl:rev:stop:nolist"]), "{}");
+});
+
+test("Redis lost from the last look to the end of the run: the order still waits, and the next day's run asks", async () => {
+  const oldFetch = globalThis.fetch;
+  const oldError = console.error;
+  const r = await setup();
+  console.error = () => {};
+  try {
+    let lost = false;
+    redis.pipeline = (async (commands: Commands) => {
+      if (lastLook(commands)) lost = true;
+      if (lost) throw new Error("synthetic outage");
+      return r.original(commands);
+    }) as typeof redis.pipeline;
+    await sendReviewRequests(storeForHandle, Date.now() + 20000, r.now).catch(() => null);
+    assert.equal(lost, true);
+    redis.pipeline = r.original;
+    const claims = redis.keys().filter((key) => key.startsWith("nl:rev:ask:") && Number(redis.run(["TTL", key])) > 3_600);
+    assert.deepEqual([r.batches.flat().length, claims], [0, []], "nothing went, and no claim outlives its hour");
+    redis.advance(3_700_000);
+    await sendReviewRequests(storeForHandle, Date.now() + 20000, r.now + 86_400);
+    assert.equal(r.batches.flat().length, 1);
+  } finally {
+    console.error = oldError;
+    redis.pipeline = r.base;
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test("a review link asked for somebody deleted from the store is no link", async () => {
+  const oldFetch = globalThis.fetch;
+  const r = await setup();
+  try {
+    assert.match(String(await mintReviewLink(r.shop, reference, person)), /^[0-9a-f]{48}$/);
+    assert.equal((await erasePerson(r.shop, person, { kind: "person" })).ok, true);
+    assert.deepEqual([await mintReviewLink(r.shop, reference, person), grants()], [null, []]);
+  } finally {
+    redis.pipeline = r.base;
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test("a review link whose write lands and then fails leaves no link behind", async () => {
+  const oldFetch = globalThis.fetch;
+  const r = await setup();
+  let written = 0;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    const replies = await r.base(commands);
+    if (commands[0]?.[0] !== "EVAL" || !String(commands[0][3]).startsWith("nl:rev:link:")) return replies;
+    written = grants().length;
+    throw new Error("Redis request timed out");
+  }) as typeof redis.pipeline;
+  try {
+    await assert.rejects(mintReviewLink(r.shop, reference, person), /timed out/);
+    assert.deepEqual([written, grants()], [1, []]);
+  } finally {
+    redis.pipeline = r.base;
+    globalThis.fetch = oldFetch;
+  }
 });

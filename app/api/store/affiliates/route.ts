@@ -144,7 +144,10 @@ export async function POST(request: NextRequest) {
         // Switched on, changed, or the program switched back on after a pause (when no link could earn): the count starts now.
         const restart = idle !== (before?.idle ?? 0) || (setting.enabled && before?.enabled === false);
         const idleOn = idle > 0 ? (restart ? Math.floor(Date.now() / 1000) : (before?.idleOn ?? 0)) : 0;
-        return { ...setting, ...plan.current, notice, pending: plan.pending, idle, idleOn };
+        // Never taken from the request: a payday is this store's from when it was chosen (lib/affiliate-payday.ts).
+        const paydayMoved = setting.payday !== (before?.payday ?? 0) || (setting.enabled && before?.enabled === false);
+        const paydayOn = setting.payday < 1 ? undefined : paydayMoved ? Math.floor(Date.now() / 1000) : before?.paydayOn;
+        return { ...setting, paydayOn, ...plan.current, notice, pending: plan.pending, idle, idleOn };
       };
       const save = async (next: ReturnType<typeof nextOf>) => {
         const result = await setAffiliateSetting(guarded.ref, next);

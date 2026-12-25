@@ -1502,13 +1502,15 @@ export function paypalReadingCost(commands: number, bytes: number): number {
   return CALL + SHAPES.wait.cpu * CPU_SECOND + PAYPAL_READING_SECONDS * MEMORY_SECOND + commands * COMMAND + bytes * DB_BYTE;
 }
 /**
- * Presses a store makes a month that take no integration unit: payday's auto-pay, once (lib/affiliate-payday.ts,
+ * Presses a store makes a month that take no integration unit: payday's auto-pay, once a payday (lib/affiliate-payday.ts,
  * claimMonth, then keepMonth confirmed BEFORE payWithPayPal, so a refused payday email, a press whose outcome is not
- * known or a run stopped mid-press never brings a second press that month; Claude 6 on #4488). A press from the studio
+ * known or a run stopped mid-press never brings a second press for that payday; Claude 6 on #4488). Two at the most in one
+ * month: the last payday's, late by up to PAYDAY_CATCH_UP_DAYS days into the next month, and that month's own (#6015);
+ * also when the creator moves the payday from the end of one month to the start of the next. A press from the studio
  * takes its units first (lib/paypal-payouts.ts, paypalPressUnits), so it is inside the figure; this one is added to
  * the integrations line at PAYPAL_PRESS.
  */
-export const PAYPAL_PRESSES_UNTAKEN = 1;
+export const PAYPAL_PRESSES_UNTAKEN = 2;
 /**
  * A vault open refused for storage spends no monthly upload budget since #4019 (lib/vault-storage.ts, admit), so its
  * listings, the expired session it retired and its ledger commands are paid by the integration unit it took

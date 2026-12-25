@@ -188,7 +188,7 @@ async function main(): Promise<void> {
   for (const tier of ["creator", "pro", "scale"] as const) {
     is(`${tier}: the integrations line pays the figure and payday's auto-pay at its most`, Math.abs(line.monthlyUsd(tier) - (figureCost(STORE_ALLOWANCES[tier], "integration") + STORE_ALLOWANCES[tier].integration * VAULT_REFUSED_PASS + PAYPAL_PRESSES_UNTAKEN * PAYPAL_PRESS)) < 1e-12, true);
   }
-  is("payday's auto-pay: one a store a month (claimMonth)", PAYPAL_PRESSES_UNTAKEN, 1);
+  is("payday's auto-pay: one a payday (claimMonth), two in a month at the most, the last month's being late", PAYPAL_PRESSES_UNTAKEN, 2);
   const payday = readFileSync(join(process.cwd(), "lib/affiliate-payday.ts"), "utf8");
   is("payday claims the month before it pays by itself", payday.indexOf("claimMonth(live, month)") > 0 && payday.indexOf("claimMonth(live, month)") < payday.indexOf("await payWithPayPal(store)"), true);
   // Kept for good before the press, not after the email (Claude 6 on #4488): a refused email or a run stopped mid-press

@@ -633,12 +633,14 @@ export async function takeUpsell(input: {
       return { kind: "checking" };
     }
     if (pi.status === "succeeded") {
-      await writeUpsell(session, slot, { state: "paid", product: target.id, ...extra, pi: id, customer, at: Date.now() });
+      const written = await writeUpsell(session, slot, { state: "paid", product: target.id, ...extra, pi: id, customer, at: Date.now() });
       // Its place is given back only once the offer is counted (or covered by its share): a count not confirmed
       // keeps it held until its hours end, never given back as if counted (lib/orders.ts, countOrder).
-      if ((await afterPaid(store, session, slot, target, pi, email)) !== "unknown") await settleAdmitted(store, admitted.hour);
-      // Off the job's watch only now: cut off before this, the job hands it over (settleOne).
-      await unwatchPending(store, session, slot);
+      const { counted, whole } = await afterPaid(store, session, slot, target, pi, email);
+      if (counted !== "unknown") await settleAdmitted(store, admitted.hour);
+      // Off the job's watch only now, written down and handed over whole: cut off before this, or with the write, the
+      // count or the email not confirmed, the job sees to what is missing (settleOne).
+      if (written && whole) await unwatchPending(store, session, slot);
       return { kind: "done" };
     }
     const next = pi.next_action as { redirect_to_url?: { url?: unknown } } | null;
@@ -654,8 +656,7 @@ export async function takeUpsell(input: {
       await writeUpsell(session, slot, { state: "pending", product: target.id, ...extra, pi: id, customer, at: Date.now(), waiting: "processing" });
       return { kind: "checking" };
     }
-    await writeUpsell(session, slot, { state: "failed", product: target.id, ...extra, pi: id, customer, at: Date.now() });
-    await unwatchPending(store, session, slot);
+    if (await writeUpsell(session, slot, { state: "failed", product: target.id, ...extra, pi: id, customer, at: Date.now() })) await unwatchPending(store, session, slot);
     return { kind: "failed" };
   } catch (error) {
     // Stripe answered and said no — a declined card, a refused request — so
@@ -671,8 +672,7 @@ export async function takeUpsell(input: {
       error.code !== "idempotency_error" &&
       error.code !== "idempotency_key_in_use"
     ) {
-      await writeUpsell(session, slot, { state: "failed", product: target.id, ...extra, customer, at: Date.now() });
-      await unwatchPending(store, session, slot);
+      if (await writeUpsell(session, slot, { state: "failed", product: target.id, ...extra, customer, at: Date.now() })) await unwatchPending(store, session, slot);
       return { kind: "failed" };
     }
     // Too many requests: not a word about the card, and the yes is not lost to it (outage drill, 13 November 2026).
@@ -696,10 +696,12 @@ export async function takeUpsell(input: {
  * the order came through is credited, the buyer gets its confirmation, it is
  * one of the month's orders, and the creator's phone hears of the sale
  * (lib/sale-events.ts). None can undo the payment, so none failing is passed
- * on. Answers what counting it answered (lib/orders.ts, countOrder). `target` is null when the creator removed the
- * product since: with no listing there is no email and no notice, and the paid offer is still counted.
+ * on. Answers what counting it answered (lib/orders.ts, countOrder), and whether it is `whole`: false when the count was
+ * not confirmed or the email did not go, so the offer stays on the job's watch and is handed over again, each step once.
+ * `target` is null when the creator removed the product since: with no listing there is no email and no notice, and the
+ * paid offer is still counted.
  */
-async function afterPaid(store: Store, session: string, slot: string, target: Listing | null, pi: Record<string, unknown>, email: string): Promise<boolean | "unknown"> {
+async function afterPaid(store: Store, session: string, slot: string, target: Listing | null, pi: Record<string, unknown>, email: string): Promise<{ counted: boolean | "unknown"; whole: boolean }> {
   await creditCharge(store, session, slot, pi);
   const reference = typeof pi.id === "string" ? pi.id : "";
   // What Stripe charged, read exactly (CX-123 rule 24; audit R48): a whole number of cents, never below zero, in a
@@ -712,17 +714,20 @@ async function afterPaid(store: Store, session: string, slot: string, target: Li
   const listed = bundleFromMeta(pi.metadata as Record<string, string> | null, "bundle");
   const items = listed.length ? (await contentsOf(store, listed).catch(() => null))?.items : undefined;
   const metadata = (pi.metadata as Record<string, string> | null) ?? null;
+  let told = true;
   if (target) {
-    await confirmOffer(store, { reference, parent: session, product: target, email, amountCents, currency, items, metadata }).catch((error) =>
-      console.error("sending an offer's confirmation failed", error),
-    );
+    const sent = await confirmOffer(store, { reference, parent: session, product: target, email, amountCents, currency, items, metadata }).catch((error) => {
+      console.error("sending an offer's confirmation failed", error);
+      return "failed" as const;
+    });
+    told = sent !== "failed";
   }
   // One of the month's orders, by its own payment, whether or not it has an email to go to: it was paid (#4738).
   // An amount not read exactly is counted as an order no share covered (this branch, audit R48): while COMMISSION_LIVE
   // is false no store's sales pay a share, so every order is counted whatever it paid (lib/orders.ts coveredByShare).
   const counted = await countOrder(store, `offer:${reference}`, amountCents ?? 0);
   if (target) await noteOfferSale(store, target, pi).catch((error) => console.error("telling about an offer's sale failed", error));
-  return counted;
+  return { counted, whole: told && counted !== "unknown" };
 }
 
 /**
@@ -882,7 +887,7 @@ async function settleOne(
       const target = await readListing(store, record.product);
       const email = typeof pi.receipt_email === "string" ? pi.receipt_email : "";
       // Under the id it was asked for by, so an answer that leaves its own out is still counted once.
-      await afterPaid(store, session, slot, target, { ...pi, id }, email);
+      if (!(await afterPaid(store, session, slot, target, { ...pi, id }, email)).whole) return UNREAD;
       await unwatchPending(store, session, slot);
     } else if (pi.status === "requires_payment_method" || pi.status === "canceled") {
       if (!(await rewriteUpsell(session, slot, record, { ...record, pi: id, state: "failed" }))) return UNREAD;

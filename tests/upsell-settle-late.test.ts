@@ -18,10 +18,13 @@
 import { TEST_CONSENT } from "./digital-consent-fixture";
 import { addProduct, storeForHandle, claimHandle, ensureStatsId, setProductFunnel, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { readUpsell, settlePendingOffers, takeUpsell, newUpsellKey } from "@/lib/upsell";
+import { ordersIn } from "@/lib/orders";
+import { allowanceWindow } from "@/lib/allowance-window";
+import { storeFolder } from "@/lib/store";
 import { shownRef } from "./upsell-ref-fixture";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
-import { COMMAND, OFFER_WATCH_LOOK_COMMANDS_MOST, OFFER_WATCH_LOOKS_MOST, OFFER_WATCH_SHARE_OF_ORDER_COMPUTE, ORDER_COMPUTE } from "./plan-cost-registry";
+import { COMMAND, OFFER_HANDOVER_LOOK_COMMANDS_MOST, OFFER_WATCH_LOOK_COMMANDS_MOST, OFFER_WATCH_LOOKS_MOST, OFFER_WATCH_SHARE_OF_ORDER_COMPUTE, ORDER_COMPUTE } from "./plan-cost-registry";
 import { paidPeriod } from "./billing-period-fixture";
 
 process.env.STRIPE_SECRET_KEY = "sk_test_upsell_settle_late_only";
@@ -41,6 +44,8 @@ const sessions: Record<string, Record<string, unknown>> = {};
 const emails: string[] = [];
 /** How many offers the job still watched when the last email went. */
 let watchedAtEmail = 0;
+/** Whether the email service refuses. */
+let refused = false;
 const stripeReads: string[] = [];
 /** Payments whose GET Stripe answers with an error, as a 500 or a timeout would. */
 const unreadable = new Set<string>();
@@ -54,6 +59,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   const url = new URL(String(input));
   const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   if (url.hostname === "api.resend.com") {
+    if (refused) return answer({ message: "stand-in for a refusal" }, 422);
     emails.push(String(init?.body ?? ""));
     watchedAtEmail = Number(redis.run(["ZCARD", "nl:upsell:pending"]));
     return answer({ id: "email_1" });
@@ -225,6 +231,47 @@ async function main(): Promise<void> {
   await job();
   made[made.length - 1].status = "succeeded";
   is("an offer written down as paid is never put back to not paid", (await readUpsell(lost))?.state, "paid");
+
+  part("Not handed over whole: kept on the job's list until it is, each step once");
+  const settledIn = async (session: string, broken: (list: (string | number)[][]) => unknown, charge: typeof nextCharge) => {
+    ahead = 0;
+    nextCharge = charge;
+    sessions[session] = paidCheckout(session, front, browser.fingerprint);
+    redis.pipeline = async (list: (string | number)[][]) => broken(list) ?? answered(list);
+    const kind = (await take(session, "kit001", "yes")).kind;
+    redis.pipeline = answered;
+    return [kind, (await readUpsell(session))?.state, (await listed(session)) !== null];
+  };
+  const orders = async () => ordersIn(await storeFolder(OWNER), allowanceWindow(store)!.id);
+  const later = async (session: string) => {
+    const from = emails.length;
+    let run = 0;
+    redis.pipeline = async (list: (string | number)[][]) => {
+      const inside = redis.scriptCalls;
+      const reply = await answered(list);
+      run += list.length + redis.scriptCalls - inside;
+      return reply;
+    };
+    ahead = 60 * 60_000;
+    await job();
+    redis.pipeline = answered;
+    return [(await readUpsell(session))?.state, emails.length - from, await listed(session), run <= OFFER_HANDOVER_LOOK_COMMANDS_MOST];
+  };
+  const isCount = (list: (string | number)[][]) => list.some((command) => command[0] === "EVAL" && String(command[1]).includes("marktmorgen:orders-count:"));
+  is("paid, the count never answered: still on the list", await settledIn("cs_test_settlelate000012", (list) => { if (isCount(list)) throw new Error("synthetic: not counted"); }, "succeeded"), ["done", "paid", true]);
+  const countedBefore = await orders();
+  is("the next look counts it, sends no second email, and lets it go", [...(await later("cs_test_settlelate000012")), (await orders()) - countedBefore], ["paid", 0, null, true, 1]);
+  refused = true;
+  is("paid, the email refused: still on the list", await settledIn("cs_test_settlelate000013", () => undefined, "succeeded"), ["done", "paid", true]);
+  refused = false;
+  is("the next look sends it, and lets it go", await later("cs_test_settlelate000013"), ["paid", 1, null, true]);
+  const unwritten = (state: string) => (list: (string | number)[][]) => (list[0]?.[0] === "SET" && String(list[0][2]).startsWith(`{"state":"${state}"`) ? ["NO"] : undefined);
+  is("the write of \"paid\" not confirmed: still on the list", await settledIn("cs_test_settlelate000014", unwritten("paid"), "succeeded"), ["done", "pending", true]);
+  is("the next look writes it down, and no second email", (await later("cs_test_settlelate000014")).slice(0, 3), ["paid", 0, null]);
+  is("the write of \"failed\" not confirmed, the card not taken: still on the list", await settledIn("cs_test_settlelate000015", unwritten("failed"), "requires_payment_method"), ["failed", "pending", true]);
+  is("the next look writes it down", (await later("cs_test_settlelate000015")).slice(0, 3), ["failed", 0, null]);
+  is("the same, the card declined", await settledIn("cs_test_settlelate000016", unwritten("failed"), "declined"), ["failed", "pending", true]);
+  is("the next look writes it down too", (await later("cs_test_settlelate000016")).slice(0, 3), ["failed", 0, null]);
 
   part("What one lost look costs");
   ahead = 0;

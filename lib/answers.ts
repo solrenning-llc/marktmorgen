@@ -28,7 +28,7 @@ import { aiAvailableFor, answerModel, askModel, jsonIn } from "@/lib/ai";
 import { inTrial } from "@/lib/mail";
 import { formatMoney } from "@/lib/money";
 import { speech } from "@/lib/buyer-words";
-import { forAi } from "@/lib/inbox-rules";
+import { MAX_MESSAGE, forAi } from "@/lib/inbox-rules";
 import { heldToFacts, speaksOfTerms } from "@/lib/store-assistant-rules";
 import { type Listing, type Store, isFree } from "@/lib/store";
 import { membershipPrice } from "@/lib/product-recurring";
@@ -61,6 +61,12 @@ const monthKey = (store: Store, now: Date): string | null => {
 };
 const answerKey = (hash: string) => `nl:ask:a:${hash}`;
 const missedKey = (statsId: string) => `nl:ask:missed:${statsId}`;
+/**
+ * What a visitor typed, as the model may read it: an address, a phone number or a link is taken out before the length
+ * is cut, so none is left in half.
+ */
+export const askedOf = (raw: unknown): string => readQuestion(typeof raw === "string" ? forAi(raw.slice(0, MAX_MESSAGE)) : raw);
+
 /** Puts a question on the creator's list, with no address, phone number or link the visitor typed in it (#4118). */
 const missedCommands = (statsId: string, productId: string, question: string, now: number): (string | number)[][] => [
   ["LPUSH", missedKey(statsId), JSON.stringify({ p: productId, q: forAi(question, MAX_QUESTION), at: Math.floor(now / 1000) })],
@@ -381,7 +387,7 @@ export async function answerQuestion(input: {
   const { store, product } = input;
   const now = input.now ?? Date.now();
   if (!answersOn(store) || !store.statsId) return { ok: false, reason: "off" };
-  const question = readQuestion(input.question);
+  const question = askedOf(input.question);
   if (!question) return { ok: false, reason: "question" };
 
   const facts = factsFor(store, product, input.about, input.page);

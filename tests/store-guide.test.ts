@@ -113,6 +113,11 @@ async function main(): Promise<void> {
   is("last attempt can fail", (await guide("A final uncached goal before quota runs out")).ok, false);
   is("another failed goal cannot make another paid call", [await guide("A different uncached goal after quota runs out"), asked.length], [{ ok: false, reason: "closed" }, beforeFailure + 1]);
 
+  part("What the model reads has no address, phone number or link the visitor typed");
+  redis.run(["DEL", month]);
+  await guide("Dinners for dana@example.com and family");
+  is("the address is taken out, and the goal stays", asked.at(-1)!.messages[0].content.endsWith("Dinners for [email] and family"), true);
+
   done();
 }
 

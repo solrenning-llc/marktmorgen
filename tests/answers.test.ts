@@ -155,6 +155,13 @@ async function main(): Promise<void> {
   const invalid = await ask("A question with an invalid quota counter?", { now });
   is("negative counter does not authorize a paid call", [invalid.ok ? "answered" : invalid.reason, asked.length], ["closed", priorCalls + 1]);
 
+  part("What the model reads has no address, phone number or link the visitor typed");
+  redis.run(["DEL", quotaKey]);
+  await ask("I am dana@example.com, call +55 85 99999-0000 or see www.dana.example/x. Is it a PDF?", { now });
+  is("each is taken out, and the question stays", asked.at(-1)!.messages[0].content.split("The visitor's question:\n")[1], "I am [email] call [number] or see [link] Is it a PDF?");
+  await ask(`${"Is it a PDF? ".repeat(30).slice(0, 286)}dana.longaddress@example.com`, { now });
+  is("one at the length's limit is not left in half", /dana|@/.test(asked.at(-1)!.messages[0].content.split("The visitor's question:\n")[1]), false);
+
   part("What the site says about it");
   const said = (n: number) => n.toLocaleString("en-US");
   for (const [file,data] of [["feature pages",FEATURE_PAGES],["help pages",HELP_SECTIONS]] as const) {

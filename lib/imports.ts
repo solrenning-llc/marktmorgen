@@ -2342,14 +2342,18 @@ export async function reportCsv(job: ImportJob): Promise<string> {
     return `\uFEFF${lines.join("\r\n")}\r\n`;
   }
   const [rows] = await redisPipeline([["LRANGE", errorsKey(job.id), 0, MAX_REPORT_ROWS - 1]]);
+  let said = false;
   for (const raw of Array.isArray(rows) ? rows : []) {
     try {
       const [line, column, problem, value] = JSON.parse(String(raw)) as [number, string, string, string];
       lines.push(csvLine([line, column, problem, value]));
+      said ||= problem === job.reason;
     } catch {
       // A line that cannot be read is left out of the report, not the import.
     }
   }
+  // Why the import stopped is said first when a report already full had no room for its line (note).
+  if (job.reason && !said) lines.splice(1, 0, csvLine([0, "", job.reason, ""]));
   const missing = job.counts.errors + job.counts.skipped - (lines.length - 1);
   if (missing > 0) lines.push(csvLine(["", "", `And ${missing.toLocaleString("en-US")} more rows like these, not listed`, ""]));
   return `\uFEFF${lines.join("\r\n")}\r\n`;

@@ -2027,19 +2027,22 @@ async function teamForMove(store: Store, product: CallListing) {
  * in the email or invited to the meeting. A team that cannot be read is not
  * known (rule 24, `unread`): nobody from the saved list is told on a guess, so
  * the creator's side goes to the store's owner (hostRecipient), with a line
- * asking them to tell the host (HOSTS_UNREAD), who would never hear of it.
+ * asking them to tell the host (HOSTS_UNREAD), who would never hear of it. With `later`, a read that had no answer
+ * throws instead: the caller is tried again in minutes, with the meeting its host's calendar makes. A record that
+ * answers in a shape that is not a team would answer the same then, so it is not waited for.
  */
-async function stillHosts(store: Store, emails: string[]): Promise<{ hosts: string[]; unread: boolean }> {
+async function stillHosts(store: Store, emails: string[], later = false): Promise<{ hosts: string[]; unread: boolean }> {
   if (!emails.length) return { hosts: [], unread: false };
-  const now = await teamNow(store);
+  const now = await teamNow(store, later);
   return now ? { hosts: emails.filter((email) => now.has(email.trim().toLowerCase())), unread: false } : { hosts: [], unread: true };
 }
 
-/** The store's owner and its team now, by address; null when that could not be read. */
-async function teamNow(store: Store): Promise<Set<string> | null> {
+/** The store's owner and its team now, by address; null when that could not be read, or, with `later`, thrown when nothing answered. */
+async function teamNow(store: Store, later = false): Promise<Set<string> | null> {
   try {
     return new Set(await possibleHosts(store));
   } catch (error) {
+    if (later && !(error instanceof UnknownReplyError)) throw new Error("reading who hosts a team booking failed; confirmed later", { cause: error });
     console.error("a team booking's team could not be read", error instanceof UnknownReplyError ? error.message : error);
     return null;
   }
@@ -2355,7 +2358,8 @@ export async function confirmBooking(input: {
     }
   }
   // Who is still on the team now, not the saved setup: a host taken off it since the hold is sent nothing (stillHosts).
-  const { hosts, unread } = await stillHosts(store, team?.emails ?? []);
+  // Tried again later only once the mark says "booked" (above): before it, a second try would count the round robin twice.
+  const { hosts, unread } = await stillHosts(store, team?.emails ?? [], stage !== "sending");
   // The currency Stripe charged the booking in, read exactly (chargedIn): the emails' amounts below are said only in it.
   const paidIn = chargedIn(input.currency);
   // A Google Meet or Zoom meeting, when the product makes them: made now, on

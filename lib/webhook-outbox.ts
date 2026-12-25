@@ -57,10 +57,11 @@ export const OUTBOX_PER_RUN = 50;
 export const OUTBOX_FIRST_WAIT_SECONDS = 300;
 /**
  * Commands one kept event costs the job, at the most, besides emitEvent's own: the record's GET, the deleted
- * person's HMGET, the booking's move (MGET), the store's two exact reads (lib/store-exact.ts), and its DEL and ZREM, or
- * its record's GET once more with a SET and a ZADD to wait again. And the job's own ZRANGEBYSCORE once a run.
+ * person's HMGET, the booking's move (MGET), the store's two exact reads (lib/store-exact.ts), its DEL and ZREM, and,
+ * when those had no answer, its record's GET once more with a SET and a ZADD to wait again. And the job's own
+ * ZRANGEBYSCORE once a run.
  */
-export const OUTBOX_COMMANDS_PER_EVENT = 8;
+export const OUTBOX_COMMANDS_PER_EVENT = 10;
 /** What keeping one event costs, billed: the script and its four calls (OUTBOX_ADMIT). */
 export const OUTBOX_KEEP_COMMANDS = 5;
 /**

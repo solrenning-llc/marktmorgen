@@ -77,7 +77,7 @@ const WEEKDAYS: [number, number][][] = [[], [[540, 1020]], [[540, 1020]], [[540,
 const weekly = { kind: "weekly", minutes: 60, tz: NY, weekly: WEEKDAYS, noticeHours: 1, horizonDays: 30, bufferMinutes: 0, room: "https://example.com/private-room", video: false, meet: null, seats: 1, sessions: [] } as unknown as CallSetup;
 
 /** A collective call of the owner and two colleagues, booked and paid, its event on the owner's own calendar. */
-async function booked(): Promise<{ store: Store; call: CallListing; session: string; start: number; scope: string }> {
+async function booked(confirm: (now: () => Promise<void>) => Promise<void> = (now) => now()): Promise<{ store: Store; call: CallListing; session: string; start: number; scope: string }> {
   redis.clear();
   event = { start: "", attendees: [] };
   shownTo = [];
@@ -105,7 +105,7 @@ async function booked(): Promise<{ store: Store; call: CallListing; session: str
   const start = weekdayAt(9, 600);
   const held = await holdAndCheckout({ store, product: (await readProduct(store, call.id)) as Product & { call: CallSetup }, start, buyerTz: NY, origin: "https://marktmorgen.com" });
   if (!held.ok) throw new Error(`no hold: ${held.reason}`);
-  await confirmBooking({ store, product: call, session: held.session, start, end: start + HOUR, buyerEmail: BUYER, buyerTz: NY, cancel: null, amountCents: 12000, currency: "usd", origin: "https://marktmorgen.com" });
+  await confirm(() => confirmBooking({ store, product: call, session: held.session, start, end: start + HOUR, buyerEmail: BUYER, buyerTz: NY, cancel: null, amountCents: 12000, currency: "usd", origin: "https://marktmorgen.com" }));
   return { store, call, session: held.session, start, scope: callScope(store.callsId as string, { group: false, session: held.session, product: call.id, start }) };
 }
 const move = async (b: Awaited<ReturnType<typeof booked>>) => {
@@ -174,11 +174,20 @@ async function main(): Promise<void> {
   await removeMember(b.store, LEFT);
   failing = "guests";
   await move(b);
-  is("the guest list: still owed after the move", [(await readRecord(b.scope))?.todo, guests()], ["guests", ALL]);
+  is("the guest list alone: the event is not moved, so nobody is shown the new time yet", [(await readRecord(b.scope))?.todo, guests(), shownTo], ["patch", ALL, []]);
   failing = "none";
   offset += 30 * 60_000;
   await retryRecord(b.store, b.scope, async () => 1);
-  is("and done at the next try", [(await readRecord(b.scope))?.todo, guests()], ["", REST]);
+  is("the next try takes them off, then moves it", [(await readRecord(b.scope))?.todo, guests(), shownTo], ["", REST, [REST]]);
+
+  // The first move's try is still owed when the buyer moves again.
+  b = await booked();
+  await removeMember(b.store, LEFT);
+  failing = "guests";
+  await move(b);
+  failing = "none";
+  const later = { ...b, start: b.start + 2 * HOUR };
+  is("moved again before that try: off the list first, too", [await move(later), shownTo, (await readRecord(b.scope))?.todo], [true, [REST], ""]);
 
   b = await booked();
   await removeMember(b.store, LEFT);
@@ -190,6 +199,36 @@ async function main(): Promise<void> {
   await retryRecord(b.store, b.scope, async () => 1);
   is("the next try takes them off before it moves it", [shownTo, (await readRecord(b.scope))?.todo], [[REST], ""]);
   is("and keeps who was taken off out of the record", (await readRecord(b.scope))?.added.slice().sort(), REST);
+
+  part("The team could not be asked for when the booking was confirmed");
+  const teamAnswers = (what: "nothing" | "an odd shape") => {
+    const whole = redis.pipeline;
+    let begun = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const team = commands.some((c) => c[0] === "GET" && String(c[1]).startsWith("nl:team:"));
+      // Only what is read once the booking's own work is done and its emails are about to go.
+      if (commands.some((c) => c.includes("booked"))) begun = true;
+      if (team && begun && what === "nothing") throw new Error("synthetic: nothing answers");
+      const replies = await whole.call(redis, commands);
+      return team && begun ? commands.map(() => 42) : replies;
+    }) as typeof redis.pipeline;
+    return () => void (redis.pipeline = whole);
+  };
+  let outcome = "";
+  b = await booked(async (now) => {
+    const back = teamAnswers("nothing");
+    outcome = await now().then(() => "confirmed", (error: Error) => error.message);
+    back();
+    is("nothing answered: left for the next try, with no event made without its host", [outcome, event.start], ["reading who hosts a team booking failed; confirmed later", ""]);
+    await now();
+  });
+  is("the next try makes the event on the host's calendar", [guests(), (await readRecord(b.scope))?.made], [ALL, true]);
+  await booked(async (now) => {
+    const back = teamAnswers("an odd shape");
+    outcome = await now().then(() => "confirmed", (error: Error) => error.message);
+    back();
+  });
+  is("a record that is not a team would answer the same later: confirmed now, with no event", [outcome, event.start], ["confirmed", ""]);
 
   done();
 }

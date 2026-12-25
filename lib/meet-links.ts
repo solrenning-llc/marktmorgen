@@ -323,6 +323,16 @@ async function onRecord(scope: string, change: (record: MeetRecord) => Promise<M
   });
 }
 
+/**
+ * Before an event moves: whoever was taken off its guest list, and whose removal Google did not answer, is taken off
+ * now, so none of them is shown the new time. It throws when Google does not answer, and the event is not moved yet.
+ */
+async function leftOff(record: MeetRecord, token: string): Promise<MeetRecord> {
+  if (record.provider !== "google" || record.added.every((guest) => record.guests.includes(guest))) return record;
+  await googleGuests(token, record.id, record.guests, record.added, record.calendar || "primary");
+  return { ...record, added: record.guests, todo: record.todo === "guests" ? "" : record.todo };
+}
+
 /** What to do for a record, against the provider. Throws what the provider throws. */
 async function perform(record: MeetRecord, store: StoreRef): Promise<MeetRecord> {
   const access = await accessFor(record.statsId, record.provider, brokenHook(store), record.host, store);
@@ -333,11 +343,7 @@ async function perform(record: MeetRecord, store: StoreRef): Promise<MeetRecord>
   const when = { start: record.start, end: record.end, tz: record.tz };
   switch (record.todo) {
     case "patch":
-      // Somebody taken off its guest list whose removal had no answer before this move failed too: off it first.
-      if (record.provider === "google" && record.added.some((guest) => !record.guests.includes(guest))) {
-        await googleGuests(access.token, record.id, record.guests, record.added, calendar);
-        record = { ...record, added: record.guests };
-      }
+      record = await leftOff(record, access.token);
       if (record.provider === "google") await googleMove(access.token, record.id, when, calendar);
       else await zoomMove(access.token, record.id, when);
       return { ...record, todo: "", tries: 0, next: 0, error: "" };
@@ -366,9 +372,11 @@ export async function moveMeeting(store: StoreRef, scope: string, start: number,
     try {
       const access = await accessFor(record.statsId, record.provider, brokenHook(store), record.host, store);
       if (access.account !== record.account) throw new NotConnected(`it was made on another ${ACCOUNT_NAMES[record.provider]} account`);
+      const left = await leftOff(record, access.token);
       if (record.provider === "google") await googleMove(access.token, record.id, { start, end, tz }, record.calendar || "primary");
       else await zoomMove(access.token, record.id, { start, end, tz });
-      return { ...moved, todo: record.todo === "patch" ? "" : record.todo, error: record.todo === "patch" ? "" : record.error };
+      const todo = left.todo === "patch" ? "" : left.todo;
+      return { ...moved, added: left.added, todo, error: todo ? record.error : "" };
     } catch (error) {
       const words = problemWords(error, record.provider);
       await logProblem(record.statsId, record.provider, `Moving "${record.title}" to its new time`, words);

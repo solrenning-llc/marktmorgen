@@ -21,7 +21,7 @@ const STATUS: Readonly<Record<string, string>> = {
 };
 
 const INSIDE = [
-  "Your email address, and your recovery address if you added one",
+  "Your email address, and your recovery address if you added one. Most of it is hidden, unless you just logged in",
   "How many devices are logged in now, and how many browsers we remember",
   "Your passkeys, and whether two-step login is on",
   "The stores you own, and the stores you help run",

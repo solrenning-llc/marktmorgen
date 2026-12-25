@@ -15,8 +15,9 @@ import { researchCopyPerson } from "@/lib/creator-research-store";
 import { hostCalendarCopy } from "@/lib/host-calendar";
 import { hostId } from "@/lib/host-claims";
 import { hostConnectionCopy } from "@/lib/meet-connect";
-import { listPasskeys } from "@/lib/passkeys";
+import { listPasskeys, pendingNow } from "@/lib/passkeys";
 import { waitingFor } from "@/lib/partner-invites";
+import { hideAddress } from "@/lib/recovery-address";
 import { ROLE_NAMES } from "@/lib/team-roles";
 import { accountStoresExact } from "@/lib/store";
 import { memberStoresExact } from "@/lib/team";
@@ -29,21 +30,28 @@ export const ACCOUNT_COPIES_PER_DAY = 10;
 const ELSEWHERE = [
   "What each of your stores keeps, such as products, contacts and orders: download it from that store's studio.",
   "Your Path, your phone for sale alerts and your notes in a store: they belong to that store and are in its studio.",
+  "What a store you help run keeps about you, such as lines in its activity log and the times you were booked for there: it belongs to that store. Ask its owner.",
+  "An invitation to a store's team that you did not answer: it is in the email you got.",
   "What you paid Marktmorgen: your invoices are on your store's plan page, and Stripe keeps the payments.",
   "What a store you bought from keeps about you: ask for it at that store, or delete it at " + `${SITE_URL}/privacy/delete.`,
   "Secrets that let somebody in, such as your login codes, your authenticator app's secret, your calendar's private link and the keys to your Google Calendar. We keep them encrypted or as one-way hashes and never show them.",
 ];
+
+/** Said when the way back in is shown hidden: its whole address is where somebody else would go next. */
+const HIDDEN = "Your whole recovery address, so nobody else who opens your account reads it. To have it in this file, log out, log in again, with your passkey or your app's code if you have one, and download the file within 15 minutes.";
 
 const day = (ms: number) => (ms > 0 ? new Date(ms).toISOString() : "");
 const place = (store: { name: string; handle: string }) => ({ name: store.name, address: `${SITE_URL}/@${store.handle}` });
 
 export type AccountCopy = Awaited<ReturnType<typeof accountCopy>>;
 
-export async function accountCopy(raw: string, now = Date.now()) {
+/** `proven`: asked for from a login of the last minutes, with the account's second step if it has one. Only then is the recovery address whole; everywhere else on the site it is hidden too. */
+export async function accountCopy(raw: string, proven: boolean, now = Date.now()) {
   const email = normaliseEmail(raw);
-  const [where, passkeys, twoStep, recovery, stores, teams, calendar, google, offers, research] = await Promise.all([
+  const [where, passkeys, going, twoStep, recovery, stores, teams, calendar, google, offers, research] = await Promise.all([
     loggedInWhere(email),
     listPasskeys(email),
+    pendingNow(email),
     twoStepStatus(email),
     recoveryAddressOf(email),
     accountStoresExact(email),
@@ -60,9 +68,9 @@ export async function accountCopy(raw: string, now = Date.now()) {
     login: {
       devicesLoggedInNow: where.sessions,
       browsersRemembered: where.browsers,
-      recoveryAddress: recovery || null,
+      recoveryAddress: (proven ? recovery : recovery && hideAddress(recovery)) || null,
       twoStep: twoStep.on ? { on: true, since: day(twoStep.since), recoveryCodesLeft: twoStep.codesLeft } : { on: false },
-      passkeys: passkeys.map((key) => ({ name: key.name, addedAt: key.createdAt, lastUsedAt: key.lastUsedAt, connections: key.transports, synced: key.synced, publicKey: key.publicKey, timesUsed: key.counter })),
+      passkeys: passkeys.map((key) => ({ name: key.name, addedAt: key.createdAt, lastUsedAt: key.lastUsedAt, connections: key.transports, synced: key.synced, publicKey: key.publicKey, timesUsed: key.counter, ...(going?.atOf[key.id] ? { goesOn: day(going.atOf[key.id]) } : {}) })),
     },
     storesYouOwn: stores.map((store) => ({ ...place(store), createdAt: store.createdAt })),
     storesYouHelpRun: teams.map(({ store, role }) => ({ ...place(store), role: ROLE_NAMES[role] })),
@@ -76,6 +84,6 @@ export async function accountCopy(raw: string, now = Date.now()) {
     yourGoogleCalendarConnection: google && { googleAccount: google.account, connectedAt: day(google.connectedAt), allows: google.scope.split(" ").filter(Boolean), stoppedWorking: google.broken || null },
     partnershipsOfferedToYou: offers.map((offer) => ({ store: offer.storeName, share: offer.share, products: offer.titles, offeredAt: day(offer.at) })),
     answersToOurCreatorResearch: research,
-    notInThisFile: ELSEWHERE,
+    notInThisFile: recovery && !proven ? [HIDDEN, ...ELSEWHERE] : ELSEWHERE,
   };
 }

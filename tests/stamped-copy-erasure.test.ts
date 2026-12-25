@@ -448,22 +448,43 @@ async function main(): Promise<void> {
   is("so the next download has a file", [third.kind, third.kind === "kept" && world.files.has(third.copy.pathname)], ["kept", true]);
 
   part("A download that notes its copy while the buyer is being deleted leaves no record of a file that is gone");
-  let during: string | null = null;
+  // Two downloads of one sale: the second, begun when no copy was there, notes and writes its own once the deletion has
+  // taken the first one's note and record out, and before it deletes the file at the path both share.
+  const ivy = { reference: "cs_test_i7V8y9Z1a2B3", email: "ivy@example.com", paidAt: Date.UTC(2026, 10, 27) / 1000 };
+  const ivyRecord = stamp.copyKey(ivy.reference, score);
+  const ivyWho = stamp.stampedCopiesKey(shop.sid, ivy.email);
+  let erasure: Promise<{ ok: boolean }> | null = null;
+  let taken: () => void = () => {};
+  let finished: () => void = () => {};
+  const notesOut = new Promise<void>((resolve) => { taken = resolve; });
+  const downloaded = new Promise<void>((resolve) => { finished = resolve; });
   redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (erasure === null && commands[0][0] === "SADD" && commands[0][1] === ivyWho) {
+      erasure = Promise.resolve({ ok: false });
+      await stamp.stampedDelivery(score, ivy, shop, meter, fence);
+      erasure = erasePerson(shop, ivy.email, { kind: "person" });
+      await notesOut;
+    }
     const replies = await real(commands);
-    if (during === null && commands[0][0] === "DEL" && commands[0][1] === scoreRecord) {
-      during = "";
-      during = (await stamp.stampedDelivery(score, flo, shop, meter, fence)).kind;
+    if (commands[0][0] === "DEL" && commands[0][1] === ivyRecord && commands.length > 1) {
+      taken();
+      await downloaded;
     }
     return replies;
   }) as typeof redis.pipeline;
+  let during;
+  let written: unknown;
   let gone;
   try {
-    gone = await erasePerson(shop, flo.email, { kind: "person" });
+    during = await stamp.stampedDelivery(score, ivy, shop, meter, fence);
+    written = await run("GET", ivyRecord);
+    finished();
+    gone = await (erasure as Promise<{ ok: boolean }> | null);
   } finally {
     redis.pipeline = real as typeof redis.pipeline;
   }
-  is("deleted, with the file and its record", [gone.ok, during, third.kind === "kept" && world.files.has(third.copy.pathname), await run("GET", scoreRecord)], [true, "kept", false, null]);
+  is("(setup) the second wrote its record during the deletion", [during.kind, typeof written], ["kept", "string"]);
+  is("deleted, with the file and its record", [gone?.ok, during.kind === "kept" && world.files.has(during.copy.pathname), await run("GET", ivyRecord)], [true, false, null]);
 
   done();
 }

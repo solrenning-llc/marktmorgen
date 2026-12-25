@@ -172,6 +172,10 @@ def crm_person_scripts(redis, source, prefix):
     finally:
         redis.command("DEL", erased, generation, values, lease, deals)
 
+    # A removed teammate's phone devices (lib/phone-alerts.ts), in the job that runs this file.
+    from test_phone_forget_redis import main as phone_forget_checks
+    phone_forget_checks()
+
 
 if __name__ == "__main__":
     main()

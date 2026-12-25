@@ -215,6 +215,8 @@ async function main(): Promise<void> {
   await old(NIA, "nia-first@example.org", true);
   await recovery(nia.owner, { action: "start", address: "nia-two@example.org" });
   is("replaced while the record keeps an earlier one: both are told, once", [await recovery(nia.owner, { action: "confirm", code: codeTo("nia-two@example.org") }), told("nia-one@example.org"), told("nia-first@example.org"), told("nia-two@example.org")], ["ok", 1, 1, 0]);
+  await recovery(nia.owner, { action: "start", address: "nia-two@example.org" });
+  is("the same address confirmed again was not replaced: it is not told so", [await recovery(nia.owner, { action: "confirm", code: codeTo("nia-two@example.org") }), told("nia-two@example.org")], ["ok", 0]);
   // The delete lands and its answer is lost; then one that does not land.
   let lands = true;
   redis.pipeline = (async (commands: (string | number)[][]) => {

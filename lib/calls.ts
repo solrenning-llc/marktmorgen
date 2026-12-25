@@ -56,7 +56,7 @@ import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
 import { releaseLock } from "@/lib/redis-lock";
 import { claimValue } from "@/lib/claim-mark";
 import { StripeListUnreadable, plainObject, ownField, readStripePage } from "@/lib/stripe-list";
-import { fieldReleaseBytes, orderWrite, orderWriteOnce, releaseOrderData } from "@/lib/order-data";
+import { fieldReleaseBytes, orderWrite, orderWriteIfSame, orderWriteOnce, releaseOrderData } from "@/lib/order-data";
 import { PAST_CALL_DAYS } from "@/lib/store-data-rules";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { isHouseStore } from "@/lib/house-store";
@@ -272,6 +272,8 @@ for i = 1, #fields do
 end
 if #gone == 0 then return 0 end
 return redis.call('HDEL', KEYS[1], unpack(gone))`;
+/** How many times a move reads the diary when the booking's entry changes under it. */
+const DIARY_TRIES = 3;
 /** The most holds one reading takes off: the next reading takes the rest. */
 const TIDY_HOLDS_MOST = 500;
 
@@ -1904,35 +1906,47 @@ export async function moveBooking(input: {
     // diary or an entry cannot be read, nothing is deleted and the move is still reported as done. An old entry
     // left in place keeps its old time taken (never a time freed on an unknown reply) until it runs out or the
     // call is long past.
-    let old: string[] = [];
-    try {
-      const mine = readEntries(await readDiary(callsId)).filter(({ entry }) => entry.session === session);
-      old = mine.filter(({ field }) => field !== session).map(({ field }) => field);
-      // A confirmation that ran while this move was deciding may have kept its old time under a claim of its own
-      // (bookingOwn), which this move did not know: let go with the
-      // others. A team booking's claim is written with its checkout, so the move knows it already (teamClaims).
-      const going = new Set(letGo.flatMap(({ claims }) => claims));
-      for (const { entry: was } of mine.filter(({ entry }) => entry.start !== start)) {
-        const alone = ownOf(was);
-        if (alone && !going.has(alone) && ownAlone(callsId, { own: alone, product: was.p, start: was.start })) letGo.push({ hosts: [ownerOf(store)], claims: [alone] });
-      }
-    } catch (error) {
-      console.error("reading a moved booking's old entries failed; left in place", error);
-    }
+    //
+    // A confirmation can still write its entry, under a claim of its own, between this reading and the write (review of
+    // #6044): so the write is made only while the booking's entry is the one read here, and otherwise it is read again.
     const entry: Entry = { s: start, e: end, until: 0, session, p: product.id, ...(!taken ? {} : teamHosts ? { h: teamHosts, c: taken.claim } : { o: taken.claim }) };
     // The mark below may be the session's first: one from a package is written down with it before (confirmBooking);
     // a throw refuses the move.
     await packageSessionUsed(input.fromPackage ?? "", session);
-    // Counted in the store's room at what it really adds (lib/order-data.ts).
-    // Moved before its confirmation was done (Claude 5, 9 November 2026; rules 24 and 30): the move's emails say it
-    // all, so no "Booked" email follows them, but what a booking does besides is still owed ("moved", ConfirmStage),
-    // never taken for done: the orders counted, the lead, the hosts, the webhook and the creator's alert. Before, a
-    // move wrote "1" (done), and a confirmation that had failed before its mark was never made.
-    const replies = await orderWrite(store, [
-      ...(old.length ? [["HDEL", busyKey(callsId), ...old]] : []),
-      ["HSET", busyKey(callsId), session, JSON.stringify(entry)],
-      ["SET", confirmedKey(session), "moved", "NX", "EX", CONFIRMED_SECONDS],
-    ]);
+    let replies: unknown[] | null = null;
+    for (let tries = 0; !replies; tries++) {
+      // As the same move not finished: asked again, it is finished. No booking is confirmed this many times at once.
+      if (tries === DIARY_TRIES) throw new Error("a moved booking's diary entry kept changing");
+      let old: string[] = [];
+      let seen: { sha1: string } | null = null;
+      try {
+        const mine = readEntries(await readDiary(callsId)).filter(({ entry: was }) => was.session === session);
+        old = mine.filter(({ field }) => field !== session).map(({ field }) => field);
+        // A confirmation that ran while this move was deciding may have kept its old time under a claim of its own
+        // (bookingOwn), which this move did not know: let go with the
+        // others. A team booking's claim is written with its checkout, so the move knows it already (teamClaims).
+        const going = new Set(letGo.flatMap(({ claims }) => claims));
+        for (const { entry: was } of mine.filter(({ entry: had }) => had.start !== start)) {
+          const alone = ownOf(was);
+          if (alone && !going.has(alone) && ownAlone(callsId, { own: alone, product: was.p, start: was.start })) letGo.push({ hosts: [ownerOf(store)], claims: [alone] });
+        }
+        const now = mine.find(({ field }) => field === session);
+        seen = { sha1: now ? createHash("sha1").update(now.value).digest("hex") : "" };
+      } catch (error) {
+        console.error("reading a moved booking's old entries failed; left in place", error);
+      }
+      // Counted in the store's room at what it really adds (lib/order-data.ts).
+      // Moved before its confirmation was done (Claude 5, 9 November 2026; rules 24 and 30): the move's emails say it
+      // all, so no "Booked" email follows them, but what a booking does besides is still owed ("moved", ConfirmStage),
+      // never taken for done: the orders counted, the lead, the hosts, the webhook and the creator's alert. Before, a
+      // move wrote "1" (done), and a confirmation that had failed before its mark was never made.
+      const written = [
+        ...(old.length ? [["HDEL", busyKey(callsId), ...old]] : []),
+        ["HSET", busyKey(callsId), session, JSON.stringify(entry)],
+        ["SET", confirmedKey(session), "moved", "NX", "EX", CONFIRMED_SECONDS],
+      ];
+      replies = seen ? await orderWriteIfSame(store, [{ key: busyKey(callsId), field: session, ...seen }], written) : await orderWrite(store, written);
+    }
     // A confirmation already begun: one that stopped before its emails is left owed without them, and one whose
     // emails were (partly) sent is done, the move's emails standing in for the rest. Done stays done. The move is
     // written by now, so a mark that cannot be moved on is logged, not a failed move.

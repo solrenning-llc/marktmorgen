@@ -185,7 +185,7 @@ async function main(): Promise<void> {
     is("the most that each script calls for a host, which is every call written in it", [1 + inside(CLAIM_HOST_TIMES), 1 + inside(CONFIRM_HOST_CLAIM)], [CLAIM_HOST_COMMANDS, CONFIRM_HOST_COMMANDS]);
     is("with every answer lost: the step twice, and the two reads", CONFIRM_HOST_COMMANDS_MOST, 2 * CONFIRM_HOST_COMMANDS + 2);
     // The registry's own-call-host-claims: the hold, the confirmation and its diary entry, and every move, answers lost.
-    const hold = 1 + CLAIM_HOST_COMMANDS, confirmed = 3 + CONFIRM_HOST_COMMANDS_MOST, move = hold + CONFIRM_HOST_COMMANDS_MOST + 1;
+    const hold = 1 + CLAIM_HOST_COMMANDS, confirmed = 3 + CONFIRM_HOST_COMMANDS_MOST, move = hold + CONFIRM_HOST_COMMANDS_MOST + 2;
     is("a whole booking of the owner's time, with the moves it may make, is under a quarter of what its order is priced at", (hold + confirmed + MAX_MOVES * move) * COMMAND < (CALL_ORDER_UNITS * ORDER_COMPUTE) / 4, true);
     // A move that is refused is not counted among those it may make, so it may be tried again: each try pays for a whole
     // reading of the times first (app/api/store/book/move), whose catch-up of other bookings a move does not make.

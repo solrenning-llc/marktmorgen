@@ -362,6 +362,20 @@ async function main(): Promise<void> {
   before.claim = () => confirm(session, M);
   is("confirmed whole while a move decides, its hold gone: moved", await move(session, M, M + 2 * HOUR), [2, 1]);
   is("and the owner is taken for the new time alone", [await ofOwner(), await sellable(ANA, M)], [["2"], true]);
+  session = await fresh(M, false);
+  await run([["HDEL", diary, session]]);
+  before.diary = () => confirm(session, M);
+  is("confirmed whole just before the move writes the diary: moved", await move(session, M, M + 2 * HOUR), [2, 1]);
+  is("the owner is taken for the new time alone here too", [await ofOwner(), await sellable(ANA, M)], [["2"], true]);
+  session = await fresh(M);
+  const booked = JSON.parse(String((await run([["HGET", diary, session]]))[0]));
+  const changing = async (n: number): Promise<void> => {
+    await run([["HSET", diary, session, JSON.stringify({ ...booked, note: n })]]);
+    before.diary = () => changing(n + 1);
+  };
+  before.diary = () => changing(0);
+  is("an entry that changes at every try: not said as moved", await move(session, M, M + 2 * HOUR), "error");
+  is("and the same move, asked again, finishes it", [await move(session, M, M + 2 * HOUR), await ofOwner()], [[2, 1], ["2"]]);
   const seats = async (n: number) => {
     const set = await setProductCall(ANA, call.id, { ...call.call, seats: n });
     if (!set.ok) throw new Error(`seats not set: ${set.reason}`);

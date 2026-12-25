@@ -74,7 +74,10 @@ const INVITE_ID = /^[0-9a-f]{16}$/;
 
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 const teamKey = (sid: string) => `nl:team:${sid}`;
-const inviteKey = (token: string) => `nl:team:invite:${sha(`nimbus-team-invite:${token}`).slice(0, 40)}`;
+const inviteHash = (token: string) => sha(`nimbus-team-invite:${token}`).slice(0, 40);
+const inviteKeyOf = (hash: string) => `nl:team:invite:${hash}`;
+const inviteKey = (token: string) => inviteKeyOf(inviteHash(token));
+const INVITE_HASH = /^[0-9a-f]{40}$/;
 const indexKey = (email: string) => `nl:team:of:${sha(`nimbus-team-of:${normaliseEmail(email)}`).slice(0, 40)}`;
 const logKey = (sid: string) => `nl:team:log:${sid}`;
 const teamLockKey = (sid: string) => `nl:team:lock:${sid}`;
@@ -120,6 +123,11 @@ export type Invite = {
   createdAt: string;
   /** Seconds since the epoch. */
   expiresAt: number;
+  /**
+   * The hash its link's key is named by (inviteKey), never the token, so the key goes with the store or when the
+   * invitation is taken back (#6047). None on one made before 25 December 2026, whose key runs out by itself.
+   */
+  hash?: string;
 };
 
 export type Team = {
@@ -207,6 +215,7 @@ export function parseTeam(raw: unknown): Team {
       role,
       createdAt: typeof entry.createdAt === "string" ? entry.createdAt : "",
       expiresAt: typeof entry.expiresAt === "number" ? entry.expiresAt : 0,
+      ...(typeof entry.hash === "string" && INVITE_HASH.test(entry.hash) ? { hash: entry.hash } : {}),
     });
   }
   const required = value.requireTwoStep === true;
@@ -643,6 +652,7 @@ export async function inviteMember(
       role,
       createdAt: new Date().toISOString(),
       expiresAt: now() + INVITE_SECONDS,
+      hash: inviteHash(token),
     };
     await redisPipeline([
       ["SET", inviteKey(token), JSON.stringify({ sid: store.sid, id: invite.id, email, role }), "EX", INVITE_SECONDS],
@@ -685,9 +695,13 @@ export async function revokeInvite(store: Store, id: string): Promise<boolean> {
     const team = await readTeam(store.sid);
     const invite = team.invites.find((i) => i.id === id);
     if (!invite) return false;
-    // The token itself is not known here, only its id; the invitation stops
-    // working because joining checks that it is still on the team's list.
+    // The invitation stops working here, because joining checks that it is still on the team's list.
     await saveTeam(store.sid, { members: team.members, invites: team.invites.filter((i) => i.id !== id) });
+    // What its link's key holds of the person, their address, goes now, not when the key runs out (#6047). One not
+    // confirmed deleted opens nothing and runs out by itself: the invitation is taken back either way.
+    if (invite.hash) {
+      await redisPipeline([["DEL", inviteKeyOf(invite.hash)]]).catch((error) => console.error("deleting the link of an invitation taken back failed; it runs out by itself", error));
+    }
     return true;
   });
 }
@@ -942,20 +956,19 @@ export async function spendInvite(token: string): Promise<JoinResult> {
  * Forgets a store's team, its invitations and its log, when the store itself goes. `apply` sends the deletes: the
  * closing walk's makes them only while it still holds the store's lock (lib/closed-store-data.ts, fencedBy). A team
  * that answers in an unknown shape (rule 24) is still forgotten, so the store's deletion goes on; only the
- * teammates' index entries, which could not be read, are left, and memberStores drops each on the confirmed absence
- * that follows.
+ * teammates' index entries and the invitations' links, which could not be read, are left: memberStores drops each
+ * entry on the confirmed absence that follows, and a link opens nothing and runs out by itself.
  */
 export async function dropTeam(store: Store, apply: (commands: (string | number)[][]) => Promise<unknown> = redisPipeline): Promise<void> {
   if (!store.sid) return;
-  const members = await readTeam(store.sid).then(
-    (team) => team.members,
-    (error: unknown) => {
-      if (error instanceof UnknownReplyError) return [];
-      throw error;
-    },
-  );
+  const { members, invites } = await readTeam(store.sid).catch((error: unknown) => {
+    if (error instanceof UnknownReplyError) return EMPTY;
+    throw error;
+  });
   await apply([
     ...members.map((m) => ["SREM", indexKey(m.email), store.sid]),
+    // Each invitation nobody used, with the address it went to (#6047): with the members, MAX_TEAM at the most.
+    ...invites.flatMap((i) => (i.hash ? [["DEL", inviteKeyOf(i.hash)]] : [])),
     ["DEL", teamKey(store.sid)],
     ["DEL", logKey(store.sid)],
   ]);

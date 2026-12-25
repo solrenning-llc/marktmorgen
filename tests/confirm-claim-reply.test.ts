@@ -47,6 +47,8 @@ let fault: Fault | null = null;
 /** What the next first read of a key is answered. */
 let first: { reply: unknown } | null = null;
 let blind = false;
+/** How many of the next askings to let a turn go fail. */
+let letGoFails = 0;
 const OTHER = "1730000000000.123456789";
 const real = redis.pipeline.bind(redis);
 redis.pipeline = async (commands) => {
@@ -59,6 +61,10 @@ redis.pipeline = async (commands) => {
   }
   if (confirms && command[0] === "GET" && blind) {
     blind = false;
+    throw new Error("Redis did not answer (test)");
+  }
+  if (letGoFails > 0 && command[0] === "EVAL" && commands.length === 1 && String(command[3]).startsWith("nl:confirm:")) {
+    letGoFails -= 1;
     throw new Error("Redis did not answer (test)");
   }
   if (!fault || !confirms || command[0] !== "SET" || command[3] !== "NX") return real(commands);
@@ -190,6 +196,21 @@ async function main(): Promise<void> {
     const freed = await pass();
     refuse = null;
     is("control: refused within the turn: failed, and the key is let go", [freed.outcome, await kept(freed.key)], ["failed", [null, false]]);
+    // Redis fails while the turn is being let go (#5676): asked once more a moment later, and no more than that.
+    for (const [fails, left] of [[1, [null, false]], [2, "its own turn"]] as const) {
+      refuse = async () => {
+        letGoFails = fails;
+      };
+      const again = await pass();
+      refuse = null;
+      const [value, runsOut] = await kept(again.key);
+      is(
+        `letting go failed ${fails === 1 ? "once: the key is free for the next pass" : "twice: the turn is left to run out by itself"}`,
+        [again.outcome, letGoFails, typeof value === "string" && value !== "sent" && runsOut ? "its own turn" : [value, runsOut]],
+        ["failed", 0, left],
+      );
+      letGoFails = 0;
+    }
   }
 
   part("A gift, a purchase for several and a package of calls take no turn: a first read that does not say is asked again");

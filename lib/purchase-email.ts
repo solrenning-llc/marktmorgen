@@ -152,10 +152,23 @@ const TAKEN = /^(?:sent|sending|\d{13,16}\.\d{9})$/;
  */
 const takenBefore = (mark: unknown): boolean => typeof mark === "string" && TAKEN.test(mark);
 
-/** Ends a turn: kept as sent, or let go for the next pass, never another pass's place (releaseMark). */
+/** How long a turn that could not be let go is left before it is asked once more: Redis is often back a moment later. */
+const LET_GO_AGAIN_MS = 1_000;
+
+/**
+ * Ends a turn: kept as sent, or let go for the next pass, never another pass's place (releaseMark). Not confirmed let
+ * go, it is asked once more a moment later, so a Redis that failed for an instant, often what made the email fail too,
+ * does not hold the order's email back for the turn's 15 minutes (#5676). A Redis down for longer still leaves the turn
+ * to end by itself.
+ */
 async function endTurn(key: string, turn: string, sent: boolean): Promise<void> {
-  if (sent) await redisPipeline([["SET", key, "sent", "EX", SENT_MARK_SECONDS]]);
-  else await releaseMark(key, turn);
+  if (sent) {
+    await redisPipeline([["SET", key, "sent", "EX", SENT_MARK_SECONDS]]);
+    return;
+  }
+  if (await releaseMark(key, turn)) return;
+  await new Promise((resolve) => setTimeout(resolve, LET_GO_AGAIN_MS));
+  await releaseMark(key, turn);
 }
 
 /** A checkout as Stripe lists or returns it, with only the fields read here. */
@@ -763,7 +776,7 @@ async function confirmOnce(
   } finally {
     // Sent: kept, so nobody sends it again. Not sent: let go, so the next
     // pass of the job, or the next open of the thanks page, tries again; a
-    // release that fails too leaves the claim to end by itself, in its 15 minutes.
+    // release that fails twice leaves the claim to end by itself, in its 15 minutes.
     // A throw with the note started and its mark not known (the mark's write lost) keeps the claim those 15 minutes
     // too, as before #5667's change: the note may have landed with no mark, and a claim let go would have every pass
     // note again in that time, not the once an order that ORDER_BOUGHT_AGAIN prices (#5669 A1 of GPT-6.1 Terra; the

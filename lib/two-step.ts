@@ -750,13 +750,17 @@ async function keepLocked(email: string, now: number): Promise<boolean> {
  * until they end (endLocked); whoever says so to the owner never says they
  * were logged out (review of #2556). "not-kept" when, besides, the mark that
  * keeps them locked could not be confirmed: never said to stay locked (review
- * of #4491).
+ * of #4491). False only when no request waits. A call-off whose write is not
+ * confirmed throws (#4355): the day may still stand, and would turn two-step
+ * login off behind the owner's back, so nobody is told it was called off and
+ * no login succeeds on it. Asked again, it is called off then.
  */
 export async function cancelReset(email: string, why: "login" | "studio" | "recovery"): Promise<boolean | "kept-locked" | "not-kept"> {
   const called = await withTwoStep(email, async (held) => {
     const record = await read(email);
     if (!record || record.reset === 0) return false;
-    return writeHeld(held, email, { ...record, reset: 0 });
+    if (!(await writeHeld(held, email, { ...record, reset: 0 }))) throw new UnknownReplyError("calling off the request to turn off two-step login");
+    return true;
   });
   if (!called) return false;
   const ended = await endLocked(email);
@@ -1116,11 +1120,12 @@ export async function finishSignIn(token: string, typed: string, now = Date.now(
     // A right code always names the record it was checked against; without it nothing is proved.
     const generation = proved.generation;
     if (!generation) return { ok: false, reason: "expired" };
+    // The owner has the second step after all: anything opened without it is called off. Before the wait is spent, so
+    // one that could not be called off (it throws, #4355) leaves the wait, and the app's next code tries again.
+    await cancelReset(hold.e, "login");
     // Spent: only the caller whose delete removed it opens the session.
     const [removed] = await redisPipeline([["DEL", key]]);
     if (countOf(removed) !== 1) return { ok: false, reason: "expired" };
-    // The owner has the second step after all: anything opened without it is called off.
-    await cancelReset(hold.e, "login");
     await endRecoveryAccess(hold.e);
     return { ok: true, email: hold.e, how: checked, byGoogle: hold.g === 1, generation };
   }

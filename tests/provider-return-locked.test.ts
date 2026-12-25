@@ -52,6 +52,8 @@ globalThis.fetch = (async (input: string | URL | Request) => {
   return new Response(JSON.stringify({ error: "not in this test" }), { status: 400 });
 }) as typeof fetch;
 
+/** The last address a person was sent back to, to open it once more. */
+let last = { path: "", state: "", session: "" };
 type Back = { name: string; host: string; go: (session: string) => Promise<Response> };
 
 async function backs(): Promise<Back[]> {
@@ -64,7 +66,7 @@ async function backs(): Promise<Back[]> {
   const { sid, statsId } = store as { sid: string; statsId: string };
   const stateOf = (url: string | null) => new URL(String(url)).searchParams.get("state") ?? "";
   const ask = (path: string, state: string, session: string) =>
-    new NextRequest(`${ORIGIN}${path}?state=${encodeURIComponent(state)}&code=synthetic-code`, { headers: { host: "marktmorgen.com", cookie: `${SESSION_COOKIE}=${session}` } });
+    (last = { path, state, session }) && new NextRequest(`${ORIGIN}${path}?state=${encodeURIComponent(state)}&code=synthetic-code`, { headers: { host: "marktmorgen.com", cookie: `${SESSION_COOKIE}=${session}` } });
   const consent = (session: string) => ({ statsId, sid, sessionCookie: session, email: OWNER });
   return [
     { name: "Search Console", host: "oauth2.googleapis.com", go: async (session) => googleBack(ask("/api/integrations/google/callback", stateOf(await beginSearchConsole(OWNER)), session)) },
@@ -107,6 +109,14 @@ async function main(): Promise<void> {
     asked = [];
     const res = await back.go(free);
     is(back.name, [res.status, (await res.text()).includes("Nothing was changed."), asked], [503, true, []]);
+    // The state was not spent: the same address, opened again once the lock reads, sends the code.
+    const failing = redis.pipeline;
+    redis.pipeline = real;
+    const request = new NextRequest(`${ORIGIN}${last.path}?state=${encodeURIComponent(last.state)}&code=synthetic-code`, { headers: { host: "marktmorgen.com", cookie: `${SESSION_COOKIE}=${last.session}` } });
+    const door = { "/api/integrations/google/callback": googleBack, "/api/integrations/zoom/callback": zoomBack, "/api/integrations/meta/callback": metaBack, "/api/discord/callback": discordBack }[last.path]!;
+    await door(request);
+    is(`${back.name}: the same address works once the lock reads`, asked[0], back.host);
+    redis.pipeline = failing;
   }
   redis.pipeline = real;
 

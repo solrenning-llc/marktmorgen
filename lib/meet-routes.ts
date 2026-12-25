@@ -151,12 +151,15 @@ export async function finishConnect(request: NextRequest, provider: MeetProvider
   const email = await emailForSession(cookie);
   if (!email) return away(origin, "/signin?status=expired");
 
+  // Read before the state is taken, which works once: a lock that does not read spends nothing, and the same address
+  // finishes it a moment later. What it says counts below, past a team host's own calendar, which waits for no lock.
+  const locked = await lockedReturn(cookie, origin);
+  if (locked?.status === 503) return locked;
   const params = request.nextUrl.searchParams;
   const taken = await takeConsent(provider, params.get("state") ?? "", { sessionCookie: cookie, email });
   if (!taken) return away(origin, `/studio?meet=expired&p=${provider}`);
   // A team host connecting their own calendar: a page of its own, and checks of its own.
   if (taken.host) return finishHostConnect(request, origin, email, taken);
-  const locked = await lockedReturn(cookie, origin);
   if (locked) return locked;
   // Still allowed on that very store, read now: a role taken away while the
   // person was on the provider's page counts.

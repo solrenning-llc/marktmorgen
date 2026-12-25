@@ -25,7 +25,13 @@ import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { listPasskeys } from "@/lib/passkeys";
 import { lockedUntil, openLockedSession } from "@/lib/two-step";
 import { LOCK_UNREAD_MESSAGE } from "@/lib/two-step-unknown";
-import { claimHandle, ensureStatsId } from "@/lib/store";
+import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, setSubscription, storeForEmail } from "@/lib/store";
+import { makeKey } from "@/lib/api-keys";
+import { putMember } from "@/lib/team";
+import { ApiKeyEditor } from "@/components/api-key-editor";
+import { StudioTools } from "@/components/studio-tools";
+import { WebhookEditor } from "@/components/webhook-editor";
+import { paidPeriod } from "./billing-period-fixture";
 import StudioPage from "@/app/studio/page";
 import { TwoStepManager } from "@/components/two-step-manager";
 import { AppCodeInvite } from "@/components/app-code-invite";
@@ -99,7 +105,14 @@ async function studioOf(session: string, fault: boolean, params: Record<string, 
     await walk(tree, TwoStepManager, managers, text);
     await walk(tree, AppCodeInvite, invites, [], new Set());
     await statuses(tree, regions);
-    return { managers, invites: invites.length, text: text.join("\n"), faults, regions };
+    const keys: Record<string, unknown>[] = [];
+    const hooks: Record<string, unknown>[] = [];
+    await walk(tree, ApiKeyEditor, keys, [], new Set());
+    await walk(tree, WebhookEditor, hooks, [], new Set());
+    const tools: Record<string, unknown>[] = [];
+    await walk(tree, StudioTools, tools, [], new Set());
+    const team = (tools[0]?.tools as { title: string; text: string }[] | undefined)?.find((tool) => tool.title === "Team")?.text ?? "";
+    return { managers, invites: invites.length, text: text.join("\n"), faults, regions, team, keys: keys.length, hooks: hooks.length };
   } finally {
     redis.pipeline = kept;
     answering(null);
@@ -178,6 +191,24 @@ async function main(): Promise<void> {
   is("the app's code is not offered", locked.invites, 0);
   is("the top of the studio says what is locked, not that the lock is unknown", [locked.text.includes("Some things are locked until"), locked.text.includes(LOCK_NOTICE)], [true, false]);
   is("each manager offers no turn-on, and says why", locked.managers.length > 0 && locked.managers.every((p) => !drawn(p).includes("Turn on two-step login") && drawn(p).includes("You got in without your second step")), true);
+
+  part("what is worth taking is not on the home of a login without its second step, nor of one whose lock is unknown");
+  const SELLER = "c3-lock-shows@example.com";
+  await claimHandle(SELLER, "c3lockshows", "Lock shows", "");
+  await ensureStatsId(SELLER);
+  await ensureListId(SELLER);
+  await ensureStoreId(SELLER);
+  await setSubscription(SELLER, { customerId: "cus_LockShows0001", subscriptionId: "sub_LockShows0001", active: true, tier: "pro", period: paidPeriod() });
+  const shop = (await storeForEmail(SELLER))!;
+  is("setup: a teammate and a key", [Boolean(await putMember(shop, "mate@example.com", "admin")), (await makeKey(shop.sid, "A tool's key")).ok], [true, true]);
+  const shown = async (who: string, fault: boolean) => {
+    const page = await studioOf(who, fault);
+    return [page.keys, page.hooks, page.team];
+  };
+  is("control: a full login sees the keys, the endpoints and who helps", await shown(await openSession(SELLER), false), [1, 1, "1 person helps run this store."]);
+  const unsaid = "The people who help you run this store, each with a role.";
+  is("let in without the second step: none of them", await shown(await openLockedSession(SELLER, Date.now() + 3 * 86_400_000), false), [0, 0, unsaid]);
+  is("the lock not read: none of them", await shown(await openSession(SELLER), true), [0, 0, unsaid]);
   done();
 }
 

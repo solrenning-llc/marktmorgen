@@ -8,7 +8,7 @@ import Link from "next/link";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { storeFolder } from "@/lib/store";
-import { studioPath, studioView } from "@/lib/studio-route";
+import { studioPath, studioView, viewMay } from "@/lib/studio-route";
 import { StudioHeader } from "@/components/studio-header";
 import { StudioTrail } from "@/components/breadcrumb";
 import { StudioStorePin } from "@/components/studio-store-pin";
@@ -71,7 +71,7 @@ export default async function StudioCoursePage({
   const query = await searchParams;
   const initialTemplate = typeof query.template === "string" ? templateById(query.template) : null;
   // Which store, and whether this person's role there has "products" (lib/studio-route.ts).
-  const found = await studioView(await cookies(), typeof query.store === "string" ? query.store : undefined, "products");
+  const found = await studioView(await cookies(), typeof query.store === "string" ? query.store : undefined, "products", { lock: true });
   if (!found.ok) {
     if (found.reason === "signed_out") redirect("/signin");
     redirect(found.store ? studioPath(found.store, "team=forbidden") : "/studio");
@@ -101,7 +101,7 @@ export default async function StudioCoursePage({
   // AI captions money not settled, shown to whoever may see the plan's card: refunds Stripe has not confirmed yet
   // (main's CaptionsRefundsOwed), and charges kept for a person, apart. One exact read for both (autoCaptionsMoney):
   // null when it could not be read (rule 24), so the page says so instead of hiding as if nothing were owed.
-  const captionsMoney: Awaited<ReturnType<typeof autoCaptionsMoney>> | null = can(view.role, "billing") ? await autoCaptionsMoney(folder).catch(() => null) : { owed: [], unconfirmed: [] };
+  const captionsMoney: Awaited<ReturnType<typeof autoCaptionsMoney>> | null = viewMay(view, "billing") ? await autoCaptionsMoney(folder).catch(() => null) : { owed: [], unconfirmed: [] };
   const owedRows = captionsMoney ? captionsMoney.owed : null;
   const unconfirmedRows = captionsMoney ? captionsMoney.unconfirmed : [];
   const autoCan =

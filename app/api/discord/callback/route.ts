@@ -28,6 +28,11 @@ export async function GET(request: NextRequest) {
   const counted = await withinLimit("discord-return", clientAddress(request), 30, 600).catch(unknownLimit);
   if (counted === "unknown") return limitUnknownResponse();
   if (!counted) return away(origin, "/");
+  // Read before the state is taken, which works once: a lock that does not read spends nothing, and the same address
+  // finishes it a moment later. What it says counts below, for a creator: a buyer joining waits for no lock.
+  const session = request.cookies.get(SESSION_COOKIE)?.value ?? "";
+  const locked = await lockedReturn(session, origin);
+  if (locked?.status === 503) return locked;
   const params = request.nextUrl.searchParams;
   const trip = await takeTrip(params.get("state") ?? "");
   if (!trip) return away(origin, "/?discord=expired");
@@ -48,10 +53,8 @@ export async function GET(request: NextRequest) {
   }
 
   // A creator: still signed in as the one who started, still allowed on that store.
-  const session = request.cookies.get(SESSION_COOKIE)?.value ?? "";
   const email = await emailForSession(session);
   if (!email || email.toLowerCase() !== trip.by.toLowerCase()) return away(origin, "/signin?status=expired");
-  const locked = await lockedReturn(session, origin);
   if (locked) return locked;
   const allowed = await resolveAccess(email, { pinned: trip.sid, session }, "settings");
   if (!allowed.ok) return away(origin, allowed.store ? studioPath(allowed.store, "team=forbidden") : "/studio?team=gone");

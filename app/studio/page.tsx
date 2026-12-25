@@ -220,7 +220,7 @@ import { BUYER_RESERVE_BPS, SETUP_VISITS, TRIAL_VISITS, countWords, publicVisitL
 import { AI_MONTHLY } from "@/lib/ai-rules";
 import { COMMISSION_LIVE, canUse, hasPro, PLAN_PRICES, PLAN_TITLES, PRO_MONTHLY_EMAILS, PRO_ON_SALE, REFUND_DAYS, SCALE_MONTHLY_EMAILS, priceWords, yearSaving } from "@/lib/plan";
 import { ASSISTANT_ON_SALE, PLANS_ON_SALE } from "@/lib/opening";
-import { studioPath, studioView } from "@/lib/studio-route";
+import { studioPath, studioView, viewMay } from "@/lib/studio-route";
 import { unusedSummary } from "@/lib/closing-refunds";
 import { EXIT_NOTICE_DAYS } from "@/lib/exit-redirect-rules";
 import { holdCounts } from "@/lib/closing-holds";
@@ -898,7 +898,7 @@ export default async function StudioPage({
   const params = await searchParams;
   // Which store, and in what role (lib/studio-route.ts): the one this page was
   // asked for, else the one last chosen, else the person's own first store.
-  const found = await studioView(cookieStore, typeof params.store === "string" ? params.store : undefined, null);
+  const found = await studioView(cookieStore, typeof params.store === "string" ? params.store : undefined, null, { lock: true });
   if (!found.ok && found.reason === "signed_out") redirect("/signin");
   const view = found.ok ? found.view : null;
   // A team that requires two-step sign-in held this session at its door
@@ -909,6 +909,12 @@ export default async function StudioPage({
   const role: Role = view?.role ?? "owner";
   /** Whether this person's role on this store has a permission (lib/team-roles.ts). */
   const may = (permission: Permission) => can(role, permission);
+  /**
+   * The same, and this login is not held back from it (viewMay). For what is itself worth taking: the team's addresses,
+   * the API keys, the list, the calendar's private address and the webhook endpoints are not read for a login let in
+   * without its second step. The notice at the top says what waits, and until when.
+   */
+  const shows = (permission: Permission) => view !== null && viewMay(view, permission);
   const ref = view?.ref ?? "";
 
   const loaded = view?.store ?? null;
@@ -956,7 +962,7 @@ export default async function StudioPage({
     pause: store && isBillingConfigured() ? early(pauseView(store)) : null,
     // A size that could not be read is "unread" here, inside the early read, so the joint wait for the kept readings
     // below (`answered`) still resolves and the visits and sales are shown (Claude 4, LEVE on #2862).
-    list: store && may("export")
+    list: store && shows("export")
       ? early(
           listSize(store).catch((error: unknown) => {
             console.error("could not read a list's size", error);
@@ -973,7 +979,7 @@ export default async function StudioPage({
     person: afterRemoval(() =>
       Promise.all([
         passkeysLeft,
-        store?.sid && may("team") ? readTeam(store.sid).catch(() => null) : Promise.resolve(null),
+        store?.sid && shows("team") ? readTeam(store.sid).catch(() => null) : Promise.resolve(null),
         isFreshSession(cookieStore.get(SESSION_COOKIE)?.value).catch(() => false),
         // Whether this browser got in without its second step, and until when what matters is locked (lib/two-step.ts).
         // null when it could not be read (lockKnown): never taken for "not locked" (LOW 1 of Claude 1's review of #2945),
@@ -1083,20 +1089,20 @@ export default async function StudioPage({
     // With what the students' private lesson notes take of it (lib/lesson-notes.ts), in the same read.
     data: current && may("settings") ? early(dataUsed(current, undefined, { notes: true }).catch(() => null)) : null,
     closingAt: store && standing === "ended" && may("settings") ? early(closingOf(store).catch(() => null)) : null,
-    apiKeys: current && may("export") ? early(shownKeys(current, email, role).catch(() => "unread" as const)) : null,
+    apiKeys: current && shows("export") ? early(shownKeys(current, email, role).catch(() => "unread" as const)) : null,
     // The creator's calendars: the private subscription address is made the
     // first time there is a call to put in it, before the calendar is read.
     calendar: current
       ? early(
           (async () => {
             const callProducts = firstReads.callProducts ? await firstReads.callProducts : [];
-            if (callProducts.length > 0 && may("settings")) await ensureFeedToken(current).catch(() => {});
+            if (callProducts.length > 0 && shows("settings")) await ensureFeedToken(current).catch(() => {});
             return Promise.all([
-              callProducts.length > 0 && may("settings") ? calendarView(current).catch(() => null) : Promise.resolve(null),
+              callProducts.length > 0 && shows("settings") ? calendarView(current).catch(() => null) : Promise.resolve(null),
               callProducts.some((p) => p.call?.kind === "live") && may("orders")
                 ? calendarBusy(current).then((r) => r.busy, () => [])
                 : Promise.resolve([]),
-              may("settings") ? webhooksView(current).catch(() => null) : Promise.resolve(null),
+              shows("settings") ? webhooksView(current).catch(() => null) : Promise.resolve(null),
             ]);
           })(),
         )
@@ -1708,7 +1714,10 @@ export default async function StudioPage({
                       {
                         href: studioPath(store, "", "team"),
                         title: "Team",
-                        text: team && team.members.length
+                        // Not read, or not shown to this login: who helps is not said, nor that nobody does.
+                        text: !team
+                          ? "The people who help you run this store, each with a role."
+                          : team.members.length
                           ? `${team.members.length} ${team.members.length === 1 ? "person helps" : "people help"} run this store.`
                           : `Invite up to ${MAX_TEAM} people, each with a role.`,
                         icon: "user" as const,

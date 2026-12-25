@@ -1288,7 +1288,6 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
   }
   if (!matches(opened, capture, payee)) {
     console.error("a PayPal capture did not match its order", order);
-    if (!CAPTURE_REFUSED.has(String(capture.status))) await settlePayPalOrder(store, order);
     return { ok: false, reason: "mismatch" };
   }
   if (!email || typeof capture.id !== "string") {

@@ -117,7 +117,7 @@ import { forgetOrderConfirmationMail } from "@/lib/order-confirmation-outbox";
  * (the FTC's rule on consumer reviews forbids suppressing them, lib/reviews.ts),
  * nor take away what an import gave a buyer for a purchase made elsewhere.
  */
-type Eraser = { module: string; only?: ErasureBy; after?: string[]; run: (scope: ErasureScope, files: string[], notes: Set<ErasureNote>, records: string[]) => Promise<number> };
+type Eraser = { module: string; only?: ErasureBy; after?: string[]; run: (scope: ErasureScope, files: string[], notes: Set<ErasureNote>, records?: string[]) => Promise<number> };
 
 /** Something the creator should know, said with the result. */
 export type ErasureNote = "discord-roles" | "email-platform";
@@ -242,7 +242,7 @@ export const ERASERS: Eraser[] = [
     module: "lib/pdf-stamp.ts",
     run: async (s, files, _notes, records) => {
       const found = await stampedCopiesOf(s.sid, s.email);
-      records.push(...found.records);
+      records?.push(...found.records);
       if (!(await keepFiles(s.listId as string, s.email, found.paths))) throw new Error("the paths of a person's stamped copies could not be kept before their notes are deleted");
       files.push(...found.paths);
       return forgetStampedPerson(s.store, s.email, found);

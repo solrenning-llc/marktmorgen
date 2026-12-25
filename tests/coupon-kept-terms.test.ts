@@ -36,8 +36,8 @@ async function tried(run: () => Promise<string>): Promise<{ id: string | null; m
 const REFUSED = { id: null, mark: false };
 
 async function main(): Promise<void> {
-  const fair = { id: fairCouponId(20), percent_off: 20, amount_off: null, currency: null, duration: "once", duration_in_months: null, valid: true, applies_to: null };
-  const once = { id: introCouponId("usd", 1000, 1), percent_off: null, amount_off: 1000, currency: "usd", duration: "once", duration_in_months: null, valid: true, applies_to: null };
+  const fair = { id: fairCouponId(20), percent_off: 20, amount_off: null, currency: null, duration: "once", duration_in_months: null, valid: true, applies_to: null, max_redemptions: null, redeem_by: null };
+  const once = { id: introCouponId("usd", 1000, 1), percent_off: null, amount_off: 1000, currency: "usd", duration: "once", duration_in_months: null, valid: true, applies_to: null, max_redemptions: null, redeem_by: null };
   const months = { ...once, id: introCouponId("usd", 1000, 2), duration: "repeating", duration_in_months: 2 };
   const offers: [string, Record<string, unknown>, () => Promise<string>, [string, Record<string, unknown>][]][] = [
     ["a country's price", fair, () => fairCoupon("acct_fixture", 20), [
@@ -71,6 +71,8 @@ async function main(): Promise<void> {
       ["only for another product", { ...kept, applies_to: { products: ["prod_other"] } }],
       ["its products not read", unread],
       ["another coupon's", { ...kept, id: "mm_other" }],
+      ["for a number of uses", { ...kept, max_redemptions: 5 }],
+      ["until a day", { ...kept, redeem_by: 4_102_444_800 }],
       ...own.map(([label, change]): [string, Record<string, unknown>] => [label, { ...kept, ...change }]),
     ] as [string, Record<string, unknown>][]) {
       existing = found;

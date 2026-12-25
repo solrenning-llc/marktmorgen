@@ -9,7 +9,7 @@ export type CouponTerms = { percent_off: number } | { amount_off: number; curren
 
 /**
  * Whether the coupon kept under `id` can be used now and takes exactly `expected` off every product, for `months` monthly
- * payments (1 is once). Stripe sends the products a coupon is only for when asked, and null when it is for all of
+ * payments (1 is once), with no last day and no number of uses. Stripe sends the products a coupon is only for when asked, and null when it is for all of
  * them (https://docs.stripe.com/api/coupons/object, read 25 December 2026: "nullable, includable"): left out, it was
  * not read, and the coupon is not used, as lib/deposit-code.ts takes it.
  */
@@ -27,6 +27,9 @@ export async function couponKept(account: string, id: string, expected: CouponTe
     found.valid === true &&
     found.duration === (months > 1 ? "repeating" : "once") &&
     (months === 1 || found.duration_in_months === months) &&
-    found.applies_to === null
+    found.applies_to === null &&
+    // Ours end with nothing: one that stops at a number of uses or on a day would leave the offer refusing buyers then.
+    (found.max_redemptions ?? null) === null &&
+    (found.redeem_by ?? null) === null
   );
 }

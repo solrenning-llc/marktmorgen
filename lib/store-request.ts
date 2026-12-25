@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { SESSION_COOKIE, emailForSession } from "@/lib/auth";
 import { isRedisConfigured } from "@/lib/redis";
 import { fromAnotherSite, limited } from "@/lib/request-guard";
-import { StoreBusyError, type Store } from "@/lib/store";
+import { StoreLockedError, type Store } from "@/lib/store";
 import { STORE_BUSY_MESSAGE } from "@/lib/store-busy-words";
 import { type Role, isPermission } from "@/lib/team-roles";
 import { type Need, refusedJson, studioAccess } from "@/lib/studio-route";
@@ -98,10 +98,21 @@ export function text(value: unknown, max: number): string {
 /**
  * The answer of a studio write that failed: "busy" (409, with STORE_BUSY_MESSAGE) when the store's lock was held past
  * the wait, as the studio answers its other locks; otherwise the failure goes to the log under `what` and the answer is
- * the usual "server_error" (500).
+ * the usual "server_error" (500). "busy" says that nothing was saved, so a store write that comes after a step already
+ * done goes through `partWay`.
  */
 export function storeWriteFailed(error: unknown, what: string): Response {
-  if (error instanceof StoreBusyError) return Response.json({ ok: false, error: "busy", message: STORE_BUSY_MESSAGE }, { status: 409 });
+  if (error instanceof StoreLockedError) return Response.json({ ok: false, error: "busy", message: STORE_BUSY_MESSAGE }, { status: 409 });
   console.error(`${what} failed`, error);
   return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+}
+
+/** A store write after a step already done (a photo deleted, a product added): busy here is no longer "nothing was saved". */
+export async function partWay<T>(write: Promise<T>): Promise<T> {
+  try {
+    return await write;
+  } catch (error) {
+    if (error instanceof StoreLockedError) throw new Error("the store was busy after a first step was done", { cause: error });
+    throw error;
+  }
 }

@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { dropPhotoUpload, notePhotoUpload, setPhotoId, settlePhotos, storeForEmail, storeForEmailSeen } from "@/lib/store";
 import { MAX_PHOTO_BYTES, decodePhoto, deletePhoto, newPhotoId, writePhoto } from "@/lib/store-photo";
 import { newCostCode } from "@/lib/plan-standing";
-import { guardStoreWrite, storeWriteFailed } from "@/lib/store-request";
+import { guardStoreWrite, partWay, storeWriteFailed } from "@/lib/store-request";
 import { refusedJson } from "@/lib/studio-route";
 import { lockedFor } from "@/lib/two-step";
 import { lockRead } from "@/lib/two-step-unknown";
@@ -60,13 +60,13 @@ export async function POST(request: NextRequest) {
       const shown = guarded.store.photoId;
       await deletePhoto(shown);
       // Its deletion is confirmed, so it is not named as left.
-      const result = await setPhotoId(guarded.ref, null, Date.now(), shown);
+      const result = await partWay(setPhotoId(guarded.ref, null, Date.now(), shown));
       if (!result.ok) {
         return Response.json({ ok: false, error: result.reason }, { status: 400 });
       }
       // One put on the page since this request was read, and any left by an earlier
       // failed step, is deleted too; not said as removed until that is confirmed.
-      if (result.store.photoLeft?.length) await settlePhotos(guarded.ref);
+      if (result.store.photoLeft?.length) await partWay(settlePhotos(guarded.ref));
       return Response.json({ ok: true, photoId: null });
     }
 
@@ -125,7 +125,7 @@ export async function POST(request: NextRequest) {
       return Response.json({ ok: false, error: result.reason }, { status: 400 });
     }
     // The old photo is said as replaced only once its deletion is confirmed; until then it stays named.
-    if (result.store.photoLeft?.length) await settlePhotos(guarded.ref);
+    if (result.store.photoLeft?.length) await partWay(settlePhotos(guarded.ref));
     return Response.json({ ok: true, photoId: id });
   } catch (error) {
     // A store busy past the wait is "busy", to try again, never a fault (issue #5954).

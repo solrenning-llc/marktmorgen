@@ -36,7 +36,10 @@ export async function POST(request: NextRequest) {
   const guarded = await guardStoreWrite(request, "member", 4_000);
   if (!guarded.ok) return guarded.response;
   const { email, body } = guarded;
-  const store = guarded.store.statsId ? guarded.store : ((await ensureStatsId(guarded.ref)) ?? guarded.store);
+  const store = guarded.store.statsId
+    ? guarded.store
+    : await ensureStatsId(guarded.ref).then((kept) => kept ?? guarded.store, (error: unknown) => storeWriteFailed(error, "readying a host's calendar"));
+  if (store instanceof Response) return store;
   if (!store.statsId) return Response.json({ ok: false, error: "none" }, { status: 400 });
   const action = text(body.action, 20);
   // member admission already enforces the existing authenticated daily bound.
@@ -85,7 +88,6 @@ export async function POST(request: NextRequest) {
         return Response.json({ ok: false, error: "invalid" }, { status: 400 });
     }
   } catch (error) {
-    // A store busy past the wait is "busy", to try again, never a fault (issue #5954).
     return storeWriteFailed(error, "changing a host's calendar");
   }
 }

@@ -1,5 +1,5 @@
 /**
- * What a studio write that held the store's lock past its wait is told (lib/store.ts withStore, StoreBusyError):
+ * What a studio write is told when another one held the store's lock past its wait (lib/store.ts withStore, StoreLockedError):
  * another change to the same store was being saved, this one was not, and trying again in a moment saves it. Issue
  * #5954: answered as a fault (500, "server_error") before, which a creator read as something broken.
  *

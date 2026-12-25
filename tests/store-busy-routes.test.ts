@@ -167,7 +167,11 @@ function routes(dir: string): string[] {
 
 part("Studio routes and a busy store");
 const writing = routes("app").filter((path) => readFileSync(path, "utf8").includes("guardStoreWrite("));
-const moved = writing.filter((path) => readFileSync(path, "utf8").includes("storeWriteFailed("));
+// In the handler that writes, never only in another one of the same file (the bundle route's GET once hid its POST).
+const moved = writing.filter((path) => {
+  const text = readFileSync(path, "utf8");
+  return text.slice(text.lastIndexOf("guardStoreWrite(")).split(/\nexport (?:async )?function /)[0].includes("storeWriteFailed(");
+});
 is("every route that writes through guardStoreWrite is moved, or on the list", writing.filter((path) => !moved.includes(path) && !NOT_YET.has(path)), []);
 is("no route on the list is moved already (take its line out)", [...NOT_YET].filter((path) => moved.includes(path)), []);
 is("no route on the list is gone or no longer writes through guardStoreWrite", [...NOT_YET].filter((path) => !writing.includes(path)), []);

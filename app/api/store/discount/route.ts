@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { setHasDiscounts, storeForEmail } from "@/lib/store";
+import { StoreBusyError, setHasDiscounts, storeForEmail } from "@/lib/store";
 import { canSell } from "@/lib/store-checkout";
 import { createCode, listCodes, stopCode } from "@/lib/discount";
 import { readCodeAsked } from "@/lib/discount-input";
@@ -9,6 +9,21 @@ import { SCHEDULE_UNITS, readWindow } from "@/lib/discount-schedule-rules";
 import { cancelSchedule, dropSchedule, readSchedules, scheduleCode } from "@/lib/discount-schedule";
 
 const ACTIONS = new Set(["list", "add", "stop", "schedule", "unschedule"]);
+
+/**
+ * Notes on the store whether it has a live code, for the checkout's box. False when the store was busy: by then Stripe
+ * has made or stopped the code, so that is never answered as a change that was not made (#5954).
+ */
+async function noteDiscounts(ref: string, live: boolean): Promise<boolean> {
+  try {
+    await setHasDiscounts(ref, live);
+    return true;
+  } catch (error) {
+    if (!(error instanceof StoreBusyError)) throw error;
+    console.error("noting whether a store has discount codes failed", error);
+    return false;
+  }
+}
 
 /**
  * The creator's discount codes, which live on their own Stripe account.
@@ -61,7 +76,8 @@ export async function POST(request: NextRequest) {
           { status: made.reason === "taken" ? 409 : 502 },
         );
       }
-      await setHasDiscounts(ref, true);
+      // Stripe has the code now: a store too busy to note it is not a code that was not made (the list below notes it).
+      await noteDiscounts(ref, true);
     } else if (action === "schedule") {
       // A code with a start and an end set ahead (511 [CK3], lib/discount-schedule.ts).
       const read = readCodeAsked(body, store.currency);
@@ -139,7 +155,8 @@ export async function POST(request: NextRequest) {
     // from a list read to its end. A page with more behind it leaves the bit
     // as it was (rule 24), and the studio says it shows the newest codes.
     const live = list.codes.some((entry) => entry.active);
-    if (live || list.complete) await setHasDiscounts(ref, live);
+    // Not noted: said as done with the list unconfirmed, as above, and the next list notes it.
+    if ((live || list.complete) && !(await noteDiscounts(ref, live)) && action !== "list") return Response.json({ ok: true, done: action, listed: false });
 
     return Response.json({ ok: true, codes: list.codes, complete: list.complete, schedules: kept.schedules, ...(cancelState ? { canceled: cancelState } : {}) });
   } catch (error) {

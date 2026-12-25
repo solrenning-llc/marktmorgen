@@ -1999,6 +1999,12 @@ export class StoreBusyError extends Error {
 }
 
 /**
+ * The first of the two: the store's lock was never had, so this write did nothing at all. Any other StoreBusyError comes
+ * after the write began, or from an answer that was lost, and cannot say so (#5954).
+ */
+export class StoreLockedError extends StoreBusyError {}
+
+/**
  * Thrown instead of writing a store record whose product index would lose
  * products nobody asked to remove — an empty index over a full one, above
  * all. A store record is the only list of what a store sells; nothing may
@@ -2197,7 +2203,7 @@ async function withStore<T>(email: string, work: (store: Store, save: Save, held
   try {
     held = await takeLock(lockKeyOf(owner), LOCK_SECONDS, storeLockWaitMs(LOCK_WAIT_MS));
   } catch (error) {
-    if (error instanceof LockBusyError) throw new StoreBusyError();
+    if (error instanceof LockBusyError) throw new StoreLockedError();
     throw error;
   }
   try {
@@ -2594,7 +2600,7 @@ export async function closeStoreRecord(
   try {
     held = await takeLock(lockKeyOf(owner), LOCK_SECONDS, LOCK_WAIT_MS);
   } catch (error) {
-    if (error instanceof LockBusyError) throw new StoreBusyError();
+    if (error instanceof LockBusyError) throw new StoreLockedError();
     throw error;
   }
   try {

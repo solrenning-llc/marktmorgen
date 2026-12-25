@@ -13,7 +13,7 @@ import { readListings } from "@/lib/catalog";
 import { bundleChoices, choicePage, choiceQuery } from "@/lib/bundle-choices";
 import { MAX_BUNDLE_ITEMS, bundleOwnerProblem, itemsProblem, parsePick, pickProblem } from "@/lib/bundle-rules";
 import { jsonAccess } from "@/lib/studio-route";
-import { guardStoreWrite, storeWriteFailed, text } from "@/lib/store-request";
+import { guardStoreWrite, partWay, storeWriteFailed, text } from "@/lib/store-request";
 import { withinLimit, unknownLimit } from "@/lib/request-guard";
 
 /**
@@ -38,8 +38,8 @@ export async function GET(request: NextRequest) {
     const listed = await bundleChoices(access.store, { owner: params.get("for") ?? "", query: choiceQuery(params.get("q")), page: choicePage(params.get("page")) });
     return Response.json({ ok: true, ...listed }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
-    // A store busy past the wait is "busy", to try again, never a fault (issue #5954).
-    return storeWriteFailed(error, "listing products for a bundle");
+    console.error("listing products for a bundle failed", error);
+    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
   }
 }
 
@@ -105,7 +105,12 @@ export async function POST(request: NextRequest) {
         await removeProduct(ref, added.product.id).catch(() => {});
         return refuse("free");
       }
-      const done = await setProductBundle(ref, added.product.id, items, pick);
+      const done = await setProductBundle(ref, added.product.id, items, pick).catch(async (error: unknown) => {
+        // Taken off again, so no ordinary product stays on the store under the bundle's name: with that done, "busy"
+        // is true (nothing was saved). When it cannot be done, it is not said.
+        await partWay(removeProduct(ref, added.product.id));
+        throw error;
+      });
       if (!done.ok) {
         // Something changed in the moment between: nothing half-made is left.
         await removeProduct(ref, added.product.id).catch(() => {});
@@ -116,7 +121,7 @@ export async function POST(request: NextRequest) {
     return refuse("invalid");
   } catch (error) {
     if (error instanceof StoreFullError) return refuse("store_full", 409);
-    console.error("saving a bundle failed", error);
-    return refuse("server_error", 500);
+    // A store busy past the wait is "busy", to try again, never a fault (issue #5954).
+    return storeWriteFailed(error, "saving a bundle");
   }
 }

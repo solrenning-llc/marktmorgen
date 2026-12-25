@@ -7,6 +7,9 @@ import { useEffect } from "react";
  * back, or the refresh after a change on the page) does not ask for it, and pay for it, again (#4304). What was drawn
  * stays on the page.
  *
+ * After every drawing, not only the first: the same page asked for again (a count that failed, pressed once more) keeps
+ * this in place and puts the word back.
+ *
  * With a state of null, so Next's router takes the new address as its own; asked again right after the first round
  * when the router is not listening yet, as components/store-pixels.tsx does.
  */
@@ -21,10 +24,9 @@ export function OnceInAddress({ name }: { name: string }) {
       return;
     }
     window.history.replaceState(window.history.state, "", url.href);
-    const later = setTimeout(() => {
+    setTimeout(() => {
       if (listens() && window.location.href === url.href) window.history.replaceState(null, "", url.href);
     }, 0);
-    return () => clearTimeout(later);
-  }, [name]);
+  });
   return null;
 }

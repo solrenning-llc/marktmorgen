@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { NextRequest } from "next/server";
 import { renderToReadableStream } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
-import { createElement } from "react";
+import { createElement, useState } from "react";
 import StudioCoursePage from "@/app/studio/course/[product]/page";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { type Course, saveCourse } from "@/lib/course";
@@ -147,15 +147,36 @@ async function main(): Promise<void> {
     const history: Record<string, unknown> = listening ? { state: "next", replaceState } : Object.assign(Object.create({ replaceState }) as object, { state: "next" });
     const before = globalThis.window;
     Object.assign(globalThis, { window: { location: address, history } });
-    mount(OnceInAddress as never, { name: "progress" } as never);
+    // The page draws it again in its place, as Next does when the same page is asked for with other words.
+    let redraw: (n: number) => void = () => {};
+    const Page = () => {
+      redraw = useState(0)[1];
+      return OnceInAddress({ name: "progress" });
+    };
+    const drawn = mount(Page as never, {} as never);
     if (!listening) history.replaceState = replaceState;
     await new Promise((resolve) => setTimeout(resolve, 5));
+    const first = wrote.splice(0);
+    // Pressed again on the same page, as after a count that failed.
+    address.href = "https://marktmorgen.com/studio/course/x?store=1&progress=count&students=1#students-title";
+    redraw(1);
+    await (await drawn).settle();
     Object.assign(globalThis, { window: before });
     const clean = "https://marktmorgen.com/studio/course/x?store=1&students=1#students-title";
-    is(`taken out, and told to the router ${listening ? "at once" : "when it listens"}`, wrote, listening ? [[null, clean]] : [["next", clean], [null, clean]]);
+    is(`taken out, and told to the router ${listening ? "at once" : "when it listens"}`, first, listening ? [[null, clean]] : [["next", clean], [null, clean]]);
+    is("asked for again on the same page: taken out again", wrote, [[null, clean]]);
   }
   const page = readFileSync(join(process.cwd(), "app/studio/course/[product]/page.tsx"), "utf8");
   is("on the page whenever the counts were asked for", page.includes('{asked.counted ? <OnceInAddress name="progress" /> : null}'), true);
+
+  part("A record that does not read, in a list put by date");
+  for (const [count, torn, listed] of [[3, 1, 2], [3, 3, 0], [60, 40, 20]]) {
+    seat(count);
+    for (let i = 1; i <= torn; i += 1) redis.run(["HSET", `nl:course:${course.id}:students`, emailKey(name(i)), "{"]);
+    const some = await draw();
+    const said = torn === 1 ? "One student could not be shown here: their record" : `${torn} students could not be shown here: their records`;
+    is(`${torn} of ${count}: said, all counted as here, never nobody, and who finished is neither counted nor offered`, [some.listed.length, some.figures, some.text.includes(said), some.text.includes("So who finished is not counted."), some.text.includes("No students yet"), some.count], [listed, [["opened it", count]], true, true, false, null]);
+  }
 
   part("More than can be put by date in one draw");
   seat(STUDENTS_BY_DATE + 100);
@@ -171,10 +192,10 @@ async function main(): Promise<void> {
   const kept = rows[1];
   rows[1] = "{";
   const torn = await draw();
-  is("a record that does not read is said, and the others and the next part are there", [torn.listed.length, torn.text.includes("One student on this page could not be shown: their record could not be read."), Boolean(torn.more)], [24, true, true]);
+  is("a record that does not read is said, and the others and the next part are there", [torn.listed.length, torn.text.includes("One student could not be shown here: their record could not be read."), Boolean(torn.more)], [24, true, true]);
   for (let i = 1; i < 50; i += 2) rows[i] = "{";
   const allTorn = await draw();
-  is("nor does a whole part of them hide the next", [allTorn.listed.length, allTorn.text.includes("25 students on this page could not be shown"), allTorn.text.includes("No students to show on this page."), Boolean(allTorn.more)], [0, true, true, true]);
+  is("nor does a whole part of them hide the next", [allTorn.listed.length, allTorn.text.includes("25 students could not be shown here"), allTorn.text.includes("No students to show on this page."), Boolean(allTorn.more)], [0, true, true, true]);
   rows[1] = kept;
   swap = null;
   is("a part of far more rows than asked for is said as not read", (await draw()).text.includes("The students could not be read just now."), true);

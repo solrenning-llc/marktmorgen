@@ -40,7 +40,7 @@ export const progressHref = (store: Pick<Store, "sid">, productId: string, query
 export type StudentsShown = {
   students: Student[];
   total: number;
-  /** Students of this part whose record could not be read: said, and the others and the next part still shown. */
+  /** Students whose record could not be read, of this part past STUDENTS_BY_DATE: said, and the others still shown. */
   unread: number;
   /** The first one's place in the list by date, from 1; null when the students are in no order. */
   from: number | null;
@@ -49,7 +49,7 @@ export type StudentsShown = {
   after: string | undefined;
   /** How many finished a lesson and the whole course; null when not counted. */
   progress: { started: number; finished: number } | null;
-  /** Studio requests that counting them takes; null when it is done, or there are too many to count here. */
+  /** Studio requests that counting them takes; null when it is done, or cannot be done here (too many, or one unread). */
   progressUnits: number | null;
 };
 
@@ -84,16 +84,18 @@ export async function studentsShown(course: Course, asked: StudentsAsked, pay: (
   const read = await (all ? studentsOf(course, STUDENTS_BY_DATE) : studentsOf(course, STUDENTS_SHOWN, start));
   if (!read) return null;
   const lessons = lessonCount(course);
+  // Those whose record could not be read: said, and then nobody is counted, never a part shown as the whole.
+  const unread = Math.max(0, count - read.total);
   // Counted only over everyone: a list that grew past what was read meanwhile is never counted short.
-  const whole = all && read.students.length === read.total;
+  const whole = all && unread === 0 && read.students.length === read.total;
   return {
     students: all ? read.students.slice(start, start + STUDENTS_SHOWN) : read.students,
-    total: read.total,
-    unread: 0,
+    total: read.total + unread,
+    unread,
     from: start + 1,
     before: asked.page === 0 ? undefined : asked.page === 1 ? null : String(asked.page - 1),
     after: start + STUDENTS_SHOWN < read.total ? String(asked.page + 1) : undefined,
     progress: whole ? { started: read.students.filter((s) => s.done > 0).length, finished: read.students.filter((s) => lessons > 0 && s.done >= lessons).length } : null,
-    progressUnits: whole ? null : units,
+    progressUnits: whole || unread ? null : units,
   };
 }

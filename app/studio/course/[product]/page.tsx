@@ -558,7 +558,8 @@ export default async function StudioCoursePage({
           )}
           {studentsRead?.unread ? (
             <p role="status" className="notice mt-3">
-              {studentsRead.unread === 1 ? "One student on this page could not be shown: their record could not be read." : `${studentsRead.unread} students on this page could not be shown: their records could not be read.`}
+              {studentsRead.unread === 1 ? "One student could not be shown here: their record could not be read." : `${studentsRead.unread} students could not be shown here: their records could not be read.`}
+              {studentsRead.from === null ? null : " So who finished is not counted."}
             </p>
           ) : null}
           {studentsRead && (studentsRead.before !== undefined || studentsRead.after !== undefined) ? (

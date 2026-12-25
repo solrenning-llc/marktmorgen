@@ -56,6 +56,8 @@ export type PaymentRequest = {
   /** The buyer's name, as the creator typed it; "" for none. */
   name: string;
   lines: RequestLine[];
+  /** Its stored lines did not all read, or do not make its total (#4777): it takes no payment and sends no reminder. */
+  broken?: true;
   /** A note under the lines; "" for none. */
   note: string;
   currency: Currency;
@@ -278,8 +280,8 @@ export function readDraft(body: Record<string, unknown>, currency: Currency, now
  * is open, before it expires, within MAX_SENDS and at least
  * MIN_HOURS_BETWEEN_SENDS after the last email about it.
  */
-export function nextReminderAt(request: Pick<PaymentRequest, "state" | "expiresAt" | "autoReminders" | "sent">, now = Date.now()): number | null {
-  if (statusOf(request, now) !== "open" || request.sent.length === 0 || request.sent.length >= MAX_SENDS) return null;
+export function nextReminderAt(request: Pick<PaymentRequest, "state" | "expiresAt" | "autoReminders" | "sent" | "broken">, now = Date.now()): number | null {
+  if (request.broken || statusOf(request, now) !== "open" || request.sent.length === 0 || request.sent.length >= MAX_SENDS) return null;
   // Reminders already sent, by hand or by themselves, count toward the ones asked for.
   const done = request.sent.length - 1;
   if (done >= request.autoReminders) return null;
@@ -288,9 +290,13 @@ export function nextReminderAt(request: Pick<PaymentRequest, "state" | "expiresA
   return at < request.expiresAt ? at : null;
 }
 
+/** What the creator is told of an open request whose lines no longer read (PaymentRequest.broken). */
+export const BROKEN_REQUEST = "Part of this request can't be read, so it can't be paid. Cancel it and make a new one.";
+
 /** Whether the creator may send one more email about it by hand now, and if not, why. */
-export function canSendAgain(request: Pick<PaymentRequest, "state" | "expiresAt" | "sent">, now = Date.now()): { ok: true } | { ok: false; why: string } {
+export function canSendAgain(request: Pick<PaymentRequest, "state" | "expiresAt" | "sent" | "broken">, now = Date.now()): { ok: true } | { ok: false; why: string } {
   if (statusOf(request, now) !== "open") return { ok: false, why: "Only an open request can be sent again." };
+  if (request.broken) return { ok: false, why: BROKEN_REQUEST };
   if (request.sent.length >= MAX_SENDS) return { ok: false, why: `A request is emailed at most ${MAX_SENDS} times, reminders included.` };
   const last = request.sent[request.sent.length - 1] ?? 0;
   if (now - last < MIN_HOURS_BETWEEN_SENDS * 3_600_000) return { ok: false, why: `The last email about it went less than ${MIN_HOURS_BETWEEN_SENDS} hours ago.` };
@@ -313,19 +319,20 @@ export function parseRequest(raw: unknown): PaymentRequest | null {
   const str = (x: unknown, max = 300) => (typeof x === "string" ? x.slice(0, max) : "");
   const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : 0);
   if (typeof v.id !== "string" || !ID_PATTERN.test(v.id) || typeof v.sid !== "string" || !v.sid) return null;
-  // Every stored line read whole, and their sum exactly the stored total, or the record is not a request (issue #4777):
-  // a line dropped while the total is kept left the page payable at a total its lines and its checkout did not make.
-  // Callers read a null as unknown (readRequest and the rest throw), never as a request with fewer lines.
-  // As readDraft makes them: one to MAX_LINES lines, each at least one of a positive amount, in a currency we take.
-  if (!Array.isArray(v.lines) || v.lines.length < 1 || v.lines.length > MAX_LINES || !isCurrency(v.currency)) return null;
-  const lines: RequestLine[] = [];
-  for (const l of v.lines as unknown[]) {
+  if (!isCurrency(v.currency)) return null;
+  // Every stored line read whole, and their sum exactly the stored total, or the request is `broken` (issue #4777): a
+  // line dropped while the total is kept left the page payable at a total its lines and its checkout did not make. A
+  // broken one is still a request, to be listed, withdrawn, deleted or written down as paid; it only takes no payment
+  // and sends no reminder. As readDraft makes them: one to MAX_LINES lines, each with words and at least one of a
+  // positive amount.
+  const stored = Array.isArray(v.lines) ? (v.lines as unknown[]) : [];
+  const lines = stored.slice(0, MAX_LINES).flatMap((l): RequestLine[] => {
     const row = l && typeof l === "object" ? (l as Record<string, unknown>) : null;
-    if (!row || typeof row.text !== "string" || !Number.isSafeInteger(row.quantity) || !Number.isSafeInteger(row.cents)) return null;
-    if ((row.quantity as number) < 1 || (row.cents as number) < 1) return null;
-    lines.push({ text: row.text.slice(0, MAX_LINE_TEXT), quantity: row.quantity as number, cents: row.cents as number });
-  }
-  if (!Number.isSafeInteger(v.total) || linesTotal(lines) !== v.total) return null;
+    if (!row || typeof row.text !== "string" || !row.text.trim() || !Number.isSafeInteger(row.quantity) || !Number.isSafeInteger(row.cents)) return [];
+    if ((row.quantity as number) < 1 || (row.cents as number) < 1) return [];
+    return [{ text: row.text.slice(0, MAX_LINE_TEXT), quantity: row.quantity as number, cents: row.cents as number }];
+  });
+  const broken = v.broken === true || lines.length < 1 || lines.length !== stored.length || !Number.isSafeInteger(v.total) || linesTotal(lines) !== v.total;
   const state = v.state === "paid" || v.state === "canceled" || v.state === "refunded" ? v.state : "open";
   return {
     id: v.id,
@@ -333,6 +340,7 @@ export function parseRequest(raw: unknown): PaymentRequest | null {
     email: str(v.email, 254),
     name: str(v.name, MAX_NAME),
     lines,
+    ...(broken ? { broken: true as const } : {}),
     note: str(v.note, MAX_NOTE),
     currency: str(v.currency, 3) as Currency,
     total: num(v.total),

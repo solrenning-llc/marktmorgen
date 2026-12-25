@@ -550,7 +550,7 @@ async function closeAbandoned(store: Store, folder: string, needs: { count: stri
     // Counts as the admission itself reads them (ADMIT_ORDERS): none written is none, and one that does not read closes nothing.
     const read = (value: unknown) => (value === null ? 0 : typeof value === "string" && /^\d{1,15}$/.test(value) ? Number(value) : NaN);
     if (!(read(paid) <= needs.orders) || !(read(used) <= needs.bytes)) return 0;
-    // The minute's turn is taken only by a buyer it can serve: one it cannot (more people than are left) leaves it to the next.
+    // The minute's turn is not spent on a buyer whom the orders paid or the data kept already leave no place for.
     const [turn] = repliesFor(await redisPipeline([["SET", closingKey(folder), "1", "NX", "EX", ABANDONED_EVERY_SECONDS]]), 1) ?? [];
     if (turn !== "OK") return 0;
     const before = Math.floor(now / 1000) - ABANDONED_SECONDS;
@@ -576,7 +576,7 @@ async function closeAbandoned(store: Store, folder: string, needs: { count: stri
       if (page.has_more !== true || typeof last !== "string" || !last) break;
       after = last;
     }
-    // The oldest of them first: the least likely to be somebody still typing a card number.
+    // The oldest of those found: the least likely to be somebody still typing a card number.
     ours = ours.reverse().slice(0, ABANDONED_CLOSED_MOST);
     const closed = await Promise.all(
       ours.map((id) =>

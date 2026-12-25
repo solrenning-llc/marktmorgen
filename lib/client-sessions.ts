@@ -42,7 +42,7 @@ export type ClientSessions =
       /** Sessions to come, and past ones, left out by the caps. */
       upcomingMore: number;
       pastMore: number;
-      /** The reading of the store's bookings stopped while Stripe still had older ones. */
+      /** Some bookings could not be read: the reading stopped while Stripe still had some, or a buyer's address did not read. */
       partial: boolean;
       notes: ClientNote[];
       tasks: ClientTask[];

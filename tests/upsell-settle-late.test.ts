@@ -237,7 +237,7 @@ async function main(): Promise<void> {
     ahead = 0;
     nextCharge = charge;
     sessions[session] = paidCheckout(session, front, browser.fingerprint);
-    redis.pipeline = async (list: (string | number)[][]) => broken(list) ?? answered(list);
+    redis.pipeline = async (list: (string | number)[][]) => (broken(list) as unknown[] | undefined) ?? answered(list);
     const kind = (await take(session, "kit001", "yes")).kind;
     redis.pipeline = answered;
     return [kind, (await readUpsell(session))?.state, (await listed(session)) !== null];

@@ -24,7 +24,7 @@ export { ADD_ON_MARK, isAddOn } from "@/lib/billing";
 import { standingOf } from "@/lib/plan-standing";
 import { askBillingAddress } from "@/lib/billing-address";
 import { CUSTOMER_PATTERN, SUBSCRIPTION_PATTERN, type Store, setAssistantPlan, storeForHandle, storeForId, storeRef } from "@/lib/store";
-import { ASSISTANT_NAME, ASSISTANT_PRICE_CENTS, ASSISTANT_IN_PROGRESS_WAIT_MS, ASSISTANT_START_CUTOFF_MS, ASSISTANT_START_LIST_PAGES, type AssistantPlan } from "@/lib/store-assistant-rules";
+import { ASSISTANT_NAME, ASSISTANT_PRICE_CENTS, ASSISTANT_IN_PROGRESS_WAIT_MS, ASSISTANT_START_CUTOFF_MS, ASSISTANT_START_ENDED, ASSISTANT_START_LIST_PAGES, type AssistantPlan } from "@/lib/store-assistant-rules";
 import { timeLeft, withCutoff } from "@/lib/fetch-timeout";
 import { StripeListUnreadable, type StripeRow, hasOwnField, ownField, plainObject, readStripePage } from "@/lib/stripe-list";
 
@@ -281,6 +281,18 @@ async function startWithinCutoff(store: Store, origin: string): Promise<Assistan
   const charged = mine.filter((row) => STILL_CHARGES.has(ownField(row, "status") as string));
   if (charged.length) return { waiting: charged.some((row) => PAYMENT_FAILED.has(ownField(row, "status") as string)) ? "failed" : "pending" };
   if (!subscriptions.complete) throw new StripeListUnreadable("the store's add-on subscriptions are not all known");
+  // The daily sync asks only about the add-on that runs: a payment of one that has ended may have been disputed since,
+  // and then the store is not sold the add-on again. Written down, so the next start is refused without asking.
+  const since = Date.now() / 1000 - DISPUTE_WINDOW_DAYS * 86_400;
+  const before = mine.filter((row) => ownField(row, "status") === "canceled" && !(Number(ownField(row, "ended_at") ?? since) < since));
+  if (before.length > ASSISTANT_START_ENDED) throw new StripeListUnreadable("the store's earlier add-ons are too many to read");
+  const found = before[(await Promise.all(before.map((row) => disputed(String(row.id))))).indexOf(true)];
+  if (found) {
+    const plan = assistantPlanOf(found, new Date().toISOString());
+    const saved = plan && (await setAssistantPlan(storeRef(store), plan));
+    if (!saved) throw new Error("the store's disputed add-on was not written down");
+    return { already: saved };
+  }
 
   const openPage = async (): Promise<string | null> => {
     const pages = await readCustomerList("/checkout/sessions", new URLSearchParams({ customer, status: "open", limit: "100" }), (row) => {

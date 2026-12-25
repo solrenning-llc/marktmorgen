@@ -26,7 +26,7 @@ import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
-import { applyListedAssistant, readAssistantReturn, startAssistant, syncAssistant, type AssistantStart } from "@/lib/assistant-billing";
+import { assistantRefusal, applyListedAssistant, readAssistantReturn, startAssistant, syncAssistant, type AssistantStart } from "@/lib/assistant-billing";
 import { StoreAssistantEditor } from "@/components/store-assistant-editor";
 import { NO_ASSISTANT } from "@/lib/store-assistant-rules";
 import { NO_NEXT_OFFER } from "@/lib/next-offer-rules";
@@ -432,6 +432,21 @@ async function main(): Promise<void> {
   is("the disputed add-on is ended at Stripe", subs[0].status, "canceled");
   invoicesDisputed = false;
 
+  part("A payment of an add-on that has ended was disputed: not sold again (Terms, 'If you dispute a payment')");
+  store = await freshStore();
+  subs.push(addOn(1, "incomplete_expired"), addOn(2, "canceled"));
+  invoicesDisputed = true;
+  is("nothing opens, and the store reads disputed", [await outcome(store), posts.length], ["already sub_R23Assist0002 active=false disputed=true", 0]);
+  store = (await storeForEmail(OWNER))!;
+  is("written down: the next start is refused before Stripe is asked", assistantRefusal(store), "disputed");
+  store = await freshStore();
+  subs.push(addOn(1, "canceled", { ended_at: Math.floor(Date.now() / 1000) - 541 * 86_400 } as Partial<Sub>));
+  is("one that ended before the longest time a payment can be disputed is not asked about", (await outcome(store)).startsWith("checkout "), true);
+  invoicesDisputed = false;
+  store = await freshStore();
+  subs.push(...Array.from({ length: 19 }, (_, n) => addOn(n + 1, "canceled")));
+  is("more earlier add-ons than a start reads: unknown, nothing opens", [await outcome(store), posts.length], ["refused", 0]);
+
   part("Unknown is never none: the subscription list in any other shape opens nothing");
   const unknownSubs: [string, (url: URL) => Response][] = [
     ["a server error", () => json({ error: { type: "api_error", message: "down" } }, 500)],
@@ -487,10 +502,11 @@ async function main(): Promise<void> {
   part("The start's Stripe calls are priced: every essential billing event may be an add-on start");
   const startCalls = (assistantRules as Record<string, unknown>).ASSISTANT_START_STRIPE_CALLS;
   const pages = (assistantRules as Record<string, unknown>).ASSISTANT_START_LIST_PAGES;
-  // Subscriptions, open pages, open pages read again after a 409, then the expiry of a page at another price (#5285
+  const ended = assistantRules.ASSISTANT_START_ENDED;
+  // Subscriptions, the payments of each earlier add-on, open pages, open pages read again after a 409, then the expiry of a page at another price (#5285
   // row #3334), the price read, the product read and write, the price write, the price read again when the write's
   // answer does not read (#5285 row #3107) and the checkout POST.
-  is("the most calls a start makes", [typeof pages === "number" && pages > 0, startCalls === 3 * (pages as number) + 7], [true, true]);
+  is("the most calls a start makes", [typeof pages === "number" && pages > 0, startCalls === 3 * (pages as number) + ended + 7], [true, true]);
   const line = COST_LINES.find((row) => row.id === "assistant-start-reads");
   is("a cost line cites the start and its count", Boolean(line?.sources.some((s) => s.file === "lib/assistant-billing.ts" && s.names.includes("startAssistant")) && line?.sources.some((s) => s.names.includes("ASSISTANT_START_STRIPE_CALLS"))), true);
   const wait = (assistantRules as Record<string, unknown>).ASSISTANT_IN_PROGRESS_WAIT_MS as number;

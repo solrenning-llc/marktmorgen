@@ -247,15 +247,16 @@ export async function readTeam(sid: string): Promise<Team> {
  * owner's two-step requirement is read back here and kept unless the change
  * itself says otherwise: a member joining or leaving never switches it off.
  * A record read in an unknown shape throws before anything is written.
+ * `along`: what goes with the change, sent with it, so neither is asked for without the other.
  */
-async function saveTeam(sid: string, team: Team): Promise<void> {
+async function saveTeam(sid: string, team: Team, along: (string | number)[][] = []): Promise<void> {
   let required = team.requireTwoStep;
   if (required === undefined) {
     // Unreadable, nothing is written: the rule is never switched off by a save that could not read it.
     required = parseTeam(await teamRecord(sid)).requireTwoStep === true;
   }
   const kept: Team = { members: team.members, invites: team.invites, ...(required ? { requireTwoStep: true } : {}) };
-  await redisPipeline([["SET", teamKey(sid), JSON.stringify(kept)]]);
+  await redisPipeline([["SET", teamKey(sid), JSON.stringify(kept)], ...along]);
 }
 
 /**
@@ -654,10 +655,22 @@ export async function inviteMember(
       expiresAt: now() + INVITE_SECONDS,
       hash: inviteHash(token),
     };
-    await redisPipeline([
-      ["SET", inviteKey(token), JSON.stringify({ sid: store.sid, id: invite.id, email, role }), "EX", INVITE_SECONDS],
-    ]);
-    await saveTeam(store.sid, { members: team.members, invites: [...team.invites, invite] });
+    const key = inviteKey(token);
+    try {
+      await saveTeam(store.sid, { members: team.members, invites: [...team.invites, invite] }, [
+        ["SET", key, JSON.stringify({ sid: store.sid, id: invite.id, email, role }), "EX", INVITE_SECONDS],
+      ]);
+    } catch (error) {
+      // Whether it was written is not known: the person's address is not left behind on the chance that it was.
+      await redisPipeline([["DEL", key]]).catch(() => {});
+      throw error;
+    }
+    // Deleted meanwhile: what was just written would name the person with no store left to delete it. A store that does
+    // not read is not gone.
+    if ((await storeForIdExact(store.sid).catch(() => store)) === null) {
+      await redisPipeline([["DEL", key], ["DEL", teamKey(store.sid)]]);
+      throw new Error("the store was deleted while somebody was being invited to it");
+    }
     return { ok: true, invite, token };
   });
   if (!made.ok) return made;
@@ -695,13 +708,9 @@ export async function revokeInvite(store: Store, id: string): Promise<boolean> {
     const team = await readTeam(store.sid);
     const invite = team.invites.find((i) => i.id === id);
     if (!invite) return false;
-    // The invitation stops working here, because joining checks that it is still on the team's list.
-    await saveTeam(store.sid, { members: team.members, invites: team.invites.filter((i) => i.id !== id) });
-    // What its link's key holds of the person, their address, goes now, not when the key runs out (#6047). One not
-    // confirmed deleted opens nothing and runs out by itself: the invitation is taken back either way.
-    if (invite.hash) {
-      await redisPipeline([["DEL", inviteKeyOf(invite.hash)]]).catch((error) => console.error("deleting the link of an invitation taken back failed; it runs out by itself", error));
-    }
+    // The invitation stops working here, because joining checks that it is still on the team's list. What its link's key
+    // holds of the person, their address, goes with it, not when the key runs out (#6047).
+    await saveTeam(store.sid, { members: team.members, invites: team.invites.filter((i) => i.id !== id) }, invite.hash ? [["DEL", inviteKeyOf(invite.hash)]] : []);
     return true;
   });
 }

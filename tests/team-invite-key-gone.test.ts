@@ -3,7 +3,7 @@
  * holds the invited person's address, and stayed until it ran out, up to seven days after the store was deleted.
  * Real team functions on MemoryRedis; the invitation email is kept by a stand-in for the provider.
  */
-import { claimHandle, ensureStatsId, ensureStoreId, setSubscription, storeForEmail } from "@/lib/store";
+import { claimHandle, ensureStatsId, ensureStoreId, setSubscription, storeForEmail, storeIdCommand } from "@/lib/store";
 import { dropTeam, inviteMember, peekInvite, putMember, readTeam, revokeInvite, spendInvite } from "@/lib/team";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
@@ -68,22 +68,45 @@ async function main() {
   is("the other one still works", (await spendInvite(tokenTo(BEN))).ok, true);
   is("an accepted one leaves no key either", links(), []);
 
-  part("The key's deletion does not land");
+  const real = redis.pipeline.bind(redis);
+  const writesTeam = (commands: (string | number)[][]) => commands.some((command) => command[0] === "SET" && /^nl:team:[0-9a-f]{32}$/.test(String(command[1])));
+
+  part("Taking one back does not land: said as failed, and it can be pressed again");
   await fresh();
   const late = await invite(ANN);
-  const real = redis.pipeline.bind(redis);
-  const errors = console.error;
-  const logged: string[] = [];
-  console.error = (...said: unknown[]) => void logged.push(String(said[0]));
   redis.pipeline = (async (commands: (string | number)[][]) => {
-    if (commands[0]?.[0] === "DEL" && String(commands[0][1]).startsWith("nl:team:invite:")) throw new Error("no answer");
+    if (writesTeam(commands)) throw new Error("no answer");
     return real(commands);
   }) as typeof redis.pipeline;
-  is("the invitation is taken back all the same", await revokeInvite(await shop(), late.id), true);
+  is("it fails", await revokeInvite(await shop(), late.id).then(() => "taken back", () => "failed"), "failed");
   redis.pipeline = real;
-  console.error = errors;
-  is("said in the log", logged.length, 1);
-  is("its link opens nothing", [await peekInvite(tokenTo(ANN)), (await readTeam((await shop()).sid)).invites], [null, []]);
+  is("pressed again: taken back, with its key", [await revokeInvite(await shop(), late.id), links()], [true, []]);
+
+  part("Inviting somebody whose record's answer is lost");
+  await fresh();
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    const replies = await real(commands);
+    if (writesTeam(commands)) throw new Error("answer lost");
+    return replies;
+  }) as typeof redis.pipeline;
+  is("it fails", await invite(ANN).then(() => "invited", () => "failed"), "failed");
+  redis.pipeline = real;
+  is("and no key names them", links(), []);
+
+  part("The store is deleted while somebody is being invited");
+  await fresh();
+  const last = await shop();
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (writesTeam(commands)) {
+      redis.pipeline = real;
+      await dropTeam(last);
+      await real([["DEL", storeIdCommand(last.sid)[1]]]);
+    }
+    return real(commands);
+  }) as typeof redis.pipeline;
+  const emailed = mails.length;
+  is("it fails", await inviteMember(last, ANN, "editor", "https://marktmorgen.com").then(() => "answered", () => "failed"), "failed");
+  is("nothing of the person is kept, and nobody is emailed", [links(), redis.run(["GET", `nl:team:${last.sid}`]), mails.length], [[], null, emailed]);
 
   part("An invitation whose email is refused");
   await fresh();

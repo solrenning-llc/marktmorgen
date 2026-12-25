@@ -72,3 +72,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # The other scripts that take and give back a store's room, in the job that runs this file (lib/low-stock.ts).
+    from test_low_stock_redis import main as low_stock_checks
+    low_stock_checks()

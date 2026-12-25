@@ -429,7 +429,8 @@ async function tellGoneOnce(store: Store, paid: Paid, who: "buyer" | "creator", 
   const claim = await claimMark(key, RECEIPT_MARK_SECONDS, value);
   if (claim === "unknown") throw new UnknownReplyError("the notice of a PayPal payment for a removed product");
   if (claim === "taken" || (await tellProductGone(store, paid, who, facts))) return true;
-  if (!(await releaseMark(key, value))) console.error("a refused notice of a PayPal payment for a removed product may not be tried again", who, paid.order);
+  // Let go of at a second try when the first is not confirmed: a claim left behind reads as a side already told.
+  if (!(await releaseMark(key, value)) && !(await releaseMark(key, value))) console.error("a refused notice of a PayPal payment for a removed product may not be tried again", who, paid.order);
   return false;
 }
 

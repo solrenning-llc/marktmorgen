@@ -230,6 +230,8 @@ async function main(): Promise<void> {
   await sweep();
   await removeProduct(OWNER, twice.id);
   is("nor the page of a second payment handed over before the product went", (await page(given.order)).includes(words.goneHeading), false);
+  ahead += 8 * 86_400_000;
+  is("nor eight days later, when nothing kept says it was handed over", (await page(given.order)).includes(words.goneHeading), false);
 
   part("Handed over with its receipt owed, then the buyer had themselves deleted and the product went");
   const had = await confirmed({ keeps: true });
@@ -237,8 +239,16 @@ async function main(): Promise<void> {
   await sweep();
   await redis.pipeline([["HDEL", importedKey(statsId, had.buyer), had.id]]);
   await removeProduct(OWNER, had.id);
+  const goneTo = async (order: string) => { const html = await page(order); return [html.includes(words.goneHeading), html.includes(did)]; };
+  is("the page never says they did not get it", await goneTo(had.order), [true, false]);
   refuses.clear();
   is("the creator is never told the buyer did not get it", [await sweep(5), await owed(had.order)], [[], ""]);
+
+  const lateReader = await confirmed();
+  await sweep();
+  is("(control) one who did not get it is told so", await goneTo(lateReader.order), [true, true]);
+  ahead += 8 * 86_400_000;
+  is("eight days later it is not known, and not said", await goneTo(lateReader.order), [true, false]);
 
   part("The database fails around one side's notice");
   /** Fails every command that names `key`, with it done or not, `times` times. */
@@ -262,6 +272,21 @@ async function main(): Promise<void> {
   is("the claim and its reading back both fail: that side is not written to on a guess", await sweep(), [OWNER]);
   redis.pipeline = real;
   is("it is told at the next sweep", [await sweep(), await owed(dark.order)], [[dark.buyer], ""]);
+  // Refused, and the claim cannot be let go of at the first try: the second one does, so the notice is not lost.
+  const stuck = await confirmed();
+  refuses.add(stuck.buyer);
+  let fails = 1;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (fails && commands.some((c) => c[0] === "EVAL" && c.some((part) => String(part).endsWith(":gone:buyer")))) {
+      fails -= 1;
+      throw new Error("synthetic: timed out");
+    }
+    return real(commands);
+  }) as typeof redis.pipeline;
+  await sweep();
+  redis.pipeline = real;
+  refuses.clear();
+  is("a refused side whose claim is let go of at the second try is told later", [fails, await sweep(5), await owed(stuck.order)], [0, [stuck.buyer], ""]);
   const unanswered = await confirmed();
   answers = () => new Response("{}", { status: 500 });
   is("(an answer from the sender that is not known)", await sweep(), [unanswered.buyer, OWNER]);

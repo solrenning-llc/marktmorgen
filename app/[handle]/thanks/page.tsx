@@ -53,7 +53,7 @@ import { rememberBuyers } from "@/lib/buyer-library";
 import { canRecover, ordersLinkFor } from "@/lib/buyer-orders";
 import { PENDING_GIVE_UP_SECONDS, canceledFor, readPaid, stillPending } from "@/lib/paypal-sales";
 import { paypalCancelWords } from "@/lib/buyer-words/paypal-cancel";
-import { handOverBegun } from "@/lib/paypal-delivery";
+import { handOverBegun, RECEIPT_MARK_SECONDS } from "@/lib/paypal-delivery";
 import { paypalHandedOver } from "@/lib/paypal-handed";
 import { saleClock } from "@/lib/store-sale";
 import { readListing, readListingExactly } from "@/lib/catalog";
@@ -1502,10 +1502,11 @@ async function PayPalThanks({ store, order }: { store: Store; order: string }) {
   // Nothing will be handed over for a product the store took down (lib/paypal-delivery.ts, toldGone): said so, never
   // "being handed over". One that cannot be read is not said to be gone. The same for a second payment of a product the
   // buyer already had, unless its own hand-over ran.
-  const gone =
-    ours !== null && (handing || handed === "owned") &&
-    (await readListingExactly(store, ours.product).catch(() => "unknown" as const)) === null &&
-    (handing || !(await handOverBegun(order).catch(() => true)));
+  const removed = ours !== null && (handing || handed === "owned") && (await readListingExactly(store, ours.product).catch(() => "unknown" as const)) === null;
+  // Its hand-over's mark is kept RECEIPT_MARK_SECONDS: past that, one not there says nothing, and nobody is told they
+  // did not get it. Nor is a buyer who got it and was deleted from the store since.
+  const neverHanded = removed && saleClock() < ours.at + RECEIPT_MARK_SECONDS && !(await handOverBegun(order).catch(() => true));
+  const gone = removed && (handing || neverHanded);
   // Refunded in full by PayPal and taken back by the refund watch: said so, with no link, no purchase event and no
   // hand-over or receipt promised (the Claude 4 team's second money review of #2911).
   // Taken back by another way than a refund (reversed, failed or declined): the same, in words true of it, never
@@ -1550,7 +1551,7 @@ async function PayPalThanks({ store, order }: { store: Store; order: string }) {
             <>
               <p className="st-price text-sm">{t.paidWithPayPal}</p>
               <h1 className="font-display mt-5 text-3xl font-semibold leading-tight sm:text-4xl">{paypalCancelWords(store.language).goneHeading}</h1>
-              {handing ? <p className="st-muted mt-4">{paypalCancelWords(store.language).gone(store.name, money(ours.cents, ours.currency))}</p> : null}
+              {handing && neverHanded ? <p className="st-muted mt-4">{paypalCancelWords(store.language).gone(store.name, money(ours.cents, ours.currency))}</p> : null}
               <p className="st-muted mt-3">{paypalCancelWords(store.language).goneRefund(store.name)}</p>
             </>
           ) : ours && handing ? (

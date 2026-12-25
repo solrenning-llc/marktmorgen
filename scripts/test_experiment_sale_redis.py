@@ -68,3 +68,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # The customer voice's reading lock (lib/customer-voice.ts), run by CI from here.
+    from test_voice_lock_redis import main as voice_lock
+    voice_lock()

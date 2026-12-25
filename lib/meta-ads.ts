@@ -161,8 +161,9 @@ function appSecret(): string {
 /**
  * Studio requests choosing another Meta ad account is counted as, all taken with the first before anything is read
  * (guardStoreWrite's `units`; issue #5894): the choice, the read of the new account it starts at once, and the view and
- * the spend lines answered after it, 27 commands sent and 11 run inside their scripts, with the take and lockedUntil a
- * studio request carries, 45 in all and about 17 kB, held in tests/studio-route-units.test.ts. It takes no store lock
+ * the spend lines answered after it: 41 commands, sent and run inside their scripts, with the take and lockedUntil a
+ * studio request carries, and about 17 kB (50 pressed by someone on the team, with their line in the activity log,
+ * which is priced apart), held in tests/studio-route-units.test.ts. It takes no store lock
  * (the choice is a script, and the read's own mark answers "busy" at once, with no wait), so no lock's wait is left
  * out; the test counts the store's lock taken 0 times. One studio request prices 27 commands and 50 kB
  * (tests/plan-cost-registry.ts UNIT_COST.studio); two price 54 and 100 kB.

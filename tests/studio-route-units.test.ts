@@ -15,6 +15,9 @@
  * written below (INSIDE), and a script this test does not price fails it. The file store and Meta are played in memory;
  * every store, address and account is synthetic.
  *
+ * Both are measured again pressed by someone on the team, whose press writes a line in the store's activity log, with
+ * the store named by the page and found by the address alone, against what the registry prices for that too.
+ *
  * The file's routes are measured again with the store's lock held by another write for the longest a studio write
  * waits: each taking of the lock sends every try the wait holds (measured, 7), the lock found free only at the last.
  * The Meta route takes no store lock, and the test holds it to that.
@@ -22,14 +25,15 @@
 import { createHash, createHmac } from "node:crypto";
 import { NextRequest } from "next/server";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
-import { addProduct, claimHandle, ensureStatsId, setProductHidden, setProductStamp, storeFolder, storeForEmail } from "@/lib/store";
+import { addProduct, claimHandle, ensureStatsId, ensureStoreId, setProductHidden, setProductStamp, storeFolder, storeForEmail } from "@/lib/store";
 import { closeVaultUpload, openVaultUpload, signPieces } from "@/lib/vault";
 import { copyFolder, DROP_QUEUE } from "@/lib/pdf-stamp";
+import { TEAM_LOG_FENCE_COMMANDS, putMember } from "@/lib/team";
 import { FILE_ATTACH_UNITS } from "@/lib/product-file";
 import { META_ACCOUNT_UNITS, finishMeta } from "@/lib/meta-ads";
 import { POST as attach } from "@/app/api/store/file/attach/route";
 import { POST as metaAds } from "@/app/api/store/meta-ads/route";
-import { LOCKED_UNTIL_STAR_COMMANDS, TAKE_COMMANDS, UNIT_COST, request } from "./plan-cost-registry";
+import { LOCKED_UNTIL_STAR_COMMANDS, TAKE_COMMANDS, TEAM_LOG_LINES_PER_STUDIO_REQUEST, UNIT_COST, request } from "./plan-cost-registry";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -51,6 +55,10 @@ console.error = () => {};
 /** The commands and bytes one studio request prices, tied to the registry. */
 const STUDIO_COMMANDS = 20 + TAKE_COMMANDS + LOCKED_UNTIL_STAR_COMMANDS;
 const STUDIO_BYTES = 50_000;
+/** The same with what is priced on every studio request beside it for the team's activity log (teamLogFenceUsd): what one pressed by someone on the team, whose line is written, may bill. */
+const MATE_COMMANDS = STUDIO_COMMANDS + TEAM_LOG_LINES_PER_STUDIO_REQUEST * TEAM_LOG_FENCE_COMMANDS;
+/** The commands of a take itself (lib/allowance.ts), counted at TAKE_COMMANDS whichever way it went. */
+const TAKE_KEY = /^nl:(allow:studio|free:in):/;
 
 /** Calls a script runs inside at its worst, for the scripts these routes send whose mirror does not count them. */
 const INSIDE: Record<string, (command: (string | number)[]) => number> = {
@@ -63,6 +71,7 @@ const INSIDE: Record<string, (command: (string | number)[]) => number> = {
   "-- marktmorgen:meta-if-connected:v1": (command) => 2 + Number(command[2]) - 2,
   // Counted by the stand-in itself (scriptCalls).
   "-- marktmorgen:meta-choose:v1": () => 0,
+  "-- marktmorgen:team-log-live:v1": () => 0,
 };
 
 // The file store (R2) and Meta, in memory.
@@ -149,6 +158,7 @@ const STORE_LOCK = /^nl:store:lock:/;
 async function measure(send: () => Promise<Response>, held?: Held): Promise<{ status: number; billed: number; bytes: number; units: number; storeReads: number; tries: number[] }> {
   const real = redis.pipeline.bind(redis);
   let sent = 0, inside = 0, bytes = 0, storeReads = 0;
+  let takes = 0;
   const calls = redis.scriptCalls;
   const taken = studioTaken();
   const tries = new Map<string, number>();
@@ -166,6 +176,7 @@ async function measure(send: () => Promise<Response>, held?: Held): Promise<{ st
     sent += commands.length;
     const refused = new Set<number>();
     commands.forEach((command, at) => {
+      if (TAKE_KEY.test(String(command[1]))) takes += 1;
       if (command[0] === "GET" && String(command[1]).startsWith("nl:store:owner:")) storeReads += 1;
       if (command[0] === "SET" && STORE_LOCK.test(String(command[1])) && command.includes("NX")) {
         const token = String(command[2]);
@@ -193,7 +204,7 @@ async function measure(send: () => Promise<Response>, held?: Held): Promise<{ st
     redis.pipeline = real;
     [Date.now, globalThis.setTimeout, Math.random] = [realNow, realTimeout, realRandom];
   }
-  return { status, billed: sent + inside + (redis.scriptCalls - calls) + TAKE_COMMANDS + LOCKED_UNTIL_STAR_COMMANDS, bytes, units: studioTaken() - taken, storeReads, tries: [...tries.values()] };
+  return { status, billed: sent - takes + inside + (redis.scriptCalls - calls) + TAKE_COMMANDS + LOCKED_UNTIL_STAR_COMMANDS, bytes, units: studioTaken() - taken, storeReads, tries: [...tries.values()] };
 }
 
 /**
@@ -209,6 +220,7 @@ async function mostTries(send: () => Promise<Response>): Promise<number> {
 }
 
 const OWNER = "studio-route-units@example.com";
+const MATE = "studio-route-mate@example.com";
 
 async function upload(folder: string, ownerId: string, name: string): Promise<string> {
   const bytes = new TextEncoder().encode(`%PDF ${name}`);
@@ -228,6 +240,7 @@ async function attachWorld(hidden: boolean) {
   failDeletes = () => false;
   await claimHandle(OWNER, "studio-route-units", "Studio Route Units", "");
   await ensureStatsId(OWNER);
+  await ensureStoreId(OWNER);
   const product = await addProduct(OWNER, "Guide", "", "20", null);
   if (!product.ok) throw new Error("no product");
   const id = product.product.id;
@@ -246,7 +259,9 @@ async function attachWorld(hidden: boolean) {
     redis.run(["SADD", DROP_QUEUE, other]);
   }
   const second = await upload(folder, id, "second.pdf");
-  return { id, session, first, own, second };
+  const store = (await storeForEmail(OWNER))!;
+  if (!(await putMember(store, MATE, "admin"))) throw new Error("no team member");
+  return { id, session, mate: await openSession(MATE), sid: store.sid!, first, own, second };
 }
 
 async function main(): Promise<void> {
@@ -288,10 +303,28 @@ async function main(): Promise<void> {
     is(`${name}: nor moves more bytes (${got.bytes} of ${FILE_ATTACH_UNITS * STUDIO_BYTES})`, got.bytes <= FILE_ATTACH_UNITS * STUDIO_BYTES, true);
   }
 
+  part("And pressed by someone on the team, whose press writes a line in the activity log");
+  for (const detach of [false, true]) {
+    for (const named of [true, false]) {
+      const world = await attachWorld(detach);
+      failDeletes = (key) => fails.file(world.first)(key) || fails.copies(world.own)(key);
+      const send = () => attach(post(`/api/store/file/attach${named ? `?store=${world.sid}` : ""}`, world.mate, detach ? { id: world.id, detach: true } : { id: world.id, pathname: world.second, name: "second.pdf" }));
+      const most = await mostTries(send);
+      const lines = () => Number(redis.run(["LLEN", `nl:team:log:${world.sid}`]));
+      const before = lines();
+      const got = await measure(send, { refuse: most - 1 });
+      const name = `${detach ? "taking the stamped file off" : "replacing the stamped file"}, the store ${named ? "named by the page" : "found by the address"}, both deletions failing, after the longest wait`;
+      is(`${name}: done, one line written`, [got.status, lines() - before], [200, 1]);
+      is(`${name}: bills no more commands than are priced (${got.billed} of ${FILE_ATTACH_UNITS * MATE_COMMANDS})`, got.billed <= got.units * MATE_COMMANDS && got.units === FILE_ATTACH_UNITS, true);
+      is(`${name}: nor moves more bytes (${got.bytes} of ${FILE_ATTACH_UNITS * STUDIO_BYTES})`, got.bytes <= FILE_ATTACH_UNITS * STUDIO_BYTES, true);
+    }
+  }
+
   part("Choosing another Meta ad account stays inside the units it takes (issue #5894)");
   redis.clear();
   await claimHandle(OWNER, "studio-route-units", "Studio Route Units", "");
   await ensureStatsId(OWNER);
+  await ensureStoreId(OWNER);
   const store = (await storeForEmail(OWNER))!;
   const connected = await finishMeta({ statsId: store.statsId!, sid: store.sid, code: "good-code", redirect: "https://marktmorgen.com/api/integrations/meta/callback", by: OWNER, owner: { email: store.email, handle: store.handle }, currency: store.currency, startedAt: Date.now() });
   if (!connected.ok) throw new Error("not connected");
@@ -304,6 +337,10 @@ async function main(): Promise<void> {
   is(`it bills no more commands than they price (${got.billed} of ${META_ACCOUNT_UNITS * STUDIO_COMMANDS})`, got.billed <= META_ACCOUNT_UNITS * STUDIO_COMMANDS, true);
   is(`nor moves more bytes (${got.bytes} of ${META_ACCOUNT_UNITS * STUDIO_BYTES})`, got.bytes <= META_ACCOUNT_UNITS * STUDIO_BYTES, true);
   is("it takes no store lock, so no lock's wait is left out", got.tries.length, 0);
+  if (!(await putMember(store, MATE, "admin"))) throw new Error("no team member");
+  const mate = await openSession(MATE);
+  const byMate = await measure(() => metaAds(post("/api/store/meta-ads", mate, { action: "account", id: "act_333" })));
+  is(`pressed by someone on the team, it bills no more than is priced (${byMate.billed} of ${META_ACCOUNT_UNITS * MATE_COMMANDS})`, [byMate.status, byMate.billed <= META_ACCOUNT_UNITS * MATE_COMMANDS], [200, true]);
 
   done();
 }

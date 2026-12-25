@@ -1,0 +1,90 @@
+/**
+ * #4712 (Codex X8): when Stripe said a coupon of ours was made already, it was used, and noted as ours for good, although
+ * it was for another product, for another time, or did not say it was valid. Synthetic account; no real call.
+ */
+import { fairCoupon, memberCoupon } from "@/lib/fair-coupon";
+import { introCoupon } from "@/lib/intro-coupon";
+import { fairCouponId } from "@/lib/fair-price";
+import { introCouponId } from "@/lib/intro-price";
+import { memberCouponId } from "@/lib/member-price-rules";
+import { store as redis } from "./redis-stub";
+import { done, is, part } from "./check";
+
+process.env.STRIPE_SECRET_KEY = "sk_test_coupon_terms_only";
+let existing: Record<string, unknown> = {};
+globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  const url = new URL(String(input));
+  const path = url.pathname.replace(/^\/v1/, "");
+  const method = init?.method ?? "GET";
+  const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  if (path === "/coupons" && method === "POST") return answer({ error: { code: "resource_already_exists", message: "exists" } }, 400);
+  if (path.startsWith("/coupons/") && method === "GET") {
+    // Stripe leaves applies_to out unless it is asked for.
+    if (!existing || Array.isArray(existing)) return answer(existing);
+    const { applies_to: _left, ...plain } = existing;
+    return answer(url.searchParams.getAll("expand[]").includes("applies_to") ? existing : plain);
+  }
+  return answer({ error: { message: "no stand-in" } }, 404);
+}) as typeof fetch;
+
+async function tried(run: () => Promise<string>): Promise<{ id: string | null; mark: boolean }> {
+  redis.clear();
+  let id: string | null = null;
+  try { id = await run(); } catch { id = null; }
+  return { id, mark: redis.keys().some((key) => /^nl:(fair|member|intro):c:/.test(key)) };
+}
+const REFUSED = { id: null, mark: false };
+
+async function main(): Promise<void> {
+  const fair = { id: fairCouponId(20), percent_off: 20, amount_off: null, currency: null, duration: "once", duration_in_months: null, valid: true, applies_to: null };
+  const once = { id: introCouponId("usd", 1000, 1), percent_off: null, amount_off: 1000, currency: "usd", duration: "once", duration_in_months: null, valid: true, applies_to: null };
+  const months = { ...once, id: introCouponId("usd", 1000, 2), duration: "repeating", duration_in_months: 2 };
+  const offers: [string, Record<string, unknown>, () => Promise<string>, [string, Record<string, unknown>][]][] = [
+    ["a country's price", fair, () => fairCoupon("acct_fixture", 20), [
+      ["another percentage", { percent_off: 30 }],
+      ["the percentage as text", { percent_off: "20" }],
+      ["an amount as well", { amount_off: 500, currency: "usd" }],
+      ["for good", { duration: "forever" }],
+    ]],
+    ["a member's price", { ...fair, id: memberCouponId(20) }, () => memberCoupon("acct_fixture", 20), [["for months", { duration: "repeating", duration_in_months: 3 }]]],
+    ["a first payment's price", once, () => introCoupon("acct_fixture", "usd", 1000, 1), [
+      ["another amount", { amount_off: 900 }],
+      ["a percentage as well", { percent_off: 10 }],
+      ["another currency", { currency: "eur" }],
+      ["no currency", { currency: null }],
+      ["for good", { duration: "forever" }],
+    ]],
+    ["a first months' price", months, () => introCoupon("acct_fixture", "usd", 1000, 2), [
+      ["other months", { duration_in_months: 3 }],
+      ["the first payment only", { duration: "once", duration_in_months: null }],
+    ]],
+  ];
+  for (const [name, kept, ask, own] of offers) {
+    part(name);
+    existing = kept;
+    is("the coupon it should be is used, and noted", await tried(ask), { id: kept.id, mark: true });
+    const { valid: _valid, ...unsaid } = kept;
+    const { applies_to: _products, ...unread } = kept;
+    for (const [what, found] of [
+      ["not valid any more", { ...kept, valid: false }],
+      ["not said to be valid", unsaid],
+      ["only for another product", { ...kept, applies_to: { products: ["prod_other"] } }],
+      ["its products not read", unread],
+      ["another coupon's", { ...kept, id: "mm_other" }],
+      ...own.map(([label, change]): [string, Record<string, unknown>] => [label, { ...kept, ...change }]),
+    ] as [string, Record<string, unknown>][]) {
+      existing = found;
+      is(`${what}: not used, not noted`, await tried(ask), REFUSED);
+    }
+  }
+  part("an answer that is no coupon");
+  for (const answer of [[], null] as unknown[]) {
+    existing = answer as Record<string, unknown>;
+    is(`${JSON.stringify(answer)}: not used, not noted`, await tried(() => fairCoupon("acct_fixture", 20)), REFUSED);
+  }
+  done();
+}
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

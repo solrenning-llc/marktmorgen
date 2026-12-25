@@ -131,7 +131,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   const coupon = /^\/coupons\/([^/]+)$/.exec(path);
   if (coupon && method === "GET") {
     const found = coupons.get(decodeURIComponent(coupon[1]));
-    return found ? answer(found) : stripeError(404, "No such coupon", "resource_missing");
+    // Every coupon made here is for all products, which Stripe says (applies_to null) only when asked.
+    return found ? answer(q.getAll("expand[]").includes("applies_to") ? { applies_to: null, ...found } : found) : stripeError(404, "No such coupon", "resource_missing");
   }
   if (path === "/customers" && method === "GET") return answer(list([{ id: "cus_TestMember01", object: "customer", email: q.get("email") }]));
   if (path === "/subscriptions" && method === "GET") return answer(list(memberSubscriptions));

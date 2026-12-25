@@ -6,6 +6,7 @@ lib/flow-versions.ts run as the site sends them: Redis's own cjson refuses half 
 import os
 from pathlib import Path
 import re
+import time
 import unittest
 import uuid
 from test_form_opportunity_redis import Redis
@@ -14,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BS = chr(92)
 # What JSON.stringify leaves of a text cut in an emoji's middle: its first half, or its second one; and three texts that are whole.
 HALVES = ("warm " + BS + "ud83d", BS + "ude00 warm", BS * 3 + "uD83D")
-WHOLE = ("warm", BS * 2 + "ud83d", "caf" + BS + "u00e9")
+WHOLE = ("warm", BS * 2 + "ud83d", "caf" + BS + "u00e9", BS + "nud83d")
 PARENT, REPLY, OTHER = "parent000001", "reply0000001", "other0000001"
 
 
@@ -60,6 +61,14 @@ class HalfEmoji(unittest.TestCase):
             self.redis.command("RPUSH", self.one, hers, other)
             self.assertEqual(self.redis.command("EVAL", forget, 1, self.one, "ana@example.com"), [1, hers, 1], text)
             self.assertEqual(self.redis.command("LRANGE", self.one, 0, -1), [other], text)
+
+    def test_a_long_run_of_backslashes_takes_no_longer_than_other_words(self):
+        # Redis answers nobody while a script runs: its time must grow with the text and no more.
+        rows = ['{"id":"r%d","answers":{"mail":"bo@example.com","why":"%s"}}' % (at, BS * 20_000) for at in range(4)]
+        self.redis.command("RPUSH", self.one, *rows)
+        began = time.monotonic()
+        self.assertEqual(self.redis.command("EVAL", script("lib/form-store.ts", "FORGET_FORM_PERSON"), 1, self.one, "ana@example.com"), [])
+        self.assertLess(time.monotonic() - began, 1.5)
 
     def thread(self, text):
         # The comments, the newest, the answer counts, the names, the lesson's comments.

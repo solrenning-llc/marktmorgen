@@ -1,5 +1,6 @@
 """The two scripts that name a deleted person who bought again only while their print is the one read (issue #6018):
-KEEP_COPY (lib/calendar-sync.ts) and BENEFIT_MARK (lib/tier-benefits.ts), on disposable loopback Redis."""
+KEEP_COPY (lib/calendar-sync.ts) and BENEFIT_MARK (lib/tier-benefits.ts), the marks only while their store is live; and
+FORGET_BENEFIT_PERSON, which deletes a person's marks and answers what it deleted. On disposable loopback Redis."""
 import os
 from pathlib import Path
 import re
@@ -23,17 +24,19 @@ class BoughtAfterErasure(unittest.TestCase):
             raise RuntimeError("Dedicated disposable loopback Redis required")
         cls.COPY = script("lib/calendar-sync.ts", "KEEP_COPY")
         cls.MARK = script("lib/tier-benefits.ts", "BENEFIT_MARK")
+        cls.FORGET = script("lib/tier-benefits.ts", "FORGET_BENEFIT_PERSON")
 
     def setUp(self):
         self.redis = Redis()
         base = "marktmorgen:integration:bought-after-erasure:" + uuid.uuid4().hex
-        self.settings, self.copy, self.erased, self.marks, self.who = (f"{base}:{n}" for n in ("cfg", "out", "erased", "marks", "who"))
+        self.settings, self.copy, self.erased, self.marks, self.who, self.live, self.erasing = (f"{base}:{n}" for n in ("cfg", "out", "erased", "marks", "who", "live", "erasing"))
+        self.redis.command("SET", self.live, "ref")
         self.redis.command("SET", self.settings, "{}")
         self.redis.command("HSET", self.erased, "back", "100")
 
     def tearDown(self):
         try:
-            self.redis.command("DEL", self.settings, self.copy, self.erased, self.marks, self.who)
+            self.redis.command("DEL", self.settings, self.copy, self.erased, self.marks, self.who, self.live, self.erasing)
         finally:
             self.redis.close()
 
@@ -42,8 +45,30 @@ class BoughtAfterErasure(unittest.TestCase):
         read = [v for _, v in named]
         return self.redis.command("EVAL", self.COPY, 3, self.settings, self.copy, self.erased, "file", 60, *prints, *read)
 
-    def mark(self, print_, read):
-        return self.redis.command("EVAL", self.MARK, 3, self.marks, self.who, self.erased, print_, read, "person", "field", "given")
+    def mark(self, print_, read, stats=""):
+        return self.redis.command("EVAL", self.MARK, 5, self.marks, self.who, self.erased, self.live, self.erasing, print_, read, "person", "store", stats, "ref", "field", "given")
+
+    def test_marks_are_written_only_while_the_store_is_live(self):
+        for value in ("somebody else", None):
+            self.redis.command("DEL", self.live)
+            if value:
+                self.redis.command("SET", self.live, value)
+            self.assertEqual(self.mark("never", ""), -2)
+        self.redis.command("SET", self.live, "ref")
+        self.redis.command("HSET", self.erasing, "store", "1")
+        self.assertEqual(self.mark("never", ""), -2)
+        self.assertEqual(self.redis.command("EXISTS", self.marks, self.who), 0)
+
+    def test_a_store_from_before_ids_is_known_by_its_own_statsid(self):
+        for record, answer in (('{"statsId":"next"}', -2), ("[1]", -3), ("[]", -3), ('"mine"', -3), ("{oops", -3), ('  {"statsId":"mine"}', [1, 1])):
+            self.redis.command("SET", self.live, record)
+            self.assertEqual(self.mark("never", "", "mine"), answer, record)
+
+    def test_a_persons_marks_are_deleted_and_answered_whole(self):
+        self.mark("never", "")
+        forget = lambda: self.redis.command("EVAL", self.FORGET, 2, self.marks, self.who, "person")
+        self.assertEqual(forget(), [1, 1, ["field", "given"]])
+        self.assertEqual(forget(), [0, 0, []])
 
     def test_a_copy_is_kept_while_each_print_is_the_one_read(self):
         self.assertEqual(self.keep(("never", ""), ("back", "100")), 1)

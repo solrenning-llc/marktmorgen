@@ -40,11 +40,18 @@ async function main(): Promise<void> {
   part("LOW 3: an answer that predicts a result in words is never shown");
   const plain = explainRequest(disabled, "Funnel", steps);
   is("control: a plain answer is kept", readExplanation({ why: "Visitors cannot open it while it is off.", todo: ["Open settings."] }, plain) !== null, true);
-  for (const why of ["This can double your sales.", "Turning it on will triple your revenue.", "This is guaranteed to work.", "It can multiply your conversions.", "Fixing it guarantees more buyers."]) {
+  for (const why of ["This can double your sales.", "Turning it on will triple your revenue.", "This is guaranteed to work.", "It can multiply your conversions.", "Fixing it guarantees more buyers.",
+    "This doubles your sales.", "Fixing it is doubling your sales for most people.", "You will double your number of buyers.", "Your sales will double.", "This will boost your sales.",
+    "You will get twice as many buyers.", "Fixing this will bring more sales.", "Orders can quickly go up."]) {
     is(`never shown: ${why}`, readExplanation({ why, todo: ["Open settings."] }, plain), null);
   }
   is("nor in a step", readExplanation({ why: "Visitors cannot open it.", todo: ["Turn it on to double your sign-ups."] }, plain), null);
   is("control: 'double-check' is advice, not a prediction", readExplanation({ why: "Visitors cannot open it while it is off.", todo: ["Double-check the address, then turn it on."] }, plain) !== null, true);
+
+  is("control: neither do several orders promise anything", readExplanation({ why: "Multiple orders could not be read.", todo: ["Open settings."] }, plain) !== null, true);
+  const named = explainRequest(disabled, "Double your sales", [{ ...steps[0], title: "Money-back guarantee" }]);
+  is("a page or a funnel can be called by its own name", readExplanation({ why: "The step named Money-back guarantee is closed to visitors.", todo: ["Open the funnel named Double your sales."] }, named) !== null, true);
+  is("but its name allows no other promise", readExplanation({ why: "It is guaranteed to double your orders.", todo: ["Open it."] }, named), null);
 
   part("LOW 2: names are bounded in bytes, so emoji names fit where their ASCII twins fit");
   const many = (title: string) => Array.from({ length: MAX_EXPLAIN_STEPS + 3 }, () => ({ title, open: true, why: "", product: true, free: false })) as FunnelLaunchStep[];

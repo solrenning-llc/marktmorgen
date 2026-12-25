@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { affiliatesWords } from "@/lib/buyer-words/affiliates";
 import { givingWords } from "@/lib/buyer-words/giving";
 import { movedPurchaseWords } from "@/lib/buyer-words/moved-purchases";
+import { ordersWords } from "@/lib/buyer-words/orders";
 import { thanksWords } from "@/lib/buyer-words/thanks";
 import { LANGUAGE_CODES, type LanguageCode } from "@/lib/store-language";
 import { done, is, part } from "./check";
@@ -38,6 +39,8 @@ for (const code of LANGUAGE_CODES) {
     ["giving.groupNotices.sent", givingWords(code).groupNotices.sent.body],
     // The page a buyer lands on while the payment is still being read.
     ["thanks.checking", thanksWords(code).notices.checking.body],
+    // The page a buyer reads after asking for the link to what they bought.
+    ["orders.sentBody", ordersWords(code).sentBody(STORE)],
   ];
   for (const [name, text] of texts) {
     is(`${code} ${name}: no inbox deadline`, DEADLINE[code].test(text), false);

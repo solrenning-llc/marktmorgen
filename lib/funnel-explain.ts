@@ -105,9 +105,27 @@ const OVERTURNS = /\b(?:no (?:problem|issue|action)|nothing to (?:fix|do|change)
 
 /**
  * A result promised in words, which the rules forbid as they forbid an invented figure: never shown (Claude 1's
- * LOW 3 on #3454, first written on claude3/keep/h-3454). Digits are caught by withoutInventedNumbers.
+ * LOW 3 on #3454, first written on claude3/keep/h-3454). Digits are caught by withoutInventedNumbers. The result
+ * after its verb ("doubles your number of buyers"), before it ("your sales will double"), or as more of it ("twice as
+ * many buyers"), and a guarantee. These are the usual ways to say it, not every one.
  */
-const PREDICTS = /\b(?:double|triple|quadruple|multiply)\s+(?:your\s+|the\s+)?(?:sales|revenue|income|profits?|conversions?|sign-?ups|leads|buyers|orders|visits|visitors)\b|\bguarantee(?:s|d)?\b/i;
+const RESULT = "(?:sales|revenue|income|earnings|profits?|conversions?|sign-?ups|leads|buyers|customers|orders|visits|visitors)";
+const GROWS = "(?:(?:doubl|tripl|quadrupl|increas|improv|rais)(?:e|es|ed|ing)|multipl(?:y|ies|ied|ying)|(?:boost|grow|skyrocket)(?:s|ed|ing)?)";
+const PREDICTS = new RegExp(
+  [
+    `\\b${GROWS}\\s+(?:(?:your|the|its|their|number|amount|of|total|overall)\\s+){0,4}${RESULT}\\b`,
+    `\\b${RESULT}\\s+(?:(?:will|can|could|should|may|might|would|to|quickly|soon)\\s+){1,2}(?:${GROWS}|rise|go up|jump)\\b`,
+    `\\b(?:twice|three times|many times)\\s+(?:as (?:many|much)|the|your)\\s+${RESULT}\\b`,
+    `\\b(?:gets?|getting|brings?|bringing|makes?|making|means?|wins?|earns?|sees?|sells?|have|has)\\s+(?:(?:you|in|a lot|many|much|even)\\s+){0,2}more\\s+${RESULT}\\b`,
+    "\\bguarantee(?:s|d|ing)?\\b",
+  ].join("|"),
+  "gi",
+);
+
+/** Whether a line promises a result in words that are not the facts' own: a page named "Money-back guarantee" can be named. */
+function predicts(text: string, facts: string): boolean {
+  return [...text.matchAll(PREDICTS)].some(([words]) => !facts.includes(words.toLowerCase()));
+}
 
 /** A web address or an email address: the facts never hold one, so a line that carries one is never shown (Claude 6 on #3454). */
 const LINK = /(?:https?:\/\/|www\.)\S|[\w.+-]+@[\w-]+(?:\.[\w-]+)+/i;
@@ -123,7 +141,8 @@ export function readExplanation(json: Record<string, unknown> | null, request: {
   const why = line(json.why, MAX_EXPLAIN_WHY);
   const todo = (Array.isArray(json.todo) ? json.todo : []).map((item) => line(item, MAX_EXPLAIN_STEP)).filter(Boolean).slice(0, MAX_EXPLAIN_TODO);
   if (!why || !todo.length) return null;
-  if ([why, ...todo].some((text) => OVERTURNS.test(text) || PREDICTS.test(text))) return null;
+  const facts = request.prompt.toLowerCase();
+  if ([why, ...todo].some((text) => OVERTURNS.test(text) || predicts(text, facts))) return null;
   return { why, todo };
 }
 

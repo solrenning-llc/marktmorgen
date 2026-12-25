@@ -127,6 +127,23 @@ async function main(): Promise<void> {
   is("nothing revoked and the refund left unread", [failed === "threw" ? 0 : failed, await seenOf("re_LicenceRef0002"), await checkKey(store, app, failing)], [0, 0, "valid"]);
   is("the next healthy run revokes it", [await run(), await checkKey(store, app, failing), await seenOf("re_LicenceRef0002")], [1, "revoked", 1]);
 
+  part("The buyer's place among those waiting for a key is let go on a count of 0 or 1 only (#5179)");
+  await sale("cs_test_licref000091", "pi_LicenceRef0091");
+  for (const count of [2, -1, 0.5, "1", null]) {
+    refunds = [refund("re_LicenceRef0091", "pi_LicenceRef0091")];
+    let asked = 0;
+    redis.pipeline = (async (commands: Command[]) => {
+      if (commands.length !== 1 || commands[0][0] !== "HDEL" || commands[0][2] !== "cs_test_licref000091") return real(commands);
+      asked += 1;
+      return [count];
+    }) as typeof redis.pipeline;
+    await run();
+    redis.pipeline = real;
+    is(`${JSON.stringify(count)}: the refund is left unread`, [asked, await seenOf("re_LicenceRef0091")], [1, 0]);
+  }
+  await run();
+  is("the next healthy run marks it read", await seenOf("re_LicenceRef0091"), 1);
+
   part("1. The HGET of the sale's key answers in an unknown shape");
   const kept = await sale("cs_test_licref000003", "pi_LicenceRef0003");
   refunds = [refund("re_LicenceRef0003", "pi_LicenceRef0003")];

@@ -250,7 +250,12 @@ function soleListedPayment(list: unknown): string | undefined {
   return paid.length === 1 ? paid[0] : "";
 }
 
-/** A member's last paid invoice, as its membership line says, with the payment it was paid by. */
+/**
+ * A member's last paid invoice, as its membership line says, with the payment it was paid by. Null when it is not a
+ * paid membership invoice, or took nothing. One that took an amount, in a currency or for a period that does not read is
+ * unknown and throws (#5177): written down once and for good, the refund could never read it, and an older invoice in
+ * its place would be another period's.
+ */
 export function paidPeriodOf(invoice: Record<string, unknown>, email: string, intent = ""): PaidPeriod | null {
   // The payment it was paid by: on the invoice in older API versions, among its payments (expanded) in newer ones.
   // Only as the invoice's one payment (money review on #4428): exactly one paid among them, from a whole list of rows
@@ -261,14 +266,20 @@ export function paidPeriodOf(invoice: Record<string, unknown>, email: string, in
   // again unless `one` says it was proven so here (Codex X5).
   if (invoice.status !== "paid" || typeof invoice.id !== "string" || !INVOICE_ID.test(invoice.id)) return null;
   const line = membershipLineOf(invoice as Parameters<typeof membershipLineOf>[0]);
-  const tot = typeof invoice.amount_paid === "number" ? invoice.amount_paid : 0;
+  if (!line) return null;
+  const what = "a member's last paid invoice";
+  const tot = invoice.amount_paid;
+  if (!Number.isSafeInteger(tot)) throw new UnknownReplyError(what);
+  if (tot === 0) return null;
   const cur = typeof invoice.currency === "string" ? invoice.currency.toLowerCase() : "";
-  if (!line || !(tot > 0) || !cur) return null;
   const direct = idOf(invoice.payment_intent);
   const named = INTENT_ID.test(direct) ? direct : INTENT_ID.test(intent) ? intent : "";
   const listed = soleListedPayment(invoice.payments);
   const pi = listed === undefined ? named : listed && (!named || named === listed) ? listed : "";
-  return { inv: invoice.id, ...(pi ? { pi, one: 1 as const } : {}), amt: line.amt, tot, cur, ps: line.ps, pe: line.pe, e: email };
+  const period: PaidPeriod = { inv: invoice.id, ...(pi ? { pi, one: 1 as const } : {}), amt: line.amt, tot: tot as number, cur, ps: line.ps, pe: line.pe, e: email };
+  // Kept only when the refund will read it back.
+  if (!paidRowOf(JSON.stringify(period))) throw new UnknownReplyError(what);
+  return period;
 }
 
 /** An id as Stripe gives it: a string, or an expanded object's own id; "" when it is neither. */
@@ -328,6 +339,10 @@ async function holdOne(account: string, folder: string, sub: Row, endedAt: numbe
     query.append("expand[]", "data.payments");
     paid = ownInvoices(await onAccount("GET", account, `/invoices?${query}`), id, customer, "a paid invoice");
   }
+  // Read before any write too: a paid invoice that does not read leaves the member to be tried again whole.
+  const email = memberEmail(sub);
+  let period: PaidPeriod | null = null;
+  for (const invoice of paid) if ((period = paidPeriodOf(invoice, email))) break;
   // A void each; a draft kept now and let go again on a release.
   if (!(await takeCalls(folder, open.length + 2 * drafts.length))) return "over";
   for (const invoice of open) {
@@ -337,12 +352,8 @@ async function holdOne(account: string, folder: string, sub: Row, endedAt: numbe
     await onAccount("POST", account, `/invoices/${encodeURIComponent(invoice.id as string)}`, new URLSearchParams({ auto_advance: "false", "metadata[closing_draft]": String(endedAt) }), undefined, `closing-draft:${invoice.id}:${endedAt}`);
   }
   if (drafts.length) await redisPipeline([["HSET", workKey(folder), `d:${id}`, drafts.map((d) => d.id).join(",")]]);
-  const email = memberEmail(sub);
-  if (!plan) {
-    const period = paid.map((invoice) => paidPeriodOf(invoice, email)).find((p): p is PaidPeriod => p !== null) ?? null;
-    // The first reading is the one before any hold (HSETNX).
-    if (period) await redisPipeline([["HSETNX", paidKey(folder), id, JSON.stringify(period)]]);
-  }
+  // The first reading is the one before any hold (HSETNX).
+  if (period) await redisPipeline([["HSETNX", paidKey(folder), id, JSON.stringify(period)]]);
   await onAccount("POST", account, `/subscriptions/${encodeURIComponent(id)}`, holdBody(sub, endedAt), undefined, `closing-hold:${id}:${endedAt}`);
   // Set aside only now that it is held: a hold that failed leaves its refund's calls spent, never a second reserve.
   if (!plan) await redisPipeline([["HINCRBY", workKey(folder), "rcalls", REFUND_CALLS_PER_MEMBER]]);

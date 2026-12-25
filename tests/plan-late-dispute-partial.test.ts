@@ -20,7 +20,7 @@ const paid = (other = false) => ({
   currency: "usd", amount_paid: 5_000, paid_out_of_band: false,
   charge: { object: "charge", id: other ? "ch_x5unaffected01" : charge, invoice: other ? "in_x5unaffected01" : invoice,
     payment_intent: other ? "pi_x5unaffected01" : intent, amount: 5_000, amount_refunded: other ? 0 : refunded, currency: "usd",
-    disputed: !other, dispute: other ? null : dispute, balance_transaction: { amount: 5_000, currency: "usd" } },
+    disputed: !other, dispute: other ? null : dispute, balance_transaction: { amount: 5_000, currency: "usd", source: other ? "ch_x5unaffected01" : charge } },
 });
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));

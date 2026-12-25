@@ -15,7 +15,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (url.hostname !== "api.stripe.com") throw new Error("Unexpected synthetic host");
   calls += 1;
   const path = url.pathname.replace(/^\/v1/, "");
-  if (path === "/invoices") return Response.json({ object: "list", data: [{ object: "invoice", id: invoice, subscription, status: "paid", created: 200, currency: "usd", amount_paid: 5000, paid_out_of_band: false, charge: { object: "charge", id: "ch_vremainder01", invoice, payment_intent: intent, amount: 5000, amount_refunded: chargeRefunded, currency: "usd", disputed: false, balance_transaction: { amount: 5000, currency: "usd" }, refunds: { object: "list", data: rows, has_more: false } } }], has_more: false });
+  if (path === "/invoices") return Response.json({ object: "list", data: [{ object: "invoice", id: invoice, subscription, status: "paid", created: 200, currency: "usd", amount_paid: 5000, paid_out_of_band: false, charge: { object: "charge", id: "ch_vremainder01", invoice, payment_intent: intent, amount: 5000, amount_refunded: chargeRefunded, currency: "usd", disputed: false, balance_transaction: { amount: 5000, currency: "usd", source: "ch_vremainder01" }, refunds: { object: "list", data: rows, has_more: false } } }], has_more: false });
   if (path === "/balance") return Response.json({ object: "balance", available: [{ amount: 100000, currency: "usd" }] });
   if (path === "/refunds" && init?.method === "POST") {
     const amount = Number(new URLSearchParams(String(init.body)).get("amount"));

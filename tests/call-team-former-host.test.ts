@@ -124,6 +124,8 @@ const booked = (store: Store, call: CallListing, session: string, start: number)
 
 /** Who was sent the creator's side of what was sent since `from`, by subject start. */
 const creatorSide = (from: number, subject: string) => sent.slice(from).filter((m) => m.subject.startsWith(subject)).flatMap((m) => m.to).filter((to) => to !== BUYER);
+/** Whether the owner was asked to tell the host, whom nobody else told. */
+const asked = (from: number, subject: string) => sent.slice(from).some((m) => m.subject.startsWith(subject) && m.text.includes("could not check just now who hosts it"));
 const reached = (from: number, who: string) => sent.slice(from).some((m) => m.to.includes(who));
 
 async function main(): Promise<void> {
@@ -167,6 +169,7 @@ async function main(): Promise<void> {
   is("(setup) the move is made: a booking keeps its hosts' time", moved.ok, true);
   is("the former host is not sent the Moved email", reached(at, HOST), false);
   is("the owner gets the Moved email instead", creatorSide(at, "Moved:"), [OWNER]);
+  is("with nobody to tell: who hosts it was read", asked(at, "Moved:"), false);
 
   part("C: a collective call, one host stays and one leaves");
   redis.clear();
@@ -191,6 +194,7 @@ async function main(): Promise<void> {
     await withGet(`nl:team:${shop.store.sid}`, reply, () => confirmBooking(booked(shop.store, shop.call, s, S)));
     is(`team read as ${label}: the saved host is not sent it`, reached(at, HOST), false);
     is(`team read as ${label}: only the owner is told`, creatorSide(at, "New booking"), [OWNER]);
+    is(`team read as ${label}: and asked to tell the host`, asked(at, "New booking"), true);
   }
 
   part("Rule 24: the store's team in an unknown shape at a move");
@@ -206,6 +210,7 @@ async function main(): Promise<void> {
   is("(setup) the move is made", unknownMove.ok, true);
   is("the saved host is not sent the Moved email", reached(at, HOST), false);
   is("only the owner is told", creatorSide(at, "Moved:"), [OWNER]);
+  is("and asked to tell the host", asked(at, "Moved:"), true);
 
   done();
 }

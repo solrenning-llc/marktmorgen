@@ -18,7 +18,7 @@ import { retryRecord } from "@/lib/meet-links";
 import { GOOGLE_HOST_SCOPES } from "@/lib/meet-providers";
 import { callScope, readRecord } from "@/lib/meet-records";
 import { putMember, removeMember } from "@/lib/team";
-import { writeTeam } from "@/lib/team-booking";
+import { readTeams, writeTeam } from "@/lib/team-booking";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { weekdayAt } from "./weekday";
@@ -135,6 +135,27 @@ async function main(): Promise<void> {
   await removeMember(b.store, LEFT);
   is("only the buyer and who is still on the team see the new time", [await move(b), shownTo], [true, [REST]]);
   is("and the record says the same", [(await readRecord(b.scope))?.guests.slice().sort(), (await readRecord(b.scope))?.todo], [REST, ""]);
+
+  const moveUnknown = async () => {
+    await moveBooking({ store: (await storeForEmail(OWNER)) as Store, product: b.call, session: b.session, booked: { start: b.start, end: b.start + HOUR, email: "another@example.com", buyerTz: NY }, start: b.start + 2 * HOUR, origin: "https://marktmorgen.com" });
+  };
+  part("The call is no longer a team call: who left is still taken off");
+  b = await booked();
+  await removeMember(b.store, LEFT);
+  redis.run(["DEL", `nl:callteam:${b.store.callsId}`]);
+  is("(setup) the setup is gone", (await readTeams(b.store)).size, 0);
+  is("only the buyer and who is still on the team see the new time", [await move(b), shownTo], [true, [REST]]);
+
+  part("The buyer's address is not among the guests: only a host the setup names is taken off");
+  b = await booked();
+  await removeMember(b.store, LEFT);
+  await moveUnknown();
+  is("the host who left is taken off, the buyer is not", guests(), REST);
+  b = await booked();
+  await removeMember(b.store, LEFT);
+  redis.run(["DEL", `nl:callteam:${b.store.callsId}`]);
+  await moveUnknown();
+  is("with no setup, the guests stay as they were", guests(), ALL);
 
   part("The team cannot be read: nobody is taken off on a guess");
   b = await booked();

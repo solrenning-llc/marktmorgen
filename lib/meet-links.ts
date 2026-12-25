@@ -594,8 +594,13 @@ export async function callMoved(input: {
   start: number;
   end: number;
   email: string | null;
-  /** Hosts of the booking no longer on the store's team: taken off its guest list before it moves, so none is shown the new time. */
-  former?: string[];
+  /** The booking's hosts, by the call's team setup as it is today. */
+  hosting?: string[];
+  /**
+   * The store's owner and its team now (null when not read): whoever else is on the meeting beside its buyer is a host
+   * who left, whatever the call's team setup says today, and is taken off before it moves, so none is shown the new time.
+   */
+  onTeam?: () => Promise<ReadonlySet<string> | null>;
 }): Promise<void> {
   const { store, product, session } = input;
   if (!store.callsId) return;
@@ -603,7 +608,13 @@ export async function callMoved(input: {
   const one = callScope(store.callsId, { group: false, session, product: product.id, start: input.from.start });
   const [own] = await readRecords([one]);
   if (own) {
-    for (const host of input.former ?? []) await leaveMeeting(store, one, host);
+    const buyer = input.email?.trim().toLowerCase() ?? "";
+    // Beyond the hosts the setup names, only when the buyer is known among the guests: otherwise one who is not on the
+    // team may be the buyer.
+    const known = Boolean(buyer) && own.guests.includes(buyer);
+    const hosts = own.guests.filter((guest) => guest !== buyer && (known || input.hosting?.includes(guest)));
+    const now = hosts.length ? await input.onTeam?.() : null;
+    if (now) for (const host of hosts) if (!now.has(host)) await leaveMeeting(store, one, host);
     await moveMeeting(store, one, input.start, input.end, setup.tz);
     return;
   }

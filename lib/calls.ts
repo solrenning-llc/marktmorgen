@@ -1897,11 +1897,12 @@ export async function moveBooking(input: {
   if (writesAboutBookings(store)) await planReminders(callsId, store.handle, session, start).catch((error) => console.error("planning reminders after a move failed", error));
   // A Google Meet or Zoom meeting moves with the booking (lib/meet-links.ts),
   // before anybody is told, so the emails carry the link of the new time.
-  const { hosts, former } = await stillHosts(store, team && teamOwn ? hostEmails(team, teamOwn.hosts) : []);
-  await callMoved({ store, product, session, from, start, end, email: input.booked.email, former }).catch((error) =>
+  const hosting = team && teamOwn ? hostEmails(team, teamOwn.hosts) : [];
+  const { hosts, unread } = await stillHosts(store, hosting);
+  await callMoved({ store, product, session, from, start, end, email: input.booked.email, hosting, onTeam: () => teamNow(store) }).catch((error) =>
     console.error("moving a booking's meeting failed", error),
   );
-  await tellMoved({ store, product, session, from, start, end, moves, email: input.booked.email, buyerTz: input.booked.buyerTz, origin, hosts }).catch(
+  await tellMoved({ store, product, session, from, start, end, moves, email: input.booked.email, buyerTz: input.booked.buyerTz, origin, hosts, hostsUnread: unread }).catch(
     (error) => console.error("sending the move emails failed", error),
   );
   // Noticed here and nowhere else: one that cannot be queued now is kept and tried again (issue #3937). Never throws.
@@ -1929,6 +1930,8 @@ async function tellMoved(input: {
   origin: string;
   /** A team booking's hosts, by address: the creator's email goes to them (hostRecipient). */
   hosts?: string[];
+  /** It has hosts, and who of them is on the team could not be read: the owner is told, and told that they were not. */
+  hostsUnread?: boolean;
 }): Promise<void> {
   if (!writesAboutBookings(input.store)) return;
   const { store, product, session, from, start, end, moves, email, origin } = input;
@@ -1991,6 +1994,7 @@ async function tellMoved(input: {
     text: [
       `${email ?? "A buyer"} moved their booking of ${product.title}.`,
       ...(hosts.length ? [hostLine(hosts)] : []),
+      ...(input.hostsUnread ? ["", HOSTS_UNREAD] : []),
       "",
       `Now: ${at(start, setup.tz)}, your time zone`,
       `Was: ${at(from.start, setup.tz)}`,
@@ -2006,6 +2010,8 @@ async function tellMoved(input: {
   });
 }
 
+const HOSTS_UNREAD = "This is a team call, and we could not check just now who hosts it, so on your team only you got this email. Please tell the host.";
+
 /** The team a booking moves with: the one saved for its call, or null for an ordinary call. */
 async function teamForMove(store: Store, product: CallListing) {
   if (!store.callsId || product.call.kind !== "weekly" || product.call.seats !== 1) return null;
@@ -2019,22 +2025,24 @@ async function teamForMove(store: Store, product: CallListing) {
  * held with, for their time and claim, but one taken off the team since is
  * never sent the buyer's address, answers or meeting link, and is not named
  * in the email or invited to the meeting. A team that cannot be read is not
- * known (rule 24): nobody from the saved list is told, so the creator's side
- * goes to the store's owner (hostRecipient), as lib/inbox.ts answering does.
- * `former` is who is known to have left: a meeting made while they were on
- * the team has them as a guest, and a move takes them off it (callMoved).
+ * known (rule 24, `unread`): nobody from the saved list is told on a guess, so
+ * the creator's side goes to the store's owner (hostRecipient), with a line
+ * asking them to tell the host (HOSTS_UNREAD), who would never hear of it.
  */
-async function stillHosts(store: Store, emails: string[]): Promise<{ hosts: string[]; former: string[] }> {
-  if (!emails.length) return { hosts: [], former: [] };
-  let now: Set<string>;
+async function stillHosts(store: Store, emails: string[]): Promise<{ hosts: string[]; unread: boolean }> {
+  if (!emails.length) return { hosts: [], unread: false };
+  const now = await teamNow(store);
+  return now ? { hosts: emails.filter((email) => now.has(email.trim().toLowerCase())), unread: false } : { hosts: [], unread: true };
+}
+
+/** The store's owner and its team now, by address; null when that could not be read. */
+async function teamNow(store: Store): Promise<Set<string> | null> {
   try {
-    now = new Set(await possibleHosts(store));
+    return new Set(await possibleHosts(store));
   } catch (error) {
-    console.error("a team booking's team could not be read; only the owner is told", error instanceof UnknownReplyError ? error.message : error);
-    return { hosts: [], former: [] };
+    console.error("a team booking's team could not be read", error instanceof UnknownReplyError ? error.message : error);
+    return null;
   }
-  const on = (email: string) => now.has(email.trim().toLowerCase());
-  return { hosts: emails.filter(on), former: emails.filter((email) => !on(email)) };
 }
 
 /**
@@ -2347,7 +2355,7 @@ export async function confirmBooking(input: {
     }
   }
   // Who is still on the team now, not the saved setup: a host taken off it since the hold is sent nothing (stillHosts).
-  const { hosts } = await stillHosts(store, team?.emails ?? []);
+  const { hosts, unread } = await stillHosts(store, team?.emails ?? []);
   // The currency Stripe charged the booking in, read exactly (chargedIn): the emails' amounts below are said only in it.
   const paidIn = chargedIn(input.currency);
   // A Google Meet or Zoom meeting, when the product makes them: made now, on
@@ -2436,6 +2444,7 @@ export async function confirmBooking(input: {
     text: [
       `${buyerEmail ?? "A buyer"} booked ${product.title} (${minutes} minutes) ${input.amountCents === 0 ? "as one session of a package they bought from you, so nothing more was charged" : "and paid on your Stripe account"}.`,
       ...(hosts.length ? [hostLine(hosts)] : []),
+      ...(unread ? ["", HOSTS_UNREAD] : []),
       "",
       ...(input.answers?.length
         ? ["What they answered before paying:", ...input.answers.map((answer) => `${answer.label}: ${answer.value}`), ""]

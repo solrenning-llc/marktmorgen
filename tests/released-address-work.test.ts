@@ -8,7 +8,9 @@
  * Synthetic only: Redis is the in-memory stand-in.
  */
 import { readFileSync } from "node:fs";
+import { NextRequest } from "next/server";
 import { GET as feed } from "@/app/api/store/podcast/feed/[token]/route";
+import { POST as leave } from "@/app/api/store/waitlist/leave/route";
 import { GET as play } from "@/app/api/store/podcast/play/[token]/[episode]/route";
 import { exitAnswerForValue } from "@/lib/exit-redirect-rules";
 import { readListing } from "@/lib/catalog";
@@ -26,6 +28,7 @@ import {
 import { storeOrGone } from "@/lib/store-gone";
 import { storeForHandleExactly, storeForScheduledWork, storeForWork, storeForWorkExactly } from "@/lib/store-exact";
 import { runLaunches } from "@/lib/waitlist";
+import { waitlistTokenKey } from "@/lib/waitlist-tokens";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -168,7 +171,21 @@ async function main(): Promise<void> {
   redis.pipeline = real;
   is("it stays deleted", redis.run(["EXISTS", grantKey]), 0);
 
+  part("A person leaves a waitlist from an email sent under the address let go of");
+  await setUp();
+  const statsId = (await store()).statsId!;
+  const waiting = "d".repeat(24);
+  const listed = "a".repeat(48);
+  redis.run(["SET", waitlistTokenKey(listed), JSON.stringify({ s: statsId, h: "firstname", p: waiting, e: BUYER, k: "leave" })]);
+  redis.run(["HSET", `nl:wl:${statsId}:${waiting}`, BUYER, JSON.stringify({ at: 1, ok: 1, c: false, t: listed, w: 1 })]);
+  await move();
+  const answer = await leave(new NextRequest("https://marktmorgen.com/api/store/waitlist/leave", { method: "POST", headers: { host: "marktmorgen.com", origin: "https://marktmorgen.com" }, body: new URLSearchParams({ token: listed }) }));
+  const target = new URL(answer.headers.get("location")!);
+  is("they are off it, and land on the page that the store has now", [answer.status, target.pathname, target.searchParams.get("status"), redis.run(["HLEN", `nl:wl:${statsId}:${waiting}`])], [303, "/@secondname/waitlist", "left", 0]);
+
   part("The mail job finds every store this way");
+  const mailJob = readFileSync("app/api/cron/mail/route.ts", "utf8");
+  is("work that ends when its store is gone is handed the reader that never takes an unread answer for that", ["sendAsked", "sendAssistReminders", "advanceAnnouncements"].map((name) => mailJob.includes(`${name}(storeForScheduledWork, `)), [true, true, true]);
   is("no reader of visitors' addresses in it", /storeForHandle/.test(readFileSync("app/api/cron/mail/route.ts", "utf8")), false);
   done();
 }

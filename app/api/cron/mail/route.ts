@@ -153,7 +153,7 @@ async function run(request: NextRequest, started: number): Promise<Response> {
     // The reminders buyers asked for themselves on the way back from a
     // checkout (lib/checkout-ask.ts): due an hour after they asked, and few.
     try {
-      await sendAsked(storeForWork, started + 20_000);
+      await sendAsked(storeForScheduledWork, started + 20_000);
     } catch (error) {
       failedPasses.push("sendAsked");
       console.error("sending asked-for checkout reminders failed", error);
@@ -161,7 +161,7 @@ async function run(request: NextRequest, started: number): Promise<Response> {
     // The Store assistant's reminders, asked for with its box at checkout
     // (lib/assistant-reminder.ts): due an hour after the checkout closed.
     try {
-      await sendAssistReminders(storeForWork, started + 22_000);
+      await sendAssistReminders(storeForScheduledWork, started + 22_000);
     } catch (error) {
       failedPasses.push("sendAssistReminders");
       console.error("sending the Store assistant's checkout reminders failed", error);
@@ -207,7 +207,7 @@ async function run(request: NextRequest, started: number): Promise<Response> {
     }
     let announcements: number | null = 0;
     try {
-      announcements = await advanceAnnouncements(storeForWork, deadline);
+      announcements = await advanceAnnouncements(storeForScheduledWork, deadline);
     } catch (error) {
       failedPasses.push("advanceAnnouncements");
       announcements = null;

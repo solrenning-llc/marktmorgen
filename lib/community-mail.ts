@@ -123,6 +123,9 @@ export function postAddress(store: Store, post: string): string {
   return `${SITE_URL}/@${store.handle}/community/post/${post}`;
 }
 
+/** An announcement's text, with the link to its post on the address the store has now: the one it was written with may have been let go of since, and leads nowhere then. */
+const bodyNow = (store: Store, job: AnnouncementJob): string => job.body.replaceAll(postAddress({ ...store, handle: job.handle }, job.post), postAddress(store, job.post));
+
 export type QueueResult = { ok: true; job: AnnouncementJob } | { ok: false; reason: "plan" | "empty" };
 
 /** Writes down an announcement's email to go now, to everyone who asked. */
@@ -486,7 +489,7 @@ export async function advanceAnnouncement(
         for (const [i, member] of recipients.entries()) {
           const token = tokens[i];
           const fromName = store.mail?.fromName || store.name;
-          const r = render(store, job.subject, job.body, null, {
+          const r = render(store, job.subject, bodyNow(store, job), null, {
             page: `${SITE_URL}/unsubscribe?c=${token}`,
             oneClick: `${SITE_URL}/api/mail/unsubscribe?c=${token}`,
             why: communityWords(store.language).announceWhy(fromName, config.name),

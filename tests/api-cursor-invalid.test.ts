@@ -56,6 +56,12 @@ async function main(): Promise<void> {
       const answered = await get(handler, join(path, `cursor=${encodeURIComponent(bad)}`));
       is(`cursor=${bad.length > 8 ? `${bad.slice(0, 4)}… (${bad.length} digits)` : bad}`, [answered.status, answered.json.error], [400, "invalid_cursor"]);
     }
+    // Two cursors (#4363): a query builder that repeats it, or a checkpoint added to a URL that had one, is not one
+    // cursor the list gave; the first was taken in silence, as /api/v1/sales no longer does.
+    for (const twice of ["cursor=0&cursor=0", "cursor=1&cursor=0", "cursor=&cursor=1"]) {
+      const answered = await get(handler, join(path, twice));
+      is(twice, [answered.status, answered.json.error], [400, "invalid_cursor"]);
+    }
   }
 
   part("No cursor, an empty one, or one the list gave still reads");
@@ -71,7 +77,7 @@ async function main(): Promise<void> {
   const page = readFileSync("app/developers/page.tsx", "utf8");
   is("the example is the message, word for word", page.includes(`{"error": "fields", "message": "${asWritten}"}`), true);
   is("and nowhere names the old words", page.includes("Use letters, digits and underscores, at most 30 fields."), false);
-  is("a cursor the list did not give is said, for every list", page.includes("A cursor a list did not give is answered 400"), true);
+  is("a cursor the list did not give, or sent twice, is said, for every list", page.replace(/\s+/g, " ").includes("A cursor a list did not give, or sent twice, is answered 400"), true);
   done();
 }
 

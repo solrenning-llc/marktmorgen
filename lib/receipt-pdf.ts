@@ -110,6 +110,20 @@ function field(object: unknown, name: string): unknown {
 }
 
 /**
+ * A payment's expanded charge, or null when it is not this payment's: a
+ * charge is used only when it names the payment it came with (#4437).
+ * Another payment's charge, even one of the same amount, never gives a sale
+ * its date, its refund or its "refunded".
+ */
+export function ownCharge(intent: unknown): Record<string, unknown> | null {
+  const id = field(intent, "id");
+  const charge = field(intent, "latest_charge");
+  if (typeof id !== "string" || !id || !plainObject(charge)) return null;
+  const named = ownField(charge, "payment_intent");
+  return (plainObject(named) ? ownField(named, "id") : named) === id ? charge : null;
+}
+
+/**
  * The receipt from what Stripe answered: the checkout (read with
  * `expand[]=payment_intent.latest_charge`) and one page of its lines. Pure:
  * every check is here, so the route only reads and draws.
@@ -152,8 +166,8 @@ export function receiptFrom(seller: Seller, reference: string, session: unknown,
 
   // The payment and its charge, expanded: what was actually taken, and what has been given back.
   const intent = ownField(session, "payment_intent");
-  const charge = field(intent, "latest_charge");
-  if (!plainObject(intent) || ownField(intent, "status") !== "succeeded" || !plainObject(charge)) return refuse("unreadable");
+  const charge = ownCharge(intent);
+  if (!plainObject(intent) || ownField(intent, "status") !== "succeeded" || !charge) return refuse("unreadable");
   const chargeId = ownField(charge, "id");
   const charged = ownField(charge, "amount");
   const refunded = ownField(charge, "amount_refunded");
@@ -189,6 +203,9 @@ export function receiptFrom(seller: Seller, reference: string, session: unknown,
   }
   if (page.hasMore || page.rows.length + page.unreadable > RECEIPT_MAX_LINES) return refuse("too_many_lines");
   if (page.unreadable > 0 || page.rows.length === 0) return refuse("unreadable");
+  // Each line once (#4445): a page that repeats one line in place of another does not show what was bought, even
+  // when its amounts add up to the subtotal.
+  if (new Set(page.rows.map((row) => row.id)).size !== page.rows.length) return refuse("unreadable");
   const lines = page.rows.map((row) => ({
     description: (ownField(row, "description") as string).trim(),
     quantity: ownField(row, "quantity") as number,

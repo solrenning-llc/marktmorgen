@@ -36,6 +36,7 @@ import {
   type Receipt,
   type ReceiptRead,
   type Seller,
+  ownCharge,
   receiptDrawable,
   receiptFrom,
   receiptPdf,
@@ -100,8 +101,8 @@ function field(object: unknown, name: string): unknown {
 /**
  * Whether a listed checkout is one of the store's one-time paid sales in
  * the days asked; "unreadable" when the row cannot say. A sale whose charge
- * time cannot be read is counted, so its receipt is refused by name and
- * never left out unseen.
+ * time cannot be read, or whose charge is another payment's, is counted, so
+ * its receipt is refused by name and never left out unseen.
  */
 function saleIn(row: Record<string, unknown>, handles: Set<string>, range: { from: number; to: number }): boolean | "unreadable" {
   const metadata = ownField(row, "metadata");
@@ -111,7 +112,7 @@ function saleIn(row: Record<string, unknown>, handles: Set<string>, range: { fro
   const store = ownField(metadata, "store");
   if (typeof store !== "string" || !handles.has(store)) return false;
   if (mode !== "payment" || paid !== "paid" || ownField(row, "amount_total") === 0) return false;
-  const at = field(field(ownField(row, "payment_intent"), "latest_charge"), "created");
+  const at = field(ownCharge(ownField(row, "payment_intent")), "created");
   if (typeof at === "number" && Number.isSafeInteger(at)) return at >= range.from && at < range.to;
   return true;
 }

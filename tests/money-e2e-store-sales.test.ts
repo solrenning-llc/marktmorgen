@@ -407,7 +407,7 @@ async function main(): Promise<void> {
     metadata: { store: HANDLE, product: guide, sale: "15" },
     payment_intent: {
       id: "pi_SaleReceipt001", object: "payment_intent", status: "succeeded",
-      latest_charge: { id: "ch_SaleReceipt001", object: "charge", amount: subtotal - off, amount_refunded: refunded, refunded: refunded === subtotal - off, disputed: false, paid: true, status: "succeeded", currency, created: nowSec() - DAY },
+      latest_charge: { id: "ch_SaleReceipt001", object: "charge", payment_intent: "pi_SaleReceipt001", amount: subtotal - off, amount_refunded: refunded, refunded: refunded === subtotal - off, disputed: false, paid: true, status: "succeeded", currency, created: nowSec() - DAY },
     },
     ...extra,
   });

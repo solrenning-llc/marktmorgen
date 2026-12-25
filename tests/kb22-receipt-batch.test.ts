@@ -69,6 +69,7 @@ function sale(ref: string, paidAt: number, over: Record<string, unknown> = {}, c
       latest_charge: {
         id: `ch_1TestBatch${String(made).padStart(6, "0")}`,
         object: "charge",
+        payment_intent: `pi_1TestBatch${String(made).padStart(6, "0")}`,
         paid: true,
         status: "succeeded",
         amount: 4900,
@@ -260,6 +261,25 @@ async function main(): Promise<void> {
   calls.length = 0;
   const again = unzip(new Uint8Array(await (await get(`store=${store.sid}&month=2026-10`)).arrayBuffer()));
   is("downloaded again: the same numbers on the same sales", await Promise.all(again.slice(0, 3).map(async (e) => (await PDFDocument.load(e.data)).getTitle())), titles);
+
+  part("Another payment's charge never moves a sale out of the days asked (#4437)");
+  await refill();
+  const other = "pi_OtherSynthetic01";
+  listed = [
+    sale(ref("own"), OCT(6)),
+    sale(ref("foreign"), OCT(7), {}, { payment_intent: other, created: Date.UTC(2026, 7, 3) / 1000 }),
+    sale(ref("foreignback"), OCT(8), {}, { payment_intent: other, amount_refunded: 4900, refunded: true }),
+    sale(ref("ownbefore"), Date.UTC(2026, 8, 30, 12) / 1000),
+  ];
+  const mixed = unzip(new Uint8Array(await (await get(`store=${store.sid}&month=2026-10`)).arrayBuffer()));
+  const mixedLeft = new TextDecoder().decode(mixed.find((e) => e.name === LEFT_OUT_FILE)?.data);
+  is("one receipt, and the two sales with another payment's charge named as unreadable", [
+    mixed.length,
+    [ref("foreign"), ref("foreignback")].map((r) => mixedLeft.includes(r)),
+    /refunded in full/.test(mixedLeft),
+    mixedLeft.split("could not be read").length - 1,
+  ], [2, [true, true], false, 2]);
+  is("a sale whose own charge is of another month is still not this month's", mixedLeft.includes(ref("ownbefore")), false);
 
   part("Over the cap: refused with the count, before anything is read or numbered");
   await refill();

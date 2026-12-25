@@ -208,7 +208,7 @@ for (const outcome of ["healthy", "unapplied", "applied", "thrown"] as const) {
     let raced = false;
     let rollbacks = 0;
     const wrapped: typeof redis.pipeline = async (commands) => {
-      if (!raced && commands.length === 1 && commands[0]?.[0] === "HLEN" && commands[0]?.[1] === `nl:api:keys:${sid}`) {
+      if (!raced && commands.length === 1 && commands[0]?.[0] === "HGETALL" && commands[0]?.[1] === `nl:api:keys:${sid}`) {
         const read = await original(commands);
         raced = true;
         // A real second writer fills the last place after the first read.

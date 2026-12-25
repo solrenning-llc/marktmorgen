@@ -944,9 +944,10 @@ async function main(): Promise<void> {
   let joLate: Awaited<ReturnType<typeof makeKey>> | null = null;
   hook = async (commands) => {
     if (writes(commands, "SET", `nl:team:${fifth.sid}`) && !ruleSaved) {
-      ruleSaved = true;
       // An Admin with no second step makes a key right before the rule is written.
       joLate = await makeKey(fifth.sid, "Jo's late writer", Date.now(), true, "none", makerFor(fifth.sid, "admin", JO, false));
+      // From here on, the list read is the sweep's: making a key reads it too.
+      ruleSaved = true;
       return;
     }
     if (ruleSaved && commands.some((c) => c[0] === "HGETALL" && c[1] === `nl:api:keys:${fifth.sid}`)) {

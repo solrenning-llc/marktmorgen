@@ -194,7 +194,7 @@ export async function listKeys(sid: string): Promise<ApiKey[]> {
 type Creation = { lookup: string; list: string; id: string; row: string; link: string; most: number };
 type CreationWriter = (creation: Creation) => Promise<unknown[]>;
 
-/** Initial HLEN + EVAL + five inner calls + two rollback deletes for an unknown reply. */
+/** Initial HGETALL + EVAL + five inner calls + two rollback deletes for an unknown reply. */
 export const MAKE_KEY_LIVE_MAX_COMMANDS = 9;
 /**
  * KEYS[1] the store's id key, KEYS[2] the stores being erased, KEYS[3] the store's keys, KEYS[4] the new key's lookup;
@@ -245,19 +245,14 @@ export async function makeKey(sid: string, rawName: unknown, now = Date.now(), w
   if (!SID_PATTERN.test(sid) || !isRedisConfigured()) return { ok: false, reason: "unavailable" };
   const name = clean(rawName);
   if (!name) return { ok: false, reason: "name" };
-  const [count] = await redisPipeline([["HLEN", listKey(sid)]]);
-  // An unknown count is not room for one more (audit SG2, rule 30).
-  const held = countOf(count);
-  if (held === null) return { ok: false, reason: "unavailable" };
+  // A list that does not read is not room for one more (audit SG2, rule 30).
+  const flat = await readList(sid).catch(() => null);
+  if (!flat) return { ok: false, reason: "unavailable" };
   // A record the studio cannot list (keyRecords) opens nothing and cannot be revoked there, so it never holds one of
-  // the places the creator sees. Looked for only when the count says full: one read more, on that press alone.
+  // the places the creator sees.
   let hidden = 0;
-  if (held >= MAX_KEYS) {
-    const flat = await readList(sid).catch(() => null);
-    if (!flat) return { ok: false, reason: "unavailable" };
-    for (let i = 0; i + 1 < flat.length; i += 2) if (parseStored(flat[i + 1])?.id !== flat[i]) hidden += 1;
-    if (flat.length / 2 - hidden >= MAX_KEYS) return { ok: false, reason: "full" };
-  }
+  for (let i = 0; i + 1 < flat.length; i += 2) if (parseStored(flat[i + 1])?.id !== flat[i]) hidden += 1;
+  if (flat.length / 2 - hidden >= MAX_KEYS) return { ok: false, reason: "full" };
 
   const key = `${KEY_PREFIX}${randomBytes(20).toString("hex")}`;
   const id = randomBytes(6).toString("hex");

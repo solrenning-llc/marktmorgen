@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/store/api-keys/route";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
-import { MAX_KEYS, makeKey, revokeAllKeys } from "@/lib/api-keys";
+import { MAKE_KEY_LIVE_MAX_COMMANDS, MAX_KEYS, listKeys, makeKey, makeKeyForStore, revokeAllKeys } from "@/lib/api-keys";
 import { claimHandle, ensureStatsId, ensureStoreId, ERASING_KEY, erasingField, ownerKey, storeForEmail, storeIdCommand, storeRef } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 
@@ -83,7 +83,7 @@ test("key creation cannot restore erased store credentials or personal names", {
       redis.pipeline = async (commands: Commands) => {
         const before = redis.scriptCalls;
         const out = await real(commands);
-        if (commands.length === 1 && commands[0][0] === "HLEN" && commands[0][1] === w.list) cost++;
+        if (commands.length === 1 && commands[0][0] === "HGETALL" && commands[0][1] === w.list) cost++;
         if (creation(commands, w.list)) cost += commands.length + redis.scriptCalls - before;
         return out;
       };
@@ -151,6 +151,24 @@ test("key creation cannot restore erased store credentials or personal names", {
       assert.deepEqual(statuses.slice(0, MAX_KEYS - 1), Array(MAX_KEYS - 1).fill(200));
       assert.notEqual(statuses[MAX_KEYS - 1], 200);
       assert.equal((await real([["HLEN", w.list]]))[0], MAX_KEYS + 1);
+    });
+    await t.test("two tabs at once, beside a damaged record, both get a key while the creator sees two places", async () => {
+      const w = await world();
+      await real([["HSET", w.list, "aaaaaaaaaaaa", "{oops"]]);
+      const seen = async () => (await listKeys(w.shop.sid)).length;
+      while ((await seen()) < MAX_KEYS - 2) await makeKey(w.shop.sid, "another key");
+      const before = await seen();
+      let commandsUsed = 0;
+      redis.pipeline = async (commands: Commands) => {
+        const inside = redis.scriptCalls;
+        const out = await real(commands);
+        if (commands.some((c) => c[1] === w.list) || creation(commands, w.list)) commandsUsed += commands.length + redis.scriptCalls - inside;
+        return out;
+      };
+      const both = await Promise.all(["one tab", "the other"].map((name) => makeKeyForStore(w.shop, name)));
+      redis.pipeline = real;
+      assert.deepEqual([before, both.map((made) => made.ok), await seen()], [MAX_KEYS - 2, [true, true], MAX_KEYS]);
+      assert.ok(commandsUsed <= 2 * MAKE_KEY_LIVE_MAX_COMMANDS, String(commandsUsed));
     });
     await t.test("a place taken between the count and the writing is not given twice", async () => {
       const w = await world();

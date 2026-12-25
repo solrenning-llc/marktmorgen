@@ -518,49 +518,58 @@ export async function handIn(input: {
   // Written only over the work read above (HAND_IN_WRITE_IF): a hand-in whose lease ran out while another replaced the
   // work writes nothing, so the earlier file is answered as replaced, deleted and given back by one hand-in only, and
   // the successor's work is never written over. Its own taking for the record stays counted, which only refuses sooner.
-  const wrote = repliesFor(
-    await redisPipeline([
-      [
-        "EVAL",
-        HAND_IN_WRITE_IF,
-        5,
-        subKey(courseId, lessonId, who),
-        filesKey(courseId, lessonId),
-        waitingKey(courseId),
-        allKey(courseId),
-        suppressedKey(input.erasure.listId),
-        read.raw,
-        JSON.stringify(kept),
-        input.file?.path ?? "",
-        input.file?.bytes ?? 0,
-        task.review ? "1" : "0",
-        at,
-        member,
-        suppressionPrint(input.erasure.listId, input.erasure.email),
-      ],
-    ]),
-    1,
-  )?.[0];
-  if (wrote === 0) throw new HandInChangedError();
-  if (wrote === -1) {
-    // Nothing written: what this hand-in took from the room comes back.
-    if (grown > 0) await giveData(input.data, [{ slot: TASKS_SLOT(courseId), bytes: grown }]);
-    throw new HandInErasedError();
-  }
-  if (wrote !== 1) throw new UnknownReplyError("whether a hand-in was written");
-  if (grown < 0) await giveData(input.data, [{ slot: TASKS_SLOT(courseId), bytes: -grown }]);
-  if (!task.review) await finish(courseId, lessonId, who, input.email, input.data);
   const replaced = before?.file && before.file.path !== input.file?.path ? before.file : null;
-  let freedBytes = 0;
-  if (replaced) {
-    // Its entry and its bytes are given back only when this HDEL removed it (removedBytes): a drop racing this
-    // hand-in may have removed it and given them back already.
-    const size = Number(replaced.bytes) || 0;
-    const gone = repliesFor(await redisPipeline([["HDEL", filesKey(courseId, lessonId), replaced.path]]), 1);
-    if (gone?.[0] === 1) await giveData(input.data, [{ slot: TASKS_SLOT(courseId), bytes: ENTRY_BYTES }]);
-    freedBytes = removedBytes(gone, [size]);
+  try {
+    const wrote = repliesFor(
+      await redisPipeline([
+        [
+          "EVAL",
+          HAND_IN_WRITE_IF,
+          5,
+          subKey(courseId, lessonId, who),
+          filesKey(courseId, lessonId),
+          waitingKey(courseId),
+          allKey(courseId),
+          suppressedKey(input.erasure.listId),
+          read.raw,
+          JSON.stringify(kept),
+          input.file?.path ?? "",
+          input.file?.bytes ?? 0,
+          task.review ? "1" : "0",
+          at,
+          member,
+          suppressionPrint(input.erasure.listId, input.erasure.email),
+        ],
+      ]),
+      1,
+    )?.[0];
+    if (wrote === 0) throw new HandInChangedError();
+    if (wrote === -1) {
+      // Nothing written: what this hand-in took from the room comes back.
+      if (grown > 0) await giveData(input.data, [{ slot: TASKS_SLOT(courseId), bytes: grown }]);
+      throw new HandInErasedError();
+    }
+    if (wrote !== 1) throw new UnknownReplyError("whether a hand-in was written");
+    if (grown < 0) await giveData(input.data, [{ slot: TASKS_SLOT(courseId), bytes: -grown }]);
+    if (!task.review) await finish(courseId, lessonId, who, input.email, input.data);
+    let freedBytes = 0;
+    if (replaced) {
+      // Its entry and its bytes are given back only when this HDEL removed it (removedBytes): a drop racing this
+      // hand-in may have removed it and given them back already.
+      const size = Number(replaced.bytes) || 0;
+      const gone = repliesFor(await redisPipeline([["HDEL", filesKey(courseId, lessonId), replaced.path]]), 1);
+      if (gone?.[0] === 1) await giveData(input.data, [{ slot: TASKS_SLOT(courseId), bytes: ENTRY_BYTES }]);
+      freedBytes = removedBytes(gone, [size]);
+    }
+    return { state, replaced, freedBytes };
+  } catch (error) {
+    // From the write on, the work may keep the new file, and nothing would point at the one it replaced: it goes to the
+    // daily job, which deletes it only if the work no longer keeps it. Its room stays counted, which only refuses sooner.
+    if (replaced && !(error instanceof HandInChangedError || error instanceof HandInErasedError)) {
+      await noteReplacedFile(replaced.path).catch((noteError: unknown) => console.error("could not hand a replaced assignment file to the daily job", noteError));
+    }
+    throw error;
   }
-  return { state, replaced, freedBytes };
 }
 
 /** The lesson done, for the outline, the progress and the certificate, and the lessons after it open. */
@@ -677,8 +686,8 @@ export async function noteTaskUpload(path: string, now = Date.now()): Promise<vo
 /**
  * Hands a replaced file whose delete failed to the daily sweep, on the list of held names (HELD_KEY), at the earliest
  * score, so its next run deletes it. Never on the doors' list: a hand-in takes its file from there (takeTaskUpload), so
- * the old file could be handed in again and its bytes counted twice. A hand-in that still tries it is refused, and only
- * puts the delete off by a day. Read exactly: any other answer throws UnknownReplyError.
+ * the old file could be handed in again and its bytes counted twice. A hand-in that still tries it is refused, and
+ * puts the delete off by a day; tried so every day past OWED_SECONDS, its room stays counted. Read exactly: any other answer throws UnknownReplyError.
  */
 export async function noteReplacedFile(path: string): Promise<void> {
   const added = countOf(repliesFor(await redisPipeline([["ZADD", HELD_KEY, 0, path]]), 1)?.[0]);
@@ -788,9 +797,6 @@ function handedInWorkOf(path: string): { courseId: string; lessonId: string; who
   return { courseId: parts[3], lessonId: parts[4], who: parts[5] };
 }
 
-/** How many doors a pipeline of ZREMs takes off the list at most (see sweepTaskUploads). */
-const TAKE_BATCH = 25;
-
 /**
  * Deletes, with `remove`, the files uploaded more than a day ago and never
  * handed in: the student closed the page, or chose another file, or the file
@@ -818,11 +824,11 @@ const TAKE_BATCH = 25;
  * nothing it cannot prove was this run's own, is logged, and the paths
  * deleted are still answered, so the cron counts them.
  *
- * The ZREMs go TAKE_BATCH to a pipeline: a reply lost after they ran (a
- * timeout, a cut connection) leaves those names off their list with nothing
- * deleted, and putting them back blind is not safe (a hand-in may have won
- * them), so a lost reply costs at most TAKE_BATCH files kept, not the run's
- * whole list.
+ * Each name comes off its list just before its own delete, and goes back at
+ * once when that fails: a run cut short by its time limit leaves the names it
+ * did not reach listed for the next, and at most the one it was at in no list,
+ * its file kept and its room counted. A reply lost after a ZREM ran costs that
+ * one file too: putting it back blind is not safe (a hand-in may have won it).
  */
 export async function sweepTaskUploads(remove: (paths: string[]) => Promise<void>, now = Date.now(), limit = 300): Promise<string[]> {
   if (!isRedisConfigured()) return [];
@@ -838,51 +844,39 @@ async function sweepList(key: string, remove: (paths: string[]) => Promise<void>
   const listed = Array.isArray(found) ? repliesFor(found, found.length) : null;
   if (!listed || !listed.every((p): p is string => typeof p === "string")) throw new UnknownReplyError("the uploads never handed in");
   if (!listed.length) return [];
-  const won: string[] = [];
-  let unknown = 0;
-  for (let at = 0; at < listed.length; at += TAKE_BATCH) {
-    const batch = listed.slice(at, at + TAKE_BATCH);
-    let takes: unknown[] | null;
-    try {
-      takes = repliesFor(await redisPipeline(batch.map((p) => ["ZREM", key, p])), batch.length);
-    } catch (error) {
-      console.error(`taking ${batch.length} unused assignment uploads off their list: no reply, their files are kept`, error);
-      unknown += batch.length;
-      continue;
-    }
-    if (!takes) {
-      unknown += batch.length;
-      continue;
-    }
-    batch.forEach((p, i) => {
-      if (takes[i] === 1) won.push(p);
-      else if (takes[i] !== 0) unknown += 1;
-    });
-  }
   const deleted: string[] = [];
-  const failed: string[] = [];
-  for (const p of won) {
+  let unknown = 0;
+  for (const p of listed) {
+    let took: unknown;
+    try {
+      took = repliesFor(await redisPipeline([["ZREM", key, p]]), 1)?.[0];
+    } catch (error) {
+      // Redis did not answer, which is no fault of this name: the ones not reached stay listed for the next run.
+      console.error("taking an unused assignment upload off its list: no reply, its file is kept and the run stops here", error);
+      unknown += 1;
+      break;
+    }
+    if (took !== 1) {
+      if (took !== 0) unknown += 1;
+      continue;
+    }
     const kept = await keptByWork(p, key === HELD_KEY);
     if (kept === true) continue;
-    if (kept === null) {
-      failed.push(p);
-      continue;
+    let gone = false;
+    if (kept === false) {
+      gone = await remove([p]).then(
+        () => true,
+        (error: unknown) => (console.error("could not delete an unused assignment upload; it is put back for the next run", error), false),
+      );
     }
-    try {
-      await remove([p]);
-    } catch (error) {
-      console.error("could not delete an unused assignment upload; it is put back for the next run", error);
-      failed.push(p);
+    if (!gone) {
+      const back = countOf(repliesFor(await redisPipeline([["ZADD", key, before, p]]).catch(() => null), 1)?.[0]);
+      if (back === null) console.error("putting back an unused assignment upload: unknown reply, it may be left");
       continue;
     }
     deleted.push(p);
-    // A file a hand-in could not delete still took room: given back as soon as it is gone, so a run cut short by its time
-    // limit leaves at most one file's room counted.
+    // A file a hand-in could not delete still took room: given back as soon as it is gone.
     await giveOwedBack(p);
-  }
-  if (failed.length) {
-    const back = repliesFor(await redisPipeline([["ZADD", key, ...failed.flatMap((p) => [before, p])]]), 1)?.[0];
-    if (countOf(back) === null) console.error(`putting back ${failed.length} unused assignment uploads: unknown reply, they may be left`);
   }
   if (unknown) console.error(`${unknown} unused assignment uploads: whether they were taken off their list came back in an unknown shape; their files are kept`);
   return deleted;

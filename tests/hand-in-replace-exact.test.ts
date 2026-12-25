@@ -232,7 +232,7 @@ for (const review of [true, false]) {
     assert.equal(await counted(w), 0, "never below zero");
   });
 
-  test(`a run cut short after a delete has already given that file's room back (${how})`, async () => {
+  test(`a file's room is back as soon as it is deleted, before the next one is (${how})`, async () => {
     const w = await world(review ? "replcutrev" : "replcutnow", review);
     const [one, two] = [`${w.folder}${"1".repeat(32)}.jpg`, `${w.folder}${"2".repeat(32)}.jpg`];
     await realPipeline([["SET", `nl:tasks:bytes:${w.room}`, 2000]]);
@@ -245,6 +245,92 @@ for (const review of [true, false]) {
     await sweepTaskUploads(async (paths) => { atDelete.push(await counted(w)); await removeFiles(paths); });
     assert.deepEqual(atDelete, [2000, 1000], "the first file's room is back before the second delete");
     assert.equal(await counted(w), 0);
+  });
+
+  test(`a run stopped while it deletes leaves every file it did not reach on the list, and the next run deletes them (${how})`, async () => {
+    const w = await world(review ? "replstoprev" : "replstopnow", review);
+    const paths = ["1", "2", "3", "4"].map((n) => `${w.folder}${n.repeat(32)}.jpg`);
+    for (const path of paths) {
+      files.add(path);
+      await noteReplacedFile(path);
+    }
+    // The first delete fails and the second never answers: the function is ended there.
+    let deletes = 0;
+    let stopped = () => {};
+    const atSecond = new Promise<void>((resolve) => { stopped = resolve; });
+    void sweepTaskUploads(async () => {
+      deletes += 1;
+      if (deletes === 1) throw new Error("the file store did not answer (synthetic)");
+      stopped();
+      await new Promise(() => {});
+    });
+    await atSecond;
+    const [left] = await realPipeline([["ZRANGE", "nl:tasks:held", 0, -1]]);
+    assert.deepEqual((left as string[]).map(String).sort(), [paths[0], paths[2], paths[3]], "only the one it was at is on no list");
+    assert.equal((await sweepTaskUploads(removeFiles)).length, 3, "the next run deletes the three");
+  });
+
+  test(`Redis stops answering during a run (${how}): the names not reached stay listed`, async () => {
+    const w = await world(review ? "replmuterev" : "replmutenow", review);
+    const paths = ["1", "2", "3"].map((n) => `${w.folder}${n.repeat(32)}.jpg`);
+    for (const path of paths) {
+      files.add(path);
+      await noteReplacedFile(path);
+    }
+    let asked = 0;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0]?.[0] === "ZREM") {
+        asked += 1;
+        await realPipeline(commands);
+        throw new Error("fetch failed (synthetic)");
+      }
+      return realPipeline(commands);
+    }) as typeof redis.pipeline;
+    try {
+      assert.deepEqual(await sweepTaskUploads(removeFiles), []);
+    } finally {
+      redis.pipeline = realPipeline;
+    }
+    assert.equal(asked, 1, "nothing more is taken off the list");
+    assert.equal((await sweepTaskUploads(removeFiles)).length, 2, "the other two go on the next run");
+  });
+
+  test(`a hand-in that fails after its work was written leaves the file it replaced to the daily job (${how})`, async () => {
+    const w = await world(review ? "replafterrev" : "replafternow", review);
+    const first = await uploaded(w);
+    assert.equal((await handIn(w, first)).status, 200);
+    const second = await uploaded(w);
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const replies = await realPipeline(commands);
+      if (commands[0]?.[0] === "HDEL" && commands[0][2] === first) throw new Error("fetch failed (synthetic)");
+      return replies;
+    }) as typeof redis.pipeline;
+    let answer;
+    try {
+      answer = await handIn(w, second);
+    } finally {
+      redis.pipeline = realPipeline;
+    }
+    assert.equal(answer.status, 500);
+    assert.equal((await submissionOf(w.courseId, w.lessonId, emailKey(BUYER)))?.file?.path, second, "the work keeps the new file");
+    await sweepTaskUploads(removeFiles, Date.now() + 2 * 86_400_000);
+    assert.deepEqual(keptFiles(w), [second], "the replaced file is deleted, the new one kept");
+  });
+
+  test(`a hand-in that wrote nothing leaves the file of the work alone (${how})`, async () => {
+    const w = await world(review ? "replnonerev" : "replnonenow", review);
+    const first = await uploaded(w);
+    assert.equal((await handIn(w, first)).status, 200);
+    const second = await uploaded(w);
+    redis.pipeline = (async (commands: (string | number)[][]) =>
+      commands[0]?.[0] === "EVAL" && String(commands[0][3]).endsWith(`:sub:${emailKey(BUYER)}`) ? [0] : realPipeline(commands)) as typeof redis.pipeline;
+    try {
+      assert.equal((await handIn(w, second)).body.ok, false);
+    } finally {
+      redis.pipeline = realPipeline;
+    }
+    const [held] = await realPipeline([["ZSCORE", "nl:tasks:held", first]]);
+    assert.equal(held, null, "it is not handed to the daily job");
   });
 
   test(`a replaced file whose bytes this hand-in did not free leaves no room to give back (${how})`, async () => {

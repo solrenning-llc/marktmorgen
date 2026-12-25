@@ -1052,7 +1052,10 @@ export async function moveMemberships(from: string, to: string, unswept: Map<str
       }
       // The old address's restrictions go only once the team names the new one, still under the lock, so
       // someone who joins on the old address at once and is restricted never has that restriction deleted.
-      await forgetPipelineAccess(store, before).catch((error) => console.error("forgetting the old address's pipeline access failed", error));
+      // Asked once more when it is not confirmed, as a removal does (#4799); the move is made whatever it answers.
+      await forgetPipelineAccess(store, before)
+        .catch(() => forgetPipelineAccess(store, before))
+        .catch((error) => console.error("forgetting the old address's pipeline access failed", error));
       return { moved: mine.role };
     });
     if (!outcome) continue;

@@ -229,6 +229,23 @@ async function main() {
   part("Controls");
   run = await closing({ tot: 2000, charges: [[A, { amount: 2000, share: 2000 }]], made: [refund(A, 300, null)] });
   is("a charge that paid only this invoice: what the creator gave back is taken off, as before", [posts, run.saved.back], [[[A, 700]], 700]);
+  for (const counted of [true, false]) {
+    pendingCounted = counted;
+    const how = `Stripe's own total ${counted ? "counts" : "does not count"} a pending refund`;
+    run = await closing({ final: true, tot: 2000, charges: [[A, { amount: 2000, share: 2000 }]], made: [refund(A, 300, null, "pending"), refund(A, 700, INVOICE, "pending")] });
+    is(`${how}: the creator's $3 and our $7 on their way are the whole $10`, [posts, run.saved.r, run.saved.back, run.out.unmade.length], [[], "pending", 700, 0]);
+    run = await closing({ final: true, tot: 2000, charges: [[A, { amount: 2000, share: 2000 }]], made: [refund(A, 300, null, "pending")] });
+    is(`${how}: only the $7 left is given`, [posts, run.saved.r], [[[A, 700]], "done"]);
+    run = await closing({ final: true, tot: 4000, charges: [[A, { amount: 2000, share: 2000 }], [B, { amount: 2000, share: 2000 }]], made: [refund(A, 600, null, "pending"), refund(A, 1400, INVOICE)] });
+    is(`${how}, in two payments of this invoice alone: nothing more is given`, [posts, run.saved.r, run.out.unmade.length], [[], "done", 0]);
+  }
+  pendingCounted = true;
+  for (const final of [false, true]) {
+    run = await closing({ final, tot: 2000, charges: [[A, { amount: 2000, share: 2000 }]], made: [refund(A, 300, null, "failed"), refund(A, 700, INVOICE)] });
+    is(`${final ? "on" : "before"} the closing day, the creator's own $3 failed after our $7 was made: settled, as before`, [posts, run.saved.r, run.saved.back], [[], "done", 700]);
+  }
+  run = await closing({ final: true, tot: 9000, charges: [[A, { amount: 3000, share: 3000 }]], made: [refund(A, 2000, INVOICE)] });
+  is("a payment smaller than the invoice that gave all it had left: the rest is told, though this invoice alone was paid", [posts, run.saved.r, run.saved.want], [[], "over", 2500]);
   for (const share of ["1000", null, 0, undefined]) {
     run = await closing({ charges: [[A, { amount: 8000, ...(share === undefined ? {} : { share }) }], [B, { amount: 9000, share: 9000 }]] });
     is(`a part that does not read (${String(share)}) keeps the debt, with nothing sent`, [posts, run.saved.r ?? null, run.waiting], [[], null, 1]);

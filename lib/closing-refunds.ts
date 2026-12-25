@@ -452,9 +452,12 @@ export async function giveBackUnused(
       return Math.min(away, charge.amount as number);
     };
 
-    /** What a payment gave back beside ours under this invoice; read only on one that also paid another (`shared`). */
+    /**
+     * What a payment gave back beside ours under this invoice. On one that also paid another (`shared`) every refund
+     * must read; on one that did not, the charge's own figure is enough when they do not.
+     */
     const besideOf = (list: unknown, intent: string, row: UnusedRow, shared: boolean): { elsewhere: number; loose: number } => {
-      const beside = shared ? givenBeside(list, intent, row.paid.inv, row.paid.cur) : { elsewhere: 0, loose: 0 };
+      const beside = givenBeside(list, intent, row.paid.inv, row.paid.cur) ?? (shared ? null : { elsewhere: 0, loose: 0 });
       if (!beside) throw new Error("a refund of a payment that also paid another invoice could not be read");
       return beside;
     };
@@ -757,8 +760,9 @@ export async function giveBackUnused(
         const due = owed(gone);
         if (prior) {
           // The closing day may have sent only the certain part of what is owed, and stopped before it said so: the
-          // rest is still told, as it is when nothing stops it (below). Never two of ours on one payment.
-          if (due > 0) {
+          // rest is still told, as it is when nothing stops it (below). Never two of ours on one payment. A payment of
+          // this invoice alone with room for what is owed was never sent a part: ours is the whole, as made then.
+          if (due > 0 && (share < amount || due > amount - held)) {
             await unclear(row, settle, due);
             continue;
           }

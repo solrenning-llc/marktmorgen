@@ -226,7 +226,7 @@ async function main(): Promise<void> {
     is("and each is as the creator left it", [back.title, back.summary, back.priceCents, back.recurring, back.about ? await readAbout(store.statsId!, back.id) : ""], ["Ink club", "", 2000, { interval: "month", trialDays: 0, payments: 0 }, ""]);
     const quarterly = { ...all, everyCount: 3 };
     const third = new Set<string>();
-    is("(charged every 3 months)", await send({ ...quarterly, base: editBase(quarterly, all, third) }), true);
+    is("charged every 3 months", [await send({ ...quarterly, base: editBase(quarterly, all, third) }), (await readProduct((await storeForEmail(OWNER))!, one.product.id))!.recurring], [true, { interval: "month", trialDays: 0, payments: 0, every: 3 }]);
     is("back to every month", [await send({ ...all, base: editBase(all, all, third) }), (await readProduct((await storeForEmail(OWNER))!, one.product.id))!.recurring], [true, { interval: "month", trialDays: 0, payments: 0 }]);
     const offers = { ...all, intro: { price: "5", count: 1 } };
     const again = new Set<string>();

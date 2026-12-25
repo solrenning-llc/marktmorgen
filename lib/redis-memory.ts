@@ -149,6 +149,13 @@ class HyperLogLog {
 /** A value as the string commands read it: a HyperLogLog is a string in Redis. */
 const asText = (held: Entry | undefined): Entry | undefined => (held instanceof HyperLogLog ? held.text() : held);
 
+/**
+ * A kept JSON as the scripts that decode it read it: a lone surrogate's escape is U+FFFD first (STORE_FOR_HIT,
+ * FLOW_RUN_OPEN), since Redis's cjson refuses it (JSON.parse alone would take it, and a test would pass where Redis does not).
+ */
+const cjsonText = (kept: string): string =>
+  kept.replace(/(\\+)u([dD][89a-fA-F][0-9a-fA-F]{2})/g, (whole, slashes: string) => (slashes.length % 2 === 1 ? `${slashes.slice(0, -1)}\\ufffd` : whole));
+
 export class MemoryRedis {
   /** When a key stops existing, in ms since the epoch. */
   private until = new Map<string, number>();
@@ -1124,11 +1131,14 @@ export class MemoryRedis {
               return 0;
             }
           }
-          let on = false;
+          let flows: unknown;
           try {
-            const flows: unknown = JSON.parse(String(call(["GET", listed]) ?? "[]"));
-            on = Array.isArray(flows) && flows.some((flow: { id?: unknown; active?: unknown } | null) => flow?.id === flowId && flow.active === true);
-          } catch {}
+            flows = JSON.parse(cjsonText(String(call(["GET", listed]) ?? "[]")));
+          } catch {
+            return -1;
+          }
+          if (!flows || typeof flows !== "object") return -1;
+          const on = Array.isArray(flows) && flows.some((flow: { id?: unknown; active?: unknown } | null) => flow?.id === flowId && flow.active === true);
           if (!on) {
             call(["DEL", claimKey]);
             return 0;
@@ -5371,10 +5381,7 @@ export class MemoryRedis {
     const [recordKey, link, product, capText] = args;
     const stored = this.run(["GET", recordKey]);
     if (typeof stored !== "string") return null;
-    // A lone surrogate's escape is read as U+FFFD first, as the script does; one left would be refused, as Redis's
-    // cjson refuses it (JSON.parse alone would take it, and a test would pass where Redis does not).
-    const raw = stored.replace(/(\\+)u([dD][89a-fA-F][0-9a-fA-F]{2})/g, (whole, slashes: string) => (slashes.length % 2 === 1 ? `${slashes.slice(0, -1)}\\ufffd` : whole));
-    if (/(^|[^\\])(\\\\)*\\u[dD][89a-fA-F][0-9a-fA-F]{2}/.test(raw)) return "";
+    const raw = cjsonText(stored);
     let r: Record<string, unknown>;
     try {
       const parsed = JSON.parse(raw) as unknown;

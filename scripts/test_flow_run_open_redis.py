@@ -65,11 +65,22 @@ class FlowRunOpen(unittest.TestCase):
             self.assertEqual([self.open(), self.state()], [0, [None, ["older"], None, None]], ago)
 
     def test_a_workflow_that_is_not_on_in_the_list_opens_nothing(self):
-        for held in (None, "", "{", "null", "7", "[]", "[7,null]", "{}", '[{"id":"flow1","active":false}]', '[{"id":"flow1"}]',
+        for held in (None, "[]", "[7,null]", "{}", '[{"id":"flow1","active":false}]', '[{"id":"flow1"}]',
                      '[{"id":"flow1","active":"true"}]', '[{"id":"flow2","active":true}]'):
             self.redis.command("SET", self.claim, "pending")
             self.redis.command(*(("DEL", self.flows) if held is None else ("SET", self.flows, held)))
             self.assertEqual([self.open(), self.state()], [0, [None, ["older"], None, None]], held)
+
+    def test_a_list_that_does_not_read_is_not_known_and_changes_nothing(self):
+        for held in ("", "{", "null", "7"):
+            self.redis.command("SET", self.flows, held)
+            self.assertEqual([self.open(), self.state()], [-1, [None, ["older"], None, "pending"]], held)
+
+    def test_a_name_cut_in_the_middle_of_an_emoji_does_not_stop_the_workflows(self):
+        for name in ("Kept " + chr(92) + "ud83c", chr(92) * 2 + "ud83c", "caf" + chr(92) + "u00e9", chr(92) * 3 + "uDF89 x"):
+            self.redis.command("SET", self.claim, "pending")
+            self.redis.command("SET", self.flows, '[{"id":"other","name":"' + name + '","active":true},{"id":"flow1","active":true}]')
+            self.assertEqual(self.open(), 1, name)
 
     def test_a_deletion_long_over_does_not_refuse(self):
         self.mark(960)

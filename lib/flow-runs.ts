@@ -282,8 +282,10 @@ export async function firstStepNeverQueued(flowId: string, queueKey: string, ent
  * the run, its history, the list of runs, the claim, the store's prints and its workflows; ARGV the pending claim, the
  * person's print, the second the run is stamped with, the seconds above, the address, the run's generation, its first
  * event, how long it is kept, the person's key and the workflow's id. 1 opened; 0 not, with nothing written and the
- * claim let go. A mark that is not whole seconds, or a list that does not read, refuses too. Mirrored for tests in
- * lib/redis-memory.ts.
+ * claim let go. A mark that is not whole seconds refuses too. -1 for a list that does not read, with nothing written or
+ * let go: not known, never "not on". A text cut in an emoji's middle (a workflow's name kept to 80 characters, its
+ * subject to 150) leaves half of it in the list as an escape that Redis's cjson refuses, so it is read as U+FFFD first,
+ * as STORE_FOR_HIT does (lib/store.ts). Mirrored for tests in lib/redis-memory.ts.
  */
 export const FLOW_RUN_OPEN = `-- marktmorgen:flow-run-open:v1
 if redis.call("GET", KEYS[4]) ~= ARGV[1] then return 0 end
@@ -292,12 +294,16 @@ if at and (not string.match(at, "^%d+$") or tonumber(at) >= tonumber(redis.call(
   redis.call("DEL", KEYS[4])
   return 0
 end
-local read, flows = pcall(cjson.decode, redis.call("GET", KEYS[6]) or "[]")
+local bs = string.char(92)
+local listed = string.gsub(redis.call("GET", KEYS[6]) or "[]", "(" .. bs .. "+)u([dD][89a-fA-F]%x%x)", function(slashes, hex)
+  if #slashes % 2 == 1 then return string.sub(slashes, 1, -2) .. bs .. "ufffd" end
+  return nil
+end)
+local read, flows = pcall(cjson.decode, listed)
+if not read or type(flows) ~= "table" then return -1 end
 local on = false
-if read and type(flows) == "table" then
-  for _, flow in ipairs(flows) do
-    if type(flow) == "table" and flow.id == ARGV[10] and flow.active == true then on = true end
-  end
+for _, flow in ipairs(flows) do
+  if type(flow) == "table" and flow.id == ARGV[10] and flow.active == true then on = true end
 end
 if not on then
   redis.call("DEL", KEYS[4])

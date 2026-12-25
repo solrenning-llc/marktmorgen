@@ -194,6 +194,28 @@ async function main(): Promise<void> {
     is("nobody else was touched", (await listRuns(flowId, 50)).length, 2);
   }
 
+  part("The store's list of workflows: one that does not read is not known, half an emoji in a name still reads");
+  {
+    const key = `nl:mail:flows:${list}`;
+    const kept = String(redis.run(["GET", key]));
+    is("(control) the list is there", kept.includes(flowId), true);
+    const open = async (email: string, held: string) => {
+      redis.run(["SET", key, held]);
+      redis.run(["SET", "a-claim", "pending"]);
+      const answer = await openRuns(flowId, list, [{ email, claimKey: "a-claim" }], { claim: "pending", erasedWithin: 900 }).catch((error) => (error as Error).name);
+      redis.run(["SET", key, kept]);
+      return [answer, (await readRun(flowId, personOf(email)))?.run.status ?? null, redis.run(["GET", "a-claim"])];
+    };
+    // The start is not said to be refused: its claim stays, and the caller hears that it is not known.
+    is("cut short", await open("cut@example.com", kept.slice(0, -2)), ["UnknownReplyError", null, "pending"]);
+    is("not a list", await open("null@example.com", "null"), ["UnknownReplyError", null, "pending"]);
+    // A name kept to 80 characters can end in half an emoji, which Redis's cjson refuses unless it is replaced first
+    // (scripts/test_flow_run_open_redis.py, on a real Redis).
+    const half = kept.replace('"name":"Welcome"', `"name":"${"x".repeat(79)}\\ud83c"`);
+    is("(control) half an emoji is in the list", half !== kept, true);
+    is("half an emoji", await open("half@example.com", half), [[true], "running", "pending"]);
+  }
+
   // Issue #6031: the start is on no list between its claim and its run, so a deletion that looks for runs misses it.
   for (const [who, take] of [["workflow is removed", (id: string) => removeFlow(store, id)], ["store's workflows are deleted", () => forgetStoreWorkflows(store)]] as const) {
     for (const [what, at] of WRITES) {

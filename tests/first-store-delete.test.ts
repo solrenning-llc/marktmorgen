@@ -134,9 +134,9 @@ async function main(): Promise<void> {
 
   part("a last step whose answer is not Redis's own is said, and no other store is spoken of");
   redis.clear();
-  const unsure = await opened("makerhome");
+  const shaky = await opened("makerhome");
   garble = (command) => command[0] === "SREM";
-  is("deleted, with a step not confirmed", [(await press(unsure)).to, await storeForEmail(OWNER)], ["partly-last", null]);
+  is("deleted, with a step not confirmed", [(await press(shaky)).to, await storeForEmail(OWNER)], ["partly-last", null]);
   garble = undefined;
 
   part("another store being made at that very moment: the first one stays, since it is no longer the only one");

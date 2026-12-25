@@ -26,6 +26,7 @@ import { test } from "node:test";
 import { spawn, spawnSync } from "node:child_process";
 import { createConnection, createServer } from "node:net";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { MemoryRedis } from "@/lib/redis-memory";
 
 const WRONGTYPE = "WRONGTYPE Operation against a key holding the wrong kind of value";
@@ -51,7 +52,25 @@ const HELD: Record<Start, After> = { string: "string", none: [], zset: [["b", "1
 
 /** The start; the command; its reply; and the key after, when the command writes (a refusal or a nil writes nothing). */
 type Case = [start: Start, command: string[], reply: string | number | null | { error: string } | string[], after?: After];
+/** A script that takes a member off only while its score is the one read (lib/submission-store.ts). */
+const SLOT_TAKE = readFileSync("lib/submission-store.ts", "utf8").match(/const SUBMISSION_SLOT_TAKE = `([^`]*)`/)?.[1] ?? "";
 const CASES: Case[] = [
+  // Review of #6020, 1: an infinite score is the same number to a script as itself, and as no other.
+  ["inf", ["EVAL", SLOT_TAKE, "1", "k", "b", "inf"], 1, []],
+  ["inf", ["EVAL", SLOT_TAKE, "1", "k", "b", "-inf"], 0, [["b", "inf"]]],
+  ["inf", ["EVAL", SLOT_TAKE, "1", "k", "b", "1"], 0, [["b", "inf"]]],
+  ["zset", ["EVAL", SLOT_TAKE, "1", "k", "b", "inf"], 0, [["b", "1"]]],
+  ["zset", ["EVAL", SLOT_TAKE, "1", "k", "b", "1.0"], 1, []],
+  // Review of #6020, 3: a bound is read up to its first NUL, a score to its end.
+  ["zset", ["ZCOUNT", "k", "(1\0garbage", "+inf"], 0],
+  ["zset", ["ZCOUNT", "k", "1\0garbage", "+inf"], 1],
+  ["zset", ["ZRANGEBYSCORE", "k", "\0x", "1\0x"], ["b"]],
+  ["zset", ["ZCOUNT", "k", "(\0x", "(1\0"], 0],
+  ["zset", ["ZCOUNT", "k", "x\0", "+inf"], { error: BOUND }],
+  ["zset", ["ZADD", "k", "1\0x", "m"], { error: FLOAT }],
+  // Review of #6020, 4: a store of scores times weights keeps no minus zero, as no other write does.
+  ["zset", ["ZUNIONSTORE", "k", "1", "k", "WEIGHTS", "-0"], 1, [["b", "0"]]],
+  ["zset", ["ZINTERSTORE", "k", "1", "k", "WEIGHTS", "-0"], 1, [["b", "0"]]],
   // Item 23: ZADD's options, then the key.
   ["string", ["ZADD", "k", "NX", "GT", "1", "m"], { error: OPTIONS }],
   ["string", ["ZADD", "k", "GT", "LT", "1", "m"], { error: OPTIONS }],
@@ -302,6 +321,23 @@ const SAMPLE: string[] = (() => {
   words.push(" 1", "\t2", " 0x1p0", "  ", "", "(", "inf", "-INF", "Infinity", "nan", "-nan", "0b10", "0o7", "1e", "0x1p", "0x.p1");
   return words;
 })();
+
+test("every score a script of the stand-in compares as a number is read as Redis writes one (review of #6020, 1)", () => {
+  const lines = readFileSync("lib/redis-memory.ts", "utf8").split("\n");
+  const at = lines.flatMap((line, i) => (/(run|call)\(\["ZSCORE", /.test(line) ? [i] : []));
+  assert.ok(at.length >= 20, `${at.length} readings`);
+  const wrong = at.filter((i) => !lines[i].includes("sameNumber(") && /Number\([^()]*(\([^()]*\)[^()]*)*\) [!=]== Number\(/.test(lines.slice(i, i + 2).join("\n")));
+  assert.deepEqual(wrong.map((i) => lines[i].trim()), []);
+});
+
+test("a very long number that is none is refused as fast as it is read (review of #6020, 2)", () => {
+  const store = new MemoryRedis();
+  const began = performance.now();
+  for (const word of [`${"9".repeat(400_000)}x`, `${"9".repeat(400_000)}.${"9".repeat(400_000)}x`, `.${"9".repeat(400_000)}x`]) {
+    assert.throws(() => store.run(["ZADD", "k", word, "m"]), { message: FLOAT });
+  }
+  assert.ok(performance.now() - began < 2_000, `${performance.now() - began} ms`);
+});
 
 test("Redis 7 answers every case, and every reading after it, as written here", { skip: !process.env.REDIS_ARITY_SERVER }, async () => {
   const binary = process.env.REDIS_ARITY_SERVER!;

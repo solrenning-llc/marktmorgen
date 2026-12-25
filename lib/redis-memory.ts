@@ -676,7 +676,7 @@ export class MemoryRedis {
         if (key.startsWith("-- marktmorgen:flow-hold-layout-if-leased:v1\n") && args[0] === "5" && args.length === 17) {
           const [, lease, run, log, held, index, member, score, stamp, open, email, step, note, now, entry, heldMember, person] = args;
           const currentScore = this.run(["ZSCORE", lease, member]);
-          if (currentScore === null || Number(currentScore) !== Number(score) || String(this.run(["HGET", run, "updatedAt"]) ?? "") !== stamp) return 0;
+          if (currentScore === null || !sameNumber(currentScore, score) || String(this.run(["HGET", run, "updatedAt"]) ?? "") !== stamp) return 0;
           this.run(["HSET", run, "open", open, "email", email, "status", "held", "step", step, "note", note, "updatedAt", now]);
           this.run(["RPUSH", log, entry]);
           this.run(["ZADD", held, now, heldMember]);
@@ -694,7 +694,7 @@ export class MemoryRedis {
         if (key.startsWith("-- marktmorgen:person-run-note:v1\n") && args[0] === "3" && args.length === 10) {
           const [, notes, who, lease, id, json, seconds, member, score, person] = args;
           const held = this.run(["ZSCORE", lease, member]);
-          if (held === null || Number(held) !== Number(score)) return 3;
+          if (held === null || !sameNumber(held, score)) return 3;
           this.run(["HSET", notes, id, json]);
           this.run(["EXPIRE", notes, seconds]);
           this.run(["SADD", who, person]);
@@ -721,7 +721,7 @@ export class MemoryRedis {
           const [, runK, logK, listK, leaseK, member, score, open, attempted, gen, keep, person, now] = args;
           if (member !== "") {
             const held = this.run(["ZSCORE", leaseK, member]);
-            if (held === null || held === undefined || Number(held) !== Number(score)) return -1;
+            if (held === null || held === undefined || !sameNumber(held, score)) return -1;
           }
           if (this.run(["HEXISTS", runK, "email"]) !== 1 || !genOk(runK, gen)) return -1;
           if (this.run(["HSETNX", runK, "open", open]) !== 1) return 0;
@@ -1134,7 +1134,7 @@ export class MemoryRedis {
         if (key.startsWith("-- marktmorgen:submission-slot-take:v1\n") && args[0] === "1" && args.length === 4) {
           const [, list, member, score] = args;
           const held = this.run(["ZSCORE", list, member]);
-          if (held === null || held === undefined || Number(held) !== Number(score)) return 0;
+          if (held === null || held === undefined || !sameNumber(held, score)) return 0;
           this.run(["ZREM", list, member]);
           return 1;
         }
@@ -3090,7 +3090,7 @@ export class MemoryRedis {
         if (key.startsWith("-- marktmorgen:crm-deal-move:v4\n") && ((args[0] === "1" && args.length === 5) || (args[0] === "2" && args.length === 8))) {
           if (args[0] === "2") {
             const held = this.run(["ZSCORE", args[2], args[6]]);
-            if (held === null || Number(held) !== Number(args[7])) {
+            if (held === null || !sameNumber(held, args[7])) {
               const kept = this.run(["HGET", args[1], args[3]]);
               return typeof kept === "string" ? [3, new TextEncoder().encode(kept).length] : [3];
             }
@@ -3116,7 +3116,7 @@ export class MemoryRedis {
         if (key.startsWith("-- marktmorgen:flow-queue-if-leased:v2\n") && args[0] === "2" && args.length === 7) {
           const [, lease, queue, member, score, next, take] = args;
           const held = this.run(["ZSCORE", lease, member]);
-          if (held === null || Number(held) !== Number(take)) return 0;
+          if (held === null || !sameNumber(held, take)) return 0;
           this.run(["ZADD", queue, score, next]);
           return 1;
         }
@@ -3125,7 +3125,7 @@ export class MemoryRedis {
           const [, lease, take, ...members] = args;
           return members.map((member) => {
             const held = this.run(["ZSCORE", lease, member]);
-            if (held === null || Number(held) !== Number(take)) return 0;
+            if (held === null || !sameNumber(held, take)) return 0;
             this.run(["ZREM", lease, member]);
             return 1;
           });
@@ -3144,7 +3144,7 @@ export class MemoryRedis {
           const [, from, to, take, score, ...members] = args;
           return members.map((member) => {
             const held = this.run(["ZSCORE", from, member]);
-            if (held === null || Number(held) !== Number(take)) return 0;
+            if (held === null || !sameNumber(held, take)) return 0;
             this.run(["ZREM", from, member]);
             this.run(["ZADD", to, score, member]);
             return 1;
@@ -3249,7 +3249,7 @@ export class MemoryRedis {
         if (key.startsWith("-- marktmorgen:crm-deal-save:v5\n") && ((args[0] === "1" && args.length === 6) || (args[0] === "2" && args.length === 9))) {
           if (args[0] === "2") {
             const held = this.run(["ZSCORE", args[2], args[7]]);
-            if (held === null || Number(held) !== Number(args[8])) {
+            if (held === null || !sameNumber(held, args[8])) {
               const kept = this.run(["HGET", args[1], args[3]]);
               return typeof kept === "string" ? [3, new TextEncoder().encode(kept).length] : [3];
             }
@@ -3370,7 +3370,7 @@ export class MemoryRedis {
           const [, target, erased, generation] = args;
           const [person, value, carried, member, score] = args.slice(leased ? 5 : 4);
           if (Number(this.run(["EXISTS", erased])) === 1) return 2;
-          if (leased && Number(this.run(["ZSCORE", args[4], member]) ?? "-1") !== Number(score)) return 2;
+          if (leased && !sameNumber(this.run(["ZSCORE", args[4], member]) ?? "-1", score)) return 2;
           if (Number(this.run(["GET", generation]) ?? "0") !== Number(carried)) return 2;
           const before = this.run(["HGET", target, person]);
           this.run(value === "" ? ["HDEL", target, person] : ["HSET", target, person, value]);
@@ -3735,7 +3735,7 @@ export class MemoryRedis {
           const [, set, entry, readAt, next] = args;
           this.scriptCalls += 1;
           const score = this.run(["ZSCORE", set, entry]);
-          if (score === null || Number(score) !== Number(readAt)) return 0;
+          if (score === null || !sameNumber(score, readAt)) return 0;
           this.run(["ZADD", set, "XX", next, entry]);
           return 1;
         }
@@ -5064,7 +5064,7 @@ export class MemoryRedis {
           }
         }
         // A result with no member deletes the destination, as Redis does.
-        const made = [...held].map(([member, score]) => ({ score, member }));
+        const made = [...held].map(([member, score]) => ({ score: kept(score), member }));
         made.sort((a, b) => zsetOrder(a, b));
         if (made.length) this.data.set(key, made);
         else this.data.delete(key);
@@ -5107,7 +5107,7 @@ export class MemoryRedis {
           }
         }
         // A result with no member deletes the destination, as Redis does.
-        const made = [...held].map(([member, score]) => ({ score, member }));
+        const made = [...held].map(([member, score]) => ({ score: kept(score), member }));
         made.sort((a, b) => zsetOrder(a, b));
         if (made.length) this.data.set(key, made);
         else this.data.delete(key);
@@ -5886,7 +5886,7 @@ function strtod(text: string): { value: number; range: boolean } | null {
     const value = sign === "-" ? -magnitude : magnitude;
     return { value, range: !Number.isFinite(value) || (value === 0 && digits !== BigInt(0)) };
   }
-  const decimal = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.exec(text);
+  const decimal = /^[+-]?(\d+(?:\.\d*)?|\.\d+)(e[+-]?\d+)?$/i.exec(text);
   if (!decimal) return null;
   const value = Number(text);
   return { value, range: !Number.isFinite(value) || (value === 0 && /[1-9]/.test(decimal[1])) };
@@ -5931,6 +5931,15 @@ function redisFloat(raw: unknown): number {
   return read.value;
 }
 
+/**
+ * Whether a script that compares two numbers with tonumber() takes these as the same one: a score as ZSCORE answers it,
+ * "inf" and "-inf" included, which Number() reads as NaN, equal to nothing (review of #6020).
+ */
+function sameNumber(held: unknown, asked: unknown): boolean {
+  const read = (raw: unknown) => (/^[+-]?inf$/i.test(String(raw)) ? (String(raw).startsWith("-") ? -Infinity : Infinity) : Number(raw));
+  return read(held) === read(asked);
+}
+
 /** A score as a sorted set keeps it: -0 is kept as 0, as Redis 7.4 reads it back (ZADD k -0 m, then ZSCORE: "0"). */
 const kept = (score: number): number => (score === 0 ? 0 : score);
 
@@ -5971,12 +5980,12 @@ function scoreText(score: number): string {
  * A score range's bound, as Redis reads one for ZCOUNT, ZRANGEBYSCORE, ZREVRANGEBYSCORE and ZREMRANGEBYSCORE
  * (zslParseRange): an optional "(" for an open end, then strtod on the rest, which skips spaces before the number and
  * takes an empty rest as 0; only NaN and a rest strtod does not read to the end are refused, as "ERR min or max is not
- * a float". Unlike a score, a bound out of range is taken as strtod gives it (1e400 is +inf, 1e-400 is 0). So "inf" and
+ * a float". That end is the first NUL, if there is one: what follows it is never read (review of #6020). Unlike a score, a bound out of range is taken as strtod gives it (1e400 is +inf, 1e-400 is 0). So "inf" and
  * "-inf", which ZSCORE answers, are bounds too (review of #5995, N2 of GPT-6.1 Terra: ZCOUNT, ZRANGEBYSCORE and
  * ZREVRANGEBYSCORE took only "-inf", "+inf" and what Number() read, so a bound read with ZSCORE matched nothing).
  */
 function scoreBound(raw: unknown): { value: number; open: boolean } {
-  const text = String(raw ?? "");
+  const [text] = String(raw ?? "").split("\0", 1);
   const open = text.startsWith("(");
   const body = open ? text.slice(1) : text;
   if (body === "") return { value: 0, open };

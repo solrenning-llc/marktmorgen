@@ -21,6 +21,9 @@ def script(path, name):
 def main():
     if os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
         raise RuntimeError("Run only against dedicated CI Redis on loopback port 16379")
+    # Kept as its own small suite; run by the CI's list through this file.
+    from test_move_stop_link_redis import main as move_stop_link_main
+    move_stop_link_main()
     root = Path(__file__).resolve().parents[1]
     move = script(root / "lib/flows.ts", "FLOW_MOVE")
     base = "marktmorgen:integration:flowq:" + uuid.uuid4().hex

@@ -1,4 +1,5 @@
 import { OTHER_COUNTRY_RULES, otherCountryRule } from "@/lib/other-country-thresholds";
+import { httpsSource } from "@/lib/reviewed-https-source";
 import { TAX_THRESHOLD_RULES, assessTaxThreshold, type TaxThresholdAssessment, type TaxThresholdRuleId, type TaxThresholdSnapshot } from "@/lib/tax-threshold";
 
 /**
@@ -132,7 +133,7 @@ function convert(amountMinor: number, from: string, to: "CAD" | "NOK" | "CHF" | 
   if (from === to) return amountMinor;
   const valid = fx.filter((rate) => rate.from === from && rate.to === to && DAY.test(rate.checkedOn) && DAY.test(rate.validThrough)
     && rate.checkedOn <= day && day <= rate.validThrough && Number.isSafeInteger(rate.numerator) && rate.numerator > 0
-    && Number.isSafeInteger(rate.denominator) && rate.denominator > 0 && /^https:\/\//.test(rate.source));
+    && Number.isSafeInteger(rate.denominator) && rate.denominator > 0 && httpsSource(rate.source));
   // Two reviewed ceilings for the same day: the dearer one (more of `to` for each unit).
   if (!valid.length) return null;
   const rate = valid.reduce((a, b) => (BigInt(a.numerator) * BigInt(b.denominator) >= BigInt(b.numerator) * BigInt(a.denominator) ? a : b));

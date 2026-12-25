@@ -35,6 +35,7 @@
  */
 import type { EuSupply } from "@/lib/eu-vat-supply";
 import { decimalsOf, isCurrency } from "@/lib/money";
+import { httpsSource } from "@/lib/reviewed-https-source";
 import { type SwitchInput, ukVatCollectOn } from "@/lib/vat-registrations";
 
 /**
@@ -160,7 +161,7 @@ export function toPence(cents: number, perPound: string): number | null {
 /** The sale's VAT in pence: itself in sterling; otherwise at a rate of the supply's day (or, for HMRC's period rate, its month). */
 function vatInPence(vatCents: number, currency: string, suppliedOn: string, sterling: UkSterlingRate | null | undefined): { pence: number; rate: UkSterlingRate | null } | null {
   if (currency === "GBP") return { pence: vatCents, rate: null };
-  if (!sterling || !realDay(sterling.day) || (sterling.basis !== "hmrc-period" && sterling.basis !== "uk-market") || !/^https:\/\/\S+$/.test(sterling.source)) return null;
+  if (!sterling || !realDay(sterling.day) || (sterling.basis !== "hmrc-period" && sterling.basis !== "uk-market") || !httpsSource(sterling.source)) return null;
   // "the appropriate rate for any supply is that current at the time of the supply" (Notice 700, 7.6).
   if (sterling.basis === "uk-market" ? sterling.day !== suppliedOn : sterling.day.slice(0, 7) !== suppliedOn.slice(0, 7)) return null;
   const pence = toPence(vatCents, sterling.perPound);

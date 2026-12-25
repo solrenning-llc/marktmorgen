@@ -39,6 +39,14 @@ test("a price that is not a whole number of cents, or a negative one, is no sale
   for (const price of [Number.NaN, 1.5, -1, Number.MAX_SAFE_INTEGER + 1]) assert.equal(vatOnTop(price, "DE", table), null, String(price));
 });
 
+test("a rate whose source names no page is not used", () => {
+  for (const source of ["https:///x", "https://x/y", "https://1.2.3.4/x"]) {
+    const table = [{ ...sourced("FR", 2000), source }];
+    assert.deepEqual(euVatRateProblems(table), ["FR: source"], source);
+    assert.equal(vatOnTop(1000, "FR", table), null, source);
+  }
+});
+
 test("a rate record without its source, its day or a sane rate is a problem, and never used", () => {
   const bad: EuVatRate[] = [
     { ...sourced("DE", 1900), source: "" },

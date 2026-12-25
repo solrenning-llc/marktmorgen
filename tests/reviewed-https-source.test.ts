@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { httpsSource } from "@/lib/reviewed-https-source";
 
-// The one rule for a reviewed tax figure's source page (lib/eu-vat-collection-cost.ts, lib/hmrc-period-rates.ts).
+// The one rule for a reviewed tax figure's source page (its header names the five that use it).
 for (const source of [
   "https://www.trade-tariff.service.gov.uk/exchange_rates/view/2026-12",
   "https://WWW.GOV.UK/guidance/x",
@@ -17,6 +17,18 @@ for (const source of [
   "https:///x",
   "https://x/y",
   "https://user@gov.uk/x",
+  // User information that begins with the host's own text.
+  "https://gov.uk@gov.uk/x",
+  "https://gov.uk:pw@gov.uk/x",
+  "https://-.-/x",
+  "https://-gov.uk/x",
+  "https://gov-.uk/x",
+  "https://gov.uk\\x",
+  "https://gov.uk\t/x",
+  "https://gov.uk/a b",
+  "https://gov.uk/x\n",
+  "https://gov.uk:/x",
+  "https://gov.uk:99999/x",
   "https://gov.uk./x",
   "https://[::1]/x",
   "https://bücher.example/x",

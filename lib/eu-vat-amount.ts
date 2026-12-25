@@ -20,6 +20,7 @@
  * the line total). Nothing here records a treatment or opens a sale.
  */
 import { EU_VAT_COUNTRIES } from "@/lib/eu-vat-supply";
+import { httpsSource } from "@/lib/reviewed-https-source";
 
 export type EuVatRate = {
   /** ISO 3166-1 alpha-2 of the Member State. */
@@ -93,7 +94,7 @@ function recordProblems(record: EuVatRate): string[] {
   const name = typeof record?.country === "string" ? record.country : "?";
   if (!EU_VAT_COUNTRIES.has(name)) out.push(`${name}: not a Member State`);
   if (!Number.isSafeInteger(record?.basisPoints) || record.basisPoints <= 0 || record.basisPoints > MAX_BASIS_POINTS) out.push(`${name}: rate`);
-  if (typeof record?.source !== "string" || !/^https:\/\/\S+$/.test(record.source)) out.push(`${name}: source`);
+  if (!httpsSource(record?.source)) out.push(`${name}: source`);
   if (typeof record?.readOn !== "string" || !realDay(record.readOn)) out.push(`${name}: readOn`);
   return out;
 }

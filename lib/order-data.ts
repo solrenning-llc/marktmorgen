@@ -291,6 +291,39 @@ export async function orderWriteIfStoreLive(
   return readScript(reply, commands).replies;
 }
 
+/**
+ * ORDER_WRITE behind a person's deletion: the last key is the store's prints of deleted people, the last two arguments
+ * the person's print and how many seconds back a deletion may still be running. A deletion writes its print before it
+ * takes anything, so what is written here either comes before the print, and the deletion takes it, or is not written.
+ * Answers {-4} for a deletion that recent and {-5} for a print that is not whole seconds, nothing written; else as
+ * ORDER_WRITE. Billed 1 (HGET) over it, and 1 more (TIME) for somebody who has a print; lib/redis-memory.ts runs it the
+ * same way.
+ */
+export const ORDER_WRITE_UNLESS_ERASED = `-- marktmorgen:order-write-unless-erased:v1
+local at = redis.call('HGET', KEYS[#KEYS], ARGV[#ARGV - 1])
+if at then
+  if not string.match(at, '^%d+$') then return {-5} end
+  if tonumber(at) >= tonumber(redis.call('TIME')[1]) - tonumber(ARGV[#ARGV]) then return {-4} end
+end
+local function write(ARGV)
+${ORDER_WRITE.slice(ORDER_WRITE.indexOf("\n") + 1)}
+end
+return write({unpack(ARGV, 1, #ARGV - 2)})`;
+
+/**
+ * Writes and charges an order record about one person only while they were not just deleted from the store. Null means
+ * they were, and nothing was written; a print that does not read is unknown and thrown, nothing written; every other
+ * reply is checked exactly as orderWrite checks it.
+ */
+export async function orderWriteUnlessErased(owner: DataOwner, commands: Command[], printsKey: string, print: string, seconds: number): Promise<unknown[] | null> {
+  if (!printsKey || !print || !Number.isSafeInteger(seconds) || seconds < 1) throw new Error("an order's write about a person needs the store's prints");
+  const reply = repliesFor(await redisPipeline([orderScriptWith(owner, commands, ORDER_WRITE_UNLESS_ERASED, [printsKey], [print, seconds])]), 1)?.[0];
+  const slots = listSlots(reply);
+  if (slots?.length === 1 && slots[0] === -4) return null;
+  if (slots?.length === 1 && slots[0] === -5) throw new UnknownReplyError("when a person was deleted from the store");
+  return readScript(reply, commands).replies;
+}
+
 /** Whether a reply is a whole count from `low` to `high` (inclusive). */
 const between = (reply: unknown, low: number, high: number): boolean => typeof reply === "number" && Number.isSafeInteger(reply) && reply >= low && reply <= high;
 

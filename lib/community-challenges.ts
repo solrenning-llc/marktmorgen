@@ -39,6 +39,7 @@ import { windowCount, windowCountOf } from "@/lib/window-count";
 import { withLock } from "@/lib/redis-lock";
 import type { Store } from "@/lib/store";
 import { newItemId } from "@/lib/community";
+import { memberWrite } from "@/lib/community-member-write";
 import { type DataStore, giveData, needData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
 import {
@@ -321,7 +322,7 @@ export async function deleteChallenge(store: Store, ch: string): Promise<"delete
 
 // ------------------------------------------------------------------ the members' side
 
-export type JoinResult = "joined" | "already" | "ended" | "gone";
+export type JoinResult = "joined" | "already" | "ended" | "gone" | "notmember";
 
 /** Whether this member has joined, read exactly. */
 async function hasJoined(id: string, ch: string, member: string): Promise<boolean> {
@@ -340,10 +341,16 @@ export async function joinChallenge(id: string, c: Challenge, member: string, ro
   if (state === "ended") return "ended";
   if (await hasJoined(id, c.id, member)) return "already";
   await needData(room, [{ slot: slotOf(c.id), bytes: joinBytes(member) }], now);
-  const [added] = repliesFor(await redisPipeline([
+  // Only while they still have their record: one on its way when they were deleted is not kept (#6058).
+  const written = await memberWrite(id, [member], [
     ["HSETNX", joinedKey(id, c.id), member, String(Math.floor(now / 1000))],
     ["EXPIREAT", joinedKey(id, c.id), expiresAt(c)],
-  ]), 2) ?? [undefined];
+  ]);
+  if (!written) {
+    await giveData(room, [{ slot: slotOf(c.id), bytes: joinBytes(member) }], now);
+    return "notmember";
+  }
+  const [added] = written;
   if (added !== 0 && added !== 1) throw new UnknownReplyError("a member joining a challenge");
   if (added === 0) {
     await giveData(room, [{ slot: slotOf(c.id), bytes: joinBytes(member) }], now);
@@ -353,7 +360,7 @@ export async function joinChallenge(id: string, c: Challenge, member: string, ro
   return "joined";
 }
 
-export type CheckInResult = "checked" | "already" | "notyet" | "ended" | "gone";
+export type CheckInResult = "checked" | "already" | "notyet" | "ended" | "gone" | "notmember";
 
 /**
  * Checks a member in for today, joining them first when they had not. Once
@@ -367,16 +374,21 @@ export async function checkIn(id: string, c: Challenge, member: string, room: Da
   if (state === "scheduled") return "notyet";
   if (state === "ended") return "ended";
   const joined = await joinChallenge(id, c, member, room, now);
-  if (joined === "ended" || joined === "gone") return joined;
+  if (joined === "ended" || joined === "gone" || joined === "notmember") return joined;
   const day = challengeDay(c.start, now);
   const [done] = repliesFor(await redisPipeline([["HEXISTS", checkKey(id, c.id), field(member, day)]]), 1) ?? [undefined];
   if (done !== 0 && done !== 1) throw new UnknownReplyError("whether a member checked in");
   if (done === 1) return "already";
   await needData(room, [{ slot: slotOf(c.id), bytes: checkInBytes(member, day) }], now);
-  const [added] = repliesFor(await redisPipeline([
+  const written = await memberWrite(id, [member], [
     ["HSETNX", checkKey(id, c.id), field(member, day), "1"],
     ["EXPIREAT", checkKey(id, c.id), expiresAt(c)],
-  ]), 2) ?? [undefined];
+  ]);
+  if (!written) {
+    await giveData(room, [{ slot: slotOf(c.id), bytes: checkInBytes(member, day) }], now);
+    return "notmember";
+  }
+  const [added] = written;
   if (added !== 0 && added !== 1) throw new UnknownReplyError("a member checking in");
   if (added === 0) {
     await giveData(room, [{ slot: slotOf(c.id), bytes: checkInBytes(member, day) }], now);

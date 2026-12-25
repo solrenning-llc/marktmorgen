@@ -126,3 +126,6 @@ if __name__ == '__main__':
     # And a community like, only for a member still there (lib/community.ts LIKE_PRESS).
     from test_community_like_press_redis import main as like_checks
     like_checks()
+    # And what a member says, the same (lib/community-member-write.ts).
+    from test_community_member_write_redis import main as member_checks
+    member_checks()

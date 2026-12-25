@@ -20,6 +20,7 @@ import { readListing } from "@/lib/catalog";
 import { confirmSpot, forgetWaitlistPerson, joinWaitlist, setSoon } from "@/lib/waitlist";
 import { dataUsed, type DataStore } from "@/lib/store-data";
 import { store as redis } from "./redis-stub";
+import "./everyone-in-community";
 import { ROOM } from "./data-room";
 import { done, is, part } from "./check";
 

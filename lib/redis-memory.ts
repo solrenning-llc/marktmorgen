@@ -1284,6 +1284,28 @@ export class MemoryRedis {
           this.run(["DEL", pass]);
           return 1;
         }
+        // lib/community-member-write.ts MEMBER_WRITE: what a member says, written only while every record it needs is there.
+        if (key.startsWith("-- marktmorgen:community-member-write:v1\n")) {
+          const keys = args.slice(1, 1 + Number(args[0]));
+          const argv = args.slice(1 + Number(args[0]));
+          const count = Number(argv[0]);
+          if (!Number.isInteger(count) || count < 0 || count > 2 || argv.length < count + 4) return [-1];
+          const calls: string[][] = [];
+          for (let at = count + 1; at < argv.length; ) {
+            const [name, place, size] = argv.slice(at, at + 3);
+            const target = keys[Number(place) - 1];
+            const words = Number(size);
+            if (!["RPUSH", "LTRIM", "ZADD", "ZREMRANGEBYRANK", "HSET", "HSETNX", "EXPIREAT"].includes(name) || !target || target === keys[0] || !(words >= 1) || at + 3 + words > argv.length) return [-1];
+            calls.push([name, target, ...argv.slice(at + 3, at + 3 + words)]);
+            at += 3 + words;
+          }
+          for (const who of argv.slice(1, 1 + count)) {
+            this.scriptCalls += 1;
+            if (this.run(["HEXISTS", keys[0], who]) === 0) return [0];
+          }
+          this.scriptCalls += calls.length;
+          return [1, ...calls.map((call) => this.run(call))];
+        }
         // lib/community-notify.ts FILE_NOTICES: each person's notice, written only while they are still in; 1 filed, 0 not.
         if (key.startsWith("-- marktmorgen:community-notice-file:v1\n") && Number(args[0]) >= 2 && args.length === 2 * Number(args[0]) + 4) {
           const lists = args.slice(2, 1 + Number(args[0]));

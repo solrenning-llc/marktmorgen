@@ -19,6 +19,7 @@ import {
   unsay,
 } from "@/lib/community-chat";
 import { advance } from "./redis-stub";
+import "./everyone-in-community";
 import { done, is, part } from "./check";
 
 const ID = "cm1";

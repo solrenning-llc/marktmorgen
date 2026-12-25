@@ -41,6 +41,7 @@ export { MAX_CHAT_TEXT, MAX_CHAT_KEPT, CHAT_PAGE, MAX_SLOW, type ChatRefusal } f
 import { isProxy } from "node:util/types";
 import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, countWithin, repliesFor } from "@/lib/redis-reply";
+import { memberWrite } from "@/lib/community-member-write";
 import { cleanText, linkCount } from "@/lib/community-text";
 import { holdsAll } from "@/lib/community-search";
 import { stringList } from "@/lib/redis-reply";
@@ -189,7 +190,7 @@ function copyArray(raw: unknown): unknown[] {
 
 export type SaidResult =
   | { ok: true; message: ChatMessage }
-  | { ok: false; reason: "off" | "empty" | "links" | "slow" | "creatorOnly" | "unknown"; wait?: number };
+  | { ok: false; reason: "off" | "empty" | "links" | "slow" | "creatorOnly" | "unknown" | "out"; wait?: number };
 
 function singleReply(reply: unknown): unknown {
   return Array.isArray(reply) && reply.length === 1 ? reply[0] : undefined;
@@ -234,12 +235,14 @@ export async function say(
     if (typeof n !== "number" || !Number.isSafeInteger(n) || n <= 0) return { ok: false, reason: "unknown" };
     const said = cleanText(name, 80);
     const message: ChatMessage = { i: n, a: who, text, at: now(), ...(said ? { n: said } : {}) };
-    const written = await redisPipeline([
+    // Only while they still have their record: a line on its way when they were deleted is not kept (#6058).
+    const written = await memberWrite(id, [who], [
       ["ZADD", roomKey(id), message.i, JSON.stringify(message)],
       // The room keeps its last MAX_CHAT_KEPT and forgets the rest.
       ["ZREMRANGEBYRANK", roomKey(id), 0, -(MAX_CHAT_KEPT + 1)],
     ]);
-    if (!Array.isArray(written) || written.length !== 2 || written[0] !== 1
+    if (!written) return { ok: false, reason: "out" };
+    if (written.length !== 2 || written[0] !== 1
       || typeof written[1] !== "number" || !Number.isSafeInteger(written[1]) || written[1] < 0) return { ok: false, reason: "unknown" };
     return { ok: true, message };
   } catch {

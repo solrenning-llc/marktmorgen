@@ -11,6 +11,7 @@ import { createECDH, randomBytes } from "node:crypto";
 import { MAX_MEMBER_DEVICES, deviceCount, forgetDevice, forgetMember, rememberDevice, renewDevice } from "@/lib/community-push";
 import { done, is, part } from "./check";
 import { ROOM } from "./data-room";
+import "./everyone-in-community";
 
 const ID = "cm1";
 const ANA = "a1a1a1a1a1a1";

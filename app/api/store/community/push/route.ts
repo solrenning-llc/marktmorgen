@@ -60,6 +60,8 @@ export async function POST(request: NextRequest) {
     if (result === "invalid") return Response.json({ ok: false, error: "invalid" }, { status: 400 });
     if (result === "unavailable") return Response.json({ ok: false, error: "unavailable" }, { status: 503 });
     if (result === "full") return Response.json({ ok: false, error: "full" }, { status: 409 });
+    // Deleted from the community while this was on its way.
+    if (result === "norecord") return Response.json({ ok: false, error: "norecord" }, { status: 409 });
     // No room in the store's data room for one more device (lib/store-data.ts).
     if (result === "noroom") return Response.json({ ok: false, error: "noroom" }, { status: 409 });
     return Response.json({ ok: true, devices: await left(who) });

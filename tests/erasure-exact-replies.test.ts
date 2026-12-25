@@ -15,6 +15,7 @@ import { addProduct, claimHandle, ensureListId, ensureStatsId, storeForEmail } f
 import { readListing } from "@/lib/catalog";
 import { dataUsed, type DataStore } from "@/lib/store-data";
 import { store as redis } from "./redis-stub";
+import "./everyone-in-community";
 import { ROOM } from "./data-room";
 import { done, is, part } from "./check";
 

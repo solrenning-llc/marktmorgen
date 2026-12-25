@@ -28,6 +28,7 @@
 import { MAX_REQUESTS, accept, conversationsOf, forgetDmPerson, inbox, parseDmSetting, requestCount, send } from "@/lib/community-dm";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { store as redis } from "./redis-stub";
+import "./everyone-in-community";
 import { done, is, part } from "./check";
 import { ROOM } from "./data-room";
 
@@ -83,9 +84,9 @@ async function everything(): Promise<{ key: string; text: string }[]> {
   return out;
 }
 
-/** The keys or values that still name this member. */
+/** The keys or values that still name this member, their own record aside: the whole deletion takes it before this. */
 async function naming(who: string): Promise<string[]> {
-  return (await everything()).filter(({ key, text }) => key.includes(who) || text.includes(who)).map(({ key }) => key);
+  return (await everything()).filter(({ key, text }) => !/^nl:cm:[^:]+:m$/.test(key) && (key.includes(who) || text.includes(who))).map(({ key }) => key);
 }
 
 /** The conversations stored with this member: their message lists that exist. */

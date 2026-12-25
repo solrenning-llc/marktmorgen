@@ -22,6 +22,7 @@ import { MAX_MEMBER_DEVICES, deviceCount, rememberDevice } from "@/lib/community
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { ROOM } from "./data-room";
 import { store as redis } from "./redis-stub";
+import "./everyone-in-community";
 import { done, is, part } from "./check";
 
 process.env.NIMBUS_DATA_KEY = "counts-a-local-key-for-tests-only-0123456789abcdef";

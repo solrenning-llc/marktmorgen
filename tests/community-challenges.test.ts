@@ -45,6 +45,7 @@ import { forgetCommunityPerson } from "@/lib/community-erasure";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { dataKey } from "@/lib/store-data";
 import { store as redis } from "./redis-stub";
+import "./everyone-in-community";
 import { done, is, part } from "./check";
 import { CHALLENGE_WORDS } from "@/lib/buyer-words/challenges";
 import { paidPeriod } from "./billing-period-fixture";
@@ -202,7 +203,7 @@ async function main(): Promise<void> {
   const real = redis.pipeline.bind(redis);
   redis.pipeline = (async (commands: (string | number)[][]) => {
     const replies = await real(commands);
-    return commands.map((cmd, i) => (cmd[0] === "HSETNX" || cmd[0] === "HEXISTS" || cmd[0] === "HMGET" ? "?" : replies[i]));
+    return commands.map((cmd, i) => (String(cmd[1]).startsWith("-- marktmorgen:community-member-write:") || cmd[0] === "HEXISTS" || cmd[0] === "HMGET" ? "?" : replies[i]));
   }) as typeof redis.pipeline;
   const failed = async (work: () => Promise<unknown>) => work().then(() => "answered", (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : String(error)));
   is("a check-in", await failed(() => checkIn(cid, fresh2.challenge, bob, again, inside)), "unknown");
@@ -242,7 +243,7 @@ async function main(): Promise<void> {
   const dan = "dankey00000000000000000000000004";
   let armed = "";
   redis.pipeline = (async (commands: (string | number)[][]) => {
-    if (armed && commands.some((cmd) => cmd[0] === "HSETNX" && String(cmd[1]) === armed)) {
+    if (armed && commands.some((cmd) => cmd[0] === "EVAL" && cmd.includes(armed) && cmd.includes("HSETNX"))) {
       armed = "";
       await deleteChallenge(again, ch2.id);
     }
@@ -259,7 +260,7 @@ async function main(): Promise<void> {
   if (!ch3.ok) throw new Error("not made for the join race");
   const key3 = `nl:cm:${cid}:ch:${ch3.challenge.id}`;
   redis.pipeline = (async (commands: (string | number)[][]) => {
-    if (armed && commands.some((cmd) => cmd[0] === "HSETNX" && String(cmd[1]) === armed)) {
+    if (armed && commands.some((cmd) => cmd[0] === "EVAL" && cmd.includes(armed) && cmd.includes("HSETNX"))) {
       armed = "";
       await deleteChallenge(again, ch3.challenge.id);
     }

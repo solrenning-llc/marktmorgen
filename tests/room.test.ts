@@ -30,6 +30,7 @@ import { claimHandle, setSubscription, storeFolder, storeForEmail } from "@/lib/
 import { isResting, recordParts, recordVisit, trafficIn, visitedFolders, visitsIn } from "@/lib/traffic";
 import { PARTS_PER_VISIT, ROOM_IDLE_PARTS, ROOM_LIVE_PARTS, SETUP_VISITS, VISITS_INCLUDED, partsWords, roomHourWords } from "@/lib/traffic-rules";
 import { store as redis } from "./redis-stub";
+import "./everyone-in-community";
 import { roomLeaveCost, roomLookCost, roomMinutesCost, visitCost } from "./traffic-cost";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";

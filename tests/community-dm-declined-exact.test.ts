@@ -21,6 +21,7 @@
 import { MAX_CONVERSATIONS, decline, inbox, parseDmSetting, send } from "@/lib/community-dm";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { store as redis } from "./redis-stub";
+import "./everyone-in-community";
 import { done, is, part } from "./check";
 import { ROOM } from "./data-room";
 

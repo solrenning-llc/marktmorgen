@@ -53,6 +53,7 @@ import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf as replyCount, countWithin, repliesFor } from "@/lib/redis-reply";
 import { countOf, holdsAll } from "@/lib/community-search";
 import { CREATOR } from "@/lib/community";
+import { memberWrite } from "@/lib/community-member-write";
 import { stringList } from "@/lib/redis-reply";
 import { type DataStore, giveData, needData, noteData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
@@ -165,7 +166,7 @@ function parseMessage(raw: unknown): Message | null {
 
 export type SendResult =
   | { ok: true; asked: boolean }
-  | { ok: false; reason: "off" | "between" | "self" | "declined" | "empty" | "full" | "slow" };
+  | { ok: false; reason: "off" | "between" | "self" | "declined" | "empty" | "full" | "slow" | "gone" };
 
 /**
  * Whether these two may exchange messages at all, before anything is written.
@@ -282,7 +283,8 @@ export async function send(
     }
   }
 
-  await redisPipeline([
+  // Only while both still have their record: a message on its way when one of the two was deleted is not kept (#6058).
+  const written = await memberWrite(id, [from, to], [
     ["RPUSH", chatKey(id, pair), JSON.stringify(message)],
     ["LTRIM", chatKey(id, pair), -MAX_MESSAGES, -1],
     ["ZADD", inboxKey(id, from), message.at, pair],
@@ -293,6 +295,12 @@ export async function send(
     // The sender has read what they just wrote.
     ["HSET", readKey(id, pair), from, message.at],
   ]);
+  if (!written) {
+    // What was taken is given back; less when an older message was to go for it, that one stays and counts again.
+    if (taken < 0) await noteData(room, [{ slot: PAIR_SLOT(pair), bytes: -taken }]);
+    else await giveData(room, [{ slot: PAIR_SLOT(pair), bytes: taken }]);
+    return { ok: false, reason: "gone" };
+  }
   if (asking && (await acceptedMeanwhile(id, to, pair))) return { ok: true, asked: false };
   return { ok: true, asked: asking };
 }

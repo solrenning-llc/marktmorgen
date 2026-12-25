@@ -137,6 +137,8 @@ async function act(request: NextRequest, progress: Progress): Promise<Response> 
       throw error;
     }
     if (!sent.ok) {
+      // One of the two deleted from the community while it was on its way: answered as one who is no longer in, above.
+      if (sent.reason === "gone") return config.dm.ask && key !== CREATOR && to !== CREATOR ? back(box, "dmasked") : back(`${box}/${pairOf(key, to)}`, "dmsent");
       const why =
         sent.reason === "declined"
           ? "dmsent"

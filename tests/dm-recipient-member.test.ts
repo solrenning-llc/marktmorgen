@@ -126,6 +126,24 @@ async function main(): Promise<void> {
     await redis.pipeline([["DEL", `nl:cm:rl:${cid}:${senderKey}:dmNew`]]);
   }
 
+  part("A member deleted while the message was on its way (#6058): the same answer as for a key nobody holds");
+  const leaves = async (key: string) => {
+    const before = redis.pipeline;
+    redis.pipeline = (async (commands: Command[]) => {
+      if (String(commands[0]?.[1]).startsWith("-- marktmorgen:community-member-write:")) redis.run(["HDEL", members, key]);
+      return before(commands);
+    }) as typeof redis.pipeline;
+    return sendTo(key).finally(() => {
+      redis.pipeline = before;
+    });
+  };
+  {
+    const quiet = await addMember("quiet.three@huntdm.example");
+    const nobody = memberKey("nobody.three@huntdm.example");
+    is("with requests on", sameShape(await leaves(quiet), quiet, nobody), sameShape(await sendTo(nobody), quiet, nobody));
+    is("and nothing waits under that key", await requestsOf(quiet), 0);
+  }
+
   part("Requests off: a member and a key nobody holds get the same answer");
   {
     await saveConfig(cid, { ...freshConfig(club.name), access: [ticket.product.id], dm: parseDmSetting({ on: true, between: true, ask: false }) });
@@ -137,6 +155,8 @@ async function main(): Promise<void> {
     is("the member's answer is the conversation, sent (control)", toMember.includes("n=dmsent"), true);
     is("the same answer for a key nobody holds", sameShape(toNobody, quiet, nobody), sameShape(toMember, quiet, nobody));
     is("and no conversation is kept for it", (await redis.pipeline([["EXISTS", `nl:cm:${cid}:dm:${pairOf(senderKey, nobody)}`]]))[0], 0);
+    const gone = await addMember("quiet.four@huntdm.example");
+    is("nor for a member deleted while the message was on its way", sameShape(await leaves(gone), gone, nobody), sameShape(toNobody, gone, nobody));
   }
   done();
 }

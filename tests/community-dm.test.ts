@@ -11,6 +11,7 @@ import { accept, decline, inbox, parseDmSetting, requestCount, send, thread } fr
 import { CREATOR } from "@/lib/community";
 import { done, is, part } from "./check";
 import { ROOM } from "./data-room";
+import "./everyone-in-community";
 
 const ID = "cm1";
 const ANA = "a1a1a1a1a1a1";

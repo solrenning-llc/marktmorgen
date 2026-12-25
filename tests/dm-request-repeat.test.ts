@@ -15,6 +15,7 @@
 import { accept, decline, inbox, parseDmSetting, requestCount, send, thread } from "@/lib/community-dm";
 import { CREATOR } from "@/lib/community";
 import { store as redis } from "./redis-stub";
+import "./everyone-in-community";
 import { done, is, part } from "./check";
 import { ROOM } from "./data-room";
 

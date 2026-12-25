@@ -6,6 +6,7 @@ import { freshConfig, saveConfig } from "@/lib/community";
 import { claimHandle, ensureStatsId, setCommunity, setSubscription, storeForEmail } from "@/lib/store";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { store as redis } from "./redis-stub";
+import "./everyone-in-community";
 import { done, is, part } from "./check";
 
 async function main() {
@@ -13,8 +14,10 @@ async function main() {
   const original=redis.pipeline.bind(redis);
   let operation="", answer:unknown[]=[], applied=false, throws=false, calls:string[]=[];
   redis.pipeline=async(commands)=>{
-    calls.push(String(commands[0]?.[0]));
-    if(commands[0]?.[0]===operation){if(applied)await original(commands);if(throws)throw Error("synthetic lost reply");return answer as never;}
+    // The message and its trim go in one script, only while the writer is still a member (lib/community-member-write.ts).
+    const says=String(commands[0]?.[1]).startsWith("-- marktmorgen:community-member-write:"), name=says?"WRITE":String(commands[0]?.[0]);
+    calls.push(name);
+    if(name===operation){if(applied)await original(commands);if(throws)throw Error("synthetic lost reply");return answer as never;}
     return original(commands);
   };
   async function attempt(op:string,reply:unknown[],apply=false,cooldown=false,fail=false){
@@ -36,16 +39,19 @@ async function main() {
     }
     part("A write batch must confirm the inserted message and bounded trim");
     for(const reply of [[],[1],[0,0],[1,null],[1,"0"],[1,-1],[1,0,0],[null,0]]){
-      const result=await attempt("ZADD",reply,true);
+      const result=await attempt("WRITE",[[1,...reply]],true);
       is(`unconfirmed applied write ${String(reply)} is never success`, result, {ok:false,reason:"unknown"});
-      is("one write attempt only, no automatic retry", calls.filter(c=>c==="ZADD").length,1);
+      is("one write attempt only, no automatic retry", calls.filter(c=>c==="WRITE").length,1);
       operation="";
       is("the ordinary room read recovers the message that actually arrived", (await room(id)).messages.map(m=>m.text),["A synthetic message"]);
     }
-    is("a confirmed write retains the existing success", (await attempt("ZADD",[1,0],true) as {ok?:boolean}).ok,true);
-    is("a confirmed positive trim is also accepted", (await attempt("ZADD",[1,2],true) as {ok?:boolean}).ok,true);
-    is("a transport exception after applying the write is explicitly unconfirmed",await attempt("ZADD",[],true,false,true),{ok:false,reason:"unknown"});
-    is("a transport exception never retries the write",calls.filter(c=>c==="ZADD").length,1);
+    for(const reply of [[],[null],[[]],[[0,1,0]],[[-1]],[[2,1,0]],[[1,1,0],1]])
+      is(`the script answering ${JSON.stringify(reply)} is never success`, await attempt("WRITE",reply), {ok:false,reason:"unknown"});
+    is("nor is a member no longer there", await attempt("WRITE",[[0]]), {ok:false,reason:"out"});
+    is("a confirmed write retains the existing success", (await attempt("WRITE",[[1,1,0]],true) as {ok?:boolean}).ok,true);
+    is("a confirmed positive trim is also accepted", (await attempt("WRITE",[[1,1,2]],true) as {ok?:boolean}).ok,true);
+    is("a transport exception after applying the write is explicitly unconfirmed",await attempt("WRITE",[],true,false,true),{ok:false,reason:"unknown"});
+    is("a transport exception never retries the write",calls.filter(c=>c==="WRITE").length,1);
     operation="";throws=false;
     is("a normal read recovers a message whose transport response was lost",(await room(id)).messages.length,1);
     redis.clear();await original([["SET",`nl:cm:${id}:chs:${who}`,"1","EX",60]]);
@@ -72,7 +78,7 @@ async function main() {
   await saveConfig(store.community!.id,{...freshConfig(store.name),chat:open});
   const cookie=`${SESSION_COOKIE}=${await openSession(owner)}`;
   let inserted=0;
-  redis.pipeline=async(commands)=>{const reply=await original(commands);if(commands[0]?.[0]==="ZADD"&&String(commands[0][1]).endsWith(":ch")){inserted++;return [] as never;}return reply;};
+  redis.pipeline=async(commands)=>{const reply=await original(commands);if(String(commands[0]?.[1]).startsWith("-- marktmorgen:community-member-write:")){inserted++;return [] as never;}return reply;};
   try{
     const response=await POST(new NextRequest("https://marktmorgen.com/api/store/community/chat",{method:"POST",headers:{"content-type":"application/json",cookie},body:JSON.stringify({handle:store.handle,action:"say",text:"Route message"})}));
     const body=await response.json();

@@ -38,6 +38,7 @@
 import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { CREATOR } from "@/lib/community";
+import { memberWrite } from "@/lib/community-member-write";
 import { type DataStore, giveData, takeData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
 import { HASH_TAKE_ALL, takenPairs } from "@/lib/redis-take";
@@ -151,7 +152,7 @@ async function devicesOf(id: string, who: string): Promise<SentDevice[]> {
   return out;
 }
 
-export type AddDeviceResult = "added" | "known" | "full" | "noroom" | "invalid" | "unavailable";
+export type AddDeviceResult = "added" | "known" | "full" | "noroom" | "invalid" | "unavailable" | "norecord";
 
 /**
  * Remembers one device. `raw` is what the browser's own subscription object
@@ -180,7 +181,11 @@ export async function rememberDevice(id: string, who: string, raw: unknown, room
   // A new device takes room in the store's data room first; one known already is rewritten in its place.
   const grown = dataBytes([subscription.endpoint, value], 1) - (already ? dataBytes([subscription.endpoint, held as string], 1) : 0);
   if (grown > 0 && !(await takeData(room, [{ slot: DEVICES_SLOT, bytes: grown }])).ok) return "noroom";
-  await redisPipeline([["HSET", key, subscription.endpoint, value]]);
+  // Only while they still have their record: a device on its way when they were deleted is not kept (#6058).
+  if (!(await memberWrite(id, [who], [["HSET", key, subscription.endpoint, value]]))) {
+    if (grown > 0) await giveData(room, [{ slot: DEVICES_SLOT, bytes: grown }]);
+    return "norecord";
+  }
   if (grown < 0) await giveData(room, [{ slot: DEVICES_SLOT, bytes: -grown }]);
   return already ? "known" : "added";
 }

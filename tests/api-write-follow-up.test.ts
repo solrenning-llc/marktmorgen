@@ -378,6 +378,11 @@ async function main(): Promise<void> {
   const settled = await call(postLabels, writer.key, { email: "oda@example.com", add: ["vip"] });
   is("the same request writes it and starts its sequence", [settled.status, settled.json.data?.labels, await flowsStartedFor(flows, "oda@example.com")], [200, ["vip"], [id("VIP")]]);
 
+  fault = { match: (commands) => commands.length === 1 && commands[0][0] === "HMGET" && commands[0][1] === leadsKey(list), when: "odd" };
+  const unread = await call(postLabels, writer.key, { email: "oda@example.com", add: ["warm"] });
+  is("their row answered with something that is no list: try again, never that they are not on the list", [fault, unread.status, unread.json.error], [null, 502, "unavailable"]);
+  is("and the same request then goes through", [(await call(postLabels, writer.key, { email: "oda@example.com", add: ["warm"] })).json.data?.labels], [["vip", "warm"]]);
+
   await upsertContact(list, "quinn@example.com", { agreed: true, explicit: true, source: "free" }, ROOM);
   leaving = "quinn@example.com";
   const left = await call(postLabels, writer.key, { email: "quinn@example.com", add: ["vip"] });

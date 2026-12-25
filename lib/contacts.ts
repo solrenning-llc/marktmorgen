@@ -1351,10 +1351,12 @@ export async function changeLabels(
     const sizes: ContactPair[] = [];
     try {
       const [rows] = await redisPipeline([["HMGET", key, ...pending]]);
+      // One text or nil for each address: any other answer is unknown, never "not on the list".
+      if (!Array.isArray(rows) || rows.length !== pending.length || rows.some((raw) => raw !== null && typeof raw !== "string")) throw new UnknownReplyError("the contacts to label");
       pending.forEach((email, i) => {
-        const raw = Array.isArray(rows) ? rows[i] : null;
+        const raw: string | null = rows[i];
         const contact = parseContact(raw);
-        if (!contact || typeof raw !== "string") {
+        if (!contact || raw === null) {
           gone.push(email);
           return;
         }

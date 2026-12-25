@@ -616,8 +616,8 @@ export default function DevelopersPage() {
           from your store&apos;s name saying so, in your store&apos;s language, while your plan is running. Somebody
           deleted from your store is never given anything again or emailed. If the answer is 502 or 503{" "}
           <code className="font-mono">unavailable</code>, the product may already be given: send the same request again
-          within a day, and it says <code className="font-mono">already</code> and sends the email if it is still missing,
-          never twice.
+          within a day, and it says <code className="font-mono">already</code> and sends the email if it is known that it
+          did not go. It is never sent twice, so an answer lost at the wrong moment can leave it unsent.
         </Endpoint>
         <Code>{`{"email": "dana@example.com", "product": "k3j9x2p1ab", "notify": true}
 

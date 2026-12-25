@@ -102,7 +102,7 @@ async function main(): Promise<void> {
   };
   const secs = `nl:watch:sec:${folder}:${month}`;
   redis.run(["DEL", last, secs]);
-  is("made again under the same address", [await answering(() => redis.run(["SET", owner, JSON.stringify({ ...JSON.parse(saved), statsId: "another" })])), redis.run(["EXISTS", secs])], [0, 0]);
+  is("made again under the same address", [await answering(() => { redis.run(["SET", owner, JSON.stringify({ ...JSON.parse(saved), statsId: "another" })]); }), redis.run(["EXISTS", secs])], [0, 0]);
   redis.run(["SET", owner, saved]);
   is("(control) still its own: counted", [await answering(() => {}), redis.run(["GET", secs])], [600, "600"]);
 

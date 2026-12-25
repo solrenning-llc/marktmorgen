@@ -64,13 +64,13 @@ export function KeptByCurrency({ data, range }: { data: StatsData; range: "d7" |
         <p className="mt-2 text-xs text-ink-soft">
           {`Of the ${formatMoney(own.keptCents, store)} kept in ${store.toUpperCase()}, ${formatMoney(window.unattributed.direct, store)} came with no channel recorded (${channelName("direct")})`}
           {window.unattributed.unrecorded
-            ? ` and ${formatMoney(window.unattributed.unrecorded, store)} could not be matched to a sale read (renewals of older subscriptions, or refunds and disputes that match no sale or renewal read).`
+            ? ` and ${formatMoney(window.unattributed.unrecorded, store)} have no channel we know of (renewals of older subscriptions, or refunds and disputes of a sale whose channel is not known).`
             : "."}
           {` ${ATTRIBUTION_NOTE}`}
         </p>
       ) : null}
       <p className="mt-2 text-xs text-ink-soft">
-        A renewal belongs to the day its invoice was made, even when it was paid later. A refund or a dispute belongs to the day it was recorded, which may be after the sale it takes back. A refund that Stripe has not finished yet is taken out already; one that fails is put back. {DISPUTE_NOTE}
+        A renewal belongs to the day its invoice was made, even when it was paid later. A refund or a dispute belongs to the day it was recorded, which may be after the sale it takes back. A refund that Stripe shows as pending is taken out already; one that fails is put back. {DISPUTE_NOTE}
         {data.paypalDisputesUnread ? " A PayPal payment refunded in full is counted as a refund. PayPal chargebacks and disputes are not read here; see them in your PayPal account." : ""}
       </p>
     </section>

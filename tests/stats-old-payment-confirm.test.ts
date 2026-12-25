@@ -84,7 +84,7 @@ async function main(): Promise<void> {
   reply = list([row()]);
   const confirmed = await confirmOldPayments(store, [...fifteen, fifteen[0]]);
   is("fifteen unknown payments (one twice): Stripe is asked ten times, no more", asked.length, 10);
-  is("only the payment each answer names is confirmed", [...confirmed], [PI].filter((pi) => fifteen.slice(0, 10).includes(pi)));
+  is("only the payment each answer names is confirmed", [...confirmed.keys()], [PI].filter((pi) => fifteen.slice(0, 10).includes(pi)));
   asked.length = 0;
   status = 500;
   reply = { error: { message: "down" } };

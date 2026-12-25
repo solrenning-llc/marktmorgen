@@ -1521,6 +1521,12 @@ export function renewalEntries(store: Store, invoices: Record<string, unknown>[]
   return out;
 }
 
+/** The channel a membership or payment plan was sold through, as its invoice carries it. */
+function channelOfInvoice(invoice: Record<string, unknown>): string {
+  const meta = invoiceMeta(invoice);
+  return "channel" in meta ? (meta.channel === "direct" ? "" : meta.channel) : meta.utm_source || UNRECORDED;
+}
+
 async function readRenewals(store: Store, since: number, now: number, pages: number): Promise<SalesStats["renewals"] & { entries: Entry[]; paymentIntents: Set<string>; invoiceIds: Set<string>; channels: Map<string, string> }> {
   const invoices: Record<string, unknown>[] = [];
   let after = "";
@@ -1554,8 +1560,7 @@ async function readRenewals(store: Store, since: number, now: number, pages: num
   for (const invoice of invoices) {
     const id = typeof invoice.id === "string" ? invoice.id : "";
     if (!invoiceIds.has(id)) continue;
-    const meta = invoiceMeta(invoice);
-    channels.set(id, "channel" in meta ? (meta.channel === "direct" ? "" : meta.channel) : meta.utm_source || UNRECORDED);
+    channels.set(id, channelOfInvoice(invoice));
   }
   return { ...renewalsFrom(store, invoices, now, store.currency), partial, entries, paymentIntents: renewalPaymentIntents(store, invoices), invoiceIds, channels };
 }
@@ -1676,36 +1681,42 @@ export const OLD_PAYMENT_LOOKUPS_PER_READING = 10;
  * an answer in another shape included, is false: the refund or dispute stays unconfirmed.
  */
 export async function paymentOfStoreInvoice(store: Store, paymentIntent: string): Promise<boolean> {
-  if (!store.stripeAccountId || !/^pi_[A-Za-z0-9]{6,200}$/.test(paymentIntent)) return false;
+  return (await storeInvoiceOf(store, paymentIntent)) !== null;
+}
+
+/** The invoice paymentOfStoreInvoice speaks of, or null. */
+async function storeInvoiceOf(store: Store, paymentIntent: string): Promise<Record<string, unknown> | null> {
+  if (!store.stripeAccountId || !/^pi_[A-Za-z0-9]{6,200}$/.test(paymentIntent)) return null;
   const listed = (await onAccount(
     "GET",
     store.stripeAccountId,
     `/invoice_payments?${new URLSearchParams({ "payment[type]": "payment_intent", "payment[payment_intent]": paymentIntent, limit: "1", "expand[]": "data.invoice" })}`,
   )) as { object?: unknown; data?: unknown; has_more?: unknown } | null;
-  if (!listed || listed.object !== "list" || !Array.isArray(listed.data) || listed.data.length !== 1 || listed.has_more !== false) return false;
+  if (!listed || listed.object !== "list" || !Array.isArray(listed.data) || listed.data.length !== 1 || listed.has_more !== false) return null;
   const row = listed.data[0] as Record<string, unknown> | null;
-  if (!row || typeof row !== "object" || row.status !== "paid") return false;
+  if (!row || typeof row !== "object" || row.status !== "paid") return null;
   const payment = row.payment as { type?: unknown; payment_intent?: unknown } | null | undefined;
-  if (!payment || payment.type !== "payment_intent" || payment.payment_intent !== paymentIntent) return false;
+  if (!payment || payment.type !== "payment_intent" || payment.payment_intent !== paymentIntent) return null;
   const invoice = row.invoice as Record<string, unknown> | null | undefined;
-  if (!invoice || typeof invoice !== "object" || typeof invoice.id !== "string" || !/^in_/.test(invoice.id)) return false;
+  if (!invoice || typeof invoice !== "object" || typeof invoice.id !== "string" || !/^in_/.test(invoice.id)) return null;
   const opened = invoice.status === "paid" && invoice.billing_reason === "subscription_create";
-  if (!opened && !paidAfterCheckout(invoice)) return false;
-  return saleHandles(store).has(invoiceMeta(invoice).store ?? "");
+  if (!opened && !paidAfterCheckout(invoice)) return null;
+  return saleHandles(store).has(invoiceMeta(invoice).store ?? "") ? invoice : null;
 }
 
 /**
  * The payments among `payments` confirmed as this store's by their own invoice payment (paymentOfStoreInvoice): each
- * asked once, at most OLD_PAYMENT_LOOKUPS_PER_READING of them, in order; a lookup that fails proves nothing.
+ * asked once, at most OLD_PAYMENT_LOOKUPS_PER_READING of them, in order; a lookup that fails proves nothing. Each with
+ * the channel its membership or plan was sold through.
  */
-export async function confirmOldPayments(store: Store, payments: string[]): Promise<Set<string>> {
-  const confirmed = new Set<string>();
+export async function confirmOldPayments(store: Store, payments: string[]): Promise<Map<string, string>> {
+  const confirmed = new Map<string, string>();
   for (const pi of [...new Set(payments)].slice(0, OLD_PAYMENT_LOOKUPS_PER_READING)) {
-    const ours = await paymentOfStoreInvoice(store, pi).catch((error) => {
+    const invoice = await storeInvoiceOf(store, pi).catch((error) => {
       console.error("reading a refunded payment's invoice failed", error);
-      return false;
+      return null;
     });
-    if (ours) confirmed.add(pi);
+    if (invoice) confirmed.set(pi, channelOfInvoice(invoice));
   }
   return confirmed;
 }
@@ -2092,6 +2103,15 @@ export async function readSales(store: Store, now = Date.now()): Promise<SalesSt
     const channels = new Set([...paidInvoices].map((invoice) => checkoutInvoices.get(invoice)?.source ?? renewalRead?.channels.get(invoice) ?? UNRECORDED));
     if (channels.size === 1) channelOfPayment.set(intent, [...channels][0]);
   }
+  // A payment still unconfirmed (a membership payment older than the invoices read above) is looked up by its own
+  // invoice payment, at most OLD_PAYMENT_LOOKUPS_PER_READING a reading (#4549); a lookup that fails proves nothing. Its
+  // one invoice names the channel too, where the list above was cut short or began after that invoice.
+  if (store.stripeAccountId) {
+    for (const [pi, channel] of await confirmOldPayments(store, adjustments.map((row) => row.paymentIntent).filter((pi) => pi && !known(pi)))) {
+      confirmedPayments.add(pi);
+      if (!channelOfPayment.has(pi) || channelOfPayment.get(pi) === UNRECORDED) channelOfPayment.set(pi, channel);
+    }
+  }
   const placed = (paymentIntent: string) => (paymentIntent ? byPayment.get(paymentIntent)?.source ?? channelOfPayment.get(paymentIntent) : undefined) ?? UNRECORDED;
   if (refundRows) {
     // A refund is credited to the channel and product of the sale it gave back,
@@ -2164,11 +2184,6 @@ export async function readSales(store: Store, now = Date.now()): Promise<SalesSt
   out.paypalDisputesUnread = sellsThroughPayPal(store);
   {
     // What each currency kept (lib/retained-revenue.ts): every reading as entries with its channel.
-    // A payment still unconfirmed (a membership payment older than the invoices read above) is looked up by its own
-    // invoice payment, at most OLD_PAYMENT_LOOKUPS_PER_READING a reading (#4549); a lookup that fails proves nothing.
-    if (store.stripeAccountId) {
-      for (const pi of await confirmOldPayments(store, adjustments.map((row) => row.paymentIntent).filter((pi) => pi && !known(pi)))) confirmedPayments.add(pi);
-    }
     const adjustment = (row: { created: number; cents: number; currency: string; paymentIntent: string }): Entry => {
       const entry: Entry = { day: dayKey(row.created), cents: row.cents, currency: row.currency, source: placed(row.paymentIntent) };
       const confirmed = known(row.paymentIntent);

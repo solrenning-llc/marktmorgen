@@ -1020,7 +1020,7 @@ export function StatsPanel({
             {withDisputeColumn ? " A dispute counts under the channel of the sale or renewal it takes back, on the day it was opened, before Stripe's dispute fee." : ""}
             {!data.disputesComplete ? " Disputes could not all be read, so the totals do not take them out." : ""}
             {refunds90.get("unrecorded")?.cents
-              ? ` Refunds that match no sale or renewal read are not under any channel: ${money(refunds90.get("unrecorded")!.cents)} in these 90 days.`
+              ? ` Refunds of a sale whose channel is not known are not under any channel: ${money(refunds90.get("unrecorded")!.cents)} in these 90 days.`
               : ""}
           </p>
         </div>

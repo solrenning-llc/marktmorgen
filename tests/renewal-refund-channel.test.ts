@@ -28,6 +28,9 @@ let disputes: Record<string, unknown>[] = [];
 let payments: Record<string, unknown>[] = [];
 let bulk: "whole" | "cut" | "down" = "whole";
 let bulkReads = 0;
+/** Whether a payment asked for alone is answered, and invoices only that answer carries. */
+let alone = true;
+let older: Record<string, unknown>[] = [];
 globalThis.fetch = (async (input: string | URL | Request) => {
   const url = new URL(String(input));
   const list = (data: unknown[], more = false) => new Response(JSON.stringify({ object: "list", data, has_more: more }), { status: 200 });
@@ -39,8 +42,9 @@ globalThis.fetch = (async (input: string | URL | Request) => {
   if (path === "/invoice_payments") {
     const intent = url.searchParams.get("payment[payment_intent]");
     if (intent) {
+      if (!alone) return new Response("{}", { status: 503 });
       const rows = payments.filter((row) => (row.payment as { payment_intent?: string }).payment_intent === intent);
-      const whole = (row: Record<string, unknown>) => ({ ...row, invoice: invoices.find((i) => i.id === row.invoice) ?? row.invoice });
+      const whole = (row: Record<string, unknown>) => ({ ...row, invoice: [...invoices, ...older].find((i) => i.id === row.invoice) ?? row.invoice });
       return list(rows.slice(0, 1).map(whole), rows.length > 1);
     }
     bulkReads += 1;
@@ -133,10 +137,29 @@ async function main(): Promise<void> {
   for (const state of ["cut", "down"] as const) {
     bulk = state;
     out = await read();
-    is(`${state}: not placed, even when the invoice names the payment, and the figures wait`, [out.refundsIn!.d90[0].source, out.cashflowComplete], ["unrecorded", false]);
+    is(`${state}: the payment's own invoice places it, and the figures are complete`, [out.refundsIn!.d90, out.cashflowComplete], [[{ source: "newsletter", refunds: 1, cents: 900 }], true]);
+    alone = false;
+    out = await read();
+    is(`${state}, and the payment alone not answered: not placed, even when the invoice names the payment, and the figures wait`, [out.refundsIn!.d90[0].source, out.cashflowComplete], ["unrecorded", false]);
+    alone = true;
   }
+  const one = refunds;
+  payments = Array.from({ length: 12 }, (_, i) => pay(`inpay_m${i}`, "in_a", `pi_many${i}00000`));
+  refunds = payments.map((row, i) => refund((row.payment as { payment_intent: string }).payment_intent, 100, { id: `re_many${i}` }));
+  is("ten are asked for alone at most, and the rest are said as unrecorded", (await read()).refundsIn!.d90, [{ source: "newsletter", refunds: 10, cents: 1000 }, { source: "unrecorded", refunds: 2, cents: 200 }]);
+  refunds = one;
+  payments = [pay("inpay_1", "in_a", "pi_shared0001")];
   bulk = "whole";
   is("read again: placed", (await read()).refundsIn!.d90[0].source, "newsletter");
+
+  part("A renewal invoiced before the 90 days, given back inside them");
+  older = [renewal("in_old95", "podcast", { created: at(95) })];
+  payments = [pay("inpay_9", "in_old95", "pi_shared0001")];
+  out = await read();
+  is("its own invoice places it", [out.refundsIn!.d90, out.cashflowComplete], [[{ source: "podcast", refunds: 1, cents: 900 }], true]);
+  alone = false;
+  is("not answered: not placed", (await read()).refundsIn!.d90[0].source, "unrecorded");
+  alone = true;
 
   part("Nothing given back, or only of sales that name their payment");
   refunds = [];
@@ -148,7 +171,7 @@ async function main(): Promise<void> {
   out = await read();
   const html = renderToStaticMarkup(createElement(KeptByCurrency, { data: { kept: out.keptIn, currency: "usd" } as unknown as StatsData, range: "d30" }));
   is("a refund Stripe has not finished is taken out already", out.keptIn!.d30.lines[0].refundCents, 900);
-  is("and the page says so", html.includes("A refund that Stripe has not finished yet is taken out already; one that fails is put back."), true);
+  is("and the page says so", html.includes("A refund that Stripe shows as pending is taken out already; one that fails is put back."), true);
   is("and which day a renewal belongs to", html.includes("A renewal belongs to the day its invoice was made, even when it was paid later."), true);
   done();
 }

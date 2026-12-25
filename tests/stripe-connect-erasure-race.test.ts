@@ -533,6 +533,8 @@ async function main(): Promise<void> {
     const firstId = first && "id" in first ? first.id : "";
     is("a day after the last press, a new attempt asks with the new address", later && "id" in later ? [later.email, later.id !== firstId] : null, ["new-address@example.com", true]);
     const kept = await storeForId(store.sid);
+    const elsewhere = await beginStripeConnect(storeRef(store), store.sid, { country: "de", email: "third-address@example.com", name: "Email" }, Date.now() + (STRIPE_CONNECT_HOLD_SECONDS + 120) * 1000);
+    is("another country with another address is held, not told to choose the first country again: that would be held too", [Boolean(elsewhere && "held" in elsewhere), Boolean(elsewhere && "other" in elsewhere)], [true, false]);
     is("the old address is no longer on the store's record", JSON.stringify(kept).includes("old-address@example.com"), false);
     is("the old attempt's id stays among the replaced, the way to its key", (kept?.stripeConnectReplaced ?? []).some((r) => r.id === firstId), true);
   }
@@ -583,6 +585,8 @@ async function main(): Promise<void> {
     is("RED: another save past the 29th day keeps the attempt a day after its last press", (await storeForId(store.sid))?.stripeConnecting?.id ?? null, again && "id" in again ? again.id : "");
     const held = await beginStripeConnect(storeRef(store), store.sid, ask);
     is("a press past the 29 days while it holds is held, never a new key that could open a second account", Boolean(held && "held" in held), true);
+    const abroad = await beginStripeConnect(storeRef(store), store.sid, { ...ask, country: "de" });
+    is("so is one for another country: choosing the first one again would not finish it either", Boolean(abroad && "held" in abroad), true);
     const written = again && "id" in again ? await finishStripeConnect(storeRef(store), store.sid, again.id, "acct_Day29Answer01") : null;
     is("the late answer writes the account", written?.stripeAccountId ?? null, "acct_Day29Answer01");
     const other = await extraStore("connect-day29b@example.com", "connectday29bfirst", "connectday29bextra");

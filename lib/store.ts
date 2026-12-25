@@ -2923,25 +2923,14 @@ export type StripeAccountResult =
   | { ok: false; reason: "none" | "shape" | "moved" };
 
 /**
- * Writes down which Stripe account a creator connected.
- *
- * Only the identifier is kept. Marktmorgen never holds a key to that account and
- * never holds the money that lands in it.
- *
- * `expected`, when given, is the account the caller read before asking Stripe
- * (null: none yet). The write is made only while the store still points at it,
- * under the store's lock; otherwise nothing is written and the answer is
- * "moved". An account forgotten, or another one connected, while Stripe was
- * being asked is never written over (the studio's Stripe routes).
- */
-/**
  * Writes down a press that asks Stripe to open the creator's account, before Stripe is asked (Codex L-20261120-0258),
  * under the store's lock. The store's own attempt is reused while its key is (STRIPE_CONNECT_REUSE_SECONDS) and the press
  * is for its country and its address (OWNER-20261124-0350, item 2), so a press again, or a second tab, asks with the same
- * idempotency key and gets the same account. `{ held }` when the press has another address, or the attempt is past its
+ * idempotency key and gets the same account. `{ held }` when the press has another address, whatever its country, or the attempt is past its
  * 29 days, and its last press was less than a day ago (item 5): nothing is asked; past that day a new attempt replaces it.
  * Each press is written on it first: its time (which starts the day it holds the store again) and its count of sends.
- * `{ other }` when an open attempt for another country was pressed less than a day ago (Claude 7 xAF on #5095): an
+ * `{ other }` when an open attempt for another country, one a press for that country would still reuse, was pressed less
+ * than a day ago (Claude 7 xAF on #5095): an
  * account's country is fixed for good, so nothing is asked of Stripe, and the creator is told. Past that day, a press
  * in another country replaces it (the coordinator's decision, 20261122T200809Z-claude-1-coord-b0d3): an account Stripe
  * may have made for the old one is then known only to Stripe and the creator, a residue told in #5095. Null when the
@@ -2972,7 +2961,8 @@ export async function beginStripeConnect(
       // Anything else waits the day its last press holds the store: Stripe may still be opening that account, and a
       // new key now could open a second one. Another country is named to the creator; another address, or an attempt
       // past its 29 days, is held (item 5: never a new key in the day a press past the 29th day holds the store).
-      if (connectingHolds(store, now)) return open.country !== ask.country ? { other: open } : { held: open };
+      // Named only when choosing it again would finish it: with this address, and while its key is kept.
+      if (connectingHolds(store, now)) return open.country !== ask.country && open.email === askEmail && connectingReusable(store, now) ? { other: open } : { held: open };
       console.error("a Stripe account attempt, pressed over a day ago, is replaced", store.sid);
       // Its id stays on the record, the only way to its account's idempotency key (Claude 1 2as's LOW 2 on #5095).
       replaced = withReplaced(store.stripeConnectReplaced ?? [], open, pressed);
@@ -3016,8 +3006,7 @@ export async function clearStripeConnect(email: string, sid: string, attemptId: 
   const done = await withStore(email, async (store, save) => {
     if (store.sid !== sid || store.stripeConnecting?.id !== attemptId) return false;
     // A refusal that says no account can be made in that country (cross-border) proves no press ever made one, so it
-    // closes the attempt whatever its sends (the coordinator's df44 on #5095, optional point: a creator never holds the
-    // store from its closing by pressing once a day for a country Stripe refuses).
+    // closes the attempt whatever its sends: a country Stripe refuses never holds the store from its closing.
     if (store.stripeConnecting.sends !== 1 && !options.whateverSends) return false;
     const { stripeConnecting: _gone, ...rest } = store;
     void _gone;
@@ -3027,6 +3016,18 @@ export async function clearStripeConnect(email: string, sid: string, attemptId: 
   return done === true;
 }
 
+/**
+ * Writes down which Stripe account a creator connected.
+ *
+ * Only the identifier is kept. Marktmorgen never holds a key to that account and
+ * never holds the money that lands in it.
+ *
+ * `expected`, when given, is the account the caller read before asking Stripe
+ * (null: none yet). The write is made only while the store still points at it,
+ * under the store's lock; otherwise nothing is written and the answer is
+ * "moved". An account forgotten, or another one connected, while Stripe was
+ * being asked is never written over (the studio's Stripe routes).
+ */
 export async function setStripeAccount(
   email: string,
   accountId: string,

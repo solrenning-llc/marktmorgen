@@ -359,8 +359,8 @@ export default function PrivacyPage() {
           <strong className="text-black">Connecting a creator&apos;s Stripe account.</strong>{" "}
           When a creator presses to connect Stripe, we first write down the
           country, the email address and the store&apos;s name we ask Stripe to
-          open the account with, so a lost answer never leaves an account
-          nobody here knows of. They stay with the store until the account is
+          open the account with, so that an account can still be found if an
+          answer is lost, for as long as the store is kept. They stay with the store until the account is
           written. A try is no longer used 29 days after the first press, or
           one day after the last press when that press came later; its email
           address and name are then removed the next time the store is saved.

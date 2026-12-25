@@ -19,7 +19,8 @@ import { limited } from "@/lib/request-guard";
  * attempt is written on the store before Stripe is asked, and Stripe is asked
  * with its idempotency key (Codex L-20261120-0258): an answer lost on the way is
  * found again by pressing once more, two tabs never get two accounts, and the store is
- * not deleted or closed for a day after each press. A store deleted later than
+ * not deleted or closed for a day after each press. A press after the try's 29
+ * days opens a new account. A store deleted later than
  * that, with an answer lost and never pressed again, leaves its account known
  * only to Stripe and the creator (a residue told in #5095).
  */
@@ -76,8 +77,7 @@ export async function POST(request: NextRequest) {
           // press: a refusal of a press again says nothing of what an earlier one may have made.
           else if (error instanceof StripeConnectError && error.madeNothing && attempt.sends === 1) await clearStripeConnect(ref, store.sid, attempt.id).catch(() => false);
           // A refusal of a press again keeps the attempt, so the creator is asked the same until its key's window ends;
-          // they are told so, with a way out, never left pressing a button that is refused every time (Claude 7 xAF's
-          // LEVE on #5095 @f858eeffe9).
+          // they are told so, with a way out, never left pressing a button that is refused every time.
           if (error instanceof StripeConnectError && error.madeNothing && attempt.sends !== 1 && !error.isCrossBorderRefusal) {
             console.error("stripe connect refused on a press again; the attempt is kept", error);
             return away(origin, studio("stripe=attempt-refused"));
@@ -88,21 +88,21 @@ export async function POST(request: NextRequest) {
         // request is still under way Stripe answers the second 409 ("another request with the same key is still
         // executing", https://docs.stripe.com/error-low-level, read 24 November 2026; stated for API v1, nothing said for
         // v2), so the late tab is told to try again and its press again gets the same account; a late tab whose own
-        // answer comes after the first one wrote the account finds it written and goes on with it (OWNER-20261124-0350,
-        // item 6).
+        // answer comes after the first one wrote the account finds it written and goes on with it.
         const opened = accountId;
         const saved = await finishStripeConnect(ref, store.sid, attempt.id, opened).catch(async (error) => {
-          // The save's answer may be lost with the account written: read again, or no press would ever tell the creator.
+          // The save's answer may be lost with the account written (by this request, or by a second tab given the same
+          // account): read again, or no press would ever tell the creator.
           if ((await keptAccount(ref, store.sid)) !== opened) throw error;
           return true;
         });
         if (saved) {
-          // Where sales are paid is the setting worth stealing a session for, so the creator is told at their
-          // sign-in address (lib/account-notice.ts) by the request that wrote the account.
+          // Where sales are paid is worth stealing a session for, so the creator is told at their sign-in address
+          // (lib/account-notice.ts) by the request that wrote the account. When its answer was lost, another tab with the
+          // same key may have written it and told them too: told twice rather than never.
           after(() => noticeCreator(store, { kind: "stripe-connected" }));
         } else {
-          // The late tab goes on to the account the store does keep, never to a dead end (#5285 row #4335); the first
-          // tab already told the creator. No account kept, or one that cannot be read, is an error.
+          // The late tab goes on to the account the store does keep, never to a dead end (#5285 row #4335).
           const kept = await keptAccount(ref, store.sid);
           if (!kept) return away(origin, studio("stripe=error"));
           accountId = kept;

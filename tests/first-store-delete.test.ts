@@ -7,17 +7,21 @@
  * those first. It is kept under its owner's address, which the next store they open is kept under too, so what is still
  * being erased of the one before is told from it by its id. Synthetic data, in-memory Redis and file store.
  */
+import { readFileSync } from "node:fs";
 import { NextRequest } from "next/server";
 import { POST as storesRoute } from "@/app/api/store/stores/route";
 import { SESSION_COOKIE, openSession, sessionEmail } from "@/lib/auth";
 import { BATCH_KEY, WALK_KEY, eraseClosed } from "@/lib/closed-store-data";
 import { finishClosed } from "@/lib/plan-closing";
+import { ENDED_INDEX } from "@/lib/plan-standing";
+import { SHARING_INDEX } from "@/lib/platform-share";
 import { FORGET_TRIES, retryStoreForgets } from "@/lib/store-forget-retry";
 import { hostCalendarKeys } from "@/lib/host-calendar";
 import { hostId } from "@/lib/host-claims";
 import { type Store, addProduct, claimHandle, createStore, ensureListId, ensureStatsId, firstPlaceOf, heldSince, imageFolder, moveAccount, setCommunity, setPhotoId, storeFolder, storeForEmail, storeForId, storeRef } from "@/lib/store";
 import { communityFolder } from "@/lib/community-image";
 import { listFiles } from "@/lib/file-store";
+import { copyFolder } from "@/lib/pdf-stamp";
 import { readPhoto, writePhoto } from "@/lib/store-photo";
 import { files, state, written } from "./store-delete-files-world";
 import { store as redis } from "./redis-stub";
@@ -86,7 +90,7 @@ async function main(): Promise<void> {
   const calendar = hostCalendarKeys(hostId(OWNER));
   await one("SET", calendar[0], "{}");
   const picture = `images/${await imageFolder(OWNER)}/link.webp`;
-  const upload = `stores/${await storeFolder(OWNER)}/never-attached.zip`;
+  const upload = `stores/${await storeFolder(OWNER)}/fedcba9876543210/never-attached.pdf`;
   put(picture);
   put(upload);
   is("an address typed wrong deletes nothing", [(await press(home, "makerhom")).to, (await storeForEmail(OWNER))?.sid], ["confirm", home.sid]);
@@ -101,6 +105,21 @@ async function main(): Promise<void> {
   is("its photo and the person on its list are erased", await kept(home), [false, 0]);
   is("so is its owner's own calendar, which no store of theirs uses any more", await one("EXISTS", ...calendar), 0);
   is("it left the walk's line", await one("HLEN", BATCH_KEY), 0);
+
+  redis.clear();
+  const partly = await opened("makerhome");
+  console.error = () => {};
+  garble = (command) => command[0] === "SREM" && String(command[1]).startsWith("nl:account:stores:");
+  const half = await press(partly);
+  garble = undefined;
+  is("a last step not confirmed is said, and never that other stores are as they were", half.to, "partly-last");
+  is("the page has words for it", readFileSync("app/studio/page.tsx", "utf8").includes('"partly-last": {'), true);
+  // As when it is its place in them that was not confirmed.
+  await pipe([["ZADD", ENDED_INDEX, 1, OWNER], ["SADD", SHARING_INDEX, OWNER]]);
+  await gapPassed();
+  await walk(Date.now() + 2 * HOUR);
+  is("with no store there since, the walk takes it out of the company's lists", [await one("ZSCORE", ENDED_INDEX, OWNER), await one("SISMEMBER", SHARING_INDEX, OWNER)], [null, 0]);
+  console.error = quiet;
 
   part("an account with other stores deletes them first, and a store with something in it stays");
   redis.clear();
@@ -133,10 +152,13 @@ async function main(): Promise<void> {
   const folder = `nl:store:folder-owner:${await storeFolder(OWNER)}`;
   await one("SET", folder, OWNER);
   is("deleted again too soon, it stays: the walk still needs the first one's entry", [(await press(after)).to, (await storeForEmail(OWNER))?.sid], ["waiting", after.sid]);
+  // The company's own lists name a store by its owner's address, which is the new store's by now.
+  await pipe([["ZADD", ENDED_INDEX, 1, OWNER], ["SADD", SHARING_INDEX, OWNER]]);
   // Past the hour a delete may take to settle: an entry whose own record still stood would be dropped by now.
   const second = await walk(Date.now() + 2 * HOUR);
   is("the walk takes the one deleted", [second.started, second.done, second.finished], [true, true, 1]);
   is("what the one deleted kept is erased", await kept(before), [false, 0]);
+  is("the one there now stays in the company's lists", [Number(await one("ZSCORE", ENDED_INDEX, OWNER)), await one("SISMEMBER", SHARING_INDEX, OWNER)], [1, 1]);
   is("the one there now keeps its photo, its list, its folder and its owner's calendar", [await kept(after), await one("EXISTS", folder), await one("EXISTS", calendar[0])], [[true, 1], 1, 1]);
   is("and it is found as before, by its address and by its id", [(await storeForEmail(OWNER))?.handle, (await storeForId(after.sid))?.sid, await one("GET", "nl:store:handle:makeragain")], ["makeragain", after.sid, OWNER]);
   await gapPassed();
@@ -178,7 +200,7 @@ async function main(): Promise<void> {
     files.clear();
     const NEW = "maker-new@example.test";
     const live = await opened("makerlive");
-    const guide = `stores/${await storeFolder(OWNER)}/guide.pdf`;
+    const guide = `stores/${await storeFolder(OWNER)}/0123456789abcdef/guide.pdf`;
     // The live store's files, written before and up to its move; the next store at the old address is opened after it.
     put(guide, heldSince(live));
     put(picture, heldSince(live) + 1);
@@ -189,6 +211,10 @@ async function main(): Promise<void> {
     clock += 1_000;
     const next = await opened("makernext");
     put(upload);
+    // A buyer of the live store downloads now: their stamped copy is made beside the original it left here.
+    const copy = `${copyFolder({ pathname: guide })}buyer.pdf`;
+    put(copy);
+    put(`${copyFolder({ pathname: upload })}buyer.pdf`);
     state.listFailing = when !== "deleted at once";
     console.error = () => {};
     is("the next store at the old address is deleted", (await press(next)).to, "deleted-last");
@@ -196,7 +222,7 @@ async function main(): Promise<void> {
     console.error = quiet;
     clock += 1_000;
     if (when !== "deleted at once") is("seen through later", (await retryStoreForgets(Date.now() + 10_000)).done, 1);
-    is("its own file is gone, the live store's are not", [...files.keys()].sort(), [picture, guide].sort());
+    is("its own file is gone with its copies, the live store's and its buyer's are not", [...files.keys()].sort(), [picture, guide, copy].sort());
     // The live store, deleted at its new address: what others wrote there before it came is not its own.
     const others = `images/${await imageFolder(NEW)}/before.webp`;
     const own = `images/${await imageFolder(NEW)}/own.webp`;

@@ -36,8 +36,22 @@ import { deleteFile, listFiles } from "@/lib/file-store";
 import { communityFolder } from "@/lib/community-image";
 import { forgetPictures } from "@/lib/community-files";
 import { COMMUNITY_ID } from "@/lib/community-text";
+import { copyFolder } from "@/lib/pdf-stamp";
 import { type FirstPlace, imageFolder, storeFolder } from "@/lib/store";
 import { isVaultConfigured } from "@/lib/vault";
+
+/**
+ * Which of the files written in a shared folder while a store stood there go with it: all but a buyer's stamped copy, or
+ * a preview, of a file that stays. A store that moved away still makes those beside its originals (lib/pdf-stamp.ts
+ * copyFolder), whatever store is at the address by then.
+ */
+export function goneWithStore(paths: readonly string[]): string[] {
+  const originals = new Set(paths.map((pathname) => copyFolder({ pathname })));
+  return paths.filter((path) => {
+    const copies = /^.+\/stamped\/[0-9a-f]{24}\//.exec(path)?.[0];
+    return !copies || originals.has(copies);
+  });
+}
 
 /** Files deleted in one call. */
 export const DELETED_STORE_DELETE_BATCH = 100;
@@ -105,7 +119,7 @@ export async function removeDeletedStoreFiles(sid: string, communityId: string |
       break;
     }
     try {
-      const paths = await (shared && first ? hands.list(prefix, first) : hands.list(prefix));
+      const paths = shared && first ? goneWithStore(await hands.list(prefix, first)) : await hands.list(prefix);
       for (let at = 0; at < paths.length; at += DELETED_STORE_DELETE_BATCH) {
         if (Date.now() > until) {
           late = true;

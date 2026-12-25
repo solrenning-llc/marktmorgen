@@ -866,7 +866,7 @@ async function admitDeleted(entries: Map<string, Batched>, raws: Map<string, str
     if (!standing || (first && standing.sid !== entry.sid)) {
       let settled: boolean;
       try {
-        settled = await settleDeletedStore({ ref, sid: entry.sid, email: entry.email, holds: entry.holds ?? [entry.handle] });
+        settled = await settleDeletedStore({ ref, sid: entry.sid, email: entry.email, holds: entry.holds ?? [entry.handle], another: standing !== null });
       } catch (error) {
         console.error("a deleted store's addresses held back and its places released: not confirmed; its walk waits", error);
         settled = false;

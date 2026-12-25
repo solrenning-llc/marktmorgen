@@ -2486,7 +2486,7 @@ return 1`;
  * company's lists. Each step can run again. True only when every reply is Redis's own; false or a throw is unknown,
  * and the walk tries again on its next run (rule 24).
  */
-export async function settleDeletedStore(gone: { ref: string; sid: string; email: string; holds: string[] }): Promise<boolean> {
+export async function settleDeletedStore(gone: { ref: string; sid: string; email: string; holds: string[]; /** Another store stands at its key by now. */ another: boolean }): Promise<boolean> {
   // Its own key: "#<id>", or its owner's address for an account's first store.
   if (!STORE_ID_PATTERN.test(gone.sid) || (gone.ref !== extraRef(gone.sid) && gone.ref !== gone.email)) return false;
   const released = `${RELEASED_PREFIX}${new Date().toISOString()}`;
@@ -2494,8 +2494,8 @@ export async function settleDeletedStore(gone: { ref: string; sid: string; email
   const removals = [
     ["DEL", storeIdKey(gone.sid)],
     ["SREM", await accountKey(gone.email), gone.sid],
-    ["ZREM", ENDED_INDEX, gone.ref],
-    ["SREM", SHARING_INDEX, gone.ref],
+    // An account's next first store is kept under the same key: these two are then its own.
+    ...(gone.another ? [] : [["ZREM", ENDED_INDEX, gone.ref], ["SREM", SHARING_INDEX, gone.ref]]),
   ];
   const replies = repliesFor(await redisPipeline([...holds, ...removals]), holds.length + removals.length);
   return replies !== null && replies.every((reply, i) => (i < holds.length ? reply === 0 || reply === 1 : countOf(reply) !== null));

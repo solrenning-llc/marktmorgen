@@ -21,7 +21,7 @@ import { revokeAllKeys } from "@/lib/api-keys";
 import { endLapsed, findStoreSubscriptions, isBillingConfigured } from "@/lib/billing";
 import { forgetPath } from "@/lib/path";
 import { noteStoreFilesForgotten, queueStoreForget } from "@/lib/store-forget-retry";
-import { DELETED_STORE_DELETE_BATCH, DELETED_STORE_LIST_PAGES } from "@/lib/deleted-store-files";
+import { DELETED_STORE_DELETE_BATCH, DELETED_STORE_LIST_PAGES, goneWithStore } from "@/lib/deleted-store-files";
 import { forgetStoreCalendar } from "@/lib/calendar-sync";
 import { forgetMemory } from "@/lib/assistant-memory-store";
 
@@ -51,7 +51,9 @@ async function forgetStoreFiles(store: Store, first: FirstPlace | null): Promise
     let paths: string[];
     try {
       // An account's first store: only what was written while it was there (lib/store.ts, FirstPlace).
-      paths = await listFiles(prefix, DELETED_STORE_LIST_PAGES, first && !prefix.startsWith("community/") ? first : undefined);
+      const shared = first && !prefix.startsWith("community/") ? first : undefined;
+      const listed = await listFiles(prefix, DELETED_STORE_LIST_PAGES, shared);
+      paths = shared ? goneWithStore(listed) : listed;
     } catch (error) {
       console.error(`a deleted store's files under ${prefix.split("/")[0]}/ could not be listed; they go in line to try again`, error);
       listedAll = false;
@@ -177,7 +179,7 @@ export async function POST(request: NextRequest) {
       ]);
       // Back to the owner's first store (or, with none left, to where one is opened), and the switcher forgets this one.
       const last = result.store.extra ? "" : "-last";
-      const response = away(origin, unsure ? "/studio?stores=partly" : `/studio?stores=deleted${last}`);
+      const response = away(origin, `/studio?stores=${unsure ? "partly" : "deleted"}${last}`);
       response.headers.append("Set-Cookie", storeCookie("", request).replace(/Max-Age=\d+/, "Max-Age=0"));
       return response;
     } catch (error) {

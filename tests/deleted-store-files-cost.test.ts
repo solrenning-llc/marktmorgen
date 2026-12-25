@@ -188,7 +188,7 @@ async function main(): Promise<void> {
 
   part("The delete's first try lists with the same ceiling");
   const route = readFileSync("app/api/store/stores/route.ts", "utf8");
-  is("forgetStoreFiles lists each folder to DELETED_STORE_LIST_PAGES at most", route.includes("await listFiles(prefix, DELETED_STORE_LIST_PAGES, first"), true);
+  is("forgetStoreFiles lists each folder to DELETED_STORE_LIST_PAGES at most", route.includes("await listFiles(prefix, DELETED_STORE_LIST_PAGES, shared"), true);
   done();
 }
 

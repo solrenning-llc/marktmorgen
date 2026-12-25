@@ -2332,7 +2332,7 @@ const BASE_FEATURE_PAGES: TopicPage[] = [
         items: [
           "Five people per store, invitations still waiting included. Roles are the three above: no custom roles, and no role for one product only.",
           "Each extra store needs a plan of its own to take payments, charged from the day its plan starts. The free trial is for an account's first store.",
-          "A store can be deleted from the studio only while it has no products; your first store stays with your account.",
+          "A store can be deleted from the studio only while it has no products; an account with several stores deletes its first one last.",
           "A booked call's confirmation cannot be sent again from the studio.",
           "Passkeys sign you in on marktmorgen.com, where the studio is, not on a store's own domain.",
         ],

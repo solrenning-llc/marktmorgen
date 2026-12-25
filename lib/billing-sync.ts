@@ -191,8 +191,9 @@ async function applyListed(subscription: Record<string, unknown>, counts: SyncCo
   // down: it is ended and its payment returned (queue item 307 [EC1],
   // lib/closing-plan-guard.ts). Only one that can still charge is looked at.
   // One the store no longer at its address did not write down may be for a later store there, removed since: the address
-  // itself is asked about.
-  const past = store !== null && store.subscriptionId !== id && store.releasedHandles.includes(handle);
+  // itself is asked about. Not when the store has taken the address back: a mark there is of a store before it, and an
+  // address taken back stays on the list of those it once let go.
+  const past = store !== null && store.subscriptionId !== id && store.releasedHandles.includes(handle) && store.handle !== handle && !store.previousHandles.includes(handle);
   const asked = [...(!store || (store.planEndedAt && ownedBy(store, subscription)) ? [store] : []), ...(past ? [null] : [])];
   if (!over && asked.length) {
     const customer = subscription.customer;

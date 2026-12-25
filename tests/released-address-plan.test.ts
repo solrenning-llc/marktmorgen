@@ -7,7 +7,7 @@
 import { syncSubscriptions } from "@/lib/billing-sync";
 import { markShut } from "@/lib/closing-plan-guard";
 import { syncPlanDisputes } from "@/lib/plan-disputes";
-import { type Store, claimHandle, createStore, ensureStatsId, ensureStoreId, releaseHandle, renameHandle, setAssistantPlan, setSubscription, storeForEmail, storeForHandle, storeRef } from "@/lib/store";
+import { type Store, claimHandle, createStore, ensureStatsId, ensureStoreId, ownerKey, releaseHandle, renameHandle, setAssistantPlan, setSubscription, storeForEmail, storeForHandle, storeRef } from "@/lib/store";
 import { sendTrialNudges } from "@/lib/trial-nudges";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
@@ -195,6 +195,29 @@ async function main(): Promise<void> {
   listed = [plan()];
   is("one that two stores wrote down is for a person to settle", [(await sync()).updated, (await mine()).subscriptionActive, (await storeForHandle("harbor-two"))?.subscriptionActive], [0, false, false]);
 
+  part("The store took the address back, and the mark of a store removed from it before is still there");
+  for (const away of [false, true]) {
+    await moved(false, false);
+    // The 30 days it stays held back are over.
+    await redis.pipeline([["DEL", `nl:store:handle:${OLD}`]]);
+    if (!(await renameHandle(OWNER, OLD)).ok || (away && !(await renameHandle(OWNER, "harbor-house")).ok)) throw new Error("the address was not taken back");
+    is(`(control) it leads to this store${away ? ", under a newer address" : ""}, and is still on the list of those let go`, [(await storeForHandle(OLD))?.sid === (await mine()).sid, (await mine()).handle === OLD, (await mine()).releasedHandles.includes(OLD)], [true, !away, true]);
+    await markShut({ handle: OLD, previousHandles: [], releasedHandles: [] }, Date.now() - 1000, Date.now() - 1000);
+    listed = [plan({ id: "sub_TakenBack0001" })];
+    is("a plan paid for and never written down is this store's, never ended", [(await sync()).adopted, (await mine()).subscriptionId, (await redis.pipeline([["HEXISTS", "nl:closing:undo", "sub_TakenBack0001"]]))[0]], [1, "sub_TakenBack0001", 0]);
+  }
+
+  part("Two stores from before stores had an id, one of this account's and one of the creator who took the address");
+  await moved(true, false);
+  for (const ref of [OWNER, OTHER]) {
+    const [raw] = await redis.pipeline([["GET", await ownerKey(ref)]]);
+    const { sid: _sid, ...older } = JSON.parse(String(raw)) as Record<string, unknown>;
+    await redis.pipeline([["SET", await ownerKey(ref), JSON.stringify(older)]]);
+  }
+  is("(control) neither has one", [(await mine()).sid, (await theirs())?.sid], ["", ""]);
+  listed = [plan({ id: "sub_ReleasedNext01" })];
+  is("the plan is written down on the store that let the address go", [(await sync()).adopted, (await mine()).subscriptionId], [1, "sub_ReleasedNext01"]);
+
   part("A disputed payment for a plan the store has since replaced");
   await moved(false);
   await setSubscription(OWNER, { customerId: CUSTOMER, subscriptionId: "sub_ReleasedNext01", active: true, tier: "pro", cycle: "month", trialEnds: 0, period });
@@ -210,6 +233,16 @@ async function main(): Promise<void> {
   const unread = await sync();
   redis.pipeline = real;
   is("said as failed, and read again on the next run", [unread.updated, unread.failed, (await mine()).subscriptionActive, (await sync()).updated], [0, 1, false, 1]);
+
+  const trial = (over: Row) => plan({ status: "trialing", trial_start: NOW - 3 * DAY, trial_end: NOW + 11 * DAY, ...over });
+  await moved(true);
+  listed = [trial({}), { ...theirPlan(), status: "trialing", trial_start: NOW - 3 * DAY, trial_end: NOW + 11 * DAY }];
+  redis.pipeline = (async (commands: (string | number)[][]) => (commands.length === 2 && commands[1][0] === "SMEMBERS" && String(commands[1][1]).startsWith("nl:account:stores:") ? [null] : real(commands))) as typeof redis.pipeline;
+  const nudged = await sendTrialNudges(NOW, Date.now() + 15_000);
+  redis.pipeline = real;
+  is("a trial whose account does not read is said as failed, and the trial after it gets its email", [nudged.failed, nudged.sent, nudged.complete, emails], [1, 1, true, [OTHER]]);
+  emails = [];
+  is("the next run finds it", [(await sendTrialNudges(NOW, Date.now() + 15_000)).sent, emails], [1, [OWNER]]);
   done();
 }
 

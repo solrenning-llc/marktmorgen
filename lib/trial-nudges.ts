@@ -292,7 +292,15 @@ async function nudgeOne(
   const due = id ? dueNudge(subscription, nowSeconds) : null;
   const handle = (subscription.metadata as Record<string, string> | null | undefined)?.store;
   if (!due || !handle) return "done";
-  const store = await storeOfSubscription(subscription, handle, (one) => one.subscriptionId === id);
+  let store: Awaited<ReturnType<typeof storeOfSubscription>>;
+  try {
+    store = await storeOfSubscription(subscription, handle, (one) => one.subscriptionId === id);
+  } catch (error) {
+    // Said as failed and passed: an account that stays unread must not hold back the emails of the trials after it.
+    console.error("finding a trialing store failed", id, error);
+    counts.failed += 1;
+    return "done";
+  }
   // Only the store this subscription is written down on, and only one that has not sold.
   if (!store || store.subscriptionId !== id || !store.email) return "done";
   // Not known whether it sold (CX-123 rule 24): no "has not sold yet" email, and the store is said as failed.

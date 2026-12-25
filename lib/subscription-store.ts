@@ -11,7 +11,7 @@
  * stores cannot be read, so nothing is settled on an unknown.
  */
 import { customerOf, ownedBy } from "@/lib/billing";
-import { type Store, accountStores, storeForHandle } from "@/lib/store";
+import { type Store, accountStores, storeForHandle, storeRef } from "@/lib/store";
 
 export async function storeOfSubscription(subscription: Record<string, unknown>, handle: string, keeps: (store: Store) => boolean): Promise<Store | null> {
   const named = await storeForHandle(handle);
@@ -21,7 +21,7 @@ export async function storeOfSubscription(subscription: Record<string, unknown>,
   const stores = (await accountStores(customer.email)).filter((store) => store.stripeCustomerId === customer.id || ownedBy(store, subscription));
   const keeping = stores.filter(keeps);
   if (keeping.length) return keeping.length === 1 ? keeping[0] : null;
-  if (named && stores.some((store) => store.sid === named.sid)) return named;
+  if (named && stores.some((store) => storeRef(store) === storeRef(named))) return named;
   const letGo = stores.filter((store) => store.releasedHandles.includes(handle) && store.stripeCustomerId === customer.id);
   return letGo.length === 1 ? letGo[0] : named;
 }

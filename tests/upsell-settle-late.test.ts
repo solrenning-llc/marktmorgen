@@ -265,6 +265,14 @@ async function main(): Promise<void> {
   is("paid, the email refused: still on the list", await settledIn("cs_test_settlelate000013", () => undefined, "succeeded"), ["done", "paid", true]);
   refused = false;
   is("the next look sends it, and lets it go", await later("cs_test_settlelate000013"), ["paid", 1, null, true]);
+  is("(on its way at the bank)", await settledIn("cs_test_settlelate000017", () => undefined, "processing"), ["checking", "pending", true]);
+  made[made.length - 1].status = "succeeded";
+  refused = true;
+  const refusedLook = await later("cs_test_settlelate000017");
+  refused = false;
+  is("paid at the bank later, and the email refused at that look: still on the list", [refusedLook[0], refusedLook[1], refusedLook[2] !== null], ["paid", 0, true]);
+  redis.run(["ZADD", "nl:upsell:pending", 1, "harbor|cs_test_settlelate000017|"]);
+  is("the look after sends it, and lets it go", await later("cs_test_settlelate000017"), ["paid", 1, null, true]);
   const unwritten = (state: string) => (list: (string | number)[][]) => (list[0]?.[0] === "SET" && String(list[0][2]).startsWith(`{"state":"${state}"`) ? ["NO"] : undefined);
   is("the write of \"paid\" not confirmed: still on the list", await settledIn("cs_test_settlelate000014", unwritten("paid"), "succeeded"), ["done", "pending", true]);
   is("the next look writes it down, and no second email", (await later("cs_test_settlelate000014")).slice(0, 3), ["paid", 0, null]);

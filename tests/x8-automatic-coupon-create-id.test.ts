@@ -42,7 +42,7 @@ async function main(): Promise<void> {
     posts = 0;
     const account = `acct_X8Synthetic${serial++}`;
     is("the coupon asked for is used", await c.make(account), c.id);
-    is("and kept as made", await mark(c.cache(account)), "1");
+    is("and kept as made", await mark(c.cache(account)), "2");
     is("the next checkout uses it again", await c.make(account), c.id);
     is("with no second creation", posts, 1);
   }

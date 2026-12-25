@@ -13,7 +13,7 @@
  * address (memberCustomer), so the buyer cannot type another one over it.
  */
 import { createHash } from "node:crypto";
-import { couponKept } from "@/lib/coupon-terms";
+import { COUPON_OURS, couponKept } from "@/lib/coupon-terms";
 import { redisPipeline } from "@/lib/redis";
 import { StripeError, onAccount } from "@/lib/stripe-account";
 import { fairCouponId } from "@/lib/fair-price";
@@ -40,7 +40,7 @@ export async function memberCoupon(account: string, percent: number, again = fal
 
 async function percentCoupon(account: string, percent: number, id: string, key: string, name: string, purpose: string, what: string, again: boolean): Promise<string> {
   const [known] = again ? [null] : await redisPipeline([["GET", key]]).catch(() => [null]);
-  if (known === "1") return id;
+  if (known === COUPON_OURS) return id;
   try {
     const made: unknown = await onAccount(
       "POST",
@@ -66,7 +66,7 @@ async function percentCoupon(account: string, percent: number, id: string, key: 
     if (!(error instanceof StripeError) || error.code !== "resource_already_exists") throw error;
     if (!(await couponKept(account, id, { percent_off: percent }, 1))) throw new Error(`coupon ${id} is not the ${what} it should be`);
   }
-  await redisPipeline([["SET", key, "1"]]).catch(() => undefined);
+  await redisPipeline([["SET", key, COUPON_OURS]]).catch(() => undefined);
   return id;
 }
 

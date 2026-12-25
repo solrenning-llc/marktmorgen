@@ -4,6 +4,12 @@
  */
 import { onAccount } from "@/lib/stripe-account";
 
+/**
+ * What is noted of a coupon made, or read back and found ours. Until December 2026 the note was "1", written also for a
+ * coupon that was not ours (#4712): that one is not trusted, so each such coupon is asked for once more.
+ */
+export const COUPON_OURS = "2";
+
 /** What the coupon has to say to be used: what it takes off, and for how long. */
 export type CouponTerms = { percent_off: number } | { amount_off: number; currency: string };
 

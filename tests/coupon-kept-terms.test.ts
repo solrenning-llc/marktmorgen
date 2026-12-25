@@ -79,6 +79,25 @@ async function main(): Promise<void> {
       is(`${what}: not used, not noted`, await tried(ask), REFUSED);
     }
   }
+  part("noted as made before 25 December 2026, when a coupon that was not ours was noted too");
+  for (const [name, kept, ask, key] of [
+    ["a country's price", fair, offers[0][2], "nl:fair:c:acct_fixture:20"],
+    ["a member's price", { ...fair, id: memberCouponId(20) }, offers[1][2], "nl:member:c:acct_fixture:20"],
+    ["a first payment's price", once, offers[2][2], `nl:intro:c:acct_fixture:${once.id}`],
+  ] as [string, Record<string, unknown>, () => Promise<string>, string][]) {
+    const noted = async (found: Record<string, unknown>) => {
+      existing = found;
+      redis.clear();
+      redis.run(["SET", key, "1"]);
+      const id = await ask().catch(() => null);
+      return [id, redis.run(["GET", key])];
+    };
+    is(`${name}: for another product, it is not used`, await noted({ ...kept, applies_to: { products: ["prod_other"] } }), [null, "1"]);
+    is(`${name}: the one it should be is read once, and noted`, await noted(kept), [kept.id, "2"]);
+    existing = { ...kept, valid: false };
+    is(`${name}: and not read again`, await ask(), kept.id);
+  }
+
   part("an answer that is no coupon");
   for (const answer of [[], null] as unknown[]) {
     existing = answer as Record<string, unknown>;

@@ -15,6 +15,7 @@ import {
   bookingsWork, codeMakeWork, codeStopWork, codesWork, eventsWork, keptNumbersWork, listPageMost, membershipsWork, numbersWork, productsPageWork, scannedPageWork, studentsPageWork,
 } from "@/lib/api-read-rules";
 import { BOOK_STRIPE_PAGES } from "@/lib/affiliates";
+import { LOOKBACK_DAYS as BOOKINGS_LOOKBACK_DAYS } from "@/lib/calls";
 import { MAX_CODES } from "@/lib/discount";
 
 /** What each reading that reads more than a page counts as, from the code that takes it (lib/api-read-rules.ts). */
@@ -526,7 +527,10 @@ export default function DevelopersPage() {
           its new time.
         </Endpoint>
         <p>
-          {`With your Stripe account connected, it reads up to ${n(BOOKINGS_READ)} bookings from it, so it counts as ${n(BOOKINGS_COUNT)} of your API requests, however many you have. Without Stripe connected, it counts as one.`}
+          {`With your Stripe account connected, it reads your newest ${n(BOOKINGS_READ)} completed checkouts of the last ${n(BOOKINGS_LOOKBACK_DAYS)} days, whatever they sold, so it counts as ${n(BOOKINGS_COUNT)} of your API requests, however many you have. Without Stripe connected, it counts as one.`}{" "}
+          <code className="font-mono">has_more</code> is true when those days had more checkouts than that, so the list may not
+          have every booking. {`A booking paid for more than ${n(BOOKINGS_LOOKBACK_DAYS)} days ago is never in the list, whatever `}
+          <code className="font-mono">has_more</code> says. You can see it in your Stripe dashboard.
         </p>
         <Code>{`{
   "data": [
@@ -544,7 +548,8 @@ export default function DevelopersPage() {
       "currency": "usd",
       "answers": [{ "label": "What should we cover?", "value": "Pricing my first course" }]
     }
-  ]
+  ],
+  "has_more": false
 }`}</Code>
       </LegalSection>
 

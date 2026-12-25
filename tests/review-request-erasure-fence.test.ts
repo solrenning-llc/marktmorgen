@@ -227,3 +227,44 @@ test("a review link whose write lands and then fails leaves no link behind", asy
     globalThis.fetch = oldFetch;
   }
 });
+
+test("one deleted in a batch whose order does not leave the list at once: the others' emails go, counted once", async () => {
+  const oldFetch = globalThis.fetch;
+  const oldError = console.error;
+  const r = await setup();
+  console.error = () => {};
+  const second = `${reference.slice(0, -3)}002`;
+  const stripe = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (!url.includes(`/v1/checkout/sessions/${second}`)) return stripe(input, init);
+    const first = await (await stripe(url.replace(second, reference), init)).json() as Record<string, unknown>;
+    return Response.json({ ...first, id: second, customer_details: { email: "other-buyer@example.test" }, payment_intent: { ...(first.payment_intent as object), id: "pi_ReviewProof002" } });
+  }) as typeof fetch;
+  try {
+    assert.equal(await scheduleReviewAsk(r.shop, second, r.now - 8 * 86400), true);
+    let looked = false;
+    let lost = 0;
+    redis.pipeline = (async (commands: Commands) => {
+      if (looked && !lost && commands.some((c) => c[0] === "ZREM" && c[1] === ASK_DUE_KEY)) {
+        lost += 1;
+        throw new Error("synthetic: no answer");
+      }
+      if (lastLook(commands) && !looked) {
+        await erasePerson(r.shop, person, { kind: "person" });
+        looked = true;
+      }
+      return r.original(commands);
+    }) as typeof redis.pipeline;
+    const month = () => redis.keys().filter((key) => key.startsWith("nl:mail:used:")).map((key) => String(redis.run(["GET", key])));
+    await sendReviewRequests(storeForHandle, Date.now() + 20000, r.now);
+    redis.pipeline = r.original;
+    assert.deepEqual([lost, r.batches.flat().map((email) => [email.to].flat()[0]), month()], [1, ["other-buyer@example.test"], ["1"]]);
+    await sendReviewRequests(storeForHandle, Date.now() + 20000, r.now + 86_400);
+    assert.deepEqual([r.batches.flat().length, month(), redis.run(["ZSCORE", ASK_DUE_KEY, r.member])], [1, ["1"], null]);
+  } finally {
+    console.error = oldError;
+    redis.pipeline = r.base;
+    globalThis.fetch = oldFetch;
+  }
+});

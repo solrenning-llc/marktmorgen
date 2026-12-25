@@ -593,7 +593,8 @@ export async function revokeAllKeys(sid: string, apply: (commands: (string | num
     if (stored) hashes.push(stored.hash);
   }
   // `apply` sends the deletes: the closing walk's makes them only while it still holds the store's lock (lib/closed-store-data.ts, fencedBy).
-  if (hashes.length) await apply(hashes.map((hash) => ["DEL", lookupKey(hash)]));
+  // The lookups in one command, however many records the list holds: a damaged one takes no place, so there can be more than MAX_KEYS.
+  if (hashes.length) await apply([["DEL", ...hashes.map(lookupKey)]]);
   await apply([["DEL", listKey(sid)], ["DEL", holdKey(sid)], ["DEL", usedKey(sid)]]);
   return hashes.length;
 }

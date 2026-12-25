@@ -54,10 +54,16 @@ async function main(): Promise<void> {
   for (let n = 0; n < LOG_SIZE; n += 1) writes.push(["LPUSH", `nl:hooks:log:${STATS}`, `dlv_${hex(n, 24)}`]);
   await real(writes);
   for (let n = 0; n < MAX_KEYS; n += 1) await makeKey(SID, `Key ${n}`);
+  // And records kept under another id (damaged), which take no place among a store's MAX_KEYS.
+  const keys = `nl:api:keys:${SID}`;
+  const [first] = (await real([["HVALS", keys]]))[0] as string[];
+  await real(Array.from({ length: 5 }, (_, n) => ["HSET", keys, `damaged${n}`, first.replace(/"hash":"[0-9a-f]{4}/, `"hash":"000${n}`)]));
   await queueStoreForget(STATS, SID);
   let counted = 0;
+  let keyed = 0;
   redis.pipeline = async (commands: Command[]) => {
     counted += commands.length;
+    keyed += commands.filter((command) => command.some((word) => String(word).startsWith("nl:api:"))).length;
     return real(commands);
   };
   const result = await retryStoreForgets(Date.now() + 30_000);
@@ -65,6 +71,7 @@ async function main(): Promise<void> {
   is("(done)", result.done, 1);
   // The line's own HGETALL is the run's, not the try's.
   is("commands of the try stay within FORGET_TRY_COMMANDS", counted - 1 <= FORGET_TRY_COMMANDS ? "within" : `${counted - 1} > ${FORGET_TRY_COMMANDS}`, "within");
+  is("its keys, five commands however many records", keyed, 5);
 
   part("a: the list of accounts kept locked grows with each failure, not with each account");
   const LOST = "rv3-lost@example.com";

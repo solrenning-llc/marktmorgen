@@ -32,8 +32,8 @@
  * forgetStoreWebhooks (two pipelines: 13 + 2 × LOG_SIZE commands, and 3 more
  * for each endpoint it names: the MAX_ENDPOINTS configured and up to
  * MAX_ENDPOINTS told on each of the last three days, lib/webhooks.ts, so
- * 4 × MAX_ENDPOINTS) and revokeAllKeys (4 + MAX_KEYS: the list read, each key's
- * lookup, and the list, its holds and its uses deleted) and forgetMemory (its
+ * 4 × MAX_ENDPOINTS) and revokeAllKeys (5: the list read, every key's
+ * lookup in one DEL, and the list, its holds and its uses deleted) and forgetMemory (its
  * MEMORY_FORGET_COMMANDS: the assistant's notes, added 5 November 2026), plus at most five for
  * the line itself (four until #4348; now queueStoreForget's two exact reads, given up and files seen to, and its three
  * writes, and a try's end at most four): FORGET_TRY_COMMANDS, its worst (review of #2556 at c6267d1ef). At most FORGET_TRIES tries
@@ -60,7 +60,7 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, replyList, stringList } from "@/lib/redis-reply";
 import { LOG_SIZE, forgetStoreWebhooks } from "@/lib/webhooks";
 import { MAX_ENDPOINTS } from "@/lib/webhook-limits";
-import { MAX_KEYS, revokeAllKeys } from "@/lib/api-keys";
+import { revokeAllKeys } from "@/lib/api-keys";
 import { MEMORY_FORGET_COMMANDS, forgetMemory } from "@/lib/assistant-memory-store";
 import { OutOfTime, removeDeletedStoreFiles } from "@/lib/deleted-store-files";
 import { COMMUNITY_ID } from "@/lib/community-text";
@@ -72,7 +72,7 @@ export const FORGET_LATE_PASSES = 8;
 /** Stores tried again in one run of the closing job. */
 export const FORGET_PER_RUN = 25;
 /** The most Redis commands one try can send (see above). */
-export const FORGET_TRY_COMMANDS = 13 + 2 * LOG_SIZE + 3 * 4 * MAX_ENDPOINTS + 4 + MAX_KEYS + MEMORY_FORGET_COMMANDS + 5;
+export const FORGET_TRY_COMMANDS = 13 + 2 * LOG_SIZE + 3 * 4 * MAX_ENDPOINTS + 5 + MEMORY_FORGET_COMMANDS + 5;
 /** Redis commands one monthly owner-report read sends; company cost, not a store allowance. */
 export const STORE_FORGET_MONTH_READ_COMMANDS = 4;
 /** How long a month's counts are kept: past the next yearly look at them. */

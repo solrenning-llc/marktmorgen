@@ -2322,6 +2322,26 @@ export type ClaimResult =
   | { ok: true; store: Store }
   | { ok: false; reason: "taken" | "reserved" | "shape" | "already" };
 
+/** How many times a store is read again after its write failed (landedAnyway). */
+const LANDED_TRIES = 3;
+
+/**
+ * The store kept at `ref` after a write of its record failed, when that write landed all the same and only its answer
+ * was lost (`mine` says so); null when the record is exactly not that one, and only then may the address taken for it
+ * be given back: an address given back while the store is on it leads nowhere. Read up to LANDED_TRIES times; when none
+ * of them reads it throws, and the address stays taken.
+ */
+async function landedAnyway(ref: string, mine: (kept: Store) => boolean): Promise<Store | null> {
+  const owner = await ownerKey(ref);
+  for (let tries = 0; tries < LANDED_TRIES; tries += 1) {
+    const raw = await redisPipeline([["GET", owner]]).then((replies) => repliesFor(replies, 1)?.[0], () => undefined);
+    if (raw === null) return null;
+    const kept = parseStore(raw);
+    if (kept) return mine(kept) ? kept : null;
+  }
+  throw new UnknownReplyError("a store after its write failed");
+}
+
 /**
  * Reserves a handle for a creator and creates their first store.
  *
@@ -2349,16 +2369,17 @@ export async function claimHandle(
 
   const store = await freshStore({ handle, name: rawName, bio: rawBio, email, sid: newListId(), extra: false });
 
+  const byId = ["SET", storeIdKey(store.sid), email.toLowerCase()];
   try {
-    await redisPipeline([
-      ["SET", await ownerKey(email), recordJson(store)],
-      ["SET", storeIdKey(store.sid), email.toLowerCase()],
-    ]);
+    await redisPipeline([["SET", await ownerKey(email), recordJson(store)], byId]);
   } catch (error) {
-    // Give the name back rather than leaving it locked to a store that does
-    // not exist.
-    await redisPipeline([["DEL", handleKey(handle)]]).catch(() => {});
-    throw error;
+    // Made, its answer lost: the store and its address stay. Otherwise the name is given back rather than left locked
+    // to a store that does not exist.
+    if (await landedAnyway(email, (kept) => kept.sid === store.sid)) await redisPipeline([byId]);
+    else {
+      await redisPipeline([["DEL", handleKey(handle)]]).catch(() => {});
+      throw error;
+    }
   }
 
   return { ok: true, store };
@@ -2431,17 +2452,19 @@ export async function createStore(
   }
 
   const store = await freshStore({ handle, name: rawName, bio: rawBio, email, sid, extra: true });
+  const byId = ["SET", storeIdKey(sid), ref];
   try {
-    await redisPipeline([
-      ["SET", await ownerKey(ref), recordJson(store)],
-      ["SET", storeIdKey(sid), ref],
-    ]);
+    await redisPipeline([["SET", await ownerKey(ref), recordJson(store)], byId]);
   } catch (error) {
-    await redisPipeline([
-      ["DEL", handleKey(handle)],
-      ["SREM", account, sid],
-    ]).catch(() => {});
-    throw error;
+    // As in claimHandle: made, its answer lost, it stays, with its address and its place in the account.
+    if (await landedAnyway(ref, (kept) => kept.sid === sid)) await redisPipeline([byId]);
+    else {
+      await redisPipeline([
+        ["DEL", handleKey(handle)],
+        ["SREM", account, sid],
+      ]).catch(() => {});
+      throw error;
+    }
   }
   return { ok: true, store };
 }
@@ -2772,13 +2795,18 @@ export async function renameHandle(
         renamedAt: new Date().toISOString(),
       });
     } catch (error) {
-      // The store was not moved: give the address back, or it would stay
-      // claimed by a store that never took it, for this creator and everyone.
-      if (claimed) {
-        const [holder] = await redisPipeline([["GET", handleKey(handle)]]);
-        if (holder === email.toLowerCase()) await redisPipeline([["DEL", handleKey(handle)]]);
+      const landed = await landedAnyway(email, (kept) => kept.handle === handle);
+      if (!landed) {
+        // The store was not moved: give the address back, or it would stay
+        // claimed by a store that never took it, for this creator and everyone.
+        if (claimed) {
+          const [holder] = await redisPipeline([["GET", handleKey(handle)]]);
+          if (holder === email.toLowerCase()) await redisPipeline([["DEL", handleKey(handle)]]);
+        }
+        throw error;
       }
-      throw error;
+      // Moved, its answer lost.
+      next = landed;
     }
     // The store's own domain follows it to the new address.
     // When that is not known, the rename still stands and the creator is told (Check again moves it).

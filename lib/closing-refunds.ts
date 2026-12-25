@@ -434,10 +434,17 @@ export async function giveBackUnused(
       ops: { settle: (r: PaidPeriod["r"], amount?: number) => Promise<void>; short: (give: number) => Promise<void>; count: () => void; final: boolean },
     ) => {
       type Read = { intent: string; charge: Record<string, unknown>; refunded: number; away: number; prior: { state: "done" | "pending"; amount: number } | null; failures: number };
-      const readAll = async (): Promise<Read[]> => {
+      const readAll = async (): Promise<Read[] | "none" | "disputed"> => {
+        const taken: { intent: string; charge: Record<string, unknown> }[] = [];
+        for (const intent of intents) taken.push({ intent, charge: await readCharge(account, intent, ops.count) });
+        // One of them in another currency: the amounts cannot be added up, so nothing is given back on any. But when
+        // every one is disputed or was given back whole, nothing is left to give, in whatever currency: a creator who
+        // refunds a member by hand ends the wait, as with an invoice paid in one charge.
+        if (taken.some((c) => c.charge.currency !== row.paid.cur) && taken.every((c) => c.charge.disputed === true || c.charge.amount_refunded === c.charge.amount)) {
+          return taken.some((c) => c.charge.disputed === true) ? "disputed" : "none";
+        }
         const reads: Read[] = [];
-        for (const intent of intents) {
-          const charge = await readCharge(account, intent, ops.count);
+        for (const { intent, charge } of taken) {
           inCurrency(charge, row.paid.cur);
           ops.count();
           const list = await onAccount("GET", account, `/refunds?${new URLSearchParams({ payment_intent: intent, limit: "100" })}`);
@@ -458,6 +465,11 @@ export async function giveBackUnused(
       let disputed = false;
       for (let round = 0; ; round += 1) {
         const charges = await readAll();
+        if (typeof charges === "string") {
+          await ops.settle(charges);
+          out[charges] += 1;
+          return;
+        }
         given = charges.reduce((sum, c) => sum + (c.prior?.amount ?? 0), 0);
         pending = pending || charges.some((c) => c.prior?.state === "pending");
         disputed = charges.some((c) => c.charge.disputed === true);

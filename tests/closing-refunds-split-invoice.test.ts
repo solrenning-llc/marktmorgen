@@ -149,6 +149,32 @@ async function main() {
   is("nothing asked of Stripe, and counted failed", [posts.length, typeof yenOut === "object" ? yenOut.failed : yenOut], [0, 1]);
   is("the member stays listed", (await unusedRows(yen.shop, DAY)).length, 1);
 
+  part("With one in another currency, and the creator gave back or lost every one of them: nothing is left to give, and the member is settled");
+  const gone = async (label: string, a: { refunded: number; currency?: string; disputed?: boolean }, b: { refunded: number; currency?: string; disputed?: boolean }) => {
+    redis.clear();
+    charges.clear();
+    disputes.clear();
+    made.length = 0;
+    posts = [];
+    charges.set(A, { amount: 4000, refunded: a.refunded, currency: a.currency });
+    charges.set(B, { amount: 6000, refunded: b.refunded, currency: b.currency });
+    if (a.disputed) disputes.set(A, [{ amount: 4000, status: "lost" }]);
+    if (b.disputed) disputes.set(B, [{ amount: 6000, status: "lost" }]);
+    const shop = await seller(label);
+    const done = await giveBackUnused(shop.shop, DAY);
+    disputes.clear();
+    const { r } = await saved(shop.folder);
+    return [posts.length, r ?? null, typeof done === "object" ? [done.failed, done.none, done.disputed] : done, (await unusedRows(shop.shop, DAY)).length];
+  };
+  is("dollars and yen, both given back whole", await gone("bothback", { refunded: 4000 }, { refunded: 6000, currency: "jpy" }), [0, "none", [0, 1, 0], 0]);
+  is("both in yen, both given back whole", await gone("yenback", { refunded: 4000, currency: "jpy" }, { refunded: 6000, currency: "jpy" }), [0, "none", [0, 1, 0], 0]);
+  is("the yen disputed, the dollars given back whole", await gone("yenlost", { refunded: 4000 }, { refunded: 0, currency: "jpy", disputed: true }), [0, "disputed", [0, 0, 1], 0]);
+  is("the yen given back whole, the dollars not: still to do", await gone("halfback", { refunded: 0 }, { refunded: 6000, currency: "jpy" }), [0, null, [1, 0, 0], 1]);
+  is("the yen given back all but one: still to do", await gone("nearback", { refunded: 4000 }, { refunded: 5999, currency: "jpy" }), [0, null, [1, 0, 0], 1]);
+  unreadRow = true;
+  is("a payment that does not read beside it: still to do", await gone("unreadyen", { refunded: 4000, currency: "jpy" }, { refunded: 6000 }), [0, null, [1, 0, 0], 1]);
+  unreadRow = false;
+
   part("A run cut short after the first charge's refund: the next run gives only the rest");
   redis.clear();
   charges.clear();

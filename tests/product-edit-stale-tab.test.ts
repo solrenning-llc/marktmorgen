@@ -350,7 +350,7 @@ async function main(): Promise<void> {
   }
   {
     const { saved, form, send } = await memberClub("Plans club");
-    const both = await crossed(() => send({ ...form, everyCount: 3 }), async () => setStoreTiers(OWNER, [(await saved()).id]));
+    const both = await crossed(() => send({ ...form, everyCount: 3 }), async () => setStoreTiers(OWNER, [(await saved()).id, id]));
     is("put in the plans first; every 3 months is then refused", [both.inside?.ok, both.outer.ok, both.outer.error], [true, false, "every_tiers"]);
   }
   {

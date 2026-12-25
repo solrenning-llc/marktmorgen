@@ -14,6 +14,8 @@ for(const name of ["HDEL","SADD","LPUSH","RPUSH","HMGET"]){
 for(const tail of [[],["key"],["key","field"],["key","field","value","orphan"]])invalid.push([["HSET",...tail],arity("HSET")]);
 // Without a value, HSETNX kept the field undefined (issue #5918, item 6).
 for(const tail of [[],["key"],["key","field"],["key","field","value","extra"]])invalid.push([["HSETNX",...tail],arity("HSETNX")]);
+// Without a member, ZINCRBY wrote one named "undefined" (issue #6041).
+for(const tail of [[],["key"],["key",1],["key",1,"member","extra"]])invalid.push([["ZINCRBY",...tail],arity("ZINCRBY")]);
 for(const tail of [[],["key"],["key",1],["key","NX"]])invalid.push([["ZADD",...tail],arity("ZADD")]);
 for(const tail of [["key",1,"member",2],["key","NX",1],["key","NX",1,"member",2]])invalid.push([["ZADD",...tail],"ERR syntax error"]);
 
@@ -39,6 +41,15 @@ test("a wrong HSETNX changes no hash, and no missing key",()=>{
   assert.throws(()=>store.run(["HSETNX",key,...tail]),{message:arity("HSETNX")});
  }
  assert.deepEqual([store.run(["HGETALL","hash"]),store.run(["EXISTS","missing"])],[["original","kept"],0]);
+});
+
+test("a wrong ZINCRBY changes no sorted set, and no missing key",()=>{
+ const store=new MemoryRedis();store.run(["ZADD","sorted",1,"kept"]);
+ for(const key of ["sorted","missing"])for(const tail of [[1],[1,"kept","extra"]]){
+  assert.throws(()=>store.run(["ZINCRBY",key,...tail]),{message:arity("ZINCRBY")});
+ }
+ assert.deepEqual([store.run(["ZRANGE","sorted",0,-1,"WITHSCORES"]),store.run(["EXISTS","missing"])],[["kept","1"],0]);
+ assert.equal(store.run(["ZINCRBY","sorted",2,"kept"]),"3");
 });
 
 test("valid minimum and variadic commands retain their existing replies",()=>{

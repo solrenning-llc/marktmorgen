@@ -358,8 +358,9 @@ export class MemoryRedis {
       : ["HDEL", "SADD", "SREM", "ZREM", "LPUSH", "RPUSH", "HMGET", "ZMSCORE"].includes(name) ? 3 : 0;
     // INCR and DECR take exactly a key, INCRBY and DECRBY a key and an amount (review of #5900, held to Redis 7).
     // HINCRBY takes exactly a key, a field and an amount (issue #5903, held to Redis 7), and HSETNX a key, a field and a
-    // value (issue #5918, item 6: without one, it kept the field undefined).
-    const exact = name === "INCR" || name === "DECR" ? 2 : name === "INCRBY" || name === "DECRBY" ? 3 : name === "HINCRBY" || name === "HSETNX" ? 4 : 0;
+    // value (issue #5918, item 6: without one, it kept the field undefined). ZINCRBY takes exactly a key, an amount and a
+    // member (issue #6041: without one, it wrote a member named "undefined").
+    const exact = name === "INCR" || name === "DECR" ? 2 : name === "INCRBY" || name === "DECRBY" ? 3 : name === "HINCRBY" || name === "HSETNX" || name === "ZINCRBY" ? 4 : 0;
     if (command.length < minimum || (name === "HSET" && command.length % 2 !== 0) || (exact > 0 && command.length !== exact)) {
       throw new Error(`ERR wrong number of arguments for '${name.toLowerCase()}' command`);
     }

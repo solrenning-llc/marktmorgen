@@ -65,7 +65,8 @@ async function main(): Promise<void> {
 
   part("The email page");
   is("control: a full login's page holds the team's addresses", (await email(full)).includes(MATE), true);
-  is("a login let in without its second step: none", (await email(locked)).includes(MATE), false);
+  const held = await email(locked);
+  is("a login let in without its second step: none, and the editor is not told that nobody is there", [held.includes(MATE), held.includes('"assignees":[')], [false, false]);
 
   answering(null);
   done();

@@ -1097,10 +1097,15 @@ export async function heldFor(token: string): Promise<string | null> {
 /**
  * Forgets an address's two-step record: only for a move that has to be
  * undone, where whatever the address gained in the meantime must not stay
- * (app/api/auth/move). True when there was one.
+ * (app/api/auth/move), and for an account that is deleted (lib/account-erasure.ts). True when there was one; a delete
+ * that was not confirmed throws, never "there was none".
  */
 export async function discardTwoStep(email: string): Promise<boolean> {
-  return withTwoStep(email, async (held) => (await read(email)) !== null && deleteHeld(held, [recordKey(email)]));
+  return withTwoStep(email, async (held) => {
+    if ((await read(email)) === null) return false;
+    if (!(await deleteHeld(held, [recordKey(email)]))) throw new Error("forgetting two-step login was not confirmed");
+    return true;
+  });
 }
 
 export async function moveTwoStep(from: string, to: string): Promise<void> {

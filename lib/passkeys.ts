@@ -922,9 +922,9 @@ export async function discardPasskeys(email: string): Promise<boolean> {
   return withPasskeys(address, async (held) => {
     const list = await listPasskeys(address);
     const record = await readDrop(address);
-    if (!list.length && !record) return false;
-    await fencedDel(held, [listKey(address), dropKey(address), ...list.map((p) => credKey(p.id))]);
-    return true;
+    // The note of removals whose browsers could not be logged out goes too: it can outlive them by days.
+    await fencedDel(held, [listKey(address), dropKey(address), openKey(address), ...list.map((p) => credKey(p.id))]);
+    return list.length > 0 || record !== null;
   });
 }
 

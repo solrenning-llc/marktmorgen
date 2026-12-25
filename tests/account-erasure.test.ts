@@ -50,7 +50,7 @@ async function account(): Promise<{ session: string; other: string }> {
   redis.clear();
   mails.length = 0;
   returned.length = 0;
-  const session = await openSession(WHO);
+  const session = await openSession(WHO, "app");
   const other = await openSession(WHO);
   await noteSignIn(WHO, undefined, "link", "Chrome");
   await keepRecoveryAddress(WHO, "way-back@example.test");
@@ -95,7 +95,7 @@ async function main(): Promise<void> {
 
   part("everything the account keeps goes with it");
   const { session, other } = await account();
-  const before = await accountCopy(WHO);
+  const before = await accountCopy(WHO, true);
   is("control: there is something of each kind", [before.login.passkeys.length, before.login.twoStep.on, before.login.recoveryAddress, before.login.browsersRemembered, before.yourCalendarForCalls !== null, before.partnershipsOfferedToYou.length, before.answersToOurCreatorResearch.length], [1, true, "way-back@example.test", 1, true, 1, 1]);
   mails.length = 0;
   const gone = await press(session);
@@ -104,13 +104,13 @@ async function main(): Promise<void> {
   is("nothing of the account is left", await left(), []);
   is("told at the address and at the way back in", mails.map((mail) => [mail.to[0], mail.subject]), [[WHO, "Your Marktmorgen account was deleted"], ["way-back@example.test", "Your Marktmorgen account was deleted"]]);
   is("and our access to their Google account is given back to Google", [before.yourGoogleCalendarConnection?.googleAccount.id, returned, mails.some((mail) => mail.text.includes("Google"))], ["google-1", ["google-refresh-key"], false]);
-  const again = await accountCopy(WHO);
+  const again = await accountCopy(WHO, true);
   is("an account made there later inherits nothing", [again.login.recoveryAddress, again.login.passkeys, again.yourCalendarForCalls, again.partnershipsOfferedToYou], [null, [], null, []]);
 
   part("their stores and their places on other teams go first");
   const owner = (await account()).session;
   await claimHandle(WHO, "makerhome", "Maker Home", "");
-  is("with a store of their own, nothing is deleted", [(await press(owner)).to, await sessionEmail(owner), (await accountCopy(WHO)).login.passkeys.length], ["/account/data?status=delete-stores", WHO, 1]);
+  is("with a store of their own, nothing is deleted", [(await press(owner)).to, await sessionEmail(owner), (await accountCopy(WHO, true)).login.passkeys.length], ["/account/data?status=delete-stores", WHO, 1]);
   await closeStoreRecord((await storeForEmail(WHO))!);
   await claimHandle(BOSS, "bossshop", "Boss Shop", "");
   const boss = (await storeForEmail(BOSS))!;
@@ -126,15 +126,16 @@ async function main(): Promise<void> {
   is("another site cannot ask for it", (await press(mine, { origin: "https://elsewhere.test" })).status, 403);
   is("the box has to be checked", (await press(mine, { sure: "" })).to, "/account/data?status=delete-sure");
   is("a session let in without its second step waits", (await press(await openLockedSession(WHO, Date.now() + 86_400_000))).to, "/account/data?status=delete-locked");
-  is("none of that deleted anything", [await sessionEmail(mine), (await accountCopy(WHO)).login.passkeys.length], [WHO, 1]);
+  is("none of that deleted anything", [await sessionEmail(mine), (await accountCopy(WHO, true)).login.passkeys.length], [WHO, 1]);
+  is("nor may an emailed link alone, on an account with a passkey or an app", [(await press(await openSession(WHO))).to, (await accountCopy(WHO, true)).login.passkeys.length], ["/account/data?status=delete-step", 1]);
   redis.advance((FRESH_LOGIN_SECONDS + 60) * 1000);
-  is("an old login has to be made again", [(await press(mine)).to, (await accountCopy(WHO)).login.passkeys.length], ["/account/data?status=delete-login", 1]);
+  is("an old login has to be made again", [(await press(mine)).to, (await accountCopy(WHO, true)).login.passkeys.length], ["/account/data?status=delete-login", 1]);
 
   part("a list that cannot be read, or a step not confirmed, is never said as done, and pressing again finishes it");
   console.error = () => {};
   for (const [what, name, prefix, to] of [
     ["own stores", "SMEMBERS", "nl:account:stores:", "delete-unread"], ["offers", "DEL", "nl:pinv:", "delete-partly"], ["calendar", "DEL", "nl:hostcal:cfg:", "delete-partly"],
-    ["Google", "DEL", "nl:meet:conn:hosts:", "delete-partly"],
+    ["Google", "DEL", "nl:meet:conn:hosts:", "delete-partly"], ["whether Google is connected", "EXISTS", "nl:meet:conn:hosts:", "delete-unread"],
     ["recovery address", "DEL", "nl:auth:rec:", "delete-partly"], ["browsers", "DEL", "nl:auth:devices:", "delete-partly"], ["sessions", "SMEMBERS", "nl:auth:sessions:", "delete-partly"],
   ] as const) {
     const { session: unsure } = await account();
@@ -142,10 +143,34 @@ async function main(): Promise<void> {
     redis.pipeline = async (commands: (string | number)[][]) => (await pipe(commands)).map((reply, i) => (commands[i][0] === name && String(commands[i][1]).startsWith(prefix) ? "garbled" : reply));
     const refused = await press(unsure);
     redis.pipeline = pipe;
-    is(`not confirmed: ${what}`, [refused.to, await sessionEmail(unsure), mails.length], [`/account/data?status=${to}`, WHO, ["recovery address", "browsers", "sessions"].includes(what) ? 2 : 0]);
+    is(`not confirmed: ${what}`, [refused.to, await sessionEmail(unsure), mails.length], [`/account/data?status=${to}`, WHO, ["Google", "recovery address", "browsers", "sessions"].includes(what) ? 2 : 0]);
     is(`${what}: pressed again, it is done`, [(await press(unsure)).to, await left()], ["/signin?status=account-deleted", []]);
     if (what === "offers" || what === "calendar") is(`${what}: and both addresses are told`, mails.length, 2);
   }
+  for (const [what, key, told] of [["passkeys", "nl:pk:", 0], ["two-step login", "nl:2fa:", 2]] as const) {
+    const { session: unsure } = await account();
+    mails.length = 0;
+    // The one script that deletes them never runs.
+    redis.pipeline = async (commands: (string | number)[][]) => {
+      if (commands.some((c) => c[0] === "EVAL" && String(c[1]).includes("fenced-del") && c.some((word) => String(word).startsWith(key)))) throw new Error("Redis request timed out");
+      return pipe(commands);
+    };
+    const refused = await press(unsure);
+    redis.pipeline = pipe;
+    is(`not confirmed: ${what}`, [refused.to, await sessionEmail(unsure), mails.length], ["/account/data?status=delete-partly", WHO, told]);
+    is(`${what}: pressed again, it is done`, [(await press(unsure)).to, await left()], ["/signin?status=account-deleted", []]);
+  }
+  // Google did not confirm, and a later step failed: the keys are gone here, so only this try can say it.
+  const { session: early } = await account();
+  mails.length = 0;
+  googleAnswers = false;
+  redis.pipeline = async (commands: (string | number)[][]) => {
+    if (commands.some((c) => c[0] === "EVAL" && String(c[1]).includes("fenced-del"))) throw new Error("Redis request timed out");
+    return pipe(commands);
+  };
+  is("Google unsure, then a step that failed: both are told where to end it", [(await press(early)).to, mails.map((mail) => mail.text.includes("https://myaccount.google.com/connections"))], ["/account/data?status=delete-partly", [true, true]]);
+  redis.pipeline = pipe;
+  googleAnswers = true;
   // The sessions did go, and only the answer was lost: this browser is out, so the login page is where it is said.
   const { session: out } = await account();
   mails.length = 0;
@@ -167,6 +192,39 @@ async function main(): Promise<void> {
   console.error = quiet;
   redis.clear();
   is("an address with no account is no error", await eraseAccount("nobody@example.test"), "done");
+
+  part("what is added, or pressed, while it runs");
+  const during = async (moment: (commands: (string | number)[][]) => boolean, act: () => Promise<unknown>, session: string) => {
+    let met = false;
+    redis.pipeline = async (commands: (string | number)[][]) => {
+      if (met || !moment(commands)) return pipe(commands);
+      met = true;
+      const replies = await pipe(commands);
+      await act();
+      return replies;
+    };
+    const answer = await press(session);
+    redis.pipeline = pipe;
+    return [met, answer.to];
+  };
+  const wayBackGoes = (commands: (string | number)[][]) => commands.some((c) => c[0] === "DEL" && String(c[1]).startsWith("nl:auth:rec:"));
+  const { session: tab } = await account();
+  is("a way back in added by another tab goes too", [await during(wayBackGoes, async () => {
+    await keepRecoveryAddress(WHO, "other-tab@example.test");
+    await pipe([["SET", `nl:pk:${sha(`nimbus-passkeys:${WHO}`)}`, JSON.stringify([{ id: "cred-2", publicKey: "PUBLIC", counter: 1, transports: [], name: "Late", createdAt: "2026-10-01T00:00:00.000Z", lastUsedAt: "", synced: true }])]]);
+  }, tab), await left()], [[true, "/signin?status=account-deleted"], []]);
+  const { session: opens } = await account();
+  mails.length = 0;
+  console.error = () => {};
+  is("a store made by another tab: never said as deleted", [await during(wayBackGoes, () => claimHandle(WHO, "midway", "Midway", ""), opens), mails.map((mail) => mail.subject)], [[true, "/signin?status=account-partly"], ["Your Marktmorgen account was not fully deleted", "Your Marktmorgen account was not fully deleted"]]);
+  console.error = quiet;
+  const { session: twice } = await account();
+  mails.length = 0;
+  let second = "";
+  is("the button pressed twice: one deletion, told once", [await during(wayBackGoes, async () => { second = (await press(twice)).to; }, twice), second, mails.length], [[true, "/signin?status=account-deleted"], "/account/data?status=delete-busy", 2]);
+  const { session: noted } = await account();
+  await pipe([["SADD", `nl:pk:drop:${sha(`nimbus-passkey-drop:${WHO}`)}:open`, "cred-0"]]);
+  is("the note of an old passkey removal goes as well", [(await press(noted)).to, await left()], ["/signin?status=account-deleted", []]);
 
   part("no module that keeps something of an account is left out unsaid");
   const withStore = ["lib/store.ts", "lib/team.ts", "lib/creator-invites.ts", "lib/pipeline-access.ts", "lib/phone-alerts.ts", "lib/path.ts", "lib/affiliates.ts", "lib/affiliate-hub.ts", "lib/closed-store-data.ts", "lib/account-exists.ts"];

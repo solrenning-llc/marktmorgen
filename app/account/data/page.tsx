@@ -23,6 +23,8 @@ const STATUS: Readonly<Record<string, string>> = {
   "delete-locked": "You got in without your second step, so your account cannot be deleted until two-step login turns off. Your studio says when. Nothing was deleted.",
   "delete-sure": "Check the box first, so we know you mean it. Nothing was deleted.",
   "delete-login": "For your safety, log out, log in again, and then delete your account within 15 minutes. Nothing was deleted.",
+  "delete-step": "Your account has a passkey or an authenticator app, and you logged in with the emailed link alone. Log out, log in again with your passkey or your app's code, and then delete your account within 15 minutes. Nothing was deleted.",
+  "delete-busy": "Your account is already being deleted. You do not need to press again. Load this page again in a few minutes.",
   "delete-limited": "You asked for this many times today. Try again tomorrow, or write to support@marktmorgen.com.",
   "delete-unread": "We could not check your account just now. Nothing was deleted. Try again in a minute.",
   "delete-stores": "You still own a store. Delete it first. Nothing was deleted.",
@@ -51,6 +53,7 @@ const STAYS = [
   "Your invoices from us and what you paid us. The law makes us keep them.",
   "Notes in the activity log of a store you helped run. They are that store's, and go with it.",
   "The last records of a store you deleted. They go within two days of that.",
+  "Invitations to a store's team that you did not answer. They are that store's, with your email address, until its team is next changed or the store is deleted.",
   "Times you were booked for in a store you helped run, under a code and not your name. They go two days after the call.",
   "One-way counts that stop misuse. They cannot be turned back into your address, and run out on their own.",
 ];

@@ -203,6 +203,13 @@ export async function hostConnectionCopy(host: string): Promise<{ account: Accou
   return c && { account: c.account, connectedAt: c.connectedAt, scope: c.scope, broken: c.broken };
 }
 
+/** Whether a host has a Google connection of their own kept, in any shape (one kept damaged too). */
+export async function hostConnectionKept(host: string): Promise<boolean> {
+  const replies = exactReply.repliesFor(await redisPipeline([["EXISTS", hostConnectionKey("any", host)]]), 1);
+  if (replies?.[0] !== 0 && replies?.[0] !== 1) throw new exactReply.UnknownReplyError("whether a host has a Google connection");
+  return replies[0] === 1;
+}
+
 /** Where a host's own Google connection is kept, so a team's page can read every host's in one command (lib/host-calendar.ts, prefetchHosts). */
 export function hostConnectionKey(statsId: string, host: string): string {
   return connKey(statsId, "google", host);

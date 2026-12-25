@@ -182,6 +182,9 @@ export async function sessionSecondStep(id: string | undefined, email: string): 
 
 const movingKey = async (email: string) =>
   `nl:auth:moving:${(await sha256Hex(`nimbus-auth-moving:${normaliseEmail(email)}`)).slice(0, 40)}`;
+/** Held while an account is deleted (lib/account-erasure.ts), so one press runs at a time. */
+export const accountErasingKey = async (email: string) =>
+  `nl:auth:erasing:${(await sha256Hex(`nimbus-auth-erasing:${normaliseEmail(email)}`)).slice(0, 40)}`;
 
 /** How long an address stays marked as moving: far longer than a move takes; a move that died midway lets go by itself. */
 export const MOVING_SECONDS = 5 * 60;

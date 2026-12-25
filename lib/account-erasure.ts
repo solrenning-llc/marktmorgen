@@ -14,15 +14,16 @@
  * What stays, and why, is on the page (app/account/data) and in the policy: payments to Marktmorgen, which are its own
  * tax records; and one-way counts and links that run out by themselves (lib/person-data.ts, "expires").
  */
-import { endAllSessions, forgetBrowsersSeen, isMoving, normaliseEmail } from "@/lib/auth";
+import { accountErasingKey, endAllSessions, forgetBrowsersSeen, isMoving, normaliseEmail } from "@/lib/auth";
 import { forgetResearchPerson } from "@/lib/creator-research-store";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { forgetHostCalendar } from "@/lib/host-calendar";
 import { hostId } from "@/lib/host-claims";
-import { type DisconnectOutcome, disconnectFor } from "@/lib/meet-connect";
+import { type DisconnectOutcome, disconnectFor, hostConnectionKept } from "@/lib/meet-connect";
 import { forgetOffers } from "@/lib/partner-invites";
 import { discardPasskeys } from "@/lib/passkeys";
 import { forgetMovedRecovery } from "@/lib/recovery-address";
+import { LockBusyError, releaseLock, takeLock } from "@/lib/redis-lock";
 import { SITE_URL } from "@/lib/site-url";
 import { type Store, accountStoresExact } from "@/lib/store";
 import { memberStoresExact } from "@/lib/team";
@@ -38,6 +39,8 @@ export async function heldByStores(email: string): Promise<{ owned: Store[]; hel
 }
 
 const RECOVERY = "lib/recovery-address.ts";
+const PASSKEYS = "lib/passkeys.ts";
+const TWO_STEP = "lib/two-step.ts";
 const GOOGLE_CALENDAR = "lib/meet-connect.ts";
 
 /**
@@ -51,8 +54,8 @@ export const ACCOUNT_ERASERS: readonly { file: string; forget: (email: string) =
   { file: "lib/host-calendar.ts", forget: forgetHostCalendar },
   // The Google account they connected for their calls: the access is given back to Google, and its keys go.
   { file: GOOGLE_CALENDAR, forget: (email) => disconnectFor("any", "google", hostId(email)) },
-  { file: "lib/passkeys.ts", forget: discardPasskeys },
-  { file: "lib/two-step.ts", forget: discardTwoStep },
+  { file: PASSKEYS, forget: discardPasskeys },
+  { file: TWO_STEP, forget: discardTwoStep },
   // After the two above: it is told of the deletion, so a try cut off before here still knows it.
   { file: RECOVERY, forget: async (email) => confirmed(await forgetMovedRecovery(email), "the recovery address") },
   { file: "lib/auth.ts", forget: async (email) => {
@@ -71,44 +74,68 @@ async function tell(email: string, wayBack: string, whole: boolean, googleUnsure
   const text = [
     whole
       ? "Your Marktmorgen account was deleted, as asked for from a browser logged in to it. Nobody is logged in to it any more."
-      : "Most of your Marktmorgen account was deleted, as asked for from a browser logged in to it. We could not confirm the last step.",
+      : "Most of your Marktmorgen account was deleted, as asked for from a browser logged in to it. We could not confirm one step.",
     "",
     `When: ${new Date().toISOString().replace("T", " ").slice(0, 16)} UTC`,
     "",
     whole ? "If this was you, there is nothing to do. You can start again with the same address at any time." : `If this was you, log in and press the button again to finish: ${SITE_URL}/account/data`,
     "If it was not you, reply to this email.",
-    ...(googleUnsure ? ["", "Google did not confirm that it ended our access to the Google account you connected for your calls. We deleted our keys to it. To end the access at Google too: https://myaccount.google.com/connections"] : []),
+    ...(googleUnsure ? ["", "We could not confirm that our access to the Google account you connected for your calls has ended. To end it at Google: https://myaccount.google.com/connections"] : []),
   ].join("\n");
   for (const to of new Set([email, wayBack].filter(Boolean))) {
     await sendEmail({ meter: { by: "company" }, from: NIMBUS_FROM, to, replyTo: "support@marktmorgen.com", subject: whole ? "Your Marktmorgen account was deleted" : "Your Marktmorgen account was not fully deleted", text }).catch(() => false);
   }
 }
 
-export type Erased = "done" | "stores" | "teams" | "moving";
+/** How long one deletion keeps a second press of the button out: longer than it runs. */
+const ERASING_SECONDS = 180;
+
+export type Erased = "done" | "stores" | "teams" | "moving" | "busy";
 
 /**
  * Deletes the account at an address. Throws when a step was not confirmed: some of it may be gone, and asking again
- * finishes it. `begun` is called once everything that could stop it was read, before the first step.
+ * finishes it. `begun` is called once everything that could stop it was read, before the first step. One at a time: a
+ * second press while one runs is "busy", and nobody is told twice.
  */
 export async function eraseAccount(raw: string, begun: () => void = () => {}): Promise<Erased> {
   const email = normaliseEmail(raw);
+  const held = await takeLock(await accountErasingKey(email), ERASING_SECONDS, 0).catch((error: unknown) => {
+    if (error instanceof LockBusyError) return null;
+    throw error;
+  });
+  if (!held) return "busy";
+  try {
+    return await eraseHeld(email, begun);
+  } finally {
+    await releaseLock(held);
+  }
+}
+
+async function eraseHeld(email: string, begun: () => void): Promise<Erased> {
   const { owned, helped } = await heldByStores(email);
   if (owned.length) return "stores";
   if (helped.length) return "teams";
   if (await isMoving(email)) return "moving";
-  const wayBack = await recoveryAddressOf(email);
+  const [wayBack, hasGoogle] = await Promise.all([recoveryAddressOf(email), hostConnectionKept(hostId(email))]);
   begun();
-  // Once the way back in was asked to go, no later try can read it: it is told now, however this one ends.
+  // Once the way back in was asked to go, no later try can read it: it is told now, however this one ends. An old
+  // two-step record can hold that address itself, so it is told from there on.
   let last = false;
   let googleUnsure = false;
   try {
     for (const { file, forget } of ACCOUNT_ERASERS) {
-      if (file === RECOVERY) last = true;
+      if (file === TWO_STEP) last = true;
+      // Until Google confirms: the keys can be gone with the answer lost, and no later try would know there were any.
+      if (file === GOOGLE_CALENDAR) googleUnsure = hasGoogle;
       const outcome = await forget(email);
-      if (file === GOOGLE_CALENDAR) googleUnsure = (outcome as DisconnectOutcome).view?.providerAccessRemoved === false;
+      if (file === GOOGLE_CALENDAR && (outcome as DisconnectOutcome).providerAccessRemoved) googleUnsure = false;
     }
+    // Everybody is out now. What another tab added while this ran would let them in later, or stay unsaid.
+    const since = await heldByStores(email);
+    if (since.owned.length || since.helped.length) throw new Error("an account got a store while it was deleted");
+    for (const { file, forget } of ACCOUNT_ERASERS) if ([PASSKEYS, TWO_STEP, RECOVERY].includes(file)) await forget(email);
   } catch (error) {
-    if (last) await tell(email, wayBack, false, googleUnsure);
+    if (last || googleUnsure) await tell(email, wayBack, false, googleUnsure);
     throw error;
   }
   await tell(email, wayBack, true, googleUnsure);

@@ -32,7 +32,7 @@ export default function PrivacyPage() {
   // Named only while the files creators sell are kept there (lib/vault.ts).
   const cloudflare = isVaultConfigured();
   return (
-    <LegalPage title="Privacy Policy" lastUpdated="December 21, 2026">
+    <LegalPage title="Privacy Policy" lastUpdated="December 25, 2026">
       <p>
         Marktmorgen (“Marktmorgen,” “we,” “us,” or “our”) is operated by
         Solrenning, an independent software studio. This Privacy Policy
@@ -2455,8 +2455,9 @@ export default function PrivacyPage() {
           access to the Google account you connected for your calls. Our
           invoices to you stay, because tax law makes us keep them. So do the
           lines about you in the activity log of a store you helped run, until
-          that store is deleted, and one-way counts that stop misuse, for at
-          most 32 days. The last records of a store you deleted go within two
+          that store is deleted, an invitation to a store&apos;s team that you
+          did not answer, until that team is next changed or the store is
+          deleted, and one-way counts that stop misuse, for at most 32 days. The last records of a store you deleted go within two
           days, and the times you were booked for calls go two days after the
           call.
         </p>

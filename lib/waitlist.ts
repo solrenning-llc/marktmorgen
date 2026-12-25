@@ -146,6 +146,16 @@ export async function waitlistSizes(store: Store): Promise<{ productId: string; 
   return (sizes as { productId: string; people: number }[]).sort((a, b) => b.people - a.people || a.productId.localeCompare(b.productId));
 }
 
+/** Whether this product's launch is still going on (its email, or its waitlist's deletion). Throws on an answer that does not read. */
+export async function launchUnfinished(store: Store, productId: string): Promise<boolean> {
+  if (!store.statsId) return false;
+  const [raw] = exactReplies(await redisPipeline([["GET", jobKey(store.statsId, productId)]]), 1, "a product's launch");
+  if (raw === null) return false;
+  const job = typeof raw === "string" ? parseJob(raw) : null;
+  if (!job) throw new UnknownReplyError("a product's launch");
+  return !job.finished;
+}
+
 export async function setSoon(store: Store, productId: string, on: boolean): Promise<void> {
   if (!store.statsId) return;
   await redisPipeline([[on ? "SADD" : "SREM", soonKey(store.statsId), productId]]);
@@ -808,10 +818,11 @@ async function takeBatch(store: Store, sid: string, pid: string, job: LaunchJob,
 }
 
 /**
- * The launches with a batch tried and not yet confirmed, read all at once (one MGET for each JOBS_AT_ONCE) for a run
- * that would pass some by. One whose record does not read counts as such a launch: it is looked at on its own.
+ * The launches that a run may not pass by, read all at once (one MGET for each JOBS_AT_ONCE): one with a batch tried
+ * and not yet confirmed, and one whose record does not say that it waits for room, which has only its waitlist left to
+ * delete, or is found without room now and says so from then on. One whose record does not read is looked at too.
  */
-async function batchesTried(members: string[]): Promise<Set<string>> {
+async function notPassedBy(members: string[]): Promise<Set<string>> {
   const tried = new Set<string>();
   for (let from = 0; from < members.length; from += JOBS_AT_ONCE) {
     const lot = members.slice(from, from + JOBS_AT_ONCE);
@@ -820,7 +831,7 @@ async function batchesTried(members: string[]): Promise<Set<string>> {
     lot.forEach((member, i) => {
       const record = records?.[i];
       const job = typeof record === "string" ? parseJob(record) : null;
-      if (!job || job.size > 0) tried.add(member);
+      if (!job || job.size > 0 || job.why !== "room") tried.add(member);
     });
   }
   return tried;
@@ -840,8 +851,9 @@ async function batchesTried(members: string[]): Promise<Set<string>> {
  * month, so they are not read through every five minutes: one waiting is
  * looked at in the first minutes of each hour, and once a store is found
  * with no room its other launches are passed by until the day's first run,
- * except one with a batch tried before (batchesTried): its emails are taken
- * already, and it has SURE_SECONDS to go again.
+ * except one with a batch tried before, whose emails are taken already and
+ * which has SURE_SECONDS to go again, and one that does not say yet that it
+ * waits, or has only its waitlist left to delete (notPassedBy).
  */
 export async function runLaunches(load: (handle: string) => Promise<Store | null>, readProduct: (store: Store, id: string) => Promise<Listing | null>, deadline: number): Promise<number> {
   if (!isRedisConfigured()) return 0;
@@ -856,7 +868,7 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
   for (const member of queue) {
     if (Date.now() > deadline) break;
     const [sid, pid] = member.split("|");
-    if (full.has(sid) && !startsDay && !(tried ??= await batchesTried(queue)).has(member)) continue;
+    if (full.has(sid) && !startsDay && !(tried ??= await notPassedBy(queue)).has(member)) continue;
     // Only an exact answer that the launch is gone takes it off the queue
     // (rule 24). A read that came back in another shape holds it where it is:
     // nothing reserved, nothing sent, the cursor left, tried again next run.
@@ -1176,10 +1188,11 @@ async function holdLaunch(room: DataStore, sid: string, pid: string, member: str
 /**
  * A launch the store's own figure of emails has no room for now (or whose room could not be read): it is held as one
  * of a switched-off store is, for as long, and its record says so ("room") once that is known. Nobody is passed over.
+ * Stopped at the end of that time without it known, it says only that it could not go out in time ("late").
  */
 async function waitForRoom(room: DataStore, sid: string, pid: string, member: string, job: LaunchJob): Promise<void> {
   await redisPipeline([["SET", jobKey(sid, pid), JSON.stringify(job), "EX", JOB_SECONDS]]);
-  await holdLaunch(room, sid, pid, member, job, job.why);
+  await holdLaunch(room, sid, pid, member, job, job.why || "late");
 }
 
 /** Ends a launch that will not go on, as holdLaunch says; `job.why` is kept in its record. False when it goes on after all: it waits for the next run. */

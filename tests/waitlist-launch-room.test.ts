@@ -75,6 +75,7 @@ async function launched(n: number, products = 1) {
   batches.length = 0;
   answer = 200;
   return {
+    owner,
     sid,
     pids,
     pay,
@@ -356,7 +357,41 @@ async function main(): Promise<void> {
     is("the same when the records cannot be read together", [await failing("MGET", "nl:wl:", run), wrote()], [5, people(5)]);
   }
 
+  part("Another launch waiting for room keeps nobody's waitlist, and the ones behind it say that they wait");
+  {
+    clock += 3 * HOUR;
+    const s = await launched(STORE + 5);
+    await run();
+    is("control: the first launch waits for room", (await s.view()).launch?.why, "room");
+    const more: string[] = [];
+    for (const [title, confirmed] of [["Nobody confirmed", false], ["Five confirmed", true]] as const) {
+      const added = await addProduct(s.owner, title, "", "39", null);
+      if (!added.ok) throw new Error("no product");
+      const store = (await storeForEmail(s.owner))!;
+      const product = (await readListing(store, added.product.id))!;
+      await setSoon(store, product.id, true);
+      const places = confirmed ? 5 : 41;
+      for (const [i, email] of people(places).entries()) redis.run(["HSET", `nl:wl:${s.sid}:${product.id}`, email, confirmed ? place(i) : place(i).replace(/"ok":\d+/, '"ok":0')]);
+      const started = await launch(store, product, { note: "", address: ADDRESS });
+      is(`control: launched (${title})`, [started.ok && started.total, s.waiting(product.id)], [confirmed ? 5 : 0, places]);
+      more.push(product.id);
+    }
+    clock += 5 * 60_000;
+    await run();
+    is("the list with nobody to email is deleted by the next run, not the next day's", [s.waiting(more[0]), Boolean((await s.view(more[0])).launch?.finished), s.queued(more[0])], [0, true, 0]);
+    is("and the other says that it waits, not that it is going out", [(await s.view(more[1])).launch?.why, words(await s.view(more[1])).includes("The waitlist email is waiting: 0 of 5 sent so far")], ["room", true]);
+  }
+
   part("Held as long as a switched-off store's launch, then it stops and says why");
+  {
+    const u = await launched(3);
+    await u.unfunded();
+    for (let day = 0; day < 121 && !(await u.view()).launch?.stopped; day += 1) {
+      next(DAY);
+      await run();
+    }
+    is("a month's money never set aside is not said as a store switched off", [(await u.view()).launch?.why, words(await u.view()).includes("The waitlist email stopped because it could not be sent in time: 0 of 3 went out."), u.waiting()], ["late", true, 3]);
+  }
   {
     const t = await launched(STORE + 5);
     await run();

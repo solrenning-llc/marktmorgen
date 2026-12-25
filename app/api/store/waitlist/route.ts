@@ -2,7 +2,7 @@ import { type NextRequest, after } from "next/server";
 import { guardStoreWrite } from "@/lib/store-request";
 import { isFree, storeForHandle } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
-import { type ReadMoved, launch, launchReadMostBytes, setSoon, waitlistViews } from "@/lib/waitlist";
+import { type ReadMoved, launch, launchReadMostBytes, launchUnfinished, setSoon, waitlistViews } from "@/lib/waitlist";
 import { queueRelease, runPreorderReleases, waitingCount } from "@/lib/preorders";
 import { preorderDeps } from "@/lib/purchase-email";
 import { hasContent } from "@/lib/preorder-rules";
@@ -57,6 +57,8 @@ export async function POST(request: NextRequest) {
     }
     if (body.action === "soon") {
       if (body.on === true && isFree(product)) return Response.json({ ok: false, error: "free" }, { status: 400 });
+      // A launch not finished yet still owes this list's deletion, which would take whoever joined since.
+      if (body.on === true && (await launchUnfinished(store, product.id))) return Response.json({ ok: false, error: "busy" }, { status: 400 });
       await setSoon(store, product.id, body.on === true);
       if (body.on !== true) await queueRelease(store, product.id);
     } else if (body.action === "launch") {

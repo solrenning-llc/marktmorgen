@@ -12,7 +12,7 @@ const MESSAGES: Record<string, string> = {
   ...STUDIO_MESSAGES,
   free: "A free product already takes addresses. A waitlist is for something paid.",
   address: "Add a postal address for the bottom of the email: US law asks for one in any email about something for sale.",
-  busy: "The launch email is still going out. Wait for it to finish.",
+  busy: "This product's launch isn't finished yet. Reload this page to see where it is, and try again once it is done.",
   switched_off: "Your store is switched off after notices about its content, so no launch email can go out. Check the notice at the top of your studio.",
   unknown: "That product is no longer in your store. Reload the page.",
   empty: "Buyers have pre-ordered it, and they get it the moment it goes on sale. Add its file, its link or a lesson first.",
@@ -370,7 +370,7 @@ export function WaitlistPanel({
           {launch.stopped
             ? launch.why === "unsure"
               ? `The waitlist email stopped because the email service did not confirm its last group: ${launch.sent.toLocaleString("en-US")} of ${launch.total.toLocaleString("en-US")} went out for certain, and some of that group of ${launch.size.toLocaleString("en-US")} may have it too. Everyone we are not certain about is still on the waitlist. To email all of them, mark it coming soon again, then put it on sale. Some may get the email a second time.`
-              : `The waitlist email stopped because ${launch.why === "refused" ? "the email service did not accept it" : launch.why === "room" ? "your store ran out of emails to send" : "your store stayed switched off"}: ${launch.sent.toLocaleString("en-US")} of ${launch.total.toLocaleString("en-US")} went out. Whoever did not get it is still on the waitlist. To email them, ${launch.why === "refused" ? "check your note and postal address, " : ""}mark it coming soon again, then put it on sale.`
+              : `The waitlist email stopped because ${launch.why === "refused" ? "the email service did not accept it" : launch.why === "room" ? "your store ran out of emails to send" : launch.why === "late" ? "it could not be sent in time" : "your store stayed switched off"}: ${launch.sent.toLocaleString("en-US")} of ${launch.total.toLocaleString("en-US")} went out. Whoever did not get it is still on the waitlist. To email them, ${launch.why === "refused" ? "check your note and postal address, " : ""}mark it coming soon again, then put it on sale.`
             : launch.finished
               ? launch.total === 0
                 ? "Launched. Nobody on the waitlist had confirmed, so no email went out."

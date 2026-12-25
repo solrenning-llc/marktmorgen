@@ -2,12 +2,12 @@
  * #5010 row 149 (sweep 2f36, zz-env-c-waitlist): the studio's waitlist switches (app/api/store/waitlist: "soon" on and
  * off, and "launch") read the product's whole list to draw its view, and a launch read it once more to start the email.
  * At MAX_WAITLIST places that is megabytes on one studio request, whose own price moves PAGE_INCLUDED_BYTES
- * (lib/sent-bytes.ts). The view needs two counts and the launch needs only how many it starts and the addresses moved
- * onto its send list, which never have to leave the database.
+ * (lib/sent-bytes.ts). The view needs two counts, which the database now makes. A launch needs the addresses: it reads
+ * the list once, and the store's studio requests pay for what that read moves.
  *
  * Measured here end to end, every reply the route reads from Redis by its bytes, at the worst list: MAX_WAITLIST places
- * of the longest address a place can hold (MAX_EMAIL_LENGTH), half of them confirmed. Each switch, the work it leaves
- * for after its answer included (the pre-orders it hands over), reads within one studio request's included bytes.
+ * of the longest address a place can hold (MAX_EMAIL_LENGTH), half of them confirmed. "soon" on and off, the work it leaves
+ * for after its answer included (the pre-orders it hands over), read within one studio request's included bytes.
  * The results stay exactly what they were: the counts, the launch's total and its send list, sorted.
  * Synthetic store; in-memory Redis; no network.
  */
@@ -206,6 +206,14 @@ async function main(): Promise<void> {
     const nobody = await post(NOTE);
     is(`${places} waiting: on sale, ${now ? "deleted at once" : "left to the next run"}`, [nobody.status, nobody.answer.view?.launch?.total, redis.run(["HLEN", list])], [200, 0, now ? 0 : places]);
     is(`and what it read (${nobody.bytes}) is inside one studio request, the one it took`, [nobody.bytes <= PAGE_INCLUDED_BYTES, (await allowanceUsed(await fresh(), "studio")) - was], [true, 1]);
+    if (!now) {
+      const again = await post({ action: "soon", on: true });
+      is("coming soon again is refused while that deletion is owed: it would take whoever joins since", [again.status, again.answer.error, redis.run(["SISMEMBER", `nl:wl:${store.statsId}:soon`, product.id])], [400, "busy", 0]);
+      inject = (batch, answers) => batch.map((c, i) => (c[0] === "GET" && c[1] === `${list}:job` ? "{cut" : answers[i]));
+      const unread = await post({ action: "soon", on: true });
+      inject = null;
+      is("and while it is not known whether one is owed", unread.status, 503);
+    }
     is("the next run leaves no list", [await runLaunches(storeForHandle, readListing, Date.now() + 10_000), redis.run(["HLEN", list]), redis.run(["SCARD", "nl:wl:jobs"])], [0, 0, 0]);
   }
   done();

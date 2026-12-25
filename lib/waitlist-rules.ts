@@ -99,7 +99,7 @@ export type LaunchJob = {
    * the email service would not take it as it is; "unsure", nobody can tell any more who of the batch in hand got it
    * (lib/waitlist.ts, SURE_SECONDS); "", nothing, or its store switched off (LAUNCH_HOLD_SECONDS).
    */
-  why: "" | "room" | "refused" | "unsure";
+  why: "" | "room" | "refused" | "unsure" | "late";
 };
 
 export function parseJob(raw: unknown): LaunchJob | null {
@@ -119,7 +119,7 @@ export function parseJob(raw: unknown): LaunchJob | null {
       stopped: Number(v.stopped) || 0,
       size: Number.isSafeInteger(v.size) && Number(v.size) > 0 ? Math.min(Number(v.size), LAUNCH_BATCH) : 0,
       taken: Number.isSafeInteger(v.taken) && Number(v.taken) > 0 ? Number(v.taken) : 0,
-      why: v.why === "room" || v.why === "refused" || v.why === "unsure" ? v.why : "",
+      why: v.why === "room" || v.why === "refused" || v.why === "unsure" || v.why === "late" ? v.why : "",
     };
   } catch {
     return null;

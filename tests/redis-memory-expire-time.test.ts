@@ -8,9 +8,10 @@
  * so "060" there is 60 (A2). The stand-in reads those numbers only as the plain decimal digits lib/ sends, and refuses
  * any other text loudly, before the script writes anything: it does not imitate Lua's other readings.
  *
- * No case compared with the real server depends on a key still being alive when it is read: every time there is a day
- * or more, and the end is read with PEXPIRETIME, held between the server's own TIME just before the command and just
- * after it (A3). The stand-in runs on a still clock, so its end is exact.
+ * No case compared with the real server depends on how soon a key is read: every time there is a day or more, and the
+ * end is read with PEXPIRETIME, held between the server's own TIME just before the command and just after it (A3). The
+ * few whose reading would change within that day (TTL_ROUNDED) run the command, PEXPIRETIME and that reading in one
+ * script, for which the server's clock stands still. The stand-in runs on a still clock, so its end is exact.
  *
  * With REDIS_ARITY_SERVER naming a Redis 7 server binary, every compared case also runs on a private real Redis, whose
  * replies must be the ones written here.
@@ -137,12 +138,14 @@ CASES.push({ name: `PEXPIREAT k ${MAX} LT, after ${BELOW}`, set: true, before: [
 CASES.push({ name: `SET k w XX PXAT ${BELOW}`, set: true, command: ["SET", "k", "w", "XX", "PXAT", BELOW], reply: "+OK", endKey: "k", end: { at: BigInt(BELOW) } });
 
 // Review of #6006, item 1: TTL is the time left in whole seconds rounded to the nearest, half up ((ttl + 500) / 1000), as
-// Redis 7.4 answers; it was rounded up. The times are far from a half second, so the real server's few milliseconds
-// between the command and TTL do not move the answer.
-CASES.push({ name: "PEXPIRE k 1200, then TTL 1", set: true, command: ["PEXPIRE", "k", "1200"], reply: ":1", endKey: "k", end: { in: 1200 }, read: [["TTL", "k"], ":1\r\n"] });
-CASES.push({ name: "PEXPIRE k 1800, then TTL 2", set: true, command: ["PEXPIRE", "k", "1800"], reply: ":1", endKey: "k", end: { in: 1800 }, read: [["TTL", "k"], ":2\r\n"] });
-CASES.push({ name: "PEXPIRE k 300, then TTL 0", set: true, command: ["PEXPIRE", "k", "300"], reply: ":1", endKey: "k", end: { in: 300 }, read: [["TTL", "k"], ":0\r\n"] });
-CASES.push({ name: "SET k w PX 86400400, then TTL 86400", set: true, command: ["SET", "k", "w", "PX", "86400400"], reply: "+OK", endKey: "k", end: { in: 86_400_400 }, read: [["TTL", "k"], ":86400\r\n"] });
+// Redis 7.4 answers; it was rounded up. The real server answers all of one case at one time (AT_ONCE), so no pause between
+// the command and TTL moves the answer or lets the key end (review of #6006, N3).
+const TTL_ROUNDED: Case[] = [];
+TTL_ROUNDED.push({ name: "PEXPIRE k 1200, then TTL 1", set: true, command: ["PEXPIRE", "k", "1200"], reply: ":1", endKey: "k", end: { in: 1200 }, read: [["TTL", "k"], ":1\r\n"] });
+TTL_ROUNDED.push({ name: "PEXPIRE k 1800, then TTL 2", set: true, command: ["PEXPIRE", "k", "1800"], reply: ":1", endKey: "k", end: { in: 1800 }, read: [["TTL", "k"], ":2\r\n"] });
+TTL_ROUNDED.push({ name: "PEXPIRE k 300, then TTL 0", set: true, command: ["PEXPIRE", "k", "300"], reply: ":1", endKey: "k", end: { in: 300 }, read: [["TTL", "k"], ":0\r\n"] });
+TTL_ROUNDED.push({ name: "SET k w PX 86400400, then TTL 86400", set: true, command: ["SET", "k", "w", "PX", "86400400"], reply: "+OK", endKey: "k", end: { in: 86_400_400 }, read: [["TTL", "k"], ":86400\r\n"] });
+CASES.push(...TTL_ROUNDED);
 
 // N2 of Gemini: an option given twice is taken, as given once.
 CASES.push({ name: "EXPIRE k 86400 NX NX", set: true, command: ["EXPIRE", "k", "86400", "NX", "NX"], reply: ":1", endKey: "k", end: { in: DAY } });
@@ -380,7 +383,19 @@ test("Redis 7 answers every compared case as written here", { skip: !process.env
         }
       });
     });
-    for (const one of CASES) {
+    /** Runs ARGV, then PEXPIRETIME k and TTL k, all at one time: a script's clock is the one it started at. */
+    const AT_ONCE = "local got = redis.call(unpack(ARGV)) return {got, redis.call('PEXPIRETIME', KEYS[1]), redis.call('TTL', KEYS[1])}";
+    for (const one of TTL_ROUNDED) {
+      await send(["FLUSHALL"]);
+      await send(["SET", "k", "v"]);
+      const before = await serverMs();
+      const [, got, end, ttl] = (await send(["EVAL", AT_ONCE, "1", "k", ...one.command])).split("\r\n");
+      const [low, high] = endOf(one.end, before, await serverMs());
+      assert.equal(got, one.reply, one.name);
+      assert.ok(BigInt(end.slice(1)) >= low && BigInt(end.slice(1)) <= high, `${one.name}, then PEXPIRETIME k: ${end}, not in [${low}, ${high}]`);
+      assert.equal(`${ttl}\r\n`, one.read?.[1], one.name);
+    }
+    for (const one of CASES.filter((each) => !TTL_ROUNDED.includes(each))) {
       await send(["FLUSHALL"]);
       if (one.set) await send(["SET", "k", "v"]);
       if (one.before) await send(one.before);

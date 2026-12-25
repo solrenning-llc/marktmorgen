@@ -434,8 +434,9 @@ export async function startServices(port) {
         return json(res, 200, {
           object: "invoice",
           currency: "usd",
+          customer: pauseSub.customer,
           starting_balance: 0,
-          lines: { data: [
+          lines: { has_more: false, data: [
             { amount: -667, parent: { subscription_item_details: { proration: true } }, period: { start: at } },
             { amount: 20000, parent: { subscription_item_details: { proration: false } }, period: { start: at } },
           ] },

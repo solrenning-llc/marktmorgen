@@ -178,6 +178,12 @@ async function main() {
     part(`This payment's own charge says it was made in ${label}, and its invoice in usd`);
     await triedAgain(key, true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, currency: value }) }) }, 3);
   }
+  part("In another currency, but given back whole by the creator, or disputed: nothing is left to give, and the member is settled");
+  for (const [key, over, settled] of [["jpyback", { amount_refunded: 1000 }, "none"], ["jpydispute", { disputed: true }, "disputed"]] as const) {
+    const got = await run(key, true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, currency: "jpy", ...over }) }) });
+    is(`${key}: nothing POSTed, settled, no longer listed`, [posts, got.settled, got.listed], [[], settled, 0]);
+  }
+  await triedAgain("jpypart", true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, currency: "jpy", amount_refunded: 999 }) }) }, 3);
   part("This payment's charge is not expanded (only its id)");
   await triedAgain("chargeid", true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: "ch_closeown1" }) }, 3);
 

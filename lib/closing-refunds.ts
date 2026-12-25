@@ -324,7 +324,7 @@ export function settledCost(give: number, charge: { amount?: unknown; currency?:
  * A payment's own charge, read exactly (rules 24 and 30): only this payment's own reply and its own charge decide
  * "disputed", what was refunded and the fee; anything else throws, so the member is counted failed and tried again.
  */
-async function readCharge(account: string, intent: string, currency: string, count: () => void): Promise<Record<string, unknown>> {
+async function readCharge(account: string, intent: string, count: () => void): Promise<Record<string, unknown>> {
   count();
   const pi = await onAccount("GET", account, `/payment_intents/${encodeURIComponent(intent)}?expand[]=latest_charge.balance_transaction`);
   if (!isOwnReply(pi, intent)) throw new Error("Stripe answered for another payment");
@@ -332,14 +332,19 @@ async function readCharge(account: string, intent: string, currency: string, cou
   if (!charge) throw new Error("this payment's charge could not be read");
   if (Object.hasOwn(charge, "payment_intent") && idOf(charge.payment_intent) !== intent) throw new Error("Stripe answered with another payment's charge");
   if (typeof charge.disputed !== "boolean") throw new Error("this payment's charge did not read");
-  // What is owed is in the invoice's currency, and a refund is asked for in the charge's: in another one the same number
-  // is another amount, so nothing is given back on it (#4715).
-  if (charge.currency !== currency) throw new Error("this payment's charge is not in the currency of its invoice");
   if (!Number.isSafeInteger(charge.amount) || (charge.amount as number) <= 0) throw new Error("what this payment's charge took could not be read");
   if (!Number.isSafeInteger(charge.amount_refunded) || (charge.amount_refunded as number) < 0 || (charge.amount_refunded as number) > (charge.amount as number)) {
     throw new Error("what this payment's charge gave back could not be read");
   }
   return charge;
+}
+
+/**
+ * What is owed is in the invoice's currency, and a refund is asked for in the charge's: in another one the same number
+ * is another amount, so nothing is given back on it (#4715), and the member is tried again.
+ */
+function inCurrency(charge: Record<string, unknown>, currency: string): void {
+  if (charge.currency !== currency) throw new Error("this payment's charge is not in the currency of its invoice");
 }
 
 /**
@@ -432,7 +437,8 @@ export async function giveBackUnused(
       const readAll = async (): Promise<Read[]> => {
         const reads: Read[] = [];
         for (const intent of intents) {
-          const charge = await readCharge(account, intent, row.paid.cur, ops.count);
+          const charge = await readCharge(account, intent, ops.count);
+          inCurrency(charge, row.paid.cur);
           ops.count();
           const list = await onAccount("GET", account, `/refunds?${new URLSearchParams({ payment_intent: intent, limit: "100" })}`);
           const prior = priorRefund(list, intent, row.paid.inv, row.paid.cur);
@@ -640,12 +646,20 @@ export async function giveBackUnused(
         const intent = intents[0];
         // Read exactly (rules 24 and 30; Codex G's money reviews of #3097): readCharge throws on anything that is not
         // this payment's own reply and charge, so the member is counted failed and tried again.
-        const charge = await readCharge(account, intent, row.paid.cur, count);
+        const charge = await readCharge(account, intent, count);
         if (charge.disputed) {
           await settle("disputed");
           out.disputed += 1;
           continue;
         }
+        // One given back whole has nothing left to give, in whatever currency: a creator who refunds a member by hand
+        // ends the wait of one whose charge is not in the invoice's.
+        if (charge.currency !== row.paid.cur && charge.amount_refunded === charge.amount) {
+          await settle("none");
+          out.none += 1;
+          continue;
+        }
+        inCurrency(charge, row.paid.cur);
         // One made here before, under this invoice: never a second.
         count();
         const made = await onAccount("GET", account, `/refunds?${new URLSearchParams({ payment_intent: intent, limit: "100" })}`);

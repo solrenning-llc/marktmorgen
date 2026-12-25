@@ -117,7 +117,7 @@ async function main(): Promise<void> {
     const result = await connectDomain(onPlan(store), NAME, pendingFor(ref, store.sid)).catch(() => "threw" as const);
     postStatus = 200;
     postThrows = false;
-    is(`${label}: said as not known`, result, { ok: false, reason: "unsure" });
+    is(`${label}: said as not known`, result, { ok: false, reason: "unsure", name: NAME });
     is(`${label}: the store still holds the domain, for Remove`, await domainOf(ref), NAME);
     is(`${label}: the claim is kept`, redis.run(["GET", KEY]) !== null, true);
   }
@@ -152,6 +152,58 @@ async function main(): Promise<void> {
     is("and its domain", await domainOf(ref), NAME);
     const route = readFileSync(join(process.cwd(), "app/api/store/domain/route.ts"), "utf8");
     is("the route answers has_one the same way", /return \(await storeForEmail\(ref\)\)\?\.domain \? "has_one" : false;/.test(route), true);
+  }
+
+  part("The other way round, a press that lost to one that wrote the same domain first leaves the claim that one leans on");
+  {
+    redis.run(["DEL", KEY]);
+    const { ref, store } = await extraStore();
+    const real = pendingFor(ref, store.sid);
+    let other: unknown = "not tried";
+    const late = {
+      ...real,
+      keep: async (name: string) => {
+        other = await connectDomain(onPlan(store), NAME, real).catch(() => "threw" as const);
+        return real.keep(name);
+      },
+    };
+    const result = await connectDomain(onPlan(store), NAME, late).catch(() => "threw" as const);
+    is("one connects, the other is told the store has a domain", [other, result], [{ ok: true, name: NAME }, { ok: false, reason: "has_one" }]);
+    is("the claim stays with the store that holds the domain", [redis.run(["GET", KEY]) !== null, await domainOf(ref)], [true, NAME]);
+  }
+
+  part("The store's own write with its answer lost: read again, never taken for not written");
+  for (const [label, held, expected, asked, claimStays] of [
+    ["it landed", null, { ok: true, name: NAME }, 1, true],
+    ["it did not land", async () => false, { ok: false, reason: "unavailable" }, 0, false],
+    ["nothing reads", async () => Promise.reject(new Error("synthetic")), { ok: false, reason: "unsure", name: NAME }, 0, true],
+  ] as [string, (() => Promise<boolean>) | null, unknown, number, boolean][]) {
+    redis.run(["DEL", KEY]);
+    const { ref, store } = await extraStore();
+    const real = pendingFor(ref, store.sid);
+    posts.length = 0;
+    const lost = {
+      ...real,
+      keep: async (name: string) => {
+        if (!held) await real.keep(name);
+        throw new Error("synthetic: the answer was lost");
+      },
+      ...(held ? { held } : {}),
+    };
+    const result = await connectDomain(onPlan(store), NAME, lost).catch(() => "threw" as const);
+    is(`${label}: what is said, Vercel asked, the claim`, [result, posts.length, redis.run(["GET", KEY]) !== null], [expected, asked, claimStays]);
+  }
+
+  part("In use somewhere, and whether that is here is not known: not a refusal");
+  for (const status of [500, 403]) {
+    redis.run(["DEL", KEY]);
+    const { ref, store } = await extraStore();
+    postStatus = 409;
+    getStatus = status;
+    const result = await connectDomain(onPlan(store), NAME, pendingFor(ref, store.sid)).catch(() => "threw" as const);
+    postStatus = 200;
+    getStatus = 200;
+    is(`a ${status} to the question: said as not known, the domain and the claim stay`, [result, await domainOf(ref), redis.run(["GET", KEY]) !== null], [{ ok: false, reason: "unsure", name: NAME }, NAME, true]);
   }
 
   part("A refusal whose clear cannot be confirmed keeps the claim, so Remove can finish it");

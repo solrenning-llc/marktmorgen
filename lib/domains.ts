@@ -339,7 +339,9 @@ async function readDomain(name: string, store: Pick<Store, "sid" | "handle" | "p
 
 export type ConnectResult =
   | { ok: true; name: string }
-  | { ok: false; reason: "shape" | "taken" | "elsewhere" | "has_one" | "unavailable" | "unsure" | "plan" };
+  | { ok: false; reason: "shape" | "taken" | "elsewhere" | "has_one" | "unavailable" | "plan" }
+  /** Not known whether Vercel added it, or whether the store's own write landed: `name` stays, or may be, on the store. */
+  | { ok: false; reason: "unsure"; name: string };
 
 /**
  * How connectDomain writes the domain into the store before the provider is asked, and takes it off again if the
@@ -393,11 +395,24 @@ export async function connectDomain(store: Store, raw: string, pending: PendingD
   // Written into the store before the provider is asked (Codex L-20261120-0152): a delete of the store is refused while
   // it holds a domain (lib/store.ts deleteStore), so it can no longer win while this request waits and leave the domain
   // on the provider with no record to take it off. Not confirmed written: the provider is asked nothing.
-  const kept = await pending.keep(name).catch(() => false as const);
+  // A write whose answer was lost may have landed: the store is read, and holding the domain it goes on as written. Not
+  // read either, nothing is let go and it is said as not known; Remove or a new try finishes it.
+  let kept: boolean | "has_one";
+  try {
+    kept = await pending.keep(name);
+  } catch {
+    try {
+      kept = await pending.held(name);
+    } catch {
+      cache.delete(name);
+      return { ok: false, reason: "unsure", name };
+    }
+  }
   if (kept !== true) {
     // Only a claim this very call took is let go: a claim that was already this store's (claimed "taken" above) may
-    // be a first press's, whose pending domain is what refused this one, and it stays with it (Claude 1 on #5108).
-    if (claimed === "ours") await releaseMark(domainKey(name), claim);
+    // be a first press's, whose pending domain is what refused this one, and it stays with it (Claude 1 on #5108). The
+    // other way round, a second press that wrote this same domain first leans on this call's claim: it stays too.
+    if (claimed === "ours" && !(await pending.held(name).catch(() => true))) await releaseMark(domainKey(name), claim);
     cache.delete(name);
     // A store that already holds a domain by now (a first press's, written while this one ran) is told so, as one
     // that held it before this press is, never "unavailable" (Claude 1 f9afa7's NIT on #5108).
@@ -406,9 +421,9 @@ export async function connectDomain(store: Store, raw: string, pending: PendingD
 
   const added = await vercel("POST", `/v10/projects/${vercelProject()}/domains`, { name });
   // Already on this project (a second press, or added by hand) is fine;
-  // on somebody else's is not.
-  const alreadyHere =
-    added.status === 409 && (await vercel("GET", `/v9/projects/${vercelProject()}/domains/${name}`)).status === 200;
+  // on somebody else's is not. Which of the two is asked, and only a 404 says "not on this project".
+  const here = added.status === 409 ? (await vercel("GET", `/v9/projects/${vercelProject()}/domains/${name}`)).status : 0;
+  const alreadyHere = here === 200;
   if (added.status !== 200 && !alreadyHere) {
     // Only a refusal Vercel gave (a 4xx: the request was not taken) proves the domain was not added. An answer that is
     // not known (a 5xx, or the wrapper's own 502 when Vercel did not answer in time) may have added it (rule 24): the
@@ -416,10 +431,10 @@ export async function connectDomain(store: Store, raw: string, pending: PendingD
     // on #5108). On a refusal, only this store's own claim is let go of, never a key another store holds by now (an
     // unproved claim this store connected beside included), and only once the pending domain is confirmed off the
     // store; otherwise both stay, and Remove finishes it.
-    const refused = added.status >= 400 && added.status < 500;
+    const refused = added.status === 409 ? here === 404 : added.status >= 400 && added.status < 500;
     if (refused && (await pending.clear(name).catch(() => false))) await releaseMark(domainKey(name), claim);
     cache.delete(name);
-    if (!refused) return { ok: false, reason: "unsure" };
+    if (!refused) return { ok: false, reason: "unsure", name };
     if (added.status === 409) return { ok: false, reason: "elsewhere" };
     if (added.status === 400) return { ok: false, reason: "shape" };
     return { ok: false, reason: "unavailable" };
@@ -429,7 +444,7 @@ export async function connectDomain(store: Store, raw: string, pending: PendingD
   // the domain just added would stay with no store holding it. It is taken off as Remove does it. Not known, it stays.
   if (!(await pending.held(name).catch(() => true))) {
     const removed = await disconnectDomain(name, [store.handle, ...store.previousHandles]);
-    if (removed !== "removed") console.error("a domain removed while it was being added is still at the provider", name, removed);
+    if (removed !== "removed" && removed !== "absent") console.error("a domain removed while it was being added is still at the provider", name, removed);
     return { ok: false, reason: "unavailable" };
   }
   return { ok: true, name };
@@ -441,11 +456,12 @@ export async function verifyDomain(name: string): Promise<void> {
 }
 
 /**
- * What taking a domain off came to: "removed"; "unavailable" when nothing was changed (Vercel did not drop it);
+ * What taking a domain off came to: "removed"; "absent" when Vercel did not have it, and this side let it go;
+ * "unavailable" when nothing was changed (Vercel did not drop it);
  * "unfinished" when Vercel has already dropped it, so it no longer serves the store, but letting its key go here
  * could not be confirmed (review L1 on #2859): never said as "nothing was changed", and the next press finishes it.
  */
-export type DisconnectResult = "removed" | "unavailable" | "unfinished";
+export type DisconnectResult = "removed" | "absent" | "unavailable" | "unfinished";
 
 /** Takes a domain off a store. The marktmorgen.com address carries on as before. */
 export async function disconnectDomain(name: string, handles: string[]): Promise<DisconnectResult> {
@@ -461,5 +477,6 @@ export async function disconnectDomain(name: string, handles: string[]): Promise
   // the next press finds Vercel's side already gone (404) and lets the key go again.
   const letGo = raw === null || (await letGoOf(name, raw));
   cache.delete(name);
-  return letGo ? "removed" : "unfinished";
+  if (!letGo) return "unfinished";
+  return removed.status === 404 ? "absent" : "removed";
 }

@@ -233,7 +233,7 @@ export async function seedPerson(w: World, rawEmail: string, other: string | nul
   ]);
   await indexMember(id, named);
   await award(id, learner, 1, store);
-  await tell(id, [learner], { kind: "reply", post: "p00001", comment: "", by: "creator", words: "Welcome in" } as never, ROOM);
+  await tell(id, [learner], { kind: "reply", post: "p00001", comment: "", by: "creator", words: "Welcome in" } as never, { ...ROOM, suspended: "" });
   await redisPipeline([
     // A device as rememberDevice (lib/community-push.ts) has always kept it: a hash from endpoint to device.
     ["HSET", `nl:cm:${id}:ps:${learner}`, "https://push.example.com/1", JSON.stringify({ endpoint: "https://push.example.com/1", keys: { p256dh: "x", auth: "y" }, kid: "k1", addedAt: now })],

@@ -163,3 +163,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # The note about a file that could not be stamped (lib/pdf-stamp.ts), in the job that runs this file.
+    from test_stamp_note_redis import main as stamp_note_checks
+    stamp_note_checks()

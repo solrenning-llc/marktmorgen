@@ -37,8 +37,8 @@ Date.now = () => realNow() + offset;
 /** The one event the calendar has, and who was on it each time its start changed. */
 let event: { start: string; attendees: string[] } = { start: "", attendees: [] };
 let shownTo: string[][] = [];
-/** Changes Google does not answer: to the guest list, to the time, or both. */
-let failing: "none" | "guests" | "all" = "none";
+/** Changes Google does not answer: to the guest list (always, or the first time only), or to the guest list and the time. */
+let failing: "none" | "guests" | "once" | "all" = "none";
 let sessions = 0;
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
@@ -58,6 +58,10 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     }
     const body = init?.body ? (JSON.parse(String(init.body)) as { id?: string; start?: { dateTime: string }; attendees?: { email: string }[] }) : {};
     const changes = method === "PATCH";
+    if (changes && failing === "once" && body.attendees) {
+      failing = "none";
+      return answer({ error: { message: "backend" } }, 503);
+    }
     if (changes && (failing === "all" || (failing === "guests" && body.attendees))) return answer({ error: { message: "backend" } }, 503);
     if (body.attendees) event.attendees = body.attendees.map((a) => a.email);
     if (body.start) {
@@ -179,6 +183,13 @@ async function main(): Promise<void> {
   offset += 30 * 60_000;
   await retryRecord(b.store, b.scope, async () => 1);
   is("the next try takes them off, then moves it", [(await readRecord(b.scope))?.todo, guests(), shownTo], ["", REST, [REST]]);
+
+  b = await booked();
+  await removeMember(b.store, LEFT);
+  failing = "once";
+  await move(b);
+  const after = await readRecord(b.scope);
+  is("not answered once, then answered: off the list, then moved, with nothing left to do", [shownTo, after?.todo, after?.error, after?.added.slice().sort()], [[REST], "", "", REST]);
 
   // The first move's try is still owed when the buyer moves again.
   b = await booked();

@@ -13,10 +13,11 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { keyIndex, linkKeyOf, rememberLinkKeys } from "@/lib/mail-clicks";
-import { agreedKey, isMailable, leadsKey, readUnsubToken, tokenKey, tokensFor, unsubKey, upsertContact } from "@/lib/contacts";
+import { agreedKey, bareContactPerson, forgetContactPerson, isMailable, leadsKey, orderRoom, readUnsubToken, tokenKey, tokensFor, unsubKey, upsertContact } from "@/lib/contacts";
 import { listAsCsv } from "@/lib/free";
 import { ERASERS, erasePerson } from "@/lib/person-erasure";
 import { redisPipeline } from "@/lib/redis";
+import { dataUsed } from "@/lib/store-data";
 import { type Store, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setSubscription, storeForEmail } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { paidPeriod } from "./billing-period-fixture";
@@ -159,6 +160,42 @@ test("somebody who says yes again before the deletion is finished can leave from
     const token = (await tokensFor(listId, [EMAIL], shop.handle)).get(EMAIL);
     assert.ok(token);
     assert.equal((await readUnsubToken(token))?.email, EMAIL, "the link in the email opens");
+  }));
+
+for (const [where, room] of [["the list", (shop: Store) => shop], ["an order", (shop: Store) => orderRoom(shop)]] as const) {
+  test(`the room of somebody put on the list by ${where} all comes back, also when they said yes again in between`, () =>
+    quietly(async () => {
+      const { shop, listId } = await stoppedPartWay("erasureroom", JSON.stringify({ agreed: false, t: TOKEN }));
+      assert.equal((await erasePerson(shop, EMAIL, { kind: "person" })).ok, true);
+      const used = async () => (await dataUsed(shop))?.used ?? 0;
+      const yes = (title: string) => upsertContact(listId, EMAIL, { agreed: true, explicit: true, source: "free", title }, room(shop));
+      const other = "other.reader@example.test";
+      await upsertContact(listId, other, { agreed: true, explicit: true, source: "free", title: "x".repeat(900) }, room(shop));
+      const before = await used();
+      await yes("y".repeat(900));
+      const full = await used();
+      assert.ok(full > before, "control: their row takes room");
+      await bareContactPerson(listId, EMAIL, shop);
+      const bare = await used();
+      assert.ok(bare < full, "what went gave its room back");
+      await bareContactPerson(listId, EMAIL, shop);
+      assert.equal(await used(), bare, "once");
+      await yes("z".repeat(900));
+      assert.ok((await used()) > bare, "their new yes is counted");
+      await forgetContactPerson(listId, EMAIL, shop);
+      const end = await used();
+      // An order's writes are charged a little more than a deletion gives back (orderGrowth): each step's rounding at the most.
+      assert.ok(end >= before && end - before <= (where === "the list" ? 0 : 700), `${end - before} left`);
+    }));
+}
+
+test("somebody who had left, or whose address was taken off, is still known as such while the deletion waits", () =>
+  quietly(async () => {
+    for (const gone of ["complained", "bounced", undefined] as const) {
+      const { listId } = await stoppedPartWay("erasuregone", JSON.stringify({ agreed: true, unsub: true, unsubAt: "2026-11-02T00:00:00.000Z", ...(gone ? { gone } : {}), titles: ["Guide"], t: TOKEN }));
+      const left = JSON.parse(String((await redisPipeline([["HGET", leadsKey(listId), EMAIL]]))[0])) as Record<string, unknown>;
+      assert.deepEqual([left.unsub, left.gone, left.agreed, left.unsubAt, left.titles], [true, gone, false, "", []]);
+    }
   }));
 
 test("a row that cannot be read is left as it is, and the deletion is never said finished", () =>

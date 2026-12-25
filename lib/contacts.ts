@@ -1763,8 +1763,8 @@ export async function forgetContactPerson(listId: string | null, rawEmail: strin
 
 /**
  * The same while something that needs the row's token is not deleted yet (lib/person-erasure.ts, #6023): the row stays
- * with the token and nothing else, no yes and none of what was kept about them, so nothing that asks the list writes
- * to them, exports them as agreed or advertises to them until the next try takes the row.
+ * with the token and, if they had left, that they did: no yes and none of what was kept about them, so nothing that
+ * asks the list writes to them, exports them as agreed or advertises to them until the next try takes the row.
  */
 export async function bareContactPerson(listId: string | null, rawEmail: string, room?: DataStore): Promise<void> {
   await forgetContact(listId, rawEmail, room, true);
@@ -1783,8 +1783,9 @@ async function forgetContact(listId: string | null, rawEmail: string, room: Data
     const contact = parseContact(raw);
     // A row nobody can read may still name a token: left as it is, and the deletion says it is not finished.
     if (keepToken && !contact) return 0;
-    // Without `r`: the room of the whole row goes back below, so none is owed for what stays.
-    const bare = keepToken && contact ? JSON.stringify({ agreed: false, agreedAt: "", firstAt: "", lastAt: "", titles: [], ids: [], source: "", unsub: false, unsubAt: "", t: contact.t, name: "", tags: [], importedAt: "" } satisfies Contact) : null;
+    // With where its room is counted, and that they left, or were taken off for a spam report or a bounce: a
+    // community's announcement asks this row before it writes to them (lib/community-mail.ts, keptOnList).
+    const left: Contact | null = keepToken && contact ? { agreed: false, agreedAt: "", firstAt: "", lastAt: "", titles: [], ids: [], source: "", unsub: contact.unsub, unsubAt: "", ...(contact.gone ? { gone: contact.gone } : {}), t: contact.t, name: "", tags: [], importedAt: "", ...(contact.r ? { r: contact.r } : {}) } : null;
     // The row and its counts (CONTACT_FORGET, only while the row is still the one read) and its unsubscribe token,
     // whose record holds the plain address, go in ONE request: a failed request leaves the row for the next try to
     // find the token by, so the token is never left behind a deleted row (Claude 5 on #2576). The token goes even
@@ -1793,7 +1794,7 @@ async function forgetContact(listId: string | null, rawEmail: string, room: Data
     // finished goes on with that token, and the link in the next email has to open.
     const token = keepToken ? "" : contact?.t;
     const commands: (string | number)[][] = [
-      ["EVAL", CONTACT_FORGET, 3, leadsKey(listId), agreedKey(listId), unsubKey(listId), email, raw, contact?.agreed ? "1" : "0", contact?.agreed && contact.unsub ? "1" : "0", ...(bare === null ? [] : [bare])],
+      ["EVAL", CONTACT_FORGET, 3, leadsKey(listId), agreedKey(listId), unsubKey(listId), email, raw, contact?.agreed ? "1" : "0", contact?.agreed && contact.unsub ? "1" : "0", ...(left ? [JSON.stringify(left)] : [])],
     ];
     if (token) commands.push(["DEL", tokenKey(token)]);
     const replies = exactReplies(await redisPipeline(commands), commands.length, "a contact's deletion");
@@ -1803,9 +1804,9 @@ async function forgetContact(listId: string | null, rawEmail: string, room: Data
     if (done !== 1) throw new UnknownReply("a contact's deletion");
     if (!contact) return 1;
     // Its room goes back where it was taken (Contact.r); one written before that
-    // was recorded is not known to be in either place, and stays counted.
-    if (room && contact.r === "c") await giveData(room, [{ slot: CONTACTS_SLOT, bytes: contactBytes(contact) }]);
-    if (room && contact.r === "o") await releaseOrderData(room, fieldReleaseBytes(email, countedJson(contact)));
+    // was recorded is not known to be in either place, and stays counted. What stays of the row keeps its own room.
+    if (room && contact.r === "c") await giveData(room, [{ slot: CONTACTS_SLOT, bytes: Math.max(0, contactBytes(contact) - contactBytes(left)) }]);
+    if (room && contact.r === "o") await releaseOrderData(room, fieldReleaseBytes(email, countedJson(contact)) - (left ? fieldReleaseBytes(email, countedJson(left)) : 0));
     return contact.t ? 2 : 1;
   }
   throw new UnknownReply("a contact that kept changing while it was deleted");

@@ -932,6 +932,10 @@ export async function spendInvite(token: string): Promise<JoinResult> {
   const joined = await withTeam(store.sid, async (): Promise<{ ok: true; member: Member } | { ok: false; reason: "expired" | "full" | "gone" }> => {
     // Being erased: its team's record is still there (dropTeam, keepRecord), and nobody else joins it.
     if ((await erasingSince(storeRef(store))) !== null) return { ok: false, reason: "gone" };
+    // Read again after the mark: a store finished since it was read above took its mark away with its record, in one step.
+    const still = await storeForIdExactly(store.sid);
+    if (still === "none") return { ok: false, reason: "gone" };
+    if (still === "unknown") throw new UnknownReplyError("the store an invitation is for");
     const team = await readTeam(store.sid);
     const invite = team.invites.find((i) => i.id === inviteId && i.email === email);
     if (!invite) return { ok: false, reason: "expired" };

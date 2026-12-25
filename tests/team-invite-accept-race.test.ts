@@ -6,7 +6,8 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
+import { UnknownReplyError } from "@/lib/redis-reply";
+import { ERASING_KEY, claimHandle, ensureListId, ensureStatsId, ensureStoreId, ownerKey, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { inviteMember, readTeam, spendInvite } from "@/lib/team";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
@@ -25,6 +26,47 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   return new Response("{}", { status: 404 });
 }) as typeof fetch;
 const tokenTo = (to: string) => /\/signin\/join\?token=([0-9a-f]{64})/.exec([...mails].reverse().find((m) => m.to === to)?.text ?? "")?.[1] ?? "";
+
+/** A paid store, and the token of an invitation of its team to `helper`. */
+async function invitedTo(creator: string, helper: string, handle: string) {
+  await claimHandle(creator, handle, handle, "");
+  await ensureStatsId(creator);
+  await ensureStoreId(creator);
+  await ensureListId(creator);
+  await setSubscription(creator, { customerId: `cus_${handle}`, subscriptionId: `sub_${handle}`, active: true, tier: "creator", period: paidPeriod() });
+  const shop = (await storeForEmail(creator))!;
+  assert.equal((await inviteMember(shop, helper, "editor", "https://marktmorgen.com")).ok, true);
+  return { shop, token: tokenTo(helper) };
+}
+
+test("a store finished while its invitation is answered is told as gone, and nobody joins it", async () => {
+  redis.clear();
+  const HELPER = "helper@finished.example";
+  const { shop, token } = await invitedTo("creator@finished.example", HELPER, "finishedshop");
+  const idKey = `nl:store:id:${shop.sid}`;
+  const real = redis.pipeline.bind(redis);
+  /** Answers the invitation with `at` run just before the store's erasing mark is read. */
+  const answered = async (at: () => void) => {
+    redis.pipeline = (async (batch: (string | number)[][]) => {
+      if (batch.some((c) => c[0] === "HGET" && c[1] === ERASING_KEY)) at();
+      return real(batch);
+    }) as typeof redis.pipeline;
+    try {
+      return await spendInvite(token);
+    } finally {
+      redis.pipeline = real as typeof redis.pipeline;
+    }
+  };
+  const ref = redis.run(["GET", idKey]) as string;
+  // Its id key is there and its record does not read: not known, so nothing is written and the link still works.
+  const owner = await ownerKey(ref);
+  const record = redis.run(["GET", owner]) as string;
+  await assert.rejects(answered(() => redis.run(["SET", owner, "{"])), UnknownReplyError);
+  redis.run(["SET", owner, record]);
+  assert.deepEqual([(await readTeam(shop.sid)).members.length, (await readTeam(shop.sid)).invites.length], [0, 1]);
+  assert.deepEqual(await answered(() => { redis.run(["DEL", idKey]); redis.run(["DEL", owner]); }), { ok: false, reason: "gone" });
+  assert.deepEqual([(await readTeam(shop.sid)).members.length, redis.keys().filter((key) => key.startsWith("nl:team:of:"))], [0, []]);
+});
 
 test("the same invitation accepted twice at once: one member joins, the other click is told it expired", async () => {
   redis.clear();

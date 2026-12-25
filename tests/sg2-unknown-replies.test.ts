@@ -227,7 +227,7 @@ async function main(): Promise<void> {
   await endRecoveryAccess(LOST);
   is(
     "read in its shape: logged out, the set gone, and the email says so",
-    [await emailForSession(locked), await exists(lockedSet), lastTo(LOST)?.subject, lastTo(LOST)?.text.includes("were logged out")],
+    [await emailForSession(locked), await exists(lockedSet), lastTo(LOST)?.subject, lastTo(LOST)?.text.includes("was logged out")],
     [null, false, "What your recovery address opened was closed", true],
   );
   const extra = await openLockedSession(LOST, Date.now() + 86_400_000);

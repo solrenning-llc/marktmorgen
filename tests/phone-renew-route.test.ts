@@ -139,6 +139,13 @@ async function main(): Promise<void> {
   redis.pipeline = (async (commands: (string | number)[][]) => (commands[0][0] === "EVAL" && commands[0][3] === ownCfg ? [{ odd: true }] : real(commands))) as typeof redis.pipeline;
   const odd = await renew("alone2", "alone3").finally(() => { redis.pipeline = real; });
   is("its write is not known: 503, so it is asked again", odd, { status: 503, body: { ok: false, renewed: 0, passed: 0, error: "unknown" } });
+  await addDevice(second, PERSON, "owner", sub("alone2"), ["sale"], "Phone");
+  const secondCfg = `nl:phone:cfg:${second.statsId}`;
+  redis.pipeline = (async (commands: (string | number)[][]) => (commands[0][0] === "EVAL" && commands[0][3] === secondCfg ? [{ odd: true }] : real(commands))) as typeof redis.pipeline;
+  const other = await renew("alone2", "alone3").finally(() => { redis.pipeline = real; });
+  is("another store's write is not known: 503 too, with this one renewed", other, { status: 503, body: { ok: false, renewed: 1, passed: 0, error: "unknown" } });
+  const second2 = JSON.parse(String(data.get(secondCfg))) as { devices: { endpoint: string }[] };
+  data.set(secondCfg, JSON.stringify({ ...second2, devices: second2.devices.filter((d) => !d.endpoint.includes("alone")) }));
   const cfg = JSON.parse(String(data.get(ownCfg))) as { devices: { endpoint: string }[] };
   data.set(ownCfg, JSON.stringify({ ...cfg, devices: cfg.devices.filter((d) => !d.endpoint.includes("alone")) }));
 

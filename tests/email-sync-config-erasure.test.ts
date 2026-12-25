@@ -106,6 +106,7 @@ for (const [landed, again] of [[true, false], [false, false], [true, true]]) {
       down = false;
       if (again) {
         assert.equal(result.ok, false, "not known is never said to be saved, nor thrown at the creator");
+        assert.match(result.ok ? "" : result.message, /could not confirm/, "nor said to be not saved");
         return;
       }
       const now = (await storeForEmail(OWNER))!;
@@ -117,6 +118,37 @@ for (const [landed, again] of [[true, false], [false, false], [true, true]]) {
     }
   });
 }
+
+test("the write never arrives and the first reading back fails too: the second one puts the store's reference back", async () => {
+  const store = await liveStore();
+  answerWith([ACCOUNT, TWO_FORMS]);
+  assert.equal((await connect(store, "kit", KEY)).ok, true);
+  answerWith([TWO_FORMS]);
+  assert.equal((await saveSettings((await storeForEmail(OWNER))!, { target: "chosen", free: true, buyers: "all", products: [], tags: {} } as never)).ok, true);
+  const before = (await storeForEmail(OWNER))!;
+  const kept = redis.run(["GET", `nl:esync:cfg:${store.statsId}`]);
+  const plain = redis.pipeline;
+  let failing = 0;
+  redis.pipeline = (async (batch: (string | number)[][]) => {
+    if (String(batch[0]?.[1]).startsWith("-- marktmorgen:store-keep-live:v1")) failing = 1;
+    else if (failing !== 1 || batch[0]?.[0] !== "GET") return plain(batch);
+    else failing = 2;
+    throw new Error("synthetic: nothing answers");
+  }) as typeof redis.pipeline;
+  const quiet = console.error;
+  console.error = () => {};
+  try {
+    answerWith([TWO_FORMS]);
+    const result = await saveSettings(before, { target: "chosen", free: true, buyers: "none", products: [], tags: {} } as never);
+    assert.equal(failing, 2, "control: both failed");
+    assert.match(result.ok ? "" : result.message, /could not be saved/);
+    assert.deepEqual([(await storeForEmail(OWNER))!.emailSync, redis.run(["GET", `nl:esync:cfg:${store.statsId}`])], [before.emailSync, kept]);
+    assert.notEqual(before.emailSync, null, "control: buyers were sent before");
+  } finally {
+    redis.pipeline = plain;
+    console.error = quiet;
+  }
+});
 
 test("the answer does not read, and the store was deleted and another made meanwhile: the new store keeps its own", async () => {
   const store = await liveStore();

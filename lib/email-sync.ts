@@ -266,16 +266,19 @@ function refFor(config: Config | null): EmailSyncRef | null {
   return { buyers: config.buyers, products: config.buyers === "some" ? config.products : [] };
 }
 
+type NotSaved = "gone" | "unsaved" | "unknown";
+
 /**
  * Keeps the platform's settings and sealed key, or forgets them (null). A key is written after a slow provider call
  * (connect, saveSettings), and the store's erasure can begin or end meanwhile (Codex L-20261121-0237): the store's
  * reference is changed first, which answers null when the store is gone or another was made under the same address
  * since, and the key is then written only while the
- * store is live, in one fenced step (keepIfStoreLive). "gone": nothing of the key was written; "unknown":
- * the fenced write's answer did not read or never came, and the save is not said to have worked. Forgetting only deletes, which can
+ * store is live, in one fenced step (keepIfStoreLive). "gone": nothing of the key was written; "unsaved":
+ * read back, the settings are not the new ones; "unknown": nobody could read which are kept, and the save is not said
+ * to have worked, nor to have failed. Forgetting only deletes, which can
  * never put an erased store's key back.
  */
-async function writeConfig(store: Store, config: Config | null): Promise<"saved" | "gone" | "unknown"> {
+async function writeConfig(store: Store, config: Config | null): Promise<"saved" | NotSaved> {
   const statsId = store.statsId as string;
   // By the key the store is kept under: an account's other stores are not kept under the address.
   if (!config) {
@@ -298,21 +301,28 @@ async function writeConfig(store: Store, config: Config | null): Promise<"saved"
 /**
  * After a fenced write whose answer did not read or never came (Claude 1 E's LEVE on #5185): the store's reference was already
  * changed to the new settings, and the key may or may not have been written. The key is read back. If it holds what was
- * written, the save worked; otherwise the reference is put back to the settings that are kept, so the two never
- * disagree, and the save is said as not done. A read-back that does not read leaves it unknown.
+ * written, the save worked; otherwise the reference is put back to the settings that are kept, so the two do
+ * not disagree, and the save is said as not done. The read-back is asked twice: only when neither can be read are the
+ * reference left as it is and the save said as not known.
  */
-async function settleUnknownConfig(store: Store, value: string): Promise<"saved" | "unknown"> {
+async function settleUnknownConfig(store: Store, value: string): Promise<"saved" | "unsaved" | "unknown"> {
   const statsId = store.statsId as string;
-  const read = repliesFor(await redisPipeline([["GET", cfgKey(statsId)]]).catch(() => null), 1)?.[0];
+  const readBack = async () => repliesFor(await redisPipeline([["GET", cfgKey(statsId)]]).catch(() => null), 1)?.[0];
+  const first = await readBack();
+  const read = first === undefined ? await readBack() : first;
   if (read === value) return "saved";
   const held = read === null ? null : parseConfig(read);
   if (read !== null && !held) return "unknown";
   await setEmailSyncRef(storeRef(store), refFor(held), store);
-  return "unknown";
+  return "unsaved";
 }
 
-/** What the creator is told when the store changed, or was erased, while the provider answered: nothing was saved. */
-const NOT_SAVED = "The store changed while this was being saved, so nothing was saved. Open the studio and try again.";
+/** What the creator is told of a save that did not work, or that nobody could confirm. */
+const NOT_SAVED: Record<NotSaved, string> = {
+  gone: "The store changed while this was being saved, so nothing was saved. Open the studio and try again.",
+  unsaved: "This could not be saved just now, and your settings are as they were. Try again in a moment.",
+  unknown: "We could not confirm whether this was saved. Reload the page to see your settings before you try again.",
+};
 
 /** `legacy`: opened with the key from before NIMBUS_DATA_KEY (lib/secret-box.ts); sealed again on the next save. */
 type OpenKey = { ok: true; key: string; legacy: boolean } | { ok: false; message: string };
@@ -969,7 +979,8 @@ export async function connect(store: Store, rawProvider: unknown, rawKey: unknow
     connectedAt: now,
   };
   await redisPipeline([["DEL", tagsKey(store.statsId), badKey(store.statsId)]]);
-  if ((await writeConfig(store, config)) !== "saved") return { ok: false, message: NOT_SAVED };
+  const wrote = await writeConfig(store, config);
+  if (wrote !== "saved") return { ok: false, message: NOT_SAVED[wrote] };
   return { ok: true, view: await viewAfterWrite(store, config, null), targets };
 }
 
@@ -1027,7 +1038,8 @@ export async function saveSettings(store: Store, input: Settings): Promise<{ ok:
     products: buyers === "some" ? products : [],
     tags,
   };
-  if ((await writeConfig(store, next)) !== "saved") return { ok: false, message: NOT_SAVED };
+  const wrote = await writeConfig(store, next);
+  if (wrote !== "saved") return { ok: false, message: NOT_SAVED[wrote] };
   return { ok: true, view: await viewAfterWrite(store, next) };
 }
 

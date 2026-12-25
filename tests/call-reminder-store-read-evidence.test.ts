@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as reminders from "@/lib/call-reminders";
 import * as stores from "@/lib/store";
+import * as exact from "@/lib/store-exact";
 import { REMINDER_QUEUE } from "@/lib/call-records";
 import { store as redis } from "./redis-stub";
 
@@ -22,7 +23,7 @@ const passed = /sendCallReminders\(\s*([A-Za-z_$][\w$]*)\s*,/.exec(cron)?.[1];
 type Reader = (handle: string) => Promise<stores.Store | null>;
 const cronReader = (): Reader => {
   assert.ok(passed, "the mail cron passes a named store reader to sendCallReminders");
-  const reader = (reminders as Record<string, unknown>)[passed] ?? (stores as Record<string, unknown>)[passed];
+  const reader = (reminders as Record<string, unknown>)[passed] ?? (exact as Record<string, unknown>)[passed] ?? (stores as Record<string, unknown>)[passed];
   assert.equal(typeof reader, "function", `${passed} is a store reader`);
   return reader as Reader;
 };

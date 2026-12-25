@@ -10,7 +10,6 @@
 import { readFileSync } from "node:fs";
 import { GET as feed } from "@/app/api/store/podcast/feed/[token]/route";
 import { GET as play } from "@/app/api/store/podcast/play/[token]/[episode]/route";
-import { storeForReminders } from "@/lib/call-reminders";
 import { exitAnswerForValue } from "@/lib/exit-redirect-rules";
 import { readListing } from "@/lib/catalog";
 import { runEventQueue } from "@/lib/community-event-mail";
@@ -66,7 +65,8 @@ async function main(): Promise<void> {
   part("The store's own work goes on under the address it let go of");
   await setUp();
   is("renamed, and the old address let go", await move(), [true, true]);
-  is("a job finds the store, by every reader it uses", [who(await storeForWork("firstname")), who(await storeForWorkExactly("firstname")), who(await storeForScheduledWork("firstname")), who(await storeForReminders("firstname"))], Array(4).fill("secondname"));
+  is("a job finds the store, by every reader it uses", [who(await storeForWork("firstname")), who(await storeForWorkExactly("firstname")), who(await storeForScheduledWork("firstname"))], Array(3).fill("secondname"));
+  is("the reminders of booked calls are handed a reader that follows it", readFileSync("app/api/cron/mail/route.ts", "utf8").includes("sendCallReminders(storeForScheduledWork, "), true);
   is("and by its address of now", who(await storeForWork("secondname")), "secondname");
   is("a visitor finds nobody", [await storeForHandle("firstname"), await storeForHandleExact("firstname"), await storeForHandleExactly("firstname"), (await handleForPage("firstname")).store], [null, null, "none", null]);
   const held = redis.run(["GET", KEY]);
@@ -91,7 +91,7 @@ async function main(): Promise<void> {
   bend(KEY, []);
   is("the name: thrown for a scheduled send", await thrown(storeForScheduledWork("firstname")), "unknown");
   bend(`nl:store:id:${(await store()).sid}`, [7]);
-  is("the id behind it: thrown for a reminder", await thrown(storeForReminders("firstname")), "unknown");
+  is("the id behind it: thrown for a reminder of a call as well", await thrown(storeForScheduledWork("firstname")), "unknown");
   bend(KEY, [7]);
   is("a job that asks for a store or nothing gets nothing", await storeForWork("firstname"), null);
   const idKey = `nl:store:id:${(await store()).sid}`;

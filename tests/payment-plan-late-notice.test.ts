@@ -400,6 +400,8 @@ async function main(): Promise<void> {
     refusedFor.set(two.invoices[2].charge.payment_intent, "charge_expired_for_refund");
     await remember(ACCOUNT, two.session, about);
     const seen: [number, boolean][] = [];
+    let told = 0;
+    const keysBefore = emails.length;
     for (let day = 0; day <= 14; day += 1) {
       const before = to(OWNER).length;
       if (day === 6) moreThanAPage.clear();
@@ -407,11 +409,12 @@ async function main(): Promise<void> {
       if (day === 9) moreThanAPage.add(two.sub);
       // The first email of the payment is refused: its next try is the next day, the first notice's mark kept.
       resendFails = day === 6;
-      await settlePlans();
+      told += (await settlePlans()).owedTold;
       if (to(OWNER).length > before) seen.push([day, (to(OWNER).at(-1)?.text ?? "").includes(invoice)]);
       tick(1);
     }
-    is("one notice of the list, then one that names the invoice", seen, [[3, false], [7, true]]);
+    is("one notice of the list, then one that names the invoice", [seen, told], [[[3, false], [7, true]], 2]);
+    is("each under a key of its own", new Set(emails.slice(keysBefore).filter((one) => one.to === OWNER).map((one) => one.key)).size, 2);
     moreThanAPage.clear();
     refusedFor.clear();
     await redis.pipeline([["DEL", "nl:plans:retry"]]);

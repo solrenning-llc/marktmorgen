@@ -35,7 +35,7 @@ export type StuckPlan = { sid: string; product: string; account: string; session
  * not sent again on the next try (the review of #3367 at 9489992283, Claude 6 LEVE 2). A payment owed carries when it
  * was first owed: a plan refunded, then owed anew because that refund failed, is a notice of its own.
  */
-export const noticeKey = (kind: "plan-stuck" | "plan-owed", account: string, session: string, owed = 0): string =>
+export const noticeKey = (kind: "plan-stuck" | "plan-owed" | "plan-unlisted", account: string, session: string, owed = 0): string =>
   `${kind}:${createHash("sha256").update(`${account}|${session}${owed ? `|${owed}` : ""}`).digest("hex").slice(0, 32)}`;
 
 /**
@@ -139,7 +139,7 @@ export async function tellPlanOwed(plan: OwedPlan): Promise<"told" | "unsent" | 
   if (!isSenderConfigured()) return "unsent";
   const listing = plan.product ? await readListing(store, plan.product).catch(() => null) : null;
   const words = owedPlanWords(store.name, listing?.title ?? null, plan.session, plan.invoices, plan.days);
-  const outcome = await sendEmailOutcome({ meter: { by: "store", store, kind: "email" }, from: NIMBUS_FROM, to: store.email, subject: words.subject, text: words.text, idempotencyKey: noticeKey("plan-owed", plan.account, plan.session, plan.owed) }).catch(() => "refused" as const);
+  const outcome = await sendEmailOutcome({ meter: { by: "store", store, kind: "email" }, from: NIMBUS_FROM, to: store.email, subject: words.subject, text: words.text, idempotencyKey: noticeKey(plan.invoices.length ? "plan-owed" : "plan-unlisted", plan.account, plan.session, plan.owed) }).catch(() => "refused" as const);
   return toldBy(outcome, "plan-owed", plan.session);
 }
 

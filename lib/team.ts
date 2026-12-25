@@ -43,7 +43,7 @@ import { withLock } from "@/lib/redis-lock";
 import { UnknownReplyError, countOf, countWithin, repliesFor, stringList } from "@/lib/redis-reply";
 import { twoStepOn } from "@/lib/two-step";
 import { listPasskeys, pendingRemoval } from "@/lib/passkeys";
-import { type ReadSeen, type Store, STORE_ID_PATTERN, ERASING_KEY, erasingField, storeIdCommand, storeForId, storeForIdExact } from "@/lib/store";
+import { type ReadSeen, type Store, STORE_ID_PATTERN, ERASING_KEY, erasingField, erasingSince, storeIdCommand, storeForId, storeForIdExact, storeRef } from "@/lib/store";
 import { storeForIdExactly } from "@/lib/store-exact";
 import { type Role, type TeamRole, INVITE_DAYS, ROLE_NAMES, ROLE_SUMMARIES, parseTeamRole } from "@/lib/team-roles";
 
@@ -929,7 +929,9 @@ export async function spendInvite(token: string): Promise<JoinResult> {
   if (email === normaliseEmail(store.email)) return { ok: false, reason: "owner" };
   const inviteId = claim.id;
 
-  const joined = await withTeam(store.sid, async (): Promise<{ ok: true; member: Member } | { ok: false; reason: "expired" | "full" }> => {
+  const joined = await withTeam(store.sid, async (): Promise<{ ok: true; member: Member } | { ok: false; reason: "expired" | "full" | "gone" }> => {
+    // Being erased: its team's record is still there (dropTeam, keepRecord), and nobody else joins it.
+    if ((await erasingSince(storeRef(store))) !== null) return { ok: false, reason: "gone" };
     const team = await readTeam(store.sid);
     const invite = team.invites.find((i) => i.id === inviteId && i.email === email);
     if (!invite) return { ok: false, reason: "expired" };

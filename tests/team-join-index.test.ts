@@ -8,7 +8,7 @@
 import { NextRequest } from "next/server";
 import { POST as join } from "@/app/api/auth/join/route";
 import { hasAccount } from "@/lib/account-exists";
-import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
+import { ERASING_KEY, claimHandle, ensureListId, ensureStatsId, ensureStoreId, erasingField, setStripeAccount, setSubscription, storeForEmail, storeRef, type Store } from "@/lib/store";
 import { moveMemberships, inviteMember, memberStores, putMember, readTeam, revokeInvite } from "@/lib/team";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
@@ -158,6 +158,11 @@ async function main(): Promise<void> {
   ({ store, token } = await shop());
   await revokeInvite(store, (await readTeam(store.sid)).invites[0].id);
   is("it opens nothing", [await tap(token), await standing(store)], ["?status=invite-expired", OFF]);
+
+  part("A link tapped while the store is being erased, its team's record still there");
+  ({ store, token } = await shop());
+  redis.run(["HSET", ERASING_KEY, await erasingField(storeRef(store)), "1"]);
+  is("told that the store is gone, and not put on the team", [await tap(token), await standing(store)], ["?status=invite-gone", OFF]);
 
   part("The two other ways onto a team");
   ({ store } = await shop());

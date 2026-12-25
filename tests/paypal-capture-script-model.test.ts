@@ -1,6 +1,6 @@
 /**
  * Native Redis 7.2.4 parity for the scripts added by #5335: INCR refuses noncanonical integer text without writing,
- * and PAYPAL_LET_GO_DECLINED bills its GET and conditional ZREM beside its EVAL. Synthetic only, the real source
+ * and PAYPAL_LET_GO_DECLINED bills its INCR, GET and conditional EXPIREAT and ZREM beside its EVAL. Synthetic only, the real source
  * and the MemoryRedis model: no provider, account, payment or network. Native observations reproduced by Codex X4.
  */
 import { readFileSync } from "node:fs";
@@ -37,14 +37,14 @@ async function main(): Promise<void> {
   }
 
   part("A declined try's actual branches, replies and billed commands match native Redis");
-  for (const [count, mine, removed, billed] of [[null, 1, 0, 2], ["1", 1, 1, 3], ["2", 1, 0, 2], ["4", 3, 1, 3]] as const) {
+  for (const [count, already, removed, billed] of [[null, 0, 0, 4], ["1", 0, 1, 5], ["2", 0, 0, 4], ["2", 1, 1, 4], ["4", 1, 0, 3], ["4", 2, 1, 4]] as const) {
     const redis = new MemoryRedis();
-    await redis.pipeline([["ZADD", "pending", 100, order], ...(count === null ? [] : [["SET", "tries", count]])]);
+    await redis.pipeline([["ZADD", "pending", 100, order], ...(count === null ? [] : [["SET", "tries", count]]), ...(already ? [["SET", "declined", already]] : [])]);
     const before = redis.scriptCalls;
-    const reply = (await redis.pipeline([["EVAL", letGo, 2, "tries", "pending", mine, order, 3]]))[0];
+    const reply = (await redis.pipeline([["EVAL", letGo, 3, "tries", "pending", "declined", order, 3, until]]))[0];
     const measured = 1 + redis.scriptCalls - before;
-    is(`${count}/${mine}: reply and pending state`, [reply, (await redis.pipeline([["ZSCORE", "pending", order]]))[0]], [removed, removed ? null : "100"]);
-    is(`${count}/${mine}: EVAL plus GET, and ZREM only if reached`, measured, billed);
+    is(`${count}/${already}: reply and pending state`, [reply, (await redis.pipeline([["ZSCORE", "pending", order]]))[0]], [removed, removed ? null : "100"]);
+    is(`${count}/${already}: EVAL, INCR and GET, the EXPIREAT the first time, and ZREM only if reached`, measured, billed);
   }
   done();
 }

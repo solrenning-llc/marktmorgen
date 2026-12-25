@@ -120,24 +120,25 @@ redis.call('ZREMRANGEBYSCORE', KEYS[6], '-inf', ARGV[6])
 redis.call('EXPIRE', KEYS[6], ARGV[7])
 return 1`;
 /**
- * A declined try lets go of the order's pending entry only while no other try has been counted since its own (Claude 6's
- * second money review of #3404, LOW 2, with Claude 3's LOW 2; row #3404 of #5285): the entry is the order's, not the
- * try's, so a return that counted a try after this one may be taking the payment under it, and a ZREM sent on its own
- * would take that watch away. Read and removed in one step: a try counted before it keeps the entry (the sweep lets go
- * of it when PayPal's answer or the record's end says so), one counted after it finds the entry gone and puts it back
- * itself (its ZADD answers 1). A try's count and its ZADD are one step (PAYPAL_WATCH_FIRST; Claude 2's LEVE on #5335),
- * so the latest count is always the try that touched the entry last: a try counted earlier can no longer write the
- * entry after this one did and lose it to this letting go. A try counted past CAPTURE_TRIES_PER_ORDER is
- * not one: it writes nothing and asks PayPal nothing (watchFirst's "spent"), so only the admitted tries are read, the
- * count up to that bound. KEYS: the order's count of tries, the store's pending list. ARGV: the count this try took,
- * the order, CAPTURE_TRIES_PER_ORDER. Answers ZREM's count, or 0 when another admitted try was counted since (or the
- * count does not read). Billed as the EVAL plus each redis.call (Upstash): 3 commands a declined try, at most
- * CAPTURE_TRIES_PER_ORDER an order (PAYPAL_CAPTURE_WATCH.letGoCommandsPerDeclinedTry in tests/plan-cost-registry.ts).
+ * A declined try lets go of the order's pending entry only once every admitted try of the order has been declined
+ * (Claude 6's second money review of #3404, LOW 2, with Claude 3's LOW 2; row #3404 of #5285): the entry is the order's,
+ * not the try's, so another try may be taking the payment under it, or may have taken it and lost its answer, and a ZREM
+ * sent on its own would take that watch away. The declined tries are counted beside the tries, and both are read and the
+ * entry removed in one step: of two tries at once, both declined, the last one lets go; a try counted after the entry
+ * went puts it back itself (its ZADD answers 1). A try's count and its ZADD are one step too (PAYPAL_WATCH_FIRST;
+ * Claude 2's LEVE on #5335), so a try counted here has its entry in. A try counted past CAPTURE_TRIES_PER_ORDER is not
+ * one: it writes nothing and asks PayPal nothing (watchFirst's "spent"), so the tries are read up to that bound.
+ * KEYS: the order's count of tries, the store's pending list, the order's count of declined tries. ARGV: the order,
+ * CAPTURE_TRIES_PER_ORDER, when the counts end. Answers ZREM's count, or 0 when a try is not known to be declined (or
+ * the count does not read). Billed as the EVAL plus each redis.call (Upstash): at most 5 commands a declined try, at
+ * most CAPTURE_TRIES_PER_ORDER an order (PAYPAL_CAPTURE_WATCH.letGoCommandsPerDeclinedTry in tests/plan-cost-registry.ts).
  */
 const PAYPAL_LET_GO_DECLINED = `-- marktmorgen:paypal-let-go-declined:v1
+local declined = redis.call('INCR', KEYS[3])
+if declined == 1 then redis.call('EXPIREAT', KEYS[3], ARGV[3]) end
 local counted = tonumber(redis.call('GET', KEYS[1]))
-if not counted or math.min(counted, tonumber(ARGV[3])) ~= tonumber(ARGV[1]) then return 0 end
-return redis.call('ZREM', KEYS[2], ARGV[2])`;
+if not counted or math.min(counted, tonumber(ARGV[2])) > declined then return 0 end
+return redis.call('ZREM', KEYS[2], ARGV[1])`;
 /** A product id as the catalog makes them, and a PayPal capture id: what the refund watch reads a paid order by. */
 const PAID_PRODUCT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const CAPTURE_ID = /^[A-Za-z0-9-]{1,64}$/;
@@ -189,6 +190,8 @@ const orderKey = (order: string) => `nl:ppsell:o:${order}`;
 export const paidKey = (order: string) => `nl:ppsell:paid:${order}`;
 /** How many times an order's capture was asked for (watchFirst), until thirty days from its opening. */
 const tryKey = (order: string) => `nl:ppsell:try:${order}`;
+/** How many of those tries PayPal declined (PAYPAL_LET_GO_DECLINED). */
+const declinedKey = (order: string) => `${tryKey(order)}:declined`;
 const watchKey = (statsId: string) => `nl:ppsell:watch:${statsId}`;
 /**
  * Puts an order back on a store's refund watch only while the store is live (Codex G-1144; the fence of
@@ -1100,17 +1103,15 @@ async function watchLater(order: string, opened: Opened): Promise<void> {
  * when the record ended since it was read: "gone", and nothing is put in pending, so the sweep has no entry to let go
  * of) and ZADDs the order to pending: "added" when this try put it there (1), "there" when it was there already (0:
  * watched by an earlier try, whose outcome this one does not know). Counted and written in the same step, the order
- * of the tries' counts is the order of their pending writes: a try counted after another always finds the entry the
- * other put there, so a declined try reading its own count as the latest (PAYPAL_LET_GO_DECLINED) is really the last
- * one to have touched the entry. They used to go in two requests, and a try B counted before a try A could put the
+ * of the tries' counts is the order of their pending writes: every try counted has its entry in, so a declined try that
+ * finds one more counted than declined (PAYPAL_LET_GO_DECLINED) keeps an entry that is there. They used to go in two requests, and a try B counted before a try A could put the
  * order in pending after A did; A, declined, then let go of the entry B was taking the payment under.
  *
  * The answer is read exactly (rule 24): a [state, count] pair, the state one of the four words and the count a whole
  * number from 1, "spent" exactly when the count is past the bound; anything else, or no answer, throws, and PayPal is
  * not asked to take anything, so a buyer is never charged for an order the sweep could not find. A step that does not
  * reach Redis counts nothing and writes nothing; one applied whose answer is lost spends a try without asking PayPal:
- * fewer captures, never more. With the state, the count this try took (0 when nothing was counted), which a declined
- * try's letting go of pending reads. KEYS: the order's count of tries, the store's pending list, the order's record.
+ * fewer captures, never more. KEYS: the order's count of tries, the store's pending list, the order's record.
  * ARGV: the ceiling (thirty days from the opening), CAPTURE_TRIES_PER_ORDER, the pending score (now), the order.
  * Billed as the EVAL plus each redis.call (Upstash, COMMAND in tests/plan-cost-registry.ts, PAYPAL_CAPTURE_WATCH):
  * countCommandsPerTry (EVAL, INCR) a try counted, countExpiryCommandsPerOrder (the count's EXPIREAT) once an order,
@@ -1127,10 +1128,10 @@ if redis.call('EXPIREAT', KEYS[3], ARGV[1]) == 0 then return {'gone', tries} end
 if redis.call('ZADD', KEYS[2], ARGV[3], ARGV[4]) == 1 then return {'added', tries} end
 return {'there', tries}`;
 const WATCH_STATES = new Set(["added", "there", "gone", "spent"]);
-async function watchFirst(order: string, opened: Opened): Promise<{ state: "added" | "there" | "gone" | "spent"; tries: number }> {
+async function watchFirst(order: string, opened: Opened): Promise<"added" | "there" | "gone" | "spent"> {
   const until = keptUntil(opened);
   const now = Math.floor(Date.now() / 1000);
-  if (now + CAPTURE_ROOM_SECONDS >= until) return { state: "gone", tries: 0 };
+  if (now + CAPTURE_ROOM_SECONDS >= until) return "gone";
   const reply = repliesFor(
     await redisPipeline([
       ["EVAL", PAYPAL_WATCH_FIRST, 3, tryKey(order), pendingKey(opened.s), orderKey(order), String(until), String(CAPTURE_TRIES_PER_ORDER), String(now), order],
@@ -1151,7 +1152,7 @@ async function watchFirst(order: string, opened: Opened): Promise<{ state: "adde
   ) {
     throw new UnknownReplyError("counting a PayPal order's capture try and putting it in pending");
   }
-  return { state: state as "added" | "there" | "gone" | "spent", tries };
+  return state as "added" | "there" | "gone" | "spent";
 }
 
 /**
@@ -1252,7 +1253,7 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
   } catch (error) {
     return unread(error, "watch");
   }
-  if (watched.state === "gone") return { ok: false, reason: "unknown" };
+  if (watched === "gone") return { ok: false, reason: "unknown" };
   // Two returns at once can both read a count under the bound; the count this step took decides (the INCR), so PayPal
   // is never asked more than CAPTURE_TRIES_PER_ORDER times an order, as above, and a refused one wrote nothing past its
   // count. A refused return proves no capture is under watch: the one that took the last try may have found its record
@@ -1262,26 +1263,34 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
   // stands (standing).
   // The buyer is told it is being confirmed, never that it could not be matched or that nothing was handed over: the
   // return that took the last try is usually this buyer's own other load, taking the payment now (Claude 5's LOW).
-  if (watched.state === "spent") return { ok: false, reason: "confirming" };
-  const watchedHere = watched.state === "added";
-  // A declined try lets go of the entry it put in pending only while no other try has been counted since (one step,
-  // PAYPAL_LET_GO_DECLINED; Claude 6's LOW 2 on #3404): an entry another try may be taking the payment under stays for
-  // the sweep. A removal that fails leaves it to the sweep too, which lets it go when its record ends.
+  if (watched === "spent") return { ok: false, reason: "confirming" };
+  try {
+    return await takeOrder(order, opened);
+  } catch (error) {
+    // PayPal may have taken the payment, and the order is in pending: the sweep writes it down and hands it over. So the
+    // buyer goes to the page that says it is being confirmed, never to a notice that nothing will come of it.
+    console.error("taking a PayPal payment stopped part way; the sweep asks PayPal again", order, error);
+    return { ok: false, reason: "error" };
+  }
+}
+
+/** captureOrder once the order is in pending and its try is counted: from here on, PayPal may have the buyer's money. */
+async function takeOrder(order: string, opened: Opened): Promise<CaptureResult> {
+  // A removal that fails leaves the entry to the sweep, which lets it go when its record ends.
   const letGoDeclined = () =>
-    redisPipeline([["EVAL", PAYPAL_LET_GO_DECLINED, 2, tryKey(order), pendingKey(opened.s), String(watched.tries), order, String(CAPTURE_TRIES_PER_ORDER)]]).catch((again) =>
+    redisPipeline([["EVAL", PAYPAL_LET_GO_DECLINED, 3, tryKey(order), pendingKey(opened.s), declinedKey(order), order, String(CAPTURE_TRIES_PER_ORDER), String(keptUntil(opened))]]).catch((again) =>
       console.error("letting go of a declined PayPal order failed", again),
     );
   let done: Record<string, unknown>;
   try {
     done = await call("POST", `/v2/checkout/orders/${encodeURIComponent(order)}/capture`, { body: {}, merchant: opened.m, requestId: `nl-capture-${order}` });
   } catch (error) {
-    // PayPal's words for a payment it would not take (Orders v2 errors): nothing was charged. Put in pending by this
-    // call only, it holds no capture the sweep could ever find, so it is let go of pending, unless another try has been
-    // counted since (letGoDeclined; a removal that fails leaves it to the sweep, which lets it go when its record ends);
-    // the buyer approving again comes back here and is watched again. Already there before this call (an earlier try
-    // whose answer was lost), it stays for the sweep.
+    // PayPal's words for a payment it would not take (Orders v2 errors): nothing was charged. With every try
+    // declined it holds no capture the sweep could ever find, so it is let go of pending (letGoDeclined); the buyer
+    // approving again comes back here and is watched again. Another try not known to be declined (one still being
+    // taken, or an earlier one whose answer was lost) keeps it there for the sweep.
     if (error instanceof PayPalError && DECLINED.has(error.code)) {
-      if (watchedHere) await letGoDeclined();
+      await letGoDeclined();
       return { ok: false, reason: "declined" };
     }
     // Anything else — taken already by a request that did not get to write it
@@ -1328,10 +1337,9 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
   // for the sweep to ask about again, as the sweep itself does (Claude 6's second money review of #3392, LEVE 2; rule 30).
   if (typeof capture.status !== "string" || !CAPTURE_PAID.has(capture.status)) {
     if (typeof capture.status === "string" && CAPTURE_TAKEN_BACK.has(capture.status)) {
-      // Declined in the answer itself: nothing was charged, as with PayPal's own refusal above, so an order put in
-      // pending by this call (watchFirst) is let go of it, unless another try has been counted since (letGoDeclined);
-      // one there before stays for the sweep.
-      if (watchedHere) await letGoDeclined();
+      // Declined in the answer itself: nothing was charged, as with PayPal's own refusal above, and the order is let
+      // go of pending in the same way.
+      await letGoDeclined();
       return { ok: false, reason: "declined" };
     }
     console.error("a PayPal capture is in a status not known here; asked again by the sweep", order, capture.status);

@@ -313,6 +313,39 @@ async function main(): Promise<void> {
     is("every admitted try declined: the watch and the letting go together inside a fifth of ORDER_COMPUTE", perOrder * COMMAND < ORDER_COMPUTE / 5, true);
   }
 
+  part("Two tries at once, both declined: nothing is left waiting; one whose answer was lost still is");
+  {
+    console.error = () => undefined;
+    const both = await open();
+    const answered = [signal<Answer>(), signal<Answer>()];
+    let reached = 0;
+    const atPayPal = signal();
+    captureWith = () => {
+      const mine = answered[reached];
+      reached += 1;
+      if (reached === 2) atPayPal.fire();
+      return mine.wait;
+    };
+    const tries = [captureOrder(store, both), captureOrder(store, both)];
+    await atPayPal.wait;
+    answered[0].fire(declined());
+    await Promise.race(tries);
+    is("the first declined, the other still being taken: it stays", await stillPending(store, both), true);
+    answered[1].fire(declined());
+    is("the second declined too: let go of", [(await Promise.all(tries)).map((one) => (one.ok ? "paid" : one.reason)), await stillPending(store, both)], [["declined", "declined"], false]);
+    captureWith = () => declined();
+    is("a third, declined: let go of again", [(await captureOrder(store, both)).ok, await stillPending(store, both)], [false, false]);
+
+    const lost = await open();
+    captureWith = () => ({ status: 500, body: {} });
+    orders.delete(lost);
+    await captureOrder(store, lost);
+    captureWith = () => declined();
+    is("a try whose answer was lost, then one declined: still waited on", [(await captureOrder(store, lost)).ok, await stillPending(store, lost)], [false, true]);
+    await redis.pipeline([["ZREM", pendingKey, lost]]);
+    console.error = logged;
+  }
+
   // 3. NIT: an error captureOrder does not turn into an answer sends the buyer to the store's notice, never a 500.
   part("The return page never answers a Redis failure with a bare server error");
   for (const where of ["putting the order in pending", "writing the payment down"] as const) {
@@ -337,7 +370,8 @@ async function main(): Promise<void> {
     } finally {
       console.error = logged;
     }
-    is(`Redis failing while ${where}: the buyer is sent to the store's notice, as for an answer not known`, [shown.status, shown.location.includes(`/@${store.handle}?status=paypal-error`)], [303, true]);
+    const page = where === "putting the order in pending" ? `/@${store.handle}?status=paypal-error` : `/@${store.handle}/thanks?paypal=${order}`;
+    is(`Redis failing while ${where}: the buyer is sent to ${page.includes("thanks") ? "the page that says it is being confirmed, since PayPal took the money" : "the store's notice, since nothing was taken"}`, [shown.status, shown.location.includes(page)], [303, true]);
     is(`Redis failing while ${where}: the failure is logged without the buyer's address`, [lines.length > 0, lines.some((line) => line.includes("@"))], [true, false]);
     if (where === "writing the payment down") {
       handed = [];

@@ -1771,12 +1771,18 @@ export class MemoryRedis {
           return 1;
         }
         // lib/paypal-sales.ts PAYPAL_LET_GO_DECLINED: a declined try's pending entry let go of only while no other try was counted since its own.
-        if (key.startsWith("-- marktmorgen:paypal-let-go-declined:v1\n") && args[0] === "2" && args.length === 6) {
-          const [, tries, pending, mine, order, bound] = args;
+        if (key.startsWith("-- marktmorgen:paypal-let-go-declined:v1\n") && args[0] === "3" && args.length === 7) {
+          const [, tries, pending, refused, order, bound, until] = args;
+          this.scriptCalls += 1; // INCR of the declined tries.
+          const declined = Number(this.run(["INCR", refused]));
+          if (declined === 1) {
+            this.scriptCalls += 1; // Its EXPIREAT, once.
+            this.run(["EXPIREAT", refused, until]);
+          }
           this.scriptCalls += 1; // GET, whether the count permits the ZREM or not.
           const held = this.run(["GET", tries]);
           const counted = held === null ? NaN : Number(held);
-          if (!Number.isFinite(counted) || Math.min(counted, Number(bound)) !== Number(mine)) return 0;
+          if (!Number.isFinite(counted) || Math.min(counted, Number(bound)) > declined) return 0;
           this.scriptCalls += 1; // The conditional ZREM, including when the member is absent.
           return this.run(["ZREM", pending, order]);
         }

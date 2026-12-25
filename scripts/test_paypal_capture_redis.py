@@ -32,20 +32,21 @@ class PayPalCapture(unittest.TestCase):
         self.redis = Redis()
         prefix = "marktmorgen:integration:paypal-capture:" + uuid.uuid4().hex + ":"
         self.tries, self.pending, self.record = self.keys = [prefix + name for name in ("tries", "pending", "record")]
+        self.declined = prefix + "declined"
         self.until = int(self.redis.command("TIME")[0]) + 3600
         self.redis.command("SET", self.record, "opened", "EX", 60)
 
     def tearDown(self):
         try:
-            self.redis.command("DEL", *self.keys)
+            self.redis.command("DEL", *self.keys, self.declined)
         finally:
             self.redis.close()
 
     def watch(self, redis=None, score=100):
         return (redis or self.redis).command("EVAL", self.watch_script, 3, *self.keys, self.until, TRIES, score, "order")
 
-    def let_go(self, mine, redis=None):
-        return (redis or self.redis).command("EVAL", self.let_go_script, 2, self.tries, self.pending, mine, "order", TRIES)
+    def let_go(self):
+        return self.redis.command("EVAL", self.let_go_script, 3, self.tries, self.pending, self.declined, "order", TRIES, self.until)
 
     def test_an_admitted_try_renews_the_record_and_is_watched(self):
         self.assertEqual(self.watch(), ["added", 1])
@@ -67,29 +68,29 @@ class PayPalCapture(unittest.TestCase):
         self.assertEqual(self.redis.command("EXISTS", self.pending), 0)
         self.assertEqual(self.redis.command("EXISTS", self.record), 0)
 
-    def test_a_declined_try_lets_go_only_while_it_is_the_last_one_counted(self):
+    def test_the_order_is_let_go_of_only_once_every_admitted_try_is_declined(self):
         self.watch()
-        self.assertEqual(self.let_go(1), 1)
+        self.assertEqual(self.let_go(), 1)
+        self.assertGreater(self.redis.command("TTL", self.declined), 3000)
         self.assertEqual(self.watch(), ["added", 2])
-        self.assertEqual(self.let_go(1), 0)
-        self.assertEqual(self.redis.command("ZSCORE", self.pending, "order"), "100")
         self.assertEqual(self.watch(), ["there", 3])
         self.assertEqual(self.watch(), ["spent", 4])
-        self.assertEqual(self.let_go(2), 0)
-        self.assertEqual(self.let_go(3), 1, "a refused try is not one that may be taking the payment")
+        self.assertEqual(self.let_go(), 0)
+        self.assertEqual(self.redis.command("ZSCORE", self.pending, "order"), "100")
+        self.assertEqual(self.let_go(), 1, "a refused try is not one that may be taking the payment")
 
     def test_a_count_that_does_not_read_lets_go_of_nothing(self):
         self.redis.command("ZADD", self.pending, 100, "order")
-        self.assertEqual(self.let_go(1), 0)
+        self.assertEqual(self.let_go(), 0)
         self.redis.command("SET", self.tries, "not-a-number")
-        self.assertEqual(self.let_go(1), 0)
+        self.assertEqual(self.let_go(), 0)
         self.assertEqual(self.redis.command("ZSCORE", self.pending, "order"), "100")
 
     def test_a_try_counted_beside_a_declined_one_is_always_left_watched(self):
         others = Redis()
         try:
             for _ in range(60):
-                self.redis.command("DEL", self.tries, self.pending)
+                self.redis.command("DEL", self.tries, self.pending, self.declined)
                 self.redis.command("SET", self.record, "opened", "EX", 60)
                 self.assertEqual(self.watch(), ["added", 1])
                 gate = threading.Barrier(2)
@@ -102,7 +103,7 @@ class PayPalCapture(unittest.TestCase):
                 worker = threading.Thread(target=second)
                 worker.start()
                 gate.wait()
-                self.let_go(1)
+                self.let_go()
                 worker.join()
                 self.assertEqual(seen["second"][1], 2)
                 self.assertEqual(self.redis.command("ZSCORE", self.pending, "order"), "200")

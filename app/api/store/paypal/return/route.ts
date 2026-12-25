@@ -26,10 +26,9 @@ export async function GET(request: NextRequest) {
   try {
     result = await captureOrder(store, order);
   } catch (error) {
-    // An error captureOrder does not turn into an answer (Redis out of reach, for one): nothing is shown as paid, and the
-    // buyer gets the store's notice, as for an answer not known, never a bare server error (Claude 6's NIT on #3404, row
-    // #3404 of #5285). A payment PayPal took is still in pending, put there before PayPal was asked, so the sweep writes
-    // it down and hands it over. Logged without the buyer's details: the store and the error's own name and words.
+    // An error of captureOrder's own reads and writes before it asked PayPal for the money (Redis lost after the store
+    // was read, for one): nothing was taken, and the buyer gets the store's notice, not a bare server error (Claude 6's
+    // NIT on #3404, row #3404 of #5285). Logged without the buyer's details: the store and the error's own name and words.
     console.error("taking a PayPal payment on return failed", store.handle, error instanceof Error ? `${error.name}: ${error.message}` : typeof error);
     return away(`/@${store.handle}?status=paypal-error`);
   }

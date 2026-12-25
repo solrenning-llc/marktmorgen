@@ -631,7 +631,8 @@ async function main(): Promise<void> {
   part("Codex X2's MEDIUM 2: two returns at once with one try left, PayPal declines: only the admitted one adds to pending, and the order is not put back");
   captureWith = "decline";
   const lastSlot = await open("last-slot@example.com");
-  await redis.pipeline([["SET", `nl:ppsell:try:${lastSlot}`, String(PAYPAL_CAPTURE_WATCH.capturesAskedPerOrderAtMost - 1), "EX", 86_400]]);
+  // The tries before it, each declined.
+  for (const key of [`nl:ppsell:try:${lastSlot}`, `nl:ppsell:try:${lastSlot}:declined`]) await redis.pipeline([["SET", key, String(PAYPAL_CAPTURE_WATCH.capturesAskedPerOrderAtMost - 1), "EX", 86_400]]);
   const pair = await together(lastSlot, 2);
   const pairSteps = watchSteps(pair.sent);
   is("both read the count with one try left", pair.read, 2);

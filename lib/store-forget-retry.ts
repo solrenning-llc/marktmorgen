@@ -356,7 +356,7 @@ export function storeForgetLine(m: StoreForgetMonth | null): string {
   if (!m.queued && !m.gaveUp && !m.waitingNow && !m.keptNow) return "";
   const parts = [
     `Apagamento de webhooks e chaves de lojas excluídas em ${m.month}: ${m.queued} entraram na fila de nova tentativa, ${m.done} terminaram, ${m.gaveUp} esgotaram as ${FORGET_TRIES} tentativas.`,
-    `Agora: ${m.waitingNow} aguardando nova tentativa; ${m.keptNow} com dados ainda guardados depois de todas as tentativas (registros de entregas de webhooks, que podem conter dados de compradores, chaves de API, notas do assistente ou endereços de avisos no celular), que precisam de ação manual.`,
+    `Agora: ${m.waitingNow} aguardando nova tentativa; ${m.keptNow} com dados ainda guardados depois de todas as tentativas (registros de entregas de webhooks, que podem conter dados de compradores, chaves de API, notas do assistente ou endereços de avisos no celular, ou arquivos da loja), que precisam de ação manual.`,
   ];
   return parts.join(" ");
 }

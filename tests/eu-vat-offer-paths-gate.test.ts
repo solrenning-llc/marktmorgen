@@ -1,6 +1,6 @@
 /**
  * EU VAT art. 9a (789 [IV1]; Claude 1 coord's MEDIUM, 6809): the three buttons that open a creator's checkout from an
- * email ask lib/eu-vat-gate.ts consumerGate before anything is counted, marked or sent to Stripe, exactly as the card
+ * email ask lib/eu-vat-gate.ts consumerGate before an order is counted, marked or sent to Stripe, exactly as the card
  * checkout, PayPal, the tip and the payment request do:
  *   - the welcome offer (app/api/store/welcome/open, lib/welcome-offer-send.ts openWelcome);
  *   - the come-back offer (app/api/store/come-back/open, lib/winback-send.ts openWinBack);

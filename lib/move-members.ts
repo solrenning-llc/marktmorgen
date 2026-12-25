@@ -610,7 +610,7 @@ export async function openMove(
   if (namedPriceGone(product, invite.o)) return { ok: false, reason: "price" };
   // Not on sale now, or the option kept with nothing to hand over: the general answer, nothing charged.
   if (!canSellProduct(store, product) || !namedPriceOffered(product, invite.o)) return { ok: false, reason: "unavailable" };
-  // EU VAT art. 9a, as every other checkout asks it (Claude 1 coord's MEDIUM, 6809): before anything is counted, read
+  // EU VAT art. 9a, as every other checkout asks it (Claude 1 coord's MEDIUM, 6809): before an order is counted, read
   // from Stripe or marked, a buyer in the EU or the UK goes back to the page with "abroad", one with no billing country
   // with "country".
   const refused = pressGate(product, evidence);

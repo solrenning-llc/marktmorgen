@@ -131,7 +131,7 @@ export type PressEvidence = { headers: Headers; form: URLSearchParams | FormData
  * consumerGate for a button that opens one product's checkout from an email's page (the welcome offer, the come-back
  * offer, a moved member's invitation; Claude 1 coord's MEDIUM, 6809): null when the press may go on, otherwise the
  * status the other routes send back to the page, "abroad" for the EU or the UK and "country" when the billing country
- * is missing. Asked before anything is counted, marked or sent to Stripe. A press with no evidence at all is read as
+ * is missing. Asked before an order is counted or marked, or Stripe asked. A press with no evidence at all is read as
  * one that names no country: a free product or a live service goes on as consumerGate lets it, and anything else is
  * "country", never let through, so a caller that forgets the evidence opens nothing.
  *

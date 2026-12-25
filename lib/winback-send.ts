@@ -708,7 +708,7 @@ export async function openWinBack(
   // Not on sale now, or the option kept with nothing to hand over: the general answer, nothing charged.
   if (!canSellProduct(store, product) || !namedPriceOffered(product, grant.option)) return { ok: false, reason: "unavailable" };
   const option = product.options.length ? grant.option : undefined;
-  // EU VAT art. 9a, as every other checkout asks it (Claude 1 coord's MEDIUM, 6809): before anything is counted, marked
+  // EU VAT art. 9a, as every other checkout asks it (Claude 1 coord's MEDIUM, 6809): before an order is counted, marked
   // or sent to Stripe, a buyer in the EU or the UK goes back to the page with "abroad", one with no billing country with
   // "country".
   const refused = pressGate(product, evidence);

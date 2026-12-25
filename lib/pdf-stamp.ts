@@ -303,10 +303,9 @@ export function copyFolder(file: Pick<ProductFile, "pathname">): string {
 
 /**
  * The stamped copies kept for one person in one store (board #5427, row #3312): a set of "<record key> <copy's path>",
- * under the store's id and a one-way key of the address, never the address. A copy carries the address on its pages,
- * so it is noted here before it is written (noteCopy), and deleting the person (forgetStampedPerson) deletes each copy
- * and its record. No expiry: the note lives as long as the file, whose removal takes it out (dropStamped, through
- * stampedFileKey). At most COPIES_PER_PERSON members; closing the store deletes it with the store's other keys.
+ * under the store's id and a one-way key of the address, never the address. A copy is noted here before it is written
+ * (noteCopy), and deleting the person (forgetStampedPerson) deletes each copy and its record. No expiry: removing the
+ * file takes the note out (dropStamped). At most COPIES_PER_PERSON members; closing the store deletes it too.
  */
 export const stampedCopiesKey = (sid: string, email: string) => whoKey(sid, personKey(sid, email));
 const whoKey = (sid: string, person: string) => `nl:stamp:who:${sid}:${person}`;
@@ -314,8 +313,7 @@ const whoKey = (sid: string, person: string) => `nl:stamp:who:${sid}:${person}`;
  * The same notes, listed by the file the copies were made from (Claude 5 iYwjc's MÉDIO on #5475): a set of
  * "<the person's one-way key> <note>", under the store's id and the file's id in its copies' paths (copyFolder), so
  * removing the file finds every buyer's note of its copies and takes it out (dropStamped). Each note is counted once in
- * the store's data room, at COPY_NOTE_BYTES for both its places: taken before the entry is written, and given back only
- * when its removal from this list is confirmed. Closing the store deletes it with the store's other keys.
+ * the store's data room, at COPY_NOTE_BYTES for both its places, given back only when its removal here is confirmed.
  */
 export const stampedFileKey = (sid: string, file: Pick<ProductFile, "pathname">) => byFileKey(sid, fileIdOf(file));
 const byFileKey = (sid: string, fileId: string) => `nl:stamp:byfile:${sid}:${fileId}`;
@@ -330,11 +328,9 @@ const FILE_ENTRY = /^([0-9a-f]{32}) (.+)$/;
 
 /**
  * Notes a copy about to be kept under its buyer (stampedCopiesKey) and on its file's list (stampedFileKey), its room
- * taken in the store's data room first. True only when the note is confirmed there: each SADD 0 or 1 and SCARD a count,
- * read exactly (CX-123 rule 24). A copy past COPIES_PER_PERSON is taken out of both again and refused, and so is a
- * path past COPY_PATH_MOST bytes, a store without an id or a room that does not take it. Unknown is false, and the
- * room it took stays counted (the room looks fuller, never emptier). Never throws. Commands at the most: the room
- * taken and given back (two TAKE_DATA), two SADD, SCARD and two SREM (tests/plan-cost-registry.ts COPY_NOTE_COMMANDS).
+ * taken in the store's data room first. True only when both are confirmed (CX-123 rule 24). A copy past
+ * COPIES_PER_PERSON is taken out of both again and refused, and so is a path past COPY_PATH_MOST bytes, a store without
+ * an id or a room that does not take it. Unknown is false, and the room it took stays counted. Never throws.
  */
 async function noteCopy(store: DataStore, email: string, member: string): Promise<boolean> {
   const fileId = NOTED_COPY.exec(member)?.[3];
@@ -364,7 +360,7 @@ async function noteCopy(store: DataStore, email: string, member: string): Promis
 /**
  * Whether a copy is noted under its buyer now. Asked after it is written too: a deletion of the buyer that read the
  * notes between the note and the write took it out and did not see the file, so such a copy is deleted again at once
- * (rule 24: only SISMEMBER's 1 is "noted"). With the store's fence (lib/live-fence.ts), a store whose own deletion has
+ * (rule 24: only SISMEMBER's 1 is "noted"). So is one whose file is being removed (UNNOTE_QUEUE): its note is on its way out. With the store's fence (lib/live-fence.ts), a store whose own deletion has
  * begun, or is over, has no note either: one written then may have come after the store's walk, and nothing would ever
  * take it out, so it is taken out here, its room left to the walk. Never throws.
  */
@@ -372,19 +368,18 @@ async function stillNoted(store: DataStore, email: string, member: string, fence
   const fileId = NOTED_COPY.exec(member)?.[3];
   if (!store.sid || !fileId) return false;
   const person = personKey(store.sid, email);
-  const reads = [["SISMEMBER", whoKey(store.sid, person), member], ...(fence ? [["HEXISTS", fence.erasing, fence.field], ["GET", fence.live]] : [])];
+  const reads = [["SISMEMBER", whoKey(store.sid, person), member], ["SISMEMBER", UNNOTE_QUEUE, `${store.sid} ${fileId}`], ...(fence ? [["HEXISTS", fence.erasing, fence.field], ["GET", fence.live]] : [])];
   const replies = await redisPipeline(reads).then((r) => repliesFor(r, reads.length), () => null);
-  if (!replies || replies[0] !== 1) return false;
-  if (!fence || (replies[1] === 0 && replies[2] === fence.ref)) return true;
+  if (!replies || replies[0] !== 1 || replies[1] !== 0) return false;
+  if (!fence || (replies[2] === 0 && replies[3] === fence.ref)) return true;
   await redisPipeline([["SREM", whoKey(store.sid, person), member], ["SREM", byFileKey(store.sid, fileId), `${person} ${member}`]]).catch(() => {});
   return false;
 }
 
 /**
  * The stamped copies noted for this person in this store (stampedCopiesKey), for lib/person-erasure.ts: each copy's
- * path, its record's key and the member itself. The set read in any shape but an exact list of text throws
- * (UnknownReplyError), so the erasure is not done; a member not in the shape noteCopy writes is not a copy, and only
- * its member is taken out.
+ * path, its record's key and the member itself. A set that cannot be read throws, so the erasure is not done; a member
+ * not in the shape noteCopy writes is not a copy, and only its member is taken out.
  */
 export async function stampedCopiesOf(sid: string, email: string): Promise<{ paths: string[]; records: string[]; members: string[] }> {
   if (!sid || !isRedisConfigured()) return { paths: [], records: [], members: [] };
@@ -402,9 +397,8 @@ export async function stampedCopiesOf(sid: string, email: string): Promise<{ pat
  * Deletes, once their files are in the erasure's hands (lib/person-erasure.ts keeps their paths and deletes them),
  * the records of these copies, takes exactly these members out of the person's note and their entries off each file's
  * list (stampedFileKey, one SREM a file, at most COPIES_PER_PERSON), giving back the room of each entry whose removal
- * is confirmed. Answers how many copies were noted. Replies read exactly: DEL at most the records named, each SREM at
- * most the members it names; any other answer throws UnknownReplyError, and the erasure is not done (pressed again, it
- * finds them again; an entry left on a file's list goes with the file's removal or the store's closing).
+ * is confirmed. Answers how many copies were noted. A reply past what was named throws, and the erasure is not done
+ * (pressed again, it finds them again; an entry left on a file's list goes with the file or the store).
  */
 export async function forgetStampedPerson(store: DataStore, email: string, found: { records: string[]; members: string[] }): Promise<number> {
   if (!store.sid || !found.members.length) return 0;
@@ -611,7 +605,7 @@ export async function stampedDelivery(
     if ((kept === "kept" || kept === "failed") && !(await stillNoted(store, sale.email, member, fence))) {
       // A deletion ran between the note and the write: the copy goes again at once and is sent unkept. So does one
       // whose write was not confirmed: it may have landed with its answer lost.
-      await dropWrittenCopy(pathname);
+      await dropWrittenCopy(pathname, key);
       return await sendUnkept(file, stamped, meter);
     }
     if (kept !== "kept") {
@@ -637,9 +631,9 @@ export async function stampedDelivery(
     } catch (error) {
       console.error("a stamped copy's record could not be kept; the next download asks the file store for it", error);
     }
-    // A deletion that ran before the record was written deleted the copy and did not see the record: it goes too.
+    // A deletion that ran before the record was written did not see the record: it goes too, with the copy.
     if (!(await stillNoted(store, sale.email, member, fence))) {
-      await redisPipeline([["DEL", key]]);
+      await dropWrittenCopy(pathname, key);
       return await sendUnkept(file, stamped, meter);
     }
     // The storage has room again: the studio no longer says it ran out for this file.
@@ -714,9 +708,11 @@ export async function retryStampDrops(limit: number, keep?: string): Promise<num
  * Deletes one copy just written for a store or a buyer whose erasure began or finished while the copy was being made:
  * the erasure may already have passed, so nothing else would ever delete it. Never throws: a copy the file store could
  * not delete goes, by its own path and never its folder, which holds other buyers' copies, to the daily job that
- * deletes files nobody keeps, and the log says so when even that cannot be.
+ * deletes files nobody keeps, and the log says so when even that cannot be. A buyer's copy goes with its record, which
+ * another download of the same sale may have written.
  */
-export async function dropWrittenCopy(pathname: string): Promise<void> {
+export async function dropWrittenCopy(pathname: string, record = ""): Promise<void> {
+  if (record) await redisPipeline([["DEL", record]]).catch((error: unknown) => console.error("could not take out the record of a copy being deleted", error));
   try {
     await deleteFile([pathname], "site_cleanup");
   } catch (error) {
@@ -727,14 +723,18 @@ export async function dropWrittenCopy(pathname: string): Promise<void> {
 
 /**
  * Deletes every stamped copy made from a file, once the file itself is gone, and, given the store, takes them out of
- * their buyers' notes (unnoteDropped). It never fails the removal that called it (the file is already off the
- * product): a folder the file store could not list whole or empty is put down in DROP_QUEUE and tried again by the
- * next removal or new copy, notes not all taken out stay on UNNOTE_QUEUE for the next kept copy, and the log says so when even
- * that cannot be.
+ * their buyers' notes. It never fails the removal that called it (the file is already off the product): a folder the
+ * file store could not list whole or empty is put down in DROP_QUEUE and tried again by the next removal or new copy,
+ * notes not all taken out stay on UNNOTE_QUEUE for the next kept copy, and the log says so when even that cannot be.
+ *
+ * A file whose list holds notes is put on UNNOTE_QUEUE before its folder is emptied: a download that writes its copy
+ * after that finds it there (stillNoted) and deletes the copy, so no note goes while its copy stays. Not known to be
+ * there, its notes stay, and still find the copies when a buyer is deleted.
  */
 export async function dropStamped(file: Pick<ProductFile, "pathname" | "name" | "contentType">, store?: Pick<DataStore, "sid">): Promise<void> {
   if (!isStampable(file)) return;
   await retryStampDrops(RETRY_PER_CALL).catch((error: unknown) => console.error("stamped copies left from before could not be deleted yet; they stay on the list", error));
+  const listed = store?.sid ? await listRemoved(store.sid, fileIdOf(file)) : false;
   const folder = copyFolder(file);
   try {
     await deleteFolder(folder);
@@ -742,11 +742,10 @@ export async function dropStamped(file: Pick<ProductFile, "pathname" | "name" | 
     // The copies may still be there, so their buyers' notes stay: a deletion of one of them must still find theirs.
     // They are taken out once the folder is emptied (unnoteFile waits for it).
     if (!(await noteDrop(folder))) console.error(`could not delete stamped copies in ${folder}, and nothing will try again: the list could not be written`, error);
-    else if (store?.sid && !(await putDown(UNNOTE_QUEUE, `${store.sid} ${fileIdOf(file)}`))) console.error("could not delete stamped copies; put down to be tried again, but their buyers' notes could not be", error);
     else console.error("could not delete stamped copies; put down to be tried again", error);
     return;
   }
-  if (store?.sid) await unnoteDropped(store.sid, fileIdOf(file));
+  if (store?.sid && listed) await unnoteDropped(store.sid, fileIdOf(file));
 }
 
 /**
@@ -760,12 +759,10 @@ const UNNOTE_ITEM = /^(\S+) ([0-9a-f]{24})$/;
 
 /**
  * Takes up to `pages` pages of UNNOTE_PAGE entries off a removed file's list, each out of its buyer's note in the same
- * pipeline, and gives back the room of the entries whose removal from the list is confirmed (to the store's data key,
- * by its id: a give-back only shrinks). True only when the list was read empty. A reply not read exactly throws
- * UnknownReplyError, with nothing given back for that page: its entries stay to be tried again. While the file's
- * folder is still on DROP_QUEUE its copies may be there, and the notes stay. Commands a page: SRANDMEMBER, SISMEMBER,
- * one SREM a note, one SREM of the list's entries and one TAKE_DATA, paid ahead with each note
- * (tests/plan-cost-registry.ts UNNOTE_COMMANDS).
+ * pipeline, and gives back the room of the entries whose removal from the list is confirmed. True only when the list
+ * was read empty. A reply that cannot be read throws, with nothing given back for that page. While the file's folder is
+ * still on DROP_QUEUE its copies may be there, and the notes stay. Paid ahead with each note (tests/plan-cost-registry.ts
+ * UNNOTE_COMMANDS).
  */
 async function unnoteFile(sid: string, fileId: string, pages: number): Promise<boolean> {
   const list = byFileKey(sid, fileId);
@@ -799,34 +796,31 @@ async function unnoteFile(sid: string, fileId: string, pages: number): Promise<b
   return false;
 }
 
-/**
- * A store named only by its id, for a give-back of its data room (lib/store-data.ts giveData): a give-back only
- * shrinks and goes to the room's key, named by the id, so the plan's fields are never read for it.
- */
+/** A store named only by its id, for a give-back of its data room (giveData), which never reads the plan's fields. */
 function storeById(sid: string): DataStore {
   return { sid, subscriptionActive: false, subscriptionId: null, trialEnds: 0, planEndedAt: "" };
 }
 
-/**
- * Takes a removed file's copies out of their buyers' notes. The file's list is counted first, and only when it holds
- * anything is the file put down on UNNOTE_QUEUE before it is worked through, so a call cut short is finished by a later
- * one; it comes off the queue once the list is read empty. Never throws.
- */
+/** Puts a file being removed on UNNOTE_QUEUE, unless its list is read empty. True only when it is known to be there. */
+async function listRemoved(sid: string, fileId: string): Promise<boolean> {
+  if (!isRedisConfigured()) return false;
+  const counted = await redisPipeline([["SCARD", byFileKey(sid, fileId)]]).then((r) => countOf(repliesFor(r, 1)?.[0]), () => null);
+  if (counted === 0) return false;
+  if (await putDown(UNNOTE_QUEUE, `${sid} ${fileId}`)) return true;
+  console.error(`could not put the notes of ${sid} ${fileId} down to be taken out; they stay with their buyers`);
+  return false;
+}
+
+/** Takes a removed file's copies out of their buyers' notes, and the file off UNNOTE_QUEUE once its list is read empty. Never throws. */
 async function unnoteDropped(sid: string, fileId: string): Promise<void> {
-  if (!isRedisConfigured()) return;
-  const item = `${sid} ${fileId}`;
   try {
-    const counted = repliesFor(await redisPipeline([["SCARD", byFileKey(sid, fileId)]]), 1);
-    if (counted && countOf(counted[0]) === 0) return;
-    if (!(await putDown(UNNOTE_QUEUE, item))) console.error("could not put a removed file's notes down to be taken out later; taking them out now");
-    if (await unnoteFile(sid, fileId, UNNOTE_PAGES_PER_CALL)) await takeOff(UNNOTE_QUEUE, item);
+    if (await unnoteFile(sid, fileId, UNNOTE_PAGES_PER_CALL)) await takeOff(UNNOTE_QUEUE, `${sid} ${fileId}`);
   } catch (error) {
-    if (await putDown(UNNOTE_QUEUE, item)) console.error("could not take a removed file's copies out of their buyers' notes yet; put down to be tried again", error);
-    else console.error(`could not take the notes of ${item} out, and nothing will try again: the list could not be written`, error);
+    console.error("could not take a removed file's copies out of their buyers' notes yet; they stay put down to be tried again", error);
   }
 }
 
-/** Puts an item down on a list to be tried again. False when that could not be confirmed (rule 24: SADD answers 0 or 1). */
+/** Puts an item down on a list to be tried again. False when that could not be confirmed. */
 async function putDown(queue: string, item: string): Promise<boolean> {
   if (!isRedisConfigured()) return false;
   try {

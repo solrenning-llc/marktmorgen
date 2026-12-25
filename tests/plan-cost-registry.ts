@@ -1212,14 +1212,14 @@ export const MEASURE_DB_BYTES = 4 * 64 * 256;
  * iYwjc's MÉDIO on #5475), and a kept copy reads the list of removed files whose notes are still to be taken out
  * (UNNOTE_QUEUE_READ_COMMANDS), whose pages are those notes' own, paid ahead the same way.
  */
-/** noteCopy's room taken and given back (two TAKE_DATA), its two SADD, SCARD and two SREM, and stillNoted's SISMEMBER, HEXISTS, GET and two SREM. */
-export const COPY_NOTE_COMMANDS = 2 * takeDataCommands(1) + 10;
+/** noteCopy's room taken and given back (two TAKE_DATA), its two SADD, SCARD and two SREM, and stillNoted's two SISMEMBER, HEXISTS, GET and two SREM. */
+export const COPY_NOTE_COMMANDS = 2 * takeDataCommands(1) + 11;
 /** A copy deleted again: the deletion record kept (INCRBY, EXPIRE, RPUSH and EXPIRE, lib/backup-deletions.ts) and, failing, its path listed for the daily job (ZADD). */
 export const COPY_DROP_COMMANDS = 5;
-/** A kept copy's path taken off the daily job's list (ZREM), its note read again once its record is written (stillNoted, five) and the record let go (DEL). */
-export const COPY_RECORD_CHECK_COMMANDS = 7;
+/** A kept copy's path taken off the daily job's list (ZREM), its note read again once its record is written (stillNoted, six) and the record let go (DEL). */
+export const COPY_RECORD_CHECK_COMMANDS = 8;
 /**
- * One note taken out when its file is removed (lib/pdf-stamp.ts unnoteDropped, unnoteFile), at its worst, a file with
+ * One note taken out when its file is removed (lib/pdf-stamp.ts listRemoved, unnoteFile, unnoteDropped), at its worst, a file with
  * that note alone: its file's list read (SRANDMEMBER), whether its folder still waits to be deleted (SISMEMBER), its SREM from the buyer's note, its SREM from the list, its room
  * given back (one TAKE_DATA), the list read again empty, and the file put on UNNOTE_QUEUE and taken off it (SADD, SREM).
  * A page of UNNOTE_PAGE notes shares one read, one list SREM and one TAKE_DATA, so it costs less a note.
@@ -1235,7 +1235,7 @@ export const UNNOTE_QUEUE_READ_COMMANDS = 1;
  * later costs. COPY_NOTE_UNITS public requests are taken before it is noted.
  */
 export const COPY_FOUND_NOTE_READ =
-  (COPY_NOTE_COMMANDS + 5 + UNNOTE_COMMANDS) * COMMAND
+  (COPY_NOTE_COMMANDS + 6 + UNNOTE_COMMANDS) * COMMAND
   + (2 * COPY_NOTE_BYTES + 2_048 + UNNOTE_BYTES) * DB_BYTE
   + Math.max(micro(R2_CLASS_B_MICRO_USD_PER_MILLION) / 1e6, 0.8 / 1e6);
 export const STORAGE_MEASURE_READ =
@@ -1613,7 +1613,7 @@ export function creatorCardFenceCost(allowances: Record<AllowanceKind, number>):
   return allowances.studio * (CARD_FENCE_COMMANDS * COMMAND + 2_048 * DB_BYTE);
 }
 /**
- * A product file removed or replaced counts its list of stamped copies' notes (lib/pdf-stamp.ts unnoteDropped: SCARD;
+ * A product file removed or replaced counts its list of stamped copies' notes (lib/pdf-stamp.ts listRemoved: SCARD;
  * Claude 5 iYwjc's MÉDIO on #5475) before anything else: one command a file, for every file one studio request can
  * remove, the product's own and one an option (1 + MAX_PRODUCT_OPTIONS). What it then takes out is paid ahead with each
  * note (UNNOTE_COMMANDS, in STORAGE_MEASURE_READ).
@@ -3363,7 +3363,7 @@ export const COST_LINES: CostLine[] = [
     feature: "Removing or replacing a product file takes its stamped copies out of every buyer's note (Claude 5 iYwjc's MÉDIO on #5475)",
     monthlyUsd: (tier) => stampedDropNotesCost(STORE_ALLOWANCES[tier]),
     sources: [
-      { file: "lib/pdf-stamp.ts", names: ["if (store?.sid) await unnoteDropped(store.sid, fileIdOf(file));", "[\"SCARD\", byFileKey(sid, fileId)]", "UNNOTE_QUEUE"] },
+      { file: "lib/pdf-stamp.ts", names: ["const listed = store?.sid ? await listRemoved(store.sid, fileIdOf(file)) : false;", "[\"SCARD\", byFileKey(sid, fileId)]", "UNNOTE_QUEUE"] },
       { file: "lib/product-option.ts", names: ["MAX_OPTIONS"] },
       { file: "app/api/store/product/route.ts", names: ["dropStamped(file, removed.store)", "dropStamped(linked.removed, guarded.store)"] },
       { file: "app/api/store/option/route.ts", names: ["dropStamped(file, result.store)"] },

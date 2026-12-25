@@ -123,7 +123,7 @@ async function main(): Promise<void> {
 
   part("A deletion that read the note between the note and the write: the copy written is deleted again, and sent unkept");
   redis.pipeline = (async (commands: (string | number)[][]) =>
-    commands.length === 1 && commands[0][0] === "SISMEMBER" && commands[0][1] === patWho ? [0] : real(commands)) as typeof redis.pipeline;
+    commands[0][0] === "SISMEMBER" && commands[0][1] === patWho ? commands.map(() => 0) : real(commands)) as typeof redis.pipeline;
   let raced;
   try {
     raced = await stamp.stampedDelivery(book, pat, shop, meter);
@@ -149,8 +149,8 @@ async function main(): Promise<void> {
   const entry = 32 + 1 + member;
   const listKey = stamp.stampedFileKey(shop.sid, book).length;
   is("a note's room covers its member, its file's entry and both sets' own overhead", COPY_NOTE_BYTES >= member + entry + 2 * 64, true);
-  is("an erasure's bytes cover every copy at its longest, its file's entry and list's key too", COPIES_PER_PERSON * (2 * member + 4 * COPY_PATH_MOST + 54 + RECORD_BYTES_MOST + entry + listKey) <= ERASE_STAMPED[1], true);
-  is("and its commands, one SREM a file's list at most one a copy", 1 + 1 + 2 + takeDataCommands(1) + 2 + 4 + COPIES_PER_PERSON <= ERASE_STAMPED[0], true);
+  is("an erasure's bytes cover every copy at its longest, its file's entry and list's key too", COPIES_PER_PERSON * (2 * member + 4 * COPY_PATH_MOST + 2 * 54 + RECORD_BYTES_MOST + entry + listKey) <= ERASE_STAMPED[1], true);
+  is("and its commands, one SREM a file's list at most one a copy", 1 + 1 + 2 + takeDataCommands(1) + 2 + 4 + COPIES_PER_PERSON + 1 <= ERASE_STAMPED[0], true);
   const sent: string[] = [];
   redis.pipeline = (async (commands: (string | number)[][]) => {
     sent.push(...commands.map((c) => String(c[0])));
@@ -382,6 +382,88 @@ async function main(): Promise<void> {
   is("nor on an answer that is not read exactly", await run("SCARD", deeWho), 1);
   await stamp.retryStampDrops(5);
   is("the folder emptied, the notes go too", [world.files.has(deePath), await stamp.retryUnnotes(5), Number(await run("SCARD", deeWho)), (await run("SMEMBERS", stamp.UNNOTE_QUEUE))], [false, 1, 0, []]);
+
+  part("A file removed while a buyer's download is making its copy: no copy is left that a deletion cannot find");
+  const eva = { reference: "cs_test_e4V5a6B7c8D9", email: "eva@example.com", paidAt: Date.UTC(2026, 10, 25) / 1000 };
+  const deck = await pdfFile("Deck.pdf", "2026-11-20T12:00:10.000Z");
+  await stamp.stampedDelivery(deck, lee, shop, meter, fence);
+  const deckCopies = () => [...world.files.keys()].filter((p) => p.startsWith(stamp.copyFolder(deck))).length;
+  is("control: another buyer's copy is kept", deckCopies(), 1);
+  // Their download reads the file before it is removed, and writes its copy once the folder has been emptied.
+  let late: Awaited<ReturnType<typeof stamp.stampedDelivery>> | null = null;
+  let begun = false;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (!begun && commands[0][0] === "SRANDMEMBER" && commands[0][1] === stamp.stampedFileKey(shop.sid, deck)) {
+      begun = true;
+      late = await stamp.stampedDelivery(deck, eva, shop, meter, fence);
+    }
+    return real(commands);
+  }) as typeof redis.pipeline;
+  try {
+    await stamp.dropStamped(deck, shop);
+  } finally {
+    redis.pipeline = real as typeof redis.pipeline;
+  }
+  is("the buyer gets one made for that download, and none is left", [(late as { kind: string } | null)?.kind, deckCopies(), await run("GET", stamp.copyKey(eva.reference, deck))], ["fly", 0, null]);
+  is("no note is left either, nor the file on the list to be tried again", [await run("SCARD", stamp.stampedCopiesKey(shop.sid, eva.email)), await run("SCARD", stamp.stampedFileKey(shop.sid, deck)), await run("SMEMBERS", stamp.UNNOTE_QUEUE)], [0, 0, []]);
+
+  part("A removed file that could not be put down keeps its notes, so a deletion still finds what is left");
+  const globe = await pdfFile("Globe.pdf", "2026-11-20T12:00:11.000Z");
+  await stamp.stampedDelivery(globe, eva, shop, meter, fence);
+  redis.pipeline = (async (commands: (string | number)[][]) => (commands[0][0] === "SADD" && commands[0][1] === stamp.UNNOTE_QUEUE ? ["OK"] : real(commands))) as typeof redis.pipeline;
+  try {
+    await stamp.dropStamped(globe, shop);
+  } finally {
+    redis.pipeline = real as typeof redis.pipeline;
+  }
+  is("the copy is gone and its note is kept", [[...world.files.keys()].some((p) => p.startsWith(stamp.copyFolder(globe))), await run("SCARD", stamp.stampedCopiesKey(shop.sid, eva.email))], [false, 1]);
+
+  part("Two downloads of one sale at once, and the second cannot read the note after it wrote");
+  const flo = { reference: "cs_test_f5L6o7P8q9R0", email: "flo@example.com", paidAt: Date.UTC(2026, 10, 26) / 1000 };
+  const score = await pdfFile("Score.pdf", "2026-11-20T12:00:12.000Z");
+  const scoreRecord = stamp.copyKey(flo.reference, score);
+  let first: string | null = null;
+  let unread = 0;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    // The first download runs whole while the second, which found no record, is about to note its own.
+    if (first === null && commands[0][0] === "SADD" && commands[0][1] === stamp.stampedCopiesKey(shop.sid, flo.email)) {
+      first = "";
+      first = (await stamp.stampedDelivery(score, flo, shop, meter, fence)).kind;
+      unread = 1;
+    }
+    if (unread === 1 && commands[0][0] === "SISMEMBER" && commands[0][1] === stamp.stampedCopiesKey(shop.sid, flo.email)) {
+      unread = 2;
+      throw new Error("synthetic: nothing answers");
+    }
+    return real(commands);
+  }) as typeof redis.pipeline;
+  let second;
+  try {
+    second = await stamp.stampedDelivery(score, flo, shop, meter, fence);
+  } finally {
+    redis.pipeline = real as typeof redis.pipeline;
+  }
+  is("the copy goes with the record the first one wrote", [first, unread, second.kind, await run("GET", scoreRecord)], ["kept", 2, "fly", null]);
+  const third = await stamp.stampedDelivery(score, flo, shop, meter, fence);
+  is("so the next download has a file", [third.kind, third.kind === "kept" && world.files.has(third.copy.pathname)], ["kept", true]);
+
+  part("A download that notes its copy while the buyer is being deleted leaves no record of a file that is gone");
+  let during: string | null = null;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    const replies = await real(commands);
+    if (during === null && commands[0][0] === "DEL" && commands[0][1] === scoreRecord) {
+      during = "";
+      during = (await stamp.stampedDelivery(score, flo, shop, meter, fence)).kind;
+    }
+    return replies;
+  }) as typeof redis.pipeline;
+  let gone;
+  try {
+    gone = await erasePerson(shop, flo.email, { kind: "person" });
+  } finally {
+    redis.pipeline = real as typeof redis.pipeline;
+  }
+  is("deleted, with the file and its record", [gone.ok, during, third.kind === "kept" && world.files.has(third.copy.pathname), await run("GET", scoreRecord)], [true, "kept", false, null]);
 
   done();
 }

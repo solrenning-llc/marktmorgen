@@ -117,7 +117,7 @@ import { forgetOrderConfirmationMail } from "@/lib/order-confirmation-outbox";
  * (the FTC's rule on consumer reviews forbids suppressing them, lib/reviews.ts),
  * nor take away what an import gave a buyer for a purchase made elsewhere.
  */
-type Eraser = { module: string; only?: ErasureBy; after?: string[]; run: (scope: ErasureScope, files: string[], notes: Set<ErasureNote>) => Promise<number> };
+type Eraser = { module: string; only?: ErasureBy; after?: string[]; run: (scope: ErasureScope, files: string[], notes: Set<ErasureNote>, records: string[]) => Promise<number> };
 
 /** Something the creator should know, said with the result. */
 export type ErasureNote = "discord-roles" | "email-platform";
@@ -240,8 +240,9 @@ export const ERASERS: Eraser[] = [
   // kept for a repeat first and deleted with their other files below; its record and its note go once that is kept.
   {
     module: "lib/pdf-stamp.ts",
-    run: async (s, files) => {
+    run: async (s, files, _notes, records) => {
       const found = await stampedCopiesOf(s.sid, s.email);
+      records.push(...found.records);
       if (!(await keepFiles(s.listId as string, s.email, found.paths))) throw new Error("the paths of a person's stamped copies could not be kept before their notes are deleted");
       files.push(...found.paths);
       return forgetStampedPerson(s.store, s.email, found);
@@ -414,6 +415,7 @@ export async function erasePerson(
   const failed: string[] = ownNoted ? [] : ["lib/suppression.ts"];
   const files: string[] = [];
   const notes = new Set<ErasureNote>();
+  const copyRecords: string[] = [];
   for (const eraser of ERASERS) {
     if (eraser.only && eraser.only !== by.kind) continue;
     if (eraser.after?.some((module) => failed.includes(module))) {
@@ -421,7 +423,7 @@ export async function erasePerson(
       continue;
     }
     try {
-      parts.push({ module: eraser.module, records: await eraser.run(scope, files, notes) });
+      parts.push({ module: eraser.module, records: await eraser.run(scope, files, notes, copyRecords) });
     } catch (error) {
       console.error(`deleting a person: ${eraser.module} could not finish`, error);
       failed.push(eraser.module);
@@ -462,6 +464,8 @@ export async function erasePerson(
       const count = gone ? countOf(gone[0]) : null;
       if ((count === null || count > unique.length) && !failed.includes(FILES_PART)) failed.push(FILES_PART);
     }
+    // A download that ran meanwhile may have written a stamped copy's record again, naming a file deleted just now.
+    if (copyRecords.length) await redisPipeline([["DEL", ...copyRecords]]).catch(() => console.error("the records of deleted stamped copies could not be let go again"));
   }
   const records = parts.reduce((sum, p) => sum + p.records, 0);
   // The team's own deletions go in its activity log; a person's own is told to the owner by email (lib/erasure-request.ts).

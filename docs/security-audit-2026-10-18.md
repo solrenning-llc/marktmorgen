@@ -32,7 +32,7 @@ that no fault remains.
 | MM-SA-08 | Low | Pictures (products, links, pages, emails, reviews) are kept outside the storage figure and never swept when unattached: what a store keeps of them grows month over month, and no line of the cost registry prices it | Owner's decision needed |
 | MM-SA-09 | Low | An affiliate's leads were decided by read, change and write without a lock: an approval racing a person's deletion wrote their address back, a deletion racing an approval wrote the lead back open, and an approval racing a reversal paid a lead marked fake | Fixed: #569 |
 | MM-SA-10 | Low | A body with no declared length was read whole before its ceiling was checked: the v1 API, the MCP server, the community's chat, push and messages doors (anybody can post to them), the weekly email's switch and the operator's Search Console form | Fixed: #570 |
-| MM-SA-11 | Info | Pacing by connection is per machine: many machines at once are the host firewall's to stop | Owner's step |
+| MM-SA-11 | Info | Pacing by connection is per machine: many machines at once are the host firewall's to stop | Owner's step, done (28 Oct and 25 Dec 2026) |
 | MM-SA-12 | Info | An agreement's signer types the address it was sent to, which the agreement's own text prints: it proves holding the emailed link, not more | Left as it is |
 
 The checks for the seven fixed findings are `tests/security/*.redis-run.ts`,
@@ -327,6 +327,20 @@ bounds what they can cost but not whether a store's buyers are kept waiting.
 `/api/store/*` and `/api/image/*`, per address, and turn on Attack Challenge
 Mode during an attack.
 
+**Done by the owner.** Three rate rules are published in Vercel, each on
+requests per connection address in a fixed window of 60 seconds, answered 429
+past the figure. The owner read the values on the Vercel screen and reported
+them; no session has access to that account.
+
+| Rule | Path | Requests in 60 seconds | Published |
+| --- | --- | --- | --- |
+| MM-SA-11 store API | `/api/store/` | 300 | 28 Oct 2026 |
+| MM-SA-11 image API | `/api/image/` | 600 | 28 Oct 2026 |
+| MM-SA-11 photo API | `/api/photo/` | 600 | 25 Dec 2026 (#4581) |
+
+A rule per address does not bound requests that come from many addresses. The
+429 itself was not tried.
+
 ### MM-SA-12: what an agreement's signature shows
 
 To sign, the person types their name and the address the agreement was sent
@@ -413,7 +427,7 @@ prepaid-credits analysis of #563. Besides MM-SA-12, nothing was found:
 
 ## Owner's steps
 
-1. Add the Firewall rate rule in MM-SA-11.
+1. Done, 28 Oct and 25 Dec 2026: the Firewall rate rules in MM-SA-11.
 2. Decide MM-SA-08: count the picture folder in the plan's storage figure (the
    audit's recommendation), or give pictures a figure and a registry line of
    their own.

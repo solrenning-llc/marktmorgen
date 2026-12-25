@@ -173,3 +173,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+    from test_community_poll_redis import main as community_poll_checks
+    community_poll_checks()

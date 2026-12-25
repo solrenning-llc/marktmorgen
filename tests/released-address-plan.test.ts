@@ -164,6 +164,8 @@ async function main(): Promise<void> {
   await redis.pipeline([["DEL", `nl:store:handle:${OLD}`]]);
   const there = await second(OLD);
   await setSubscription(storeRef(there), { customerId: CUSTOMER, subscriptionId: "sub_SecondStore01", active: false, tier: "creator", cycle: "month", trialEnds: 0, period });
+  // The mark of a store removed from the address before may still be there: it is not this store's.
+  await markShut({ handle: OLD, previousHandles: [], releasedHandles: [] }, Date.now() - 1000, Date.now() - 1000);
   listed = [plan({ id: "sub_SecondNext001" })];
   is("a plan paid for and never written down is that store's", [(await sync()).adopted, (await storeForHandle(OLD))?.subscriptionId, (await mine()).subscriptionActive], [1, "sub_SecondNext001", false]);
   listed = [plan({ id: "sub_SecondStore01" })];

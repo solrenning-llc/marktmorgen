@@ -11,7 +11,7 @@ import { eraseClosed, queueDeleted } from "@/lib/closed-store-data";
 import { setHeardOff } from "@/lib/heard";
 import { finishClosed } from "@/lib/plan-closing";
 import { setWeeklyOff, setWeeklyTeam, weeklyMemberStopUrl, weeklyMemberToken, weeklyOff, weeklyOffState, weeklyStopUrl, weeklyTeam, weeklyToken } from "@/lib/stats-report";
-import { type Store, claimHandle, createStore, deleteStore, ensureStatsId, ensureStoreId, releaseHandle, renameHandle, storeForEmail, storeForHandle, storeRef } from "@/lib/store";
+import { type Store, claimHandle, createStore, deleteStore, ensureStatsId, ensureStoreId, moveAccount, releaseHandle, renameHandle, storeForEmail, storeForHandle, storeRef } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -19,6 +19,7 @@ process.env.NIMBUS_DATA_KEY = "a-local-key-for-tests-only-0123456789abcdef";
 const OFF = "nl:weekly:off";
 const FIRST = "first@example.com";
 const SECOND = "second@example.com";
+const MOVING = "moving@example.com";
 const MEMBER = "ana@example.com";
 
 async function storeAt(owner: string, handle: string): Promise<Store> {
@@ -132,6 +133,34 @@ async function main(): Promise<void> {
   }) as typeof redis.pipeline;
   is("there is nothing to stop", title((await press(lastLink)).page), "Nothing to stop");
   is("and nothing of it stays", await redis.pipeline([["SISMEMBER", OFF, three.sid]]), [0]);
+
+  part("The owner's address changes while the button is being answered: the store is not gone");
+  const four = await storeAt(MOVING, "harbor-four");
+  await setWeeklyTeam(four, [MEMBER]);
+  const [stopLink, copyLink] = [weeklyStopUrl(four), weeklyMemberStopUrl(four, MEMBER)];
+  let owner = MOVING;
+  for (const [what, url, nth, said] of [
+    ["at the first look", stopLink, 1, "Not changed yet"],
+    ["at the second", stopLink, 2, "Weekly email stopped"],
+    ["for a team member's copy", copyLink, 1, "Not changed yet"],
+  ] as const) {
+    await setWeeklyOff(four, false);
+    let seen = 0;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const replies = await whole(commands);
+      if (commands[0]?.[0] === "GET" && commands[0]?.[1] === `nl:store:id:${four.sid}` && ++seen === nth) {
+        redis.pipeline = whole;
+        const to = `moved-${what.replace(/\W/g, "")}@example.com`;
+        await moveAccount(owner, to);
+        owner = to;
+      }
+      return replies;
+    }) as typeof redis.pipeline;
+    is(`${what}`, [title((await press(url)).page), seen, await weeklyOff(four)], [said, nth, said !== "Not changed yet"]);
+    redis.pipeline = whole;
+  }
+  is("pressed again, the emails stop", [title((await press(stopLink)).page), await weeklyOff(four)], ["Weekly email stopped", true]);
+  is("pressed again, the member's copy stops", [title((await press(copyLink)).page), await weeklyTeam(four)], ["Stopped", []]);
 
   part("A store that cannot be read is not a store that is gone; one with no id of its own is not written to");
   const real = redis.pipeline.bind(redis);

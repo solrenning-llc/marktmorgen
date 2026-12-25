@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
-import { normaliseHandle, storeForIdExact } from "@/lib/store";
+import { normaliseHandle } from "@/lib/store";
+import { storeForIdExactly } from "@/lib/store-exact";
 import { limited } from "@/lib/request-guard";
 import { type StopStore, leaveWeeklyTeam, setWeeklyOff, weeklyMemberTokenOk, weeklyTokenOk } from "@/lib/stats-report";
 
@@ -71,8 +72,10 @@ export async function POST(request: NextRequest) {
   if (member) {
     try {
       // They come off the store's list, and off any still kept under an address it has or had from before.
-      const store = await storeForIdExact(member.sid);
-      if (!store) return storeGone();
+      // One not known, as while its owner's address changes, is not gone: the button can be pressed again.
+      const store = await storeForIdExactly(member.sid);
+      if (store === "none") return storeGone();
+      if (store === "unknown") throw new Error("the store of a weekly email's link did not read");
       await leaveWeeklyTeam(store, member.email);
     } catch (error) {
       console.error("stopping a team member's weekly email could not be confirmed", error);
@@ -85,10 +88,14 @@ export async function POST(request: NextRequest) {
   const form = await limited(request, 2_000).then((r) => r.formData()).catch(() => null);
   const off = form?.get("do") !== "on";
   try {
-    if (!(await storeForIdExact(asked.sid))) return storeGone();
+    // Only a store known to be gone has nothing to stop. One that does not read, as while its owner's address changes,
+    // is not: the button can be pressed again.
+    const store = await storeForIdExactly(asked.sid);
+    if (store === "none") return storeGone();
+    if (store === "unknown") throw new Error("the store of a weekly email's link did not read");
     await setWeeklyOff(asked, off);
     // Deleted between the two: what stopping wrote would stay with nothing left to delete it.
-    if (off && !(await storeForIdExact(asked.sid))) {
+    if (off && (await storeForIdExactly(asked.sid)) === "none") {
       await setWeeklyOff(asked, false);
       return storeGone();
     }

@@ -622,3 +622,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # The waitlist's count, in the same dedicated service.
+    from test_waitlist_count_redis import main as waitlist_count
+    waitlist_count()

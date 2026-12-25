@@ -12,7 +12,7 @@ import { store as redis } from './redis-stub';
 const real=redis.pipeline.bind(redis),sid='b'.repeat(32),id='a'.repeat(32),email='delete-atomic@example.com';
 const owner={sid} as Store,record=requestRecordKey(id),lock=`nl:payreq:w:${id}`;
 const indexes=[`nl:payreq:s:${sid}`,`nl:payreq:o:${sid}`,'nl:payreq:due',`nl:payreq:p:${sid}:${personKey(sid,email)}`];
-const now=Date.UTC(2030,0,1),value={id,sid,email,name:'Synthetic',lines:[],note:'synthetic only',currency:'usd',total:100,createdAt:now,expiresAt:now+86400000,state:'canceled',autoReminders:0,sent:[],failed:'',session:'',sessionAt:0,paidAt:0,amountPaid:0,payment:'',refunded:0,closedAt:now};
+const now=Date.UTC(2030,0,1),value={id,sid,email,name:'Synthetic',lines:[{text:'Synthetic',quantity:1,cents:100}],note:'synthetic only',currency:'usd',total:100,createdAt:now,expiresAt:now+86400000,state:'canceled',autoReminders:0,sent:[],failed:'',session:'',sessionAt:0,paidAt:0,amountPaid:0,payment:'',refunded:0,closedAt:now};
 type Commands=(string|number)[][];
 const deletion=(commands:Commands)=>commands.some(c=>(c[0]==='DEL'&&c[1]===record)||(c[0]==='EVAL'&&String(c[1]).startsWith('-- marktmorgen:payreq-delete:v1\n')));
 const links=()=>[redis.run(['ZSCORE',indexes[0],id])!==null,redis.run(['ZSCORE',indexes[1],id])!==null,redis.run(['ZSCORE',indexes[2],`${sid}|${id}`])!==null,redis.run(['SISMEMBER',indexes[3],id])===1];

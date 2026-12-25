@@ -237,7 +237,7 @@ async function main(): Promise<void> {
   /** Fails every command that names `key`, with it done or not, `times` times. */
   const failing = (key: string, landed: boolean, times: number) => {
     redis.pipeline = (async (commands: (string | number)[][]) => {
-      if (!times || !commands.some((c) => c[0] === "SET" && String(c[1]).endsWith(key))) return real(commands);
+      if (!times || !commands.some((c) => (c[0] === "SET" || c[0] === "GET") && String(c[1]).endsWith(key))) return real(commands);
       times -= 1;
       if (landed) await real(commands);
       throw new Error("synthetic: timed out");
@@ -250,6 +250,11 @@ async function main(): Promise<void> {
     redis.pipeline = real;
     is(`the claim ${landed ? "lands and its answer is lost" : "does not land"}: the buyer is told once, and the creator once`, [[...at, ...(await sweep())].sort(), await owed(lost.order)], [[lost.buyer, OWNER], ""]);
   }
+  const dark = await confirmed();
+  failing(":gone:buyer", false, 2);
+  is("the claim and its reading back both fail: that side is not written to on a guess", await sweep(), [OWNER]);
+  redis.pipeline = real;
+  is("it is told at the next sweep", [await sweep(), await owed(dark.order)], [[dark.buyer], ""]);
   const unanswered = await confirmed();
   answers = () => new Response("{}", { status: 500 });
   is("(an answer from the sender that is not known)", await sweep(), [unanswered.buyer, OWNER]);

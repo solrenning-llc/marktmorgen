@@ -3140,7 +3140,7 @@ export const COST_LINES: CostLine[] = [
       { file: "app/api/store/crm/route.ts", names: ["body.action === \"value\" ? CRM_VALUE_SAVE_UNITS : 1"] },
       // A file put on a product or taken off is counted as FILE_ATTACH_UNITS studio requests, and choosing another Meta ad
       // account as META_ACCOUNT_UNITS, all taken with the first (issues #5884 and #5894; tests/studio-route-units.test.ts
-      // measures both routes at their worst under those units).
+      // holds the commands of both routes at their worst under those units; their bytes are issue #6060).
       { file: "lib/product-file.ts", names: ["FILE_ATTACH_UNITS"] },
       { file: "app/api/store/file/attach/route.ts", names: ["FILE_ATTACH_UNITS)"] },
       { file: "lib/meta-ads.ts", names: ["META_ACCOUNT_UNITS"] },

@@ -74,7 +74,7 @@ import { isTimeZone, readableTime, zoneName } from "@/lib/call-setup";
 import { chargeNow } from "@/lib/call-deposit";
 import { bookingWords } from "@/lib/buyer-words/booking";
 import { LANGUAGES, parseLanguage } from "@/lib/store-language";
-import { noteForErasure } from "@/lib/erasure-index";
+import { noteForErasure, notesKey } from "@/lib/erasure-index";
 import { deriveKey } from "@/lib/secret-box";
 import { keepUnlessErased, suppressedCommand, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { assistRemindKey } from "@/lib/assistant-reminder-rules";
@@ -168,6 +168,18 @@ export function productLink(store: Store, productId: string): string {
 
 /** The address was deleted from the store after the reminder's first check: no link is kept, and nothing is sent. */
 class StopLinkErased extends Error {}
+
+/**
+ * Whether the store was deleted since the reminder read it: its id key is deleted in the same step its deletion begins
+ * (closeStoreRecord, lib/store.ts). One that moved to another address still has it. Read exactly: anything but a text
+ * or an exact null is unknown and throws, never "still there". A store from before ids has no such key and is not asked.
+ */
+async function storeDeleted(store: Store): Promise<boolean> {
+  if (!store.sid) return false;
+  const ref = repliesFor(await redisPipeline([["GET", `nl:store:id:${store.sid}`]]), 1)?.[0];
+  if (ref !== null && (typeof ref !== "string" || !ref)) throw new UnknownReplyError("whether a reminder's store is still there");
+  return ref === null;
+}
 
 async function stopLink(store: Store, email: string): Promise<{ token: string; page: string; oneClick: string }> {
   const token = randomBytes(20).toString("hex");
@@ -675,10 +687,17 @@ async function deliver(
   // An unknown stop link write sends nothing (stopLink throws), and lets go
   // of both claims as a failed send does: a "sending" mark left behind would
   // skip this checkout, and the once-a-week mark the address, for a week.
-  let stop: Awaited<ReturnType<typeof stopLink>>;
+  let stop: Awaited<ReturnType<typeof stopLink>> | undefined;
   try {
     stop = await stopLink(store, email);
+    // Asked once the link is there, as late as can be: a deletion that began before leaves its records unread by this
+    // pass, so what the pass wrote about the buyer is taken away here; one that begins after finds the link's note.
+    if (await storeDeleted(store)) {
+      await redisPipeline([["DEL", linkKey(stop.token)], ["DEL", sentKey(id)], ["DEL", onceKey(statsId, email, onceFor)], ["DEL", cartsKey(statsId, email)], ["DEL", notesKey(statsId, email)]]);
+      return "skip";
+    }
   } catch (error) {
+    if (stop) await redisPipeline([["DEL", linkKey(stop.token)]]).catch(() => null);
     await redisPipeline([["DEL", sentKey(id)], ["DEL", onceKey(statsId, email, onceFor)]]);
     // Deleted since the first check: nothing is kept and nothing is sent, as when the admission finds it.
     if (error instanceof StopLinkErased) return "skip";

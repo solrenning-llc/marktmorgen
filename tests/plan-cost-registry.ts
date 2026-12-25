@@ -540,10 +540,10 @@ export const CART_NOTE_COMMANDS = 2;
 export const RECOVERY_ADMIT_EXTRA_COMMANDS = 5;
 /**
  * What a checkout reminder's stop link costs beside the SET and the note it always wrote (lib/checkout-recovery.ts
- * stopLink, #4768): keepUnlessErased's EVAL and its read of the store's deleted people, as Upstash bills a script.
- * Priced on every store email with the two above (UNIT_COST.email); counted in tests/recovery-marks-exact.test.ts.
+ * stopLink, #4768): keepUnlessErased's EVAL and its read of the store's deleted people, as Upstash bills a script,
+ * and the look at whether the store was deleted meanwhile (storeDeleted). Priced on every store email with the two above (UNIT_COST.email); counted in tests/recovery-marks-exact.test.ts.
  */
-export const STOP_LINK_FENCE_COMMANDS = 2;
+export const STOP_LINK_FENCE_COMMANDS = 3;
 /**
  * What three API writes send beyond the one unit they take (UNIT_COST.api, 20 commands and TAKE_COMMANDS), at the
  * most, as Upstash bills them (#5010 row 150, sweep 2f36; coordinator cca1): POST /api/v1/hooks (the webhook
@@ -2635,7 +2635,7 @@ export const COST_LINES: CostLine[] = [
       { file: "lib/card-update.ts", names: ['redisPipeline([["DEL", key]])', "CARD_LINK_SECONDS"] },
       { file: "lib/payment-recovery.ts", names: ["const CARD_PAGES = 5", "releaseMark(key, value)"] },
     ],
-    basis: "The plan's store emails, each at the most an email costs and its count, with a cart reminder's two note commands (CART_NOTE_COMMANDS) its stop link's look at the store's deleted people (STOP_LINK_FENCE_COMMANDS) and its admission's five more (RECOVERY_ADMIT_EXTRA_COMMANDS: the script that reads the deletion print again before the note and claims, Codex N1 on #3929) on every one; the daily and per-person limits only spread them. An email a sender refused for certain may already have been taken (a stop after the figure, a 4xx after the request): a caller that asks again counts the refusal first (lib/refused-tries.ts, REFUSED_TRY_COMMANDS commands, the count kept as tests/store-data-registry.ts says) and stops at REFUSED_TRIES, so one email takes the figure at most that many times; a refusal never sends, so the provider share of the email taken is not spent, and one that took nothing (the figure spent) is the job's or the request's own work. One sent in a plain batch by Amazon (community event notices, waitlist launches) takes at most three commands more for its possibly-taken mark (lib/ses.ts: a SET NX, a GET on a retry, a DEL when Amazon did not take it), inside what an email is priced at.",
+    basis: "The plan's store emails, each at the most an email costs and its count, with a cart reminder's two note commands (CART_NOTE_COMMANDS) its stop link's looks at the store's deleted people and at the store itself (STOP_LINK_FENCE_COMMANDS) and its admission's five more (RECOVERY_ADMIT_EXTRA_COMMANDS: the script that reads the deletion print again before the note and claims, Codex N1 on #3929) on every one; the daily and per-person limits only spread them. An email a sender refused for certain may already have been taken (a stop after the figure, a 4xx after the request): a caller that asks again counts the refusal first (lib/refused-tries.ts, REFUSED_TRY_COMMANDS commands, the count kept as tests/store-data-registry.ts says) and stops at REFUSED_TRIES, so one email takes the figure at most that many times; a refusal never sends, so the provider share of the email taken is not spent, and one that took nothing (the figure spent) is the job's or the request's own work. One sent in a plain batch by Amazon (community event notices, waitlist launches) takes at most three commands more for its possibly-taken mark (lib/ses.ts: a SET NX, a GET on a retry, a DEL when Amazon did not take it), inside what an email is priced at.",
   },
   {
     id: "come-back-unwritten-links",

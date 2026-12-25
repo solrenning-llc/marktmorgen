@@ -103,9 +103,12 @@ export async function POST(request: NextRequest) {
       const removed = await removeMember(store, who, { repeat: gone }).catch((error: unknown) => (error instanceof KeysNotSwept ? "repeat" : Promise.reject(error)));
       if (removed === "repeat") {
         // Off the team already: written in the log now, so pressing again is known for a repeat.
+        await forgetDevices(store, who);
         await logTeam(store.sid, { who: email, role, what: `Took ${who} off the team` });
         return repeat();
       }
+      // Pressed again for somebody off the team already: whatever phone of theirs an earlier press left goes too.
+      if (!removed && gone) await forgetDevices(store, who);
       if (!removed) return gone ? Response.json({ ok: true, already: true }) : log === null || log.skipped > 0 ? fail("unsure") : fail("not_found");
       await forgetDevices(store, who);
       await logTeam(store.sid, { who: email, role, what: `Took ${who.toLowerCase()} off the team` });

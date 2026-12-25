@@ -63,6 +63,12 @@ class PhoneAdd(unittest.TestCase):
         for record, answer in ((json.dumps({"statsId": "0" * 32}), 0), ("{}", 0), ("not json", -2), ("7", -2)):
             self.redis.command("SET", self.live, record)
             self.assertEqual((self.add("one", "two", STATS), self.kept()), (answer, "one"), record)
+        # A name cut in the middle of an emoji leaves half of it in the record; an escaped backslash before "u" is no escape.
+        for number, name in enumerate(("Shop " + chr(92) + "ud83c", chr(92) * 2 + "ud83c", chr(92) * 3 + "uDF89 x")):
+            self.redis.command("SET", self.live, '{"name":"' + name + '","statsId":"' + STATS + '"}')
+            self.redis.command("SET", self.list, "one")
+            self.assertEqual((self.add("one", "two", STATS), self.kept()), (1, "two"), name)
+        self.redis.command("SET", self.list, "one")
         self.redis.command("DEL", self.live)
         self.assertEqual((self.add("one", "two", STATS), self.kept()), (0, "one"))
 

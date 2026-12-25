@@ -253,7 +253,9 @@ async function readConfig(statsId: string): Promise<Config | null> {
  * id key still holding this store's ref; for one from before ids, its record still carrying this statsId.
  *
  * KEYS: the fence's live key, ERASING_KEY, the device list. ARGV: the store's erasing field, its statsId ("" for a
- * store with an id), its ref, the text read ("" for none) and the text to write. Answers 1 written; 0 the store is
+ * store with an id), its ref, the text read ("" for none) and the text to write. Half an emoji in a record from before
+ * ids (a name kept to 60 characters can end in one) is read as U+FFFD, as STORE_FOR_HIT does (lib/store.ts): Redis's
+ * cjson refuses it, and no phone could be added to that store. Answers 1 written; 0 the store is
  * gone, moved or erasing (nothing written); -2 the record from before ids does not read (nothing written); {-1, text
  * now} or {-1} when the list no longer holds the text read (nothing written), the text now handed back so the next
  * try needs no read of its own. Billed: the EVAL and its HGET, the live key's GET, the list's GET and SET, 5 a try
@@ -266,7 +268,12 @@ if ARGV[2] == "" then
 else
   local raw = redis.call("GET", KEYS[1])
   if not raw then return 0 end
-  local ok, record = pcall(cjson.decode, raw)
+  local bs = string.char(92)
+  local text = string.gsub(raw, "(" .. bs .. "+)u([dD][89a-fA-F]%x%x)", function(slashes, hex)
+    if #slashes % 2 == 1 then return string.sub(slashes, 1, -2) .. bs .. "ufffd" end
+    return nil
+  end)
+  local ok, record = pcall(cjson.decode, text)
   if not ok or type(record) ~= "table" then return -2 end
   if record["statsId"] ~= ARGV[2] then return 0 end
 end

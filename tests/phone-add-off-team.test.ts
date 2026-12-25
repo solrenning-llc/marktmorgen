@@ -8,6 +8,7 @@ import { createECDH } from "node:crypto";
 import * as nextServer from "next/server";
 import { NextRequest } from "next/server";
 import { POST as phoneRoute } from "@/app/api/store/phone/route";
+import { POST as teamRoute } from "@/app/api/store/team/route";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { PHONE_ADD_TRIES, PHONE_ADD_TRY_COMMANDS, addDevice, forgetPerson } from "@/lib/phone-alerts";
 import { claimHandle, ensureStatsId, ensureStoreId, setSubscription, storeForEmail } from "@/lib/store";
@@ -117,6 +118,36 @@ async function main(): Promise<void> {
   await putMember(store, MATE, "admin");
   const heard = await addDevice(store, MATE, "admin", sub(9), ["sale"], "Nine");
   is("(control) on the team: added, and sales listened for", [heard.ok, (await storeForEmail(OWNER))?.phoneSales], [true, true]);
+
+  part("Taken off by the owner, with the team saved and a later step not done: their phone goes all the same");
+  {
+    const take = async () => {
+      const response = await teamRoute(new NextRequest("https://marktmorgen.com/api/store/team", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: `${SESSION_COOKIE}=${await openSession(OWNER)}` },
+        body: JSON.stringify({ action: "remove", email: MATE }),
+      }));
+      return [response.status, ((await response.json()) as { error?: string; already?: boolean }).error ?? "done", people().includes(MATE)];
+    };
+    const phone = async () => {
+      await putMember(store, MATE, "admin");
+      await addDevice(store, MATE, "admin", sub(10), ["report"], "Ten");
+      return people().includes(MATE);
+    };
+    is("(control) on the list, and off it with a removal that is whole", [await phone(), await take()], [true, [200, "done", false]]);
+    is("(on the list again)", await phone(), true);
+    const listed = String(redis.run(["GET", cfg]));
+    redis.pipeline = (async (batch: Batch) => {
+      if (batch.some((c) => c[0] === "SREM" && String(c[1]).startsWith("nl:team:of:"))) throw new Error("no answer (test)");
+      return real(batch);
+    }) as typeof redis.pipeline;
+    const first = await take();
+    redis.pipeline = real;
+    is("asked to press again, and their phone is off already", first, [503, "repeat", false]);
+    // One left by a press from before, or whose forgetting failed.
+    redis.run(["SET", cfg, listed]);
+    is("pressed again, one still there goes", [people().includes(MATE), await take()], [true, [200, "done", false]]);
+  }
 
   part("The whole request of a person on the team fits what one is priced at");
   const held = (nextServer as unknown as { afterTasks: unknown[] }).afterTasks;

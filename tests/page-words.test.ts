@@ -50,6 +50,8 @@ is("references with no semicolon, and the numbers old Windows programs wrote", [
   pageWords("&copy 2026 a&nbsp b &ampx &AMP Tom&#39s &#x41g &notit; &eacutete &#146;&#x80;&#129;c &#0000000065; &#99999999999;d"),
 ], ["© 2026 a b &x & Tom's Ag ¬it; éte ’€ c A d"]);
 
+is("the signs of a keyboard written by name", pageWords("50&percnt; &lpar;a&rpar;&semi; b&colon; c&comma; d&period; e&quest; f&excl; &num;1 &dollar;2 g&commat;h i&plus;j&equals;k l&lowbar;m n&sol;o &lsqb;p&rsqb; q&Tab;r"), "50% (a); b: c, d. e? f! #1 $2 g@h i+j=k l_m n/o [p] q r");
+
 part("A link says where it really leads");
 is("beside its label", pageWords('Go <a class="b" href="https://evil.example/login?a=1&amp;b=2">stripe.com/login</a> now'), "Go stripe.com/login (https://evil.example/login?a=1&b=2) now");
 is("a name written before the site, or a look-alike letter, does not hide it", [
@@ -82,9 +84,10 @@ is("a search or a place in the page after it", ["https://evil.example&quest;.str
 is("one whose site is written with a name not known here is not shown as another", ["https://evil.example&bogus;.stripe.com/a", "https&bogus;//evil.example/a", "//evil.example&SOL;.stripe.com/a"].map((href) => pageWords(`<a href="${href}">stripe.com</a>`)), Array(3).fill("stripe.com (address could not be read)"));
 is("(control) an address with its own & keeps it", [
   pageWords('<a href="https://a.example/?a=1&copy=2&amp;reg=3&regal=4&lt=5&bogus;">x</a>'),
+  pageWords('<a href="https://a.example/?regal&regale">x</a>'),
   pageWords('<a href="/?a=1&b=2">x</a>'),
   pageWords('<a href="https://a.example/?a=1&copy">x</a>'),
-], ["x (https://a.example/?a=1&copy=2&reg=3&regal=4&lt=5&bogus;)", "x", "x (https://a.example/?a=1%C2%A9)"]);
+], ["x (https://a.example/?a=1&copy=2&reg=3&regal=4&lt=5&bogus;)", "x (https://a.example/?regal&regale)", "x", "x (https://a.example/?a=1%C2%A9)"]);
 is("once when the label is the address", [pageWords('<a href="https://a.example">https://a.example</a>'), pageWords("<a href=mailto:jo@example.com>jo@example.com</a>"), pageWords('<a href="tel:+15551234">+15551234</a>')], ["https://a.example", "jo@example.com", "+15551234"]);
 is("one that would run something, or leads nowhere here, is only its label", [pageWords('<a href="javascript:alert(1)">x</a>'), pageWords('<a href=" JaVaScRiPt:alert(1)">x</a>'), pageWords('<a href="/login">x</a>'), pageWords('<a href="https://">x</a>'), pageWords('<a href="data:text/html,1">x</a>')], ["x", "x", "x", "x", "x"]);
 is("one never closed still says it", pageWords('<a href="https://a.example/1">one<a href="https://a.example/2">two'), "one (https://a.example/1) two (https://a.example/2)");

@@ -152,10 +152,29 @@ type Upload = {
   bytes: number;
   type: string;
   at: number;
+  /** The bucket it was opened in (bucketPrint); not on a record written before this was kept. */
+  bucket?: string;
 };
 
 /** The shape of a session id the provider hands back and openVaultUpload keeps. */
 const UPLOAD_ID = /^[A-Za-z0-9._~+/=-]{1,1024}$/;
+
+/** Which bucket of which account the settings name, short enough to keep with what was opened there. */
+const bucketPrint = (config: Config): string => createHash("sha256").update(`${config.endpoint}/${config.bucket}`).digest("hex").slice(0, 16);
+/**
+ * An upload's session as the store's list of uploads under way names it: its id, then the bucket it is in. Asked of
+ * another bucket, R2 answers "no such session" for one that is still open where it was made, so with the settings
+ * changed for a while a session would be taken for over (GPT-6.1 Terra, #6005, A1).
+ */
+const namedSession = (config: Config, uploadId: string): string => `${uploadId}#${bucketPrint(config)}`;
+/**
+ * The id of a session so named, to ask this bucket of; null when it is in another bucket, or is no name of one. A row
+ * written before the bucket was kept has the id alone, and is asked of the bucket of now, as it was then.
+ */
+function sessionHere(config: Config, named: string): string | null {
+  const [uploadId, bucket, ...more] = named.split("#");
+  return more.length === 0 && UPLOAD_ID.test(uploadId) && (bucket === undefined || bucket === bucketPrint(config)) ? uploadId : null;
+}
 
 const pathHash = (pathname: string) => createHash("sha256").update(pathname).digest("hex").slice(0, 40);
 const uploadKey = (pathname: string) => `nl:vault:up:${pathHash(pathname)}`;
@@ -270,6 +289,7 @@ async function firstControl<T>(pathname: string, kind: ControlKind, failed: T, a
  * Any other reply, or a record that is not the one written for this path,
  * throws UnknownReplyError (CX-123 rule 24): signing, joining, cancelling and
  * giving reserved bytes back all act on it, so none may take it for "none".
+ * So does the record of an upload in another bucket than the settings name now: no answer of this one is about it.
  */
 async function readUpload(pathname: string): Promise<Upload | null> {
   if (!isVaultPath(pathname)) return null;
@@ -284,6 +304,7 @@ async function readUpload(pathname: string): Promise<Upload | null> {
   } catch {
     throw new UnknownReplyError("a vault upload record");
   }
+  const config = vaultConfig();
   // Every field in exactly the shape openVaultUpload writes it. A session id
   // read as "" would be taken for a file sent whole (the object deleted in
   // place of the session canceled), and a reservation read as none would
@@ -296,7 +317,8 @@ async function readUpload(pathname: string): Promise<Upload | null> {
     !(value.uploadId === "" || (typeof value.uploadId === "string" && UPLOAD_ID.test(value.uploadId))) ||
     !(Number.isSafeInteger(value.bytes) && (value.bytes as number) > 0) ||
     typeof value.type !== "string" ||
-    !(Number.isSafeInteger(value.at) && (value.at as number) >= 0)
+    !(Number.isSafeInteger(value.at) && (value.at as number) >= 0) ||
+    !(value.bucket === undefined || (config && value.bucket === bucketPrint(config)))
   )
     throw new UnknownReplyError("a vault upload record");
   return { reservation: value.reservation, pathname, uploadId: value.uploadId, bytes: value.bytes as number, type: value.type, at: value.at as number };
@@ -348,24 +370,25 @@ export async function openVaultUpload(input: {
     uploadId = made.status === 200 ? (tag(made.text, "UploadId") ?? "") : "";
     if (!uploadId || !UPLOAD_ID.test(uploadId)) return { ok: false, reason: "unavailable" };
   }
-  const record: Upload = { reservation: input.reservation, pathname, uploadId, bytes: input.bytes, type: input.type, at: Date.now() };
+  const record: Upload = { reservation: input.reservation, pathname, uploadId, bytes: input.bytes, type: input.type, at: Date.now(), bucket: bucketPrint(config) };
+  const sessionId = uploadId && namedSession(config, uploadId);
   if (input.fence) {
     const kept = await setIfStoreLive(input.fence, uploadKey(pathname), JSON.stringify(record), UPLOAD_SECONDS);
     if (kept !== "kept") {
       // Not handed out: the session is cancelled now. "gone": the store's erasure began, nothing was written.
-      if (uploadId) await retireVaultSession(pathname, uploadId).catch(() => false);
+      if (sessionId) await retireVaultSession(pathname, sessionId).catch(() => false);
       if (kept === "gone") return { ok: false, reason: "unavailable" };
       throw new UnknownReplyError("a vault upload record's write");
     }
-    return { ok: true, sessionId: uploadId, upload: { pathname, pieces, pieceBytes: PIECE_BYTES, ...(input.multipart ? { multipart: true as const } : {}) } };
+    return { ok: true, sessionId, upload: { pathname, pieces, pieceBytes: PIECE_BYTES, ...(input.multipart ? { multipart: true as const } : {}) } };
   }
   const written = repliesFor(await redisPipeline([["SET", uploadKey(pathname), JSON.stringify(record), "EX", UPLOAD_SECONDS]]), 1);
   if (written?.[0] !== "OK") {
     // Not handed out: nothing can be signed for it, so its session is canceled now.
-    if (uploadId) await retireVaultSession(pathname, uploadId).catch(() => false);
+    if (sessionId) await retireVaultSession(pathname, sessionId).catch(() => false);
     throw new UnknownReplyError("a vault upload record's write");
   }
-  return { ok: true, sessionId: uploadId, upload: { pathname, pieces, pieceBytes: PIECE_BYTES, ...(input.multipart ? { multipart: true as const } : {}) } };
+  return { ok: true, sessionId, upload: { pathname, pieces, pieceBytes: PIECE_BYTES, ...(input.multipart ? { multipart: true as const } : {}) } };
 }
 
 /**
@@ -576,11 +599,12 @@ export async function eraseVaultUpload(pathname: string): Promise<{ reservation?
   if (!parts) return {};
   const upload = await readUpload(pathname);
   const row = upload ? null : await storageHeldBy(parts.folder, pathname);
-  // A session R2 can never have given, on the list, is unknown as in the record (readUpload): asked of R2 it would be
-  // "no such session", and the one still open would be taken for over.
-  if (row && !UPLOAD_ID.test(row.uploadId)) throw new UnknownReplyError("the session of an upload under way");
+  // A session R2 can never have given, or one in another bucket than the settings name, is unknown on the list as in the
+  // record (readUpload): asked of this one it would be "no such session", and the one still open would be taken for over.
+  const listed = row ? sessionHere(config, row.uploadId) : undefined;
+  if (listed === null) throw new UnknownReplyError("the session of an upload under way");
   const reservation = upload?.reservation ?? row?.id;
-  const uploadId = upload?.uploadId ?? row?.uploadId;
+  const uploadId = upload?.uploadId ?? listed;
   const answer = uploadId !== undefined && (await askToCancel(config, { pathname, uploadId }));
   const noSession = !answer || saysNoSession(answer);
   const { status } = noSession ? await askToCancel(config, { pathname, uploadId: "" }) : answer;
@@ -791,10 +815,11 @@ export async function vaultReservationId(pathname: string): Promise<string | und
   return (await readUpload(pathname))?.reservation;
 }
 
-/** Cancels a known multipart session even after the short-lived upload record expires. */
-export async function retireVaultSession(pathname: string, uploadId: string): Promise<boolean> {
+/** Cancels a known multipart session (sessionId as openVaultUpload names it) even after the short-lived upload record expires. */
+export async function retireVaultSession(pathname: string, sessionId: string): Promise<boolean> {
   const config = vaultConfig();
-  if (!config || !readVaultPath(pathname) || !UPLOAD_ID.test(uploadId)) return false;
+  const uploadId = config && sessionHere(config, sessionId);
+  if (!config || !uploadId || !readVaultPath(pathname)) return false;
   const answer = await ask(config, "DELETE", objectUrl(config, pathname) + "?uploadId=" + encodeURIComponent(uploadId));
   if ([200, 204].includes(answer.status)) return true;
   if (answer.status !== 404) return false;
@@ -807,14 +832,16 @@ export async function retireVaultSession(pathname: string, uploadId: string): Pr
  * gone, nothing can be signed or joined for it any more, so a session the provider no longer has (aborted by its own
  * lifecycle rule for incomplete uploads, or already completed) holds nothing beyond what the store measures: whether
  * the object is there (measured with the store's files) or confirmed absent (nothing kept). An unreachable provider,
- * a record that cannot be read or a 404 that does not name the session keeps every reserved byte: the row is all that
+ * a session in another bucket than the settings name, a record that cannot be read or a 404 that does not name the
+ * session keeps every reserved byte: the row is all that
  * names a session still open, and a person's erasure takes one that is on no row for over (eraseVaultUpload).
  */
-export async function retireExpiredVaultSession(pathname: string, uploadId: string): Promise<boolean> {
+export async function retireExpiredVaultSession(pathname: string, sessionId: string): Promise<boolean> {
   const config = vaultConfig();
-  if (!config || !readVaultPath(pathname) || !UPLOAD_ID.test(uploadId)) return false;
+  const uploadId = config && sessionHere(config, sessionId);
+  if (!config || !uploadId || !readVaultPath(pathname)) return false;
   try {
-    if ((await readUpload(pathname)) !== null) return retireVaultSession(pathname, uploadId);
+    if ((await readUpload(pathname)) !== null) return retireVaultSession(pathname, sessionId);
   } catch {
     return false;
   }

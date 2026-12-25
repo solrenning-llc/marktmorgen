@@ -366,6 +366,16 @@ async function main(): Promise<void> {
     is(`the cleanup keeps the row of a session that a 404 does not name (${body ? "another bucket" : "no body"})`, [await cleanup(), await theirs()], [false, [strayed.pathname]]);
   }
   missing = NO_SESSION;
+  // Settings that name another bucket that is there: R2 says "no such session" of it, truly, and nothing of the one still
+  // open where it was made (GPT-6.1 Terra, #6005, A1, second round).
+  const [bucket, account] = [process.env.R2_BUCKET, process.env.R2_ACCOUNT_ID];
+  for (const [what, elsewhere] of [["bucket", { R2_BUCKET: "another-bucket" }], ["account", { R2_ACCOUNT_ID: "f".repeat(32) }]] as const) {
+    Object.assign(process.env, elsewhere);
+    asked = 0;
+    is(`with the settings naming another ${what}, the cleanup keeps the row, and that one is not asked`, [await cleanup(), await theirs(), asked], [false, [strayed.pathname], 0]);
+    is("nor does the erasure finish", [(await outcome()) === "done", await theirs(), asked], [false, [strayed.pathname], 0]);
+    Object.assign(process.env, { R2_BUCKET: bucket, R2_ACCOUNT_ID: account });
+  }
   over.delete(strayed.uploadId);
   is("so, with the settings right again, the erasure asks for that session, and it is canceled", [await outcome(), over.has(strayed.uploadId), await theirs()], ["done", true, []]);
   await send([["SET", PENDING, JSON.stringify(others)]]);
@@ -374,11 +384,30 @@ async function main(): Promise<void> {
   const bent = theOpen();
   await send([["DEL", bent.record]]);
   const good = (await send([["GET", PENDING]]))[0] as string;
-  await send([["SET", PENDING, JSON.stringify((await pending()).map((row) => (row.pathname === bent.pathname ? { ...row, uploadId: "bad id" } : row)))]]);
-  asked = 0;
-  is("a row whose session does not read confirms nothing, and the store is not asked", [(await outcome()) === "done", over.has(bent.uploadId), (await theirs()).length, asked], [false, false, 1, 0]);
+  for (const [what, uploadId] of [["does not read", "bad id"], ["says more than its bucket", `${(await pending()).find((row) => row.pathname === bent.pathname)?.uploadId}#more`]]) {
+    await send([["SET", PENDING, JSON.stringify((await pending()).map((row) => (row.pathname === bent.pathname ? { ...row, uploadId } : row)))]]);
+    asked = 0;
+    is(`a row whose session ${what} confirms nothing, and the store is not asked`, [(await outcome()) === "done", over.has(bent.uploadId), (await theirs()).length, asked], [false, false, 1, 0]);
+  }
   await send([["SET", PENDING, good]]);
   is("once it reads, that session is canceled", [await outcome(), over.has(bent.uploadId), await theirs()], ["done", true, []]);
+  // The record says it too, and a session that is in another bucket is not asked of this one with the record there.
+  await open(0);
+  process.env.R2_BUCKET = "another-bucket";
+  asked = 0;
+  is("an upload whose record is of another bucket is not finished, and nothing is asked", [(await outcome()) === "done", (await theirs()).length, asked], [false, 1, 0]);
+  process.env.R2_BUCKET = bucket;
+  is("with the settings right again, it is", [await outcome(), await theirs()], ["done", []]);
+  // What was opened before the bucket was kept: the id alone in the row, and no bucket in the record.
+  for (const kept of ["the record", "the row alone"]) {
+    await open(0);
+    const old = theOpen();
+    const record = JSON.parse(String((await send([["GET", old.record]]))[0])) as { bucket?: string };
+    delete record.bucket;
+    await send([kept === "the record" ? ["SET", old.record, JSON.stringify(record)] : ["DEL", old.record],
+      ["SET", PENDING, JSON.stringify((await pending()).map((row) => (row.pathname === old.pathname ? { ...row, uploadId: old.uploadId } : row)))]]);
+    is(`one opened before, by ${kept}, is canceled as before`, [await outcome(), over.has(old.uploadId), await theirs()], ["done", true, []]);
+  }
   // A file sent whole has no session: canceling it deletes its object, which R2 answers 204 to even when there is none.
   await open(0);
   const [sentWhole] = redis.keys().filter((name) => name.startsWith("nl:vault:up:") && String(redis.run(["GET", name])).includes("/sub_"));

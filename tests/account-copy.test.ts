@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/account/copy/route";
 import { ACCOUNT_COPIES_PER_DAY, accountCopy } from "@/lib/account-copy";
-import { SESSION_COOKIE, noteSignIn, openSession, sessionKeyOf } from "@/lib/auth";
+import { FRESH_LOGIN_SECONDS, SESSION_COOKIE, noteSignIn, openSession, sessionKeyOf } from "@/lib/auth";
 import { RESPONSES_KEY } from "@/lib/creator-research-store";
 import { hostId } from "@/lib/host-claims";
 import { PERSON_DATA } from "@/lib/person-data";
@@ -39,12 +39,12 @@ async function main(): Promise<void> {
 
   part("an account that keeps nothing yet has a copy that says so");
   redis.clear();
-  const empty = await accountCopy(WHO);
+  const empty = await accountCopy(WHO, true);
   is("nothing is made up", [empty.email, empty.storesYouOwn, empty.storesYouHelpRun, empty.login.passkeys, empty.login.recoveryAddress, empty.yourCalendarForCalls ?? empty.yourGoogleCalendarConnection, empty.partnershipsOfferedToYou, empty.answersToOurCreatorResearch], [WHO, [], [], [], null, null, [], []]);
 
   part("everything the account keeps is in the file");
   redis.clear();
-  const session = await openSession(WHO);
+  const session = await openSession(WHO, "app");
   const gone = await openSession(WHO);
   await noteSignIn(WHO, undefined, "link", "Chrome");
   await claimHandle(WHO, "makerhome", "Maker Home", "");
@@ -80,17 +80,33 @@ async function main(): Promise<void> {
   is("and the file says what it leaves out, and where that is", file.notInThisFile.length >= 4, true);
   // Run out by itself: Redis drops the session, and its name stays in the account's set.
   await pipe([["DEL", await sessionKeyOf(gone)]]);
-  is("a session that ran out is not counted as open", (await accountCopy(WHO)).login.devicesLoggedInNow, 1);
+  is("a session that ran out is not counted as open", (await accountCopy(WHO, true)).login.devicesLoggedInNow, 1);
+
+  // Whoever reads only the inbox, or has an old session, must not learn which second inbox lets the person in.
+  const linkOnly = await openSession(WHO);
+  const read = async (id: string) => {
+    const copy = JSON.parse((await ask(id)).body) as Awaited<ReturnType<typeof accountCopy>>;
+    return [copy.login.recoveryAddress, copy.notInThisFile.some((line) => line.startsWith("Your whole recovery address"))];
+  };
+  is("the way back in is hidden from an emailed link alone, and the file says so", await read(linkOnly), ["w•••@e•••.test", true]);
+  is("and whole for a login with the second step", await read(session), ["way-back@example.test", false]);
+  redis.advance((FRESH_LOGIN_SECONDS + 60) * 1000);
+  is("but not for an old one", await read(session), ["w•••@e•••.test", true]);
+  redis.advance(-(FRESH_LOGIN_SECONDS + 60) * 1000);
+  const goes = Date.UTC(2027, 0, 5);
+  await pipe([["SET", `nl:pk:drop:${sha(`nimbus-passkey-drop:${WHO}`)}`, JSON.stringify({ ids: ["cred-1"], atOf: { "cred-1": goes }, told: 1, untold: [] })]]);
+  is("a passkey set to be removed says when", (await accountCopy(WHO, true)).login.passkeys.map((key) => key.goesOn), [new Date(goes).toISOString()]);
+  await pipe([["DEL", `nl:pk:drop:${sha(`nimbus-passkey-drop:${WHO}`)}`]]);
 
   const googleKey = `nl:meet:conn:hosts:google:h:${hostId(WHO)}`;
   const [connected] = (await pipe([["GET", googleKey]])) as string[];
   await pipe([["SET", googleKey, JSON.stringify({ ...JSON.parse(connected), broken: "Google refused the renewal" })]]);
-  is("a Google connection that stopped says why", (await accountCopy(WHO)).yourGoogleCalendarConnection?.stoppedWorking, "Google refused the renewal");
+  is("a Google connection that stopped says why", (await accountCopy(WHO, true)).yourGoogleCalendarConnection?.stoppedWorking, "Google refused the renewal");
   await pipe([["SET", googleKey, "{cut"]]);
-  is("one kept damaged gives no file, never one that says none", await accountCopy(WHO).then(() => "a file", () => "no file"), "no file");
+  is("one kept damaged gives no file, never one that says none", await accountCopy(WHO, true).then(() => "a file", () => "no file"), "no file");
   await pipe([["SET", googleKey, connected]]);
   redis.pipeline = async (commands: (string | number)[][]) => (commands.length === 1 && commands[0][1] === googleKey ? [] : pipe(commands));
-  is("nor does one that got no answer", await accountCopy(WHO).then(() => "a file", () => "no file"), "no file");
+  is("nor does one that got no answer", await accountCopy(WHO, true).then(() => "a file", () => "no file"), "no file");
   redis.pipeline = pipe;
 
   part("only the person logged in, with their second step, gets it");
@@ -100,6 +116,8 @@ async function main(): Promise<void> {
   is("somebody else gets their own", (JSON.parse((await ask(await openSession("boss@example.test"))).body) as { email: string }).email, "boss@example.test");
 
   part("a part that cannot be read gives no file, never one that says none");
+  const forgetAsks = async () => pipe([["DEL", ...(await pipe([["SCAN", "0", "MATCH", "nl:rl:*", "COUNT", 10_000]]) as [[string, string[]]])[0][1]]]);
+  await forgetAsks();
   console.error = () => {};
   for (const [what, prefix] of [["passkeys", "nl:pk:"], ["recovery address", "nl:auth:rec:"], ["own stores", "nl:account:stores:"], ["calendar", "nl:hostcal:cfg:"], ["Google connection", "nl:meet:conn:hosts:"], ["offers", "nl:pinv:"], ["open sessions", "nl:auth:sessions:"], ["remembered browsers", "nl:auth:devices:"], ["research answers", "nl:creators:"]] as const) {
     redis.pipeline = async (commands: (string | number)[][]) => {
@@ -110,7 +128,6 @@ async function main(): Promise<void> {
     redis.pipeline = pipe;
     is(`unread: ${what}`, [refused.status, refused.to], [303, "/account/data?status=unread"]);
   }
-  const forgetAsks = async () => pipe([["DEL", ...(await pipe([["SCAN", "0", "MATCH", "nl:rl:*", "COUNT", 10_000]]) as [[string, string[]]])[0][1]]]);
   await forgetAsks();
   redis.pipeline = async (commands: (string | number)[][]) => (await pipe(commands)).map((reply, i) => (commands[i][0] === "EXISTS" && String(commands[i][1]).startsWith("nl:auth:session:") ? 2 : reply));
   const uncounted = await ask(session);

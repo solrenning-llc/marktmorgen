@@ -1,8 +1,9 @@
 import type { NextRequest } from "next/server";
 import { ACCOUNT_COPIES_PER_DAY, accountCopy } from "@/lib/account-copy";
-import { SESSION_COOKIE, sessionEmail } from "@/lib/auth";
+import { SESSION_COOKIE, isFreshSession, sessionEmail } from "@/lib/auth";
 import { essentialLimitState, fromAnotherSite } from "@/lib/request-guard";
 import { originFrom } from "@/lib/request-origin";
+import { hasSecondStep, liveSecondStep } from "@/lib/second-step-gate";
 import { lockedUntil } from "@/lib/two-step";
 import { lockRead } from "@/lib/two-step-unknown";
 
@@ -12,6 +13,8 @@ import { lockRead } from "@/lib/two-step-unknown";
  * Whose copy is always the session's, never anything the request names. A session let in without its second step may not
  * take data out (lib/two-step.ts LOCKED_NEEDS, "export"), so it waits here too. Whatever cannot be read is said on the
  * page, and no file is given: a copy with a part missing is never handed over as the whole.
+ *
+ * An old session, or an emailed link on an account with a second step, gets the recovery address hidden, and is told so.
  */
 export async function POST(request: NextRequest) {
   if (fromAnotherSite(request)) return new Response("forbidden", { status: 403 });
@@ -25,7 +28,8 @@ export async function POST(request: NextRequest) {
     if (until > 0) return away("/account/data?status=locked");
     const room = await essentialLimitState("account-copy", email, ACCOUNT_COPIES_PER_DAY, 86_400);
     if (room !== "within") return away(`/account/data?status=${room === "exceeded" ? "limited" : "unread"}`);
-    return new Response(`${JSON.stringify(await accountCopy(email), null, 2)}\n`, {
+    const proven = (await isFreshSession(id)) && (!(await hasSecondStep(email)) || (await liveSecondStep(email, id)) !== null);
+    return new Response(`${JSON.stringify(await accountCopy(email, proven), null, 2)}\n`, {
       headers: {
         "Content-Type": "application/json; charset=utf-8",
         "Content-Disposition": 'attachment; filename="marktmorgen-account.json"',

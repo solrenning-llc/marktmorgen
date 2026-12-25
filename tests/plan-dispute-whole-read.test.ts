@@ -96,6 +96,34 @@ async function main(): Promise<void> {
   const later = (await storeForEmail(owner))!;
   is("read whole on the next run: lost, it pauses to the plan's own end", [planDisputed(later, NOW + 39 * DAY), planDisputed(later, NOW + 41 * DAY)], [true, false]);
 
+  part("Decided for us while its lines still give no answer");
+  const paused = async () => planDisputed((await storeForEmail(owner))!, NOW + 1);
+  const next = async (what: string, list = true) => {
+    decision = what;
+    asked.length = 0;
+    listed = list ? [lost(page([NOW + DAY], true))] : [];
+    const quiet = console.error;
+    console.error = () => {};
+    const counts = await syncPlanDisputes(Date.now() + 60_000, NOW);
+    console.error = quiet;
+    return [counts.recorded, counts.failed, await paused(), asked.filter((path) => path.endsWith("limit=100")).length];
+  };
+  decision = "needs_response";
+  await read(page([NOW + DAY], true), "down");
+  is("control: paused", await paused(), true);
+  is("still open: asked again, and still paused", await next("needs_response"), [0, 1, true, 1]);
+  is("won: the store goes on at once, and no line is asked for", await next("won"), [1, 0, false, 0]);
+  decision = "needs_response";
+  await read(page([NOW + DAY], true), "down");
+  status.set("du_Whole1", "won");
+  is("won once the list no longer reaches it: asked by its id, and the store goes on", await next("won", false), [1, 0, false, 0]);
+  decision = "won";
+  is("one first seen already won holds nothing back, whatever its lines", await read(page([NOW + DAY], true), "down"), { days: 0, asked: [], recorded: 1, failed: 0 });
+  decision = "needs_response";
+  await read(page([NOW + DAY], true), "down");
+  lines = page([NOW + 40 * DAY]);
+  is("lost, with its lines answering: paused to the plan's own end", [await next("lost"), planDisputed((await storeForEmail(owner))!, NOW + 41 * DAY)], [[1, 0, true, 1], false]);
+
   part("More old disputes still open than one run may ask");
   const run = async (count: number, days: number) => {
     redis.clear();

@@ -85,9 +85,10 @@ async function writeStatus(sid: string, id: string, status: PlanDisputeStatus, a
  * The end of what a disputed invoice covered (coveredUntil). An invoice inside a dispute may carry only its first lines
  * ("has_more"), and the plan's own may be among the rest (#4684): then its lines are asked for, once, a hundred at
  * most. 0, a year, when that is not all of them either. An answer that fails throws: the dispute is read again whole
- * on the next run, as with its subscription.
+ * on the next run, as with its subscription. One decided for us holds nothing back, so its period is never asked for.
  */
-async function endOfPeriod(invoice: Record<string, unknown>): Promise<number> {
+async function endOfPeriod(invoice: Record<string, unknown> | null, status: PlanDisputeStatus): Promise<number> {
+  if (!invoice || status === "won") return 0;
   if (objectOf(invoice.lines)?.has_more === false) return coveredUntil(invoice);
   const id = idOf(invoice);
   if (!INVOICE_ID.test(id)) return 0;
@@ -105,7 +106,7 @@ async function applyDispute(dispute: Record<string, unknown>, known: string | un
   const invoice = objectOf(objectOf(dispute.charge)?.invoice);
   const status = disputeStatusOf(dispute.status);
   if (known?.startsWith("open:")) {
-    return (await writeStatus(known.slice(5), id, status, created, coveredUntil(invoice), nowSeconds)) ? "recorded" : "unchanged";
+    return (await writeStatus(known.slice(5), id, status, created, await endOfPeriod(invoice, status), nowSeconds)) ? "recorded" : "unchanged";
   }
   const subscriptionId = idOf(invoice?.subscription);
   if (!invoice || !SUBSCRIPTION_ID.test(subscriptionId)) {
@@ -125,11 +126,12 @@ async function applyDispute(dispute: Record<string, unknown>, known: string | un
   }
   let end: number;
   try {
-    end = await endOfPeriod(invoice);
+    end = await endOfPeriod(invoice, status);
   } catch (error) {
-    // An open one pauses whatever its end is: written now, with a year, and not remembered, so the next run reads it
-    // whole and gives it its own end (withPlanDispute).
-    if (status === "open" && !(await recordPlanDispute(storeRef(store), { id, status, at: created, coversUntil: 0 }, nowSeconds))) throw new Error("the dispute could not be written down");
+    // An open one pauses whatever its end is: written now, with a year, and remembered as this store's, so the next run
+    // asks for its lines again and gives it its own end (withPlanDispute), and a decision is still seen once the list no
+    // longer reaches it.
+    if (status === "open") await writeStatus(store.sid, id, status, created, 0, nowSeconds);
     throw error;
   }
   return (await writeStatus(store.sid, id, status, created, end, nowSeconds)) ? "recorded" : "unchanged";

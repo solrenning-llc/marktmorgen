@@ -160,6 +160,7 @@ const promo = (over: Json = {}, coupon: Json = {}): Json => ({
   object: "promotion_code",
   code: "SPRING",
   active: true,
+  customer: null,
   expires_at: null,
   max_redemptions: null,
   times_redeemed: 0,

@@ -44,7 +44,7 @@ export type FallbackSub = Omit<YearlySub, "items"> & {
   items?: {
     data?: {
       quantity?: unknown;
-      /** A discount on the item itself, which `discounted` (the subscription's own) does not see. */
+      /** A discount on the item itself (read by `discounted`, as the subscription's own is). */
       discounts?: unknown;
       price?: { unit_amount?: unknown; currency?: unknown; recurring?: { interval?: unknown; interval_count?: unknown } | null } | null;
     }[];

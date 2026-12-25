@@ -96,7 +96,7 @@ export function readDepositCodeRow(row: Record<string, unknown>): DepositCode | 
     !("applies_to" in coupon) ||
     (coupon.applies_to !== null && coupon.applies_to !== undefined) ||
     coupon.valid !== true ||
-    !allSent(row, ["expires_at", "max_redemptions"]) ||
+    !allSent(row, ["customer", "expires_at", "max_redemptions"]) ||
     !allSent(restrictions, ["minimum_amount"]) ||
     !allSent(coupon, ["redeem_by", "max_redemptions", "percent_off", "amount_off"]) ||
     // A coupon takes a percent or an amount off, never both.

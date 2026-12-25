@@ -40,6 +40,7 @@ const row = (over: Record<string, unknown> = {}, coupon: Record<string, unknown>
   id: "promo_1",
   code: "SPRING",
   active: true,
+  customer: null,
   expires_at: null,
   max_redemptions: null,
   restrictions: { first_time_transaction: false, minimum_amount: null, minimum_amount_currency: null },

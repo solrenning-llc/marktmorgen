@@ -1,0 +1,84 @@
+/**
+ * A store whose pass of the checkout sweep fails is counted (#6043): `sweepCheckouts` went on to the next store, which
+ * is right, and answered as if every store had been read. Real sweep and real store functions; Stripe is a stand-in.
+ */
+import { sweepCheckouts } from "@/lib/checkout-sweep";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, setMailSettings, setProductLink, setStripeAccount, setSubscription } from "@/lib/store";
+import { store as redis } from "@/tests/redis-stub";
+import { paidPeriod } from "@/tests/billing-period-fixture";
+import { installSesMailFixture } from "@/tests/ses-mail-fixture";
+import { done, is, part } from "@/tests/check";
+
+const REFUSED = "acct_1TestSwpFail1";
+const READ = "acct_1TestSwpFail2";
+let answer: "down" | "revoked" | "no list" | "well" = "down";
+let sessions: unknown[] = [];
+const asked = new Set<string>();
+
+const mail = installSesMailFixture({
+  fallback: (input, init) => {
+    const account = new Headers(init?.headers).get("stripe-account") ?? "";
+    if (new URL(String(input)).pathname === "/v1/checkout/sessions") {
+      asked.add(account);
+      if (account === REFUSED && answer === "down") return new Response(JSON.stringify({ error: { type: "api_error", message: "down" } }), { status: 500 });
+      if (account === REFUSED && answer === "revoked") return new Response(JSON.stringify({ error: { type: "invalid_request_error", code: "account_invalid", message: "no access" } }), { status: 403 });
+      if (account === REFUSED && answer === "no list") return new Response(JSON.stringify({ object: "list" }));
+      return new Response(JSON.stringify({ object: "list", data: account === READ ? sessions : [], has_more: false }));
+    }
+    return new Response(JSON.stringify({ object: "list", data: [], has_more: false }));
+  },
+});
+
+async function shop(email: string, handle: string, account: string, ids: string): Promise<string> {
+  await claimHandle(email, handle, "Harbor Kitchen", "");
+  await ensureStatsId(email);
+  await ensureListId(email);
+  await setStripeAccount(email, account, true);
+  await setSubscription(email, { customerId: `cus_${ids}`, subscriptionId: `sub_${ids}`, active: true, tier: "pro", period: paidPeriod() });
+  await setMailSettings(email, { fromName: "Harbor Kitchen", address: "1 Main St, Portland, OR 97201" });
+  const added = await addProduct(email, "Weeknight Course", "Thirty dinners.", "49", null);
+  if (!added.ok) throw new Error("no product");
+  await setProductLink(email, added.product.id, "https://example.com/course");
+  return added.product.id;
+}
+
+async function main() {
+  redis.clear();
+  mail.configure();
+  await mail.setReady(true, { max24: 50_000, rate: 100 });
+  process.env.STRIPE_SECRET_KEY = "sk_test_proof_only";
+  await shop("first@example.com", "sweepfirst", REFUSED, "SwpFail0001");
+  const product = await shop("second@example.com", "sweepsecond", READ, "SwpFail0002");
+  const errors = console.error;
+  const run = async () => {
+    console.error = () => {};
+    asked.clear();
+    try {
+      const counts = await sweepCheckouts(Date.now() + 20_000);
+      return { asked: [...asked].sort(), stores: counts.stores, failed: counts.failed, confirmed: counts.confirmed };
+    } finally {
+      console.error = errors;
+    }
+  };
+
+  part("Stripe does not answer for one store of two");
+  sessions = [{
+    id: "cs_test_sweepfailB0000001", object: "checkout.session", status: "complete", payment_status: "paid", mode: "payment",
+    created: Math.floor(Date.now() / 1000) - 60, amount_total: 4900, currency: "usd",
+    customer_details: { email: "bob@example.com" }, metadata: { store: "sweepsecond", product },
+  }];
+  is("the store is counted once, and the other one's buyer is still confirmed", await run(), { asked: [REFUSED, READ], stores: 2, failed: 1, confirmed: 1 });
+  is("counted again on the next run, while it lasts", await run(), { asked: [REFUSED, READ], stores: 2, failed: 1, confirmed: 0 });
+
+  part("The other ways in which a store's pass fails");
+  answer = "revoked";
+  is("an account that gives no access", (await run()).failed, 1);
+  answer = "no list";
+  is("a page that is not a list", (await run()).failed, 1);
+
+  part("Both stores read");
+  answer = "well";
+  is("nothing is counted as failed", await run(), { asked: [REFUSED, READ], stores: 2, failed: 0, confirmed: 0 });
+}
+
+main().then(() => done(), (error) => { console.error(error); process.exit(1); });

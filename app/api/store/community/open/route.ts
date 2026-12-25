@@ -2,7 +2,8 @@ import type { NextRequest } from "next/server";
 import { originFrom } from "@/lib/request-origin";
 import { storeForHandle } from "@/lib/store";
 import { PassErased, mintPass, passCookie, storeKey } from "@/lib/learn";
-import { openCommunityLink } from "@/lib/community-access";
+import { LINK_SECONDS, openCommunityLink } from "@/lib/community-access";
+import { linkAskedAt } from "@/lib/erasure-fence";
 import { restingAway, takeBuyerReadExact } from "@/lib/buyer-actions";
 import { communityWords } from "@/lib/buyer-words/community";
 import { limitUnknownResponse, unknownLimit } from "@/lib/request-guard";
@@ -29,8 +30,6 @@ export async function GET(request: NextRequest) {
 }
 
 async function open(request: NextRequest, seen: { language?: unknown }): Promise<Response> {
-  // When this request began: an address deleted from the store since is not let in (lib/learn.ts, mintPass).
-  const startedAt = Date.now();
   const origin = originFrom(request);
   const token = request.nextUrl.searchParams.get("token") ?? "";
   const grant = await openCommunityLink(token);
@@ -47,7 +46,8 @@ async function open(request: NextRequest, seen: { language?: unknown }): Promise
   // A count that could not be read is never "resting" or "too many" (rule 24): it could not be checked just now.
   if (taken === "unknown") return limitUnknownResponse();
   if (!taken) return restingAway(origin, store);
-  const pass = await mintPass(store, grant.e, "all", startedAt).catch((error) => {
+  // An address deleted from the store since the link was asked for is not let in (lib/learn.ts, mintPass).
+  const pass = await mintPass(store, grant.e, "all", linkAskedAt(grant.t, LINK_SECONDS)).catch((error) => {
     if (error instanceof PassErased) return null;
     throw error;
   });

@@ -960,7 +960,7 @@ export async function welcome(id: string, config: CommunityConfig, member: strin
 
 // ------------------------------------------------------------ emailed links
 
-type LinkGrant = { e: string; k: string; h: string };
+type LinkGrant = { e: string; k: string; h: string; t?: number };
 
 function displayName(name: string): string {
   return name.replace(/["\\<>\r\n]/g, "").trim().slice(0, 60) || "A store";
@@ -1041,7 +1041,7 @@ export async function requestCommunityLink(input: {
   if (ticket === false) return "sent";
 
   const token = randomBytes(32).toString("hex");
-  const grant: LinkGrant = { e: normaliseEmail(raw), k: storeKey(store), h: store.handle };
+  const grant: LinkGrant = { e: normaliseEmail(raw), k: storeKey(store), h: store.handle, t: startedAt };
   // Deleted from the store since it was asked for: no link, no email, and said as to an address that holds nothing.
   if (!(await keepLink(store, raw, startedAt, linkKey(token), grant, LINK_SECONDS))) return "sent";
   const link = `${origin}/api/store/community/open?token=${token}`;

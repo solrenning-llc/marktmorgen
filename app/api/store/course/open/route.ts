@@ -1,8 +1,9 @@
 import type { NextRequest } from "next/server";
 import { originFrom } from "@/lib/request-origin";
 import { storeForHandle } from "@/lib/store";
-import { PassErased, mintPass, openCourseLink, passCookie, storeKey } from "@/lib/learn";
+import { LINK_SECONDS, PassErased, mintPass, openCourseLink, passCookie, storeKey } from "@/lib/learn";
 import { readListing } from "@/lib/catalog";
+import { linkAskedAt } from "@/lib/erasure-fence";
 import { restingAway, takeBuyerReadExact } from "@/lib/buyer-actions";
 import { limitUnknownResponse, unknownLimit } from "@/lib/request-guard";
 
@@ -11,8 +12,6 @@ import { limitUnknownResponse, unknownLimit } from "@/lib/request-guard";
  * browser is let into every course the address bought from this store.
  */
 export async function GET(request: NextRequest) {
-  // When this request began: an address deleted from the store since is not let in (lib/learn.ts, mintPass).
-  const startedAt = Date.now();
   const origin = originFrom(request);
   const token = request.nextUrl.searchParams.get("token") ?? "";
   const grant = await openCourseLink(token);
@@ -29,9 +28,10 @@ export async function GET(request: NextRequest) {
   if (taken === "unknown") return limitUnknownResponse();
   if (!taken) return restingAway(origin, store);
   const product = await readListing(store, grant.p);
+  // An address deleted from the store since the link was asked for is not let in (lib/learn.ts, mintPass).
   let pass: string;
   try {
-    pass = await mintPass(store, grant.e, "all", startedAt);
+    pass = await mintPass(store, grant.e, "all", linkAskedAt(grant.t, LINK_SECONDS));
   } catch (error) {
     if (error instanceof PassErased) return gone();
     console.error("letting a browser in from a course link failed", error);

@@ -2,8 +2,9 @@ import type { NextRequest } from "next/server";
 import { originFrom } from "@/lib/request-origin";
 import { type ExactStore, storeForHandleExactly } from "@/lib/store-exact";
 import { PassErased, mintPass, passCookie, storeKey } from "@/lib/learn";
-import { readLetterGrant, spendLetterOpen } from "@/lib/letter-access";
+import { LETTER_LINK_SECONDS, readLetterGrant, spendLetterOpen } from "@/lib/letter-access";
 import { letterWords } from "@/lib/buyer-words/letters";
+import { linkAskedAt } from "@/lib/erasure-fence";
 import { restingAway, takeBuyerReadExact } from "@/lib/buyer-actions";
 import { limitUnknownResponse, unknownLimit } from "@/lib/request-guard";
 
@@ -23,8 +24,6 @@ function browserLanguage(request: NextRequest): string {
  * a link writes nothing.
  */
 export async function GET(request: NextRequest) {
-  // When this request began: an address deleted from the store since is not let in (lib/learn.ts, mintPass).
-  const startedAt = Date.now();
   const origin = originFrom(request);
   const token = request.nextUrl.searchParams.get("token") ?? "";
   const busy = (language: unknown) =>
@@ -72,9 +71,10 @@ export async function GET(request: NextRequest) {
     return busy(store.language);
   }
   if (!spent) return gone(store.language);
+  // An address deleted from the store since the link was asked for is not let in (lib/learn.ts, mintPass).
   let pass: string;
   try {
-    pass = await mintPass(store, grant.e, "all", startedAt);
+    pass = await mintPass(store, grant.e, "all", linkAskedAt(grant.t, LETTER_LINK_SECONDS));
   } catch (error) {
     if (error instanceof PassErased) return gone(store.language);
     console.error("letting a browser in from an emailed link failed", error);

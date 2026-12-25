@@ -16,7 +16,7 @@ import { POST as startCourse } from "@/app/api/store/course/start/route";
 import { GET as openLetter } from "@/app/api/store/letters/open/route";
 import { BUYER_COOKIE, buyerFingerprint, emailKey, forgetLearnerPerson, paidCourses, storeKey } from "@/lib/learn";
 import { erasePerson } from "@/lib/person-erasure";
-import { type Store, addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setProductCourse, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
+import { type Store, addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setProductCourse, setStripeAccount, setSubscription, ownerKey, storeForEmail, storeRef } from "@/lib/store";
 import { DELETION_RUN_SECONDS, KEEP_UNLESS_JUST_ERASED, keepUnlessJustErased, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { store as redis } from "./redis-stub";
@@ -97,16 +97,16 @@ const keptOf = (w: World, email: string) => {
   return [redis.keys().filter((key) => key.startsWith("nl:learn:pass:") && String(redis.run(["GET", key])).includes(email)).length, redis.run(["EXISTS", `nl:learn:passes:${at}`]), redis.keys().filter((key) => key.startsWith("nl:learn:paid:") && key.includes(emailKey(email))).length];
 };
 
-type Way = { name: string; press: (w: World, email: string) => Promise<Response>; refused: string; unread: string };
+type Way = { name: string; press: (w: World, email: string, asked?: object) => Promise<Response>; refused: string; unread: string };
 const link = async (key: string, grant: object, open: (request: NextRequest) => Promise<Response>, path: string) => {
   redis.run(["SET", key, JSON.stringify(grant), "EX", 3_600]);
   return open(new NextRequest(`${ORIGIN}${path}?token=${TOKEN}`));
 };
 const grantOf = (w: World, email: string) => ({ e: email, k: storeKey(w.store), h: w.store.handle });
 const WAYS: Way[] = [
-  { name: "a course's link", refused: "410", unread: "503", press: (w, email) => link(`nl:learn:link:${sha(TOKEN)}`, { ...grantOf(w, email), p: w.product }, openCourse, "/api/store/course/open") },
-  { name: "the community's link", refused: "410", unread: "503", press: (w, email) => link(`nl:cm:link:${sha(`nimbus-community:${TOKEN}`).slice(0, 40)}`, grantOf(w, email), openCommunity, "/api/store/community/open") },
-  { name: "an email's link", refused: "410", unread: "503", press: (w, email) => link(`nl:letters:link:${sha(`nimbus-letter:${TOKEN}`).slice(0, 40)}`, { ...grantOf(w, email), l: "c".repeat(20) }, openLetter, "/api/store/letters/open") },
+  { name: "a course's link", refused: "410", unread: "503", press: (w, email, asked = { t: Date.now() }) => link(`nl:learn:link:${sha(TOKEN)}`, { ...grantOf(w, email), p: w.product, ...asked }, openCourse, "/api/store/course/open") },
+  { name: "the community's link", refused: "410", unread: "503", press: (w, email, asked = { t: Date.now() }) => link(`nl:cm:link:${sha(`nimbus-community:${TOKEN}`).slice(0, 40)}`, { ...grantOf(w, email), ...asked }, openCommunity, "/api/store/community/open") },
+  { name: "an email's link", refused: "410", unread: "503", press: (w, email, asked = { t: Date.now() }) => link(`nl:letters:link:${sha(`nimbus-letter:${TOKEN}`).slice(0, 40)}`, { ...grantOf(w, email), l: "c".repeat(20), ...asked }, openLetter, "/api/store/letters/open") },
   {
     name: "the browser that paid", refused: "303 ?link=ask", unread: "303 ?link=error",
     press: async (w, email) => {
@@ -137,6 +137,32 @@ async function main(): Promise<void> {
     for (const reply of [null, 0, 2, "1", -2]) is(`Redis answering ${JSON.stringify(reply)}: not let in, and told to try again`, said(await answering(reply, () => way.press(w, HAL))), [way.unread, false]);
     redis.run(["HSET", suppressedKey(w.store.listId!), suppressionPrint(w.store.listId!, DANA), Math.floor(Date.now() / 1000) - DELETION_RUN_SECONDS - 60]);
     is("control: deleted long ago and back since, they are let in", said(await way.press(w, DANA)), ["303", true]);
+  }
+
+  part("A link asked for before its person was deleted, and opened after");
+  for (const way of WAYS.slice(0, 3)) {
+    const w = await world();
+    const minutes = (ago: number) => Date.now() - ago * 60_000;
+    const deleted = (ago: number) => redis.run(["HSET", suppressedKey(w.store.listId!), suppressionPrint(w.store.listId!, DANA), Math.floor(minutes(ago) / 1000)]);
+    deleted(40);
+    is(`${way.name}: asked 50 minutes ago, deleted 40 ago`, [said(await way.press(w, DANA, { t: minutes(50) })), keptOf(w, DANA)], [[way.refused, false], [0, 0, 0]]);
+    for (const t of [undefined, null, 0, -1, "1", 1.5, Date.now() + 9e9]) is(`${way.name}: ${String(t)} for when it was asked`, said(await way.press(w, DANA, { t })), [way.refused, false]);
+    is(`control: ${way.name}: asked again since`, said(await way.press(w, DANA, { t: minutes(10) })), ["303", true]);
+    deleted(90);
+    is(`control: ${way.name}: no time said, and deleted before any link that still opens`, said(await way.press(w, DANA, {})), ["303", true]);
+  }
+
+  part("A store with no list of deleted people whose one try of the day is used: a buyer is still let in");
+  for (const way of WAYS) {
+    const w = await world();
+    const key = await ownerKey(storeRef(w.store));
+    const without = JSON.parse(String(redis.run(["GET", key]))) as Record<string, unknown>;
+    delete without.listId;
+    const off = () => { redis.run(["SET", key, JSON.stringify(without)]); redis.run(["SET", `nl:list:try:${w.store.statsId}:${new Date().toISOString().slice(0, 10)}`, "1"]); };
+    off();
+    is(way.name, [said(await way.press(w, HAL)), keptOf(w, HAL).slice(0, 2)], [["303", true], [1, 1]]);
+    off();
+    is(`${way.name}: somebody deleted meanwhile is not`, said(await between(async () => { await erasePerson((await storeForEmail("passschool@example.com"))!, DANA, { kind: "person" }); }, () => way.press(w, DANA))), [way.refused, false]);
   }
 
   part("A course lookup that was waiting on Stripe when its person was deleted");

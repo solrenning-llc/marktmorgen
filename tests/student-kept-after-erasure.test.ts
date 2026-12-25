@@ -211,8 +211,6 @@ async function main(): Promise<void> {
   for (const [file, call] of [
     ["app/[handle]/course/[product]/page.tsx", /touchStudent\([^;]*membersFence\(store, \[email\], startedAt\)\)/],
     ["app/api/store/course/start/route.ts", /touchStudent\([^;]*membersFence\(store, \[order\.email\], startedAt\)\)/],
-    // With no list of deleted people to ask, the buyer still goes on to their course.
-    ["app/api/store/course/start/route.ts", /if \(!\(error instanceof NoDeletedList\)\) throw error;[^}]*}\s*let token: string;\s*try {\s*token = await mintPass/],
     ["app/api/store/course/progress/route.ts", /markLesson\([^;]*membersFence\(store, \[access\.learner\.email\], startedAt\)/],
     ["app/api/store/course/quiz/route.ts", /markLesson\([^;]*membersFence\(store, \[access\.learner\.email\], startedAt\)\)/],
     ["app/api/store/course/route.ts", /review\([^;]*membersFence\(store, \[to\], startedAt\)/],

@@ -146,7 +146,7 @@ function senderAddress(): string {
 }
 
 export type LetterLinkRequest = "sent" | "email" | "limited" | "error";
-export type LetterGrant = { e: string; k: string; h: string; l: string };
+export type LetterGrant = { e: string; k: string; h: string; l: string; t?: number };
 
 /**
  * Emails a way to read the email, when the address holds one of its
@@ -184,7 +184,7 @@ export async function requestLetterLink(input: { store: Store; letter: Letter; e
 async function sendLetterLink(store: Store, letter: Letter, raw: string, origin: string, startedAt: number): Promise<void> {
   if (!(await holdsLetter(store, letter, raw))) return;
   const token = randomBytes(32).toString("hex");
-  const grant: LetterGrant = { e: normaliseEmail(raw), k: storeKey(store), h: store.handle, l: letter.id };
+  const grant: LetterGrant = { e: normaliseEmail(raw), k: storeKey(store), h: store.handle, l: letter.id, t: startedAt };
   let kept: boolean;
   try {
     kept = await keepLink(store, raw, startedAt, linkKey(token), grant, LETTER_LINK_SECONDS);

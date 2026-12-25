@@ -119,6 +119,8 @@ async function main(): Promise<void> {
     is("control: somebody else gets theirs", await asked(() => ask(w, HAL), nothing), { said: sent, links: 1, mails: 1 });
     for (const reply of [null, 0, "1", -2]) is(`Redis answering ${JSON.stringify(reply)}: no email`, await asked(() => ask(w, HAL), nothing, reply), { said: unknown, links: 0, mails: 0 });
     redis.run(["HSET", suppressedKey(w.store.listId!), suppressionPrint(w.store.listId!, DANA), Math.floor(Date.now() / 1000) - DELETION_RUN_SECONDS - 60]);
+    const grants = redis.keys().filter((key) => /^nl:(learn|cm|letters):link:/.test(key) && !key.endsWith(":opens")).map((key) => JSON.parse(String(redis.run(["GET", key]))) as { t?: number });
+    if (/course|community|kept for/.test(name)) is("the link says when it was asked for", grants.length > 0 && grants.every((grant) => Math.abs(Date.now() - Number(grant.t)) < 60_000), true);
     is("control: deleted long ago and asking again, they get theirs", await asked(() => ask(w, DANA), nothing), { said: sent, links: 1, mails: 1 });
   }
 
@@ -128,7 +130,7 @@ async function main(): Promise<void> {
     redis.run(["HSET", suppressedKey(w.store.listId!), suppressionPrint(w.store.listId!, DANA), Math.floor(Date.now() / 1000) - DELETION_RUN_SECONDS - 30]);
     is("one that began a minute ago", await keepLink(w.store, DANA, Date.now() - 60_000, "nl:test:link", {}, 60), false);
     is("one that begins now", await keepLink(w.store, "Dana.Gone@example.com", Date.now(), "nl:test:link", { e: DANA }, 60), true);
-    is("control: a store with no list to ask keeps none", await keepLink({ ...w.store, sid: null, listId: null, statsId: null } as unknown as Store, DANA, Date.now(), "nl:test:other", {}, 60).then(String, (error) => String(error instanceof NoDeletedList)), "true");
+    is("control: a store with no list to ask keeps none", await keepLink({ ...w.store, email: "nobody@example.com", sid: null, listId: null, statsId: null } as unknown as Store, DANA, Date.now(), "nl:test:other", {}, 60).then(String, (error) => String(error instanceof NoDeletedList)), "true");
   }
   for (const [file, call] of [
     ["lib/letter-access.ts", /const startedAt = Date\.now\(\);\s*afterAnswer\(\(\) => sendLetterLink\([^;]*, startedAt\)\)/],

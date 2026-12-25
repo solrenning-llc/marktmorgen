@@ -1,4 +1,4 @@
-import { type Store, storeForIdExact } from "@/lib/store";
+import { type Store, ensureListId, storeForIdExact, storeRef } from "@/lib/store";
 import { listForNaming } from "@/lib/store-readings";
 import { type MembersFence, keepUnlessJustErased } from "@/lib/suppression";
 
@@ -43,12 +43,40 @@ export async function membersFence(store: Store, emails: string[], startedAt: nu
 }
 
 /**
+ * The same, for a way into what somebody bought. That is owed to them today, so a store with no list whose one try of
+ * the day is spent (membersFence) has its list made here rather than leaving a buyer outside until the next day. When
+ * it cannot be made, NoDeletedList is thrown as there.
+ */
+export async function accessFence(store: Store, email: string, startedAt: number): Promise<MembersFence> {
+  const ask = async (of: Store) => {
+    const fence = await membersFence(of, [email], startedAt);
+    if (!fence) throw new Error("no address to let in");
+    return fence;
+  };
+  try {
+    return await ask(store);
+  } catch (error) {
+    const listId = error instanceof NoDeletedList ? (await ensureListId(storeRef(store)))?.listId : null;
+    if (!listId) throw error;
+    return ask({ ...store, listId });
+  }
+}
+
+/**
  * Keeps an emailed link's record, which holds the address it is for, only while that address was not deleted from the
  * store since the request began at `startedAt`, in one step (lib/suppression.ts, keepUnlessJustErased; #4769, #4772).
  * False when it was: no link was kept, and the caller emails nothing. Anything unknown is thrown.
  */
 export async function keepLink(store: Store, email: string, startedAt: number, key: string, record: object, seconds: number): Promise<boolean> {
-  const fence = await membersFence(store, [email], startedAt);
-  if (!fence) throw new Error("a link for nobody");
+  const fence = await accessFence(store, email, startedAt);
   return keepUnlessJustErased(fence, key, JSON.stringify(record), seconds);
+}
+
+/**
+ * When an emailed link that lets a browser in was asked for, which its record keeps as `t`: opened later, it lets in
+ * nobody deleted from the store since then, not only since it was opened. A record without it (one written before this,
+ * or one that does not read) may be as old as such a link lives.
+ */
+export function linkAskedAt(t: unknown, lifeSeconds: number, now = Date.now()): number {
+  return typeof t === "number" && Number.isSafeInteger(t) && t > 0 && t <= now ? t : now - lifeSeconds * 1000;
 }

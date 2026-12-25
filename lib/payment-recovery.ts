@@ -56,6 +56,7 @@ import { membershipWords } from "@/lib/buyer-words/membership";
 import { CARD_NOTICE_DAYS, cardNoticeDue, reminderDue } from "@/lib/dunning-rules";
 import { cardLink, finishCardUpdate, openKey, waitingCardPage } from "@/lib/card-update";
 import { countSent, sentKey } from "@/lib/dunning-keys";
+import { DELETION_RUN_SECONDS } from "@/lib/suppression";
 
 const CURSOR_KEY = "nl:dun:cursor";
 const stepKey = (account: string, invoice: string, step: number) => `${sentKey(account, invoice)}:${step}`;
@@ -456,8 +457,10 @@ async function noticeCards(store: Store, deadline: number): Promise<number> {
     const value = claimValue();
     if ((await claimMark(key, CARD_SENT_SECONDS, value)) !== "ours") continue;
     try {
-      // A membership whose start does not read counts from the beginning: any deletion of the member then stops the notice.
-      const token = await cardLink(store, { email, since: typeof sub.created === "number" ? sub.created * 1000 : 0 }, customer, subId);
+      // Only a deletion after the membership began stops the notice: the time one may take, which keepLink adds before
+      // `since`, is left out, or somebody deleted who joined again minutes later would never be told. A membership whose
+      // start does not read counts from the beginning: any deletion of the member then stops the notice.
+      const token = await cardLink(store, { email, since: typeof sub.created === "number" ? (sub.created + DELETION_RUN_SECONDS) * 1000 : 0 }, customer, subId);
       if (!token) {
         await releaseMark(key, value);
         continue;

@@ -39,7 +39,7 @@ import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { type DataStore, giveData, needData, noteData, takeData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
 import { orderWrite } from "@/lib/order-data";
-import { keepLink, membersFence } from "@/lib/erasure-fence";
+import { accessFence, keepLink, membersFence } from "@/lib/erasure-fence";
 import { type MembersFence, addUnlessErased, fencedBy, keepUnlessJustErased } from "@/lib/suppression";
 import { earnedCourses } from "@/lib/community-points";
 import { onAccount } from "@/lib/stripe-account";
@@ -136,8 +136,7 @@ export class PassErased extends Error {
 export async function mintPass(store: Store, email: string, scope: string[] | "all", startedAt = Date.now()): Promise<string> {
   const token = randomBytes(32).toString("hex");
   const pass: Pass = { e: normaliseEmail(email), k: storeKey(store), c: scope };
-  const fence = await membersFence(store, [pass.e], startedAt);
-  if (!fence) throw new Error("no address to let in");
+  const fence = await accessFence(store, pass.e, startedAt);
   if (!(await keepUnlessJustErased(fence, passKey(token), JSON.stringify(pass), PASS_SECONDS, { key: passesKey(store, email), member: sha(token) }))) throw new PassErased();
   return token;
 }
@@ -1326,7 +1325,7 @@ export async function lessonVideo(file: ProductFile, limit: number | null = null
 
 // ------------------------------------------------------------ emailed links
 
-type LinkGrant = { e: string; k: string; h: string; p: string };
+type LinkGrant = { e: string; k: string; h: string; p: string; t?: number };
 const linkKey = (token: string) => `nl:learn:link:${sha(token)}`;
 const opensKey = (token: string) => `nl:learn:link:${sha(token)}:opens`;
 
@@ -1404,7 +1403,7 @@ export async function requestCourseLink(input: {
 export async function sendCourseLink(store: Store, product: Listing, email: string, origin: string, startedAt = Date.now()): Promise<boolean | "erased"> {
   if (serviceMailKnownUnavailable()) return false;
   const token = randomBytes(32).toString("hex");
-  const grant: LinkGrant = { e: normaliseEmail(email), k: storeKey(store), h: store.handle, p: product.id };
+  const grant: LinkGrant = { e: normaliseEmail(email), k: storeKey(store), h: store.handle, p: product.id, t: startedAt };
   if (!(await keepLink(store, email, startedAt, linkKey(token), grant, LINK_SECONDS))) return "erased";
   const link = `${origin}/api/store/course/open?token=${token}`;
   // In the store's language (lib/buyer-words/courses.ts).

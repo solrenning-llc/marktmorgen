@@ -145,6 +145,8 @@ async function main(): Promise<void> {
   is("deleted weeks ago, still after they joined: the same", await told(nowS - 30 * 24 * HOUR), [0, 0, 0]);
   for (const created of [undefined, null, "1700000000"]) is(`a start that does not read (${String(created)}): the same`, await told(created), [0, 0, 0]);
   is("one who joined again after it is told", await told(nowS - 10 * 24 * HOUR), [1, 1, 1]);
+  is("so is one who joined again a minute after it", await told(nowS - 20 * 24 * HOUR + 60), [1, 1, 1]);
+  is("not one deleted a minute after they joined", await told(nowS - 20 * 24 * HOUR - 60), [0, 0, 0]);
 
   done();
 }

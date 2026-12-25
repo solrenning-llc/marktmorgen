@@ -309,6 +309,14 @@ async function between<T>(other: () => Promise<unknown>, ask: () => Promise<T>):
   }
 }
 
+test("with no settings kept, disconnecting Google still forgets what was read", async () => {
+  const shop = await shopWithHost();
+  await seedIcs();
+  redis.run(["DEL", CFG]);
+  await disconnectHostGoogle(shop, OWNER);
+  assert.deepEqual([await cfg(), await readings()], [null, [null, null]]);
+});
+
 test("a private address taken away is never put back by a change that read the settings before", async () => {
   const shop = await shopWithHost();
   await connectGoogle(shop);

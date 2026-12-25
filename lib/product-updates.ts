@@ -54,7 +54,7 @@ import { updatesWords } from "@/lib/buyer-words/updates";
 import { type Listing, type Store, saleHandles, storeForHandle } from "@/lib/store";
 import { MAX_UPDATE_NOTE, MAX_UPDATE_RECIPIENTS, UPDATE_GAP_SECONDS, canTellBuyers } from "@/lib/product-updates-rules";
 import { noteForErasure } from "@/lib/erasure-index";
-import { orderWrite } from "@/lib/order-data";
+import { grantUnlessErased, orderWrite } from "@/lib/order-data";
 import { suppressedCommand } from "@/lib/suppression";
 import { BUYER_LEDGER_UNITS, ledgerReadBytes, ledgerUnits } from "@/lib/segments";
 import { paypalKept } from "@/lib/paypal-sales";
@@ -396,7 +396,12 @@ async function stopLink(store: Store, email: string): Promise<string> {
   if (notes.length && !noted(repliesFor(await redisPipeline(notes), notes.length))) {
     throw new UnknownReplyError("the erasure note of an update's stop link");
   }
-  await orderWrite(store, [["SET", stopKey(token), JSON.stringify(grant), "EX", STOP_LINK_SECONDS]]);
+  // The link only while the address is not deleted from the store, in one step (#4781): a deletion that finished after
+  // the note took the note with it, and nothing would find the link again. Thrown as a link that could not be written:
+  // nothing goes out with it, and the next run reads the recipients again, without this one.
+  if (!(await grantUnlessErased(store, email, ["SET", stopKey(token), JSON.stringify(grant), "EX", STOP_LINK_SECONDS]))) {
+    throw new Error("a recipient was deleted from the store before their stop link was written");
+  }
   return token;
 }
 

@@ -56,10 +56,10 @@ import { storeOrGone } from "@/lib/store-gone";
 import { speech } from "@/lib/buyer-words";
 import { givingWords } from "@/lib/buyer-words/giving";
 import { noteForErasure } from "@/lib/erasure-index";
-import { orderWrite } from "@/lib/order-data";
+import { grantUnlessErased, orderWrite } from "@/lib/order-data";
 // Kept apart from the reply helpers imported above by other work, so the two never collide by name.
 import * as exactReply from "@/lib/redis-reply";
-import { suppressedCommand } from "@/lib/suppression";
+import { suppressedAmong, suppressedCommand } from "@/lib/suppression";
 
 /** Orders looked at in one run of the job. */
 export const MAX_ASKS_PER_RUN = 50;
@@ -99,16 +99,19 @@ function stopToken(statsId: string, email: string): string {
   return key ? createHmac("sha256", key).update(`${statsId}|${normaliseEmail(email)}`).digest("hex").slice(0, 40) : randomBytes(20).toString("hex");
 }
 
-async function stopLink(store: Store, email: string): Promise<string> {
+/** The request's stop link, or null when the address was deleted from the store meanwhile: nothing is kept, and nothing may be sent. */
+async function stopLink(store: Store, email: string): Promise<string | null> {
   const token = stopToken(store.statsId ?? "", email);
   const grant = { s: store.statsId, e: normaliseEmail(email), h: store.handle, n: store.mail?.fromName || store.name };
   // The link itself is counted in the store's room at what it really adds,
   // once an address (lib/order-data.ts); the note that finds it again for an
-  // erasure is bounded on its own (lib/erasure-index.ts).
-  await orderWrite(store, [["SET", stopKey(token), JSON.stringify(grant), "EX", STOP_LINK_SECONDS]]);
+  // erasure is bounded on its own (lib/erasure-index.ts). The note goes first and is confirmed, and the link is written
+  // only while the address is not deleted from the store, in one step (#4464): a deletion that finished in between
+  // leaves no link with the address in it that nothing would find again.
   const notes = noteForErasure(store.statsId, email, stopKey(token));
-  if (notes.length) await redisPipeline(notes);
-  return token;
+  const noted = exactReply.repliesFor(notes.length ? await redisPipeline(notes) : [], notes.length);
+  if (!noted || noted.some((reply) => exactReply.countOf(reply) === null)) throw new exactReply.UnknownReplyError("the erasure note of a review request's stop link");
+  return (await grantUnlessErased(store, email, ["SET", stopKey(token), JSON.stringify(grant), "EX", STOP_LINK_SECONDS])) ? token : null;
 }
 
 type StopGrant = { s: string; e: string; n?: unknown; h?: unknown };
@@ -246,7 +249,7 @@ export function afterSent(
   ];
 }
 
-type Ready = { entry: AskEntry; member: string; message: BatchMessage; stage: "first" | "again"; claim: string };
+type Ready = { entry: AskEntry; member: string; email: string; message: BatchMessage; stage: "first" | "again"; claim: string };
 /** Where a ready order's claim is kept: the first's mark, or its reminder's own claim. */
 const claimKeyOf = (stage: "first" | "again", reference: string) => (stage === "first" ? sentKey(reference) : againKey(reference));
 
@@ -441,6 +444,12 @@ export async function sendReviewRequests(
     const claimNow = held.claim;
     const token = await mintReviewLink(store, entry.reference, email);
     const stop = await stopLink(store, email);
+    // Deleted from the store since the check above: dropped, as the check drops them.
+    if (stop === null) {
+      await releaseMark(held.key, held.claim);
+      await drop(member);
+      continue;
+    }
     const fromName = store.mail?.fromName || store.name;
     const words = requestText(store, open.map((p) => p.title), entry.paidAt, `${storeBase(store)}/review?ask=${token}`, stage);
     const g = givingWords(store.language);
@@ -459,6 +468,7 @@ export async function sendReviewRequests(
     group.ready.push({
       entry,
       member,
+      email,
       stage,
       claim: claimNow,
       message: { from: fromLine(store), to: email, subject: r.subject, text: r.text, html: r.html, replyTo: store.email, headers: r.headers, tags: stopTags(store) },
@@ -518,6 +528,16 @@ export async function sendReviewRequests(
       await releaseMark(key, item.claim);
       await later(item.member, nowSeconds + RETRY_SECONDS.sender).catch(() => undefined);
     }
+    // Who was deleted from the store while the batch was prepared is read once more, just before it goes (#4464): their
+    // order leaves the list. Not known: nobody's email goes now, and they are asked again later. The share of the
+    // allowance of an email that does not go is given back, as for a claim not stretched.
+    const erased = ready.length ? await suppressedAmong(store.listId, ready.map((item) => item.email)).catch(() => null) : new Set<string>();
+    const kept = ready.filter((item) => erased !== null && !erased.has(item.email));
+    const held = ready.filter((item) => !kept.includes(item));
+    ready = kept;
+    unheld += held.length;
+    await unclaim(held, erased === null ? nowSeconds + RETRY_SECONDS.sender : null);
+    if (erased !== null) for (const item of held) await drop(item.member);
     if (!ready.length) {
       undone = true;
       continue;

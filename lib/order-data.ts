@@ -35,6 +35,7 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, listSlots, repliesFor } from "@/lib/redis-reply";
 import { type DataStore, dataKey, giveData } from "@/lib/store-data";
 import { DATA_STEP_BYTES } from "@/lib/store-data-rules";
+import { suppressedKey, suppressionPrint } from "@/lib/suppression";
 
 /** Who an order's records are counted for: the store's ids, as its room is named (lib/store-data.ts, dataKey). */
 export type DataOwner = Pick<DataStore, "sid" | "statsId" | "handle">;
@@ -534,4 +535,14 @@ export async function orderWriteIfSame(owner: DataOwner, same: SameField[], comm
   const reply = repliesFor(await redisPipeline([["EVAL", ORDER_WRITE_IF_SAME, keys.length, ...keys, same.length, ...checks, ...script.slice(3 + count)]]), 1)?.[0];
   if (Array.isArray(reply) && reply.length === 1 && reply[0] === -2) return null;
   return readScript(reply, commands).replies;
+}
+
+/**
+ * One record about a person written, and charged as orderWrite charges it, only while their address is not deleted from
+ * the store, in the same step (#4781, #4464): false when it is, and nothing is written. A store with no list has
+ * deleted nobody. Any other answer is unknown and thrown.
+ */
+export async function grantUnlessErased(owner: DataOwner & { listId?: string | null }, email: string, command: Command): Promise<boolean> {
+  if (!owner.listId) return (await orderWrite(owner, [command])).length === 1;
+  return (await orderWriteIfSame(owner, [{ key: suppressedKey(owner.listId), field: suppressionPrint(owner.listId, email), sha1: "" }], [command])) !== null;
 }

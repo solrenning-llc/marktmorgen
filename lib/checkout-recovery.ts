@@ -76,7 +76,7 @@ import { bookingWords } from "@/lib/buyer-words/booking";
 import { LANGUAGES, parseLanguage } from "@/lib/store-language";
 import { noteForErasure } from "@/lib/erasure-index";
 import { deriveKey } from "@/lib/secret-box";
-import { suppressedCommand, suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { keepUnlessErased, suppressedCommand, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { assistRemindKey } from "@/lib/assistant-reminder-rules";
 
 /** A checkout that closed longer ago than this is left alone. */
@@ -166,25 +166,36 @@ export function productLink(store: Store, productId: string): string {
   return `${storeBase(store)}/p/${encodeURIComponent(productId)}`;
 }
 
+/** The address was deleted from the store after the reminder's first check: no link is kept, and nothing is sent. */
+class StopLinkErased extends Error {}
+
 async function stopLink(store: Store, email: string): Promise<{ token: string; page: string; oneClick: string }> {
   const token = randomBytes(20).toString("hex");
   const grant = { k: store.statsId, e: normaliseEmail(email), h: store.handle, n: store.name };
   const notes = noteForErasure(store.statsId, email, linkKey(token));
-  // Read in their exact shape (CX-123 rule 24): the link written ("OK") and
-  // each erasure note a count. Anything else is unknown, and the reminder is
-  // not sent with a stop link that may lead nowhere or that an erasure
-  // could not find (docs/reviews/pf1-sweep-r24.md, F1).
-  let replies: unknown;
+  // The erasure note goes first, each reply a count: a link that may have landed is always one an erasure finds. A note
+  // whose link was never written only names a key that is not there.
+  if (notes.length) {
+    const noted = repliesFor(await redisPipeline(notes), notes.length);
+    if (!noted || noted.some((reply) => countOf(reply) === null)) throw new UnknownReplyError("a reminder's stop link");
+  }
+  // Then the link, only while the address is not deleted from the store, in one step (#4768): the reminder read that
+  // before it looked the purchase up, and a deletion that finished in between must not leave a link with the address in
+  // it. Read in its exact shape (CX-123 rule 24): anything else is unknown, and the reminder is not sent with a stop
+  // link that may lead nowhere (docs/reviews/pf1-sweep-r24.md, F1).
+  let erased = false;
+  let replies: unknown = ["OK"];
   try {
-    replies = await redisPipeline([["SET", linkKey(token), JSON.stringify(grant), "EX", LINK_SECONDS], ...notes]);
+    if (store.listId) erased = (await keepUnlessErased(linkKey(token), store.listId, JSON.stringify(grant), LINK_SECONDS, [normaliseEmail(email)])).size > 0;
+    else replies = await redisPipeline([["SET", linkKey(token), JSON.stringify(grant), "EX", LINK_SECONDS]]);
   } catch (error) {
     // The call can reject after the write landed (a connection reset before the reply): the link is taken back the
     // same way as an unknown reply below, and the error goes on unchanged (#5285 row #2929, LEVE 1).
     await redisPipeline([["DEL", linkKey(token)]]).catch(() => null);
     throw error;
   }
-  const written = repliesFor(replies, 1 + notes.length);
-  if (!written || written[0] !== "OK" || written.slice(1).some((reply) => countOf(reply) === null)) {
+  if (erased) throw new StopLinkErased("the address was deleted before its stop link was written");
+  if (repliesFor(replies, 1)?.[0] !== "OK") {
     // The write may have landed: the link, with the address in it, is taken back at once (best effort, its reply not
     // read as anything), so a pass that tries again later does not leave one more link kept LINK_SECONDS that was never
     // sent and that erasure may not find (Claude 5's LOW on #2951).
@@ -670,6 +681,8 @@ async function deliver(
     stop = await stopLink(store, email);
   } catch (error) {
     await redisPipeline([["DEL", sentKey(id)], ["DEL", onceKey(statsId, email, onceFor)]]);
+    // Deleted since the first check: nothing is kept and nothing is sent, as when the admission finds it.
+    if (error instanceof StopLinkErased) return "skip";
     throw error;
   }
   // What became of the email (rule 30, as 283 [HG2]); see after the send.

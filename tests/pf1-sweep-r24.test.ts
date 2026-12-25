@@ -82,7 +82,10 @@ async function intercept<T>(when: (commands: Commands) => boolean, answer: (comm
   }
 }
 const starts = (op: string, prefix: string) => (commands: Commands) => commands[0]?.[0] === op && String(commands[0][1]).startsWith(prefix);
-const isLinkWrite = starts("SET", "nl:recover:link:");
+// The stop link is written by the script that reads the deletion print (keepUnlessErased, #4768): the link is its first key.
+const isLinkWrite = (c: Commands) => c.length === 1 && c[0][0] === "EVAL" && String(c[0][3]).startsWith("nl:recover:link:");
+// Its erasure note goes just before, on its own: the only three commands that open with this ZADD.
+const isNoteWrite = (c: Commands) => c.length === 3 && c[0][0] === "ZADD" && String(c[0][3]).startsWith("nl:recover:link:");
 const isLinkRead = (c: Commands) => c.length === 1 && starts("GET", "nl:recover:link:")(c);
 const isStopWrite = (c: Commands) => c.length === 1 && starts("SET", "nl:recover:off:")(c);
 const isStopRead = (c: Commands) => c.length === 1 && starts("EXISTS", "nl:recover:off:")(c);
@@ -208,15 +211,24 @@ test("F4: a list of checkouts of another shape is unknown, never 'not paid'", as
 
 test("F1: a stop link whose write is not answered in its exact shape sends no reminder", async (t) => {
   const cases: [(c: Commands, real: Pipe) => Promise<unknown>, string][] = [
-    [slotAs(0, null), "SET answered nothing"],
-    [slotAs(0, "QUEUED"), "SET answered QUEUED"],
-    [slotAs(0, 1), "SET answered 1"],
-    [slotAs(1, "x"), "ZADD answered text"],
-    [slotAs(3, null), "EXPIRE answered nothing"],
-    [async (c, real) => (await real(c)).slice(0, 1), "one reply for four commands"],
+    [slotAs(0, null), "the script answered nothing"],
+    [slotAs(0, "QUEUED"), "the script answered QUEUED"],
+    [slotAs(0, "OK"), "the script answered a SET's OK"],
+    [slotAs(0, 1), "the script answered 1"],
+    [slotAs(0, [2]), "the script named a second address"],
+    [async (c, real) => [...(await real(c)), []], "two replies for one command"],
     [async () => [], "no replies"],
     [async () => ({}), "no list"],
   ];
+  const notes: typeof cases = [
+    [slotAs(0, "x"), "ZADD answered text"],
+    [slotAs(2, null), "EXPIRE answered nothing"],
+    [async (c, real) => (await real(c)).slice(0, 1), "one reply for three commands"],
+    [async () => [], "no replies"],
+  ];
+  for (const [answer, label] of notes) {
+    await t.test(`the note: ${label}`, () => noReminder((store, id, email) => intercept(isNoteWrite, answer, () => remindAbandoned(store, left(id, email))), `stop link's note: ${label}`));
+  }
   for (const [answer, label] of cases) {
     await t.test(label, () => noReminder((store, id, email) => intercept(isLinkWrite, answer, () => remindAbandoned(store, left(id, email))), `stop link: ${label}`));
   }
@@ -357,9 +369,9 @@ test("an answer not known (a 500) keeps the claim, and the next pass does not se
 
 test("an unknown stop link write leaves no claim behind, and the next pass sends", async (t) => {
   const cases: [(c: Commands, real: Pipe) => Promise<unknown>, string][] = [
-    [slotAs(0, null), "SET answered nothing"],
-    [slotAs(0, "QUEUED"), "SET answered QUEUED"],
-    [slotAs(1, "x"), "ZADD answered text"],
+    [slotAs(0, null), "the script answered nothing"],
+    [slotAs(0, "QUEUED"), "the script answered QUEUED"],
+    [slotAs(0, "OK"), "the script answered a SET's OK"],
     [async () => [], "no replies"],
   ];
   for (const [answer, label] of cases) {

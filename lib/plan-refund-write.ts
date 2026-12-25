@@ -44,7 +44,7 @@ export const lockKeyOf = (sid: string): string => `nl:plan-refund:${sid}:lock`;
 export const LOCK_SECONDS = Math.ceil((READ_BUDGET_MS + (1 + 2 * MAX_PARTS) * STRIPE_TIMEOUT_MS) / 1000) + 60;
 /** The last moment after taking the lock a write may start: it ends, time-out included, a minute before the lock expires. */
 export const WRITE_BY_MS = (LOCK_SECONDS - 60) * 1000 - STRIPE_TIMEOUT_MS;
-const REFUND_ID = /^re_[A-Za-z0-9]{6,128}$/;
+const REFUND_ID = /^(re|pyr)_[A-Za-z0-9]{6,128}$/;
 /** An id Stripe gives as a string or, expanded, as an object's own id (an own field, never an inherited one); anything else reads as "". */
 const idOf = (value: unknown): string =>
   typeof value === "string" ? value : value !== null && typeof value === "object" && typeof ownField(value as Record<string, unknown>, "id") === "string" ? (ownField(value as Record<string, unknown>, "id") as string) : "";

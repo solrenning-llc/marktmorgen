@@ -2075,7 +2075,7 @@ async function fromStripe(store: Store, event: StripeEvent, lookups: Lookups, he
       const ids = bundleFromMeta(meta, slot);
       return ids.length ? Promise.all(ids.map((id) => product(id))) : null;
     };
-    // Read only for a store that hears it: a discount that does not read never holds back a membership's start.
+    // Read only for a store that hears it: for any other, a discount that does not read does not hold back a membership's start.
     if (heard.has("sale.completed")) await emitEvent(store, "sale.completed", session, {
       checkout_session: session,
       kind,

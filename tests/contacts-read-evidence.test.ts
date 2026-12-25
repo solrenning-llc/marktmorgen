@@ -3,7 +3,6 @@ import { importContactRows, importContacts, leadsKey, previewContactRows, agreed
 import { addRows, finishUpload, runImport, startImport } from "@/lib/imports";
 import { claimHandle, ensureListId, ensureStatsId, storeForEmail } from "@/lib/store";
 import { suppressCommand, suppressedKey, suppressionPrint } from "@/lib/suppression";
-import { UnknownReplyError } from "@/lib/redis-reply";
 import { store as redis } from "./redis-stub";
 import { ROOM } from "./data-room";
 import { done, is, part } from "./check";
@@ -102,7 +101,7 @@ async function main(): Promise<void> {
   try {
     const held = await runImport(start.job.id, Date.now() + 10_000);
     is("partial evidence does not advance or mark either row imported", [held?.done, held?.counts.added, held?.cursor], [0, 0, { batch: 0, row: 0 }]);
-    is("the job records a retryable unknown reading", errors.some((args) => args.some((value) => value instanceof UnknownReplyError)), true);
+    is("the job records a retryable unknown reading", errors.some((args) => args.some((value) => value instanceof Error && /not imported.*try again/i.test(value.message))), true);
     is("no contact is written while erasure evidence is unknown", redis.run(["HLEN", leadsKey(realList)]), 0);
   } finally { redis.pipeline = original; console.error = log; }
   const finished = await runImport(start.job.id, Date.now() + 10_000);

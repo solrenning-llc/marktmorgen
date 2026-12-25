@@ -1109,7 +1109,9 @@ async function contactsStep(job: ImportJob, store: Store, rows: string[][]): Pro
   const { valid, problems, skipped } = classifyContacts(job.options, rows);
   // Who was deleted from the store is read before the repeat check, as for purchases and members (#4760): a deleted
   // address on several rows is left out on each, never written into the report or kept among the rows the import saw.
-  const deleted = await deletedAmong(listId, valid.map((v) => v.email));
+  const deleted = await deletedAmong(listId, valid.map((v) => v.email)).catch((cause: unknown) => {
+    throw new Error("Contacts were not imported. Try again.", { cause });
+  });
   const kept = valid.filter((v) => {
     if (!deleted.has(v.email)) return true;
     skipped.push({ line: v.line, column: "email", problem: DELETED, value: "" });

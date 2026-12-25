@@ -1936,14 +1936,11 @@ export async function watchPayPal(
       continue;
     }
     // The person's own deletion took every purchase paid until then: such a payment keeps nothing and gives nothing back.
+    // Asked only when there is another payment to judge by it: a purchase paid once is taken back whatever it says.
     let gone: number | null = null;
-    try {
-      gone = (await on.deletedAt?.(paid.email)) ?? null;
-    } catch (error) {
-      console.error("whether a refunded PayPal payment's person deleted themselves did not read; looked at again in an hour", error);
-      await watchAt(now + 3600, order).catch(() => undefined);
-      continue;
-    }
+    const askGone = async (others: unknown[]): Promise<void> => {
+      if (others.length) gone = (await on.deletedAt?.(paid.email)) ?? null;
+    };
     // Only what this very payment gave is taken back. A payment refunded in full no longer stands either way, so it
     // leaves this buyer's own payments too, read exactly, and is never later taken for one that keeps the purchase
     // (Codex G on #2791).
@@ -1970,7 +1967,9 @@ export async function watchPayPal(
           const mine = ownKey(statsId, paid.email, paid.product);
           const members = repliesFor(await redisPipeline([["SMEMBERS", mine]]), 1)?.[0];
           if (!Array.isArray(members)) throw new UnknownReplyError("a buyer's PayPal payments of one product");
-          const held = await heldByOthers(statsId, members.filter((id) => id !== order), gone);
+          const others = members.filter((id) => id !== order);
+          await askGone(others);
+          const held = await heldByOthers(statsId, others, gone);
           const listedItems = (v as { items?: unknown }).items;
           const all: unknown[] = Array.isArray(listedItems) ? listedItems : [];
           // The purchase of a standing payment may also name what another held (below): it leaves once no payment does.
@@ -2011,6 +2010,13 @@ export async function watchPayPal(
     const others = owned?.[1];
     if (!owned || (owned[0] !== 0 && owned[0] !== 1) || !Array.isArray(others) || !others.every((other) => typeof other === "string")) {
       await watchAt(now + 3600, order);
+      continue;
+    }
+    try {
+      await askGone(others);
+    } catch (error) {
+      console.error("whether a refunded PayPal payment's person deleted themselves did not read; looked at again in an hour", error);
+      await watchAt(now + 3600, order).catch(() => undefined);
       continue;
     }
     // Another payment that stands keeps it; one that cannot be read leaves it unknown, looked at again in an hour.

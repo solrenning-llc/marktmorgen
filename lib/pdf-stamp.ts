@@ -51,6 +51,7 @@ import type { StoreLiveFence } from "@/lib/live-fence";
 import { VAULT_PREFIX, isVaultPath, keyName } from "@/lib/vault-rules";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
+import { dropTaskDoor, noteTaskUpload } from "@/lib/assignment";
 import { MAX_STAMP_BYTES, type ProductFile, isEpub, isStampable } from "@/lib/product-file";
 import { type EpubProblem, stampEpub } from "@/lib/epub-stamp";
 import { folderFromPathname } from "@/lib/delivery";
@@ -564,9 +565,8 @@ export async function stampedDelivery(
     // The copy's path is made from the sale and the file alone, so with no record (the data room had no space for it,
     // or it expired) a copy made before may still be there: it is asked about first, one HEAD, and handed over as it
     // is, instead of reading the whole original again, stamping it and writing it over the same path (#4237, item 3).
-    // Only while it is noted under its buyer: one with no note is noted first, paid for apart, and one that cannot be
-    // is made again below, unkept. It may be a copy a deletion of the buyer could not delete, waiting for the daily
-    // job, so it is given no record: a record would still name it, for up to 400 days, once the job had deleted it.
+    // Only while it is noted under its buyer: one with no note is noted first, paid for apart, or else made again
+    // below, unkept. It may be waiting for the daily job to delete it, so it is given no record that would outlive it.
     // Only a copy that is not there, or one that cannot be asked about, is made again: kept in the store when it has
     // room (writeWithinStorage, below), or stamped on the fly for this download when it has none (#3899).
     const contentType = epub ? "application/epub+zip" : "application/pdf";
@@ -611,9 +611,9 @@ export async function stampedDelivery(
     const member = `${key} ${pathname}`;
     const kept = await writeWithinStorage(file, pathname, stamped.bytes, stamped.contentType, store, meter, () => noteCopy(store, sale.email, member));
     if ((kept === "kept" || kept === "failed") && !(await stillNoted(store, sale.email, member, fence))) {
-      // The buyer's deletion, or the store's, ran between the note and the write: the copy goes again at once and is
-      // sent unkept. So does one whose write was not confirmed: it may have landed with its answer lost.
-      await dropWrittenCopy(file, pathname);
+      // A deletion ran between the note and the write: the copy goes again at once and is sent unkept. So does one
+      // whose write was not confirmed: it may have landed with its answer lost.
+      await dropWrittenCopy(pathname);
       return await sendUnkept(file, stamped, meter);
     }
     if (kept !== "kept") {
@@ -633,10 +633,17 @@ export async function stampedDelivery(
     // Its record is kept only while the store's data room has space for it (keepRecord): without it the buyer still
     // gets this copy, and the next download finds it with one HEAD (#4237). A record that cannot be kept never turns
     // a copy already kept into one sent unkept.
+    // None is kept while the daily job may still delete this path, for an earlier copy.
     try {
-      await keepRecord(store, key, copy);
+      if (await dropTaskDoor(pathname)) await keepRecord(store, key, copy);
     } catch (error) {
       console.error("a stamped copy's record could not be kept; the next download asks the file store for it", error);
+    }
+    // A deletion that ran before the record was written did not see it: the record goes too, and the copy with it.
+    if (!(await stillNoted(store, sale.email, member, fence))) {
+      await redisPipeline([["DEL", key]]);
+      await dropWrittenCopy(pathname);
+      return await sendUnkept(file, stamped, meter);
     }
     // The storage has room again: the studio no longer says it ran out for this file.
     if (storageNoted) await redisPipeline([["DEL", problemKey(file.pathname)]]).catch(() => {});
@@ -707,18 +714,17 @@ export async function retryStampDrops(limit: number, keep?: string): Promise<num
 }
 
 /**
- * Deletes one copy just written for a store whose record then turned out gone (its erasure began or finished while
- * the copy was being made): the erasure's folder walk may already have passed, so nothing else would ever delete it.
- * Never throws: a copy the file store could not delete puts its folder down in DROP_QUEUE, tried again by the next
- * removal or new copy, and the log says so when even that cannot be (Claude 4 Z's LOW on #5068).
+ * Deletes one copy just written for a store or a buyer whose erasure began or finished while the copy was being made:
+ * the erasure may already have passed, so nothing else would ever delete it. Never throws: a copy the file store could
+ * not delete goes, by its own path and never its folder, which holds other buyers' copies, to the daily job that
+ * deletes files nobody keeps, and the log says so when even that cannot be.
  */
-export async function dropWrittenCopy(file: Pick<ProductFile, "pathname" | "name" | "contentType">, pathname: string): Promise<void> {
+export async function dropWrittenCopy(pathname: string): Promise<void> {
   try {
     await deleteFile([pathname], "site_cleanup");
   } catch (error) {
-    const folder = copyFolder(file);
-    if (await noteDrop(folder)) console.error("could not delete a copy left for a store being erased; put down to be tried again", error);
-    else console.error(`could not delete a copy left in ${folder}, and nothing will try again: the list could not be written`, error);
+    if (await noteTaskUpload(pathname, 0).then(() => true, () => false)) console.error("could not delete a copy left by an erasure; it goes to the daily job", error);
+    else console.error(`could not delete a copy left at ${pathname}, and nothing will try again: the list could not be written`, error);
   }
 }
 

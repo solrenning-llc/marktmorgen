@@ -684,9 +684,12 @@ export async function listTaskDoor(path: string, now = Date.now()): Promise<bool
   return added === 1;
 }
 
-/** Takes back a listing this door made itself (listTaskDoor answered true) when the door is not opened after all. */
-export async function dropTaskDoor(path: string): Promise<void> {
-  await redisPipeline([["ZREM", DOORS_KEY, path]]);
+/**
+ * Takes back a listing this door made itself (listTaskDoor answered true) when the door is not opened after all, or one
+ * of a file made again at that path (lib/pdf-stamp.ts). True when it is known to be off the list.
+ */
+export async function dropTaskDoor(path: string): Promise<boolean> {
+  return [0, 1].includes(repliesFor(await redisPipeline([["ZREM", DOORS_KEY, path]]), 1)?.[0] as number);
 }
 
 /**

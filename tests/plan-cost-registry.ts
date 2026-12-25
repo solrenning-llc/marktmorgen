@@ -1214,8 +1214,10 @@ export const MEASURE_DB_BYTES = 4 * 64 * 256;
  */
 /** noteCopy's room taken and given back (two TAKE_DATA), its two SADD, SCARD and two SREM, and stillNoted's SISMEMBER, HEXISTS, GET and two SREM. */
 export const COPY_NOTE_COMMANDS = 2 * takeDataCommands(1) + 10;
-/** A copy deleted again: the deletion record kept (INCRBY, EXPIRE, RPUSH and EXPIRE, lib/backup-deletions.ts) and, failing, its folder listed for a retry (SADD). */
+/** A copy deleted again: the deletion record kept (INCRBY, EXPIRE, RPUSH and EXPIRE, lib/backup-deletions.ts) and, failing, its path listed for the daily job (ZADD). */
 export const COPY_DROP_COMMANDS = 5;
+/** A kept copy's path taken off the daily job's list (ZREM), its note read again once its record is written (stillNoted, five) and the record let go (DEL). */
+export const COPY_RECORD_CHECK_COMMANDS = 7;
 /**
  * One note taken out when its file is removed (lib/pdf-stamp.ts unnoteDropped, unnoteFile), at its worst, a file with
  * that note alone: its file's list read (SRANDMEMBER), whether its folder still waits to be deleted (SISMEMBER), its SREM from the buyer's note, its SREM from the list, its room
@@ -1240,7 +1242,7 @@ export const STORAGE_MEASURE_READ =
   MEASURE_LIST_PAGES * (BLOB_LIST_PAGE + R2_LIST_PAGE)
   + FLY_HOLD_SECONDS * MEMORY_SECOND
   + FLY_HOLD_SECONDS * (SHAPES.wait.cpu / SHAPES.wait.seconds) * CPU_SECOND
-  + (MEASURE_COMMANDS + 3 + COPY_NOTE_COMMANDS + COPY_DROP_COMMANDS + UNNOTE_COMMANDS + UNNOTE_QUEUE_READ_COMMANDS) * COMMAND
+  + (MEASURE_COMMANDS + 3 + COPY_NOTE_COMMANDS + COPY_DROP_COMMANDS + COPY_RECORD_CHECK_COMMANDS + UNNOTE_COMMANDS + UNNOTE_QUEUE_READ_COMMANDS) * COMMAND
   + (MEASURE_DB_BYTES + 2_048 + 2 * COPY_NOTE_BYTES + 1_200 + UNNOTE_BYTES + 256) * DB_BYTE
   + BLOB_LIST_PAGE
   + Math.max(micro(R2_CLASS_B_MICRO_USD_PER_MILLION) / 1e6, 0.8 / 1e6);

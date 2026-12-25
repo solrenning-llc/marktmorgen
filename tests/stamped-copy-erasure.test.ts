@@ -22,6 +22,7 @@ import { ERASE_STAMPED } from "@/lib/erasure-rules";
 import { RECORD_BYTES_MOST } from "@/lib/backup-deletions";
 import { takeDataCommands } from "@/lib/store-data";
 import type { ProductFile } from "@/lib/product-file";
+import { noteTaskUpload, sweepTaskUploads } from "@/lib/assignment";
 import { claimHandle, ensureListId, ensureStatsId, setSubscription, storeForEmail } from "@/lib/store";
 import { storeLiveFence } from "@/lib/store-live-cache";
 import { paidPeriod } from "./billing-period-fixture";
@@ -297,6 +298,68 @@ async function main(): Promise<void> {
     await run(...end);
   }
   is("control: with the store live again the copy is kept", (await stamp.stampedDelivery(guide, cat, shop, meter, fence)).kind, "kept");
+
+  part("One buyer's copy that could not be deleted never takes another buyer's with it");
+  const eve = { reference: "cs_test_e1V2e3E4f5G6", email: "eve@example.com", paidAt: Date.UTC(2026, 10, 24) / 1000 };
+  const fay = { reference: "cs_test_f1A2y3F4g5H6", email: "fay@example.com", paidAt: Date.UTC(2026, 10, 24) / 1000 };
+  const almanac = await pdfFile("Almanac.pdf", "2026-11-20T12:00:10.000Z");
+  const evesFirst = await stamp.stampedDelivery(almanac, eve, shop, meter, fence);
+  const evePath = evesFirst.kind === "kept" ? evesFirst.copy.pathname : "";
+  const fayWho = stamp.stampedCopiesKey(shop.sid, fay.email);
+  const fayAt = () => [...world.files.keys()].filter((path) => path.startsWith(stamp.copyFolder(almanac)) && path !== evePath);
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands[0][0] !== "SISMEMBER" || commands[0][1] !== fayWho) return real(commands);
+    world.failDeletes(1);
+    return [0, ...commands.slice(1).map(() => null)];
+  }) as typeof redis.pipeline;
+  let fays;
+  try {
+    fays = await stamp.stampedDelivery(almanac, fay, shop, meter, fence);
+  } finally {
+    redis.pipeline = real as typeof redis.pipeline;
+  }
+  const fayPath = fayAt()[0];
+  is("control: hers is sent unkept, and its file could not be deleted", [fays.kind, fayAt().length], ["fly", 1]);
+  await stamp.retryStampDrops(5);
+  is("the other buyer's copy stays", [world.files.has(evePath), (await stamp.stampedDelivery(almanac, eve, shop, meter, fence)).kind], [true, "kept"]);
+  const sweep = () => sweepTaskUploads(async (gone) => void gone.forEach((path) => world.files.delete(path)));
+  await sweep();
+  is("and the daily job deletes hers alone", [world.files.has(evePath), world.files.has(fayPath)], [true, false]);
+
+  part("A copy made again where the daily job was to delete an earlier one is not deleted by it");
+  const fayRecord = stamp.copyKey(fay.reference, almanac);
+  await noteTaskUpload(fayPath, 0);
+  redis.pipeline = (async (commands: (string | number)[][]) =>
+    commands[0][0] === "ZREM" && commands[0][2] === fayPath ? ["1"] : real(commands)) as typeof redis.pipeline;
+  try {
+    await stamp.stampedDelivery(almanac, fay, shop, meter, fence);
+  } finally {
+    redis.pipeline = real as typeof redis.pipeline;
+  }
+  is("while it is not known to be off the job's list, no record names it", [world.files.has(fayPath), await run("GET", fayRecord)], [true, null]);
+  world.files.delete(fayPath);
+  const fayAgain = await stamp.stampedDelivery(almanac, fay, shop, meter, fence);
+  await sweep();
+  is("off the list, it is recorded and stays", [fayAgain.kind, world.files.has(fayPath), typeof (await run("GET", fayRecord))], ["kept", true, "string"]);
+
+  part("The buyer's deletion runs whole just before the copy's record is written: neither stays");
+  const gus = { reference: "cs_test_g1U2s3G4h5J6", email: "gus@example.com", paidAt: Date.UTC(2026, 10, 24) / 1000 };
+  const gusRecord = stamp.copyKey(gus.reference, almanac);
+  let deleted: boolean | null = null;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (deleted === null && commands[0][0] === "SET" && commands[0][1] === gusRecord) {
+      deleted = false;
+      deleted = (await erasePerson(shop, gus.email, { kind: "person" })).ok;
+    }
+    return real(commands);
+  }) as typeof redis.pipeline;
+  let guss;
+  try {
+    guss = await stamp.stampedDelivery(almanac, gus, shop, meter, fence);
+  } finally {
+    redis.pipeline = real as typeof redis.pipeline;
+  }
+  is("sent unkept, with no record of a file that is gone", [deleted, guss.kind, await run("GET", gusRecord)], [true, "fly", null]);
 
   part("Copies that could not be deleted with their file keep their buyers' notes until they are gone");
   const dee = { reference: "cs_test_d1E2e3D4e5F6", email: "dee@example.com", paidAt: Date.UTC(2026, 10, 24) / 1000 };

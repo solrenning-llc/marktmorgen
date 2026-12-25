@@ -148,7 +148,7 @@ export async function previewCopy(file: ProductFile, pages: number, store: DataS
       // The store is gone or being erased: the file just written would stay in its folder with nothing pointing to
       // it, since the erasure's walk may already have passed (Claude 4 Z's LOW on #5068). It is deleted now.
       if (saved === "gone") {
-        await dropWrittenCopy(file, pathname);
+        await dropWrittenCopy(pathname);
         return null;
       }
       if (saved !== "kept") throw new UnknownReplyError("keeping a preview's record");

@@ -41,6 +41,7 @@ def main():
     off_script = low_stock_script(root, "LOW_STOCK_OFF", take)
     room = "marktmorgen:integration:data:" + uuid.uuid4().hex
     record = "marktmorgen:integration:ls:" + uuid.uuid4().hex
+    due = "marktmorgen:integration:lsdue:" + uuid.uuid4().hex
     product = "p" + uuid.uuid4().hex[:12]
     slot = "ls:" + product
     size = 120
@@ -49,10 +50,10 @@ def main():
 
     def save(client, limit, low, seen):
         value = json.dumps({"low": low, "seen": seen}, separators=(",", ":"))
-        return client.command("EVAL", save_script, 2, room, record, limit, month, slot, size, product, value)
+        return client.command("EVAL", save_script, 3, room, record, due, limit, month, slot, size, product, value, 50, "s|" + product)
 
     def off(client):
-        return client.command("EVAL", off_script, 2, room, record, month, slot, product)
+        return client.command("EVAL", off_script, 3, room, record, due, month, slot, product, "s|" + product)
 
     def total():
         return int(redis.command("HGET", room, "#") or 0)
@@ -60,24 +61,28 @@ def main():
     def together():
         has = redis.command("HEXISTS", record, product) == 1
         held = int(redis.command("HGET", room, slot) or 0)
-        return has == (held == size) and total() == (held + 64 if held else 0)
+        turn = redis.command("ZSCORE", due, "s|" + product) is not None
+        return has == turn and has == (held == size) and total() == (held + 64 if held else 0)
 
     try:
         assert save(redis, 10_000, 5, 10) == [1, size + 64]
         assert redis.command("HGET", record, product) == '{"low":5,"seen":10}'
         assert int(redis.command("HGET", room, slot)) == size and total() == size + 64
-        print("PASS: a save takes its room and writes its number in one step")
+        assert redis.command("ZSCORE", due, "s|" + product) == "50"
+        redis.command("ZADD", due, 7, "s|" + product)
+        print("PASS: a save takes its room, writes its number and makes it due in one step")
 
         assert save(redis, 0, 4, 10) == [1, size + 64]
         assert redis.command("HGET", record, product) == '{"low":4,"seen":10}'
+        assert redis.command("ZSCORE", due, "s|" + product) == "7"
         print("PASS: a number changed within the room it holds takes nothing more, even in a full room")
 
         assert off(redis) == [1, 1]
-        assert redis.command("HEXISTS", record, product) == 0 and redis.command("HEXISTS", room, slot) == 0 and total() == 0
-        print("PASS: off deletes the number and gives its room back in one step")
+        assert redis.command("HEXISTS", record, product) == 0 and redis.command("HEXISTS", room, slot) == 0 and total() == 0 and redis.command("EXISTS", due) == 0
+        print("PASS: off deletes the number and its turn and gives its room back in one step")
 
         assert save(redis, size, 5, 10) == [0, 0]
-        assert redis.command("HEXISTS", record, product) == 0 and redis.command("HEXISTS", room, slot) == 0
+        assert redis.command("HEXISTS", record, product) == 0 and redis.command("HEXISTS", room, slot) == 0 and redis.command("EXISTS", due) == 0
         print("PASS: a full room writes nothing and takes nothing")
 
         # A slot left with no number (a save whose answer was lost before this fix, or a product deleted).
@@ -92,8 +97,8 @@ def main():
         assert redis.command("EXISTS", room) == 0
         print("PASS: off on a room the store's erasure took away writes no room back")
 
-        assert redis.command("EVAL", save_script, 2, room, record, 10_000, "not-a-month", slot, size, product, "{}") == [-1, 0]
-        assert redis.command("EXISTS", record) == 0
+        assert redis.command("EVAL", save_script, 3, room, record, due, 10_000, "not-a-month", slot, size, product, "{}", 50, "s|" + product) == [-1, 0]
+        assert redis.command("EXISTS", record) == 0 and redis.command("EXISTS", due) == 0
         print("PASS: a save it cannot read writes nothing")
 
         def race(i):
@@ -109,7 +114,7 @@ def main():
             assert together(), "a number and its room parted"
         print("PASS: saves and offs at once leave the number and its room together")
     finally:
-        redis.command("DEL", room, record)
+        redis.command("DEL", room, record, due)
         redis.close()
 
 

@@ -8,7 +8,7 @@
  * say it once. No email, phone alert, studio field or job yet: unit 5.
  */
 import { addProduct, claimHandle, ensureStatsId, storeForEmail } from "@/lib/store";
-import { LOW_STOCK_BYTES, lowStockOf, noteUnitsLeft, setLowStock } from "@/lib/low-stock";
+import { LOW_STOCK_BYTES, LOW_STOCK_DUE, lowStockMember, lowStockOf, noteUnitsLeft, setLowStock } from "@/lib/low-stock";
 import { MAX_LOW_STOCK } from "@/lib/stock-alert-rules";
 import { CLOSING, COUNTED_FAMILIES, closingFamilyOf } from "@/lib/data-families";
 import { dataKey, dataUsed, noteData } from "@/lib/store-data";
@@ -148,11 +148,25 @@ async function main(): Promise<void> {
   const offs = (id: string) => (c: (string | number)[]) =>
     (c[0] === "HDEL" && c[1] === key && c[2] === id) || (c[0] === "EVAL" && String(c[1]).includes("low-stock-off") && c.includes(id));
   const pipeline2 = redis.pipeline.bind(redis);
+  const turnOf = (id: string) => redis.run(["ZSCORE", LOW_STOCK_DUE, lowStockMember(store.sid!, id)]);
   redis.pipeline = async (commands) => (commands.some(writes(loneId)) ? [["ERR"]] : pipeline2(commands));
   is("a save whose write is not confirmed", await setLowStock(store, loneId, 5, 9), "unknown");
   redis.pipeline = pipeline2;
   is("leaves no number", redis.run(["HEXISTS", key, loneId]), 0);
   is("and no room held for it", slotOf(loneId), null);
+  is("nor a turn of the job", turnOf(loneId), null);
+  redis.pipeline = async (commands) => {
+    const landed = await pipeline2(commands);
+    if (commands.some(writes(loneId))) throw new Error("synthetic: the answer was lost");
+    return landed;
+  };
+  const quiet = console.error;
+  console.error = () => {};
+  is("a save that landed and whose answer was lost", await setLowStock(store, loneId, 5, 9), "unknown");
+  console.error = quiet;
+  redis.pipeline = pipeline2;
+  is("its number is one the job will check", [redis.run(["HEXISTS", key, loneId]), typeof turnOf(loneId), together(loneId)], [1, "string", true]);
+  is("(put back)", [await setLowStock(store, loneId, 0, 9), turnOf(loneId)], ["off", null]);
 
   part("A save racing an off: the number and its room stand or fall together, whichever goes first");
   const racing = await addProduct("owner@example.com", "Jug", "", "30", null);
@@ -189,8 +203,21 @@ async function main(): Promise<void> {
   is("a save ran during it", saveDuring, true);
   is("no number left", redis.run(["HEXISTS", key, rid]), 0);
   is("and no room left held for it", together(rid), true);
+  is("nor a turn of the job", turnOf(rid), null);
   is("set again", await setLowStock(store, rid, 5, 9), "saved");
   is("with its room", together(rid), true);
+  // A save that lands as soon as the off's own write has (it took away the turn the save had just taken).
+  redis.pipeline = async (commands) => {
+    const replies = await pipeline2(commands);
+    if (commands.some(offs(rid))) {
+      redis.pipeline = pipeline2;
+      await setLowStock(store, rid, 7, 9);
+    }
+    return replies;
+  };
+  is("an off, and a save right behind it", await setLowStock(store, rid, 0, 9), "off");
+  redis.pipeline = pipeline2;
+  is("the number that is there is one the job will check", [redis.run(["HEXISTS", key, rid]), typeof turnOf(rid), together(rid)], [1, "string", true]);
 
   part("An answer that is not one of its own is unknown, never off and never saved");
   const answered = async (name: string, reply: unknown, low: number) => {
@@ -203,8 +230,7 @@ async function main(): Promise<void> {
     return said;
   };
   is("off, the room's part in another shape", [await answered("EVAL", [1, 7], 0), await answered("EVAL", [1, "x"], 0)], ["unknown", "unknown"]);
-  is("off, the job's turn not known to be gone", await answered("ZREM", "x", 0), "unknown");
-  is("saved, the job's turn not known to be kept", [await answered("ZADD", "x", 5), await answered("ZADD", 2, 5)], ["unknown", "unknown"]);
+  is("saved, in another shape", [await answered("EVAL", "OK", 5), await answered("EVAL", [2, 1], 5)], ["unknown", "unknown"]);
   const realError = console.error;
   const lines: string[] = [];
   console.error = (...args: unknown[]) => void lines.push(args.map(String).join(" "));

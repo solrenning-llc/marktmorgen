@@ -36,9 +36,9 @@ const callsOutside = (script: string) => (script.split(data.TAKE_DATA).join("").
 async function main(): Promise<void> {
   part("The scripts' commands, read from their own text");
   is("each runs TAKE_DATA once", [ls.LOW_STOCK_OFF.split(data.TAKE_DATA).length, ls.LOW_STOCK_SAVE.split(data.TAKE_DATA).length], [2, 2]);
-  is("and one redis.call of its own (the HDEL, the HSET)", [callsOutside(ls.LOW_STOCK_OFF), callsOutside(ls.LOW_STOCK_SAVE)], [1, 1]);
+  is("and two redis.calls of its own (the HDEL and the ZREM, the HSET and the ZADD)", [callsOutside(ls.LOW_STOCK_OFF), callsOutside(ls.LOW_STOCK_SAVE)], [2, 2]);
   is(
-    "RED: stated at the EVAL, TAKE_DATA's inner calls at their worst and that call",
+    "RED: stated at the EVAL, TAKE_DATA's inner calls at their worst and those calls",
     [ls.LOW_STOCK_OFF_COMMANDS, ls.LOW_STOCK_SAVE_COMMANDS],
     [1 + (take - 1) + callsOutside(ls.LOW_STOCK_OFF), 1 + (take - 1) + callsOutside(ls.LOW_STOCK_SAVE)],
   );
@@ -51,13 +51,13 @@ async function main(): Promise<void> {
   is("every five minutes, a 32-day month", run?.runsPerMonth, registry.DAY_WINDOWS * 288);
   is("the batch is the job's", run?.productsPerRun, LOW_STOCK_RUN_PRODUCTS);
   is("a turn ends in a ZREM or the reschedule", run?.turnEndCommandsMost, Math.max(1, 1 + rescheduleCalls));
-  is("a gone product: the off script, its ZREM and the job's", run?.goneProductCommands, (ls.LOW_STOCK_OFF_COMMANDS ?? NaN) + 2);
-  is("the off script adds TAKE_DATA's give-back over the plain HDEL", run?.offAddedCommands, take);
-  is("a save, when a route calls it: the script and its ZADD", run?.saveCommands, (ls.LOW_STOCK_SAVE_COMMANDS ?? NaN) + 1);
+  is("a gone product: the off script and the job's ZREM", run?.goneProductCommands, (ls.LOW_STOCK_OFF_COMMANDS ?? NaN) + 1);
+  is("the off script adds TAKE_DATA's give-back over the plain HDEL and ZREM", run?.offAddedCommands, take);
+  is("a save, when a route calls it: the script alone", run?.saveCommands, ls.LOW_STOCK_SAVE_COMMANDS);
   is(
     "a run: the read and every product at its most",
     run?.countedCommandsPerRun,
-    1 + LOW_STOCK_RUN_PRODUCTS * Math.max((ls.LOW_STOCK_OFF_COMMANDS ?? NaN) + 2, 1 + rescheduleCalls),
+    1 + LOW_STOCK_RUN_PRODUCTS * Math.max((ls.LOW_STOCK_OFF_COMMANDS ?? NaN) + 1, 1 + rescheduleCalls),
   );
   is(
     "NOT_A_COST says why it is the company's, names the run and the gap, never zero",
@@ -84,7 +84,7 @@ async function main(): Promise<void> {
     redis.pipeline = real;
   }
   const billed = sent.reduce((sum, c) => sum + (c[0] === "EVAL" ? (c[1] === ls.LOW_STOCK_OFF ? ls.LOW_STOCK_OFF_COMMANDS ?? NaN : NaN) : 1), 0);
-  is("one read, then each product's off script and two ZREMs, no other script", [sent.filter((c) => c[0] === "ZRANGEBYSCORE").length, sent.filter((c) => c[0] === "EVAL").length, sent.filter((c) => c[0] === "ZREM").length], [1, LOW_STOCK_RUN_PRODUCTS, 2 * LOW_STOCK_RUN_PRODUCTS]);
+  is("one read, then each product's off script and one ZREM, no other script", [sent.filter((c) => c[0] === "ZRANGEBYSCORE").length, sent.filter((c) => c[0] === "EVAL").length, sent.filter((c) => c[0] === "ZREM").length], [1, LOW_STOCK_RUN_PRODUCTS, LOW_STOCK_RUN_PRODUCTS]);
   is("no plain HDEL beside the script", sent.filter((c) => c[0] === "HDEL").length, 0);
   is("billed at most the registry's run", billed <= (run?.countedCommandsPerRun ?? -1), true);
   is("exactly the registry's run when every product is gone", billed, run?.countedCommandsPerRun);

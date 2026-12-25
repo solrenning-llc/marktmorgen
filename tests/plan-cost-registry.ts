@@ -4142,11 +4142,11 @@ export const INDEXNOW_RUN = (() => {
  * - dueReadCommands: one ZRANGEBYSCORE a run of at most productsPerRun (LOW_STOCK_RUN_PRODUCTS) products due;
  * - turnEndCommandsMost: each product's turn ends in one ZREM, or in LOW_STOCK_RESCHEDULE (its EVAL, ZSCORE and ZADD);
  * - goneProductCommands: a product gone exactly has its number turned off by setLowStock, LOW_STOCK_OFF_COMMANDS (the
- *   script's EVAL, its HDEL and TAKE_DATA's give-back for one slot, at its worst) and the ZREM of its turn, then the
+ *   script's EVAL, its HDEL, the ZREM of its turn and TAKE_DATA's give-back for one slot, at its worst), then the
  *   job's own ZREM: the most a product's turn sends of what is counted here;
- * - offAddedCommands: what LOW_STOCK_OFF adds over the plain HDEL it replaced (#5409), TAKE_DATA's give-back;
+ * - offAddedCommands: what LOW_STOCK_OFF adds over the plain HDEL and ZREM it replaced (#5409), TAKE_DATA's give-back;
  * - countedCommandsPerRun: dueReadCommands and every product of the run at goneProductCommands.
- * setLowStock's save (LOW_STOCK_SAVE_COMMANDS and one ZADD) is called by no route yet; it bills what the takeData, HSET
+ * setLowStock's save (LOW_STOCK_SAVE_COMMANDS) is called by no route yet; it bills what the takeData, HSET
  * and ZADD it replaced did. Not counted here yet, an open gap (board #5427), never zero: a product's store read exactly,
  * its listing, its units left (lib/stock.ts stockLeftKnown) and the crossing's own reads and writes (tellLowStock).
  * Why it is the five-minute job's, not a plan's: NOT_A_COST.LOW_STOCK_RUN_PRODUCTS.
@@ -4154,15 +4154,15 @@ export const INDEXNOW_RUN = (() => {
 export const LOW_STOCK_RUN = (() => {
   const dueReadCommands = 1;
   const turnEndCommandsMost = 3;
-  const goneProductCommands = LOW_STOCK_OFF_COMMANDS + 1 + 1;
+  const goneProductCommands = LOW_STOCK_OFF_COMMANDS + 1;
   return {
     runsPerMonth: DAY_WINDOWS * 288,
     productsPerRun: LOW_STOCK_RUN_PRODUCTS,
     dueReadCommands,
     turnEndCommandsMost,
     goneProductCommands,
-    offAddedCommands: LOW_STOCK_OFF_COMMANDS - 1,
-    saveCommands: LOW_STOCK_SAVE_COMMANDS + 1,
+    offAddedCommands: LOW_STOCK_OFF_COMMANDS - 2,
+    saveCommands: LOW_STOCK_SAVE_COMMANDS,
     countedCommandsPerRun: dueReadCommands + LOW_STOCK_RUN_PRODUCTS * Math.max(goneProductCommands, turnEndCommandsMost),
   } as const;
 })();

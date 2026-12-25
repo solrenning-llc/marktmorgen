@@ -3737,10 +3737,12 @@ export class MemoryRedis {
         }
         // lib/low-stock.ts LOW_STOCK_OFF: a low-stock number deleted and its slot given back to the store's room in one
         // step, also when there was no number (Codex X6 on #3650); the room's part is TAKE_DATA's give-back.
-        if (key.startsWith("-- marktmorgen:low-stock-off:v1\n") && args[0] === "2" && args.length === 6) {
-          const [, room, record, month, slot, field] = args;
+        if (key.startsWith("-- marktmorgen:low-stock-off:v1\n") && args[0] === "3" && args.length === 8) {
+          const [, room, record, due, month, slot, field, member] = args;
           this.scriptCalls += 1;
           const removed = Number(this.run(["HDEL", record, field]));
+          this.scriptCalls += 1;
+          this.run(["ZREM", due, member]);
           const given = this.storeData([room, "0", "2", month, "s", slot, "0"]);
           return [removed, Array.isArray(given) ? given[0] : -1];
         }
@@ -3756,12 +3758,14 @@ export class MemoryRedis {
         }
         // lib/low-stock.ts LOW_STOCK_SAVE: a low-stock number's slot taken in the store's room (TAKE_DATA, refused past
         // the room) and the number written, in one step: never one without the other (Codex X6 on #3650).
-        if (key.startsWith("-- marktmorgen:low-stock-save:v1\n") && args[0] === "2" && args.length === 9) {
-          const [, room, record, limit, month, slot, bytes, field, value] = args;
+        if (key.startsWith("-- marktmorgen:low-stock-save:v1\n") && args[0] === "3" && args.length === 12) {
+          const [, room, record, due, limit, month, slot, bytes, field, value, at, member] = args;
           this.scriptCalls += 1;
           const taken = this.storeData([room, limit, "0", month, "s", slot, bytes]);
           if (!Array.isArray(taken) || taken[0] !== 1) return taken;
           this.run(["HSET", record, field, value]);
+          this.scriptCalls += 1;
+          this.run(["ZADD", due, "NX", at, member]);
           return taken;
         }
         if (key.startsWith("-- marktmorgen:form-keep:v1\n") && args[0] === "1" && args.length === 4) {

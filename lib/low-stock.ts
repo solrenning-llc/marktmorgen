@@ -19,8 +19,10 @@
  * The number takes its room in the store's data room (the largest record it
  * can become, so the count moving never grows it) in the same step that
  * writes it (LOW_STOCK_SAVE), and turning it off gives that room back in the
- * same step that deletes it (LOW_STOCK_OFF): the number and its room stand or
- * fall together, whatever runs at the same time. Two separate steps could
+ * same step that deletes it (LOW_STOCK_OFF). The low-stock job's turn
+ * (LOW_STOCK_DUE) is taken and let go in those steps too: a number no job
+ * would check says nothing. The number, its room and its turn stand or fall
+ * together, whatever runs at the same time. Two separate steps could
  * leave a live number uncounted (Codex G on #3650) or, kept counted to avoid
  * that, a room held with no number until the store closed: by a save whose
  * write never came, an off that found no number, or a product deleted
@@ -29,7 +31,7 @@
  */
 import { createHash } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
+import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { MAX_LOW_STOCK, crossedLow, readLowStock } from "@/lib/stock-alert-rules";
 import { MAX_STOCK } from "@/lib/product-extras";
 import { type DataStore, TAKE_DATA, dataKey, dataTakenOf, monthOf, takeDataCommands } from "@/lib/store-data";
@@ -118,23 +120,26 @@ ${TAKE_DATA}
 end`;
 
 /**
- * KEYS: the store's room, its low-stock numbers. ARGV: the room's limit, the month, the product's slot, the bytes it
- * is set to, the product, the record. The slot is taken, then the record written, in one step: a full room writes
- * nothing, and a record is never written without its room, nor its room taken without the record (Codex X6 on #3650).
+ * KEYS: the store's room, its low-stock numbers, LOW_STOCK_DUE. ARGV: the room's limit, the month, the product's slot,
+ * the bytes it is set to, the product, the record, when the job is to check it, its member there. The slot is taken,
+ * then the record written and the product made due (one already waiting keeps its turn), in one step: a full room
+ * writes nothing, and a record is never written without its room or its turn, nor either taken without the record
+ * (Codex X6 on #3650).
  * Answers TAKE_DATA's {1, total} written, {0, total} full or {-1, total} for what it cannot read (nothing written).
  * lib/redis-memory.ts runs the same; scripts/test_low_stock_redis.py runs it on a real Redis.
  */
 export const LOW_STOCK_SAVE = `-- marktmorgen:low-stock-save:v1
 ${LOW_STOCK_ROOM}
-if #KEYS ~= 2 or #ARGV ~= 6 then return {-1, 0} end
+if #KEYS ~= 3 or #ARGV ~= 8 then return {-1, 0} end
 local taken = lowStockRoom(ARGV[1], '0', ARGV[2], ARGV[3], ARGV[4])
 if taken[1] ~= 1 then return taken end
 redis.call('HSET', KEYS[2], ARGV[5], ARGV[6])
+redis.call('ZADD', KEYS[3], 'NX', ARGV[7], ARGV[8])
 return taken`;
 
 /**
- * KEYS: the store's room, its low-stock numbers. ARGV: the month, the product's slot, the product. The record is
- * deleted and its slot given back in one step, also when there was no record (a slot left by a save whose answer was
+ * KEYS: the store's room, its low-stock numbers, LOW_STOCK_DUE. ARGV: the month, the product's slot, the product, its
+ * member there. The record is deleted, its turn let go and its slot given back in one step, also when there was no record (a slot left by a save whose answer was
  * lost, or a product deleted; Codex X6 on #3650), so a save running at the same time comes either before both or
  * after both (Codex G on #3650). Answers {records deleted, the room's answer}: 1 given back, -1 a room it could not
  * read, then left as it was, fuller, never emptier. {-1, -1} for arguments it cannot read (nothing done).
@@ -142,24 +147,25 @@ return taken`;
  */
 export const LOW_STOCK_OFF = `-- marktmorgen:low-stock-off:v1
 ${LOW_STOCK_ROOM}
-if #KEYS ~= 2 or #ARGV ~= 3 then return {-1, -1} end
+if #KEYS ~= 3 or #ARGV ~= 4 then return {-1, -1} end
 local removed = redis.call('HDEL', KEYS[2], ARGV[3])
+redis.call('ZREM', KEYS[3], ARGV[4])
 local given = lowStockRoom('0', '2', ARGV[1], ARGV[2], '0')
 return {removed, given[1]}`;
 
 /**
  * What LOW_STOCK_SAVE bills at the most, as Upstash bills a script (its EVAL and every redis.call inside it): TAKE_DATA
- * for one slot at its worst (takeDataCommands(1), whose EVAL is this script's) and the HSET. The same as the takeData
- * and the HSET it replaced (Claude 5 ibuF on #5409); priced in tests/plan-cost-registry.ts (LOW_STOCK_RUN).
+ * for one slot at its worst (takeDataCommands(1), whose EVAL is this script's), the HSET and the ZADD. The same as the
+ * three it replaced (Claude 5 ibuF on #5409); priced in tests/plan-cost-registry.ts (LOW_STOCK_RUN).
  */
-export const LOW_STOCK_SAVE_COMMANDS = takeDataCommands(1) + 1;
+export const LOW_STOCK_SAVE_COMMANDS = takeDataCommands(1) + 2;
 
 /**
- * What LOW_STOCK_OFF bills at the most: its EVAL, the HDEL and TAKE_DATA's give-back for one slot at its worst
- * (takeDataCommands(1), whose EVAL is this script's), so takeDataCommands(1) more than the plain HDEL it replaced
+ * What LOW_STOCK_OFF bills at the most: its EVAL, the HDEL, the ZREM and TAKE_DATA's give-back for one slot at its worst
+ * (takeDataCommands(1), whose EVAL is this script's), so takeDataCommands(1) more than the plain HDEL and ZREM it replaced
  * (Claude 5 ibuF on #5409); priced in tests/plan-cost-registry.ts (LOW_STOCK_RUN).
  */
-export const LOW_STOCK_OFF_COMMANDS = takeDataCommands(1) + 1;
+export const LOW_STOCK_OFF_COMMANDS = takeDataCommands(1) + 2;
 
 /**
  * Sets a product's low-stock number (0 or empty turns it off), kept with the
@@ -169,34 +175,28 @@ export async function setLowStock(store: DataStore, productId: string, raw: unkn
   const low = readLowStock(raw);
   if (low === null) return "invalid";
   const room = dataKey(store);
-  if (!store.statsId || !productId || !room || !isRedisConfigured()) return "unknown";
+  if (!store.statsId || !store.sid || !productId || !room || !isRedisConfigured()) return "unknown";
   const key = keyOf(store.statsId);
+  const member = lowStockMember(store.sid, productId);
   try {
     if (low === 0) {
-      // The number goes and its room comes back in one step (LOW_STOCK_OFF): never a live number uncounted, never a
+      // The number and its turn go and its room comes back in one step (LOW_STOCK_OFF): never a live number uncounted, never a
       // room held for a number that is gone.
-      const reply = repliesFor(await redisPipeline([["EVAL", LOW_STOCK_OFF, 2, room, key, monthOf(now), slotOf(productId), productId]]), 1)?.[0];
+      const reply = repliesFor(await redisPipeline([["EVAL", LOW_STOCK_OFF, 3, room, key, LOW_STOCK_DUE, monthOf(now), slotOf(productId), productId, member]]), 1)?.[0];
       const pair = repliesFor(reply, 2);
       if (!pair || (pair[0] !== 0 && pair[0] !== 1) || (pair[1] !== 1 && pair[1] !== -1)) return "unknown";
       if (pair[1] === -1) console.error("a low-stock number's room could not be read; it stays counted, fuller, never emptier");
-      // The low-stock job's turn goes with the number.
-      if (store.sid) {
-        const gone = countOf(repliesFor(await redisPipeline([["ZREM", LOW_STOCK_DUE, lowStockMember(store.sid, productId)]]), 1)?.[0]);
-        if (gone === null) return "unknown";
-      }
       return "off";
     }
-    if (!isLeft(left) || !store.sid) return "unknown";
-    // Its room taken and the number kept, in one step (LOW_STOCK_SAVE).
+    if (!isLeft(left)) return "unknown";
+    // Its room taken, the number kept and the job due for it, in one step (LOW_STOCK_SAVE).
     const reply = repliesFor(
-      await redisPipeline([["EVAL", LOW_STOCK_SAVE, 2, room, key, contentRoomFor(store, now / 1000), monthOf(now), slotOf(productId), bytesOf(productId), productId, JSON.stringify({ low, seen: left })]]),
+      await redisPipeline([["EVAL", LOW_STOCK_SAVE, 3, room, key, LOW_STOCK_DUE, contentRoomFor(store, now / 1000), monthOf(now), slotOf(productId), bytesOf(productId), productId, JSON.stringify({ low, seen: left }), now, member]]),
       1,
     )?.[0];
     const taken = dataTakenOf(store, reply, now / 1000);
-    if (!taken.ok) return taken.reason === "full" ? "full" : "unknown";
-    // Then due for the job at once (a product already waiting keeps its turn).
-    const due = countOf(repliesFor(await redisPipeline([["ZADD", LOW_STOCK_DUE, "NX", now, lowStockMember(store.sid, productId)]]), 1)?.[0]);
-    return due === 0 || due === 1 ? "saved" : "unknown";
+    if (taken.ok) return "saved";
+    return taken.reason === "full" ? "full" : "unknown";
   } catch (error) {
     console.error("saving a low-stock number failed", error);
     return "unknown";

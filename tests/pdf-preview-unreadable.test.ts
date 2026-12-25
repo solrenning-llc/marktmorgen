@@ -175,14 +175,29 @@ async function main(): Promise<void> {
   is("no preview right now, five times", asked, [404, 404, 404, 404, 404]);
   is("and nothing taken", (await used()) - roomUnwritten, 0);
 
-  part("A preview written with no room left for its record is deleted");
+  part("A preview written with no room for its record is not shown, and its file is left for the next one");
   const kept = () => [...files.keys()].filter((path) => path.includes("preview-")).length;
   const filesBefore = kept();
   const isRoomTake = (commands: (string | number)[][]) => commands[0]?.[0] === "EVAL" && String(commands[0][1]).startsWith("-- marktmorgen:store-data:v1") && kept() > filesBefore;
   const noRoom = await tampered(isRoomTake, () => [[0, 0]], () => ask(unwritten.id));
   is("no preview right now, the room asked for once", [noRoom.result, noRoom.picked], [404, 1]);
-  is("and its file is not left behind", kept(), filesBefore);
-  is("control: with room, it is kept", [await ask(unwritten.id), kept()], [200, filesBefore + 1]);
+  is("with room, it is kept, in the same file", [await ask(unwritten.id), kept()], [200, filesBefore + 1]);
+
+  part("Two visitors at once, and the second finds no room: the first one's preview still opens");
+  const both = await product("Two at once ebook", await readablePdf());
+  const filesThen = kept();
+  const pipeline = redis.pipeline.bind(redis);
+  let first = 0;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (first !== 0 || kept() === filesThen || commands[0]?.[0] !== "EVAL" || !String(commands[0][1]).startsWith("-- marktmorgen:store-data:v1")) return pipeline(commands);
+    first = -1;
+    first = await ask(both.id);
+    return [[0, 0]];
+  }) as typeof redis.pipeline;
+  const secondVisitor = await ask(both.id);
+  redis.pipeline = pipeline;
+  is("one is shown it, the other not right now", [first, secondVisitor], [200, 404]);
+  is("and the next visitor is shown it, its file still there", [await ask(both.id), kept()], [200, filesThen + 1]);
 
   part("A store whose data room is full does not read the PDF for a preview it cannot keep");
   const full = await product("Full-room ebook", await readablePdf());

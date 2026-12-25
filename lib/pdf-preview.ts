@@ -140,11 +140,10 @@ export async function previewCopy(file: ProductFile, pages: number, store: DataS
     // A new file in the store's folder: made only within its plan's storage (lib/pdf-stamp.ts writeWithinStorage).
     if ((await writeWithinStorage(file, pathname, bytes, "application/pdf", store, meter)) !== "kept") return null;
     // Room for its record only once its file is kept, since room taken until a month ends is never given back early: a
-    // write that failed took a year's room for nothing, each time it was asked for (#4215).
-    if (isRedisConfigured() && !(await keepFor(store, PREVIEW_RECORD_BYTES, PREVIEW_SECONDS))) {
-      await dropWrittenCopy(file, pathname);
-      return null;
-    }
+    // write that failed took a year's room for nothing, each time it was asked for (#4215). With no room, or none known,
+    // the file stays where it is: every visitor's preview of this file has this same name, so another one asked for at
+    // the same time may be handing it out. The next one made is written over it, and it goes with the product's file.
+    if (isRedisConfigured() && !(await keepFor(store, PREVIEW_RECORD_BYTES, PREVIEW_SECONDS))) return null;
     const copy: ProductFile = { pathname, name, bytes: bytes.byteLength, contentType: "application/pdf", addedAt: new Date().toISOString() };
     if (isRedisConfigured()) {
       // This is after the file write: deletion may have passed this key while the preview was being made.

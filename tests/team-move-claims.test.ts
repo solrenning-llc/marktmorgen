@@ -294,11 +294,70 @@ async function main(): Promise<void> {
     const late = await confirmLate(session, M);
     is(`moved ${what}: control, the move was made`, [moved, late], [[2, 1], says]);
     is(`moved ${what}: the new time is no other store's to sell`, await bothSellable(M + 2 * HOUR), [false, false]);
+    is(`moved ${what}: and the old one is let go, not kept for good (#6044)`, [await times(M), await bothSellable(M)], [[["2"], ["2"]], [true, true]]);
     await confirmLate(session, M);
     is(`moved ${what}: nor once it is confirmed again`, await bothSellable(M + 2 * HOUR), [false, false]);
     is(`moved ${what}: and it is claimed once`, (await times(M)).map((own) => own.filter((t) => t === "2").length), [1, 1]);
     is(`moved ${what}: a later move leaves the one time alone`, [await move(session, M, M + 4 * HOUR), await times(M)], [[4, 2], [["4"], ["4"]]]);
   }
+
+  part("The same with a call that is the owner's own (#6044)");
+  await writeTeam(store, call.id, null);
+  const ofOwner = async () => (await times(M))[0];
+  /** What becomes of the diary between the confirmation's mark and its claim. */
+  const diary = `nl:call:busy:${store.callsId}`;
+  const there = async (id: string) => {
+    await move(id, M, M + 2 * HOUR);
+    await move(id, M, M);
+  };
+  const late = async (act: (session: string) => Promise<unknown>): Promise<unknown[]> => {
+    session = await fresh(M, false);
+    let done: unknown;
+    before.keep = async () => void (done = await act(session));
+    const log = console.error;
+    console.error = () => {};
+    const said = await confirmLate(session, M);
+    console.error = log;
+    return [done, said];
+  };
+  is("moved meanwhile", (await late((id) => move(id, M, M + 2 * HOUR)))[0], [2, 1]);
+  is("the owner is taken for the new time alone, and the old one is another store's to sell", [await ofOwner(), await sellable(ANA, M)], [["2"], true]);
+  await confirmLate(session, M);
+  is("nor does it come back once the booking is confirmed again", await ofOwner(), ["2"]);
+  is("a later move lets the one time go", [await move(session, M, M + 4 * HOUR), await ofOwner()], [[4, 2], ["4"]]);
+  await late(there);
+  is("moved and back meanwhile: taken once, by the claim that the booking has now", await ofOwner(), ["0"]);
+  await late((id) => run([["HDEL", diary, id]]));
+  is("canceled meanwhile, out of the diary: nothing stays taken", await ofOwner(), []);
+  await late(async () => {});
+  is("nothing meanwhile: the time that was paid for stays", await ofOwner(), ["0"]);
+  await late(async (id) => {
+    const entry = JSON.parse(String((await run([["HGET", diary, id]]))[0]));
+    delete entry.o;
+    await run([["HSET", diary, id, JSON.stringify(entry)]]);
+  });
+  is("an entry at the same time that names no claim: it stays", await ofOwner(), ["0"]);
+  await late(async (id) => {
+    const entry = JSON.parse(String((await run([["HGET", diary, id]]))[0]));
+    delete entry.o;
+    await run([["HSET", diary, id, JSON.stringify({ ...entry, s: M + 2 * HOUR, e: M + 3 * HOUR })]]);
+  });
+  is("one at another time that names no claim: the old time goes", await ofOwner(), []);
+  await late((id) => run([["HSET", diary, id, "{"]]));
+  is("an entry that does not read: it stays", await ofOwner(), ["0"]);
+  const seats = async (n: number) => {
+    const set = await setProductCall(ANA, call.id, { ...call.call, seats: n });
+    if (!set.ok) throw new Error(`seats not set: ${set.reason}`);
+    store = (await storeForEmail(ANA)) as Store;
+    call = (await readListing(store, call.id)) as CallListing;
+  };
+  await seats(3);
+  is("a seat of a group call, moved meanwhile", (await late((id) => move(id, M, M + 2 * HOUR)))[0], [2, 1]);
+  is("the seats' shared claim is never let go here, since another seat may have it", await ofOwner(), ["0", "2"]);
+  await seats(1);
+  await writeTeam(store, call.id, team());
+  await late(there);
+  is("a team's again, moved and back meanwhile: each host is taken once", await times(M), [["0"], ["0"]]);
 
   part("A booking moved, then refunded in full: every time of its hosts goes back");
   session = await fresh(M);

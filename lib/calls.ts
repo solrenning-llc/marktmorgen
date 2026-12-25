@@ -781,6 +781,28 @@ async function bookingOwn(store: Store, product: CallListing, session: string, s
 }
 
 /**
+ * Lets go of the claim that a confirmation just kept for good, when its booking was moved or canceled meanwhile
+ * (#6044): the move had let that time go, and the late confirmation wrote it again, so an hour that nobody had stayed
+ * taken until it was past. Asked after the claim is written: a move that ends later knows the claim and lets it go
+ * itself. A diary that does not read, or an entry at the same time that names no claim, changes nothing: a paid time
+ * is never freed on an unknown reply.
+ */
+async function letGoIfMoved(callsId: string, session: string, hosts: string[], claim: string, start: number): Promise<void> {
+  try {
+    const kept = repliesFor(await redisPipeline([["HGET", busyKey(callsId), session]]), 1)?.[0];
+    if (kept !== null && typeof kept !== "string") throw new UnknownReplyError("a booking's diary entry");
+    if (kept !== null) {
+      const now = entryOf(session, kept);
+      const has = [teamOf(now)?.claim, ownOf(now)].filter(Boolean);
+      if (now.start === start && (!has.length || has.includes(claim))) return;
+    }
+    await releaseClaim(hosts, claim);
+  } catch (error) {
+    console.error("letting go of the time a moved booking had failed; it stays taken until it is past", error);
+  }
+}
+
+/**
  * Lets a buyer who went back from Stripe's page pick again.
  *
  * Their browser remembers the checkout it opened. When it asks for another
@@ -2305,8 +2327,10 @@ export async function confirmBooking(input: {
     }
     // Paid: the owner's time stays claimed for good, on every store, written whatever is there (lib/host-claims.ts, confirmClaim).
     if (own) await confirmClaim([ownerOf(store)], own, start, end, `${store.callsId}:${product.id}`).catch((error) => console.error("confirming a booking's claim on its owner failed", error));
+    if (own && ownAlone(store.callsId, { own, product: product.id, start })) await letGoIfMoved(store.callsId, session, [ownerOf(store)], own, start);
     if (team) {
       await confirmTeam(store, product.id, team.hosts, team.claim, start, end).catch((error) => console.error("confirming a team booking's hosts failed", error));
+      await letGoIfMoved(store.callsId, session, team.hosts, team.claim, start);
       // The five-minute job reads this store's refunds while it has team bookings to come, so a refund gives the hosts their time back.
       await keepMeetStore(store, end);
     }

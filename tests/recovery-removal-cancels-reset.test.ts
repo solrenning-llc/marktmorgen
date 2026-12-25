@@ -227,6 +227,7 @@ async function main(): Promise<void> {
   const QUI = "qui-race@example.com";
   await attacked(QUI, "qui-backup@example.org");
   await cancelReset(QUI, "studio");
+  const locks = redis.keys().filter((k) => k.startsWith("nl:auth:rec:until:")).length;
   let pressed: unknown = null;
   redis.pipeline = (async (commands: (string | number)[][]) => {
     if (pressed === null && commands.some((c) => c[0] === "SADD")) {
@@ -239,7 +240,7 @@ async function main(): Promise<void> {
   const late = await enterLocked(await holdSignIn(QUI, true));
   redis.pipeline = send as typeof redis.pipeline;
   console.error = quiet;
-  is("they are not let in, and no day waits", [pressed, late, (await twoStepStatus(QUI)).reset, redis.keys().some((k) => k === `nl:auth:rec:until:${hex(`nimbus-rec:${QUI}`).slice(0, 40)}`)], [true, null, 0, false]);
+  is("they are not let in, and no day waits", [pressed, late, (await twoStepStatus(QUI)).reset, redis.keys().filter((k) => k.startsWith("nl:auth:rec:until:")).length - locks], [true, null, 0, 0]);
 
   part("The day called off, but neither the answer nor the reading back came: asked again, they are logged out");
   const RAY = "ray-lost@example.com";

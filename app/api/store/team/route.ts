@@ -69,7 +69,9 @@ export async function POST(request: NextRequest) {
       const result = await inviteMember(store, text(body.email, 300), body.role, linkOrigin(request));
       if (!result.ok) return fail(result.reason);
       await logTeam(store.sid, { who: email, role, what: `Invited ${result.invite.email} as ${ROLE_NAMES[result.invite.role]}` });
-      return Response.json({ ok: true, invite: result.invite });
+      // The name of its link's key stays on the server (lib/team.ts Invite.hash).
+      const { id, email: to, role: as, createdAt, expiresAt } = result.invite;
+      return Response.json({ ok: true, invite: { id, email: to, role: as, createdAt, expiresAt } });
     }
 
     if (action === "revoke") {

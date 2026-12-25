@@ -159,6 +159,42 @@ async function main() {
   const notHeld = (what: string, got: { counts: { failed: number }; keys: string[] }) =>
     is(`${what}: the member is not counted held, it is tried again`, [paused(), got.keys.includes(`f:${MEMBER}`), got.counts.failed], [false, true, 1]);
 
+  // #5177: what is written down here is written once (HSETNX), and the refund at closing reads nothing else.
+  const line = (period: Record<string, unknown>) => ({ lines: { data: [{ type: "subscription", proration: false, amount: 2_000, discount_amounts: [], period: { start: PE - 30 * 86_400, end: PE, ...period } }] } });
+  const older = paidInvoice("in_OlderPaid001", { subscription: MEMBER, customer: CUSTOMER });
+  for (const [what, extra] of [
+    ["a fraction of a cent taken", { amount_paid: 1_999.5 }],
+    ["an amount taken as text", { amount_paid: "2000" }],
+    ["no amount taken said", { amount_paid: undefined }],
+    ["a negative amount taken", { amount_paid: -2_000 }],
+    ["a currency that is no code", { currency: "us dollars" }],
+    ["no currency", { currency: undefined }],
+    ["a period that starts at a fraction of a second", line({ start: PE - 0.5 })],
+    ["a period with no end", line({ end: undefined })],
+    ["a period that ends as text", line({ end: String(PE) })],
+    ["no lines", { lines: undefined }],
+    ["no word that it is paid", { status: undefined }],
+  ] as [string, Record<string, unknown>][]) {
+    part(`The member's last paid invoice has ${what}`);
+    const { store, folder } = await setup();
+    lists = { open: [ownOpen], paid: [paidInvoice("in_OwnPaid00001", { subscription: MEMBER, customer: CUSTOMER, ...extra }), older] };
+    reply = member;
+    const counts = await retryHolds(store, ENDED_AT, Date.now() + 10_000);
+    notHeld(what, { counts, keys: await fields(folder) });
+    is("no payment is written down, nor the older one in its place, and nothing is written to Stripe", [redis.run(["HGETALL", paidKey(folder)]), writes], [[], []]);
+    lists = { open: [ownOpen], paid: [ownPaid, older] };
+    const next = await retryHolds(store, ENDED_AT, Date.now() + 10_000);
+    is("read whole the next day, it is held with its own payment", [paused(), next.failed, JSON.parse(String(redis.run(["HGET", paidKey(folder), MEMBER]))).inv], [true, 0, "in_OwnPaid00001"]);
+  }
+  {
+    part("(control) a last invoice that took nothing is passed over for the one that did");
+    const { store, folder } = await setup();
+    lists = { paid: [paidInvoice("in_FreeMonth001", { subscription: MEMBER, customer: CUSTOMER, amount_paid: 0 }), older] };
+    reply = member;
+    const counts = await retryHolds(store, ENDED_AT, Date.now() + 10_000);
+    is("held, with the older payment", [paused(), counts.failed, JSON.parse(String(redis.run(["HGET", paidKey(folder), MEMBER]))).inv], [true, 0, "in_OlderPaid001"]);
+  }
+
   part("An open invoice listed for the member that names another subscription is never voided");
   {
     const { store, folder } = await setup();

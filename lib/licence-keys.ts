@@ -1065,7 +1065,8 @@ export async function revokeRefunded(store: Store, deadline: number): Promise<nu
               continue;
             }
             const dropped = countOf(repliesFor(await redisPipeline([["HDEL", waitingKey(store, product), sale.reference]]), 1)?.[0]);
-            if (dropped === null) throw new UnknownReplyError("HDEL of a buyer waiting for a license key");
+            // One field: gone (1) or never there (0). Any other count is not this command's answer (#5179).
+            if (dropped === null || dropped > 1) throw new UnknownReplyError("HDEL of a buyer waiting for a license key");
           }
         }
       } catch (error) {

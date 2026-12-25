@@ -250,7 +250,12 @@ function soleListedPayment(list: unknown): string | undefined {
   return paid.length === 1 ? paid[0] : "";
 }
 
-/** A member's last paid invoice, as its membership line says, with the payment it was paid by. */
+/**
+ * A member's last paid invoice, as its membership line says, with the payment it was paid by. Null when it is not a
+ * paid membership invoice, or took nothing. One that took an amount, in a currency or for a period that does not read is
+ * unknown and throws (#5177): written down once and for good, the refund could never read it, and an older invoice in
+ * its place would be another period's.
+ */
 export function paidPeriodOf(invoice: Record<string, unknown>, email: string, intent = ""): PaidPeriod | null {
   // The payment it was paid by: on the invoice in older API versions, among its payments (expanded) in newer ones.
   // Only as the invoice's one payment (money review on #4428): exactly one paid among them, from a whole list of rows
@@ -261,18 +266,20 @@ export function paidPeriodOf(invoice: Record<string, unknown>, email: string, in
   // again unless `one` says it was proven so here (Codex X5).
   if (invoice.status !== "paid" || typeof invoice.id !== "string" || !INVOICE_ID.test(invoice.id)) return null;
   const line = membershipLineOf(invoice as Parameters<typeof membershipLineOf>[0]);
-  const tot = typeof invoice.amount_paid === "number" ? invoice.amount_paid : 0;
   if (!line) return null;
-  // A paid membership whose currency does not read is money that could not be read, never no payment: it throws, and
-  // the member is tried again (coordinator 7091257612, LEVE 2).
-  if (typeof invoice.currency !== "string" || !/^[a-z]{3}$/i.test(invoice.currency)) throw new Error("a paid invoice's currency could not be read");
-  const cur = invoice.currency.toLowerCase();
-  if (!(tot > 0)) return null;
+  const what = "a member's last paid invoice";
+  // A whole number of cents, or membershipLineOf threw.
+  const tot = invoice.amount_paid as number;
+  if (tot === 0) return null;
+  const cur = typeof invoice.currency === "string" ? invoice.currency.toLowerCase() : "";
   const direct = idOf(invoice.payment_intent);
   const named = INTENT_ID.test(direct) ? direct : INTENT_ID.test(intent) ? intent : "";
   const listed = soleListedPayment(invoice.payments);
   const pi = listed === undefined ? named : listed && (!named || named === listed) ? listed : "";
-  return { inv: invoice.id, ...(pi ? { pi, one: 1 as const } : {}), amt: line.amt, tot, cur, ps: line.ps, pe: line.pe, e: email };
+  const period: PaidPeriod = { inv: invoice.id, ...(pi ? { pi, one: 1 as const } : {}), amt: line.amt, tot, cur, ps: line.ps, pe: line.pe, e: email };
+  // Kept only when the refund will read it back.
+  if (!paidRowOf(JSON.stringify(period))) throw new UnknownReplyError(what);
+  return period;
 }
 
 /** An id as Stripe gives it: a string, or an expanded object's own id; "" when it is neither. */
@@ -333,11 +340,13 @@ async function holdOne(account: string, folder: string, sub: Row, endedAt: numbe
     paid = ownInvoices(await onAccount("GET", account, `/invoices?${query}`), id, customer, "a paid invoice");
   }
   // Its paid period read before any write too: an invoice whose money does not read throws here (membershipLineOf),
-  // so nothing is voided, kept or held on it, and the member is tried again the next day (f:).
+  // so nothing is voided, kept or held on it, and the member is tried again whole the next day (f:). The list asked
+  // for paid invoices only, so one that does not say it is paid is unread as well, never passed over for an older one.
+  if (paid.some((invoice) => invoice.status !== "paid")) throw new UnknownReplyError("a member's paid invoices");
   const email = memberEmail(sub);
   let period: PaidPeriod | null = null;
   // Newest first, stopping at the first paid period: an older invoice is never read once a newer one answered.
-  if (!plan) for (const invoice of paid) if ((period = paidPeriodOf(invoice, email))) break;
+  for (const invoice of paid) if ((period = paidPeriodOf(invoice, email))) break;
   // A void each; a draft kept now and let go again on a release.
   if (!(await takeCalls(folder, open.length + 2 * drafts.length))) return "over";
   for (const invoice of open) {

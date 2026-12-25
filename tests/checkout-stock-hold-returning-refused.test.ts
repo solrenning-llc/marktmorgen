@@ -109,11 +109,14 @@ async function main(): Promise<void> {
   for (const key of redis.keys()) if (key.startsWith("nl:rl:")) redis.run(["DEL", key]);
   const openId = await make("Pay what you want print", "10", STOCK, "15");
   const mark = await erasingField(OWNER);
+  /** Holds counted against this connection (lib/stock.ts, holdAdmission). */
+  const counted = () => redis.keys().filter((key) => key.includes("stock-hold")).reduce((sum, key) => sum + Number(redis.run(["GET", key]) ?? 0), 0);
   duringPrice = async () => void redis.run(["HSET", ERASING_KEY, mark, String(Date.now())]);
   const pages = made;
   const gone = await press({ product: openId });
   redis.run(["HDEL", ERASING_KEY, mark]);
   is("the store is being deleted: the buyer is sent to its address", new URL(gone).pathname + new URL(gone).search, "/@hold4409shop");
+  is("and no hold is counted against them", counted(), 0);
   duringPrice = async () => {};
   const real = redis.pipeline;
   redis.pipeline = (async (commands: (string | number)[][]) => {
@@ -123,10 +126,11 @@ async function main(): Promise<void> {
   const unread = await press({ product: openId });
   redis.pipeline = real;
   is("whether it is could not be read: the buyer may try again", new URL(unread).search, "?status=error");
+  is("and no hold is counted against them either", counted(), 0);
   is("no payment page was opened", made, pages);
   is("and no unit is held", STOCK - ((await left(openId)) ?? 0), 0);
   await press({ product: openId });
-  is("(control) a page that opens holds one", [made - pages, STOCK - ((await left(openId)) ?? 0)], [1, 1]);
+  is("(control) a page that opens holds one, and it is counted", [made - pages, STOCK - ((await left(openId)) ?? 0), counted()], [1, 1, 1]);
   done();
 }
 

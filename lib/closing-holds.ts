@@ -307,6 +307,34 @@ function ownInvoices(reply: unknown, sub: string, customer: string, what: string
 }
 
 /**
+ * Every invoice of one member in one status, page after page until Stripe
+ * says there are no more (#4347): a list cut at its first page left the rest
+ * to be collected after the store closed. The first page is one of the calls
+ * holdOne takes; each page past it is taken from the budget before it is
+ * asked, and "over" says the budget did not cover one. A page that does not
+ * say whether more follow, that is empty while saying so, or that gives an
+ * invoice again is not the whole list: it throws, before any write.
+ */
+async function everyInvoice(account: string, folder: string, status: "open" | "draft", sub: string, customer: string, what: string): Promise<Record<string, unknown>[] | "over"> {
+  const found = new Map<string, Record<string, unknown>>();
+  let after = "";
+  for (;;) {
+    if (after && !(await takeCalls(folder, 1))) return "over";
+    const reply: unknown = await onAccount("GET", account, `/invoices?${new URLSearchParams({ subscription: sub, status, limit: "100", ...(after ? { starting_after: after } : {}) })}`);
+    const rows = ownInvoices(reply, sub, customer, what);
+    const more = (reply as { has_more?: unknown }).has_more;
+    if (typeof more !== "boolean" || (more && !rows.length)) throw new StripeListUnreadable("a page of a member's invoices that does not say whether more follow");
+    for (const row of rows) {
+      const id = row.id as string;
+      if (found.has(id)) throw new StripeListUnreadable("a member's invoice listed twice");
+      found.set(id, row);
+      after = id;
+    }
+    if (!more) return [...found.values()];
+  }
+}
+
+/**
  * Holds one member for an ending: its open invoices voided and its drafts
  * kept as drafts (marked, so a release can let them go again), so nothing
  * issued before is collected; its last paid invoice that holds its
@@ -324,8 +352,10 @@ async function holdOne(account: string, folder: string, sub: Row, endedAt: numbe
   if (!(await takeCalls(folder, 5 + (plan ? 0 : REFUND_CALLS_PER_MEMBER)))) return "over";
   // Every list read and checked row by row before any write (ownInvoices): a row that is not the member's own decides nothing.
   const customer = idOf(sub.customer);
-  const open = ownInvoices(await onAccount("GET", account, `/invoices?${new URLSearchParams({ subscription: id, status: "open", limit: "10" })}`), id, customer, "an open invoice");
-  const drafts = ownInvoices(await onAccount("GET", account, `/invoices?${new URLSearchParams({ subscription: id, status: "draft", limit: "10" })}`), id, customer, "a draft");
+  const open = await everyInvoice(account, folder, "open", id, customer, "an open invoice");
+  if (open === "over") return "over";
+  const drafts = await everyInvoice(account, folder, "draft", id, customer, "a draft");
+  if (drafts === "over") return "over";
   // One a hold kept before, and marked: a run cut short left it so, and it is to go on with the others on a release.
   const kept = drafts.filter((d) => d.auto_advance === false && Boolean((d.metadata as Record<string, unknown> | null | undefined)?.closing_draft));
   const going = drafts.filter((d) => d.auto_advance !== false);

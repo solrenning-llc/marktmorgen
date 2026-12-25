@@ -413,17 +413,26 @@ const LET_GO_TRIES = 3;
 /**
  * What a press says when its link changed under it (#4281): the link as it is now. Gone (another press used it up, or
  * it ran out) is "gone", as for a link already used: this press cannot tell which of the other stores are done.
- * Still there, or not known: "more", with nothing written, and never a store this press finished among those left. When
- * only such stores are left, the other press did the rest: the link is let go, and the answer is null, all done.
+ * Not known: "more", with nothing written. Still there: "more" too, and the stores this press finished are taken off it,
+ * only over the link as just read, so the page lists none of them as left; not confirmed, pressing again finds nothing
+ * more of theirs. When only such stores are left, the other press did the rest: the link is let go, and the answer is
+ * null, all done.
  */
 async function afterAnotherPress(key: string, deleted: string[], finished: ReadonlySet<string>): Promise<EraseDone | null> {
   const reply = await redisPipeline([["GET", key], ["TTL", key]]).catch(() => null);
   if (!exactGrantReply(reply, 2)) return { state: "more", deleted, later: [] };
   const [raw, ttl] = reply;
   if (raw === null) return { state: "gone", deleted, later: [] };
-  const held = parseGrant(raw)?.s;
-  const later = (held ?? []).filter((sid) => !finished.has(sid));
-  if (!held || later.length || typeof ttl !== "number" || !Number.isSafeInteger(ttl) || ttl <= 0) return { state: "more", deleted, later };
+  const held = parseGrant(raw);
+  const later = (held?.s ?? []).filter((sid) => !finished.has(sid));
+  if (!held || typeof ttl !== "number" || !Number.isSafeInteger(ttl) || ttl <= 0) return { state: "more", deleted, later };
+  if (later.length) {
+    if (later.length < held.s.length) {
+      await applyIfHeld({ key, token: raw as string, ttlSeconds: ttl }, [{ op: "SETEX", key, words: [JSON.stringify({ ...held, s: later } satisfies Grant), String(ttl)] }])
+        .catch((error: unknown) => console.error("taking the stores done off a deletion link was not confirmed", error));
+    }
+    return { state: "more", deleted, later };
+  }
   await letGo({ key, token: raw as string }, ttl, finished).catch((error: unknown) => console.error("letting go of a used deletion link failed", error));
   return null;
 }

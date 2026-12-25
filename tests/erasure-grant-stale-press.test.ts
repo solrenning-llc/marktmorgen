@@ -234,7 +234,9 @@ test("a store this press finished is never said to be left", async () => {
   redis.run(["SET", key, JSON.stringify({ e: PERSON, s: [x.sid, y, z] }), "EX", 3600]);
   const left = JSON.stringify({ e: PERSON, s: [x.sid, z] });
   assert.deepEqual(await meanwhile(key, () => redis.run(["SET", key, left, "EX", 3000]), () => confirmErasure(token)), { state: "more", deleted: [x.name], later: [z] });
-  assert.equal(redis.run(["GET", key]), left);
+  assert.deepEqual(JSON.parse(String(redis.run(["GET", key]))), { e: PERSON, s: [z] }, "nor listed by the page, which reads the link");
+  const ends = Number(redis.run(["TTL", key]));
+  assert.ok(ends > 2900 && ends <= 3000, `the link ends when it did: ${ends}`);
 });
 
 const textOf = (node: ReactNode): string =>

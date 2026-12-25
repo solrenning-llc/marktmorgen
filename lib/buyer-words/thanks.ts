@@ -33,7 +33,7 @@ const en = {
     },
     checking: {
       title: "We are checking your payment",
-      body: "Do not pay again. If it went through, your confirmation email comes within a few minutes, and this page shows your order when you open it again.",
+      body: "Do not pay again. If it went through, your confirmation is sent by email, and this page shows your order when you open it again.",
     },
     processing: {
       title: "Your payment is on its way",
@@ -263,7 +263,7 @@ const es: ThanksWords = {
     },
     checking: {
       title: "Estamos comprobando tu pago",
-      body: "No vuelvas a pagar. Si el pago se completó, el email de confirmación llega en unos minutos, y esta página muestra tu pedido cuando la vuelvas a abrir.",
+      body: "No vuelvas a pagar. Si el pago se completó, la confirmación se envía por email, y esta página muestra tu pedido cuando la vuelvas a abrir.",
     },
     processing: {
       title: "Tu pago está en camino",
@@ -478,7 +478,7 @@ const fr: ThanksWords = {
     },
     checking: {
       title: "Nous vérifions votre paiement",
-      body: "Ne payez pas une deuxième fois. Si le paiement est passé, l'e-mail de confirmation arrive dans quelques minutes, et cette page affiche votre commande quand vous la rouvrez.",
+      body: "Ne payez pas une deuxième fois. Si le paiement est passé, la confirmation est envoyée par e-mail, et cette page affiche votre commande quand vous la rouvrez.",
     },
     processing: {
       title: "Votre paiement est en cours",
@@ -694,7 +694,7 @@ const de: ThanksWords = {
     },
     checking: {
       title: "Wir prüfen Ihre Zahlung",
-      body: "Bitte nicht noch einmal bezahlen. Wenn die Zahlung durchgegangen ist, kommt die Bestätigungs-E-Mail in wenigen Minuten, und diese Seite zeigt Ihre Bestellung, wenn Sie sie erneut öffnen.",
+      body: "Bitte nicht noch einmal bezahlen. Wenn die Zahlung durchgegangen ist, wird die Bestätigung per E-Mail geschickt, und diese Seite zeigt Ihre Bestellung, wenn Sie sie erneut öffnen.",
     },
     processing: {
       title: "Ihre Zahlung ist unterwegs",
@@ -910,7 +910,7 @@ const it: ThanksWords = {
     },
     checking: {
       title: "Stiamo verificando il tuo pagamento",
-      body: "Non pagare di nuovo. Se il pagamento è andato a buon fine, l'email di conferma arriva entro pochi minuti, e questa pagina mostra il tuo ordine quando la riapri.",
+      body: "Non pagare di nuovo. Se il pagamento è andato a buon fine, la conferma viene inviata via email, e questa pagina mostra il tuo ordine quando la riapri.",
     },
     processing: {
       title: "Il tuo pagamento è in arrivo",
@@ -1126,7 +1126,7 @@ const nl: ThanksWords = {
     },
     checking: {
       title: "We controleren je betaling",
-      body: "Betaal niet opnieuw. Als de betaling gelukt is, komt de bevestigingsmail binnen een paar minuten, en deze pagina toont je bestelling als je hem opnieuw opent.",
+      body: "Betaal niet opnieuw. Als de betaling gelukt is, wordt de bevestiging per e-mail gestuurd, en deze pagina toont je bestelling als je hem opnieuw opent.",
     },
     processing: {
       title: "Je betaling is onderweg",
@@ -1342,7 +1342,7 @@ const pt: ThanksWords = {
     },
     checking: {
       title: "Estamos a verificar o seu pagamento",
-      body: "Não pague novamente. Se o pagamento foi concluído, o email de confirmação chega dentro de alguns minutos, e esta página mostra a sua encomenda quando a abrir novamente.",
+      body: "Não pague novamente. Se o pagamento foi concluído, a confirmação é enviada por email, e esta página mostra a sua encomenda quando a abrir novamente.",
     },
     processing: {
       title: "O seu pagamento está a caminho",

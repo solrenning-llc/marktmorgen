@@ -70,7 +70,7 @@ export async function POST(request: NextRequest) {
   const member = readMember(request);
   if (member) {
     try {
-      // Who gets the copies is kept by the store's address: they come off the list of every address it has or had.
+      // They come off the store's list, and off any still kept under an address it has or had from before.
       const store = await storeForIdExact(member.sid);
       if (!store) return storeGone();
       await leaveWeeklyTeam(store, member.email);

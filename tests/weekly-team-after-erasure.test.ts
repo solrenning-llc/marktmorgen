@@ -6,6 +6,7 @@
  */
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/store/weekly-team/route";
+import { POST as ask } from "@/app/api/store/heard-ask/route";
 import { openSession, SESSION_COOKIE } from "@/lib/auth";
 import { setWeeklyTeam, weeklyTeam } from "@/lib/stats-report";
 import { ERASING_KEY, type Store, claimHandle, ensureStoreId, erasingField, storeIdCommand, storeRef } from "@/lib/store";
@@ -105,6 +106,23 @@ async function main(): Promise<void> {
   let priced = 0;
   while (request("studio", priced, 50_000) < UNIT_COST.studio) priced += 1;
   is(`its ${fine.billed} commands stay inside the ${priced} one studio request is priced at`, fine.billed > 0 && fine.billed <= priced, true);
+  part("the question after paying, switched off while the store is deleted");
+  store = await liveStore();
+  const off = async (gone: boolean): Promise<[number, unknown]> => {
+    redis.pipeline = (async (batch: Batch) => {
+      if (gone && batch[0][0] === "SADD" && batch[0][1] === "nl:heard:off") redis.run(["DEL", storeIdCommand(store.sid)[1]]);
+      return plain(batch);
+    }) as typeof redis.pipeline;
+    const response = await ask(new NextRequest("https://marktmorgen.com/api/store/heard-ask", {
+      method: "POST",
+      headers: { host: "marktmorgen.com", origin: "https://marktmorgen.com", "content-type": "application/json", cookie: `${SESSION_COOKIE}=${await openSession(OWNER)}` },
+      body: JSON.stringify({ ask: false }),
+    }));
+    redis.pipeline = plain;
+    return [response.status, redis.run(["SMEMBERS", "nl:heard:off"])];
+  };
+  is("control: a live store's is kept", await off(false), [200, [store.sid]]);
+  is("a store gone meanwhile: not said as saved, and no mark left", await off(true), [500, []]);
   done();
 }
 

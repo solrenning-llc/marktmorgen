@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import { guardStoreWrite } from "@/lib/store-request";
 import { setHeardOff } from "@/lib/heard";
+import { storeForIdExact } from "@/lib/store";
 
 /**
  * Whether buyers are asked where they heard of the store (lib/heard.ts):
@@ -12,6 +13,11 @@ export async function POST(request: NextRequest) {
   if (typeof guarded.body.ask !== "boolean") return Response.json({ ok: false, error: "invalid" }, { status: 400 });
   try {
     await setHeardOff(guarded.store, !guarded.body.ask);
+    // Deleted while this was being saved: its mark would stay with nothing left to delete it.
+    if (!guarded.body.ask && guarded.store.sid && !(await storeForIdExact(guarded.store.sid))) {
+      await setHeardOff(guarded.store, false);
+      throw new Error("the store was deleted while the question was being switched off");
+    }
     return Response.json({ ok: true, ask: guarded.body.ask }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("changing the question after paying failed", error);

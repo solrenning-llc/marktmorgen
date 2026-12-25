@@ -874,7 +874,8 @@ export const BUSY_FLOOR = 64;
 /** How many times a usual day's views make a busy one. */
 export const BUSY_TIMES = 3;
 
-const busyKey = (handle: string, day: string) => `nl:busy:${day}:${handle}`;
+/** By the store's own id, so an address changed that day does not send it twice. */
+const busyKey = (store: Pick<Store, "sid" | "handle">, day: string) => `nl:busy:${day}:${store.sid || store.handle}`;
 
 /**
  * Whether today's views make a busy day: at least BUSY_FLOOR, at least
@@ -908,7 +909,7 @@ export async function maybeBusyAlert(store: Store, today: number, now = Date.now
   const verdict = isBusy(today, await viewsBefore(store, 14, now));
   if (!verdict.busy) return false;
   const day = new Date(now).toISOString().slice(0, 10);
-  if (!(await ownClaim(busyKey(store.handle, day), 2 * 86400))) return false;
+  if (!(await ownClaim(busyKey(store, day), 2 * 86400))) return false;
 
   // Which channel brought most of them is one optional sentence. Read after the day's mark is taken, a reading that
   // cannot be trusted (it throws, rule 24) leaves that sentence out, never a channel made up, and the email still goes.

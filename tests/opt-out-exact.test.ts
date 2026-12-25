@@ -237,6 +237,8 @@ async function numbers(): Promise<void> {
   };
   is("a busy day: the email goes", await busy(), { said: true, emails: 1 });
   is("again that day (nil): nothing", await busy(), { said: false, emails: 0 });
+  const renamed = await maybeBusyAlert({ ...store, handle: "another-address" }, BUSY_FLOOR);
+  is("nor after its address changed that day", renamed, false);
   for (const [label, reply] of MALFORMED) {
     inject = { when: (c) => c[0] === "SET" && String(c[1]).startsWith("nl:busy:"), reply };
     is(`the day claimed already, answered ${label}: nothing`, await busy(), { said: false, emails: 0 });
@@ -244,7 +246,7 @@ async function numbers(): Promise<void> {
   }
   await setWeeklyOff(store, true);
   for (const [label, reply] of STOP_MALFORMED) {
-    await pipeline([["DEL", `nl:busy:${new Date().toISOString().slice(0, 10)}:${store.handle}`]]);
+    await pipeline([["DEL", `nl:busy:${new Date().toISOString().slice(0, 10)}:${store.sid}`]]);
     inject = one("SISMEMBER", reply);
     is(`stopped, the stop answered ${label}: no busy-day email`, await busy(), { said: false, emails: 0 });
     inject = null;

@@ -161,3 +161,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # An asked-for reminder's records while it is in flight, in the same dedicated service.
+    from test_ask_flight_redis import main as ask_flight
+    ask_flight()

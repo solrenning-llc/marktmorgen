@@ -50,7 +50,7 @@
  *
  *   nl:ses:state            what Amazon last said the account may do (JSON)
  *   nl:ses:h:<YYYY-MM-DDTHH> emails Amazon took in that hour
- *   nl:ses:did:<hash>       an email of a batch Amazon already took
+ *   nl:ses:did:<hash>       an email of a batch Amazon already took (two days; sixty for an email to a list)
  */
 import { createHash } from "node:crypto";
 import { type AwsKey, signV4 } from "@/lib/aws-sign";
@@ -548,6 +548,12 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const didKey = (batchKey: string, to: string) => `nl:ses:did:${createHash("sha256").update(`${batchKey}\n${to}`).digest("hex").slice(0, 40)}`;
 const DID_SECONDS = 2 * 86_400;
 /**
+ * How long a `did` mark is kept. An email to a creator's list (lib/broadcasts.ts, "bc:<id>") can wait for the month to
+ * turn between an interrupted batch and its retry, so its marks last as long as the list of who it goes to
+ * (RECIPIENT_DAYS there): without the list there is no retry (#4282). Any other batch is tried again at once.
+ */
+const didSeconds = (batchKey: string) => (batchKey.startsWith("bc:") ? 60 * 86_400 : DID_SECONDS);
+/**
  * A recipient whose acceptance was lost on the way back (sesSend's `uncertain`): Amazon may already have taken the
  * email. Kept apart from the `did` mark, which only a confirmed acceptance earns, and read by the sender before a
  * retry of the same batch, so a batch tried again never writes to that person twice, as one email alone is never
@@ -725,7 +731,7 @@ export async function sesBatch<T extends SesMessage>(
         taken.push(...done);
         // Written down at once, so a batch cut short here and tried again
         // leaves these people out.
-        await redisPipeline(done.map((m) => ["SET", didKey(batchKey, m.to), "1", "EX", DID_SECONDS])).catch(() => {});
+        await redisPipeline(done.map((m) => ["SET", didKey(batchKey, m.to), "1", "EX", didSeconds(batchKey)])).catch(() => {});
       }
       // Amazon said for certain it did not take these: their marks go, so a retry may send them. One that cannot be
       // taken off leaves that person out of a retry, as an answer that was lost does.

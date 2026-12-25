@@ -11,11 +11,12 @@
 import { advanceBroadcast } from "@/lib/broadcasts";
 import { upsertContact } from "@/lib/contacts";
 import { sendTo } from "@/lib/mail";
+import { sesBatch, sesConfig, sesReady } from "@/lib/ses";
 import { claimHandle, ensureListId, ensureStatsId, setMailSettings, setSubscription, storeForEmail, storeForHandle } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
 import { ROOM } from "./data-room";
-import { store as redis } from "./redis-stub";
+import { advance, store as redis } from "./redis-stub";
 import { installSesMailFixture } from "./ses-mail-fixture";
 
 const OWNER = "list-once@example.com";
@@ -87,6 +88,29 @@ async function main(): Promise<void> {
   process.env.MARKETING_DAILY_CAP = "1000";
   const rest = await run();
   is("the day after finishes it from there, and still nobody twice", [rest?.status, rest?.sent, got()], ["sent", 100, { people: 100, most: 1 }]);
+
+  part("The interruption, taken up again only when the month turns");
+  const late = await shop();
+  const again31 = () => {
+    redis.run(["SET", key, JSON.stringify({ ...record, listId: late.listId })]);
+    redis.run(["DEL", `${key}:to`]);
+    redis.run(["RPUSH", `${key}:to`, ...people]);
+    redis.run(["SADD", "nl:mail:queue", id]);
+  };
+  again31();
+  is("the first run wrote to all 100", [(await run())?.status, got()], ["sent", { people: 100, most: 1 }]);
+  again31();
+  advance(31 * 86_400_000);
+  await mail.setReady(true, { max24: 50_000, rate: 100 });
+  is("a month later it finishes, and nobody is written to twice", [(await run())?.status, got()], ["sent", { people: 100, most: 1 }]);
+  const marks = () => redis.keys().filter((k) => k.startsWith("nl:ses:did:")).map((k) => Number(redis.run(["TTL", k]))).sort((a, b) => a - b);
+  redis.clear();
+  await mail.setReady(true, { max24: 50_000, rate: 100 });
+  const one = (to: string) => ({ from: "Shop <shop@marktmorgen.com>", to, subject: "Hello", text: "It is ready." });
+  await sesBatch(sesConfig()!, (await sesReady())!, [one("one@example.com")], "bc:kept");
+  is("its marks last as long as the list of who it goes to", marks(), [60 * 86_400]);
+  await sesBatch(sesConfig()!, (await sesReady())!, [one("two@example.com")], "flow:kept");
+  is("control: another batch's last two days", marks(), [2 * 86_400, 60 * 86_400]);
 
   part("Control: people not reached before the interruption are written to by the next run");
   const half = await shop();

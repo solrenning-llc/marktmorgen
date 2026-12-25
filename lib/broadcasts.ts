@@ -4,7 +4,8 @@
  * Who receives it is decided the moment it starts, from the people who agreed
  * and have not left, and written down, so a list that changes during a long
  * send neither skips anyone nor sends anyone two. It goes out a hundred at a
- * time, each batch with its own key. A saved uncertain outcome stops
+ * time, all under the email's own key, so whoever Amazon took is not
+ * written to again by a retry (#4282, lib/ses.ts didSeconds). A saved uncertain outcome stops
  * automatic retries for review; confirmed unfinished work continues on the
  * next run. This is not a lifetime exactly-once delivery guarantee.
  *

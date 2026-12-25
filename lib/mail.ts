@@ -624,7 +624,7 @@ export async function sendTo(
   body: string,
   /**
    * What Amazon's mark for each person is kept under (lib/ses.ts didKey): whoever it took under this key is not written
-   * to again. So it names the email, never the batch: how many go at a time follows the day's room, which a first
+   * to again while the mark lasts. So it names the email, never the batch: how many go at a time follows the day's room, which a first
    * attempt itself uses up, and a retry under another key wrote to the same people twice (#4282).
    */
   keyBase: string,

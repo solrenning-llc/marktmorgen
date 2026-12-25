@@ -244,6 +244,25 @@ async function main(): Promise<void> {
     is("a store gone meanwhile leaves no place in the index", [gone, await listed("google", "acct-1"), revoked], [[true, "expired"], [a.statsId], []]);
   }
 
+  part("A host connects the same account again, and the store goes meanwhile: the one they had stays");
+  for (const [what, gone, said] of [["gone", true, "expired"], ["where it is not known", false, "UnknownReplyError"]] as const) {
+    const [, b] = await world();
+    await connect(b, "google", "acct-1", HOST);
+    let met = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (!met && commands.some((c) => c[0] === "EVAL" && c.some((x) => String(x).startsWith("nl:meet:conn")))) {
+        met = true;
+        if (gone) await real([["DEL", `nl:store:id:${b.sid}`], ["DEL", `nl:store:handle:${b.handle}`]]);
+        return [-1];
+      }
+      if (met && !gone && commands.some((c) => c[0] === "GET" && c[1] === `nl:store:id:${b.sid}`)) throw new Error("the database did not answer (synthetic)");
+      return real(commands);
+    }) as typeof redis.pipeline;
+    const answer = await connect(b, "google", "acct-1", HOST);
+    redis.pipeline = real as typeof redis.pipeline;
+    is(what, [met, answer, await listed("google", "acct-1"), revoked], [true, said, [`h:${HOST}`], []]);
+  }
+
   part("A host's calendar connected before hosts were listed");
   {
     const [a, b] = await world();

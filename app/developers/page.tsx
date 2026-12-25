@@ -61,9 +61,15 @@ export const metadata: Metadata = {
  * lib/api-read.ts builds, field for field — a field that is not here is not
  * sent. When an address is added, it is added here in the same change.
  */
+
+/**
+ * A code sample. A long line scrolls sideways inside the block instead of widening the page (WCAG 1.4.10), so the
+ * block takes the keyboard focus and has a name: a keyboard user can scroll it with the arrow keys (2.1.1, 2.1.3;
+ * #4155). A named group, not a landmark: the page has many.
+ */
 function Code({ children }: { children: string }) {
   return (
-    <pre className="overflow-x-auto rounded-[12px] bg-[#15112e] p-4 text-[0.8125rem] leading-relaxed text-[#ece9ff]">
+    <pre tabIndex={0} role="group" aria-label="Code sample" className="overflow-x-auto rounded-[12px] bg-[#15112e] p-4 text-[0.8125rem] leading-relaxed text-[#ece9ff]">
       <code>{children}</code>
     </pre>
   );

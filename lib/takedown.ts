@@ -24,7 +24,7 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { essentialLimitState, withinLimit } from "@/lib/request-guard";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { SUPPORT_EMAIL } from "@/lib/creator-research";
-import { type Store, dropHeldLink, holdStoreLink, markHeldLink, noteTakedown, removeStoreLink, restoreHeldLink, setKit, setProductHidden, storeForEmail, storeForHandle, storeRecordKept, storeRef } from "@/lib/store";
+import { type Store, dropHeldLink, holdStoreLink, markHeldLink, noteTakedown, removeStoreLink, restoreHeldLink, setKit, setProductHidden, storeForEmail, storeForHandle, storeForId, storeRecordKept, storeRef } from "@/lib/store";
 import { BlobNotFoundError } from "@vercel/blob";
 import { copy, del, head } from "@/lib/blob";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
@@ -35,6 +35,7 @@ import { noteTaskUpload } from "@/lib/assignment";
 import { withLock } from "@/lib/redis-lock";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { type Listing, productIdFromAddress, readListing } from "@/lib/catalog";
+import { handleForDomain } from "@/lib/domains";
 import { type ReportInput, handleIn } from "@/lib/takedown-rules";
 import { type PictureNames, withdrawProductPicture } from "@/lib/picture-withdraw";
 
@@ -46,7 +47,8 @@ const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 const reportKey = (id: string) => `nl:report:${id}`;
 const tokenKey = (token: string) => `nl:report:t:${sha(`nimbus-takedown:${token}`)}`;
 
-export type Report = ReportInput & { id: string; at: string; handle: string };
+/** `sid`: the id of the store the address was when the notice arrived; "" or absent when none was found, or on a notice from before it was kept. */
+export type Report = ReportInput & { id: string; at: string; handle: string; sid?: string };
 
 /**
  * The most notices the form takes from everybody together in one 24-hour window, which opens with its first (issue #4037): each is one company email and one
@@ -61,6 +63,20 @@ export const REPORTS_PER_NETWORK_DAY = 10;
 
 export type FileResult = "sent" | "limited" | "full" | "error";
 
+/**
+ * The store a reported address is now: by the address it names, or by the creator's own domain. A read that fails never
+ * holds the notice up: it is kept and sent as one that names no store, which a person checks by hand.
+ */
+async function reportedStore(url: string): Promise<Store | null> {
+  try {
+    const handle = handleIn(url) || (await handleForDomain(new URL(url).hostname.toLowerCase()));
+    return handle ? await storeForHandle(handle) : null;
+  } catch (error) {
+    console.error("the store a notice is about could not be read", error);
+    return null;
+  }
+}
+
 /** Keeps a notice and sends it to the support inbox with the link that acts on it. */
 export async function fileReport(input: ReportInput, ip: string, origin: string): Promise<FileResult> {
   if (!isRedisConfigured() || !isSenderConfigured()) return "error";
@@ -71,7 +87,8 @@ export async function fileReport(input: ReportInput, ip: string, origin: string)
   if (room !== "within") return room === "exceeded" ? "full" : "error";
   const id = randomBytes(8).toString("hex");
   const token = randomBytes(24).toString("hex");
-  const report: Report = { ...input, id, at: new Date().toISOString(), handle: handleIn(input.url) };
+  const about = await reportedStore(input.url);
+  const report: Report = { ...input, id, at: new Date().toISOString(), handle: handleIn(input.url) || (about?.handle ?? ""), sid: about?.sid ?? "" };
   await redisPipeline([
     ["SET", reportKey(id), JSON.stringify(report), "EX", REPORT_SECONDS],
     ["SET", tokenKey(token), id, "EX", TOKEN_SECONDS],
@@ -124,7 +141,10 @@ export async function reportedProduct(report: Report, store: Store): Promise<Lis
   }
 }
 
-/** The notice a token opens, and its store when the address names one. */
+/**
+ * The notice a token opens, and its store: the one the address was when the notice arrived, by its own id. A creator who
+ * has since changed address and let that one go is still found, and whoever took it is never the store acted on.
+ */
 export async function openReport(token: string): Promise<{ report: Report; store: Store | null } | null> {
   if (!TAKEDOWN_TOKEN.test(token) || !isRedisConfigured()) return null;
   const [id] = await redisPipeline([["GET", tokenKey(token)]]);
@@ -133,7 +153,7 @@ export async function openReport(token: string): Promise<{ report: Report; store
   if (typeof raw !== "string") return null;
   try {
     const report = JSON.parse(raw) as Report;
-    const store = report.handle ? await storeForHandle(report.handle) : null;
+    const store = report.sid ? await storeForId(report.sid) : report.handle ? await storeForHandle(report.handle) : null;
     return { report, store };
   } catch {
     return null;

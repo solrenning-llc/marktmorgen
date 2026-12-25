@@ -30,11 +30,11 @@ async function main(){
   redis.clear();armed=false;active=true;requests=0;mode=fault;
   const ctx=(part:string)=>`meet|hosts|google|h:${HOST}|${part}`;
   await raw([["SET",KEY,JSON.stringify({provider:"google",account:{id:"synthetic-host",email:EMAIL,name:""},refresh:seal("synthetic-host-grant",ctx("refresh")),access:seal("synthetic-host-grant",ctx("access")),expires:0,scope:"",connectedAt:1,by:EMAIL,owner:{email:EMAIL,handle:"fixture"},broken:"",brokenAt:0})]]);
-  const first=await disconnectHostGoogle({statsId:SID},EMAIL).then(x=>x,()=>"unknown");
+  const first=await disconnectHostGoogle({statsId:SID,sid:"",email:"",extra:false},EMAIL).then(x=>x,()=>"unknown");
   is(`${fault}: first action reports post-delete failure`,first,"unknown");
   mode="none";armed=false;
   is(`${fault}: local token is gone but refused provider grant remains`,[(await raw([["GET",KEY]]))[0],active,requests],[null,true,1]);
-  const retry=await disconnectHostGoogle({statsId:SID},EMAIL);
+  const retry=await disconnectHostGoogle({statsId:SID,sid:"",email:"",extra:false},EMAIL);
   console.log("G_HOST_RETRY",JSON.stringify({fault,first,retry,active,requests}));
   is(`${fault}: healthy retry preserves the unconfirmed-provider warning`,retry,false);
  }

@@ -154,3 +154,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # The host's own calendar settings (lib/host-calendar.ts), run by CI from here.
+    from test_host_config_redis import main as host_config
+    host_config()

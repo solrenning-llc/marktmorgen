@@ -43,6 +43,8 @@ export async function checkOrderAcknowledgment({browser,LOCAL,fixture,is}){
    });
    await page.goto(LOCAL+"/studio?store="+fixture.sid,{waitUntil:"networkidle",timeout:60000});
    await page.waitForLoadState("networkidle");
+   // At 390 the leave guard's cleanup is held back 300 ms, as a slow machine can run it (#6008). At 1280 it runs as is.
+   if(width===390)await page.evaluate(()=>{const remove=window.removeEventListener.bind(window);window.removeEventListener=(type,listener,options)=>{if(type!=="beforeunload")return remove(type,listener,options);setTimeout(()=>remove(type,listener,options),300);};});
    await page.locator("main details").evaluateAll(nodes=>nodes.forEach(n=>{n.open=true;}));
    const section=page.locator("#order");await section.waitFor();
    const order=()=>section.locator("[data-order-part]").evaluateAll(nodes=>nodes.map(n=>n.getAttribute("data-order-part")));
@@ -71,6 +73,10 @@ export async function checkOrderAcknowledgment({browser,LOCAL,fixture,is}){
      is("page order confirms "+name,await section.getByRole("alert").count(),0);
      is("page order confirmed identifiers "+name,await order(),expected);
      is("page order saved baseline "+name,await section.getByRole("button",{name:"Save the order",exact:true}).isDisabled(),true);
+     // The section says that it is done before React runs useLeaveGuard's effect cleanup, so the protection is released a
+     // moment later (WebKit, #6008 job 158448292333). Wait until a fresh beforeunload is no longer held back, within
+     // Playwright's usual timeout; a protection that is never released still fails here.
+     await page.waitForFunction(()=>window.dispatchEvent(new Event("beforeunload",{cancelable:true})));
      is("confirmed order releases unload protection "+name,await page.evaluate(()=>!window.dispatchEvent(new Event("beforeunload",{cancelable:true}))),false);
      if(reset)is("page order usual reset completed "+name,await section.getByRole("button",{name:"Back to the usual order",exact:true}).count(),0);
     }else{

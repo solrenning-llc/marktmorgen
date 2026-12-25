@@ -475,6 +475,44 @@ async function main(): Promise<void> {
     }
   }
 
+  part("A watched plan whose list of late invoices does not read is not owed: nothing of it is known to be");
+  {
+    reset();
+    redis.clear();
+    Date.now = () => clock * 1000;
+    const w = plan(2, 70, 3);
+    await rememberPlan(ACCOUNT, w.session);
+    is("(setup) refunded, settled and watched", [(await settlePlans()).done, await inALine(w.session)], [1, true]);
+    invoiceList = { object: "list", data: [], has_more: true };
+    invoiceQueries.length = 0;
+    const seen = { owed: 0, owedTold: 0, watched: 0 };
+    for (let day = 1; day <= 29; day += 1) {
+      Date.now = () => (clock + day * DAY) * 1000;
+      const run = await settlePlans();
+      seen.owed += run.owed;
+      seen.owedTold += run.owedTold;
+      seen.watched += run.watched;
+    }
+    is("read again once a week, never counted owed", [invoiceQueries.length, seen], [4, { owed: 0, owedTold: 0, watched: 4 }]);
+    Date.now = () => (clock + 40 * DAY) * 1000;
+    await settlePlans();
+    is("let go once its watch is over", await inALine(w.session), false);
+    // Watched, and owed since: the refund failed and could not be made again. A list that does not read keeps it owed.
+    redis.clear();
+    const since = clock + 38 * DAY;
+    await redis.pipeline([["ZADD", "nl:plans:retry", clock, `${ACCOUNT}|${w.session}|${clock}||||${since}||${clock + 30 * DAY}`]]);
+    is("one known owed since stays owed", (await settlePlans()).owed, 1);
+    // Its list reads, its refund failed and the balance no longer covers it: owed for the first time while watched.
+    redis.clear();
+    invoiceList = null;
+    madeFor(w.invoices[2])[0].status = "failed";
+    w.invoices[2].charge.amount_refunded = 0;
+    balance = 0;
+    await redis.pipeline([["ZADD", "nl:plans:retry", clock, `${ACCOUNT}|${w.session}|${clock}||||||${clock + 30 * DAY}`]]);
+    is("a watched plan whose failed refund cannot be made again is owed", (await settlePlans()).owed, 1);
+    Date.now = () => clock * 1000;
+  }
+
   part("A watched plan read as gone is not counted dropped: it was counted done (OWNER-20261124-0218, LEVE 2)");
   {
     reset();
@@ -493,6 +531,8 @@ async function main(): Promise<void> {
   part("The email for a plan whose list could not be read says only what is known (OWNER-20261124-0218, NIT 3)");
   {
     const words = owedPlanWords("Harbor", "Course", "cs_test_synthetic", [], 7);
+    // A list that never read may hold no late payment at all.
+    is("it never says the buyer was charged after their last payment", [/was charged after/.test(words.text), /waiting/.test(words.subject + words.text)], [false, false]);
     // The plan may have been owed for another reason first, and earlier tries may have refunded part of its payments.
     is("RED: it never says the list went unread for all those days", /For 7 days we could not read/.test(words.text), false);
     is("RED: it never says none was refunded", /not refunded any of them/.test(words.text), false);

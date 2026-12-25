@@ -352,7 +352,9 @@ export async function settlePlans(
     // refusing us, a list that does not read, Stripe down) never counts it toward PLAN_GIVE_UP_DAYS, never makes it
     // stuck and never tells its creator it is stuck, which would be false for a plan ended and refunded (VR, item 2).
     // Read again at its next look while it is watched, and let go once its watch is over (OWNER-20261124-0218, MEDIO 1).
-    if (entry.watch && state !== "done" && state !== "gone" && state !== "owed" && state !== "untold") {
+    // So is a list of its late invoices that does not read, unless one is known owed since (a refund Stripe failed).
+    const unknown = state === "owed" ? outcome?.unlisted === true && !entry.owed : state !== "done" && state !== "gone" && state !== "untold";
+    if (entry.watch && unknown) {
       if (now - entry.watch >= LATE_REFUND_WATCH_DAYS * DAY) {
         await leave(member);
         continue;
@@ -401,7 +403,7 @@ export async function settlePlans(
       }
       const marked = memberOf({ ...entry, since: now + NEXT_RUN, owed, owedTold: true });
       if (!(await moveTo(member, now + NEXT_RUN, marked))) continue;
-      const said = await withCutoff(deadline, () => tellPlanOwed({ sid: entry.sid, product: entry.product, account, session, days: PLAN_OWED_TELL_DAYS, invoices: short })).catch((error: unknown) => {
+      const said = await withCutoff(deadline, () => tellPlanOwed({ sid: entry.sid, product: entry.product, account, session, days: PLAN_OWED_TELL_DAYS, owed, invoices: short })).catch((error: unknown) => {
         console.error("telling a creator about a plan's payment owed back failed", error);
         return "unsent" as const;
       });

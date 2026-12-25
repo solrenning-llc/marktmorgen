@@ -16,6 +16,7 @@
 import { readFileSync } from "node:fs";
 import * as plans from "@/lib/plans";
 import { addPeriods, finishPlan, rememberPlan, settlePlans } from "@/lib/plans";
+import { tellPlanOwed } from "@/lib/plan-stuck-notice";
 import { addProduct, claimHandle, ensureStatsId, setLanguage, setStripeAccount, storeForEmail } from "@/lib/store";
 import * as registry from "./plan-cost-registry";
 import { store as redis } from "./redis-stub";
@@ -354,6 +355,18 @@ async function main(): Promise<void> {
     moreThanAPage.clear();
     const [lined] = await redis.pipeline([["ZRANGEBYSCORE", "nl:plans:retry", "-inf", "+inf"]]);
     for (const member of lined as string[]) if (member.startsWith(`${ACCOUNT}|${many.session}|`)) await redis.pipeline([["ZREM", "nl:plans:retry", member]]);
+  }
+
+  part("Refunded, then owed anew because that refund failed: a notice of its own");
+  {
+    const at = { sid: about.sid, product: about.product, account: ACCOUNT, session: "cs_test_owedAnew01", days: 3, invoices: ["in_owedAnew01"] };
+    const before = to(OWNER).length;
+    await tellPlanOwed({ ...at, owed: 1_900_000_000 });
+    await tellPlanOwed({ ...at, owed: 1_900_000_000 });
+    const once = to(OWNER).slice(before).map((one) => one.key);
+    await tellPlanOwed({ ...at, owed: 1_900_900_000 });
+    const keys = to(OWNER).slice(before).map((one) => one.key);
+    is("the same debt goes under one key, a later one under another", [new Set(once).size, new Set(keys).size], [1, 2]);
   }
 
   part("A try stays within the registry's figures");

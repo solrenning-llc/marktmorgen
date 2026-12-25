@@ -32,10 +32,11 @@ export type StuckPlan = { sid: string; product: string; account: string; session
 
 /**
  * The idempotency key of a plan's notice: one per plan and kind, so an email Resend accepted whose answer was lost is
- * not sent again on the next try (the review of #3367 at 9489992283, Claude 6 LEVE 2).
+ * not sent again on the next try (the review of #3367 at 9489992283, Claude 6 LEVE 2). A payment owed carries when it
+ * was first owed: a plan refunded, then owed anew because that refund failed, is a notice of its own.
  */
-export const noticeKey = (kind: "plan-stuck" | "plan-owed", account: string, session: string): string =>
-  `${kind}:${createHash("sha256").update(`${account}|${session}`).digest("hex").slice(0, 32)}`;
+export const noticeKey = (kind: "plan-stuck" | "plan-owed", account: string, session: string, owed = 0): string =>
+  `${kind}:${createHash("sha256").update(`${account}|${session}${owed ? `|${owed}` : ""}`).digest("hex").slice(0, 32)}`;
 
 /**
  * The words of the email, for one store and one product (null: the product is no longer in the store). The plan is
@@ -64,7 +65,7 @@ export function stuckPlanWords(storeName: string, product: string | null, accoun
   };
 }
 
-export type OwedPlan = { sid: string; product: string; account: string; session: string; days: number; invoices: string[] };
+export type OwedPlan = { sid: string; product: string; account: string; session: string; days: number; owed: number; invoices: string[] };
 
 /** The words of the email about a payment after a plan's end still to refund (null product: no longer in the store). */
 export function owedPlanWords(storeName: string, product: string | null, session: string, invoices: string[], days: number): { subject: string; text: string } {
@@ -73,22 +74,22 @@ export function owedPlanWords(storeName: string, product: string | null, session
   // them, or an answer that does not read), so nothing was refunded on a part of it (#3367, LOW 2 of 6938631896).
   if (!invoices.length) {
     return {
-      subject: `${storeName}: payments to refund to a buyer are waiting`.slice(0, 180),
+      subject: `${storeName}: please check a buyer's payments after their plan ended`.slice(0, 180),
       text: [
-        `A buyer paying for ${what} on a payment plan was charged after their last payment. The plan's end was promised to the buyer, so we end the subscription and refund such payments in full, from your Stripe balance.`,
+        `A buyer's payment plan for ${what} has ended. The plan's end was promised to the buyer, so we end the subscription and refund in full, from your Stripe balance, any payment Stripe took after the buyer's last one.`,
         "",
-        `A payment this plan took after its end has been waiting to be refunded for ${days} days. Now we cannot read from Stripe the whole list of payments it took after its end (there are too many of them, or Stripe's answer could not be read), so we cannot tell which of them are still to refund, and we refund nothing more until we can. Payments we already refunded stay refunded.`,
+        `We have been trying to settle this plan for ${days} days. Now we cannot read from Stripe the whole list of payments it took after its end (there are too many of them, or Stripe's answer could not be read), so we do not know whether one is still to refund, and we refund nothing more until we can. Payments we already refunded stay refunded.`,
         "",
         `The plan started with this checkout: ${session}`,
         "",
         "What to do:",
-        "- Refund them yourself now: in your Stripe dashboard, search for the checkout above, open the subscription it started and refund in full every payment taken after the buyer's last one that is not refunded yet.",
+        "- Check them yourself now: in your Stripe dashboard, search for the checkout above and open the subscription it started. If a payment was taken after the buyer's last one and is not refunded yet, refund it in full.",
         "- If Stripe says a payment can no longer be refunded (it is too old, or the buyer's card is closed), we cannot give it back from here either: contact the buyer and pay them back another way.",
         "",
         "What we do by ourselves:",
         "- We try again every day. When Stripe gives us the whole list, we refund what is still to refund and email the buyer. A payment you refund yourself in Stripe is not refunded again.",
         "",
-        "We send this email once for this plan.",
+        "We send this email once. We write again only if a refund fails later.",
       ].join("\n"),
     };
   }
@@ -111,7 +112,7 @@ export function owedPlanWords(storeName: string, product: string | null, session
       "What we do by ourselves:",
       "- We try again every day. When your balance covers it and Stripe accepts the refund, we refund it and email the buyer. A payment you refund yourself in Stripe is not refunded again.",
       "",
-      "We send this email once for this plan.",
+      "We send this email once. We write again only if a refund fails later.",
     ].join("\n"),
   };
 }
@@ -138,7 +139,7 @@ export async function tellPlanOwed(plan: OwedPlan): Promise<"told" | "unsent" | 
   if (!isSenderConfigured()) return "unsent";
   const listing = plan.product ? await readListing(store, plan.product).catch(() => null) : null;
   const words = owedPlanWords(store.name, listing?.title ?? null, plan.session, plan.invoices, plan.days);
-  const outcome = await sendEmailOutcome({ meter: { by: "store", store, kind: "email" }, from: NIMBUS_FROM, to: store.email, subject: words.subject, text: words.text, idempotencyKey: noticeKey("plan-owed", plan.account, plan.session) }).catch(() => "refused" as const);
+  const outcome = await sendEmailOutcome({ meter: { by: "store", store, kind: "email" }, from: NIMBUS_FROM, to: store.email, subject: words.subject, text: words.text, idempotencyKey: noticeKey("plan-owed", plan.account, plan.session, plan.owed) }).catch(() => "refused" as const);
   return toldBy(outcome, "plan-owed", plan.session);
 }
 

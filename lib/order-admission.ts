@@ -416,7 +416,9 @@ export async function settlePaidCheckout(store: Store, session: { metadata?: Rec
   try {
     if (!isRedisConfigured()) return;
     const [taken] = repliesFor(await redisPipeline([["GETDEL", holdMarkKey(original)]]), 1) ?? [undefined];
-    if (heldBy(taken, Number(hour), store)) await settleAdmitted(store, hour, 1, items);
+    // All it held: a purchase for several held a place each, and its copy admits each of them anew when it is taken.
+    const holds = heldBy(taken, Number(hour), store);
+    if (holds) await settleAdmitted(store, hour, holds.n, holds.items);
   } catch (error) {
     console.error("a recovered checkout's place could not be given back; it stays held until its hour leaves the window", error);
   }
@@ -539,7 +541,8 @@ const closingKey = (folder: string) => `nl:orders:closing:${folder}`;
  *
  * Commands: an HVALS, a GET and an HGET an admission with no place, and a SET NX when closing could make one; then, at
  * most once in ABANDONED_EVERY_SECONDS a store, one MGET a page (at most ABANDONED_PAGES, opened last before that), and
- * releaseExpiredHolds for at most ABANDONED_CLOSED_MOST. Answers how many places were given back. Never throws.
+ * releaseExpiredHolds for at most ABANDONED_CLOSED_MOST (an MGET more), and the admission once more when a place came
+ * back. Answers how many places were given back. Never throws.
  */
 async function closeAbandoned(store: Store, folder: string, needs: { count: string; orders: number; room: string; bytes: number }, now: number): Promise<number> {
   try {

@@ -4,7 +4,7 @@
  * its hour without having held anything. Given back again, they would be other checkouts' places, and the store would
  * admit orders over its plan's figure. Synthetic: the in-memory Redis, stand-ins for Stripe and the email.
  */
-import { ADMITTED_FIELD, admitOrders, holdCheckout, releaseExpiredHolds } from "@/lib/order-admission";
+import { ADMITTED_FIELD, admitOrders, holdCheckout, releaseExpiredHolds, settlePaidCheckout } from "@/lib/order-admission";
 import { addProduct, claimHandle, ensureStatsId, saleHandles, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
 import { settleGroup, startGroup, takePlace } from "@/lib/group-buy";
@@ -76,6 +76,15 @@ async function main(): Promise<void> {
   is("the closed checkout gives back all it held, once", [back, held()], [1, PEOPLE - 1]);
   is("the copy is paid", await pay(closed, "cs_test_groupnew000000000001", { recovered_from: closed.id }), "settled");
   is("two of its places taken: the other checkouts' places stay held", [await take(closed.group, "ben@example.com"), await take(closed.group, "cleo@example.com"), held()], ["taken", "taken", PEOPLE - 1]);
+
+  part("Paid on the copy before the sweep gave the first checkout's places back: every one of them comes back, once");
+  const late = await opened("cs_test_grouplate00000000001");
+  is("three more held", held(), PEOPLE - 1 + PEOPLE);
+  await settlePaidCheckout(await store(), { metadata: late.metadata, recovered_from: late.id });
+  is("all three come back", held(), PEOPLE - 1);
+  await settlePaidCheckout(await store(), { metadata: late.metadata, recovered_from: late.id });
+  const after = await releaseExpiredHolds(await store(), [{ id: late.id, status: "expired", payment_status: "unpaid", metadata: late.metadata }], new Set(saleHandles(await store())));
+  is("and neither a second confirmation nor the late sweep gives another checkout's back", [after, held()], [0, PEOPLE - 1]);
 }
 
 main().then(done, (error) => {

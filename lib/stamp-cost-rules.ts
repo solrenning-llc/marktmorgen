@@ -25,7 +25,7 @@ import { MAX_STAMP_BYTES } from "@/lib/product-file";
 /** Pages each file store's listing reads at the most when a store's storage is measured. */
 export const MEASURE_LIST_PAGES = 20;
 /** Public requests one measurement of a store's storage is counted as, taken before it lists. */
-export const STORAGE_MEASURE_UNITS = 16;
+export const STORAGE_MEASURE_UNITS = 17;
 /** Public requests taken before a copy found in the file store with no note is noted under its buyer (lib/pdf-stamp.ts stampedDelivery). */
 export const COPY_NOTE_UNITS = 2;
 /** How long a store found without room for a new copy is taken to be still without it, in seconds. */

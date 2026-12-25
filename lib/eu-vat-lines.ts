@@ -1,7 +1,7 @@
 /**
  * EU VAT under art. 9a, part 2 of the build, unit 6a: the checkout's lines for a one-off sale whose VAT is collected
  * (docs/eu-vat-article-9a.md, "The code that would be needed", point 3; "The margin consequence", points 1 and 2).
- * Pure on the request body a checkout builds; nothing calls it yet, and sales stay closed by lib/opening.ts.
+ * Pure on the request body a checkout builds; lib/eu-vat-collect.ts calls it, and sales stay closed by lib/opening.ts.
  *
  *   - The creator's own automatic tax (lib/tax.ts, applyTax) is removed for the sale: Marktmorgen is the supplier for
  *     EU VAT, so a second VAT line under the creator's account would charge it twice.

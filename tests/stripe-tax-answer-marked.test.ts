@@ -26,17 +26,25 @@ for (const [file, start, after] of [
   ["docs/codex-queue.md", "   - Quem paga o quê, mostrado ao criador antes de ligar: a taxa do Stripe Tax", 0],
   [DECISION, "3. **Taxa do Stripe Tax.**", 0],
   [DECISION, "4. Continua sem resposta a pergunta de 20/10/2026", 0],
+  ["docs/eu-vat-official-sources-2026-11-13.md", "- Leitura: numa cobrança direta numa conta Standard, a taxa do Stripe Tax", 0],
   ["docs/paid-themes-study.md", "fee on direct charges", 2],
 ] as const) {
   const said = passage(file, start, after);
   is(`${file}: "${start.trim().slice(0, 50)}"`, [/sem resposta|unanswered/.test(said), /respondeu em 25\/11\/2026|answered on November 25, 2026/.test(said)], [true, true]);
 }
 
+const third = passage(DECISION, "3. Há restrição a usar a taxa da plataforma");
+is("whether Stripe Tax works out the platform's own tax is answered too, and the rest is still being asked", [third.includes("respondeu em 25/11/2026 que não calcula"), third.includes("A primeira continua em consulta")], [true, true]);
+const asked = passage(DECISION, "**Pergunta enviada.**");
+is("the four questions sent say which are answered", [asked.includes("A resposta está pendente"), asked.includes("respondeu em 25/11/2026 à pergunta 4 e à segunda parte da 3")], [true, true]);
+
 part("The code's comments say what is decided and what the code does");
 const cost = comment("lib/eu-vat-collection-cost.ts");
 is("who bears the processing fee on the VAT is decided, not the owner's question",
   [cost.includes("owner's question"), cost.includes("OWNER-20261121-1529-ART9A-PENDING-DECISIONS"), cost.includes("worst case still counts it")], [false, true, true]);
 is("the EU checkout is asked by the checkout routes", [comment("lib/eu-vat-checkout.ts").includes("nothing calls it yet"), readFileSync("lib/eu-vat-collect.ts", "utf8").includes("euCheckout({")], [false, true]);
+for (const [file, caller] of [["lib/eu-vat-evidence.ts", "lib/eu-vat-gate.ts"], ["lib/eu-vat-gate.ts", "app/api/store/checkout/route.ts"], ["lib/eu-vat-lines.ts", "lib/eu-vat-collect.ts"]] as const)
+  is(`${file} says who calls it, and ${caller} does`, [/nothing calls it yet/i.test(comment(file)), readFileSync(caller, "utf8").includes(`from "@/${file.replace(".ts", "")}"`)], [false, true]);
 const amount = comment("lib/eu-vat-amount.ts");
 is("a product with no reduced rate is never collected on, which is not always a refusal", [amount.includes("refuses the sale until"), amount.includes("a free product or a live service goes on")], [false, true]);
 is("the rate table's test does not call the table empty", readFileSync("tests/eu-vat-amount.test.ts", "utf8").includes("starts empty"), false);

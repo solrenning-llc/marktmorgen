@@ -91,6 +91,10 @@ async function main(): Promise<void> {
   is("the way back in is hidden from an emailed link alone, and the file says so", await read(linkOnly), ["w•••@e•••.test", true]);
   is("and whole for a login with the second step", await read(session), ["way-back@example.test", false]);
   redis.advance((FRESH_LOGIN_SECONDS + 60) * 1000);
+  await keepRecoveryAddress("boss@example.test", "boss-back@example.test");
+  redis.advance(-(FRESH_LOGIN_SECONDS + 60) * 1000);
+  is("nor hidden from an emailed link just used, on an account with no second step", await read(await openSession("boss@example.test")), ["boss-back@example.test", false]);
+  redis.advance((FRESH_LOGIN_SECONDS + 60) * 1000);
   is("but not for an old one", await read(session), ["w•••@e•••.test", true]);
   redis.advance(-(FRESH_LOGIN_SECONDS + 60) * 1000);
   const goes = Date.UTC(2027, 0, 5);

@@ -58,13 +58,19 @@ export async function POST(request: NextRequest) {
   // A device added is one of the store's buyer actions, or the creator's studio requests (lib/buyer-actions.ts); one taken off is not.
   if ((action === "on" || action === "renew") && !(await takeBuyerAction(store, viewer.owner ? "owner" : "buyer"))) return restingJson();
 
-  // A store with no list to ask throws here, before anything is written (lib/erasure-fence.ts); the creator has no print.
-  const fence = () => membersFence(store, [viewer.owner ? "" : viewer.email], startedAt);
+  // A store with no list to ask writes nothing (lib/erasure-fence.ts), and says to try again; the creator has no print.
+  const fence = () => membersFence(store, [viewer.owner ? "" : viewer.email], startedAt).catch((error: unknown) => {
+    console.error("a member's device could not be checked against the deleted people", error);
+    return "unread" as const;
+  });
+  const unread = () => Response.json({ ok: false, error: "unread" }, { status: 503 });
   // Deleted while this request ran: what anyone not in the community is told, and nothing was written.
   const out = () => Response.json({ ok: false, error: "out" }, { status: 403 });
 
   if (action === "on") {
-    const result = await rememberDevice(id, who, body.subscription, store, await fence());
+    const against = await fence();
+    if (against === "unread") return unread();
+    const result = await rememberDevice(id, who, body.subscription, store, against);
     if (result === "erased") return out();
     if (result === "invalid") return Response.json({ ok: false, error: "invalid" }, { status: 400 });
     if (result === "unavailable") return Response.json({ ok: false, error: "unavailable" }, { status: 503 });
@@ -75,7 +81,9 @@ export async function POST(request: NextRequest) {
   }
 
   if (action === "renew") {
-    const result = await renewDevice(id, who, text(body.old, 1_000), body.subscription, store, await fence());
+    const against = await fence();
+    if (against === "unread") return unread();
+    const result = await renewDevice(id, who, text(body.old, 1_000), body.subscription, store, against);
     if (result === "erased") return out();
     return Response.json({ ok: true });
   }

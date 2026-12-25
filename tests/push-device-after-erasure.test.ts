@@ -15,9 +15,10 @@ import { deviceCount, rememberDevice } from "@/lib/community-push";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { mintPass, passCookieName } from "@/lib/learn";
 import { erasePerson } from "@/lib/person-erasure";
-import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setCommunity, setSubscription, storeForEmail, type Store } from "@/lib/store";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, ownerKey, setCommunity, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { suppressionPrint } from "@/lib/suppression";
 import { paidPeriod } from "./billing-period-fixture";
+import { utcDay } from "@/lib/today-rules";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -152,6 +153,14 @@ async function main(): Promise<void> {
   const before = await roomTaken();
   is("refused as a failure, not as kept", await press(back.cookie, { action: "on", subscription: phone() }).then(() => "answered", () => "failed"), "failed");
   is("nothing written, nothing counted", [await deviceCount(id, ana.key), await roomTaken()], [2, before]);
+
+  part("The list of deleted people cannot be read: said, with nothing written");
+  const cut = { ...JSON.parse(String((await pipeline([["GET", await ownerKey(CLUB)]]))[0])) };
+  await pipeline([["SET", await ownerKey(CLUB), JSON.stringify({ ...cut, listId: null })], ["SET", `nl:list:try:${club.statsId}:${utcDay(Date.now())}`, "1"]]);
+  for (const action of ["on", "renew"]) {
+    is(`${action}: try again`, await press(back.cookie, { action, old: renewed.endpoint, subscription: phone() }), [503, "unread"]);
+  }
+  is("nothing written, nothing counted here either", [await deviceCount(id, ana.key), await roomTaken()], [2, before]);
   done();
 }
 

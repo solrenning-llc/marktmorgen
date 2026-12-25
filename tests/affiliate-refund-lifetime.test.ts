@@ -276,10 +276,10 @@ async function main(): Promise<void> {
   is("the other sale is offered", many.to.get(AFF), 1470);
   is("the refunded one is not", (await lineOf(`paypal:${ORDER}`))?.status, "refunded");
 
-  part("A partial refund's member (part:<order>, the partial refund's unit) is not a cut of the numbers' reading");
+  part("A partial refund's member (part:<order>): the numbers' reading is not complete (#4706), and the book stays checked");
   await setup();
   await redis.pipeline([["ZADD", `nl:ppsell:refunded:${SID}`, String(NOW), `part:${OTHER_ORDER}`]]);
-  is("not partial", (await readPayPalRefundsWithCoverage(SID, 0)).partial, false);
+  is("no refund in full, and not complete", await readPayPalRefundsWithCoverage(SID, 0), { rows: [], partial: true });
   is("and the book stays checked", (await offered()).checked, true);
 
   part("The book's questions are cut in slices, never one command past BOOK_KEPT_SLICE fields");

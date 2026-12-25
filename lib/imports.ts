@@ -1470,7 +1470,7 @@ async function purchasesStep(job: ImportJob, store: Store, rows: string[][]): Pr
   // email, or a step with both would leave them never told.
   let full: DataRoomError | null = null;
   const answers = await grantUnlessErased(statsId, job.id, asked.map((v) => ({ email: v.email, productId: v.productId, items: v.bundle })), erasedCheck(listId), store).catch((error) => {
-    if (!(error instanceof DataRoomError) || !before.size) return writeUnknown(error);
+    if (!(error instanceof DataRoomError)) return writeUnknown(error);
     full = error;
     return asked.map(() => "full" as const);
   });

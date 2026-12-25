@@ -196,9 +196,8 @@ export async function inviteMembers(
    */
   tried: ReadonlySet<unknown> = new Set(),
   /**
-   * For an import: told when the store has no room for the new rows while others were invited by an earlier try. Those
-   * are answered then, and each new row, not written, answers "full". Without it, or with nobody to answer for, the
-   * refusal is thrown.
+   * For an import: told when the store has no room for the new rows. Those an earlier try invited are answered then,
+   * and each new row, not written, answers "full". Without it the refusal is thrown.
    */
   noRoom: ((error: DataRoomError) => void) | null = null,
 ): Promise<(string | null | false | "gone" | "full")[]> {
@@ -228,7 +227,7 @@ export async function inviteMembers(
       { until: now + longest * 1000, bytes: asked.reduce((sum, m) => sum + m.link, 0) },
     ], now);
   } catch (error) {
-    if (!noRoom || !(error instanceof DataRoomError) || asked.length === made.length) throw error;
+    if (!noRoom || !(error instanceof DataRoomError)) throw error;
     noRoom(error);
     return made.map((m) => (own.has(m.field) ? m.field : others.has(m.field) ? null : "full"));
   }

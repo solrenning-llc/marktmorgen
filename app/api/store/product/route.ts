@@ -1,6 +1,6 @@
 import { runningSubscriptions } from "@/lib/payment-methods";
 import { dropPublicShow } from "@/lib/podcast-public-show";
-import { withLock } from "@/lib/redis-lock";
+import { LockBusyError, STUDIO_LOCK_WAIT_MS, withLock } from "@/lib/redis-lock";
 import { applyCourseTaskDrops, noteTaskUpload, readCourseTaskDrops } from "@/lib/assignment";
 import { noteRemovedCourse } from "@/lib/removed-courses";
 import { courseIndexes } from "@/lib/certificate";
@@ -450,7 +450,7 @@ export async function POST(request: NextRequest) {
         }
       }
       let course: Awaited<ReturnType<typeof readCourseExact>> = null;
-      const removed = await removeProduct(ref, id, async (going, store) => {
+      const removal = () => removeProduct(ref, id, async (going, store) => {
         if (!going.course) return true;
         try {
           const found = await readCourseExact(going.course.id);
@@ -470,6 +470,27 @@ export async function POST(request: NextRequest) {
           return false;
         }
       });
+      // A podcast's public feed settings, and their room in the store's data (lib/podcast-public-show.ts), go with its
+      // product under the podcast's lock, the one the settings route writes under (app/api/store/podcast/public-settings),
+      // held from before the removal: a write that began before it lands first, and one that waited reads the listing
+      // gone and writes nothing, so no record is left behind with its room counted. While another change holds the
+      // lock, nothing is removed and the creator is asked to press again (Claude 7's LEVE on #5440): a drop given up
+      // after the removal could never be asked for again. A deletion Redis did not confirm is erased with the store's closing.
+      const dropShow = async (done: Awaited<ReturnType<typeof removal>>, podcastId: string) => {
+        if (done.ok) await dropPublicShow(done.store, podcastId).catch((error: unknown) => console.error("could not drop a removed podcast's public feed settings", error));
+        return done;
+      };
+      const show = before?.podcast?.id;
+      let removed: Awaited<ReturnType<typeof removal>>;
+      try {
+        removed = show ? await withLock(`nl:pod:${show}:lock`, 60, STUDIO_LOCK_WAIT_MS, async () => dropShow(await removal(), show)) : await removal();
+      } catch (error) {
+        if (!(error instanceof LockBusyError)) throw error;
+        // Nothing was begun, so the units held for the waitlist's and the invitations' work are given back, but for a
+        // membership, whose invitations' first page was already read and noted above.
+        const busy = Response.json({ ok: false, error: "podcast_busy" }, { status: 409 });
+        return before?.recurring ? busy : early(busy);
+      }
       result = removed.ok ? { ok: true, product: null } : removed;
       // Asked again for a product already removed whose campaign landings were not confirmed gone then (Codex G,
       // #1947): they are deleted now; not confirmed again, it is said, and can be asked again.
@@ -509,17 +530,6 @@ export async function POST(request: NextRequest) {
           // before that course identity can be detached.
           const handed = await applyCourseTaskDrops(removedCourse, taskDrops, storeKey(removed.store), removed.store);
           had.push(...handed.map((pathname) => ({ pathname })));
-        }
-        // A podcast's public feed settings, and their room in the store's data (lib/podcast-public-show.ts): best
-        // effort, as the others; one not confirmed gone is erased with the store's closing. Under the podcast's lock,
-        // the one the settings route writes under (app/api/store/podcast/public-settings): a write that read the
-        // listing before this removal lands before this drop, and one that waited reads the listing gone and writes
-        // nothing, so no record is left behind with its room counted.
-        if (going.podcast) {
-          const podcastId = going.podcast.id;
-          await withLock(`nl:pod:${podcastId}:lock`, 60, 15_000, () => dropPublicShow(removed.store, podcastId)).catch((error: unknown) => {
-            console.error("could not drop a removed podcast's public feed settings", error);
-          });
         }
         if (going.about) await dropAbout(removed.store.statsId, id, removed.store).catch(() => {});
         if (going.note) await dropThanksNote(removed.store.statsId, id, removed.store).catch(() => {});

@@ -10,8 +10,8 @@
  * Only the studio writes here, for the creator or their team; the assistant
  * never does by itself. Every change reads, changes and writes the whole
  * record, so it takes the store's lock first (lib/redis-lock.ts): two notes
- * saved at the same instant are both kept, or the second waits up to two
- * seconds and is then refused as busy, never quietly undone. A record that is
+ * saved at the same instant are both kept, or the second waits up to one
+ * second and is then refused as busy, never quietly undone. A record that is
  * there but cannot be read is never written over: the change is refused and
  * the record stays as it is, so one bad read cannot cost the creator every
  * note. The record takes room in the store's data room (lib/store-data.ts)
@@ -23,7 +23,7 @@
 import { randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { MAX_MEMORY_NOTE, MAX_MEMORY_NOTES, type MemoryNote, type MemoryResult, addNote, editNote, parseMemory, removeNote } from "@/lib/assistant-memory-rules";
-import { type Held, LockBusyError, releaseLock, takeLock } from "@/lib/redis-lock";
+import { STUDIO_LOCK_WAIT_MS, type Held, LockBusyError, releaseLock, takeLock } from "@/lib/redis-lock";
 import type { StoreLiveFence } from "@/lib/live-fence";
 import type { Store } from "@/lib/store";
 import { type DataStore, giveData, needData } from "@/lib/store-data";
@@ -34,8 +34,12 @@ const memoryKey = (statsId: string) => `nl:amem:${statsId}`;
 const lockKey = (statsId: string) => `nl:amem:lock:${statsId}`;
 const MEMORY_SLOT = "amem";
 const LOCK_SECONDS = 10;
-/** How long a change waits for another one to finish before it is refused as busy. */
-export const MEMORY_LOCK_WAIT_MS = 2_000;
+/**
+ * How long a change waits for another one to finish before it is refused as busy. Its whole wait at its worst (about
+ * 0.9 s, the sleeps' jitter included) stays inside the studio shape its route is billed at (SHAPES.studio, 1.5 s), with
+ * room for the route's own work (#5285 row #3039; tests/assistant-memory-lock-wait.test.ts). It was 2,000 ms.
+ */
+export const MEMORY_LOCK_WAIT_MS = STUDIO_LOCK_WAIT_MS;
 
 /** The longest record a store's notes can make, with room for JSON's quoting. */
 export const MAX_STORED_MEMORY_BYTES = MAX_MEMORY_NOTES * (MAX_MEMORY_NOTE * 6 + 128) + 1_024;

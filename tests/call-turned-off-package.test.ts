@@ -4,7 +4,7 @@
  * A creator sells a weekly call, also as a package of sessions, then turns the call off and sells the product as a
  * link. The package's settings stayed on the record, where no page of the studio shows them, and four places went on
  * reading them alone: the product could not be put in a cart, sold before it is out, listed for shopping assistants
- * or copied with the store. A record saved before this change reads the same way, without being written again.
+ * or copied with the store, and for the EU and UK VAT it was still a live service. A record saved before this change reads the same way, without being written again.
  * What a buyer already bought does not depend on it: each package has its own record (lib/call-packages.ts).
  */
 import { projectAgentCatalogEntry } from "@/lib/agentic-catalog";
@@ -12,6 +12,7 @@ import { cartable } from "@/lib/cart-rules";
 import { readListing, readProduct } from "@/lib/catalog";
 import { boughtByToken, packageState, recordPackage } from "@/lib/call-packages";
 import type { CallSetup } from "@/lib/call-setup";
+import { euSupplyOf } from "@/lib/eu-vat-supply";
 import { preorderProblem } from "@/lib/preorder-rules";
 import { skipReason } from "@/lib/store-copy-rules";
 import { addProduct, claimHandle, ensureStatsId, ownerKey, setCallPackage, setProductCall, setProductLink, setSubscription, storeForEmail, storeRef } from "@/lib/store";
@@ -47,6 +48,7 @@ async function said(id: string) {
     early: preorderProblem(record),
     assistants: projectAgentCatalogEntry({ ...product, hidden: false, summary: "What it is" }, context, { known: true, left: null }) !== null,
     copy: skipReason(record),
+    vat: euSupplyOf(record),
   };
 }
 
@@ -62,14 +64,14 @@ async function main(): Promise<void> {
   const id = added.product.id;
   await setProductLink(OWNER, id, "https://example.com/guide");
   const plain = await said(id);
-  is("before any call, the product is an ordinary one", [plain.pack, plain.cart, plain.early, plain.assistants, plain.copy], [null, true, null, true, null]);
+  is("before any call, the product is an ordinary one", [plain.pack, plain.cart, plain.early, plain.assistants, plain.copy, plain.vat], [null, true, null, true, null, "ess"]);
 
 
   part("Sold as a package of calls, one of them bought");
   await setProductLink(OWNER, id, null);
   is("the call is on, with its package", [(await setProductCall(OWNER, id, weekly)).ok, (await setCallPackage(OWNER, id, PACK)).ok], [true, true]);
   const sold = await said(id);
-  is("each place knows it for a call", [sold.pack, sold.cart, sold.early, sold.assistants, sold.copy], [PACK, false, "call", false, "call"]);
+  is("each place knows it for a call", [sold.pack, sold.cart, sold.early, sold.assistants, sold.copy, sold.vat], [PACK, false, "call", false, "call", "human"]);
   const shop = (await storeForEmail(OWNER))!;
   const listed = (await readListing(shop, id))!;
   const session = { id: PAID, status: "complete", payment_status: "paid", created: Math.floor(Date.now() / 1000), amount_total: 50_000, currency: "usd", metadata: { store: "harbor", product: id, kind: "package", sessions: "5", days: "90" }, customer_details: { email: "dana@example.com" } };

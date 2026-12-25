@@ -994,7 +994,7 @@ export type SalesStats = {
    * the sales above, with no read of its own. Absent on a reading from before.
    */
   taxIn?: TaxSummary;
-  /** Refunds made in each window, by the channel of the sale refunded; "" is direct, UNRECORDED a payment not among the sales read. */
+  /** Refunds made in each window, by the channel of the sale refunded; "" is direct, UNRECORDED a payment whose channel is not known. */
   refundsIn?: Record<"d7" | "d30" | "d90", { source: string; refunds: number; cents: number }[]>;
   /** Refunds by product over the 90 days. */
   refundsByProduct?: Record<string, { refunds: number; cents: number }>;
@@ -1008,7 +1008,7 @@ export type SalesStats = {
   /**
    * Disputes opened in each window that the bank holds or the buyer won, by
    * the channel of the sale disputed (added 18 October 2026); null when they
-   * could not be read. "unrecorded" is a payment not among the sales read.
+   * could not be read. "unrecorded" is a payment whose channel is not known.
    */
   disputesIn?: Record<"d7" | "d30" | "d90", { source: string; disputes: number; cents: number }[]> | null;
   /** Every dispute page was read; true with no Stripe account, where there is none to read. */

@@ -52,6 +52,8 @@ async function main(): Promise<void> {
   const notes = () => ["Refunds", "Disputes"].map((what) => new RegExp(`${what} of a sale whose channel is not known are not under any channel: (\\$[0-9]+) in these 90 days`).exec(shown)?.[1] ?? null);
   is("and how much", notes(), ["$9", null]);
   is("a dispute's the same", [table([row("instagram", 9000, 2)], [], [back("unrecorded", 700)]), notes()], [[["instagram", "2", "$90"]], [null, "$7"]]);
+  is("with nothing sold or renewed at all, it is still said", [table([], [back("unrecorded", 900)], [back("unrecorded", 700)]), notes()], [null, ["$9", "$7"]]);
+  is("nothing given back: nothing said", [table([], [], []), notes()], [null, [null, null]]);
   const old = { ...row("unrecorded", 0, 0), renewalCents: 5000, renewals: 1 };
   is("what was renewed with no channel known has a row, and what was given back of it is there, not in a note", [table([old], [back("unrecorded", 900)], [back("unrecorded", 700)]), notes()], [[["sold before channels were recorded", "0", "$34"]], [null, null]]);
   done();

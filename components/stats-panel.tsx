@@ -629,6 +629,13 @@ export function StatsPanel({
       .filter((source) => source !== "unrecorded" && !data.revenueBySource.some((row) => row.source === source))
       .map((source) => ({ source, cents: 0, sales: 0, renewalCents: 0, renewals: 0 })),
   ];
+  const unplaced = channelRows.some((row) => row.source === "unrecorded")
+    ? ""
+    : [["Refunds", refunds90] as const, ["Disputes", disputes90] as const]
+        .filter(([, by]) => by.get("unrecorded")?.cents)
+        .map(([what, by]) => ` ${what} of a sale whose channel is not known are not under any channel: ${money(by.get("unrecorded")!.cents)} in these 90 days.`)
+        .join("");
+  const channelsRead = paidFiguresComplete(data) && !data.renewals?.partial && data.cashflowComplete === true;
   // The few things worth acting on, in words (lib/insights.ts).
   const insights = range === "all" ? [] : insightsFrom(data, range, spendsKnown ?? [], 4, insightContext);
   const sid = useStudioStore();
@@ -951,8 +958,9 @@ export function StatsPanel({
         />
       ) : null}
 
-      {channelRows.length > 0 && (!paidFiguresComplete(data) || data.renewals?.partial || data.cashflowComplete !== true) ? <p className="mt-6 text-sm text-ink-soft" role="status">The 90-day money-by-source table waits for complete purchase, renewal and refund readings.</p> : null}
-      {paidFiguresComplete(data) && !data.renewals?.partial && data.cashflowComplete === true && channelRows.length ? (
+      {(channelRows.length > 0 || unplaced) && !channelsRead ? <p className="mt-6 text-sm text-ink-soft" role="status">The 90-day money-by-source table waits for complete purchase, renewal and refund readings.</p> : null}
+      {channelsRead && !channelRows.length && unplaced ? <p className="mt-6 text-sm text-ink-soft">{unplaced.trim()}</p> : null}
+      {channelsRead && channelRows.length ? (
         <div className="mt-6 overflow-x-auto" tabIndex={0} role="region" aria-labelledby="numbers-revenue-source">
           <table className="w-full text-left text-sm">
             <caption id="numbers-revenue-source" className="text-left text-sm font-bold text-ink">
@@ -1028,12 +1036,7 @@ export function StatsPanel({
             {withRefundColumn ? " A refund counts under the channel of the sale or renewal it gave back, on the day it was made." : ""}
             {withDisputeColumn ? " A dispute counts under the channel of the sale or renewal it takes back, on the day it was opened, before Stripe's dispute fee." : ""}
             {!data.disputesComplete ? " Disputes could not all be read, so the totals do not take them out." : ""}
-            {refunds90.get("unrecorded")?.cents && !channelRows.some((row) => row.source === "unrecorded")
-              ? ` Refunds of a sale whose channel is not known are not under any channel: ${money(refunds90.get("unrecorded")!.cents)} in these 90 days.`
-              : ""}
-            {disputes90.get("unrecorded")?.cents && !channelRows.some((row) => row.source === "unrecorded")
-              ? ` Disputes of a sale whose channel is not known are not under any channel: ${money(disputes90.get("unrecorded")!.cents)} in these 90 days.`
-              : ""}
+            {unplaced}
           </p>
         </div>
       ) : null}

@@ -612,7 +612,7 @@ export async function releaseHolds(store: Store, until: number, nowSeconds = Mat
     const all = await inTurn(todo, until, async (sub) => {
       const id = sub.id as string;
       const hold = sub.metadata?.store_hold;
-      let free = !hold;
+      let free = false;
       try {
         // The drafts its hold kept, read before it is let go: a reply that is neither their list nor a confirmed absent
         // field (null) is unknown (rule 24) and keeps the member held, never counted released with its drafts left behind
@@ -622,6 +622,7 @@ export async function releaseHolds(store: Store, until: number, nowSeconds = Mat
         if (kept !== null && (typeof kept !== "string" || !kept.split(",").every((d) => INVOICE_ID.test(d)))) throw new UnknownReplyError("the drafts a closing's hold kept (HGET)");
         // Let go already on a run before: only its drafts are left (whatever the member set since on it stays).
         if (hold) await onAccount("POST", account, `/subscriptions/${encodeURIComponent(id)}`, releaseBody(sub, nowSeconds), undefined, `closing-release:${id}:${hold}`);
+        // From here only a draft can wait: this member is not held.
         free = true;
         // The drafts its hold kept as drafts go on as they were (their calls were taken with the hold); voided invoices do not come back.
         for (const draft of typeof kept === "string" ? kept.split(",") : []) {

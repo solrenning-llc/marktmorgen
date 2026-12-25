@@ -88,7 +88,7 @@ function dispute(id: string, status: string, subscription: string | null, period
     object: "dispute",
     status,
     created: NOW - DAY,
-    charge: { id: `ch_${id.slice(3)}`, invoice: subscription ? { id: `in_${id.slice(3)}`, subscription, lines: { data: [{ period: { start: NOW - 10 * DAY, end: periodEnd } }] } } : null },
+    charge: { id: `ch_${id.slice(3)}`, invoice: subscription ? { id: `in_${id.slice(3)}`, subscription, lines: { has_more: false, data: [{ period: { start: NOW - 10 * DAY, end: periodEnd } }] } } : null },
   };
 }
 
@@ -121,7 +121,7 @@ async function main() {
   const unknownEnd = parsePlanDisputes([{ id: "du_NoEnd", status: "lost", at: NOW - DAY }]);
   is("a period that could not be read is kept for a year", unknownEnd[0]?.coversUntil, NOW - DAY + 366 * DAY);
   is("a broken entry is dropped", parsePlanDisputes([{ id: "x", status: "open", at: 1 }, { id: "du_A", status: "nope", at: 1 }, null]).length, 0);
-  is("coveredUntil reads the latest line end", coveredUntil({ lines: { data: [{ period: { end: 5 } }, { period: { end: 9 } }] } }), 9);
+  is("coveredUntil reads the latest line end", coveredUntil({ lines: { has_more: false, data: [{ period: { end: 5 } }, { period: { end: 9 } }] } }), 9);
   is("coveredUntil is 0 with no lines", coveredUntil(null), 0);
   const known = withPlanDispute([open], { ...open, status: "lost", at: 1, coversUntil: 2 }, NOW);
   is("a known dispute takes its new status and keeps what was first read", known, [{ ...open, status: "lost" }]);

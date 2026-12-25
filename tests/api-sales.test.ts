@@ -42,7 +42,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   return "refused" in next && typeof next.refused === "number" ? Response.json(next.body, { status: next.refused }) : Response.json(next);
 }) as typeof fetch;
 
-const charge = (id: string, created: number, extra: Record<string, unknown> = {}) => ({ id, object: "charge", created, amount_refunded: 0, disputed: false, ...extra });
+const charge = (id: string, created: number, extra: Record<string, unknown> = {}) => ({ id, object: "charge", payment_intent: `pi_${id.slice(3)}`, created, amount_refunded: 0, disputed: false, ...extra });
 const session = (id: string, extra: Record<string, unknown> = {}, meta: Record<string, string> = {}) => ({
   id,
   object: "checkout.session",
@@ -170,6 +170,8 @@ async function main(): Promise<void> {
     ["the charge left as a bare id although it was expanded", { payment_intent: { id: "pi_x", object: "payment_intent", latest_charge: "ch_x" } }],
     ["the payment left as a bare id", { payment_intent: "pi_x" }],
     ["the invoice left as a bare id", { mode: "subscription", payment_intent: null, invoice: "in_x" }],
+    ["a charge of another payment", { payment_intent: { id: "pi_x", object: "payment_intent", latest_charge: charge("ch_x", 1_790_000_060, { payment_intent: "pi_another", amount_refunded: 8000, disputed: true }) } }],
+    ["a charge that names no payment", { payment_intent: { id: "pi_x", object: "payment_intent", latest_charge: charge("ch_x", 1_790_000_060, { payment_intent: null }) } }],
     ["a charge with no refunded amount", { payment_intent: { id: "pi_x", object: "payment_intent", latest_charge: { id: "ch_x", created: 1_790_000_060, disputed: false } } }],
     ["a charge with no dispute flag", { payment_intent: { id: "pi_x", object: "payment_intent", latest_charge: { id: "ch_x", created: 1_790_000_060, amount_refunded: 0 } } }],
   ];

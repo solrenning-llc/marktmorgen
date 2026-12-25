@@ -58,7 +58,7 @@ function dispute(id: string, status: string): Record<string, unknown> {
     object: "dispute",
     status,
     created: NOW - DAY,
-    charge: { id: `ch_${id.slice(3)}`, invoice: { id: `in_${id.slice(3)}`, subscription: SUB, lines: { data: [{ period: { start: NOW - 10 * DAY, end: NOW + 20 * DAY } }] } } },
+    charge: { id: `ch_${id.slice(3)}`, invoice: { id: `in_${id.slice(3)}`, subscription: SUB, lines: { has_more: false, data: [{ period: { start: NOW - 10 * DAY, end: NOW + 20 * DAY } }] } } },
   };
 }
 

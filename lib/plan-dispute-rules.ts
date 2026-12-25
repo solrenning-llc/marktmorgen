@@ -113,16 +113,18 @@ export function planDisputed(store: { planDisputes?: PlanDispute[] }, nowSeconds
 
 /**
  * The end of the service period a paid invoice covered: the latest line
- * period end. 0 when none can be read (the caller then keeps a year).
+ * period end. 0 when it is not known (the caller then keeps a year): no
+ * lines, a line whose end cannot be read, or lines Stripe does not say are
+ * all of them, as one not shown may end later (#4684).
  */
 export function coveredUntil(invoice: Record<string, unknown> | null | undefined): number {
-  const lines = (invoice?.lines as { data?: unknown } | undefined)?.data;
+  const lines = invoice?.lines as { data?: unknown; has_more?: unknown } | null | undefined;
+  if (!lines || lines.has_more !== false || !Array.isArray(lines.data)) return 0;
   let end = 0;
-  if (Array.isArray(lines)) {
-    for (const line of lines) {
-      const period = (line as { period?: { end?: unknown } } | null)?.period;
-      if (Number.isSafeInteger(period?.end) && (period!.end as number) > end) end = period!.end as number;
-    }
+  for (const line of lines.data) {
+    const at = (line as { period?: { end?: unknown } | null } | null)?.period?.end;
+    if (!Number.isSafeInteger(at)) return 0;
+    end = Math.max(end, at as number);
   }
   return end;
 }

@@ -33,7 +33,7 @@ globalThis.fetch = (async (input: string | URL | Request) => {
     has_more: false,
     data: [{
       id: "cs_test_c7one", object: "checkout.session", status: "complete", payment_status: "paid", mode: "payment", created: 1_790_000_000,
-      payment_intent: { id: "pi_c7", object: "payment_intent", latest_charge: { id: "ch_c7", object: "charge", created: 1_790_000_060, amount_refunded: 0, disputed: false } },
+      payment_intent: { id: "pi_c7", object: "payment_intent", latest_charge: { id: "ch_c7", object: "charge", payment_intent: "pi_c7", created: 1_790_000_060, amount_refunded: 0, disputed: false } },
       amount_total: 4900, currency: "usd", total_details: { amount_discount: 0 },
       customer_details: { email: "dana@example.com", name: "Dana" },
       // No title written on the checkout: the product's listing is read for it.

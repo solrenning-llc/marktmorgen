@@ -32,7 +32,7 @@ async function fixture(drafts=false){
  }};
 }
 
-const charge={id:'ch_G2Expanded',object:'charge',created:1790000060,amount_refunded:0,disputed:false};
+const charge={id:'ch_G2Expanded',object:'charge',payment_intent:'pi_G2Expanded',created:1790000060,amount_refunded:0,disputed:false};
 const intent=(extra:Record<string,unknown>={})=>({id:'pi_G2Expanded',object:'payment_intent',latest_charge:charge,...extra});
 test('control: a confirmed expanded charge reports its own time and explicit zeros',async()=>{
  const f=await fixture(),r=await f.call(page([session({payment_intent:intent()})]));assert.equal(r.status,200);assert.equal(r.body.data[0].refunded_cents,0);assert.equal(r.body.data[0].disputed,false);assert.equal(r.body.data[0].paid_at,new Date(charge.created*1000).toISOString());

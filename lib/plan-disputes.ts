@@ -11,7 +11,7 @@
  * decision the bank makes later is seen too.
  *
  * Bounded: a deadline, at most MAX_PAGES pages of a hundred and MAX_REREADS
- * re-reads by id. What each dispute turned out to be is remembered
+ * re-reads by id, a different part each day when there are more. What each dispute turned out to be is remembered
  * (SEEN_KEY), so a dispute already settled costs no Stripe read when it is
  * listed again and every run reaches the newest first. One dispute that
  * cannot be read never stops the others. Only reads Stripe; the writes are
@@ -47,6 +47,7 @@ export const SEEN_KEY = "nl:plan-disputes:seen";
 const SEEN_SECONDS = 400 * 24 * 60 * 60;
 const DISPUTE_ID = /^du_[A-Za-z0-9]+$/;
 const SUBSCRIPTION_ID = /^sub_[A-Za-z0-9]+$/;
+const INVOICE_ID = /^in_[A-Za-z0-9]+$/;
 
 export type DisputeCounts = { seen: number; recorded: number; unmatched: number; reread: number; failed: number; complete: boolean };
 
@@ -78,6 +79,19 @@ async function writeStatus(sid: string, id: string, status: PlanDisputeStatus, a
   return JSON.stringify(after.planDisputes ?? []) !== before;
 }
 
+/**
+ * The end of what a disputed invoice covered (coveredUntil). An invoice inside a dispute may carry only its first lines
+ * ("has_more"), and the plan's own may be among the rest (#4684): then its lines are asked for, once, a hundred at
+ * most. 0, a year, when that is not all of them either. An answer that fails throws: the dispute is read again whole
+ * on the next run, as with its subscription.
+ */
+async function endOfPeriod(invoice: Record<string, unknown>): Promise<number> {
+  if (objectOf(invoice.lines)?.has_more === false) return coveredUntil(invoice);
+  const id = idOf(invoice);
+  if (!INVOICE_ID.test(id)) return 0;
+  return coveredUntil({ lines: await onPlatformAt(DISPUTE_VERSION, "GET", `/invoices/${encodeURIComponent(id)}/lines?limit=100`) });
+}
+
 /** Writes one listed dispute on its store. Answers what came of it. */
 async function applyDispute(dispute: Record<string, unknown>, known: string | undefined, nowSeconds: number): Promise<"recorded" | "unchanged" | "unmatched"> {
   const id = typeof dispute.id === "string" ? dispute.id : "";
@@ -107,7 +121,7 @@ async function applyDispute(dispute: Record<string, unknown>, known: string | un
     await remember(id, known?.startsWith("unmatched:") ? known : `unmatched:${nowSeconds}`);
     return "unmatched";
   }
-  return (await writeStatus(store.sid, id, status, created, coveredUntil(invoice), nowSeconds)) ? "recorded" : "unchanged";
+  return (await writeStatus(store.sid, id, status, created, await endOfPeriod(invoice), nowSeconds)) ? "recorded" : "unchanged";
 }
 
 function sameCustomer(customerId: string | null | undefined, subscription: Record<string, unknown>): boolean {
@@ -176,8 +190,11 @@ export async function syncPlanDisputes(deadline: number, nowSeconds = Math.floor
     }
   }
   if (!listDone) console.error("plan disputes: more than one run's pages; the oldest wait for the next run");
-  // Still open, and no longer in the list: asked by id.
-  const stale = [...seen].filter(([id, what]) => what.startsWith("open:") && !listed.has(id)).slice(0, MAX_REREADS);
+  // Still open, and no longer in the list: asked by id. With more than one run may ask, each day starts where the day
+  // before stopped, around the list in the order of their ids, so every one is asked again in turn (#4465).
+  const waiting = [...seen].filter(([id, what]) => what.startsWith("open:") && !listed.has(id)).sort(([a], [b]) => (a < b ? -1 : 1));
+  const start = waiting.length > MAX_REREADS ? (Math.floor(nowSeconds / 86_400) * MAX_REREADS) % waiting.length : 0;
+  const stale = [...waiting.slice(start), ...waiting.slice(0, start)].slice(0, MAX_REREADS);
   for (const [id, what] of stale) {
     if (Date.now() > deadline) return counts;
     try {
@@ -191,6 +208,6 @@ export async function syncPlanDisputes(deadline: number, nowSeconds = Math.floor
       console.error(`re-reading plan dispute ${id} failed`, error);
     }
   }
-  counts.complete = listDone && readable && stale.length < MAX_REREADS;
+  counts.complete = listDone && readable && waiting.length <= MAX_REREADS;
   return counts;
 }

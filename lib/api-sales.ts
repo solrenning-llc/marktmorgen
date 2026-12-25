@@ -122,7 +122,8 @@ export function payment(row: { payment_status?: unknown; payment_intent?: unknow
   if (row.payment_intent !== null) {
     const intent = resource(row.payment_intent, "payment_intent");
     const charge = intent && resource(intent.latest_charge, "charge");
-    if (!charge) return null;
+    // The charge says which payment it is of: one of another payment, or that says none, is not this sale's (#4690).
+    if (!charge || charge.payment_intent !== intent.id) return null;
     const paidAt = iso(charge.created);
     const refundedCents = cents(charge.amount_refunded);
     if (!paidAt || refundedCents === null || typeof charge.disputed !== "boolean") return null;

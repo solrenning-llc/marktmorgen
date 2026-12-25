@@ -643,7 +643,7 @@ export async function confirmCartStock(store: Store, products: Listing[], sessio
   // thanks page opened again from an old receipt (before the product was limited, or past its unit's settling) never
   // spends one (main's #4535 rule, kept in the one Redis step).
   // One HEXISTS a product first (Claude 7's MÉDIO on #4472): a thanks page opened again costs one read a product, as
-  // main's confirmation did, and the script (three billed commands) runs only where the checkout still holds a field,
+  // main's confirmation did, and the script (four billed commands) runs only where the checkout still holds a field,
   // once in each order's life, inside STOCK_CONFIRM_COMMANDS_MOST (tests/stock-sell-cost.test.ts).
   const held = await heldBy(limited.map((product) => stockKey(statsId, product.id)), session);
   if (held.length === 0) return;

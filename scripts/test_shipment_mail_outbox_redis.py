@@ -857,3 +857,6 @@ if __name__ == "__main__":
         assert evidence(release_redis) is False, "Shipment release evidence failed"
     finally:
         release_redis.close()
+    # The PayPal capture's two scripts, in the same dedicated service.
+    from test_paypal_capture_redis import main as paypal_capture
+    paypal_capture()

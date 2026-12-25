@@ -34,7 +34,8 @@
  *   nl:closing:paid:<folder>   hash  subscription -> its last payment (PaidPeriod), from the hold to the closing
  *   nl:closing:work:<folder>   hash  where the hold and the release stopped, the members not held yet
  *                                    ("f:<sub>"), those past the call budget ("o:<sub>"), what is
- *                                    left of the budget ("calls") and the ending it was set for ("of")
+ *                                    left of the budget ("calls"), the ending it was set for ("of"), the drafts each
+ *                                    hold kept ("d:<sub>") and whether the release passed one that still waits ("dw")
  *   nl:closing:held            sorted set  a store's key -> when its plan ended, while its members are held
  *   nl:closing:final           sorted set  a store's key -> when its plan ended, from its closing day's start to its end
  *
@@ -586,9 +587,15 @@ async function draftBack(account: string, draft: string, key?: string): Promise<
   }
 }
 
-/** Lets every held member of the store go again, as they were. `done` when every one was reached. */
-export async function releaseHolds(store: Store, until: number, nowSeconds = Math.floor(Date.now() / 1000)): Promise<{ done: boolean; released: number; failed: number }> {
-  const out = { done: true, released: 0, failed: 0 };
+/** In the work hash: this walk of the release passed a member whose draft did not go on. */
+const DRAFT_WAITS = "dw";
+
+/**
+ * Lets every held member of the store go again, as they were. `free` when every one was let go; `done` when, besides,
+ * no draft of theirs waits.
+ */
+export async function releaseHolds(store: Store, until: number, nowSeconds = Math.floor(Date.now() / 1000)): Promise<{ done: boolean; free: boolean; released: number; failed: number }> {
+  const out = { done: true, free: true, released: 0, failed: 0 };
   const account = store.stripeAccountId;
   if (!account) return out;
   const folder = await storeFolder(storeRef(store));
@@ -601,8 +608,11 @@ export async function releaseHolds(store: Store, until: number, nowSeconds = Mat
   const reached = await eachSold(store, folder, "rc", until, async (rows) => {
     const todo = rows.filter((sub) => typeof sub.id === "string" && SUB_ID.test(sub.id) && (Boolean(sub.metadata?.store_hold) || waiting.has(sub.id)) && chargeable(sub));
     let failed = 0;
+    let waits = 0;
     const all = await inTurn(todo, until, async (sub) => {
       const id = sub.id as string;
+      const hold = sub.metadata?.store_hold;
+      let free = !hold;
       try {
         // The drafts its hold kept, read before it is let go: a reply that is neither their list nor a confirmed absent
         // field (null) is unknown (rule 24) and keeps the member held, never counted released with its drafts left behind
@@ -610,9 +620,9 @@ export async function releaseHolds(store: Store, until: number, nowSeconds = Mat
         const replies = repliesFor(await redisPipeline([["HGET", workKey(folder), `d:${id}`]]), 1);
         const kept = replies ? replies[0] : undefined;
         if (kept !== null && (typeof kept !== "string" || !kept.split(",").every((d) => INVOICE_ID.test(d)))) throw new UnknownReplyError("the drafts a closing's hold kept (HGET)");
-        const hold = sub.metadata?.store_hold;
         // Let go already on a run before: only its drafts are left (whatever the member set since on it stays).
         if (hold) await onAccount("POST", account, `/subscriptions/${encodeURIComponent(id)}`, releaseBody(sub, nowSeconds), undefined, `closing-release:${id}:${hold}`);
+        free = true;
         // The drafts its hold kept as drafts go on as they were (their calls were taken with the hold); voided invoices do not come back.
         for (const draft of typeof kept === "string" ? kept.split(",") : []) {
           // Tried again after the release, with no key: a repeat sets the same thing, and is never an old answer.
@@ -621,15 +631,29 @@ export async function releaseHolds(store: Store, until: number, nowSeconds = Mat
         if (typeof kept === "string") await redisPipeline([["HDEL", workKey(folder), `d:${id}`]]);
         if (hold) out.released += 1;
       } catch (error) {
-        failed += 1;
+        if (free) waits += 1;
+        else failed += 1;
         console.error("letting a held member's charges go again failed; tried again tomorrow", error);
       }
     });
-    out.failed += failed;
-    // A page with a member not let go is read again the next day: its cursor does not move past it.
+    out.failed += failed + waits;
+    // A page with a member not let go is read again the next day: its cursor does not move past it. One where only a
+    // draft waits is passed, or a draft Stripe refuses every day would keep the next pages' members held for good. It is
+    // written down before the cursor moves, so that this walk, however many days it takes, never ends as done.
+    if (waits > 0) {
+      const noted = repliesFor(await redisPipeline([["HSET", workKey(folder), DRAFT_WAITS, "1"]]), 1)?.[0];
+      if (noted !== 0 && noted !== 1) throw new UnknownReplyError("a draft that waits, written down (HSET)");
+    }
     return all && failed === 0;
   });
+  out.free = reached;
   out.done = reached && out.failed === 0;
+  if (reached) {
+    // The next walk starts again from the first page and tries each waiting draft; it says for itself whether one is left.
+    const waited = repliesFor(await redisPipeline([["HDEL", workKey(folder), DRAFT_WAITS]]), 1)?.[0];
+    if (waited !== 0 && waited !== 1) throw new UnknownReplyError("whether a draft waits (HDEL)");
+    if (waited === 1) out.done = false;
+  }
   return out;
 }
 
@@ -747,7 +771,8 @@ export async function releaseRestarted(deadline: number, staysOpen: (store: Stor
     }
     try {
       const done = await releaseHolds(store, deadline, Math.floor(now / 1000));
-      const told = done.done ? await staysOpen(store, deadline) : false;
+      // Its buyers are told as soon as every member goes on: a draft that Stripe refuses does not hold their email back.
+      const told = done.free ? await staysOpen(store, deadline) : false;
       if (!done.done || !told) {
         out.push({ key, state: "held" });
         continue;

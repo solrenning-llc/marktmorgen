@@ -9,8 +9,8 @@
  */
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
-import { claimHandle, setStripeAccount, storeFolder, storeForEmail, storeRef } from "@/lib/store";
-import { holdCharges, releaseHolds, retryHolds, workKey } from "@/lib/closing-holds";
+import { claimHandle, setStripeAccount, setSubscription, storeFolder, storeForEmail, storeRef } from "@/lib/store";
+import { HELD_INDEX, holdCharges, releaseHolds, releaseRestarted, retryHolds, workKey } from "@/lib/closing-holds";
 
 process.env.STRIPE_SECRET_KEY = "sk_test_closing_draft_back_only";
 
@@ -31,6 +31,10 @@ let refusals = new Map<string, ("refused" | "missing" | "outage" | "lost")[]>();
 let readAs: unknown;
 let calls: string[] = [];
 let keys: (string | null)[] = [];
+/** Whether the last run let every member go, its draft gone on or not. */
+let freed: boolean | undefined;
+/** Pages of the search after the first, each one member. */
+let later: Sub[] = [];
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
@@ -38,7 +42,11 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
   const path = url.pathname.replace(/^\/v1/, "");
   if (url.hostname !== "api.stripe.com") return new Response(null, { status: 404 });
-  if (path === "/subscriptions/search") return json({ object: "search_result", data: [sub], has_more: false, next_page: null });
+  if (path === "/subscriptions/search") {
+    const at = Number(url.searchParams.get("page") ?? "0");
+    const more = at < later.length;
+    return json({ object: "search_result", data: [[sub, ...later][at]], has_more: more, next_page: more ? String(at + 1) : null });
+  }
   calls.push(`${method} ${path}`);
   const body = new URLSearchParams(String(init?.body ?? ""));
   if (method === "POST" && path === `/subscriptions/${SUB}`) {
@@ -49,6 +57,12 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     return json(sub);
   }
   if (method === "GET" && path === `/subscriptions/${SUB}`) return json(sub);
+  const other = later.find((s) => path === `/subscriptions/${s.id}`);
+  if (method === "POST" && other) {
+    delete other.metadata.store_hold;
+    other.pause_collection = null;
+    return json(other);
+  }
   if (method === "GET" && path === "/invoices") {
     const asked = url.searchParams.get("status");
     return json({ object: "list", has_more: false, data: [...invoices.values()].filter((i) => i.status === asked) });
@@ -75,6 +89,7 @@ async function setup(drafts: string[] = [DRAFT]) {
   calls = [];
   keys = [];
   readAs = undefined;
+  later = [];
   refusals = new Map();
   sub = { id: SUB, status: "active", metadata: { store: HANDLE, store_hold: ENDED_AT }, pause_collection: { behavior: "void" }, customer: { email: "member@example.com" } };
   invoices = new Map(drafts.map((id) => [id, { id, object: "invoice", status: "draft", auto_advance: false }]));
@@ -84,7 +99,11 @@ async function setup(drafts: string[] = [DRAFT]) {
   const folder = await storeFolder(storeRef(store));
   await redis.pipeline([["HSET", workKey(folder), "calls", 100, `d:${SUB}`, drafts.join(",")]]);
   const kept = async () => (await redis.pipeline([["HGET", workKey(folder), `d:${SUB}`]]))[0];
-  const run = () => releaseHolds(store, Date.now() + 60_000);
+  const run = async () => {
+    const { free, ...rest } = await releaseHolds(store, Date.now() + 60_000);
+    freed = free;
+    return rest;
+  };
   return { store, folder, kept, run };
 }
 const advancing = () => [...invoices.values()].map((i) => i.auto_advance);
@@ -120,6 +139,44 @@ async function main() {
     refusals.set(DRAFT, ["refused", "refused", "refused"]);
     for (let day = 1; day <= 3; day += 1) is(`day ${day}: not done, the record kept`, [(await run()).done, await kept()], [false, DRAFT]);
     is("the day it works: done", [(await run()).done, advancing()], [true, [true]]);
+  }
+
+  part("A draft Stripe refuses every day holds nobody else: the next pages' members are let go and the buyers told");
+  {
+    const { store, run, kept, folder } = await setup();
+    later = ["sub_ClosingMember02", "sub_ClosingMember03"].map((id) => ({ ...sub, id, metadata: { ...sub.metadata }, pause_collection: { behavior: "void" } }));
+    refusals.set(DRAFT, ["refused", "refused", "refused", "refused"]);
+    is("the first day: not done, and every member let go", [await run(), freed, later.map((s) => s.pause_collection)], [{ done: false, released: 2, failed: 1 }, true, [null, null]]);
+    is("the draft is still to go on", [await kept(), advancing()], [DRAFT, [false]]);
+    is("the second day tries it again, from the first page", [await run(), await kept()], [{ done: false, released: 0, failed: 1 }, DRAFT]);
+    const told: string[] = [];
+    await redis.pipeline([["ZADD", HELD_INDEX, Number(ENDED_AT), storeRef(store)]]);
+    await setSubscription(EMAIL, { customerId: "cus_closingdraftback1", subscriptionId: "sub_closingdraftback1", active: true, tier: "creator", cycle: "month", trialEnds: 0 });
+    const walk = () => releaseRestarted(Date.now() + 60_000, async (s) => told.push(s.handle) > 0);
+    is("the buyers are told, and the store stays in the line for its draft", [(await walk()).map((r) => r.state), told, await kept()], [["held"], [HANDLE], DRAFT]);
+    refusals.clear();
+    is("the day it goes on, the store leaves the line", [(await walk()).map((r) => r.state), advancing(), (await redis.pipeline([["ZSCORE", HELD_INDEX, storeRef(store)], ["EXISTS", workKey(folder)]]))], [["released"], [true], [null, 0]]);
+  }
+
+  part("A walk that takes two days does not forget the draft it passed on the first");
+  {
+    const { store, run, kept, folder } = await setup();
+    const member = { ...sub, id: "sub_ClosingMember02", metadata: { ...sub.metadata }, pause_collection: { behavior: "void" } };
+    later = [member];
+    refusals.set(DRAFT, ["refused"]);
+    // The second page's member is refused on the first day, so the walk stops there.
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (init?.method === "POST" && url.pathname.endsWith(member.id)) return new Response(JSON.stringify({ error: { type: "invalid_request_error", message: "Synthetic refusal" } }), { status: 400 });
+      return real(input, init);
+    }) as typeof fetch;
+    is("the first day stops at the second page", [await run(), freed, member.pause_collection], [{ done: false, released: 0, failed: 2 }, false, { behavior: "void" }]);
+    globalThis.fetch = real;
+    is("the second day ends the walk, and is not done", [await run(), freed, member.pause_collection, await kept()], [{ done: false, released: 1, failed: 0 }, true, null, DRAFT]);
+    is("the third day the draft goes on: done", [await run(), advancing(), await kept()], [{ done: true, released: 0, failed: 0 }, [true], null]);
+    is("and nothing is left written down", await redis.pipeline([["HGET", workKey(folder), "dw"]]), [null]);
+    void store;
   }
 
   part("Two drafts, the second one failing");

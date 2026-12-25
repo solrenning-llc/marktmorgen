@@ -109,12 +109,12 @@ async function main() {
       const replies = await pipeline(commands);
       return commands.map((command, i) => (command[0] === "HGET" && command[2] === "d:sub_paidunread1" ? reply : replies[i]));
     }) as typeof redis.pipeline;
-    is("the member stays held, never counted let go with its drafts left behind", [await releaseHolds(seller, Number.POSITIVE_INFINITY, DAY_SECONDS), posts], [{ done: false, released: 0, failed: 1 }, []]);
+    is("the member stays held, never counted let go with its drafts left behind", [await releaseHolds(seller, Number.POSITIVE_INFINITY, DAY_SECONDS), posts], [{ done: false, free: false, released: 0, failed: 1 }, []]);
     redis.pipeline = pipeline;
     is("the record of its drafts is kept", (await redis.pipeline([["HGET", workKey(folder), "d:sub_paidunread1"]]))[0], "in_paidunreaddraft1");
   }
   part("Control: the drafts read as written");
-  is("the member is let go and its draft goes on", [await releaseHolds(seller, Number.POSITIVE_INFINITY, DAY_SECONDS), posts], [{ done: true, released: 1, failed: 0 }, ["/v1/subscriptions/sub_paidunread1", "/v1/invoices/in_paidunreaddraft1"]]);
+  is("the member is let go and its draft goes on", [await releaseHolds(seller, Number.POSITIVE_INFINITY, DAY_SECONDS), posts], [{ done: true, free: true, released: 1, failed: 0 }, ["/v1/subscriptions/sub_paidunread1", "/v1/invoices/in_paidunreaddraft1"]]);
   globalThis.fetch = realFetch;
 
   // A store still closing, in the line of held stores: its score is the end of its plan.

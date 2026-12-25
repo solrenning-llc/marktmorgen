@@ -1781,18 +1781,23 @@ async function forgetContact(listId: string | null, rawEmail: string, room: Data
     if (raw === null) return 0;
     if (typeof raw !== "string") throw new UnknownReply("a contact's read");
     const contact = parseContact(raw);
+    // A row nobody can read may still name a token: left as it is, and the deletion says it is not finished.
+    if (keepToken && !contact) return 0;
     // Without `r`: the room of the whole row goes back below, so none is owed for what stays.
-    const bare = keepToken ? JSON.stringify({ agreed: false, agreedAt: "", firstAt: "", lastAt: "", titles: [], ids: [], source: "", unsub: false, unsubAt: "", t: contact?.t ?? "", name: "", tags: [], importedAt: "" } satisfies Contact) : null;
+    const bare = keepToken && contact ? JSON.stringify({ agreed: false, agreedAt: "", firstAt: "", lastAt: "", titles: [], ids: [], source: "", unsub: false, unsubAt: "", t: contact.t, name: "", tags: [], importedAt: "" } satisfies Contact) : null;
     // The row and its counts (CONTACT_FORGET, only while the row is still the one read) and its unsubscribe token,
     // whose record holds the plain address, go in ONE request: a failed request leaves the row for the next try to
     // find the token by, so the token is never left behind a deleted row (Claude 5 on #2576). The token goes even
     // when the row changed in between: the person is being deleted, and the next try takes the row.
+    // While the row keeps its token, the token keeps its record: a yes the person gives again before the deletion is
+    // finished goes on with that token, and the link in the next email has to open.
+    const token = keepToken ? "" : contact?.t;
     const commands: (string | number)[][] = [
       ["EVAL", CONTACT_FORGET, 3, leadsKey(listId), agreedKey(listId), unsubKey(listId), email, raw, contact?.agreed ? "1" : "0", contact?.agreed && contact.unsub ? "1" : "0", ...(bare === null ? [] : [bare])],
     ];
-    if (contact?.t) commands.push(["DEL", tokenKey(contact.t)]);
+    if (token) commands.push(["DEL", tokenKey(token)]);
     const replies = exactReplies(await redisPipeline(commands), commands.length, "a contact's deletion");
-    if (contact?.t) replyCount(replies[1], "a contact's token deletion");
+    if (token) replyCount(replies[1], "a contact's token deletion");
     const done = replies[0];
     if (done === 0) continue;
     if (done !== 1) throw new UnknownReply("a contact's deletion");

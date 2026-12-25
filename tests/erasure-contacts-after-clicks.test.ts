@@ -13,11 +13,11 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { keyIndex, linkKeyOf, rememberLinkKeys } from "@/lib/mail-clicks";
-import { agreedKey, isMailable, leadsKey, tokenKey, unsubKey } from "@/lib/contacts";
+import { agreedKey, isMailable, leadsKey, readUnsubToken, tokenKey, tokensFor, unsubKey, upsertContact } from "@/lib/contacts";
 import { listAsCsv } from "@/lib/free";
 import { ERASERS, erasePerson } from "@/lib/person-erasure";
 import { redisPipeline } from "@/lib/redis";
-import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, setSubscription, storeForEmail } from "@/lib/store";
+import { type Store, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setSubscription, storeForEmail } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { paidPeriod } from "./billing-period-fixture";
 
@@ -73,7 +73,7 @@ test("the erasure stays incomplete when the link use could not be erased, keeps 
     ["HSET", leadsKey(listId), EMAIL, JSON.stringify({ agreed: true, agreedAt: "2026-11-01T00:00:00.000Z", source: "free", titles: ["Guide"], ids: ["guide1"], name: "Secret Name", tags: ["vip"], t: TOKEN, clicks: "2026-11-01T00:00:00.000Z" })],
     ["SET", agreedKey(listId), "2"],
     ["SET", unsubKey(listId), "4"],
-    ["SET", tokenKey(TOKEN), JSON.stringify({ l: listId, e: EMAIL })],
+    ["SET", tokenKey(TOKEN), `${listId}|${EMAIL}|erasureafter`],
   ]);
   await rememberLinkKeys(listId, [{ email: EMAIL, token: TOKEN }]);
   const linkKey = keyIndex(linkKeyOf(TOKEN));
@@ -98,7 +98,7 @@ test("the erasure stays incomplete when the link use could not be erased, keeps 
     assert.equal((await listAsCsv(shop, false)).includes("Secret Name"), false, "the whole list holds nothing about them");
     assert.equal(await isMailable(listId, EMAIL), false, "no sequence starts for them");
     assert.deepEqual(await redisPipeline([["GET", agreedKey(listId)], ["GET", unsubKey(listId)]]), ["1", "4"], "the counts: one fewer agreed, and those who left as they were");
-    assert.equal(await exists(tokenKey(TOKEN)), false, "what their unsubscribe link opens holds their address, and goes");
+    assert.equal(await exists(tokenKey(TOKEN)), true, "what the token's unsubscribe link opens stays with the token");
     // The part that failed, failing once more: the row is as it was left, and nobody else is uncounted.
     restore();
     failing(contactRead, 1);
@@ -109,6 +109,7 @@ test("the erasure stays incomplete when the link use could not be erased, keeps 
     assert.equal(again.ok, true, "the same deletion finishes once the reads work");
     assert.deepEqual(await redisPipeline([["GET", agreedKey(listId)]]), ["1"], "and uncounts nobody else");
     assert.equal(await exists(linkKey), false, "the key their links carried is gone");
+    assert.equal(await exists(tokenKey(TOKEN)), false, "and what their unsubscribe link opens, which holds their address");
     assert.equal((await redisPipeline([["HGET", leadsKey(listId), EMAIL]]))[0], null, "and so is the row");
   } finally {
     restore();
@@ -116,6 +117,57 @@ test("the erasure stays incomplete when the link use could not be erased, keeps 
     console.error = oldLog;
   }
 });
+
+/** A store whose list holds EMAIL as `row`, with the token's record, and one deletion of them whose clicks part fails. */
+async function stoppedPartWay(name: string, row: string): Promise<{ shop: Store; listId: string }> {
+  redis.clear();
+  const owner = `${name}-owner@example.test`;
+  await claimHandle(owner, name, "Erasure Part Way", "");
+  await ensureStoreId(owner);
+  await ensureStatsId(owner);
+  await ensureListId(owner);
+  await setSubscription(owner, { customerId: "cus_ErasurePart", subscriptionId: "sub_ErasurePart", active: true, tier: "pro", period: paidPeriod() });
+  const shop = (await storeForEmail(owner))!;
+  const listId = shop.listId as string;
+  await redisPipeline([["HSET", leadsKey(listId), EMAIL, row], ["SET", tokenKey(TOKEN), `${listId}|${EMAIL}|${name}`]]);
+  await rememberLinkKeys(listId, [{ email: EMAIL, token: TOKEN }]);
+  failing((commands) => commands.length === 1 && commands[0][0] === "HGET" && commands[0][1] === leadsKey(listId), 1);
+  assert.equal((await erasePerson(shop, EMAIL, { kind: "person" })).ok, false);
+  restore();
+  return { shop, listId };
+}
+const quietly = async (run: () => Promise<void>): Promise<void> => {
+  const [oldFetch, oldLog] = [globalThis.fetch, console.error];
+  globalThis.fetch = async () => {
+    throw new Error("No external provider allowed");
+  };
+  console.error = () => {};
+  try {
+    await run();
+  } finally {
+    restore();
+    globalThis.fetch = oldFetch;
+    console.error = oldLog;
+  }
+};
+
+test("somebody who says yes again before the deletion is finished can leave from the next email", () =>
+  quietly(async () => {
+    const { shop, listId } = await stoppedPartWay("erasureyes", JSON.stringify({ agreed: true, agreedAt: "2026-11-01T00:00:00.000Z", source: "free", titles: [], ids: [], t: TOKEN }));
+    await upsertContact(listId, EMAIL, { agreed: true, explicit: true, source: "free" }, shop);
+    assert.equal(await isMailable(listId, EMAIL), true, "control: their new yes counts");
+    const token = (await tokensFor(listId, [EMAIL], shop.handle)).get(EMAIL);
+    assert.ok(token);
+    assert.equal((await readUnsubToken(token))?.email, EMAIL, "the link in the email opens");
+  }));
+
+test("a row that cannot be read is left as it is, and the deletion is never said finished", () =>
+  quietly(async () => {
+    const row = `{"agreed":true,"t":"${TOKEN}"`;
+    const { shop, listId } = await stoppedPartWay("erasuretorn", row);
+    assert.deepEqual(await redisPipeline([["HGET", leadsKey(listId), EMAIL]]), [row]);
+    assert.equal((await erasePerson(shop, EMAIL, { kind: "person" })).ok, false);
+  }));
 
 test("control: with nothing failing, the row and the link key go in one erasure", async () => {
   redis.clear();

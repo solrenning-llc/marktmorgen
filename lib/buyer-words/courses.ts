@@ -42,7 +42,7 @@ const en = {
   linkNotices: {
     sent: {
       title: "Check your inbox",
-      body: "If that address bought this course, a link to open it is on its way. It works for one hour.",
+      body: "If that address bought this course, look in its inbox for a link to open it. It can take a few minutes. If nothing comes, look in the spam folder, then ask again. If it still does not come, write to the creator. The link works for one hour.",
     },
     email: { title: "That address does not look right", body: "Check it and try again." },
     limited: { title: "Too many requests", body: "Wait a little, then ask again." },
@@ -342,7 +342,7 @@ const en = {
   podcastNotices: {
     sent: {
       title: "Check your inbox",
-      body: "If that address has access to this podcast, we'll try to email its feed link. Check your inbox and spam folder.",
+      body: "If that address has access to this podcast, look in its inbox for a link to its feed. It can take a few minutes. If nothing comes, look in the spam folder, then ask again. If it still does not come, write to the creator.",
     },
     email: { title: "That does not look like an email address", body: "Type the address you bought it with." },
     limited: { title: "Too many requests for now", body: "Try again in an hour." },
@@ -407,7 +407,7 @@ const es: CoursesWords = {
   linkNotices: {
     sent: {
       title: "Revisa tu bandeja de entrada",
-      body: "Si esa dirección compró este curso, va en camino un enlace para abrirlo. Funciona durante una hora.",
+      body: "Si esa dirección compró este curso, busca en su bandeja de entrada un enlace para abrirlo. Puede tardar unos minutos. Si no llega nada, mira en la carpeta de spam y vuelve a pedirlo. Si sigue sin llegar, escribe al creador. El enlace funciona durante una hora.",
     },
     email: { title: "Esa dirección no parece correcta", body: "Revísala e inténtalo de nuevo." },
     limited: { title: "Demasiadas solicitudes", body: "Espera un poco y vuelve a pedirlo." },
@@ -672,7 +672,7 @@ const es: CoursesWords = {
   podcastNotices: {
     sent: {
       title: "Revisa tu bandeja de entrada",
-      body: "Si esa dirección tiene acceso a este pódcast, intentaremos enviarle por email el enlace a su feed. Revisa la bandeja de entrada y el spam.",
+      body: "Si esa dirección tiene acceso a este pódcast, busca en su bandeja de entrada un enlace a su feed. Puede tardar unos minutos. Si no llega nada, mira en la carpeta de spam y vuelve a pedirlo. Si sigue sin llegar, escribe al creador.",
     },
     email: { title: "Eso no parece una dirección de email", body: "Escribe la dirección con la que lo compraste." },
     limited: { title: "Demasiadas solicitudes por ahora", body: "Inténtalo de nuevo dentro de una hora." },
@@ -735,7 +735,7 @@ const fr: CoursesWords = {
   linkNotices: {
     sent: {
       title: "Consultez votre boîte de réception",
-      body: "Si cette adresse a acheté cette formation, un lien pour l'ouvrir est en route. Il fonctionne pendant une heure.",
+      body: "Si cette adresse a acheté cette formation, cherchez dans sa boîte de réception un lien pour l'ouvrir. Cela peut prendre quelques minutes. Si rien n'arrive, regardez dans les spams, puis redemandez. Si rien n'arrive toujours, écrivez au créateur. Le lien fonctionne pendant une heure.",
     },
     email: { title: "Cette adresse ne semble pas correcte", body: "Vérifiez-la et réessayez." },
     limited: { title: "Trop de demandes", body: "Patientez un peu, puis redemandez." },
@@ -1000,7 +1000,7 @@ const fr: CoursesWords = {
   podcastNotices: {
     sent: {
       title: "Consultez votre boîte de réception",
-      body: "Si cette adresse a accès à ce podcast, nous essaierons de lui envoyer le lien de son flux par e-mail. Vérifiez votre boîte de réception et vos spams.",
+      body: "Si cette adresse a accès à ce podcast, cherchez dans sa boîte de réception un lien vers son flux. Cela peut prendre quelques minutes. Si rien n'arrive, regardez dans les spams, puis redemandez. Si rien n'arrive toujours, écrivez au créateur.",
     },
     email: { title: "Cela ne ressemble pas à une adresse e-mail", body: "Saisissez l'adresse avec laquelle vous l'avez acheté." },
     limited: { title: "Trop de demandes pour le moment", body: "Réessayez dans une heure." },
@@ -1057,7 +1057,7 @@ const de: CoursesWords = {
   linkNotices: {
     sent: {
       title: "Sehen Sie in Ihrem Posteingang nach",
-      body: "Wenn mit dieser Adresse dieser Kurs gekauft wurde, ist ein Link zum Öffnen unterwegs. Er funktioniert eine Stunde lang.",
+      body: "Wenn mit dieser Adresse dieser Kurs gekauft wurde, sehen Sie in ihrem Posteingang nach einem Link zum Öffnen. Das kann einige Minuten dauern. Kommt nichts an, sehen Sie im Spam-Ordner nach und fragen Sie dann erneut. Kommt er dann immer noch nicht, schreiben Sie dem Ersteller. Der Link funktioniert eine Stunde lang.",
     },
     email: { title: "Diese Adresse sieht nicht richtig aus", body: "Prüfen Sie sie und versuchen Sie es erneut." },
     limited: { title: "Zu viele Anfragen", body: "Warten Sie kurz und fragen Sie dann erneut." },
@@ -1324,7 +1324,7 @@ const de: CoursesWords = {
   podcastNotices: {
     sent: {
       title: "Sehen Sie in Ihrem Posteingang nach",
-      body: "Wenn diese Adresse Zugang zu diesem Podcast hat, versuchen wir, ihr den Feed-Link per E-Mail zu senden. Sehen Sie im Posteingang und im Spam-Ordner nach.",
+      body: "Wenn diese Adresse Zugang zu diesem Podcast hat, sehen Sie in ihrem Posteingang nach einem Link zu ihrem Feed. Das kann einige Minuten dauern. Kommt nichts an, sehen Sie im Spam-Ordner nach und fragen Sie dann erneut. Kommt er dann immer noch nicht, schreiben Sie dem Ersteller.",
     },
     email: { title: "Das sieht nicht wie eine E-Mail-Adresse aus", body: "Geben Sie die Adresse ein, mit der Sie ihn gekauft haben." },
     limited: { title: "Vorerst zu viele Anfragen", body: "Versuchen Sie es in einer Stunde erneut." },
@@ -1384,7 +1384,7 @@ const it: CoursesWords = {
   linkNotices: {
     sent: {
       title: "Controlla la tua casella di posta",
-      body: "Se con quell'indirizzo è stato acquistato questo corso, un link per aprirlo è in arrivo. Funziona per un'ora.",
+      body: "Se con quell'indirizzo è stato acquistato questo corso, cerca nella sua casella di posta un link per aprirlo. Può volerci qualche minuto. Se non arriva nulla, guarda nella cartella spam, poi chiedilo di nuovo. Se ancora non arriva, scrivi al creatore. Il link funziona per un'ora.",
     },
     email: { title: "Quell'indirizzo non sembra corretto", body: "Controllalo e riprova." },
     limited: { title: "Troppe richieste", body: "Aspetta un po', poi richiedilo." },
@@ -1649,7 +1649,7 @@ const it: CoursesWords = {
   podcastNotices: {
     sent: {
       title: "Controlla la tua casella di posta",
-      body: "Se quell'indirizzo ha accesso a questo podcast, proveremo a inviargli il link al feed per email. Controlla la posta in arrivo e lo spam.",
+      body: "Se quell'indirizzo ha accesso a questo podcast, cerca nella sua casella di posta un link al suo feed. Può volerci qualche minuto. Se non arriva nulla, guarda nella cartella spam, poi chiedilo di nuovo. Se ancora non arriva, scrivi al creatore.",
     },
     email: { title: "Non sembra un indirizzo email", body: "Scrivi l'indirizzo con cui l'hai acquistato." },
     limited: { title: "Troppe richieste per ora", body: "Riprova tra un'ora." },
@@ -1709,7 +1709,7 @@ const nl: CoursesWords = {
   linkNotices: {
     sent: {
       title: "Kijk in je inbox",
-      body: "Als met dat adres deze cursus is gekocht, is er een link onderweg om hem te openen. Die werkt een uur lang.",
+      body: "Als met dat adres deze cursus is gekocht, kijk dan in de inbox van dat adres voor een link om hem te openen. Dat kan een paar minuten duren. Komt er niets, kijk dan bij spam en vraag het opnieuw. Komt hij dan nog niet, schrijf de maker. De link werkt een uur lang.",
     },
     email: { title: "Dat adres lijkt niet te kloppen", body: "Controleer het en probeer het opnieuw." },
     limited: { title: "Te veel verzoeken", body: "Wacht even en vraag het dan opnieuw." },
@@ -1975,7 +1975,7 @@ const nl: CoursesWords = {
   podcastNotices: {
     sent: {
       title: "Kijk in je inbox",
-      body: "Als dat adres toegang heeft tot deze podcast, proberen we de feedlink per e-mail te sturen. Kijk in je inbox en bij spam.",
+      body: "Als dat adres toegang heeft tot deze podcast, kijk dan in de inbox van dat adres voor een link naar de feed. Dat kan een paar minuten duren. Komt er niets, kijk dan bij spam en vraag het opnieuw. Komt hij dan nog niet, schrijf de maker.",
     },
     email: { title: "Dat lijkt geen e-mailadres", body: "Vul het adres in waarmee je hem hebt gekocht." },
     limited: { title: "Voorlopig te veel verzoeken", body: "Probeer het over een uur opnieuw." },
@@ -2035,7 +2035,7 @@ const pt: CoursesWords = {
   linkNotices: {
     sent: {
       title: "Consulte a sua caixa de entrada",
-      body: "Se esse endereço comprou este curso, uma ligação para o abrir está a caminho. Funciona durante uma hora.",
+      body: "Se esse endereço comprou este curso, procure na respetiva caixa de entrada uma ligação para o abrir. Pode demorar alguns minutos. Se não chegar nada, veja na pasta de spam e peça novamente. Se continuar sem chegar, escreva ao criador. A ligação funciona durante uma hora.",
     },
     email: { title: "Esse endereço não parece correto", body: "Verifique-o e tente novamente." },
     limited: { title: "Demasiados pedidos", body: "Aguarde um pouco e volte a pedir." },
@@ -2301,7 +2301,7 @@ const pt: CoursesWords = {
   podcastNotices: {
     sent: {
       title: "Consulte a sua caixa de entrada",
-      body: "Se esse endereço tiver acesso a este podcast, tentaremos enviar-lhe por email a ligação para o feed. Consulte a sua caixa de entrada e o spam.",
+      body: "Se esse endereço tiver acesso a este podcast, procure na respetiva caixa de entrada uma ligação para o feed. Pode demorar alguns minutos. Se não chegar nada, veja na pasta de spam e peça novamente. Se continuar sem chegar, escreva ao criador.",
     },
     email: { title: "Isso não parece um endereço de email", body: "Introduza o endereço com que o comprou." },
     limited: { title: "Demasiados pedidos por agora", body: "Tente novamente daqui a uma hora." },

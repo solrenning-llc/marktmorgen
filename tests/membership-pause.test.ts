@@ -20,6 +20,7 @@ import { claimHandle, ensureStatsId, setLanguage, setPauseMonths, setStripeAccou
 import { emailKey, paidCourses, storeKey } from "@/lib/learn";
 import { store as redis, redisPipeline } from "./redis-stub";
 import { done, is, part } from "./check";
+import { answered } from "./erasure-timing-after-world";
 
 const DAY = 86_400;
 const NOW = Math.floor(Date.UTC(2026, 9, 11, 12) / 1000);
@@ -124,7 +125,7 @@ async function main(): Promise<void> {
   let store = (await storeForEmail(OWNER))!;
 
   part("Through the member's own link");
-  await requestManageLink({ store, email: "member@example.com", ip: "203.0.113.9", origin: "https://marktmorgen.com" });
+  await answered(requestManageLink({ store, email: "member@example.com", ip: "203.0.113.9", origin: "https://marktmorgen.com" }));
   const token = emails.at(-1)?.text.match(/token=([0-9a-f]{64})/)?.[1] ?? "";
   const listed = await membershipsFor(store, token);
   is("the page offers the pause, from the end of what was paid for", [listed?.[0]?.canPause, listed?.[0]?.periodEnd], [true, PERIOD_END]);

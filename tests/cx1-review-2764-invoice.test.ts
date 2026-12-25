@@ -7,6 +7,7 @@ import { EU_WITHDRAWAL_CONSENT_VERSION, consentMetaValue } from "@/lib/digital-c
 import { store as redis } from "./redis-stub";
 import { paidPeriod } from "./billing-period-fixture";
 import { is, done } from "./check";
+import { answered } from "./erasure-timing-after-world";
 
 // Synthetic transport only. No request is forwarded to a provider.
 const emails: { to: string | string[]; text: string }[] = [];
@@ -72,7 +73,7 @@ async function main() {
   await setProductLink(owner, b.product.id, "https://example.test/pro");
   await setStoreTiers(owner, [product, b.product.id]);
   let store = (await storeForEmail(owner))!;
-  const sent = await requestManageLink({ store, email: "member@example.test", ip: "203.0.113.15", origin: "https://example.test" });
+  const sent = await answered(requestManageLink({ store, email: "member@example.test", ip: "203.0.113.15", origin: "https://example.test" }));
   const token = /token=([0-9a-f]{64})/.exec(emails.at(-1)?.text ?? "")?.[1];
   if (sent !== "sent" || !token) throw new Error(`Missing synthetic member token: ${sent}; ${emails.length} emails; paths=${calls.map(c => c.path).join(",")}`);
   for (const flow of ["tier", "yearly"]) {

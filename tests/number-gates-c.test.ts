@@ -42,6 +42,7 @@ import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, se
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
+import { answered } from "./erasure-timing-after-world";
 
 type Command = (string | number)[];
 
@@ -174,7 +175,7 @@ async function main(): Promise<void> {
     await saveConfig(id, freshConfig(base.name));
     const store: Store = { ...base, community: { id, on: true } };
     let n = 0;
-    const ask = () => outcome(() => requestCommunityLink({ store, email: `member${(n += 1)}@numbergatesc.example`, ip: ip(), origin: ORIGIN }));
+    const ask = () => outcome(() => answered(requestCommunityLink({ store, email: `member${(n += 1)}@numbergatesc.example`, ip: ip(), origin: ORIGIN })));
     const linkWrites = (from: number) => wroteSince(from, (c) => c[0] === "SET" && key(c).startsWith("nl:cm:link:"));
     for (const [which, prefix] of [["per connection", "nl:rl:cm:ip:"], ["per address", "nl:rl:cm:addr:"]] as const) {
       for (const [label, reply] of SET_INCR_UNKNOWN) {
@@ -482,7 +483,7 @@ async function main(): Promise<void> {
   part("Opening an emailed link: opens it cannot count answer 503, no pass given (app/api/store/community/open/route.ts)");
   {
     const sent = mails.length;
-    if ((await requestCommunityLink({ store: club, email: MEMBER, ip: ip(), origin: ORIGIN })) !== "sent" || mails.length - sent !== 1) throw new Error("no community link");
+    if ((await answered(requestCommunityLink({ store: club, email: MEMBER, ip: ip(), origin: ORIGIN }))) !== "sent" || mails.length - sent !== 1) throw new Error("no community link");
     const token = mails.at(-1)!.match(/token=([0-9a-f]{64})/)?.[1] ?? "";
     const openIt = () => openRoute(new NextRequest(`https://marktmorgen.com/api/store/community/open?token=${token}`, { headers: { Host: "marktmorgen.com" } }));
     const isOpen = (commands: Command[]) =>

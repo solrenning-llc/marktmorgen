@@ -16,6 +16,7 @@ import { requestManageLink } from "@/lib/membership-manage";
 import { BUYER_HELP } from "@/lib/buyer-help";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
+import { answered } from "./erasure-timing-after-world";
 
 async function main(): Promise<void> {
   process.env.STRIPE_SECRET_KEY = "sk_test_help_promises_only_a_stand_in";
@@ -59,7 +60,7 @@ async function main(): Promise<void> {
   const owner = "help-promise0@example.test";
   await setStripeAccount(owner, "acct_1TestHarbor0001", true);
   const store = (await storeForEmail(owner))!;
-  const outcome = await requestManageLink({ store, email: "buyer@example.test", ip: "203.0.113.1", origin: "https://marktmorgen.com" });
+  const outcome = await answered(requestManageLink({ store, email: "buyer@example.test", ip: "203.0.113.1", origin: "https://marktmorgen.com" }));
   is("(the real membership-link email went, through synthetic HTTP)", [outcome, Boolean(captured)], ["sent", true]);
   is("it carries no reply-to of the store's", (captured?.reply_to ?? "").includes(owner), false);
   is("so no answer promises a reply to any email reaches them", BUYER_HELP.some((entry) => entry.a.some((text) => /any email/i.test(text))), false);

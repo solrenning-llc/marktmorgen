@@ -93,7 +93,7 @@ const en = {
   linkNotices: {
     sent: {
       title: "Check your inbox",
-      body: "If that address has something that opens this community, a link to come in is on its way. It works for one hour.",
+      body: "If that address has something that opens this community, look in its inbox for a link to come in. It can take a few minutes. If nothing comes, look in the spam folder, then ask again. If it still does not come, write to the creator. The link works for one hour.",
     },
     email: { title: "That address does not look right", body: "Check it and try again." },
     limited: { title: "Too many requests", body: "Wait a little, then ask again." },
@@ -700,7 +700,7 @@ const es: CommunityWords = {
   linkNotices: {
     sent: {
       title: "Revisa tu bandeja de entrada",
-      body: "Si esa dirección tiene algo que abre esta comunidad, va de camino un enlace para entrar. Funciona durante una hora.",
+      body: "Si esa dirección tiene algo que abre esta comunidad, busca en su bandeja de entrada un enlace para entrar. Puede tardar unos minutos. Si no llega nada, mira en la carpeta de spam y vuelve a pedirlo. Si sigue sin llegar, escribe al creador. El enlace funciona durante una hora.",
     },
     email: { title: "Esa dirección no parece correcta", body: "Revísala y vuelve a intentarlo." },
     limited: { title: "Demasiadas solicitudes", body: "Espera un poco y vuelve a pedirlo." },
@@ -1278,7 +1278,7 @@ const fr: CommunityWords = {
   linkNotices: {
     sent: {
       title: "Vérifiez votre boîte de réception",
-      body: "Si cette adresse possède quelque chose qui ouvre cette communauté, un lien pour entrer est en route. Il fonctionne pendant une heure.",
+      body: "Si cette adresse possède quelque chose qui ouvre cette communauté, cherchez dans sa boîte de réception un lien pour entrer. Cela peut prendre quelques minutes. Si rien n'arrive, regardez dans les spams, puis redemandez. Si rien n'arrive toujours, écrivez au créateur. Le lien fonctionne pendant une heure.",
     },
     email: { title: "Cette adresse ne semble pas correcte", body: "Vérifiez-la et réessayez." },
     limited: { title: "Trop de demandes", body: "Patientez un peu, puis redemandez." },
@@ -1856,7 +1856,7 @@ const de: CommunityWords = {
   linkNotices: {
     sent: {
       title: "Sehen Sie in Ihrem Posteingang nach",
-      body: "Wenn zu dieser Adresse etwas gehört, das diese Community öffnet, ist ein Link zum Eintreten unterwegs. Er gilt eine Stunde lang.",
+      body: "Wenn zu dieser Adresse etwas gehört, das diese Community öffnet, sehen Sie in ihrem Posteingang nach einem Link zum Eintreten. Das kann einige Minuten dauern. Kommt nichts an, sehen Sie im Spam-Ordner nach und fragen Sie dann erneut. Kommt er dann immer noch nicht, schreiben Sie dem Ersteller. Der Link gilt eine Stunde lang.",
     },
     email: { title: "Diese Adresse scheint nicht zu stimmen", body: "Prüfen Sie sie und versuchen Sie es erneut." },
     limited: { title: "Zu viele Anfragen", body: "Warten Sie ein wenig und fragen Sie dann erneut." },
@@ -2434,7 +2434,7 @@ const it: CommunityWords = {
   linkNotices: {
     sent: {
       title: "Controlla la tua casella di posta",
-      body: "Se a quell'indirizzo corrisponde qualcosa che apre questa community, è in arrivo un link per entrare. Funziona per un'ora.",
+      body: "Se a quell'indirizzo corrisponde qualcosa che apre questa community, cerca nella sua casella di posta un link per entrare. Può volerci qualche minuto. Se non arriva nulla, guarda nella cartella spam, poi chiedilo di nuovo. Se ancora non arriva, scrivi al creatore. Il link funziona per un'ora.",
     },
     email: { title: "Quell'indirizzo non sembra corretto", body: "Controllalo e riprova." },
     limited: { title: "Troppe richieste", body: "Aspetta un po', poi chiedi di nuovo." },
@@ -3012,7 +3012,7 @@ const nl: CommunityWords = {
   linkNotices: {
     sent: {
       title: "Kijk in je inbox",
-      body: "Als bij dat adres iets hoort dat deze community opent, is er een link onderweg om binnen te komen. Hij werkt een uur.",
+      body: "Als bij dat adres iets hoort dat deze community opent, kijk dan in de inbox van dat adres voor een link om binnen te komen. Dat kan een paar minuten duren. Komt er niets, kijk dan bij spam en vraag het opnieuw. Komt hij dan nog niet, schrijf de maker. De link werkt een uur.",
     },
     email: { title: "Dat adres lijkt niet te kloppen", body: "Controleer het en probeer het opnieuw." },
     limited: { title: "Te veel verzoeken", body: "Wacht even en vraag het dan opnieuw." },
@@ -3590,7 +3590,7 @@ const pt: CommunityWords = {
   linkNotices: {
     sent: {
       title: "Verifique a sua caixa de entrada",
-      body: "Se esse endereço tiver algo que abre esta comunidade, vai a caminho uma ligação para entrar. Funciona durante uma hora.",
+      body: "Se esse endereço tiver algo que abre esta comunidade, procure na respetiva caixa de entrada uma ligação para entrar. Pode demorar alguns minutos. Se não chegar nada, veja na pasta de spam e peça novamente. Se continuar sem chegar, escreva ao criador. A ligação funciona durante uma hora.",
     },
     email: { title: "Esse endereço não parece correto", body: "Verifique-o e tente novamente." },
     limited: { title: "Demasiados pedidos", body: "Aguarde um pouco e volte a pedir." },

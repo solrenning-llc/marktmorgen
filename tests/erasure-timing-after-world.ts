@@ -36,3 +36,10 @@ export async function afterEnded(): Promise<void> {
 export function connection(): Promise<void> {
   return Promise.resolve();
 }
+
+/** The answer of a form that emails after it answers, once every task it left behind has ended. */
+export async function answered<T>(answer: Promise<T>): Promise<T> {
+  const value = await answer;
+  await afterEnded();
+  return value;
+}

@@ -36,6 +36,7 @@ import { checkUnits } from "@/lib/community-read-rules";
 import { SEARCH_PAGE } from "@/lib/community-search";
 import { clientDayShare, requestLimitFor, REQUESTS_PER_VISIT } from "@/lib/traffic-rules";
 import { mayAttend } from "@/lib/community-events";
+import { answered } from "./erasure-timing-after-world";
 
 const OWNER = "cpu-owner@example.com";
 const NOW = Math.floor(Date.now() / 1000);
@@ -208,9 +209,9 @@ async function main(): Promise<void> {
   };
   sessions["holder@example.com"] = history(0, ticket, other);
   const before = await links();
-  const holderAsk = await access.requestCommunityLink({ store: await fresh(), email: "holder@example.com", ip: "203.0.113.78", origin: "https://marktmorgen.com" });
+  const holderAsk = await answered(access.requestCommunityLink({ store: await fresh(), email: "holder@example.com", ip: "203.0.113.78", origin: "https://marktmorgen.com" }));
   const afterHolder = await links();
-  const linkAsk = await access.requestCommunityLink({ store: await fresh(), email: "lou@example.com", ip: "203.0.113.77", origin: "https://marktmorgen.com" });
+  const linkAsk = await answered(access.requestCommunityLink({ store: await fresh(), email: "lou@example.com", ip: "203.0.113.77", origin: "https://marktmorgen.com" }));
   const afterLou = await links();
   is("control: a holder's ask keeps a link to email", afterHolder - before, 1);
   is("'Send me the link' for a lasting unknown goes on to the link, as a holder's does (never an 'error' for good before it)", [afterLou - afterHolder, linkAsk], [1, holderAsk]);

@@ -10,8 +10,9 @@
  *    unknown, never a failed cancellation.
  * 2. The opens counter of an emailed link (openPortal, openCancel, openCardUpdate): an INCR reply that is not a
  *    whole count refuses the press as "error" and makes no Stripe page; a link whose opens are spent stays "used".
- * 3. findMember: a customers or subscriptions list in another shape is not "no membership". The request throws,
- *    the route answers status=error ("Something went wrong on our side"), never "sent", and no link is written.
+ * 3. findMember: a customers or subscriptions list in another shape is not "no membership". It throws after the
+ *    answer and the log says why: no email and no link is written. The route answers "sent", as for any address,
+ *    since the answer comes before anything about the address is read (#5949).
  */
 import { createHash } from "node:crypto";
 import { NextRequest } from "next/server";
@@ -23,6 +24,7 @@ import { addProduct, claimHandle, ensureStatsId, setStripeAccount, setSubscripti
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
+import { answered } from "./erasure-timing-after-world";
 
 const DAY = 86_400;
 const ACCOUNT = "acct_1TestHarbor0001";
@@ -110,11 +112,11 @@ function shorten(marker: string): void {
 
 function ask(email: string, ip: string) {
   const form = new URLSearchParams({ handle: "harbor", email });
-  return manageRoute(new NextRequest("https://marktmorgen.com/api/store/manage", {
+  return answered(manageRoute(new NextRequest("https://marktmorgen.com/api/store/manage", {
     method: "POST",
     headers: { Host: "marktmorgen.com", Origin: "https://marktmorgen.com", "Content-Type": "application/x-www-form-urlencoded", "x-forwarded-for": ip },
     body: form.toString(),
-  }));
+  })));
 }
 const statusOf = (response: Response) => new URL(response.headers.get("location") ?? "https://x.invalid/").searchParams.get("status");
 
@@ -209,10 +211,10 @@ async function main(): Promise<void> {
 
   part("3. Asking for the link: control");
   emails = 0;
-  is("a member's address: sent, one email, one link written", [await requestManageLink({ store, email: "member@example.com", ip: "198.51.100.1", origin }), emails, (await links()).length > 0], ["sent", 1, true]);
+  is("a member's address: sent, one email, one link written", [await answered(requestManageLink({ store, email: "member@example.com", ip: "198.51.100.1", origin })), emails, (await links()).length > 0], ["sent", 1, true]);
   const before = (await links()).length;
   emails = 0;
-  is("an address with no membership: the same \"sent\", and no email", [await requestManageLink({ store, email: "nobody@example.com", ip: "198.51.100.2", origin }), emails], ["sent", 0]);
+  is("an address with no membership: the same \"sent\", and no email", [await answered(requestManageLink({ store, email: "nobody@example.com", ip: "198.51.100.2", origin })), emails], ["sent", 0]);
 
   part("3. Asking for the link: a list in an unknown shape is not \"no membership\"");
   const cases = [
@@ -231,7 +233,7 @@ async function main(): Promise<void> {
     const response = await ask(`member${n}@example.com`, `198.51.100.${n}`);
     customersShape = "ok";
     subsShape = "ok";
-    is(`${label}: the form says something went wrong (never "sent"), no email, no new link`, [response.status, statusOf(response), emails, (await links()).length], [303, "error", 0, before]);
+    is(`${label}: the same "sent" as any address (#5949), no email, no new link`, [response.status, statusOf(response), emails, (await links()).length], [303, "sent", 0, before]);
   }
   emails = 0;
   is("and the healthy route still answers sent", [statusOf(await ask("member99@example.com", "198.51.100.99")), emails], ["sent", 1]);

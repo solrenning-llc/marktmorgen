@@ -21,6 +21,7 @@ import { readCourseListing } from "@/lib/catalog";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
+import { answered } from "./erasure-timing-after-world";
 
 process.env.STRIPE_SECRET_KEY = "sk_test_course_ledger_unknown";
 // A stand-in key, so service mail is not known unavailable and a link request reaches the ledger (lib/email.ts).
@@ -114,15 +115,17 @@ async function main(): Promise<void> {
 
   part("A link asked for while Stripe's answer is unknown: said as not sent, never as sent with nothing sent");
   const listing = (await readCourseListing(store, course))!;
-  const ask = (email: string, ip: string) => requestCourseLink({ store, product: listing, email, ip, origin: "https://marktmorgen.com" });
+  const ask = (email: string, ip: string) => answered(requestCourseLink({ store, product: listing, email, ip, origin: "https://marktmorgen.com" }));
   const links = () => redis.keys().filter((k) => k.startsWith("nl:learn:link:")).length;
   sessions["fiona@example.com"] = [paid("cs_test_fiona0paid01", course, false)];
   mode["fiona@example.com"] = "fail";
   await recordEnrollment(store, "fiona@example.com", course, NOW - 86_400);
   const before = links();
-  is("a buyer who paid, Stripe failing: could not send", await ask("fiona@example.com", "192.0.2.21"), "error");
+  // Since #5949 the answer comes before the purchases are read: the same "sent" for every address, and no link is made
+  // on an unknown; the words of "sent" tell a buyer whose link does not come to ask again.
+  is("a buyer who paid, Stripe failing: the same 'sent' as any address, with no link", await ask("fiona@example.com", "192.0.2.21"), "sent");
   mode["gavin@example.com"] = "shape";
-  is("an address that bought nothing, Stripe unreadable: the same answer", await ask("gavin@example.com", "192.0.2.22"), "error");
+  is("an address that bought nothing, Stripe unreadable: the same answer", await ask("gavin@example.com", "192.0.2.22"), "sent");
   is("no link made on an unknown", links(), before);
   is("an address that bought nothing, Stripe read whole: sent, as ever", await ask("hanna@example.com", "192.0.2.23"), "sent");
 

@@ -21,6 +21,7 @@
  * Cancelling ends the membership at the end of the period already paid for,
  * which is what the member has bought and is the fair default.
  */
+import { afterAnswer } from "@/lib/after-answer";
 import { saleHandles } from "@/lib/store";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
@@ -260,7 +261,11 @@ export function grantRecord(account: string, handle: string, customers: string[]
  * Emails a way in to the address typed, when it has a membership here.
  *
  * "sent" is returned whether or not a membership was found. The only person
- * who learns the difference is whoever reads that inbox.
+ * who learns the difference is whoever reads that inbox. The limits, the same
+ * for every address, come first; the membership, its link and its email only
+ * after the answer (lib/after-answer.ts), so neither the answer nor its time
+ * tells who is a member (#5949). What stops the email goes to the log; the
+ * page promises no email, and says what to do when none comes.
  */
 export async function requestManageLink(input: {
   store: Store;
@@ -277,8 +282,14 @@ export async function requestManageLink(input: {
   if (!(await within(await ipKey(ip, store.handle), IP_LIMIT))) return "limited";
   if (!(await within(await addressKey(email), ADDRESS_LIMIT))) return "limited";
 
+  afterAnswer("sending a membership link", () => emailManageLink(store, email, origin));
+  return "sent";
+}
+
+/** Emails an address its membership's link, when it has one here; throws what stopped it, for the log. */
+async function emailManageLink(store: Store, email: string, origin: string): Promise<void> {
   const found = await findMembers(store, email);
-  if (!found.customers.length) return "sent";
+  if (!found.customers.length) return;
 
   const token = randomToken();
   const grant = grantRecord(store.stripeAccountId as string, store.handle, found.customers, found.more);
@@ -313,7 +324,7 @@ export async function requestManageLink(input: {
       m.linkFooter(name),
     ].join("\n"),
   });
-  return sent ? "sent" : "error";
+  if (!sent) throw new Error("the email was not sent");
 }
 
 function parseGrant(raw: unknown): Grant | null {

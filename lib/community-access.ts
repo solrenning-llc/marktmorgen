@@ -50,6 +50,7 @@
  *   nl:cm:link:<hash>:opens       how often it was used (at most 10)
  *   nl:rl:cm:ip:<hash>, nl:rl:cm:addr:<hash>   how often a link was asked for
  */
+import { afterAnswer } from "@/lib/after-answer";
 import { spaceGate } from "@/lib/community-gate";
 import { currentMeta } from "@/lib/tier-rules";
 import { saleHandles } from "@/lib/store";
@@ -995,7 +996,12 @@ export type LinkRequest = "sent" | "email" | "limited" | "error" | "unchecked";
 /**
  * Emails a way in, when the address holds a ticket. "sent" either way: only
  * whoever reads the inbox learns whether it did, so the form cannot be used
- * to find out who bought what, or to fill a stranger's inbox.
+ * to find out who bought what, or to fill a stranger's inbox. The limits and
+ * the community's own record, the same for every address, come first; the
+ * member, the ticket, the link and the email only after the answer
+ * (lib/after-answer.ts), so neither the answer nor its time tells who holds a
+ * ticket (#5949). What stops the email goes to the log; the page promises no
+ * email, and says to ask again, then to write to the creator, when none comes.
  */
 export async function requestCommunityLink(input: {
   store: Store;
@@ -1018,20 +1024,26 @@ export async function requestCommunityLink(input: {
 
   const config = await readConfig(id);
   if (!config) return "error";
+  afterAnswer("sending a community link", () => emailCommunityLink(store, id, config, raw, origin));
+  return "sent";
+}
+
+/** Emails an address the community's link, when it holds a ticket; throws what stopped it, for the log. */
+async function emailCommunityLink(store: Store, id: string, config: CommunityConfig, raw: string, origin: string): Promise<void> {
   const member = await readMember(id, memberKey(raw));
-  if (member?.removed) return "sent";
+  if (member?.removed) return;
   const holdings = await holdingsOf(store, config, raw);
   const ticket = heldAnswer(holdings, config.access);
-  // Not confirmed for now: "try again", never a quiet "sent" with nothing sent to somebody who paid. Not confirmed
-  // for good because of the purchases' volume: the link is sent, as to somebody who may hold one, and the gate it
-  // opens says to write to the creator; never an "error" that trying again will not change (the pre-review's P3).
-  // Not confirmed because the store's Stripe account refuses the read: nothing about this address is known, so no
-  // link is made and no email sent to somebody who may never have dealt with the store; the answer says to write to
-  // the creator, and is the same for every address (Claude 6's F2 on #3395). Either way the form tells nobody whether
-  // the address bought anything.
-  if (ticket === "unknown" && !holdings.lasting) return "error";
-  if (ticket === "unknown" && holdings.why !== "volume") return "unchecked";
-  if (ticket === false) return "sent";
+  // Not confirmed for now: nothing is sent, and the log says so; the page tells whoever waits for a link to ask again.
+  // Not confirmed for good because of the purchases' volume: the link is sent, as to somebody who may hold one, and
+  // the gate it opens says to write to the creator (the pre-review's P3). Not confirmed because the store's Stripe
+  // account refuses the read: nothing about this address is known, so no link is made and no email sent to somebody
+  // who may never have dealt with the store (Claude 6's F2 on #3395); the log says so, and the page tells whoever
+  // waits for a link to write to the creator when asking again does not bring it. The answer is the same for every
+  // address either way (#5949).
+  if (ticket === "unknown" && !holdings.lasting) throw new Error("the ticket could not be checked for now");
+  if (ticket === "unknown" && holdings.why !== "volume") throw new Error("the store's Stripe account refuses the read");
+  if (ticket === false) return;
 
   const token = randomBytes(32).toString("hex");
   const grant: LinkGrant = { e: normaliseEmail(raw), k: storeKey(store), h: store.handle };
@@ -1043,7 +1055,7 @@ export async function requestCommunityLink(input: {
     subject: communityWords(store.language).linkSubject(config.name).slice(0, 200),
     text: communityWords(store.language).linkBody(config.name, link, store.name),
   });
-  return sent ? "sent" : "error";
+  if (!sent) throw new Error("the email was not sent");
 }
 
 /**

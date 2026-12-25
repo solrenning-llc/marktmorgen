@@ -12,6 +12,7 @@ import { EU_WITHDRAWAL_CONSENT_VERSION } from "@/lib/digital-consent";
 import { store as redis } from "./redis-stub";
 import { paidPeriod } from "./billing-period-fixture";
 import { is, done } from "./check";
+import { answered } from "./erasure-timing-after-world";
 
 const emails: { to: string | string[]; text: string }[] = [];
 const subscription = "sub_IdemMember0001", customer = "cus_IdemMember0001";
@@ -129,7 +130,7 @@ async function main() {
   await setProductLink(owner, b.product.id, "https://example.test/pro");
   await setStoreTiers(owner, [product, b.product.id]);
   let store = (await storeForEmail(owner))!;
-  const sent = await requestManageLink({ store, email: "member@example.test", ip: "203.0.113.16", origin: "https://example.test" });
+  const sent = await answered(requestManageLink({ store, email: "member@example.test", ip: "203.0.113.16", origin: "https://example.test" }));
   const token = /token=([0-9a-f]{64})/.exec(emails.at(-1)?.text ?? "")?.[1];
   if (sent !== "sent" || !token) throw new Error(`Missing synthetic member token: ${sent}`);
 

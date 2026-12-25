@@ -38,6 +38,7 @@ import { consentMetaValue } from "@/lib/digital-consent";
 import { NextRequest } from "next/server";
 import { POST as switchRoute } from "@/app/api/store/manage/switch/route";
 import { skipWaits } from "./skip-waits";
+import { answered } from "./erasure-timing-after-world";
 // The pauses between a held lock's tries and between list batches pass at once, the clock moved on by each (tests/skip-waits.ts).
 skipWaits(["takeLock", "paced"]);
 
@@ -175,7 +176,7 @@ async function main(): Promise<void> {
   await setProductYearly(OWNER, product, { cents: 20000 });
   let store = (await storeForEmail(OWNER))!;
   subs = [member("sub_Dana00000001", "cus_Dana000001", "dana@example.com")];
-  is("the link is emailed", await requestManageLink({ store, email: "dana@example.com", ip: "203.0.113.9", origin: "https://marktmorgen.com" }), "sent");
+  is("the link is emailed", await answered(requestManageLink({ store, email: "dana@example.com", ip: "203.0.113.9", origin: "https://marktmorgen.com" })), "sent");
   const token = /token=([0-9a-f]{64})/.exec(mails[0].text)![1];
   const listed = (await membershipsFor(store, token))!;
   is("the membership offers paying yearly, with what it saves", listed.map((m) => m.yearly), [{ cents: 20000, saving: 4000, monthly: 2000 }]);

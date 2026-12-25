@@ -26,6 +26,7 @@ import { type CommunityConfig, freshConfig, newItemId, saveConfig } from "@/lib/
 import { store as redis } from "./redis-stub";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
+import { answered } from "./erasure-timing-after-world";
 
 const OWNER = "cpr-owner@example.com";
 const NOW = Math.floor(Date.now() / 1000);
@@ -176,19 +177,22 @@ async function main(): Promise<void> {
   redis.advance(61_000);
   refused = true;
   const before = await links();
-  const asked = await access.requestCommunityLink({ store: await fresh(), email: "nobody@example.com", ip: "203.0.113.51", origin: "https://marktmorgen.com" });
+  const asked = await answered(access.requestCommunityLink({ store: await fresh(), email: "nobody@example.com", ip: "203.0.113.51", origin: "https://marktmorgen.com" }));
   const after = await links();
   refused = false;
   is("no link is made for an address nobody could check", after - before, 0);
-  is("the answer says to write to the creator, the same for every address", asked, "unchecked");
+  // Since #5949 the form answers before it reads anything that depends on the address: the same "sent" as for any
+  // address, and the words of "sent" say to write to the creator when asking again brings no link.
+  is("the answer is the same 'sent' as for any address (#5949)", asked, "sent");
   const languages = Object.keys(COMMUNITY_WORDS) as (keyof typeof COMMUNITY_WORDS)[];
   const notices = (l: keyof typeof COMMUNITY_WORDS) => (COMMUNITY_WORDS[l] as unknown as { linkNotices: Record<string, { title?: string; body?: string } | undefined> }).linkNotices;
+  is("and 'sent' says, in English, to write to the creator when the link still does not come", /If it still does not come, write to the creator\./.test(notices("en").sent?.body ?? ""), true);
   is("every language says it", languages.filter((l) => !notices(l).unchecked?.title || !notices(l).unchecked?.body), []);
   is("in English: write to the creator, never 'try again'", [/write to the creator/i.test(notices("en").unchecked?.body ?? ""), /try again|moment|minute/i.test(notices("en").unchecked?.body ?? "")], [true, false]);
   // Control: the purchases' volume still sends the link (the pre-review's P3, community-paid-unknown-prerev.test.ts).
   sessions["lou@example.com"] = [...Array.from({ length: 2 * 100 + 5 }, (_, i) => paid(501 + i, other)), paid(500, ticket)];
   const louBefore = await links();
-  await access.requestCommunityLink({ store: await fresh(), email: "lou@example.com", ip: "203.0.113.52", origin: "https://marktmorgen.com" });
+  await answered(access.requestCommunityLink({ store: await fresh(), email: "lou@example.com", ip: "203.0.113.52", origin: "https://marktmorgen.com" }));
   is("control: a lasting unknown from the purchases' volume still makes the link", (await links()) - louBefore, 1);
 
   part("R3 [LOW] the lasting lines name no cause that may not be the cause");

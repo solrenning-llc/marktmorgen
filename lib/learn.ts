@@ -26,6 +26,7 @@
  * and when they last came back. That is all, and the creator sees it.
  */
 import { windowCount, windowCountOf } from "@/lib/window-count";
+import { afterAnswer } from "@/lib/after-answer";
 import { currentMeta } from "@/lib/tier-rules";
 import { saleHandles } from "@/lib/store";
 import { createHash, randomBytes } from "node:crypto";
@@ -1296,7 +1297,12 @@ export type LinkRequest = "sent" | "email" | "limited" | "error";
 
 /**
  * Emails a way into the course, when the address bought it. "sent" either
- * way: only whoever reads the inbox learns whether it had.
+ * way: only whoever reads the inbox learns whether it had. The limits, the
+ * same for every address, come first; what the address bought, its link and
+ * its email only after the answer (lib/after-answer.ts), so neither the
+ * answer nor its time tells who bought the course (#5949). When the purchase
+ * cannot be read whole, or the email does not go, the log says so; the page
+ * promises no email, and says what to do when none comes.
  */
 export async function requestCourseLink(input: {
   store: Store;
@@ -1314,14 +1320,18 @@ export async function requestCourseLink(input: {
   // A global known refusal must not reveal course ownership or consume a link.
   // False is unknown; the original rights and final sender checks still apply.
   if (serviceMailKnownUnavailable()) return "error";
+  afterAnswer("sending a course link", () => emailCourseLink(store, product, raw, origin));
+  return "sent";
+}
 
-  const { paid, unknown } = await courseLedger(store, raw);
-  // Stripe's answer could not be had whole (courseLedger): whether this address bought the course is unknown, so the
-  // request is said as not sent, never "sent" with no link sent, which would leave a buyer who paid waiting for an
-  // email that never comes. "error" for every address, whatever it bought, so it says nothing about who bought what.
-  if (unknown) return "error";
-  if (!paid.has(product.id)) return "sent";
-  return (await sendCourseLink(store, product, raw, origin)) ? "sent" : "error";
+/** Emails an address the course's link, when it bought the course; throws what failed, for the log. */
+async function emailCourseLink(store: Store, product: Listing, email: string, origin: string): Promise<void> {
+  const { paid, unknown } = await courseLedger(store, email);
+  // Stripe's answer could not be had whole (courseLedger): whether this address bought the course is unknown, so no
+  // link is sent and the log says why; the page tells a buyer whose link does not come to ask again.
+  if (unknown) throw new Error("the course's purchases could not be read whole");
+  if (!paid.has(product.id)) return;
+  if (!(await sendCourseLink(store, product, email, origin))) throw new Error("the email was not sent");
 }
 
 /** Sends the link itself. Also used when a buyer pays in another browser. */

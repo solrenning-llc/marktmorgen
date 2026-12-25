@@ -14,13 +14,13 @@ const EXPECTED_NOTE: Record<LanguageCode, string> = {
 };
 
 const EXPECTED_SENT: Record<LanguageCode, string> = {
-  en: "If that address has a membership with Harbor Kitchen, the link is on its way. It comes from Harbor Kitchen via Marktmorgen. If it is not there, look in spam.",
-  es: "Si esa dirección tiene una membresía en Harbor Kitchen, el enlace va de camino. Lo envía Harbor Kitchen a través de Marktmorgen. Si no está, mira en la carpeta de spam.",
-  fr: "Si cette adresse a un abonnement chez Harbor Kitchen, le lien est en route. Il vient de Harbor Kitchen via Marktmorgen. S'il n'y est pas, regardez dans les spams.",
-  de: "Wenn diese Adresse eine Mitgliedschaft bei Harbor Kitchen hat, ist der Link unterwegs. Er kommt von Harbor Kitchen über Marktmorgen. Falls er nicht da ist, sehen Sie im Spam-Ordner nach.",
-  it: "Se quell'indirizzo ha un abbonamento con Harbor Kitchen, il link è in arrivo. Lo invia Harbor Kitchen tramite Marktmorgen. Se non c'è, guarda nella cartella spam.",
-  nl: "Als dat adres een lidmaatschap bij Harbor Kitchen heeft, is de link onderweg. Hij komt van Harbor Kitchen via Marktmorgen. Staat hij er niet, kijk dan in je spam.",
-  pt: "Se esse endereço tiver uma subscrição com Harbor Kitchen, a ligação está a caminho. É enviada por Harbor Kitchen através da Marktmorgen. Se não estiver lá, veja na pasta de spam.",
+  en: "If that address has a membership with Harbor Kitchen, look in its inbox for a link from Harbor Kitchen via Marktmorgen. It can take a few minutes. If nothing comes, look in the spam folder, then ask again.",
+  es: "Si esa dirección tiene una membresía en Harbor Kitchen, busca en su bandeja de entrada un enlace de Harbor Kitchen a través de Marktmorgen. Puede tardar unos minutos. Si no llega nada, mira en la carpeta de spam y vuelve a pedirlo.",
+  fr: "Si cette adresse a un abonnement chez Harbor Kitchen, cherchez dans sa boîte de réception un lien de Harbor Kitchen via Marktmorgen. Cela peut prendre quelques minutes. Si rien n'arrive, regardez dans les spams, puis redemandez.",
+  de: "Wenn diese Adresse eine Mitgliedschaft bei Harbor Kitchen hat, sehen Sie in ihrem Posteingang nach einem Link von Harbor Kitchen über Marktmorgen. Das kann einige Minuten dauern. Kommt nichts an, sehen Sie im Spam-Ordner nach und fragen Sie dann erneut.",
+  it: "Se quell'indirizzo ha un abbonamento con Harbor Kitchen, cerca nella sua casella di posta un link di Harbor Kitchen tramite Marktmorgen. Può volerci qualche minuto. Se non arriva nulla, guarda nella cartella spam, poi chiedilo di nuovo.",
+  nl: "Als dat adres een lidmaatschap bij Harbor Kitchen heeft, kijk dan in de inbox van dat adres voor een link van Harbor Kitchen via Marktmorgen. Dat kan een paar minuten duren. Komt er niets, kijk dan bij spam en vraag het opnieuw.",
+  pt: "Se esse endereço tiver uma subscrição com Harbor Kitchen, procure na respetiva caixa de entrada uma ligação de Harbor Kitchen através da Marktmorgen. Pode demorar alguns minutos. Se não chegar nada, veja na pasta de spam e peça novamente.",
 };
 
 part("Membership-link copy describes an attempt without an inbox deadline");
@@ -37,6 +37,6 @@ for (const code of LANGUAGE_CODES) {
 }
 
 const manage = readFileSync("lib/membership-manage.ts", "utf8");
-is("the request result comes from the sender acceptance boolean", manage.includes('const sent = await sendEmail') && manage.includes('return sent ? "sent" : "error";'), true);
+is("an email not sent goes to the log, never to the answer (#5949)", manage.includes('const sent = await sendEmail') && manage.includes('if (!sent) throw new Error("the email was not sent");'), true);
 is("the request path has no delivery-status event", /delivery(?:Status|Event|Receipt)/.test(manage), false);
 done();

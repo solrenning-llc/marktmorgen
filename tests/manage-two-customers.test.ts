@@ -24,6 +24,7 @@ import { addProduct, claimHandle, ensureStatsId, setPauseMonths, setProductLink,
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
+import { answered } from "./erasure-timing-after-world";
 
 const DAY = 86_400;
 const ACCOUNT = "acct_1TestHarbor0001";
@@ -125,7 +126,7 @@ async function main(): Promise<void> {
   const store = (await storeForEmail("owner@example.com"))!;
 
   part("One link for every customer behind the address");
-  is("the link is emailed", await requestManageLink({ store, email: "dana@example.com", ip: "203.0.113.9", origin: "https://marktmorgen.com" }), "sent");
+  is("the link is emailed", await answered(requestManageLink({ store, email: "dana@example.com", ip: "203.0.113.9", origin: "https://marktmorgen.com" })), "sent");
   const token = /token=([0-9a-f]{64})/.exec(String(emails.at(-1)!.text))![1];
   const emptyBefore = listsOf("cus_Empty0000001");
   const listed = (await membershipsFor(store, token)) ?? [];
@@ -212,7 +213,7 @@ async function main(): Promise<void> {
   // portal, where Stripe can renew past the end that was sold.
   part("Stripe's page for an older customer's set-end membership opens on the card only");
   // A fresh link: the first one's opens are spent above.
-  is("a fresh link is emailed", await requestManageLink({ store, email: "dana@example.com", ip: "203.0.113.20", origin: "https://marktmorgen.com" }), "sent");
+  is("a fresh link is emailed", await answered(requestManageLink({ store, email: "dana@example.com", ip: "203.0.113.20", origin: "https://marktmorgen.com" })), "sent");
   const fresh = /token=([0-9a-f]{64})/.exec(String(emails.at(-1)!.text))![1];
   setEnd = "cus_First0000001";
   const ended = await openPortal(store, fresh, "https://marktmorgen.com", "sub_First0000001");
@@ -229,7 +230,7 @@ async function main(): Promise<void> {
   // every try, while a stranger's address answered "sent", so the form told which addresses buy often here.
   part("A frequent buyer's address answers as any other");
   const ask = (email: string, ip: string) =>
-    requestManageLink({ store, email, ip, origin: "https://marktmorgen.com" }).catch((error: unknown) => `threw ${String(error)}`);
+    answered(requestManageLink({ store, email, ip, origin: "https://marktmorgen.com" })).catch((error: unknown) => `threw ${String(error)}`);
   const mailed = emails.length;
   is("a stranger's address: sent", await ask("nobody@example.com", "203.0.113.21"), "sent");
   is("a frequent buyer with no membership on the first page: sent, the same answer", await ask("frank@example.com", "203.0.113.22"), "sent");

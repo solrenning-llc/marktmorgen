@@ -44,6 +44,7 @@ import { store as redis } from "./redis-stub";
 import { cookieValues } from "./meeting-withdrawal-page-world";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
+import { answered } from "./erasure-timing-after-world";
 
 const OWNER = "cpu-owner@example.com";
 const NOW = Math.floor(Date.now() / 1000);
@@ -205,12 +206,14 @@ async function main(): Promise<void> {
   part("Send me the link, for an address whose answer is not known");
   stripeDown = true;
   resendCalls = 0;
-  const asked = await access.requestCommunityLink({ store: await fresh(), email: "hal@example.com", ip: "203.0.113.9", origin: "https://marktmorgen.com" });
-  is("says to try again, never a quiet 'sent'", asked, "error");
+  const asked = await answered(access.requestCommunityLink({ store: await fresh(), email: "hal@example.com", ip: "203.0.113.9", origin: "https://marktmorgen.com" }));
+  // Since #5949 the answer comes before anything about the address is read: the same "sent" as for any address, and
+  // the words of "sent" tell whoever waits for a link to ask again when none comes.
+  is("the same 'sent' as for any address (#5949)", asked, "sent");
   is("and sends nothing", resendCalls, 0);
   stripeDown = false;
   sessions["ivy@example.com"] = history(2, null, other);
-  is("an address that bought nothing that opens it: 'sent', as before", await access.requestCommunityLink({ store: await fresh(), email: "ivy@example.com", ip: "203.0.113.10", origin: "https://marktmorgen.com" }), "sent");
+  is("an address that bought nothing that opens it: 'sent', as before", await answered(access.requestCommunityLink({ store: await fresh(), email: "ivy@example.com", ip: "203.0.113.10", origin: "https://marktmorgen.com" })), "sent");
 
   part("A kept space whose answer is not known");
   // Rule 23 (the pre-review of 9 November 2026, P1): the door and the spaces are now answered from one reading of what

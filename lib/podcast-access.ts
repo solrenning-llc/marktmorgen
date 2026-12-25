@@ -30,6 +30,7 @@
  *     most: the feed can be put together FEED_READS_A_DAY times a day for
  *     one address and no more.
  */
+import { afterAnswer } from "@/lib/after-answer";
 import { withinStore } from "@/lib/metered-limits";
 import { createHash, randomBytes } from "node:crypto";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
@@ -218,7 +219,11 @@ export type LinkResult = "sent" | "email" | "limited" | "error";
 
 /**
  * Emails an address the page with its own feed, if it holds the product.
- * "sent" either way, so the form tells nobody who bought what.
+ * "sent" either way, so the form tells nobody who bought what. The limits, the
+ * same for every address, come first; whether it holds the podcast, its feed
+ * and its email only after the answer (lib/after-answer.ts), so neither the
+ * answer nor its time tells who bought it (#5949). What stops the email goes to
+ * the log; the page promises no email, and says what to do when none comes.
  */
 export async function sendFeedLink(input: { store: Store; product: Listing; email: string; ip: string; base: string; from: string }): Promise<LinkResult> {
   const raw = input.email.trim();
@@ -227,9 +232,16 @@ export async function sendFeedLink(input: { store: Store; product: Listing; emai
   if (!(await withinStore("podcast-link-ip", `${store.handle}|${input.ip}`, 10, 3_600, store, "buyer"))) return "limited";
   const byAddress = await essentialLimitState("podcast-link-address", sha(normaliseEmail(raw)), 5, 3_600);
   if (byAddress !== "within") return byAddress === "exceeded" ? "limited" : "error";
-  if (!(await mayListen(store, product.id, raw))) return "sent";
+  afterAnswer("sending a podcast feed link", () => emailFeedLink(input, raw));
+  return "sent";
+}
+
+/** Emails an address its own feed, when it holds the podcast; throws what stopped it, for the log. */
+async function emailFeedLink(input: { store: Store; product: Listing; base: string; from: string }, raw: string): Promise<void> {
+  const { store, product } = input;
+  if (!(await mayListen(store, product.id, raw))) return;
   const token = await feedToken(store, product.id, raw);
-  if (!token) return "error";
+  if (!token) throw new Error("the feed's address could not be made");
   // In the store's language (lib/buyer-words/courses.ts).
   const w = coursesWords(store.language);
   const sent = await sendEmail({ meter: { by: "store", store: store, kind: "transactional" },
@@ -246,7 +258,7 @@ export async function sendFeedLink(input: { store: Store; product: Listing; emai
       w.sentBy(store.name),
     ].join("\n"),
   });
-  return sent ? "sent" : "error";
+  if (!sent) throw new Error("the email was not sent");
 }
 
 /**

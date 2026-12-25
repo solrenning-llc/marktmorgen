@@ -3,13 +3,15 @@
  * wrote nl:manage:link:<hash> with a bare SET and sent the paid email whatever the reply said, so a lost or garbled
  * write delivered a dead link. Now an exact "OK" lets the email go; any other answer is read back by the token's own
  * value, so a write that landed with its reply lost still sends, and one that did not (or does not read) sends
- * nothing and the form says something went wrong (CX-123 rule 24). Synthetic store, the tests' in-memory Redis, a stubbed Stripe and Resend.
+ * nothing (CX-123 rule 24). Since #5949 the write and the email come after the answer, which is "sent" for every
+ * address; what stopped the email is in the log. Synthetic store, the tests' in-memory Redis, a stubbed Stripe and Resend.
  */
 import { requestManageLink } from "@/lib/membership-manage";
 import { claimHandle, ensureStatsId, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
+import { answered } from "./erasure-timing-after-world";
 
 const account = "acct_1TestClub01";
 const customer = "cus_MemberToken001";
@@ -47,7 +49,7 @@ async function main(): Promise<void> {
   let ip = 10;
   const ask = async () => {
     ip += 1;
-    try { return await requestManageLink({ store, email: "member@example.com", ip: `203.0.113.${ip}`, origin }); } catch { return "threw"; }
+    try { return await answered(requestManageLink({ store, email: "member@example.com", ip: `203.0.113.${ip}`, origin })); } catch { return "threw"; }
   };
 
   part("Control: a token stored exactly is emailed");
@@ -75,7 +77,7 @@ async function main(): Promise<void> {
     }) as typeof redis.pipeline;
     let result: unknown;
     try { result = await ask(); } finally { redis.pipeline = original; }
-    is(`${label}: ${lands ? "read back as stored, emailed once" : "no email, and the form is not told \"sent\""}`, [result === "sent", emails.length], lands ? [true, 1] : [false, 0]);
+    is(`${label}: ${lands ? "read back as stored, emailed once" : "no email, the same \"sent\" as any address (#5949)"}`, [result === "sent", emails.length], lands ? [true, 1] : [true, 0]);
   }
   done();
 }

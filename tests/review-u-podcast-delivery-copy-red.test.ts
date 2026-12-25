@@ -22,6 +22,6 @@ for (const code of LANGUAGE_CODES) {
 
 part("The real sender has acceptance evidence, not delivery evidence");
 const sender = readFileSync("lib/podcast-access.ts", "utf8");
-is("sendFeedLink maps the sender boolean directly to sent/error", sender.includes('return sent ? "sent" : "error";'), true);
+is("sendFeedLink's email, after the answer, throws to the log when the sender refuses it (#5949)", sender.includes('if (!sent) throw new Error("the email was not sent");'), true);
 is("the sender does not read a delivered event", /delivered|delivery event|webhook/i.test(sender), false);
 done();

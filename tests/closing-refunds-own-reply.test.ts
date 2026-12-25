@@ -88,7 +88,7 @@ async function main() {
   const ownInvoice = { id: INVOICE, object: "invoice", payment_intent: INTENT };
   // Since #4428 (Codex P and X5) the invoice's whole list of payments is always read: the payment the invoice names, or
   // the one kept when the member was held, is never taken alone as its only one.
-  const ownListed = { object: "list", has_more: false, data: [{ id: "inpay_closeown0", object: "invoice_payment", invoice: INVOICE, status: "paid", payment: { type: "payment_intent", payment_intent: INTENT } }] };
+  const ownListed = { object: "list", has_more: false, data: [{ id: "inpay_closeown0", object: "invoice_payment", invoice: INVOICE, status: "paid", amount_paid: 1000, payment: { type: "payment_intent", payment_intent: INTENT } }] };
 
   part("Control: every reply is the object asked for, so this member's own payment is refunded");
   const control = await run("control", false, { invoice: ownInvoice, listed: ownListed, intent: ownIntent });
@@ -98,7 +98,7 @@ async function main() {
   part("Control: the invoice names no payment, and its own paid payment is listed");
   const listedControl = await run("listedcontrol", false, {
     invoice: { id: INVOICE, object: "invoice", payment_intent: null },
-    listed: { object: "list", has_more: false, data: [{ id: "inpay_closeown1", object: "invoice_payment", invoice: INVOICE, status: "paid", payment: { type: "payment_intent", payment_intent: INTENT } }] },
+    listed: { object: "list", has_more: false, data: [{ id: "inpay_closeown1", object: "invoice_payment", invoice: INVOICE, status: "paid", amount_paid: 1000, payment: { type: "payment_intent", payment_intent: INTENT } }] },
     intent: ownIntent,
   });
   is("one refund, on this member's payment", posts, [INTENT]);
@@ -119,7 +119,7 @@ async function main() {
     false,
     {
       invoice: { id: INVOICE, object: "invoice", payment_intent: null },
-      listed: { object: "list", has_more: false, data: [{ id: "inpay_closeother1", object: "invoice_payment", invoice: "in_closeother1", status: "paid", payment: { type: "payment_intent", payment_intent: OTHER_INTENT } }] },
+      listed: { object: "list", has_more: false, data: [{ id: "inpay_closeother1", object: "invoice_payment", invoice: "in_closeother1", status: "paid", amount_paid: 1000, payment: { type: "payment_intent", payment_intent: OTHER_INTENT } }] },
       intent: ownIntent,
     },
     2,
@@ -143,7 +143,7 @@ async function main() {
     false,
     {
       invoice: noIntentInvoice,
-      listed: { object: "list", has_more: false, data: [{ id: "inpay_closeown2", object: "invoice_payment", invoice: INVOICE, status: "paid", payment: { type: "payment_intent", payment_intent: 7 } }] },
+      listed: { object: "list", has_more: false, data: [{ id: "inpay_closeown2", object: "invoice_payment", invoice: INVOICE, status: "paid", amount_paid: 1000, payment: { type: "payment_intent", payment_intent: 7 } }] },
       intent: ownIntent,
     },
     2,

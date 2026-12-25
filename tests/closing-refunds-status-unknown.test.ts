@@ -37,7 +37,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 
 const intent = { type: "payment_intent", payment_intent: PI };
 /** A row of this invoice; `status` absent when undefined, so "missing" is a row with no status key at all. */
-const row = (label: string, status: unknown, payment: unknown = intent) => ({ id: `inpay_${label}`, invoice: INV, ...(status === undefined ? {} : { status }), payment });
+const row = (label: string, status: unknown, payment: unknown = intent) => ({ id: `inpay_${label}`, invoice: INV, ...(status === undefined ? {} : { status }), amount_paid: status === "paid" ? 1000 : null, payment });
 
 async function seed(label: string) {
   redis.clear();

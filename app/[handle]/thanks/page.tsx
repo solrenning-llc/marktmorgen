@@ -53,6 +53,7 @@ import { rememberBuyers } from "@/lib/buyer-library";
 import { canRecover, ordersLinkFor } from "@/lib/buyer-orders";
 import { PENDING_GIVE_UP_SECONDS, canceledFor, readPaid, stillPending } from "@/lib/paypal-sales";
 import { paypalCancelWords } from "@/lib/buyer-words/paypal-cancel";
+import { handOverBegun } from "@/lib/paypal-delivery";
 import { paypalHandedOver } from "@/lib/paypal-handed";
 import { saleClock } from "@/lib/store-sale";
 import { readListing, readListingExactly } from "@/lib/catalog";
@@ -1499,8 +1500,12 @@ async function PayPalThanks({ store, order }: { store: Store; order: string }) {
   const ownReceipt = ours !== null && handed === true;
   const handing = ours !== null && handed === false;
   // Nothing will be handed over for a product the store took down (lib/paypal-delivery.ts, toldGone): said so, never
-  // "being handed over". One that cannot be read is not said to be gone.
-  const gone = handing && (await readListingExactly(store, ours.product).catch(() => "unknown" as const)) === null;
+  // "being handed over". One that cannot be read is not said to be gone. The same for a second payment of a product the
+  // buyer already had, unless its own hand-over ran.
+  const gone =
+    ours !== null && (handing || handed === "owned") &&
+    (await readListingExactly(store, ours.product).catch(() => "unknown" as const)) === null &&
+    (handing || !(await handOverBegun(order).catch(() => true)));
   // Refunded in full by PayPal and taken back by the refund watch: said so, with no link, no purchase event and no
   // hand-over or receipt promised (the Claude 4 team's second money review of #2911).
   // Taken back by another way than a refund (reversed, failed or declined): the same, in words true of it, never
@@ -1545,7 +1550,7 @@ async function PayPalThanks({ store, order }: { store: Store; order: string }) {
             <>
               <p className="st-price text-sm">{t.paidWithPayPal}</p>
               <h1 className="font-display mt-5 text-3xl font-semibold leading-tight sm:text-4xl">{paypalCancelWords(store.language).goneHeading}</h1>
-              <p className="st-muted mt-4">{paypalCancelWords(store.language).gone(store.name, money(ours.cents, ours.currency))}</p>
+              {handing ? <p className="st-muted mt-4">{paypalCancelWords(store.language).gone(store.name, money(ours.cents, ours.currency))}</p> : null}
               <p className="st-muted mt-3">{paypalCancelWords(store.language).goneRefund(store.name)}</p>
             </>
           ) : ours && handing ? (

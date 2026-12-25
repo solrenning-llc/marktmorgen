@@ -141,26 +141,29 @@ export async function tellCanceled(store: Store, canceled: CanceledOrder, who: T
 }
 
 /** What the buyer is told of a payment confirmed after the store took the product down, in the store's language. Pure. */
-export function goneBuyerNotice(input: { language: unknown; storeName: string; money: string; order: string }): Notice {
-  const { storeName, money, order } = input;
+export function goneBuyerNotice(input: { language: unknown; storeName: string; money: string; order: string; owned?: boolean }): Notice {
+  const { storeName, money, order, owned } = input;
   const w = paypalCancelWords(input.language);
   return {
     subject: w.goneSubject(storeName).slice(0, 200),
     heading: w.goneHeading,
-    paragraphs: [w.gone(storeName, money), w.goneRefund(storeName), w.orderLine(order, money), w.questions(storeName)],
+    // One who already had the product from an earlier purchase is not told they did not get it.
+    paragraphs: [...(owned ? [] : [w.gone(storeName, money)]), w.goneRefund(storeName), w.orderLine(order, money), w.questions(storeName)],
   };
 }
 
 /** What the creator is told of it. Pure. */
-export function goneCreatorNotice(input: { money: string; order: string }): Notice {
-  const { money, order } = input;
+export function goneCreatorNotice(input: { money: string; order: string; erased?: boolean }): Notice {
+  const { money, order, erased } = input;
   return {
     subject: "Please refund a PayPal payment: its product was removed",
     heading: "Please refund a PayPal payment",
     paragraphs: [
       `PayPal confirmed a buyer's payment of ${money} to your PayPal account after you had removed the product from your store. The buyer did not get anything for it.`,
       `Please refund it in PayPal. Look for this PayPal order: ${order}.`,
-      "We email the buyer to say so, and that they can write to you for a refund.",
+      erased
+        ? "The buyer has been deleted from your store since they paid, so we do not email them."
+        : "We email the buyer to say so, and that they can write to you for a refund.",
       "Questions? Reply to this email to reach Marktmorgen support.",
     ],
   };
@@ -168,15 +171,16 @@ export function goneCreatorNotice(input: { money: string; order: string }): Noti
 
 /**
  * Tells one side of a payment that completed when the store no longer had the product (lib/paypal-delivery.ts,
- * handOver): the two emails of an order that gets no receipt, as a canceled one's are. False only when the sender
- * certainly refused it, so it is tried again; each goes under its own idempotency key.
+ * tellGoneOnce): the two emails of an order that gets no receipt, as a canceled one's are. False only when the sender
+ * certainly refused it, so it is tried again. No idempotencyKey: the caller's claim sends it once, and with a key a
+ * database failure before any sender was asked would read as an email that may have gone.
  */
-export async function tellProductGone(store: Store, paid: Pick<Paid, "order" | "email" | "cents" | "currency">, who: "buyer" | "creator"): Promise<boolean> {
+export async function tellProductGone(store: Store, paid: Pick<Paid, "order" | "email" | "cents" | "currency">, who: "buyer" | "creator", facts: { erased: boolean; owned: boolean }): Promise<boolean> {
   const locale = LANGUAGES[parseLanguage(store.language)].locale;
   const buyer = who === "buyer";
   const notice = buyer
-    ? goneBuyerNotice({ language: store.language, storeName: store.name, money: formatMoney(paid.cents, paid.currency, locale), order: paid.order })
-    : goneCreatorNotice({ money: formatMoney(paid.cents, paid.currency, "en-US"), order: paid.order });
+    ? goneBuyerNotice({ language: store.language, storeName: store.name, money: formatMoney(paid.cents, paid.currency, locale), order: paid.order, owned: facts.owned })
+    : goneCreatorNotice({ money: formatMoney(paid.cents, paid.currency, "en-US"), order: paid.order, erased: facts.erased });
   const outcome = await sendEmailOutcome({
     meter: { by: "order", store },
     from: buyer ? fromStore(store) : NIMBUS_FROM,
@@ -185,7 +189,6 @@ export async function tellProductGone(store: Store, paid: Pick<Paid, "order" | "
     subject: notice.subject,
     text: noticeText(notice),
     html: buyer ? noticeHtml(notice, locale) : noticeHtml(notice),
-    idempotencyKey: `nimbus-paypal-gone${buyer ? "" : "-creator"}:${paid.order}`,
   }).catch(() => "refused" as const);
   return outcome !== "refused";
 }

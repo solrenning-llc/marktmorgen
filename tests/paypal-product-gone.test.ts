@@ -151,8 +151,21 @@ async function main(): Promise<void> {
   await back(maybe.order);
   await maybe.gone();
   const real = redis.pipeline.bind(redis);
-  redis.pipeline = (async (commands: (string | number)[][]) => (commands.length === 1 && commands[0][0] === "ZSCORE" && commands[0][2] === maybe.order ? [["odd"]] : real(commands))) as typeof redis.pipeline;
+  redis.pipeline = (async (commands: (string | number)[][]) => (commands[0]?.[0] === "ZSCORE" && commands[0][2] === maybe.order ? commands.map(() => ["odd"]) : real(commands))) as typeof redis.pipeline;
   is("never said that nothing was charged", (await back(maybe.order)) === "paypal-gone", false);
+  redis.pipeline = real;
+
+  part("Another return of the same order takes the payment while this one finds the product gone");
+  const raced = await open("raced@example.com");
+  await raced.gone();
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands[0]?.[0] === "ZSCORE" && commands[0][2] === raced.order) {
+      const [paid] = await real([["GET", `nl:ppsell:paid:${kept.order}`]]);
+      await real([["SET", `nl:ppsell:paid:${raced.order}`, String(paid).replaceAll(kept.order, raced.order)]]);
+    }
+    return real(commands);
+  }) as typeof redis.pipeline;
+  is("the buyer is sent to the purchase, never told nothing was charged", [await back(raced.order), (await state(raced.order)).slice(0, 2)], ["thanks", [0, true]]);
   redis.pipeline = real;
 
   part("A product that does not read is not taken as gone: the sale goes on as before");

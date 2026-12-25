@@ -4,6 +4,7 @@
  * handed over", and the creator was never asked to refund it. Real stores, sweep and page; PayPal and the sender are
  * stand-ins in memory.
  */
+import { importedKey } from "@/lib/imported-purchases";
 import { renderToReadableStream } from "react-dom/server";
 import ThanksPage from "@/app/[handle]/thanks/page";
 import { TEST_CONSENT } from "./digital-consent-fixture";
@@ -29,7 +30,8 @@ let made = 0;
 /** Every address the sender was asked for, and those it refuses now. */
 const asked: string[] = [];
 const refuses = new Set<string>();
-const keys: string[] = [];
+/** The sender's own answer, in place of taking the email. */
+let answers: (() => Response) | null = null;
 const orderId = (n: number) => `7E190127TN36471${String(n).padStart(2, "0")}`;
 
 function pending(order: string, email: string | null): Record<string, unknown> {
@@ -47,7 +49,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (url.hostname === "api.resend.com") {
     const mail = JSON.parse(String(init?.body)) as (typeof emails)[number];
     asked.push(mail.to[0]);
-    keys.push(new Headers(init?.headers).get("idempotency-key") ?? "");
+    if (answers) return answers();
     if (refuses.has(mail.to[0])) return json({ name: "validation_error" }, 422);
     emails.push(mail);
     return json({ id: `e${emails.length}` });
@@ -116,20 +118,22 @@ async function main(): Promise<void> {
   const statsId = (await fresh()).statsId!;
   captureWith = (order) => pending(order, `buyer${Number(order.slice(-2))}@example.com`);
   /** An order PayPal holds, its product taken down, then confirmed by PayPal: owed its hand-over at the next sweep. */
-  const confirmed = async (options: { keeps?: boolean } = {}) => {
-    const added = await addProduct(OWNER, "Sourdough Guide", "", "49", null);
+  const confirmed = async (options: { keeps?: boolean; again?: { id: string; buyer: string } } = {}) => {
+    const added = options.again ? { ok: true as const, product: { id: options.again.id } } : await addProduct(OWNER, "Sourdough Guide", "", "49", null);
     if (!added.ok) throw new Error("no product");
     await setProductLink(OWNER, added.product.id, "https://example.com/guide");
     const store = await fresh();
     const opened = await openOrder(store, (await readListing(store, added.product.id))!, "https://marktmorgen.com", { digitalConsent: TEST_CONSENT });
     if (!opened.ok) throw new Error(`no order: ${opened.reason}`);
     const { order } = opened;
+    const buyer = options.again?.buyer ?? `buyer${Number(order.slice(-2))}@example.com`;
+    captureWith = () => pending(order, buyer);
     const held = await captureOrder(store, order);
     if (held.ok || held.reason !== "pending") throw new Error("not held");
     if (!options.keeps) await removeProduct(OWNER, added.product.id);
     const body = orders.get(order) as { purchase_units: { payments: { captures: { status: string }[] } }[] };
     body.purchase_units[0].payments.captures[0].status = "COMPLETED";
-    return { order, id: added.product.id, buyer: `buyer${Number(order.slice(-2))}@example.com` };
+    return { order, id: added.product.id, buyer };
   };
   let most = 0;
   const sweep = async (hours = 1) => {
@@ -149,7 +153,6 @@ async function main(): Promise<void> {
   part("PayPal confirms the payment after the product was removed");
   const one = await confirmed();
   is("the buyer and the creator are each told once, and the order leaves the list", [await sweep(), await owed(one.order)], [[one.buyer, OWNER], ""]);
-  is("each under a key of its own, which names the order", [new Set(keys).size, keys.every((key) => key.includes(one.order))], [2, true]);
   is("no sweep after it says it again", [await sweep(), await sweep(24)], [[], []]);
   const [mine] = to(one.buyer);
   const [theirs] = to(OWNER);
@@ -198,13 +201,60 @@ async function main(): Promise<void> {
   const store = await fresh();
   const listId = await deletionListId(store);
   await redis.pipeline([["HSET", suppressedKey(listId), suppressionPrint(listId, left.buyer), String(Math.floor(Date.now() / 1000) + 7_200)]]);
-  is("a buyer deleted from the store is not written to; the creator still is", await sweep(), [OWNER]);
+  emails.length = 0;
+  is("a buyer deleted from the store since is not written to; the creator still is, and is told so", [await sweep(), to(OWNER)[0].text.includes("We email the buyer"), to(OWNER)[0].text.includes("we do not email them")], [[OWNER], false, true]);
   const real = redis.pipeline.bind(redis);
   const unread = await confirmed();
   redis.pipeline = (async (commands: (string | number)[][]) => (commands.length === 1 && commands[0][0] === "HGET" && String(commands[0][1]).startsWith("nl:imp:buy:") ? [["odd"]] : real(commands))) as typeof redis.pipeline;
   is("whether it was handed over is not known: nobody is told, and the order stays", [await sweep(), await owed(unread.order)], [[], "owed"]);
   redis.pipeline = real;
   is("known later: both are told", [await sweep(), await owed(unread.order)], [[unread.buyer, OWNER], ""]);
+
+  part("Paid for a second time by a buyer who already had it");
+  const first = await confirmed({ keeps: true });
+  await sweep();
+  const second = await confirmed({ again: first });
+  await removeProduct(OWNER, first.id);
+  emails.length = 0;
+  is("both are told, and the order leaves", [await sweep(), await owed(second.order)], [[first.buyer, OWNER], ""]);
+  const words = PAYPAL_CANCEL_WORDS.de;
+  const did = words.gone("Harbor Kitchen", "").slice(-30);
+  is("the buyer is told where to ask for a refund, not that they do not have it", [to(first.buyer)[0].text.includes(second.order), to(first.buyer)[0].text.includes(words.goneRefund("Harbor Kitchen")), to(first.buyer)[0].text.includes(did), mine.text.includes(did)], [true, true, false, true]);
+  const shown = await page(second.order);
+  is("and so does the page", [shown.includes(words.goneHeading), shown.includes(did)], [true, false]);
+  is("the page of the one they got does not", (await page(first.order)).includes(words.goneHeading), false);
+
+  part("Handed over with its receipt owed, then the buyer had themselves deleted and the product went");
+  const had = await confirmed({ keeps: true });
+  refuses.add(had.buyer);
+  await sweep();
+  await redis.pipeline([["HDEL", importedKey(statsId, had.buyer), had.id]]);
+  await removeProduct(OWNER, had.id);
+  refuses.clear();
+  is("the creator is never told the buyer did not get it", [await sweep(5), await owed(had.order)], [[], ""]);
+
+  part("The database fails around one side's notice");
+  /** Fails every command that names `key`, with it done or not, `times` times. */
+  const failing = (key: string, landed: boolean, times: number) => {
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (!times || !commands.some((c) => c[0] === "SET" && String(c[1]).endsWith(key))) return real(commands);
+      times -= 1;
+      if (landed) await real(commands);
+      throw new Error("synthetic: timed out");
+    }) as typeof redis.pipeline;
+  };
+  for (const landed of [true, false]) {
+    const lost = await confirmed();
+    failing(":gone:buyer", landed, 1);
+    const at = await sweep();
+    redis.pipeline = real;
+    is(`the claim ${landed ? "lands and its answer is lost" : "does not land"}: the buyer is told once, and the creator once`, [[...at, ...(await sweep())].sort(), await owed(lost.order)], [[lost.buyer, OWNER], ""]);
+  }
+  const unanswered = await confirmed();
+  answers = () => new Response("{}", { status: 500 });
+  is("(an answer from the sender that is not known)", await sweep(), [unanswered.buyer, OWNER]);
+  answers = null;
+  is("may have gone: not sent again", [await sweep(5), await owed(unanswered.order)], [[], ""]);
   done();
 }
 

@@ -14,6 +14,7 @@ import { importedKey } from "@/lib/imported-purchases";
 import { forgetBoughtCommands } from "@/lib/buyer-library";
 import { bondPlace, forgetBondCommand } from "@/lib/affiliate-bond";
 import { PAYPAL_OPEN_ORDER_SECONDS, type Paid, type PayPalReceipt, REFUND_TELL_TRIES_AT_MOST, deliverPayPal, handOverKey, paypalOrdersLeft, paypalPastWatched, readPaidExact, refundSeen, retryCancelNotices, watchPayPal } from "@/lib/paypal-sales";
+import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { tellCanceled, tellProductGone } from "@/lib/paypal-cancel";
 import { paypalHandedOver } from "@/lib/paypal-handed";
 import { storeForHandleExactly } from "@/lib/store-exact";
@@ -87,9 +88,8 @@ const SENT_SUFFIX = ":sent";
  * its webhook event (markReceiptSent): no receipt is sent again. Throws UnknownReplyError when a reply is not exactly
  * what those commands answer (CX-123 rule 24): nothing is sent, and the order stays on the list.
  */
-async function receiptMayGo(paid: Paid, now: number): Promise<{ go: boolean; firstAt: number; sent: boolean }> {
+async function receiptMayGo(paid: Paid, now: number, key = receiptTryKey(paid.order)): Promise<{ go: boolean; firstAt: number; sent: boolean }> {
   if (now >= paid.at + RECEIPT_MARK_SECONDS) return { go: false, firstAt: paid.at, sent: false };
-  const key = receiptTryKey(paid.order);
   const replies = repliesFor(await redisPipeline([["SET", key, String(now), "NX", "EX", RECEIPT_MARK_SECONDS], ["GET", key]]), 2);
   const kept = replies?.[1];
   const read = typeof kept === "string" ? /^([0-9]{1,12})(:sent)?$/.exec(kept) : null;
@@ -409,28 +409,54 @@ async function creditAgain(store: Store, order: string): Promise<boolean> {
 }
 
 /**
+ * Whether a hand-over of this order got as far as its receipt (receiptMayGo writes the mark after the buyer's grant): so
+ * the buyer was given the product, whatever became of the grant since. Throws when it does not read.
+ */
+export async function handOverBegun(order: string): Promise<boolean> {
+  const read = repliesFor(await redisPipeline([["GET", receiptTryKey(order)]]), 1);
+  if (!read || (read[0] !== null && typeof read[0] !== "string")) throw new UnknownReplyError("a PayPal receipt's first try");
+  return read[0] !== null;
+}
+
+/**
+ * Tells one side of a removed product's payment, once: the side is claimed before its email goes, and let go of only
+ * when the sender certainly refused it. An answer that was lost keeps the claim, since the email may have gone. True
+ * when that side is told. Throws, with no sender asked, when the claim is not known (lib/claim-mark.ts).
+ */
+async function tellGoneOnce(store: Store, paid: Paid, who: "buyer" | "creator", facts: { erased: boolean; owned: boolean }): Promise<boolean> {
+  const key = `${receiptTryKey(paid.order)}:gone:${who}`;
+  const value = claimValue();
+  const claim = await claimMark(key, RECEIPT_MARK_SECONDS, value);
+  if (claim === "unknown") throw new UnknownReplyError("the notice of a PayPal payment for a removed product");
+  if (claim === "taken" || (await tellProductGone(store, paid, who, facts))) return true;
+  if (!(await releaseMark(key, value))) console.error("a refused notice of a PayPal payment for a removed product may not be tried again", who, paid.order);
+  return false;
+}
+
+/**
  * A payment PayPal confirmed after the store took the product down (one it held for days, or one removed at the very
  * moment it was paid): there is nothing to hand over, so the creator is asked to refund it and the buyer is told, once
- * each (lib/paypal-cancel.ts). True when there is nothing left to tell. False when the sender refused one of them: the
- * order stays on the list, due again as a refused receipt is and only inside its window (receiptMayGo), and the one
- * already accepted is not sent twice under its key. Nobody is told of an order an earlier try handed over before the
- * product went, nor of one PayPal took back; a buyer deleted from the store since paying is not written to. Throws while one
- * of those reads is unknown, and the order stays on the list.
+ * each (tellGoneOnce). True when there is nothing left to tell. False when the sender refused one of them: the order
+ * stays on the list, due again as a refused receipt is and only inside a window as long as its own (receiptMayGo).
+ * Nobody is told of an order an earlier try handed over before the product went (handOverBegun), nor of one PayPal took
+ * back; a buyer deleted from the store since the payment was confirmed is not written to. Throws while one of those
+ * reads is unknown, and the order stays on the list.
  */
 async function toldGone(store: Store, paid: Paid): Promise<boolean> {
   if (!isRedisConfigured()) return true;
   const handed = await paypalHandedOver(paid);
   if (handed === "unknown") throw new UnknownReplyError("whether a PayPal order was handed over before its product went");
-  if (handed !== false) return true;
+  if ((handed !== false && handed !== "owned") || (await handOverBegun(paid.order))) return true;
   const now = Math.floor(Date.now() / 1000);
-  const window = await receiptMayGo(paid, now);
+  const window = await receiptMayGo(paid, now, `${receiptTryKey(paid.order)}:gone`);
   if (!window.go) {
     console.error("a PayPal payment for a removed product could not be told within its window; no longer tried", store.handle, paid.order);
     return true;
   }
   const erased = await erasedSincePaid(await deletionListId(store), paid);
-  const creator = await tellProductGone(store, paid, "creator");
-  const buyer = erased || (await tellProductGone(store, paid, "buyer"));
+  const facts = { erased, owned: handed === "owned" };
+  const creator = await tellGoneOnce(store, paid, "creator", facts);
+  const buyer = erased || (await tellGoneOnce(store, paid, "buyer", facts));
   if (creator && buyer) return true;
   const due = receiptDue(window.firstAt, now) - HAND_OVER_GRACE_SECONDS;
   await redisPipeline([["ZADD", handOverKey(store.statsId!), "XX", String(due), paid.order]]).catch(() => undefined);

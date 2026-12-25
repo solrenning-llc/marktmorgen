@@ -363,8 +363,9 @@ export type SaveInput = {
 /**
  * `photoGranted`: a slot for the new photo was counted on the review by this very write, so the caller may now put
  * it, once; false when none was asked for or the review has had MAX_REVIEW_PHOTOS. Nothing else allows a put.
+ * `replaced`: the words this write took the place of, read under the product's lock ("" for a new review).
  */
-export type SaveResult = { state: "created" | "updated"; review: Review; photoGranted: boolean } | { state: "full" | "noroom" | "busy" | "invalid" };
+export type SaveResult = { state: "created" | "updated"; review: Review; replaced: string; photoGranted: boolean } | { state: "full" | "noroom" | "busy" | "invalid" };
 
 /**
  * Where a product's reviews are counted in the store's data room
@@ -484,7 +485,7 @@ export async function saveReview(statsId: string, input: SaveInput, room: DataSt
       await giveData(room, [{ slot: REVIEWS_SLOT(input.productId), bytes: hideMarkBytes(id) }], now);
     }
     await recount(statsId, input.productId);
-    return { state: before ? "updated" : "created", review, photoGranted };
+    return { state: before ? "updated" : "created", review, replaced: before?.text ?? "", photoGranted };
   });
   return result === "busy" ? { state: "busy" } : result;
 }
@@ -550,7 +551,7 @@ function exactWriteReplies(replies: unknown, commands: (string | number)[][]): u
  * (hiddenKey), so the same buyer writing it again cannot bring it back into view; `forget` (the person's erasure)
  * leaves nothing behind.
  */
-export async function deleteReview(statsId: string, productId: string, id: string, room: DataStore, forget = false): Promise<"deleted" | "missing" | "busy"> {
+export async function deleteReview(statsId: string, productId: string, id: string, room: DataStore, forget = false, took?: (gone: Review) => void): Promise<"deleted" | "missing" | "busy"> {
   if (!REVIEW_ID_PATTERN.test(id) || !PRODUCT_ID_PATTERN.test(productId)) return "missing";
   const what = "a buyer's review (its deletion)";
   const result = await locked(statsId, productId, async () => {
@@ -590,6 +591,8 @@ export async function deleteReview(statsId: string, productId: string, id: strin
     }
     await recount(statsId, productId);
     if (!removed) throw new UnknownReplyError(what);
+    // The review as it was deleted, read under the lock: what its caller read before may have been rewritten since.
+    took?.(gone);
     return "deleted" as const;
   });
   return result;

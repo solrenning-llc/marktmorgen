@@ -10,7 +10,7 @@ import { type Door, doorFields, openDoor, readDoor, reviewPagePath } from "@/lib
 import { MAX_REVIEW_PHOTO_BYTES, type ReviewPhoto, deleteReview, markOneRefunded, readRating, readReview, reviewId, saveReview, setReviewPhoto } from "@/lib/reviews";
 import { checkReviewPhoto, dropReviewPhoto, putReviewPhoto } from "@/lib/review-photo";
 import { newCostCode } from "@/lib/plan-standing";
-import { forgetReviewWords, forgetVoicePerson } from "@/lib/customer-voice";
+import { forgetReviewWords } from "@/lib/customer-voice";
 
 /** The words, and a photo shrunk by the buyer's browser (lib/review-photo.ts) sent as text. */
 const MAX_BODY_BYTES = 6_000 + Math.ceil(MAX_REVIEW_PHOTO_BYTES * 1.6);
@@ -83,8 +83,22 @@ export async function POST(request: NextRequest) {
   const room = await withinLimit("review-order", proof.reference, ORDER_LIMIT, 3600).catch(unknownLimit);
   if (room === "unknown") return answer("error");
   if (!room) return answer("slow");
-  // The rest of what a review costs, once the order is this store's and before anything is written (#6040).
-  const paid = await takePublicRequestExact(store, "public", Date.now(), REVIEW_WRITE_UNITS - 1).catch(unknownLimit);
+  // A form whose stars or photo cannot be used changes nothing and costs no more: checked first, with no network.
+  const writes = action !== "delete" && !proof.refunded;
+  const rating = readRating(read("rating"));
+  if (writes && rating === null) return answer("rating");
+  // While the store's plan renewal is unpaid or its plan payment disputed
+  // (232 [CA1] 4b), or once its plan has ended (232 [CA1], the original 4c,
+  // lib/plan-standing.ts newCostCode), a new photo is new storage nobody is
+  // paying for: the words are still saved, the photo is not kept, and the
+  // buyer is told.
+  const photoPaused = Boolean(read("photo")) && newCostCode(store) !== null;
+  const sentPhoto = writes && !photoPaused ? read("photo") : "";
+  const checked = sentPhoto ? checkReviewPhoto(sentPhoto) : null;
+  if (checked === "photo") return answer("photo");
+  // The rest of what a review costs, once the order is this store's and before anything is written (#6040). Refused,
+  // it is not left counted: nothing was written for it.
+  const paid = await takePublicRequestExact(store, "public", Date.now(), REVIEW_WRITE_UNITS - 1, { giveBack: true }).catch(unknownLimit);
   if (paid === "unknown") return answer("error");
   if (!paid) return answer("slow");
 
@@ -103,14 +117,16 @@ export async function POST(request: NextRequest) {
       const before = await readReview(statsId, productId, id);
       // Its words leave the store page's quotes first (lib/store-quotes.ts), so "deleted" never leaves them there.
       if (before) await dropReviewQuote(store, before);
-      const done = await deleteReview(statsId, productId, id, store);
+      // What was deleted, as it was then: rewritten since the read above, its newer words and photo are the ones that go.
+      let gone = before;
+      const done = await deleteReview(statsId, productId, id, store, false, (review) => (gone = review));
       if (done === "deleted") {
         after(() => refreshStoreQuotes(store));
-        await dropReviewPhoto(before?.photo);
+        await dropReviewPhoto(gone?.photo);
         // Nor quoted in the studio's summary of what customers said (lib/customer-voice.ts) once deleted; a try that
         // failed is made again after the answer.
-        if (before?.text) {
-          const words = before.text;
+        if (gone?.text) {
+          const words = gone.text;
           await forgetReviewWords(statsId, words).catch((error: unknown) => {
             console.error("removing a deleted review's words from the customer summary failed", error);
             after(() => forgetReviewWords(statsId, words).then(() => undefined));
@@ -129,24 +145,10 @@ export async function POST(request: NextRequest) {
       }
       return answer("refunded");
     }
-    const rating = readRating(read("rating"));
     if (rating === null) return answer("rating");
-    // A photo is checked first, with no network, so a photo that cannot be used changes nothing.
-    // While the store's plan renewal is unpaid or its plan payment disputed
-    // (232 [CA1] 4b), or once its plan has ended (232 [CA1], the original 4c,
-    // lib/plan-standing.ts newCostCode), a new photo is new storage nobody is
-    // paying for: the words are still saved, the photo is not kept, and the
-    // buyer is told.
-    const photoPaused = Boolean(read("photo")) && newCostCode(store) !== null;
-    const sentPhoto = photoPaused ? "" : read("photo");
-    const checked = sentPhoto ? checkReviewPhoto(sentPhoto) : null;
-    if (checked === "photo") return answer("photo");
     // The words are written first, and that same write grants the photo one of the review's MAX_REVIEW_PHOTOS
     // slots (C4-20261106-2720-C5-160): the put, a paid operation, is made only after a write that granted it.
     // A write that failed, was busy or had no room never puts.
-    // The words before this save, so words rewritten leave the studio's summary of what customers said too. A read
-    // that fails is unknown (null), never "no words": the save goes on, and every kept summary goes after it.
-    const wordsBefore = await readReview(statsId, productId, id).then((review) => review?.text ?? "", () => null);
     const saved = await saveReview(statsId, {
       productId,
       email: proof.email,
@@ -188,12 +190,12 @@ export async function POST(request: NextRequest) {
     // "What buyers say" on the store page, kept on the store's record (lib/store-quotes.ts).
     if (saved.state === "created" || saved.state === "updated") after(() => refreshStoreQuotes(store));
     // Rewritten words are no longer quoted in the studio's summary of what customers said (lib/customer-voice.ts).
-    if (saved.state === "updated" && wordsBefore === null) {
-      await forgetVoicePerson(statsId).catch((error: unknown) => console.error("removing the customer summary failed", error));
-    } else if (saved.state === "updated" && wordsBefore && wordsBefore !== saved.review.text) {
-      await forgetReviewWords(statsId, wordsBefore).catch((error: unknown) => {
+    // The words are the ones this save replaced, read under its own lock, never ones read before it.
+    if (saved.state === "updated" && saved.replaced && saved.replaced !== saved.review.text) {
+      const words = saved.replaced;
+      await forgetReviewWords(statsId, words).catch((error: unknown) => {
         console.error("removing a review's old words from the customer summary failed", error);
-        after(() => forgetReviewWords(statsId, wordsBefore).then(() => undefined));
+        after(() => forgetReviewWords(statsId, words).then(() => undefined));
       });
     }
     if (written && photoFailed) return answer("photoFailed");

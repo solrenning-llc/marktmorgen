@@ -8,9 +8,8 @@
  *   - VOICE_FORGET runs once a request and adds exactly what its text bills over the DEL it replaced:
  *     VOICE_FORGET_COMMANDS - 1 (3), on the rewrite and on the deletion;
  *   - the route's whole totals are shown beside a public request's room (tests/traffic-cost.ts, COMMANDS.laterPage +
- *     COMMANDS.laterCount), at which the line "public-requests" of tests/plan-cost-registry.ts prices a review. The
- *     route was above that room before this change (the DEL path: the total less VOICE_FORGET_COMMANDS - 1); that
- *     gap is older than VOICE_FORGET and is its own board row, not hidden here.
+ *     COMMANDS.laterCount). A review takes REVIEW_WRITE_UNITS of those requests (lib/review-summary.ts, #6040), and
+ *     tests/review-write-units.test.ts holds every way through the route within them.
  *
  * Synthetic store, buyer and words; in-memory Redis; no network.
  */

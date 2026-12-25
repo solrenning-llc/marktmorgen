@@ -461,8 +461,8 @@ export async function forgetVoicePerson(statsId: string | null, now = Date.now()
 
 /**
  * A review its buyer deleted (app/api/store/review/route.ts; Claude 7's reviews hunt, 14 November 2026): every summary
- * kept for the store that quotes its words goes, with the lock of a reading under way, so that reading is not kept
- * (VOICE_KEEP). A summary that does not read (another reply than text or nothing) goes too, never kept on a guess. One
+ * kept for the store that quotes its words goes, and a reading under way is marked with them on its lock, so it is
+ * kept only when it does not quote them (VOICE_KEEP). A summary that does not read (another reply than text or nothing) goes too, never kept on a guess. One
  * GET of each kept month, then at most one DEL. Returns how many summaries went.
  */
 export async function forgetReviewWords(statsId: string | null, text: string, now = Date.now()): Promise<number> {

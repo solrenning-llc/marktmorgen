@@ -6,7 +6,7 @@
  */
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/store/review/route";
-import { keptMonths } from "@/lib/customer-voice";
+import { VOICE_KEEP, keptMonths, quotedReviewMarks, voiceMark, type VoiceSummary } from "@/lib/customer-voice";
 import { REVIEW_WRITE_UNITS } from "@/lib/review-summary";
 import { readReview, reviewId, saveReview } from "@/lib/reviews";
 import { addProduct, claimHandle, ensureStatsId, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
@@ -154,6 +154,7 @@ async function main() {
   const held = String(redis.run(["GET", key]));
   redis.run(["SET", key, most - REVIEW_WRITE_UNITS + 1]);
   is("room for one fewer: told to try later", await send({ text: "Words that must not be kept" }), "slow");
+  is("and only the one at the door is counted, so the next visitor still gets in", taken(), most - REVIEW_WRITE_UNITS + 2);
   is("the review is as it was", await words(), "Words number eight, long enough");
   redis.run(["SET", key, most - REVIEW_WRITE_UNITS]);
   is("room for exactly that many: kept", await send({ text: "Words number nine, long enough" }), "updated");
@@ -165,10 +166,40 @@ async function main() {
   redis.pipeline = counted;
   is("and nothing is written", await words(), "Words number nine, long enough");
 
-  part("An order that is not proved takes the one at the door");
+  part("A form that cannot be used, or an order that is not proved, takes the one at the door");
+  const form = taken();
+  is("no stars", await send({ text: "Words that must not be kept", rating: "" }), "rating");
+  is("a photo that is no picture", await send({ text: "Words that must not be kept", photo: "data:image/jpeg;base64,AAAA" }), "photo");
+  is("one request each, and nothing is written", [taken() - form, await words()], [2, "Words number nine, long enough"]);
   const before = taken();
   is("another order's page", await send({ session_id: "cs_test_nobodysorder0000001" }), "no");
   is("one request", taken() - before, 1);
+
+  part("Words rewritten from another tab just before: the words that went are the ones no summary may keep");
+  const lock = `nl:voice:lock:${statsId}`;
+  const turn = `nl:rev:lock:${statsId}:${productId}`;
+  /** Just before the form's own write or deletion takes the product's lock, another tab saves `text`; and a summary of it is being read. */
+  const meanwhile = async (text: string, fields: Record<string, string>) => {
+    let done = false;
+    redis.pipeline = (async (sent: (string | number)[][]) => {
+      if (!done && sent.some(([name, at]) => name === "SET" && at === turn)) {
+        done = true;
+        await saveReview(statsId, { productId, email: BUYER, reference: SESSION, pi: "pi_ReviewWriteUnits01", rating: 4, text, name: "", paidAt: 1 }, (await storeForEmail(OWNER))!);
+        redis.run(["SET", lock, "reader", "EX", 600]);
+      }
+      return counted.call(redis, sent);
+    }) as typeof redis.pipeline;
+    const status = await send(fields);
+    redis.pipeline = counted;
+    const theme = { title: "Teacher", count: 2, sources: { review: 2 }, examples: [{ source: "review", text, n: 1, stars: 4 }] };
+    const summary = { at: 1, month: keptMonths(Date.now())[0], read: { review: 1 }, themes: [theme], reviewThemes: [theme], other: 0 } as unknown as VoiceSummary;
+    const [kept] = await redis.pipeline([["EVAL", VOICE_KEEP, 2, lock, "nl:voice:test:kept", "reader", JSON.stringify(summary), 3600, ...quotedReviewMarks(summary)]]);
+    return [done, status, kept];
+  };
+  is("set-up: the mark is of the words themselves", quotedReviewMarks({ themes: [{ examples: [{ source: "review", text: "One" }] }] } as unknown as VoiceSummary), [voiceMark("One")]);
+  is("rewritten: the other tab's words are not kept in a summary", await meanwhile("The other tab's words, long enough", { text: "Words number ten, long enough" }), [true, "updated", 0]);
+  is("deleted: nor are they", [await meanwhile("The other tab's newer words", { action: "delete", confirm: "yes" }), await words()], [[true, "deleted", 0], null]);
+  is("set-up: written again", await send({ text: "Words number eleven, long enough" }), "saved");
 
   part("The order was refunded since");
   refunded = true;

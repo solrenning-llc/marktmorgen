@@ -436,10 +436,11 @@ async function countRequestsAt(folder: string, store: Store, window: AllowanceWi
  * thrown for a count or a share that came back in a shape that cannot be
  * read, so the caller says it could not check just now, never "too many" or
  * "resting". A caller that answers it in its own words reads it with
- * `.catch(unknownLimit)` (lib/request-guard.ts).
+ * `.catch(unknownLimit)` (lib/request-guard.ts). `giveBack`: a take refused over the window is not left counted, as
+ * for holdPublicRequests, for a caller that then does nothing with the store.
  */
-export async function takePublicRequestExact(store: Store, who: "public" | "buyer" = "public", now = Date.now(), units = 1, from: { shared?: boolean } = {}): Promise<boolean> {
-  return takePublic(store, who, now, units, from.shared === true, false);
+export async function takePublicRequestExact(store: Store, who: "public" | "buyer" = "public", now = Date.now(), units = 1, from: { shared?: boolean; giveBack?: boolean } = {}): Promise<boolean> {
+  return takePublic(store, who, now, units, from.shared === true, from.giveBack === true);
 }
 
 /** An unknown count read as a no, for the callers that answer only yes or no (Claude 7 on #3068). */

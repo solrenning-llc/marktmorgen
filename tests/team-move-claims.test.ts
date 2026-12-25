@@ -25,7 +25,9 @@ import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { weekdayAt } from "./weekday";
 import { paidPeriod } from "./billing-period-fixture";
-import { TEAM_MOVE_KEEP_COMMANDS_PER_HOST } from "./plan-cost-registry";
+import { TEAM_MOVES_ASKED, TEAM_MOVE_KEEP_COMMANDS_PER_HOST } from "./plan-cost-registry";
+import { bookTimesUnits } from "@/lib/book-page-rules";
+import { requestLimitFor } from "@/lib/traffic-rules";
 
 process.env.STRIPE_SECRET_KEY = "sk_test_team_move_claims_only";
 const HOUR = 3_600_000;
@@ -201,6 +203,7 @@ async function main(): Promise<void> {
   await move(session, M, M + 2 * HOUR);
   is("what it asks of the hosts' lists: the time taken in one step, then for each host kept, and the old one let go", asked, ["claim", "keep", "keep", "let go", "let go"]);
   is("which the cost registry counts, answers lost, for each host", TEAM_MOVE_KEEP_COMMANDS_PER_HOST, CONFIRM_HOST_COMMANDS_MOST + 1);
+  is("and for every move that the store's requests can pay for, refused or not: the most a window holds, eight each", (["pro", "scale"] as const).map((tier) => TEAM_MOVES_ASKED(tier)), (["pro", "scale"] as const).map((tier) => Math.floor(requestLimitFor({ ...store, tier }) / bookTimesUnits(1))));
   is("moved, and back to the time it was bought at", [await move(session, M, M), await times(M)], [[0, 2], [["0"], ["0"]]]);
 
   session = await fresh(M);
@@ -320,6 +323,24 @@ async function main(): Promise<void> {
   await writeTeam(store, call.id, null);
   is("moved again: the owner has its time alone, and the other host none", [await move(session, M + 2 * HOUR, M + 6 * HOUR), await times(M)], [[4, 2], [["6"], []]]);
 
+  // Its earlier try at the very time asked for now left the claim it takes on both hosts (review of #6034).
+  for (const [what, moves] of [["the try made while it was a team's", 0], ["one made since, after a move", 1]] as [string, number][]) {
+    await writeTeam(store, call.id, team());
+    session = await fresh(M);
+    const at = (n: number) => M + 2 * n * HOUR;
+    if (moves) {
+      await writeTeam(store, call.id, null);
+      await move(session, at(0), at(1));
+      fate.diary = "never";
+    } else {
+      fate.move = "never";
+      unread = true;
+    }
+    is(`${what}: control, refused`, await move(session, at(moves), at(moves + 1)), "error");
+    await writeTeam(store, call.id, null);
+    is(`${what}: asked again, moved, and its new time is the owner's alone`, [await move(session, at(moves), at(moves + 1)), await times(at(moves + 1)), await bothSellable(at(moves + 1))], [[2, moves + 1], [["0"], []], [false, true]]);
+  }
+
   // The owner's own calls had their claim at the new time already (#3490); what a move leaves behind was theirs too.
   part("An ordinary call of the owner's: its own times never refuse it, and none is left behind");
   const owner = async (at: number) => (await times(at))[0];
@@ -340,6 +361,10 @@ async function main(): Promise<void> {
   store = (await storeForEmail(ANA)) as Store;
   call = (await readListing(store, call.id)) as CallListing;
   is("the creator's hours begin half an hour later now: a time half into the one it has", [await move(session, M, M + HOUR / 2), await owner(M)], [[0.5, 1], ["0.5"]]);
+  await writeTeam(store, call.id, team());
+  session = await fresh(M);
+  await writeTeam(store, call.id, null);
+  is("and so for one bought while it was a team's: what it had as such never refuses it", [await move(session, M, M + HOUR / 2), await times(M)], [[0.5, 1], [["0.5"], []]]);
   session = await book(M + 2.5 * HOUR);
   fate.move = "never";
   unread = true;

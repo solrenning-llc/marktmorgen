@@ -1783,12 +1783,14 @@ export async function moveBooking(input: {
     if (!(await keepLock(lock))) return { ok: false, reason: "error" };
     const own = busy.find((b) => b.session === session && b.hosts && b.claim);
     // A team booking whose call is no longer a team event: every claim that it has on its hosts, those of its earlier moves
-    // too, is let go after the move.
+    // too, is let go after the move, and none of them refuses it below.
+    let once: string[] = [];
     if (own && own.hosts && own.claim && !team) {
       try {
         const held = await readClaims(own.hosts);
         const moved = own.hosts.flatMap((id) => movesOf(held.get(id) ?? [], callsId, session));
-        letGo.push({ hosts: own.hosts, claims: [...new Set([...teamClaims(own.claim, paid, session), ...moved])] });
+        once = [...new Set([...teamClaims(own.claim, paid, session), ...moved])];
+        letGo.push({ hosts: own.hosts, claims: once });
       } catch {
         return { ok: false, reason: "error" };
       }
@@ -1821,9 +1823,9 @@ export async function moveBooking(input: {
         return { ok: false, reason: "error" };
       }
       // What this booking has on the owner, at whatever time, never refuses it: the claim it is known by, when no other seat
-      // shares it, and any that a move of its own took, written or not.
+      // shares it, any that a move of its own took, written or not, and those it had as a team booking.
       const mine = busy.find((b) => b.session === session && b.own);
-      const known = [...new Set([...(mine && ownAlone(callsId, mine) ? [mine.own as string] : []), ...movesOf(claims, callsId, session)])];
+      const known = [...new Set([...(mine && ownAlone(callsId, mine) ? [mine.own as string] : []), ...movesOf(claims, callsId, session), ...once])];
       const others = against(product, busy.filter((b) => b.session !== session), sessions, [...blocked, ...elsewhere(claims.filter((c) => !known.includes(c.claim)), busy, groupOf(store, product))], ownerOf(store));
       if (!isBookable(at, now, others, start, product.id)) return { ok: false, reason: "taken" };
       if (at.kind === "weekly") {
@@ -1900,7 +1902,13 @@ export async function moveBooking(input: {
   }
 
   const moves = from.moves + 1;
-  for (const { hosts, claims } of letGo) await releaseClaim(hosts, ...claims).catch(() => {});
+  // Never the claim it has now, from whoever has it: a team booking's earlier try at this same time left it on its hosts,
+  // the owner among them, and it is the owner's own claim now that the call is no team's (review of #6034).
+  const theirs = taken?.hosts ?? [];
+  for (const { hosts, claims } of letGo) {
+    await releaseClaim(hosts.filter((id) => !theirs.includes(id)), ...claims).catch(() => {});
+    await releaseClaim(hosts.filter((id) => theirs.includes(id)), ...claims.filter((claim) => claim !== taken?.claim)).catch(() => {});
+  }
   // Each on its own (Claude 7, 13 November 2026): a failure dropping the old time's reminders never skips planning the
   // new time's. An old reminder left in the queue is not sent: the reminder job sends only for the booking's start now.
   await unplanReminders(callsId, store.handle, session, from.start).catch((error) => console.error("dropping a moved booking's old reminders failed", error));

@@ -82,7 +82,7 @@ import { PAID_VIDEO_HOURS } from "@/lib/video-admission-rules";
 import { TOP_HEIGHT, viewingBytes } from "@/lib/stream-rules";
 import { VISITS_INCLUDED } from "@/lib/traffic-rules";
 import { DELIVERY_WRITE_MAX_BYTES } from "@/lib/webhook-limits";
-import { CALL_ORDER_UNITS, ORDERS_INCLUDED } from "@/lib/order-rules";
+import { ORDERS_INCLUDED } from "@/lib/order-rules";
 import { CONTACT_COMMANDS_MOST, CONTACT_READ_BYTES } from "@/lib/contacts";
 import { MAX_CART } from "@/lib/cart-rules";
 import { AUTOMATIC_AI_STORE_MICRO_USD } from "@/lib/ai-spend-policy";
@@ -105,7 +105,6 @@ import { MAX_SECTION_BYTES } from "@/lib/saved-blocks";
 import { MAX_PAGE_BYTES, MAX_PAGE_PICTURES } from "@/lib/sales-page";
 import { PICTURE_DOOR_MAX } from "@/lib/picture-door";
 import { QUIZ_MONTHLY_SUBMISSIONS } from "@/lib/quiz-usage-rules";
-import { MAX_MOVES } from "@/lib/call-setup";
 import { TEAM_LIMITS } from "@/lib/team-scheduling-rules";
 import { CLAIM_HOST_COMMANDS, CONFIRM_HOST_COMMANDS, CONFIRM_HOST_COMMANDS_MOST } from "@/lib/host-claims";
 import { HOST_LOCK_OWNER_COMMANDS, HOST_READING_FENCE_BYTES, HOST_READING_FENCE_COMMANDS, SYNC_SECONDS } from "@/lib/host-calendar";
@@ -141,7 +140,7 @@ import { MAX_POSTS, POSTS_PER_PAGE } from "@/lib/store-blog";
 import { MAX_BUMPS } from "@/lib/product-extras";
 import { ABOUT_FENCE_EXTRA_COMMANDS } from "@/lib/product-about-live";
 import { AFFILIATE_ROW_CAP, PRODUCT_CARD_CPU_SECONDS, PRODUCT_CARD_HELD_SECONDS, PRODUCT_CARD_MAX_BYTES, type AffiliateLoadSize, type AffiliatePageSize, type SitemapSize } from "@/lib/public-read-rules";
-import { BOOK_STRIPE_READS } from "@/lib/book-page-rules";
+import { BOOK_STRIPE_READS, BOOK_TIMES_BASE_UNITS } from "@/lib/book-page-rules";
 import { FEED_READING_CONFIG_BYTES, FEED_READING_FENCE_COMMANDS, FEED_TIMEOUT_MS, MAX_FEEDS, NEW_FEED_READING_FENCE_COMMANDS } from "@/lib/calendar-sync";
 import { CALENDAR_CALLS, LISTING_READ_BYTES } from "@/lib/read-ceilings";
 import { BOOK_SNAPSHOT_MAX_BYTES } from "@/lib/affiliate-book-snapshot";
@@ -2053,6 +2052,8 @@ export function walkRead(commands: number, bytes: number): number {
 export const TEAM_READING = (7 + HOST_READING_FENCE_COMMANDS + HOST_LOCK_OWNER_COMMANDS) * COMMAND + HOST_READING_FENCE_BYTES * DB_BYTE + 1 * MEMORY_SECOND + 0.05 * CPU_SECOND;
 /** What a move of a team call sends for each host besides taking the time: the new time kept for good, with answers lost, and the old one let go (lib/calls.ts moveBooking; #5990). */
 export const TEAM_MOVE_KEEP_COMMANDS_PER_HOST = CONFIRM_HOST_COMMANDS_MOST + 1;
+/** The moves a store's buyers can ask for in a window, made or refused: each takes a reading of the times out of its requests first (app/api/store/book/move, payBookTimes; review of #6034). */
+export const TEAM_MOVES_ASKED = (tier: Tier): number => Math.floor((REQUESTS_PER_VISIT * VISITS_INCLUDED[tier] + EXTRA_REQUESTS[tier]) / BOOK_TIMES_BASE_UNITS);
 /** Commands a view of a team call's page costs: each host's claims, and one MGET of every host's calendar state and connection plus the round-robin counts (lib/team-booking.ts). */
 export const TEAM_COMMANDS_PER_HOST_VIEW = 1;
 export const TEAM_COMMANDS_PER_VIEW = 2;
@@ -2807,9 +2808,9 @@ export const COST_LINES: CostLine[] = [
       const readings = hosts * Math.ceil((UTC_DAYS * 86_400) / SYNC_SECONDS) * TEAM_READING;
       // Every page of every visit after the first a team call's page, each reading each host's claims, state and connection.
       const views = VISITS_INCLUDED[tier] * (PAGES_PER_VISIT - 1) * (limits.hosts * TEAM_COMMANDS_PER_HOST_VIEW + TEAM_COMMANDS_PER_VIEW) * COMMAND;
-      // Every order of the plan's figure a team call, moved as often as it may be, each new time kept for its hosts with
-      // answers lost, and the old one let go (#5990): what a move of a team call sends besides taking the time.
-      const moves = Math.floor(ORDERS_INCLUDED[tier] / CALL_ORDER_UNITS) * MAX_MOVES * limits.hosts * TEAM_MOVE_KEEP_COMMANDS_PER_HOST * COMMAND;
+      // Every move that the store's requests can pay for a team call's, made or refused, each new time kept for its hosts
+      // with answers lost, and one time let go (#5990): what a move of a team call sends besides taking the time.
+      const moves = TEAM_MOVES_ASKED(tier) * limits.hosts * TEAM_MOVE_KEEP_COMMANDS_PER_HOST * COMMAND;
       return readings + views + moves;
     },
     sources: [
@@ -2818,7 +2819,7 @@ export const COST_LINES: CostLine[] = [
       { file: "lib/team-booking.ts", names: ["prefetchHosts", "readClaims", "rrKey", "moveTeamClaim"] },
       { file: "lib/team.ts", names: ["MAX_TEAM"] },
     ],
-    basis: "Each host's calendar read at most once a sync interval all month (eleven commands: nine including EVAL plus the exact config GET before keeping a reading, and HOST_LOCK_OWNER_COMMANDS more for its lock taken under its own value and let go by compare-and-delete; HOST_READING_FENCE_BYTES for the extra config argument, script and envelope; and its wait for the calendar inside the page that asked); oversized raw config is unknown before refresh. Every later page of every visit reads each host's claims (one command each), every host's calendar state and connection in one command, and the team's round-robin counts. A booking moved takes its new time, on every host, in the one script that a hold does, inside its order's own work, and then keeps it for good and lets the old one go: TEAM_MOVE_KEEP_COMMANDS_PER_HOST commands a host at the most, every order of the plan's figure a team call moved MAX_MOVES times.",
+    basis: "Each host's calendar read at most once a sync interval all month (eleven commands: nine including EVAL plus the exact config GET before keeping a reading, and HOST_LOCK_OWNER_COMMANDS more for its lock taken under its own value and let go by compare-and-delete; HOST_READING_FENCE_BYTES for the extra config argument, script and envelope; and its wait for the calendar inside the page that asked); oversized raw config is unknown before refresh. Every later page of every visit reads each host's claims (one command each), every host's calendar state and connection in one command, and the team's round-robin counts. A booking moved takes its new time, on every host, in the one script that a hold does, inside its order's own work, and then keeps it for good and lets the old one go: TEAM_MOVE_KEEP_COMMANDS_PER_HOST commands a host at the most, for every move that the store's requests can pay for (TEAM_MOVES_ASKED), since one refused is no order's and can be asked for again.",
   },
   {
     id: "own-call-host-claims",

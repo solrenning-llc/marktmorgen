@@ -59,7 +59,8 @@ async function runJob(request: NextRequest) {
 }
 
 async function passes(started: number): Promise<Response> {
-  // Every pass that threw is named, and the run answers ok only when none did, as the import job does (#4091).
+  // Every pass caught below is named when it threw, and the run answers ok only when none did, as the import job does
+  // (#4091). One with no catch of its own ends the run, a failed one too, with the names of those before it.
   const failedPasses: string[] = [];
   try {
     const counts = await sendReminders();
@@ -88,6 +89,6 @@ async function passes(started: number): Promise<Response> {
     );
   } catch (error) {
     console.error("sending billing reminders failed", error);
-    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    return Response.json({ ok: false, error: "server_error", failedPasses }, { status: 500 });
   }
 }

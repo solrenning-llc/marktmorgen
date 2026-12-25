@@ -139,9 +139,9 @@ async function main(): Promise<void> {
   } catch {
     listThrew = true;
   }
-  const unknownList = await run(t1 + DAY + 60);
+  const unknownList = await run(t1 + DAY + 60).catch((error: Error) => error.name);
   redis.pipeline = realPipeline;
-  is("an unreadable list throws, and the day's run sends nothing", [listThrew, unknownList.sent, outbox.length], [true, 0, 1]);
+  is("an unreadable list throws, and the day's run sends nothing and says so", [listThrew, unknownList, outbox.length], [true, "UnknownReplyError", 1]);
   redis.pipeline = async (commands) => (commands.some((c) => c[0] === "ZSCORE" && c[1] === "nl:cm:ap:stores") ? ([{}] as never) : realPipeline(commands));
   let listedThrew = false;
   try {
@@ -149,9 +149,9 @@ async function main(): Promise<void> {
   } catch {
     listedThrew = true;
   }
-  const unknownListed = await run(t1 + DAY + 120);
+  const unknownListed = await run(t1 + DAY + 120).catch((error: Error) => error.name);
   redis.pipeline = realPipeline;
-  is("whether a store in line is still listed, unknown: it throws, and the run sends nothing", [listedThrew, unknownListed.sent, outbox.length], [true, 0, 1]);
+  is("whether a store in line is still listed, unknown: it throws, and the run sends nothing and says so", [listedThrew, unknownListed, outbox.length], [true, "UnknownReplyError", 1]);
 
   part("Only a store on a plan, with this community, that still exists");
   redis.clear();

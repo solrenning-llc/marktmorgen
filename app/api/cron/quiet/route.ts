@@ -88,7 +88,9 @@ async function runJob(request: NextRequest) {
       });
       out.alerts += alerted.said;
     }
-    if (reached.length) await redisPipeline([["SADD", doneKey, ...reached], ["EXPIRE", doneKey, 2 * 86400]]);
+    // Its end is set on every run, so one that was lost after the folders were kept never leaves the day's list for good.
+    const keep = reached.length ? [["SADD", doneKey, ...reached]] : [];
+    if (reached.length || walked.length) await redisPipeline([...keep, ["EXPIRE", doneKey, 2 * 86400]]);
     console.log(`quiet: ${JSON.stringify(out)}`);
     return Response.json({ ok: true, ...out }, { headers: { "Cache-Control": "no-store" } });
   } finally {

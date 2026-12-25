@@ -46,7 +46,8 @@ async function runJob(request: NextRequest) {
   const got = await claimMark("nl:courses:lock", 300, lock);
   if (got === "taken") return Response.json({ ok: true, busy: true });
   if (got !== "ours") return Response.json({ ok: false, error: "lock_unknown" }, { status: 503 });
-  // Every pass that threw is named, and the run answers ok only when none did, as the import job does (#4091).
+  // Every pass caught below is named when it threw, and the run answers ok only when none did, as the import job does
+  // (#4091). One with no catch of its own ends the run, a failed one too, with the names of those before it.
   const failedPasses: string[] = [];
   try {
     const counts = await sendDripEmails(storeForHandle, readCourse, SITE_URL);
@@ -103,7 +104,7 @@ async function runJob(request: NextRequest) {
     );
   } catch (error) {
     console.error("sending course emails failed", error);
-    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    return Response.json({ ok: false, error: "server_error", failedPasses }, { status: 500 });
   } finally {
     await releaseMark("nl:courses:lock", lock);
   }

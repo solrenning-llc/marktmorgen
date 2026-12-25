@@ -51,14 +51,19 @@ async function run(request: NextRequest): Promise<Response> {
   const got = await claimMark("nl:closing:lock", 120, lock);
   if (got === "taken") return Response.json({ ok: true, busy: true });
   if (got !== "ours") return Response.json({ ok: false, error: "lock_unknown" }, { status: 503 });
-  // Every pass that threw is named, and the run answers ok only when none did, as the import job does (#4091).
+  // Every pass caught below is named when it threw, and the run answers ok only when none did, as the import job does
+  // (#4091). One with no catch of its own ends the run, a failed one too, with the names of those before it.
   const failedPasses: string[] = [];
   try {
     // Stores whose plan was started again before their closing: their members
     // go on being charged as they were, and their buyers are told it stays
     // (lib/closing-holds.ts, queue item 307 [EC1]). First, and briefly.
     const start = Date.now();
-    const released = await releaseRestarted(start + 12_000, tellStaysOpen);
+    const released = await releaseRestarted(start + 12_000, tellStaysOpen).catch((error) => {
+      failedPasses.push("releaseRestarted");
+      console.error("letting go of restarted stores' members failed", error);
+      return [];
+    });
     for (const row of released) if (row.state === "held") console.error("plan-closing: a restarted store's members or buyers are not all reached yet; tried again tomorrow");
     // Plans paid for stores already closing, not ended or returned in full
     // yet (lib/closing-plan-guard.ts): tried again on every run, never dropped.
@@ -97,7 +102,7 @@ async function run(request: NextRequest): Promise<Response> {
     return Response.json({ ok, ...counts, failedPasses }, { status: ok ? 200 : 500, headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("the job for stores whose plan ended failed", error);
-    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    return Response.json({ ok: false, error: "server_error", failedPasses }, { status: 500 });
   } finally {
     await releaseMark("nl:closing:lock", lock);
   }

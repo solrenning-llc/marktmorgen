@@ -196,6 +196,11 @@ async function main() {
   await retryPlanUndos(Date.now() + 10_000);
   is("still one refund and one letter", [refundsOf(rosa.pi).length, sent.filter((m) => m.to === rosa.email).length], [1, 1]);
 
+  const answers = redis.pipeline.bind(redis);
+  redis.pipeline = (async (commands: (string | number)[][]) => (commands.some((command) => command[0] === "HKEYS") ? [null] : answers(commands))) as typeof redis.pipeline;
+  is("a line that does not read is never an empty one: the job is told", await retryPlanUndos(Date.now() + 10_000).catch((error: Error) => error.name), "UnknownReplyError");
+  redis.pipeline = answers;
+
   part("A refund the bank sends back after it was settled");
   refundsOf(rosa.pi)[0].status = "failed";
   await retryPlanUndos(Date.now() + 10_000);

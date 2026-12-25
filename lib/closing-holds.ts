@@ -632,7 +632,7 @@ export type Released = { key: string; state: "released" | "held" | "closing" | "
  * The daily walk of the stores whose members are held: a store whose plan
  * runs again (or ended again, on another day) has every member let go, its
  * buyers told it stays (`staysOpen`, lib/closing-buyers.ts), and leaves the
- * line. Bounded by `deadline`; what is not reached is the next day's.
+ * line. Bounded by `deadline`; what is not reached is the next day's. Throws when the line does not read.
  */
 export async function releaseRestarted(deadline: number, staysOpen: (store: Store, until: number) => Promise<boolean>, now = Date.now()): Promise<Released[]> {
   if (!isRedisConfigured()) return [];
@@ -649,8 +649,8 @@ export async function releaseRestarted(deadline: number, staysOpen: (store: Stor
       if (page.length < 1000) break;
     }
   } catch (error) {
-    console.error("plan-closing: the line of held stores could not be read; no store is let go today", error);
-    return out;
+    console.error("plan-closing: the line of held stores could not be read; no store is let go today");
+    throw error;
   }
   for (let i = 0; i + 1 < flat.length; i += 2) {
     if (Date.now() > deadline) break;

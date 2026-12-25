@@ -18,6 +18,7 @@
 import { unusedRows } from "@/lib/closing-refunds";
 import { HELD_INDEX, heldPaymentsOf, holdCounts, membersOf, paidKey, releaseHolds, releaseRestarted, workKey } from "@/lib/closing-holds";
 import { claimHandle, setSubscription, storeFolder, storeForEmail, storeRef, type Store } from "@/lib/store";
+import { UnknownReplyError } from "@/lib/redis-reply";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -136,7 +137,7 @@ async function main() {
       const replies = await pipeline(commands);
       return commands.map((command, i) => (command[0] === "ZRANGEBYSCORE" && command[1] === HELD_INDEX ? reply : replies[i]));
     }) as typeof redis.pipeline;
-    is("no store is let go on it", (await releaseRestarted(Date.now() + 30_000, staysOpen)).length, 0);
+    is("no store is let go on it, and the job is told", await releaseRestarted(Date.now() + 30_000, staysOpen).catch((error: unknown) => error instanceof UnknownReplyError), true);
     is("its members' payments and its place in the line are kept, its buyers not told it stays", await kept(), [1, true, []]);
     redis.pipeline = pipeline;
   }

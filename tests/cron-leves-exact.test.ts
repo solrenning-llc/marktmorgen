@@ -98,7 +98,11 @@ async function quietPass(): Promise<void> {
 
   part("Quiet pass: a day whose walk is done reads nothing");
   await pipeline([["SADD", doneKey, stores[1].folder, stores[2].folder]]);
+  // The set's end lost right after its folders were kept: the next run sets it again, with nothing left to look at.
+  await pipeline([["PERSIST", doneKey]]);
+  is("(setup) the day's set has no end", (await pipeline([["TTL", doneKey]]))[0], -1);
   is("every store kept as reached: nothing read", await run(), { status: 200, looked: [], walked: [0, 1, 2], failed: 0 });
+  is("and the set ends by itself again", Number((await pipeline([["TTL", doneKey]]))[0]) > 0, true);
 
   part("Quiet pass: a store that cannot be read is never passed over");
   const middle = stores[1].ownerKey;

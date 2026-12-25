@@ -490,7 +490,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     // Refused before a checkout opened (Stripe not asked, or its 400 refusal of the code's coupon): no unit stays
     // held, so the hold count is given back.
-    if (charged && (error instanceof OrdersPausedError || error instanceof DigitalConsentMissing || error instanceof ReturningCodeRefused || error instanceof EuVatCollectRefused || error instanceof PriceStoreGoneError || error instanceof PriceStoreUnknownError)) await giveBackHold(store, clientAddress(request));
+    if (charged && (error instanceof OrdersPausedError || error instanceof DigitalConsentMissing || error instanceof ReturningCodeRefused || error instanceof PriceStoreGoneError || error instanceof PriceStoreUnknownError || error instanceof EuVatCollectRefused)) await giveBackHold(store, clientAddress(request));
     // No checkout opened: the link's claim is let go, so it can be used again.
     if (returning) await releaseReturningLink(linkToken);
     // The store's orders for the month are reached (lib/order-admission.ts): said plainly, nothing charged.

@@ -969,8 +969,8 @@ export class MemoryRedis {
         }
         // lib/host-calendar.ts HOST_CONFIG_IF_STORE_LIVE: a host's settings, and by mode the reading kept or forgotten,
         // written only while the store that asked is live and not being erased (lib/live-fence.ts's rule).
-        if (key.startsWith("-- marktmorgen:host-config-live:v1\n") && args[0] === "5" && args.length === 13) {
-          const [, live, erasing, config, good, failure, field, statsId, ref, value, mode, reading, seconds] = args;
+        if (key.startsWith("-- marktmorgen:host-config-live:v1\n") && args[0] === "5" && args.length === 14) {
+          const [, live, erasing, config, good, failure, field, statsId, ref, value, mode, reading, seconds, seen] = args;
           if (this.run(["HGET", erasing, field]) !== null) return 0;
           if (statsId === "") {
             if (this.run(["GET", live]) !== ref) return 0;
@@ -982,6 +982,8 @@ export class MemoryRedis {
             if (!record || typeof record !== "object") return -1;
             if ((record as { statsId?: unknown }).statsId !== statsId) return 0;
           }
+          const held = this.run(["GET", config]);
+          if ((held === null ? "" : createHash("sha1").update(String(held)).digest("hex")) !== seen) return -2;
           this.run(["SET", config, value]);
           if (mode === "ics") {
             this.run(["SET", good, reading, "EX", seconds]);

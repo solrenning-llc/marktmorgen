@@ -1,8 +1,10 @@
 """lib/host-calendar.ts HOST_CONFIG_IF_STORE_LIVE as written, synthetic keys on disposable loopback Redis."""
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import threading
 import unittest
 import uuid
 from test_form_opportunity_redis import Redis
@@ -35,8 +37,9 @@ class HostConfigLive(unittest.TestCase):
         finally:
             self.redis.close()
 
-    def write(self, kind="source", stats_id="", ref="ref-1", reading=""):
-        return self.redis.command("EVAL", self.script, 5, *self.keys, "field", stats_id, ref, "new", kind, reading, 600)
+    def write(self, kind="source", stats_id="", ref="ref-1", reading="", seen="old"):
+        digest = hashlib.sha1(seen.encode()).hexdigest() if seen else ""
+        return self.redis.command("EVAL", self.script, 5, *self.keys, "field", stats_id, ref, "new", kind, reading, 600, digest)
 
     def kept(self):
         return [self.redis.command("GET", key) for key in (self.config, self.good, self.failed)]
@@ -53,11 +56,44 @@ class HostConfigLive(unittest.TestCase):
         ):
             with self.subTest(kind=kind):
                 self.redis.command("SET", self.live, "ref-1")
+                self.redis.command("SET", self.config, "old")
                 self.redis.command("SET", self.good, "old-reading")
                 self.redis.command("SET", self.failed, "old-failure")
                 self.assertEqual(self.write(kind, reading="a-reading"), 1)
                 self.assertEqual(self.kept(), expected)
         self.assertTrue(0 < self.redis.command("TTL", self.good) <= 600)
+
+    def test_a_change_made_from_an_older_reading_writes_nothing(self):
+        self.redis.command("SET", self.live, "ref-1")
+        for kind in ("source", "choices", "remove", "ics"):
+            for seen in ("older", ""):
+                self.assertEqual(self.write(kind, reading="a-reading", seen=seen), -2)
+        self.untouched()
+        self.redis.command("DEL", self.config)
+        self.assertEqual(self.write(seen="old"), -2)
+        self.assertIsNone(self.redis.command("GET", self.config))
+        self.assertEqual(self.write(seen=""), 1)
+        self.assertEqual(self.redis.command("GET", self.config), "new")
+
+    def test_of_many_changes_made_from_one_reading_one_is_written(self):
+        self.redis.command("SET", self.live, "ref-1")
+        start = threading.Barrier(48)
+        answers = []
+
+        def change():
+            client = Redis()
+            try:
+                start.wait()
+                answers.append(client.command("EVAL", self.script, 5, *self.keys, "field", "", "ref-1", "new", "source", "", 600, hashlib.sha1(b"old").hexdigest()))
+            finally:
+                client.close()
+
+        threads = [threading.Thread(target=change) for _ in range(48)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(sorted(answers), [-2] * 47 + [1])
 
     def test_a_gone_erasing_or_moved_store_writes_nothing(self):
         self.assertEqual(self.write("ics", reading="a-reading"), 0)

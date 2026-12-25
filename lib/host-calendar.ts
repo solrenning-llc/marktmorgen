@@ -33,6 +33,7 @@
  * Changing any of it takes a signed-in session of that very person on a
  * store they are on (app/api/store/host-calendar), never a store's owner.
  */
+import { createHash } from "node:crypto";
 import { CALENDAR_LIST_PAUSED, integrationPauseWord } from "@/lib/integration-pause";
 import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
@@ -170,10 +171,15 @@ function parseError(raw: unknown): { at: number; message: string } | null {
   }
 }
 
-async function readConfig(host: string): Promise<Config | null> {
+/** The settings as they stood when they were read: the text itself, which the write that follows compares. */
+type HeldConfig = { raw: string | null; config: Config | null };
+
+async function readHeld(host: string): Promise<HeldConfig> {
   const [raw] = storedValues(await redisPipeline([["GET", cfgKey(host)]]), 1);
-  return parseConfig(raw);
+  return { raw, config: parseConfig(raw) };
 }
+
+const readConfig = async (host: string): Promise<Config | null> => (await readHeld(host)).config;
 
 /**
  * A host's settings written for a store's request, only while that store is live (Codex L-20261121-0242, -0338 and
@@ -185,7 +191,10 @@ async function readConfig(host: string): Promise<Config | null> {
  * ref, or, for a store from before ids, its owner's record still carrying its statsId) and writes in the same step:
  * the settings, then, by ARGV[5], the new reading kept and the last failure forgotten ("ics"), the last reading
  * forgotten ("choices"), both forgotten ("remove"), or neither touched ("source"). 1: written; 0: the store is gone, moved or being erased, and
- * nothing was written; -1: the owner's record does not parse (unknown). A person who still serves another store may
+ * nothing was written; -1: the owner's record does not parse (unknown); -2: the settings are no longer the ones the
+ * change was made from (ARGV[8], the SHA-1 of the text read, "" for none), and nothing was written. The whole record is
+ * written, so without that a change made from an older reading would put back what another change had just taken away,
+ * a removed private calendar address among it. A person who still serves another store may
  * repeat the change from that store; a request from the erased one never writes again.
  */
 const HOST_CONFIG_IF_STORE_LIVE = `-- marktmorgen:host-config-live:v1
@@ -199,6 +208,8 @@ else
   if not ok or type(record) ~= "table" then return -1 end
   if record["statsId"] ~= ARGV[2] then return 0 end
 end
+local held = redis.call("GET", KEYS[3])
+if (held and redis.sha1hex(held) or "") ~= ARGV[8] then return -2 end
 redis.call("SET", KEYS[3], ARGV[4])
 if ARGV[5] == "ics" then
   redis.call("SET", KEYS[4], ARGV[6], "EX", ARGV[7])
@@ -212,13 +223,17 @@ return 1`;
 
 type FencedWrite = { kind: "ics"; reading: string } | { kind: "choices" } | { kind: "source" } | { kind: "remove" };
 
-/** Writes `config` for `host`, fenced on `store` (HOST_CONFIG_IF_STORE_LIVE): "kept", "gone", or throws when unknown. */
+/**
+ * Writes `config`, made from `held`, for `host`, fenced on `store` (HOST_CONFIG_IF_STORE_LIVE): "kept"; "gone"; "changed"
+ * when another change landed since `held` was read, with nothing written; or throws when unknown.
+ */
 async function writeConfigWhileLive(
   store: Pick<Store, "email" | "sid" | "extra" | "statsId">,
   host: string,
+  held: HeldConfig,
   config: Config,
   write: FencedWrite,
-): Promise<"kept" | "gone"> {
+): Promise<"kept" | "gone" | "changed"> {
   const what = "a host's calendar settings write, fenced on its store";
   const fence = await storeLiveFence(store);
   // A store from before ids with no statsId cannot be told from its owner's next store: nothing is written.
@@ -226,12 +241,17 @@ async function writeConfigWhileLive(
   const reply = repliesFor(await redisPipeline([[
     "EVAL", HOST_CONFIG_IF_STORE_LIVE, 5, fence.live, fence.erasing, cfgKey(host), goodKey(host), errKey(host),
     fence.field, fence.statsId, fence.ref, JSON.stringify(config), write.kind, write.kind === "ics" ? write.reading : "", KEEP_SECONDS,
+    held.raw === null ? "" : createHash("sha1").update(held.raw).digest("hex"),
   ]]), 1);
   const answer = reply?.[0];
   if (answer === 1) return "kept";
   if (answer === 0) return "gone";
+  if (answer === -2) return "changed";
   throw new UnknownReplyError(what);
 }
+
+/** Another change of this host's settings landed first: what was asked was not done, and asking again does it. */
+const changedMeanwhile = () => new UnknownReplyError("a host's calendar settings, changed by another request meanwhile");
 
 /** Forgets a host's last reading and last failure, only on a count Redis answered for it. */
 async function forgetReadings(host: string): Promise<void> {
@@ -527,7 +547,8 @@ export type HostChangeProblem = "google_off" | "google_none" | "ics_none" | "cal
 export async function setHostSource(store: Store, email: string, source: HostSource): Promise<HostChangeProblem | null> {
   if (!store.statsId) return "invalid";
   const host = hostId(email);
-  const config = (await readConfig(host)) ?? emptyConfig(email);
+  const held = await readHeld(host);
+  const config = held.config ?? emptyConfig(email);
   if (source === "google") {
     if (!hostSyncOn()) return "google_off";
     const conn = await connectionOrUnread(store.statsId, host);
@@ -536,7 +557,7 @@ export async function setHostSource(store: Store, email: string, source: HostSou
   }
   if (source === "ics" && !config.ics) return "ics_none";
   if (source !== "none" && store.period?.funded === true && !(await reservePaidResourceWindow(store))) return "unavailable";
-  const kept = await writeConfigWhileLive(store, host, { ...config, email: email.toLowerCase(), source }, { kind: "source" });
+  const kept = await writeConfigWhileLive(store, host, held, { ...config, email: email.toLowerCase(), source }, { kind: "source" });
   return kept === "kept" ? null : "unavailable";
 }
 
@@ -564,9 +585,10 @@ export async function setHostCalendars(store: Store, email: string, read: string
   const chosen = [...new Set(read)].slice(0, MAX_READ_CALENDARS + 1);
   if (chosen.length > MAX_READ_CALENDARS || chosen.some((id) => !ids.has(id))) return "calendars";
   if (write && !listed.some((c) => c.id === write && c.writable)) return "write";
-  const config = (await readConfig(host)) ?? emptyConfig(email);
+  const held = await readHeld(host);
+  const config = held.config ?? emptyConfig(email);
   // Kept, and the last reading forgotten so the next look reads the new choice, only while the store is live.
-  const kept = await writeConfigWhileLive(store, host, { ...config, email: email.toLowerCase(), read: chosen, write }, { kind: "choices" });
+  const kept = await writeConfigWhileLive(store, host, held, { ...config, email: email.toLowerCase(), read: chosen, write }, { kind: "choices" });
   return kept === "kept" ? null : "unavailable";
 }
 
@@ -592,10 +614,11 @@ export async function addHostIcs(store: Store, email: string, raw: string, tz: s
     return { ok: false, message: syncWords(error) };
   }
   const host = hostId(email);
-  const config = (await readConfig(host)) ?? emptyConfig(email);
+  const held = await readHeld(host);
+  const config = held.config ?? emptyConfig(email);
   const reading: Good = { at: now, busy, source: "ics" };
   // The sealed address, the busy times read and the forgotten failure, in one step, only while the store is live.
-  const kept = await writeConfigWhileLive(store, host, {
+  const kept = await writeConfigWhileLive(store, host, held, {
     ...config,
     email: email.toLowerCase(),
     source: "ics",
@@ -603,6 +626,7 @@ export async function addHostIcs(store: Store, email: string, raw: string, tz: s
     icsAddedAt: new Date(now).toISOString(),
   }, { kind: "ics", reading: JSON.stringify(reading) });
   if (kept === "gone") return { ok: false, message: "This store changed while the calendar was being read, so nothing was added." };
+  if (kept === "changed") return { ok: false, message: "Your calendar settings were changed somewhere else at the same moment, so nothing was added. Add it again." };
   return { ok: true };
 }
 
@@ -614,9 +638,11 @@ export async function addHostIcs(store: Store, email: string, raw: string, tz: s
 export async function removeHostIcs(store: Pick<Store, "email" | "sid" | "extra" | "statsId">, email: string): Promise<void> {
   if (!store.statsId) return;
   const host = hostId(email);
-  const config = await readConfig(host);
+  const held = await readHeld(host);
+  const { config } = held;
   if (!config) return;
-  await writeConfigWhileLive(store, host, { ...config, ics: "", icsAddedAt: "", source: config.source === "ics" ? "none" : config.source }, { kind: "remove" });
+  const kept = await writeConfigWhileLive(store, host, held, { ...config, ics: "", icsAddedAt: "", source: config.source === "ics" ? "none" : config.source }, { kind: "remove" });
+  if (kept === "changed") throw changedMeanwhile();
 }
 
 /**
@@ -631,11 +657,14 @@ export async function disconnectHostGoogle(store: Pick<Store, "email" | "sid" | 
   if (!store.statsId) return true;
   const host = hostId(email);
   const { providerAccessRemoved } = await disconnectFor(store.statsId, "google", host);
-  const config = await readConfig(host);
+  const held = await readHeld(host);
+  const { config } = held;
   // The settings and what was read, in one step fenced on the store: one gone, moved or being erased writes nothing, and
   // its closing walk forgets them (removeHostIcs). With no settings kept there is only what was read to forget.
-  if (config) await writeConfigWhileLive(store, host, { ...config, read: [], write: "", source: config.source === "google" ? "none" : config.source }, { kind: "remove" });
-  else await forgetReadings(host);
+  if (config) {
+    const kept = await writeConfigWhileLive(store, host, held, { ...config, read: [], write: "", source: config.source === "google" ? "none" : config.source }, { kind: "remove" });
+    if (kept === "changed") throw changedMeanwhile();
+  } else await forgetReadings(host);
   return providerAccessRemoved;
 }
 

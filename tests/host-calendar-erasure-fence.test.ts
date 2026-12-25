@@ -21,6 +21,7 @@ import { POST } from "@/app/api/store/host-calendar/route";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { addHostIcs, disconnectHostGoogle, hostCalendarKeys, removeHostIcs, setHostCalendars, setHostSource } from "@/lib/host-calendar";
 import { hostId } from "@/lib/host-claims";
+import { UnknownReplyError } from "@/lib/redis-reply";
 import { beginConsent, finishConsent, takeConsent } from "@/lib/meet-connect";
 import { GOOGLE_HOST_SCOPES } from "@/lib/meet-providers";
 import { seal } from "@/lib/secret-box";
@@ -257,6 +258,64 @@ test("a store from before ids is told by its owner's record", async () => {
   await seedIcs();
   await assert.doesNotReject(() => removeHostIcs({ ...old, statsId: "s0000000000000000-another" } as Store, OWNER));
   assert.ok(JSON.parse(String(await cfg())).ics.length > 0, "a record that names another store: nothing written");
+});
+
+/** Runs `ask`, with `other` landing after what `ask` read and before what it writes. */
+async function between<T>(other: () => Promise<unknown>, ask: () => Promise<T>): Promise<T> {
+  const real = redis.pipeline.bind(redis);
+  let waiting = true;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (waiting && String(commands[0]?.[1]).startsWith("-- marktmorgen:host-config-live:v1\n")) {
+      waiting = false;
+      await other();
+    }
+    return real(commands);
+  }) as typeof redis.pipeline;
+  try {
+    return await ask();
+  } finally {
+    redis.pipeline = real;
+    assert.equal(waiting, false, "control: the other change landed in between");
+  }
+}
+
+test("a private address taken away is never put back by a change that read the settings before", async () => {
+  const shop = await shopWithHost();
+  await connectGoogle(shop);
+  const team = "team@group.calendar.google.com";
+  for (const [words, ask, answered] of [
+    ["the source", () => setHostSource(shop, OWNER, "google"), "unavailable"],
+    ["the calendars", () => setHostCalendars(shop, OWNER, [team], team), "unavailable"],
+  ] as const) {
+    await seedIcs();
+    assert.equal(await between(() => removeHostIcs(shop, OWNER), ask), answered, `${words}: not said to be done`);
+    assert.equal(JSON.parse(String(await cfg())).ics, "", `${words}: the address stays away`);
+    assert.equal(await ask(), null, `${words}: asked again, it is done`);
+    assert.equal(JSON.parse(String(await cfg())).ics, "");
+  }
+});
+
+test("a change that landed first is never undone, and what was asked is never said to be done", async () => {
+  const shop = await shopWithHost();
+  await connectGoogle(shop);
+  await seedIcs();
+  const added = await between(() => setHostSource(shop, OWNER, "none"), () => addHostIcs(shop, OWNER, ICS, "UTC", {}, state.now));
+  assert.ok(!added.ok && /changed somewhere else/.test(added.message));
+  assert.equal(JSON.parse(String(await cfg())).source, "none");
+  for (const ask of [() => removeHostIcs(shop, OWNER), () => disconnectHostGoogle(shop, OWNER)]) {
+    await seedIcs();
+    await assert.rejects(() => between(() => setHostSource(shop, OWNER, "none"), ask), UnknownReplyError);
+    assert.equal(JSON.parse(String(await cfg())).source, "none");
+    await ask();
+  }
+  assert.ok(JSON.parse(String(await cfg())).ics.length > 0, "disconnecting Google leaves the address");
+});
+
+test("the first settings of a host, made twice at once, keep the one that landed", async () => {
+  const shop = await shopWithHost();
+  redis.run(["DEL", `nl:hostcal:cfg:${hostId(OWNER)}`]);
+  assert.equal(await between(() => addHostIcs(shop, OWNER, ICS, "UTC", {}, state.now), () => setHostSource(shop, OWNER, "none")), "unavailable");
+  assert.equal(JSON.parse(String(await cfg())).source, "ics");
 });
 
 test("an unknown answer from the fenced write is never told as done", async () => {

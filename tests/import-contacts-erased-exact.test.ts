@@ -7,7 +7,7 @@ import { addProduct, claimHandle, ensureListId, ensureStatsId, setProductLink, s
 import { addRows, finishUpload, previewImport, readJob, reportCsv, runImport, sendMoveReminders, startImport } from "@/lib/imports";
 import { importedFor } from "@/lib/imported-purchases";
 import { erasePerson } from "@/lib/person-erasure";
-import { suppressCommand } from "@/lib/suppression";
+import { suppressCommand, suppressedKey } from "@/lib/suppression";
 import { giveAccess } from "@/lib/api-write";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -141,6 +141,54 @@ async function main(): Promise<void> {
       [erased, completed?.state, completed?.counts.added, report.split("Deleted from your store before, so left alone").length - 1,
         report.includes("leaves@example.com"), heldUnder(`${area}:seen`).includes("leaves@example.com"), heldUnder(`${area}:errors`).includes("leaves@example.com")],
       [true, "done", 1, 2, false, false, false]);
+  }
+
+  part("Somebody deleted in the middle of a step, whose first row an earlier step brought in");
+  // Each lot sent is one step.
+  const PER_STEP = 3;
+  const long = (who: string, row: (email: string, line: number) => string[]) => {
+    // The first row and, in a later step, the same address again; everybody else is another person.
+    const rows = Array.from({ length: PER_STEP * 2 }, (_, i) => row(i === 0 || i === PER_STEP * 2 - 1 ? `twice-${who}@example.com` : `${who}-${i}@example.com`, i + 2));
+    return rows;
+  };
+  for (const [kind, row] of [
+    ["contacts", (email: string, line: number) => [String(line), email, "", "", ""]],
+    ["purchases", (email: string, line: number) => [String(line), email, "The Guide", "paid"]],
+  ] as const) {
+    for (const unread of [false, true]) {
+      const who = `${kind}${unread ? "-again" : ""}`;
+      const address = `twice-${who}@example.com`;
+      const rows = long(who, row);
+      const started = await startImport(store, OWNER, kind, { expected: rows.length, file: `${kind}.csv`, agreed: true });
+      if (!started.ok) throw new Error(`${kind} not started: ${started.reason}`);
+      for (const from of [0, PER_STEP]) await addRows(store, started.job.id, rows.slice(from, from + PER_STEP));
+      await finishUpload(store, started.job.id);
+      const area = `nl:import:${started.job.id}`;
+      let erased: unknown = null;
+      let failed = 0;
+      redis.pipeline = (async (commands: Parameters<typeof original>[0]) => {
+        const last = commands.some((c) => c[0] === "HSETNX" && c[1] === `${area}:seen` && c[3] === String(PER_STEP * 2 + 1));
+        if (unread && erased !== null && failed === 0 && commands.length === 1 && commands[0][0] === "HMGET" && commands[0][1] === suppressedKey(store.listId!)) {
+          failed += 1;
+          return [null];
+        }
+        const replies = await original(commands);
+        if (last && erased === null) {
+          erased = false;
+          erased = (await erasePerson(store, address, { kind: "person" })).ok;
+        }
+        return replies;
+      }) as typeof redis.pipeline;
+      const completed = await run(started.job.id);
+      redis.pipeline = original;
+      const report = completed ? await reportCsv(completed) : "";
+      is(`${kind}${unread ? ", and who was deleted does not read once" : ""}: the address is not in the report`,
+        [erased, completed?.state, completed?.counts.skipped, report.includes(address), heldUnder(`${area}:errors`).includes(address)], [true, "done", 1, false, false]);
+      // Not read, the first row's own entry stays with the file, for its 14 days (lib/person-data.ts).
+      if (!unread) is(`${kind}: nor among the rows the import saw`, heldUnder(`${area}:seen`).includes(address), false);
+      is(`${kind}: (setup) the reading failed when it was to`, failed, unread ? 1 : 0);
+      if (kind === "contacts") is("everybody added is covered by the slow start", (completed?.counts.added ?? 0) + (completed?.counts.maybeAdded ?? 0) >= PER_STEP * 2 - 1, true);
+    }
   }
   done();
 }

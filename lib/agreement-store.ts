@@ -30,6 +30,8 @@ import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-
 import { claimMark, releaseMark } from "@/lib/claim-mark";
 import { type Held, LockBusyError, applyIfHeld, deleteIfHeldOnly, releaseLock, takeLock, withLock } from "@/lib/redis-lock";
 import { type Store } from "@/lib/store";
+import { storeForIdExactly } from "@/lib/store-exact";
+import { erasedWithinCommand } from "@/lib/suppression";
 import { dataBytes } from "@/lib/store-data-rules";
 import { takeData } from "@/lib/store-data";
 import { deriveKey } from "@/lib/secret-box";
@@ -110,19 +112,42 @@ function makeVersion(store: Store, a: Pick<Agreement, "kind" | "email" | "name">
 
 export type Changed =
   | { ok: true; agreement: Agreement; version: AgreementVersion }
-  | { ok: false; reason: "closed" | "kept" | "person" | "full" | "busy" | "gone" | "not_now" | "unavailable"; message: string };
+  | { ok: false; reason: "closed" | "kept" | "person" | "erased" | "full" | "busy" | "gone" | "not_now" | "unavailable"; message: string };
 
 const unavailable = (): Changed => ({ ok: false, reason: "unavailable", message: "This can't be saved right now. Try again in a minute." });
+
+/** How long a person's deletion may still be running after its print, as a waitlist's sign-up counts it (lib/waitlist.ts ERASURE_SECONDS). */
+const DELETION_SECONDS = 15 * 60;
+
+/**
+ * Whether this person was deleted from the store since a request began at `startedAt`, or just before it; "unknown" when
+ * that does not read. The store's list of deleted people may be newer than the copy the request holds; with none, nobody
+ * was deleted from it.
+ */
+async function deletedSince(store: Store, email: string, startedAt: number): Promise<boolean | "unknown"> {
+  let listId = store.listId;
+  if (!listId) {
+    const now = await storeForIdExactly(store.sid ?? "");
+    if (typeof now === "string") return "unknown";
+    listId = now.listId;
+  }
+  if (!listId) return false;
+  const seconds = DELETION_SECONDS + Math.max(0, Math.ceil((Date.now() - startedAt) / 1000));
+  const reply = repliesFor(await redisPipeline([erasedWithinCommand(listId, email, seconds)]), 1)?.[0];
+  return reply === 1 ? true : reply === 0 ? false : "unknown";
+}
 
 /**
  * One agreement and its first version kept, within every count and the data room, before anything is sent. The
  * agreement's lock is this creation's from before its id is in the person's index until its record is written, and the
  * two writes are one step that needs the lock (#4761): a person's erasure that finds the id waits for the record and
- * deletes it, or, once the lock ran out, takes it, and nothing is written after it.
+ * deletes it, or, once the lock ran out, takes it, and nothing is written after it. One that finished before the id was
+ * there is found by the person's print, asked once it is (deletedSince).
  */
 export async function createAgreement(store: Store, draft: AgreementDraft, now = Date.now()): Promise<Changed> {
   if (!isRedisConfigured() || !store.sid) return unavailable();
   if (!agreementsAllowed(store, now / 1000)) return { ok: false, reason: "closed", message: "Agreements can be sent while your plan, or free trial, is running." };
+  const startedAt = Date.now();
   const version = makeVersion(store, draft, draft, 1, now);
   const agreement: Agreement = {
     id: newAgreementId(),
@@ -181,6 +206,12 @@ export async function createAgreement(store: Store, draft: AgreementDraft, now =
     if (mine > MAX_PER_PERSON) {
       await undo();
       return { ok: false, reason: "person", message: `This person already has ${MAX_PER_PERSON} agreements kept in your store. Delete some you no longer need.` };
+    }
+    const deleted = await deletedSince(store, draft.email, startedAt);
+    if (deleted) {
+      await undo();
+      if (deleted === "unknown") return unavailable();
+      return { ok: false, reason: "erased", message: "This person was deleted from your store a few minutes ago. If they still want an agreement, create it again in 20 minutes." };
     }
     const room = await takeData(store, [{ until: now + KEEP_MS, bytes: recordRoomBytes(agreement) + versionRoomBytes(version) }], now);
     if (!room.ok) {

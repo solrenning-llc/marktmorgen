@@ -388,7 +388,8 @@ export async function erasePerson(
   scope.checkoutAsks = size.checkoutAsks;
   // First, and on its own: whatever happens next, they are never written to again. Its second is Redis's (ERASED_PRINT).
   // Only an exact reply counts (rule 24, #4269): one integer, HSET's 0 or 1. Anything else is unknown, so no eraser
-  // runs and the erasure is not reported as done; the person stays as they were, for a retry.
+  // runs and the erasure is not reported as done: nothing of theirs is deleted yet, their print may already be there, and
+  // asking again finishes it.
   const printed = repliesFor(await redisPipeline([suppressCommand(scope.listId as string, email)]), 1);
   const said = printed ? countOf(printed[0]) : null;
   if (said === null || said > 1) return { ok: false, reason: "unavailable" };

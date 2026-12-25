@@ -1138,8 +1138,15 @@ async function contactsStep(job: ImportJob, store: Store, rows: string[][]): Pro
     throw error;
   }
   // Left alone where they are written: people who left the list, and anybody deleted since the reading above. Who was
-  // deleted is read again for them, so a deleted address is written nowhere, as for purchases and members.
-  const goneNow = await deletedAmong(listId, fresh.filter((_, i) => outcomes[i] === "left").map((v) => v.email));
+  // deleted is read again for every row whose address goes into the report, a repeat of a row an earlier step brought in
+  // included, so a deleted address is written nowhere, as for purchases and members.
+  const named = [...fresh.filter((_, i) => outcomes[i] === "left" || outcomes[i] === "full").map((v) => v.email), ...repeats.map(({ v }) => v.email)];
+  const goneNow = await deletedAmong(listId, named).catch(async (cause: unknown) => {
+    // The rows are written: the ones added count as maybe added before the step is tried again, as above.
+    job.counts.maybeAdded = (job.counts.maybeAdded ?? 0) + outcomes.filter((outcome) => outcome === "added").length;
+    await redisPipeline([saveJob(job)]).catch(() => null);
+    throw cause;
+  });
   for (const { v, earlier } of repeats) {
     skipped.push({ line: v.line, column: "email", problem: goneNow.has(v.email) ? DELETED : `The same address as row ${earlier}`, value: goneNow.has(v.email) ? "" : v.email });
   }
@@ -1149,7 +1156,7 @@ async function contactsStep(job: ImportJob, store: Store, rows: string[][]): Pro
     else if (outcome === "already") job.counts.already += 1;
     else if (outcome === "contact") job.counts.contacts = (job.counts.contacts ?? 0) + 1;
     else if (outcome === "stopped") job.counts.stopped = (job.counts.stopped ?? 0) + 1;
-    else if (outcome === "left" && goneNow.has(row.email)) skipped.push({ line: row.line, column: "email", problem: DELETED, value: "" });
+    else if (goneNow.has(row.email)) skipped.push({ line: row.line, column: "email", problem: DELETED, value: "" });
     else if (outcome === "left") skipped.push({ line: row.line, column: "email", problem: "Unsubscribed from your list before, so left alone", value: row.email });
     else problems.push({ line: row.line, column: "email", problem: "Your list is full", value: row.email });
   });
@@ -1423,11 +1430,14 @@ async function purchasesStep(job: ImportJob, store: Store, rows: string[][]): Pr
   const given = await grantUnlessErased(statsId, job.id, fresh.map((v) => ({ email: v.email, productId: v.productId, items: v.bundle })), erasedCheck(listId), store).catch(writeUnknown);
   // A repeated row is said once that step has answered: of an address it found deleted, as deleted, by its row only.
   const goneNow = new Set(fresh.filter((_, i) => given[i] === "erased").map((v) => v.email));
+  // One whose first row was in an earlier step is asked about again; not known, its address is left out of the report.
+  const goneSince = await deletedAmong(listId, repeats.map(({ v }) => v.email)).catch(() => null);
+  goneSince?.forEach((email) => goneNow.add(email));
   for (const { v, earlier } of repeats) {
-    skipped.push(goneNow.has(v.email) ? { line: v.line, column: "email", problem: DELETED, value: "" } : { line: v.line, column: "email", problem: `The same buyer and product as row ${earlier}`, value: v.email });
+    skipped.push(goneNow.has(v.email) ? { line: v.line, column: "email", problem: DELETED, value: "" } : { line: v.line, column: "email", problem: `The same buyer and product as row ${earlier}`, value: goneSince ? v.email : "" });
   }
   const toMail: string[] = [];
-  const unseen: string[] = [];
+  const unseen = repeats.filter(({ v }) => goneNow.has(v.email)).map(({ v }) => `p:${v.email}|${v.productId}`);
   given.forEach((answer, i) => {
     if (answer === "erased") {
       skipped.push({ line: fresh[i].line, column: "email", problem: DELETED, value: "" });
@@ -1669,11 +1679,13 @@ async function membersStep(job: ImportJob, store: Store, rows: string[][], now =
   const fields = await inviteMembers(store, job.id, fresh, now, erasedCheck(listId)).catch(writeUnknown);
   // A repeated row is said once that step has answered, as for past buyers.
   const goneNow = new Set(fresh.filter((_, i) => fields[i] === false).map((v) => v.email));
+  const goneSince = await deletedAmong(listId, repeats.map(({ v }) => v.email)).catch(() => null);
+  goneSince?.forEach((email) => goneNow.add(email));
   for (const { v, earlier } of repeats) {
-    skipped.push(goneNow.has(v.email) ? { line: v.line, column: "email", problem: DELETED, value: "" } : { line: v.line, column: "email", problem: `The same member and membership as row ${earlier}`, value: v.email });
+    skipped.push(goneNow.has(v.email) ? { line: v.line, column: "email", problem: DELETED, value: "" } : { line: v.line, column: "email", problem: `The same member and membership as row ${earlier}`, value: goneSince ? v.email : "" });
   }
   const toMail: string[] = [];
-  const unseen: string[] = [];
+  const unseen = repeats.filter(({ v }) => goneNow.has(v.email)).map(({ v }) => `m:${v.email}|${v.productId}`);
   fields.forEach((field, i) => {
     if (field === false) {
       skipped.push({ line: fresh[i].line, column: "email", problem: DELETED, value: "" });

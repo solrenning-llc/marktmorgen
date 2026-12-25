@@ -3,9 +3,11 @@
  * without the agreement's lock. A person's erasure that ran in between finished, and the late write brought their name,
  * email and text back where no later erasure would find them. Synthetic store and person; the in-memory Redis.
  */
-import { claimHandle, ensureStatsId, ensureStoreId, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
+import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { readDraft } from "@/lib/agreement-rules";
 import { createAgreement, forgetAgreementsPerson } from "@/lib/agreement-store";
+import { erasePerson } from "@/lib/person-erasure";
+import { ERASED_WITHIN, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
@@ -115,6 +117,36 @@ async function main(): Promise<void> {
   part("the write's answer is lost");
   const lost = await during(async () => undefined, []);
   is("not said to be saved, and the person's erasure still finds it", [lost.saved, agreements().length, await forgetAgreementsPerson(lost.store.sid!, PERSON), agreements()], [false, 4, 2, []]);
+
+  part("the erasure finished before the new agreement's id was in the person's index");
+  for (const listed of [true, false]) {
+    const w = await world();
+    await ensureListId("owner@example.com");
+    const read = (await storeForEmail("owner@example.com"))!;
+    const store = listed ? read : { ...read, listId: null };
+    is(`(setup) the copy the request holds ${listed ? "names" : "does not name"} the store's list of deleted people`, Boolean(store.listId), listed);
+    const draft = readDraft({ kind: "agreement", email: PERSON, name: "Synthetic Person", title: "Second agreement", body: "More synthetic text.", lines: [], consent: true }, "usd");
+    if (!("draft" in draft)) throw Error("invalid fixture draft");
+    let erased: unknown = null;
+    redis.pipeline = (async (commands: Parameters<typeof original>[0]) => {
+      if (erased === null && commands.some((c) => c[0] === "ZADD" && String(c[1]).startsWith("nl:agree:"))) {
+        redis.pipeline = original;
+        erased = (await erasePerson(store, PERSON, { kind: "person" })).ok;
+      }
+      return original(commands);
+    }) as typeof redis.pipeline;
+    const made = await createAgreement(store, draft.draft);
+    redis.pipeline = original;
+    is("the erasure finished, the creation is refused with the reason, and nothing of the person is there",
+      [erased, made.ok ? "made" : made.reason, agreements(), redis.keys().filter((key) => key.startsWith("nl:agree:") && !key.startsWith("nl:agree:lock:")), w.id.length], [true, "erased", [], [], 32]);
+    const listId = (await storeForEmail("owner@example.com"))!.listId!;
+    redis.pipeline = (async (commands: Parameters<typeof original>[0]) => (commands[0][1] === ERASED_WITHIN ? [null] : original(commands))) as typeof redis.pipeline;
+    const unknown = await createAgreement(store, draft.draft);
+    redis.pipeline = original;
+    is("whether they were deleted does not read: not saved, and nothing is left", [unknown.ok ? "made" : unknown.reason, agreements()], ["unavailable", []]);
+    redis.run(["HSET", suppressedKey(listId), suppressionPrint(listId, PERSON), Math.floor(Date.now() / 1000) - 16 * 60]);
+    is("(control) deleted longer ago, an agreement can be made with them again", (await createAgreement(store, draft.draft)).ok, true);
+  }
 
   part("(control) nothing in the way");
   const plain = await during(async () => undefined);

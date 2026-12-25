@@ -8,6 +8,7 @@ import { MAX_REQUESTS, conversationsOf, pairOf, send } from "@/lib/community-dm"
 import { suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { membersFence } from "@/lib/erasure-fence";
 import { dataUsed } from "@/lib/store-data";
+import { claimHandle, ownerKey, storeForEmail } from "@/lib/store";
 import { utcDay } from "@/lib/today-rules";
 
 globalThis.fetch = (async (input: string | URL | Request) => {
@@ -202,6 +203,13 @@ async function main(): Promise<void> {
   is("no list to ask: it throws before anything is written (the route answers 503)", refused, true);
   const ran = (await membersFence(store, [gus], Date.now() - 120_000))?.ranSeconds ?? 0;
   is("the fence says how long the request has run", ran >= 120 && ran < 180, true);
+  // From before product records, which has no try of the day: it is given its list, never refused for good.
+  const early = "early@example.com";
+  await claimHandle(early, "earlystore", "Early Store", "");
+  const old = { ...(await storeForEmail(early))!, listId: null, statsId: null } as typeof store;
+  redis.run(["SET", await ownerKey(early), JSON.stringify({ ...JSON.parse(String(redis.run(["GET", await ownerKey(early)]))), listId: null, statsId: null })]);
+  const given = (await membersFence(old, [gus], Date.now()))?.listId;
+  is("a store from before those records is given its list", [Boolean(given), (await storeForEmail(early))?.listId], [true, given]);
   is("a message naming nobody needs no list", await membersFence(stale, [""], Date.now()), null);
   done();
 }

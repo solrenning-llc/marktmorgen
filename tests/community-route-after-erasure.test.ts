@@ -138,6 +138,12 @@ async function main(): Promise<void> {
   const ida = await comeIn("ida@erased-route.example");
   await erasedMeanwhile(ida, "Hi, welcome in", () => say(ida, "first words of ida"));
   is("nothing of the welcome is written for them", (await conversationsOf(id, ida.key)).length, 0);
+  is("nor a mark that they had it", (await redis.pipeline([["HGET", `nl:cm:${id}:wel`, ida.key]]))[0], null);
+  const realNow = Date.now;
+  Date.now = () => realNow() + 20 * 60_000;
+  await say(await comeIn("ida@erased-route.example"), "ida is back");
+  Date.now = realNow;
+  is("back a while later, they are welcomed as anybody new", (await conversationsOf(id, ida.key)).map((c) => c.messages.map((m) => m.text)), [["Hi, welcome in"]]);
   done();
 }
 

@@ -960,6 +960,9 @@ export async function welcome(id: string, config: CommunityConfig, member: strin
     if (error instanceof DataRoomError) return { ok: false as const };
     throw error;
   });
+  // Deleted from the store meanwhile: the mark, which may come after the deletion took theirs, is not left behind, and
+  // they are welcomed when they come back as anybody new.
+  if (!sent.ok && "reason" in sent && sent.reason === "erased") await redisPipeline([["HDEL", `nl:cm:${id}:wel`, member]]);
   return sent.ok;
 }
 

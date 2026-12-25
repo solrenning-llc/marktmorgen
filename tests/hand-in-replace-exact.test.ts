@@ -319,6 +319,19 @@ for (const review of [true, false]) {
       }
       assert.deepEqual([asked > 0, files.has(kept), await listed()], [true, true, there], `${what}: the file stays`);
     }
+    // Nor is a file no work keeps deleted when the list's answer does not read.
+    const loose = await uploaded(w);
+    await noteReplacedFile(loose);
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const replies = await realPipeline(commands);
+      return commands.map((c, i) => (c[0] === "ZREM" ? { odd: true } : replies[i]));
+    }) as typeof redis.pipeline;
+    try {
+      assert.deepEqual([await sweepTaskUploads(removeFiles, Date.now() + 2 * 86_400_000), files.has(loose)], [[], true]);
+    } finally {
+      redis.pipeline = realPipeline;
+    }
+    await noteReplacedFile(kept);
     // Read, the work keeps it: the file stays, and its name is not asked about again.
     assert.deepEqual([await sweepTaskUploads(removeFiles, Date.now() + 2 * 86_400_000), files.has(kept), await listed()], [[], true, false]);
   });

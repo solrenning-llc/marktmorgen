@@ -53,6 +53,16 @@ def main():
 
     try:
         assert redis.command("PING") == "PONG"
+        # lib/calls.ts TIDY_HOLDS: a hold that ran out goes only while it is still the text that was read.
+        found = re.search(r"const TIDY_HOLDS = `([^`]+)`;", (root / "lib/calls.ts").read_text(encoding="utf-8"))
+        if not found or "${" in found.group(1):
+            raise RuntimeError("Expected one static script TIDY_HOLDS")
+        redis.command("HSET", keys[7], "one", "held", "two", "paid", "three", "held")
+        assert redis.command("EVAL", found.group(1), 1, keys[7], "one", "held", "two", "held", "gone", "held") == 1
+        assert redis.command("HMGET", keys[7], "one", "two", "three") == [None, "paid", "held"]
+        assert redis.command("EVAL", found.group(1), 1, keys[7], "two", "held") == 0
+        assert redis.command("DEL", keys[7]) == 1
+        print("PASS: a hold that ran out is tidied only while it is still what was read")
         start = now + 2 * HOUR
         results = race(lambda client, i: claim(client, [keys[0]], start, start + HOUR, "k%024x" % i, hold=now + HOUR))
         assert results.count(1) == 1 and results.count(-1) == 63, results

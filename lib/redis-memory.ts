@@ -2124,6 +2124,17 @@ export class MemoryRedis {
           this.run(["HSET", diary, field, value]);
           return 1;
         }
+        // lib/calls.ts TIDY_HOLDS: the holds that ran out, each off the diary only while it is still the text that was read.
+        if (key.startsWith("-- marktmorgen:call-holds-tidy:v1\n") && args[0] === "1" && args.length >= 4 && args.length % 2 === 0) {
+          const [, diary, ...pairs] = args;
+          const fields = pairs.filter((_, i) => i % 2 === 0);
+          this.scriptCalls += 1;
+          const held = this.run(["HMGET", diary, ...fields]) as (string | null)[];
+          const gone = fields.filter((_, i) => held[i] === pairs[2 * i + 1]);
+          if (!gone.length) return 0;
+          this.scriptCalls += 1;
+          return this.run(["HDEL", diary, ...gone]);
+        }
         // The same fenced write, also fenced on the store (lib/storage-reservations.ts WRITE_LIVE): -1 when it is erased,
         // its id key holds another ref, or (a store from before ids, statsId given) its owner's record is another
         // store's; -2 for a record that does not parse.

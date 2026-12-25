@@ -258,6 +258,23 @@ async function readDiary(callsId: string): Promise<string[]> {
   return flat;
 }
 
+/**
+ * Takes the holds that ran out off the diary, each only while it is still the text that was read (field, text, ...): a
+ * buyer who paid as the hold ran out has the booking under the same field by then, and a booking is never taken off
+ * for the hold it replaced. Answers how many went. lib/redis-memory.ts runs the same.
+ */
+const TIDY_HOLDS = `-- marktmorgen:call-holds-tidy:v1
+local fields, gone = {}, {}
+for i = 1, #ARGV, 2 do fields[#fields + 1] = ARGV[i] end
+local held = redis.call('HMGET', KEYS[1], unpack(fields))
+for i = 1, #fields do
+  if held[i] == ARGV[2 * i] then gone[#gone + 1] = fields[i] end
+end
+if #gone == 0 then return 0 end
+return redis.call('HDEL', KEYS[1], unpack(gone))`;
+/** The most holds one reading takes off: the next reading takes the rest. */
+const TIDY_HOLDS_MOST = 500;
+
 async function heldAndBooked(store: Store, now: number): Promise<(OwnBusy & { field: string })[]> {
   const callsId = store.callsId as string;
   // Every entry is read before anything is decided or deleted: one that cannot be read throws (entryOf), and the
@@ -274,7 +291,7 @@ async function heldAndBooked(store: Store, now: number): Promise<(OwnBusy & { fi
       continue;
     }
     if (entry.until !== 0 && entry.until < now) {
-      stale.push(field);
+      if (stale.length < 2 * TIDY_HOLDS_MOST) stale.push(field, value);
       continue;
     }
     const team = teamOf(entry);
@@ -282,7 +299,7 @@ async function heldAndBooked(store: Store, now: number): Promise<(OwnBusy & { fi
     busy.push({ start: entry.start, end: entry.e, product: entry.p, session: entry.session, field, ...(team ? { hosts: team.hosts, claim: team.claim } : {}), ...(own ? { own } : {}) });
   }
   // Holds that ran out are tidied as they are noticed, and calls long over let go.
-  if (stale.length) await redisPipeline([["HDEL", busyKey(callsId), ...stale]]).catch(() => {});
+  if (stale.length) await redisPipeline([["EVAL", TIDY_HOLDS, 1, busyKey(callsId), ...stale]]).catch(() => {});
   if (past.length) {
     const [gone] = await redisPipeline([["HDEL", busyKey(callsId), ...past]]).catch(() => [0]);
     if (Number(gone) === past.length) await releaseOrderData(store, freed);
@@ -783,8 +800,9 @@ async function bookingOwn(store: Store, product: CallListing, session: string, s
 /**
  * Lets go of the claim that a confirmation just kept for good, when its booking was moved or canceled meanwhile
  * (#6044): the move had let that time go, and the late confirmation wrote it again, so an hour that nobody had stayed
- * taken until it was past. Asked after the claim is written: a move that ends later knows the claim and lets it go
- * itself. A diary that does not read, or an entry at the same time that names no claim, changes nothing: a paid time
+ * taken until it was past. Asked after the claim is written: a move that ends later finds the claim in the diary, which
+ * it reads again just before its own write, and lets it go itself. An entry gone means canceled or refunded: holds that
+ * ran out are tidied by their text (TIDY_HOLDS), never the booking that replaced one. A diary that does not read, or an entry at the same time that names no claim, changes nothing: a paid time
  * is never freed on an unknown reply.
  */
 async function letGoIfMoved(callsId: string, session: string, hosts: string[], claim: string, start: number): Promise<void> {
@@ -1888,9 +1906,17 @@ export async function moveBooking(input: {
     // call is long past.
     let old: string[] = [];
     try {
-      old = readEntries(await readDiary(callsId))
-        .filter(({ field, entry }) => entry.session === session && field !== session)
-        .map(({ field }) => field);
+      const mine = readEntries(await readDiary(callsId)).filter(({ entry }) => entry.session === session);
+      old = mine.filter(({ field }) => field !== session).map(({ field }) => field);
+      // A confirmation that ran while this move was deciding may have kept its old time under a claim of its own
+      // (bookingOwn), which this move did not know: let go with the others.
+      const going = new Set(letGo.flatMap(({ claims }) => claims));
+      for (const { entry: was } of mine.filter(({ entry }) => entry.start !== start)) {
+        const inTeam = teamOf(was);
+        const alone = ownOf(was);
+        if (inTeam && !going.has(inTeam.claim)) letGo.push({ hosts: inTeam.hosts, claims: [inTeam.claim] });
+        if (alone && !going.has(alone) && ownAlone(callsId, { own: alone, product: was.p, start: was.start })) letGo.push({ hosts: [ownerOf(store)], claims: [alone] });
+      }
     } catch (error) {
       console.error("reading a moved booking's old entries failed; left in place", error);
     }

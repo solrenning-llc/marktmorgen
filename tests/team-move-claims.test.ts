@@ -13,7 +13,7 @@
 import { addProduct, claimHandle, ensureStatsId, setProductCall, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import type { Product, Store } from "@/lib/store";
 import { readListing, readProduct } from "@/lib/catalog";
-import { type CallListing, confirmBooking, holdAndCheckout, moveBooking, slotsForMove } from "@/lib/calls";
+import { busyTimes, type CallListing, confirmBooking, holdAndCheckout, moveBooking, slotsForMove } from "@/lib/calls";
 import type { CallSetup } from "@/lib/call-setup";
 import { syncMeetings } from "@/lib/call-meetings";
 import { MEET_STORES } from "@/lib/meet-links";
@@ -72,7 +72,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 
 /** How a step ends: run, run with its answer lost, or never run. */
 type Fate = "lost" | "never";
-type Step = "claim" | "keep" | "move" | "diary";
+type Step = "claim" | "keep" | "move" | "diary" | "tidy";
 /** The fate of the next command of each kind, and what another store does just before it. */
 const fate: { [K in Step]?: Fate } = {};
 const before: { [K in Step]?: () => Promise<void> } = {};
@@ -80,6 +80,8 @@ const before: { [K in Step]?: () => Promise<void> } = {};
 let unread = false;
 const run = redis.pipeline.bind(redis);
 const kindOf = (c: (string | number)[]): Step | null => {
+  // A hold that ran out taken off the diary, by a script or a bare HDEL.
+  if (String(c[1]).startsWith("-- marktmorgen:call-holds-tidy:") || (c[0] === "HDEL" && String(c[1]).startsWith("nl:call:busy:"))) return "tidy";
   if (c[1] === CLAIM_HOST_TIMES) return "claim";
   // The claim kept for good, and what reads it back.
   if ((c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:host-confirm:")) || (c[0] === "HGET" && String(c[1]).startsWith("nl:host:claims:"))) return "keep";
@@ -345,6 +347,21 @@ async function main(): Promise<void> {
   is("one at another time that names no claim: the old time goes", await ofOwner(), []);
   await late((id) => run([["HSET", diary, id, "{"]]));
   is("an entry that does not read: it stays", await ofOwner(), ["0"]);
+  /** The hold of a booking not confirmed yet, run out by now. */
+  const lapse = async (id: string) => {
+    const entry = JSON.parse(String((await run([["HGET", diary, id]]))[0]));
+    await run([["HSET", diary, id, JSON.stringify({ ...entry, until: Date.now() - 1 })]]);
+  };
+  session = await fresh(M, false);
+  await lapse(session);
+  before.tidy = () => confirm(session, M);
+  await busyTimes(store, Date.now());
+  is("confirmed while a visit tidies the hold that ran out: the booking stays in the diary, and the time is its own", [typeof (await run([["HGET", diary, session]]))[0], await ofOwner(), await sellable(ANA, M)], ["string", ["0"], false]);
+  session = await fresh(M, false);
+  await run([["HDEL", diary, session]]);
+  before.claim = () => confirm(session, M);
+  is("confirmed whole while a move decides, its hold gone: moved", await move(session, M, M + 2 * HOUR), [2, 1]);
+  is("and the owner is taken for the new time alone", [await ofOwner(), await sellable(ANA, M)], [["2"], true]);
   const seats = async (n: number) => {
     const set = await setProductCall(ANA, call.id, { ...call.call, seats: n });
     if (!set.ok) throw new Error(`seats not set: ${set.reason}`);

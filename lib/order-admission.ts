@@ -328,7 +328,7 @@ export async function admitOrders(given: Store, n = 1, now = Date.now(), items =
     let answer = await admit();
     // Full: the places of checkouts nobody is paying any more are taken back, and this buyer is asked for once more.
     // Only where that can be enough: orders already paid, or a data room already used, leave no place to take back.
-    const needs = { n, count: countKey(folder, window.id), orders: limit - n, room, bytes: dataRoomFor(store, now / 1000) - n * orderDataBytes(items) };
+    const needs = { n, own: n * orderDataBytes(items), count: countKey(folder, window.id), orders: limit - n, room, bytes: dataRoomFor(store, now / 1000) - n * orderDataBytes(items) };
     if ((answer === 0 || answer === 2) && (await closeAbandoned(store, folder, needs, now)) > 0) answer = await admit();
     if (answer === 1) {
       const result: Admission={ok:true,hour};
@@ -565,7 +565,7 @@ async function closeAbandonedPayPal(statsId: string, folder: string, before: num
  * most once in ABANDONED_EVERY_SECONDS a store, one MGET a page (at most ABANDONED_PAGES, opened last before that), and
  * releaseExpiredHolds for at most ABANDONED_CLOSED_MOST. Answers how many places were given back. Never throws.
  */
-async function closeAbandoned(store: Store, folder: string, needs: { n: number; count: string; orders: number; room: string; bytes: number }, now: number): Promise<number> {
+async function closeAbandoned(store: Store, folder: string, needs: { n: number; own: number; count: string; orders: number; room: string; bytes: number }, now: number): Promise<number> {
   try {
     const account = store.stripeAccountId;
     if ((!account && !store.statsId) || !store.sid) return 0;
@@ -580,7 +580,8 @@ async function closeAbandoned(store: Store, folder: string, needs: { n: number; 
     const before = Math.floor(now / 1000) - ABANDONED_SECONDS;
     // PayPal orders nobody came back for first: they are closed here, with nothing asked of PayPal (lib/paypal-places.ts).
     const given = store.statsId ? await closeAbandonedPayPal(store.statsId, folder, before, now) : 0;
-    if (given >= needs.n || !account) return given;
+    // Enough only when they free this order's room too: a bundle takes more of it than the orders let go of may have held.
+    if ((given >= needs.n && given * orderDataBytes(1) >= needs.own) || !account) return given;
     const handles = saleHandles(store);
     // Newest first, as Stripe lists them; read on only while too few of ours were found among the others on the account.
     let ours: string[] = [];

@@ -16,6 +16,7 @@ import { readListing } from "@/lib/catalog";
 import { packageCheckout } from "@/lib/call-packages";
 import type { CallSetup } from "@/lib/call-setup";
 import { addProduct, claimHandle, ensureStatsId, setCallPackage, setProductCall, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
+import { notePlace } from "@/lib/paypal-places";
 import { store as redis } from "./redis-stub";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
@@ -303,6 +304,23 @@ async function main(): Promise<void> {
     is("control: full at first", await buyer(), "paused");
     minutes(ABANDONED_SECONDS / 60 + 1);
     is("the next buyer is admitted once the old ones are closed", [await buyer(), closed()], ["admitted", ABANDONED_CLOSED_MOST]);
+  }
+
+  part("A PayPal order let go of that leaves too little room for a bundle: the abandoned checkouts are closed too");
+  {
+    await freshStore();
+    const paypal = await admitOrders(store, 1, clock);
+    if (!paypal.ok || paypal.hour === null) throw new Error("not admitted");
+    for (const command of notePlace(store.statsId!, "5O190127TN3640015", paypal.hour, Math.floor(clock / 1000))) redis.run(command);
+    await fill(9);
+    let items = 1;
+    while (orderDataBytes(items) <= orderDataBytes(1)) items += 1;
+    is("control: the bundle takes more room than one order, and less than all of them", orderDataBytes(items) <= 10 * orderDataBytes(1), true);
+    redis.run(["HSET", dataKey(store)!, "#", dataRoomFor(store, clock / 1000) - 10 * orderDataBytes(1)]);
+    const bundle = () => admitOrders(store, 1, clock, items).then((admitted) => admitted.ok);
+    is("control: full at first", await bundle(), false);
+    minutes(ABANDONED_SECONDS / 60 + 1);
+    is("its buyer is admitted", [await bundle(), closed()], [true, 9]);
   }
 
   part("Where closing them could not make a place, none is closed (read before review)");

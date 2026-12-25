@@ -34,6 +34,8 @@ type Command = (string | number)[];
 /** How PayPal answers: to an order asked for, and to a payment asked for. */
 let opening: "ok" | "refused" | "no page" = "ok";
 let paying: "COMPLETED" | "PENDING" | "not approved" = "COMPLETED";
+/** What PayPal says it took. */
+let taken = "49.00";
 let made = 0;
 let captures = 0;
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -55,7 +57,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
       id: order[1],
       status: "COMPLETED",
       payer: { email_address: `buyer${order[1].slice(-4)}@example.com`, payer_id: "QYR5Z8XDVJNXQ" },
-      purchase_units: [{ payee: { merchant_id: SELLER }, payments: { captures: [{ id: `3C679366HH9${order[1].slice(-6)}`, status: paying, amount: { currency_code: "USD", value: "49.00" } }] } }],
+      purchase_units: [{ payee: { merchant_id: SELLER }, payments: { captures: [{ id: `3C679366HH9${order[1].slice(-6)}`, status: paying, amount: { currency_code: "USD", value: taken } }] } }],
     }, 201);
   }
   return json({ name: "RESOURCE_NOT_FOUND" }, 404);
@@ -67,6 +69,7 @@ async function freshStore(): Promise<void> {
   redis.clear();
   opening = "ok";
   paying = "COMPLETED";
+  taken = "49.00";
   await claimHandle(OWNER, "fullstore", "Harbor Kitchen", "");
   await ensureStatsId(OWNER);
   await setSubscription(OWNER, { customerId: "cus_FullStore1", subscriptionId: "sub_FullStore1", active: true, tier: "creator", period: paidPeriod(clock) });
@@ -182,6 +185,25 @@ async function main(): Promise<void> {
     minutes(HALF_HOUR + 1);
     is("the next buyer is admitted", await buyer(), "admitted");
     is("the first two are kept; the refused one was let go of", [waiting, uncounted, refused].map((o) => has(`nl:ppsell:o:${o}`)), [true, true, false]);
+  }
+
+  part("Money PayPal took for another amount: never let go of, nor its buyer told that nothing was charged");
+  for (const when of ["said at once", "said to the sweep"] as const) {
+    await freshStore();
+    const order = await open();
+    if (when === "said at once") taken = "48.00";
+    else paying = "PENDING";
+    is(`${when}: the buyer comes back`, (await comesBack(order)) === "paypal-declined", false);
+    if (when === "said to the sweep") {
+      paying = "COMPLETED";
+      taken = "48.00";
+      minutes(120);
+    }
+    await sweepPayPal(store, clock + 10_000).catch(none);
+    is("its place goes back, once", [held(), listed()], [0, 0]);
+    await fill(LIMIT);
+    minutes(HALF_HOUR + 1);
+    is("a full store lets go of the others, and its buyer is not told that nothing was charged", [await buyer(), has(`nl:ppsell:o:${order}`), (await comesBack(order)) === "paypal-declined"], ["admitted", true, false]);
   }
 
   part("However many of those are the oldest, the unpaid ones behind them are found");

@@ -1288,6 +1288,7 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
   }
   if (!matches(opened, capture, payee)) {
     console.error("a PayPal capture did not match its order", order);
+    if (!CAPTURE_REFUSED.has(String(capture.status))) await settlePayPalOrder(store, order);
     return { ok: false, reason: "mismatch" };
   }
   if (!email || typeof capture.id !== "string") {
@@ -1540,6 +1541,8 @@ const CAPTURE_KEEPS: ReadonlySet<string> = new Set(["COMPLETED", "PENDING", "PAR
 /** Of those, the statuses of a payment taken: written down and handed over when the order is still waiting on it. */
 const CAPTURE_PAID: ReadonlySet<string> = new Set(["COMPLETED", "PARTIALLY_REFUNDED"]);
 const CAPTURE_TAKEN_BACK: ReadonlySet<string> = new Set(["REFUNDED", "REVERSED", "FAILED", "DECLINED"]);
+/** Of those, the ones in which PayPal never took the money. */
+const CAPTURE_REFUSED: ReadonlySet<string> = new Set(["FAILED", "DECLINED"]);
 /**
  * The capture statuses the refund watch reads (#4536, merged with C4-13): the ones that keep the purchase
  * (CAPTURE_KEEPS) and the ones that take it back (CAPTURE_TAKEN_BACK). Any other is unknown to it: looked at again
@@ -1710,7 +1713,9 @@ export async function watchPayPal(
       await later();
       continue;
     }
-    // Declined, failed, or not what was asked: nothing is handed over.
+    // Declined, failed, or not what was asked: nothing is handed over. PayPal took money for one not refused, so its
+    // place goes back now: let go of later (lib/paypal-places.ts), its buyer would be told that nothing was charged.
+    if (!CAPTURE_REFUSED.has(capture.status)) await settlePayPalOrder(store, order);
     await redisPipeline([["ZREM", pendingKey(statsId), order]]);
   }
 

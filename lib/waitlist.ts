@@ -26,7 +26,8 @@ import { withinLimit } from "@/lib/request-guard";
 import { fromLine, mailDay, releaseDay, render, reserveDay } from "@/lib/mail";
 import { upsertContact } from "@/lib/contacts";
 import { SITE_URL } from "@/lib/site-url";
-import { handleLeadsToStore, storeHandleKey, type Listing, type Store } from "@/lib/store";
+import { storeHandleKey, type Listing, type Store } from "@/lib/store";
+import { workIsGone } from "@/lib/store-exact";
 import { takePublicRequest } from "@/lib/traffic";
 import { listingSizes, productIds } from "@/lib/catalog";
 import { MAX_PRODUCTS } from "@/lib/catalog-rules";
@@ -661,7 +662,7 @@ export async function launch(store: Store, product: Listing, input: { note: unkn
  * that one of them no longer exists, and "unknown" when a read did not come
  * back in its shape (rule 24). `load` and `readProduct` answer null for both,
  * so a null is checked again exactly: the handle's own key (Redis's nil, or a
- * name let go, is a free handle) and the product among the store's own ids,
+ * name let go by a store that is gone, workIsGone) and the product among the store's own ids,
  * then its listing record's size (STRLEN 0: no record).
  */
 async function launchTarget(
@@ -680,8 +681,7 @@ async function launchTarget(
   if (!store) {
     const reply = repliesFor(await redisPipeline([["GET", storeHandleKey(handle)]]), 1);
     if (!reply) return "unknown";
-    const raw = reply[0];
-    return raw === null || (typeof raw === "string" && !handleLeadsToStore(raw)) ? "gone" : "unknown";
+    return (await workIsGone(reply[0])) ? "gone" : "unknown";
   }
   // The handle now leads to another store: this launch's store is not there.
   if (store.statsId !== sid) return "gone";

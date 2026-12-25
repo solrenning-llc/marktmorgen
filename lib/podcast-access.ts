@@ -108,7 +108,12 @@ async function handedAgain(store: Store, token: string, grant: FeedGrant): Promi
 async function withGrant(store: Store, token: string, grant: FeedGrant): Promise<string | null> {
   const held = await grantOf(token);
   if (held === undefined) return null;
-  if (held !== null) return sameGrant(held, grant) ? token : null;
+  if (held !== null) {
+    if (!sameGrant(held, grant)) return null;
+    // Asked for after a change of address, by a listener whose app did not read the feed meanwhile.
+    await keepFeedAddress(store, token, JSON.parse(held) as FeedGrant);
+    return token;
+  }
   const [made] = await orderWrite(store, [["SET", tokenKey(token), JSON.stringify(grant), "NX"]]);
   if (made === "OK") return token;
   if (made !== null) return null;
@@ -118,7 +123,7 @@ async function withGrant(store: Store, token: string, grant: FeedGrant): Promise
 }
 
 /**
- * Puts a feed's grant under the store's present address when the app next asks for it. The feed's own link names no
+ * Puts a feed's grant under the store's present address when the app next asks for it, or its listener asks for the link again. The feed's own link names no
  * address and is kept in the listener's app for good, but an address that the store let go of leads to it only while
  * the name is held back (storeForWork). Written only over a grant still there, so a person's deletion is never undone.
  * Never throws: the feed answers as before, and the next reading tries again.

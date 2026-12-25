@@ -12,6 +12,9 @@ import { GET as feed } from "@/app/api/store/podcast/feed/[token]/route";
 import { GET as play } from "@/app/api/store/podcast/play/[token]/[episode]/route";
 import { storeForReminders } from "@/lib/call-reminders";
 import { exitAnswerForValue } from "@/lib/exit-redirect-rules";
+import { readListing } from "@/lib/catalog";
+import { runEventQueue } from "@/lib/community-event-mail";
+import { EVENT_QUEUE } from "@/lib/community-events";
 import { grantImported } from "@/lib/imported-purchases";
 import { editPodcast, newPodcastId, savePodcast } from "@/lib/podcast";
 import { type Podcast } from "@/lib/podcast-rules";
@@ -21,7 +24,9 @@ import {
   addProduct, claimHandle, ensureStatsId, ensureStoreId, handleForPage, handleLeadsToStore, handleLookup, releaseHandle, releasedStoreId, renameHandle, setPastBuyers, setPodcastEpisodes, setProductPodcast,
   setStripeAccount, setSubscription, storeFolder, storeForEmail, storeForHandle, storeForHandleExact,
 } from "@/lib/store";
+import { storeOrGone } from "@/lib/store-gone";
 import { storeForHandleExactly, storeForScheduledWork, storeForWork, storeForWorkExactly } from "@/lib/store-exact";
+import { runLaunches } from "@/lib/waitlist";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -89,6 +94,33 @@ async function main(): Promise<void> {
   is("the id behind it: thrown for a reminder", await thrown(storeForReminders("firstname")), "unknown");
   bend(KEY, [7]);
   is("a job that asks for a store or nothing gets nothing", await storeForWork("firstname"), null);
+  const idKey = `nl:store:id:${(await store()).sid}`;
+  const once = (reply: unknown[], load = storeForWork) => {
+    bend(idKey, reply);
+    return thrown(storeOrGone(load, "firstname"));
+  };
+  is("and one that drops its work when the store is gone waits (review requests, call meetings)", await once([7]), "unknown");
+  is("with the id still not read the second time", await once([7], async () => null), "unknown");
+  is("once it reads, the store is found", who(await storeOrGone(storeForWork, "firstname")), "secondname");
+  const launch = async () => {
+    redis.run(["SADD", "nl:wl:jobs", `${(await store()).statsId}|${"d".repeat(24)}`]);
+    redis.run(["SET", `nl:wl:${(await store()).statsId}:${"d".repeat(24)}:job`, JSON.stringify({ handle: "firstname", at: Date.now(), sent: 0, failed: 0, total: 1, batch: 0 })]);
+    await runLaunches(storeForWork, readListing, Date.now() + 5_000);
+    return Number(redis.run(["SCARD", "nl:wl:jobs"]));
+  };
+  bend(idKey, [7]);
+  is("a launch in line stays in line", await launch(), 1);
+  const entry = `${"c".repeat(32)}|firstname|${"e".repeat(12)}|p|${Date.now() + 600_000}`;
+  const due = async () => {
+    redis.run(["ZADD", EVENT_QUEUE, "1", entry]);
+    bend(idKey, [7]);
+    await runEventQueue(storeForWork, Date.now() + 5_000, { mail: false });
+    return Number(redis.run(["ZCARD", EVENT_QUEUE]));
+  };
+  is("an event's notice in line stays in line", await due(), 1);
+  redis.run(["DEL", idKey]);
+  is("a store that is gone is gone", await storeOrGone(storeForWork, "firstname"), null);
+  is("and its launch leaves the line", await launch(), 0);
 
   part("A buyer's private podcast");
   await setUp();
@@ -118,6 +150,12 @@ async function main(): Promise<void> {
   is("and is kept under the address of now", grant().h, "secondname");
   redis.run(["DEL", KEY]);
   is("so it opens when the old name is free again", await ask(), [200, true]);
+
+  part("A feed no app read before the old name was free again");
+  redis.run(["SET", grantKey, JSON.stringify({ ...grant(), h: "firstname" })]);
+  is("its link does not open", await ask(), [410, false]);
+  is("asked for again: the same link", await feedToken(await store(), product, BUYER), token);
+  is("which opens", [await ask(), grant().h], [[200, true], "secondname"]);
 
   part("A feed's grant deleted while it is read is not written again");
   redis.run(["SET", grantKey, JSON.stringify({ ...grant(), h: "firstname" })]);

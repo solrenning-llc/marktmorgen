@@ -15,7 +15,7 @@ import { forgetBoughtCommands } from "@/lib/buyer-library";
 import { bondPlace, forgetBondCommand } from "@/lib/affiliate-bond";
 import { PAYPAL_OPEN_ORDER_SECONDS, type Paid, type PayPalReceipt, REFUND_TELL_TRIES_AT_MOST, deliverPayPal, handOverKey, paypalOrdersLeft, paypalPastWatched, readPaidExact, refundSeen, retryCancelNotices, watchPayPal } from "@/lib/paypal-sales";
 import { tellCanceled } from "@/lib/paypal-cancel";
-import { storeForHandleExactly } from "@/lib/store-exact";
+import { storeForWorkExactly } from "@/lib/store-exact";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
 import { fromStore, storeBase } from "@/lib/purchase-email";
@@ -685,7 +685,7 @@ export async function retryPayPalCancelNotices(deadline: number): Promise<number
   return retryCancelNotices(deadline, async (canceled, who) => {
     // Read exactly (rule 24): a reply out of shape is not "no store". It throws, and retryCancelNotices reads the
     // throw as "refused", so both notices wait for the next run instead of being dropped for good.
-    const store = await storeForHandleExactly(canceled.handle);
+    const store = await storeForWorkExactly(canceled.handle);
     if (store === "unknown") throw new UnknownReplyError("the store of a canceled PayPal order");
     if (store === "none" || store.statsId !== canceled.store) return { buyer: "none", creator: "none" };
     return tellCanceled(store, canceled, who);

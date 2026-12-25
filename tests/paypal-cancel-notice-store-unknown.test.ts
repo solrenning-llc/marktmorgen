@@ -1,6 +1,6 @@
 /**
  * A canceled PayPal order's waiting notices survive a store read that does not come back (Claude 6's MEDIUM on
- * #3924, rule 24): retryPayPalCancelNotices reads the store by its handle exactly (storeForHandleExactly). A reply
+ * #3924, rule 24): retryPayPalCancelNotices reads the store by its handle exactly (storeForWorkExactly). A reply
  * out of shape is not "no store": both notices stay on the queue for the next run instead of being dropped for good,
  * and are sent once the store reads. A store that is really gone still leaves nobody to send from.
  *
@@ -8,7 +8,7 @@
  * short once.
  */
 import { TEST_CONSENT } from "./digital-consent-fixture";
-import { addProduct, claimHandle, disconnectPayPalSeller, ensureStatsId, setPayPalSeller, setProductLink, setSubscription, storeForEmail } from "@/lib/store";
+import { addProduct, claimHandle, disconnectPayPalSeller, ensureStatsId, releaseHandle, renameHandle, setPayPalSeller, setProductLink, setSubscription, storeForEmail } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
 import { captureOrder, openOrder } from "@/lib/paypal-sales";
 import { retryPayPalCancelNotices } from "@/lib/paypal-delivery";
@@ -126,7 +126,8 @@ async function main(): Promise<void> {
   is("the creator's notice is still waiting after an unknown store read", await queued(`c:${order}`), true);
   is("and nobody was emailed meanwhile", emails.length, 0);
 
-  part("The next run, the store reads: each told once");
+  part("The next run, the store reads: each told once, also when it moved and let that address go meanwhile");
+  is("moved, and the old address let go", [(await renameHandle("owner@example.com", "harbortable")).ok, (await releaseHandle("owner@example.com", "harbor")).ok], [true, true]);
   await makeDue([order, `c:${order}`]);
   await retryPayPalCancelNotices(Date.now() + 20_000);
   is("buyer told once the store reads", to("buyer@example.com").length, 1);

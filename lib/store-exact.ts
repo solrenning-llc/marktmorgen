@@ -64,6 +64,19 @@ export async function storeForWork(handle: string): Promise<Store | null> {
   return typeof found === "string" ? null : found;
 }
 
+/**
+ * Whether a job's work under an address has no store any more, from what the address's key holds: asked by a job only
+ * after storeForWork answered null, which it also does for a store it could not read. True for an address that is not
+ * there, one let go that names no store, and one whose store's id is confirmed absent. False means not known: the
+ * work waits for a later run. Two reads more, only for an address that names the store that let it go.
+ */
+export async function workIsGone(raw: unknown): Promise<boolean> {
+  if (raw === null) return true;
+  if (typeof raw !== "string" || !raw || handleLeadsToStore(raw)) return false;
+  const sid = releasedStoreId(raw);
+  return sid === null || (await storeForIdExactly(sid)) === "none";
+}
+
 /** The store with this id, read exactly. */
 export async function storeForIdExactly(sid: string): Promise<ExactStore> {
   if (!STORE_ID_PATTERN.test(sid) || !isRedisConfigured()) return "none";
@@ -91,7 +104,7 @@ export async function storeForRefExactly(ref: string): Promise<ExactStore> {
  * The store behind a public address for a scheduled job's work (app/api/cron/mail): null only when it is confirmed
  * gone; a reply out of shape throws, so a scheduled email, a sequence step or a product update whose store could not
  * be read just now stays in line for a later run, and is never ended as "the store is not here anymore" (rule 24).
- * The same two reads as storeForHandle, and two more for an address its store let go of (storeForWorkExactly).
+ * The same two reads as storeForHandle, and one more for an address its store let go of (storeForWorkExactly).
  */
 export async function storeForScheduledWork(handle: string): Promise<Store | null> {
   const found = await storeForWorkExactly(handle);

@@ -62,7 +62,8 @@ import { type BatchMessage, isSenderConfigured, sendListBatch } from "@/lib/emai
 import { BATCH_SIZE, CHECKED_BATCH_SIZE, SENDER_RETRY_NOTE, SENDER_WAIT_NOTE, bodyHtml, render } from "@/lib/mail";
 import { storeSender } from "@/lib/calls";
 import { SITE_URL } from "@/lib/site-url";
-import { type Store, handleLeadsToStore, storeHandleKey } from "@/lib/store";
+import { type Store, storeHandleKey } from "@/lib/store";
+import { workIsGone } from "@/lib/store-exact";
 import { type CommunityConfig, type Member, readConfigExact, readMembersExact } from "@/lib/community";
 import { holdsTicket } from "@/lib/community-access";
 import { type SortedBatch, UNKEPT_LINK_NOTE, skippedNote, sortBatch } from "@/lib/community-mail";
@@ -533,12 +534,12 @@ async function recipientBatch(id: string, start: number, count: number): Promise
 
 /**
  * Whether a handle is known to lead to no store (rule 24): its key read whole, and empty or let go (a store deleted
- * or closed holds its addresses back, lib/store.ts). A reply missing, cut short or of another shape is not known.
+ * or closed holds its addresses back, lib/store.ts), unless the store that let it go goes on (workIsGone). A reply missing, cut short or of another shape is not known.
  */
 async function handleGone(handle: string): Promise<boolean> {
   const reply = repliesFor(await redisPipeline([["GET", storeHandleKey(handle)]]), 1);
   if (!reply) return false;
-  return reply[0] === null || (typeof reply[0] === "string" && !handleLeadsToStore(reply[0]));
+  return workIsGone(reply[0]);
 }
 
 type JobTarget = { store: Store; config: CommunityConfig; event: CommunityEvent } | "gone" | "unknown";

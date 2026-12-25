@@ -93,6 +93,21 @@ async function main(): Promise<void> {
   await notify([ben]);
   is("control: somebody still in has their phone told", phones, 1);
 
+  // The notice is not filed, so the script says nothing of who is in: asked again before a phone is told.
+  const out = () => redis.run(["HSET", MEMBERS, ana, JSON.stringify({ ...JSON.parse(String(redis.run(["HGET", MEMBERS, ana]))), removed: true })]);
+  await world();
+  at = { step: files, act: async () => out(), reply: null };
+  await notify([ana]);
+  is("nor when the write's answer is lost", phones, 0);
+  await world();
+  at = { step: files, act: async () => undefined, reply: null };
+  await notify([ben]);
+  is("control: with that answer lost, somebody still in has their phone told", phones, 1);
+  await world();
+  at = { step: (batch) => batch[0]?.[0] === "ZCARD", act: async () => out(), reply: "garbled" };
+  await notify([ana]);
+  is("nor when the list's size does not read", phones, 0);
+
   part("A notice and a like given while the deletion runs, before their record goes");
   await world();
   await notify([ana]);

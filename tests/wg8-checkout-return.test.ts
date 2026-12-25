@@ -133,6 +133,14 @@ async function orders(): Promise<void> {
     const order = (await readOrder(store, id)) as { state: string; proof?: string };
     is(`${id.slice(11)}: ${state}${proof ? `, ${proof}` : ""}`, [order.state, order.proof], [state, proof]);
   }
+  // An answer about another checkout of the same store, or one that names none, is not this order: neither "not charged"
+  // nor another buyer's order and address (#4686).
+  const asked = "cs_test_wg8000000another";
+  const paid = { ...back(meta), status: "complete", payment_status: "paid", amount_total: 4900, customer_details: { email: "somebody-else@example.com" } };
+  for (const [what, session] of [["another checkout, unpaid", { id: "cs_test_wg800000000none", ...back(meta) }], ["no id, unpaid", back(meta)], ["another checkout, paid", { id: "cs_test_wg800000000paid", ...paid }]] as const) {
+    oneSession[asked] = session;
+    is(`${what}: not this order`, await readOrder(store, asked), { state: "error" });
+  }
 }
 
 async function words(): Promise<void> {

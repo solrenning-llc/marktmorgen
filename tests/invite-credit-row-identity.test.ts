@@ -170,7 +170,7 @@ async function main(): Promise<void> {
   is("(control) its own balance", await shown({}), { cents: 5_000, currency: "usd" });
   is("another customer's: nothing shown", await shown({ id: OTHER }), null);
   is("one without an id: nothing shown", await shown({ id: undefined }), null);
-  is("a deleted customer's: nothing shown", await shown({ deleted: true }), null);
+  is("a deleted customer's: no account there, and no amount", await shown({ deleted: true }), "none");
   done();
 }
 

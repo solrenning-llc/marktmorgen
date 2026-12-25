@@ -148,3 +148,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # Run here because the CI runs this script: a new API key, only while its store is live (lib/api-keys.ts).
+    from test_api_key_create_redis import main as api_key_checks
+    api_key_checks()

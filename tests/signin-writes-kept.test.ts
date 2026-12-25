@@ -156,7 +156,18 @@ async function main(): Promise<void> {
     await changed(reads, async () => [reply], () => moveDevices(LIA, NEW));
     is(`${JSON.stringify(reply)} for which they are: they stay`, [under("nl:auth:devices:"), redis.run(["SCARD", devices])], [[devices], 1]);
   }
-  await moveDevices(LIA, NEW);
+  const adding = (batch: Batch) => batch[0][0] === "SADD";
+  const daysOnly = (batch: Batch) => adding(batch) || (batch.length === 1 && batch[0][0] === "EXPIRE");
+  const lostDays = async (batch: Batch) => { const answer = await send(batch.filter((c) => c[0] !== "EXPIRE")); return batch.map((c) => (c[0] === "EXPIRE" ? 0 : answer[0])); };
+  for (const [what, which, how, hits] of [
+    ["added, with no answer", adding, async (batch: Batch) => { await send(batch); throw new Error("synthetic: no answer"); }, 1],
+    ["not added", adding, async () => [null, null], 1],
+    ["added, their days not kept twice", daysOnly, lostDays, 2],
+  ] as const) {
+    is(what, (await changed(which, how, () => moveDevices(LIA, NEW))).hits, hits);
+    is("the old address keeps them with their days, and nothing without days is left", [under("nl:auth:devices:"), ttl(devices) > 0], [[devices], true]);
+  }
+  await changed(adding, lostDays, () => moveDevices(LIA, NEW));
   const [moved] = under("nl:auth:devices:");
   is("read whole, they move with their days", [under("nl:auth:devices:").length, moved !== devices, redis.run(["SCARD", moved]), ttl(moved) === DEVICE_TTL_SECONDS], [1, true, 1, true]);
   await moveDevices("nobody@example.com", NEW);

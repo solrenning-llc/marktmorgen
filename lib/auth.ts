@@ -747,7 +747,9 @@ export async function sendSignInLink(
   let kept = replies?.[0] === "OK" && (!verifier || (replies[1] === 7 && replies[2] === 1 && replies[3] === "OK"));
   if (kept) {
     // Only the newest code of an address opens (Claude 4 on 652 [WG12]): an older one is refused by this mark, moved
-    // only once this request's own link and code are kept, so a request that fails leaves the code before it working.
+    // only once this request's own link and code are kept, so a request that fails before that leaves the code before it
+    // working. When only the answer to this last step is lost, the mark may have moved: that code may be refused then,
+    // its link still opens, and the page says to ask again.
     const moved = repliesFor(await redisPipeline([verifier ? ["SET", newest, record, "EX", LINK_TTL_SECONDS] : ["DEL", newest]]).catch(() => null), 1);
     kept = verifier ? moved?.[0] === "OK" : countOf(moved?.[0]) !== null;
   }
@@ -1220,8 +1222,18 @@ export async function moveDevices(from: string, to: string): Promise<void> {
   // Not known which they are: they stay where they are until their days end, never deleted as if there were none.
   const list = stringList(repliesFor(await redisPipeline([["SMEMBERS", await devicesKey(from)]]), 1)?.[0]);
   if (!list) return;
-  await redisPipeline([
-    ...(list.length ? [["SADD", await devicesKey(to), ...list], ["EXPIRE", await devicesKey(to), DEVICE_TTL_SECONDS]] : []),
-    ["DEL", await devicesKey(from)],
-  ]);
+  if (list.length) {
+    // Kept under the new address with their days before the old set goes, or not at all, as noteSignIn does (#4228): a
+    // set whose days are not confirmed twice is forgotten there and stays here until its own days end.
+    const kept = await devicesKey(to);
+    const days = ["EXPIRE", kept, DEVICE_TTL_SECONDS];
+    const lasting = (replies: unknown) => countOf(repliesFor(replies, 1)?.[0]) === 1;
+    const replies = repliesFor(await redisPipeline([["SADD", kept, ...list], days]).catch(() => null), 2);
+    const added = countOf(replies?.[0]) !== null;
+    if (!added || (!lasting([replies?.[1]]) && !lasting(await redisPipeline([days]).catch(() => null)))) {
+      await redisPipeline([["DEL", kept]]);
+      return;
+    }
+  }
+  await redisPipeline([["DEL", await devicesKey(from)]]);
 }

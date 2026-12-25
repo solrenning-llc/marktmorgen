@@ -86,6 +86,23 @@ async function main(): Promise<void> {
   await sweepPayPal(store, Date.now() + 20_000);
   is("after a second sweep the sales and the shares are the same, count and content", await tally(), once);
 
+  part("The credit fails, and so does the note that it is owed");
+  const lost = "5O190127TN3647107";
+  const third: Paid = { ...paid, order: lost, capture: "3C679366HH908707", email: "gone-third@example.com" };
+  await pipeline([["SET", `nl:ppsell:paid:${lost}`, JSON.stringify(third)], ["ZADD", handOverKey(stats), "0", lost], ownErasureCommand(listId, third.email, NOW + 1)]);
+  affiliateReadBroken(stats);
+  const answering = redis.pipeline;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands.some((command) => command[0] === "ZADD" && command[3] === `credit:${lost}`)) throw new Error("synthetic");
+    return answering.call(redis, commands);
+  }) as typeof redis.pipeline;
+  await handOverPayPal(store, third).catch(() => "threw");
+  redis.pipeline = answering;
+  heal();
+  is("the order stays in the list, its sale credited to nobody yet", [(await pipeline([["ZSCORE", handOverKey(stats), lost]]))[0] !== null, await hget(`nl:aff:${stats}:sales`, `paypal:${lost}`)], [true, null]);
+  await sweepPayPal(store, Date.now() + 10_000);
+  is("the next sweep credits it, and the order leaves", [typeof (await hget(`nl:aff:${stats}:sales`, `paypal:${lost}`)), (await pipeline([["ZSCORE", handOverKey(stats), lost]]))[0]], ["string", null]);
+
   part("The credit works at once: the sale is credited, and nothing ties the buyer to the affiliate");
   const next = "5O190127TN3647106";
   const second: Paid = { ...paid, order: next, capture: "3C679366HH908706", email: "gone-second@example.com" };

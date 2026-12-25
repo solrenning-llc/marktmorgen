@@ -867,6 +867,28 @@ export async function readPaidExact(order: string): Promise<Paid | null | "unkno
   return read ? paidFrom(read[0], order) : "unknown";
 }
 
+/**
+ * The products other payments of one purchase still hold, so a refund takes away only what no payment holds: null when
+ * that cannot be told (a record damaged, gone, or from before a bundle's products were kept, or more than five others,
+ * which are not read), and then nothing is taken away. Throws while Redis does not answer.
+ */
+async function heldByOthers(statsId: string, others: unknown[]): Promise<Set<string> | null> {
+  const held = new Set<string>();
+  if (others.length > 5) return null;
+  if (!others.length) return held;
+  const ids = others.map(String);
+  const read = repliesFor(await redisPipeline(ids.flatMap((id) => [["GET", paidKey(id)], ["ZSCORE", refundedKey(statsId), id]])), ids.length * 2);
+  if (!read) throw new UnknownReplyError("a buyer's other PayPal payments");
+  for (const [at, id] of ids.entries()) {
+    const mark = read[at * 2 + 1];
+    if (typeof mark === "string" && REDIS_SCORE.test(mark)) continue;
+    const paid = paidFrom(read[at * 2], id);
+    if (mark !== null || !paid || paid === "unknown" || !paid.b) return null;
+    for (const product of [paid.product, ...paid.b]) held.add(product);
+  }
+  return held;
+}
+
 /** A paid order's record as GET answers it, read exactly as readPaidExact reads it: null for none, "unknown" for anything else. */
 function paidFrom(raw: unknown, order: string): Paid | null | "unknown" {
   if (raw === null) return null;
@@ -1915,6 +1937,21 @@ export async function watchPayPal(
           continue;
         }
       }
+      // What only this payment bought goes too: the bundle may have changed since the one that stands.
+      if (paid.b?.length) {
+        try {
+          const members = repliesFor(await redisPipeline([["SMEMBERS", ownKey(statsId, paid.email, paid.product)]]), 1)?.[0];
+          if (!Array.isArray(members)) throw new UnknownReplyError("a buyer's PayPal payments of one product");
+          const held = await heldByOthers(statsId, members.filter((id) => id !== order));
+          const listedItems = (v as { items?: unknown }).items;
+          const granted = new Set([paid.product, ...(Array.isArray(listedItems) ? listedItems : [])]);
+          for (const id of paid.b) if (held && !held.has(id) && !granted.has(id)) await dropStart(paid.email, id);
+        } catch (error) {
+          console.error("taking away a course only a refunded PayPal payment held failed; looked at again in an hour", error);
+          await watchAt(now + 3600, order).catch(() => undefined);
+          continue;
+        }
+      }
       const left = repliesFor(await redisPipeline([["SREM", ownKey(statsId, paid.email, paid.product), order]]), 1);
       if (!left || (left[0] !== 0 && left[0] !== 1)) {
         await watchAt(now + 3600, order);
@@ -1972,8 +2009,9 @@ export async function watchPayPal(
       // record from before the products were kept has the ones on the purchase, as before.
       const keptItems = kept.b ?? items;
       try {
-        // Only when it is the one other payment: a third may have bought what this one does not hold.
-        for (const id of others.length === 1 ? items : []) if (id !== kept.product && !keptItems.includes(id)) await dropStart(paid.email, id);
+        // Only what no other payment holds: a third may have bought what the kept one does not.
+        const held = await heldByOthers(statsId, others);
+        for (const id of items) if (held && !held.has(id) && id !== kept.product && !keptItems.includes(id)) await dropStart(paid.email, id);
       } catch (error) {
         console.error("taking away a course only a refunded PayPal payment held failed; looked at again in an hour", error);
         await watchAt(now + 3600, order).catch(() => undefined);

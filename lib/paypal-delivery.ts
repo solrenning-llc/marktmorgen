@@ -375,12 +375,14 @@ async function handedOver(statsId: string, order: string): Promise<void> {
  * A PayPal sale whose affiliate or partner credit failed after it was handed over (an unknown read of the affiliate,
  * rule 24, or Redis trouble): kept in the same list as `credit:<order>`, so the sweep credits it again from the paid
  * record (creditAgain), never by handing the order over or emailing the buyer twice. Its own read is the one the list
- * already costs a sweep. Best effort, as the hand-over's own retry mark is.
+ * already costs a sweep. True once Redis said it is kept there.
  */
 const CREDIT_PREFIX = "credit:";
-async function oweCredit(store: Store, order: string, error: unknown): Promise<void> {
+async function oweCredit(store: Store, order: string, error: unknown): Promise<boolean> {
   console.error("crediting a PayPal sale failed; credited again at the next sweep", order, error);
-  if (store.statsId && isRedisConfigured()) await redisPipeline([["ZADD", handOverKey(store.statsId), dueNow(), `${CREDIT_PREFIX}${order}`]]).catch(() => undefined);
+  if (!store.statsId || !isRedisConfigured()) return false;
+  const kept = repliesFor(await redisPipeline([["ZADD", handOverKey(store.statsId), dueNow(), `${CREDIT_PREFIX}${order}`]]).catch(() => null), 1);
+  return kept?.[0] === 0 || kept?.[0] === 1;
 }
 
 /** Credits again a sale kept by oweCredit; true once it is credited or there is nothing left to credit. Throws while unknown. */
@@ -462,7 +464,10 @@ async function handOver(store: Store, paid: Paid): Promise<"handed" | "gone" | "
   if (store.statsId && listId && (await erasedSincePaid(listId, paid, true))) {
     console.error("a PayPal purchase's person was deleted from the store at their request after paying; nothing of them is handed over or written again", store.handle, paid.order);
     await takeBack(store, paid, product, bundled);
-    await creditPayPalSale(store, paid, product.title, false).catch((error) => oweCredit(store, paid.order, error));
+    // Neither credited nor kept owed: the order stays in the list, and the next try does all of this again.
+    await creditPayPalSale(store, paid, product.title, false).catch(async (error) => {
+      if (!(await oweCredit(store, paid.order, error))) throw error;
+    });
     await countOrder(store, `paypal:${paid.order}`, paid.cents);
     await handedOver(store.statsId, paid.order);
     return "handed";

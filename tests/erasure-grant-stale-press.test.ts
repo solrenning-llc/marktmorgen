@@ -101,8 +101,8 @@ test("a press that finds the link changed, not gone, says what the link holds no
   assert.equal(redis.run(["GET", key]), half);
 });
 
-for (const [label, reply] of [["no reply", []], ["not a list", null], ["OK", ["OK"]], ["two", [2]], ["two replies", [1, 1]]] as const) {
-  test(`the stores left are said to be kept only on Redis's own yes (#4803): ${label}`, async () => {
+for (const [label, reply] of [["lost on the way", "lost"], ["no reply", []], ["not a list", null], ["OK", ["OK"]], ["two", [2]], ["two replies", [1, 1]]] as const) {
+  test(`a link not known to be kept is "more", never "nothing was deleted" (#4803): ${label}`, async () => {
     redis.clear();
     const x = await storeNamed("staleunknown");
     const token = "d".repeat(64);
@@ -110,20 +110,57 @@ for (const [label, reply] of [["no reply", []], ["not a list", null], ["OK", ["O
     const grant = JSON.stringify({ e: PERSON, s: [x.sid] });
     redis.run(["SET", key, grant, "EX", 3600]);
     const original = redis.pipeline.bind(redis);
-    redis.pipeline = (async (commands: (string | number)[][]) => (commands.some(writes(key)) ? reply : original(commands))) as typeof redis.pipeline;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (!commands.some(writes(key))) return original(commands);
+      if (reply === "lost") throw new Error("the answer was lost");
+      return reply;
+    }) as typeof redis.pipeline;
+    const asked = redis.pipeline;
+    const loud = console.error;
+    console.error = () => {};
     try {
-      await assert.rejects(() => confirmErasure(token, late()));
+      assert.deepEqual(await confirmErasure(token, late()), { state: "more", deleted: [], later: [x.sid] });
+      // One store done, the other not reached, and the link's own write not confirmed.
+      const there = await storeNamed("stalekeptone");
+      const two = "e".repeat(64);
+      const missing = "f".repeat(32);
+      await original([["SET", keyOf(two), JSON.stringify({ e: PERSON, s: [there.sid, missing] }), "EX", 3600]]);
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        if (!commands.some(writes(keyOf(two)))) return original(commands);
+        if (reply === "lost") throw new Error("the answer was lost");
+        return reply;
+      }) as typeof redis.pipeline;
+      assert.deepEqual(await confirmErasure(two), { state: "more", deleted: [there.name], later: [missing] });
+      redis.pipeline = asked;
       assert.equal((await original([["GET", key]]))[0], grant, "the link still works");
       // Every store done, only the link itself not known to be let go: done is still what happened.
-      const said = console.error;
-      console.error = () => {};
-      try {
-        assert.equal((await confirmErasure(token)).state, "done");
-      } finally {
-        console.error = said;
-      }
+      assert.equal((await confirmErasure(token)).state, "done");
     } finally {
+      console.error = loud;
       redis.pipeline = original;
     }
   });
 }
+
+test("a link changed under a press, then not read: more, never an error", async () => {
+  redis.clear();
+  const there = await storeNamed("stalereread");
+  const token = "9".repeat(64);
+  const key = keyOf(token);
+  redis.run(["SET", key, JSON.stringify({ e: PERSON, s: [there.sid, "f".repeat(32)] }), "EX", 3600]);
+  const original = redis.pipeline.bind(redis);
+  let changed = false;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (changed && commands.some((c) => c[0] === "GET" && c[1] === key)) throw new Error("down");
+    if (commands.some(writes(key))) {
+      changed = true;
+      redis.run(["SET", key, JSON.stringify({ e: PERSON, s: ["f".repeat(32)] }), "EX", 3000]);
+    }
+    return original(commands);
+  }) as typeof redis.pipeline;
+  try {
+    assert.deepEqual(await confirmErasure(token), { state: "more", deleted: [there.name], later: [] });
+  } finally {
+    redis.pipeline = original;
+  }
+});

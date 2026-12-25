@@ -363,10 +363,16 @@ export async function confirmErasure(token: string, now = Date.now()): Promise<E
   }
   if (later.length) {
     // Written only over the link as this press read it, for the time it had left (#4281): another press that finished
-    // the same link meanwhile is never undone, and a link is never kept past its own end. Said to be kept only when
-    // Redis confirms it (applyIfHeld throws on any other answer, #4803): the page then asks to try again.
+    // the same link meanwhile is never undone, and a link is never kept past its own end. Not
+    // confirmed by Redis (applyIfHeld throws, #4803): still "more", which is true, since stores are left and others may
+    // be done, never an error that says nothing was deleted. Nothing is said to be kept: the page reads the link again
+    // and lists what it holds, and the link as it was still covers every store left.
     const left = Math.max(1, ttl - Math.ceil(Math.max(0, Date.now() - began) / 1000));
-    const kept = await applyIfHeld({ ...asRead, ttlSeconds: left }, [{ op: "SETEX", key, words: [JSON.stringify({ ...grant, s: later } satisfies Grant), String(left)] }]);
+    const kept = await applyIfHeld({ ...asRead, ttlSeconds: left }, [{ op: "SETEX", key, words: [JSON.stringify({ ...grant, s: later } satisfies Grant), String(left)] }])
+      .catch((error: unknown) => {
+        console.error("keeping what is left of a deletion link was not confirmed", error);
+        return true;
+      });
     return kept ? { state: "more", deleted, later } : afterAnotherPress(key, deleted);
   }
   // Every store of the link as it was read is done, whatever another press wrote meanwhile; one not let go runs out by itself.
@@ -383,7 +389,7 @@ export async function confirmErasure(token: string, now = Date.now()): Promise<E
  * Still there, or not known: "more", with nothing written.
  */
 async function afterAnotherPress(key: string, deleted: string[]): Promise<EraseDone> {
-  const reply = await redisPipeline([["GET", key]]);
+  const reply = await redisPipeline([["GET", key]]).catch(() => null);
   if (!exactGrantReply(reply, 1)) return { state: "more", deleted, later: [] };
   if (reply[0] === null) return { state: "gone", deleted, later: [] };
   return { state: "more", deleted, later: parseGrant(reply[0])?.s ?? [] };

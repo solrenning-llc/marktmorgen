@@ -1,7 +1,8 @@
 import { type NextRequest, after } from "next/server";
 import { noticeCreator } from "@/lib/account-notice";
-import { accountStores, ensureStatsId } from "@/lib/store";
-import { memberStores, memberStoresExact } from "@/lib/team";
+import { SESSION_COOKIE } from "@/lib/auth";
+import { type Store, accountStores, ensureStatsId } from "@/lib/store";
+import { memberStores, memberStoresExact, teamTwoStepBlocks } from "@/lib/team";
 import { guardStoreWrite, text } from "@/lib/store-request";
 import { PHONE_RENEW_LIST_UNITS, addDevice, findDevice, removeDevice, renewDeviceEverywhere, sendTest, setDeviceEvents } from "@/lib/phone-alerts";
 import { countStudio } from "@/lib/studio-route";
@@ -82,7 +83,13 @@ export async function POST(request: NextRequest) {
       const others = new Set(stores.flatMap((s) => (s.statsId && s.statsId !== store.statsId ? [s.statsId] : []))).size;
       const short = await refused(others);
       if (short) return short;
-      const done = await renewDeviceEverywhere(stores, who, text(body.old, 1000), body.subscription);
+      // A team store that asks for the second step is closed to a session without it here too (lib/studio-route.ts).
+      const session = request.cookies.get(SESSION_COOKIE)?.value;
+      const closed = async (one: Store) => {
+        const team = teams.find((m) => m.store.statsId === one.statsId);
+        return !!team && one.statsId !== store.statsId && (await teamTwoStepBlocks(team.store, who, team.role, session));
+      };
+      const done = await renewDeviceEverywhere(stores, who, text(body.old, 1000), body.subscription, closed);
       const result = done.result !== "invalid" && (owned === null || exact === null) ? "unknown" : done.result;
       const status = result === "renewed" ? 200 : result === "unknown" ? 503 : 400;
       return Response.json({ ok: result === "renewed", renewed: done.renewed, error: result === "renewed" ? undefined : result }, { status });

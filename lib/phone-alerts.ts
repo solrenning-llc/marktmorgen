@@ -694,7 +694,7 @@ export async function renewDevice(store: Store, who: string, oldEndpoint: string
  * The studio requests a renewal takes from the store it was asked on, besides its own, before it reads the person's
  * stores (app/api/store/phone, issue #4490): their own (lib/store.ts accountStores) and the ones they help run
  * (lib/team.ts memberStoresExact, up to MEMBER_STORES_READ of them), at the twenty commands a studio request is priced
- * at. tests/phone-renew-route.test.ts holds it to the most those two reads take (SERVED_COMMANDS of the cost registry).
+ * at; taken a second time when a team store does not read, since the list is then read again. tests/phone-renew-route.test.ts holds it to the most those two reads take (SERVED_COMMANDS of the cost registry).
  */
 export const PHONE_RENEW_LIST_UNITS = 11;
 
@@ -705,9 +705,11 @@ export const PHONE_RENEW_LIST_UNITS = 11;
  * others on a dead endpoint, silent. Each store keeps its own device, events and name (renewDevice); a store without
  * a statsId holds no device and is passed over. A store whose write is not known (renewDevice threw) makes the whole
  * renewal "unknown", never "renewed", so the route answers 503 and the browser or the studio asks again; the stores it
- * could write stay renewed. `stores` is the person's own and their teams' (app/api/store/phone), each once.
+ * could write stay renewed. `stores` is the person's own and their teams' (app/api/store/phone), each once. `closed`
+ * says of a store whether this session may not act on it (a team that asks for the second step): it is passed over,
+ * as it would be if it were the one asked about.
  */
-export async function renewDeviceEverywhere(stores: readonly Store[], who: string, oldEndpoint: string, raw: unknown): Promise<{ result: "renewed" | "missing" | "invalid" | "unknown"; renewed: number }> {
+export async function renewDeviceEverywhere(stores: readonly Store[], who: string, oldEndpoint: string, raw: unknown, closed: (store: Store) => Promise<boolean> = async () => false): Promise<{ result: "renewed" | "missing" | "invalid" | "unknown"; renewed: number }> {
   if (!readSubscription(raw)) return { result: "invalid", renewed: 0 };
   let renewed = 0;
   let unknown = false;
@@ -716,7 +718,7 @@ export async function renewDeviceEverywhere(stores: readonly Store[], who: strin
     if (!store.statsId || seen.has(store.statsId)) continue;
     seen.add(store.statsId);
     try {
-      if ((await renewDevice(store, who, oldEndpoint, raw)) === "renewed") renewed += 1;
+      if (!(await closed(store)) && (await renewDevice(store, who, oldEndpoint, raw)) === "renewed") renewed += 1;
     } catch (error) {
       console.error("phone alerts: a store's devices could not be renewed; asked again", error);
       unknown = true;

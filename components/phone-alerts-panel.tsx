@@ -34,7 +34,11 @@ const MESSAGES: Record<string, string> = {
   limited: "A store can send six tests a minute. Wait a moment and try again.",
   stale: "This device has to be turned on again before it can be sent anything.",
   server_error: "Something went wrong on our side. Nothing was changed; try again in a moment.",
+  renewal: "This browser changed how it gets notifications, and we could not update all of your stores. Open this page in each store, and turn this device on again where it is off.",
 };
+
+/** How long the panel waits before it asks once more for a renewal that was not known to reach every store, as public/studio-sw.js does. */
+const RENEW_AGAIN_MS = 5_000;
 
 type Support = "checking" | "unsupported" | "ios-install" | "ready";
 
@@ -161,17 +165,28 @@ export function PhoneAlertsPanel({ view: initial }: { view: PhoneView }) {
         const reg = await registration();
         let subscription = await reg.pushManager.getSubscription();
         if (!subscription) return;
+        let missed = false;
         // Subscribed under a key we no longer have: subscribed again, quietly,
         // because the creator already said yes on this device.
         if (!sameKey(subscription, initial.publicKey) && Notification.permission === "granted") {
           const old = subscription;
           await old.unsubscribe().catch(() => false);
           subscription = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(initial.publicKey) });
-          const renewed = await send({ action: "renew", old: old.endpoint, subscription: subscription.toJSON() }, null);
-          if (!renewed) return;
+          const body = JSON.stringify({ action: "renew", old: old.endpoint, subscription: subscription.toJSON() });
+          const renew = () => fetch("/api/store/phone", { method: "POST", headers: { "Content-Type": "application/json" }, body }).then((answer) => answer.status, () => 503);
+          let status = await renew();
+          if (status === 503) {
+            await new Promise((wait) => setTimeout(wait, RENEW_AGAIN_MS));
+            status = await renew();
+          }
+          // 400: no store held the old one, so there is nothing to say.
+          missed = status !== 200 && status !== 400;
         }
+        // This store may have been reached even when another was not.
         const found = await send({ action: "find", endpoint: subscription.endpoint }, null);
-        if (!cancelled && found?.id) setThisId(found.id);
+        if (cancelled) return;
+        if (found?.id) setThisId(found.id);
+        if (missed) setError(MESSAGES.renewal);
       } catch {
         // Nothing to show: the device simply reads as off.
       }

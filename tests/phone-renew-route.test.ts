@@ -95,10 +95,24 @@ async function main(): Promise<void> {
   const teamRecord = data.get(ownersKey!);
   is("(setup) the other team's record is there", typeof teamRecord, "string");
   data.set(ownersKey!, "[not a team");
-  is("a team that does not read: 503", await renew("new", "two"), { status: 503, body: { ok: false, renewed: 3, error: "unknown" } });
+  const beforeUnread = await used();
+  const unread = await renew("new", "two");
+  is("and the lists are paid for twice, since they are read twice", (await used()) - beforeUnread, 2 * PHONE_RENEW_LIST_UNITS + 2);
+  is("a team that does not read: 503", unread, { status: 503, body: { ok: false, renewed: 3, error: "unknown" } });
   is("and every store that reads is renewed", await endpoints(...mine), [["two"], ["two"], ["two", "theirs"], ["new"]]);
   data.set(ownersKey!, teamRecord);
   is("asked again, the one left is renewed", [await renew("new", "two"), await endpoints(team2)], [{ status: 200, body: { ok: true, renewed: 1 } }, [["two"]]]);
+
+  part("A team store that asks for the second step is closed to a session without it, whichever store is asked");
+  const asks = { ...JSON.parse(String(teamRecord)), requireTwoStep: true };
+  data.set(ownersKey!, JSON.stringify(asks));
+  is("passed over; the others are renewed", [await renew("two", "gate"), await endpoints(...mine)], [
+    { status: 200, body: { ok: true, renewed: 3 } },
+    [["gate"], ["gate"], ["gate", "theirs"], ["two"]],
+  ]);
+  data.set(ownersKey!, teamRecord);
+  is("(control) once it no longer asks, it is reached", [await renew("two", "gate"), await endpoints(team2)], [{ status: 200, body: { ok: true, renewed: 1 } }, [["gate"]]]);
+  is("(setup) back", (await renew("gate", "two")).body, { ok: true, renewed: 4 });
 
   const accountRead = (commands: (string | number)[][]) => commands.length === 2 && commands[0][0] === "GET" && commands[1][0] === "SMEMBERS";
   redis.pipeline = (async (commands: (string | number)[][]) => (accountRead(commands) ? [{ odd: true }, null] : real(commands))) as typeof redis.pipeline;

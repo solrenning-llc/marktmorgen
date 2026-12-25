@@ -9,7 +9,7 @@
  * their expiry), and a later one are measured. Measured on 23 November 2026: 11 and 10, the tip mark written by
  * setWhileStoreLive (Codex L-20261119-1636). (Counted as max(1, calls) before the coordinator's triple audit
  * 7091737647, which gave 10 and 9.) A store from before ids with no statistics id is given one by its first tip
- * checkout, under the store's lock: 22 commands, once in that store's life, and 10 from then on.
+ * checkout, under the store's lock: 23 commands when it is also the first public request of the store's period, once in that store's life.
  *
  * Synthetic store, Redis stand-in and Stripe stub only; nothing real is called.
  */
@@ -89,9 +89,11 @@ async function main() {
   delete record.sid;
   delete record.statsId;
   redis.run(["SET", key, JSON.stringify(record)]);
+  // The first public request of the store's period as well, whose count gets its term: the dearest there is.
+  for (const counted of redis.keys().filter((name) => name.startsWith("nl:traffic:r:"))) redis.run(["DEL", counted]);
   const old = await checkout();
   is("it opens Stripe's page", [old.status, old.location], [303, "https://checkout.stripe.com/c/pay/test"]);
-  is(`its ${old.commands} commands, at most ${GIVES_ID} more than another's`, old.commands > ENVELOPE && old.commands <= later.commands + GIVES_ID, true);
+  is(`its ${old.commands} commands, ${GIVES_ID} more than the first of a period`, [old.commands > ENVELOPE, old.commands], [true, first.commands + GIVES_ID]);
   const next = await checkout();
   is(`the next one's ${next.commands} are any store's`, [next.location, next.commands], ["https://checkout.stripe.com/c/pay/test", later.commands]);
   done();

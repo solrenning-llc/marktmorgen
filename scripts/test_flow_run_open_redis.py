@@ -86,6 +86,10 @@ class FlowWait(unittest.TestCase):
         if not match or "${" in match[1] or "\\" in match[1]:
             raise RuntimeError("Expected static Lua")
         cls.SCRIPT = match[1]
+        park = re.search(r"export const PARK_IF_RUN = `([^`]+)`;", source)
+        if not park or "${" in park[1]:
+            raise RuntimeError("Expected static Lua")
+        cls.PARK = park[1]
 
     def setUp(self):
         self.redis = Redis()
@@ -120,6 +124,15 @@ class FlowWait(unittest.TestCase):
         self.assertEqual(self.wait(1, 300), [1, "2", 200, 0])
         self.assertIsNone(self.redis.command("HGET", self.run_key, "offAt"))
         self.assertEqual(self.wait(1, 400, off=True), [3, "1", 200, 400])
+
+    def test_a_park_for_amazon_room_lets_both_clocks_go(self):
+        self.wait(0, 100, off=True)
+        self.assertEqual(self.redis.command("EVAL", self.PARK, 1, self.run_key, 0, 200, "g2"), [-1])
+        self.assertEqual(self.redis.command("HMGET", self.run_key, "waitAt", "offAt"), ["0:100", "0:100"])
+        self.assertEqual(self.redis.command("EVAL", self.PARK, 1, self.run_key, 0, 200, "g1"), [1, 200])
+        self.assertEqual(self.redis.command("HMGET", self.run_key, "waitAt", "offAt"), [None, None])
+        self.assertEqual(self.redis.command("EVAL", self.PARK, 1, self.run_key, 0, 300, "g1"), [2, 200])
+        self.assertEqual(self.wait(0, 400, off=True), [2, "", 400, 400])
 
     def test_a_kept_second_that_does_not_read_starts_again(self):
         for odd in ("0:0", "0:x", "0", ""):

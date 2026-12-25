@@ -750,11 +750,11 @@ export class MemoryRedis {
           return [n, kept, Number(now), off];
         }
         // lib/flow-runs.ts PARK_IF_RUN: one SES park counted only while the run is there and is this run.
-        if (key.startsWith("-- marktmorgen:flow-ses-park:v1\n") && args[0] === "1" && args.length === 5) {
+        if (key.startsWith("-- marktmorgen:flow-ses-park:v2\n") && args[0] === "1" && args.length === 5) {
           const [, runK, step, now, gen] = args;
           if (this.run(["EXISTS", runK]) !== 1 || !genOk(runK, gen)) return [-1];
           const parks = this.run(["HINCRBY", runK, "sesParks", 1]);
-          this.run(["HDEL", runK, "waitAt"]);
+          this.run(["HDEL", runK, "waitAt", "offAt"]);
           const at = this.run(["HGET", runK, "sesAt"]);
           const found = typeof at === "string" ? /^(-?\d+):(\d+)$/.exec(at) : null;
           if (found && found[1] === step && Number(found[2]) > 0 && Number(found[2]) <= Number(now)) return [parks, Number(found[2])];

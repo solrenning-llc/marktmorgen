@@ -189,7 +189,10 @@ export async function admitRuns(listId: string, limit: number, wanted: number, n
  */
 export async function giveBackRuns(listId: string, n: number, nowSeconds = Math.floor(Date.now() / 1000)): Promise<void> {
   if (n <= 0) return;
-  await redisPipeline([["HINCRBY", dayKey(listId, nowSeconds), "started", -n]]).catch(() => {});
+  // The day's count may be gone by now, deleted with its store (lib/flows.ts startFlows refuses such a start and comes
+  // here): made again it still ends by itself.
+  const key = dayKey(listId, nowSeconds);
+  await redisPipeline([["HINCRBY", key, "started", -n], ["EXPIRE", key, DAY_KEEP_SECONDS]]).catch(() => {});
 }
 
 /** Moves runs admitted today to refused: the ones that could not start after all (no room for them, lib/flows.ts). */
@@ -454,7 +457,7 @@ export async function countWaits(
  * run's generation or ANY_GEN, the field counted ("waits", or "offLooks" for a look while the store is switched off)
  * and the other field): {counted, other, since, offSince}, the other field's raw value ("" when it is missing), the
  * step's clock, started now on its first wait, and, for a look while the store is switched off, the second this step
- * was first looked at so (offAt, started now on its first such look and let go by a whole wait, so the step's next
+ * was first looked at so (offAt, started now on its first such look and let go by a whole wait or a park, so the step's next
  * switch-off starts its own; 0 for a whole wait); {-1} when the run is gone or is another run (another generation), so a wait
  * counted after an erasure makes no record again (Defect 4083) and never counts on the run the person started again
  * (Codex L on #4234). Modelled by lib/redis-memory.ts.
@@ -490,14 +493,15 @@ return redis.call("HINCRBY", KEYS[1], "retries", ARGV[1])`;
 
 /**
  * For people whose step waits only for room at Amazon SES (lib/flows.ts,
- * waitOrStop): nothing is counted, and the step's day clock (waitAt) is let
- * go, so the time spent waiting for that room never counts toward
+ * waitOrStop): nothing is counted, and the step's day clock (waitAt) and its
+ * first look while the store was switched off (offAt) are let go: the store
+ * is on now, so its next switch-off starts its own. The time spent waiting for that room never counts toward
  * MAX_WAIT_DAYS_PER_STEP; a later wait for another reason starts its clock
  * afresh. One command each. A failure is only logged: it can stop nothing.
  */
 export async function letGoWaitClock(flowId: string, emails: string[]): Promise<void> {
   if (!emails.length) return;
-  await redisPipeline(emails.map((email) => ["HDEL", runKey(flowId, personOf(email)), "waitAt"])).catch((error) => console.error("letting go of a workflow wait clock failed", error));
+  await redisPipeline(emails.map((email) => ["HDEL", runKey(flowId, personOf(email)), "waitAt", "offAt"])).catch((error) => console.error("letting go of a workflow wait clock failed", error));
 }
 
 /**
@@ -528,16 +532,17 @@ export async function countSesParks(flowId: string, emails: string[], index: num
 
 /**
  * One more park for room at Amazon SES on one run, only while the run is there (KEYS: the run's record; ARGV: the
- * step, now, the run's generation or ANY_GEN): the parks counted, the step's day clock let go (waitAt), and {parks,
+ * step, now, the run's generation or ANY_GEN): the parks counted, the step's day clock let go (waitAt), and its first
+ * look while the store was switched off (offAt: the store is on now, so its next switch-off starts its own), and {parks,
  * since}, `since` the second the step was first parked at this step (kept in sesAt as "step:second"), started now
  * on its first park there; {-1} when the run is gone or is another run (another generation). Priced at its own call
  * and its six inside (SES_WAIT_COMMANDS_PER_TRY, lib/flow-limits.ts). Modelled by lib/redis-memory.ts.
  */
-export const PARK_IF_RUN = `-- marktmorgen:flow-ses-park:v1
+export const PARK_IF_RUN = `-- marktmorgen:flow-ses-park:v2
 if redis.call("EXISTS", KEYS[1]) == 0 then return {-1} end
 if ARGV[3] ~= "*" and (redis.call("HGET", KEYS[1], "gen") or "") ~= ARGV[3] then return {-1} end
 local parks = redis.call("HINCRBY", KEYS[1], "sesParks", 1)
-redis.call("HDEL", KEYS[1], "waitAt")
+redis.call("HDEL", KEYS[1], "waitAt", "offAt")
 local at = redis.call("HGET", KEYS[1], "sesAt") or ""
 local step, since = string.match(at, "^(%-?%d+):(%d+)$")
 if step == ARGV[1] and tonumber(since) > 0 and tonumber(since) <= tonumber(ARGV[2]) then return {parks, tonumber(since)} end

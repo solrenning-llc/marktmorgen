@@ -11,7 +11,7 @@
  */
 import { MAX_WAIT_DAYS_PER_STEP } from "@/lib/flow-limits";
 import { SWITCHED_OFF_FIRST_LOOK_SECONDS, nextTry } from "@/lib/flow-retry";
-import { countWaits } from "@/lib/flow-runs";
+import { countSesParks, countWaits, giveBackRuns, letGoWaitClock } from "@/lib/flow-runs";
 import { openRuns } from "./open-runs";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -53,6 +53,23 @@ async function main(): Promise<void> {
   await countWaits(FLOW, [again], 0, now + DAY);
   const offAgain = (await countWaits(FLOW, [again], 0, now + 3 * DAY, true)).get(again);
   is("a second switch-off on the same step, after a whole wait, starts its own clock", (offAgain as { offSince?: number } | null)?.offSince, now + 3 * DAY);
+  // Switched off, back on with no room at Amazon SES (parked, which counts no wait), then off again: its own day too.
+  for (const [how, letGo] of [
+    ["a park for room at Amazon SES", (who: string) => countSesParks(FLOW, [who], 0, now + DAY)],
+    ["a wait for that room that counts nothing", (who: string) => letGoWaitClock(FLOW, [who])],
+  ] as [string, (who: string) => Promise<unknown>][]) {
+    const parked = `off-${how.length}@example.com`;
+    await openRuns(FLOW, [parked], now);
+    await countWaits(FLOW, [parked], 0, now, true);
+    await letGo(parked);
+    const look = (await countWaits(FLOW, [parked], 0, now + 3 * DAY, true)).get(parked) as { since: number; offLooks: number; offSince?: number };
+    is(`a second switch-off after ${how} starts its own clock`, [look.offSince, nextTry("switched_off", look.offLooks, now + 3 * DAY, look)], [now + 3 * DAY, now + 3 * DAY + SWITCHED_OFF_FIRST_LOOK_SECONDS]);
+  }
+
+  part("Places given back after the day's count went with its store still end by themselves");
+  await giveBackRuns("l".repeat(16), 1, now);
+  const days = redis.keys().filter((key) => key.startsWith("nl:wf:day:"));
+  is("one count, with an end", [days.length, days.every((key) => Number(redis.run(["TTL", key])) > 0)], [1, true]);
   done();
 }
 

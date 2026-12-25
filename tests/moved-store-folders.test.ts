@@ -9,7 +9,7 @@
  * Synthetic data, in-memory Redis and file store.
  */
 import { backupStoresPage } from "@/lib/backup-stores";
-import { BATCH_KEY, WALK_KEY, eraseClosed, queueDeleted } from "@/lib/closed-store-data";
+import { BATCH_KEY, WALK_KEY, eraseClosed, markDue, queueDeleted } from "@/lib/closed-store-data";
 import { allowanceWindow, calendarWindow } from "@/lib/allowance-window";
 import { rememberFolderOwner } from "@/lib/delivery";
 import { admitOrders } from "@/lib/order-admission";
@@ -19,6 +19,7 @@ import { orderStore } from "@/lib/store-checkout";
 import { type Store, claimHandle, createStore, deleteStore, filesFolder, imageFolder, moveAccount, picturesFolder, setSubscription, settleDoubledStore, storeFolder, storeForEmail, storeForRefExact, storeRef } from "@/lib/store";
 import { countKey, recordParts, recordVisit, trafficIn } from "@/lib/traffic";
 import { storeOf } from "@/lib/usage-billing";
+import { closeForErasure } from "./closed-for-erasure";
 import { files, written } from "./store-delete-files-world";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
@@ -187,7 +188,7 @@ async function main(): Promise<void> {
     // The walk has read the last page of keys, and has not finished the store: somebody opens one at the old address.
     let since: Store | null = null;
     // Told of the folder's going in a way that is not read: the store waits to be finished again.
-    broken = (command) => command[0] === "DEL" && command[1] === `nl:store:folder-owner:${left}`;
+    broken = (command) => command[0] === "EVAL" && command.includes(`nl:store:folder-owner:${left}`);
     console.error = () => {};
     redis.pipeline = async (commands: (string | number)[][]) => {
       const replies = await served(commands);
@@ -204,6 +205,76 @@ async function main(): Promise<void> {
     if (!since) throw new Error("the walk did not reach its end");
     is("the new one's folder is another", (await filesFolder(since)) === left, false);
     is("the walk erased the count, and whose the folder was once it was over", [await one("EXISTS", countKey(left, month)), await one("EXISTS", `nl:store:folder-owner:${left}`)], [0, 0]);
+  }
+
+  part("nor does a store opened at the address of one that never moved, whatever page of the walk names its folder's owner");
+  for (const closed of [false, true]) {
+    redis.clear();
+    const gone = await opened(OLD, "maker");
+    const left = await filesFolder(gone);
+    const named = `nl:store:folder-owner:${left}`;
+    await rememberFolderOwner(left, OLD);
+    await one("SET", countKey(left, month), 3);
+    if (closed) {
+      await closeForErasure(OLD);
+      await markDue(OLD, Date.now());
+    } else if (!(await deleteStore(OLD, queueDeleted)).ok) throw new Error("not deleted");
+    await one("HSET", WALK_KEY, "started", 0);
+    // The walk in two pages: whose the folder is on the first, everything else on the second.
+    let since: Store | null = null;
+    redis.pipeline = async (commands: (string | number)[][]) => {
+      if (commands.length !== 1 || commands[0][0] !== "SCAN") return served(commands);
+      const [, keys] = (await one("SCAN", "0", "COUNT", 100_000)) as [string, string[]];
+      if (String(commands[0][1]) === "0") return [["7", keys.filter((key) => key === named)]];
+      since ??= await opened(OLD, "makeragain");
+      return [["0", keys.filter((key) => key !== named)]];
+    };
+    await eraseClosed(Date.now() + 20_000, finishClosed, Date.now() + 2 * 3_600_000);
+    redis.pipeline = served;
+    if (!since) throw new Error("the walk did not reach its second page");
+    is(`${closed ? "closed" : "deleted"}: the new one's folder is another`, (await filesFolder(since)) === left, false);
+    is("the count of the one gone goes, with whose its folder was, and the store is finished",
+      [await one("EXISTS", countKey(left, month)), await one("EXISTS", named), await one("HLEN", BATCH_KEY)], [0, 0, 0]);
+  }
+
+  part("a store given the folder once nobody was named as its owner keeps it, when the going is done again");
+  for (const later of [false, true]) {
+    redis.clear();
+    const leaving = await opened(OLD, "maker");
+    const left = await filesFolder(leaving);
+    const named = `nl:store:folder-owner:${left}`;
+    await moved(OLD, NEW);
+    if (!(await deleteStore(NEW, queueDeleted)).ok) throw new Error("not deleted");
+    await one("HSET", WALK_KEY, "started", 0);
+    // The name goes and the answer is lost, so the store waits to be finished again.
+    broken = (command) => command[0] === "EVAL" && command.includes(named);
+    console.error = () => {};
+    await eraseClosed(Date.now() + 20_000, finishClosed, Date.now() + 2 * 3_600_000);
+    broken = undefined;
+    console.error = quiet;
+    is("nobody is named, and the store waits", [await one("EXISTS", named), await one("HLEN", BATCH_KEY)], [0, 1]);
+    let since = await opened(OLD, "makeragain");
+    await rememberFolderOwner(left, OLD);
+    if (later) since = await moved(OLD, NEW);
+    is("the store opened there has the folder", await filesFolder(since), left);
+    await eraseClosed(Date.now() + 20_000, finishClosed, Date.now() + 2 * 3_600_000);
+    is(later ? "it is still named, at the address it moved to" : "it is still named", [await one("GET", named), await one("HLEN", BATCH_KEY)], [later ? NEW : OLD, 0]);
+  }
+
+  part("whose a deleted store's folder is, not read, leaves the store to be finished again");
+  {
+    redis.clear();
+    const gone = await opened(OLD, "maker");
+    const named = `nl:store:folder-owner:${await filesFolder(gone)}`;
+    await rememberFolderOwner(await filesFolder(gone), OLD);
+    if (!(await deleteStore(OLD, queueDeleted)).ok) throw new Error("not deleted");
+    await one("HSET", WALK_KEY, "started", 0);
+    broken = (command) => command[0] === "GET" && command[1] === named;
+    console.error = () => {};
+    await eraseClosed(Date.now() + 20_000, finishClosed, Date.now() + 2 * 3_600_000);
+    broken = undefined;
+    console.error = quiet;
+    is("it waits, with the name kept", [await one("GET", named), await one("HLEN", BATCH_KEY)], [OLD, 1]);
   }
 
   part("what a deleted store kept by its folder is erased, though a store is open at its address again");

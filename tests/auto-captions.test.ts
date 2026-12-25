@@ -216,6 +216,10 @@ async function main(): Promise<void> {
       { id: "in_Captions00001", status: "paid", payment_intent: 1 },
       { id: "in_Captions00001", status: "paid", payment_intent: {} },
       { id: "in_Captions00001", status: "paid" },
+      { id: "in_Captions00001" },
+      { id: "in_Captions00001", status: 7, payment_intent: "pi_Captions000001" },
+      { id: "in_Captions00001", status: "open", payment_intent: "pi_Captions000001" },
+      { id: "in_Captions00001", status: "open", payment_intent: null },
     ]) {
       redis.run(["DEL", pending]);
       stripe = [];

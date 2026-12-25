@@ -156,8 +156,8 @@ export function PaymentsPanel({
         </p>
       ) : ways.state === "unknown" ? (
         <p className="mt-3 text-ink-soft">
-          Stripe did not give the full list just now, so it is not showing. Your checkout still offers everything you have
-          switched on in Stripe.
+          We could not tell which ways to pay are on, so the list is not showing. Your checkout still offers everything
+          you have switched on in Stripe.
         </p>
       ) : (
         <>

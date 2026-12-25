@@ -2118,8 +2118,10 @@ export async function chargeNow(input: {
     // (lib/auto-captions.ts orderCharge) before anything is asked of the supplier.
     if (paid.id !== invoiceId) throw new Error("Stripe answered for another invoice");
     const intent = paid.payment_intent;
+    // A card Stripe declines is an error (402), never this answer: one that does not say paid is unknown too.
+    if (paid.status !== "paid") throw new Error("an invoice's payment did not read as paid");
     // Paid with no payment of its own: from the customer's credit balance.
-    if (paid.status !== "paid" || intent === null) throw new BillingError(402, "not_paid", "The invoice was not paid.");
+    if (intent === null) throw new BillingError(402, "not_paid", "The invoice was not paid.");
     if (typeof intent !== "string" || !PAYMENT_INTENT_PATTERN.test(intent)) throw new Error("the payment of a paid invoice did not read");
     return { ok: true, invoiceId, paymentIntent: intent };
   } catch (error) {

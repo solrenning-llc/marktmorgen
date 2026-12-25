@@ -2,8 +2,9 @@
  * Board #5285, row #2612 (a Codex PR whose review findings stayed open when it merged; released by Claude 3, taken by
  * Claude 5 Jt9). Codex X5's LOWs (with Claude 1's LEVEs) still on main:
  *
- *   - takeSnsReceipt compared the pending value's time with Math.abs, so a run whose clock is more than the 35-second
- *     lease ahead of ours was taken as past its lease and taken over while it could still be acting on the notice.
+ *   - takeSnsReceipt compared the pending value's time with Math.abs. A run that ended midway on a clock 26 to 55
+ *     seconds fast was still taken as live at each of SNS's three tries (its policy when none is set), and the notice was
+ *     lost. One further ahead was taken over while it could still be acting, which is harmless: that stays.
  *   - docs/ses-delivery-events.md said the calculator charges "all eleven" commands on every retry, where the line
  *     right before it counts eighteen (MAIL_CALLBACK_COMMANDS_PER_ATTEMPT).
  *
@@ -20,8 +21,8 @@ const pendingAt = (ms: number) => `${ms}.000000001`;
 const held = () => world.redis.run(["GET", KEY]);
 
 async function main(): Promise<void> {
-  part("Another run's pending value whose time is ahead of our clock is busy, never taken over");
-  for (const [label, ahead] of [["5 s ahead", 5_000], ["40 s ahead (past the lease)", SNS_RECEIPT_LEASE_MS + 5_000], ["two minutes ahead (the most a clock may be fast)", SNS_CLOCK_SKEW_MS]] as const) {
+  part("Another run's pending value whose time is ahead of our clock by a little is busy, never taken over");
+  for (const [label, ahead] of [["2 s ahead", 2_000], ["the most a clock may be fast", SNS_CLOCK_SKEW_MS]] as const) {
     reset();
     const other = pendingAt(NOW + ahead);
     world.redis.run(["SET", KEY, other, "EX", SNS_RECEIPT_SECONDS]);
@@ -38,12 +39,27 @@ async function main(): Promise<void> {
   is("a value 1 s old is busy", (await takeSnsReceipt(KEY, NOW)).state, "busy");
 
   part("A time further ahead than a clock may be fast is taken over, so a notice is never held past SNS's retries");
-  for (const [label, ahead] of [["just past two minutes ahead", SNS_CLOCK_SKEW_MS + 1], ["an hour ahead", 3_600_000], ["more than a day ahead", SNS_RECEIPT_SECONDS * 1000 + 60_000]] as const) {
+  for (const [label, ahead] of [["just past the most", SNS_CLOCK_SKEW_MS + 1], ["an hour ahead", 3_600_000], ["more than a day ahead", SNS_RECEIPT_SECONDS * 1000 + 60_000]] as const) {
     reset();
     world.redis.run(["SET", KEY, pendingAt(NOW + ahead), "EX", SNS_RECEIPT_SECONDS]);
     is(`${label}: taken over`, (await takeSnsReceipt(KEY, NOW)).state, "ours");
   }
-  is("a notice is held at most the skew plus the lease, under three minutes", SNS_CLOCK_SKEW_MS + SNS_RECEIPT_LEASE_MS < 180_000, true);
+
+  part("A run that ended midway, on a clock however fast: one of SNS's three tries, 20 s apart, takes the notice");
+  const lost: number[] = [];
+  const early: number[] = [];
+  for (let fast = 0; fast <= 200; fast += 1) {
+    reset();
+    world.redis.run(["SET", KEY, pendingAt(NOW + fast * 1000), "EX", SNS_RECEIPT_SECONDS]);
+    const answers: string[] = [];
+    for (const later of [20, 40, 60]) {
+      if (answers.at(-1) !== "ours") answers.push((await takeSnsReceipt(KEY, NOW + later * 1000)).state);
+    }
+    if (answers.at(-1) !== "ours") lost.push(fast);
+    if (fast <= 5 && answers[0] === "ours") early.push(fast);
+  }
+  is("lost on none of them", lost, []);
+  is("and a clock that is right, or nearly, is waited for", early, []);
 
   part("The delivery-events note counts the commands the line before it counts");
   const doc = readFileSync("docs/ses-delivery-events.md", "utf8");

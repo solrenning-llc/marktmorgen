@@ -51,6 +51,13 @@ const bytesKey = (room: string) => `nl:tasks:bytes:${room}`;
 const takenKey = (path: string) => `nl:tasks:taken:${createHash("sha256").update(path).digest("hex").slice(0, 40)}`;
 /** How long a file's mark of the room it took is kept: long enough for the route to give it back at once. */
 const TAKEN_SECONDS = 60 * 60;
+/**
+ * A replaced file whose delete failed (app/api/store/course/task/route.ts): the room its bytes still take, kept by its
+ * hashed path only, for the daily sweep to give back once it deleted the file (giveOwedBack; Claude 1's NIT on #5350).
+ */
+const owedKey = (path: string) => `nl:tasks:owed:${createHash("sha256").update(path).digest("hex").slice(0, 40)}`;
+/** How long that mark is kept: the sweep runs daily, so a week covers several of its runs failing in a row. */
+export const OWED_SECONDS = 7 * 24 * 60 * 60;
 const DOORS_KEY = "nl:tasks:doors";
 /** Names a hand-in took, by when: swept a day on unless the student's work keeps the file (takeTaskUpload). */
 const HELD_KEY = "nl:tasks:held";
@@ -668,6 +675,65 @@ export async function noteTaskUpload(path: string, now = Date.now()): Promise<vo
 }
 
 /**
+ * Hands a replaced file whose delete failed to the daily sweep, on the list of held names (HELD_KEY), at the earliest
+ * score, so its next run deletes it. Never on the doors' list: a hand-in takes its file from there (takeTaskUpload), so
+ * the old file could be handed in again and its bytes counted twice. A hand-in that still tries it is refused, and only
+ * puts the delete off by a day. Read exactly: any other answer throws UnknownReplyError.
+ */
+export async function noteReplacedFile(path: string): Promise<void> {
+  const added = countOf(repliesFor(await redisPipeline([["ZADD", HELD_KEY, 0, path]]), 1)?.[0]);
+  if (added === null || added > 1) throw new UnknownReplyError("a replaced assignment file handed to the daily sweep");
+}
+
+/**
+ * Keeps, for a replaced file whose delete failed, the room its bytes still take (`bytes` in `room`), so the daily sweep
+ * that deletes it gives them back (giveOwedBack). Written before the file is handed to the sweep, so the sweep always
+ * finds it. Read exactly: anything but OK throws UnknownReplyError, and the bytes only stay counted, which refuses sooner.
+ */
+export async function noteOwedBytes(path: string, room: string, bytes: number): Promise<void> {
+  if (!isRedisConfigured() || !path || !room || !Number.isSafeInteger(bytes) || bytes <= 0) return;
+  const set = repliesFor(await redisPipeline([["SET", owedKey(path), `${bytes}|${room}`, "EX", OWED_SECONDS]]), 1)?.[0];
+  if (set !== "OK") throw new UnknownReplyError("the room a replaced assignment file still takes");
+}
+
+/**
+ * The room a swept file was still taking, given back once (OWED_GIVE_BACK): only while the mark is the one read, which the
+ * script deletes in the same step, so two sweeps never give it twice; and only while the store's counter is there, so a
+ * store closed meanwhile never has its counter written again.
+ */
+export const OWED_GIVE_BACK = `-- marktmorgen:task-owed-give-back:v1
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return -1 end
+redis.call('DEL', KEYS[1])
+if redis.call('EXISTS', KEYS[2]) ~= 1 then return -2 end
+local left = redis.call('DECRBY', KEYS[2], ARGV[2])
+if left < 0 then redis.call('SET', KEYS[2], 0) return 0 end
+return left`;
+const OWED_VALUE = /^([1-9][0-9]{0,15})\|([0-9a-f]{16,64})$/;
+
+/**
+ * Gives back the room of a file the sweep just deleted, when a hand-in had left it one (noteOwedBytes): one GET of its
+ * mark, and one OWED_GIVE_BACK when there is one. A mark that does not read gives nothing back, which only refuses
+ * sooner. An OWED_GIVE_BACK whose answer does not read may have given it back or not: never sent again, and logged. The
+ * delete is never undone.
+ */
+async function giveOwedBack(path: string): Promise<void> {
+  try {
+    const found = repliesFor(await redisPipeline([["GET", owedKey(path)]]), 1);
+    if (found?.[0] === null) return;
+    const mark = found?.[0];
+    const read = typeof mark === "string" ? OWED_VALUE.exec(mark) : null;
+    if (typeof mark !== "string" || !read) {
+      console.error("a swept assignment file's room mark does not read; nothing given back");
+      return;
+    }
+    const given = repliesFor(await redisPipeline([["EVAL", OWED_GIVE_BACK, 2, owedKey(path), bytesKey(read[2]), mark, read[1]]]), 1)?.[0];
+    if (signedOf(given) === null) console.error("giving back a swept assignment file's room: unknown reply; it may still be counted");
+  } catch (error) {
+    console.error("giving back a swept assignment file's room failed; it may still be counted", error);
+  }
+}
+
+/**
  * Lists a name a door is about to open for, before the file store is asked about it (app/api/store/course/task/upload):
  * true when this call listed it anew, false when it was listed already (another door for it still open; it keeps the
  * time it was first listed at, so the sweep still deletes it a day after that first door). Read exactly (CX-123 rule 24): any other answer throws UnknownReplyError, and no
@@ -733,7 +799,8 @@ const TAKE_BATCH = 25;
  * answers the paths deleted.
  *
  * Two lists: the doors never taken by a hand-in (DOORS_KEY), and the names a
- * hand-in took more than a day ago (HELD_KEY, takeTaskUpload): whatever became
+ * hand-in took more than a day ago (HELD_KEY, takeTaskUpload) or replaced and
+ * could not delete (noteReplacedFile): whatever became
  * of that hand-in (refused, cut off by its time limit, its write lost), the
  * file is deleted unless the student's work keeps it (the second pre-review of
  * 9 November 2026). A held name listed again among the doors is left to them.
@@ -803,11 +870,15 @@ async function sweepList(key: string, remove: (paths: string[]) => Promise<void>
     }
     try {
       await remove([p]);
-      deleted.push(p);
     } catch (error) {
       console.error("could not delete an unused assignment upload; it is put back for the next run", error);
       failed.push(p);
+      continue;
     }
+    deleted.push(p);
+    // A file a hand-in could not delete still took room: given back as soon as it is gone, so a run cut short by its time
+    // limit leaves at most one file's room counted.
+    await giveOwedBack(p);
   }
   if (failed.length) {
     const back = repliesFor(await redisPipeline([["ZADD", key, ...failed.flatMap((p) => [before, p])]]), 1)?.[0];

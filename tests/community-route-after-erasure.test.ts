@@ -139,6 +139,9 @@ async function main(): Promise<void> {
   await erasedMeanwhile(ida, "Hi, welcome in", () => say(ida, "first words of ida"));
   is("nothing of the welcome is written for them", (await conversationsOf(id, ida.key)).length, 0);
   is("nor a mark that they had it", (await redis.pipeline([["HGET", `nl:cm:${id}:wel`, ida.key]]))[0], null);
+  const jon = await comeIn("jon@erased-route.example");
+  await erasedMeanwhile(jon, `nl:cm:${id}:wel`, () => say(jon, "first words of jon"));
+  is("nor one written once the deletion is over", (await redis.pipeline([["HGET", `nl:cm:${id}:wel`, jon.key]]))[0], null);
   const realNow = Date.now;
   Date.now = () => realNow() + 20 * 60_000;
   await say(await comeIn("ida@erased-route.example"), "ida is back");

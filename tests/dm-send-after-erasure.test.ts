@@ -4,10 +4,10 @@ import { makeWorld, seedPerson } from "./erasure-world";
 import { erasePerson } from "@/lib/person-erasure";
 import { normaliseEmail } from "@/lib/auth";
 import { emailKey } from "@/lib/learn";
-import { MAX_REQUESTS, conversationsOf, pairOf, send } from "@/lib/community-dm";
+import { MAX_MESSAGES, MAX_REQUESTS, conversationsOf, pairOf, send } from "@/lib/community-dm";
 import { suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { membersFence } from "@/lib/erasure-fence";
-import { dataUsed } from "@/lib/store-data";
+import { dataUsed, noteData } from "@/lib/store-data";
 import { claimHandle, ownerKey, storeForEmail } from "@/lib/store";
 import { utcDay } from "@/lib/today-rules";
 
@@ -105,6 +105,17 @@ async function main(): Promise<void> {
   await deleted(16 * 60);
   is("sixteen is too, for a request that has run two", await toCal(120), refusedToIvy);
   is("and the room the message took is given back", await used(), usedBefore);
+  // At the most lines kept, the new line is shorter than the one it would let go: that room was freed, and nothing went.
+  const long = JSON.stringify({ a: ivyKey, text: "x".repeat(1_500), at: 1 });
+  const full = `nl:cm:${id}:dm:${pairOf(ivyKey, calKey)}`;
+  await redis.pipeline([["RPUSH", full, ...Array.from({ length: MAX_MESSAGES }, () => long)], ["ZADD", `nl:cm:${id}:dm:i:${calKey}`, 1, pairOf(ivyKey, calKey)]]);
+  await noteData(store, [{ slot: `cm:dm:${pairOf(ivyKey, calKey)}`, bytes: 500_000 }]);
+  const usedFull = await used();
+  await deleted(60);
+  is("refused in a full conversation, twice", [await toCal(0), await toCal(0)], [refusedToIvy, refusedToIvy]);
+  is("the room is as it was: nothing was written, and nothing let go", [await used() - usedFull, Number((await redis.pipeline([["LLEN", full]]))[0])], [0, MAX_MESSAGES]);
+  await redis.pipeline([["DEL", full], ["ZREM", `nl:cm:${id}:dm:i:${calKey}`, pairOf(ivyKey, calKey)]]);
+  await deleted(16 * 60);
   is("sixteen, for a request that just began, is written: a request, as the community asks", await toCal(0, { ...dm, ask: true }), { ok: true, asked: true });
   is("it waits in the reader's requests, not in their conversations", [
     (await redis.pipeline([["ZRANGE", `nl:cm:${id}:dm:q:${calKey}`, 0, -1]]))[0],

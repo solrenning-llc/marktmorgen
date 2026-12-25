@@ -1,6 +1,6 @@
 /**
  * Somebody deleted from the store while the community was letting them in is not made a member again. The page asks
- * Stripe what they hold and then writes their first record, with their address and name; a deletion made in between had
+ * Stripe what they hold and then writes their first record, with their address; a deletion made in between had
  * nothing to take, and the record stayed (lib/community-access.ts communityViewer). Real deletion, in-memory Redis;
  * synthetic people only.
  */

@@ -156,6 +156,9 @@ export async function readPlanRefund(store: Store, nowSeconds = Math.floor(Date.
       return { refund: { kind: "unknown", reason: "unreadable" } };
     }
     const paid = paidRows.filter((r) => idOf(r.charge) !== "");
+    // One charge listed twice, by its invoice sent twice or by two invoices, is never judged twice: the refund would be
+    // above what the charge took (#4257).
+    if (new Set(paid.map((r) => idOf(r.charge))).size !== paid.length) return { refund: { kind: "unknown", reason: "unreadable" } };
     if (!paid.length) return { refund: { kind: "none", reason: "no_plan_payment" } };
 
     /** Reads an invoice's charge and judges it by the rules. */
@@ -208,7 +211,9 @@ export async function readPlanRefund(store: Store, nowSeconds = Math.floor(Date.
         invoiceTotalCents: num(invoice.total),
         billingReason: typeof invoice.billing_reason === "string" ? invoice.billing_reason : "",
         refundedCents: num(charge.amount_refunded),
-        taxCents: invoice.tax === null || invoice.tax === undefined ? 0 : num(invoice.tax),
+        // Stripe sends "tax": null when there is none (API 2024-06-20, AT). A field that is not there is an answer that
+        // does not read, never "no tax" (#4257).
+        taxCents: invoice.tax === null ? 0 : num(invoice.tax),
         feeCents: fee ? num(fee.fee) : null,
         feeCurrency: fee && typeof fee.currency === "string" ? fee.currency : null,
         paidAtSeconds: num(paidAt ?? charge.created),

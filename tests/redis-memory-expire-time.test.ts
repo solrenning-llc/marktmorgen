@@ -8,10 +8,11 @@
  * so "060" there is 60 (A2). The stand-in reads those numbers only as the plain decimal digits lib/ sends, and refuses
  * any other text loudly, before the script writes anything: it does not imitate Lua's other readings.
  *
- * No case compared with the real server depends on how soon a key is read: every time there is a day or more, and the
- * end is read with PEXPIRETIME, held between the server's own TIME just before the command and just after it (A3). The
- * few whose reading would change within that day (TTL_ROUNDED) run the command, PEXPIRETIME and that reading in one
- * script, for which the server's clock stands still. The stand-in runs on a still clock, so its end is exact.
+ * No case compared with the real server depends on how soon a key is read: a time there is a day or more, and the end
+ * is read with PEXPIRETIME, held between the server's own TIME just before the command and just after it (A3). The few
+ * whose reading changes sooner (TTL_ROUNDED), three of them with a time under two seconds, run the command, PEXPIRETIME
+ * and that reading in one script, for which the server's clock stands still. The stand-in runs on a still clock, so its
+ * end is exact.
  *
  * With REDIS_ARITY_SERVER naming a Redis 7 server binary, every compared case also runs on a private real Redis, whose
  * replies must be the ones written here.

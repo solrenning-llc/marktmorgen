@@ -113,6 +113,23 @@ async function main(): Promise<void> {
   is("its state is reversed", await stateOf(4), "reversed");
   is("reopen saved", await decideLeads(store, [id(4)], "reopen"), { ok: true, changed: 1 });
   is("its state is open again", await stateOf(4), "open");
+
+  part("Part of a decision landed and its answers were lost: asked again, the rest is decided too");
+  const kept = async (n: number) => JSON.parse(String((await real([["HGET", key, id(n)]]))[0])) as LeadRecord;
+  for (const [decision, before, after] of [
+    ["approve", {}, { state: "approved", d: NOW - 60 }],
+    ["reverse", {}, { state: "reversed", d: NOW - 60, why: "fake" }],
+    ["reopen", { state: "reversed", d: NOW - 90, why: "fake" }, {}],
+  ] as const) {
+    await put([lead(5, after as Partial<LeadRecord>), lead(6, before as Partial<LeadRecord>)]);
+    const landed = await kept(5);
+    is(`${decision}: both, as asked`, [await decideLeads(store, [id(5), id(6)], decision, "fake"), await stateOf(5), await stateOf(6)], [{ ok: true, changed: 2 }, landed.state, landed.state]);
+    is(`${decision}: the one that had landed is as it was`, await kept(5), landed);
+    is(`${decision}: asked once more, the same answer`, await decideLeads(store, [id(5), id(6)], decision, "fake"), { ok: true, changed: 2 });
+  }
+  await put([lead(7, { state: "reversed", d: NOW - 60, why: "fake" }), lead(8)]);
+  is("(control) a reversal for another reason is not this decision: nothing is changed", [await decideLeads(store, [id(7), id(8)], "reverse", "duplicate"), (await kept(7)).why, await stateOf(8)], [{ ok: false, reason: "not_ready" }, "fake", "open"]);
+  is("(control) nor is an approval of a reversed lead", await decideLeads(store, [id(7), id(8)], "approve"), { ok: false, reason: "not_ready" });
   done();
 }
 

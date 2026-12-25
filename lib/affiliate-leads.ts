@@ -325,7 +325,9 @@ export type DecisionResult = { ok: true; changed: number } | { ok: false; reason
  *   reopen   a reversal taken back.
  *
  * Asked for leads that are not in a state for it, nothing is changed and the
- * answer says why. When the program's leads cannot be read exactly, it throws
+ * answer says why. A lead that already is as asked (part of a decision whose
+ * answers were lost, asked again) is left as it is and counted as decided, so
+ * the rest can be; for a reversal, only with the same reason. When the program's leads cannot be read exactly, it throws
  * UnknownReplyError (readLeads) and nothing is written.
  */
 export async function decideLeads(store: Store, ids: string[], decision: LeadDecision, why: string = ""): Promise<DecisionResult> {
@@ -342,26 +344,29 @@ export async function decideLeads(store: Store, ids: string[], decision: LeadDec
       const chosen = wanted.map((id) => byId.get(id)).filter((l): l is LeadRecord => Boolean(l));
       if (chosen.length !== wanted.length) return { ok: false, reason: "unknown" };
       const now = Math.floor(Date.now() / 1000);
+      const made = (l: LeadRecord) => (decision === "approve" ? l.state === "approved" : decision === "reverse" ? l.state === "reversed" && l.why === why : l.state === "open");
+      const left = chosen.filter((l) => !made(l));
+      if (!left.length) return { ok: true, changed: chosen.length };
       let next: LeadRecord[];
       if (decision === "approve") {
         // Judged as the book judges them: the caps, the budget and a booking's call where its buyer moved it.
-        const status = new Map(settleLeads(all, now, () => 0, await bookingEnds(chosen)).map((s) => [s.lead.id, s.status]));
-        if (chosen.some((l) => status.get(l.id) !== "needs approval")) return { ok: false, reason: "not_ready" };
-        next = chosen.map((l) => ({ ...l, state: "approved", d: now, why: "" }));
+        const status = new Map(settleLeads(all, now, () => 0, await bookingEnds(left)).map((s) => [s.lead.id, s.status]));
+        if (left.some((l) => status.get(l.id) !== "needs approval")) return { ok: false, reason: "not_ready" };
+        next = left.map((l) => ({ ...l, state: "approved", d: now, why: "" }));
       } else if (decision === "reverse") {
-        if (chosen.some((l) => l.state === "reversed")) return { ok: false, reason: "not_ready" };
-        next = chosen.map((l) => ({ ...l, state: "reversed", d: now, why: why as LeadReason }));
+        if (left.some((l) => l.state === "reversed")) return { ok: false, reason: "not_ready" };
+        next = left.map((l) => ({ ...l, state: "reversed", d: now, why: why as LeadReason }));
       } else {
-        if (chosen.some((l) => l.state !== "reversed")) return { ok: false, reason: "not_ready" };
-        next = chosen.map((l) => ({ ...l, state: "open", d: 0, why: "" }));
+        if (left.some((l) => l.state !== "reversed")) return { ok: false, reason: "not_ready" };
+        next = left.map((l) => ({ ...l, state: "open", d: 0, why: "" }));
       }
       // Each lead's write read exactly (#4753, rule 24): one reply of its own per HSET, the integer 0 or 1 (the field was
       // there, so 0 when it is rewritten). Anything else, a short, missing, null, text or out-of-range reply, is a write
       // not known to have landed: thrown, so the studio says it could not save and the creator can decide again (the
-      // decision is the same whatever the leads hold now), never "approved" or "reversed" over an unchanged record.
+      // ones that landed are as asked by then, and only the rest is written), never "approved" or "reversed" over an unchanged record.
       const written = repliesFor(await redisPipeline(next.map((l) => ["HSET", leadsKey(statsId), l.id, JSON.stringify(l)])), next.length);
       if (!written || written.some((reply) => reply !== 0 && reply !== 1)) throw new UnknownReplyError("a decision on affiliate leads");
-      return { ok: true, changed: next.length };
+      return { ok: true, changed: chosen.length };
     });
   } catch (error) {
     if (error instanceof LockBusyError) return { ok: false, reason: "busy" };

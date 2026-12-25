@@ -166,7 +166,11 @@ async function main(): Promise<void> {
     emails = 0;
     fault = { lands: true, reply: "QUEUED", blind: true };
     const dark = await pass();
-    is("the reading back lost too: failed, nothing sent, nothing let go", [dark.outcome, emails, (await kept(dark.key))[1]], ["failed", 0, true]);
+    is("the reading back lost too: failed, nothing sent, and its own turn let go, so the next pass tries at once", [dark.outcome, emails, await kept(dark.key)], ["failed", 0, [null, false]]);
+    emails = 0;
+    fault = { other: true, reply: "QUEUED", blind: true };
+    const others = await pass();
+    is("the reading back lost, with another pass's turn there: failed, and that turn is left as it is", [others.outcome, emails, await kept(others.key)], ["failed", 0, [OTHER, true]]);
 
     for (const reply of [1, true, {}, "QUEUED", []]) {
       emails = 0;

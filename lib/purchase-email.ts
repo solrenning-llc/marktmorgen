@@ -132,13 +132,18 @@ async function firstToGiveRoomBack(sessionId: string): Promise<boolean> {
  * A confirmation's place, taken with a value only this pass writes (lib/claim-mark.ts), so "is it ours?" has an answer
  * even when Redis's reply to the taking was lost or odd: the key is read back (#5677). Before, any reply but null was
  * taken as ours, and the pass wrote over, or deleted, a place another pass held. Null: ours, go on; otherwise what the
- * pass answers. "failed" with nothing touched only when the reading back does not read either; the next pass tries. An
+ * pass answers. "failed" only when the reading back does not read either: its own value, if it
+ * landed, is let go, and the next pass tries; one that could not be let go ends by itself in the turn's 15 minutes. An
  * offer has no next pass (lib/upsell.ts settles it once): there, as when its email is refused, no email goes, and what
  * was bought stays on the thanks page and in the buyer's orders.
  */
 async function takeTurn(key: string, turn: string): Promise<"already" | "failed" | null> {
   const claimed = await claimMark(key, SENDING_MARK_SECONDS, turn);
-  if (claimed === "unknown") console.error("whether a confirmation's place was taken is not known; nothing was sent by this pass");
+  if (claimed === "unknown") {
+    console.error("whether a confirmation's place was taken is not known; nothing was sent by this pass");
+    // Only this pass's own value: another pass's place is never touched (releaseMark).
+    await releaseMark(key, turn);
+  }
   return claimed === "ours" ? null : claimed === "taken" ? "already" : "failed";
 }
 

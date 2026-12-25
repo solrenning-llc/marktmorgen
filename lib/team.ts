@@ -898,17 +898,15 @@ export async function peekInvite(token: string): Promise<{ store: Store; email: 
 const isOn = (team: Pick<Team, "members">, email: string) => team.members.some((m) => m.email === email);
 
 /**
- * What became of a move whose save was not answered: "moved" when the record, read again, names the new address alone
- * and the new address's index is known to have the store; "not" when the record names the old address and not the new
- * one; else "unknown".
+ * Whether a move whose save was not answered was made: true when the record, read again, names the new address alone
+ * and the new address's index is known to have the store. Else false: a save that is still on its way reads as not made.
  */
-async function landedAt(sid: string, before: string, after: string): Promise<"moved" | "not" | "unknown"> {
+async function landedAt(sid: string, before: string, after: string): Promise<boolean> {
   const kept = await readTeam(sid).catch(() => null);
-  if (kept && isOn(kept, before) && !isOn(kept, after)) return "not";
-  if (!kept || isOn(kept, before) || !isOn(kept, after)) return "unknown";
+  if (!kept || isOn(kept, before) || !isOn(kept, after)) return false;
   const entry = ["SADD", indexKey(after), sid];
   const replies = repliesFor(await redisPipeline([entry]).catch(() => null), 1);
-  return replies !== null && countWithin(replies[0], entry) !== null ? "moved" : "unknown";
+  return replies !== null && countWithin(replies[0], entry) !== null;
 }
 
 export type JoinResult =
@@ -1084,17 +1082,16 @@ export async function moveMemberships(from: string, to: string, unswept: Map<str
       } catch (error) {
         // The write may have landed with its answer lost: a record that names the new address and not the old one, with
         // the new address's index known to have the store, is the move made. Anything else, unknown too, is not saved.
-        const became = await landedAt(sid, before, after);
-        if (became === "moved") {
+        if (await landedAt(sid, before, after)) {
           await forgetPipelineAccess(store, before).catch((late) => console.error("forgetting the old address's pipeline access failed", late));
           return { moved: mine.role };
         }
-        // Not saved: the keys go back to the old address with the membership.
+        // Not known to be saved: the keys go back to the old address with the membership.
         const { movedMaker } = await import("@/lib/api-key-pause");
         await movedMaker(sid, after, before).catch((back: unknown) => console.error("moving a teammate's API keys back to their old address failed", back));
-        // And the restrictions copied to the new address go, but only when the record is known not to name it: were it
-        // on the team after all, it would have the store without them.
-        if (became === "not") await undoPipelineAccessCopy(store, after, copied).catch((undo: unknown) => console.error("putting back the new address's pipeline access failed", undo));
+        // The restrictions copied to the new address stay: a save that was not answered may still land after any reading,
+        // and the new address would then have the store without them. On an address that is not on the team they open
+        // nothing, and the next copy writes over them.
         throw error;
       }
       // The old address's restrictions go only once the team names the new one, still under the lock, so

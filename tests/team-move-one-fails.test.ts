@@ -84,7 +84,18 @@ async function main(): Promise<void> {
   part("Trouble with the second team only: the other two are carried, and kept by the clean-up");
   const unsaved = await moving(once((commands, sid) => (saves(commands, sid) ? Promise.reject(new Error("down")) : null)));
   is("its save fails: its place and its key stay whole on the old address", [{ ...unsaved, whose: undefined }, unsaved.whose.map((w) => w.slice(0, 2))], [{ ...STAYED, whose: undefined }, [["new", "new"], ["old", "old"], ["new", "new"]]]);
-  is("and the old address is still restricted there, the new one no more", unsaved.whose[1][2], "old");
+  is("and both addresses are restricted there: the save may still land", unsaved.whose[1][2], "old,new");
+  let held: (() => Promise<unknown>) | null = null;
+  const late = await moving((commands, sid) => {
+    if (saves(commands, sid) && !held) {
+      held = () => real(commands);
+      return Promise.reject(new Error("timeout"));
+    }
+    const read = held as (() => Promise<unknown>) | null;
+    if (read && commands.length === 1 && commands[0][0] === "GET" && commands[0][1] === `nl:team:${sid}`) return real(commands).then(async (replies) => { await read(); return replies; });
+    return null;
+  });
+  is("its save lands after the record was read again: the new address has the team, and is restricted there", [late.answer, late.whose[1][0], late.whose[1][2].includes("new")], [[2], "new", true]);
   const busy = await moving((commands, sid) => (commands.some((c) => c[0] === "SET" && c.includes("NX") && String(c[1]).includes(sid)) ? Promise.resolve(commands.map(() => null)) : null));
   is("it is busy", [busy.answer, busy.whose, busy.new, busy.kept], [[2], [MOVED, ["old", "old", "old"], MOVED], STAYED.new, 2]);
   const unread = await moving(once((commands, sid) => (commands.some((c) => c[0] === "GET" && c[1] === `nl:team:${sid}`) ? Promise.resolve([["odd"]]) : null)));

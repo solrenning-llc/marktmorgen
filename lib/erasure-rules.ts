@@ -129,14 +129,15 @@ export const ERASE_SUBMISSIONS: readonly [number, number] = [301, 140_000];
  * SCARD, two SMEMBERS), whose members are then counted with the rest (ERASE_PER.waitlists), four more: 571.
  * And (review of #3929) the read of the note of the carts the person was reminded of (lib/checkout-recovery.ts,
  * forgetRecoveryPerson), one SMEMBERS, the note itself deleted inside the marks' one DEL: one more (576 with #4290's
- * own count below).
+ * own count below). And (#4761) what a person's set of agreements still names after its ids are taken off, one SCARD: 577.
  */
 // 567 before #4290 and #4462; four more cover the own ask count and the atomic ask eraser's fixed work (ZCARD, EVAL,
 // ZRANGEBYSCORE, DEL), and #4462's four for the waitlist marks: 575; and (750 [CD1]) a person's files sent for review,
 // ERASE_SUBMISSIONS: 575 before them.
 // And (review of #3929) the read of the note of the carts the person was reminded of (lib/checkout-recovery.ts,
-// forgetRecoveryPerson), one SMEMBERS, the note deleted inside the marks' one DEL: 576 before ERASE_SUBMISSIONS.
-export const ERASE_FIXED_COMMANDS = 576 + ERASE_SUBMISSIONS[0];
+// forgetRecoveryPerson), one SMEMBERS, the note deleted inside the marks' one DEL: 576; and #4761's one SCARD: 577 before
+// ERASE_SUBMISSIONS.
+export const ERASE_FIXED_COMMANDS = 577 + ERASE_SUBMISSIONS[0];
 /**
  * Bytes every erasure moves whatever the store: keys, small records, a sync log's jobs, the store's own record read
  * again, and those commands; 310,000 before (Claude 3 on #3473) the memberships whose invitations wait to be deleted

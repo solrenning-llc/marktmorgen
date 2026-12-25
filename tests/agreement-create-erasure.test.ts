@@ -79,6 +79,39 @@ async function main(): Promise<void> {
   });
   is("the creation is saved, then the erasure deletes it with the other", [early.saved, await erasing, agreements()], [true, 2, []]);
 
+  part("the creation starts after the erasure read who is listed");
+  // The erasure is held up right after its reading, before anything is deleted: the new agreement's id is not in what it read.
+  const w = await world();
+  const person = redis.keys().find((key) => redis.run(["TYPE", key]) === "set" && (redis.run(["SMEMBERS", key]) as string[]).includes(w.id));
+  if (!person) throw new Error("the fixture did not find the person's index");
+  const reading = (times: number) => {
+    let asked = 0;
+    redis.pipeline = (async (commands: Parameters<typeof original>[0]) => {
+      const replies = await original(commands);
+      if (commands[0][0] === "SMEMBERS" && commands[0][1] === person && creating === null && asked < times) {
+        asked += 1;
+        creating = second(w.store);
+        await creating;
+        creating = null;
+      }
+      return replies;
+    }) as typeof redis.pipeline;
+  };
+  // The creation reads the same index itself: only the erasure's own reading starts one.
+  let creating: Promise<unknown> | null = null;
+  reading(1);
+  const between = await forgetAgreementsPerson(w.store.sid!, PERSON);
+  redis.pipeline = original;
+  is("it is read again, and both are deleted", [between, agreements(), redis.run(["EXISTS", person])], [2, [], 0]);
+
+  const busy = await second(w.store).then((made) => made.id);
+  reading(99);
+  const never = await forgetAgreementsPerson(w.store.sid!, PERSON).then(() => "done", (e: Error) => e.name);
+  redis.pipeline = original;
+  const listed = redis.run(["SMEMBERS", person]) as string[];
+  is("one created at every reading: not finished, and the one left is still listed", [never, listed.length, listed.includes(busy), agreements().length], ["UnknownReplyError", 1, false, 2]);
+  is("so the next try finishes it", [await forgetAgreementsPerson(w.store.sid!, PERSON), agreements(), redis.run(["EXISTS", person])], [1, [], 0]);
+
   part("the write's answer is lost");
   const lost = await during(async () => undefined, []);
   is("not said to be saved, and the person's erasure still finds it", [lost.saved, agreements().length, await forgetAgreementsPerson(lost.store.sid!, PERSON), agreements()], [false, 4, 2, []]);

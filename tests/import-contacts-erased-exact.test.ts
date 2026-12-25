@@ -111,6 +111,37 @@ async function main(): Promise<void> {
     is("the active contact still uses regular duplicate handling",
       report.includes("The same address as row 4"), true);
   }
+
+  part("Somebody deleted while their rows are being written");
+  {
+    const rows = [
+      ["2", "leaves@example.com", "", "", ""],
+      ["3", "leaves@example.com", "", "", ""],
+      ["4", "stays-import-contact@example.com", "", "", ""],
+    ];
+    const started = await startImport(store, OWNER, "contacts", { expected: rows.length, file: "contacts.csv", agreed: true });
+    if (!started.ok) throw new Error(`contacts not started: ${started.reason}`);
+    await addRows(store, started.job.id, rows);
+    await finishUpload(store, started.job.id);
+    const area = `nl:import:${started.job.id}`;
+    // Right after the import noted its rows, so after it read who was deleted.
+    let erased: unknown = null;
+    redis.pipeline = (async (commands: Parameters<typeof original>[0]) => {
+      const replies = await original(commands);
+      if (erased === null && commands[0]?.[0] === "HSETNX" && commands[0][1] === `${area}:seen`) {
+        redis.pipeline = original;
+        erased = (await erasePerson(store, "leaves@example.com", { kind: "person" })).ok;
+      }
+      return replies;
+    }) as typeof redis.pipeline;
+    const completed = await run(started.job.id);
+    redis.pipeline = original;
+    const report = completed ? await reportCsv(completed) : "";
+    is("both rows are said to be deleted, with the address nowhere, and the other person comes in",
+      [erased, completed?.state, completed?.counts.added, report.split("Deleted from your store before, so left alone").length - 1,
+        report.includes("leaves@example.com"), heldUnder(`${area}:seen`).includes("leaves@example.com"), heldUnder(`${area}:errors`).includes("leaves@example.com")],
+      [true, "done", 1, 2, false, false, false]);
+  }
   done();
 }
 main().catch((e) => { console.error(e); process.exit(1); });

@@ -12,7 +12,7 @@
  *     deleted (lib/person-erasure.ts then says it is not finished, and the
  *     person can press again);
  *   - the agreements are deleted first, and every count is checked; only then
- *     is the person's set deleted, so a retry still finds everything;
+ *     do their ids leave the person's set, so a retry still finds everything;
  *   - only an exact empty set means nothing to erase.
  *
  * Rule 30: the person's data copy (lib/person-copy.ts) reads a version's text
@@ -154,15 +154,15 @@ async function main(): Promise<void> {
     is("the retry confirms the counts and deletes the person's set", [retry, personKeys().length], [1, 0]);
   }
 
-  part("forgetAgreementsPerson: the person's set's own delete answers in another shape");
-  {
+  for (const answer of [[null, 0], [1, null], [2, 0], [1, "0"], []]) {
+    part(`forgetAgreementsPerson: taking the ids off the person's set answers ${JSON.stringify(answer)}`);
     const store = await freshStore();
     await make(store, CLIENT, "Dana Reyes", "Coaching", now);
     let odd = true;
     setPipeline(async (commands) => {
-      if (odd && commands.length === 1 && commands[0][0] === "DEL" && String(commands[0][1]).startsWith("nl:agree:p:")) {
+      if (odd && commands.length === 2 && commands[0][0] === "SREM" && String(commands[0][1]).startsWith("nl:agree:p:")) {
         odd = false;
-        return [null];
+        return answer;
       }
       return realPipeline(commands);
     });

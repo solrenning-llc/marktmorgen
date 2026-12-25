@@ -1116,9 +1116,11 @@ async function contactsStep(job: ImportJob, store: Store, rows: string[][]): Pro
     return false;
   });
   const seen = await firstSeen(job, kept.map((v) => ({ key: `e:${v.email}`, line: v.line })));
+  const repeats: { v: ContactRow; earlier: number }[] = [];
   const fresh = kept.filter((v, i) => {
-    if (seen[i] === null) return true;
-    skipped.push({ line: v.line, column: "email", problem: `The same address as row ${seen[i]}`, value: v.email });
+    const earlier = seen[i];
+    if (earlier === null) return true;
+    repeats.push({ v, earlier });
     return false;
   });
   let outcomes: ContactOutcome[];
@@ -1133,15 +1135,23 @@ async function contactsStep(job: ImportJob, store: Store, rows: string[][]): Pro
     }
     throw error;
   }
+  // Left alone where they are written: people who left the list, and anybody deleted since the reading above. Who was
+  // deleted is read again for them, so a deleted address is written nowhere, as for purchases and members.
+  const goneNow = await deletedAmong(listId, fresh.filter((_, i) => outcomes[i] === "left").map((v) => v.email));
+  for (const { v, earlier } of repeats) {
+    skipped.push({ line: v.line, column: "email", problem: goneNow.has(v.email) ? DELETED : `The same address as row ${earlier}`, value: goneNow.has(v.email) ? "" : v.email });
+  }
   outcomes.forEach((outcome, i) => {
     const row = fresh[i];
     if (outcome === "added") job.counts.added += 1;
     else if (outcome === "already") job.counts.already += 1;
     else if (outcome === "contact") job.counts.contacts = (job.counts.contacts ?? 0) + 1;
     else if (outcome === "stopped") job.counts.stopped = (job.counts.stopped ?? 0) + 1;
+    else if (outcome === "left" && goneNow.has(row.email)) skipped.push({ line: row.line, column: "email", problem: DELETED, value: "" });
     else if (outcome === "left") skipped.push({ line: row.line, column: "email", problem: "Unsubscribed from your list before, so left alone", value: row.email });
     else problems.push({ line: row.line, column: "email", problem: "Your list is full", value: row.email });
   });
+  if (goneNow.size) await redisPipeline([["HDEL", seenKey(job.id), ...[...goneNow].map((email) => `e:${email}`)]]);
   await note(job, skipped, "skipped");
   await note(job, problems, "errors");
 }

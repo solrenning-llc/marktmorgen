@@ -637,6 +637,8 @@ async function forget(a: Agreement, held: Held): Promise<void> {
 
 /** How many agreements one pass of an erasure deletes: their DEL and ZREM go in one pipeline. */
 const FORGET_BATCH = MAX_PER_PERSON * 2;
+/** How many times an erasure reads the person's set again for agreements created while it ran. */
+const ERASE_ROUNDS = 3;
 /** How long an erasure waits for a signature or a new version in progress to let go of an agreement's lock. */
 const ERASE_LOCK_WAIT_MS = 5_000;
 
@@ -649,20 +651,34 @@ const ERASE_LOCK_WAIT_MS = 5_000;
  * Exact (CX-123 rules 24 and 30): the person's set is the only way to find
  * their agreements, so it is read exactly and deleted last. A reply of another
  * shape to the set, or to any delete, throws UnknownReplyError (the erasure is
- * then not finished and can be pressed again); the set goes only once every
- * agreement's delete has answered with a count, so a retry still finds every
- * one. A member that is not an agreement id throws too, before anything is
+ * then not finished and can be pressed again); an id leaves the set only once
+ * its agreement's delete has answered with a count, so a retry still finds
+ * every one. Only the ids read leave it, never the whole set: one an agreement
+ * being created added meanwhile (createAgreement, which holds its lock) stays,
+ * is read again and waited for, up to ERASE_ROUNDS times (#4761). A member that is not an agreement id throws too, before anything is
  * deleted (#4804). Only an exact empty set is "nothing to erase".
  */
 export async function forgetAgreementsPerson(sid: string, email: string): Promise<number> {
   if (!isRedisConfigured() || !sid) return 0;
-  const person = personSet(sid, email);
+  let forgotten = 0;
+  for (let round = 0; round < ERASE_ROUNDS; round += 1) {
+    const { deleted, left } = await forgetListed(sid, personSet(sid, email));
+    forgotten += deleted;
+    if (left === 0) return forgotten;
+  }
+  // More were created each time it looked: not finished, and what is left is still listed for the next try.
+  throw new UnknownReplyError("deleting a person's agreements, with more still being created");
+}
+
+/** One reading of the person's set, everything it names deleted: how many, and how many the set names after it. */
+async function forgetListed(sid: string, person: string): Promise<{ deleted: number; left: number }> {
   const listed = repliesFor(await redisPipeline([["SMEMBERS", person]]), 1);
   const members = listed ? stringList(listed[0]) : null;
   // A member that is not an agreement id makes the scope unknown, never "not theirs": the set is the only way to find
   // their agreements, so dropping it would lose a record still stored under it for good (#4804). Nothing is deleted,
   // the set is kept, and the erasure is not finished.
   if (!members || !members.every((id) => ID_PATTERN.test(id))) throw new UnknownReplyError("listing a person's agreements");
+  if (members.length === 0) return { deleted: 0, left: 0 };
   // Sorted, so two erasures of the same person take the locks in the same order.
   const ids = [...new Set(members)].sort();
   for (let at = 0; at < ids.length; at += FORGET_BATCH) {
@@ -688,8 +704,10 @@ export async function forgetAgreementsPerson(sid: string, email: string): Promis
       return n !== null && n <= 1;
     })) throw new UnknownReplyError("deleting a person's agreements");
   }
-  const dropped = repliesFor(await redisPipeline([["DEL", person]]), 1);
-  const gone = dropped ? countOf(dropped[0]) : null;
-  if (gone === null || gone > 1) throw new UnknownReplyError("deleting a person's agreement list");
-  return ids.length;
+  // The ids just deleted, and only those: a set emptied is gone.
+  const [dropped, still] = repliesFor(await redisPipeline([["SREM", person, ...ids], ["SCARD", person]]), 2) ?? [];
+  const gone = countOf(dropped);
+  const left = countOf(still);
+  if (gone === null || gone > ids.length || left === null) throw new UnknownReplyError("deleting a person's agreement list");
+  return { deleted: ids.length, left };
 }

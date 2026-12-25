@@ -26,7 +26,7 @@ import { type Store, ensureListId, ensureStatsId, setPastBuyers, storeRef } from
 import { readCards, readListing, readListings } from "@/lib/catalog";
 import { LANGUAGES, parseLanguage } from "@/lib/store-language";
 import { deliverableItems } from "@/lib/bundle-rules";
-import { MAX_CONTACT_NAME, changeLabels, importContactRows, leadsKey, parseContact, readTags } from "@/lib/contacts";
+import { MAX_CONTACT_NAME, changeLabels, importContactRows, leadsKey, parseContact, unreadContact, readTags } from "@/lib/contacts";
 import { enroll } from "@/lib/flows";
 import { grantUnlessErased, importedFor, takeGiven } from "@/lib/imported-purchases";
 import { suppressedAmong, suppressedKey, suppressionPrint } from "@/lib/suppression";
@@ -110,6 +110,9 @@ export async function addLead(store: Store, body: Record<string, unknown>): Prom
   const listId = store.listId ?? (await ensureListId(storeRef(store)))?.listId;
   if (!listId) return fail("list_full");
   const [before] = await redisPipeline([["HGET", leadsKey(listId), email]]);
+  // A row that does not read as a contact is unknown, never an address not on the list (#4205): nothing is counted,
+  // taken or written over, and the caller is told to try again.
+  if (unreadContact(before)) return fail("unavailable");
   const had = parseContact(before);
   if (!had && !(await withinLimit("api-add", store.sid ?? store.handle, ADDS_PER_DAY, 86_400))) return fail("daily_limit");
   // A contact written is API_WRITE_UNITS of the window's API requests, the request itself one of them.
@@ -119,6 +122,7 @@ export async function addLead(store: Store, body: Record<string, unknown>): Prom
     if (!taken.ok) return refusedFigure(taken);
   }
   const [outcome] = await importContactRows(listId, [{ email, name, tags }], store);
+  if (outcome === "unread") return fail("unavailable");
   if (outcome === "left") return fail("unsubscribed");
   if (outcome === "full") return fail("list_full");
   const fresh = { ...store, listId };
@@ -140,6 +144,7 @@ export async function changeLeadLabels(store: Store, body: Record<string, unknow
   if (add.length > 0 && store.period?.funded === true && !(await reservePaidResourceWindow(store))) return fail("unavailable");
   if (!store.listId) return fail("not_on_list");
   const [raw] = await redisPipeline([["HGET", leadsKey(store.listId), email]]);
+  if (unreadContact(raw)) return fail("unavailable");
   const before = parseContact(raw);
   if (!before) return fail("not_on_list");
   const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();

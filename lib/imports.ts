@@ -1103,6 +1103,9 @@ function classifyContacts(options: ImportJob["options"], rows: string[][]): { va
 
 const asImported = (row: ContactRow): ImportedContact => ({ email: row.email, name: row.name, tags: row.tags, consent: row.consent });
 
+/** Why a row was left out when its address is on the list in a record that does not read (lib/contacts.ts, unreadContact). */
+const UNREAD = "This address is on your list, but its record could not be read, so it was left as it is";
+
 async function contactsStep(job: ImportJob, store: Store, rows: string[][]): Promise<void> {
   const listId = store.listId;
   if (!listId) throw new Error("the store has no list");
@@ -1132,6 +1135,7 @@ async function contactsStep(job: ImportJob, store: Store, rows: string[][]): Pro
     else if (outcome === "contact") job.counts.contacts = (job.counts.contacts ?? 0) + 1;
     else if (outcome === "stopped") job.counts.stopped = (job.counts.stopped ?? 0) + 1;
     else if (outcome === "left") skipped.push({ line: row.line, column: "email", problem: "Unsubscribed from your list before, so left alone", value: row.email });
+    else if (outcome === "unread") skipped.push({ line: row.line, column: "email", problem: UNREAD, value: row.email });
     else problems.push({ line: row.line, column: "email", problem: "Your list is full", value: row.email });
   });
   await note(job, skipped, "skipped");
@@ -1510,8 +1514,9 @@ export async function previewImport(store: Store, kind: ImportKind, input: Start
           ? "On your list and emailed until now: undeliverable there, so no longer emailed"
           : "On your list and emailed until now: unsubscribed there, so no longer emailed",
         left: "Unsubscribed from your list here before, so left alone",
+        unread: UNREAD,
       };
-      out.push([row.line, outcome === "left" ? "left" : outcome, "email", words[outcome], row.email, `e:${row.email}`, isNew ? 1 : 0]);
+      out.push([row.line, outcome === "unread" ? "skipped" : outcome, "email", words[outcome], row.email, `e:${row.email}`, isNew ? 1 : 0]);
     });
     return { ok: true, rows: out.sort((a, b) => a[0] - b[0]), room };
   }

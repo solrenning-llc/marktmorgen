@@ -279,6 +279,15 @@ export function parseContact(raw: unknown): Contact | null {
   }
 }
 
+/**
+ * Whether an address has a row on the list that does not read as a contact (#4205). It may hold an unsubscribe, a
+ * complaint, a link's token or what they bought, so it is unknown: never "not on the list", and never written over with
+ * a yes the person did not give here themselves. The row stays as it is, and nobody is emailed from it.
+ */
+export function unreadContact(raw: unknown): boolean {
+  return raw !== null && raw !== undefined && parseContact(raw) === null;
+}
+
 /** Whether the creator may email this person now. */
 export function mailable(contact: Contact): boolean {
   return contact.agreed && !contact.unsub;
@@ -387,7 +396,8 @@ export async function upsertContact(
     // clock, the mark's own: the app's `at` may run behind it, which would refuse a fresh yes. Its shape is still read here.
     const ownYes = input.agreed && input.explicit;
     if (deleted && !afterDeletion(mark, fence && ownYes ? undefined : input.at)) return refused;
-    const agreed = Boolean(before?.agreed) || (input.agreed && (!deleted || ownYes));
+    // A row that does not read may be one who left (unreadContact): only their own yes, given now, is a yes.
+    const agreed = Boolean(before?.agreed) || (input.agreed && (!(deleted || unreadContact(raw)) || ownYes));
     // A yes only undoes an unsubscribe when it was given after it: a thank-you
     // page reloaded, or a download link opened again, repeats an old tick.
     // With no `at`, now; a time given as "" or that does not parse is not known to be after anything.
@@ -944,6 +954,8 @@ export async function importContacts(
     chunk.forEach((email, j) => {
       // Deleted from this store: an import never brings them back.
       if (deleted[j] !== null && deleted[j] !== undefined) return;
+      // A row that does not read stays as it is, counted with those already on the list (unreadContact).
+      if (unreadContact(found[j])) return;
       const before = parseContact(found[j]);
       if (!before) {
         if (room <= 0) {
@@ -1026,7 +1038,8 @@ export type ImportedContact = { email: string; name: string; tags: string[]; con
  * be emailed ("contact"), or somebody the creator could email until now whose
  * opt-out elsewhere is kept here too ("stopped").
  */
-export type ContactOutcome = "added" | "already" | "left" | "full" | "contact" | "stopped";
+/** "unread": the address has a row that does not read as a contact (unreadContact), left as it is. */
+export type ContactOutcome = "added" | "already" | "left" | "full" | "contact" | "stopped" | "unread";
 
 /**
  * What one row would become, decided from what the list holds for its
@@ -1039,7 +1052,7 @@ export function decideContact(
   now: string,
   /** The address was deleted from this store (lib/suppression.ts): left alone, as one who left is. */
   deleted = false,
-): { outcome: Exclude<ContactOutcome, "full">; next: Contact | null; fresh: boolean } {
+): { outcome: Exclude<ContactOutcome, "full" | "unread">; next: Contact | null; fresh: boolean } {
   if (before?.unsub || deleted) return { outcome: "left", next: null, fresh: false };
   const consent = row.consent ?? "agreed";
   const name = before?.name || row.name.slice(0, MAX_CONTACT_NAME);
@@ -1121,7 +1134,10 @@ export async function previewContactRows(
   const existing = importValues(reply[1], rows.length);
   const deleted = importValues(reply[2], rows.length);
   return {
-    outcomes: rows.map((row, i) => decide(parseContact(existing[i]), row, deleted[i] !== null && deleted[i] !== undefined)),
+    outcomes: rows.map((row, i) => {
+      const gone = deleted[i] !== null && deleted[i] !== undefined;
+      return !gone && unreadContact(existing[i]) ? { outcome: "unread" as const, fresh: false } : decide(parseContact(existing[i]), row, gone);
+    }),
     room: Math.max(0, MAX_LEADS - size),
   };
 }
@@ -1182,7 +1198,9 @@ export async function importContactRows(listId: string, rows: ImportedContact[],
   const sizes: ContactPair[] = [];
   const outcomes = rows.map((row, i): ContactOutcome => {
     const before = parseContact(existing[i]);
-    const decided = decideContact(before, row, now, deleted[i] !== null && deleted[i] !== undefined);
+    const gone = deleted[i] !== null && deleted[i] !== undefined;
+    if (!gone && unreadContact(existing[i])) return "unread";
+    const decided = decideContact(before, row, now, gone);
     if (decided.fresh) {
       if (room <= 0) return "full";
       room -= 1;
@@ -1217,7 +1235,7 @@ export async function importContactRows(listId: string, rows: ImportedContact[],
       const now = importValues(reply[0], lost.length);
       lost.forEach((w, i) => {
         const contact = parseContact(now[i]);
-        outcomes[w.row] = contact?.unsub ? "left" : "already";
+        outcomes[w.row] = unreadContact(now[i]) ? "unread" : contact?.unsub ? "left" : "already";
       });
     }
   } catch (error) {

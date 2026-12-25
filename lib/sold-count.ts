@@ -25,6 +25,7 @@
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import type { Store } from "@/lib/store";
+import { setWhileStoreLive } from "@/lib/store-live-cache";
 import { type Together, parseTogether } from "@/lib/also-bought";
 
 /** Below this, nothing is said. */
@@ -95,7 +96,8 @@ export async function refreshSoldCounts(
     const p: Record<string, number> = {};
     for (const [id, row] of Object.entries(all.byProduct)) if (id && row.sales > 0) p[id] = row.sales;
     const t = parseTogether(all.together);
-    await redisPipeline([["SET", soldKey(store.statsId), JSON.stringify({ at: now, p, t }), "EX", SOLD_KEEP_SECONDS]]);
+    // Only while the store is live: one erased while its sales were read gets no copy of them back.
+    if ((await setWhileStoreLive(store, soldKey(store.statsId), JSON.stringify({ at: now, p, t }), SOLD_KEEP_SECONDS).catch(() => "unknown")) === "gone") return null;
     return { at: now, byProduct: p, together: t };
   } catch (error) {
     console.error("counting what each product sold failed", error);

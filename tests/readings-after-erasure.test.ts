@@ -1,7 +1,8 @@
 /**
- * Three readings of a store are kept for a while: what its emails sold and the visits they brought (lib/mail-revenue.ts,
+ * Some readings of a store are kept for a while: what its emails sold and the visits they brought (lib/mail-revenue.ts,
  * #5227), the currencies its Stripe account takes (lib/payment-methods.ts, #5240) and today's sales (lib/stats.ts,
- * #5262). Each asks Stripe, or reads the store's counts, and then writes its copy. A store erased in between got the
+ * #5262). Three more come from every sale the store has made: the totals, what buyers bought next
+ * (lib/next-bought.ts) and how many times each product was bought (lib/sold-count.ts). Each asks Stripe, or reads the store's counts, and then writes its copy. A store erased in between got the
  * copy back, after its erasure had already looked for it. Here the erasure begins, or has ended, while the reading
  * waits: nothing is written, and no figure is handed on. A live store keeps every copy, and a copy that could not be
  * kept loses nothing. Every service and identifier here is a local synthetic stand-in.
@@ -11,7 +12,8 @@ import { STORE_KEEP_LIVE_COMMANDS } from "@/lib/live-fence";
 import { readMailRevenue, readMailVisits } from "@/lib/mail-revenue";
 import { chargeableCurrencies } from "@/lib/payment-methods";
 import { ERASING_KEY, claimHandle, ensureStatsId, erasingField, ownerKey, setStripeAccount, storeForEmail, storeIdCommand, storeRef, type Store } from "@/lib/store";
-import { readToday } from "@/lib/stats";
+import { refreshSoldCounts } from "@/lib/sold-count";
+import { readAllTimeSales, readToday } from "@/lib/stats";
 import { done, is, part } from "./check";
 import { store as redis } from "./redis-stub";
 
@@ -69,12 +71,23 @@ async function main(): Promise<void> {
     ["what the emails sold", ":mailsales", (store) => readMailRevenue(store), { by: {}, partial: false }],
     ["the visits the emails brought", ":mailvisits", (store) => readMailVisits(store, [EMAIL]), { [EMAIL]: 0 }],
     ["the currencies of the account", "nl:pay:currencies:", (store) => chargeableCurrencies(store), ["usd", "eur"]],
+    ["every sale so far", ":allsales", async (store) => (await readAllTimeSales(store))?.totals ?? null, { sales: 0, cents: 0 }],
+    ["what buyers bought next", "nl:next:", async (store) => (await readAllTimeSales(store))?.totals ?? null, { sales: 0, cents: 0 }],
+    // Read again at once: its own five-minute lock is taken off first.
+    ["how many times each product was bought", "nl:sold:", async (store) => {
+      redis.run(["DEL", `nl:sold:lock:${store.statsId}`]);
+      const counts = await refreshSoldCounts({ ...store, look: { ...store.look, sold: true } }, async () => {
+        await meanwhile();
+        return { byProduct: { cake01: { sales: 12 } } };
+      });
+      return counts?.byProduct ?? null;
+    }, { cake01: 12 }],
     ["today's sales", ":today:", async (store) => (await readToday(store)).sales, { sales: 0, cents: 0 }],
   ];
   for (const [what, key, read, figure] of readings) {
     part(what);
     onCounts = key === ":mailvisits";
-    const kept = () => redis.keys().filter((name) => name.includes(key)).length;
+    const kept = () => redis.keys().filter((name) => name.includes(key) && !name.includes(":lock:")).length;
     for (const [when, erase] of erasures) {
       const store = await shop();
       during = () => erase(store);

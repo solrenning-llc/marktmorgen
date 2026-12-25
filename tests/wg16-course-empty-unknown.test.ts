@@ -96,11 +96,11 @@ async function main(): Promise<void> {
 
   part("The pages say the list could not be read, instead of the empty state");
   const page = readFileSync("app/studio/course/[product]/page.tsx", "utf8");
-  is("the course page keeps an unknown read of the students apart", page.includes("const studentsRead = await studentsOf(course, 500).catch(() => null);"), true);
+  is("the course page keeps an unknown read of the students apart", /const studentsRead = await studentsShown\(course, asked, [^\n]*\)\.catch\(\(\) => null\);/.test(page), true);
   is("and of the certificates", page.includes("const certificates = await certificatesFor(course.id, { room: store, page: certsPage }).catch(() => null);"), true);
   is(
     "students unread: a status note, not the empty state or the counts",
-    page.includes('{studentsRead === null ? (\n            <p role="status" className="notice mt-5">\n              The students could not be read just now. Reload this page in a moment; this does not mean nobody has opened the course.\n            </p>\n          ) : students.length === 0 ? ('),
+    page.includes('{studentsRead === null ? (\n            <p role="status" className="notice mt-5">\n              The students could not be read just now. Reload this page in a moment; this does not mean nobody has opened the course.\n            </p>\n          ) : total === 0 ? ('),
     true,
   );
   is(

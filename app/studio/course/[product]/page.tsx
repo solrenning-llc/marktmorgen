@@ -8,7 +8,7 @@ import Link from "next/link";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { storeFolder } from "@/lib/store";
-import { studioPath, studioView } from "@/lib/studio-route";
+import { countStudio, studioPath, studioView } from "@/lib/studio-route";
 import { StudioHeader } from "@/components/studio-header";
 import { StudioTrail } from "@/components/breadcrumb";
 import { StudioStorePin } from "@/components/studio-store-pin";
@@ -18,11 +18,12 @@ import { activePlan } from "@/lib/product-extras";
 import { accessEndAhead, lessonCount, lessonsInOrder, readCourse } from "@/lib/course";
 import { captionsAnchor, lessonCaptionCheck } from "@/lib/course-access-check";
 import { CourseAccessCheck } from "@/components/course-access-check";
-import { emailKey, studentEmail, studentsOf } from "@/lib/learn";
+import { emailKey, studentEmail } from "@/lib/learn";
 import { canSellProduct } from "@/lib/store-checkout";
 import { passedFor } from "@/lib/quiz";
 import { CERT_BACKFILL_PER_DRAW, certificatesFor } from "@/lib/certificate";
 import { certsHref, certsPageOf } from "@/lib/certificate-pages";
+import { progressHref, studentsAsked, studentsHref, studentsShown } from "@/lib/student-pages";
 import { CertificateValidity } from "@/components/certificate-validity";
 import {
   CertificateSwitch, CourseAccessEnd, CourseStart,
@@ -108,12 +109,13 @@ export default async function StudioCoursePage({
   const autoCan =
     can(view.role, "billing") && store.subscriptionActive && Boolean(store.subscriptionId && store.stripeCustomerId) && isBillingConfigured() && isStreamConfigured();
   // Null when the students could not be read (rule 24): the page says so instead of "No students yet" or counts of 0.
-  const studentsRead = await studentsOf(course, 500).catch(() => null);
+  // One page of them (#4304); counting everybody's progress takes studio requests of its own, when it is asked for.
+  const asked = studentsAsked(query);
+  const studentsRead = await studentsShown(course, asked, async (units) => (await countStudio(store, null, units).catch(() => null))?.ok === true).catch(() => null);
   const students = studentsRead?.students ?? [];
   const total = studentsRead?.total ?? 0;
   const lessons = lessonCount(course);
-  const finished = students.filter((s) => lessons > 0 && s.done >= lessons).length;
-  const started = students.filter((s) => s.done > 0).length;
+  const progress = studentsRead?.progress ?? null;
   const selling = canSellProduct(store, product);
   const quizLessons = lessonsInOrder(course).filter(({ lesson }) => lesson.quiz).map(({ lesson }) => lesson.id);
   const passed = quizLessons.length ? await passedFor(course.id, students.map((s) => emailKey(s.email))) : [];
@@ -455,7 +457,7 @@ export default async function StudioCoursePage({
         </section>
 
         <section className="card mt-8 p-6 sm:p-8" aria-labelledby="students-title">
-          <h2 id="students-title" className="text-lg font-semibold tracking-[-0.02em] text-ink">Students</h2>
+          <h2 id="students-title" className="scroll-mt-24 text-lg font-semibold tracking-[-0.02em] text-ink">Students</h2>
           <p className="mt-2 text-ink-soft">
             Everyone who has opened the course since buying it, with how many lessons they marked done. Buyers are
             read from your own Stripe account; this list is what they did here.
@@ -470,26 +472,38 @@ export default async function StudioCoursePage({
             <p className="mt-2 text-sm text-ink-soft">{NO_BUYER_ADDRESSES}</p>
           )}
           {studentsRead === null ? null : (
-            <div className="mt-5 grid grid-cols-3 gap-3 text-center">
+            <div className={`mt-5 grid gap-3 text-center ${progress ? "grid-cols-3" : "grid-cols-1"}`}>
               <div className="rounded-[var(--r-sm)] bg-sand p-4">
                 <p className="text-2xl font-semibold tabular-nums">{total}</p>
                 <p className="text-sm text-ink-soft">opened it</p>
               </div>
-              <div className="rounded-[var(--r-sm)] bg-sand p-4">
-                <p className="text-2xl font-semibold tabular-nums">{started}</p>
-                <p className="text-sm text-ink-soft">finished a lesson</p>
-              </div>
-              <div className="rounded-[var(--r-sm)] bg-sand p-4">
-                <p className="text-2xl font-semibold tabular-nums">{finished}</p>
-                <p className="text-sm text-ink-soft">finished it all</p>
-              </div>
+              {progress ? (
+                <>
+                  <div className="rounded-[var(--r-sm)] bg-sand p-4">
+                    <p className="text-2xl font-semibold tabular-nums">{progress.started}</p>
+                    <p className="text-sm text-ink-soft">finished a lesson</p>
+                  </div>
+                  <div className="rounded-[var(--r-sm)] bg-sand p-4">
+                    <p className="text-2xl font-semibold tabular-nums">{progress.finished}</p>
+                    <p className="text-sm text-ink-soft">finished it all</p>
+                  </div>
+                </>
+              ) : null}
             </div>
           )}
+          {studentsRead && studentsRead.progressUnits !== null ? (
+            <p className="mt-3 text-sm" role={asked.counted ? "status" : undefined}>
+              {asked.counted ? "Who finished could not be counted just now. " : null}
+              <Link href={progressHref(store, product.id, query)} prefetch={false} className="inline-flex min-h-11 items-center underline">
+                {`Count how many finished (uses ${studentsRead.progressUnits} ${studentsRead.progressUnits === 1 ? "studio request" : "studio requests"})`}
+              </Link>
+            </p>
+          ) : null}
           {studentsRead === null ? (
             <p role="status" className="notice mt-5">
               The students could not be read just now. Reload this page in a moment; this does not mean nobody has opened the course.
             </p>
-          ) : students.length === 0 ? (
+          ) : total === 0 ? (
             <StudioEmptyState
               level={3}
               compact
@@ -498,6 +512,8 @@ export default async function StudioCoursePage({
               body="Each student who opens the course is listed here, with the lessons they marked done."
               action={selling ? { href: `/@${store.handle}/p/${productSegment(product)}`, label: "Open the sale page to share it" } : undefined}
             />
+          ) : students.length === 0 ? (
+            <p className="mt-5 text-ink-soft">No students on this page. Go back to the ones before.</p>
           ) : (
             <div className="mt-5 overflow-x-auto" tabIndex={0} role="region" aria-label="Students, one row each">
               <table className="w-full text-left text-sm">
@@ -538,6 +554,29 @@ export default async function StudioCoursePage({
               </table>
             </div>
           )}
+          {studentsRead && (studentsRead.before !== undefined || studentsRead.after !== undefined) ? (
+            <>
+              {students.length ? (
+                <p className="mt-3 text-sm text-ink-soft">
+                  {studentsRead.from !== null
+                    ? `Students ${studentsRead.from} to ${studentsRead.from + students.length - 1} of ${total}, the last here first.`
+                    : `${students.length} of ${total.toLocaleString("en-US")} students. With this many, the pages are in no order.`}
+                </p>
+              ) : null}
+              <nav aria-label="Pages of students" className="mt-2 flex flex-wrap gap-x-6 gap-y-2 text-sm">
+                {studentsRead.before !== undefined ? (
+                  <Link href={studentsHref(store, product.id, query, studentsRead.before)} className="inline-flex min-h-11 items-center underline">
+                    {studentsRead.from === null ? "First page of students" : "Students before these"}
+                  </Link>
+                ) : null}
+                {studentsRead.after !== undefined ? (
+                  <Link href={studentsHref(store, product.id, query, studentsRead.after)} className="inline-flex min-h-11 items-center underline">
+                    More students
+                  </Link>
+                ) : null}
+              </nav>
+            </>
+          ) : null}
         </section>
       </main>
       </StudioStorePin>

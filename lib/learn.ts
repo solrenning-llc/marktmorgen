@@ -1045,9 +1045,10 @@ export type Student = {
  * answered in a shape that cannot be read (rule 24), so a page never says
  * "nobody" and the drip schedule never acts on an unknown list of blocked
  * students. Only Redis's own empty answer is none; a row that is itself not
- * JSON is skipped, as before.
+ * JSON is skipped, as before. The last here first; `limit` of them, after the
+ * first `from`.
  */
-export async function studentsOf(course: Course, limit = 500): Promise<{ students: Student[]; total: number } | null> {
+export async function studentsOf(course: Course, limit = 500, from = 0): Promise<{ students: Student[]; total: number } | null> {
   if (!isRedisConfigured()) return { students: [], total: 0 };
   const replies = repliesFor(
     await redisPipeline([
@@ -1072,7 +1073,7 @@ export async function studentsOf(course: Course, limit = 500): Promise<{ student
     } catch {}
   }
   rows.sort((a, b) => b.l - a.l);
-  const shown = rows.slice(0, limit);
+  const shown = rows.slice(from, from + limit);
   const lessonIds = new Set(lessonsInOrder(course).map(({ lesson }) => lesson.id));
   const done = shown.length ? repliesFor(await redisPipeline(shown.map((row) => ["SMEMBERS", doneKey(course.id, row.e)])), shown.length) : [];
   if (!done) return null;
@@ -1090,6 +1091,12 @@ export async function studentsOf(course: Course, limit = 500): Promise<{ student
       ...(stampOf(row.x) !== null ? { stamp: row.x } : {}),
     })),
   };
+}
+
+/** How many have opened a course, in one command; null when the answer cannot be read. */
+export async function studentCount(course: Pick<Course, "id">): Promise<number | null> {
+  if (!isRedisConfigured()) return 0;
+  return countOf(repliesFor(await redisPipeline([["HLEN", studentsKey(course.id)]]), 1)?.[0]);
 }
 
 /**

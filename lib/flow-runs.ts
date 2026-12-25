@@ -155,9 +155,10 @@ const replied = (value: unknown, length: number): value is unknown[] => Array.is
  * Admits up to `wanted` new runs under the store's daily ceiling, and counts
  * the rest as refused. Each caller's share is decided by its own increment,
  * so callers at the same moment can never admit more than the ceiling
- * together. An answer that cannot be read admits nobody: unknown is not room.
+ * together. An answer that cannot be read admits nobody (unknown is not room)
+ * and is null, never the 0 of a full day.
  */
-export async function admitRuns(listId: string, limit: number, wanted: number, nowSeconds = Math.floor(Date.now() / 1000)): Promise<number> {
+export async function admitRuns(listId: string, limit: number, wanted: number, nowSeconds = Math.floor(Date.now() / 1000)): Promise<number | null> {
   if (wanted <= 0) return 0;
   const key = dayKey(listId, nowSeconds);
   if (limit <= 0) {
@@ -167,10 +168,10 @@ export async function admitRuns(listId: string, limit: number, wanted: number, n
   let total: number;
   try {
     const reply = await redisPipeline([["HINCRBY", key, "started", wanted], ["EXPIRE", key, DAY_KEEP_SECONDS]]);
-    if (!replied(reply, 2) || typeof reply[0] !== "number" || !Number.isSafeInteger(reply[0])) return 0;
+    if (!replied(reply, 2) || typeof reply[0] !== "number" || !Number.isSafeInteger(reply[0])) return null;
     total = reply[0];
   } catch {
-    return 0;
+    return null;
   }
   const before = total - wanted;
   const admitted = Math.max(0, Math.min(wanted, limit - before));

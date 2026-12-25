@@ -1021,7 +1021,10 @@ async function startFlows(store: Store, flows: Flow[], addresses: string[], list
     if (!claimed.length) continue;
     // The store's runs a day (lib/flow-limits.ts): past it, nobody more is
     // started today, and their start is given back so a later moment can.
-    const admitted = await admitRuns(store.listId, dailyRunLimit(store), claimed.length, now);
+    // One whose place could not be read is given back too, and the call says it is unknown, not that the day is full.
+    const places = await admitRuns(store.listId, dailyRunLimit(store), claimed.length, now);
+    if (places === null) unknown = true;
+    const admitted = places ?? 0;
     const fresh = claimed.slice(0, admitted);
     const refused = claimed.slice(admitted);
     if (refused.length) await redisPipeline(refused.map((address) => ["DEL", enrolledKey(flow.id, address)])).catch(() => {});
@@ -1031,6 +1034,7 @@ async function startFlows(store: Store, flows: Flow[], addresses: string[], list
     // it does not start, and its start and its place in the day go back.
     const room = await takeData(store, [{ until: runGoneBy(flow, now) * 1000, bytes: fresh.length * runBytes(flow) }]);
     if (!room.ok) {
+      if (room.reason === "unknown") unknown = true;
       await redisPipeline(fresh.map((address) => ["DEL", enrolledKey(flow.id, address)])).catch(() => {});
       await refuseRuns(store.listId, fresh.length, now);
       continue;

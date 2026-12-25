@@ -45,8 +45,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 }) as typeof fetch;
 
 const real = redis.pipeline.bind(redis);
-/** The next pipeline `match` picks fails: before it runs ("before"), or after it ran, its reply lost ("after"). */
-let fault: { match: (commands: Commands) => boolean; when: "before" | "after" } | null = null;
+/** The next pipeline `match` picks fails: before it runs ("before"), or after it ran, its reply lost ("after") or unreadable ("odd"). */
+let fault: { match: (commands: Commands) => boolean; when: "before" | "after" | "odd" } | null = null;
 /** Holds the next request that reaches its gift until it is let go (once), and runs one thing after the next note is kept. */
 let odd: { command: string; reply: unknown } | null = null;
 let hold: (() => Promise<void>) | null = null;
@@ -96,6 +96,7 @@ redis.pipeline = (async (commands: Commands) => {
     return commands.map((c, i) => (c[0] === command ? reply : replies[i]));
   }
   if (hit?.when === "after") throw new Error("synthetic: the reply was lost");
+  if (hit?.when === "odd") return commands.map(() => "?");
   return replies;
 }) as typeof redis.pipeline;
 
@@ -159,6 +160,26 @@ async function main(): Promise<void> {
   is("the retry takes one request, as any request on a contact already there", await allowanceUsed(store, "api"), used + 1);
   await call(postLead, writer.key, { email: "ana@example.com", tags: ["vip"], agreed: true });
   is("a later request starts nothing more", (await flowsStartedFor(flows, "ana@example.com")).sort(), [id("Welcome"), id("VIP")].sort());
+
+  part("#3979, #4077: a sequence's place in the day, or its room, could not be read");
+  const day = (c: Commands) => c.some((one) => one[0] === "HINCRBY" && String(one[1]).startsWith("nl:wf:day:") && one[2] === "started");
+  // The room of the run, taken after its place in the day: never the contact's own, before it.
+  let placed = false;
+  const space = (c: Commands) => {
+    if (placed) return c.some((one) => one.some((arg) => String(arg).startsWith("nl:data:")));
+    placed = day(c);
+    return false;
+  };
+  for (const [who, match, when] of [["paz", day, "before"], ["pia", day, "odd"], ["quo", space, "before"]] as const) {
+    const to = `${who}@example.com`;
+    await upsertContact(list, to, { agreed: true, explicit: true, source: "free" }, ROOM);
+    placed = false;
+    fault = { match, when };
+    const short = await call(postLabels, writer.key, { email: to, add: ["warm"] });
+    is(`${who}: the API says to try again, and nothing started`, [short.status, short.json.error, await flowsStartedFor(flows, to), fault], [503, "unavailable", [], null]);
+    const next = await call(postLabels, writer.key, { email: to, add: ["warm"] });
+    is("the retry starts it", [next.status, await flowsStartedFor(flows, to)], [200, [id("Warm")]]);
+  }
 
   part("#3979, #4077: a label added, its sequence's start lost");
   await upsertContact(list, "ben@example.com", { agreed: true, explicit: true, source: "free" }, ROOM);
@@ -266,6 +287,8 @@ async function main(): Promise<void> {
   lostMark = "both";
   const unknown = await call(postAccess, twoKey.key, { email: "lou@example.com", product: book.product.id, notify: true });
   is("not read back either: nothing is sent, and the API says to try again", [unknown.status, unknown.json.error, sent("lou@example.com"), lostMark], [502, "unavailable", 0, null]);
+  const louAgain = await call(postAccess, twoKey.key, { email: "lou@example.com", product: book.product.id, notify: true });
+  is("and the same request sends it, once", [louAgain.status, louAgain.json.data?.status, louAgain.json.data?.emailed, sent("lou@example.com")], [200, "already", true, 1]);
 
   part("#4035: an email that did not go can go with a retry");
   /** Every count of emails sent: the company's day and the store's month. */
@@ -298,6 +321,31 @@ async function main(): Promise<void> {
   is("whether they were deleted since could not be read: given, and no email", [stopped.status, stopped.json.data?.status, stopped.json.data?.emailed, sent("rae@example.com"), fault], [200, "given", false, 0, null]);
   const resumed = await call(postAccess, twoKey.key, { email: "rae@example.com", product: book.product.id, notify: true });
   is("the same request sends it", [resumed.json.data?.status, resumed.json.data?.emailed, sent("rae@example.com")], ["already", true, 1]);
+
+  // Each read or count before the email fails in turn, its answer lost or never made: nothing is sent, and a retry sends it.
+  for (const [who, what, match] of [
+    ["una", "the store's pause", (c: Commands) => c.some((one) => String(one[1]).startsWith("nl:mail:pause"))],
+    ["vic", "the company's day", (c: Commands) => c.some((one) => String(one[1]).startsWith("nl:mail:day:"))],
+    ["wes", "the store's month", (c: Commands) => c.some((one) => /^nl:mail:used:/.test(String(one[1])))],
+  ] as const) {
+    for (const when of ["before", "after"] as const) {
+      const to = `${who}-${when}@example.com`;
+      fault = { match, when };
+      const short = await call(postAccess, twoKey.key, { email: to, product: book.product.id, notify: true });
+      is(`${what} not answered (${when}): given, and no email`, [short.status, short.json.data?.emailed, sent(to), fault], [200, false, 0, null]);
+      const next = await call(postAccess, twoKey.key, { email: to, product: book.product.id, notify: true });
+      is("the same request sends it, once", [next.json.data?.status, next.json.data?.emailed, sent(to)], ["already", true, 1]);
+    }
+  }
+
+  // The Store plan counts these emails on their own figure, whose failure is not one the count answers itself.
+  await setSubscription(OTHER, { customerId: "cus_FollowUp02", subscriptionId: "sub_FollowUp02", active: true, tier: "creator", period: paidPeriod() });
+  fault = { match: (c) => c.some((one) => String(one[1]).startsWith("nl:imports:moved:")), when: "after" };
+  const own = await call(postAccess, twoKey.key, { email: "xan@example.com", product: book.product.id, notify: true });
+  is("the Store plan's own figure not answered: given, and no email", [own.status, own.json.data?.emailed, sent("xan@example.com"), fault], [200, false, 0, null]);
+  const ownNext = await call(postAccess, twoKey.key, { email: "xan@example.com", product: book.product.id, notify: true });
+  is("the same request sends it, once", [ownNext.json.data?.status, ownNext.json.data?.emailed, sent("xan@example.com")], ["already", true, 1]);
+  await setSubscription(OTHER, { customerId: "cus_FollowUp02", subscriptionId: "sub_FollowUp02", active: true, tier: "pro", period: paidPeriod() });
 
   // Out of the month's emails, and what was taken past it could not be put back: it stops before the service is asked.
   const month = ((await real([["SCAN", "0", "MATCH", "nl:mail:used:*", "COUNT", 100_000]]))[0] as [string, string[]])[1].find((k) => k.includes(`:${two.listId}:`))!;

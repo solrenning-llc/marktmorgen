@@ -321,7 +321,11 @@ export async function giveAccess(
     const key = toldKey(statsId, email, gift);
     const mine = claimValue();
     const claimed = await claimMark(key, OWE_SECONDS, mine);
-    if (claimed === "unknown") throw new UnknownReplyError("whether a gift's email is taken");
+    if (claimed === "unknown") {
+      // Nothing is sent, so a mark this request may have written does not keep a retry from sending.
+      await releaseMark(key, mine);
+      throw new UnknownReplyError("whether a gift's email is taken");
+    }
     if (claimed === "taken") return false;
     const outcome = await sendGiven(store, product, email, notDeleted);
     if (outcome === "refused") await releaseMark(key, mine);
@@ -356,15 +360,21 @@ export async function giveAccess(
 
 /**
  * The access email of a product given, inside the store's emails, never to somebody deleted, a paused store or past the
- * day. "refused" when nothing was sent.
+ * day. "refused" when nothing was sent, also when one of those could not be read.
  */
 async function sendGiven(store: Store, product: { id: string; title: string; course?: unknown }, email: string, notDeleted: () => Promise<boolean | null>): Promise<SendOutcome> {
   // And just before the email, as an import's emails are: deleted since, or unknown, nothing is sent.
   const day = mailDay();
   // A pause read in an unknown shape is not "no pause" (CX-123 rule 24, Claude 6's MEDIUM on #2687): no email.
-  if (!store.sid || (await pauseForSending(store.sid)) !== null || (await notDeleted()) !== true || !(await reserveDay(1, day))) return "refused";
-  if ((await reserveMoved(store, 1)) < 1) {
-    await releaseDay(1, day);
+  try {
+    if (!store.sid || (await pauseForSending(store.sid)) !== null || (await notDeleted()) !== true || !(await reserveDay(1, day))) return "refused";
+    if ((await reserveMoved(store, 1)) < 1) {
+      await releaseDay(1, day);
+      return "refused";
+    }
+  } catch (error) {
+    // Nothing was handed to the email service yet. A place it may have taken stays taken: that count is never too low.
+    console.error("readying an access email failed", error);
     return "refused";
   }
   const a = accessWords(store.language);

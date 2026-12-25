@@ -24,7 +24,7 @@ import { POST as postLead } from "@/app/api/v1/leads/route";
 import { POST as postLabels } from "@/app/api/v1/leads/labels/route";
 import { POST as postAccess } from "@/app/api/v1/access/route";
 import { readFileSync } from "node:fs";
-import { API_WRITE_OWED_CHECK_BASE, API_WRITE_OWED_CHECK_PER_FLOW, COMMAND, COST_LINES, apiWriteOwedExtraCommands } from "./plan-cost-registry";
+import { API_WRITE_OWED_CHECK_BASE, API_WRITE_OWED_CHECK_PER_FLOW, COMMAND, COST_LINES, TAKE_COMMANDS, apiWriteOwedExtraCommands } from "./plan-cost-registry";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
@@ -151,6 +151,23 @@ async function main(): Promise<void> {
   is(`a product given with its email: ${given.notes} note commands`, [given.status, given.notes <= OWE_COMMANDS], [200, true]);
   const again = await call(postAccess, writer.key, { email: "cy@example.com", product: guide.product.id, notify: true });
   is(`asked again: ${again.notes} note command`, [again.status, again.notes <= OWE_COMMANDS], [200, true]);
+  /** The commands of one API request (tests/plan-cost-registry.ts, UNIT_COST.api). */
+  const unit = 20 + TAKE_COMMANDS;
+  // The dearest retry of a gift: its email owed, taken, readied, refused by the service and let go for another try.
+  const requestOf = async (body: unknown) => {
+    billed = 0;
+    try {
+      return [(await call(postAccess, writer.key, body)).status, billed as number];
+    } finally {
+      billed = null;
+    }
+  };
+  // The company's day is counted only when it has a ceiling: with one, the dearest.
+  process.env.MARKETING_DAILY_CAP = "1000";
+  await call(postAccess, writer.key, { email: "dee@example.com", product: guide.product.id, notify: true });
+  const owing = await requestOf({ email: "dee@example.com", product: guide.product.id, notify: true });
+  const plain = await requestOf({ email: "dee@example.com", product: guide.product.id });
+  is(`a gift asked for again whose email is refused: ${owing[1]} commands in all (${plain[1]} with no email), within the request's unit and OWE_COMMANDS (${unit + OWE_COMMANDS})`, [owing[0], plain[0], plain[1] < owing[1], owing[1] <= unit + OWE_COMMANDS], [200, 200, true, true]);
   const notes = [lead, leadRetry, others, label, fresh, given, again].map((r) => r.notes);
   is(`the note's commands a request (${Math.max(...notes)}) are within OWE_COMMANDS (${OWE_COMMANDS})`, Math.max(...notes) <= OWE_COMMANDS, true);
   is("the note is gone by itself within a day", OWE_SECONDS <= 86_400, true);

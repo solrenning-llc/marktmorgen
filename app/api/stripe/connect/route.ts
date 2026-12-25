@@ -69,12 +69,12 @@ export async function POST(request: NextRequest) {
             idempotencyKey: `connect-${store.sid}-${attempt.id}`,
           });
         } catch (error) {
-          // Only a refusal that says nothing was made, of the first press that ever sent this key, closes the attempt
-          // (clearStripeConnect checks the count again under the lock); anything else keeps it for the next press: a
-          // refusal of a press again says nothing of what an earlier one may have made (20261122T200746Z-claude-1-coord-305c).
-          if (error instanceof StripeConnectError && error.madeNothing && attempt.sends === 1) await clearStripeConnect(ref, store.sid, attempt.id).catch(() => false);
           // A cross-border refusal says no press could ever open an account in that country: closed whatever its sends.
-          else if (error instanceof StripeConnectError && error.isCrossBorderRefusal) await clearStripeConnect(ref, store.sid, attempt.id, { whateverSends: true }).catch(() => false);
+          if (error instanceof StripeConnectError && error.isCrossBorderRefusal) await clearStripeConnect(ref, store.sid, attempt.id, { whateverSends: true }).catch(() => false);
+          // Otherwise only a refusal that says nothing was made, of the first press that ever sent this key, closes the
+          // attempt (clearStripeConnect checks the count again under the lock); anything else keeps it for the next
+          // press: a refusal of a press again says nothing of what an earlier one may have made.
+          else if (error instanceof StripeConnectError && error.madeNothing && attempt.sends === 1) await clearStripeConnect(ref, store.sid, attempt.id).catch(() => false);
           // A refusal of a press again keeps the attempt, so the creator is asked the same until its key's window ends;
           // they are told so, with a way out, never left pressing a button that is refused every time (Claude 7 xAF's
           // LEVE on #5095 @f858eeffe9).
@@ -90,10 +90,15 @@ export async function POST(request: NextRequest) {
         // v2), so the late tab is told to try again and its press again gets the same account; a late tab whose own
         // answer comes after the first one wrote the account finds it written and goes on with it (OWNER-20261124-0350,
         // item 6).
-        const saved = await finishStripeConnect(ref, store.sid, attempt.id, accountId);
+        const opened = accountId;
+        const saved = await finishStripeConnect(ref, store.sid, attempt.id, opened).catch(async (error) => {
+          // The save's answer may be lost with the account written: read again, or no press would ever tell the creator.
+          if ((await keptAccount(ref, store.sid)) !== opened) throw error;
+          return true;
+        });
         if (saved) {
           // Where sales are paid is the setting worth stealing a session for, so the creator is told at their
-          // sign-in address (lib/account-notice.ts), once: by the request that wrote the account.
+          // sign-in address (lib/account-notice.ts) by the request that wrote the account.
           after(() => noticeCreator(store, { kind: "stripe-connected" }));
         } else {
           // The late tab goes on to the account the store does keep, never to a dead end (#5285 row #4335); the first

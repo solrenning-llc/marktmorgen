@@ -80,7 +80,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     }
     if (answer === "refused") {
       answer = "ok";
-      return Response.json({ error: { code: "cross_border_connected_account_creation_not_allowed", message: "Not here." } }, { status: 400 });
+      return Response.json({ error: { type: "invalid_request_error", code: "cross_border_connected_account_creation_not_allowed", message: "Not here." } }, { status: 400 });
     }
     let id = key ? byKey.get(key) : undefined;
     if (!id) {
@@ -454,6 +454,59 @@ async function main(): Promise<void> {
     is("a press again refused across the border is told so", await connect(owner, store.sid), "country-unsupported");
     is("and the attempt is gone: no account can exist in that country", (await storeForId(store.sid))?.stripeConnecting ?? null, null);
     is("so the store is not held from its deletion", (await deleteStore(storeRef(store))).ok, true);
+  }
+
+  part("A cross-border refusal closes the attempt when a second press came in while the first was on its way");
+  {
+    reset();
+    const owner = "connect-twice-refused@example.com";
+    const store = await extraStore(owner, "twicerefusedfirst", "twicerefusedextra");
+    const ordinary = globalThis.fetch;
+    let second: string | null = null;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (second === null && String(input).endsWith("/v2/core/accounts")) {
+        second = "";
+        const key = new Headers(init?.headers).get("idempotency-key")!;
+        inFlight.add(key);
+        second = await connect(owner, store.sid, "DE");
+        inFlight.delete(key);
+        answer = "refused";
+      }
+      return ordinary(input, init);
+    }) as typeof fetch;
+    let first;
+    try {
+      first = await connect(owner, store.sid, "DE");
+    } finally {
+      globalThis.fetch = ordinary;
+    }
+    is("control: the first is refused across the border, the second told to try again", [first, second], ["country-unsupported", "error"]);
+    is("no attempt is left, and another country opens an account at once", [(await storeForId(store.sid))?.stripeConnecting ?? null, await connect(owner, store.sid)], [null, "onboarding"]);
+  }
+
+  part("The account written with its answer lost: the creator is still told");
+  {
+    reset();
+    const owner = "connect-save-lost@example.com";
+    const store = await extraStore(owner, "savelostfirst", "savelostextra");
+    const real = redis.pipeline.bind(redis);
+    let lost = 0;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const answers = await real(commands);
+      if (!lost && commands.some((c) => c.some((word) => String(word).includes('"stripeAccountId":"acct_1Synthetic1"')))) {
+        lost += 1;
+        throw new Error("synthetic: the answer was lost");
+      }
+      return answers;
+    }) as typeof redis.pipeline;
+    const before = afterTasks.length;
+    let said;
+    try {
+      said = await connect(owner, store.sid);
+    } finally {
+      redis.pipeline = real as typeof redis.pipeline;
+    }
+    is("the press goes on, and sends its notice", [lost, said, afterTasks.length - before], [1, "onboarding", 1]);
   }
 
   part("An attempt older than the day it holds the store no longer keeps it from deletion");

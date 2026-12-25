@@ -4,7 +4,7 @@
  * before the write reached Redis (issue #5230, Codex L). They hold the guests' addresses, the title (which names the
  * buyer) and the link. The real functions run with a synthetic Zoom.
  */
-import { claimHandle, closeStoreRecord, ensureStatsId, ERASING_KEY, erasingField, storeForEmail, storeRef, type Store } from "@/lib/store";
+import { claimHandle, closeStoreRecord, ensureStatsId, ERASING_KEY, erasingField, moveAccount, storeForEmail, storeRef, type Store } from "@/lib/store";
 import { finishConsent } from "@/lib/meet-connect";
 import { MEET_STORES, cancelMeeting, keepLiveMeetStore, leaveMeeting, meetingFor, moveMeeting, retryRecord, type MeetingAsk } from "@/lib/meet-links";
 import { MEET_QUEUE, readRecord, recordKey, writeRecord, type MeetRecord } from "@/lib/meet-records";
@@ -98,6 +98,11 @@ const put = async (store: Store, over: Partial<MeetRecord>): Promise<void> => {
   const base = await meetingFor(ask(store));
   if ((await writeRecord({ ...base, ...over }, await storeLiveFence(store))) !== "kept") throw new Error("set-up record failed");
 };
+/** What is written of the record: what it holds without its times, whether it waits for another try, and the store's place. */
+const seenNow = async () => {
+  const r = await readRecord(SCOPE);
+  return [r && [r.link, r.made, r.gone, r.todo, r.guests, r.end - r.start], redis.run(["ZSCORE", MEET_QUEUE, SCOPE]) !== null, redis.run(["ZCARD", MEET_STORES])];
+};
 const at = () => Date.now() + 6 * DAY;
 
 /** Each way a record is written, what is there before it, and what it answers for a store that is gone. */
@@ -144,6 +149,22 @@ async function main(): Promise<void> {
         is(`${state} at the ${phase}: nothing is written back`, held(), []);
         is(`${state} at the ${phase}: the answer`, way.gone(outcome), true);
       }
+    // The owner's address changed instead: the store is the same one, under another ref, and its record is kept.
+    for (const phase of way.phases) {
+      const still = await fixture();
+      await way.before?.(still);
+      failing = way.fails === true;
+      await way.run(still);
+      const usual = await seenNow();
+      const store = await fixture();
+      await way.before?.(store);
+      failing = way.fails === true;
+      const move = async () => { if (!(await moveAccount(OWNER, "meeting-record-moved@example.com")).ok) throw new Error("the move failed"); };
+      if (phase === "provider") atProvider = move;
+      else atCommit = move;
+      await way.run(store).catch((error) => error);
+      is(`the owner's address changed at the ${phase}: written as for a store that stays`, [atProvider, atCommit, await seenNow()], [null, null, usual]);
+    }
   }
 
   part("A live store's record, queue and list, as before");

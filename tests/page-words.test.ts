@@ -38,6 +38,18 @@ is("a tag ends where a browser ends it", [
   pageWords("<scripts>m<my-style>n"),
 ], ["[a > b] c", "d\ne", "f", "g", "hjl", "mn"]);
 
+is("blocks side by side are not one word, or one amount", [
+  pageWords("<center>Total 10</center><center>5 items</center>"),
+  pageWords("<select><option>10</option><option>25</option></select>3"),
+  pageWords("<button>Yes</button><button>No</button>"),
+  pageWords("<table><caption>Order</caption>12</table>"),
+  pageWords("<details><summary>Sum</summary>1</details><nav>2</nav><aside>3</aside><figure>4<figcaption>5</figcaption></figure><fieldset><legend>6</legend>7</fieldset><form>8</form><textarea>9</textarea>0"),
+], ["Total 10\n\n5 items", "10 25 3", "Yes No", "Order\n12", "Sum\n1\n\n2\n\n3\n\n4\n5\n\n6\n7\n\n8\n\n9\n0"]);
+is("a comment ends where a browser ends it", [pageWords("a<!-- x --!>b"), pageWords("a<!--!>b-->c"), pageWords("a<!---!>b-->c"), pageWords("a<!--->b"), pageWords("a<!-- x --!")], ["ab", "ac", "ac", "ab", "a"]);
+is("references with no semicolon, and the numbers old Windows programs wrote", [
+  pageWords("&copy 2026 a&nbsp b &ampx &AMP Tom&#39s &#x41g &notit; &eacutete &#146;&#x80;&#129;c &#0000000065; &#99999999999;d"),
+], ["© 2026 a b &x & Tom's Ag ¬it; éte ’€ c A d"]);
+
 part("A link says where it really leads");
 is("beside its label", pageWords('Go <a class="b" href="https://evil.example/login?a=1&amp;b=2">stripe.com/login</a> now'), "Go stripe.com/login (https://evil.example/login?a=1&b=2) now");
 is("a name written before the site, or a look-alike letter, does not hide it", [
@@ -60,6 +72,19 @@ is("one written so that only a browser reads it is read as a browser does", [
   pageWords('<a href="/&#9;/evil.example/a">pay</a>'),
   pageWords('<a href=" ht\ttps://evil&#10;.exam\nple/a&#13; ">pay</a>'),
 ], Array(6).fill("pay (https://evil.example/a)"));
+is("the site is never hidden by how a sign of the address is written", [
+  "https://evil.example&sol;.stripe.com/", "https://evil.example&#0000000047;.stripe.com/", "https://evil.example&#x2F.stripe.com/", "https://evil.example&bsol;.stripe.com/",
+].map((href) => pageWords(`<a href="${href}">pay</a>`)), Array(4).fill("pay (https://evil.example/.stripe.com/)"));
+is("nor what comes before it", [
+  "https://stripe.com&commat;evil.example/a", "https://stripe.com&#64evil.example/a", "https&colon;//evil.example/a", "&#104ttps://evil.example/a", "/&Tab;/evil.example/a", "ht&NewLine;tps://evil&period;example/a",
+].map((href) => pageWords(`<a href="${href}">stripe.com/login</a>`)), Array(6).fill("stripe.com/login (https://evil.example/a)"));
+is("a search or a place in the page after it", ["https://evil.example&quest;.stripe.com/", "https://evil.example&num;.stripe.com/"].map((href) => pageWords(`<a href="${href}">pay</a>`)), ["pay (https://evil.example/?.stripe.com/)", "pay (https://evil.example/#.stripe.com/)"]);
+is("one whose site is written with a name not known here is not shown as another", ["https://evil.example&bogus;.stripe.com/a", "https&bogus;//evil.example/a", "//evil.example&SOL;.stripe.com/a"].map((href) => pageWords(`<a href="${href}">stripe.com</a>`)), Array(3).fill("stripe.com (address could not be read)"));
+is("(control) an address with its own & keeps it", [
+  pageWords('<a href="https://a.example/?a=1&copy=2&amp;reg=3&regal=4&lt=5&bogus;">x</a>'),
+  pageWords('<a href="/?a=1&b=2">x</a>'),
+  pageWords('<a href="https://a.example/?a=1&copy">x</a>'),
+], ["x (https://a.example/?a=1&copy=2&reg=3&regal=4&lt=5&bogus;)", "x", "x (https://a.example/?a=1%C2%A9)"]);
 is("once when the label is the address", [pageWords('<a href="https://a.example">https://a.example</a>'), pageWords("<a href=mailto:jo@example.com>jo@example.com</a>"), pageWords('<a href="tel:+15551234">+15551234</a>')], ["https://a.example", "jo@example.com", "+15551234"]);
 is("one that would run something, or leads nowhere here, is only its label", [pageWords('<a href="javascript:alert(1)">x</a>'), pageWords('<a href=" JaVaScRiPt:alert(1)">x</a>'), pageWords('<a href="/login">x</a>'), pageWords('<a href="https://">x</a>'), pageWords('<a href="data:text/html,1">x</a>')], ["x", "x", "x", "x", "x"]);
 is("one never closed still says it", pageWords('<a href="https://a.example/1">one<a href="https://a.example/2">two'), "one (https://a.example/1) two (https://a.example/2)");
@@ -70,6 +95,10 @@ part("Any page takes about as long as its length");
   const started = performance.now();
   for (const piece of ["<", "<a ", "<style>", "<!--", '<a href="', "</a>", "&#", "<li>", " \n", "<a href=https://a.example>", "<a b", "<a b=c ", "<a x='>'>", "<pre>\n", "/", "<//"]) pageWords(piece.repeat(Math.ceil(400_000 / piece.length)));
   is("sixteen pages of 400,000 characters of one thing in under ten seconds", performance.now() - started < 10_000, true);
+  const inside = performance.now();
+  const pieces = [" ", "\t", "&#32;", "&", "&a", "&#1", "1", "a", "--", "--!", "\n", "\u00a0"];
+  for (const [before, after] of [['<a href="x', 'x">pay</a>'], ['<a href="mailto:x', 'x">pay</a>'], ["<!--", ">b"], ["&#", ";b"], ["&a", ";b"], ['<img alt="x', 'x">'], ["x", "x"]]) for (const piece of pieces) pageWords(before + piece.repeat(Math.floor(399_000 / piece.length)) + after);
+  is("nor with one thing repeated inside an address, a comment, a number or a word", performance.now() - inside < 10_000, true);
 }
 
 done();

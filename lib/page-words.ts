@@ -8,7 +8,12 @@
 
 /** What is inside these is not words. */
 const SILENT = new Set(["script", "style", "title", "template"]);
-const LINES = new Set(["address", "article", "blockquote", "br", "dd", "div", "dl", "dt", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "main", "ol", "p", "pre", "section", "table", "tr", "ul"]);
+const LINES = new Set([
+  "address", "article", "aside", "blockquote", "br", "caption", "center", "dd", "details", "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form",
+  "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "legend", "li", "main", "menu", "nav", "ol", "p", "pre", "search", "section", "summary", "table", "textarea", "tr", "ul",
+]);
+/** What stands beside its neighbor with a space between. */
+const SPACED = new Set(["button", "option", "select", "td", "th"]);
 /** The names of the characters 160 to 255, in their order. */
 const LATIN = (
   "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr " +
@@ -24,17 +29,44 @@ const NAMED: Record<string, string> = {
   amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", hellip: "…", mdash: "—", ndash: "–", lsquo: "‘", rsquo: "’", sbquo: "‚", ldquo: "“", rdquo: "”", bdquo: "„",
   lsaquo: "‹", rsaquo: "›", bull: "•", trade: "™", euro: "€", larr: "←", rarr: "→", minus: "−", OElig: "Œ", oelig: "œ", Scaron: "Š", scaron: "š", Yuml: "Ÿ",
   ensp: " ", emsp: " ", thinsp: " ", zwnj: "", zwj: "", shy: "",
+  // The signs of a keyboard, which can be what an address is made of.
+  Tab: "\t", NewLine: "\n", excl: "!", num: "#", dollar: "$", percnt: "%", lpar: "(", rpar: ")", ast: "*", midast: "*", plus: "+", comma: ",", period: ".", sol: "/", colon: ":", semi: ";",
+  equals: "=", quest: "?", commat: "@", lsqb: "[", lbrack: "[", bsol: "\\", rsqb: "]", rbrack: "]", Hat: "^", lowbar: "_", UnderBar: "_", grave: "`", DiacriticalGrave: "`",
+  lcub: "{", lbrace: "{", verbar: "|", vert: "|", VerticalLine: "|", rcub: "}", rbrace: "}",
 };
 /** Marks that turn the direction of what follows, and are not seen: an address could be made to read backward. */
 const TURNS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
-function decoded(text: string): string {
-  return text.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z][a-z0-9]{1,7}));/gi, (whole, decimal?: string, hex?: string, name?: string) => {
-    if (name) return Object.hasOwn(NAMED, name) ? NAMED[name] : NAMED[name.toLowerCase()] ?? whole;
-    const code = decimal ? Number(decimal) : parseInt(hex ?? "", 16);
-    if (code === 9 || code === 10 || code === 13) return String.fromCodePoint(code);
-    // Not a character (or half of one, or a control): left out.
-    return code < 32 || (code >= 127 && code < 160) || (code >= 0xd800 && code < 0xe000) || code > 0x10ffff ? " " : String.fromCodePoint(code);
+/** Those a browser reads without the ";" too, "&copy 2026" as "© 2026". */
+const BARE = new Set([...LATIN, "amp", "lt", "gt", "quot", "AMP", "LT", "GT", "QUOT", "COPY", "REG"]);
+const bareStart = (name: string) => {
+  for (let size = Math.min(name.length, 6); size > 1; size -= 1) if (BARE.has(name.slice(0, size))) return name.slice(0, size);
+  return "";
+};
+
+/** The character of a number. Not one (half of one, a control, past the last): a space. 128 to 159 are read as browsers do, as old Windows wrote them. */
+function numbered(code: number): string {
+  if (code === 9 || code === 10 || code === 13) return String.fromCodePoint(code);
+  if (code >= 128 && code < 160) {
+    const old = new TextDecoder("windows-1252").decode(Uint8Array.of(code));
+    return old >= "\u00a0" ? old : " ";
+  }
+  return code < 32 || code === 127 || (code >= 0xd800 && code < 0xe000) || code > 0x10ffff ? " " : String.fromCodePoint(code);
+}
+
+/**
+ * The character references of words, or of an `address`, as a browser reads them: a number of any length, and some names,
+ * need no ";". In an address a name counts as it is written, and one with no ";" before "=", a letter or a digit is
+ * part of the address ("?a=1&copy=2"). In words, a name in the wrong capitals is read too ("&NBSP;").
+ */
+function decoded(text: string, address = false): string {
+  return text.replace(/&(?:#(\d+);?|#x([0-9a-f]+);?|([a-z][a-z0-9]*)(;?))/gi, (whole: string, decimal: string | undefined, hex: string | undefined, name: string | undefined, semi: string, at: number) => {
+    if (name === undefined) return numbered(decimal === undefined ? parseInt(hex ?? "", 16) : Number(decimal));
+    if (semi && Object.hasOwn(NAMED, name)) return NAMED[name];
+    const bare = bareStart(name);
+    if (bare && !(address && (bare !== name || (!semi && text[at + whole.length] === "=")))) return (NAMED[bare] ?? NAMED[bare.toLowerCase()]) + whole.slice(1 + bare.length + (bare === name ? semi.length : 0));
+    const small = name.toLowerCase();
+    return semi && !address && Object.hasOwn(NAMED, small) ? NAMED[small] : whole;
   });
 }
 /** Words as they are shown. */
@@ -86,21 +118,36 @@ function tagAt(html: string, open: number): Tag | null {
   }
 }
 
+/** Said in place of an address written with something only a browser reads. */
+const UNREAD = "address could not be read";
+
 /** Where a link leads, written as a browser would open it, with no name before the site's (https://bank.example@other.example); "" when nowhere. */
 function destination(href: string): string {
-  // A browser drops the line breaks and tabs inside an address, and what is not seen around it.
-  const to = decoded(href).replace(/[\t\r\n]/g, "").replace(/^[\0-\x20]+|[\0-\x20]+$/g, "");
+  // A browser drops the line breaks and tabs inside an address, and what is not seen around it (URL, those after it).
+  const to = decoded(href, true).replace(/[\t\r\n]/g, "").replace(/^[\0-\x20]+/, "");
   if (/^(?:mailto|tel):/i.test(to)) return to.replace(/[^\x21-\x7e]/g, "");
+  // A reference left before the path, one of the many names not known here, could be the "/", ":" or "@" that decides
+  // which site it is.
+  const unread = /^[^/?#]*&/.test(to) ? UNREAD : "";
   try {
     // "//site" and "\\site" are a site too, by the page's own scheme.
     const url = new URL(/^[\\/]{2}/.test(to) ? `https:${to}` : to);
-    if (url.protocol !== "https:" && url.protocol !== "http:") return "";
+    if (url.protocol !== "https:" && url.protocol !== "http:") return unread;
+    if (/[&;]/.test(url.host)) return UNREAD;
     url.username = "";
     url.password = "";
     return url.href;
   } catch {
-    return "";
+    return unread;
   }
+}
+
+/** Where the comment that opens at `open` ends, or -1: "<!-->" ends as it opens, and "--!>" ends one that has begun. */
+function commentEnd(html: string, open: number): number {
+  const over = /--!?>/g;
+  over.lastIndex = open + 2;
+  for (let found = over.exec(html); found; found = over.exec(html)) if (found[0] === "-->" || found.index >= open + 4) return over.lastIndex;
+  return -1;
 }
 
 export function pageWords(html: string): string {
@@ -122,10 +169,9 @@ export function pageWords(html: string): string {
     out += kept ? shown(piece).replace(/\r\n?/g, "\n") : shown(piece.replace(/\s+/g, " ")).replace(/[\t\r\n]/g, " ");
     if (open < 0) break;
     if (html.startsWith("<!--", open)) {
-      // "<!-->" is one that ends as it opens.
-      const end = html.indexOf("-->", open + 2);
+      const end = commentEnd(html, open);
       if (end < 0) break;
-      at = end + 3;
+      at = end;
       continue;
     }
     if (!/[a-z/!?]/i.test(html[open + 1] ?? "")) {
@@ -161,7 +207,7 @@ export function pageWords(html: string): string {
     } else if (LINES.has(name)) {
       if (name === "pre") kept = Math.max(0, kept + (ending ? -1 : 1));
       out += name === "li" && !ending ? "\n- " : "\n";
-    } else if (name === "td" || name === "th") {
+    } else if (SPACED.has(name)) {
       out += " ";
     }
   }

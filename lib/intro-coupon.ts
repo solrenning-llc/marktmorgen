@@ -20,7 +20,9 @@ const madeKey = (account: string, id: string) => `nl:intro:c:${account}:${id}`;
  * `firstChargeAt` (seconds). Stripe counts a coupon's months from the day the membership begins, not from its first
  * payment: a member brought over from another platform who has paid there for two more months would otherwise pay the
  * introductory price once and not the three times the page says. So it lasts the fewest months that end after the last
- * of those payments. They are counted when the checkout opens: one paid for a little later is never a payment short.
+ * of those payments. They are counted when the checkout opens. The membership begins when it is paid, up to a day later,
+ * and the coupon's months then end a little later too: never a payment short, and at the very edge one payment more at the
+ * introductory price, which is the buyer's gain.
  * A single payment needs none: that coupon is for the first charge, whenever it is.
  */
 export function introCouponMonths(count: number, firstChargeAt: number | null, now = Date.now()): number {

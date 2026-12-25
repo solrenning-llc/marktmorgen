@@ -11,6 +11,7 @@ import socket
 import subprocess
 import tempfile
 import uuid
+from test_contract_funding_redis import measured_command
 from test_form_opportunity_redis import Redis
 
 
@@ -64,15 +65,9 @@ def main():
     def candidate(row, session, token):
         return dict(row, session=session, bindingFingerprint=hashlib.sha256(token.encode()).hexdigest(),
                     phase="awaiting_payment", sourceValue="bound:" + session, sealed="s1." + token)
-    def stats():
-        out = {}
-        for line in db.command("INFO", "COMMANDSTATS").splitlines():
-            match = re.match(r"cmdstat_([^:]+):calls=(\d+),", line)
-            if match and match[1] != "info": out[match[1]] = int(match[2])
-        return out
     def measured(run):
-        before = stats(); result = run(); after = stats()
-        return result, sum(after.get(k, 0) - before.get(k, 0) for k in set(before) | set(after))
+        result, ran = measured_command(db, run)
+        return result, sum(ran.values())
     profiles = {}
     try:
         row, keys = fixture("atomic")
@@ -525,4 +520,6 @@ if(result.status!==0){process.exitCode=result.status ?? 1;break;}
 
 
 if __name__ == "__main__":
-    main()
+    # Another client's PING lands at every count, as the CI service's health check can (#5845).
+    from test_contract_command_measurement import check_contract_profiles
+    check_contract_profiles(main, "LocalRedis")

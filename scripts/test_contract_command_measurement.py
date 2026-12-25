@@ -54,28 +54,29 @@ def main():
         noise.close()
 
 
-def check_contract_profiles(operation):
-    """Run the actual contract suite with another client's PING at every
-    observation boundary. This exercises each real caller, not a replica of
-    its accounting formula; an unprotected INFO window must fail its budget.
+def check_contract_profiles(operation, connection='Redis'):
+    """Run an actual suite with another client's PING at every observation
+    boundary. This exercises each real caller, not a replica of its
+    accounting formula; an unprotected INFO window must fail its budget.
+    connection names the class of the suite's own module that it connects by.
     """
-    original = operation.__globals__['Redis']
-    noise = Redis()
+    original = operation.__globals__[connection]
+    noise = original()
     observed = []
     class BoundaryNoiseRedis(original):
         def command(self, *parts):
             reply = super().command(*parts)
-            if parts == ('INFO', 'commandstats'):
+            if [str(part).lower() for part in parts] == ['info', 'commandstats']:
                 assert noise.command('PING') == 'PONG'
                 observed.append(1)
             return reply
     try:
-        operation.__globals__['Redis'] = BoundaryNoiseRedis
+        operation.__globals__[connection] = BoundaryNoiseRedis
         operation()
-        assert observed, 'The actual contract suite must exercise command accounting'
-        print('PASS: every actual contract profile survives deterministic external PING at ' + str(len(observed)) + ' INFO boundaries')
+        assert observed, 'The actual suite must exercise command accounting'
+        print('PASS: every actual profile survives deterministic external PING at ' + str(len(observed)) + ' INFO boundaries')
     finally:
-        operation.__globals__['Redis'] = original
+        operation.__globals__[connection] = original
         noise.close()
 
 

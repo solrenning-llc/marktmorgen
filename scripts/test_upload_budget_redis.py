@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import uuid
+from test_contract_funding_redis import measured_command
 from test_form_opportunity_redis import Redis
 
 
@@ -128,7 +129,12 @@ def check_matches_take(redis, source, reserve_script, prefix, keys):
     scopes = ["creator", "pro", "scale", "trial", "setup", "ended"]
     review, policy = "automatic_review", "automatic-policy"
     counter = [0]
-    measured = []
+    profiles = []
+
+    def measured(*command):
+        """One command's reply and every command Redis ran for it, its Lua calls included."""
+        reply, ran = measured_command(redis, lambda: redis.command(*command))
+        return reply, sum(ran.values())
 
     def state(key):
         found = {}
@@ -150,19 +156,17 @@ def check_matches_take(redis, source, reserve_script, prefix, keys):
         setup(key)
         before = state(key)
         reserve_args = [snapshot, store, scope, "open", size, *caps, *company, funded[scopes.index(scope)] if scope in scopes else 1]
-        sent = commands_sent(redis)
-        checked = redis.command("EVAL", check_script, 2, key, key + ":opened", *reserve_args, "1" if automatic else "0", review_id, *funded)
-        spent = commands_sent(redis) - sent
+        checked, spent = measured("EVAL", check_script, 2, key, key + ":opened", *reserve_args, "1" if automatic else "0", review_id, *funded)
         assert state(key) == before, label + ": the check wrote"
-        sent = commands_sent(redis)
         if automatic:
-            opened = redis.command("EVAL", open_script, 2, key, key + ":opened", review_id, snapshot, *funded)
-            taken = redis.command("EVAL", reserve_script, 1, key, *reserve_args)
+            opened, more = measured("EVAL", open_script, 2, key, key + ":opened", review_id, snapshot, *funded)
+            spent += more
+            taken, more = measured("EVAL", reserve_script, 1, key, *reserve_args)
             real = 1 if opened == 1 and taken == 1 else 0
         else:
-            real = redis.command("EVAL", reserve_script, 1, key, *reserve_args)
-        spent += commands_sent(redis) - sent
-        measured.append((spent, label))
+            real, more = measured("EVAL", reserve_script, 1, key, *reserve_args)
+        spent += more
+        profiles.append((spent, label))
         assert checked == real, label + ": check " + str(checked) + " but the take " + str(real)
         return real
 
@@ -210,19 +214,9 @@ def check_matches_take(redis, source, reserve_script, prefix, keys):
     # the check, then the take (OPEN and RESERVE on the automatic review). lib/spend-cost-table.ts prices each open at
     # UPLOAD_BUDGET_COMMANDS_PER_OPEN; the most any of these states sends must stay inside it.
     priced = static_number(source_of("lib/spend-cost-table.ts"), "UPLOAD_BUDGET_COMMANDS_PER_OPEN")
-    most, where = max(measured)
+    most, where = max(profiles)
     assert most <= priced, "a vault open sent " + str(most) + " ledger commands (" + where + "), over the " + str(priced) + " priced"
     print("PASS: a vault open sends at most " + str(most) + " ledger commands (" + where + "), inside the " + str(priced) + " priced")
-
-
-def commands_sent(redis):
-    """Every command Redis has run, scripts' own calls included, from INFO commandstats, less the INFO calls themselves."""
-    total = 0
-    for line in redis.command("INFO", "commandstats").splitlines():
-        match = re.match(r"cmdstat_([a-z|_-]+):calls=(\d+)", line)
-        if match and match.group(1) != "info":
-            total += int(match.group(2))
-    return total
 
 
 def source_of(path):
@@ -237,4 +231,6 @@ def static_number(source, name):
 
 
 if __name__ == "__main__":
-    main()
+    # Another client's PING lands at every count, as the CI service's health check can (#5845).
+    from test_contract_command_measurement import check_contract_profiles
+    check_contract_profiles(main)

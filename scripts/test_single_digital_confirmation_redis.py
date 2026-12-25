@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import socket
 import uuid
+from test_contract_funding_redis import measured_command
 from test_form_opportunity_redis import Redis
 
 
@@ -49,20 +50,21 @@ def main():
                   storeBytes=1000000, maxPayloadBytes=60000, maximumChecks=10, retryMilliseconds=60000,
                   admissionsUntil=now+86400000, coveredOrigins=["single-digital-confirmation"])
     profiles = {}
-    def stats():
-        return {m[1]: int(m[2]) for m in re.finditer(r"cmdstat_([^:]+):calls=(\d+),", db.command("INFO", "COMMANDSTATS")) if m[1] != "info"}
     def measure(name, call):
-        before = stats(); result = call(); after = stats()
-        profiles[name] = sum(after.get(k,0)-before.get(k,0) for k in set(before)|set(after))
+        result, ran = measured_command(db, call)
+        profiles[name] = sum(ran.values())
         assert profiles[name] <= 64, (name, profiles[name])
         return result
     def enqueue(p=policy):
         return db.command("EVAL", shared, 10, *keys, "enqueue", "", json.dumps(row), now, 131072, json.dumps(p), "")
-    def mutate(op, code=shared, p=policy, supplied=""):
+    def mutation(op, code=shared, p=policy, supplied=""):
+        """The change, ready to be sent: the row it expects is read here, so what is measured is that one command."""
         raw = db.command("GET", keys[0])
         if code == origin:
-            return db.command("EVAL", code, 10, *keys, op, raw, supplied, now, "a"*48, json.dumps(p))
-        return db.command("EVAL", code, 10, *keys, op, raw, supplied, now, 131072, json.dumps(p), "a"*48)
+            return lambda: db.command("EVAL", code, 10, *keys, op, raw, supplied, now, "a"*48, json.dumps(p))
+        return lambda: db.command("EVAL", code, 10, *keys, op, raw, supplied, now, 131072, json.dumps(p), "a"*48)
+    def mutate(*how, **more):
+        return mutation(*how, **more)()
     try:
         assert measure("unfunded-purpose", lambda: enqueue(dict(policy, coveredOrigins=["course-confirmation"])))[0] == "unknown"
         assert db.command("EXISTS", *keys) == 0
@@ -71,21 +73,21 @@ def main():
         assert db.command("HGET", keys[5], "items") == "1"
         assert measure("duplicate", enqueue)[0] == "existing"
         for op in ("create", "url"):
-            assert measure(op, lambda op=op: mutate(op, origin))[0] == "unknown"
-        assert measure("claim", lambda: mutate("claim"))[0] == "preparing"
-        assert measure("defer", lambda: mutate("defer"))[0] == "queued"
+            assert measure(op, mutation(op, origin))[0] == "unknown"
+        assert measure("claim", mutation("claim"))[0] == "preparing"
+        assert measure("defer", mutation("defer"))[0] == "queued"
         for op in ("dispatch", "accepted", "not-accepted", "refused"):
             before = db.command("GET", keys[0])
-            assert measure(op, lambda op=op: mutate(op))[0] == "unknown"
+            assert measure(op, mutation(op))[0] == "unknown"
             assert db.command("GET", keys[0]) == before
-        assert measure("missing-coverage-claim", lambda: mutate("claim", p=dict(policy, coveredOrigins=[])))[0] == "unknown"
-        assert measure("cursor", lambda: mutate("cursor", origin, supplied=json.dumps(dict(recoveryCursor="cs_test_syntheticCursor001", recoveryUpper=now//1000))))[0] == "cursor"
+        assert measure("missing-coverage-claim", mutation("claim", p=dict(policy, coveredOrigins=[])))[0] == "unknown"
+        assert measure("cursor", mutation("cursor", origin, supplied=json.dumps(dict(recoveryCursor="cs_test_syntheticCursor001", recoveryUpper=now//1000))))[0] == "cursor"
         current = json.loads(db.command("GET", keys[0]))
         bound = dict(current, session="cs_test_syntheticDigitalBound001", bindingFingerprint="2"*64,
                      phase="awaiting_payment", sourceValue="SYNTHETIC_BOUND_DIGITAL_SOURCE")
         wrong_kind = dict(bound, originKind=None)
         assert mutate("bind", origin, supplied=json.dumps(wrong_kind))[0] == "unknown"
-        assert measure("bind", lambda: mutate("bind", origin, supplied=json.dumps(bound)))[0] == "bound"
+        assert measure("bind", mutation("bind", origin, supplied=json.dumps(bound)))[0] == "bound"
         assert json.loads(db.command("GET", keys[0]))["originKind"] == "single_digital"
         assert mutate("url", origin)[0] == "unknown"
         # A refused/unknown retained record from any future protocol must never
@@ -98,7 +100,7 @@ def main():
             assert db.command("TTL", keys[0]) == -1
         held = json.loads(db.command("GET", keys[0])); held.update(state="queued", checks=10, next=0, expiresAt=now-1)
         db.command("SET", keys[0], json.dumps(held))
-        assert measure("financial-horizon-held", lambda: mutate("claim"))[0] == "queued"
+        assert measure("financial-horizon-held", mutation("claim"))[0] == "queued"
         assert db.command("TTL", keys[0]) == -1 and db.command("HGET", keys[5], "items") == "1"
         raw = db.command("GET", keys[0])
         assert db.command("EVAL", paid, 12, *keys, prefix+"newperson", prefix+"newerase", "accepted", raw, "", now, "a"*48, json.dumps(policy))[0] == "unknown"
@@ -111,7 +113,7 @@ def main():
         memory = sum(db.command("MEMORY", "USAGE", k, "SAMPLES", 0) or 0 for k in keys)
         assert memory <= row["bytes"], memory
         row_bytes = len(db.command("GET", keys[0]).encode())
-        assert measure("erase-cancel", lambda: mutate("cancel", p=None))[0] == "canceled"
+        assert measure("erase-cancel", mutation("cancel", p=None))[0] == "canceled"
         assert db.command("EXISTS", keys[0]) == 0 and db.command("HGET", keys[5], "items") == "0"
         assert db.command("TTL", keys[1]) > 399*86400
         print(json.dumps(dict(result="PASS", profiles=profiles, measuredRetainedBytes=memory,
@@ -122,4 +124,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # Another client's PING lands at every count, as the CI service's health check can (#5845).
+    from test_contract_command_measurement import check_contract_profiles
+    check_contract_profiles(main, "LocalRedis")

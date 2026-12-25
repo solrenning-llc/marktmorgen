@@ -8,6 +8,7 @@ import re
 import socket
 import time
 import uuid
+from test_contract_funding_redis import measured_command
 from test_form_opportunity_redis import Redis
 
 
@@ -48,15 +49,11 @@ def main():
     def state():
         return [redis.command("GET", keys[1]), redis.command("HGETALL", keys[2]), redis.command("HGETALL", keys[3])]
 
-    def command_stats():
-        return {m[1]: int(m[2]) for m in re.finditer(r"cmdstat_([^:]+):calls=(\d+),", redis.command("INFO", "COMMANDSTATS")) if m[1] != "info"}
-
     try:
         setup()
-        before = command_stats()
-        assert commit() == 1
-        after = command_stats()
-        commands = sum(n - before.get(name, 0) for name, n in after.items())
+        committed, ran = measured_command(redis, commit)
+        assert committed == 1
+        commands = sum(ran.values())
         assert commands <= 27, commands
         assert state() == ["1", [str(hour), "1"], [str(hour), "8960"]]
         assert redis.command("PTTL", keys[0]) > 399 * 86_400_000
@@ -230,4 +227,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # Another client's PING lands at every count, as the CI service's health check can (#5845).
+    from test_contract_command_measurement import check_contract_profiles
+    check_contract_profiles(main, "LocalRedis")

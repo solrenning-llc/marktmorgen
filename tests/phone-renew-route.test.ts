@@ -132,6 +132,16 @@ async function main(): Promise<void> {
   is("nothing held it: missing", await renew("nowhere", "x"), { status: 400, body: { ok: false, renewed: 0, passed: 0, error: "missing" } });
   is("not a subscription: invalid", await renew("three", "x", { endpoint: "http://127.0.0.1/" }), { status: 400, body: { ok: false, renewed: 0, error: "invalid" } });
 
+  part("Only the store asked about held it, and that store does not answer");
+  await addDevice(own, PERSON, "owner", sub("alone"), ["sale"], "Phone");
+  is("one store alone: renewed", await renew("alone", "alone2"), { status: 200, body: { ok: true, renewed: 1, passed: 0 } });
+  const ownCfg = `nl:phone:cfg:${own.statsId}`;
+  redis.pipeline = (async (commands: (string | number)[][]) => (commands[0][0] === "EVAL" && commands[0][3] === ownCfg ? [{ odd: true }] : real(commands))) as typeof redis.pipeline;
+  const odd = await renew("alone2", "alone3").finally(() => { redis.pipeline = real; });
+  is("its write is not known: 503, so it is asked again", odd, { status: 503, body: { ok: false, renewed: 0, passed: 0, error: "unknown" } });
+  const cfg = JSON.parse(String(data.get(ownCfg))) as { devices: { endpoint: string }[] };
+  data.set(ownCfg, JSON.stringify({ ...cfg, devices: cfg.devices.filter((d) => !d.endpoint.includes("alone")) }));
+
   part("Turned on again on the new address before the renewal came");
   const before2 = await devices(own);
   await addDevice(own, PERSON, "owner", sub("again"), ["sale", "message"], "Phone");

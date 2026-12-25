@@ -22,7 +22,7 @@ globalThis.fetch = (async (input: string | URL | Request) => {
 }) as typeof fetch;
 
 const invoiceOf = (subscription: string | null, customer: string | null, id: string, parent = true) => ({
-  id, status: "open", amount_due: 44900, hosted_invoice_url: `https://invoice.stripe.com/i/acct_x/${id}`, next_payment_attempt: NOW + 3 * 86_400,
+  id, status: "open", amount_due: 44900, amount_remaining: 44900, hosted_invoice_url: `https://invoice.stripe.com/i/acct_x/${id}`, next_payment_attempt: NOW + 3 * 86_400,
   ...(subscription ? { subscription } : {}), ...(customer ? { customer } : {}),
   ...(parent && subscription ? { parent: { type: "subscription_details", subscription_details: { subscription } } } : {}),
 });

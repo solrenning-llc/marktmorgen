@@ -108,6 +108,9 @@ def own_take_scripts(redis, root, base):
         print("PASS: the lease scripts of #2287 act only at the take's own fractional score, against real Redis")
     finally:
         redis.command("DEL", lease, queue, run, log, runs)
+    # An affiliate kit's counters, kept only while its store is live (lib/affiliate-kit.ts), in the job that runs this file.
+    from test_affiliate_kit_redis import main as affiliate_kit_checks
+    affiliate_kit_checks()
 
 
 if __name__ == "__main__":

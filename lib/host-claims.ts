@@ -229,15 +229,19 @@ async function exactly(commands: (string | number)[][]): Promise<unknown[] | nul
 }
 
 /**
- * Whether a paid claim is there as `value`, on a list that lasts at least `keep`, less a minute for the time it took to
- * ask. The lifetime is read first: a list that lasts cannot end before the claim is then found on it. The other way
- * round, the list could end in between, and the lifetime read be of one that another store began.
+ * The hosts whose list holds a paid claim as `value` and lasts at least `keep`, less a minute for the time it took to
+ * ask, read in one pipeline for all of them. Each lifetime is read before its claim: a list that lasts cannot end
+ * before the claim is then found on it. The other way round, the list could end in between, and the lifetime read be of
+ * one that another store began.
  */
-async function isKept(key: string, claim: string, value: string, keep: number): Promise<boolean> {
-  const replies = await exactly([["PTTL", key], ["HGET", key, claim]]);
-  if (!replies) return false;
-  const [ttl, held] = replies;
-  return typeof ttl === "number" && Number.isSafeInteger(ttl) && ttl >= keep - 60_000 && held === value;
+async function keptOn(ids: string[], claim: string, value: string, keep: number): Promise<Set<string>> {
+  const replies = await exactly(ids.flatMap((id) => [["PTTL", claimsKey(id)], ["HGET", claimsKey(id), claim]]));
+  return new Set(
+    ids.filter((_, i) => {
+      const ttl = replies?.[i * 2];
+      return typeof ttl === "number" && Number.isSafeInteger(ttl) && ttl >= keep - 60_000 && replies?.[i * 2 + 1] === value;
+    }),
+  );
 }
 
 /**
@@ -248,9 +252,11 @@ async function isKept(key: string, claim: string, value: string, keep: number): 
  * Only the script's exact 1 says that it is done. Any other answer is unknown:
  * the same step is sent once more, which changes nothing if the first one
  * landed, and if that is not answered either, the claim and its lifetime are
- * read back. Every host of a group booking is tried, each on its own, before
- * anything throws: a host that fails never leaves the others as holds that
- * lapse. Only what is still not confirmed throws, once, after the last host,
+ * read back. Each of these is one pipeline for every host that needs it, so a
+ * group booking makes at most three trips to Redis whatever its number of
+ * hosts: the job that confirms has 60 seconds, and never runs again for the
+ * same booking (#5285, row #3246). Every host is tried before anything
+ * throws: a host that fails never leaves the others as holds that lapse. Only what is still not confirmed throws, once, after the last host,
  * and lib/calls.ts logs it. Sent again, it is the same write under the same
  * claim id, so a host already confirmed stays as it is.
  */
@@ -258,17 +264,18 @@ export async function confirmClaim(ids: string[], claim: string, start: number, 
   if (!ids.length || !isClaimId(claim) || !isRedisConfigured()) return;
   const keep = Math.max(3600_000, end - Date.now() + 172_800_000);
   const value = `${start}|${end}|0|${ref}`;
-  const step = (id: string) => ["EVAL", CONFIRM_HOST_CLAIM, 1, claimsKey(id), claim, value, keep];
-  const replies = await exactly(ids.map(step));
-  // Whether every host tried is confirmed; it throws only once every host has been tried.
-  let confirmed = true;
-  for (const [i, id] of ids.entries()) {
-    if (replies?.[i] === 1) continue;
-    console.error("a paid booking's host claim was not answered as asked; sending it once more");
-    if ((await exactly([step(id)]))?.[0] === 1) continue;
-    if (!(await isKept(claimsKey(id), claim, value, keep))) confirmed = false;
-  }
-  if (!confirmed) throw new UnknownReplyError("a paid booking's host claim");
+  // The hosts whose step was not answered with the script's exact 1.
+  const unanswered = async (hosts: string[]): Promise<string[]> => {
+    const replies = await exactly(hosts.map((id) => ["EVAL", CONFIRM_HOST_CLAIM, 1, claimsKey(id), claim, value, keep]));
+    return hosts.filter((_, i) => replies?.[i] !== 1);
+  };
+  let left = await unanswered(ids);
+  if (!left.length) return;
+  console.error("a paid booking's host claim was not answered as asked; sending it once more");
+  left = await unanswered(left);
+  if (!left.length) return;
+  const kept = await keptOn(left, claim, value, keep);
+  if (left.some((id) => !kept.has(id))) throw new UnknownReplyError("a paid booking's host claim");
 }
 
 /** Lets a booking's claims go on every host they were taken for: a hold given back, a time moved from, or a booking refunded in full. */

@@ -320,13 +320,17 @@ async function main(): Promise<void> {
     const claim = newClaimId();
     const both = [host, { ...host, id: HOST2 }];
     await claimHosts({ hosts: both, start, end, claim, until: now + 40 * 60_000, ref: "callsA:p1", now });
-    // The first pipeline (both hosts) is lost and does not land; every step for host 1 alone fails too.
-    const sent = scripted(async (commands, run) =>
-      named(commands[0]) === "KEEP" && (commands.length > 1 || commands[0][3] === claimsKey(HOST)) ? [] : run(),
-    );
+    // The first pipeline (both hosts) is lost and does not land. In the retry, one pipeline for both too, host 1's step
+    // fails again, and host 2's lands and is answered.
+    const sent = scripted(async (commands, run, n) => {
+      if (named(commands[0]) !== "KEEP") return run();
+      if (n.KEEP === 1) return [];
+      const landed = await real(commands.filter((c) => c[3] !== claimsKey(HOST)));
+      return commands.map((c) => (c[3] === claimsKey(HOST) ? "lost" : landed.shift()));
+    });
     const logs = await logged(() => confirmClaim([HOST, HOST2], claim, start, end, "callsA:p1"));
     is("confirmClaim throws UnknownReplyError", logs.error instanceof UnknownReplyError, true);
-    is("the 1st host is read back, and the 2nd sent once more", sent.slice(2).join(" "), "KEEP PTTL HGET KEEP");
+    is("both are sent once more, and only the 1st host is read back", sent.slice(2).join(" "), "KEEP KEEP PTTL HGET");
     is("the 2nd host's paid claim is kept with until 0", ((await readClaims([HOST2], now + 41 * 60_000)).get(HOST2) ?? []).filter((c) => c.claim === claim).map((c) => c.until).join(), "0");
     is("store B is refused on the 2nd host after the hold's time", (await storeB2(now + 41 * 60_000)).ok, false);
     const [ttl] = await real([["PTTL", claimsKey(HOST2)]]);

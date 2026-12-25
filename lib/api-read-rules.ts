@@ -210,7 +210,7 @@ export const KEPT_INVOICES_STUDIO_UNITS = 4;
  * The studio requests the daily sweep of idle affiliates (lib/affiliates.ts, idleSweep) takes before it reads the
  * store's paid invoices, when it would warn or remove somebody: those kept (above), and the INVOICE_PAGES pages of the
  * creator's Stripe account it may wait on, which no request of the studio's pays for here. One more is taken for every
- * API_UNIT_BYTES of the book it then reads again. Held in tests/affiliate-kept-invoices-counted.test.ts.
+ * API_UNIT_BYTES of the book it then reads again, first at AFFILIATE_ENTRY_BYTES an entry, the rest given back. Held in tests/affiliate-kept-invoices-counted.test.ts.
  */
 export const IDLE_INVOICES_STUDIO_UNITS = 10;
 

@@ -39,6 +39,15 @@ async function run(): Promise<{ status: number; json: Answer }> {
 
 /** Where the sweep is kept to have stopped. */
 const place = async () => (await redis.pipeline([["GET", "nl:aff:idle:cursor"]]))[0];
+/** That place, as it is written: the page, and the stores of it already swept. */
+const at = (cursor: string, swept: string[] = []) => JSON.stringify({ cursor, swept });
+const storeOf = async (key: string) => JSON.parse(String((await redis.pipeline([["GET", key]]))[0])) as { statsId: string; handle: string };
+/** The id a store is kept as swept by. */
+async function idOf(handle: string): Promise<string> {
+  const [[, keys]] = (await redis.pipeline([["SCAN", "0", "MATCH", "nl:store:owner:*", "COUNT", 200]])) as [string, string[]][];
+  for (const key of keys) if ((await storeOf(key)).handle === handle) return (await storeOf(key)).statsId;
+  throw new Error(`no store called ${handle}`);
+}
 
 async function main(): Promise<void> {
   redis.clear();
@@ -77,12 +86,12 @@ async function main(): Promise<void> {
   Date.now = real;
   NO_TIME.after = 0;
   is("one store swept, not complete", [swept.length, cut.json.idle?.complete], [1, false]);
-  is("the place kept: past the store that was swept", /^0\|[12]$/.test(String(await place())), true);
   const first = swept[0];
+  is("the place kept: the page, and the store that was swept, by its id", await place(), at("0", [await idOf(first)]));
   swept.length = 0;
   const next = await run();
   is("the next run sweeps the other, and reaches the end", [swept.length, swept[0] === first, next.json.idle?.complete], [1, false, true]);
-  is("so the one after starts again", await place(), "0|0");
+  is("so the one after starts again", await place(), at("0"));
   swept.length = 0;
   await run();
   is("both swept again", [...swept].sort(), ["idlea", "idleb"]);
@@ -93,14 +102,26 @@ async function main(): Promise<void> {
   is("one store a page", keys.length, 2);
   redis.pipeline = (async (commands: (string | number)[][]) =>
     commands[0]?.[0] === "SCAN" ? [commands[0][1] === "0" ? ["7", [keys[0]]] : ["0", [keys[1]]]] : plain(commands)) as typeof redis.pipeline;
-  await plain([["SET", "nl:aff:idle:cursor", "0|1"]]);
+  const pageOne = await storeOf(keys[0]);
+  await plain([["SET", "nl:aff:idle:cursor", at("0", [pageOne.statsId])]]);
   swept.length = 0;
   const paged = await run();
   redis.pipeline = plain;
-  is("the second page's store is swept, to the end", [swept.length, paged.json.idle?.complete, await place()], [1, true, "0|0"]);
+  is("the second page's store is swept, to the end", [swept.length, paged.json.idle?.complete, await place()], [1, true, at("0")]);
+
+  part("A store of the page deleted between two runs: nobody after it is skipped");
+  for (const gone of [0, 1]) {
+    const [out, stays] = [keys[gone], keys[1 - gone]];
+    const [was] = await plain([["GET", out]]);
+    await plain([["SET", "nl:aff:idle:cursor", at("0", [(await storeOf(out)).statsId])], ["DEL", out]]);
+    swept.length = 0;
+    const rest = await run();
+    is(`the one left is swept (${gone + 1} of 2 deleted)`, [swept, rest.json.idle?.complete, await place()], [[(await storeOf(stays)).handle], true, at("0")]);
+    await plain([["SET", out, String(was)]]);
+  }
 
   part("A kept place that does not read is not written over");
-  for (const kept of ["", "0", "0|-1", "01|0", "x|0"]) {
+  for (const kept of ["", "0", "null", "[]", at("01"), at("x"), at("-1"), '{"cursor":0,"swept":[]}', '{"cursor":"0"}', '{"cursor":"0","swept":[1]}', at("0").slice(1)]) {
     await redis.pipeline([["SET", "nl:aff:idle:cursor", kept]]);
     swept.length = 0;
     const lost = await run();

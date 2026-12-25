@@ -17,9 +17,26 @@ const RUN_MS = 50_000;
 /** The most of a run one store's sweep of idle affiliates takes, its creator's Stripe account waited on: a slow one never keeps the stores after it waiting day after day. */
 const IDLE_STORE_MS = 15_000;
 
-/** Where the last sweep of idle affiliates stopped: "<cursor>|<stores of its page done>", from the start with none. */
+/**
+ * Where the last sweep of idle affiliates stopped, from the start with none: a page of stores (its cursor), and which
+ * of its stores were swept, each by its own id. Never by how many: the page is read again, and a store deleted or
+ * come meanwhile moves the others in it.
+ */
 const IDLE_CURSOR_KEY = "nl:aff:idle:cursor";
-const IDLE_PLACE = /^(0|[1-9]\d{0,19})\|(0|[1-9]\d{0,5})$/;
+type IdlePlace = { cursor: string; swept: string[] };
+
+/** That place as kept, or null for anything else. */
+function idlePlace(saved: unknown): IdlePlace | null {
+  if (saved === null) return { cursor: "0", swept: [] };
+  if (typeof saved !== "string") return null;
+  try {
+    const { cursor, swept } = JSON.parse(saved) as { cursor?: unknown; swept?: unknown };
+    if (typeof cursor !== "string" || !/^(0|[1-9]\d{0,19})$/.test(cursor)) return null;
+    return Array.isArray(swept) && swept.every((id) => typeof id === "string") ? { cursor, swept: swept as string[] } : null;
+  } catch {
+    return null;
+  }
+}
 
 /** The platform stops the function past this, so RUN_MS stays under it. */
 export const maxDuration = 60;
@@ -86,24 +103,22 @@ async function idleAll(deadline: number): Promise<{ warned: number; removed: num
   const out = { warned: 0, removed: 0, complete: false, failed: 0, waiting: 0 };
   // Read exactly: a place that does not read throws, and is not written over with one counted from the start (rule 24).
   const read = repliesFor(await redisPipeline([["GET", IDLE_CURSOR_KEY]]), 1);
-  const saved = read ? read[0] : undefined;
-  const place = saved === null ? ["", "0", "0"] : typeof saved === "string" ? IDLE_PLACE.exec(saved) : null;
+  const place = read ? idlePlace(read[0]) : null;
   if (!place) throw new UnknownReplyError("where the last sweep of idle affiliates stopped");
-  let cursor = place[1];
-  let skip = Number(place[2]);
   // Kept before each store it sweeps, so a run the platform cuts short goes on too.
-  const keep = async (at: string, stores: number) => {
-    const wrote = repliesFor(await redisPipeline([["SET", IDLE_CURSOR_KEY, `${at}|${stores}`]]), 1);
+  const keep = async () => {
+    const wrote = repliesFor(await redisPipeline([["SET", IDLE_CURSOR_KEY, JSON.stringify(place)]]), 1);
     if (!wrote || wrote[0] !== "OK") throw new UnknownReplyError("where the sweep of idle affiliates stopped");
   };
   for (let step = 0; step < 10_000; step += 1) {
     if (Date.now() >= deadline) return out;
-    const { stores, next } = await storesAfter(cursor);
-    for (const [index, store] of stores.entries()) {
-      if (index < skip || readIdleDays(store.affiliates.idle) === 0) continue;
+    const { stores, next } = await storesAfter(place.cursor);
+    for (const store of stores) {
+      if (readIdleDays(store.affiliates.idle) === 0 || !store.statsId || place.swept.includes(store.statsId)) continue;
       if (Date.now() >= deadline) return out;
       // Past this store before it is swept: one that never ends its turn is not the first of every run.
-      await keep(cursor, index + 1);
+      place.swept.push(store.statsId);
+      await keep();
       try {
         const done = await idleSweep(store, Date.now(), Math.min(deadline, Date.now() + IDLE_STORE_MS));
         out.warned += done.warned;
@@ -114,10 +129,10 @@ async function idleAll(deadline: number): Promise<{ warned: number; removed: num
         console.error("sweeping idle affiliates failed", error);
       }
     }
-    skip = 0;
-    cursor = next;
-    await keep(cursor, 0);
-    if (cursor === "0") break;
+    place.cursor = next;
+    place.swept = [];
+    await keep();
+    if (next === "0") break;
   }
   out.complete = out.failed === 0 && out.waiting === 0;
   return out;

@@ -112,8 +112,8 @@ import {
 } from "@/lib/affiliate-setting";
 import { type Card, productIds, readCardsFor, readListing, readListings } from "@/lib/catalog";
 import type { HeldOne, HeldWhy } from "@/lib/affiliate-bulk-words";
-import { API_UNIT_BYTES, type BookSizes, IDLE_INVOICES_STUDIO_UNITS, KEPT_INVOICES_STUDIO_UNITS, REFUND_MARKS_PER_READ } from "@/lib/api-read-rules";
-import { takeAllowance } from "@/lib/store-allowance";
+import { AFFILIATE_ENTRY_BYTES, API_UNIT_BYTES, type BookSizes, IDLE_INVOICES_STUDIO_UNITS, KEPT_INVOICES_STUDIO_UNITS, REFUND_MARKS_PER_READ } from "@/lib/api-read-rules";
+import { giveAllowance, takeAllowance } from "@/lib/store-allowance";
 import { affiliateForCodes, codeOwners, promoCodesOn } from "@/lib/affiliate-codes";
 import { MAX_COMMITTED_SHARE, type PartnerShare, type ShareProblem, parsePartnerShare, shareOn, shareProblem, shareReadsExactly } from "@/lib/partner-share";
 import {
@@ -6982,6 +6982,16 @@ async function readIdleBook(statsId: string): Promise<unknown[]> {
   return replies;
 }
 
+/** The studio requests a reading of those four takes at the most, with `entries` in them: each at its largest. */
+const idleBookUnits = (entries: number) => Math.ceil((entries * AFFILIATE_ENTRY_BYTES) / API_UNIT_BYTES);
+
+/** How many entries the four hold now. Read exactly: a count that is not one is never taken for a small book. */
+async function idleBookEntries(statsId: string): Promise<number> {
+  const counts = repliesFor(await redisPipeline([peopleKey, salesKey, leadsKey, payoutsKey].map((key) => ["HLEN", key(statsId)])), 4)?.map(countOf);
+  if (!counts?.every((count): count is number => count !== null)) throw new UnknownReplyError("the size of the affiliate book");
+  return counts.reduce((sum, count) => sum + count, 0);
+}
+
 /**
  * Who would be warned or removed (idleSweep), from the four hashes just read and, with `invoices`, what the paid
  * invoices earned; with it, how many sales, leads and payments that was judged on (AFFILIATE_SWAP_BOOK), and how much
@@ -7057,8 +7067,9 @@ function idleBook(store: Store, replies: unknown[], now: number, days: number, i
       ),
     }))
     .filter(({ step }) => step.do === "remove" || step.do === "warn");
-  const bytes = replies.flatMap((reply) => reply as string[]).reduce((sum, text) => sum + Buffer.byteLength(text), 0);
-  return { everyone, steps, bytes, counts: { sales: sales.length, leads: leads.length, payouts: payouts.length } };
+  const texts = replies.flatMap((reply) => reply as string[]);
+  const bytes = texts.reduce((sum, text) => sum + Buffer.byteLength(text), 0);
+  return { everyone, steps, bytes, entries: texts.length / 2, counts: { sales: sales.length, leads: leads.length, payouts: payouts.length } };
 }
 
 /**
@@ -7102,7 +7113,8 @@ async function removeIdle(
  * bounded by the store's data room; and, only when somebody would be warned or
  * removed, the store's paid invoices (as readBook reads them) and then those
  * four again, for IDLE_INVOICES_STUDIO_UNITS of its studio requests and one more
- * for every megabyte of the four. A sale counts from when it was credited,
+ * for every megabyte of the four: taken first at the most as many entries can
+ * weigh, and what the reading did not need given back. A sale counts from when it was credited,
  * unless it was the affiliate's own purchase, and counts for the affiliate who
  * invited its affiliate too (their second tier); a lead from when it was
  * confirmed, whatever was decided on it later, so a refund or a reversal never
@@ -7120,9 +7132,11 @@ async function removeIdle(
  *     every later payment batch, so it waits until they are paid; and while
  *     those invoices were not all read, nobody is warned or removed (a store
  *     with no Stripe account has none to read);
- *   - anybody, once a sale, a lead or a payment is written after the reading:
+ *   - anybody, once a sale, a lead or a payment is added after the reading:
  *     a removal is made in the same step that counts them (AFFILIATE_SWAP_BOOK),
- *     and the rest of the store waits for the next run;
+ *     and the rest of the store waits for the next run. Only their number is
+ *     compared: one already read and changed in those instants, such as a
+ *     reversed lead opened again, is not seen, and the creator can restore them;
  *   - every affiliate of a program that credits memberships (idleRemovalAllowed).
  *
  * The count starts no earlier than when the creator switched this on, changed
@@ -7161,11 +7175,30 @@ export async function idleSweep(store: Store, nowMs: number = Date.now(), deadli
   // owed", so nobody is warned or removed this run. A store with no Stripe account has none to read.
   if (store.stripeAccountId) {
     if (stripeWait(deadline) === null) return wait();
-    if (!(await takeAllowance(store, "studio", IDLE_INVOICES_STUDIO_UNITS + Math.ceil(book.bytes / API_UNIT_BYTES))).ok) return wait();
-    const read = await recurringReferrals(store, book.everyone, Math.min(...book.everyone.map((a) => Math.floor(a.appliedAt / 1000))) - 86_400, deadline, false);
-    if (!read.complete) return wait();
-    // Stripe was waited on, for seconds: a sale made meanwhile is read before anybody is judged.
+    // The book read again is taken for at the most it can weigh (AFFILIATE_ENTRY_BYTES), before Stripe is asked, and
+    // what it did not need is given back in the same window (`tookAt`).
+    const tookAt = Date.now();
+    let held = idleBookUnits(book.entries);
+    if (!(await takeAllowance(store, "studio", IDLE_INVOICES_STUDIO_UNITS + held, tookAt)).ok) return wait();
+    const read = await recurringReferrals(store, book.everyone, Math.min(...book.everyone.map((a) => Math.floor(a.appliedAt / 1000))) - 86_400, deadline, false).catch(async (error: unknown) => {
+      await giveAllowance(store, "studio", held, tookAt);
+      throw error;
+    });
+    if (!read.complete) {
+      await giveAllowance(store, "studio", held, tookAt);
+      return wait();
+    }
+    // Stripe was waited on, for seconds: a sale made meanwhile is read before anybody is judged, and paid for first.
+    const grown = idleBookUnits(await idleBookEntries(statsId)) - held;
+    if (grown > 0) {
+      if (!(await takeAllowance(store, "studio", grown, tookAt)).ok) {
+        await giveAllowance(store, "studio", held, tookAt);
+        return wait();
+      }
+      held += grown;
+    }
     book = idleBook(store, await readIdleBook(statsId), now, days, read);
+    await giveAllowance(store, "studio", held - Math.ceil(book.bytes / API_UNIT_BYTES), tookAt);
   }
   const steps = book.steps
     // Removals first: they were warned longest ago.

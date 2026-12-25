@@ -28,6 +28,7 @@ import { AFFILIATE_SWAP_BOOK, idleSweep, readAffiliate } from "@/lib/affiliates"
 import { claimHandle, ensureStatsId, setAffiliateSetting, setStripeAccount, storeForEmail } from "@/lib/store";
 import { IDLE_INVOICES_STUDIO_UNITS } from "@/lib/api-read-rules";
 import { takeAllowance } from "@/lib/store-allowance";
+import type { Store } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -261,6 +262,63 @@ async function main(): Promise<void> {
   await idleSweep(counted, ms(414));
   const after = await takeAllowance(counted, "studio", 1);
   is("taken once", before.ok && after.ok ? Number(before.left) - Number(after.left) - 1 : null, IDLE_INVOICES_STUDIO_UNITS + 1);
+
+  part("The book read again is taken for at the most it can weigh, and the rest is given back");
+  /** What one sweep takes of the store's studio requests. */
+  const takes = async (of: Store): Promise<number | null> => {
+    const [then, , now] = [await takeAllowance(of, "studio", 1), await idleSweep(of, ms(414)), await takeAllowance(of, "studio", 1)];
+    return then.ok && now.ok ? Number(then.left) - Number(now.left) - 1 : null;
+  };
+  /** `n` sales through nobody's link here, each of about `weight` bytes. */
+  const others = (n: number, weight: number, from = 0) =>
+    Array.from({ length: n }, (_, i) => ["HSET", "", `pi_other${from + i}`, sale("0f0f0f0f0f0f", `pi_other${from + i}`, 380, { filler: "x".repeat(weight) })]);
+  const into = (of: Store, sales: (string | number)[][]) => redis.pipeline(sales.map(([name, , ...rest]) => [name, `nl:aff:${of.statsId}:sales`, ...rest]));
+  const small = await quiet("smallhouse", "7a7b7c7d7a01", 0);
+  await into(small, others(600, 0));
+  is("600 small sales: three set aside, one kept", await takes(small), IDLE_INVOICES_STUDIO_UNITS + 1);
+  const grew = await quiet("growhouse", "7a7b7c7d7a02", 0);
+  meanwhile = () => into(grew, others(400, 3_600));
+  is("Was RED (GPT-6.1 Terra on #6013): 1.4 MB more while Stripe answers, and two are taken", await takes(grew), IDLE_INVOICES_STUDIO_UNITS + 2);
+  const light = await quiet("lighthouse", "7a7b7c7d7a04", 0);
+  meanwhile = () => into(light, others(600, 0));
+  is("600 small ones come meanwhile: two more set aside, both given back", await takes(light), IDLE_INVOICES_STUDIO_UNITS + 1);
+  await into(half, others(600, 0));
+  is("an invoice that does not read: the book is not read again, and all set aside for it is given back", await takes(half), IDLE_INVOICES_STUDIO_UNITS);
+  const cut = await quiet("cuthouse", "7a7b7c7d7a05", 0);
+  await into(cut, others(600, 0));
+  const had2 = Number((await takeAllowance(cut, "studio", 1) as { left: number }).left);
+  invoicesDown = true;
+  const down = await idleSweep(cut, ms(414)).then(() => "", (error: Error) => error.name);
+  invoicesDown = false;
+  is("Stripe down: the sweep fails, and the same", [down, had2 - Number((await takeAllowance(cut, "studio", 1) as { left: number }).left) - 1], ["Error", IDLE_INVOICES_STUDIO_UNITS]);
+  const tight = await quiet("tighthouse", "7a7b7c7d7a06", 0);
+  await into(tight, others(600, 0));
+  await takeAllowance(tight, "studio", Number((await takeAllowance(tight, "studio", 1) as { left: number }).left) - IDLE_INVOICES_STUDIO_UNITS - 2);
+  invoicesAsked = 0;
+  is("no room for the most it can weigh: Stripe is not asked", [await idleSweep(tight, ms(414)), invoicesAsked], [{ warned: 0, removed: 0, waiting: true }, 0]);
+  const odd = await quiet("oddhouse", "7a7b7c7d7a07", 0);
+  const plain = redis.pipeline.bind(redis);
+  redis.pipeline = (async (commands: (string | number)[][]) => (await plain(commands)).map((reply, i) => (commands[i][0] === "HLEN" && commands.length === 4 ? "many" : reply))) as typeof redis.pipeline;
+  const thrown = await idleSweep(odd, ms(414)).then(() => "", (error: Error) => error.name);
+  redis.pipeline = plain;
+  is("its size not read: the sweep fails, nobody removed", [thrown, await left(odd, "7a7b7c7d7a07")], ["UnknownReplyError", "approved"]);
+  const full = await quiet("fullhouse", "7a7b7c7d7a03", 0);
+  const leftOf = async (of: Store) => {
+    const taken = await takeAllowance(of, "studio", 1);
+    return taken.ok ? Number(taken.left) : 0;
+  };
+  await takeAllowance(full, "studio", (await leftOf(full)) - IDLE_INVOICES_STUDIO_UNITS - 1);
+  meanwhile = () => into(full, others(400, 3_600));
+  const asked: string[] = [];
+  const through = redis.pipeline.bind(redis);
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    for (const command of commands) if (command[0] === "HGETALL") asked.push(String(command[1]));
+    return through(commands);
+  }) as typeof redis.pipeline;
+  const refused = await idleSweep(full, ms(414));
+  redis.pipeline = through;
+  is("no room for what it grew to: not read again, nobody removed, the store waits", [refused, await left(full, "7a7b7c7d7a03"), asked.filter((key) => key.endsWith(":sales")).length], [{ warned: 0, removed: 0, waiting: true }, "approved", 1]);
+  is("and the one set aside for it is given back", [(await takeAllowance(full, "studio", 1)).ok, (await takeAllowance(full, "studio", 1)).ok], [true, false]);
 
   part("A sale made while Stripe answers keeps its affiliate");
   const LATE = "ba1b2c3d4e5f";

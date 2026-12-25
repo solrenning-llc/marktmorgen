@@ -113,7 +113,9 @@ async function main(): Promise<void> {
   is("a whole number of studio requests, at least one", Number.isSafeInteger(units) && units >= 1, true);
   is("worth at least the five commands and both megabytes at a heavy request's price", units * UNIT_COST.studio >= cost, true);
   // The daily sweep of idle affiliates has no request of the studio's to pay for the pages of Stripe it waits on.
-  is("the idle sweep's cover those and the pages of invoices", IDLE_INVOICES_STUDIO_UNITS * UNIT_COST.studio >= cost + INVOICE_PAGES * stripePage(), true);
+  // Nor for what it counts and gives back around the book read again: four counts, the second taking and one give-back.
+  const around = request("heavy", 4 + 5 + 4) - request("heavy", 0);
+  is("the idle sweep's cover those, the pages of invoices and its own counting", IDLE_INVOICES_STUDIO_UNITS * UNIT_COST.studio >= cost + INVOICE_PAGES * stripePage() + around, true);
   const again = API_UNIT_BYTES;
   is("and one more covers a megabyte of the book read again", UNIT_COST.studio >= request("heavy", 4, again) - request("heavy", 0) + perMegabyte(again), true);
 

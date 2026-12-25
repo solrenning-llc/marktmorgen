@@ -11,7 +11,7 @@
 import { addProduct, claimHandle, ensureStatsId, ensureStoreId, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { emailKey, storeKey } from "@/lib/learn";
 import { CHECK_HOURS } from "@/lib/discord-rules";
-import { joinServer, sweepDiscord } from "@/lib/discord-access";
+import { joinServer, memberLockKey, sweepDiscord } from "@/lib/discord-access";
 import { DISCORD_DUE_PER_RUN, DUE_LEASE_SECONDS, checkSoon, dueMembers, forgetMember, readMember, setProductRoles } from "@/lib/discord-store";
 import { seedDiscordServer as saveServer } from "./discord-server-fixture";
 import { store as redis } from "./redis-stub";
@@ -177,11 +177,27 @@ async function main(): Promise<void> {
   await plain([["DEL", `nl:dc:ok:${room}:${emailKey(BEA_MAIL)}:${productId}`]]);
   const realLine = redis.pipeline;
   let rejoining: ReturnType<typeof joinServer> | null = null;
+  let turnedAway: unknown = "never asked";
+  let joinedMeanwhile = false;
   redis.pipeline = (async (commands: (string | number)[][]) => {
     if (commands.some((c) => c[0] === "ZREM" && c[1] === "nl:dc:due" && c[2] === beaEntry)) {
       // She presses the button again just before the line is cleared for her: her join waits for the check to end.
-      redis.pipeline = realLine;
-      rejoining = joinServer({ store, email: BEA_MAIL, accessToken: "t", user: { id: BEA, name: "Bea" } });
+      let asked!: () => void;
+      const first = new Promise<void>((resolve) => (asked = resolve));
+      redis.pipeline = (async (batch: (string | number)[][]) => {
+        const out = await realLine(batch);
+        if (batch[0][0] === "SET" && batch[0][1] === memberLockKey(room, BEA) && turnedAway === "never asked") {
+          turnedAway = out[0];
+          asked();
+        }
+        return out;
+      }) as typeof redis.pipeline;
+      rejoining = joinServer({ store, email: BEA_MAIL, accessToken: "t", user: { id: BEA, name: "Bea" } }).finally(() => (joinedMeanwhile = true));
+      // The line is cleared only once her join has asked for the lock.
+      await first;
+      const out = await realLine(commands);
+      is("her join was turned away while the check holds her account, and is not done", [turnedAway, joinedMeanwhile, await readMember(room, BEA)], [null, false, null]);
+      return out;
     }
     return realLine(commands);
   }) as typeof redis.pipeline;

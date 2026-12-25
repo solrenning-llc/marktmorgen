@@ -15,10 +15,12 @@
  * role the creator gave by hand stays. When Stripe or Discord cannot be
  * asked, nothing is taken and the person is checked again later.
  */
+import { createHash } from "node:crypto";
 import { holdsProductsOrThrow } from "@/lib/community-access";
 import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
 import { LockBusyError, releaseLock, takeLock, type Held } from "@/lib/redis-lock";
+import { normaliseEmail } from "@/lib/auth";
 import { emailKey, storeKey } from "@/lib/learn";
 import type { Store } from "@/lib/store";
 import { storeForIdExactly } from "@/lib/store-exact";
@@ -49,6 +51,12 @@ const cacheKey = (store: Store, email: string, productId: string) => `nl:dc:ok:$
  */
 export const MEMBER_LOCK_SECONDS = 360;
 /**
+ * The lock's key. It names nobody: a digest of the store and the account, since a lock whose letting go failed is there
+ * until it runs out, after the person's deletion said that it was done (review of #6010).
+ */
+export const memberLockKey = (room: string, userId: string): string =>
+  `nl:dc:mlock:${createHash("sha256").update(`nimbus-discord-member:${room}:${userId}`).digest("hex").slice(0, 32)}`;
+/**
  * When a join or a deletion asks for the lock again, in milliseconds: few times, each one command. A check asks once,
  * as the line brings that person back.
  */
@@ -62,7 +70,7 @@ export const MEMBER_LOCK_WAITS = [1_500, 3_000];
 async function withMembers<T>(room: string, userIds: string[], waits: number[], work: () => Promise<T>): Promise<T> {
   // Always in the same order, so two joins that change accounts never wait for each other.
   const [first, ...rest] = [...new Set(userIds)].sort();
-  const held = await heldAfter(`nl:dc:mlock:${room}:${first}`, waits);
+  const held = await heldAfter(memberLockKey(room, first), waits);
   try {
     return rest.length ? await withMembers(room, rest, waits, work) : await work();
   } finally {
@@ -98,7 +106,7 @@ export type Joined =
 
 /** Puts a buyer who agreed on Discord's page in the creator's server, with the roles of what they hold. */
 export async function joinServer(input: { store: Store; email: string; accessToken: string; user: { id: string; name: string }; now?: number }): Promise<Joined> {
-  const { store, email, accessToken, user } = input;
+  const { store, email, user } = input;
   const room = storeKey(store);
   const server = await readServer(room);
   if (!server || !store.sid) return { ok: false, reason: "off" };
@@ -347,8 +355,12 @@ export async function forgetDiscordPerson(store: Store, email: string, productId
   // Held while it is done, so a check or a join that is under way ends first, and what it gave is taken back here. One
   // that stays held throws, and this part is said not finished.
   if (userId) await withMembers(room, [userId], MEMBER_LOCK_WAITS, async () => {
-    if ((await accountOf(room, email)) !== userId) throw new LockBusyError("the person joined with another Discord account meanwhile");
+    const link = await accountOf(room, email);
+    if (link !== null && link !== userId) throw new LockBusyError("the person joined with another Discord account meanwhile");
     const [server, member] = await Promise.all([readServerOrThrow(room), readMember(room, userId)]);
+    // Forgotten while this waited (a check found their access over, a Disconnect or another deletion): nothing of theirs
+    // is left in it, and a row there now is somebody else's who joined with that account since.
+    if (link === null && normaliseEmail(member?.e ?? "") !== normaliseEmail(email)) return;
     if (member && server) {
       for (const role of member.r.slice(0, ERASE_ROLE_CALLS)) {
         const done = await takeRole(server.id, userId, role, "Marktmorgen: deleted at their request").catch(() => "failed" as const);

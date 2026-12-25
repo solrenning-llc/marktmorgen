@@ -7,7 +7,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { claimHandle, ensureStatsId, ensureStoreId, storeForEmail, type Store } from "@/lib/store";
-import { KeysNotSwept, dropMemberships, moveMemberships, putMember, removeMember, type Role } from "@/lib/team";
+import { KeysNotSwept, dropMemberships, moveMemberships, putMember, removeMember } from "@/lib/team";
+import type { Role } from "@/lib/team-roles";
 import { writePipelineAccess } from "@/lib/pipeline-access";
 import { NextRequest } from "next/server";
 import { POST as teamRoute } from "@/app/api/store/team/route";

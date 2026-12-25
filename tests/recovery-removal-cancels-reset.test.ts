@@ -167,7 +167,7 @@ async function main(): Promise<void> {
   const joy = await attacked(JOY, "joy-now@example.org");
   await old(JOY, "joy-first@example.org", true);
   is("with a newer one in use, both go", [await recovery(joy.owner, { action: "remove" }), (await twoStepStatus(JOY)).backup, (await record(JOY)).backup], ["ok", "", ""]);
-  is("the one that was in use is told", [told("joy-now@example.org"), told("joy-first@example.org")], [1, 0]);
+  is("each of the two is told, once", [told("joy-now@example.org"), told("joy-first@example.org")], [1, 1]);
 
   const KAI = "kai-old@example.com";
   const kai = await attacked(KAI, "kai-backup@example.org");
@@ -183,7 +183,7 @@ async function main(): Promise<void> {
   is("when it cannot be taken off, removing is not said as done and nobody is told", [await recovery(kai.owner, { action: "remove" }), told("kai-backup@example.org"), (await record(KAI)).backup], ["server_error", 0, "kai-backup@example.org"]);
   is("a new address is still kept, since it is the one read first", [await recovery(kai.owner, { action: "confirm", code: codeTo("kai-new@example.org") }), await recoveryAddress(KAI)], ["ok", "kai-new@example.org"]);
   armed = false;
-  is("asked again, removing takes both", [await recovery(kai.owner, { action: "remove" }), (await twoStepStatus(KAI)).backup], ["ok", ""]);
+  is("asked again, removing takes both, and the first is told at last", [await recovery(kai.owner, { action: "remove" }), (await twoStepStatus(KAI)).backup, told("kai-backup@example.org")], ["ok", "", 1]);
 
   const LEO = "leo-old@example.com";
   const leo = await attacked(LEO, "leo-backup@example.org");
@@ -223,6 +223,22 @@ async function main(): Promise<void> {
   await attacked("pia-old@example.com", "pia-backup@example.org");
   await old("pia-old@example.com", "pia-backup@example.org");
   is("moved to another inbox, the one on the record goes along", await moved("pia-old@example.com", "pia-new@example.com"), [true, "pia-backup@example.org"]);
+  is("and the one the inbox moved to is not shown as a way back in", (await twoStepStatus("oda-backup@example.org")).backup, "");
+  await attacked("quin-old@example.com", "quin-backup@example.org");
+  await old("quin-old@example.com", "quin-backup@example.org");
+  await moveTwoStep("quin-old@example.com", "quin-backup@example.org");
+  await moveTwoStep("quin-backup@example.org", "quin-old@example.com");
+  is("a move that is taken back leaves the way back in as it was", await recoveryAddressOf("quin-old@example.com"), "quin-backup@example.org");
+
+  part("The way back in that the studio shows for an old record really lets the owner in");
+  const RIA = "ria-old@example.com";
+  const ria = await attacked(RIA, "ria-backup@example.org");
+  await old(RIA, "ria-backup@example.org");
+  await sendLostEmailLink(RIA, "203.0.113.10", ORIGIN);
+  is("the link mailed there opens the account", await spendLostEmailLink(linkTo("ria-backup@example.org", "signin/lost/confirm")), RIA);
+  await sendLostEmailLink(RIA, "203.0.113.10", ORIGIN);
+  const riaLink = linkTo("ria-backup@example.org", "signin/lost/confirm");
+  is("once the address is taken away, a link mailed before opens nothing", [await recovery(ria.owner, { action: "remove" }), await spendLostEmailLink(riaLink)], ["ok", null]);
 
   part("A link to the address still kept works as before");
   const GUS = "gus-kept@example.com";

@@ -234,6 +234,16 @@ async function main(): Promise<void> {
   const fullTap = { ...seen, locks: new Map(seen.locks) };
   is(`its commands, the scripts' own included (${fullTap.commands}), are within MOVE_TAP_COMMANDS_UNCONTENDED`, fullTap.commands <= num("MOVE_TAP_COMMANDS_UNCONTENDED"), true);
   is(`its pipelines (${fullTap.pipelines}) are within MOVE_TAP_PIPELINES`, fullTap.pipelines <= num("MOVE_TAP_PIPELINES"), true);
+  // The dearest destination: the account's own recovery address, with an older one still on its two-step record.
+  const OLD_FROM = "full-old@example.com";
+  await fullAccount(OLD_FROM, "move-cost-old");
+  pad(OLD_FROM, MAX_STORE_BYTES);
+  const twoStepKey = `nl:2fa:${sha(`nimbus-2fa:${OLD_FROM}`).slice(0, 40)}`;
+  const [twoStepRecord] = await realPipeline([["GET", twoStepKey]]);
+  await realPipeline([["SET", twoStepKey, JSON.stringify({ ...JSON.parse(String(twoStepRecord)), backup: "move-cost-older@example.com" })]]);
+  is("the same account moves to its own recovery address", await tap(OLD_FROM, "move-cost-old.backup@example.com"), "moved");
+  is(`its commands (${seen.commands}) and pipelines (${seen.pipelines}) are within the same bounds`, seen.commands <= num("MOVE_TAP_COMMANDS_UNCONTENDED") && seen.pipelines <= num("MOVE_TAP_PIPELINES"), true);
+  is("and no lock is taken more often than priced", [...seen.locks].filter(([prefix, n]) => n > (((r.MOVE_TAP_LOCKS ?? {}) as Record<string, LockBound>)[prefix]?.takes ?? 0)), []);
   // Each byte of a record may be escaped once on the wire (a quote or a backslash in its text: two bytes), so the
   // bytes measured with plain text count twice in the bound.
   is(`its bytes both ways (${fullTap.bytes}) are within MOVE_TAP_BYTES_UNCONTENDED`, fullTap.bytes <= num("MOVE_TAP_BYTES_UNCONTENDED"), true);

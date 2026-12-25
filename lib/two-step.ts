@@ -318,7 +318,8 @@ export type TwoStepStatus = { on: boolean; since: number; codesLeft: number; res
 
 /** The account's recovery address (lib/recovery-address.ts); a record from before kept its own. */
 async function backupOf(email: string, record: TwoStep): Promise<string> {
-  return (await recoveryAddress(email)) || record.backup;
+  // The sign-in inbox is never its own recovery address: an account moved to the one its old record kept has none.
+  return (await recoveryAddress(email)) || (normaliseEmail(record.backup) === normaliseEmail(email) ? "" : record.backup);
 }
 
 /**
@@ -1079,14 +1080,15 @@ export async function finishSignIn(token: string, typed: string, now = Date.now(
   }
   // Counted before the code is judged (#4590): codes sent at once were each judged on the same count, and then
   // counted as one. The wait lasts HOLD_SECONDS from its last try, never made again once it was spent, and its count
-  // a minute longer (TRIES_SECONDS). A count with no answer is not known, and nothing is judged.
+  // a minute longer (TRIES_SECONDS). A count with no answer is not known, and nothing is judged: the try may stay
+  // counted then, which can only end the login sooner.
   const counted = repliesFor(await redisPipeline([["INCR", triesKey(token)], ["EXPIRE", triesKey(token), TRIES_SECONDS], ["EXPIRE", key, HOLD_SECONDS]]).catch(() => null), 3);
   const count = countOf(counted?.[0]);
   if (count === null) throw new UnknownReplyError("the codes a waiting login has tried");
   // Over, and never judged again. The wait is left to end by itself: another of the five may be being judged right now,
   // and be the right one.
   if (tries + count > TRIES) return { ok: false, reason: "expired" };
-  // A code that was not judged is not one of the five.
+  // A code counted and then not judged is taken off the count again.
   const uncount = () => redisPipeline([["INCRBY", triesKey(token), -1], ["EXPIRE", triesKey(token), TRIES_SECONDS]]).catch(() => undefined);
   let proved: Awaited<ReturnType<typeof checkCodeOf>>;
   try {
@@ -1156,11 +1158,14 @@ export async function moveTwoStep(from: string, to: string): Promise<void> {
       // sessions would hold again once this app is there, so those sessions go first. Unread
       // (SessionsUnknownError), nothing moves: the move is refused, or the repair waits (lib/move-repair.ts).
       await dropSecondStep(to, (mark) => mark === "app" || mark === "recovery");
+      // One kept by an old record beside a newer address is not in use, and stays behind: carried along, it would come
+      // back into use when the newer one is the address moved to (lib/recovery-address.ts moveRecoveryAddress).
+      const moved = record.backup && (await recoveryAddress(from)) ? { ...record, backup: "" } : record;
       const opened = unseal(record.s, context(from));
       // The app's secret is sealed again for the new address. One that no longer
       // opens (the root secret was rolled) still moves, so its recovery codes go
       // on letting the person in rather than the second step quietly ending.
-      if (!(await writeHeld(heldTo, to, opened.ok ? { ...record, s: seal(opened.value, context(to)) } : record, { absent: true }))) throw new Error("moving two-step login lost its lock");
+      if (!(await writeHeld(heldTo, to, opened.ok ? { ...moved, s: seal(opened.value, context(to)) } : moved, { absent: true }))) throw new Error("moving two-step login lost its lock");
       if (!(await deleteHeld(heldFrom, [recordKey(from)]))) {
         // Never on both addresses: the copy goes again, and the move is refused.
         await deleteHeld(heldTo, [recordKey(to)]);

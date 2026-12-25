@@ -220,11 +220,14 @@ async function toldOldAddress(old: string, email: string, what: string): Promise
 
 /**
  * Forgets the recovery address, and one an old two-step record still keeps (lib/two-step.ts forgetOldBackup); the
- * sign-in address is told, and so is the address that was in use.
+ * sign-in address is told, and so is each address that went.
  */
 export async function removeRecoveryAddress(email: string): Promise<void> {
   const kept = await recoveryAddress(email);
   const old = await forgetOldBackup(email);
+  // An earlier one that the record still kept beside the one in use (it could not be taken off when it was replaced) is
+  // told now that it is off: a removal asked again after a failure below would no longer find it.
+  if (kept && old && normaliseEmail(old) !== normaliseEmail(kept)) await toldOldAddress(old, email, "It was replaced some time ago, and it is no longer kept.");
   const before = kept || old;
   // Nobody is told it went unless Redis answered the delete (review of #2883). When only the old record had one, it is
   // off already and there is nothing to delete: a delete that failed here would leave that address untold for good.
@@ -246,7 +249,8 @@ export async function sendLostEmailLink(signIn: string, ip: string, origin: stri
   if (!email || email.length > MAX_EMAIL_LENGTH || !EMAIL_PATTERN.test(email)) return;
   if (!(await withinLimit("lost-email-ip", ip, 10, 60 * 60))) return;
   if (!(await withinLimit("lost-email", email, 3, 60 * 60))) return;
-  const address = await recoveryAddress(email);
+  // One that only an old two-step record keeps is the account's too: the studio shows it as a way back in.
+  const address = await recoveryAddressOf(email);
   if (!address) return;
   const token = randomBytes(32).toString("hex");
   if (!(await bindLink("lost", token, address, LINK_SECONDS))) throw new UnknownReplyError("a recovery-address login link's address");
@@ -290,7 +294,7 @@ export async function spendLostEmailLink(token: string): Promise<string | null> 
   }
   if (typeof email !== "string" || !email) return null;
   // Mailed to an address the owner has since taken away or replaced: it opens nothing.
-  return (await linkStillBound("lost", token, await recoveryAddress(email))) ? email : null;
+  return (await linkStillBound("lost", token, await recoveryAddressOf(email))) ? email : null;
 }
 
 /** How long, after its lock has run out unanswered, the recovery address goes on logging in with everything open. */
@@ -356,9 +360,8 @@ export async function endRecoveryLock(email: string): Promise<boolean> {
 export async function moveRecoveryAddress(from: string, to: string): Promise<void> {
   const address = await recoveryAddress(from);
   const own = normaliseEmail(to);
-  // The new sign-in address may be the old recovery address: then there is none left, and none an old two-step record
-  // still keeps may come back into use, or be that same inbox: a link there turns two-step login off.
-  if ((address || (await recoveryAddressOf(to))) === own) await forgetOldBackup(to);
+  // The new sign-in address may be the old recovery address: then there is none left. One an old two-step record still
+  // keeps does not come back into use then: moveTwoStep took it off the record.
   if (address && address !== own && !kept(await redisPipeline([["SET", addressKey(to), address]]))) {
     throw new UnknownReplyError("carrying a recovery address");
   }

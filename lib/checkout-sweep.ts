@@ -916,7 +916,7 @@ export async function sweepCheckouts(deadline: number, taxPolicyValue: unknown =
           // One store's account refusing, or Stripe having a moment, does not
           // hold up everyone after it. It is reached again next time round.
           console.error("reading a store's checkouts failed", store.handle, error);
-          // The run says so too, once a store (#6043): a store refused on every run was said nowhere but in the log. The
+          // The run says so too (#6043): a store refused on every run was said nowhere but in the log. The
           // run itself still ends well: one creator's revoked account is not a failed job (app/api/cron/mail/route.ts).
           counts.failed += 1;
         }

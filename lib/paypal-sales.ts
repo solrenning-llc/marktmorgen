@@ -1584,8 +1584,11 @@ export async function watchPayPal(
   const statsId = store.statsId;
   const now = Math.floor(Date.now() / 1000);
 
-  const [waiting] = await redisPipeline([["ZRANGEBYSCORE", pendingKey(statsId), "-inf", "+inf", "LIMIT", "0", String(PENDING_SWEEP_BATCH)]]);
-  for (const order of Array.isArray(waiting) ? (waiting as string[]) : []) {
+  // Read exactly (rule 24): a list that does not read is not "none waiting". The refund watch below still has its turn,
+  // and then this throws, so the run says that the store was not read.
+  const listed = repliesFor(await redisPipeline([["ZRANGEBYSCORE", pendingKey(statsId), "-inf", "+inf", "LIMIT", "0", String(PENDING_SWEEP_BATCH)]]), 1);
+  const waiting = listed ? stringList(listed[0]) : null;
+  for (const order of waiting ?? []) {
     if (Date.now() >= deadline) return result;
     // An order asked about and still waiting goes to the back of the list (its score is only an order), so orders PayPal
     // never settles cannot keep a newer, paid one out of the batch until their records end (Claude 2's first and
@@ -1697,9 +1700,11 @@ export async function watchPayPal(
   const erasing = await erasingField(storeRef(store));
   const watchAt = (score: number, order: string) =>
     redisPipeline([["EVAL", PAYPAL_WATCH_IF_LIVE, 3, storeIdKey, ERASING_KEY, watchKey(statsId), erasing, String(score), order]]);
-  const [due] = await redisPipeline([["ZRANGEBYSCORE", watchKey(statsId), "0", String(now), "LIMIT", "0", String(REFUND_WATCH_BATCH)]]);
+  const watched = repliesFor(await redisPipeline([["ZRANGEBYSCORE", watchKey(statsId), "0", String(now), "LIMIT", "0", String(REFUND_WATCH_BATCH)]]), 1);
+  const due = watched ? stringList(watched[0]) : null;
+  if (!due) throw new UnknownReplyError("the PayPal orders watched for a refund");
   let revoked = 0;
-  for (const order of Array.isArray(due) ? (due as string[]) : []) {
+  for (const order of due) {
     if (Date.now() >= deadline) break;
     const paid = await readPaidExact(order);
     // Unknown is looked at again in an hour, never dropped from the watch (Codex G on #2791).
@@ -2001,6 +2006,7 @@ export async function watchPayPal(
     }
   }
   result.revoked = revoked;
+  if (!waiting) throw new UnknownReplyError("the PayPal orders waiting for their payment");
   return result;
 }
 

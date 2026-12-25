@@ -626,13 +626,15 @@ export async function sweepPayPal(store: Store, deadline: number): Promise<{ cle
   if (!store.paypalSeller && store.paypalPast) {
     const past = store.paypalPast;
     const left = paypalPastWatched(store) && store.statsId ? await paypalOrdersLeft(store.statsId) : 0;
-    if (left === null) return { cleared: 0, revoked: 0 };
+    if (left === null) throw new UnknownReplyError("the orders of a disconnected PayPal account");
     if (left === 0) {
       const openable = paypalPastWatched(store) && Date.now() < past.at + PAYPAL_OPEN_ORDER_SECONDS * 1000;
       if (!openable) await forgetPayPalPast(storeRef(store), past.at).catch((error) => console.error("forgetting a disconnected PayPal account failed", store.handle, error));
       return { cleared: 0, revoked: 0 };
     }
   }
+  // Trouble with those two lists does not keep the paid orders below from being handed over; the run is told of it after.
+  let trouble: unknown = null;
   const done = await watchPayPal(store, deadline, {
     // An order PayPal never confirmed: the buyer and the creator are told it is canceled (lib/paypal-cancel.ts).
     canceled: (order, who) => tellCanceled(store, order, who),
@@ -669,8 +671,12 @@ export async function sweepPayPal(store: Store, deadline: number): Promise<{ cle
     notTold: async (paid) => {
       await notSentLines(store, "refund.issued", `paypal:${paid.capture}`, REFUND_NOT_SENT_WORDS);
     },
+  }).catch((error: unknown) => {
+    trouble = error ?? new Error("the store's PayPal orders were not read");
+    return { cleared: 0, revoked: 0 };
   });
   done.cleared += await handOverAgain(store, deadline);
+  if (trouble) throw trouble;
   return done;
 }
 

@@ -3,7 +3,7 @@
  * is right, and answered as if every store had been read. Real sweep and real store functions; Stripe is a stand-in.
  */
 import { sweepCheckouts } from "@/lib/checkout-sweep";
-import { addProduct, claimHandle, ensureListId, ensureStatsId, setMailSettings, setPayPalSeller, setProductLink, setStripeAccount, setSubscription } from "@/lib/store";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, disconnectPayPalSeller, setMailSettings, setPayPalSeller, setProductLink, setStripeAccount, setSubscription } from "@/lib/store";
 import { store as redis } from "@/tests/redis-stub";
 import { paidPeriod } from "@/tests/billing-period-fixture";
 import { installSesMailFixture } from "@/tests/ses-mail-fixture";
@@ -91,6 +91,36 @@ async function main() {
     return pipeline(commands);
   }) as typeof redis.pipeline;
   is("counted once, and its Stripe checkouts are still read", await run(), { asked: [REFUSED, READ], stores: 2, failed: 1, confirmed: 0 });
+  /** The next runs, with one kind of reply out of shape. */
+  const odd = async (picks: (command: (string | number)[]) => boolean, reply: unknown) => {
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const replies = await pipeline(commands);
+      return commands.map((command, n) => (picks(command) ? reply : replies[n]));
+    }) as typeof redis.pipeline;
+    const counts = await run();
+    redis.pipeline = pipeline;
+    return [counts.stores, counts.failed];
+  };
+  const list = (kind: string) => (command: (string | number)[]) => command[0] === "ZRANGEBYSCORE" && String(command[1]).startsWith(`nl:ppsell:${kind}:`);
+  is("a list of waiting orders in another shape is not an empty one", await odd(list("pending"), null), [2, 1]);
+  is("nor one of orders watched for a refund", await odd(list("watch"), "odd"), [2, 1]);
+  let after: string[] = [];
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    const replies = await pipeline(commands);
+    return commands.map((command, n) => {
+      if (command[0] === "ZRANGEBYSCORE" && String(command[1]).startsWith("nl:ppsell:")) after.push(String(command[1]).split(":")[2]);
+      return list("pending")(command) ? null : replies[n];
+    });
+  }) as typeof redis.pipeline;
+  await run();
+  redis.pipeline = pipeline;
+  is("and the store's other PayPal lists still have their turn", after.length > 2 && after.includes("watch"), true);
+  after = [];
+
+  part("A store that disconnected PayPal, whose orders left cannot be counted");
+  await disconnectPayPalSeller("second@example.com");
+  is("(control) counted: nothing failed", (await run()).failed, 0);
+  is("not counted: said", await odd((command) => command[0] === "ZCARD" && String(command[1]).startsWith("nl:ppsell:"), "odd"), [2, 1]);
   redis.pipeline = pipeline;
 }
 

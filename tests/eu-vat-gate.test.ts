@@ -8,7 +8,7 @@
  *   - evidence that is missing or contradicts refuses with the place sentence, before anything is opened;
  *   - an EU consumer of a paid product is refused while the EU record is missing or says refuse-consumers;
  *   - a free product goes on wherever the buyer is.
- * Nothing calls it yet: the routes are wired in a later unit, and sales stay closed by lib/opening.ts regardless.
+ * Nothing calls euCheckoutGate yet: the checkouts ask consumerGate (lib/eu-vat-gate.ts), and sales stay closed by lib/opening.ts regardless.
  */
 import { strict as assert } from "node:assert";
 import { test } from "node:test";

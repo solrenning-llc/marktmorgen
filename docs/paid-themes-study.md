@@ -166,6 +166,8 @@ The prices in this table are calculation points, not proposals.
 
 - Who pays Stripe's fee, dispute fees and Stripe Tax on a direct charge with an application fee
   (reading A or B); whether application fees exist at all on the chosen route (SR5/SR6).
+  **Since then:** Stripe answered on November 25, 2026 that the connected account that turns Stripe Tax on pays its fee
+  (SR5 in AGENTS.md). The other two are as they were.
 - Storage, transfer, screenshots, automated checks and gallery reads per template, and their caps.
 - Cost of a per-theme AAA audit and of testing with real people (item 202).
 - Demand: number of sellers and buyers; Marktmorgen has no customers yet, so expected marketplace

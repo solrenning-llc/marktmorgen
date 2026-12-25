@@ -434,7 +434,8 @@ export function parseProduct(entry: unknown): Product | null {
     plan: parsePlan(value.plan),
     course: parseCourseRef(value.course),
     podcast: parsePodcastRef(value.podcast),
-    callPackage: parseCallPackage(value.callPackage),
+    // A package is sessions of the product's call, so one left on a record whose call was turned off is not one (#6042).
+    callPackage: value.call ? parseCallPackage(value.callPackage) : null,
     image: parseProductImage(value.image),
     display: parseDisplay(value.display),
     fields: parseFields(value.fields),

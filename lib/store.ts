@@ -3395,7 +3395,9 @@ export async function setProductCall(
         if (product.course || product.podcast) return { ok: false, reason: "course" };
         if (product.pwyw) return { ok: false, reason: "pwyw" };
       }
-      return { ...product, call: setup };
+      // A call turned off takes its package with it: left behind, the product stayed out of the cart, of selling before
+      // it is out, of the assistants' catalog and of a copy of the store (#6042). What was bought has its own record.
+      return setup ? { ...product, call: setup } : { ...product, call: null, callPackage: null };
     },
     (store) => ({ callsId: store.callsId ?? (setup ? newListId() : null) }),
   );

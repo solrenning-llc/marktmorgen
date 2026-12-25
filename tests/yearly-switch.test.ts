@@ -1,6 +1,8 @@
 import {renderToReadableStream} from "react-dom/server";
 import SwitchPage from "@/app/[handle]/manage/switch/page";
 import {membershipWords} from "@/lib/buyer-words/membership";
+/** What the stand-in's preview says in place of its own currency or customer. */
+let previewOver: Record<string, unknown> = {};
 let jPreviewUnknown=false;
 /** Codex J, return on 669e541d: a preview whose lines say more follow (has_more), read as unknown. */
 let jPreviewPartial = false;
@@ -91,11 +93,13 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (method === "POST" && path === "/prices") return json({ id: "price_Yearly000001" });
   if (method === "POST" && path === "/invoices/create_preview") {
     if(jPreviewUnknown)return json({});
-    if (jPreviewPartial) return json({currency:"usd",starting_balance:0,lines:{object:"list",has_more:true,data:[{amount:0,proration:true,period:{start:Number(body.get("subscription_details[proration_date]"))}}]}});
+    if (jPreviewPartial) return json({currency:"usd",customer:body.get("customer"),starting_balance:0,lines:{object:"list",has_more:true,data:[{amount:0,proration:true,period:{start:Number(body.get("subscription_details[proration_date]"))}}]}});
     const at = Number(body.get("subscription_details[proration_date]"));
     // The month's unused part back, and the year from now.
     return json({
       currency: "usd",
+      customer: body.get("customer"),
+      ...previewOver,
       starting_balance: 0,
       lines: {
         object: "list",
@@ -189,6 +193,12 @@ async function main(): Promise<void> {
   is("the price body, pure", yearlyPriceBody(store, made.product, 20000).get("product_data[metadata][product]"), product);
   const asked = calls.find((c) => c.path === "/invoices/create_preview")!.body;
   is("previewed as the move itself will be made", [asked.get("subscription_details[items][0][price]"), asked.get("subscription_details[proration_behavior]")], ["price_Yearly000001", "always_invoice"]);
+  for (const over of [{ currency: "jpy" }, { customer: "cus_Somebody01" }]) {
+    previewOver = over;
+    const other = await previewYearly(store, token, "sub_Dana00000001");
+    is(`a preview with ${JSON.stringify(over)} is not this membership's price (#4719)`, other.ok ? "shown" : other.reason, "error");
+  }
+  previewOver = {};
   is("somebody else's membership is not on this link", (await previewYearly(store, token, "sub_Somebody0001")).ok, false);
 
   part("The box is asked again before a move to yearly charges (91 [D2-EU-WITHDRAWAL]; owner, C1-20261106-0100-TODOS-1)");

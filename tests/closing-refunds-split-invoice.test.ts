@@ -23,7 +23,7 @@ const B = "pi_closetwob1";
 const CALLS = 40;
 
 /** Each payment's charge: what it took and what was given back on it (all refunds). */
-const charges = new Map<string, { amount: number; refunded: number }>();
+const charges = new Map<string, { amount: number; refunded: number; currency?: string }>();
 /** Refunds made, as Stripe lists them for a payment. */
 const made: { id: string; pi: string; amount: number; inv: string }[] = [];
 /** A third paid row of the invoice that does not read as a payment intent (a charge-type payment). */
@@ -54,7 +54,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     const id = decodeURIComponent(path.slice("/payment_intents/".length));
     const c = charges.get(id);
     if (!c) return Response.json({ error: { message: "no such payment" } }, { status: 404 });
-    return Response.json({ id, object: "payment_intent", latest_charge: { id: `ch_${id.slice(3)}`, payment_intent: id, amount: c.amount, currency: "usd", amount_refunded: c.refunded, disputed: disputes.has(id), balance_transaction: null } });
+    return Response.json({ id, object: "payment_intent", latest_charge: { id: `ch_${id.slice(3)}`, payment_intent: id, amount: c.amount, currency: c.currency ?? "usd", amount_refunded: c.refunded, disputed: disputes.has(id), balance_transaction: null } });
   }
   if (path === "/disputes") {
     const charge = String(url.searchParams.get("charge"));
@@ -136,6 +136,18 @@ async function main() {
   // The invoice and its list, then every charge and its refunds read again before each refund (Codex G on #4428).
   is("only the calls made are taken from the budget", await usedCalls(one.folder), 2 + posts.length * 2 * 2 + posts.length);
   is("no longer listed", (await unusedRows(one.shop, DAY)).length, 0);
+
+  part("The second charge was made in another currency than the invoice (#4715): nothing is given back, on either");
+  redis.clear();
+  charges.clear();
+  made.length = 0;
+  posts = [];
+  charges.set(A, { amount: 4000, refunded: 0 });
+  charges.set(B, { amount: 6000, refunded: 0, currency: "jpy" });
+  const yen = await seller("yen");
+  const yenOut = await giveBackUnused(yen.shop, DAY);
+  is("nothing asked of Stripe, and counted failed", [posts.length, typeof yenOut === "object" ? yenOut.failed : yenOut], [0, 1]);
+  is("the member stays listed", (await unusedRows(yen.shop, DAY)).length, 1);
 
   part("A run cut short after the first charge's refund: the next run gives only the rest");
   redis.clear();

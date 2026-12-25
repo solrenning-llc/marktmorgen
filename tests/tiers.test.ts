@@ -1,5 +1,7 @@
 import {renderToStaticMarkup} from "react-dom/server";
 import SwitchPage from "@/app/[handle]/manage/switch/page";
+/** What the stand-in's preview says in place of its own currency or customer. */
+let previewOver: Record<string, unknown> = {};
 let jPreviewUnknown = false;
 /** Codex J, return on 669e541d: a preview whose lines say more follow (has_more), read as unknown. */
 let jPreviewPartial = false;
@@ -81,12 +83,14 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (method === "POST" && path === "/prices") return json({ id: "price_Tier00000001" });
   if (method === "POST" && path === "/invoices/create_preview") {
     if (jPreviewUnknown) return json({});
-    if (jPreviewPartial) return json({currency:"usd",starting_balance:0,lines:{object:"list",has_more:true,data:[{amount:0,proration:true,period:{start:Number(body.get("subscription_details[proration_date]"))}}]}});
+    if (jPreviewPartial) return json({currency:"usd",customer:body.get("customer"),starting_balance:0,lines:{object:"list",has_more:true,data:[{amount:0,proration:true,period:{start:Number(body.get("subscription_details[proration_date]"))}}]}});
     // Stripe's next invoice: the switch's prorations, and the renewal at the period's end.
     const at = Number(body.get("subscription_details[proration_date]"));
     return json({
       total: 3240,
       currency: "usd",
+      customer: body.get("customer"),
+      ...previewOver,
       starting_balance: 0,
       lines: {
         object: "list",
@@ -290,6 +294,16 @@ async function main(): Promise<void> {
   is("valid consent control still reaches exactly one charging update", [chargedAfterUnknown.ok,calls.filter(c=>c.method==="POST" && c.body.has("items[0][price]")).length-priorCharges], [true,1]);
   jPreviewUnknown = false;
   is("an unreadable preview refuses to certify the amount shown to the member", unknownPreview.ok, false);
+  part("A preview in another currency, or of another customer, is not this membership's price (#4719)");
+  for (const [what, over] of [["in yen", { currency: "jpy" }], ["of another customer", { customer: "cus_Somebody01" }]] as const) {
+    previewOver = over;
+    const other = await previewSwitch(store, token, "sub_Member0001", b.product.id);
+    const page = renderToStaticMarkup(await SwitchPage({ params: Promise.resolve({ handle: "@harbor" }), searchParams: Promise.resolve({ token, sub: "sub_Member0001", to: b.product.id }) }));
+    is(`${what}: no amount, and the page offers no button to confirm`, [other.ok ? "shown" : other.reason, page.includes("/api/store/manage/switch")], ["error", false]);
+  }
+  previewOver = {};
+  const backAgain = renderToStaticMarkup(await SwitchPage({ params: Promise.resolve({ handle: "@harbor" }), searchParams: Promise.resolve({ token, sub: "sub_Member0001", to: b.product.id }) }));
+  is("its own: shown, with the button", backAgain.includes("/api/store/manage/switch"), true);
   part("J: a preview whose lines are not all there is not a known zero charge");
   jPreviewPartial = true;
   const partialPreview = await previewSwitch(store, token, "sub_Member0001", b.product.id);
@@ -299,9 +313,9 @@ async function main(): Promise<void> {
   // Stripe sends has_more on every list: a list without it is not known to be whole either.
   const line = { amount: 0, proration: true, period: { start: 1_800_000_000 } };
   is("lines are whole only when they say so (has_more false)", [
-    previewKnown({ currency: "usd", lines: { object: "list", has_more: false, data: [line] } }),
-    previewKnown({ currency: "usd", lines: { object: "list", data: [line] } }),
-    previewKnown({ currency: "usd", lines: { object: "list", has_more: "false", data: [line] } }),
+    previewKnown({ currency: "usd", customer: "cus_Member0001", lines: { object: "list", has_more: false, data: [line] } }, { currency: "usd", customer: "cus_Member0001" }),
+    previewKnown({ currency: "usd", customer: "cus_Member0001", lines: { object: "list", data: [line] } }, { currency: "usd", customer: "cus_Member0001" }),
+    previewKnown({ currency: "usd", customer: "cus_Member0001", lines: { object: "list", has_more: "false", data: [line] } }, { currency: "usd", customer: "cus_Member0001" }),
   ], [true, false, false]);
   part("Afterward");
   priceMeta = { product: b.product.id };

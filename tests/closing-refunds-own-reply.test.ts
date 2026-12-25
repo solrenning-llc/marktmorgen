@@ -173,6 +173,11 @@ async function main() {
   part("This payment's own charge says what it took in no readable way");
   await triedAgain("ramt", true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, amount: "1000" }) }) }, 3);
 
+  // #4715: what is owed is in the invoice's currency, and Stripe takes the amount of a refund in the charge's.
+  for (const [label, value, key] of [["another currency", "jpy", "curjpy"], ["none", undefined, "curnone"], ["one written another way", "USD", "curupper"]] as const) {
+    part(`This payment's own charge says it was made in ${label}, and its invoice in usd`);
+    await triedAgain(key, true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, currency: value }) }) }, 3);
+  }
   part("This payment's charge is not expanded (only its id)");
   await triedAgain("chargeid", true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: "ch_closeown1" }) }, 3);
 

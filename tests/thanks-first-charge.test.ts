@@ -61,6 +61,7 @@ async function main(): Promise<void> {
   const bought = { trial_days: "7", first_cents: "2000" };
   is("still at the $20 it was bought at: $20", await named(bought, trial, [], at(2000)), ["$20"]);
   is("now at another price: none is named, never the one it was bought at", await named(bought, trial, [], at(5000)), []);
+  is("a discount put on it since, listed or alone: none is named", [await named(bought, trial, [], { ...at(2000), discounts: ["di_stay1"] }), await named(bought, trial, [], { ...at(2000), discounts: [], discount: { id: "di_stay1" } }), await named(bought, trial, [], { ...at(2000), discounts: [], discount: null })], [[], [], ["$20"]]);
   is("a membership with no price that reads: none", await named(bought, trial, [], { id: "sub_kilnmember01" }), []);
 
   part("Moved from another platform");

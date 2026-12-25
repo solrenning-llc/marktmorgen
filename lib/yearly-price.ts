@@ -74,7 +74,8 @@ export const FIRST_CENTS_KEY = "first_cents";
  * checkout was made with, kept on the order (#4723). Never the price the product has now, which the creator may have
  * changed since. Null when the order carries none that reads, or when a code was typed on Stripe's page, or may have
  * been (the box was there and Stripe did not say): the amount is then left unsaid. So it is when the membership Stripe
- * sent with the order is not at that price: a member may switch to another tier, or to the yearly price, in the trial.
+ * sent with the order is not at that price: a member may switch to another tier, or to the yearly price, in the trial;
+ * or when it now carries a discount: a member who presses Cancel in the trial may take the store's offer to stay.
  */
 export function firstChargeCents(session: { metadata?: unknown; discounts?: unknown; allow_promotion_codes?: unknown; subscription?: unknown }): number | null {
   const { discounts } = session;
@@ -85,6 +86,8 @@ export function firstChargeCents(session: { metadata?: unknown; discounts?: unkn
   const { subscription } = session;
   if (subscription && typeof subscription === "object") {
     const items = (subscription as { items?: { data?: unknown } | null }).items?.data;
+    const { discounts: off, discount } = subscription as { discounts?: unknown; discount?: unknown };
+    if (discount || (Array.isArray(off) && off.length > 0)) return null;
     if (!Array.isArray(items) || !items.some((item) => item?.price?.unit_amount === Number(kept))) return null;
   }
   return Number(kept);

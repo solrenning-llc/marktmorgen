@@ -1000,7 +1000,7 @@ export async function resendPurchase(store: Store, sessionId: string): Promise<R
     session = (await onAccount(
       "GET",
       store.stripeAccountId as string,
-      `/checkout/sessions/${encodeURIComponent(sessionId)}?expand[]=payment_intent.latest_charge`,
+      `/checkout/sessions/${encodeURIComponent(sessionId)}?expand[]=payment_intent.latest_charge&expand[]=subscription`,
     )) as SessionRecord & { payment_intent?: unknown };
   } catch (error) {
     if (error instanceof StripeError && error.status === 404) return "unknown";

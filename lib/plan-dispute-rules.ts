@@ -83,6 +83,11 @@ export function parsePlanDisputes(value: unknown): PlanDispute[] {
   return out.slice(-PARSE_CAP);
 }
 
+/** Whether a kept dispute still has the year it was given because the period it covered was not known. */
+export function periodUnread(kept: PlanDispute): boolean {
+  return kept.coversUntil === kept.at + YEAR;
+}
+
 /**
  * The list with `entry` written in: a known dispute still open takes its
  * new status, a decided one stays as decided (the date it was opened and the period it covered stay as first read,
@@ -91,7 +96,7 @@ export function parsePlanDisputes(value: unknown): PlanDispute[] {
  */
 export function withPlanDispute(list: PlanDispute[], entry: PlanDispute, nowSeconds: number): PlanDispute[] {
   // A decided dispute stays decided: a status Stripe adds later never reopens it.
-  const next = list.map((kept) => (kept.id === entry.id && kept.status === "open" ? { ...kept, status: entry.status, coversUntil: kept.coversUntil === kept.at + YEAR ? entry.coversUntil : kept.coversUntil } : kept));
+  const next = list.map((kept) => (kept.id === entry.id && kept.status === "open" ? { ...kept, status: entry.status, coversUntil: periodUnread(kept) ? entry.coversUntil : kept.coversUntil } : kept));
   if (!next.some((kept) => kept.id === entry.id)) next.push(entry);
   while (next.length > PLAN_DISPUTES_KEPT) {
     const spent = next.findIndex((kept) => !pauses(kept, nowSeconds));

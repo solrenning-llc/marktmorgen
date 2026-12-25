@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { claimHandle, ensureStatsId, ensureStoreId, storeForEmail, type Store } from "@/lib/store";
-import { KeysNotSwept, putMember, removeMember } from "@/lib/team";
+import { KeysNotSwept, moveMemberships, putMember, removeMember } from "@/lib/team";
 import { writePipelineAccess } from "@/lib/pipeline-access";
 import { store as redis } from "./redis-stub";
 
@@ -63,6 +63,14 @@ test("one unknown answer is asked again, and the record is gone", async () => {
     assert.deepEqual([asked(), left()], [2, null]);
     redis.pipeline = real;
   }
+});
+
+test("a teammate who moves to another address: asked again once for the old one, which is gone", async () => {
+  const AFTER = "forget-access-moved@example.test";
+  const { store, asked, left } = await setup(1, false, () => []);
+  await moveMemberships(MATE, AFTER);
+  assert.deepEqual([asked(), left(), redis.run(["HGET", `nl:crm:pacc:${store.statsId}`, AFTER]) !== null], [2, null, true]);
+  redis.pipeline = real;
 });
 
 test("(control) read exactly, once, with or without a record", async () => {

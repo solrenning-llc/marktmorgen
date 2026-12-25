@@ -17,7 +17,7 @@ async function main(): Promise<void> {
       done: tree.includes("You're logged out of all devices"),
       keys: tree.includes("API keys are not affected.") && tree.includes("until you log in and revoke the key in the API section of your studio"),
       toast: tree.includes('"param":"status"'),
-      others: tree.includes("Your other devices were not logged out."),
+      others: tree.includes("So this press could not log out your other devices."),
     };
   };
 
@@ -29,7 +29,7 @@ async function main(): Promise<void> {
   const unknown = await shown("out-everywhere-unknown");
   is("not known to be done: never said as done", [unknown.done, unknown.box], [false, false]);
   const already = await shown("out-already");
-  is("pressed where nobody was logged in: never said as done, and that the others were not logged out", [already.done, already.box, already.others, already.toast], [false, false, true, false]);
+  is("pressed where nobody was logged in: never said as done, and that this press could not log out the others", [already.done, already.box, already.others, already.toast], [false, false, true, false]);
   is("the page opened plainly says neither", await shown(""), { box: false, done: false, keys: false, toast: false, others: false });
   done();
 }

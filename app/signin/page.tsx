@@ -177,10 +177,11 @@ const NOTICES: Record<string, { title: string; body: string; tone?: "success" }>
     body: "API keys are not affected. If a script or app uses one of your store's API keys, it keeps working until you log in and revoke the key in the API section of your studio.",
     tone: "success",
   },
-  // Log out of all devices pressed in a browser whose session had already ended: no account, so nothing was closed.
+  // Log out of all devices pressed in a browser whose session had already ended: no account, so this press closed
+  // nothing. An earlier press may have closed them all (the button pressed twice), so neither is said.
   "out-already": {
     title: "You were already logged out on this device",
-    body: "Your other devices were not logged out. If one of them may still be logged in, log in here and choose “Log out of all devices”.",
+    body: "So this press could not log out your other devices. If one of them may still be logged in, log in here and choose “Log out of all devices”.",
   },
   // Log out of all devices when the other sessions could not be read (audit SG2, rule 27): never said as done.
   "out-everywhere-unknown": {

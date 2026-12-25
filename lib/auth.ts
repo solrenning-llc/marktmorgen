@@ -1194,6 +1194,8 @@ export async function noteSignIn(
 
 /** A remembered browser, as noteSignIn writes it into an account's set: 40 hex. */
 const DEVICE_MEMBER = /^[0-9a-f]{40}$/;
+/** No browser's own: put in the set of an account whose browsers were lost in a move, so the set is not empty and noteSignIn tells of the next one. */
+const BROWSERS_LOST = "0".repeat(40);
 
 /**
  * Carries the browsers an account knows to its new address, when it moves. The old set is read exactly (rule 24):
@@ -1208,9 +1210,11 @@ export async function moveDevices(from: string, to: string): Promise<void> {
     // Not read exactly: nothing is moved, and the old address's set is deleted all the same (Claude 7 xAF's LEVE on
     // #5233; the coordinator's choice (A), 7062). Kept, it would vouch for those browsers for up to DEVICE_TTL_SECONDS to
     // whoever makes an account at that address later, with no "new sign-in" email for them. This overrides, on purpose,
-    // the note that a read not known must not delete (Claude 5 ibqho on #5146): the cost now is at most a "new sign-in"
-    // email to the account for a browser it knew, the safe way. One DEL, on this path only; the move's own trip is as before.
-    await redisPipeline([["DEL", await devicesKey(from)]]).catch(() => undefined);
+    // the note that a read not known must not delete (Claude 5 ibqho on #5146): the cost now is a "new sign-in"
+    // email to the account for each browser it knew, the safe way: BROWSERS_LOST keeps the new set from being empty, which
+    // noteSignIn takes for an account's very first browser and tells nobody of. On this path only; the move's own trip is
+    // as before.
+    await redisPipeline([["DEL", await devicesKey(from)], ["SADD", await devicesKey(to), BROWSERS_LOST], ["EXPIRE", await devicesKey(to), DEVICE_TTL_SECONDS]]).catch(() => undefined);
     throw new UnknownReplyError("the browsers an account signs in from");
   }
   // One trip, as before: the move's priced envelope counts its pipelines (tests/move-cost.test.ts).

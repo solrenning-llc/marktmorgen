@@ -4,7 +4,7 @@
  * then deleted it. A partial or unknown read deleted browsers the account knew, which were then told about as new.
  * Now the set is read exactly (one reply, every member a browser as noteSignIn writes it); otherwise nothing is moved,
  * and the old set is deleted (Claude 7 xAF's LEVE on #5233, the coordinator's (A)): an address the account left stops
- * vouching for any browser, at the cost of at most a "new sign-in" email to the account. A set read whole is copied and the old one deleted in one trip, as before (the move's priced envelope).
+ * vouching for any browser, at the cost of a "new sign-in" email to the account for each browser it knew. A set read whole is copied and the old one deleted in one trip, as before (the move's priced envelope).
  *
  * Synthetic only: the in-memory Redis.
  */
@@ -54,7 +54,7 @@ async function main(): Promise<void> {
     ["a member that is not text", onSmembers((answer) => [[...(answer[0] as string[]), 7]])],
   ] as [string, typeof reshape][]) {
     is(`${label}: not moved (refused)`, await attempt(change), "kept");
-    is(`${label}: the new address got nothing`, members(TO), []);
+    is(`${label}: the new address knows no browser, and its set is not empty, so the next one is told of`, members(TO), ["0".repeat(40)]);
     is(`${label}: the old set is gone, so an account made there later starts with no known browser`, members(FROM), []);
   }
 

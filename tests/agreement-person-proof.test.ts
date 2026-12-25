@@ -18,6 +18,8 @@ async function main() {
  const id="a".repeat(32);
  const draft: AgreementDraft={kind:"agreement",email:"synthetic-recipient@example.com",name:"Synthetic",title:"Synthetic agreement",body:"Synthetic terms",lines:[{text:"Synthetic work",quantity:1,cents:100}],total:100,payRequest:""};
  let calls:(string|number)[][]=[];
+ // The version and the record are written in one step that needs the agreement's lock (applyIfHeld, #4761).
+ const recordsWrite=(c?:(string|number)[])=>c?.[0]==="EVAL" && c.some(part=>String(part).startsWith("nl:agree:v:")) && c.some(part=>String(part).startsWith("nl:agree:r:"));
  const attempt=async (members:unknown,exists?:unknown) => {
   calls=[];
   redis.pipeline=async commands=>{
@@ -25,6 +27,7 @@ async function main() {
    if(commands[0]?.[0]==="SMEMBERS")return members as unknown[];
    if(commands[0]?.[0]==="EXISTS")return exists as unknown[];
    if(commands[0]?.[0]==="SREM")return [1];
+   if(commands[0]?.[0]==="SET" && String(commands[0]?.[1]).startsWith("nl:agree:lock:"))return ["OK"];
    throw new Error("Synthetic stop before admission writes");
   };
   return createAgreement(store,draft);
@@ -57,7 +60,7 @@ async function main() {
    calls.push(...commands);
    if(commands[0]?.[0]==="SMEMBERS")return [[]];
    if(commands[0]?.[0]==="ZREMRANGEBYSCORE")return receipt as unknown[];
-   if(commands[0]?.[0]==="SET" && String(commands[0]?.[1]).startsWith("nl:agree:v:"))return ["OK","OK"];
+   if(recordsWrite(commands[0]))return [1];
    return original(commands);
   };
   try { return await createAgreement(store,draft); }
@@ -72,7 +75,7 @@ async function main() {
  for(const receipt of unknownAdmissions) {
   const result=await countAttempt(receipt);
   is("unknown admission refuses saving",result.ok?"accepted":result.reason,"unavailable");
-  is("unknown admission never writes agreement records",calls.some(c=>c[0]==="SET" && String(c[1]).startsWith("nl:agree:")),false);
+  is("unknown admission never writes agreement records",calls.some(recordsWrite),false);
   is("unknown admission retains uncertain memberships",calls.some(c=>c[0]==="ZREM" || c[0]==="SREM" || c[0]==="DEL"),false);
  }
  const ordinary=await countAttempt(admitted);
@@ -82,7 +85,7 @@ async function main() {
  is("known over-cap membership is compensated",calls.filter(c=>c[0]==="ZREM" || c[0]==="SREM").map(c=>c[0]),["ZREM","SREM"]);
  const personFull=await countAttempt([0,1,1,1,MAX_PER_PERSON+1,1,1]);
  is("known person cap keeps existing refusal",personFull.ok?"accepted":personFull.reason,"person");
- is("known person cap never writes a record",calls.some(c=>c[0]==="SET" && String(c[1]).startsWith("nl:agree:")),false);
+ is("known person cap never writes a record",calls.some(recordsWrite),false);
 
  part("Both agreement records need explicit write acknowledgments");
  const writeAttempt=async (receipt:unknown) => {
@@ -91,19 +94,22 @@ async function main() {
    calls.push(...commands);
    if(commands[0]?.[0]==="SMEMBERS")return [[]];
    if(commands[0]?.[0]==="ZREMRANGEBYSCORE")return [0,1,1,1,1,1,1];
-   if(commands[0]?.[0]==="SET" && String(commands[0]?.[1]).startsWith("nl:agree:v:"))return receipt as unknown[];
+   if(recordsWrite(commands[0]))return receipt as unknown[];
    return original(commands);
   };
   try { return await createAgreement(store,draft); }
   finally { redis.pipeline=original; }
  };
- for(const receipt of [null,undefined,[],["OK"],["OK","OK","OK"],[null,"OK"],["OK",null],[undefined,"OK"],["OK",undefined],[true,"OK"],["OK",1],["ok","OK"],Array(2)]) {
+ for(const receipt of [null,undefined,[],["OK"],[1,1],[null],[undefined],["1"],[true],[2],[-1],[0.5],Array(1)]) {
   const result=await writeAttempt(receipt);
   is("unverified record receipt refuses success",result.ok?"accepted":result.reason,"unavailable");
-  is("both existing writes attempted once",calls.filter(c=>c[0]==="SET" && String(c[1]).startsWith("nl:agree:")).length,2);
+  is("both records written in one step, once",calls.filter(recordsWrite).length,1);
   is("uncertain persistence retains references",calls.some(c=>c[0]==="ZREM" || c[0]==="SREM" || c[0]==="DEL"),false);
  }
- const confirmed=await writeAttempt(["OK","OK"]);
+ const lapsed=await writeAttempt([0]);
+ is("a lock that ran out refuses success",lapsed.ok?"accepted":lapsed.reason,"unavailable");
+ is("nothing was written, so its references go",calls.filter(c=>c[0]==="ZREM" || c[0]==="SREM").map(c=>c[0]),["ZREM","SREM"]);
+ const confirmed=await writeAttempt([1]);
  is("two confirmed records return saved agreement",confirmed.ok,true);
  is("confirmed agreement retains exact first-version fingerprint",confirmed.ok && confirmed.agreement.versions[0]?.sha256===confirmed.version.sha256,true);
  done();

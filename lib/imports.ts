@@ -1107,8 +1107,16 @@ async function contactsStep(job: ImportJob, store: Store, rows: string[][]): Pro
   const listId = store.listId;
   if (!listId) throw new Error("the store has no list");
   const { valid, problems, skipped } = classifyContacts(job.options, rows);
-  const seen = await firstSeen(job, valid.map((v) => ({ key: `e:${v.email}`, line: v.line })));
-  const fresh = valid.filter((v, i) => {
+  // Who was deleted from the store is read before the repeat check, as for purchases and members (#4760): a deleted
+  // address on several rows is left out on each, never written into the report or kept among the rows the import saw.
+  const deleted = await deletedAmong(listId, valid.map((v) => v.email));
+  const kept = valid.filter((v) => {
+    if (!deleted.has(v.email)) return true;
+    skipped.push({ line: v.line, column: "email", problem: DELETED, value: "" });
+    return false;
+  });
+  const seen = await firstSeen(job, kept.map((v) => ({ key: `e:${v.email}`, line: v.line })));
+  const fresh = kept.filter((v, i) => {
     if (seen[i] === null) return true;
     skipped.push({ line: v.line, column: "email", problem: `The same address as row ${seen[i]}`, value: v.email });
     return false;
@@ -1492,7 +1500,10 @@ export async function previewImport(store: Store, kind: ImportKind, input: Start
     const { valid, problems, skipped } = classifyContacts(options, raw);
     told(problems, "error");
     told(skipped, "skipped");
-    const fresh = repeated(valid, (v) => `e:${v.email}`, "email", (v) => v.email, "The same address as row");
+    // Read before the repeat check, as the import reads it.
+    const deleted = await deletedAmong(store.listId, valid.map((v) => v.email));
+    for (const v of valid) if (deleted.has(v.email)) out.push([v.line, "skipped", "email", DELETED, "", "", 0]);
+    const fresh = repeated(valid.filter((v) => !deleted.has(v.email)), (v) => `e:${v.email}`, "email", (v) => v.email, "The same address as row");
     const { outcomes, room } = await previewContactRows(store.listId, fresh.map(asImported));
     fresh.forEach((row, i) => {
       const { outcome, fresh: isNew } = outcomes[i];

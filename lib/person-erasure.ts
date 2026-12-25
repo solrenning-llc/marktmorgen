@@ -387,7 +387,11 @@ export async function erasePerson(
 
   scope.checkoutAsks = size.checkoutAsks;
   // First, and on its own: whatever happens next, they are never written to again. Its second is Redis's (ERASED_PRINT).
-  await redisPipeline([suppressCommand(scope.listId as string, email)]);
+  // Only an exact reply counts (rule 24, #4269): one integer, HSET's 0 or 1. Anything else is unknown, so no eraser
+  // runs and the erasure is not reported as done; the person stays as they were, for a retry.
+  const printed = repliesFor(await redisPipeline([suppressCommand(scope.listId as string, email)]), 1);
+  const said = printed ? countOf(printed[0]) : null;
+  if (said === null || said > 1) return { ok: false, reason: "unavailable" };
   // A person's own deletion is noted as theirs too, before anything is deleted (lib/suppression.ts ownErasureCommand):
   // it takes their purchases and a team's does not, so a PayPal order still owed to them is then not handed over
   // (lib/paypal-delivery.ts). Its reply read exactly (CX-123 rule 24): not confirmed, the deletion still runs and

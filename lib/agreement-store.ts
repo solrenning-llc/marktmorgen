@@ -28,7 +28,7 @@ import { personKey } from "@/lib/person-key";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { claimMark, releaseMark } from "@/lib/claim-mark";
-import { type Held, LockBusyError, deleteIfHeldOnly, releaseLock, takeLock, withLock } from "@/lib/redis-lock";
+import { type Held, LockBusyError, applyIfHeld, deleteIfHeldOnly, releaseLock, takeLock, withLock } from "@/lib/redis-lock";
 import { type Store } from "@/lib/store";
 import { dataBytes } from "@/lib/store-data-rules";
 import { takeData } from "@/lib/store-data";
@@ -114,7 +114,12 @@ export type Changed =
 
 const unavailable = (): Changed => ({ ok: false, reason: "unavailable", message: "This can't be saved right now. Try again in a minute." });
 
-/** One agreement and its first version kept, within every count and the data room, before anything is sent. */
+/**
+ * One agreement and its first version kept, within every count and the data room, before anything is sent. The
+ * agreement's lock is this creation's from before its id is in the person's index until its record is written, and the
+ * two writes are one step that needs the lock (#4761): a person's erasure that finds the id waits for the record and
+ * deletes it, or, once the lock ran out, takes it, and nothing is written after it.
+ */
 export async function createAgreement(store: Store, draft: AgreementDraft, now = Date.now()): Promise<Changed> {
   if (!isRedisConfigured() || !store.sid) return unavailable();
   if (!agreementsAllowed(store, now / 1000)) return { ok: false, reason: "closed", message: "Agreements can be sent while your plan, or free trial, is running." };
@@ -136,6 +141,7 @@ export async function createAgreement(store: Store, draft: AgreementDraft, now =
     closedAt: 0,
   };
   const person = personSet(store.sid, draft.email);
+  let held: Held | null = null;
   try {
     // A person's agreements that are no longer kept leave their count first.
     const membership = await redisPipeline([["SMEMBERS", person]]);
@@ -150,6 +156,7 @@ export async function createAgreement(store: Store, draft: AgreementDraft, now =
       if (gone.length) await redisPipeline([["SREM", person, ...gone]]);
     }
     const keep = Math.ceil(KEEP_MS / 1000);
+    held = await takeLock(lockKey(agreement.id), 10, 0);
     const counts = await redisPipeline([
       ["ZREMRANGEBYSCORE", storeKey(store.sid), "-inf", String(now - KEEP_MS)],
       ["ZADD", storeKey(store.sid), String(now), agreement.id],
@@ -181,17 +188,23 @@ export async function createAgreement(store: Store, draft: AgreementDraft, now =
       return room.reason === "full" ? { ok: false, reason: "full", message: room.message } : unavailable();
     }
     const ttl = keepSeconds(agreement, now);
-    const written = await redisPipeline([
-      ["SET", versionKey(agreement.id, 1), JSON.stringify(version), "NX", "EX", ttl],
-      ["SET", recordKey(agreement.id), JSON.stringify(agreement), "EX", ttl],
-    ]);
-    // An unknown receipt may still have persisted either record. Keep its
+    // An unknown receipt (thrown) may still have persisted both records. Keep its
     // indexes and funded data room; never report a verified save or erase it.
-    if (!Array.isArray(written) || written.length !== 2 || !Array.from(written).every((value) => value === "OK")) return unavailable();
+    const written = await applyIfHeld(held, [
+      { op: "SETEX", key: versionKey(agreement.id, 1), words: [JSON.stringify(version), String(ttl)] },
+      { op: "SETEX", key: recordKey(agreement.id), words: [JSON.stringify(agreement), String(ttl)] },
+    ]);
+    if (!written) {
+      // The lock ran out first, and an erasure may have finished since: nothing was written, and nothing is.
+      await undo();
+      return unavailable();
+    }
     return { ok: true, agreement, version };
   } catch (error) {
     console.error("keeping an agreement failed", error);
     return unavailable();
+  } finally {
+    if (held) await releaseLock(held);
   }
 }
 

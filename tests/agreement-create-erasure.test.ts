@@ -1,0 +1,94 @@
+/**
+ * #4761 (Codex L): an agreement's id was put in the person's index, and its text and record were written a moment later
+ * without the agreement's lock. A person's erasure that ran in between finished, and the late write brought their name,
+ * email and text back where no later erasure would find them. Synthetic store and person; the in-memory Redis.
+ */
+import { claimHandle, ensureStatsId, ensureStoreId, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
+import { readDraft } from "@/lib/agreement-rules";
+import { createAgreement, forgetAgreementsPerson } from "@/lib/agreement-store";
+import { store as redis } from "./redis-stub";
+import { done, is, part } from "./check";
+import { paidPeriod } from "./billing-period-fixture";
+
+globalThis.fetch = (async () => new Response("{}", { status: 500 })) as typeof fetch;
+const original = redis.pipeline.bind(redis);
+const PERSON = "person@example.com";
+
+async function world(): Promise<{ store: Store; id: string; sha: string }> {
+  redis.clear();
+  const owner = "owner@example.com";
+  await claimHandle(owner, "agreesign", "Synthetic store", "");
+  await ensureStatsId(owner);
+  await ensureStoreId(owner);
+  await setStripeAccount(owner, "acct_1AgrSignxxxxx", true);
+  await setSubscription(owner, { customerId: "cus_agreesign", subscriptionId: "sub_agreesign", active: true, tier: "creator", period: paidPeriod() });
+  const store = (await storeForEmail(owner))!;
+  const draft = readDraft({ kind: "agreement", email: PERSON, name: "Synthetic Person", title: "Synthetic agreement", body: "Synthetic text.", lines: [], consent: true }, "usd");
+  if (!("draft" in draft)) throw Error("invalid fixture draft");
+  const made = await createAgreement(store, draft.draft);
+  if (!made.ok) throw Error(made.message);
+  return { store, id: made.agreement.id, sha: made.version.sha256 };
+}
+
+async function second(store: Store): Promise<{ id: string; sha: string }> {
+  const draft = readDraft({ kind: "agreement", email: PERSON, name: "Synthetic Person", title: "Second agreement", body: "More synthetic text.", lines: [], consent: true }, "usd");
+  if (!("draft" in draft)) throw Error("invalid fixture draft");
+  const made = await createAgreement(store, draft.draft);
+  if (!made.ok) throw Error(made.message);
+  return { id: made.agreement.id, sha: made.version.sha256 };
+}
+
+
+const agreements = () => redis.keys().filter((key) => key.startsWith("nl:agree:r:") || key.startsWith("nl:agree:v:"));
+
+/** A second agreement for the same person, with `meanwhile` run just before its text and record are written. */
+async function during(meanwhile: (w: { store: Store; key: string }) => Promise<unknown>, answer?: unknown) {
+  const w = await world();
+  let key = "";
+  let said: unknown;
+  redis.pipeline = (async (commands: Parameters<typeof original>[0]) => {
+    const written = commands.flat().map(String).find((part) => /^nl:agree:v:[0-9a-f]{32}:1$/.test(part) && part !== `nl:agree:v:${w.id}:1`);
+    if (!written || key) return original(commands);
+    key = written;
+    redis.pipeline = original;
+    said = await meanwhile({ store: w.store, key: `nl:agree:lock:${written.split(":")[3]}` });
+    const replies = await original(commands);
+    return answer === undefined ? replies : answer;
+  }) as typeof redis.pipeline;
+  const saved = await second(w.store).then(() => true, () => false);
+  redis.pipeline = original;
+  if (!key) throw new Error("the fixture never reached the creation's write");
+  return { ...w, saved, said };
+}
+
+async function main(): Promise<void> {
+  part("the lock ran out while the creation was held up, and the person's erasure finished");
+  const late = await during(async ({ store, key }) => {
+    redis.run(["DEL", key]);
+    return forgetAgreementsPerson(store.sid!, PERSON);
+  });
+  is("the erasure deleted both", late.said, 2);
+  is("the creation is not said to be saved, and nothing of the person is written after it", [late.saved, agreements()], [false, []]);
+  is("nor is anything left in the store's list or the person's index", redis.keys().filter((key) => key.startsWith("nl:agree:") && !key.startsWith("nl:agree:lock:")), []);
+
+  part("the erasure starts while the creation still holds its lock");
+  let erasing: Promise<number | null> | undefined;
+  const early = await during(async ({ store }) => {
+    erasing = forgetAgreementsPerson(store.sid!, PERSON) as Promise<number | null>;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  is("the creation is saved, then the erasure deletes it with the other", [early.saved, await erasing, agreements()], [true, 2, []]);
+
+  part("the write's answer is lost");
+  const lost = await during(async () => undefined, []);
+  is("not said to be saved, and the person's erasure still finds it", [lost.saved, agreements().length, await forgetAgreementsPerson(lost.store.sid!, PERSON), agreements()], [false, 4, 2, []]);
+
+  part("(control) nothing in the way");
+  const plain = await during(async () => undefined);
+  is("saved, both records there, and the lock let go", [plain.saved, agreements().length, redis.keys().filter((key) => key.startsWith("nl:agree:lock:"))], [true, 4, []]);
+  done();
+}
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

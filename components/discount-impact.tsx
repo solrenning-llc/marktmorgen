@@ -71,7 +71,7 @@ export function DiscountImpact({ rows, refundsRead, currency, elsewhere = [], co
 /** A code's row header: the code as a buyer types it, or what the row holds. */
 function codeName(row: DiscountCodeRow): string {
   if (row.group === "code" && row.code) return row.code;
-  return row.group === "others" ? "Other codes" : "Typed at checkout (Stripe does not say which code)";
+  return row.group === "others" ? "Other codes" : "Not named: typed at checkout, or from a code link this page cannot read";
 }
 
 /** The checkouts with a code, by the code they used, in the store's currency (lib/discount-impact.ts, discountCodes). */
@@ -107,7 +107,7 @@ function SalesByCode({ codes, refundsRead, money }: { codes: DiscountCodeRow[]; 
       </div>
       <p className="mt-2 text-xs text-ink-soft">
         Each sale with a code is listed under the code it used, so you can see which code sold. These rows add up to the Discount code row
-        above. When a buyer types a code in the payment page, Stripe does not tell us which one, so those sales are counted together.
+        above. When a buyer types a code in the payment page, Stripe does not tell us which one. When a buyer comes from an old or hand-made link, its code may be one this page cannot read. Both are counted together.
       </p>
     </div>
   );

@@ -475,6 +475,80 @@ async function main(): Promise<void> {
     }
   }
 
+  part("A refund that failed is not given up because the last look did not answer");
+  {
+    reset();
+    redis.clear();
+    const l = plan(2, 70, 3);
+    await rememberPlan(ACCOUNT, l.session);
+    const looks: number[] = [];
+    const run = async (day: number, refused = false, down = false) => {
+      Date.now = () => (clock + day * DAY) * 1000;
+      const before = stripeCalls;
+      accountRefused = refused;
+      const plain = globalThis.fetch;
+      if (down) globalThis.fetch = (async () => { stripeCalls += 1; return new Response("{}", { status: 503 }); }) as typeof fetch;
+      try {
+        await settlePlans();
+      } finally {
+        accountRefused = false;
+        globalThis.fetch = plain;
+      }
+      if (stripeCalls > before) looks.push(day);
+    };
+    for (let day = 0; day <= 28; day += 1) await run(day, false, day === 14);
+    is("looked at every week, and the day after Stripe is down", looks, [0, 7, 14, 15, 22]);
+    for (let day = 29; day <= 33; day += 1) await run(day, day >= 29);
+    const first = madeFor(l.invoices[2])[0];
+    first.status = "failed";
+    l.invoices[2].charge.amount_refunded = 0;
+    balance += first.amount;
+    looks.length = 0;
+    await run(36, true);
+    is("past its watch, no answer: tried again", [looks, await inALine(l.session)], [[36], true]);
+    await run(37);
+    is("the refund that failed is made again", madeFor(l.invoices[2]).map((one) => one.status), ["failed", "succeeded"]);
+    looks.length = 0;
+    for (let day = 38; day <= 100; day += 1) await run(day);
+    is("and watched as long as the first one was, then let go", [looks, await inALine(l.session)], [[44, 51, 58, 65, 72], false]);
+    // Two payments: one made again late in the watch, the other then waiting for the creator's balance.
+    reset();
+    redis.clear();
+    const p = plan(2, 100, 4);
+    const [again, waiting] = [p.invoices[2], p.invoices[3]];
+    await rememberPlan(ACCOUNT, p.session);
+    for (let day = 0; day <= 28; day += 1) await run(day);
+    for (const row of [again, waiting]) {
+      madeFor(row)[0].status = "failed";
+      row.charge.amount_refunded = 0;
+    }
+    balance = 5_000;
+    await run(35);
+    is("one made again, the other owed", [madeFor(again).length, madeFor(waiting).length, await inALine(p.session)], [2, 1, true]);
+    // The creator refunds the other one by hand: nothing is made by the next look.
+    refunds[waiting.charge.payment_intent].push({ ...madeFor(waiting)[0], id: "re_byhand000002", status: "succeeded", metadata: {} });
+    waiting.charge.amount_refunded = waiting.charge.amount;
+    await run(36);
+    is("settled the next day, the one made again still watched", await inALine(p.session), true);
+    // With every look answered: five after the first, in its 30 days.
+    reset();
+    redis.clear();
+    const f = plan(2, 70, 3);
+    await rememberPlan(ACCOUNT, f.session);
+    looks.length = 0;
+    for (let day = 0; day <= 60; day += 1) await run(day);
+    is("read again five times at the most, then let go", [looks, await inALine(f.session)], [[0, 7, 14, 21, 28, 35], false]);
+    // Never an answer again: seven days more, then let go.
+    reset();
+    redis.clear();
+    const n = plan(2, 70, 3);
+    await rememberPlan(ACCOUNT, n.session);
+    looks.length = 0;
+    for (let day = 0; day <= 60; day += 1) await run(day, day > 0);
+    is("no answer again: once a week, then once a day for a few days, then let go", [looks, await inALine(n.session)], [[0, 7, 14, 21, 28, 35, 36, 37], false]);
+    Date.now = () => clock * 1000;
+  }
+
   part("A watched plan whose list of late invoices does not read is not owed: nothing of it is known to be");
   {
     reset();

@@ -357,6 +357,66 @@ async function main(): Promise<void> {
     for (const member of lined as string[]) if (member.startsWith(`${ACCOUNT}|${many.session}|`)) await redis.pipeline([["ZREM", "nl:plans:retry", member]]);
   }
 
+  part("A refund Stripe accepts and fails every time: made twice, then the creator is told");
+  {
+    const closed = plan(2, 80, 3, "late-buyer-closed@example.com");
+    const row = closed.invoices[2];
+    const made = () => refunds[row.charge.payment_intent] ?? [];
+    await remember(ACCOUNT, closed.session, about);
+    const ownerBefore = to(OWNER).length;
+    const toldOn: number[] = [];
+    for (let day = 0; day <= 45; day += 1) {
+      const before = to(OWNER).length;
+      await settlePlans();
+      if (to(OWNER).length > before) toldOn.push(day);
+      // Accepted at every look, and failed at the bank before the next one.
+      for (const one of made()) {
+        if (one.status === "failed") continue;
+        one.status = "failed";
+        row.charge.amount_refunded = 0;
+        balance += one.amount;
+      }
+      tick(1);
+    }
+    is("two refunds, never a third", made().map((one) => one.status), ["failed", "failed"]);
+    is("the creator told once, PLAN_OWED_TELL_DAYS after the second failed", [toldOn, to(OWNER).length - ownerBefore], [[17], 1]);
+    const note = to(OWNER).at(-1)?.text ?? "";
+    is("naming the invoice, and saying what happened", [note.includes(row.id), note.includes("the refund failed twice after Stripe accepted it"), note.includes("We do not try again a refund that failed twice.")], [true, true, true]);
+    is("the plan stays in its line until the buyer has the money", await inALine(closed.session), true);
+    // The creator refunds it by hand.
+    made().push({ ...made()[0], id: "re_byhand000001", status: "succeeded", metadata: {} });
+    row.charge.amount_refunded = row.charge.amount;
+    tick(31);
+    await settlePlans();
+    is("refunded by hand: nothing owed any more, and no refund of ours to watch", await inALine(closed.session), false);
+    await redis.pipeline([["DEL", "nl:plans:retry"]]);
+  }
+
+  part("Told that the list does not read, then a payment Stripe will not refund is found: told of it too, once");
+  {
+    const two = plan(2, 80, 3, "late-buyer-listed@example.com");
+    const invoice = two.invoices[2].id;
+    moreThanAPage.add(two.sub);
+    refusedFor.set(two.invoices[2].charge.payment_intent, "charge_expired_for_refund");
+    await remember(ACCOUNT, two.session, about);
+    const seen: [number, boolean][] = [];
+    for (let day = 0; day <= 14; day += 1) {
+      const before = to(OWNER).length;
+      if (day === 6) moreThanAPage.clear();
+      // And not read again later: nothing new to say.
+      if (day === 9) moreThanAPage.add(two.sub);
+      // The first email of the payment is refused: its next try is the next day, the first notice's mark kept.
+      resendFails = day === 6;
+      await settlePlans();
+      if (to(OWNER).length > before) seen.push([day, (to(OWNER).at(-1)?.text ?? "").includes(invoice)]);
+      tick(1);
+    }
+    is("one notice of the list, then one that names the invoice", seen, [[3, false], [7, true]]);
+    moreThanAPage.clear();
+    refusedFor.clear();
+    await redis.pipeline([["DEL", "nl:plans:retry"]]);
+  }
+
   part("Refunded, then owed anew because that refund failed: a notice of its own");
   {
     const at = { sid: about.sid, product: about.product, account: ACCOUNT, session: "cs_test_owedAnew01", days: 3, invoices: ["in_owedAnew01"] };

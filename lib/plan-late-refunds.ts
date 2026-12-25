@@ -59,6 +59,12 @@ export const LATE_MARK = "plan_late_refund";
  */
 export const lateRefundKey = (invoice: string, failures = 0): string => (failures === 0 ? `plan-late-refund:${invoice}` : `plan-late-refund:${invoice}:${failures}`);
 
+/**
+ * Refunds of one late payment that Stripe confirms failed before no other is made from here: a closed card fails each
+ * one days after accepting it, so a third would only hide from the creator that the buyer never got the money.
+ */
+export const LATE_REFUND_FAILURES_MOST = 2;
+
 const INVOICE_ID = /^in_[A-Za-z0-9]{6,128}$/;
 const CHARGE_ID = /^(ch|py)_[A-Za-z0-9]{6,128}$/;
 const INTENT_ID = /^pi_[A-Za-z0-9]{6,64}$/;
@@ -143,7 +149,7 @@ const OPEN_DISPUTE: ReadonlySet<string> = new Set(["warning_needs_response", "wa
  * "owed": one is still to be given back (the balance did not cover it, Stripe refused it, or more than one try
  * reaches), so the plan is tried again. `given` lists the late payments refunded in full, whoever refunded them and
  * whenever, for the buyer's email; `short` names the invoices this try could not give back because the balance did
- * not cover them or Stripe refused the refund (what only the creator can put right), never those merely left for the
+ * not cover them, Stripe refused the refund or it failed twice (what only the creator can put right), never those merely left for the
  * next try. Anything that does not read throws.
  */
 export async function refundLatePayments(account: string, subscription: string, end: number): Promise<LateOutcome> {
@@ -293,6 +299,11 @@ export async function refundLatePayments(account: string, subscription: string, 
     }
     // Confirmed failures under this invoice move the key on; with none it is the key used before.
     const failures = failedRefunds(made, one.intent, one.invoice, one.currency, LATE_MARK);
+    if (failures >= LATE_REFUND_FAILURES_MOST) {
+      left = true;
+      short.push(one.invoice);
+      continue;
+    }
     const cost = settledCost(one.give, one.charge);
     if ((funds.get(cost.cur) ?? 0) < cost.amount) {
       left = true;

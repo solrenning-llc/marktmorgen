@@ -89,7 +89,7 @@ export function owedPlanWords(storeName: string, product: string | null, session
         "What we do by ourselves:",
         "- We try again every day. When Stripe gives us the whole list, we refund what is still to refund and email the buyer. A payment you refund yourself in Stripe is not refunded again.",
         "",
-        "We send this email once. We write again only if a refund fails later.",
+        "We send this email once. We write again only if we find a payment that we cannot refund, or if a refund fails later.",
       ].join("\n"),
     };
   }
@@ -99,7 +99,7 @@ export function owedPlanWords(storeName: string, product: string | null, session
     text: [
       `A buyer paying for ${what} on a payment plan was charged after their last payment. The plan's end was promised to the buyer, so we end the subscription and refund such a payment in full, from your Stripe balance.`,
       "",
-      `For ${days} days we could not refund ${one ? "it" : "them"}: your Stripe balance does not cover ${one ? "it" : "them"}, or Stripe refused the refund.`,
+      `For ${days} days we could not refund ${one ? "it" : "them"}: your Stripe balance does not cover ${one ? "it" : "them"}, Stripe refused the refund, or the refund failed twice after Stripe accepted it.`,
       "",
       `The plan started with this checkout: ${session}`,
       `${one ? "The payment" : "The payments"} to refund (Stripe invoice${one ? "" : "s"}):`,
@@ -110,7 +110,7 @@ export function owedPlanWords(storeName: string, product: string | null, session
       "- If Stripe says a payment can no longer be refunded (it is too old, or the buyer's card is closed), we cannot give it back from here either: contact the buyer and pay them back another way.",
       "",
       "What we do by ourselves:",
-      "- We try again every day. When your balance covers it and Stripe accepts the refund, we refund it and email the buyer. A payment you refund yourself in Stripe is not refunded again.",
+      "- We try again every day. When your balance covers it and Stripe accepts the refund, we refund it and email the buyer. We do not try again a refund that failed twice. A payment you refund yourself in Stripe is not refunded again.",
       "",
       "We send this email once. We write again only if a refund fails later.",
     ].join("\n"),

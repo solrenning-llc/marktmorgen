@@ -4,7 +4,7 @@
  * sale; with the keys on again, the next upload gave the refunded buyer a working key and wrote to them. An upload now
  * reads the refunds before it serves anybody. Synthetic store, Stripe account and email only.
  */
-import { addProduct, claimHandle, ensureStatsId, setProductKeys, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
+import { addProduct, claimHandle, clearStripeAccount, ensureStatsId, setProductKeys, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
 import { WaitingKeysUnreadableError, addKeys, keyForSale, keyOfSale, revokeRefunded, storeHasKeys } from "@/lib/licence-keys";
 import { paidPeriod } from "./billing-period-fixture";
@@ -129,6 +129,60 @@ async function main(): Promise<void> {
   redis.pipeline = real;
   is("two served, one said to be unread", [mixed.served, mixed.unread, (await keyOfSale(store, product, eighth))?.state], [2, 1, "issued"]);
   is("the one whose answer was lost got their email", [letterTo("buyer7@example.test"), letterTo("buyer8@example.test"), letterTo("buyer9@example.test")], [1, 0, 1]);
+
+  part("A key that left the pool and could not be tied to its sale: nobody else in line takes one");
+  await addKeys(store, product, []);
+  await real([["DEL", `nl:keys:${store.statsId}:${id}:pool`]]);
+  const line = [await waits("11"), await waits("12"), await waits("13"), await waits("14")];
+  const FOUR = ["STOCK-FFFF-0001", "STOCK-FFFF-0002", "STOCK-FFFF-0003", "STOCK-FFFF-0004", "STOCK-FFFF-0005"];
+  const asks = (list: string[]) => addKeys(store, product, list).then((done) => [done.served, done.unread], (error: unknown) => (error instanceof WaitingKeysUnreadableError ? "asked again" : String(error)));
+  redis.pipeline = (async (batch: Command[]) => {
+    if (line.some((reference) => batch.some((command) => settles(command, reference)))) throw new Error("synthetic: refused");
+    return real(batch);
+  }) as typeof redis.pipeline;
+  console.error = () => {};
+  const failed = await asks(FOUR);
+  console.error = quiet;
+  redis.pipeline = real;
+  is("the creator is asked again, and four of the five keys are still there", [failed, await real([["LLEN", `nl:keys:${store.statsId}:${id}:pool`]])], ["asked again", [4]]);
+  is("the same list again serves all four", await asks(FOUR), [4, 0]);
+
+  part("Refunded forty days ago, with no place kept: read from when they joined the line");
+  const places = [`nl:keys:${store.statsId}:refunds:since`, `nl:keys:${store.statsId}:refunds:seen`];
+  await real([["DEL", ...places]]);
+  const long = await waits("15");
+  const day = 86_400;
+  const waiting = `nl:keys:${store.statsId}:${id}:waiting`;
+  redis.run(["HSET", waiting, long, JSON.stringify({ e: "buyer15@example.test", at: NOW - 41 * day })]);
+  refunds = [{ ...refund("15"), created: NOW - 40 * day }];
+  is("they are given nothing", [await asks(["STOCK-GGGG-0001"]), await keyOfSale(store, product, long), letterTo("buyer15@example.test")], [[0, 0], null, 0]);
+
+  part("As many refunds on their way as one run looks up: the next upload reads past them");
+  await real([["DEL", ...places, `nl:keys:${store.statsId}:${id}:pool`]]);
+  const many = Array.from({ length: 20 }, (_, i) => String(i + 21));
+  for (const n of many) sessions[`pi_LicRestock00${n}`] = [{ id: `cs_test_restock00000${n}`, object: "checkout.session", metadata: { store: "licencerestock", product: id } }];
+  refunds = many.map((n) => refund(n, "pending"));
+  const other = await waits("16");
+  is("one more try is asked for, and then the buyer they have nothing to do with is served", [await asks(["STOCK-HHHH-0001"]), await asks(["STOCK-HHHH-0001"]), (await keyOfSale(store, product, other))?.state], ["asked again", [1, 0], "issued"]);
+  refunds = [{ ...refund("21"), created: NOW - 100 }];
+  await asks([]);
+  const [mark] = await real([["HGET", `nl:keys:${store.statsId}:${id}:sale`, "cs_test_restock0000021"]]);
+  const [still] = await real([["HGET", `nl:keys:${store.statsId}:${id}:sale`, "cs_test_restock0000022"]]);
+  await revokeRefunded(store, Date.now() + 5_000);
+  const [after] = await real([["HGET", `nl:keys:${store.statsId}:${id}:sale`, "cs_test_restock0000021"]]);
+  is("one that goes through is looked up again, and its mark turns final", [mark === still, after !== still, typeof after], [true, true, "string"]);
+
+  part("Stripe disconnected: who paid there keeps their place, and who did not is served");
+  await real([["DEL", ...places, `nl:keys:${store.statsId}:${id}:pool`]]);
+  refunds = [refund("17")];
+  const gone = await waits("17");
+  is("a free order waits too", await keyForSale(store, product, "free-order-0001", "free@example.test"), { state: "waiting" });
+  await clearStripeAccount(OWNER);
+  ({ store, product } = await read());
+  is("one said to be unread, one served", [await asks(["STOCK-IIII-0001", "STOCK-IIII-0002"]), await keyOfSale(store, product, gone), letterTo("buyer17@example.test"), letterTo("free@example.test")], [[1, 1], { state: "waiting" }, 0, 1]);
+  await setStripeAccount(OWNER, "acct_1LicRestock001", true);
+  ({ store, product } = await read());
+  is("connected again, the refund is read and they are given nothing", [await asks([]), await keyOfSale(store, product, gone)], [[0, 0], null]);
 
   part("Nobody waiting: Stripe is not asked");
   await addKeys(store, product, []);

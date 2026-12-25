@@ -352,6 +352,9 @@ async function readSale(store: Store, product: Listing, reference: string): Prom
   return waiting === 1 && activeKeys(product) ? { state: "waiting" } : null;
 }
 
+/** Failures that came after a key left the pool: it may have been given or not, so it is never put back for somebody else. */
+const tookAKey = new WeakSet<Error>();
+
 /**
  * The sale's key, giving it one if it has none yet. Safe to call from every
  * place that shows a key, as often as they like: a sale only ever gets one.
@@ -387,7 +390,10 @@ export async function keyForSale(store: Store, product: Listing, reference: stri
     if (Number(added) === 1) await tellCreatorEmpty(store, product, reference, email);
     return { state: "waiting" };
   }
-  const result = await settle(store, product, reference, email, popped, true);
+  const result = await settle(store, product, reference, email, popped, true).catch((error: unknown) => {
+    if (error instanceof Error) tookAKey.add(error);
+    throw error;
+  });
   if (result?.state === "issued" && result.key === popped) await warnIfLow(store, product);
   return result;
 }
@@ -622,6 +628,8 @@ export async function setRevoked(
 
 const refundAnchorKey = (store: Store) => `nl:keys:${store.statsId}:refunds:since`;
 const refundSeenKey = (store: Store) => `nl:keys:${store.statsId}:refunds:seen`;
+/** A refund on its way whose sale is held already, beside the refunds read (its id has no colon). */
+const heldMember = (id: string) => `held:${id}`;
 /** How far back the first look goes, and how long a refund is remembered as read. */
 const REFUND_LOOKBACK_SECONDS = 30 * 86_400;
 /** Pages of a hundred refunds, and payments looked up, per store per run. */
@@ -849,9 +857,11 @@ export async function revokeRefunded(store: Store, deadline: number): Promise<nu
 
 /**
  * One pass of revokeRefunded. `through`: every refund since the last run was read to the end, and each full one was
- * taken back or, still on its way, holds its sale.
+ * taken back or, still on its way, holds its sale. `from`, when it is older than the kept place, is read from instead:
+ * somebody who has waited since then may have been refunded while nothing read this store's refunds, for longer than
+ * the place is kept.
  */
-async function readRefunds(store: Store, deadline: number): Promise<{ revoked: number; through: boolean }> {
+async function readRefunds(store: Store, deadline: number, from = Infinity): Promise<{ revoked: number; through: boolean }> {
   if (!storeHasKeys(store) || !isRedisConfigured()) return { revoked: 0, through: true };
   const account = store.stripeAccountId as string;
   const now = Math.floor(Date.now() / 1000);
@@ -865,7 +875,7 @@ async function readRefunds(store: Store, deadline: number): Promise<{ revoked: n
   const anchor = Number(anchorRaw) > 0 ? Number(anchorRaw) : now - REFUND_LOOKBACK_SECONDS;
   // A little overlap, so a refund created in the second the last run read is
   // not missed; the set of refunds already read keeps it from counting twice.
-  const since = Math.max(0, anchor - 300);
+  const since = Math.max(0, Math.min(anchor, from) - 300);
   let newest = anchor;
   let lookups = REFUND_LOOKUPS;
   let revoked = 0;
@@ -926,9 +936,15 @@ async function readRefunds(store: Store, deadline: number): Promise<{ revoked: n
       // A full refund not yet through: the keyless sale is marked pending, and the refund stays unread until it settles.
       // A succeeded part of a full refund whose rest is still pending counts as pending too (below).
       let pending = givesBack && refund.object !== "dispute" && REFUND_ON_ITS_WAY.has(refund.status as string);
-      const [seen] = await redisPipeline([["SISMEMBER", refundSeenKey(store), id]]);
+      const [seen, kept] = await redisPipeline([["SISMEMBER", refundSeenKey(store), id], ...(pending ? [["SISMEMBER", refundSeenKey(store), heldMember(id)]] : [])]);
       if (Number(seen) === 1) {
         newest = Math.max(newest, created);
+        continue;
+      }
+      // Still on its way, and its sale found and held by an earlier run: nothing to look up again until it settles. Looked
+      // up every time, as many as a run may look up kept every run from ever reading to the end.
+      if (Number(kept) === 1) {
+        onItsWay = true;
         continue;
       }
       const intent = typeof refund.payment_intent === "string" ? refund.payment_intent : "";
@@ -1112,6 +1128,10 @@ async function readRefunds(store: Store, deadline: number): Promise<{ revoked: n
       }
       if (held) {
         onItsWay = true;
+        await redisPipeline([
+          ["SADD", refundSeenKey(store), heldMember(id)],
+          ["EXPIRE", refundSeenKey(store), REFUND_LOOKBACK_SECONDS * 2 + 86_400],
+        ]);
         continue;
       }
       revoked += here;
@@ -1259,11 +1279,12 @@ async function tellCreatorEmpty(store: Store, product: Listing, reference: strin
 }
 
 /**
- * A waiting buyer's address, as keyForSale writes their record (`{ e, at }`; an order with no address writes ""), or
+ * A waiting buyer's address and when they joined the line (Infinity when that does not read), as keyForSale writes
+ * their record (`{ e, at }`; an order with no address writes ""), or
  * null when the record does not read: then they are given nothing, never a key on an empty address that would reach
  * neither their email nor their orders page, which finds keys by the address (#5285, rule 24).
  */
-function waitingEmail(raw: string): string | null {
+function waitingBuyer(raw: string): { email: string; at: number } | null {
   let value: unknown;
   try {
     value = JSON.parse(raw);
@@ -1271,17 +1292,20 @@ function waitingEmail(raw: string): string | null {
     return null;
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const email = (value as Record<string, unknown>).e;
-  return typeof email === "string" ? email : null;
+  const { e: email, at } = value as Record<string, unknown>;
+  return typeof email === "string" ? { email, at: wholeSeconds(at, 1) ? (at as number) : Infinity } : null;
 }
+
+/** A sale paid at Stripe, by its checkout or its payment: only there can it be asked whether it was refunded. */
+const PAID_AT_STRIPE = /^(cs|pi)_/;
 
 /** How long an upload waits on Stripe for the store's refunds before it serves whoever is in line. */
 const UPLOAD_REFUNDS_MS = 10_000;
 
 /** Whether the store's refunds were just read to the end (readRefunds); false too when Stripe or Redis did not answer. */
-async function refundsRead(store: Store): Promise<boolean> {
+async function refundsRead(store: Store, from: number): Promise<boolean> {
   try {
-    return (await readRefunds(store, Date.now() + UPLOAD_REFUNDS_MS)).through;
+    return (await readRefunds(store, Date.now() + UPLOAD_REFUNDS_MS, from)).through;
   } catch (error) {
     console.error("reading a store's refunds before serving waiting buyers failed", store.handle, error);
     return false;
@@ -1294,33 +1318,37 @@ async function refundsRead(store: Store): Promise<boolean> {
  *
  * The store's refunds are read first, whenever somebody waits: the five-minute job reads them only while some product
  * hands out keys (storeHasKeys), so with the only one switched off and on again, a buyer refunded in between was still
- * in line, unmarked. Refunds that are not known to have been read serve nobody (unknown), and the next upload goes on.
+ * in line, unmarked. They are read from when the first of those waiting joined the line, since nothing may have read
+ * them for longer than the place is kept. Refunds that are not known to have been read serve nobody (unknown), and the
+ * next upload goes on. With no Stripe account connected they cannot be asked: who paid there keeps their place (unread).
  */
 async function serveWaiting(store: Store, product: Listing, origin: string): Promise<{ served: number; unread: number; unknown: boolean }> {
   const raw = repliesFor(await redisPipeline([["HGETALL", waitingKey(store, product)]]).catch(() => null), 1)?.[0];
   const flat = stringList(raw);
   if (!flat || flat.length % 2 !== 0) return { served: 0, unread: 0, unknown: true };
-  if (flat.length && !(await refundsRead(store))) return { served: 0, unread: 0, unknown: true };
+  const line = Array.from({ length: flat.length / 2 }, (_, i) => ({ reference: flat[2 * i], buyer: waitingBuyer(flat[2 * i + 1]) }));
+  if (line.length && !(await refundsRead(store, Math.min(...line.map(({ buyer }) => buyer?.at ?? Infinity))))) return { served: 0, unread: 0, unknown: true };
   let served = 0;
   let unread = 0;
-  for (let i = 0; i + 1 < flat.length; i += 2) {
-    const reference = flat[i];
-    const email = waitingEmail(flat[i + 1]);
-    if (email === null) {
+  for (const { reference, buyer } of line) {
+    if (!buyer || (!store.stripeAccountId && PAID_AT_STRIPE.test(reference))) {
       unread += 1;
       continue;
     }
+    const { email } = buyer;
     let given: SaleKey | null;
     try {
       // An answer lost on the way may have given the key, and taken the place in line with it: read back, so the buyer
       // is still written to. One buyer who cannot be read holds nobody else up.
       given = await keyForSale(store, product, reference, email).catch(async (error: unknown) => {
-        const kept = await keyOfSale(store, product, reference);
+        const kept = await keyOfSale(store, product, reference).catch(() => null);
         if (kept?.state !== "issued") throw error;
         return kept;
       });
     } catch (error) {
       console.error("giving a waiting buyer their key failed", store.handle, error);
+      // A key left the pool and is not known to have been given: the next buyer would take, and could lose, another one.
+      if (error instanceof Error && tookAKey.has(error)) return { served, unread, unknown: true };
       unread += 1;
       continue;
     }

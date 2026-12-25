@@ -621,6 +621,14 @@ export class MemoryRedis {
           this.run(op === "DEL" ? ["DEL", ...keys.slice(checks)] : [op, keys[checks], ...changed]);
           return 1;
         }
+        // lib/domains.ts DROP_DOMAIN_IF_HELD: a closing store's domain let go of while it is still under its addresses.
+        if (key.startsWith("-- marktmorgen:closing-domain-drop:v1\n") && args[0] === "2" && args.length >= 5) {
+          const [, lock, domain, token, ...handles] = args;
+          if (this.run(["GET", lock]) !== token) return 0;
+          const holder = this.run(["GET", domain]);
+          if (handles.some((handle) => holder === handle || holder === `?${handle}`)) this.run(["DEL", domain]);
+          return 1;
+        }
         // lib/closed-store-data.ts CLOSING_FENCED: a closing store's deletes made only while the walk still holds the
         // store's lock, every change read before any is made.
         if (key.startsWith("-- marktmorgen:closing-fenced:v1\n")) {

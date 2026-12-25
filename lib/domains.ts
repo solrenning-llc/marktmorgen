@@ -20,7 +20,7 @@ import { createHash } from "node:crypto";
 import { DOMAINS_TIMEOUT_MS, timed } from "@/lib/fetch-timeout";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { claimMark, releaseMark } from "@/lib/claim-mark";
-import { RELEASE } from "@/lib/redis-lock";
+import { type Held, RELEASE } from "@/lib/redis-lock";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { canUse } from "@/lib/plan";
 import { SITE_URL } from "@/lib/site-url";
@@ -186,6 +186,30 @@ async function letGoOf(name: string, value: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * A closing store's domain let go of (#4109), only while the walk still holds the store's lock and the domain is still
+ * under one of its addresses, proved or not: another store may have proved it since. 1 done or not its own, 0 the lock
+ * is not the walk's any more and nothing is changed. Billed 1 + 3.
+ */
+const DROP_DOMAIN_IF_HELD = `-- marktmorgen:closing-domain-drop:v1
+if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end
+local holder = redis.call("GET", KEYS[2])
+for i = 2, #ARGV do
+  if holder == ARGV[i] or holder == "?" .. ARGV[i] then
+    redis.call("DEL", KEYS[2])
+    break
+  end
+end
+return 1`;
+
+/** Lets a closing store's domain go: false when the walk's lock ran out first. Throws when the answer is not known. */
+export async function dropClosingDomain(held: Held, name: string, handles: string[]): Promise<boolean> {
+  const reply = repliesFor(await redisPipeline([["EVAL", DROP_DOMAIN_IF_HELD, 2, held.key, domainKey(name), held.token, ...handles]]), 1)?.[0];
+  if (reply !== 0 && reply !== 1) throw new UnknownReplyError("a closing store's domain let go of");
+  cache.delete(name);
+  return reply === 1;
 }
 
 type VercelAnswer = { status: number; body: Record<string, unknown> };

@@ -74,8 +74,8 @@ import { readAllListings } from "@/lib/catalog";
 import { readCourses } from "@/lib/course";
 import { readFlows } from "@/lib/flows";
 import { FINAL_INDEX, finalScoreOf } from "@/lib/closing-holds";
-import { MAX_STORES_PER_ACCOUNT, STORE_ID_PATTERN, STRIPE_ACCOUNT_PATTERN, type Store, accountStores, closeStoreRecord, ERASING_KEY, erasingField, erasingSince, handleLeadsToStore, saleHandles, settleDeletedStore, storeExactly, storeFolder, storeForEmailSeen, storeForRefExact, storeHandleKey, storeRecordAt, storeRef } from "@/lib/store";
-import { domainKey } from "@/lib/domains";
+import { MAX_STORES_PER_ACCOUNT, STORE_ID_PATTERN, STRIPE_ACCOUNT_PATTERN, type Store, accountStores, closeStoreRecord, ERASING_KEY, erasingField, erasingSince, handleLeadsToStore, saleHandles, settleDeletedStore, storeExactly, storeFolder, storeForEmailSeen, storeForHandleExact, storeForRefExact, storeHandleKey, storeRecordAt, storeRef } from "@/lib/store";
+import { UNPROVED, domainHolder, dropClosingDomain } from "@/lib/domains";
 import { dropTeam, memberStoresExact, readTeam } from "@/lib/team";
 import { hostCalendarKeys } from "@/lib/host-calendar";
 import { revokeAllKeys } from "@/lib/api-keys";
@@ -424,6 +424,21 @@ async function del(keys: string[], apply: Apply = redisPipeline): Promise<void> 
 }
 
 /**
+ * The addresses a closing store's domain may be under and still be its own (#4109): the one it has, those that lead to
+ * it, and one it let go of (releaseHandle), where the domain was left. A store that has that address now would be opened
+ * by the domain; the domain is that store's only when its own record names it. Read just before the step that lets the
+ * domain go; a reply that does not read throws, and the walk tries the store again later.
+ */
+async function domainAddresses(store: Store, name: string): Promise<string[]> {
+  const mine = [store.handle, ...store.previousHandles];
+  if (store.releasedHandles.length === 0) return mine;
+  const held = await domainHolder(name);
+  const at = held?.startsWith(UNPROVED) ? held.slice(UNPROVED.length) : held;
+  if (!at || !store.releasedHandles.includes(at)) return mine;
+  return (await storeForHandleExact(at))?.domain?.name === name ? mine : [...mine, at];
+}
+
+/**
  * The first step for one store, while its record can still be read: what
  * is found only through it, and then the record. Answers what the walk
  * needs of it, or null when another store is kept at its key by the time its
@@ -465,13 +480,12 @@ export async function prepareStore(store: Store, now = Date.now()): Promise<Batc
     if (serves === false) extra.push(...hostCalendarKeys(hostId(email)));
     else if (serves === null) calendars.push(email);
   }
-  if (store.domain?.name) extra.push(domainKey(store.domain.name));
   // What the live store holds (its hosts' claims for it, its team, API keys, webhooks, email sync, mail outboxes, phones,
   // its owner's path, its hosts' calendars and its domain) is deleted only under the store's lock, once the record read
   // there again says its plan does not run (below). Deleted here, before that read, a plan started in between kept the
   // record but left the store partly wiped (Codex X4's MEDIUM on #3643). Any of these that fails throws there, before
   // the record goes: the record stays, its entry stays pending, and the walk tries the store again later.
-  const forgetLive = async (held: LockHeld) => {
+  const forgetLive = async (held: LockHeld, live: Store) => {
     // Every delete made only while the store's lock closeStoreRecord holds is still held, read in the same step
     // (fencedBy, CLOSING_FENCED), and the lock made to last again before each step: a lock that ran out (a paused
     // function, a slow network) stops here with LockBusyError before anything more is deleted, the record still there,
@@ -511,6 +525,10 @@ export async function prepareStore(store: Store, now = Date.now()): Promise<Batc
     // The owner's path: their answers and the days they showed up (lib/path.ts).
     await forgetPath(store, held);
     await keep();
+    // Its domain only while it is still under one of its addresses: another store may have proved it since (#4109).
+    if (live.domain && !(await dropClosingDomain(held, live.domain.name, await domainAddresses(live, live.domain.name)))) {
+      throw new LockBusyError("a closing store's lock ran out before its domain was let go");
+    }
     await del([...extra, claimsPlace], apply);
   };
   // Out of the closing day's line before its record goes (queue item 307 [EC1]): a new store its owner opens
@@ -570,7 +588,7 @@ export async function prepareStore(store: Store, now = Date.now()): Promise<Batc
       throw new UnknownReplyError("a closing store's place in the final closing line (ZREM)");
     }
     // Only now, past that read and with the lock held (a plan's start waits on it), is anything of the live store deleted.
-    await forgetLive(held);
+    await forgetLive(held, fresh ?? store);
     if (fresh) {
       const never = new Set([store, fresh].flatMap((s) => [s.stripeCustomerId, s.subscriptionId, s.stripeAccountId, s.email]));
       const added = (await recordIds(fresh)).filter((id) => !own.has(id) && !never.has(id));

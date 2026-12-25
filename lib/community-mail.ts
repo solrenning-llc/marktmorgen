@@ -116,8 +116,8 @@ export const ANNOUNCEMENT_HELD_DAYS = 60;
 export const ANNOUNCEMENTS_HELD_MOST = 3;
 /** The commands one run of the mail job sends for a held send before its hour is past: the lock's claim, its GET, the lock's release. */
 export const ANNOUNCEMENT_HELD_RUN_COMMANDS = 3;
-/** The commands an hourly look at a held send sends of its own, besides its store's and its settings' reads: the lock's claim, its GET, its SET, the lock's release. */
-export const ANNOUNCEMENT_HELD_LOOK_OWN_COMMANDS = 4;
+/** The commands an hourly look at a held send sends of its own, besides its store's and its settings' reads: the lock's claim, its GET, its SET, its list's EXPIRE, the lock's release. */
+export const ANNOUNCEMENT_HELD_LOOK_OWN_COMMANDS = 5;
 /**
  * The commands a send's first hold adds once: the community's held sends read (SMEMBERS), their records (MGET), the
  * SREM of those that ended, and its place taken (HOLD_PLACE: one EVAL and, inside it, SISMEMBER, SCARD, SADD, EXPIRE).
@@ -189,8 +189,13 @@ function parse(raw: unknown): AnnouncementJob | null {
   }
 }
 
+/** Its list of who it goes to is renewed with its record while it has not ended: a send that waited never outlives it. */
 async function save(job: AnnouncementJob): Promise<void> {
-  await redisPipeline([["SET", jobKey(job.id), JSON.stringify(job), "EX", 60 * 86_400]]);
+  const ended = job.status === "sent" || job.status === "failed";
+  await redisPipeline([
+    ["SET", jobKey(job.id), JSON.stringify(job), "EX", 60 * 86_400],
+    ...(ended ? [] : [["EXPIRE", toKey(job.id), 60 * 86_400]]),
+  ]);
 }
 
 /** An announcement's send: null when it is not there; a reply in another shape throws UnknownReplyError (CX-123 rule 24). */
@@ -421,6 +426,11 @@ async function inTurns<T, R>(items: T[], width: number, each: (item: T) => Promi
   return out;
 }
 
+/** Whether a send's list of who it goes to is known not to be there: an empty page alone is not proof. */
+async function listGone(id: string): Promise<boolean> {
+  return repliesFor(await redisPipeline([["EXISTS", toKey(id)]]).catch(() => null), 1)?.[0] === 0;
+}
+
 /** Only a complete positional recipient batch can advance this send. */
 async function recipientBatch(id: string, start: number, count: number): Promise<string[] | null> {
   try {
@@ -513,14 +523,23 @@ export async function advanceAnnouncement(
       if (job.status === "failed") await redisPipeline([["SREM", QUEUE, id]]);
       return job;
     }
-    // No longer held: its place among the community's held sends is given back.
-    if (job.heldPlaced) await redisPipeline([["SREM", heldKey(job.community), id]]);
+    // No longer held: its place among the community's held sends is given back, once its record no longer says that it
+    // has one. The other way round, a run cut short between the two would leave a send that waits again without asking.
+    const placed = job.heldPlaced;
     job = { ...job, status: "sending", note: "", retryAt: undefined, heldSince: undefined, heldPlaced: undefined };
+    if (placed) {
+      await save(job);
+      await redisPipeline([["SREM", heldKey(job.community), id]]);
+    }
     const community = job.community;
 
     while (job.done < job.total && Date.now() < deadline) {
       // Checked batches (lib/mail.ts): each member is asked of Stripe before sending.
       const keys = await recipientBatch(id, job.done, Math.min(CHECKED_BATCH_SIZE, job.total - job.done));
+      if (!keys && (await listGone(id))) {
+        job = { ...job, status: "failed", note: "The list of who it goes to is not kept anymore, so nothing more was sent." };
+        break;
+      }
       if (!keys) {
         job = { ...job, status: "waiting", note: "We couldn't read the remaining recipients. The send is still pending." };
         break;

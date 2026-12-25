@@ -205,6 +205,45 @@ async function main(): Promise<void> {
     db.run(["DEL", `nl:cm:mail:${ids[1]}`]);
     is("and the place of one whose record is gone", [(await look(ids[4], offStore))?.status, places()], ["waiting", ids.slice(2, 5)]);
   }
+
+  part("Its list of who it goes to lives as long as it waits, and a send whose list is gone ends, saying so");
+  {
+    shift = 0;
+    seedSends([id]);
+    const list = `nl:cm:mail:${id}:to`;
+    db.run(["EXPIRE", list, 100]);
+    await advanceAnnouncement(id, async () => offStore, Date.now() + 10_000);
+    is("a look renews the list with the record", Number(db.run(["TTL", list])) > 59 * 86_400, true);
+    db.run(["DEL", list]);
+    shift = 3_600_000 + 1_000;
+    const ended = await advanceAnnouncement(id, async () => store, Date.now() + 10_000);
+    is("back on without its list, it ends, out of line, nothing sent", [ended?.status, db.run(["SISMEMBER", "nl:cm:mailq", id]), sent.length], ["failed", 0, 0]);
+    is("saying that the list is not kept", /not kept anymore/.test(ended?.note ?? ""), true);
+    shift = 0;
+    seedSends([id]);
+    bend((commands) => ["LRANGE", "EXISTS"].includes(String(commands[0][0])));
+    const unread = await advanceAnnouncement(id, async () => store, Date.now() + 10_000);
+    db.pipeline = realPipeline;
+    is("a list that does not read keeps it waiting", unread?.status, "waiting");
+  }
+  part("A run cut short as a place is given back: held again, the send asks for its place");
+  {
+    const ids = ["a", "b", "c", "d"].map((d) => d.repeat(24));
+    shift = 0;
+    seedSends(ids);
+    for (const one of ids.slice(0, 3)) await advanceAnnouncement(one, async () => offStore, Date.now() + 10_000);
+    shift = 3_600_000 + 1_000;
+    db.pipeline = (async (commands: (string | number)[][]) => {
+      const reply = await realPipeline(commands);
+      if (commands[0][0] === "SREM" && commands[0][1] === heldSet) throw new Error("synthetic: cut short");
+      return reply;
+    }) as typeof db.pipeline;
+    await advanceAnnouncement(ids[0], async () => store, Date.now() + 10_000).catch(() => null);
+    db.pipeline = realPipeline;
+    is("set-up: another takes the place given back", (await advanceAnnouncement(ids[3], async () => offStore, Date.now() + 10_000))?.status, "waiting");
+    shift = 2 * 3_600_000 + 2_000;
+    is("the first is held again without a place, so it ends", (await advanceAnnouncement(ids[0], async () => offStore, Date.now() + 10_000))?.status, "failed");
+  }
   Date.now = realNow;
   done();
 }

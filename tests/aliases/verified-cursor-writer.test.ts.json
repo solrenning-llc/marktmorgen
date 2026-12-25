@@ -1,7 +1,8 @@
 {
-  "@/lib/redis": "verified-cursor-writer-world.ts",
-  "@/lib/mcp-tools": "verified-cursor-writer-world.ts",
   "@/lib/catalog": "verified-cursor-writer-world.ts",
+  "@/lib/redis": "verified-cursor-writer-world.ts",
+  "@/lib/stats": "verified-cursor-writer-world.ts",
   "@/lib/store": "verified-cursor-writer-world.ts",
-  "@/lib/store-live-cache": "verified-cursor-writer-world.ts"
+  "@/lib/store-live-cache": "verified-cursor-writer-world.ts",
+  "@/lib/store-readings": "verified-cursor-writer-world.ts"
 }

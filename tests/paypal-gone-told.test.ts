@@ -224,6 +224,13 @@ async function main(): Promise<void> {
   is("and so does the page", [shown.includes(words.goneHeading), shown.includes(did)], [true, false]);
   is("the page of the one they got does not", (await page(first.order)).includes(words.goneHeading), false);
 
+  const twice = await confirmed({ keeps: true });
+  await sweep();
+  const given = await confirmed({ again: twice, keeps: true });
+  await sweep();
+  await removeProduct(OWNER, twice.id);
+  is("nor the page of a second payment handed over before the product went", (await page(given.order)).includes(words.goneHeading), false);
+
   part("Handed over with its receipt owed, then the buyer had themselves deleted and the product went");
   const had = await confirmed({ keeps: true });
   refuses.add(had.buyer);

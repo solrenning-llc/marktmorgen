@@ -1,6 +1,6 @@
 import { type Store, ensureListId, storeForIdExact, storeRef } from "@/lib/store";
 import { listForNaming } from "@/lib/store-readings";
-import type { MembersFence } from "@/lib/suppression";
+import { DELETION_RUN_SECONDS, type MembersFence } from "@/lib/suppression";
 
 /** The store has no list of deleted people to ask today: nothing was written, and a route answers 503 (limitUnknownResponse). */
 export class NoDeletedList extends Error {
@@ -60,4 +60,13 @@ export async function accessFence(store: Store, email: string, startedAt: number
     if (!listId) throw error;
     return ask({ ...store, listId });
   }
+}
+
+/**
+ * From when a deletion counts for somebody let into an order they paid for, as `startedAt` of the fences above: since
+ * the request began, or, when it is later, since the order was opened (`createdSeconds`). Somebody deleted who then buys
+ * again is let into what they bought at once, not after the time a deletion may run; one deleted after their order is not.
+ */
+export function boughtSince(startedAt: number, createdSeconds: number): number {
+  return Math.max(startedAt, (createdSeconds + DELETION_RUN_SECONDS) * 1000);
 }

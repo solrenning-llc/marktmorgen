@@ -218,7 +218,11 @@ export async function suppressedAmong(listId: string | null | undefined, emails:
  */
 export const DELETION_RUN_SECONDS = 15 * 60;
 
-/** Whose deletion a message is written against: the store's list, its members' addresses and how long the request has run (lib/erasure-fence.ts). */
+/**
+ * Whose deletion a message is written against: the store's list, its members' addresses and how long the request has run
+ * (lib/erasure-fence.ts); less than none for somebody who bought since (boughtSince there), whose deletion counts only
+ * from the purchase on.
+ */
 export type MembersFence = { listId: string; emails: string[]; ranSeconds: number };
 
 /**
@@ -228,7 +232,7 @@ export type MembersFence = { listId: string; emails: string[]; ranSeconds: numbe
 export const fencedBy = (fence: MembersFence) => ({
   key: suppressedKey(fence.listId),
   print: suppressionPrint(fence.listId, fence.emails[0]),
-  seconds: DELETION_RUN_SECONDS + Math.max(0, Math.ceil(fence.ranSeconds)),
+  seconds: Math.max(0, DELETION_RUN_SECONDS + Math.ceil(fence.ranSeconds)),
 });
 
 /**

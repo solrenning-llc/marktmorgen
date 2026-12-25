@@ -637,10 +637,9 @@ export async function stampedDelivery(
     } catch (error) {
       console.error("a stamped copy's record could not be kept; the next download asks the file store for it", error);
     }
-    // A deletion that ran before the record was written did not see it: the record goes too, and the copy with it.
+    // A deletion that ran before the record was written deleted the copy and did not see the record: it goes too.
     if (!(await stillNoted(store, sale.email, member, fence))) {
       await redisPipeline([["DEL", key]]);
-      await dropWrittenCopy(pathname);
       return await sendUnkept(file, stamped, meter);
     }
     // The storage has room again: the studio no longer says it ran out for this file.

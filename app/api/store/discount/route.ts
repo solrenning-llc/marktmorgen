@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
-import { StoreBusyError, setHasDiscounts, storeForEmail } from "@/lib/store";
+import { storeForEmail } from "@/lib/store";
+import { noteDiscounts } from "@/lib/discount-box";
 import { canSell } from "@/lib/store-checkout";
 import { createCode, listCodes, stopCode } from "@/lib/discount";
 import { readCodeAsked } from "@/lib/discount-input";
@@ -9,21 +10,6 @@ import { SCHEDULE_UNITS, readWindow } from "@/lib/discount-schedule-rules";
 import { cancelSchedule, dropSchedule, readSchedules, scheduleCode } from "@/lib/discount-schedule";
 
 const ACTIONS = new Set(["list", "add", "stop", "schedule", "unschedule"]);
-
-/**
- * Notes on the store whether it has a live code, for the checkout's box. False when the store was busy: by then Stripe
- * has made or stopped the code, so that is never answered as a change that was not made (#5954).
- */
-async function noteDiscounts(ref: string, live: boolean): Promise<boolean> {
-  try {
-    await setHasDiscounts(ref, live);
-    return true;
-  } catch (error) {
-    if (!(error instanceof StoreBusyError)) throw error;
-    console.error("noting whether a store has discount codes failed", error);
-    return false;
-  }
-}
 
 /**
  * The creator's discount codes, which live on their own Stripe account.

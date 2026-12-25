@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { dropPhotoUpload, notePhotoUpload, setPhotoId, settlePhotos, storeForEmail, storeForEmailSeen } from "@/lib/store";
+import { StoreLockedError, dropPhotoUpload, notePhotoUpload, setPhotoId, settlePhotos, storeForEmail, storeForEmailSeen } from "@/lib/store";
 import { MAX_PHOTO_BYTES, decodePhoto, deletePhoto, newPhotoId, writePhoto } from "@/lib/store-photo";
 import { newCostCode } from "@/lib/plan-standing";
 import { guardStoreWrite, partWay, storeWriteFailed } from "@/lib/store-request";
@@ -116,6 +116,8 @@ export async function POST(request: NextRequest) {
     try {
       result = await setPhotoId(guarded.ref, id);
     } catch (error) {
+      // The lock was never had, so nothing was changed: the photo goes now, or two such tries would hold the next ones off.
+      if (error instanceof StoreLockedError) await dropPhotoUpload(guarded.ref, id).catch((drop) => console.error("deleting an unused store photo failed", drop));
       if (await recordGoneExactly(guarded.ref)) await deletePhoto(id).catch((drop) => console.error("deleting a store photo whose store closed failed", drop));
       throw error;
     }

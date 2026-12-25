@@ -102,7 +102,7 @@ export async function POST(request: NextRequest) {
       const added = await addProduct(ref, text(body.title, MAX_TITLE_LENGTH), text(body.summary, MAX_SUMMARY_LENGTH), text(body.price, 20));
       if (!added.ok) return refuse(added.reason, added.reason === "too_many" ? 409 : 400);
       if (bundleOwnerProblem(added.product) === "free") {
-        await removeProduct(ref, added.product.id).catch(() => {});
+        await partWay(removeProduct(ref, added.product.id));
         return refuse("free");
       }
       const done = await setProductBundle(ref, added.product.id, items, pick).catch(async (error: unknown) => {
@@ -113,7 +113,7 @@ export async function POST(request: NextRequest) {
       });
       if (!done.ok) {
         // Something changed in the moment between: nothing half-made is left.
-        await removeProduct(ref, added.product.id).catch(() => {});
+        await partWay(removeProduct(ref, added.product.id));
         return refuse(done.reason);
       }
       return Response.json({ ok: true, id: added.product.id });

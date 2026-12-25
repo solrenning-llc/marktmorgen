@@ -4,7 +4,8 @@
  *
  *   - a bundle made in two writes: the product added first is taken off again, and only then is it "busy";
  *   - a discount code Stripe already made or stopped is said as done;
- *   - a photo already replaced or deleted, and a write whose answer was lost, are a fault, in the log.
+ *   - an email platform connected, changed or removed before the store noted it, a photo already replaced or deleted,
+ *     and a write whose answer was lost, are a fault, in the log.
  *
  * Another write holds the lock for real, from one of the route's own tries on. Synthetic store and Stripe.
  */
@@ -50,7 +51,7 @@ const original = redis.pipeline.bind(redis);
 type Commands = (string | number)[][];
 
 async function main(): Promise<void> {
-  const { addProduct, claimHandle, ensureStatsId, ensureStoreId, ownerKey, setProductLink, setStripeAccount, setSubscription, storeForEmail } = await import("@/lib/store");
+  const { addProduct, removeProduct, claimHandle, ensureStatsId, ensureStoreId, ownerKey, setEmailSyncRef, setHasDiscounts, setProductLink, setStripeAccount, setSubscription, storeForEmail } = await import("@/lib/store");
   const { SESSION_COOKIE, openSession } = await import("@/lib/auth");
   const { readListings } = await import("@/lib/catalog");
   const { STORE_BUSY_MESSAGE } = await import("@/lib/store-busy-words");
@@ -60,6 +61,7 @@ async function main(): Promise<void> {
     photo: (await import("@/app/api/store/photo/route")).POST,
     "host-calendar": (await import("@/app/api/store/host-calendar/route")).POST,
     rename: (await import("@/app/api/store/rename/route")).POST,
+    "email-sync": (await import("@/app/api/store/email-sync/route")).POST,
   };
   let session = "";
   const press = async (route: keyof typeof routes, body: Record<string, unknown>) => {
@@ -70,13 +72,24 @@ async function main(): Promise<void> {
   };
   const answer = (got: { status: number; body: Record<string, unknown> }) => [got.status, got.body.error ?? got.body.ok, got.body.message ?? null];
   const lockKey = async () => (await ownerKey(OWNER)).replace("nl:store:owner:", "nl:store:lock:");
-  /** Runs `task` with the store's lock held by another write from the route's own `from`th time of taking it, for `ms`. */
-  async function busy<T>(from: number, ms: number, task: () => Promise<T>): Promise<T> {
+  /**
+   * Runs `task` with the store's lock held by another write from the route's own `from`th time of taking it, for `ms`;
+   * `first`, when given, happens right before the time before that one.
+   */
+  async function busy<T>(from: number, ms: number, task: () => Promise<T>, first?: () => Promise<unknown>): Promise<T> {
     const key = await lockKey();
     let had = 0;
     let until = 0;
     redis.pipeline = (async (commands: Commands) => {
       const takes = commands.some((c) => c[0] === "SET" && c[1] === key && c.includes("NX"));
+      if (takes && first && had === from - 2) {
+        const run = first;
+        first = undefined;
+        const mine = redis.pipeline;
+        redis.pipeline = original;
+        await run();
+        redis.pipeline = mine;
+      }
       if (takes && !until && had === from - 1) {
         until = Date.now() + ms;
         redis.run(["SET", key, "another-write", "EX", 60]);
@@ -127,6 +140,8 @@ async function main(): Promise<void> {
   is("busy to the end: a fault, never \"it was not saved\"", answer(await busy(2, LONG, () => press("bundle", both))), FAULT);
   is("as the product is still there", await titles(), ["Both", "One", "Two"]);
   is("control: with the store free it is made", (await press("bundle", { ...both, title: "Pair" })).status, 200);
+  const changed = await busy(3, LONG, () => press("bundle", { ...both, title: "Late" }), () => removeProduct(OWNER, items[0]));
+  is("refused as an item went meanwhile, and not taken off either: a fault, not only the refusal", [answer(changed), (await titles()).includes("Late")], [FAULT, true]);
 
   part("A discount code");
   await shop();
@@ -142,6 +157,30 @@ async function main(): Promise<void> {
   const stopped = await busy(1, LONG, () => press("discount", { action: "stop", id: "promo_BusyPart00001" }));
   is("stopped on Stripe, the store busy: said as done", [stopped.status, stopped.body, made], [200, { ok: true, done: "stop", listed: false }, ["made", "stopped"]]);
 
+  part("A discount code made or stopped through the API");
+  const { makeKey } = await import("@/lib/api-keys");
+  const { DELETE: apiStop, POST: apiMake } = await import("@/app/api/v1/codes/route");
+  await shop();
+  const writer = await makeKey((await storeForEmail(OWNER))!.sid!, "Sync", Date.now(), true);
+  if (!writer.ok) throw new Error("no key");
+  const headers = { Authorization: `Bearer ${writer.key}`, "Content-Type": "application/json" };
+  const apiMade = await busy(1, LONG, () => apiMake(new Request("https://marktmorgen.com/api/v1/codes", { method: "POST", headers, body: JSON.stringify(add) })));
+  const said = (await apiMade.json()) as { data?: { code?: string }; message?: string };
+  is("made on Stripe, the store busy: said as made, with what is left to do", [apiMade.status, said.data?.code, /Load discount codes/.test(said.message ?? ""), made], [200, "SAVE10", true, ["made"]]);
+  await setHasDiscounts(OWNER, true);
+  const apiOff = await busy(1, LONG, () => apiStop(new Request("https://marktmorgen.com/api/v1/codes?id=promo_BusyPart00001", { method: "DELETE", headers })));
+  is("stopped on Stripe, the store busy: said as stopped", [apiOff.status, made], [200, ["made", "stopped"]]);
+
+  part("An email platform");
+  await shop();
+  session = await openSession(OWNER);
+  const statsId = (await storeForEmail(OWNER))!.statsId!;
+  const config = `nl:esync:cfg:${statsId}`;
+  const platform = { handle: "busypart", provider: "kit", key: "sealed", last4: "cdef", target: { id: "1", name: "News" }, free: true, buyers: "all", products: [], tags: {}, since: 1, connectedAt: 1 };
+  redis.run(["SET", config, JSON.stringify(platform)]);
+  await setEmailSyncRef(OWNER, { buyers: "all", products: [] });
+  is("removed, then the store busy: a fault, never \"it was not saved\"", [answer(await busy(1, LONG, () => press("email-sync", { action: "disconnect" }))), redis.run(["GET", config])], [FAULT, null]);
+
   part("The store's photo");
   await shop();
   session = await openSession(OWNER);
@@ -150,6 +189,11 @@ async function main(): Promise<void> {
   const shown = async () => (await storeForEmail(OWNER))?.photoId ?? null;
   const first = await shown();
   is("busy before anything is written: busy", [answer(await busy(1, LONG, () => press("photo", { photo }))), await shown()], [BUSY, first]);
+  for (const time of ["first", "second", "third"]) {
+    // Long enough for the page's write to find the store busy, and free again for the photo to be taken away.
+    is(`busy once the photo is kept, the ${time} time: busy, and the page as it was`, [answer(await busy(2, 1_200, () => press("photo", { photo }))), await shown()], [BUSY, first]);
+  }
+  is("no such try holds the next one off", (await storeForEmail(OWNER))?.photoLeft ?? null, null);
   const replaced = await busy(3, LONG, () => press("photo", { photo }));
   is("replaced, then busy: a fault, as the page shows the new one", [answer(replaced), (await shown()) !== first], [FAULT, true]);
   const now = await shown();

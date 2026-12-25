@@ -2,7 +2,7 @@ import { serviceRefusedJson, withinServiceWhy } from "@/lib/metered-limits";
 import { type NextRequest, after } from "next/server";
 import { noticeCreator } from "@/lib/account-notice";
 import { ensureStatsId } from "@/lib/store";
-import { guardStoreWrite, storeWriteFailed, text } from "@/lib/store-request";
+import { guardStoreWrite, partWay, storeWriteFailed, text } from "@/lib/store-request";
 import { MAX_KEY_LENGTH, PROVIDER_NAMES } from "@/lib/email-platforms";
 import { connect, disconnect, refreshTargets, saveSettings, syncView, testConnection } from "@/lib/email-sync";
 
@@ -38,7 +38,7 @@ export async function POST(request: NextRequest) {
 
     if (action === "connect") {
       const before = (await syncView(store)).connected;
-      const result = await connect(store, guarded.body.provider, text(guarded.body.key, MAX_KEY_LENGTH + 1));
+      const result = await partWay(connect(store, guarded.body.provider, text(guarded.body.key, MAX_KEY_LENGTH + 1)));
       if (!result.ok) return Response.json({ ok: false, error: "refused", message: result.message }, { status: 400 });
       const now = result.view.connected;
       // Buyers' details can leave through it, so a new connection is reported
@@ -55,13 +55,13 @@ export async function POST(request: NextRequest) {
     }
     if (action === "save") {
       const body = guarded.body;
-      const result = await saveSettings(store, {
+      const result = await partWay(saveSettings(store, {
         target: text(body.target, 80),
         free: body.free,
         buyers: body.buyers,
         products: body.products,
         tags: body.tags,
-      });
+      }));
       if (!result.ok) return Response.json({ ok: false, error: "refused", message: result.message }, { status: 400 });
       return Response.json({ ok: true, view: result.view });
     }
@@ -73,7 +73,7 @@ export async function POST(request: NextRequest) {
       // Reading the label for the courtesy notice is not a precondition for
       // forgetting the key and stopping future buyer-data sends.
       const before = await syncView(store).then((view) => view.connected).catch(() => undefined);
-      const view = await disconnect(store);
+      const view = await partWay(disconnect(store));
       if (before !== null) after(() => noticeCreator(store, { kind: "email-platform-removed", name: before ? PROVIDER_NAMES[before.provider] : "Your email platform" }));
       return Response.json({ ok: true, view });
     }

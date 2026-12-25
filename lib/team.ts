@@ -409,6 +409,18 @@ export async function memberStores(email: string): Promise<{ store: Store; role:
 }
 
 /**
+ * Whether the person's list of teams names a store other than `joined`, for a caller that must never take a place it
+ * could not read for none (lib/account-exists.ts). One read. An id left there by a store that is gone counts too: the
+ * person is then only asked to log in the usual way.
+ */
+export async function onAnyTeam(email: string, joined?: string): Promise<boolean> {
+  if (!isRedisConfigured()) return false;
+  const ids = stringList(repliesFor(await redisPipeline([["SMEMBERS", indexKey(email)]]), 1)?.[0]);
+  if (!ids) throw new UnknownReplyError("a teammate's stores");
+  return ids.some((id) => id !== joined);
+}
+
+/**
  * Takes ids out of a person's team index only where the same Redis step reads the store's team exactly as the read
  * past read it and accepted it without them (Codex U's MEDIUM on #3660; Codex L-20261119-0634 on #5010 row 133): still
  * gone, or byte for byte the very record parseTeam read, sent back with the call (no digest: redis.sha1hex is not

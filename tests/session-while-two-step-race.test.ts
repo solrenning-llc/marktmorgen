@@ -190,6 +190,15 @@ async function main(): Promise<void> {
   is("control: an address with no account is logged in by the tap", [where(newcomer).searchParams.get("team"), cookieSet(newcomer, SESSION_COOKIE), sessionsOf(NEWCOMER)], ["joined", true, 1]);
   is("the place just taken is no account of its own, and any other place is one", [await hasAccount(NEWCOMER, shop.sid), await hasAccount(NEWCOMER, "s_another")], [false, true]);
 
+  redis.run(["SET", `nl:team:${shop.sid}`, "{cut"]);
+  is("a place whose team does not read just now is still a place", [await hasAccount(NEWCOMER), await hasAccount(NEWCOMER, shop.sid)], [true, false]);
+  redis.run(["DEL", `nl:team:${shop.sid}`]);
+  const placesOf = redis.keys().filter((key) => key.startsWith("nl:team:of:"));
+  const listed = redis.pipeline.bind(redis);
+  redis.pipeline = (async (commands: (string | number)[][]) => (commands.length === 1 && placesOf.includes(String(commands[0][1])) ? [7] : listed(commands))) as typeof redis.pipeline;
+  is("a list of places that does not read is never none", await hasAccount(NEWCOMER, shop.sid).then(() => "answered", (error: Error) => error.name), "UnknownReplyError");
+  redis.pipeline = listed as typeof redis.pipeline;
+
   const HELPER = "helper@race.example";
   const stop = beforeSessionOpens(() => turnOn(HELPER, "helper.backup@race.example", "b".repeat(64)));
   const helper = await take(HELPER);

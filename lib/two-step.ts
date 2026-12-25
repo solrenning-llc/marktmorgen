@@ -620,10 +620,10 @@ export async function openLockedSession(email: string, until: number, now = Date
 export async function endRecoveryAccess(email: string): Promise<void> {
   if (!(await endRecoveryLock(email))) return;
   if (await endLocked(email)) {
-    await tell(email, "What your recovery address opened was closed", "Your account was just logged in with your sign-in email, a code or a passkey, so the browsers that got in through your recovery address were logged out.");
+    await tell(email, "What your recovery address opened was closed", "Your account was just logged in with your sign-in email, a code or a passkey, so any browser let in through your recovery address was logged out.");
     return;
   }
-  await tell(email, "Log out of all devices to close what your recovery address opened", `Your account was just logged in with your sign-in email, a code or a passkey, but the browsers that got in through your recovery address could not be logged out just now. ${STILL_LOCKED}`);
+  await tell(email, "Log out of all devices to close what your recovery address opened", `Your account was just logged in with your sign-in email, a code or a passkey, but any browser let in through your recovery address could not be logged out just now. ${STILL_LOCKED}`);
 }
 
 /**

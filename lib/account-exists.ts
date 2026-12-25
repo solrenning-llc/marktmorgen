@@ -4,7 +4,7 @@
  * the team and logs in the usual way, so a seven-day invitation link is never
  * a key to it.
  */
-import { memberStores } from "@/lib/team";
+import { onAnyTeam } from "@/lib/team";
 import { STORE_ID_PATTERN } from "@/lib/store";
 import { listPasskeys } from "@/lib/passkeys";
 import { twoStepOn } from "@/lib/two-step";
@@ -43,9 +43,10 @@ async function ownsStore(email: string): Promise<boolean> {
  * login turned on: an address with an authenticator app is an account whose
  * login asks for its code, so an invitation must not open it without one.
  * `joined`: the store whose invitation was just taken, whose place does not
- * count (read again once its session is open, #3947).
+ * count (read again once its session is open, #3947). A place is read from the list of teams the address is on, never
+ * from the teams: one that does not read just now is still a place, and never "no account".
  */
 export async function hasAccount(email: string, joined?: string): Promise<boolean> {
-  const [owned, member, passkeys, twoStep] = await Promise.all([ownsStore(email), memberStores(email), listPasskeys(email), twoStepOn(email)]);
-  return owned || member.some((place) => place.store.sid !== joined) || passkeys.length > 0 || twoStep;
+  const [owned, member, passkeys, twoStep] = await Promise.all([ownsStore(email), onAnyTeam(email, joined), listPasskeys(email), twoStepOn(email)]);
+  return owned || member || passkeys.length > 0 || twoStep;
 }

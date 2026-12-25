@@ -49,7 +49,7 @@ export async function POST(request: NextRequest) {
     // Locked until the lock's day; after it has run out unanswered, everything is open (lib/recovery-address.ts).
     const until = await recoveryLockUntil(email);
     // Two-step login turned on in another browser while this was decided: the session just opened is taken back and
-    // the login waits for the app's code, as if it had been on from the start (#4085, lib/session-while.ts).
+    // the login waits for the app's code (#4085, lib/session-while.ts). The lock's day stays, and that code ends it.
     const session = await openSessionWhile(email, async () => !(await twoStepOn(email)), () => (until > 0 ? openLockedSession(email, until) : openSession(email)));
     if (session === null) return await toCode();
     opened = session;

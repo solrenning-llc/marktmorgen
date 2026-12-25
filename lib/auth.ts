@@ -728,18 +728,30 @@ export async function sendSignInLink(
   // No deployment secret, no code: the email carries the link alone (codeHash).
   const verifier = codeHash(request, code);
 
-  await redisPipeline([
+  const pointer = await linkCodeKey(token);
+  const newest = await lastCodeKey(address);
+  const written = await redisPipeline([
     ["SET", link, address, "EX", LINK_TTL_SECONDS],
     ...(verifier
       ? [
-          ["HSET", record, "k", link, "p", await linkCodeKey(token), "a", await lastCodeKey(address), "t", await codeTriesKey(address), "d", await codeDayKey(address), "h", verifier, "n", 0],
+          ["HSET", record, "k", link, "p", pointer, "a", newest, "t", await codeTriesKey(address), "d", await codeDayKey(address), "h", verifier, "n", 0],
           ["EXPIRE", record, LINK_TTL_SECONDS],
-          ["SET", await linkCodeKey(token), record, "EX", LINK_TTL_SECONDS],
+          ["SET", pointer, record, "EX", LINK_TTL_SECONDS],
           // Only the newest code of an address opens (Claude 4 on 652 [WG12]): an older one is refused by this mark.
-          ["SET", await lastCodeKey(address), record, "EX", LINK_TTL_SECONDS],
+          ["SET", newest, record, "EX", LINK_TTL_SECONDS],
         ]
-      : [["DEL", await lastCodeKey(address)]]),
-  ]);
+      : [["DEL", newest]]),
+  ]).catch(() => null);
+  // Each write confirmed in its exact shape before anything is sent (CX-123 rule 24, #4231): a link that was not kept
+  // would open nothing, and a code whose expiry was not kept would stay for good when nobody uses it. Otherwise all of
+  // this request goes and nothing is sent; the page says to try again, and that try starts from nothing.
+  const replies = repliesFor(written, verifier ? 5 : 2);
+  const kept = replies?.[0] === "OK" && (verifier ? replies[1] === 7 && replies[2] === 1 && replies[3] === "OK" && replies[4] === "OK" : countOf(replies[1]) !== null);
+  if (!kept) {
+    console.error("a login link was not sent: keeping it was not confirmed");
+    await redisPipeline([["DEL", link, record, pointer]]).catch(() => console.error("removing a login link that was not confirmed failed"));
+    return { sent: false, request };
+  }
 
   // The link lands on a page that asks for one tap. It deliberately does not
   // land on something a mail filter could spend by merely opening it.
@@ -1159,10 +1171,16 @@ export async function noteSignIn(
     // A browser surely new with an unknown count is told about in the doubt, once, and not noted (Claude 4, second
     // review of #2717): unnoted, the next login from it is new again, as it would be past MAX_DEVICES.
     if (count !== null && count < MAX_DEVICES) {
-      await redisPipeline([
+      const noted = repliesFor(await redisPipeline([
         ["SADD", key, seen],
         ["EXPIRE", key, DEVICE_TTL_SECONDS],
-      ]);
+      ]).catch(() => null), 2);
+      // Never kept past its days (#4228): an expiry that is not confirmed (exactly 1) is asked for once more, and the
+      // browser is forgotten when it is not either, so the next login from it is new again.
+      if (noted?.[1] !== 1) {
+        const again = repliesFor(await redisPipeline([["EXPIRE", key, DEVICE_TTL_SECONDS]]).catch(() => null), 1);
+        if (again?.[0] !== 1) await redisPipeline([["SREM", key, seen]]).catch(() => console.error("forgetting a browser whose expiry was not kept failed"));
+      }
     }
     if ((count === null || count > 0) && !options.quiet && isSenderConfigured()) {
       const when = new Date().toISOString().replace("T", " ").slice(0, 16);

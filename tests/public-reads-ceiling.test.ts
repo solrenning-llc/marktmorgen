@@ -127,7 +127,7 @@ async function program(statsId: string, n: number, sales: number): Promise<void>
     ["HSET", `nl:aff:${statsId}:sales`, ...sold],
     ["HSET", `nl:aff:${statsId}:clicks`, idOf(0), 90],
     // A sign-up credited to the first affiliate, with the person's address.
-    ["HSET", `nl:aff:${statsId}:leads`, leadId(statsId, LEAD_EMAIL), JSON.stringify({ id: leadId(statsId, LEAD_EMAIL), aff: idOf(0), kind: "signup", at: NOW - 7_200, email: LEAD_EMAIL, cents: 100, currency: "usd", hold: 0, daily: 10, budget: 10_000, state: "open", title: "" })],
+    ["HSET", `nl:aff:${statsId}:leads`, leadId(statsId, LEAD_EMAIL), JSON.stringify({ id: leadId(statsId, LEAD_EMAIL), aff: idOf(0), kind: "signup", at: NOW - 7_200, email: LEAD_EMAIL, cents: 100, currency: "usd", hold: 0, daily: 10, budget: 10_000, state: "open", title: "", ref: "", pi: "", end: 0, paid: 0, d: 0, why: "" })],
   ]);
 }
 const LEAD_EMAIL = "lena.buyer@example.com";
@@ -511,7 +511,7 @@ async function main(): Promise<void> {
 
   part("A person deleted while the book is worked out is never kept in it");
   const SECOND = "mara.buyer@example.com";
-  const addLead = (email: string) => redis.pipeline([["HSET", `nl:aff:${statsId}:leads`, leadId(statsId, email), JSON.stringify({ id: leadId(statsId, email), aff: idOf(0), kind: "signup", at: NOW - 7_000, email, cents: 100, currency: "usd", hold: 0, daily: 10, budget: 10_000, state: "open", title: "" })]]);
+  const addLead = (email: string) => redis.pipeline([["HSET", `nl:aff:${statsId}:leads`, leadId(statsId, email), JSON.stringify({ id: leadId(statsId, email), aff: idOf(0), kind: "signup", at: NOW - 7_000, email, cents: 100, currency: "usd", hold: 0, daily: 10, budget: 10_000, state: "open", title: "", ref: "", pi: "", end: 0, paid: 0, d: 0, why: "" })]]);
   await addLead(SECOND);
   const heldF = (await claimRefresh(shop))!;
   const versionF = await readBookVersion(shop);

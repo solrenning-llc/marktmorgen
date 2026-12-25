@@ -232,6 +232,10 @@ async function main(): Promise<void> {
     const view = await s.view();
     is("stopped, off the queue, everyone still on the waitlist", [Boolean(view.launch?.stopped), view.launch?.sent, s.queued(), s.waiting()], [true, 0, 0, 3]);
     is("the studio says why and what to do", words(view).includes("The waitlist email stopped because the email service did not accept it: 0 of 3 went out. Whoever did not get it is still on the waitlist. To email them, check your note and postal address, mark it coming soon again, then put it on sale."), true);
+    is("nobody was written to, so its three emails are the store's again", [await s.spend(STORE), await s.spend(1)], [true, false]);
+    clock += 31 * DAY;
+    await s.pay();
+    next(HOUR);
     answer = 200;
     batches.length = 0;
     const second = await s.again();
@@ -483,6 +487,49 @@ async function main(): Promise<void> {
     redis.pipeline = real;
     is("the launch is still owed to everyone", [(await u.view()).launch?.stopped, u.queued(), u.waiting()], [0, 1, 5]);
     is("then everyone, once", [await run(), mail.sent.map((m) => m.to[0]).sort()], [5, people(5)]);
+
+    // Amazon takes `taken` of the batch and then no more, and the other service refuses the rest as it is.
+    const halfway = async (taken: number) => {
+      const h = await launched(30);
+      mail.clearCaptured();
+      const send = globalThis.fetch;
+      let asked = 0;
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url.includes("/outbound-emails") && (asked += 1) > taken) return Response.json({ __type: "AccessDeniedException", message: "synthetic" }, { status: 403 });
+        if (url.includes("api.resend.com/emails/batch")) return Response.json({ message: "synthetic" }, { status: 422 });
+        return send(input, init);
+      }) as typeof fetch;
+      await run();
+      globalThis.fetch = send;
+      await mail.setReady(true, { max24: 50_000, rate: 100 });
+      return { h, view: await h.view(), went: mail.sent.filter((m) => m.to[0].startsWith("reader")).length };
+    };
+    part("Was told \"0 went out\" (read before review): Amazon took ten of the batch, and the rest was refused");
+    const part10 = await halfway(10);
+    is("ten went; the launch stops as not certain, everyone still on the waitlist", [part10.went, part10.view.launch?.why, Boolean(part10.view.launch?.stopped), part10.h.waiting()], [10, "unsure", true, 30]);
+    is("the studio says that some may have it", words(part10.view).includes("some of that group of 30 may have it too"), true);
+    is("and what was taken for them stays taken", [await part10.h.spend(STORE - 29), await part10.h.spend(STORE - 30)], [false, true]);
+    const none = await halfway(0);
+    is("(control) Amazon took nobody: refused, and its emails are the store's again", [none.went, none.view.launch?.why, await none.h.spend(STORE)], [0, "refused", true]);
+    const blind = await launched(3);
+    mail.clearCaptured();
+    const sendNow = globalThis.fetch;
+    let refusedNow = false;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.includes("/outbound-emails")) return Response.json({ __type: "AccessDeniedException", message: "synthetic" }, { status: 403 });
+      if (url.includes("api.resend.com/emails/batch")) return (refusedNow = true), Response.json({ message: "synthetic" }, { status: 422 });
+      return sendNow(input, init);
+    }) as typeof fetch;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (refusedNow && commands.some((c) => c[0] === "GET" && String(c[1]).startsWith("nl:ses:did:"))) throw new Error("synthetic: Redis did not answer");
+      return real(commands);
+    }) as typeof redis.pipeline;
+    await run();
+    redis.pipeline = real;
+    globalThis.fetch = sendNow;
+    is("who Amazon took does not read: not certain, nothing given back", [(await blind.view()).launch?.why, await blind.spend(STORE - 2), await blind.spend(STORE - 3)], ["unsure", false, true]);
   }
 
   done();

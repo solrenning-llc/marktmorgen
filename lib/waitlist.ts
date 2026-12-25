@@ -22,6 +22,7 @@ import { UnknownReply, exactReplies, plainList } from "@/lib/redis-exact";
 import { dataBytes } from "@/lib/store-data-rules";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { NIMBUS_FROM, sendBatch, sendEmail } from "@/lib/email";
+import { notYetTaken } from "@/lib/ses";
 import { withinLimit } from "@/lib/request-guard";
 import { fromLine, mailDay, releaseDay, render, reserveDay } from "@/lib/mail";
 import { upsertContact } from "@/lib/contacts";
@@ -652,6 +653,13 @@ export type LaunchResult = { ok: true; total: number } | { ok: false; reason: "a
  */
 export const LAUNCH_PLACE_MOST_BYTES = 512;
 
+/**
+ * With nobody confirmed, the longest list a launch deletes at once. Deleting it reads it a second time (HASH_TAKE_ALL),
+ * and up to here both reads fit what one studio request includes; a longer one is left to the next run (runLaunches),
+ * a few minutes later, which the studio says.
+ */
+export const LAUNCH_TAKE_NOW = 40;
+
 /** The bytes a launch's read moved: 0 while nothing was asked, null while it is not known (asked, and the answer lost). */
 export type ReadMoved = { bytes: number | null };
 
@@ -714,8 +722,8 @@ export async function launch(store: Store, product: Listing, input: { note: unkn
     ...(total ? [["RPUSH", sendKey(sid, product.id), ...confirmed], ["EXPIRE", sendKey(sid, product.id), JOB_SECONDS]] : []),
     ["SADD", JOBS, `${sid}|${product.id}`],
   ]);
-  // Nobody to email: the waitlist goes now, and its room comes back.
-  if (!total && (await takeList(store, sid, product.id))) {
+  // Nobody to email: a short waitlist goes now, and its room comes back.
+  if (!total && pairs.length / 2 <= LAUNCH_TAKE_NOW && (await takeList(store, sid, product.id))) {
     await redisPipeline([
       ["SET", jobKey(sid, product.id), JSON.stringify({ ...job, finished: now() }), "EX", 90 * 86_400],
       ["SREM", JOBS, `${sid}|${product.id}`],
@@ -782,7 +790,8 @@ async function takeBatch(store: Store, sid: string, pid: string, job: LaunchJob,
   // As the emails' own meter asks (lib/email.ts, meterCohortReady): a funded month's resources are reserved first.
   if (period?.funded === true && (!tier || !(await reservePaidResourceWindow({ ...store, tier, statsId: statsId ?? null })))) return false;
   if (emails > 0 && !(await takeAllowance(store, "email", emails, at)).ok) return false;
-  const next = JSON.stringify({ ...job, size, taken: now(), why: "" });
+  // The second it was taken in, so that what goes back (a batch refused as it is) goes back to the same window.
+  const next = JSON.stringify({ ...job, size, taken: Math.floor(at / 1000), why: "" });
   const [set] = repliesFor(await redisPipeline([["SET", jobKey(sid, pid), next, "EX", JOB_SECONDS]]).catch(() => null), 1) ?? [];
   if (set !== "OK") {
     // Not known to be written: the next run goes by what is there. Given back only when the record is known to say
@@ -978,7 +987,8 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
         const r = render(sender, words.subject, words.body, null, door);
         return { from: fromLine(sender), to: email, subject: r.subject, text: r.text, html: r.html, replyTo: store.email, headers: r.headers, tags: stopTags(store) };
       });
-      const outcome = await sendBatch(messages, `waitlist:${sid}:${pid}:${job.started}:${job.cursor}`, { by: "monthly" });
+      const key = `waitlist:${sid}:${pid}:${job.started}:${job.cursor}`;
+      const outcome = await sendBatch(messages, key, { by: "monthly" });
       if (outcome === "retry") {
         await releaseDay(chunk.length, day);
         break;
@@ -987,8 +997,12 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
         await releaseDay(chunk.length, day);
         // The email service will not take the batch as it is, now or later. The launch stops, and whoever was not
         // emailed stays on the waitlist, so the creator can change the note or the address and start it again.
-        // One tried before may have gone in part.
-        await stopLaunch(store, sid, pid, member, { ...job, why: retried ? "unsure" : "refused" });
+        // One tried before may have gone in part, and so may this one: Amazon may have taken some of it before the rest
+        // was refused by Resend. Only when Amazon's own marks say that it took nobody is it said as not sent, and are
+        // its emails the store's again.
+        const none = !retried && (await notYetTaken(key, messages))?.length === messages.length;
+        const stopped = await stopLaunch(store, sid, pid, member, { ...job, why: none ? "refused" : "unsure" });
+        if (none && stopped && chunk.length > 0) await giveAllowance(store, "email", chunk.length, job.taken * 1000);
         break;
       }
       job.sent += chunk.length;
@@ -1168,13 +1182,13 @@ async function waitForRoom(room: DataStore, sid: string, pid: string, member: st
   await holdLaunch(room, sid, pid, member, job, job.why);
 }
 
-/** Ends a launch that will not go on, as holdLaunch says; `job.why` is kept in its record. */
-async function stopLaunch(room: DataStore, sid: string, pid: string, member: string, job: LaunchJob): Promise<void> {
+/** Ends a launch that will not go on, as holdLaunch says; `job.why` is kept in its record. False when it goes on after all: it waits for the next run. */
+async function stopLaunch(room: DataStore, sid: string, pid: string, member: string, job: LaunchJob): Promise<boolean> {
   const handled = job.cursor > 0 ? stringList(repliesFor(await redisPipeline([["LRANGE", sendKey(sid, pid), 0, job.cursor - 1]]), 1)?.[0]) : [];
   // An exact list of the cursor's length, or an exact empty one when the list is gone; anything else waits.
   if (!handled || (handled.length !== job.cursor && handled.length !== 0)) {
     console.error("stopping a waitlist launch: who it emailed was read in an unknown shape, so it waits", new UnknownReplyError("a stopped launch's handled addresses"));
-    return;
+    return false;
   }
   const at = now();
   // Each handled address's place is read and taken in one step (merge of main into #2576): what it took comes back to
@@ -1196,6 +1210,7 @@ async function stopLaunch(room: DataStore, sid: string, pid: string, member: str
   }, 0);
   if (freed > 0) await giveData(room, [{ slot: waitSlot(pid), bytes: freed }], at * 1000);
   if (kept > 0) await noteData(room, [{ until: at * 1000 + WAIT_SECONDS * 1000, bytes: kept }], at * 1000);
+  return true;
 }
 
 /**

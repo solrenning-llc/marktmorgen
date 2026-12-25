@@ -14,9 +14,9 @@
 import { NextRequest } from "next/server";
 import { afterTasks } from "./next-server-after-world";
 import { MAX_EMAIL_LENGTH, SESSION_COOKIE, openSession } from "@/lib/auth";
-import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, storeForEmail } from "@/lib/store";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, storeForEmail, storeForHandle } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
-import { LAUNCH_PLACE_MOST_BYTES, WAITLIST_COUNT, WAITLIST_COUNT_CALLS, launchReadMostBytes, setSoon, waitlistViews } from "@/lib/waitlist";
+import { LAUNCH_PLACE_MOST_BYTES, LAUNCH_TAKE_NOW, WAITLIST_COUNT, WAITLIST_COUNT_CALLS, launchReadMostBytes, runLaunches, setSoon, waitlistViews } from "@/lib/waitlist";
 import { allowanceUsed, forceAllowance, giveAllowance } from "@/lib/store-allowance";
 import { allowanceFor } from "@/lib/store-allowance-rules";
 import { MAX_WAITLIST, parseEntry } from "@/lib/waitlist-rules";
@@ -197,6 +197,17 @@ async function main(): Promise<void> {
     is(`counts answered ${JSON.stringify(odd)} are not known, never an empty list`, threw, true);
   }
   is("confirmed and waiting, as the route answered", [views[product.id]?.confirmed, views[product.id]?.waiting], [MAX_WAITLIST / 2, MAX_WAITLIST / 2]);
+  part("Launch with nobody confirmed: a long list is not read a second time to delete it; the next run does");
+  for (const [places, now] of [[LAUNCH_TAKE_NOW, true], [LAUNCH_TAKE_NOW + 1, false]] as const) {
+    await real([["DEL", list, send, `${list}:job`], ["DEL", "nl:wl:jobs"]]);
+    await setSoon(await fresh(), product.id, true);
+    await real([["HSET", list, ...Array.from({ length: places }, (_, n) => [address(n), JSON.stringify({ at: 1_790_000_000_000, ok: 0, c: true, k: true, t: token(n), w: 1 })]).flat()]]);
+    const was = await allowanceUsed(await fresh(), "studio");
+    const nobody = await post(NOTE);
+    is(`${places} waiting: on sale, ${now ? "deleted at once" : "left to the next run"}`, [nobody.status, nobody.answer.view?.launch?.total, redis.run(["HLEN", list])], [200, 0, now ? 0 : places]);
+    is(`and what it read (${nobody.bytes}) is inside one studio request, the one it took`, [nobody.bytes <= PAGE_INCLUDED_BYTES, (await allowanceUsed(await fresh(), "studio")) - was], [true, 1]);
+    is("the next run leaves no list", [await runLaunches(storeForHandle, readListing, Date.now() + 10_000), redis.run(["HLEN", list]), redis.run(["SCARD", "nl:wl:jobs"])], [0, 0, 0]);
+  }
   done();
 }
 

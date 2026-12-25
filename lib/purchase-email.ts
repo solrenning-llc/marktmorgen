@@ -653,7 +653,7 @@ export async function confirmPurchase(
   sessionId: string,
   known?: SessionRecord,
 ): Promise<ConfirmOutcome> {
-  const read: { session?: SessionRecord; items?: number } = {};
+  const read: CheckoutRead = {};
   const outcome = await confirmOnce(store, sessionId, known, read);
   // One of the month's orders (lib/orders.ts): once, by the checkout, and not
   // at all when its sale paid a share. One whose email did not go is one too
@@ -661,8 +661,9 @@ export async function confirmPurchase(
   // counted only with its email, a store whose emails kept failing for
   // longer than a checkout's place is held was sold more orders than its plan
   // has. The pass that sends the email finds it counted. Not while its amount
-  // does not read: whether its share covers it is not known then.
-  const owed = outcome === "failed" && read.session !== undefined && isSettled(read.session) && saleHandles(store).has(read.session.metadata?.store ?? "") && chargeReads(read.session);
+  // does not read: whether its share covers it is not known then. One paid for
+  // a product removed meanwhile has no email to go, and is one of them too.
+  const owed = (outcome === "failed" || (outcome === "skip" && read.removed === true)) && read.session !== undefined && isSettled(read.session) && saleHandles(store).has(read.session.metadata?.store ?? "") && chargeReads(read.session);
   if (outcome === "sent" || owed) {
     const paid = typeof read.session?.amount_total === "number" ? read.session.amount_total : 0;
     // A count not confirmed keeps the place its checkout was admitted with until its hours end, never given back as
@@ -680,11 +681,14 @@ export async function confirmPurchase(
   return outcome;
 }
 
+/** What confirmOnce read on its way. `removed`: the product sold today is not in the store any more, and the order is counted nowhere else. */
+type CheckoutRead = { session?: SessionRecord; items?: number; removed?: boolean };
+
 async function confirmOnce(
   store: Store,
   sessionId: string,
   known: SessionRecord | undefined,
-  read: { session?: SessionRecord; items?: number },
+  read: CheckoutRead,
 ): Promise<ConfirmOutcome> {
   if (!canConfirm(store) || !SESSION_ID_PATTERN.test(sessionId)) return "skip";
   const key = confirmationKey(sessionId);
@@ -716,6 +720,12 @@ async function confirmOnce(
   const listings = await listingsNamed(store, session.metadata);
   // The products it hands over, a bundle's each, for what it keeps (lib/store-data-rules.ts).
   read.items = listings.reduce((n, product) => n + (isBundle(product) ? (product.bundle?.length ?? 1) : 1), 0) || 1;
+  // A call is counted when it is booked (lib/calls.ts). Only within the day a confirmation is sent in: an old thanks
+  // page opened again never adds an order to this month.
+  const sold = session.metadata?.product;
+  read.removed =
+    Boolean(sold) && session.metadata?.kind !== "call" && !listings.some((p) => p.id === sold) &&
+    typeof session.created === "number" && Date.now() / 1000 - session.created <= CONFIRM_WITHIN_SECONDS;
   // The three below keep "sent" at the key and take no turn on it, so a read that does not say is asked again next time.
   if (mark !== null && (session.metadata?.gift || session.metadata?.group || session.metadata?.kind === "package")) return "failed";
   // Bought for somebody else: handed to them, and the buyer gets a receipt

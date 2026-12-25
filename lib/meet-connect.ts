@@ -497,12 +497,15 @@ redis.call("SET", KEYS[1], ARGV[1], "EX", ARGV[2])
 return 1`;
 
 /**
- * Lists a team host's own calendar in its account's index (grantUse), once it is kept and again at each renewal, about
- * hourly while it is used: one whose listing did not land, or connected before hosts were listed, is there by then.
+ * Lists a team host's own calendar in its account's index (grantUse), before it is kept and again at each renewal,
+ * about hourly while it is used: one connected before hosts were listed is there from its first renewal. False when
+ * that is not confirmed.
  */
-async function listHost(provider: MeetProvider, accountId: string, host: string): Promise<void> {
+async function listHost(provider: MeetProvider, accountId: string, host: string): Promise<boolean> {
   const replies = repliesFor(await redisPipeline([["SADD", userKey(provider, accountId), hostMember(host)]]).catch(() => []), 1);
-  if (!replies || countOf(replies[0]) === null) console.error("a host's calendar could not be listed under its account", provider);
+  if (replies && countOf(replies[0]) !== null) return true;
+  console.error("a host's calendar could not be listed under its account", provider);
+  return false;
 }
 
 /**
@@ -552,13 +555,16 @@ async function keepConnection(
   // A store from before ids with no statsId cannot be told from its owner's next one: nothing is kept (lib/live-fence.ts).
   if (fence.statsId === null) throw new LockBusyError("the store of the connection is not known");
   if (host) {
+    // Listed first, as a store's own is: a calendar kept outside the index would lose its access when a store on the
+    // same account disconnects. A place in the index with no connection counts for nobody.
+    if (!(await listHost(provider, traded.account.id, host))) throw new LockBusyError("the host's calendar could not be listed under its account");
     const kept = await setConnection(held, fence, connKey(input.statsId, provider, host), connection);
     if (kept === "gone") {
+      await redisPipeline([["SREM", userKey(provider, traded.account.id), hostMember(host)]]).catch(() => {});
       await giveUnkeptBack(provider, traded);
       return { ok: false, error: "expired" };
     }
     if (kept !== "kept") throw new LockBusyError("the connection changed while it was saved");
-    await listHost(provider, traded.account.id, host);
     // A different account connected in its place has its access given back.
     if (before && before.account.id !== traded.account.id) {
       await redisPipeline([["SREM", userKey(provider, before.account.id), hostMember(host)]]).catch(() => {});

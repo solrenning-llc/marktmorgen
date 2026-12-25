@@ -107,7 +107,9 @@ async function main(): Promise<void> {
   is("a second refund beside the note's: half of $50", await run(4000, [refund("re_a", 4000), refund("re_b", 1000)], [note("cn_a", 4000, [back("re_a", 4000)])]), [true, 2500, 0]);
   is("a refund only part of which the note claims: half of $50", await run(3000, [refund("re_a", 5000)], [note("cn_a", 3000, [back("re_a", 3000)])]), [true, 2500, 0]);
   is("money given back on a payment record, outside these refunds: half of $50", await run(4000, [refund("re_b", 1000)], [note("cn_a", 4000, [{ type: "payment_record_refund", amount_refunded: 4000, payment_record_refund: { payment_record: "prec_a", refund_group: "g" } }])]), [true, 2500, 0]);
-  is("a note whose refund failed, beside one that did not: the note comes off, the failed refund does not add to it", await run(4000, [refund("re_a", 4000, "failed"), refund("re_b", 1000)], [note("cn_a", 4000, [back("re_a", 4000)])]), [true, 2500, 0]);
+  is("a note whose refund failed and was made again with no note: half of $60", await run(4000, [refund("re_a", 4000, "failed"), refund("re_b", 4000)], [note("cn_a", 4000, [back("re_a", 4000)])]), [true, 3000, 0]);
+  is("made again in two parts: the same", await run(4000, [refund("re_a", 4000, "failed"), refund("re_b", 1500), refund("re_c", 2500)], [note("cn_a", 4000, [back("re_a", 4000)])]), [true, 3000, 0]);
+  is("a note whose refund failed, and no other: the note comes off", await run(4000, [refund("re_a", 4000, "failed")], [note("cn_a", 4000, [back("re_a", 4000)])]), [true, 3000, 0]);
   is("a voided note is none of it", await run(4000, [refund("re_a", 4000)], [note("cn_v", 2000, [back("re_a", 2000)], { status: "void" }), note("cn_a", 4000, [back("re_a", 4000)])]), [true, 3000, 0]);
 
   part("Notes that cannot be told apart earn nothing yet");
@@ -135,6 +137,9 @@ async function main(): Promise<void> {
   for (const [what, answer] of odd) is(what, await run(4000, [refund("re_a", 4000)], answer), PENDING);
   is("a refund claimed for more than it gave back", await run(5000, [refund("re_a", 4000)], [note("cn_a", 5000, [back("re_a", 5000)])]), PENDING);
   is("refunds claimed for more than their note", await run(1000, [refund("re_a", 4000)], [note("cn_a", 1000, [back("re_a", 4000)])]), PENDING);
+  is("the same beside a note that hides it in the sum", await run(4000, [refund("re_a", 4000)], [note("cn_a", 1000, [back("re_a", 4000)]), note("cn_b", 3000)]), PENDING);
+  is("a note whose refund failed, beside another of another amount", await run(4000, [refund("re_a", 4000, "failed"), refund("re_b", 1000)], [note("cn_a", 4000, [back("re_a", 4000)])]), PENDING);
+  is("(the same refund and note again)", await run(1000, [refund("re_a", 4000)], [note("cn_a", 1000, [back("re_a", 4000)])]), PENDING);
   notes = [note("cn_a", 1000, [back("re_a", 1000)])];
   is("the next run that reads well pays: half of $60", await again(), [true, 3000, 0]);
   done();

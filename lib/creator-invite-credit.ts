@@ -180,9 +180,12 @@ async function refundedOn(invoice: Invoice): Promise<Refunded> {
  * matched by the refund's own id, so a note put on the balance or paid back
  * outside Stripe still comes off beside any refund. Asked only when there are
  * both. The notes must be this invoice's, read whole, and add up to the figure
- * the invoice gives, and no refund may be claimed for more than it is;
- * otherwise the two cannot be told apart, the store fails this run and its
- * credit waits.
+ * the invoice gives, no note may claim more than its own amount, and no refund
+ * may be claimed for more than it is; otherwise the two cannot be told apart,
+ * the store fails this run and its credit waits. A note's refund that took
+ * nothing back (failed, canceled) may have been made again with no note: that
+ * is so when what no note claims is exactly as much, and with any other amount
+ * beside it the two cannot be told apart either.
  */
 async function refundedByNotes(invoice: PaidInvoice, refunded: Refunded): Promise<number> {
   if (!invoice.post_payment_credit_notes_amount || !refunded.total) return 0;
@@ -202,21 +205,33 @@ async function refundedByNotes(invoice: PaidInvoice, refunded: Refunded): Promis
     if (status === "void") continue;
     if (status !== "issued") throw new UnknownReplyError("invite credits: a credit note's status");
     noted += amount;
+    let own = 0;
     for (const part of refunds as unknown[]) {
       const { type, refund, amount_refunded: back } = part && typeof part === "object" ? (part as Record<string, unknown>) : {};
       // Given back on a payment record, outside the refunds read above: the note alone says it.
       if (type === "payment_record_refund") continue;
       if ((type !== "refund" && type !== null && type !== undefined) || typeof refund !== "string" || !refund || !whole(back, 0)) throw new UnknownReplyError("invite credits: a credit note's refund");
       claimed.set(refund, (claimed.get(refund) ?? 0) + back);
+      own += back;
     }
+    if (own > amount) throw new UnknownReplyError("invite credits: a credit note's refunds are more than the note");
   }
   let both = 0;
+  let unmade = 0;
   for (const [refund, back] of claimed) {
-    // One that took nothing back (failed, canceled) or is not among this invoice's refunds was counted by the note only.
     const given = refunded.by.get(refund);
-    if (given === undefined) continue;
+    if (given === undefined) {
+      unmade += back;
+      continue;
+    }
     if (back > given) throw new UnknownReplyError("invite credits: a credit note's refund is more than the refund");
     both += back;
+  }
+  // What the notes say was given back and was not, beside money given back that no note names.
+  const beside = refunded.total - both;
+  if (unmade && beside) {
+    if (beside !== unmade) throw new UnknownReplyError("invite credits: a credit note's refund took nothing back, beside another refund");
+    both += beside;
   }
   if (noted !== invoice.post_payment_credit_notes_amount || both > noted) throw new UnknownReplyError("invite credits: the credit notes do not add up to the invoice's");
   return both;

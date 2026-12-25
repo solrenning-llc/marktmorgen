@@ -98,14 +98,20 @@ self.addEventListener("pushsubscriptionchange", (event) => {
   event.waitUntil(
     self.registration.pushManager
       .subscribe({ userVisibleOnly: true, applicationServerKey: key })
-      .then((subscription) =>
-        fetch("/api/store/phone", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "renew", old: old.endpoint, subscription: subscription.toJSON() }),
-        }),
-      )
+      .then((subscription) => {
+        // Renewed on every store of this person that held the old one (issue #4490). An answer of 503 means a store's
+        // write was not known, and no answer at all may be a dropped connection: asked once more a few seconds later.
+        const send = () =>
+          fetch("/api/store/phone", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "renew", old: old.endpoint, subscription: subscription.toJSON() }),
+          });
+        return send()
+          .then((answer) => answer.status === 503, () => true)
+          .then((again) => (again ? new Promise((wait) => setTimeout(wait, 5000)).then(send) : undefined));
+      })
       .catch(() => {}),
   );
 });

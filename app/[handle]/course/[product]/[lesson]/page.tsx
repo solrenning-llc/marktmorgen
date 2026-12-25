@@ -346,7 +346,7 @@ export default async function LessonPage({ params, searchParams }: Params) {
 
             {lesson.files.length ? (
               <div className="mt-6 rounded-2xl px-5 py-4" style={{ border: "1px solid var(--st-line)" }}>
-                <p className="st-label">{w.downloads}</p>
+                <h2 className="st-label">{w.downloads}</h2>
                 <ul className="mt-2 space-y-2">
                   {lesson.files.map((file, i) => (
                     <li key={file.pathname} className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
@@ -458,10 +458,14 @@ export default async function LessonPage({ params, searchParams }: Params) {
           </article>
 
           <aside className="st-card h-fit p-5 sm:p-6 lg:row-span-2 group-data-[focus=on]/focus:hidden">
-            <p className="st-label">{w.inThisCourse}</p>
-            <div className="mt-3">
-              <CourseOutline course={course} base={base} start={start} done={done ?? new Set<string>()} current={lesson.id} held={held} language={store.language} />
-            </div>
+            {/* The course's own navigation, named by its heading, so a screen reader finds it by landmark and by heading
+                (#4595; WCAG 1.3.1, 2.4.1, 2.4.10). */}
+            <nav aria-labelledby="in-this-course">
+              <h2 id="in-this-course" className="st-label">{w.inThisCourse}</h2>
+              <div className="mt-3">
+                <CourseOutline course={course} base={base} start={start} done={done ?? new Set<string>()} current={lesson.id} held={held} language={store.language} />
+              </div>
+            </nav>
             {/* A student whose access could not be checked just now is told so, never sent to buy what they may own
                 (lib/course-door.ts); on a free preview, the only lesson such a student reaches. */}
             {!open ? (

@@ -27,6 +27,7 @@ globalThis.fetch = (async (input: string | URL | Request) => {
   return Response.json({ error: { message: "unexpected" } }, { status: 404 });
 }) as typeof fetch;
 
+const without = (of: Record<string, unknown>, field: string) => Object.fromEntries(Object.entries(of).filter(([key]) => key !== field));
 const booking = { priceCents: 10000, deposit: 2500, currency: "usd" as const, nowSeconds: NOW };
 async function outcome(data: Record<string, unknown>[], extra: Record<string, unknown> = {}): Promise<string> {
   page = { object: "list", has_more: false, data, ...extra };
@@ -40,6 +41,7 @@ async function main(): Promise<void> {
   part("A $100 booking, a $25 deposit, a 25% code");
   is("(control) a code proven unrestricted is applied", await outcome([row()]), "applied: charged 2500, rest 5000");
   is("(control) a real end date still in the future is applied", await outcome([row({ expires_at: NOW + 3600 })]), "applied: charged 2500, rest 5000");
+  is("(control) an amount off is applied", await outcome([row({}, { percent_off: null, amount_off: 5_000, currency: "usd" })]), "applied: charged 2500, rest 2500");
   const { restrictions: _gone, ...noRestrictions } = row();
   const cases: [string, Record<string, unknown>[], Record<string, unknown>?][] = [
     ["restrictions absent", [noRestrictions]],
@@ -49,6 +51,12 @@ async function main(): Promise<void> {
     ["the coupon's max_redemptions as text", [row({}, { max_redemptions: "5" })]],
     ["expires_at as text (a past date)", [row({ expires_at: "1700000000" })]],
     ["the coupon's redeem_by as text", [row({}, { redeem_by: "1700000000" })]],
+    ...["true", null, undefined, 1].map((valid) => [`the coupon's valid ${JSON.stringify(valid)}`, [row({}, { valid })]] as [string, Record<string, unknown>[]]),
+    ...["expires_at", "max_redemptions"].map((field) => [`${field} not sent`, [without(row(), field)]] as [string, Record<string, unknown>[]]),
+    ...["redeem_by", "max_redemptions", "percent_off", "amount_off"].map((field) => [`the coupon's ${field} not sent`, [row({ promotion: { type: "coupon", coupon: without(coupon, field) } })]] as [string, Record<string, unknown>[]]),
+    ["the minimum not sent", [row({ restrictions: { first_time_transaction: false } })]],
+    ["a percent as text beside an amount", [row({}, { percent_off: "25", amount_off: 5_000, currency: "usd" })]],
+    ["a percent beside an amount", [row({}, { amount_off: 5_000, currency: "usd" })]],
     ["a page of one row with has_more: true", [row()], { has_more: true }],
     ["a page that does not say whether there is more", [row()], { has_more: undefined }],
   ];

@@ -68,6 +68,8 @@ export type DepositFigures = {
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 /** A field Stripe sent with something in it (not absent, not null): a rule, whether it reads as a number or not (#4699). */
 const set = (v: unknown) => v !== undefined && v !== null;
+/** Fields Stripe always sends, null where the creator set none: one that did not come was not read, never "none" (#4699). */
+const allSent = (of: Record<string, unknown>, fields: readonly string[]) => fields.every((field) => field in of);
 
 /** Reads one promotion code row, with its coupon expanded, strictly: anything not read as expected is a rule not read. */
 export function readDepositCodeRow(row: Record<string, unknown>): DepositCode | null {
@@ -93,7 +95,12 @@ export function readDepositCodeRow(row: Record<string, unknown>): DepositCode | 
     // Stripe sends applies_to only when asked (readDepositCode expands it): absent is a rule not read, never none.
     !("applies_to" in coupon) ||
     (coupon.applies_to !== null && coupon.applies_to !== undefined) ||
-    coupon.valid === false ||
+    coupon.valid !== true ||
+    !allSent(row, ["expires_at", "max_redemptions"]) ||
+    !allSent(restrictions, ["minimum_amount"]) ||
+    !allSent(coupon, ["redeem_by", "max_redemptions", "percent_off", "amount_off"]) ||
+    // A coupon takes a percent or an amount off, never both.
+    (set(coupon.percent_off) && set(coupon.amount_off)) ||
     set(coupon.redeem_by);
   let off: DepositCode["off"] = null;
   const percent = num(coupon.percent_off);

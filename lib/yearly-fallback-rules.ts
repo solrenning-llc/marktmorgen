@@ -122,13 +122,6 @@ export type MonthlyFallback = {
   extraPerYear: number;
 };
 
-/** A discount on the expanded customer (`customer.discount`), or one that cannot be read: an unexpanded customer has none here. */
-function customerDiscounted(customer: unknown): boolean {
-  if (!customer || typeof customer !== "object") return false;
-  const discount = (customer as { discount?: unknown }).discount;
-  return discount !== undefined && discount !== null;
-}
-
 /** Any discount the invoice carries, in either of the two places Stripe lists them. */
 function invoiceDiscounted(invoice: FallbackInvoice): boolean {
   const listed = (value: unknown) => Array.isArray(value) && value.some((entry) => entry !== null && entry !== undefined);
@@ -172,9 +165,9 @@ export function monthlyFallback(
   const meta = sub.metadata ?? {};
   if (meta.ends_after || meta.kind === "plan") return null;
   if (discounted(sub as YearlySub)) return null;
-  // Nor on the customer, nor on the invoice: a coupon there lowers what is charged, and the email would quote the
-  // undiscounted price for both the month and the year.
-  if (customerDiscounted(sub.customer) || invoiceDiscounted(invoice)) return null;
+  // Nor on the invoice (its item and its customer are read by `discounted`): a coupon there lowers what is charged, and
+  // the email would quote the undiscounted price for both the month and the year.
+  if (invoiceDiscounted(invoice)) return null;
   // Not driven by a schedule: its next phase would put the year back, and a phase change voids a pending update.
   if (sub.schedule) return null;
   if (affiliateMonthsLeft(meta, nowSeconds)) return null;
@@ -183,8 +176,6 @@ export function monthlyFallback(
   if (items.length !== 1) return null;
   const item = items[0];
   if ((item.quantity ?? 1) !== 1) return null;
-  // No discount on the item either: the yearly figure compared would be the undiscounted price.
-  if (Array.isArray(item.discounts) && item.discounts.length > 0) return null;
   const price = item.price;
   if (!price?.recurring || price.recurring.interval !== "year" || (price.recurring.interval_count ?? 1) !== 1) return null;
   if (String(price.currency ?? "").toLowerCase() !== storeCurrency.toLowerCase()) return null;

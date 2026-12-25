@@ -109,7 +109,7 @@ async function main(): Promise<void> {
   world = { ...world, misconfigured: false };
   asked.length = 0;
   const resting = (await run(with_({ tier: "creator" }))).find((c) => c.id === "domain");
-  is("off Pro: the domain rests, said without asking Vercel", [resting?.state, resting?.found.includes("not on Pro"), asked.some((a) => a.includes("vercel"))], ["problem", true, false]);
+  is("off Pro: the domain rests, said without asking Vercel", [resting?.state, resting?.found.includes("not on the Studio or Scale plan"), asked.some((a) => a.includes("vercel"))], ["problem", true, false]);
   world = { ...world, project: 500 };
   is("Vercel failing: not checked", stateOf(await run(), "domain"), "not-checked");
   world = { ...world, project: 200, config: 502 };

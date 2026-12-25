@@ -1,12 +1,13 @@
 "use client";
 
+import { PLAN_TITLES } from "@/lib/plan";
 import { useState } from "react";
 import { toast } from "@/components/toast";
 import type { Product } from "@/lib/store";
 import { MAX_UPDATE_NOTE, canTellBuyers } from "@/lib/product-updates-rules";
 
 const MESSAGES: Record<string, string> = {
-  plan: "Emails to your buyers are on Pro, with your store's email set up under Email.",
+  plan: `Emails to your buyers come with the ${PLAN_TITLES.pro} or ${PLAN_TITLES.scale} plan, with your store's email set up under Email.`,
   kind: "This works on products bought once: not memberships or calls.",
   none: "Nobody has bought this yet, so there is nobody to tell.",
   stripe: "Your Stripe account did not answer just now. Nothing was sent. Try again in a moment.",

@@ -33,6 +33,7 @@
  *   nl:upd:off:<statsId>:<hash> that address pressed stop, kept for good
  *   nl:upd:stop:<token>         who a stop link belongs to
  */
+import { PLAN_TITLES } from "@/lib/plan";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { deriveKey } from "@/lib/secret-box";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
@@ -509,7 +510,7 @@ export async function advanceUpdate(id: string, load: (handle: string) => Promis
       return job;
     }
     if (monthlyAllowance(store) === 0 || !store.mail) {
-      job = { ...job, status: "waiting", why: "plan", note: "Your plan does not include email right now. It goes out once Pro is on again." };
+      job = { ...job, status: "waiting", why: "plan", note: `Your plan does not include email right now. It goes out once the ${PLAN_TITLES.pro} or ${PLAN_TITLES.scale} plan is on again.` };
       await save(job);
       return job;
     }

@@ -1,5 +1,6 @@
 "use client";
 
+import { PLAN_TITLES } from "@/lib/plan";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "@/components/toast";
@@ -15,7 +16,7 @@ const MESSAGES: Record<string, string> = {
   taken: "Another store here already uses that domain.",
   elsewhere: "That domain is connected to a site somewhere else. Remove it there first, then add it here.",
   has_one: "Your store already has a domain. Remove it first to add another.",
-  plan: "Your own domain is part of Pro.",
+  plan: `Your own domain comes with the ${PLAN_TITLES.pro} or ${PLAN_TITLES.scale} plan.`,
   unavailable: "Domains are not answering just now. Nothing was changed; try again in a moment.",
   unfinished: "Your store no longer opens on this domain, but removing it did not finish. Try removing it again in a moment.",
   none: "There is no domain on your store yet.",

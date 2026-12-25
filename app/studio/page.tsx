@@ -523,7 +523,7 @@ const BILLING_NOTICES: Record<string, { title: string; body: string }> = {
     body: "The change is made at Stripe. The date below is when the next charge is due, and it is the only one for a year.",
   },
   "switched-tier-pro": {
-    title: "You are on Pro",
+    title: `You are on the ${PLAN_TITLES.pro} plan`,
     body: `Email to your list is on, up to ${PRO_MONTHLY_EMAILS.toLocaleString("en-US")} a month. Open Email, below your products, to write one.`,
   },
   "switched-tier-scale": {
@@ -531,8 +531,8 @@ const BILLING_NOTICES: Record<string, { title: string; body: string }> = {
     body: `Your list can now be sent up to ${SCALE_MONTHLY_EMAILS.toLocaleString("en-US")} emails a month, from today. Nothing else in your store changed.`,
   },
   "switched-tier-creator": {
-    title: "You are back on the Marktmorgen plan",
-    body: "Email to your list is off from now, and so is your own domain if you set one up. What is left of what you paid for Pro is kept as credit on your account and pays your next charges until it runs out.",
+    title: `You are back on the ${PLAN_TITLES.creator} plan`,
+    body: `Email to your list is off from now, and so is your own domain if you set one up. What is left of what you paid for ${PLAN_TITLES.pro} is kept as credit on your account and pays your next charges until it runs out.`,
   },
   "switched-month": {
     title: "You now pay monthly",
@@ -3259,19 +3259,19 @@ export default async function StudioPage({
                     {PLANS_ON_SALE && !changePending && PRO_ON_SALE && tier === "creator" ? (
                       <details className="mt-4">
                         <summary className="cursor-pointer text-sm font-bold text-ink underline underline-offset-2">
-                          {`Move up to Pro: ${priceWords("pro", billedYearly ? "year" : "month")}`}
+                          {`Move up to ${PLAN_TITLES.pro}: ${priceWords("pro", billedYearly ? "year" : "month")}`}
                         </summary>
                         <p className="mt-3 text-sm text-ink-soft">
-                          {`Pro adds email to your list: one-off emails, emails scheduled for later and automatic sequences, up to ${PRO_MONTHLY_EMAILS.toLocaleString("en-US")} a month${domainsOn ? ", and your own domain" : ""}. `}
+                          {`${PLAN_TITLES.pro} adds email to your list: one-off emails, emails scheduled for later and automatic sequences, up to ${PRO_MONTHLY_EMAILS.toLocaleString("en-US")} a month${domainsOn ? ", and your own domain" : ""}. `}
                           {trialing
-                            ? "Nothing is charged now. When the trial ends you pay the Pro price instead."
-                            : "Today you are charged only the difference for the rest of the period you already paid for, and the Pro price from your next charge on. If your bank asks you to confirm, you are sent to confirm it, and nothing changes until it is paid."}
+                            ? `Nothing is charged now. When the trial ends you pay the ${PLAN_TITLES.pro} price instead.`
+                            : `Today you are charged only the difference for the rest of the period you already paid for, and the ${PLAN_TITLES.pro} price from your next charge on. If your bank asks you to confirm, you are sent to confirm it, and nothing changes until it is paid.`}
                         </p>
                         <form action={`/api/billing/switch${pin}`} method="post" className="mt-3">
                           <input type="hidden" name="tier" value="pro" />
                           <input type="hidden" name="cycle" value={billedYearly ? "year" : "month"} />
                           <button type="submit" className="btn btn-primary btn-sm">
-                            Move up to Pro
+                            Move up to {PLAN_TITLES.pro}
                           </button>
                         </form>
                       </details>
@@ -3288,7 +3288,7 @@ export default async function StudioPage({
                           {`Move up to Scale: ${priceWords("scale", billedYearly ? "year" : "month")}`}
                         </summary>
                         <p className="mt-3 text-sm text-ink-soft">
-                          {`Scale is Pro with room for a bigger list: up to ${SCALE_MONTHLY_EMAILS.toLocaleString("en-US")} emails a month instead of ${PRO_MONTHLY_EMAILS.toLocaleString("en-US")}, and ${AI_MONTHLY.scale.toLocaleString("en-US")} AI drafts instead of ${AI_MONTHLY.pro}. Stored capacity is ${storageWords(storageBrakeFor("paid", "scale"))} instead of ${storageWords(storageBrakeFor("paid", "pro"))}. `}
+                          {`Scale is ${PLAN_TITLES.pro} with room for a bigger list: up to ${SCALE_MONTHLY_EMAILS.toLocaleString("en-US")} emails a month instead of ${PRO_MONTHLY_EMAILS.toLocaleString("en-US")}, and ${AI_MONTHLY.scale.toLocaleString("en-US")} AI drafts instead of ${AI_MONTHLY.pro}. Stored capacity is ${storageWords(storageBrakeFor("paid", "scale"))} instead of ${storageWords(storageBrakeFor("paid", "pro"))}. `}
                           {trialing
                             ? "Nothing is charged now. When the trial ends you pay the Scale price instead."
                             : "Today you are charged only the difference for the rest of the period you already paid for, and the Scale price from your next charge on. If your bank asks you to confirm, you are sent to confirm it, and nothing changes until it is paid."}
@@ -3305,7 +3305,7 @@ export default async function StudioPage({
                     {PLANS_ON_SALE && !changePending && tier === "scale" ? (
                       <details className="mt-4">
                         <summary className="cursor-pointer text-sm font-bold text-ink underline underline-offset-2">
-                          {`Go back to Pro: ${priceWords("pro", billedYearly ? "year" : "month")}`}
+                          {`Go back to ${PLAN_TITLES.pro}: ${priceWords("pro", billedYearly ? "year" : "month")}`}
                         </summary>
                         <p className="mt-3 text-sm text-ink-soft">
                           {trialing
@@ -3316,7 +3316,7 @@ export default async function StudioPage({
                           <input type="hidden" name="tier" value="pro" />
                           <input type="hidden" name="cycle" value={billedYearly ? "year" : "month"} />
                           <button type="submit" className="btn btn-secondary btn-sm">
-                            Go back to Pro
+                            Go back to {PLAN_TITLES.pro}
                           </button>
                         </form>
                       </details>
@@ -3329,7 +3329,7 @@ export default async function StudioPage({
                         <p className="mt-3 text-sm text-ink-soft">
                           {trialing
                             ? `Nothing is charged now, and ${domainsOn ? "email to your list and your own domain switch" : "email to your list switches"} off.`
-                            : `${domainsOn ? "Email to your list and your own domain switch" : "Email to your list switches"} off from today. What is left of what you paid for Pro is kept as credit on your account and pays your next charges until it runs out.`}
+                            : `${domainsOn ? "Email to your list and your own domain switch" : "Email to your list switches"} off from today. What is left of what you paid for ${PLAN_TITLES.pro} is kept as credit on your account and pays your next charges until it runs out.`}
                         </p>
                         <form action={`/api/billing/switch${pin}`} method="post" className="mt-3">
                           <input type="hidden" name="tier" value="creator" />
@@ -3488,7 +3488,7 @@ export default async function StudioPage({
                     )}
                     {PRO_ON_SALE ? (
                       <div className="mt-6 rounded-[var(--r-md)] bg-sand p-5">
-                        <p className="font-semibold text-ink">Pro</p>
+                        <p className="font-semibold text-ink">{PLAN_TITLES.pro}</p>
                         <p className="mt-1 text-sm text-ink-soft">
                           {`Everything above, plus email to your list: one-off emails, emails scheduled for later and automatic sequences, up to ${PRO_MONTHLY_EMAILS.toLocaleString("en-US")} a month${domainsOn ? ", and your own domain" : ""}.${withTrial ? ` The same ${TRIAL_DAYS}-day trial.` : ""}`}
                         </p>
@@ -3496,11 +3496,11 @@ export default async function StudioPage({
                           <input type="hidden" name="tier" value="pro" />
                           <button type="submit" name="cycle" value="month" className="btn btn-secondary btn-wrap">
                             {withTrial
-                              ? `Start the trial on Pro \u2014 ${priceWords("pro", "month")} after that`
-                              : `Start Pro \u2014 ${priceWords("pro", "month")}, from today`}
+                              ? `Start the trial on ${PLAN_TITLES.pro} \u2014 ${priceWords("pro", "month")} after that`
+                              : `Start ${PLAN_TITLES.pro} \u2014 ${priceWords("pro", "month")}, from today`}
                           </button>
                           <button type="submit" name="cycle" value="year" className="btn btn-secondary btn-wrap">
-                            {`Or Pro yearly: ${priceWords("pro", "year")}, $${(yearSaving("pro") / 100).toLocaleString("en-US")} less`}
+                            {`Or ${PLAN_TITLES.pro} yearly: ${priceWords("pro", "year")}, $${(yearSaving("pro") / 100).toLocaleString("en-US")} less`}
                           </button>
                         </form>
                         {/* Said, not sold: almost nobody starts with a list this
@@ -3511,7 +3511,7 @@ export default async function StudioPage({
                             {`Already have a big list? Scale: ${priceWords("scale", "month")}`}
                           </summary>
                           <p className="mt-3 text-sm text-ink-soft">
-                            {`Pro with room for a bigger list: up to ${SCALE_MONTHLY_EMAILS.toLocaleString("en-US")} emails a month instead of ${PRO_MONTHLY_EMAILS.toLocaleString("en-US")}, and ${AI_MONTHLY.scale.toLocaleString("en-US")} AI drafts instead of ${AI_MONTHLY.pro}. You can also start on Pro and move up from this page whenever you need it.${withTrial ? ` The same ${TRIAL_DAYS}-day trial.` : ""}`}
+                            {`${PLAN_TITLES.pro} with room for a bigger list: up to ${SCALE_MONTHLY_EMAILS.toLocaleString("en-US")} emails a month instead of ${PRO_MONTHLY_EMAILS.toLocaleString("en-US")}, and ${AI_MONTHLY.scale.toLocaleString("en-US")} AI drafts instead of ${AI_MONTHLY.pro}. You can also start on ${PLAN_TITLES.pro} and move up from this page whenever you need it.${withTrial ? ` The same ${TRIAL_DAYS}-day trial.` : ""}`}
                           </p>
                           <form action={`/api/billing/checkout${pin}`} method="post" className="mt-3 flex flex-col items-start gap-3">
                             <input type="hidden" name="tier" value="scale" />

@@ -1,5 +1,6 @@
 "use client";
 
+import { PLAN_TITLES } from "@/lib/plan";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "@/components/toast";
@@ -303,8 +304,8 @@ function Basics({
       ) : null}
       {!canEmail ? (
         <p className="mt-3 text-sm text-ink-soft">
-          Announcements show in the community on every plan. Emailing them is part of Pro, from your Email settings, and
-          counts toward its monthly emails.
+          Announcements show in the community on every plan. Emailing them comes with the {PLAN_TITLES.pro} or{" "}
+          {PLAN_TITLES.scale} plan, from your Email settings, and counts toward its monthly emails.
         </p>
       ) : null}
 

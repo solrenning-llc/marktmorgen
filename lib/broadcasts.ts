@@ -17,6 +17,7 @@
  * A reader that shows a list of them and none of their bodies reads each one
  * without it (readBroadcastHeads), paying for that first.
  */
+import { PLAN_TITLES } from "@/lib/plan";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { hasPlaceholder } from "@/lib/mail-body";
 import { randomBytes, randomInt } from "node:crypto";
@@ -918,7 +919,7 @@ export async function advanceBroadcast(
       return b;
     }
     if (monthlyAllowance(store) === 0) {
-      b = { ...b, status: "waiting", note: "Your plan does not include email right now. It goes out once Pro is on again." };
+      b = { ...b, status: "waiting", note: `Your plan does not include email right now. It goes out once the ${PLAN_TITLES.pro} or ${PLAN_TITLES.scale} plan is on again.` };
       await save(b);
       return b;
     }

@@ -7,6 +7,7 @@ import { PAST_CALL_DAYS } from "@/lib/store-data-rules";
 import { CLOSING_DAYS, ERASE_WITHIN_DAYS } from "@/lib/plan-closing-rules";
 import { EXIT_NOTICE_DAYS } from "@/lib/exit-redirect-rules";
 import { MAX_SUBMISSION_KEEP_DAYS } from "@/lib/submission-rules";
+import { PLAN_TITLES } from "@/lib/plan";
 import { MAX_STAMP_BYTES, readableSize } from "@/lib/product-file";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -32,7 +33,7 @@ export default function PrivacyPage() {
   // Named only while the files creators sell are kept there (lib/vault.ts).
   const cloudflare = isVaultConfigured();
   return (
-    <LegalPage title="Privacy Policy" lastUpdated="December 21, 2026">
+    <LegalPage title="Privacy Policy" lastUpdated="December 24, 2026">
       <p>
         Marktmorgen (“Marktmorgen,” “we,” “us,” or “our”) is operated by
         Solrenning, an independent software studio. This Privacy Policy
@@ -117,7 +118,7 @@ export default function PrivacyPage() {
         </p>
         <p>
           <strong className="text-black">An update to something you bought.</strong>{" "}
-          A creator on Pro can tell the buyers of one of their products, at
+          A creator on the {PLAN_TITLES.pro} or {PLAN_TITLES.scale} plan can tell the buyers of one of their products, at
           most once a week, that it was updated and where to get the new
           version. The addresses are read from the creator&apos;s own Stripe
           account when they press send, kept with us only until the email has
@@ -816,7 +817,7 @@ export default function PrivacyPage() {
         </p>
         <p>
           <strong className="text-black">Emails from a creator.</strong> A
-          creator on the Pro plan can email the people on their list who agreed
+          creator on the {PLAN_TITLES.pro} or {PLAN_TITLES.scale} plan can email the people on their list who agreed
           to hear from them: those who checked the box when they got something
           free or bought, and those the creator imports after confirming that
           each of them agreed. We send those emails on the creator&apos;s

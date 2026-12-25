@@ -219,7 +219,7 @@ function PitchCard({ pitch, onChange, onGone }: { pitch: Pitch; onChange: (next:
 
 /** Why a pitch cannot be written here (lib/ai.ts, aiOffReason), in words true for that case only. */
 const OFF_WORDS: Record<AiOff, string> = {
-  plan: "Writing help comes with the Studio and Scale plans (Studio is labeled Pro in your studio) while the plan is paid up. This store is not on one of them now, so a pitch cannot be written here.",
+  plan: "Writing help comes with the Studio and Scale plans while the plan is paid up. This store is not on one of them now, so a pitch cannot be written here.",
   trial: "Writing help is not part of the free trial. It needs the plan to be paid up, so a pitch cannot be written here yet.",
   renewal_unpaid: "Your plan's renewal payment did not go through, so writing help is paused. Check the notice at the top of your studio to pay it.",
   plan_disputed: "A payment for your plan is disputed with your bank, so writing help is paused. Check the notice at the top of your studio for what happens next.",

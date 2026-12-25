@@ -41,7 +41,7 @@ export const metadata: Metadata = {
 export default function TermsPage() {
   const domains = isDomainsConfigured();
   return (
-    <LegalPage title="Terms of Service" lastUpdated="November 10, 2026">
+    <LegalPage title="Terms of Service" lastUpdated="December 24, 2026">
       <p>
         These Terms of Service (“Terms”) govern your access to and use of the
         websites, products, and subscription services operated by Solrenning
@@ -796,8 +796,8 @@ export default function TermsPage() {
         {domains ? (
           <p>
             A domain you add stays yours: you keep it where you bought it and
-            keep its settings. While your store is on Pro it opens your store;
-            when Pro ends, its visitors are sent to your marktmorgen.com
+            keep its settings. While your store is on the {PLAN_TITLES.pro} or{" "}
+            {PLAN_TITLES.scale} plan it opens your store; when that plan ends, its visitors are sent to your marktmorgen.com
             address, and you can take the domain off at any time.
           </p>
         ) : null}

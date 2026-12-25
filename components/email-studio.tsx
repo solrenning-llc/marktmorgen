@@ -7,7 +7,7 @@ import { sendCount } from "@/lib/send-count";
 import { afterSwitch, emailName, setAsideCount, setAsideNote, takeNewest } from "@/lib/set-aside";
 import { EMAIL_GOALS, type EmailGoal } from "@/lib/ai-rules";
 import { appendSequenceDraft, sequenceDraftSlots, DEFAULT_SEQUENCE_DRAFT, type DraftedStep, SEQUENCE_DRAFT_COUNTS } from "@/lib/sequence-draft";
-import { PRO_MONTHLY_EMAILS, TRIAL_MONTHLY_EMAILS } from "@/lib/plan";
+import { PLAN_TITLES, PRO_MONTHLY_EMAILS, TRIAL_MONTHLY_EMAILS } from "@/lib/plan";
 import { emailEquivalence } from "@/lib/email-equivalence";
 
 import { useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, useTransition } from "react";
@@ -67,7 +67,7 @@ const MESSAGES: Record<string, string> = {
   day: "Today's sending is full. A test can go out again tomorrow.",
   sender: "Email is waiting on our side: the service that sends it has reached the volume it allows us for now. Nothing was sent; it opens again by itself as soon as there is room.",
   setup: "Save the name and postal address your emails carry first, at the top of this page.",
-  plan: "Email to your list is part of Pro.",
+  plan: `Email to your list comes with the ${PLAN_TITLES.pro} or ${PLAN_TITLES.scale} plan.`,
   name: "Give the sequence a name.",
   trigger: "Choose what starts the sequence.",
   steps: `A workflow has between one and ${MAX_STEPS} steps.`,
@@ -585,7 +585,7 @@ export function EmailStudio(props: {
                 {`Scale is the plan you have with room for a bigger list: up to ${n(props.moveUp.emails)} emails a month, at ${props.moveUp.price}. ${emailEquivalence(props.moveUp.emails)} `}
                 {props.moveUp.trial
                   ? "Nothing is charged now. When the trial ends you pay the Scale price instead."
-                  : "Today you are charged only the difference for the rest of the period you already paid for. You can go back to Pro from your studio whenever you like."}
+                  : `Today you are charged only the difference for the rest of the period you already paid for. You can go back to ${PLAN_TITLES.pro} from your studio whenever you like.`}
               </p>
               <form action={props.moveUp.action} method="post" className="mt-3">
                 <input type="hidden" name="tier" value="scale" />

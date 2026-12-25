@@ -23,6 +23,7 @@
  * Browser-safe: plain data and pure functions.
  */
 
+import { PLAN_TITLES } from "@/lib/plan";
 import { API_SALES_UNITS, API_WRITE_UNITS, type AllowanceKind, KIND_WORDS, askedCeiling } from "@/lib/store-allowance-rules";
 import { STUDIO_PAGE_UNITS } from "@/lib/studio-allowance-rules";
 
@@ -104,7 +105,7 @@ export function domainCheck(domain: string | null, status: { live: boolean; reco
       id: "domain",
       title,
       state: "problem",
-      found: `${domain} is resting, because your store is not on Pro right now.`,
+      found: `${domain} is resting, because your store is not on the ${PLAN_TITLES.pro} or ${PLAN_TITLES.scale} plan right now.`,
       ifLeft: `People who type ${domain} are sent to your marktmorgen.com address instead.`,
       fix: DOMAIN_FIX,
     };

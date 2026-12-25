@@ -1,5 +1,6 @@
 "use client";
 
+import { PLAN_TITLES } from "@/lib/plan";
 import { ELSEWHERE_NOTE, MAX_REVIEW_URL, parseReviewElsewhere } from "@/lib/review-elsewhere";
 import { UrlField } from "@/components/url-field";
 import { checkWith } from "@/lib/url-check";
@@ -19,7 +20,7 @@ const MESSAGES: Record<string, string> = {
   days: `Pick between ${MIN_ASK_DAYS} and ${MAX_ASK_DAYS} days.`,
   again: `Pick no reminder, or one ${MIN_AGAIN_DAYS} to ${MAX_AGAIN_DAYS} days after the first email.`,
   elsewhere: "That is not a review page on Google, Trustpilot or Facebook. Paste the https address of your page there.",
-  email: "Review requests are email, so they need Pro with your email set up (the sender name and postal address). Set that up in Email first.",
+  email: `Review requests are email, so they need the ${PLAN_TITLES.pro} or ${PLAN_TITLES.scale} plan with your email set up (the sender name and postal address). Set that up in Email first.`,
   busy: "Someone else changed this review at the same moment. Try again.",
   missing: "That review is not there anymore: its buyer may have deleted it. Reload the page.",
   signed_out: "Your session ended. Log in again.",
@@ -124,7 +125,7 @@ export function ReviewAskEditor({ days, canEmail, elsewhere = "", again = 0 }: {
       <p className="mt-2 text-sm text-ink-soft">
         {canEmail
           ? `${reminder ? "One email per order, and one reminder if you chose it" : "One email per order"}, from your name, only for orders paid while this is on and not refunded, and never to someone who already reviewed it, left your list or pressed stop. It counts in your month's emails and carries your postal address and a one-click way to stop. It asks for an honest review and offers nothing in return.`
-          : "Review requests are email, so they need Pro with your email set up: the sender name and postal address every email carries. Buyers can still review from their thank-you page and their list of purchases on every plan."}
+          : `Review requests are email, so they need the ${PLAN_TITLES.pro} or ${PLAN_TITLES.scale} plan with your email set up: the sender name and postal address every email carries. Buyers can still review from their thank-you page and their list of purchases on every plan.`}
       </p>
       {error ? (
         <p className="notice notice-error mt-3" role="alert">

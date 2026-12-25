@@ -42,7 +42,7 @@ export function PlanFitCalculator({ domains = false }: { domains?: boolean }) {
             : `List email is not included in ${PLAN_TITLES[tier]}.`}
         </p>
         <p className="mt-2">
-          This check covers list email and the selected built-in Pro tools only. It does not check every allowance or feature.
+          This check covers list email and the selected built-in {PLAN_TITLES.pro} tools only. It does not check every allowance or feature.
         </p>
       </>
     );
@@ -52,7 +52,7 @@ export function PlanFitCalculator({ domains = false }: { domains?: boolean }) {
     <section id="plan-fit" aria-labelledby="plan-fit-heading" className="mt-20 max-w-3xl">
       <h2 id="plan-fit-heading" className="t-h2">Find a plan that fits</h2>
       <p className="mt-4 text-ink-soft">
-        Check the list email allowance and the built-in Pro tools you need. This runs in your browser and does not create an account or change a plan.
+        Check the list email allowance and the built-in {PLAN_TITLES.pro} tools you need. This runs in your browser and does not create an account or change a plan.
         For other needs, compare the <a href={`#${PLAN_FIT_ALLOWANCES_GROUP}`} className="underline underline-offset-4">published allowances</a>.
       </p>
 

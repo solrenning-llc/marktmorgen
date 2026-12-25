@@ -23,6 +23,7 @@
  *   nl:cm:mailq             sends waiting or under way
  *   nl:cm:unsub:<token>     community|member|handle, for the link in an email
  */
+import { PLAN_TITLES } from "@/lib/plan";
 import { randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
@@ -424,7 +425,7 @@ export async function advanceAnnouncement(
       return job;
     }
     if (monthlyAllowance(store) === 0 || !store.mail) {
-      job = { ...job, status: "waiting", note: "Your plan does not include email right now. It goes out once Pro is on again." };
+      job = { ...job, status: "waiting", note: `Your plan does not include email right now. It goes out once the ${PLAN_TITLES.pro} or ${PLAN_TITLES.scale} plan is on again.` };
       await save(job);
       return job;
     }

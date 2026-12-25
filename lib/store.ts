@@ -4201,13 +4201,29 @@ export function afterEdit(
   const openedPwyw = readable ? readSuggested(readable.suggested, currency) : null;
   const known = readable && opened && typeof opened !== "string" && openedPwyw !== "bad" ? { ...opened, summary: readable.summary.trim().slice(0, MAX_SUMMARY_LENGTH), recurring: readable.recurring, pwyw: openedPwyw } : null;
   const typedSummary = typed.summary.trim().slice(0, MAX_SUMMARY_LENGTH);
-  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const tried = new Set(readable?.tried ?? []);
   return {
-    title: known && fields.title === known.title ? product.title : fields.title,
-    priceCents: known && fields.priceCents === known.priceCents ? product.priceCents : fields.priceCents,
-    summary: known && typedSummary === known.summary ? (product.summary ?? "") : typedSummary,
-    recurring: known && same(typed.recurring, known.recurring) ? (product.recurring ?? null) : typed.recurring,
-    pwywCents: typedPwyw === "bad" ? "bad" : known && typedPwyw === known.pwyw ? (product.pwyw?.suggestedCents ?? null) : typedPwyw,
+    title: known && !tried.has("title") && fields.title === known.title ? product.title : fields.title,
+    priceCents: known && !tried.has("price") && fields.priceCents === known.priceCents ? product.priceCents : fields.priceCents,
+    summary: known && !tried.has("summary") && typedSummary === known.summary ? (product.summary ?? "") : typedSummary,
+    recurring: known ? scheduleAfter(product.recurring ?? null, typed.recurring, known.recurring, tried) : typed.recurring,
+    pwywCents: typedPwyw === "bad" ? "bad" : known && !tried.has("pwyw") && typedPwyw === known.pwyw ? (product.pwyw?.suggestedCents ?? null) : typedPwyw,
+  };
+}
+
+/**
+ * The schedule an edit leaves: how often it charges, the free trial and the number of payments are three fields of the
+ * form, so each is kept on its own when this tab left it as it opened it (`tried`: not one it already sent, see
+ * ProductEditBase). A membership made or taken away is written whole.
+ */
+function scheduleAfter(saved: Recurring | null, typed: Recurring | null, opened: Recurring | null, tried: ReadonlySet<string>): Recurring | null {
+  const often = (one: Recurring) => ({ interval: one.interval, ...(one.every ? { every: one.every } : {}) });
+  const kept = !tried.has("every") && !tried.has("everyCount");
+  if (!saved || !typed || !opened) return JSON.stringify(typed) === JSON.stringify(opened) && kept ? saved : typed;
+  return {
+    trialDays: typed.trialDays === opened.trialDays && !tried.has("trial") ? saved.trialDays : typed.trialDays,
+    payments: typed.payments === opened.payments && !tried.has("payments") ? saved.payments : typed.payments,
+    ...often(JSON.stringify(often(typed)) === JSON.stringify(often(opened)) && kept ? saved : typed),
   };
 }
 
@@ -4291,9 +4307,11 @@ export async function addProduct(
 /**
  * What the studio's form showed when it was opened (issue #4165), in the form's own shape: a field the form still sends
  * exactly as it opened it was not changed in that tab, so editProduct keeps what is saved now for it, never the copy the
- * tab opened with. Without it (an older screen, the API), every field sent is written, as before.
+ * tab opened with. Without it (an older screen, the API), every field sent is written, as before. `tried`: the fields
+ * this tab changed in a save it was not told the end of. That save may have been written, so they are written even when
+ * they are typed back as the form opened them.
  */
-export type ProductEditBase = { title: string; summary: string; price: string; recurring: Recurring | null; suggested: string | null };
+export type ProductEditBase = { title: string; summary: string; price: string; recurring: Recurring | null; suggested: string | null; tried?: string[] };
 
 /** Whether the offers a product carries go with its price and schedule, by the rules that set them; null when they do. */
 function offerRefusal(product: Product, store: Store): OfferRefusal | null {

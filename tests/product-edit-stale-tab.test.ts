@@ -10,6 +10,7 @@ import { NextRequest } from "next/server";
 import { POST as saveProduct } from "@/app/api/store/product/route";
 import { addProduct, claimHandle, ensureStatsId, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { readProduct } from "@/lib/catalog";
+import { editBase } from "@/lib/product-edit-base";
 import { readAbout } from "@/lib/product-about";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { store as redis } from "./redis-stub";
@@ -183,6 +184,91 @@ async function main(): Promise<void> {
   is("its title is written, and B's monthly schedule and introductory price are kept", [inkNow.title, inkNow.recurring?.interval, inkNow.recurring?.every ?? 1, inkNow.intro?.cents ?? null], ["Ink and brush club", "month", 1, 1000]);
 
 
+  const memberClub = async (title: string) => {
+    const one = await addProduct(OWNER, title, "", "20", { interval: "month", trialDays: 0, payments: 0 });
+    if (!one.ok) throw new Error("no membership");
+    const saved = async () => {
+      const product = (await readProduct((await storeForEmail(OWNER))!, one.product.id))!;
+      return { id: product.id, recurring: product.recurring ?? null, cents: product.priceCents, intro: product.intro?.cents ?? null, yearly: product.yearly?.cents ?? null };
+    };
+    const form = { ...payload({ title, summary: "", price: "20.00", pwyw: null, about: "" }), every: "month" };
+    const send = async (body: Record<string, unknown>, base: Record<string, unknown> = form) => {
+      const response = await saveProduct(new NextRequest("https://marktmorgen.com/api/store/product", { method: "POST", headers: { "content-type": "application/json", "x-nimbus-store": store.sid, cookie }, body: JSON.stringify({ action: "edit", id: one.product.id, ...body, base }) }));
+      return (await response.json()) as { ok: boolean; error?: string };
+    };
+    return { saved, form, send };
+  };
+
+  part("How often it charges, the free trial and the number of payments are three fields, each kept on its own");
+  {
+    const one = await addProduct(OWNER, "Ink club", "", "20", { interval: "month", trialDays: 0, payments: 0 });
+    if (!one.ok) throw new Error("no membership");
+    const form = { ...payload({ title: "Ink club", summary: "", price: "20.00", pwyw: null, about: "" }), every: "month" };
+    const send = async (body: Record<string, unknown>) => {
+      const response = await saveProduct(new NextRequest("https://marktmorgen.com/api/store/product", { method: "POST", headers: { "content-type": "application/json", "x-nimbus-store": store.sid, cookie }, body: JSON.stringify({ action: "edit", id: one.product.id, base: form, ...body }) }));
+      return ((await response.json()) as { ok: boolean }).ok;
+    };
+    const saved = async () => (await readProduct((await storeForEmail(OWNER))!, one.product.id))!.recurring;
+    is("one tab ends it after 12 payments, another gives a 7-day trial, a third charges every year", [await send({ ...form, payments: "12" }), await send({ ...form, trial: "7" }), await send({ ...form, every: "year" })], [true, true, true]);
+    is("all three are kept", await saved(), { interval: "year", trialDays: 7, payments: 12 });
+    is("a tab that makes it a one-time product does", [await send({ ...form, every: "" }), await saved()], [true, null]);
+    is("and one that left the schedule as it opened it keeps it so", [await send({ ...form, title: "Ink set" }), await saved()], [true, null]);
+    is("one that changed the trial there makes it a membership again, as typed", [await send({ ...form, trial: "7" }), await saved()], [true, { interval: "month", trialDays: 7, payments: 0 }]);
+
+    part("A save whose end was not told may have been written: a field typed back as it was opened is written");
+    const all = { title: "Ink club", summary: "", price: "20.00", every: "month", everyCount: 1, trial: "", payments: "", intro: null, yearly: null, pwyw: null, about: "" };
+    const typed = { title: "Ink set", summary: "Blue.", price: "9", every: "week", everyCount: 1, trial: "5", payments: "4", intro: null, yearly: null, pwyw: null, about: "Ink." };
+    await send({ ...all, base: {} });
+    const tried = new Set<string>();
+    is("(the first save lands, and its answer is lost)", await send({ ...typed, base: editBase(typed, all, tried) }), true);
+    is("the fields typed back are sent as changed", await send({ ...all, base: editBase(all, all, tried) }), true);
+    const back = (await readProduct((await storeForEmail(OWNER))!, one.product.id))!;
+    is("and each is as the creator left it", [back.title, back.summary, back.priceCents, back.recurring, back.about ? await readAbout(store.statsId!, back.id) : ""], ["Ink club", "", 2000, { interval: "month", trialDays: 0, payments: 0 }, ""]);
+    const quarterly = { ...all, everyCount: 3 };
+    const third = new Set<string>();
+    is("(charged every 3 months)", await send({ ...quarterly, base: editBase(quarterly, all, third) }), true);
+    is("back to every month", [await send({ ...all, base: editBase(all, all, third) }), (await readProduct((await storeForEmail(OWNER))!, one.product.id))!.recurring], [true, { interval: "month", trialDays: 0, payments: 0 }]);
+    const offers = { ...all, intro: { price: "5", count: 1 } };
+    const again = new Set<string>();
+    await send({ ...offers, base: editBase(offers, all, again) });
+    await send({ ...all, base: editBase(all, all, again) });
+    const yearly = { ...all, yearly: { price: "100" } };
+    await send({ ...yearly, base: editBase(yearly, all, again) });
+    is("(a yearly price is saved)", (await readProduct((await storeForEmail(OWNER))!, one.product.id))!.yearly?.cents, 10000);
+    await send({ ...all, base: editBase(all, all, again) });
+    const clean = (await readProduct((await storeForEmail(OWNER))!, one.product.id))!;
+    is("the introductory and yearly prices too", [clean.intro ?? null, clean.yearly ?? null], [null, null]);
+    const choose = { ...all, every: "", pwyw: "30" };
+    const once = { ...all, every: "" };
+    await send({ ...once, base: {} });
+    const more = new Set<string>();
+    await send({ ...choose, base: editBase(choose, once, more) });
+    is("(a price the buyer chooses is saved)", (await readProduct((await storeForEmail(OWNER))!, one.product.id))!.pwyw?.suggestedCents, 3000);
+    await send({ ...once, base: editBase(once, once, more) });
+    is("and taken off again", (await readProduct((await storeForEmail(OWNER))!, one.product.id))!.pwyw, null);
+  }
+
+  part("An offer left on a product that can no longer carry it goes with the next save");
+  for (const [name, offer] of [["introductory", { intro: { price: "10", count: 1 } }], ["yearly", { yearly: { price: "100" } }]] as const) {
+    const { form, send, saved } = await memberClub(`Glaze club ${name}`);
+    is(`(it has an ${name} price)`, (await send({ ...form, ...offer })).ok, true);
+    const product = (await storeForEmail(OWNER))!;
+    const all = await readProduct(product, (await saved()).id);
+    // As a save cut short after the schedule was written leaves it.
+    const real = redis.pipeline.bind(redis);
+    let locks = 0;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0]?.[0] === "SET" && commands[0].includes("NX") && String(commands[0][1]).includes("lock") && (locks += 1) === 2) throw new Error("synthetic: cut short");
+      return real(commands);
+    }) as typeof redis.pipeline;
+    const cut = await send({ ...form, every: "" }, { ...form, ...offer }).catch(() => ({ ok: false }));
+    redis.pipeline = real;
+    is("(the save is cut short: a one-time product with the offer still on it)", [cut.ok, locks, all !== null, (await saved()).recurring, (await saved()).intro ?? (await saved()).yearly], [false, 2, true, null, name === "yearly" ? 10000 : 1000]);
+    const reopened = { ...form, every: "" };
+    is("its form, opened again, saves", (await send({ ...reopened, summary: "New." }, reopened)).ok, true);
+    is("and the offer is gone", [(await saved()).intro, (await saved()).yearly], [null, null]);
+  }
+
   part("Two saves at the same moment: an offer saved between another save's checks and its write is checked again under the lock (Codex U's MEDIUM on #5468)");
   /** Sends `first`, and sends `between` once `first` has made its checks and is about to take the store's lock. */
   const crossed = async (first: () => Promise<{ ok: boolean; error?: string }>, between: () => Promise<{ ok: boolean; error?: string }>) => {
@@ -204,38 +290,24 @@ async function main(): Promise<void> {
       redis.pipeline = real;
     }
   };
-  const memberClub = async (title: string) => {
-    const one = await addProduct(OWNER, title, "", "20", { interval: "month", trialDays: 0, payments: 0 });
-    if (!one.ok) throw new Error("no membership");
-    const saved = async () => {
-      const product = (await readProduct((await storeForEmail(OWNER))!, one.product.id))!;
-      return { cents: product.priceCents, intro: product.intro?.cents ?? null, yearly: product.yearly?.cents ?? null };
-    };
-    const form = { ...payload({ title, summary: "", price: "20.00", pwyw: null, about: "" }), every: "month" };
-    const send = async (body: Record<string, unknown>, base: Record<string, unknown> = form) => {
-      const response = await saveProduct(new NextRequest("https://marktmorgen.com/api/store/product", { method: "POST", headers: { "content-type": "application/json", "x-nimbus-store": store.sid, cookie }, body: JSON.stringify({ action: "edit", id: one.product.id, ...body, base }) }));
-      return (await response.json()) as { ok: boolean; error?: string };
-    };
-    return { saved, form, send };
-  };
   {
     const { saved, form, send } = await memberClub("Sketch club");
     const both = await crossed(() => send({ ...form, price: "4" }), () => send({ ...form, intro: { price: "5", count: 1 } }));
     is("the $5 introductory price is saved first; the $4 price is then refused", [both.inside?.ok, both.outer.ok, both.outer.error], [true, false, "intro_price"]);
-    is("the product keeps its price and the introductory price", await saved(), { cents: 2000, intro: 500, yearly: null });
+    is("the product keeps its price and the introductory price", (({ cents, intro, yearly }) => ({ cents, intro, yearly }))(await saved()), { cents: 2000, intro: 500, yearly: null });
   }
   {
     const { saved, form, send } = await memberClub("Paint club");
     const both = await crossed(() => send({ ...form, price: "4" }), () => send({ ...form, yearly: { price: "100" } }));
     is("the $100 yearly price is saved first; the $4 monthly price is then refused", [both.inside?.ok, both.outer.ok, both.outer.error], [true, false, "yearly_price"]);
-    is("the product keeps its price and the yearly price", await saved(), { cents: 2000, intro: null, yearly: 10000 });
+    is("the product keeps its price and the yearly price", (({ cents, intro, yearly }) => ({ cents, intro, yearly }))(await saved()), { cents: 2000, intro: null, yearly: 10000 });
   }
   {
     const { saved, form, send } = await memberClub("Clay club");
     is("(it has a $10 introductory price)", (await send({ ...form, intro: { price: "10", count: 1 } })).ok, true);
     const opened10 = { ...form, intro: { price: "10", count: 1 } };
     is("control: one save that lowers the price and takes the introductory price off is accepted", (await send({ ...opened10, price: "9", intro: null }, opened10)).ok, true);
-    is("and both are written", await saved(), { cents: 900, intro: null, yearly: null });
+    is("and both are written", (({ cents, intro, yearly }) => ({ cents, intro, yearly }))(await saved()), { cents: 900, intro: null, yearly: null });
   }
 
   done();

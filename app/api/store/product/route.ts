@@ -235,12 +235,13 @@ export async function POST(request: NextRequest) {
           price: text(sent.price, 20),
           recurring: baseRecurring,
           suggested: sent.pwyw !== undefined && sent.pwyw !== null && sent.pwyw !== false ? text(sent.pwyw, 20) : null,
+          tried: Array.isArray(sent.tried) ? sent.tried.slice(0, 20).filter((field): field is string => typeof field === "string") : [],
         }
       : undefined;
   // Read by the same test as afterEdit's, so the route and editProduct agree on whether there is a base (Claude 5
   // ibuF's LEVE on #5468): one that does not read keeps no field here either.
   const base = readEditBase(sentBase, guarded.store.currency);
-  const untouched = (field: "intro" | "yearly" | "about") => base !== undefined && sent !== null && field in body && JSON.stringify(body[field]) === JSON.stringify(sent[field]);
+  const untouched = (field: "intro" | "yearly" | "about") => base !== undefined && sent !== null && field in body && !base.tried?.includes(field) && JSON.stringify(body[field]) === JSON.stringify(sent[field]);
   if (untouched("about")) about = null;
 
   if (action !== "add" && !id) {
@@ -272,10 +273,13 @@ export async function POST(request: NextRequest) {
   let yearly: Yearly | null | undefined;
   // The schedule this save leaves (afterEdit, below): the typed one, or what is saved now when this tab did not change it.
   let schedule = recurring;
-  const introSent = "intro" in body && !untouched("intro");
-  const yearlySent = "yearly" in body && !untouched("yearly");
   // The product as saved now, read once for both checks below (an edit only).
   const current = action === "edit" ? await readListing(guarded.store, id) : null;
+  // A saved offer the product already cannot carry (a save cut short left it) is shown empty in the form, and goes with
+  // this save: kept, it would refuse every later one with nothing on the form to say why.
+  const left = (field: "intro" | "yearly", unfit: () => unknown) => untouched(field) && !(body[field] === null && unfit());
+  const introSent = "intro" in body && !left("intro", () => current?.intro && introProblem(current, current.intro, 1, guarded.store.tiers));
+  const yearlySent = "yearly" in body && !left("yearly", () => current?.yearly && yearlyProblem(current, current.yearly, 1, guarded.store.tiers));
   if (action === "add" || action === "edit") {
     const store = guarded.store;
     const typedOf = (raw: unknown) => (raw && typeof raw === "object" ? text((raw as Record<string, unknown>).price, 20).trim() : "");
@@ -303,8 +307,8 @@ export async function POST(request: NextRequest) {
     // offer that then silently stops. Each field is the one this save leaves, by afterEdit (lib/store.ts), the very
     // rule editProduct applies under the lock (Claude 5 iYzLs's LEVE on #5468). A typed title, price or suggested price
     // that does not read is refused by editProduct; the check then reads the typed values as they are.
-    const left = action === "edit" && current ? afterEdit(current, { title, summary, price, recurring, suggested }, base, store.currency) : null;
-    const leftOk = left && typeof left !== "string" && left.pwywCents !== "bad" ? left : null;
+    const edited = action === "edit" && current ? afterEdit(current, { title, summary, price, recurring, suggested }, base, store.currency) : null;
+    const leftOk = edited && typeof edited !== "string" && edited.pwywCents !== "bad" ? edited : null;
     const after = {
       id: current?.id ?? "",
       priceCents: leftOk ? leftOk.priceCents : (readMoney(price, store.currency) ?? 0),

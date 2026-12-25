@@ -2,6 +2,7 @@
 
 import { optionPriceReview, optionRemovalWords, priceReview as reviewPrice, type PriceField } from "@/lib/price-review";
 import { isBundle } from "@/lib/bundle-rules";
+import { editBase } from "@/lib/product-edit-base";
 import { PRODUCT_OUTLINE, PRODUCT_OUTLINE_LEFT, productOutlineMessage } from "@/lib/product-outline";
 import { templatePublishMessage } from "@/lib/template-text-rules";
 import { BLOCK_KINDS, type BlockKind } from "@/lib/sales-page";
@@ -2225,6 +2226,8 @@ export function ProductEditor({
   const [draft, setDraft] = useState<Draft>(EMPTY);
   // The form as it was opened: leaving with changes to it asks first (487 [IT4], item 6), an untouched one never.
   const [opened, setOpened] = useState<Draft>(EMPTY);
+  /** The fields an earlier save of this form changed (lib/product-edit-base.ts). */
+  const tried = useRef(new Set<string>());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useLeaveGuard((adding || editingId !== null) && JSON.stringify(draft) !== JSON.stringify(opened) && !busy);
@@ -2419,6 +2422,7 @@ export function ProductEditor({
     };
     setDraft(form);
     setOpened(form);
+    tried.current.clear();
     setPriceReview(null);
     setError(null);
     setAdding(false);
@@ -2604,7 +2608,7 @@ export function ProductEditor({
                 // What the form showed when it was opened (issue #4165): a field left as it was keeps what is saved
                 // now, so a second tab on this product never undoes what the first one saved.
                 run(
-                  { action: "edit", id: product.id, ...payload, base: payloadOf(opened) },
+                  { action: "edit", id: product.id, ...payload, base: editBase(payload, payloadOf(opened), tried.current) },
                   () => {
                     setEditingId(null);
                     setPriceReview(null);

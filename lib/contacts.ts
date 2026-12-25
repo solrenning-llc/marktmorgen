@@ -651,8 +651,8 @@ export const CONTACT_FENCED_WRITE_IF = [
  * written, false when the row or the mark changed meanwhile (nothing written), "refused" when Redis refused the stores
  * joined or the row (the row is as it was, so what it took of the room can go back). A reply in another shape is read
  * back: the row holding exactly what was to be written (and the mark gone, when lifted) means the script wrote it, and
- * the stores joined before it (#5911; a row that held just that already, which says nothing of them, is #5966's);
- * anything else throws UnknownReplyError, never "not written" nor "written". The counts come last and are not read
+ * the stores joined before it (#5911), unless the row held just that before and there are stores to name, of which it
+ * says nothing (#5966); anything else throws UnknownReplyError, never "not written" nor "written". The counts come last and are not read
  * back: when Redis refuses one, somebody's yes or unsubscribe is kept all the same.
  */
 async function writeContactIf(
@@ -738,6 +738,8 @@ async function writeRowIf(
     if (result !== 0 && result !== 1) throw new UnknownReplyError("a contact's write");
   } catch (error) {
     if (strict) throw error instanceof UnknownReplyError ? error : new UnknownReplyError("a contact's write");
+    // A row that held this before the write says nothing of the stores joined, written with it (#5966).
+    if (index && sha1(value) === was) throw new UnknownReplyError("a contact's write");
     const read = repliesFor(await redisPipeline([["HGET", key, email], ["HGET", marks, mark?.print || "-"]]), 2);
     const markFits = !mark ? true : mark.lift ? read?.[1] === null : read?.[1] === mark.mark;
     if (!read || read[0] !== value || !markFits) throw new UnknownReplyError("a contact's write");

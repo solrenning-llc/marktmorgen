@@ -350,6 +350,39 @@ async function main() {
       is(`${what} written once they may: its set names the store until its day (${no.join(" and ")}, ${there ? "" : "not "}joined before)`,
         [then, row(list, late) !== null, redis.run(["SISMEMBER", set, sid]), redis.run(["PEXPIRETIME", set])], ["written", true, 1, Number(end) * 1000]);
     }
+    // #5966 (review of #6021, 1): the answer lost, a row that held just that before says nothing of the stores joined.
+    const same = `same.${n}@example.com`, still = Date.now(), Real = Date, theSet = joinedCommands(sid, same)[1].map(String)[1];
+    globalThis.Date = class extends Real {
+      constructor(...given: [] | [string | number]) {
+        super(...((given.length ? given : [still]) as [number]));
+      }
+      static now() {
+        return still;
+      }
+    } as DateConstructor;
+    const losing = async (address: string, refuse: string) => {
+      redis.run = ((command: (string | number)[]) => {
+        if (command[0] === refuse && command[1] === theSet) throw new Error("NOPERM no permissions to access one of the keys used as arguments");
+        return run(command);
+      }) as typeof redis.run;
+      redis.pipeline = async (commands: Commands) => {
+        const replies = await real(commands);
+        if (commands.some((c) => c[0] === "EVAL" && /^-- marktmorgen:contact-(fenced-)?write-if:/.test(String(c[1])))) throw new Error("synthetic network failure");
+        return replies;
+      };
+      const answer = await again(address);
+      redis.pipeline = real;
+      redis.run = run;
+      return answer;
+    };
+    const first = [await losing(same, "none"), redis.run(["SISMEMBER", theSet, sid])], held = row(list, same);
+    redis.run(["SREM", theSet, sid]);
+    const second = [await losing(same, "SREM"), redis.run(["SISMEMBER", theSet, sid]), row(list, same) === held];
+    const third = [await again(same), redis.run(["SISMEMBER", theSet, sid]), row(list, same) === held];
+    globalThis.Date = Real;
+    is(`(control) ${what} whose answer is lost is known by its row, new`, first, ["written", 1]);
+    is(`${what} whose row does not change is unknown when the answer is lost: its store may be in no set`, second, ["unknown", 0, true]);
+    is(`(control) ${what} answered again, its row the same, is written, and its set names the store`, third, ["written", 1, true]);
     const dayless = `dayless.${n}@example.com`, [, set, end] = joinedCommands(sid, dayless)[1].map(String), theirs = "f".repeat(32);
     redis.run(["SADD", set, theirs]);
     redis.run = ((command: (string | number)[]) => {

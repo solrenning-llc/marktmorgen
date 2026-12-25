@@ -11,6 +11,8 @@ import { CREATOR, memberKey, pressLike, touchMember } from "@/lib/community";
 import { forgetCommunityPerson } from "@/lib/community-erasure";
 import { markSeen } from "@/lib/community-notify";
 import { earnedCourses } from "@/lib/community-points";
+import { courseStandingFor } from "@/lib/learn";
+import { type Store, claimHandle } from "@/lib/store";
 import { dataUsed } from "@/lib/store-data";
 import { ROOM } from "./data-room";
 import { store as redis } from "./redis-stub";
@@ -94,7 +96,8 @@ async function main(): Promise<void> {
   is("somebody with no record is given no mark", redis.keys().some((key) => key.includes(":nt:s:")), false);
 
   part("A member's record that changes in between");
-  const touch = async () => redis.run(["HSET", MEMBERS, ana, JSON.stringify({ ...JSON.parse(String(redis.run(["HGET", MEMBERS, ana]))), n: "Ana" })]);
+  let renamed = 0;
+  const touch = async () => redis.run(["HSET", MEMBERS, ana, JSON.stringify({ ...JSON.parse(String(redis.run(["HGET", MEMBERS, ana]))), n: `Ana ${(renamed += 1)}` })]);
   await world();
   at = { step: names(unlocked), act: touch };
   is("the course is not handed over in that read", await earned(), []);
@@ -102,6 +105,16 @@ async function main(): Promise<void> {
   await world();
   at = { step: names(unlocked), act: touch };
   is("a caller that waits on an unknown answer waits", await earned(true), "UnknownReplyError");
+  // Whether a certificate is withdrawn after a refund is decided on this (lib/certificate-refunds.ts).
+  const shop = { ...(await claimHandle("own-press-owner@example.com", "ownpress", "Own Press", "")).store!, community: { id: ID, on: true } } as unknown as Store;
+  const standing = () => courseStandingFor(shop, ANA, COURSE).catch((error: Error) => error.constructor.name);
+  await world();
+  // Read twice there: with their other courses, which only logs, and by itself.
+  const always = { step: names(unlocked), act: async () => { await touch(); at = always; } };
+  at = always;
+  is("whether they hold the course is unknown then, never that they do not", await standing(), "UnknownReplyError");
+  at = null;
+  is("and they do at the next read", await standing(), "open");
   if (at) throw new Error("the moment never came, so nothing was tested");
   done();
 }

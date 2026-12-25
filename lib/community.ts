@@ -1363,10 +1363,12 @@ async function toggleIn(id: string, key: string, ref: string, post: string, who:
  * KEYS: the store's room, what ORDER_WRITE writes for the point (the author's all-time board, then today's), then the
  * like's lock, the likes, the member's trace and the community's members. ARGV: ORDER_WRITE's own (one point given),
  * then the author, the lock's token, the member, the trace entry, the like as read before the room was taken (1 or 0)
- * and whether the author earns (1 or 0); the six are taken off ARGV's end before ORDER_WRITE's body reads the rest.
+ * whether the author earns (1 or 0) and whether the member had a record (1 or 0); the seven are taken off ARGV's end
+ * before ORDER_WRITE's body reads the rest.
  *
  *   {0}               the lock is not this press's any more: nothing changed;
  *   {2}               the like is not as it was read: nothing changed, read it again;
+ *   {3}               the member had a record and it is gone, deleted meanwhile: no like is added, nothing changed;
  *   {-1}              a call this script does not take, or a board score that is not a whole number: nothing changed;
  *   {1, 1, t, bytes}  liked now (t: 1 the trace entry is new, 0 it was there); the point given, and the board room it
  *                     took, only while the author is still in the community (lib/community-push.ts STILL_IN reads the

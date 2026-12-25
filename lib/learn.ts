@@ -697,7 +697,7 @@ export async function courseStandingFor(store: Store, email: string, productId: 
   if (paid.has(productId)) return "open";
   if (undecided.has(productId)) return "unknown";
   if (store.community?.id) {
-    const earned = await earnedCourses(store.community.id, emailKey(email), Date.now(), store.community.on, store);
+    const earned = await earnedCourses(store.community.id, emailKey(email), Date.now(), store.community.on, store, true);
     if (earned.has(productId)) return "open";
   }
   return "shut";

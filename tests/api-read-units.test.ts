@@ -136,13 +136,13 @@ async function main(): Promise<void> {
   is("a page of students costs more than one request", apiReadUnits(studentsPageWork(API_PAGE, 1)) > 0, true);
   is("all of it counted", await used(course), expected);
 
-  part("Many blocked: asked one student at a time, the same answer");
+  part("Many blocked: only the page's students are asked about, in one command, the same answer");
   await redis.pipeline(Array.from({ length: 205 }, (_, i) => ["SADD", `nl:course:${made.id}:blocked`, emailKey(`gone${i}@example.com`)]));
   commands = [];
   const many = await studentsRead(get(course.key, `/api/v1/students?product=${product.product.id}`));
   const manyBody = await many.json();
   is("answered", many.status, 200);
-  is("still blocked, read one by one", [manyBody.data.find((r: { email: string }) => r.email === emails[1])?.blocked, commands.some((c) => c[0] === "SISMEMBER"), commands.some((c) => c[0] === "SMEMBERS" && String(c[1]).endsWith(":blocked"))], [true, true, false]);
+  is("still blocked, asked in one command", [manyBody.data.find((r: { email: string }) => r.email === emails[1])?.blocked, commands.filter((c) => c[0] === "SMISMEMBER").length, commands.some((c) => c[0] === "SMEMBERS" && String(c[1]).endsWith(":blocked"))], [true, 1, false]);
 
   part("A course's page with too few requests left: refused, its progress never read, nothing kept");
   await leaveOne(course);

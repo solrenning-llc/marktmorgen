@@ -178,13 +178,36 @@ async function main(): Promise<void> {
     is(`${torn} of ${count}: said, all counted as here, never nobody, and who finished is neither counted nor offered`, [some.listed.length, some.figures, some.text.includes(said), some.text.includes("So who finished is not counted."), some.text.includes("No students yet"), some.count], [listed, [["opened it", count]], true, true, false, null]);
   }
 
+  part("A record that is no student's hides nobody else");
+  for (const row of ["null", "{}", "5", '"x"', "[]", '{"e":"","s":1,"l":1}', '{"e":"a@example.com"}']) {
+    seat(3);
+    redis.run(["HSET", `nl:course:${course.id}:students`, emailKey(name(1)), row]);
+    const some = await draw();
+    is(`${row}: said, and the two others listed`, [some.listed, some.text.includes("One student could not be shown here: their record")], [[3, 2], true]);
+  }
+
+  part("A student deleted, or one who joins, while the page is drawn");
+  for (const [what, change, listed] of [
+    ["deleted", () => redis.run(["HDEL", `nl:course:${course.id}:students`, emailKey(name(1))]), 2],
+    ["joins", () => redis.run(["HSET", `nl:course:${course.id}:students`, emailKey(name(4)), JSON.stringify({ e: name(4), s: T0, l: T0 })]), 4],
+  ] as const) {
+    seat(3);
+    swap = (batch) => {
+      if (batch[0][0] === "HGETALL" && String(batch[0][1]).endsWith(":students")) change();
+      return null;
+    };
+    const some = await draw();
+    swap = null;
+    is(`${what}: nobody is said to be unread, and who is there is counted`, [some.listed.length, some.figures[0], some.figures.length, some.text.includes("could not be shown here")], [listed, ["opened it", listed], 3, false]);
+  }
+
   part("More than can be put by date in one draw");
   seat(STUDENTS_BY_DATE + 100);
   // The database gives a part of the hash and where the next begins, as Redis does.
   const rows = (redis.run(["HGETALL", `nl:course:${course.id}:students`]) as string[]).slice();
   swap = (batch) => (batch[0][0] === "HSCAN" ? ([[batch[0][2] === "0" ? "77" : "0", batch[0][2] === "0" ? rows.slice(0, 50) : rows.slice(50, 100)], ...batch.slice(1).map((c) => redis.run(c))]) : null);
   const long = await draw();
-  is("a part of them, and it says they are in no order", [long.listed.length, long.figures, long.text.includes("25 of 600 students. With this many, the pages are in no order.")], [25, [["opened it", 600]], true]);
+  is("a part of them, and it says they are in no order", [long.listed.length, long.figures, long.text.includes("25 of 612 students. With this many, the pages are in no order.")], [25, [["opened it", 612]], true]);
   const next = await draw(queryOf(long.more!));
   is("the next part, and back to the first", [next.listed.length, next.listed.some((i) => long.listed.includes(i)), next.more, queryOf(next.back!).students], [25, false, null, undefined]);
   is("no count is offered", long.count, null);
@@ -197,7 +220,16 @@ async function main(): Promise<void> {
   const allTorn = await draw();
   is("nor does a whole part of them hide the next", [allTorn.listed.length, allTorn.text.includes("25 students could not be shown here"), allTorn.text.includes("No students to show on this page."), Boolean(allTorn.more)], [0, true, true, true]);
   rows[1] = kept;
+  for (let i = 1; i < 60; i += 2) rows[i] = JSON.stringify({ e: name((i + 1) / 2), s: T0, l: T0 });
+  // A part of 30, as Redis gives now and then, in a course where 201 were taken off: the five past a page are paid for.
+  for (let i = 1; i <= 201; i += 1) redis.run(["SADD", `nl:course:${course.id}:blocked`, i <= 2 ? emailKey(name(i)) : `gone-${i}`]);
+  swap = (batch) => (batch[0][0] === "HSCAN" ? ([["77", rows.slice(0, 60)], ...batch.slice(1).map((c) => redis.run(c))]) : null);
+  const large = await draw();
+  is("a larger part is listed whole, and paid for", [large.listed.length, large.units, large.all <= large.units * 20], [30, STUDIO_PAGE_UNITS + 1, true]);
+  is("who was taken off is asked in one command", sent.filter((c) => String(c[1]).endsWith(":blocked") && c[0] !== "SCARD").map((c) => [c[0], c.length]), [["SMISMEMBER", 32]]);
+  is("and two of them are shown as taken off", large.text.match(/Let back in/g)?.length ?? 0, 2);
   swap = null;
+  redis.run(["DEL", `nl:course:${course.id}:blocked`]);
   is("a part of far more rows than asked for is said as not read", (await draw()).text.includes("The students could not be read just now."), true);
 
   part("What a draw asks of the database");

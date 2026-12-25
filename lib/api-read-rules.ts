@@ -122,7 +122,7 @@ export const STUDENT_ROW_BYTES = 1_024;
 // Known gap: the set is not pruned when a lesson is deleted, so a course whose lessons change a lot can pass
 // this and its bytes are charged short; the real bound is the store's data room (lib/store-data.ts).
 export const DONE_SET_BYTES = 2 * MAX_LESSONS * 40;
-/** The course's blocked students are read in one command up to this many; past it, one per student on the page. */
+/** The course's blocked students are read whole up to this many; past it, only those of the page are asked about, in one command too. */
 export const BLOCKED_READ_MAX = 200;
 /** A blocked student's hashed address, with room. */
 export const BLOCKED_ENTRY_BYTES = 64;
@@ -138,7 +138,7 @@ export function studentsPageWork(rows: number, blocked: number): ReadWork {
   if (rows <= 0) return { ...NONE };
   const whole = blocked <= BLOCKED_READ_MAX;
   return {
-    commands: rows + (blocked <= 0 ? 0 : whole ? 1 : rows),
+    commands: rows + (blocked <= 0 ? 0 : 1),
     bytes: rows * (STUDENT_ROW_BYTES + DONE_SET_BYTES) + (blocked <= 0 ? 0 : whole ? blocked * BLOCKED_ENTRY_BYTES : rows * 8),
     sent: rows * STUDENT_SENT_BYTES,
     stripePages: 0,

@@ -1044,12 +1044,13 @@ export type Student = {
  * Everyone who has opened the course, with how far they got; null when Redis
  * answered in a shape that cannot be read (rule 24), so a page never says
  * "nobody" and the drip schedule never acts on an unknown list of blocked
- * students. Only Redis's own empty answer is none; a row that is itself not
- * JSON is skipped, as before. The last here first; `limit` of them, after the
- * first `from`.
+ * students. Only Redis's own empty answer is none; a row that is not a
+ * student's (not JSON, or without an address and its times) is skipped and
+ * counted in `unread`, never in `total`. The last here first; `limit` of them,
+ * after the first `from`.
  */
-export async function studentsOf(course: Course, limit = 500, from = 0): Promise<{ students: Student[]; total: number } | null> {
-  if (!isRedisConfigured()) return { students: [], total: 0 };
+export async function studentsOf(course: Course, limit = 500, from = 0): Promise<{ students: Student[]; total: number; unread: number } | null> {
+  if (!isRedisConfigured()) return { students: [], total: 0, unread: 0 };
   const replies = repliesFor(
     await redisPipeline([
       ["HGETALL", studentsKey(course.id)],
@@ -1069,7 +1070,8 @@ export async function studentsOf(course: Course, limit = 500, from = 0): Promise
   if (!blockedList) return null;
   for (const [, value] of pairs) {
     try {
-      rows.push(JSON.parse(value) as StudentRow);
+      const row = JSON.parse(value) as StudentRow | null;
+      if (typeof row?.e === "string" && row.e && typeof row.s === "number" && typeof row.l === "number") rows.push(row);
     } catch {}
   }
   rows.sort((a, b) => b.l - a.l);
@@ -1082,6 +1084,7 @@ export async function studentsOf(course: Course, limit = 500, from = 0): Promise
   const blocked = new Set(blockedList);
   return {
     total: rows.length,
+    unread: pairs.length - rows.length,
     students: shown.map((row, i) => ({
       email: row.e,
       since: row.s,
@@ -1106,7 +1109,7 @@ export async function studentCount(course: Pick<Course, "id">): Promise<number |
  * only after `allow` said yes to the page's size (its rows, and how many are
  * blocked in all), so what that reading costs can be taken first; null when
  * it said no, with nothing more read. The blocked list is read whole up to
- * BLOCKED_READ_MAX, past it one question a student. Null too when the counts
+ * BLOCKED_READ_MAX, past it one question about these students. Null too when the counts
  * did not come back: unknown is never read as small.
  *
  * A row that does not read leaves the whole page unknown, unless `unread` is given (the studio's own list,
@@ -1145,7 +1148,7 @@ export async function studentPage(
   if (!(await allow(rows.length, blockedAll))) return null;
   const whole = blockedAll <= BLOCKED_READ_MAX;
   const blockedReads: (string | number)[][] =
-    blockedAll === 0 ? [] : whole ? [["SMEMBERS", blockedKey(course.id)]] : rows.map((row) => ["SISMEMBER", blockedKey(course.id), emailKey(row.e)]);
+    blockedAll === 0 ? [] : whole ? [["SMEMBERS", blockedKey(course.id)]] : [["SMISMEMBER", blockedKey(course.id), ...rows.map((row) => emailKey(row.e))]];
   const reads = rows.length ? [...rows.map((row) => ["SMEMBERS", doneKey(course.id, row.e)]), ...blockedReads] : [];
   const replies = reads.length ? repliesFor(await redisPipeline(reads), reads.length) : [];
   if (!replies) return null;
@@ -1156,7 +1159,9 @@ export async function studentPage(
   // A page with no rows asked nothing more (Codex G, review 5793946540): nothing is waited on for it.
   const blockedList = rows.length && blockedAll > 0 && whole ? stringList(replies[rows.length]) : [];
   if (!blockedList) return null;
-  const answers = blockedAll > 0 && !whole ? rows.map((_, i) => countOf(replies[rows.length + i])) : [];
+  const asked = blockedAll > 0 && !whole && rows.length ? replies[rows.length] : [];
+  if (!Array.isArray(asked) || (asked.length !== rows.length && blockedAll > 0 && !whole)) return null;
+  const answers = asked.map((n) => countOf(n));
   if (answers.some((n) => n === null || n > 1)) return null;
   const blockedSet = new Set(blockedList);
   const lessonIds = new Set(lessonsInOrder(course).map(({ lesson }) => lesson.id));

@@ -420,8 +420,8 @@ void (async () => {
     }) as typeof redis.pipeline;
     is(`studentPage, ${label}: read as it is, nothing more asked`, await outcome(() => studentPage(course, "0", 10, async () => true)), want);
   }
-  // Past BLOCKED_READ_MAX, one SISMEMBER a row: only 0 or 1.
-  for (const [label, answer] of [["null", null], ["text", "1"], ["two", 2], ["true", true]] as [string, unknown][]) {
+  // Past BLOCKED_READ_MAX, one SMISMEMBER for the page: a 0 or a 1 for each row, and nothing else.
+  for (const [label, answer] of [["null", null], ["one that is no list", 1], ["null in the list", [null]], ["text", ["1"]], ["two", [2]], ["true", [true]], ["one short", []], ["one more", [1, 0]]] as [string, unknown][]) {
     let call = 0;
     redis.pipeline = (async (commands: (string | number)[][]) => {
       if (studentsPage(commands) || second(commands)) {
@@ -439,7 +439,7 @@ void (async () => {
       if (studentsPage(commands) || second(commands)) {
         call += 1;
         if (call === 1) return pageOf(["blocked@sg2-l3.example"], BLOCKED_READ_MAX + 1) as unknown[];
-        return [["l1"], 1];
+        return [["l1"], [1]];
       }
       return pipeline(commands);
     }) as typeof redis.pipeline;

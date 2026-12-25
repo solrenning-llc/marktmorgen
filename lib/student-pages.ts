@@ -18,7 +18,12 @@ import { STUDENTS_BY_DATE, listUnits } from "@/lib/student-bulk-rules";
 
 /** Students on one page of the list. */
 export const STUDENTS_SHOWN = 25;
-/** HSCAN's COUNT is a hint: a part of more rows than this is not read further, and the list is said as not read. */
+/**
+ * HSCAN's COUNT is a hint: a part comes back with some rows more than asked for (30 for 25, seen on Redis 7.4), and
+ * each is a command more. So fewer are asked for than a page shows; a part of more than STUDENTS_SHOWN all the same is
+ * paid for in studio requests before it is read further, and one of more than PART_MOST is said as not read.
+ */
+const PART_COUNT = 20;
 const PART_MOST = 4 * STUDENTS_SHOWN;
 
 /** What the page's address asks for: a page of the list by date, or a part of a longer one; and the counts. */
@@ -40,7 +45,7 @@ export const progressHref = (store: Pick<Store, "sid">, productId: string, query
 export type StudentsShown = {
   students: Student[];
   total: number;
-  /** Students whose record could not be read, of this part past STUDENTS_BY_DATE: said, and the others still shown. */
+  /** Students whose record could not be read, of this part when past STUDENTS_BY_DATE: said, and the others still shown. */
   unread: number;
   /** The first one's place in the list by date, from 1; null when the students are in no order. */
   from: number | null;
@@ -55,14 +60,15 @@ export type StudentsShown = {
 
 /**
  * One page of a course's students. `pay` is asked for the counts' studio requests before a page more is read; when it
- * says no, the list comes without them. Null when Redis's answer cannot be read: unknown, never "nobody".
+ * says no, the list comes without them (or, for a part larger than a page, is said as not read). Null when Redis's answer cannot be read: unknown, never "nobody".
  */
 export async function studentsShown(course: Course, asked: StudentsAsked, pay: (units: number) => Promise<boolean>): Promise<StudentsShown | null> {
   const count = await studentCount(course);
   if (count === null) return null;
   if (count > STUDENTS_BY_DATE) {
     let unread = 0;
-    const part = await studentPage(course, asked.after, STUDENTS_SHOWN, async (rows) => rows <= PART_MOST, (rows) => {
+    const allow = async (rows: number) => rows <= STUDENTS_SHOWN || (rows <= PART_MOST && (await pay(listUnits(rows - STUDENTS_SHOWN))));
+    const part = await studentPage(course, asked.after, PART_COUNT, allow, (rows) => {
       unread = rows;
     });
     if (!part) return null;
@@ -85,7 +91,7 @@ export async function studentsShown(course: Course, asked: StudentsAsked, pay: (
   if (!read) return null;
   const lessons = lessonCount(course);
   // Those whose record could not be read: said, and then nobody is counted, never a part shown as the whole.
-  const unread = Math.max(0, count - read.total);
+  const { unread } = read;
   // Counted only over everyone: a list that grew past what was read meanwhile is never counted short.
   const whole = all && unread === 0 && read.students.length === read.total;
   return {

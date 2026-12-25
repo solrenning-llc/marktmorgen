@@ -14,8 +14,12 @@
 import { count, labelKey } from "@/lib/bulk-label-rules";
 import { csvLine } from "@/lib/csv";
 
-/** The most students a course's page reads whole, to put them by date and to count who finished (lib/student-pages.ts). */
-export const STUDENTS_BY_DATE = 500;
+/**
+ * The most students a course's page reads whole, to put them by date and to count who finished (lib/student-pages.ts).
+ * Never under 512: Redis keeps a hash of up to 512 short rows packed, and HSCAN gives a packed hash back whole, whatever
+ * COUNT asks, so a list read a part at a time must be longer than that.
+ */
+export const STUDENTS_BY_DATE = 512;
 
 /** Students read for one page of the list: one bounded read, paid for first (listUnits, labelUnits). */
 export const STUDENTS_PER_PAGE = 100;

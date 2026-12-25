@@ -49,7 +49,7 @@ import { type Subscription, readSubscription, sendPush, vapidKeys, vapidKeysFor 
 
 const pushKey = (id: string, who: string) => `nl:cm:${id}:ps:${who}`;
 /** Where lib/community.ts keeps the member records (its membersKey): only read here, never written. */
-const membersKey = (id: string) => `nl:cm:${id}:m`;
+export const membersKey = (id: string) => `nl:cm:${id}:m`;
 
 /** How many devices one member may have listening. */
 export const MAX_MEMBER_DEVICES = 5;

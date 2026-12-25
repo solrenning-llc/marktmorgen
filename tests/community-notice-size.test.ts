@@ -8,7 +8,7 @@
  * caller (a comment never fails because its notification did).
  *
  * The confirmed-empty and healthy controls stay as they were: ZCARD, the
- * room taken, ZADD, the trim.
+ * room taken, then the write and the trim in one script ("FILE", #4788).
  *
  * Since #3390, tell first asks who is still in (lib/community-push.ts
  * stillMembers, one EVAL, shown here as "STILL"): the members below are seeded
@@ -33,6 +33,7 @@ const SECOND_LIST = `nl:cm:${COMMUNITY}:nt:${SECOND}`;
 const room = { sid: "notice-size-replies-1", tier: "creator" as const, subscriptionActive: true, subscriptionId: "sub_synthetic", trialEnds: 0, planEndedAt: "" };
 const TAKE_DATA = "-- marktmorgen:store-data:v1";
 const STILL_IN = "-- marktmorgen:community-still-in:v1";
+const FILE = "-- marktmorgen:community-notice-file:v1";
 const MEMBERS = `nl:cm:${COMMUNITY}:m`;
 // Members who are in, in the shape lib/community.ts keeps them (what STILL_IN reads).
 const seedMembers = () =>
@@ -51,7 +52,7 @@ async function withPipeline(answer: (batch: Batch, original: (batch: Batch) => P
 }
 
 const names = (sent: Batch) =>
-  sent.map((c) => (c[0] === "EVAL" && String(c[1]).startsWith(TAKE_DATA) ? "TAKE" : c[0] === "EVAL" && String(c[1]).startsWith(STILL_IN) ? "STILL" : String(c[0])));
+  sent.map((c) => (c[0] === "EVAL" && String(c[1]).startsWith(TAKE_DATA) ? "TAKE" : c[0] === "EVAL" && String(c[1]).startsWith(STILL_IN) ? "STILL" : c[0] === "EVAL" && String(c[1]).startsWith(FILE) ? "FILE" : String(c[0])));
 const size = (key: string) => store.pipeline([["ZCARD", key]]).then(([v]) => v);
 
 test("tell: a confirmed empty list takes the notice's room before filing it", async () => {
@@ -61,7 +62,7 @@ test("tell: a confirmed empty list takes the notice's room before filing it", as
   await withPipeline(async (batch, original) => { sent.push(...batch); return original(batch); }, async () => {
     await tell(COMMUNITY, [MEMBER], { kind: "mention", post: "p2", comment: "", by: OTHER, words: "synthetic" }, room);
   });
-  assert.deepEqual(names(sent), ["STILL", "ZCARD", "TAKE", "ZADD", "ZREMRANGEBYRANK"]);
+  assert.deepEqual(names(sent), ["STILL", "ZCARD", "TAKE", "FILE"]);
   assert.equal(await size(LIST), 1);
 });
 
@@ -73,7 +74,7 @@ test("tell: two healthy lists both grow, each with its room", async () => {
   await withPipeline(async (batch, original) => { sent.push(...batch); return original(batch); }, async () => {
     await tell(COMMUNITY, [MEMBER, SECOND], { kind: "mention", post: "p2", comment: "", by: OTHER, words: "synthetic" }, room);
   });
-  assert.deepEqual(names(sent), ["STILL", "ZCARD", "ZCARD", "TAKE", "ZADD", "ZREMRANGEBYRANK", "ZADD", "ZREMRANGEBYRANK"]);
+  assert.deepEqual(names(sent), ["STILL", "ZCARD", "ZCARD", "TAKE", "FILE"]);
   assert.equal(await size(LIST), 2);
   assert.equal(await size(SECOND_LIST), 1);
 });

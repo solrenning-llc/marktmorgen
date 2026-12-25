@@ -30,9 +30,10 @@
 import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { type DataOwner, orderWrite } from "@/lib/order-data";
-import { type StillIn, pushMembers, stillMembers } from "@/lib/community-push";
+import { CREATOR } from "@/lib/community";
+import { type StillIn, membersKey, pushMembers, stillMembers } from "@/lib/community-push";
 import { communityWords } from "@/lib/buyer-words/community";
-import { type DataStore, takeData } from "@/lib/store-data";
+import { type DataStore, giveData, takeData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
 
 /** Where notices are counted in the store's data room (lib/store-data.ts): one slot for every member's lists. */
@@ -62,6 +63,32 @@ export type Notice = {
 };
 
 const now = () => Math.floor(Date.now() / 1000);
+
+/**
+ * Files one notice for each person who is still in, asked in the same step as the write (#4788): the answer read
+ * before it (stillMembers) can be older than the person's deletion, and the list was then written again, with who did
+ * what and their words, after the deletion was said to be done. KEYS: the members, then each person's list. ARGV: the
+ * time, the notice, how many a list holds, the creator's key (who has no record), then each person. Answers 1 for each
+ * filed and 0 for each not. Members are read as STILL_IN reads them (lib/community-push.ts).
+ */
+export const FILE_NOTICES = `-- marktmorgen:community-notice-file:v1
+local rows = redis.call('HMGET', KEYS[1], unpack(ARGV, 5))
+local filed = {}
+for i = 1, #KEYS - 1 do
+  local who = ARGV[4 + i]
+  local here = who == ARGV[4]
+  if rows[i] and not here then
+    local ok, record = pcall(cjson.decode, rows[i])
+    here = ok and type(record) == 'table' and record.k == who and type(record.e) == 'string' and record.removed == false and type(record.muted) == 'boolean'
+  end
+  filed[i] = 0
+  if here then
+    redis.call('ZADD', KEYS[1 + i], ARGV[1], ARGV[2])
+    redis.call('ZREMRANGEBYRANK', KEYS[1 + i], 0, -(tonumber(ARGV[3]) + 1))
+    filed[i] = 1
+  end
+end
+return filed`;
 const SNIP = 140;
 /** The most one notice weighs: its words at three bytes a character, its ids and its field. */
 export const NOTICE_BYTES = dataBytes(["x".repeat(SNIP * 3 + 160)], 1);
@@ -126,12 +153,14 @@ export async function tell(
     const growing = sizes.filter((n) => n !== null && n < MAX_NOTICES).length;
     const taken = growing ? await takeData(room, [{ slot: NOTICES_SLOT, bytes: growing * NOTICE_BYTES }]) : { ok: true as const };
     if (taken.ok) {
-      await redisPipeline(
-        who.flatMap((one) => [
-          ["ZADD", listKey(id, one), now(), row],
-          ["ZREMRANGEBYRANK", listKey(id, one), 0, -(MAX_NOTICES + 1)],
-        ]),
-      );
+      const command = ["EVAL", FILE_NOTICES, 1 + who.length, membersKey(id), ...who.map((one) => listKey(id, one)), now(), row, MAX_NOTICES, CREATOR, ...who];
+      const filed = repliesFor(repliesFor(await redisPipeline([command]), 1)?.[0], who.length);
+      // Not read: the room stays taken, since the notices may be written (rule 24).
+      if (!filed || filed.some((one) => one !== 0 && one !== 1)) throw new UnknownReplyError("a community notice's write");
+      // Deleted or taken out since they were read: nothing is kept for them, and no phone of theirs is told.
+      const unused = who.filter((_, i) => filed[i] === 0 && sizes[i]! < MAX_NOTICES).length;
+      who = who.filter((_, i) => filed[i] === 1) as unknown as StillIn;
+      if (unused) await giveData(room, [{ slot: NOTICES_SLOT, bytes: unused * NOTICE_BYTES }]);
     }
   } catch (error) {
     console.error("filing a community notification failed", error);

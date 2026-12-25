@@ -1284,6 +1284,29 @@ export class MemoryRedis {
           this.run(["DEL", pass]);
           return 1;
         }
+        // lib/community-notify.ts FILE_NOTICES: each person's notice, written only while they are still in; 1 filed, 0 not.
+        if (key.startsWith("-- marktmorgen:community-notice-file:v1\n") && Number(args[0]) >= 2 && args.length === 2 * Number(args[0]) + 4) {
+          const lists = args.slice(2, 1 + Number(args[0]));
+          const [at, row, most, creator, ...people] = args.slice(1 + Number(args[0]));
+          this.scriptCalls += 1;
+          const rows = this.run(["HMGET", args[1], ...people]) as (string | null)[];
+          return people.map((who, i) => {
+            let here = who === creator;
+            if (!here && rows[i] !== null) {
+              try {
+                const record = JSON.parse(rows[i]!) as { k?: unknown; e?: unknown; removed?: unknown; muted?: unknown } | null;
+                here = record?.k === who && typeof record.e === "string" && record.removed === false && typeof record.muted === "boolean";
+              } catch {
+                here = false;
+              }
+            }
+            if (!here) return 0;
+            this.scriptCalls += 2;
+            this.run(["ZADD", lists[i], at, row]);
+            this.run(["ZREMRANGEBYRANK", lists[i], "0", String(-(Number(most) + 1))]);
+            return 1;
+          });
+        }
         // lib/community-push.ts STILL_IN: one mark per member key, "y" in, "r" taken out, "n" no record, "?" any other shape.
         if (key.startsWith("-- marktmorgen:community-still-in:v1\n") && args[0] === "1" && args.length >= 3) {
           const [, members, ...keys] = args;

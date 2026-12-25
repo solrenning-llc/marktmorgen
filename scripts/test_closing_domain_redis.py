@@ -21,7 +21,7 @@ class ClosingDomain(unittest.TestCase):
     def setUp(self):
         self.redis = Redis()
         prefix = "marktmorgen:integration:closing-domain:" + uuid.uuid4().hex + ":"
-        self.lock, self.domain = self.keys = [prefix + name for name in ("lock", "domain")]
+        self.lock, self.domain, self.left = self.keys = [prefix + name for name in ("lock", "domain", "left")]
         self.redis.command("SET", self.lock, "walk")
 
     def tearDown(self):
@@ -33,24 +33,29 @@ class ClosingDomain(unittest.TestCase):
     def drop(self, held, token="walk"):
         if held is not None:
             self.redis.command("SET", self.domain, held)
-        done = self.redis.command("EVAL", self.SCRIPT, 2, self.lock, self.domain, token, "now", "before")
-        return [done, self.redis.command("GET", self.domain)]
+        done = self.redis.command("EVAL", self.SCRIPT, 3, self.lock, self.domain, self.left, token, "shop.example", "now", "before")
+        return [done, self.redis.command("GET", self.domain), self.redis.command("ZRANGE", self.left, 0, -1, "WITHSCORES")]
 
     def test_its_own_goes_under_each_address_proved_or_not(self):
         for held in ("now", "?now", "before", "?before"):
-            self.assertEqual(self.drop(held), [1, None])
+            self.assertEqual(self.drop(held), [1, None, ["shop.example", "0"]])
+            self.redis.command("DEL", self.left)
 
     def test_another_store_keeps_it(self):
-        for held in ("other", "?other", "??now", "nowhere", "?", ""):
-            self.assertEqual(self.drop(held), [1, held])
+        for held in ("other", "?other", "??now", "nowhere", "?", "", ".leaving"):
+            self.assertEqual(self.drop(held), [1, held, []])
 
-    def test_nobody_holds_it(self):
-        self.assertEqual(self.drop(None), [1, None])
+    def test_nobody_holds_it_any_more(self):
+        self.assertEqual(self.drop(None), [1, None, ["shop.example", "0"]])
+
+    def test_one_listed_and_tried_before_is_due_again(self):
+        self.redis.command("ZADD", self.left, 1_800_000_000, "shop.example")
+        self.assertEqual(self.drop("now"), [1, None, ["shop.example", "0"]])
 
     def test_the_lock_is_not_the_walks_any_more(self):
-        self.assertEqual(self.drop("now", "another"), [0, "now"])
+        self.assertEqual(self.drop("now", "another"), [0, "now", []])
         self.redis.command("DEL", self.lock)
-        self.assertEqual(self.drop("now"), [0, "now"])
+        self.assertEqual(self.drop("now"), [0, "now", []])
 
 
 def main():

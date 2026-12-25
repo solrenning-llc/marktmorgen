@@ -11,7 +11,11 @@
  *   nl:domain:<name>   the store handle a domain serves (read by proxy.ts);
  *                      "?<handle>" while the creator has not yet proved
  *                      the domain is theirs, which serves nothing and lapses
- *                      after three days (lib/domain-proof.ts)
+ *                      after three days (lib/domain-proof.ts);
+ *                      ".<random>" for the moment a closed store's domain
+ *                      is taken off Vercel (takeLeftDomainsOff), nobody's
+ *   nl:domain:left     the domains closed stores left at Vercel, each with
+ *                      when it was last tried, until it is taken off there
  *
  * The marktmorgen.com address keeps working either way, so a link already
  * printed somewhere never breaks because a domain was added or removed.
@@ -21,7 +25,7 @@ import { DOMAINS_TIMEOUT_MS, timed } from "@/lib/fetch-timeout";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { type Held, RELEASE } from "@/lib/redis-lock";
-import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { canUse } from "@/lib/plan";
 import { SITE_URL } from "@/lib/site-url";
 import type { Store } from "@/lib/store";
@@ -99,6 +103,9 @@ export const UNPROVED_SECONDS = 3 * 24 * 60 * 60;
 /** A claim not proved yet: kept apart from a proved one by its first character. */
 export const UNPROVED = "?";
 
+/** What the domain's key begins with while it is being taken off Vercel (takeLeftDomainsOff): no handle has a point. */
+const LEAVING = ".";
+
 /**
  * The TXT record that proves a domain is this store's: its value is made
  * from the store's own id, so a record one creator adds for their store
@@ -117,7 +124,7 @@ export async function handleForDomain(name: string): Promise<string | null> {
   if (!isRedisConfigured()) return null;
   const [raw] = await redisPipeline([["GET", domainKey(name)]]);
   // A domain nobody has proved is theirs serves nothing.
-  const handle = typeof raw === "string" && raw && !raw.startsWith(UNPROVED) ? raw : null;
+  const handle = typeof raw === "string" && raw && !raw.startsWith(UNPROVED) && !raw.startsWith(LEAVING) ? raw : null;
   cache.set(name, { handle, at: Date.now() });
   if (cache.size > 5_000) cache.clear();
   return handle;
@@ -172,7 +179,7 @@ export async function domainHolder(name: string): Promise<string | null> {
  */
 export async function domainProved(name: string): Promise<boolean> {
   const raw = await domainHolder(name);
-  return typeof raw === "string" && raw !== "" && !raw.startsWith(UNPROVED);
+  return typeof raw === "string" && raw !== "" && !raw.startsWith(UNPROVED) && !raw.startsWith(LEAVING);
 }
 
 /**
@@ -190,23 +197,29 @@ async function letGoOf(name: string, value: string): Promise<boolean> {
 
 /**
  * A closing store's domain let go of (#4109), only while the walk still holds the store's lock and the domain is still
- * under one of its addresses, proved or not: another store may have proved it since. 1 done or not its own, 0 the lock
- * is not the walk's any more and nothing is changed. Billed 1 + 3.
+ * under one of its addresses, proved or not: another store may have proved it since. Its own, or nobody's by now (a claim
+ * that lapsed), is still on the project at Vercel: its name is listed in the same step for the job that takes it off
+ * there (takeLeftDomainsOff, #6059). 1 done or not its own, 0 the lock is not the walk's any more and nothing is
+ * changed. Billed 1 + 4.
  */
-const DROP_DOMAIN_IF_HELD = `-- marktmorgen:closing-domain-drop:v1
+const DROP_DOMAIN_IF_HELD = `-- marktmorgen:closing-domain-drop:v2
 if redis.call("GET", KEYS[1]) ~= ARGV[1] then return 0 end
 local holder = redis.call("GET", KEYS[2])
-for i = 2, #ARGV do
-  if holder == ARGV[i] or holder == "?" .. ARGV[i] then
-    redis.call("DEL", KEYS[2])
-    break
-  end
+local own = not holder
+for i = 3, #ARGV do
+  if holder == ARGV[i] or holder == "?" .. ARGV[i] then own = true end
 end
+if not own then return 1 end
+redis.call("ZADD", KEYS[3], 0, ARGV[2])
+if holder then redis.call("DEL", KEYS[2]) end
 return 1`;
+
+/** The domains closed stores left at Vercel, by when each was last tried (seconds; 0 not yet). */
+const LEFT_KEY = "nl:domain:left";
 
 /** Lets a closing store's domain go: false when the walk's lock ran out first. Throws when the answer is not known. */
 export async function dropClosingDomain(held: Held, name: string, handles: string[]): Promise<boolean> {
-  const reply = repliesFor(await redisPipeline([["EVAL", DROP_DOMAIN_IF_HELD, 2, held.key, domainKey(name), held.token, ...handles]]), 1)?.[0];
+  const reply = repliesFor(await redisPipeline([["EVAL", DROP_DOMAIN_IF_HELD, 3, held.key, domainKey(name), LEFT_KEY, held.token, name, ...handles]]), 1)?.[0];
   if (reply !== 0 && reply !== 1) throw new UnknownReplyError("a closing store's domain let go of");
   cache.delete(name);
   return reply === 1;
@@ -509,4 +522,57 @@ export async function disconnectDomain(name: string, handles: string[]): Promise
   const letGo = raw === null || (await letGoOf(name, raw));
   cache.delete(name);
   return letGo ? "removed" : "unfinished";
+}
+
+/** The most domains one run asks Vercel to take off. */
+export const DOMAINS_LEFT_PER_RUN = 10;
+/** How long after a try that did not finish a domain is tried again. */
+const LEFT_AGAIN_SECONDS = 20 * 60 * 60;
+/** How long the domain's key is held while Vercel is asked: past the longest wait for it (two asks). */
+const LEAVING_SECONDS = 60;
+/** The most Redis commands one try of one domain sends: its key taken (and read back), its place in the list, its key let go (EVAL, GET, DEL). */
+export const DOMAIN_LEFT_TRY_COMMANDS = 2 + 1 + 3;
+
+/**
+ * Takes off Vercel the domains that closed stores left there (dropClosingDomain, #6059), those not tried yet first. Each
+ * leaves the list only once Vercel says it is off, or once a store holds it: it is that store's then. Its key is taken
+ * for the moment Vercel is asked, so a store that connects it just then is told it is taken, never cut off after. One
+ * that fails is tried again a day later and never holds the others. Stops when `until` leaves no time for another.
+ * Throws UnknownReplyError when the list does not read.
+ */
+export async function takeLeftDomainsOff(until: number, now = Date.now()): Promise<{ off: number; failed: number }> {
+  const report = { off: 0, failed: 0 };
+  if (!isRedisConfigured() || !isDomainsConfigured()) return report;
+  const seconds = Math.floor(now / 1000);
+  const names = stringList(repliesFor(await redisPipeline([["ZRANGEBYSCORE", LEFT_KEY, 0, seconds - LEFT_AGAIN_SECONDS, "LIMIT", 0, DOMAINS_LEFT_PER_RUN]]), 1)?.[0]);
+  if (!names) throw new UnknownReplyError("the domains closed stores left");
+  for (const name of names) {
+    if (Date.now() + 2 * DOMAINS_TIMEOUT_MS > until) break;
+    const done = await takeLeftDomainOff(name).catch((error: unknown) => (console.error("taking a closed store's domain off Vercel failed", error), "failed" as const));
+    const command = done === "failed" ? ["ZADD", LEFT_KEY, "XX", seconds, name] : ["ZREM", LEFT_KEY, name];
+    const kept = await redisPipeline([command]).then((replies) => countOf(repliesFor(replies, 1)?.[0]) !== null, () => false);
+    // Not known out of the list, it is only tried again: Vercel then says it is not there, or a store holds it.
+    if (!kept) console.error("a closed store's domain: its place in the list of those left at Vercel was not confirmed");
+    if (done === "off") report.off += 1;
+    else if (done === "failed" || !kept) report.failed += 1;
+  }
+  return report;
+}
+
+/** One domain of takeLeftDomainsOff: "off" at Vercel, "held" by a store by now, or "failed", to be tried again. */
+async function takeLeftDomainOff(name: string): Promise<"off" | "held" | "failed"> {
+  const mark = `${LEAVING}${claimValue()}`;
+  const claimed = await claimMark(domainKey(name), LEAVING_SECONDS, mark);
+  if (claimed === "taken") {
+    const holder = await domainHolder(name);
+    return holder && !holder.startsWith(LEAVING) ? "held" : "failed";
+  }
+  if (claimed !== "ours") return "failed";
+  const { status } = await vercel("DELETE", `/v9/projects/${vercelProject()}/domains/${name}`);
+  // "Not found" is also every answer while the project's own name is wrong (readDomain): off only when the project is there.
+  const off = status === 200 || (status === 404 && (await vercel("GET", `/v9/projects/${vercelProject()}`)).status === 200);
+  // An answer that did not come may still land: the key is then left to lapse, so no store connects the domain before.
+  if (status < 500) await letGoOf(name, mark);
+  if (!off) console.error(`a closed store's domain was not taken off Vercel (${status}); it is tried again in a day`);
+  return off ? "off" : "failed";
 }

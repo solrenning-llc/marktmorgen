@@ -683,6 +683,7 @@ export const FAMILIES: Record<string, Family> = {
   "nl:dc:srv:@lib/discord-store.ts": { what: "The creator's server", parts: [capped(2 * KB, "One a store.")] },
   "nl:dc:state:@lib/discord-store.ts": short("A trip to Discord and back, ten minutes", "integration", 1, 512),
   "nl:domain:@lib/domains.ts": { what: "The store's own domain", parts: [capped(KB, "One a store.")] },
+  "nl:domain:left@lib/domains.ts": company("Domains that closed stores left at Vercel, until the hourly job takes them off", "One member a closed store that had a domain: the domain (253 bytes at the most) and when it was last tried. Out of the list once Vercel says it is off, or once a store holds it; one that keeps failing stays, tried once a day, at most DOMAINS_LEFT_PER_RUN a run."),
   "nl:domain:busy:@lib/domains.ts": short("A store's domain being changed, three minutes at the most", "studio", 1, 128),
   "nl:dun:@lib/dunning-keys.ts": short("A failed renewal's reminder sent, by email", "own", 60, MARK, MAIL("failed payment")),
   "nl:dun:count:@lib/dunning-keys.ts": { what: "Reminders counted a month", parts: [capped(14 * KEY, "One a month.")] },

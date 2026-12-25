@@ -57,9 +57,11 @@ import {
   leaveStockAlert,
   stillWaiting,
   stockAlertAddresses,
+  takeBackStockAlert,
 } from "@/lib/stock-alerts";
 import { type ExactStore, storeForIdExactly } from "@/lib/store-exact";
 import type { Listing, Store } from "@/lib/store";
+import { erasedWithinCommand } from "@/lib/suppression";
 
 /** The most products one run of the email job looks at. */
 export const RESTOCK_RUN_PRODUCTS = 10;
@@ -125,6 +127,21 @@ export function backEmail(store: Store, product: Listing, leave: string) {
   return render(store, w.backSubject(product.title), body, null, door(store, w, SITE_URL, leave, w.backWhy(product.title)));
 }
 
+/** How long a deletion of a person may still be running after its first step, the note of it: longer than any function may run. */
+const DELETION_RUN_SECONDS = 15 * 60;
+
+/**
+ * Whether the address was deleted from the store since `began`, or so shortly before that the deletion may still run.
+ * A deletion notes the address first and takes its places after: asked here once the place is written, either this
+ * finds the note or the deletion finds the place. Judged on Redis's clock. Not read exactly: taken as deleted.
+ */
+async function deletedMeanwhile(store: Store, email: string, began: number): Promise<boolean> {
+  if (!store.listId) return false;
+  const seconds = DELETION_RUN_SECONDS + Math.max(0, Math.ceil((Date.now() - began) / 1000));
+  const replies = await redisPipeline([erasedWithinCommand(store.listId, email, seconds)]).catch(() => null);
+  return repliesFor(replies, 1)?.[0] !== 0;
+}
+
 export type StockAlertAsked = "sent" | "email" | "full" | "closed" | "unsent" | "error";
 
 /**
@@ -135,11 +152,16 @@ export type StockAlertAsked = "sent" | "email" | "full" | "closed" | "unsent" | 
 export async function askBackInStock(input: { store: Store; product: Listing; email: string; left: unknown; origin: string; now?: number }): Promise<StockAlertAsked> {
   const { store, product } = input;
   if (!stockAlertsOpen(store) || product.hidden) return "closed";
+  const began = Date.now();
   const asked = await askStockAlert({ store, productId: product.id, email: input.email, left: input.left, now: input.now }).catch((error) => {
     console.error("keeping a back-in-stock address failed", error);
     return { ok: false as const, reason: "unknown" as const };
   });
   if (!asked.ok) return asked.reason === "unknown" ? "error" : asked.reason;
+  if (await deletedMeanwhile(store, input.email, began)) {
+    await takeBackStockAlert(store, product.id, input.email.trim(), asked).catch((error) => console.error("taking back a deleted person's back-in-stock place failed", error));
+    return "error";
+  }
   const mail = confirmEmail(store, product, asked, input.origin);
   const written = { maybe: false };
   const sent = await sendEmail(

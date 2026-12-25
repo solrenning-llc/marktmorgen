@@ -171,6 +171,16 @@ export async function askStockAlert(input: { store: DataStore; productId: string
 }
 
 /**
+ * Takes back what askStockAlert just wrote for an address: both links, the place, and the place's room. Each by its own
+ * name: a deletion of the person may have taken the place and left the links, or the links and left the place.
+ */
+export async function takeBackStockAlert(store: DataStore, productId: string, email: string, asked: { confirm: string; leave: string }): Promise<void> {
+  const links = repliesFor(await redisPipeline([["DEL", tokenKey(asked.confirm), tokenKey(asked.leave)]]), 1);
+  if (!links || countOf(links[0]) === null) throw new UnknownReplyError("taking back a back-in-stock place's links");
+  await clearStockAlerts(store, productId, [email]);
+}
+
+/**
  * A place written in one step: ARGV[2] empty for a new address, written only while the field is absent and the list
  * holds fewer than ARGV[4]; otherwise only over exactly the entry read. 1 written, 0 changed since read, -1 full.
  */

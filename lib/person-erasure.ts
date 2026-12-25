@@ -46,7 +46,7 @@ import { readKindExact } from "@/lib/catalog";
 import { readCoursesExact } from "@/lib/course";
 import { emailKey, forgetLearnerPerson, learnerProbes, storeKey } from "@/lib/learn";
 import { personKey } from "@/lib/person-key";
-import { ownErasureCommand, suppressCommand, suppressionPrint } from "@/lib/suppression";
+import { owedErasureCommand, owedErasureDoneCommand, ownErasureCommand, suppressCommand, suppressionPrint } from "@/lib/suppression";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { takeAllowance } from "@/lib/store-allowance";
 import { logTeam } from "@/lib/team";
@@ -102,7 +102,6 @@ import { forgetReviewsPerson } from "@/lib/reviews";
 import { dropReviewQuotes, keepStoreQuotes } from "@/lib/store-quotes";
 import { forgetVoicePerson } from "@/lib/customer-voice";
 import { forgetLibraryPerson } from "@/lib/buyer-library";
-import { joinedCommands } from "@/lib/joined-stores";
 import { forgetNoted } from "@/lib/erasure-index";
 import { forgetRequestsPerson } from "@/lib/payment-request-store";
 import { forgetAgreementsPerson } from "@/lib/agreement-store";
@@ -122,17 +121,19 @@ type Eraser = { module: string; only?: ErasureBy; waits?: string[] | "all"; run:
 /** Something the creator should know, said with the result. */
 export type ErasureNote = "discord-roles" | "email-platform";
 
+/** The part an erasure names when the note that it is not finished could not be written, or let go at the end (#4601). */
+const OWED_PART = "lib/suppression.ts#owed";
 /**
- * Every eraser, in the order they run. The last two hold what a person's next
+ * Every eraser, in the order they run. The last two are what a person's
  * deletion link is sent by, their row on the store's list and the store in
  * their library (`knows` and storesKnownFor, lib/erasure-request.ts), and go
- * once the files are done too, so a deletion that stopped part way leaves the
- * person able to ask again (#4601). The store in the library, a one-way hash
- * of the address that nothing writes to them by, waits for everything else.
- * The row does not: it would go on being written to, exported and advertised
- * to. When something is left, the note that keeps the person found goes in
- * its place, in the same request (`owed`). It waits only for the module that
- * finds the key of their links by it.
+ * once the files are done too. The store in the library, a one-way hash of
+ * the address that nothing writes to them by, waits for everything else, so
+ * one asking for every store is sent a link again. The row does not: it would
+ * go on being written to, exported and advertised to. It waits only for the
+ * module that finds the key of their links by it, and for the note that the
+ * deletion is not finished (lib/suppression.ts owedErasureCommand), which a
+ * new link from the store is sent by once the row is gone (#4601).
  */
 export const ERASERS: Eraser[] = [
   { module: "lib/order-confirmation-outbox.ts", run: (s) => forgetOrderConfirmationMail(s.statsId, s.email) },
@@ -245,8 +246,8 @@ export const ERASERS: Eraser[] = [
   { module: "lib/erasure-index.ts", run: (s) => forgetNoted(s.statsId, s.email) },
   {
     module: "lib/contacts.ts",
-    waits: ["lib/mail-clicks.ts"],
-    run: (s) => forgetContactPerson(s.listId, s.email, s.store, s.owed ? joinedCommands(s.sid, s.email) : []),
+    waits: [OWED_PART, "lib/mail-clicks.ts"],
+    run: (s) => forgetContactPerson(s.listId, s.email, s.store),
   },
   { module: "lib/buyer-library.ts", waits: "all", run: (s) => forgetLibraryPerson(s.sid, s.email) },
 ];
@@ -400,7 +401,10 @@ export async function erasePerson(
 
   scope.checkoutAsks = size.checkoutAsks;
   // First, and on its own: whatever happens next, they are never written to again. Its second is Redis's (ERASED_PRINT).
-  await redisPipeline([suppressCommand(scope.listId as string, email)]);
+  // With it, the note that this deletion is not finished (#4601): whatever stops it, the store still knows whom it owes
+  // one. Its reply read exactly: not confirmed, the row that a new link is sent by stays, and the answer is "incomplete".
+  const begun = repliesFor(await redisPipeline([suppressCommand(scope.listId as string, email), owedErasureCommand(scope.listId as string, email)]), 2);
+  const owedNoted = begun?.[1] === 0 || begun?.[1] === 1;
   // A person's own deletion is noted as theirs too, before anything is deleted (lib/suppression.ts ownErasureCommand):
   // it takes their purchases and a team's does not, so a PayPal order still owed to them is then not handed over
   // (lib/paypal-delivery.ts). Its reply read exactly (CX-123 rule 24): not confirmed, the deletion still runs and
@@ -412,7 +416,7 @@ export async function erasePerson(
   }
 
   const parts: ErasedPart[] = [];
-  const failed: string[] = ownNoted ? [] : ["lib/suppression.ts"];
+  const failed: string[] = [...(ownNoted ? [] : ["lib/suppression.ts"]), ...(owedNoted ? [] : [OWED_PART])];
   const waiting: string[] = [];
   const files: string[] = [];
   const notes = new Set<ErasureNote>();
@@ -466,8 +470,13 @@ export async function erasePerson(
       if ((count === null || count > unique.length) && !failed.includes(FILES_PART)) failed.push(FILES_PART);
     }
   }
-  scope.owed = failed.length > 0;
   for (const eraser of ERASERS) if (eraser.waits) await erase(eraser);
+  // All of it done: the note that it is not goes last, its reply read exactly. Not confirmed, the deletion is said not
+  // finished and pressed again, which finds nothing but the note. Two at once: the one that finished lets it go for both.
+  if (!failed.length) {
+    const settled = await redisPipeline([owedErasureDoneCommand(scope.listId as string, email)]).then((replies) => repliesFor(replies, 1), () => null);
+    if (settled?.[0] !== 0 && settled?.[0] !== 1) failed.push(OWED_PART);
+  }
   const records = parts.reduce((sum, p) => sum + p.records, 0);
   // The team's own deletions go in its activity log; a person's own is told to the owner by email (lib/erasure-request.ts).
   // What really happened, never more (#4333): a deletion with a part that could not finish says it is not complete, how

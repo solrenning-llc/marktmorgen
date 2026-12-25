@@ -48,8 +48,6 @@ export type ErasureScope = {
   communityId: string | null;
   /** The checkout-ask count paid for before the erasers run. */
   checkoutAsks?: number;
-  /** Something of the person could not be deleted yet, so the note they are found by when they ask again is still needed (#4601). */
-  owed?: boolean;
 };
 
 /** Who asked: the store's team in the studio, or the person, by their emailed link. */
@@ -126,7 +124,9 @@ export const ERASE_SUBMISSIONS: readonly [number, number] = [301, 140_000];
  * And (since #4808, 15 November 2026) the paths of the person's files kept for a repeat: one SMEMBERS, an SADD and an
  * EXPIRE, and an SREM, four more: 563; and (3rjdf's review) their review photos' paths kept before the reviews go (an
  * SADD and an EXPIRE) and the kept paths' time renewed on a repeat and when one is lost (two EXPIREs), four more: 567.
- * Since Codex L on #4871 the kept paths have no expiry, so their four EXPIREs are no longer sent; 567 stays the bound.
+ * Since Codex L on #4871 the kept paths have no expiry, so their four EXPIREs are no longer sent; 567 stays the bound,
+ * and two of the four are since #4601 the note that the deletion is not finished (lib/suppression.ts), an HSET as it
+ * begins and an HDEL once all is done.
  * And (#4462, 16 November 2026) the count and the read of the store's waitlist marks (lib/waitlist.ts waitlistMarks: two
  * SCARD, two SMEMBERS), whose members are then counted with the rest (ERASE_PER.waitlists), four more: 571.
  * And (review of #3929) the read of the note of the carts the person was reminded of (lib/checkout-recovery.ts,

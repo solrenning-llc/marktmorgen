@@ -5,7 +5,8 @@
  * no import, API call or list from another platform puts them back.
  *
  *   nl:erased:<listId>   hash  fingerprint -> when they were deleted (seconds), and, when the person asked for it
- *                              themselves, "own:" + fingerprint -> when (seconds; ownErasureCommand)
+ *                              themselves, "own:" + fingerprint -> when (seconds; ownErasureCommand); while a
+ *                              deletion has something left to finish, "owed:" + fingerprint -> when (owedErasureCommand)
  *
  * Kept under the store's list id (lib/contacts.ts), which every path that
  * emails a store's people already reads; deleting somebody gives a store
@@ -96,6 +97,29 @@ export function ownErasureField(listId: string, email: string): string {
  */
 export function ownErasureCommand(listId: string, email: string, nowSeconds = Math.floor(Date.now() / 1000)): Command {
   return ["HSET", suppressedKey(listId), ownErasureField(listId, email), nowSeconds];
+}
+
+/** The field beside a deleted person's fingerprint that says that their deletion is not finished. */
+const owedErasureField = (listId: string, email: string) => `owed:${suppressionPrint(listId, email)}`;
+
+/**
+ * Notes that this address's deletion from this store is not finished (#4601), before anything is deleted: what a new
+ * deletion link is sent by (lib/erasure-request.ts) once the row on the list and the store in the library are gone. No
+ * expiry, as what is left has none; let go only by the deletion that finished (owedErasureDoneCommand), and not by the
+ * person's own yes, given again meanwhile. HSET: answers 1, or 0 for one noted before.
+ */
+export function owedErasureCommand(listId: string, email: string, nowSeconds = Math.floor(Date.now() / 1000)): Command {
+  return ["HSET", suppressedKey(listId), owedErasureField(listId, email), nowSeconds];
+}
+
+/** Lets that note go, once everything else is deleted. HDEL: answers 1, or 0 when another deletion finished first. */
+export function owedErasureDoneCommand(listId: string, email: string): Command {
+  return ["HDEL", suppressedKey(listId), owedErasureField(listId, email)];
+}
+
+/** A command that answers 1 while this address's deletion from this store is not finished. */
+export function owedErasureHeldCommand(listId: string, email: string): Command {
+  return ["HEXISTS", suppressedKey(listId), owedErasureField(listId, email)];
 }
 
 /** Lifts it, and the note that it was their own: the person's own yes, given again. */

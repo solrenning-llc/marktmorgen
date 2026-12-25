@@ -4,19 +4,20 @@
  * A deletion link is emailed only for a store that knows the address: its row on the store's list, or the store in the
  * person's library. Both were deleted even when another part could not finish. Once the link's hour ran out the person
  * asked again, no link came, and what was left stayed for good. The library now waits for all the rest. The row still
- * goes, so nothing writes to them, exports them or advertises to them by it, and in its place, in the same request, goes
- * the note that a store is found by for everybody who joined it, a one-way hash of the address.
+ * goes, so nothing writes to them, exports them or advertises to them by it, and the store keeps, from before anything is
+ * deleted until all of it is, the note that it owes the person a deletion, beside their fingerprint (lib/suppression.ts).
  *
  * On the in-memory Redis, with the real form, link and deletion; one Redis request of the deletion fails.
  */
 import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, setJoin, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { askToJoin, confirmJoin } from "@/lib/store-join";
-import { rememberBuyers, storesKnownFor } from "@/lib/buyer-library";
+import { MAX_LIBRARY_STORES, rememberBuyers, storesKnownFor } from "@/lib/buyer-library";
 import { importContacts, leadsKey, tokensFor } from "@/lib/contacts";
 import { listAsCsv } from "@/lib/free";
 import { fileContact } from "@/lib/inbox";
 import { confirmErasure, requestErasureLink } from "@/lib/erasure-request";
-import { erasePerson } from "@/lib/person-erasure";
+import { erasePerson, filesKeyOf } from "@/lib/person-erasure";
+import { liftCommand, owedErasureHeldCommand } from "@/lib/suppression";
 import { paidPeriod } from "./billing-period-fixture";
 import { afterEnded } from "./erasure-timing-after-world";
 import { advance, store as redis } from "./redis-stub";
@@ -82,6 +83,7 @@ async function inbox(email: string): Promise<number> {
   let naming = 0;
   for (const key of redis.keys().filter((k) => k.startsWith("nl:inbox:"))) {
     const [type] = await answer([["TYPE", key]]);
+    if (type === "none") continue;   // ended
     const [value] = await answer([reads[String(type)](key)]);
     if (JSON.stringify(value).includes(email)) naming += 1;
   }
@@ -104,7 +106,9 @@ async function main(): Promise<void> {
   const store = (await storeForEmail(owner))!;
   const inboxDelete = (command: (string | number)[]) => (command[0] === "DEL" || command[0] === "EVAL") && command.slice(1).some((word) => String(word).startsWith("nl:inbox:"));
 
-  const isNote: Which = (command) => command[0] === "SADD" && command[2] === store.sid;
+  const note = async (email: string) => (await answer([owedErasureHeldCommand(store.listId as string, email)]))[0];
+  const isNote: Which = (command) => command[0] === "HSET" && String(command[2]).startsWith("owed:");
+  const isNoteGone: Which = (command) => command[0] === "HDEL" && String(command[2]).startsWith("owed:");
 
   part("On the list, and the inbox could not be deleted");
   const dana = "dana@example.com";
@@ -143,18 +147,95 @@ async function main(): Promise<void> {
   const theirs = await ask(eve, HANDLE);
   fails = inboxDelete;
   is("the deletion is not finished", [Boolean(theirs), (await confirmErasure(theirs)).state], [true, "more"]);
-  is("eve is off the list, and the store is noted instead", [await onList(store, eve), await inLibrary(store, eve)], [false, true]);
-  is("pressed again, it is noted still", [(await confirmErasure(theirs)).state, await inLibrary(store, eve)], ["more", true]);
+  is("eve is off the list, in no library, and the store has noted that it owes her a deletion", [await onList(store, eve), await inLibrary(store, eve), await note(eve)], [false, false, 1]);
+  is("pressed again, it is noted still", [(await confirmErasure(theirs)).state, await note(eve)], ["more", 1]);
+  fails = null;
+  // After the second it was deleted in, and by one clock: this one of Redis's has been moved on, the app's has not.
+  advance(2_000);
+  const Real = Date;
+  globalThis.Date = class extends Real {
+    constructor(at?: number | string | Date) {
+      super(at ?? redis.now());
+    }
+    static override now() {
+      return redis.now();
+    }
+  } as DateConstructor;
+  await joinList(store, eve);
+  globalThis.Date = Real;
+  is("her own yes, given again meanwhile, does not say that the deletion is finished", [await onList(store, eve), await note(eve)], [true, 1]);
+  is("nor does the one given with an order", liftCommand(store.listId as string, eve).filter((part) => String(part).startsWith("owed:")), []);
   fails = null;
   advance(3_601_000);
   const anew = await ask(eve, HANDLE);
-  is("asked again, a new link finishes it, and the note goes too", [Boolean(anew), (await confirmErasure(anew)).state, await inbox(eve), await inLibrary(store, eve)], [true, "done", 0, false]);
+  is("asked again, a new link finishes it, and the note goes too", [Boolean(anew), (await confirmErasure(anew)).state, await inbox(eve), await note(eve)], [true, "done", 0, 0]);
+  is("after which no link is emailed", await ask(eve, HANDLE), "");
+
+  part("Known by more stores than a library lists");
+  const ivy = "ivy@example.com";
+  await importContacts(store.listId as string, [ivy], store);
+  // As many others as one library lists: this store is not among them, as she never joined it herself.
+  for (let n = 0; n < MAX_LIBRARY_STORES; n += 1) await rememberBuyers(n.toString(16).padStart(32, "0"), [ivy]);
+  await fileContact({ store, email: ivy, name: "Ivy", text: "Hello" });
+  is("control: her library is full without this store, and she is on its list", [(await storesKnownFor(ivy)).length, await inLibrary(store, ivy), await onList(store, ivy)], [MAX_LIBRARY_STORES, false, true]);
+  const many = await ask(ivy, HANDLE);
+  fails = inboxDelete;
+  is("the deletion is not finished", [Boolean(many), (await confirmErasure(many)).state], [true, "more"]);
+  fails = null;
+  advance(3_601_000);
+  const later = await ask(ivy, HANDLE);
+  is("Was RED (GPT-6.1 Terra on #6011): asked again from the store, a new link finishes it", [await onList(store, ivy), Boolean(later), (await confirmErasure(later)).state, await inbox(ivy)], [false, true, "done", 0]);
+
+  part("Two deletions of the same person at once");
+  const kit = "kit@example.com";
+  await importContacts(store.listId as string, [kit], store);
+  await fileContact({ store, email: kit, name: "Kit", text: "Hello" });
+  let other = "";
+  fails = (command) => {
+    if (!inboxDelete(command) || other) return false;
+    other = "started";
+    return true;
+  };
+  const sending = redis.pipeline;
+  redis.pipeline = async (commands: (string | number)[][]) => {
+    // The first one reads the row to delete it: the other runs whole before it goes on.
+    if (other === "started" && commands.some((c) => c[0] === "HGET" && c[1] === leadsKey(store.listId as string) && c[2] === kit)) {
+      other = "running";
+      const read = await sending(commands);
+      other = String((await erasePerson(store, kit, { kind: "team", who: owner, role: "owner" })).ok);
+      return read;
+    }
+    return sending(commands);
+  };
+  const slow = await erasePerson(store, kit, { kind: "person" });
+  redis.pipeline = sending;
+  fails = null;
+  is("Was RED (Gemini 4 Neon on #6011): the one that finished leaves nothing, and the other writes nothing back", [other, slow.ok, await onList(store, kit), await inLibrary(store, kit), await note(kit), await inbox(kit)], ["true", false, false, false, 0, 0]);
 
   part("Nothing left");
   const gil = "gil@example.com";
   await joinList(store, gil);
   told.length = 0;
-  is("the deletion is done, with no note written", [(await erasePerson(store, gil, { kind: "person" })).ok, told.some(isNote)], [true, false]);
+  is("the deletion is done, and its note let go", [(await erasePerson(store, gil, { kind: "person" })).ok, told.filter(isNote).length, told.filter(isNoteGone).length, await note(gil)], [true, 1, 1, 0]);
+  const before = told.findIndex(isNote);
+  is("noted before anything of the person's is deleted", told.slice(0, before).filter(([name]) => ["DEL", "HDEL", "SREM", "ZREM"].includes(String(name))), []);
+
+  part("The note");
+  for (const [which, one] of [["written", isNote], ["let go", isNoteGone]] as [string, Which][]) {
+    const lea = `lea-${which.replace(" ", "-")}@example.com`;
+    await joinList(store, lea);
+    bends = one;
+    const bent = await erasePerson(store, lea, { kind: "team", who: owner, role: "owner" });
+    bends = null;
+    is(`its being ${which} not confirmed: not said finished`, !bent.ok && bent.reason === "incomplete" && [bent.failed, bent.waiting, await onList(store, lea)], which === "written" ? [["lib/suppression.ts#owed"], ["lib/contacts.ts", "lib/buyer-library.ts"], true] : [["lib/suppression.ts#owed"], [], false]);
+    is("tried again, all of theirs goes", [(await erasePerson(store, lea, { kind: "team", who: owner, role: "owner" })).ok, await onList(store, lea), await inLibrary(store, lea), await note(lea)], [true, false, false, 0]);
+  }
+  const mia = "mia@example.com";
+  await importContacts(store.listId as string, [mia], store);
+  bends = (command) => command[0] === "HEXISTS" && String(command[2]).startsWith("owed:");
+  is("whether the store owes one does not read: no link, never taken for no", await ask(mia, HANDLE), "");
+  bends = null;
+  is("read, the link comes", Boolean(await ask(mia, HANDLE)), true);
 
   part("The answer about the token of their links does not read");
   const hal = "hal@example.com";
@@ -183,12 +264,6 @@ async function main(): Promise<void> {
   is("the row not deleted: it stays, and they are found by it", [!row.ok && row.reason === "incomplete" && [row.failed, row.waiting], await onList(store, flo)], [[["lib/contacts.ts"], ["lib/buyer-library.ts"]], true]);
   fails = null;
   await fileContact({ store, email: flo, name: "Flo", text: "Hi" });
-  fails = inboxDelete;
-  bends = isNote;
-  const bent = await erasePerson(store, flo, { kind: "person" });
-  is("the note's answer does not read: the row is not said deleted", !bent.ok && bent.reason === "incomplete" && bent.failed, ["lib/inbox.ts", "lib/contacts.ts"]);
-  bends = null;
-  fails = null;
   is("tried again, all of theirs goes", [(await erasePerson(store, flo, { kind: "person" })).ok, await inbox(flo), await inLibrary(store, flo)], [true, 0, false]);
   fails = (command) => command[0] === "SREM" && command[2] === store.sid;
   const library = await erasePerson(store, cy, { kind: "team", who: owner, role: "owner" });
@@ -196,6 +271,22 @@ async function main(): Promise<void> {
   fails = null;
   const all3 = await erasePerson(store, cy, { kind: "team", who: owner, role: "owner" });
   is("tried again, all of it goes", [all3.ok, await onList(store, cy), await inLibrary(store, cy)], [true, false, false]);
+
+  // Last: the library's keys end by this clock, thirteen quarters on.
+  part("Four years later");
+  const noa = "noa@example.com";
+  await importContacts(store.listId as string, [noa], store);
+  // A file of theirs that no record leads to any more: only the list of what is still to delete names it, with no end.
+  const pending = filesKeyOf(store.listId as string, noa);
+  await answer([["SADD", pending, "store/asks-again/left.jpg"]]);
+  const files4 = async () => (await answer([["SCARD", pending]]))[0];
+  fails = (command) => command[0] === "SMEMBERS" && command[1] === pending;
+  is("the deletion is not finished", (await erasePerson(store, noa, { kind: "person" })).ok, false);
+  fails = null;
+  advance(4 * 366 * 86_400_000);
+  is("the file is there still, and so is the note", [await files4(), await onList(store, noa), await inLibrary(store, noa), await note(noa)], [1, false, false, 1]);
+  const years = await ask(noa, HANDLE);
+  is("Was RED (GPT-6.1 Terra on #6011): asked again, a new link finishes it", [Boolean(years), (await confirmErasure(years)).state, await files4(), await note(noa)], [true, "done", 0, 0]);
 
   console.error = quiet;
   done();

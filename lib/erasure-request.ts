@@ -38,6 +38,8 @@ import { type Store, storeForHandleExact, storeForId } from "@/lib/store";
 import { storeForIdExactly } from "@/lib/store-exact";
 import { leadsKey } from "@/lib/contacts";
 import { storesKnownFor } from "@/lib/buyer-library";
+import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
+import { owedErasureHeldCommand } from "@/lib/suppression";
 import { erasePerson } from "@/lib/person-erasure";
 import { allowanceWindow } from "@/lib/allowance-window";
 import { allowancesUsedStrict } from "@/lib/store-allowance";
@@ -89,12 +91,17 @@ export const nextWholeDay = (ms: number) => Math.ceil(ms / DAY_MS) * DAY_MS;
 
 const sooner = (a: number, b: number) => (a && b ? Math.min(a, b) : a || b);
 
-/** Whether this store holds the address: on its list, or as a buyer or a joiner it noted. */
+/**
+ * Whether this store holds the address: on its list, as a buyer or a joiner it noted, or with a deletion of it that is
+ * not finished (#4601), whatever is left of the other two. Asked of the store itself, so a person known by more stores
+ * than a library lists is still found. A reply in any other shape throws, never "not known" (rule 24).
+ */
 async function knows(store: Store, email: string, known: Set<string>): Promise<boolean> {
   if (store.sid && known.has(store.sid)) return true;
   if (!store.listId) return false;
-  const [held] = await redisPipeline([["HEXISTS", leadsKey(store.listId), email]]);
-  return Number(held) === 1;
+  const held = repliesFor(await redisPipeline([["HEXISTS", leadsKey(store.listId), email], owedErasureHeldCommand(store.listId, email)]), 2);
+  if (!held?.every((there) => there === 0 || there === 1)) throw new UnknownReplyError("whether a store knows an address");
+  return held.includes(1);
 }
 
 /** The same, as the status alone. */

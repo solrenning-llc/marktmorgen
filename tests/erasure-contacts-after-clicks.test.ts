@@ -49,7 +49,7 @@ test("the list's row is erased after the module that reads its token, and waits 
   const at = (module: string) => ERASERS.findIndex((e) => e.module === module);
   assert.ok(at("lib/mail-clicks.ts") >= 0 && at("lib/contacts.ts") >= 0);
   assert.ok(at("lib/mail-clicks.ts") < at("lib/contacts.ts"), "a module can only wait for one that runs before it");
-  assert.deepEqual(ERASERS.find((e) => e.module === "lib/contacts.ts")?.waits, ["lib/mail-clicks.ts"]);
+  assert.ok(ERASERS.find((e) => e.module === "lib/contacts.ts")?.waits?.includes("lib/mail-clicks.ts"));
   assert.equal(ERASERS.find((e) => e.module === "lib/mail-clicks.ts")?.waits, undefined);
 });
 

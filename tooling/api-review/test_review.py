@@ -11956,38 +11956,48 @@ check("when a group or a limit cannot be made, no test runs, and every group alr
        half_made("mkdir", "half3", MemoryError(), 2), half_made("write", "half4", MemoryError(), 1),
        half_made("mkdir", "half5", KeyboardInterrupt(), 2, done=True)],
       [(NOT_SET, 2, []), (NOT_SET, 3, []), ("MemoryError", 2, []), ("MemoryError", 1, []), ("KeyboardInterrupt", 2, [])])
-def taken():
-    """RunGroup whose second group's name another program has already: how it ends, and what is left under its root."""
-    root, real, made = cg_root("taken", "v1"), os.urandom, []
-    os.mkdir(os.path.join(root, "pids/api-review-run-" + "00" * 8))
-    os.urandom = lambda n: b"\0" * n
+def taken(stop=None):
+    """RunGroup whose second group's name another program has already, and whose os.mkdir of it, if called, raises stop, if
+    given, with nothing made: how it ends, and what is left under its root."""
+    root, real, real_mkdir = os.path.join(TMP, "cg-taken") if stop else cg_root("taken", "v1"), os.urandom, os.mkdir
+    os.makedirs(os.path.join(root, "pids/api-review-run-" + "00" * 8), exist_ok=True)
+    def stopped(path, *a):
+        if stop and "/pids/" in path: raise stop
+        real_mkdir(path, *a)
+    os.urandom, os.mkdir = lambda n: b"\0" * n, stopped
     try: said = removing(lambda: stopped_text(lambda: review.RunGroup(root)))
-    finally: os.urandom = real
+    finally: os.urandom, os.mkdir = real, real_mkdir
     return said, [os.listdir(os.path.join(root, "memory")), os.listdir(os.path.join(root, "pids"))]
-check("a group whose name is taken is another program's: no test runs, and only the group made here is removed", taken(),
-      ("no test runs: the run's limits could not be set (FileExistsError: [Errno 17] File exists: '"
+check("a group whose name is taken is another program's: no test runs, and only the group made here is removed, whatever"
+      " error making it would raise", [taken(), taken(MemoryError())],
+      [("no test runs: the run's limits could not be set (FileExistsError: [Errno 17] File exists: '"
        + os.path.join(TMP, "cg-taken/pids/api-review-run-" + "00" * 8) + "')",
-       [["memory.memsw.limit_in_bytes"], ["api-review-run-" + "00" * 8]]))
+       [["memory.memsw.limit_in_bytes"], ["api-review-run-" + "00" * 8]])] * 2)
 def few_rounds(call):
     """call, with two short rounds for what cannot be removed."""
     saved = (review.END_ROUNDS, review.END_PAUSE); review.END_ROUNDS, review.END_PAUSE = 2, 0.01
     try: return call()
     finally: review.END_ROUNDS, review.END_PAUSE = saved
 def half_left(name, kind, stop):
-    """RunGroup whose limits' writing raises stop once one is written, and whose groups cannot be removed: what it says."""
+    """RunGroup whose limits' writing raises stop once one is written, and whose groups cannot be removed: what it says, or
+    what it raises, whether that is stop itself, and what its cause says."""
     root, real = cg_root(name, kind), review.RunGroup.write
     def fails(group, *a):
         for g in {group, group.replace("/memory/", "/pids/")}: real(g, *a)   # a file in each group keeps it there
         raise stop
     review.RunGroup.write = staticmethod(fails)
-    try: return re.sub(r"run-[0-9a-f]{16}", "run-ID", few_rounds(lambda: stopped_text(lambda: review.RunGroup(root)))).replace(root, "ROOT")
+    def named(text): return re.sub(r"run-[0-9a-f]{16}", "run-ID", str(text)).replace(root, "ROOT")
+    try: return few_rounds(lambda: review.RunGroup(root))
+    except SystemExit as e: return named(e)
+    except BaseException as e: return e is stop, named(e.__cause__)
     finally: review.RunGroup.write = staticmethod(real)
 LEFT = "a test run's control group could not be removed: "
-check("groups left by limits that could not be set are all named, with why the limits could not be",
+check("groups left by limits that could not be set are all named, with why the limits could not be; an error that is not the"
+      " system's, as an interruption, is raised as itself, from what names them",
       [half_left("left1", "v2", PermissionError(13, "Permission denied")),
-       half_left("left2", "v1", PermissionError(13, "Permission denied")), half_left("left3", "v2", MemoryError("full"))],
+       half_left("left2", "v1", PermissionError(13, "Permission denied")), half_left("left3", "v2", MemoryError("full")), half_left("left4", "v1", KeyboardInterrupt())],
       [f"{NOT_SET}; {LEFT}ROOT/api-review-run-ID", f"{NOT_SET}; {LEFT}ROOT/memory/api-review-run-ID, ROOT/pids/api-review-run-ID",
-       f"MemoryError: full; {LEFT}ROOT/api-review-run-ID"])
+       (True, f"{LEFT}ROOT/api-review-run-ID"), (True, f"{LEFT}ROOT/memory/api-review-run-ID, ROOT/pids/api-review-run-ID")])
 def read_only():
     """remove() of groups already gone, on a system that only reads: what it says, and how many times it waited."""
     group, real, waits = review.RunGroup(cg_root("readonly", "v1")), (os.rmdir, time.sleep), []
@@ -12459,12 +12469,12 @@ def told_late():
     group.end_processes, review.folder_bytes, review.TEST_DISK_BYTES = end, count, 1 << 20
     try: return review.run_limited(["sh", "-c", f"head -c 3000000 /dev/zero > {folder}/big"], folder, folder, None, None, poll=30, groups=lambda: group), noted
     finally: review.TEST_DISK_BYTES, review.folder_bytes = saved; signal.signal(ONE, before)
-def held_up(command, seconds=30, slow=0, block=0, at=1, interrupt=0, rounds=100, last=600, refuse=None):
+def held_up(command, seconds=30, slow=0, block=0, at=1, interrupt=0, rounds=100, last=600, refuse=None, oom=False):
     """run_limited of command where the group takes slow seconds to be joined, which ends in the error refuse, and the count number at is held up by the
     disk for block seconds, with a Ctrl+C after interrupt seconds, where given: how it ends, the seconds it took (whole,
     and tenths below 1), what was asked of the group, how many counts were made, and the files left open once the disk
     has answered."""
-    folder, group, calls, before = tempfile.mkdtemp(dir=TMP), SessionGroup(slow=slow, refuse=refuse), [], open_files()
+    folder, group, calls, before = tempfile.mkdtemp(dir=TMP), SessionGroup(oom, slow, refuse), [], open_files()
     names = ("folder_bytes", "END_ROUNDS", "TEST_SECONDS"); saved, real_popen, got = [getattr(review, n) for n in names], subprocess.Popen, []
     def popen(*a, **k): p = real_popen(*a, **k); group.pgid = p.pid; return p
     def count(path, most, stop, within=None):
@@ -12492,8 +12502,10 @@ check("what comes of putting a run into its groups once it is over is no error o
 check("a Ctrl+C while a count the disk holds up is waited for, during the run or after it, is raised then, and a count that"
       " does not end is left behind, closing its own files when it does: an error, unless the run had passed a limit",
       [held_up("sleep 30", block=3, interrupt=0.5), held_up("sleep 0.3", block=3, interrupt=0.6), held_up("exit 3", block=3, interrupt=0.6),
-       held_up("sleep 0.3", block=3, rounds=4), held_up("exit 3", block=3, last=0.3), held_up("sleep 30", seconds=0.3, block=3, rounds=4)],
-      [("KeyboardInterrupt", True, ENDED, 1, 0)] * 3 + [(NOT_ANSWERED, True, ENDED, 1, 0)] * 2 + [((-9, "time"), True, ENDED, 1, 0)])
+       held_up("sleep 0.3", block=3, rounds=4), held_up("exit 3", block=3, last=0.3), held_up("sleep 30", seconds=0.3, block=3, rounds=4),
+       held_up("sleep 0.3; kill -9 $$", block=3, rounds=4, oom=True)],
+      [("KeyboardInterrupt", True, ENDED, 1, 0)] * 3 + [(NOT_ANSWERED, True, ENDED, 1, 0)] * 2
+      + [((-9, "time"), True, ENDED, 1, 0), ((-9, "memory"), True, ENDED, 1, 0)])
 def counts_of(command, **k):
     """The counts of a run whose counts during it all come at one look apart, 30 s: only one made after it is seen."""
     calls = []
@@ -12503,7 +12515,31 @@ def past_at_once():
     calls = []
     return limited_run("sleep 30", count=lambda *a: calls.append(1) or 1 << 40)[0], len(calls)
 check("a run that passed no limit is counted once more after it, and one that passed a limit is not",
-      [counts_of("exit 3"), counts_of("sleep 30", seconds=0.3), past_at_once()], [((3, None), 1), ((-9, "time"), 0), ((-9, "disk"), 1)])
+      [counts_of("exit 3"), counts_of("sleep 30", seconds=0.3), past_at_once(), counts_of("kill -9 $$", oom=True)],
+      [((3, None), 1), ((-9, "time"), 0), ((-9, "disk"), 1), ((-9, "memory"), 0)])
+def late_look(join, count=None, seconds=30, late=0.5, **k):
+    """run_limited of a command that would last, in a SessionGroup whose join is join(pid) and where the run is looked at
+    only late seconds after anything ends it: how it ends, and what was asked of the group, "joined" among it once join is over."""
+    group, real, real_poll = SessionGroup(**k), review.folder_bytes, review.select.poll
+    def joins(pid):
+        try: join(pid)
+        finally: group.calls.append("joined")
+    def poll():
+        one = real_poll()
+        return types.SimpleNamespace(register=one.register, poll=lambda ms: (time.sleep(late), one.poll(ms))[1])
+    group.join, review.select.poll, got = joins, poll, []
+    if count: review.folder_bytes = count
+    try: said = stopped_text(lambda: got.append(review.run_limited(["sleep", "30"], TMP, TMP, None, None, seconds, 0.05, lambda: group)))
+    finally: review.select.poll, review.folder_bytes = real_poll, real
+    return got[0] if got else said, group.calls
+def refuses(pid): time.sleep(0.2); raise MemoryError("full")
+check("an error of the thread that puts a run into its groups is raised, also when a count had found its folder past its limit",
+      late_look(refuses, count=lambda *a: 1 << 40), ("MemoryError", ["joined"] + ENDED))
+def kills(pid): os.kill(pid, signal.SIGKILL); time.sleep(0.2)
+check("a run that the system ends as it is put into its groups is answered for as any other, not as an error of what tells it to go on",
+      late_look(kills, oom=True), ((-9, "memory"), ["joined"] + ENDED))
+check("a run is put into its groups, if it still is, before they are removed, its time over",
+      late_look(lambda pid: time.sleep(0.4), seconds=0.1, late=0), ((-9, "time"), ["joined"] + ENDED))
 check("a signal whose handler raises nothing does not cut short the count made after a run", told_late(), ((0, "disk"), [1, 1]))
 def gated(told):
     """A command started as a run is (GATE) and told that: whether it ended well, what it read, and whether it ran."""
@@ -12521,9 +12557,61 @@ def held_open(where, name, error):
     try: review.run_limited(["sleep", "30"], TMP, TMP, subprocess.DEVNULL, subprocess.DEVNULL, groups=lambda: group)
     except (OSError, RuntimeError) as e: return type(e).__name__, group.calls, open_files() - before
     finally: setattr(where, name, real)
-check("a run whose process cannot be waited for, or whose first thread cannot be started, leaves nothing open",
-      [held_open(os, "pidfd_open", OSError(24, "too many")), held_open(threading.Thread, "start", RuntimeError("no thread"))],
-      [("OSError", ENDED, 0), ("RuntimeError", ENDED, 0)])
+def second_thread():
+    """held_open of a run whose second thread, the one that counts, cannot be started."""
+    real, calls = threading.Thread.start, []
+    def start(thread):
+        calls.append(1)
+        if len(calls) == 2: raise RuntimeError("no thread")
+        real(thread)
+    group, before, threading.Thread.start = SessionGroup(slow=0.2), open_files(), start
+    try: review.run_limited(["sleep", "30"], TMP, TMP, subprocess.DEVNULL, subprocess.DEVNULL, groups=lambda: group)
+    except RuntimeError as e: return type(e).__name__, group.calls, open_files() - before
+    finally: threading.Thread.start = real
+check("a run whose process cannot be waited for, or one of whose threads cannot be started, leaves nothing open",
+      [held_open(os, "pidfd_open", OSError(24, "too many")), held_open(threading.Thread, "start", RuntimeError("no thread")), second_thread()],
+      [("OSError", ENDED, 0), ("RuntimeError", ENDED, 0), ("RuntimeError", ENDED, 0)])
+def started_from():
+    """run_limited of commands named by a path, or looked for in PATH, from a folder that is not this process's: what each
+    ends as, and whether that error is said about the name it was given."""
+    there, here, kept, path = tempfile.mkdtemp(dir=TMP), tempfile.mkdtemp(dir=TMP), os.getcwd(), os.environ["PATH"]
+    for at, name, mode in ((there, "mine", 0o755), (there, "text", 0o644), (here, "other", 0o755)):
+        with open(os.path.join(at, name), "w") as f: f.write("#!/bin/sh\nexit 7\n")
+        os.chmod(os.path.join(at, name), mode)
+    def run(name):
+        try: return review.run_limited([name], there, there, None, None, groups=SessionGroup)
+        except OSError as e: return type(e).__name__, e.filename == name
+    try:
+        os.chdir(here); beside = run("./mine"); os.environ["PATH"] = f".:{path}"
+        return [beside] + [run(name) for name in ("./mine", "mine", os.path.join(there, "mine"), "true", "./text", "text", there, "./other", "other", "")]
+    finally: os.chdir(kept); os.environ["PATH"] = path
+def slow_search():
+    """run_limited of a command whose search the system holds up: how it ends, and whether soon after its seconds."""
+    real, start = review.startable, time.monotonic()
+    review.startable = lambda *a: time.sleep(1.5)
+    try: return review.run_limited(["true"], TMP, TMP, None, None, 0.1, groups=SessionGroup), time.monotonic() - start < 1.2
+    finally: review.startable = real
+def stuck_runs():
+    """What each of six runs of 0.1 seconds ends as, while the thread that enters each is held up for all of them, then one
+    more once they are let go; and the threads of runs left alive at the most."""
+    let, real, most = threading.Event(), (review.HURRY, SessionGroup.join), []
+    def run():
+        got = []
+        said = stopped_text(lambda: got.append(review.run_limited(["true"], TMP, TMP, None, None, 0.1, groups=SessionGroup)))
+        most.append(sum(one.is_alive() for one in review.RUN_THREADS))
+        return got[0] if got else said
+    for one in review.RUN_THREADS: one.join(5)   # of the checks before
+    review.HURRY, SessionGroup.join = 1, lambda self, pid: let.wait(20)
+    try: held = [run() for _ in range(6)]
+    finally: review.HURRY, SessionGroup.join = real; let.set()
+    for one in review.RUN_THREADS: one.join(5)
+    return held, max(most), run()[0] is not None
+check("a run whose command's search the system holds up ends at its seconds", slow_search(), ((-9, "time"), True))
+check("with four threads of the runs before held up by the system, no other run starts, until they are let go", stuck_runs(),
+      ([(-9, "time")] * 4 + ["no test runs: 4 threads of the runs before are still held up by the system"] * 2, 4, True))
+check("a command is started from the run's own working directory, and one that is not there, or that may not be run, raises"
+      " the error the system gives it", started_from(),
+      [(7, None)] * 4 + [(0, None)] + [("PermissionError", True)] * 3 + [("FileNotFoundError", True)] * 3)
 missing, before = SessionGroup(), open_files()
 check("a run that cannot be put into its groups never starts its command, and ends with why it could not",
       [failing(join=OSError(5, "told")), failing(join=MemoryError("full"))],
@@ -12617,7 +12705,7 @@ class FakeOps:
         self.calls.append(call)
         if self.fail == call[0]: raise PermissionError(1, "Operation not permitted")
     def read_only_but(self, folder, reads): self._do("read_only_but", folder, reads)
-    def sockets(self): self._do("sockets"); return self.found
+    def sockets(self, folder): self._do("sockets", folder); return self.found
     def loopback_up(self): self._do("loopback_up")
     def file_limit(self, size): self._do("file_limit", size)
     def no_new_privs(self): self._do("no_new_privs")
@@ -12641,7 +12729,7 @@ check("launch leaves nothing to write but the copy's parent folder, nor to find 
       " the run's user with no group, checks every id and that root cannot be taken back, and only then starts the step"
       " under timeout, with only PATH, HOME, TMPDIR and LANG",
       launch_of(LAUNCH),
-      ("done", [("read_only_but", "/w", ["/p", "/q"]), ("sockets",), ("loopback_up",), ("file_limit", review.TEST_FILE_BYTES), ("no_new_privs",), ("drop", 996, 995), ("ids",), ("regain",), ("enter", "/w/copy"),
+      ("done", [("read_only_but", "/w", ["/p", "/q"]), ("sockets", "/w"), ("loopback_up",), ("file_limit", review.TEST_FILE_BYTES), ("no_new_privs",), ("drop", 996, 995), ("ids",), ("regain",), ("enter", "/w/copy"),
                 ("execute", ["timeout", "-k", "10", "600", "node", "t.mjs"], env)]))
 def started(**how): return any(c[0] == "execute" for c in launch_of(LAUNCH, **how)[1])
 LAUNCH_REFUSED = [launch_of([str(uid), str(gid), copy, str(seconds), str(len(reads)), *reads, *step]) for uid, gid, copy, seconds, reads, step in RUNS]
@@ -12652,15 +12740,35 @@ check("launch refuses what isolated refuses, before it changes anything, and nev
                                *({"fail": one} for one in ("read_only_but", "sockets", "loopback_up", "file_limit", "no_new_privs", "drop", "enter")))]),
       ([(f"no test runs: {why}", []) for why in WHY], "no test runs: it would find sockets of the system's: /etc/a.sock, /opt/b.sock",
        [False] * 11))
-SOCKETS = os.path.join(TMP, "sockets"); os.mkdir(SOCKETS); real_ppid = os.getppid
-with socket.socket(socket.AF_UNIX) as bound, socket.socket(socket.AF_UNIX) as gone, socket.socket(socket.AF_UNIX) as unseen, socket.socket(socket.AF_UNIX) as near:
-    here = os.getcwd(); os.chdir(SOCKETS); os.getppid = os.getpid
+MISCOUNTED = [("-1", "node", "t.mjs"), ("-2", "/bad", "node"), ("-5",), ("3", "/p", "node"), ("1",)]
+check("launch refuses a number of folders to read that is below zero, or above what follows it, before it changes anything",
+      [launch_of(["996", "995", "/w/copy", "600", *rest]) for rest in MISCOUNTED],
+      [(f"no test runs: {rest[0]} folders to read are not in what follows: {list(rest[1:])}", []) for rest in MISCOUNTED])
+SOCKETS = os.path.join(TMP, "sockets"); os.makedirs(SOCKETS + "/in/deep"); os.mkdir(SOCKETS + "/own"); os.mkfifo(SOCKETS + "/pipe")
+LINK = os.path.join(TMP, "link-to-sockets"); os.symlink(SOCKETS + "/in", LINK); os.symlink("in/deep", SOCKETS + "/way"); os.symlink("a b", SOCKETS + "/another")
+BINDS = (SOCKETS + "/a b", SOCKETS + "/gone", "no-folder", LINK + "/by link", SOCKETS + "/before", SOCKETS + "/own/of the run", SOCKETS + "/in/deep/two\nlines")
+bound = [socket.socket(socket.AF_UNIX) for _ in BINDS]
+try:
+    here = os.getcwd(); os.chdir(SOCKETS)
     try:
-        for one, name in ((bound, SOCKETS + "/a b"), (gone, SOCKETS + "/gone"), (unseen, "\0api-review" + SOCKETS), (near, "api-review-near")): one.bind(name)
-        os.unlink(SOCKETS + "/gone")
-        found = [path for path in review.LaunchOps().sockets() if SOCKETS in path or "api-review-near" in path]
-    finally: os.chdir(here); os.getppid = real_ppid
-check("the sockets a run would find are those bound by a full path that is still there, whatever its name", found, [SOCKETS + "/a b"])
+        for one, name in zip(bound, BINDS): one.bind(name)
+    finally: os.chdir(here)
+    os.unlink(SOCKETS + "/gone"); open(SOCKETS + "/gone", "w").close(); os.rename(SOCKETS + "/before", SOCKETS + "/in/after")
+    found = review.LaunchOps().sockets(SOCKETS + "/own", SOCKETS)
+finally:
+    for one in bound: one.close()
+check("the sockets a run would find are those that are there, by where each is: whatever its name, bound by a name that says no"
+      " folder, by a link or by one it had before; not those of the run's own folder, nor a pipe, nor a file where one was",
+      found, [SOCKETS + "/" + name for name in ("a b", "in/after", "in/by link", "in/deep/two\nlines", "no-folder")])
+real_scandir, looked = os.scandir, []
+def of_the_root(path):
+    looked.append(path)
+    names = ("etc", "proc", "sys", "w") if path == "/" else ()
+    return contextlib.nullcontext([types.SimpleNamespace(path="/" + n, is_dir=lambda follow_symlinks: True) for n in names])
+os.scandir = of_the_root
+try: review.LaunchOps().sockets("/w")
+finally: os.scandir = real_scandir
+check("and they are looked for in every folder of /, but the kernel's /proc and /sys and the run's own", looked, ["/", "/etc"])
 real_ops = subprocess.run([sys.executable, "-I", "-c", "import errno, sys; sys.path.insert(0, sys.argv[1]); import review\n"
                            "review.TEST_FILE_BYTES = 1000; ops = review.LaunchOps(); ops.file_limit(1000); ops.no_new_privs()\n"
                            "print([l.split()[1] for l in open('/proc/self/status') if l.startswith('NoNewPrivs:')][0])\n"
@@ -12735,17 +12843,19 @@ else:
     with open(os.path.join(given, "given"), "w") as f: f.write("given")
     review.own_copy(os.path.dirname(copy), 65534, 65534); marker = tempfile.NamedTemporaryFile(dir="/dev/shm")
     service = socket.socket(socket.AF_UNIX); service.bind(os.path.join(open_folder, "s")); service.listen(); os.chmod(os.path.join(open_folder, "s"), 0o777)
+    away = os.path.join(TMP, "step-link"); os.symlink(open_folder, away)   # in /tmp, which is covered, or another folder that is
+    linked = socket.socket(socket.AF_UNIX); linked.bind(os.path.join(away, "t")); linked.listen()
     before = os.umask(0o077)   # however strict the one the program runs with
     try: STEP_RAN = isolated_step(["python3", "-c", STEP, copy, given, open_folder, "/tmp", "/var/tmp"], copy, 30, [given])
     finally: os.umask(before)
     check(STEP_CHECK,
           [STEP_RAN, isolated_step(["true"], copy, 30, [open_folder]),
-           isolated_step(["sleep", "30"], copy, 1)[0], os.path.exists(os.path.join(copy, "in-copy")), os.listdir(open_folder)],
+           isolated_step(["sleep", "30"], copy, 1)[0], os.path.exists(os.path.join(copy, "in-copy")), sorted(os.listdir(open_folder))],
           [(0, ["(65534, 65534, 65534) (65534, 65534, 65534) [] EPERM", "['lo'] done", "True done done [] done [] EROFS",
                 "given EROFS", f"['ENOENT', 'EROFS', 'ENOENT'] {[TMP.split('/')[2]] if TMP.startswith('/tmp/') else []}", "ENOENT",
                 "True", "EFBIG 1048576", "['HOME', 'LANG', 'PATH', 'TMPDIR'] True True"]),
-           (1, f"no test runs: it would find sockets of the system's: {open_folder}/s\n"), 124, True, ["s"]])
-    service.close()
+           (1, f"no test runs: it would find sockets of the system's: {open_folder}/s, {open_folder}/t\n"), 124, True, ["s", "t"]])
+    service.close(); linked.close()
     marker.close()
 shutil.rmtree(TMP, ignore_errors=True)
 text, status = report(checks, failures, not_run)

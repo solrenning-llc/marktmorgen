@@ -17,7 +17,7 @@ import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
 
 process.env.STRIPE_SECRET_KEY = "sk_test_credit_retry_only";
-process.env.RESEND_API_KEY = "re_test_credit_retry_only";
+process.env.RESEND_API_KEY = "re_test_paypal_sales";
 
 const OWNER = "owner@example.com";
 const ACCOUNT = "acct_1CreditRetry01";
@@ -26,10 +26,13 @@ const PARTNER = "bbbbbbbbbbbb";
 const PI = "pi_test_CreditRetry0001";
 const NOW = Math.floor(Date.now() / 1000);
 
+/** The emails asked of the sender. */
+let sent = 0;
 const payment: Record<string, unknown> = {};
 globalThis.fetch = (async (input: string | URL | Request) => {
   const url = new URL(String(input));
   const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  if (url.hostname === "api.resend.com") sent += 1;
   if (url.hostname === "api.resend.com") return answer({ id: "email_1" });
   if (url.hostname === "api.stripe.com" && url.pathname === `/v1/payment_intents/${PI}`) return answer(payment);
   return answer({ error: { message: `no stand-in for ${url.hostname}${url.pathname}` } }, 404);
@@ -111,6 +114,32 @@ async function main(): Promise<void> {
   is("the affiliate's referral is there", typeof (await hget(`nl:aff:${stats}:sales`, `paypal:${next}`)), "string");
   is("with no bond naming the person", (await pipeline([["HLEN", `nl:aff:${stats}:bond`]]))[0], 0);
   is("and nothing is owed", (await pipeline([["ZSCORE", handOverKey(stats), `credit:${next}`]]))[0], null);
+
+  for (const [last, erasedMeanwhile] of [["08", false], ["09", true]] as const) {
+    part(`The same for a buyer who ${erasedMeanwhile ? "deletes themselves during the hand-over" : "deleted nothing"}`);
+    const id = `5O190127TN36471${last}`;
+    const before = sent;
+    const sale: Paid = { ...paid, order: id, capture: `3C679366HH9087${last}`, email: `buyer${last}@example.com` };
+    await pipeline([["SET", `nl:ppsell:paid:${id}`, JSON.stringify(sale)], ["ZADD", handOverKey(stats), "0", id]]);
+    affiliateReadBroken(stats);
+    const plain = redis.pipeline;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands.some((command) => command[0] === "ZADD" && command[3] === `credit:${id}`)) {
+        if (erasedMeanwhile) await pipeline([ownErasureCommand(listId, sale.email, NOW + 1)]);
+        throw new Error("synthetic");
+      }
+      return plain.call(redis, commands);
+    }) as typeof redis.pipeline;
+    await handOverPayPal(store, sale).catch(() => "threw");
+    heal();
+    const listed = async () => (await pipeline([["ZSCORE", handOverKey(stats), id]]))[0] !== null;
+    is("the order stays in the list, its sale credited to nobody yet", [await listed(), await hget(`nl:aff:${stats}:sales`, `paypal:${id}`)], [true, null]);
+    const mails = sent;
+    await pipeline([["ZADD", handOverKey(stats), "0", id]]);
+    await sweepPayPal(store, Date.now() + 10_000);
+    is("the next try credits it, and the order leaves", [typeof (await hget(`nl:aff:${stats}:sales`, `paypal:${id}`)), await listed()], ["string", false]);
+    is("with no second receipt", [mails - before, sent - mails], [1, 0]);
+  }
   done();
 }
 

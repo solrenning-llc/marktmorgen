@@ -215,13 +215,19 @@ export async function deletionListId(store: Store): Promise<string> {
  * time in seconds; any other reply throws UnknownReplyError, so nothing of them is written and the order stays owed.
  */
 export async function erasedSincePaid(listId: string, paid: Paid, own = false): Promise<boolean> {
-  const field = own ? ownErasureField(listId, paid.email) : suppressionPrint(listId, paid.email);
+  const mark = await deletionMark(listId, paid.email, own);
+  return mark !== null && mark >= paid.at;
+}
+
+/** When a person was deleted from the store (seconds), or null: read as erasedSincePaid says. */
+async function deletionMark(listId: string, email: string, own: boolean): Promise<number | null> {
+  const field = own ? ownErasureField(listId, email) : suppressionPrint(listId, email);
   const replies = repliesFor(await redisPipeline([["HGET", suppressedKey(listId), field]]), 1);
   const mark = replies?.[0];
   if (!replies || (mark !== null && (typeof mark !== "string" || !/^[0-9]{1,12}$/.test(mark)))) {
     throw new UnknownReplyError("a person's deletion mark, before a PayPal hand-over");
   }
-  return mark !== null && Number(mark) >= paid.at;
+  return mark === null ? null : Number(mark);
 }
 
 /**
@@ -500,13 +506,15 @@ async function handOver(store: Store, paid: Paid): Promise<"handed" | "gone" | "
       return null;
     },
   });
-  await creditPayPalSale(store, paid, product.title).catch((error) => oweCredit(store, paid.order, error));
+  // Neither credited nor kept owed: the order does not leave the list (below), and its next try credits it.
+  const credited = await creditPayPalSale(store, paid, product.title).then(() => true, (error) => oweCredit(store, paid.order, error));
   // The person's own deletion completed during this try, after its check (finding 3): what the try wrote of them is
   // taken back, the webhooks are not told, and the order leaves the list. Read once more, after every write that names
   // them (the bond last), so a deletion that writes its mark after this read deletes those writes itself. One HGET a try.
   if (store.statsId && listId && (await erasedSincePaid(listId, paid, true))) {
     console.error("a PayPal purchase's person was deleted from the store at their request during its hand-over; what it wrote of them is taken back", store.handle, paid.order);
     await takeBack(store, paid, product, bundled);
+    if (!credited) throw new Error("a PayPal sale's credit was neither made nor kept owed");
     await handedOver(store.statsId, paid.order);
     return "handed";
   }
@@ -536,7 +544,7 @@ async function handOver(store: Store, paid: Paid): Promise<"handed" | "gone" | "
   const receipted = receiptedNow || window?.sent === true;
   // Tried again only inside the receipt's window, and never for a person deleted from the store, as their receipt.
   const eventOwed = !told && !asked.erased && window?.go === true;
-  if ((receipted || !window?.go || asked.erased) && !eventOwed) {
+  if ((receipted || !window?.go || asked.erased) && !eventOwed && credited) {
     if (asked.erased) console.error("a PayPal purchase's person was deleted from the store; its receipt is not kept or sent, and not tried again", store.handle, paid.order);
     else if (!receipted) console.error("a PayPal purchase's receipt was not accepted within its retry window; no longer tried", store.handle, paid.order);
     if (!told) console.error("WEBHOOK EVENT LOST: a PayPal sale could not be told to the store's webhooks within its retry window; no longer tried", store.handle, paid.order);
@@ -546,6 +554,7 @@ async function handOver(store: Store, paid: Paid): Promise<"handed" | "gone" | "
     // the due time less the grace handOverAgain waits). XX: one a concurrent run took out is not put back. A ZADD that
     // fails leaves it due as it was; its next try is still held to the window (receiptMayGo).
     const now = Math.floor(Date.now() / 1000);
+    if (!credited) console.error("a PayPal sale's credit was neither made nor kept owed; tried again later", store.handle, paid.order);
     if (eventOwed) console.error("a PayPal sale could not be told to the store's webhooks; tried again later", store.handle, paid.order);
     if (!receipted) console.error("a PayPal purchase's receipt was not accepted; tried again later", store.handle, paid.order);
     else if (receiptedNow) await markReceiptSent(paid, window.firstAt, now);
@@ -654,6 +663,7 @@ export async function sweepPayPal(store: Store, deadline: number): Promise<{ cle
       const course = await readListing(store, productId);
       if (course?.course) await restoreOpenEnrollment(store, email, productId, start); // no end date was shown (24 [E7])
     },
+    deletedAt: async (email) => deletionMark(await deletionListId(store), email, true),
     refunded: async (paid) => {
       const product = await readListing(store, paid.product).catch(() => null);
       // A person deleted from the store at their own request at or after the payment is not named (second review of

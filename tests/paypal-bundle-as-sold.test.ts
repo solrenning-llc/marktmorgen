@@ -172,7 +172,95 @@ async function main(): Promise<void> {
   await hold([a, b]);
   await buy("thrice@example.com", pack, async () => undefined);
   await giveBack(one);
-  is("both courses stay", await courses("thrice@example.com"), [b, c]);
+  is("both courses stay, and the purchase has what the two that stand bought", await has("thrice@example.com"), [[a, c, b], [b, c]]);
+
+  part("Bought three times, what only the third holds being a file, not a course");
+  const guide = await product("Recipes", false);
+  const holding = async (email: string, items: string[]) => {
+    await hold(items);
+    return buy(email, pack, async () => undefined);
+  };
+  const filed = await holding("file@example.com", [a, guide]);
+  await holding("file@example.com", [a, c]);
+  const lastFiled = await holding("file@example.com", [a, guide]);
+  await giveBack(filed);
+  is("the first refunded: the file stays, the third one holds it", await granted("file@example.com"), [a, c, guide]);
+  // Only what the read purchase says: one written meanwhile stays, and the order is looked at again.
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands.some((command) => command[0] === "EVAL" && String(command[1]).includes("hset-if-equal"))) return [0];
+    return working(commands);
+  }) as typeof redis.pipeline;
+  await giveBack(lastFiled);
+  redis.pipeline = working;
+  is("the purchase changed meanwhile: the order is still watched", await redis.run(["ZSCORE", `nl:ppsell:watch:${statsId}`, lastFiled.order]) !== null, true);
+  await giveBack(lastFiled);
+  is("the third refunded too: the file goes, and what the second one bought stays", await has("file@example.com"), [[a, c], [c]]);
+
+  part("Deleted by themselves, back again, and the new purchase refunded");
+  /** The person's own deletion, as it leaves them: its note, no purchase, no course. The payments stay. */
+  const deleteSelf = async (email: string, at: number) => {
+    await redis.pipeline([
+      ["HSET", suppressedKey(listId), ownErasureField(listId, email), String(at)],
+      ["DEL", importedKey(statsId, email)],
+      ["DEL", `nl:learn:enr:${storeKey(await fresh())}:${emailKey(email)}`],
+    ]);
+  };
+  /** Pays as if `seconds` ago. */
+  const earlier = async (paid: Paid, seconds: number) => {
+    const key = `nl:ppsell:paid:${paid.order}`;
+    const [raw] = await redis.pipeline([["GET", key]]);
+    await redis.pipeline([["SET", key, JSON.stringify({ ...(JSON.parse(String(raw)) as object), at: paid.at - seconds })]]);
+  };
+  const before = await holding("back@example.com", [a, b]);
+  await earlier(before, 100);
+  await deleteSelf("back@example.com", before.at - 50);
+  const back = await holding("back@example.com", [a, b, c]);
+  is("(control) they have the new one", await has("back@example.com"), [[a, b, c], [b, c]]);
+  const listRead = redis.pipeline.bind(redis);
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands.length === 1 && commands[0][0] === "HGET" && commands[0][2] === ownErasureField(listId, "back@example.com")) return ["soon"];
+    return listRead(commands);
+  }) as typeof redis.pipeline;
+  await giveBack(back);
+  redis.pipeline = listRead;
+  is("the deletion's note does not read: nothing taken yet, and looked at again", [await has("back@example.com"), Number(await redis.run(["ZSCORE", `nl:ppsell:watch:${statsId}`, back.order])) > Date.now() / 1000 + 3000], [[[a, b, c], [b, c]], true]);
+  await giveBack(back);
+  is("refunded: what they paid for before deleting themselves does not come back", await has("back@example.com"), ["none", []]);
+  const gone = await holding("again@example.com", [a, b]);
+  await earlier(gone, 100);
+  await deleteSelf("again@example.com", gone.at - 50);
+  await holding("again@example.com", [a, c]);
+  const extra = await holding("again@example.com", [a, b]);
+  await giveBack(extra);
+  is("nor does it hold a course the refunded one bought", await has("again@example.com"), [[a, c], [c]]);
+
+  part("Another payment is handed over just as a course is taken away");
+  /** Looks at the refund of `paid`, `late` handed over right before the course `id` is taken away. */
+  const during = async (paid: Paid, id: string, late: () => Promise<unknown>) => {
+    const plain = redis.pipeline.bind(redis);
+    let once = true;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (once && commands.some((command) => command[0] === "HDEL" && command[2] === id)) {
+        once = false;
+        await late();
+      }
+      return plain(commands);
+    }) as typeof redis.pipeline;
+    await giveBack(paid);
+    redis.pipeline = plain;
+    const due = await redis.run(["ZSCORE", `nl:ppsell:watch:${statsId}`, paid.order]);
+    return due === null ? null : Math.round((Number(due) - Date.now() / 1000) / 10) * 10;
+  };
+  const [, raced] = await twice("raced@example.com");
+  const dueRaced = await during(raced, c, () => holding("raced@example.com", [a, c]));
+  is("the purchase another one's: looked at again in a minute", [dueRaced, await courses("raced@example.com")], [60, [b]]);
+  await giveBack(raced);
+  is("and the course it paid for is back", await courses("raced@example.com"), [b, c]);
+  const [own1] = await twice("raced2@example.com");
+  const dueOwn = await during(own1, b, () => holding("raced2@example.com", [a, b]));
+  is("the purchase its own: the same", [dueOwn, await courses("raced2@example.com")], [60, [c]]);
+  await giveBack(own1);
+  is("and both the purchase and the course have it", await has("raced2@example.com"), [[a, c, b], [b, c]]);
 
   part("Bought twice, and the second one is refunded first");
   const [older, newer] = await twice("newer@example.com");
@@ -225,6 +313,10 @@ async function main(): Promise<void> {
   await giveBack(late);
   is("a payment from before the products were kept may hold it: the course stays", await courses("unkept@example.com"), [b, c]);
   is("and the refunded one is done with", await redis.run(["SISMEMBER", own("unkept@example.com"), late.order]), 0);
+  const [whole] = await twice("part@example.com");
+  await holding("part@example.com", [a, c]).then((paid) => redis.pipeline([["SET", `nl:ppsell:paid:${paid.order}`, JSON.stringify({ ...paid, b: undefined })]]));
+  await giveBack(whole);
+  is("nor is anything taken from the purchase while a third may hold it", await has("part@example.com"), [[a, c, b], [b, c]]);
   const [, many] = await twice("many@example.com");
   await redis.pipeline([["SADD", own("many@example.com"), ...Array.from({ length: 5 }, (_, n) => `9O190127TN36473${10 + n}`)]]);
   let asked = 0;

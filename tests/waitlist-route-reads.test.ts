@@ -215,6 +215,8 @@ async function main(): Promise<void> {
       is("and while it is not known whether one is owed", unread.status, 503);
     }
     is("the next run leaves no list", [await runLaunches(storeForHandle, readListing, Date.now() + 10_000), redis.run(["HLEN", list]), redis.run(["SCARD", "nl:wl:jobs"])], [0, 0, 0]);
+    const after = await post({ action: "soon", on: true });
+    is("a finished launch lets it be marked coming soon again", [after.status, after.answer.view?.soon], [200, true]);
   }
   done();
 }

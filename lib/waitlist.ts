@@ -818,9 +818,10 @@ async function takeBatch(store: Store, sid: string, pid: string, job: LaunchJob,
 }
 
 /**
- * The launches that a run may not pass by, read all at once (one MGET for each JOBS_AT_ONCE): one with a batch tried
- * and not yet confirmed, and one whose record does not say that it waits for room, which has only its waitlist left to
- * delete, or is found without room now and says so from then on. One whose record does not read is looked at too.
+ * The launches that a run may not pass by, read all at once (one MGET for each JOBS_AT_ONCE): every one whose record
+ * does not say that it waits for room. It has a batch tried and not yet confirmed (takeBatch leaves no "room" on it),
+ * or only its waitlist left to delete, or is found without room now and says so from then on. One whose record does
+ * not read is looked at too.
  */
 async function notPassedBy(members: string[]): Promise<Set<string>> {
   const tried = new Set<string>();
@@ -831,7 +832,7 @@ async function notPassedBy(members: string[]): Promise<Set<string>> {
     lot.forEach((member, i) => {
       const record = records?.[i];
       const job = typeof record === "string" ? parseJob(record) : null;
-      if (!job || job.size > 0 || job.why !== "room") tried.add(member);
+      if (job?.why !== "room") tried.add(member);
     });
   }
   return tried;

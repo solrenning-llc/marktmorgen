@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import time
 import unittest
 import uuid
 from test_form_opportunity_redis import Redis
@@ -71,6 +72,13 @@ class PhoneAdd(unittest.TestCase):
         self.redis.command("SET", self.list, "one")
         self.redis.command("DEL", self.live)
         self.assertEqual((self.add("one", "two", STATS), self.kept()), (0, "one"))
+
+    def test_a_long_run_of_backslashes_takes_no_longer_than_other_words(self):
+        # Redis answers nobody while a script runs: its time must grow with the text and no more.
+        self.redis.command("SET", self.live, '{"bio":"' + chr(92) * 40_000 + '","statsId":"' + STATS + '"}')
+        began = time.monotonic()
+        self.assertEqual((self.add("", "one", STATS), self.kept()), (1, "one"))
+        self.assertLess(time.monotonic() - began, 1.5)
 
 
 def main():

@@ -269,8 +269,8 @@ else
   local raw = redis.call("GET", KEYS[1])
   if not raw then return 0 end
   local bs = string.char(92)
-  local text = string.gsub(raw, "(" .. bs .. "+)u([dD][89a-fA-F]%x%x)", function(slashes, hex)
-    if #slashes % 2 == 1 then return string.sub(slashes, 1, -2) .. bs .. "ufffd" end
+  local text = string.gsub(raw, bs .. "(.[dD]?[89a-fA-F]?%x?%x?)", function(e)
+    if #e == 5 and string.sub(e, 1, 1) == "u" then return bs .. "ufffd" end
     return nil
   end)
   local ok, record = pcall(cjson.decode, text)

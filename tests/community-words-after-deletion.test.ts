@@ -52,7 +52,7 @@ redis.pipeline = (async (batch: Batch) => {
 }) as typeof redis.pipeline;
 
 async function world(): Promise<void> {
-  if (act) throw new Error("the moment never came, so nothing was tested");
+  if ((act as unknown) !== null) throw new Error("the moment never came, so nothing was tested");
   redis.clear();
   await touchMember(ID, ANA, null, ROOM);
   await touchMember(ID, BEN, null, ROOM);
@@ -166,7 +166,7 @@ async function main(): Promise<void> {
     redis.pipeline = (async () => odd) as unknown as typeof redis.pipeline;
     is(`answered ${JSON.stringify(odd)}: unknown`, await memberWrite(ID, [ana], [["RPUSH", "nl:cm:x:l", "c"]]).catch((error: Error) => error.constructor.name), "UnknownReplyError");
   }
-  if (act) throw new Error("the moment never came, so nothing was tested");
+  if ((act as unknown) !== null) throw new Error("the moment never came, so nothing was tested");
   done();
 }
 

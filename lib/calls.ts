@@ -1909,12 +1909,11 @@ export async function moveBooking(input: {
       const mine = readEntries(await readDiary(callsId)).filter(({ entry }) => entry.session === session);
       old = mine.filter(({ field }) => field !== session).map(({ field }) => field);
       // A confirmation that ran while this move was deciding may have kept its old time under a claim of its own
-      // (bookingOwn), which this move did not know: let go with the others.
+      // (bookingOwn), which this move did not know: let go with the
+      // others. A team booking's claim is written with its checkout, so the move knows it already (teamClaims).
       const going = new Set(letGo.flatMap(({ claims }) => claims));
       for (const { entry: was } of mine.filter(({ entry }) => entry.start !== start)) {
-        const inTeam = teamOf(was);
         const alone = ownOf(was);
-        if (inTeam && !going.has(inTeam.claim)) letGo.push({ hosts: inTeam.hosts, claims: [inTeam.claim] });
         if (alone && !going.has(alone) && ownAlone(callsId, { own: alone, product: was.p, start: was.start })) letGo.push({ hosts: [ownerOf(store)], claims: [alone] });
       }
     } catch (error) {

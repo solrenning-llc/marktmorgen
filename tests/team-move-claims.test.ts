@@ -375,6 +375,10 @@ async function main(): Promise<void> {
   await writeTeam(store, call.id, team());
   await late(there);
   is("a team's again, moved and back meanwhile: each host is taken once", await times(M), [["0"], ["0"]]);
+  session = await fresh(M, false);
+  await run([["HDEL", diary, session]]);
+  before.claim = () => confirm(session, M);
+  is("confirmed whole while a team's move decides, its hold gone: each host is taken for the new time alone", [await move(session, M, M + 2 * HOUR), await times(M)], [[2, 1], [["2"], ["2"]]]);
 
   part("A booking moved, then refunded in full: every time of its hosts goes back");
   session = await fresh(M);

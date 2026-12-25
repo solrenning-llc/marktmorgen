@@ -112,8 +112,9 @@ export async function POST(request: NextRequest) {
     // place, just taken, does not count.
     sessionId = await openSessionWhile(member.email, async () => !(await hasAccount(member.email, store.sid)));
   } catch {
+    // They are on the team already, and the invitation is spent: never "nothing was changed".
     console.error("logging in after an invitation failed");
-    return away("/signin?status=invite-error");
+    return away("/signin?status=invite-joined");
   }
   // It became an account while the invitation was being taken: on the team, and it logs in the usual way.
   if (sessionId === null) return away("/signin?status=invite-joined");

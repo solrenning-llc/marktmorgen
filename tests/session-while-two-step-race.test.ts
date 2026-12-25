@@ -212,13 +212,13 @@ async function main(): Promise<void> {
   });
   const stuck = await take(STUCK);
   is("the app was turned on, and the take-back not confirmed", [stuckStop(), lostJoin()], [true, true]);
-  is("an error page, and no session cookie", [where(stuck).searchParams.get("status"), cookieSet(stuck, SESSION_COOKIE)], ["invite-error", false]);
+  is("told that they joined, and no session cookie", [where(stuck).searchParams.get("status"), cookieSet(stuck, SESSION_COOKIE)], ["invite-joined", false]);
 
   const SHAKY = "shaky@race.example";
   const shaky = failReadAfterOpen();
   const unknown = await take(SHAKY);
   is("the read after opening failed", shaky(), true);
-  is("an error page, no session cookie, and none left", [where(unknown).searchParams.get("status"), cookieSet(unknown, SESSION_COOKIE), sessionsOf(SHAKY)], ["invite-error", false, 0]);
+  is("told that they joined, no session cookie, and none left", [where(unknown).searchParams.get("status"), cookieSet(unknown, SESSION_COOKIE), sessionsOf(SHAKY)], ["invite-joined", false, 0]);
 
   part("The recovery address's lost-inbox link (#4085)");
   const tokenIn = (to: string, pattern: RegExp) => pattern.exec([...mails].reverse().find((m) => m.to === to)?.text ?? "")?.[1] ?? "";
@@ -270,6 +270,8 @@ async function main(): Promise<void> {
   is("the app was turned on again in between", [again(), await twoStepOn(RESCUE)], [true, true]);
   is("no session; the login waits for the new app's code", [where(rescued).pathname, cookieSet(rescued, SESSION_COOKIE), cookieSet(rescued, TWO_STEP_COOKIE), sessionsOf(RESCUE)], ["/signin/code", false, true, 0]);
 
+  const waiting = rescued.headers.getSetCookie().find((c) => c.startsWith(`${TWO_STEP_COOKIE}=`))!.split(/[=;]/)[1];
+  is("the recovery address gets no second link to turn the new app off", [await sendRescue(waiting, "https://marktmorgen.com"), await twoStepOn(RESCUE)], ["none", true]);
   const RESCUE_HELD = "rescue.held@race.example";
   const rescueHeldToken = await rescueLink(RESCUE_HELD, "rescue.held.backup@race.example", "2".repeat(64));
   let unconfirmedRescue = () => false;

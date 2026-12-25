@@ -46,8 +46,9 @@ export async function POST(request: NextRequest) {
     const address = email;
     const opened = await openSessionWhile(address, async () => !(await twoStepOn(address)));
     if (opened === null) {
+      // Told as a login through the recovery address: that address cannot turn the new app off with a second link.
       const response = away("/signin/code");
-      response.headers.append("Set-Cookie", `${TWO_STEP_COOKIE}=${await holdSignIn(address)}; Path=/; Max-Age=${HOLD_SECONDS}; HttpOnly; SameSite=Lax${secure}`);
+      response.headers.append("Set-Cookie", `${TWO_STEP_COOKIE}=${await holdSignIn(address, true)}; Path=/; Max-Age=${HOLD_SECONDS}; HttpOnly; SameSite=Lax${secure}`);
       return response;
     }
     sessionId = opened;

@@ -140,7 +140,7 @@ const NOTICES: Record<string, { title: string; body: string; tone?: "success" }>
   },
   "invite-joined": {
     title: "You joined the team",
-    body: "Your address already has an account here, so the invitation did not log you in. Log in below with a link sent to that address, or with a passkey, and the store is in your studio.",
+    body: "The invitation did not log you in this time. Log in below with a link sent to that address, or with a passkey, and the store is in your studio.",
   },
   "google-expired": {
     title: "That login with Google did not finish",

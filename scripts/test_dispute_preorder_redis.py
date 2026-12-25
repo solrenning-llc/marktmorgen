@@ -52,6 +52,9 @@ def main():
         assert all(key.startswith(prefix) for key in keys)
         client.command("DEL", *keys)
         client.close()
+    # A video meter's reading kept only while its store is live (lib/watch.ts), in the job that runs this file.
+    from test_watch_write_redis import main as watch_write_checks
+    watch_write_checks()
 
 
 if __name__ == "__main__":

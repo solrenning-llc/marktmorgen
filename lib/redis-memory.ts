@@ -1968,6 +1968,26 @@ export class MemoryRedis {
           }
           return [1, out];
         }
+        // lib/watch.ts WATCH_WRITE_IF_LIVE: one video-meter reading is kept only while the store resolved before
+        // the provider request still exists and its erasure has not begun.
+        if (key.startsWith("-- marktmorgen:watch-write-live:v1\n")) {
+          const count = Number(args[0]);
+          const keys = args.slice(1, 1 + count);
+          const [match, field, ...writes] = args.slice(1 + count);
+          // An empty match: a store kept from before ids, fenced on its owner record existing (Claude 6 on #4888).
+          this.scriptCalls += 1;
+          const live = match === "" ? this.run(["EXISTS", keys[0]]) === 1 : this.run(["GET", keys[0]]) === match;
+          if (!live) return 0;
+          this.scriptCalls += 1;
+          if (this.run(["HEXISTS", keys[1], field]) === 1) return 0;
+          for (let at = 0; at < writes.length; ) {
+            const words = Number(writes[at + 2]);
+            this.scriptCalls += 1;
+            this.run([writes[at], keys[Number(writes[at + 1]) - 1], ...writes.slice(at + 3, at + 3 + words)]);
+            at += 3 + words;
+          }
+          return 1;
+        }
         if (key.startsWith("-- marktmorgen:held-state:v1\n") && args[0] === "2" && args.length === 6) {
           const [, index, month, held, ref, due] = args;
           if (Array.isArray(this.data.get(index)) && (this.data.get(index) as unknown[]).length === 0) this.data.delete(index);

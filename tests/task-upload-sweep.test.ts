@@ -185,7 +185,7 @@ test("one ZREM won and one in an unknown shape: only the won file is deleted, an
   assert.deepEqual(deletes, [path("won")]);
 });
 
-test("cost: the healthy sweep is one list read and one pipeline of one ZREM per stale path, nothing more", async () => {
+test("cost: the healthy sweep is one list read and one ZREM per stale path, each on its own, nothing more", async () => {
   for (const name of ["a", "b", "c"]) await noteTaskUpload(path(name), stale());
   const doorPipelines: Commands[] = [];
   await watching((commands) => {
@@ -194,7 +194,7 @@ test("cost: the healthy sweep is one list read and one pipeline of one ZREM per 
   }, run);
   assert.deepEqual(
     doorPipelines.map((p) => p.map((c) => c[0])),
-    [["ZRANGEBYSCORE"], ["ZREM", "ZREM", "ZREM"]],
+    [["ZRANGEBYSCORE"], ["ZREM"], ["ZREM"], ["ZREM"]],
   );
   assert.equal(deletes.length, 3);
 });
@@ -221,7 +221,7 @@ test("LOW: with one ZREM unknown and one won, the cron still counts the won file
   assert.equal(outcome.unusedUploads, 1);
 });
 
-test("LOW: the ZREMs go in pipelines of 25, so a reply lost after they ran leaves at most 25 doors off the list", async () => {
+test("LOW: each file leaves the list on its own, so a reply lost after its ZREM ran keeps one file, not the run's whole list", async () => {
   const names = Array.from({ length: 30 }, (_, i) => `many-${String(i).padStart(2, "0")}`);
   for (const name of names) await noteTaskUpload(path(name), stale());
   const sizes: number[] = [];
@@ -229,7 +229,7 @@ test("LOW: the ZREMs go in pipelines of 25, so a reply lost after they ran leave
     if (isDoorTake(commands)) sizes.push(commands.length);
     return undefined;
   }, run);
-  assert.deepEqual(sizes, [25, 5]);
+  assert.deepEqual(sizes, names.map(() => 1));
   assert.equal(deletes.length, 30);
 
   redis.clear();
@@ -239,11 +239,13 @@ test("LOW: the ZREMs go in pipelines of 25, so a reply lost after they ran leave
   const lost = await watching(async (commands) => {
     if (isDoorTake(commands) && first) {
       first = false;
-      throw new Error("the reply was lost after the ZREMs ran");
+      throw new Error("the reply was lost after the ZREM ran");
     }
     return undefined;
   }, run);
   assert.equal(lost.ok, true, "the job still answers");
-  assert.equal(deletes.length, 5, "the next pipeline's won doors are still deleted");
-  assert.equal(names.filter((n) => onList(path(n))).length, 0, "the 25 of the lost reply left the list (their files may stay, as in community-files)");
+  assert.equal(deletes.length, 0, "with no answer the run stops, and deletes nothing it is not sure of");
+  assert.equal(names.filter((n) => onList(path(n))).length, 29, "only the one of the lost reply left the list (its file may stay, as in community-files)");
+  await run();
+  assert.equal(deletes.length, 29, "the next run deletes every other one");
 });

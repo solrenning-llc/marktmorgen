@@ -7,7 +7,7 @@ import { moneyField } from "@/lib/money";
 import { resendSignedCopy, sendAgain, sendAgreementEmail } from "@/lib/agreements";
 import { requestOf } from "@/lib/payment-request-store";
 import { LockBusyError } from "@/lib/redis-lock";
-import { statusOf as requestStatus } from "@/lib/payment-request-rules";
+import { payableRequest } from "@/lib/payment-request-rules";
 
 /**
  * The studio's proposals and agreements (lib/agreement-rules.ts), for a role
@@ -27,11 +27,11 @@ export async function POST(request: NextRequest) {
   const { body } = guarded;
   let store = guarded.store;
   const refuse = (error: string, message: string, status = 400) => Response.json({ ok: false, error, message }, { status });
-  // A payment request attached must be one of this store's, still open.
+  // A payment request attached must be one of this store's, still open, that can be paid.
   const payOk = async (id: string) => {
     if (!id) return true;
     const found = await requestOf(store, id).catch(() => null);
-    return Boolean(found && requestStatus(found) === "open");
+    return Boolean(found && payableRequest(found));
   };
   try {
     const action = text(body.action, 20);

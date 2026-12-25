@@ -14,7 +14,7 @@ import { agreementsAllowed } from "@/lib/agreement-rules";
 import { listAgreements } from "@/lib/agreement-store";
 import { agreementLink } from "@/lib/agreements";
 import { listRequests } from "@/lib/payment-request-store";
-import { statusOf as requestStatus } from "@/lib/payment-request-rules";
+import { payableRequest } from "@/lib/payment-request-rules";
 
 export const metadata: Metadata = {
   title: "Agreements — Marktmorgen",
@@ -42,7 +42,7 @@ export default async function StudioAgreementsPage({ searchParams }: Params) {
   const now = new Date().getTime();
   const [rows, used, requests] = await Promise.all([listAgreements(store), allowanceUsedExact(store, "email", now), listRequests(store, now)]);
   const payChoices = (requests ?? [])
-    .filter((r) => requestStatus(r, now) === "open")
+    .filter((r) => payableRequest(r, now))
     .slice(0, 50)
     .map((r) => ({ id: r.id, label: `${r.name || r.email}: ${formatMoney(r.total, r.currency)}` }));
 

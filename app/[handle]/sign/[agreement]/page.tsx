@@ -12,7 +12,7 @@ import { SITE_URL } from "@/lib/site-url";
 import { ID_PATTERN, MAX_SIGNED_NAME, latestOf, statusOf } from "@/lib/agreement-rules";
 import { agreementOf, readVersion } from "@/lib/agreement-store";
 import { requestOf } from "@/lib/payment-request-store";
-import { statusOf as requestStatus } from "@/lib/payment-request-rules";
+import { payableRequest } from "@/lib/payment-request-rules";
 import { requestLink } from "@/lib/payment-requests";
 import { PrintButton } from "@/components/print-button";
 import { StoreResting } from "@/components/store-resting";
@@ -67,7 +67,7 @@ export default async function AgreementPage({ params, searchParams }: Params) {
   const reportUrl = `/report?url=${encodeURIComponent(`${SITE_URL}/@${store.handle}`)}`;
   const pay = status === "signed" && agreement.payRequest ? await requestOf(store, agreement.payRequest).catch(() => null) : null;
   // A store switched off after a report (lib/takedown.ts) takes no payment and has nothing new signed: the signed record stays.
-  const payOpen = pay && requestStatus(pay, now) === "open" && !store.suspended;
+  const payOpen = pay && payableRequest(pay, now) && !store.suspended;
   const signable = status === "open" && !store.suspended;
 
   const heading = status === "signed" ? w.signedTitle : status === "withdrawn" ? w.withdrawnTitle : status === "expired" ? w.expiredTitle : w.pageTitle(agreement.kind);

@@ -6,12 +6,14 @@
  *
  * Synthetic: in-memory Redis, stand-in Stripe, no email sent.
  */
+import { readFileSync } from "node:fs";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { claimHandle, ensureStatsId, ensureStoreId, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
-import { BROKEN_REQUEST, MAX_LINES, nextReminderAt, parseRequest, readDraft } from "@/lib/payment-request-rules";
+import { BROKEN_REQUEST, MAX_LINES, nextReminderAt, parseRequest, payableRequest, readDraft } from "@/lib/payment-request-rules";
 import { createRequest, deleteRequest, listRequests, markPaid, readRequest, sendReceipt } from "@/lib/payment-request-store";
 import { openRequestCheckout, remindNow, withdrawRequest } from "@/lib/payment-requests";
+import { openRequestsFor } from "@/lib/buyer-waiting";
 import { requestWords } from "@/lib/buyer-words/requests";
 import PaymentRequestPage from "@/app/[handle]/pay/[request]/page";
 import { store as redis } from "./redis-stub";
@@ -89,10 +91,16 @@ async function main(): Promise<void> {
     renderToStaticMarkup((await PaymentRequestPage({ params: Promise.resolve({ handle: `@${store.handle}`, request: made.request.id }), searchParams: Promise.resolve(query) } as never)) as ReactElement);
   answering(new Request("https://marktmorgen.com/pay", { headers: { "x-forwarded-for": "203.0.113.7" } }));
   const words = requestWords(store.language);
-  for (const query of [{}, { notice: "error" }] as Record<string, string>[]) {
+  for (const query of [{}, { notice: "error" }, { notice: "anything" }] as Record<string, string>[]) {
     const drawn = await page(query);
-    is(`its page${query.notice ? " after a refused payment" : ""} says it could not be opened, with no line and no Pay button`,
+    is(`its page${query.notice ? ` with the notice "${query.notice}"` : ""} says it could not be opened, with no line and no Pay button`,
       [drawn.includes(words.notices.error.title), drawn.includes("Coaching session"), drawn.includes("/api/store/pay-request"), drawn.includes("take payments right now")], [true, false, false, false]);
+  }
+  const onList = { ...read!, sent: [now] };
+  is("nobody is asked to pay it: not on the buyer's orders page, an agreement or the studio's choice for one",
+    [openRequestsFor([onList, { ...onList, id: whole.request.id, broken: undefined }], onList.email, now).map((one) => one.id), payableRequest(onList, now), payableRequest(whole.request, now)], [[whole.request.id], false, true]);
+  for (const path of ["app/[handle]/sign/[agreement]/page.tsx", "app/api/store/agreements/route.ts", "app/studio/agreements/page.tsx"]) {
+    is(`${path} asks payableRequest`, [readFileSync(path, "utf8").includes("payableRequest("), readFileSync(path, "utf8").includes("requestStatus(")], [true, false]);
   }
   // Paid in a checkout opened before the damage: written down, with a receipt.
   const paidBefore = { id: `cs_test_${"p".repeat(24)}`, status: "complete", payment_status: "paid", amount_total: 12000, currency: "usd", payment_intent: "pi_RequestPaid0001", created: Math.floor(now / 1000), metadata: { kind: "request", request: made.request.id, store: store.handle } };
@@ -102,6 +110,10 @@ async function main(): Promise<void> {
   sentMail.length = 0;
   await sendReceipt({ store, request: marked!.request, base: "https://marktmorgen.com/@x", from: "Shop <orders@marktmorgen.com>", idempotencyKey: "receipt-test" });
   is("its receipt says what was paid, without lines that do not make it", [sentMail.length, sentMail[0]?.includes("$120"), sentMail[0]?.includes("Coaching session")], [1, true, false]);
+  const damaged = parseRequest({ ...JSON.parse(redis.run(["GET", key]) as string), total: null })!;
+  sentMail.length = 0;
+  await sendReceipt({ store, request: damaged, base: "https://marktmorgen.com/@x", from: "Shop <orders@marktmorgen.com>", idempotencyKey: "receipt-test-2" });
+  is("with its total lost too: what was paid, and no tax worked out from it", [damaged.total, sentMail[0]?.includes(requestWords(store.language).emailTotal("$120")), /tax/i.test(sentMail[0] ?? "tax")], [0, true, false]);
   redis.run(["SET", key, JSON.stringify(other)]);
   is("it can be canceled, then deleted", [(await withdrawRequest(store, made.request.id, now)).ok, await deleteRequest(store, made.request.id)], [true, "deleted"]);
 
@@ -120,7 +132,12 @@ async function main(): Promise<void> {
   is("a negative amount", parseRequest({ ...good, lines: [{ text: "x", quantity: 1, cents: 13000 }, { text: "y", quantity: 1, cents: -1000 }], total: 12000 })?.broken, true);
   is("a line with no words", parseRequest({ ...good, lines: [{ text: " ", quantity: 1, cents: 12000 }] })?.broken, true);
   is("one written back as broken stays so, whatever its lines come to", parseRequest({ ...good, broken: true })?.broken, true);
-  is("a currency we do not take", parseRequest({ ...good, currency: "zzz" }), null);
+  is("a currency we do not take", parseRequest({ ...good, currency: "zzz" })?.broken, true);
+  is("no currency", parseRequest({ ...good, currency: null })?.broken, true);
+  part("One in a currency we do not take never hides or holds the others");
+  const odd = JSON.parse(redis.run(["GET", `nl:payreq:r:${whole.request.id}`]) as string);
+  redis.run(["SET", `nl:payreq:r:${whole.request.id}`, JSON.stringify({ ...odd, currency: "zzz" })]);
+  is("it is listed, canceled and deleted", [(await listRequests(store))?.length, (await withdrawRequest(store, whole.request.id, now)).ok, await deleteRequest(store, whole.request.id)], [1, true, "deleted"]);
   done();
 }
 

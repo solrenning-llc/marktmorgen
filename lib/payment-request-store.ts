@@ -642,7 +642,8 @@ export async function sendReceipt(input: { store: Store; request: PaymentRequest
   const lines = request.broken ? [] : request.lines.map((line) => `- ${line.text}${line.quantity > 1 ? ` × ${line.quantity}` : ""}: ${said.money(line.cents * line.quantity)}`);
   // Sales tax added on top at Stripe's page (lib/tax.ts applyTax; audit R48) is all a request's checkout adds to its
   // lines: shown, with the total, so the lines add up to what was paid. Without it the receipt is as before.
-  const taxed = request.amountPaid > request.total ? [w.receiptTax(said.money(request.amountPaid - request.total)), w.emailTotal(amount)] : [];
+  // The total of such a request is not known to be right either, so no tax is worked out from it.
+  const taxed = request.broken ? [w.emailTotal(amount)] : request.amountPaid > request.total ? [w.receiptTax(said.money(request.amountPaid - request.total)), w.emailTotal(amount)] : [];
   return sendEmail({
     meter: { by: "order", store },
     from: input.from,

@@ -101,3 +101,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # Run here because the CI runs this script: a closing's payments and their index by address (lib/closing-holds.ts).
+    from test_closing_paid_hold_redis import main as paid_hold_checks
+    paid_hold_checks()

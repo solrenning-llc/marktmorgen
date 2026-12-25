@@ -248,6 +248,39 @@ export function refusedUnapplied(error: unknown): error is StripeError {
   );
 }
 
+const isVoid = (invoice: Record<string, unknown> | null | undefined, id: string) => invoice?.id === id && invoice.status === "void";
+
+/**
+ * Voids the open invoice a declined change left (a pending update), and says what the member may be told:
+ * "declined" only once Stripe confirms that very invoice is void, or it already was. A void that fails is followed by
+ * one read of the invoice: Stripe refuses to void one already void, which is what a second press of the same switch
+ * meets, since its update answers again what it answered first ("open"); and a void whose answer was lost may have
+ * landed. Still open, about another invoice, not readable, or a first answer that names no invoice, is "unconfirmed":
+ * the update may still be paid, so the lock stays (keepWhileUnconfirmed) and nothing is sent again (#4739). One call,
+ * as before; two when the void fails.
+ * https://docs.stripe.com/billing/subscriptions/pending-updates#cancel-pending-update
+ */
+export async function voidDeclined(account: string, updated: Record<string, unknown>, what: string): Promise<"declined" | "unconfirmed"> {
+  const invoice = updated.latest_invoice;
+  if (!invoice || typeof invoice !== "object") return "unconfirmed";
+  const { id, status } = invoice as { id?: unknown; status?: unknown };
+  if (typeof id !== "string" || !id) return "unconfirmed";
+  if (status === "void") return "declined";
+  if (status !== "open") return "unconfirmed";
+  try {
+    const voided = await onAccount("POST", account, `/invoices/${encodeURIComponent(id)}/void`, new URLSearchParams());
+    return isVoid(voided, id) ? "declined" : "unconfirmed";
+  } catch (error) {
+    console.error(`voiding a declined ${what} had no answer that can be read`, error);
+  }
+  try {
+    return isVoid(await onAccount("GET", account, `/invoices/${encodeURIComponent(id)}`), id) ? "declined" : "unconfirmed";
+  } catch (error) {
+    console.error(`whether a declined ${what}'s invoice is void could not be read`, error);
+    return "unconfirmed";
+  }
+}
+
 /**
  * After an unconfirmed switch the membership's lock is held a full 60 seconds from that answer (withLock, keepFullTerm,
  * whatever the reads before the charge took) and left to run out rather than let go: a new preview, whose new second makes a new key, is "busy" while the first
@@ -414,13 +447,7 @@ export async function switchTier(store: Store, token: string, subscription: stri
       if (answered === "pending") {
         // Declined, or the bank asked for a step the member was not there to
         // take: nothing changed. The invoice left open is voided so nothing is owed.
-        const invoice = updated.latest_invoice as { id?: unknown; status?: unknown } | null;
-        if (invoice && typeof invoice.id === "string" && invoice.status === "open") {
-          await onAccount("POST", account, `/invoices/${encodeURIComponent(invoice.id)}/void`, new URLSearchParams()).catch((error) =>
-            console.error("voiding a declined tier switch failed", error),
-          );
-        }
-        return { ok: false, reason: "declined" };
+        return { ok: false, reason: await voidDeclined(account, updated, "tier switch") };
       }
       // The price already says the tier; the subscription's own record follows,
       // for Stripe's dashboard and for anything that reads it there.

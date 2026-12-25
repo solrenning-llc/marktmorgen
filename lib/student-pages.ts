@@ -14,12 +14,10 @@ import { courseHref } from "@/lib/certificate-pages";
 import { type Course, lessonCount } from "@/lib/course";
 import { type Student, studentCount, studentPage, studentsOf } from "@/lib/learn";
 import type { Store } from "@/lib/store";
-import { listUnits } from "@/lib/student-bulk-rules";
+import { STUDENTS_BY_DATE, listUnits } from "@/lib/student-bulk-rules";
 
 /** Students on one page of the list. */
 export const STUDENTS_SHOWN = 25;
-/** The most students whose rows one draw reads whole, to put them by date. */
-export const STUDENTS_BY_DATE = 500;
 /** HSCAN's COUNT is a hint: a part of more rows than this is not read further, and the list is said as not read. */
 const PART_MOST = 4 * STUDENTS_SHOWN;
 
@@ -42,6 +40,8 @@ export const progressHref = (store: Pick<Store, "sid">, productId: string, query
 export type StudentsShown = {
   students: Student[];
   total: number;
+  /** Students of this part whose record could not be read: said, and the others and the next part still shown. */
+  unread: number;
   /** The first one's place in the list by date, from 1; null when the students are in no order. */
   from: number | null;
   /** `students=` of the page before and after this one: undefined when there is none, null for the first page. */
@@ -61,11 +61,15 @@ export async function studentsShown(course: Course, asked: StudentsAsked, pay: (
   const count = await studentCount(course);
   if (count === null) return null;
   if (count > STUDENTS_BY_DATE) {
-    const part = await studentPage(course, asked.after, STUDENTS_SHOWN, async (rows) => rows <= PART_MOST);
+    let unread = 0;
+    const part = await studentPage(course, asked.after, STUDENTS_SHOWN, async (rows) => rows <= PART_MOST, (rows) => {
+      unread = rows;
+    });
     if (!part) return null;
     return {
       students: [...part.students].sort((a, b) => b.lastSeen - a.lastSeen),
       total: part.total,
+      unread,
       from: null,
       before: asked.after === "0" ? undefined : null,
       after: part.next === "0" ? undefined : `after-${part.next}`,
@@ -85,6 +89,7 @@ export async function studentsShown(course: Course, asked: StudentsAsked, pay: (
   return {
     students: all ? read.students.slice(start, start + STUDENTS_SHOWN) : read.students,
     total: read.total,
+    unread: 0,
     from: start + 1,
     before: asked.page === 0 ? undefined : asked.page === 1 ? null : String(asked.page - 1),
     after: start + STUDENTS_SHOWN < read.total ? String(asked.page + 1) : undefined,

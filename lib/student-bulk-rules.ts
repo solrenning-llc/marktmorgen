@@ -14,6 +14,9 @@
 import { count, labelKey } from "@/lib/bulk-label-rules";
 import { csvLine } from "@/lib/csv";
 
+/** The most students a course's page reads whole, to put them by date and to count who finished (lib/student-pages.ts). */
+export const STUDENTS_BY_DATE = 500;
+
 /** Students read for one page of the list: one bounded read, paid for first (listUnits, labelUnits). */
 export const STUDENTS_PER_PAGE = 100;
 /** The most people one change of access takes; past it the change is refused, never cut. */

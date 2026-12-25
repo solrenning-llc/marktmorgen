@@ -5,6 +5,8 @@
  *
  * The real page, drawn for its creator from synthetic students in the in-memory Redis; nothing outside is reached.
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { NextRequest } from "next/server";
 import { renderToReadableStream } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
@@ -14,13 +16,16 @@ import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { type Course, saveCourse } from "@/lib/course";
 import { emailKey } from "@/lib/learn";
 import { allowanceUsed } from "@/lib/store-allowance";
-import { STUDENTS_BY_DATE, STUDENTS_SHOWN, progressHref, studentsAsked, studentsHref } from "@/lib/student-pages";
+import { STUDENTS_SHOWN, progressHref, studentsAsked, studentsHref } from "@/lib/student-pages";
+import { STUDENTS_BY_DATE } from "@/lib/student-bulk-rules";
 import { STUDIO_PAGE_UNITS } from "@/lib/studio-allowance-rules";
 import { addProduct, claimHandle, ensureStatsId, ensureStoreId, setProductCourse, setSubscription, storeForEmail } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
 import { store as redis } from "./redis-stub";
 import { answering } from "./security/next-headers";
+import { mount } from "./client-hooks";
+import { OnceInAddress } from "@/components/once-in-address";
 
 globalThis.fetch = (async () => Response.json({ object: "list", data: [], has_more: false })) as typeof fetch;
 const OWNER = "bounded-students@example.com";
@@ -131,6 +136,27 @@ async function main(): Promise<void> {
   swap = null;
   is("not paid for: the page all the same, said, and nobody's progress read past the 25", [unpaid.listed.length, unpaid.figures.length, unpaid.text.includes("Who finished could not be counted just now."), unpaid.asked <= 2 * STUDENTS_SHOWN + 3], [25, 1, true, true]);
 
+  part("The address no longer asks for them once they are drawn");
+  for (const listening of [true, false]) {
+    const address = { href: "https://marktmorgen.com/studio/course/x?store=1&progress=count&students=1#students-title" };
+    const wrote: [unknown, string][] = [];
+    const replaceState = (state: unknown, _: string, href: string) => {
+      wrote.push([state, href]);
+      address.href = href;
+    };
+    const history: Record<string, unknown> = listening ? { state: "next", replaceState } : Object.assign(Object.create({ replaceState }) as object, { state: "next" });
+    const before = globalThis.window;
+    Object.assign(globalThis, { window: { location: address, history } });
+    mount(OnceInAddress as never, { name: "progress" } as never);
+    if (!listening) history.replaceState = replaceState;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    Object.assign(globalThis, { window: before });
+    const clean = "https://marktmorgen.com/studio/course/x?store=1&students=1#students-title";
+    is(`taken out, and told to the router ${listening ? "at once" : "when it listens"}`, wrote, listening ? [[null, clean]] : [["next", clean], [null, clean]]);
+  }
+  const page = readFileSync(join(process.cwd(), "app/studio/course/[product]/page.tsx"), "utf8");
+  is("on the page whenever the counts were asked for", page.includes('{asked.counted ? <OnceInAddress name="progress" /> : null}'), true);
+
   part("More than can be put by date in one draw");
   seat(STUDENTS_BY_DATE + 100);
   // The database gives a part of the hash and where the next begins, as Redis does.
@@ -142,12 +168,20 @@ async function main(): Promise<void> {
   is("the next part, and back to the first", [next.listed.length, next.listed.some((i) => long.listed.includes(i)), next.more, queryOf(next.back!).students], [25, false, null, undefined]);
   is("no count is offered", long.count, null);
   is("the rows are never read whole", sent.some((c) => c[0] === "HGETALL" && String(c[1]).endsWith(":students")), false);
+  const kept = rows[1];
+  rows[1] = "{";
+  const torn = await draw();
+  is("a record that does not read is said, and the others and the next part are there", [torn.listed.length, torn.text.includes("One student on this page could not be shown: their record could not be read."), Boolean(torn.more)], [24, true, true]);
+  for (let i = 1; i < 50; i += 2) rows[i] = "{";
+  const allTorn = await draw();
+  is("nor does a whole part of them hide the next", [allTorn.listed.length, allTorn.text.includes("25 students on this page could not be shown"), allTorn.text.includes("No students to show on this page."), Boolean(allTorn.more)], [0, true, true, true]);
+  rows[1] = kept;
   swap = null;
   is("a part of far more rows than asked for is said as not read", (await draw()).text.includes("The students could not be read just now."), true);
 
   part("What a draw asks of the database");
   is("the same at 60 students as at 25", [one.asked <= 2 * STUDENTS_SHOWN + 3, full.asked <= 2 * STUDENTS_SHOWN + 3, long.asked <= 2 * STUDENTS_SHOWN + 5], [true, true, true]);
-  is("a full page, everything on it, stays within what the page is priced at", [one.all, long.all].map((n) => n <= STUDIO_PAGE_UNITS * 20), [true, true]);
+  is("a page with a full list of students stays within what the page is priced at", [one.all, long.all].map((n) => n <= STUDIO_PAGE_UNITS * 20), [true, true]);
 
   part("An answer that does not read");
   seat(60);

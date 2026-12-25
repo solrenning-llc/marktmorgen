@@ -46,7 +46,7 @@ export function courseBeginnerQuestions(onSale = PLANS_ON_SALE, trialDays = TRIA
     },
     {
       q: "Do courses work?",
-      a: `We publish no number of students or sales, because we do not have a real, checked count to show. Your own course tells you how it goes: its Students section counts who ${STUDENT_COUNTS.join(", who ").replace(/, who (finished it all)$/, ", and who $1")}, and lists each student with how many lessons they marked done.`,
+      a: `We publish no number of students or sales, because we do not have a real, checked count to show. Your own course tells you how it goes: its Students section counts who ${STUDENT_COUNTS[0]}, and lists each student with how many lessons they marked done. In all but very large courses, it can also count who ${STUDENT_COUNTS[1]} and who ${STUDENT_COUNTS[2]}.`,
     },
   ];
 }

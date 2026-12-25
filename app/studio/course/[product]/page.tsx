@@ -23,6 +23,7 @@ import { canSellProduct } from "@/lib/store-checkout";
 import { passedFor } from "@/lib/quiz";
 import { CERT_BACKFILL_PER_DRAW, certificatesFor } from "@/lib/certificate";
 import { certsHref, certsPageOf } from "@/lib/certificate-pages";
+import { OnceInAddress } from "@/components/once-in-address";
 import { progressHref, studentsAsked, studentsHref, studentsShown } from "@/lib/student-pages";
 import { CertificateValidity } from "@/components/certificate-validity";
 import {
@@ -491,6 +492,7 @@ export default async function StudioCoursePage({
               ) : null}
             </div>
           )}
+          {asked.counted ? <OnceInAddress name="progress" /> : null}
           {studentsRead && studentsRead.progressUnits !== null ? (
             <p className="mt-3 text-sm" role={asked.counted ? "status" : undefined}>
               {asked.counted ? "Who finished could not be counted just now. " : null}
@@ -513,7 +515,7 @@ export default async function StudioCoursePage({
               action={selling ? { href: `/@${store.handle}/p/${productSegment(product)}`, label: "Open the sale page to share it" } : undefined}
             />
           ) : students.length === 0 ? (
-            <p className="mt-5 text-ink-soft">No students on this page. Go back to the ones before.</p>
+            <p className="mt-5 text-ink-soft">{studentsRead.unread || studentsRead.after !== undefined ? "No students to show on this page." : "No students on this page. Go back to the ones before."}</p>
           ) : (
             <div className="mt-5 overflow-x-auto" tabIndex={0} role="region" aria-label="Students, one row each">
               <table className="w-full text-left text-sm">
@@ -554,6 +556,11 @@ export default async function StudioCoursePage({
               </table>
             </div>
           )}
+          {studentsRead?.unread ? (
+            <p role="status" className="notice mt-3">
+              {studentsRead.unread === 1 ? "One student on this page could not be shown: their record could not be read." : `${studentsRead.unread} students on this page could not be shown: their records could not be read.`}
+            </p>
+          ) : null}
           {studentsRead && (studentsRead.before !== undefined || studentsRead.after !== undefined) ? (
             <>
               {students.length ? (

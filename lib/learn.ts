@@ -1108,12 +1108,16 @@ export async function studentCount(course: Pick<Course, "id">): Promise<number |
  * it said no, with nothing more read. The blocked list is read whole up to
  * BLOCKED_READ_MAX, past it one question a student. Null too when the counts
  * did not come back: unknown is never read as small.
+ *
+ * A row that does not read leaves the whole page unknown, unless `unread` is given (the studio's own list,
+ * lib/student-pages.ts): it is told how many there were, and the others are listed.
  */
 export async function studentPage(
   course: Course,
   cursor: string,
   count: number,
   allow: (rows: number, blocked: number) => Promise<boolean>,
+  unread?: (rows: number) => void,
 ): Promise<{ students: Student[]; total: number; next: string } | null> {
   if (!isRedisConfigured()) return { students: [], total: 0, next: "0" };
   const [reply, total, blockedCount] = await redisPipeline([
@@ -1132,9 +1136,10 @@ export async function studentPage(
   const rows: StudentRow[] = [];
   for (let i = 0; i < flat.length; i += 2) {
     const row = studentTimes(flat[i + 1]);
-    if (!row || typeof row.e !== "string" || !row.e) return null;
-    rows.push({ e: row.e, s: row.s, l: row.l });
+    if (row && typeof row.e === "string" && row.e) rows.push({ e: row.e, s: row.s, l: row.l });
+    else if (!unread) return null;
   }
+  unread?.(flat.length / 2 - rows.length);
   // Accepted race: the blocked list can grow between SCARD and SMEMBERS and be read past what was paid for,
   // bounded by how fast the store blocks students.
   if (!(await allow(rows.length, blockedAll))) return null;

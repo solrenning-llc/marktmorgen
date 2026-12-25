@@ -23985,3 +23985,130 @@ Proibido: mudar preços, limites visíveis, comissão, tetos, PLANS_ON_SALE, OPE
 Decisão do dono OWNER-20261122-0022-CODEX-LIST-VAT-COSTS (22/11/2026, 00h22 Fortaleza; texto literal e aplicação em AGENTS.md, seção IV, item (k)). Pedidos repetidos, passo 3 (b): é posterior a OWNER-20261121-1529 e decide a divergência entre o item (b) da IV e a frase "sem cobrar nada a mais do criador" do item 2. Opção A: vale IV (b); o criador paga os custos reais de receber o IVA, sem lucro para o Marktmorgen, e a taxa da Stripe sobre o IVA; "sem cobrar nada a mais" quer dizer nenhuma sobretaxa, margem ou valor além desses custos reais. A unidade 2, item (a), escreve isso nos Termos e na página de preços e taxas. Na mesma decisão, o #5045 (unidade 4) e o #5048 (unidade 2, item (b)) entram na exceção OWNER-20261121-1437, com linha "pendente" em `lib/codex-absent-audit.ts`. Número, posição e estado deste item não mudam.
 
 Aplicar a regra VR: registro na fila; nada construído, publicado ou disponível ao cliente por este registro.
+
+## WB: everything good about Whop, in our own identity, and more sales for the creator than Whop brings (December 25, 2026)
+
+Label: [WB1], item 795.
+
+Owner's request (December 25, 2026, about 17h53, Fortaleza time), with a study attached that compares this site with Whop. The three results asked for: the site has everything good that Whop has; it helps the creator sell more than Whop does; and it is better than Whop on every quality measured. The owner asked for this item in US English.
+
+**Position: the last item of the whole queue.** It comes after every item recorded above, in Group A, in Group B and in the FIM1 tail, whatever their numbers. No other item changes number, order or state. An item recorded later does not move behind this one unless the owner says so.
+
+**State: in the queue, not started.** Nothing below is built, published or available to a customer because of this entry (rule VR). Do not start before its turn.
+
+**Repeated requests (rule "Pedidos repetidos"):** searched on main and in the open pull requests, by date, by the word Whop and by label. No item records this request. Many parts exist already, in the code or as items: each task below links them. Before a task starts, read its links: what is done is recorded and skipped, what is queued is done once, under the older number. The number 794 belongs to QA1, written on a branch and not yet on main; 795 was the next free one.
+
+**Where the study is kept.** In the private repository `solrenning-llc/repo-id-transfer-test`, branch `claude/sleepy-carson-7xi97t-whop-study`, commit `b910fd34d8aa0b5ae688ccdb858a5d82c23fe606`: the original file with its SHA-256, and the same files unpacked. Start with `Estudo-Whop/1-INSTRUCOES.md`, then `2-RELATORIO.md` and `3-CAPTURAS/indice.md`. This repository is public: never copy the file, the screenshots or the report into it, nor into an issue, a pull request or a comment.
+
+### Rules for every task
+
+1. Ask first: does this help the creator sell?
+2. Before each task, open the screenshots of its area.
+3. Bring what works, in Marktmorgen's own identity. Never copy Whop's text, logo, colors, illustrations, code or the composition of a screen. Do not repeat the faults listed in section 4 of the instructions.
+4. No false countdown, invented scarcity, false testimonial, hidden cost, or promise of income. Invent no customer, number or review.
+5. Nothing that is good today gets worse: the home page scored 100 in the four Lighthouse categories on December 25, 2026.
+6. Accessibility: the study asks for WCAG 2.2 AA; this project asks for AAA (274 [AX1]), and the stricter one holds. Where a "Done when" below says a contrast of 4.5:1, text needs 7:1.
+7. "Better than Whop" is said for one measure at a time, only with the proof section 8 of the instructions asks for (same pages, same device, the median of at least 5 Lighthouse runs, or a test with people), and never in public without the audit and dated source AX274 item 7 asks for. Where a measure is not better, say so to the owner, fix it and measure again. That a creator sells more here is not said until similar creators have been compared on both platforms.
+8. Tests with people follow 202 [P0-REAL-PEOPLE]. Until they are done they are a gap, never a pass.
+9. Every cost follows rule MR: a ceiling before the spending, and an unknown cost fails. No price, visible limit, commission, `PLANS_ON_SALE` or other gate changes because of this item.
+10. One small pull request for each task, in US English, with before and after, the Lighthouse scores and what was not tested.
+
+### When its turn comes
+
+1. Read the study again and check what changed on the site since December 25, 2026.
+2. Do phase 0 and show the owner the table of routes and identities.
+3. Do phase 1.
+4. **Stop before phase 2** and ask the owner to confirm the visual identity.
+
+### What needs the owner's decision
+
+| Decision | Needed before |
+| --- | --- |
+| One visual identity. The study proposes the blue and yellow one, with the outlined sun | Phase 2 |
+| Sign in with Google and Apple. Google is built and switched off, waiting for the owner's steps (276 [H3-1]); Apple is not built | 4.3 |
+| The site's second language, and when. docs/site-languages.md puts translations after the opening, German first, and Brazilian Portuguese later | 6.3 |
+| Which group of phase 8 comes first | Phase 8 |
+| Each item of 8.4, one by one, with a legal opinion | 8.4 |
+| The opening date | Announcing sales |
+| The price of the Store plan, which the study suggests reviewing | The opening |
+
+### Phase 0: preparation
+
+- **0.1 Map the project.** Public routes, components, styles, fonts and tests, and which pages use the blue identity and which the purple. Links: 571 [VS1]. **Done when:** a table gives each route, its identity, the header it uses and the component it comes from.
+- **0.2 Protect the scores.** Lighthouse CI and axe on `/`, `/pricing`, `/signin`, `/help`, `/platform`, `/demo` and a page that does not exist. Exists in part: axe runs on many pages (`tests/e2e/accessibility-public-matrix.mjs`, `accessibility-public-pages.mjs`); there is no Lighthouse CI. `/demo` redirects to the demo store. Links: 274 [AX1], 281 [SF1], 38 [F7]. **Done when:** the test fails if any score falls below the goals in section 3 of the instructions (mobile: performance 95 or more; accessibility, best practices and SEO 100).
+- **0.3 Visual tests.** Screenshots at 360, 390, 768, 1024, 1280 and 1440 px. **Done when:** every pull request shows the visual difference on the routes of 0.2.
+
+### Phase 1: immediate fixes
+
+- **1.1 The brand's font.** The fonts are declared `optional`, so a first visit can show the fallback. Links: 38 [F7], 281 [SF1]. **Done when:** with an empty cache the right font shows in 10 loads out of 10, CLS stays under 0.1 and performance stays at 95 or more.
+- **1.2 The main action in view.** Links: 498 [ME3], 571 [VS1], 183 [HT1]. **Done when:** the field and the button show without scrolling at 1150 × 631, 1280 × 720 and 390 × 844.
+- **1.3 A shorter sign-in.** The box with the plan prices is above the email field. **Done when:** the email field and the button show without scrolling in the three windows of 1.2.
+- **1.4 Monthly or yearly.** Links: 243 [CF6]. **Done when:** both options fit on one line from 320 px up, and the discount note is below the control.
+- **1.5 The demo note.** **Done when:** the note is still readable, with a contrast of 4.5:1 (7:1 here, rule 6), and does not cover the illustration.
+- **1.6 Empty space in the cards.** **Done when:** the distance between text and example is 24 to 32 px on narrow screens.
+- **1.7 The weight of the HTML.** The styles are written into the page (`inlineCss` in `next.config.ts`). Links: 38 [F7], 281 [SF1]. **Done when:** the home page's HTML is under 275 KB uncompressed, with no content and no score lost.
+
+### Phase 2: identity and design system (stop first: the owner confirms the identity)
+
+- **2.1 One brand.** Links: 571 [VS1]. **Done when:** no color, font or logo of the identity left behind remains on the company's pages. The themes of creators' stores are outside this rule.
+- **2.2 Central design values.** Exists in part: tokens in `app/globals.css` and `app/home.css`. Links: 571 [VS1]. **Done when:** an internal page shows every value and component, and the visual test covers it.
+- **2.3 Components.** Button, link, field, select, checkbox, radio, tabs, card, badge, notice, dialog, menu, table, pagination, tooltip, loading skeleton, empty state and error message. Links: 487 [IT4], 651 [WG11], 656 [WG16]. **Done when:** each has the normal, focus, hover, pressed, disabled, loading and error states that apply, and works by keyboard.
+- **2.4 Motion.** Exists in part. Links: 274 [AX1]. **Done when:** `prefers-reduced-motion` removes every motion that is not essential.
+
+### Phase 3: organization and public pages
+
+- **3.1 One header and one footer.** Reconcile with 524 [NV1], whose test holds the Product menu's 20 entries, and with the home footer of 498 [ME3]. **Done when:** the header is the same on every route, the Product menu fits in 631 px of height without scrolling inside, and everything opens, closes and gives the focus back by keyboard.
+- **3.2 The home page.** The page in use follows a design the owner approved (571 [VS1]): show the owner the new order before changing it. Links: 498 [ME3], 145 [S4-HOME-SALES], 183 [HT1], 202 [P0-REAL-PEOPLE]. **Done when:** five people who do not know the site explain in one sentence what it does after five seconds on the first screen, and the main image shows a real product.
+- **3.3 The notice that the site is being built.** Exists in part: `lib/opening.ts` has one text, and the header shows a shorter one. **Done when:** there is a single short text, with what can already be done and a link to `/mission`.
+- **3.4 Honest prices.** Exists in part: `components/tools-calculator.tsx`, `components/plan-fit-calculator.tsx` and `/proof/whop`. Links: 225 [HL6], 266 [CI4], 282 [HG1], 185 [HT3]. **Done when:** the calculator adds the monthly price and Stripe's fee, shows the date of the rates, and has tests with the worked example of the study's task 3.4.
+- **3.5 Pages by type of creator.** Exists in part: `app/for/[slug]` and `app/platform/[slug]`. Links: 230 [HL11]. **Done when:** less than 30% of the text repeats among the pages for courses, calls, memberships and downloads.
+
+### Phase 4: first steps
+
+- **4.1 Build before signing up.** Exists in part: a live preview on the home page, `app/start-here` and the studio demo. Links: 562 [QZ1], 256 [KJ1], 251 [ST4]. **Done when:** a new person reaches the preview of their own store in up to 2 minutes, and reloading the page does not erase the answers.
+- **4.2 The list of next steps.** Exists for the most part: `components/studio-start.tsx`. Links: 484 [IT1]. **Done when:** each task leads straight to the right screen and checks itself off.
+- **4.3 Signing in.** The email link and the passkey exist and stay. Google is built and off (`lib/google-signin.ts`). Links: 276 [H3-1]. **Done when:** accounts with the same verified email join safely, and no error tells whether an email already has an account.
+
+### Phase 5: templates
+
+- **5.1 The catalog.** 8 to 12 very good templates, each with a preview to walk through. Exists in part: `lib/template-library.ts`, `components/template-library.tsx`. Links: 379 [TB5], 535 [MV1], 193 [HT15]. **Done when:** a person can filter, search, sort and see the preview without an account; the template chosen goes into the flow of 4.1; and an empty search offers to clear the filters.
+
+### Phase 6: help, learning and languages
+
+- **6.1 Search across the site.** Exists in part: the help center's own search (`components/help-search.tsx`). Links: 564 [HC1], 766 [STN13], 486 [IT3]. **Done when:** "refund", "reembolso" (if there is Portuguese) and a common typing error bring the right article among the first three.
+- **6.2 Help in the right place.** Exists in part: `components/studio-help.tsx`, `components/screen-help.tsx`. Links: 564 [HC1], 578 [MT2]. **Done when:** connecting Stripe, setting a price, publishing and refunding have help on the screen itself.
+- **6.3 A second language.** Reconcile with 6 [B4] and docs/site-languages.md, which wait for the opening and the owner. **Done when:** none of the pages translated (home, pricing, first steps, sign-in and help) mixes languages.
+
+### Phase 7: the creator's studio
+
+- **7.0 Know the studio as it is.** Links: docs/accessibility-studio-matrix.md, 484 [IT1]. **Done when:** a table gives each screen, its goal, its state today and the task related to it, approved by the owner.
+- **7.1 A short menu.** Not built. Links: 484 [IT1]. **Done when:** the menu fits in 631 px of height without scrolling, the names show in full, and on a phone the four entries used most are in a bar at the bottom.
+- **7.2 The first screen.** Exists in part: `components/today-panel.tsx`. Links: 484 [IT1], 654 [WG14], 656 [WG16]. **Done when:** the empty, little-data and much-data states have a visual test, and the main content shows in up to 2.5 s.
+- **7.3 Create and edit a product.** Exists in part: `components/product-editor.tsx`. Links: 487 [IT4], 580 [KB1]. **Done when:** publishing a simple product takes up to 2 minutes in a test with people, leaving halfway loses nothing, and the preview does not break with a 60-character name at 320 px.
+- **7.4 Tables.** Exists in part: filters kept in the address and exports on some lists. Links: 767 [STN14]. **Done when:** the table works by keyboard, becomes a list on a phone, keeps its filters in the page's address, and the CSV follows the filters.
+- **7.5 Team and security.** Exists for the most part: roles, required two-step sign-in, sign out everywhere and the activity log. Links: 612 [WP11], 598 [KB19], 29 [E12]. **Done when:** each permission is checked on the server and has a test of access refused.
+- **7.6 Search and settings.** Exists in part: `lib/studio-search.ts`. Links: 766 [STN13], 486 [IT3], 485 [IT2]. **Done when:** deleting asks for confirmation with the item's name, explains what is lost and offers undo when possible.
+- **7.7 Bringing the business.** Exists in part: CSV files of contacts, products, members and purchases. Links: 603 [WP2], 120 [F2-IMPORTS], 210 [SH7], 260 [KJ5]. **Done when:** repeating the same import creates no duplicates, and each row with an error says how to fix it.
+- **7.8 Nothing without a choice.** Not built: a new store has no private state. **Done when:** an automatic test confirms that a new store does not open for visitors and that none of the owner's personal data appears in the public HTML.
+- **7.9 How fast it feels.** Links: 651 [WG11], 281 [SF1]. **Done when:** no button moves after loading, and INP stays up to 200 ms in the studio.
+
+### Phase 8: everything Whop does well
+
+For each line of the report's table of products and services, record first: exists, missing, or needs a decision. The same **Done when** holds for 8.1, 8.2 and 8.3: each item exists, has its own help, passes the tests of section 7 of the instructions, and asks for the same number of steps as on Whop or fewer.
+
+- **8.1 Essential for selling.** Courses, downloads, memberships, calls, checkout, coupons, refunds, emails to the customer, and taxes explained. In the code for the most part, with sales closed. Links: 587 [KB8], 649 [WG9], 655 [WG15], 753 [IR1]. **Done when:** as above.
+- **8.2 Growing.** Affiliates, invoices, waiting list, buyers' reviews, automations, own domain, community, statistics and import. In the code for the most part. Links: 589 [KB10], 47 [H4], 641 to 661 [WG1 to WG21], 602 to 616 [WP1 to WP15]. **Done when:** as above.
+- **8.3 Opening the platform.** API, webhooks, integrations, app store, AI assistant and phone apps. Exists in part: the API, webhooks, the MCP server, the command line and the assistant. No app store and no native apps. Links: 631 [AA1], 217 [OP3], 597 [KB18]. **Done when:** as above.
+- **8.4 Only with the owner's decision and a legal opinion.** Cards, credit, investments, crypto, an advertising network and paid tasks. Links: 402 [WX3], 632 [AA2], 252 [WH1]. **Done when:** each item has a written decision from the owner.
+
+### Phase 9: helping the creator sell more
+
+- **9.1 The way to the first sale.** Exists in part: `app/studio/path`, `lib/path-script-rules.ts`. Links: 577 [MT1], 251 [ST4], 187 [HT5]. **Done when:** in a test, a person with no experience publishes an offer and has the first promotion ready in up to 30 minutes, without help.
+- **9.2 A page that sells.** Exists for the most part: `lib/page-coach.ts`. Links: 26 [E9], 535 [MV1]. **Done when:** the reviewer works without AI for the objective points, and suggested text is never published by itself.
+- **9.3 A checkout that loses no sale.** Exists in part: an extra product at checkout (`lib/product-extras.ts`), an offer after paying (`lib/upsell.ts`), wallets and local ways to pay through the creator's Stripe. Whop has its own offers before and after checkout too ([its documentation](https://docs.whop.com/manage-your-business/products/locked-premium-content), found by a search on December 25, 2026), so this alone is not an advantage: compare them side by side. Links: 587 [KB8], 648 [WG8], 106 [E2-CHECKOUT-EXTRAS]. **Done when:** buying a digital product takes up to 60 seconds on a phone, and leaving is measured at each step.
+- **9.4 Recovering sales.** Exists for the most part: reminders only to people who agreed, failed payments, cards about to expire and an offer to stay. Links: 657 [WG17], 649 [WG9], 622 [SZ6]. **Done when:** only people who allowed it get a message, every email has an easy way out, and the creator sees how much was recovered.
+- **9.5 Bringing buyers.** Exists for the most part: links with their source, email to the list, affiliates and the directory of stores. For email to a whole list, the search of December 25, 2026 found apps by other companies in Whop's store and no email campaign tool of its own in its documentation: check again before relying on it. Links: 589 [KB10], 230 [HL11], 248 [ST1]. **Done when:** the creator sees how many sales came from each source.
+- **9.6 The next best action.** Exists in part: `lib/next-actions-rules.ts`. Links: 484 [IT1], 227 [HL8], 752 [CD3]. **Done when:** each recommendation shows the data it rests on, can be dismissed and has its result measured later.
+- **9.7 Learning to sell.** Exists in part: `components/screen-help.tsx`, `lib/evergreen-guides.ts`. Links: 578 [MT2], 221 [HL2]. **Done when:** each guide ends in an action done in the studio itself.
+
+**What was checked for this entry, on main `78e5a27046`:** that the code named above exists. Not checked: whether each part already meets its "Done when", how the pages look, and the state of each item linked. "Exists" means the code is on main, not that a customer can use it: paid plans are closed.

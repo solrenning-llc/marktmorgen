@@ -38,6 +38,48 @@ async function send(payload: Record<string, unknown>): Promise<Record<string, un
   return (await response.json().catch(() => ({ ok: false, error: "error" }))) as Record<string, unknown>;
 }
 
+/** Payments PayPal answered for otherwise, or could not confirm: said while there are any, connected or not (#6049). */
+function PaymentNotices({ connected, manualCheck, differs }: { connected: boolean; manualCheck: number; differs: number }) {
+  return (
+    <>
+      {differs > 0 ? (
+        <p className="notice notice-warn mt-3 text-sm" role="status">
+          {`PayPal answered for ${differs} ${differs === 1 ? "payment" : "payments"} with a different amount or PayPal address than the one we sent. ${differs === 1 ? "It stays" : "They stay"} on the way, ${connected ? "and we ask PayPal again once a day" : "and we ask PayPal again once it is connected"}. Please do not pay ${differs === 1 ? "this person" : "these people"} again: if PayPal says a payment did not go through, the money shows here as owed again. You can compare ${differs === 1 ? "the payment" : "the payments"} in `}
+          <a className="underline underline-offset-2" href="https://www.paypal.com/myaccount/activities/" target="_blank" rel="noreferrer">
+            your PayPal activity
+            <NewTab />
+          </a>
+          .
+        </p>
+      ) : null}
+      {manualCheck > 0 ? (
+        <p className="notice notice-warn mt-3 text-sm" role="status">
+          {`PayPal could not confirm ${manualCheck} ${manualCheck === 1 ? "payment" : "payments"}, so we will not send ${manualCheck === 1 ? "it" : "them"} again. Please check them in your PayPal activity, and pay anyone PayPal did not pay from there: `}
+          <a className="underline underline-offset-2" href="https://www.paypal.com/myaccount/activities/" target="_blank" rel="noreferrer">
+            your PayPal activity
+            <NewTab />
+          </a>
+          .
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * Payments still on the way once the creator has disconnected PayPal: nothing of ours reads PayPal's answer until it is
+ * connected again, and those people are left out of every payout meanwhile, which the page has to say (#6049).
+ */
+function DisconnectedNotice({ waiting }: { waiting: number }) {
+  if (waiting <= 0) return null;
+  const one = waiting === 1;
+  return (
+    <p className="notice notice-warn mt-3 text-sm" role="status">
+      {`${waiting} ${one ? "payment is" : "payments are"} still on the way through PayPal, but PayPal is not connected, so we cannot read its answer. Until then, we leave ${one ? "this person" : "these people"} out of your payouts. Please do not pay ${one ? "this person" : "these people"} another way: PayPal may have paid them already. Connect the same PayPal account again below, and we check with PayPal.`}
+    </p>
+  );
+}
+
 /**
  * Paying affiliates from the creator's own PayPal (lib/paypal-payouts.ts):
  * connect the app once, then one press — or payday by itself.
@@ -106,6 +148,8 @@ export function PayPalPayouts({
       </h3>
       {!view ? (
         <>
+          <DisconnectedNotice waiting={onTheirWay - manualCheck - differs} />
+          <PaymentNotices connected={false} manualCheck={manualCheck} differs={differs} />
           <p className="mt-1 text-sm leading-relaxed text-ink-soft">
             Connect an app from your PayPal Business account and we tell PayPal who to pay. Every payment goes from your PayPal
             balance to your affiliate&rsquo;s PayPal: it never passes through us, and you can take the connection away at any time.
@@ -222,26 +266,7 @@ export function PayPalPayouts({
               {`${checking} of these ${checking === 1 ? "is" : "are"} being checked with PayPal: its answer to the payment did not reach us, so the same payment request is sent to PayPal once a day until it answers. Nobody is paid twice.`}
             </p>
           ) : null}
-          {differs > 0 ? (
-            <p className="notice notice-warn mt-3 text-sm" role="status">
-              {`PayPal answered for ${differs} ${differs === 1 ? "payment" : "payments"} with a different amount or PayPal address than the one we sent. ${differs === 1 ? "It stays" : "They stay"} on the way, and we ask PayPal again once a day. Please do not pay ${differs === 1 ? "this person" : "these people"} again: if PayPal says a payment did not go through, the money shows here as owed again. You can compare ${differs === 1 ? "the payment" : "the payments"} in `}
-              <a className="underline underline-offset-2" href="https://www.paypal.com/myaccount/activities/" target="_blank" rel="noreferrer">
-                your PayPal activity
-                <NewTab />
-              </a>
-              .
-            </p>
-          ) : null}
-          {manualCheck > 0 ? (
-            <p className="notice notice-warn mt-3 text-sm" role="status">
-              {`PayPal could not confirm ${manualCheck} ${manualCheck === 1 ? "payment" : "payments"}, so we will not send ${manualCheck === 1 ? "it" : "them"} again. Please check them in your PayPal activity, and pay anyone PayPal did not pay from there: `}
-              <a className="underline underline-offset-2" href="https://www.paypal.com/myaccount/activities/" target="_blank" rel="noreferrer">
-                your PayPal activity
-                <NewTab />
-              </a>
-              .
-            </p>
-          ) : null}
+          <PaymentNotices connected manualCheck={manualCheck} differs={differs} />
           <label className="mt-4 flex min-h-[44px] items-center gap-3 text-sm text-ink">
             <input
               type="checkbox"

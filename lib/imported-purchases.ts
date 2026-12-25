@@ -57,8 +57,8 @@ export type ImportedPurchase = {
    * is handed over. Null otherwise.
    */
   option: string | null;
-  /** Given through the API with an email asked for (lib/api-write.ts): written with the gift, so it is owed only when the gift was made. */
-  mail: boolean;
+  /** Given through the API with an email asked for (lib/api-write.ts): written with the gift, so it is owed only when the gift was made. Not there otherwise. */
+  mail?: true;
 };
 
 /** How imported purchases are named on the list of purchases: never a Stripe id. */
@@ -191,7 +191,7 @@ function parse(productId: string, raw: unknown): ImportedPurchase | null {
       job: value.job,
       items: items.length ? items : null,
       option: typeof value.option === "string" ? value.option : null,
-      mail: value.mail === true,
+      ...(value.mail === true ? { mail: true as const } : {}),
     };
   } catch {
     return null;

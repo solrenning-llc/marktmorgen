@@ -332,7 +332,7 @@ export async function giveAccess(
     if (!held) return null;
     // The store may not have been marked by the try that gave it, and a buyer sees gifts only in a store that is.
     if (!store.pastBuyers) await setPastBuyers(storeRef(store));
-    return { ok: true as const, value: { email, product: product.id, status: "already" as const, emailed: held.mail && (await owedEmail(held)) } };
+    return { ok: true as const, value: { email, product: product.id, status: "already" as const, emailed: held.mail === true && (await owedEmail(held)) } };
   };
   const already = await givenBefore();
   if (already) return already;

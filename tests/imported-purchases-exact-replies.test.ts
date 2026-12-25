@@ -80,7 +80,6 @@ async function main(): Promise<void> {
       job: "api:legacy",
       items: null,
       option: null,
-      mail: false,
     }]);
   });
 

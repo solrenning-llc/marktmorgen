@@ -15,7 +15,7 @@ async function main(): Promise<void> {
   /** What each GET of the lookup key answers, in order; empty: an empty list. */
   const lookups: Listed[] = [];
   /** What the POST /prices reply is: a 200 whose body is `null`, a 200 with an error shape and no id, or the price written. */
-  let postAs: "null" | "no-id" | "written" = "null";
+  let postAs: "null" | "no-id" | "written" | "cut" | "lost" | "down" | "refused" = "null";
   let pricesMade = 0;
   let lookupsAsked = 0;
   let requests = 0;
@@ -45,6 +45,10 @@ async function main(): Promise<void> {
     if (method === "POST" && url.pathname === "/v1/prices") {
       pricesMade += 1;
       if (postAs === "null") return Response.json(null);
+      if (postAs === "cut") return new Response('{"id":"price_', { status: 200 });
+      if (postAs === "lost") throw new TypeError("fetch failed");
+      if (postAs === "down") return new Response("<html>Bad gateway</html>", { status: 502 });
+      if (postAs === "refused") return Response.json({ error: { type: "invalid_request_error", message: "synthetic refusal" } }, { status: 400 });
       if (postAs === "no-id") return Response.json({ object: "price" });
       return Response.json(priceOf("price_Written0" + pricesMade, "own"));
     }
@@ -77,6 +81,21 @@ async function main(): Promise<void> {
     postAs = "null";
     is("it fails", (await attempt()).startsWith("threw: "), true);
     is("one price made, read once after", [pricesMade, lookupsAsked], [1, 2]);
+
+    part("The POST's answer cut off, lost, or a failure of Stripe's own: looked for once too");
+    for (const how of ["cut", "lost", "down"] as const) {
+      [pricesMade, lookupsAsked] = [0, 0];
+      lookups.push("none", "amount");
+      postAs = how;
+      is(`${how}: read once after, and a price at another amount is not used`, [(await attempt()).startsWith("threw: "), pricesMade, lookupsAsked], [true, 1, 2]);
+    }
+
+    part("Refused by Stripe: no price was made, so none is looked for");
+    [pricesMade, lookupsAsked] = [0, 0];
+    lookups.push("none");
+    postAs = "refused";
+    is("it fails with what Stripe said", (await attempt()).includes("synthetic refusal"), true);
+    is("read only before", [pricesMade, lookupsAsked], [1, 1]);
 
     part("An odd POST reply, and the key now holds the price just made: used, and no second price is made");
     [pricesMade, lookupsAsked] = [0, 0];

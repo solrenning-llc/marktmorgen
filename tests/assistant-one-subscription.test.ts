@@ -50,7 +50,8 @@ type Session = { id: string; url: string; status: "open" | "complete" | "expired
 
 let subs: Sub[] = [];
 let sessions: Session[] = [];
-let keys = new Map<string, string>();
+/** Every key used, with the page Stripe made for it and what it answered then: that is what it answers again. */
+let keys = new Map<string, { id: string; said: string }>();
 let posts: { key: string | null }[] = [];
 let sessionReadFails = false;
 /** What the next list of the customer's subscriptions answers, when not the real list. */
@@ -119,17 +120,16 @@ function install(): void {
       posts.push({ key });
       const replay = key ? keys.get(key) : undefined;
       // Stripe does not replay a key whose first request is still running: it answers 409.
-      if (replay === IN_PROGRESS || answer409) return json({ error: { type: "idempotency_error", code: "idempotency_key_in_use", message: "There is currently another in-progress request using this idempotent key." } }, 409);
-      const known = replay ? sessions.find((s) => s.id === replay) : undefined;
-      if (known) return json(known);
-      if (key) keys.set(key, IN_PROGRESS);
+      if (replay?.id === IN_PROGRESS || answer409) return json({ error: { type: "idempotency_error", code: "idempotency_key_in_use", message: "There is currently another in-progress request using this idempotent key." } }, 409);
+      if (replay) return json(JSON.parse(replay.said));
+      if (key) keys.set(key, { id: IN_PROGRESS, said: "" });
       if (postDelayMs) await new Promise((resolve) => setTimeout(resolve, postDelayMs));
       const id = `cs_test_R23Assist${String(sessions.length + 1).padStart(4, "0")}`;
       const body = new URLSearchParams(String(init?.body ?? ""));
       const made: Session = { id, url: `https://checkout.stripe.com/c/pay/${id}`, status: "open", mode: "subscription", customer: body.get("customer") ?? "", subscription: null, metadata: { addon: body.get("metadata[addon]") ?? "", assistant_for: body.get("metadata[assistant_for]") ?? "", ...(body.get("metadata[assistant_sid]") ? { assistant_sid: body.get("metadata[assistant_sid]")! } : {}) }, amount_subtotal: 6900, currency: "usd" };
       lastBody = body;
       sessions.push(made);
-      if (key) keys.set(key, id);
+      if (key) keys.set(key, { id, said: JSON.stringify(made) });
       if (postNoStatus) {
         const { status: _status, ...withoutStatus } = made;
         void _status;
@@ -319,8 +319,9 @@ async function main(): Promise<void> {
     const page = await outcome(store);
     change(sessions.find((s) => s.url === page.slice("checkout ".length))!);
     expired.length = 0;
-    // The same price id, so the same key: Stripe answers it with the expired page, which is never given.
-    is(`${label}: expired, never given again, and no second page opened in this key's window`, [await outcome(store), expired.length, sessions.filter((s) => s.status === "open").length], ["refused", 1, 0]);
+    // The same price id, so the same key: Stripe answers what it did then, "open", of the page expired since, which is
+    // never given; nor to the next start, which lists no open page and sends the same key.
+    is(`${label}: expired, never given again, and no second page opened in this key's window`, [await outcome(store), await outcome(store), expired.length, sessions.filter((s) => s.status === "open").length], ["refused", "refused", 1, 0]);
   }
   store = await freshStore();
   const stale = await outcome(store);
@@ -505,8 +506,8 @@ async function main(): Promise<void> {
   const ended = assistantRules.ASSISTANT_START_ENDED;
   // Subscriptions, the payments of each earlier add-on, open pages, open pages read again after a 409, then the expiry of a page at another price (#5285
   // row #3334), the price read, the product read and write, the price write, the price read again when the write's
-  // answer does not read (#5285 row #3107) and the checkout POST.
-  is("the most calls a start makes", [typeof pages === "number" && pages > 0, startCalls === 3 * (pages as number) + ended + 7], [true, true]);
+  // answer does not read (#5285 row #3107), the checkout POST and its page read as it is now.
+  is("the most calls a start makes", [typeof pages === "number" && pages > 0, startCalls === 3 * (pages as number) + ended + 8], [true, true]);
   const line = COST_LINES.find((row) => row.id === "assistant-start-reads");
   is("a cost line cites the start and its count", Boolean(line?.sources.some((s) => s.file === "lib/assistant-billing.ts" && s.names.includes("startAssistant")) && line?.sources.some((s) => s.names.includes("ASSISTANT_START_STRIPE_CALLS"))), true);
   const wait = (assistantRules as Record<string, unknown>).ASSISTANT_IN_PROGRESS_WAIT_MS as number;

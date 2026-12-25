@@ -72,12 +72,12 @@ async function main() {
   is("RED: the dispute is written down and the add-on shut", [Boolean(after?.assistantPlan?.disputedAt), after?.assistantPlan?.active], [true, false]);
   is("the invoices are asked from inside the dispute window", asked.every((q) => Number(q.get("created[gte]")) > 0), true);
 
-  part("The window is as long as the card networks allow, and no longer");
-  for (const [days, shut] of [[510, true], [570, false]] as const) {
+  part("The window is as long as the card networks allow, with the two months an invoice may be paid late, and no longer");
+  for (const [days, shut] of [[510, true], [600, true], [630, false]] as const) {
     await freshStore();
     disputedIndex = days / 30;
     await syncAssistant((await storeForEmail(owner))!);
-    is(`a dispute on a payment ${days} days old ${shut ? "ends" : "does not end"} it`, Boolean((await storeForEmail(owner))?.assistantPlan?.disputedAt), shut);
+    is(`a dispute on the payment of an invoice made ${days} days ago ${shut ? "ends" : "does not end"} it`, Boolean((await storeForEmail(owner))?.assistantPlan?.disputedAt), shut);
   }
 
   part("No dispute in the window: the add-on runs on");

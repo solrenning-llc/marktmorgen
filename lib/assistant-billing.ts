@@ -119,7 +119,13 @@ export async function ensureAssistantPrice(): Promise<string> {
       transfer_lookup_key: "true",
       nickname: `${ASSISTANT_NAME}, monthly`,
     }),
-  );
+  ).catch((error) => {
+    // Refused by Stripe: no price was made. Cut off, lost or a failure of Stripe's own: it may have been, so it is
+    // looked for below, as when the answer is not the price.
+    if (error instanceof BillingError && error.status < 500) throw error;
+    console.error("making the add-on's price was not answered; it is looked for", error);
+    return null;
+  });
   if (!isAssistantPrice(made)) {
     // The price may be made although its reply does not read (Board #5285 row #3107): the lookup key, which the POST
     // moved to it, is read once more, and the price there is used only when it is the add-on's own, as one found
@@ -166,15 +172,17 @@ export async function createAssistantCheckout(store: Store, origin: string): Pro
   // price is in the key: a request with other values under a used key is refused by Stripe. The store is named by its
   // id, which a rename does not change; a store with none is its owner's first, the only one without.
   const slot = Math.floor(Date.now() / 1000 / CHECKOUT_KEY_SECONDS);
-  // A page at another price is at another price id, so under another key (#5285 row #3334). A key that Stripe answers
-  // with a page that is no longer open (one this start expired, at the same price id) is never given: the start says it
-  // could not, and the next key window opens a page; two tabs at the same moment still share one key (Claude 5 ibuF's
-  // LEVE on #5349).
+  // A page at another price is at another price id, so under another key (#5285 row #3334). To a key used before, Stripe
+  // answers what it answered then, "open" included, whatever became of the page since (one a start expired, at the same
+  // price id). So the page is read as it is now, and one no longer open is never given: the start says it could not,
+  // and the next key window opens a page; two tabs at the same moment still share one key (Claude 5 ibuF's LEVE on #5349).
   const idempotencyKey = `assistant-checkout:${store.stripeCustomerId}:${store.sid || "first"}:${body.get("line_items[0][price]")}:${slot}`;
   const session = await onPlatform("POST", "/checkout/sessions", body, { version: CHECKOUT_VERSION, idempotencyKey });
   if (typeof session.url !== "string" || !session.url) throw new Error("Stripe did not return a checkout URL");
   // A status that does not read is unknown, never open (rule 24; Claude 3 yUZf's NIT on #5349).
   if (session.status !== "open") throw new Error("Stripe returned a checkout page that is not open");
+  const now = await onPlatform("GET", `/checkout/sessions/${encodeURIComponent(idOf(session))}`, undefined, { version: CHECKOUT_VERSION });
+  if (ownField(now, "id") !== session.id || ownField(now, "status") !== "open") throw new Error("the add-on's checkout page is no longer open");
   return session.url;
 }
 
@@ -403,8 +411,10 @@ function isOwnInvoice(row: Record<string, unknown>, subscriptionId: string): boo
  * add-on's invoices of that time are read for a dispute, not only the last few.
  */
 export const DISPUTE_WINDOW_DAYS = 540;
+/** An invoice can be paid later than it was made: Stripe tries a card again for at most two months. */
+const PAID_LATE_DAYS = 62;
 /**
- * One page of them: a monthly add-on has about 18 invoices in the window, so 100 leaves room for proration or manual
+ * One page of them: a monthly add-on has about 20 invoices in both together, so 100 leaves room for proration or manual
  * invoices.
  */
 export const DISPUTE_INVOICES_PAGE = 100;
@@ -414,7 +424,8 @@ export const DISPUTE_INVOICES_PAGE = 100;
  * (lib/stripe-list.ts): a disputed charge on any readable row is a yes; "none disputed" is said only when every row of
  * the page is readable (each with its charge, or none, and that charge's own disputed true or false). Otherwise it
  * throws, and nothing is written on it this run (syncAssistant leaves the store as it is). The page is every invoice of
- * the add-on created inside DISPUTE_WINDOW_DAYS, the longest a card payment can still be disputed after it was made
+ * the add-on created inside DISPUTE_WINDOW_DAYS, the longest a card payment can still be disputed after it was made, or
+ * up to PAID_LATE_DAYS before it, since those may have been paid inside it
  * (#5285 row #4443, Codex X6: the last three alone missed a dispute on an older payment); more of them than one page
  * reads (has_more) is unknown, so it throws, never "none disputed". A row is readable only when it is proven this
  * add-on's own (isOwnInvoice): another subscription's dispute is never a yes, and a row not proven own makes "none
@@ -423,7 +434,7 @@ export const DISPUTE_INVOICES_PAGE = 100;
  */
 async function disputed(subscriptionId: string, nowSeconds = Date.now() / 1000): Promise<boolean> {
   const chargeOf = (row: Record<string, unknown>) => ownField(row, "charge");
-  const since = String(Math.floor(nowSeconds - DISPUTE_WINDOW_DAYS * 86_400));
+  const since = String(Math.floor(nowSeconds - (DISPUTE_WINDOW_DAYS + PAID_LATE_DAYS) * 86_400));
   const read = readStripePage(
     await onPlatformAt(INVOICE_VERSION, "GET", `/invoices?${new URLSearchParams({ subscription: subscriptionId, "created[gte]": since, limit: String(DISPUTE_INVOICES_PAGE), "expand[]": "data.charge" })}`),
     (row) => {

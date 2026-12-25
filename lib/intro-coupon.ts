@@ -21,8 +21,9 @@ const madeKey = (account: string, id: string) => `nl:intro:c:${account}:${id}`;
  * payment: a member brought over from another platform who has paid there for two more months would otherwise pay the
  * introductory price once and not the three times the page says. So it lasts the fewest months that end after the last
  * of those payments. They are counted when the checkout opens. The membership begins when it is paid, up to a day later,
- * and the coupon's months then end a little later too: never a payment short, and at the very edge one payment more at the
- * introductory price, which is the buyer's gain.
+ * and the coupon's months then end a little later too. Never a payment short; near the end of a month, or when it is paid
+ * later than it was opened, no whole number of months fits and one payment more is at the introductory price, which is
+ * the buyer's gain.
  * A single payment needs none: that coupon is for the first charge, whenever it is.
  */
 export function introCouponMonths(count: number, firstChargeAt: number | null, now = Date.now()): number {

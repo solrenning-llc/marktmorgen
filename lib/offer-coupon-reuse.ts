@@ -16,8 +16,8 @@ const COUPON_PATTERN = /^[A-Za-z0-9_-]{3,64}$/;
 
 /**
  * True when `coupon` is, on the store's connected account, a valid coupon of `percent`% off for `months` payments (one
- * month is a coupon for once). False when that account does not hold it or it reads otherwise. Throws a StripeError
- * when Stripe could not be read, so the route refuses rather than keep a coupon it did not confirm.
+ * month is a coupon for once). False when that account does not hold it or it reads otherwise. Throws when
+ * Stripe could not be read, so the route refuses rather than keep a coupon it did not confirm.
  */
 export async function couponStillFits(store: Store, coupon: string, percent: number, months: number): Promise<boolean> {
   const account = store.stripeAccountId;

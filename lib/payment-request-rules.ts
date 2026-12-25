@@ -290,6 +290,11 @@ export function nextReminderAt(request: Pick<PaymentRequest, "state" | "expiresA
   return at < request.expiresAt ? at : null;
 }
 
+/** Whether a buyer can be sent to pay it: open, and not one whose lines no longer read (PaymentRequest.broken). */
+export function payableRequest(request: Pick<PaymentRequest, "state" | "expiresAt" | "broken">, now = Date.now()): boolean {
+  return !request.broken && statusOf(request, now) === "open";
+}
+
 /** What the creator is told of an open request whose lines no longer read (PaymentRequest.broken). */
 export const BROKEN_REQUEST = "Part of this request can't be read, so it can't be paid. Cancel it and make a new one.";
 
@@ -319,7 +324,6 @@ export function parseRequest(raw: unknown): PaymentRequest | null {
   const str = (x: unknown, max = 300) => (typeof x === "string" ? x.slice(0, max) : "");
   const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : 0);
   if (typeof v.id !== "string" || !ID_PATTERN.test(v.id) || typeof v.sid !== "string" || !v.sid) return null;
-  if (!isCurrency(v.currency)) return null;
   // Every stored line read whole, and their sum exactly the stored total, or the request is `broken` (issue #4777): a
   // line dropped while the total is kept left the page payable at a total its lines and its checkout did not make. A
   // broken one is still a request, to be listed, withdrawn, deleted or written down as paid; it only takes no payment
@@ -332,7 +336,8 @@ export function parseRequest(raw: unknown): PaymentRequest | null {
     if ((row.quantity as number) < 1 || (row.cents as number) < 1) return [];
     return [{ text: row.text.slice(0, MAX_LINE_TEXT), quantity: row.quantity as number, cents: row.cents as number }];
   });
-  const broken = v.broken === true || lines.length < 1 || lines.length !== stored.length || !Number.isSafeInteger(v.total) || linesTotal(lines) !== v.total;
+  // An amount in a currency no store sells in is not one that can be charged either.
+  const broken = v.broken === true || !isCurrency(v.currency) || lines.length < 1 || lines.length !== stored.length || !Number.isSafeInteger(v.total) || linesTotal(lines) !== v.total;
   const state = v.state === "paid" || v.state === "canceled" || v.state === "refunded" ? v.state : "open";
   return {
     id: v.id,

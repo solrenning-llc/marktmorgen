@@ -12,7 +12,7 @@ import type { Listing } from "@/lib/catalog";
 import { yearlyPrice } from "@/lib/yearly-switch";
 import { tierPrice } from "@/lib/tier-switch";
 import { pwywPriceId } from "@/lib/pay-what-you-want";
-import { PriceStoreGoneError, setWhileStoreLive } from "@/lib/store-live-cache";
+import { PriceStoreGoneError, keepPriceWhileLive } from "@/lib/store-live-cache";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -63,7 +63,7 @@ const makers: [string, (store: Store) => Promise<string>][] = [
   ["the yearly price", (store) => yearlyPrice(store, product, 20_000)],
   ["the tier price", (store) => tierPrice(store, product)],
   // As the server checkout calls it (lib/store-checkout.ts), with the store-live keeper.
-  ["the pay-what-you-want price", (store) => pwywPriceId(store, product, { suggestedCents: 2_500 }, false, (key, id, seconds) => setWhileStoreLive(store, key, id, seconds))],
+  ["the pay-what-you-want price", (store) => pwywPriceId(store, product, { suggestedCents: 2_500 }, false, (key, id, seconds) => keepPriceWhileLive(store, key, id, seconds))],
 ];
 
 async function main(): Promise<void> {
@@ -74,10 +74,9 @@ async function main(): Promise<void> {
     for (const [label, make] of makers) {
       duringPost = () => erase(store, how);
       const id = await make(store).catch((error: unknown) => (error instanceof PriceStoreGoneError ? "gone" : `threw: ${String(error)}`));
-      // A price a member is moved onto is not handed on either: no preview nor move follows it (#5010 row 85,
-      // tests/yearly-price-store-gone.test.ts and tests/tier-price-store-gone.test.ts).
-      if (label !== "the pay-what-you-want price") is(`${label}: the request is told the store is gone`, id, "gone");
-      else is(`${label}: Stripe's id is still handed back to this one request`, /^price_SyntheticCache\d{4}$/.test(id), true);
+      // Nor is the price handed on: no preview, move or checkout follows it (#5010 rows 83 and 85,
+      // tests/yearly-price-store-gone.test.ts, tests/tier-price-store-gone.test.ts, tests/pwyw-checkout-keeper.test.ts).
+      is(`${label}: the request is told the store is gone`, id, "gone");
     }
     duringPost = async () => {};
     for (const family of FAMILIES) is(`nothing kept under ${family}`, cached(family), []);
@@ -106,10 +105,10 @@ async function main(): Promise<void> {
   const legacyGone: Store = { ...oldGone, sid: "", extra: false };
   for (const [label, make] of makers) {
     duringPost = () => erase(legacyGone, "gone");
-    // A price a member is moved onto says the store is gone; the checkout's own hands Stripe's id back. Each is held
-    // exactly, so a maker that stopped throwing, or started to, fails here (Claude 1 coord's LEVE 3 on #5157).
+    // Each maker says the store is gone, held exactly, so one that stopped throwing fails here (Claude 1 coord's LEVE 3
+    // on #5157; the checkout's own since #5151).
     const outcome = await make(legacyGone).then((id) => (/^price_/.test(id) ? "id" : `odd ${id}`), (error: unknown) => (error instanceof PriceStoreGoneError ? "gone" : `threw ${String(error)}`));
-    is(`its record gone: ${label} ${label !== "the pay-what-you-want price" ? "says the store is gone" : "hands Stripe's id back"}`, outcome, label !== "the pay-what-you-want price" ? "gone" : "id");
+    is(`its record gone: ${label} says the store is gone`, outcome, "gone");
   }
   duringPost = async () => {};
   for (const family of FAMILIES) is(`its record gone: nothing kept under ${family}`, cached(family), []);

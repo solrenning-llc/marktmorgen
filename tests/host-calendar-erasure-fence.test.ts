@@ -302,7 +302,8 @@ test("a change that landed first is never undone, and what was asked is never sa
   const added = await between(() => setHostSource(shop, OWNER, "none"), () => addHostIcs(shop, OWNER, ICS, "UTC", {}, state.now));
   assert.ok(!added.ok && /changed somewhere else/.test(added.message));
   assert.equal(JSON.parse(String(await cfg())).source, "none");
-  for (const ask of [() => removeHostIcs(shop, OWNER), () => disconnectHostGoogle(shop, OWNER)]) {
+  const asks: (() => Promise<unknown>)[] = [() => removeHostIcs(shop, OWNER), () => disconnectHostGoogle(shop, OWNER)];
+  for (const ask of asks) {
     await seedIcs();
     await assert.rejects(() => between(() => setHostSource(shop, OWNER, "none"), ask), UnknownReplyError);
     assert.equal(JSON.parse(String(await cfg())).source, "none");

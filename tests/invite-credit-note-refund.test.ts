@@ -30,14 +30,17 @@ let noted = 0;
 let refunds: Row[] = [];
 let notes: unknown = [];
 let asked: string[] = [];
+/** A second invoice, a day later, paid by another payment and with nothing given back. */
+const LATER = "in_NoteOnce0002";
+let later = false;
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
   if (url.origin !== "https://api.stripe.com") throw new Error(`unexpected synthetic request to ${url.origin}`);
   const path = url.pathname.replace(/^\/v1/, "");
   const list = (data: Row[]) => Response.json({ object: "list", data, has_more: false });
-  if (path === "/invoices") return list(url.searchParams.get("customer") === INVITED ? [invoice()] : []);
-  if (path === "/refunds") return list(refunds);
+  if (path === "/invoices") return list(url.searchParams.get("customer") === INVITED ? [invoice(), ...(later ? [laterInvoice()] : [])] : []);
+  if (path === "/refunds") return list(url.searchParams.get("payment_intent") === INTENT ? refunds : []);
   if (path === "/credit_notes") {
     asked.push(url.searchParams.get("invoice") ?? "");
     return Array.isArray(notes) ? list(notes as Row[]) : Response.json(notes);
@@ -46,7 +49,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (path === `/customers/${INVITER}/balance_transactions`) {
     if (init?.method !== "POST") return list([]);
     const form = new URLSearchParams(String(init.body));
-    return Response.json({ id: "cbtxn_NoteOnce001", object: "customer_balance_transaction", customer: INVITER, amount: Number(form.get("amount")), currency: form.get("currency"), metadata: { nimbus_invite_credit: INVOICE } });
+    return Response.json({ id: "cbtxn_NoteOnce001", object: "customer_balance_transaction", customer: INVITER, amount: Number(form.get("amount")), currency: form.get("currency"), metadata: { nimbus_invite_credit: form.get("metadata[nimbus_invite_credit]") } });
   }
   throw new Error(`unexpected synthetic operation ${init?.method} ${path}`);
 }) as typeof fetch;
@@ -59,6 +62,10 @@ const invoice = (): Row => {
     created: at, status_transitions: { paid_at: at }, parent: { type: "subscription_details" },
     payments: { object: "list", data: [{ payment: { type: "payment_intent", payment_intent: INTENT } }], has_more: false },
   };
+};
+const laterInvoice = (): Row => {
+  const at = NOW - (INVITE_HOLD_DAYS + 3) * DAY;
+  return { ...invoice(), id: LATER, post_payment_credit_notes_amount: 0, created: at, status_transitions: { paid_at: at }, payments: { object: "list", data: [{ payment: { type: "payment_intent", payment_intent: "pi_note_later" } }], has_more: false } };
 };
 const refund = (id: string, amount: number, status = "succeeded"): Row => ({ id, object: "refund", payment_intent: INTENT, currency: "usd", amount, status });
 const back = (id: string, amount: number, type: string | null = "refund"): Row => ({ refund: id, amount_refunded: amount, type });
@@ -139,6 +146,16 @@ async function main(): Promise<void> {
   is("refunds claimed for more than their note", await run(1000, [refund("re_a", 4000)], [note("cn_a", 1000, [back("re_a", 4000)])]), PENDING);
   is("the same beside a note that hides it in the sum", await run(4000, [refund("re_a", 4000)], [note("cn_a", 1000, [back("re_a", 4000)]), note("cn_b", 3000)]), PENDING);
   is("a note whose refund failed, beside another of another amount", await run(4000, [refund("re_a", 4000, "failed"), refund("re_b", 1000)], [note("cn_a", 4000, [back("re_a", 4000)])]), PENDING);
+  is("a note naming a refund that is not among the payment's, beside one of the same amount", await run(4000, [refund("re_b", 4000)], [note("cn_a", 4000, [back("re_a", 4000)])]), PENDING);
+
+  part("An invoice that cannot be told apart does not hold the next one back");
+  later = true;
+  const laterCredit = () => (JSON.parse(String(redis.run(["GET", creditKey(LATER)]))) as { cents: number } | null)?.cents ?? null;
+  is("the first earns nothing yet, and the run is not complete", await run(4000, [refund("re_a", 4000, "failed"), refund("re_b", 1000)], [note("cn_a", 4000, [back("re_a", 4000)])]), PENDING);
+  is("the next one, with nothing given back, earns half of $100", laterCredit(), 5000);
+  is("the same on the next run, with the next one's written once", [await again(), laterCredit()], [PENDING, 5000]);
+  is("both read well: both earn", [await run(0, [], []), laterCredit()], [[true, 5000, 0], 5000]);
+  later = false;
   is("(the same refund and note again)", await run(1000, [refund("re_a", 4000)], [note("cn_a", 1000, [back("re_a", 4000)])]), PENDING);
   notes = [note("cn_a", 1000, [back("re_a", 1000)])];
   is("the next run that reads well pays: half of $60", await again(), [true, 3000, 0]);

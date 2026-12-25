@@ -967,6 +967,18 @@ export class MemoryRedis {
           this.run(["ZADD", line, due, id]);
           return 1;
         }
+        // lib/host-claims.ts CONFIRM_HOST_CLAIM: the paid claim, and its list made to last, each call counted before it runs.
+        if (key.startsWith("-- marktmorgen:host-confirm:v1\n") && args[0] === "1" && args.length === 5) {
+          const [, list, claim, value, keep] = args;
+          this.scriptCalls += 1;
+          this.run(["HSET", list, claim, value]);
+          this.scriptCalls += 1;
+          if (Number(this.run(["PTTL", list])) < Number(keep)) {
+            this.scriptCalls += 1;
+            this.run(["PEXPIRE", list, keep]);
+          }
+          return 1;
+        }
         // lib/host-calendar.ts: compare the exact config and keep the reading in the same operation.
         if (key.startsWith("-- marktmorgen:host-reading-current:v1\n") && args[0] === "3" && args.length === 8) {
           const [, config, target, failure, expected, value, seconds, kind] = args;
@@ -2779,6 +2791,44 @@ export class MemoryRedis {
           this.scriptCalls += 1;
           this.run(["SET", link, value]);
           return 1;
+        }
+        // lib/paypal-payouts.ts MARK_MANUAL_IF_LIVE: a batch marked for the creator's own check and counted for the
+        // month, in one step, only while the store is live (-1, nothing written); {0, 0} when it already carries the mark,
+        // otherwise {HSET's answer, 1} with the month's "manual" count gone up (Claude 5 idCF's MEDIUM on #5074).
+        if (key.startsWith("-- marktmorgen:paypal-manual-mark:v1\n") && args[0] === "4" && args.length === 11) {
+          const [, live, erasing, open, month, field, batch, value, statsId, ref, seconds] = args;
+          this.scriptCalls += 2;
+          if (this.run(["HGET", erasing, field]) !== null) return -1;
+          if (statsId === "") {
+            if (this.run(["GET", live]) !== ref) return -1;
+          } else {
+            const raw = this.run(["GET", live]);
+            if (raw === null) return -1;
+            let record: unknown;
+            try {
+              record = JSON.parse(String(raw));
+            } catch {
+              return -1;
+            }
+            if (!record || typeof record !== "object" || Array.isArray(record) || (record as { statsId?: unknown }).statsId !== statsId) return -1;
+          }
+          this.scriptCalls += 1;
+          const kept = this.run(["HGET", open, batch]);
+          if (kept !== null) {
+            let marked = false;
+            try {
+              const parsed = JSON.parse(String(kept)) as unknown;
+              marked = Boolean(parsed) && typeof parsed === "object" && !Array.isArray(parsed) && (parsed as { m?: unknown }).m === 1;
+            } catch {
+              marked = false;
+            }
+            if (marked) return [0, 0];
+          }
+          this.scriptCalls += 3;
+          const held = this.run(["HSET", open, batch, value]);
+          this.run(["HINCRBY", month, "manual", "1"]);
+          this.run(["EXPIRE", month, seconds]);
+          return [held, 1];
         }
         // lib/paypal-payouts.ts KEEP_OPEN_IF_LIVE: an open PayPal batch written (and its store watched) only while the
         // store is live; -1, nothing written, when it is gone, being erased or (from before ids) its owner's record is
@@ -5491,7 +5541,7 @@ export class MemoryRedis {
     if (!Number.isInteger(n) || n < 1 || keys.length !== n) throw new Error("ERR studio-demo: arguments");
     for (const k of keys) this.live(k);
     const field = (hash: Map<string, string> | undefined, name: string) => hash?.get(name);
-    const digits = (value: string | undefined) => (value === undefined ? null : /^\d{1,15}$/.test(value) ? Number(value) : -1);
+    const digits = (value: string | undefined) => (value === undefined ? null : /^(0|[1-9]\d{0,14})$/.test(value) ? Number(value) : -1);
     const held = this.data.get(keys[0]);
     // Every script but the seed starts with an HMGET of KEYS[1], which Redis runs, bills and refuses on a key of another
     // kind (issue #5918, item 10: the refusal came before that HMGET was billed).
@@ -5500,9 +5550,8 @@ export class MemoryRedis {
       throw new Error("WRONGTYPE Operation against a key holding the wrong kind of value");
     }
     const hash = held instanceof Map ? held : undefined;
-    // The scripts' writes, run as the Lua runs them, each billed right before it runs: a HINCRBY on a count Redis does not
-    // read as a whole number in 64 bits ("01" passes the scripts' own digits check) is refused there, and here too (issue
-    // #5918, item 11; before, the counts were written straight into the hash and "01" was taken). Each write gets the
+    // The scripts' writes, run as the Lua runs them, each billed right before it runs, so what Redis's HINCRBY refuses is
+    // refused here too (issue #5918, item 11; a count of "01" no longer gets this far, #5931). Each write gets the
     // argument as the Lua passes it, unparsed: an amount the scripts read with tonumber ("010", "+5", "5.0") is refused by
     // the HINCRBY, and one past 2^53 (9223372036854775807) is taken whole, not rounded.
     const call = (command: (string | number)[]) => {

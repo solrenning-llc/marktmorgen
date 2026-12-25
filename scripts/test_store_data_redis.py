@@ -337,6 +337,9 @@ def main():
             redis.command("DEL", room, numbers, counter)
         finally:
             redis.close()
+    # A PayPal batch left for the creator's own check (lib/paypal-payouts.ts), in the job that runs this file.
+    from test_paypal_manual_redis import main as paypal_manual_checks
+    paypal_manual_checks()
 
 
 if __name__ == "__main__":

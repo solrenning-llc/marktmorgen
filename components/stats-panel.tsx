@@ -621,7 +621,8 @@ export function StatsPanel({
   const disputes90 = new Map((data.disputesComplete ? data.disputes?.d90 ?? [] : []).map((row) => [row.source || "direct", row]));
   const withDisputeColumn = disputes90.size > 0;
   // A channel with nothing sold or renewed in the 90 days still has its row when money was given back or is disputed
-  // there: the totals of the table are what was kept. "unrecorded" is no channel; the note under the table says it.
+  // there: the totals of the table are what was kept. "unrecorded" is no channel: only what was renewed under it has a
+  // row, and without one the note under the table says what was given back or disputed.
   const channelRows = [
     ...data.revenueBySource,
     ...[...new Set([...refunds90.keys(), ...disputes90.keys()])]
@@ -1027,8 +1028,11 @@ export function StatsPanel({
             {withRefundColumn ? " A refund counts under the channel of the sale or renewal it gave back, on the day it was made." : ""}
             {withDisputeColumn ? " A dispute counts under the channel of the sale or renewal it takes back, on the day it was opened, before Stripe's dispute fee." : ""}
             {!data.disputesComplete ? " Disputes could not all be read, so the totals do not take them out." : ""}
-            {refunds90.get("unrecorded")?.cents
+            {refunds90.get("unrecorded")?.cents && !channelRows.some((row) => row.source === "unrecorded")
               ? ` Refunds of a sale whose channel is not known are not under any channel: ${money(refunds90.get("unrecorded")!.cents)} in these 90 days.`
+              : ""}
+            {disputes90.get("unrecorded")?.cents && !channelRows.some((row) => row.source === "unrecorded")
+              ? ` Disputes of a sale whose channel is not known are not under any channel: ${money(disputes90.get("unrecorded")!.cents)} in these 90 days.`
               : ""}
           </p>
         </div>

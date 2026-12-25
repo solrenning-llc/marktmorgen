@@ -99,7 +99,9 @@ async function main(): Promise<void> {
   is("direct, and a plan change charged at once", out.refundsIn!.d90, [{ source: "", refunds: 1, cents: 300 }, { source: "podcast", refunds: 1, cents: 200 }]);
   refunds = [refund("pi_old0000001", 100)];
   out = await read();
-  is("sold before channels were written down: said as unrecorded, never a guess", [out.refundsIn!.d90, out.cashflowComplete], [[{ source: "unrecorded", refunds: 1, cents: 100 }], false]);
+  is("sold before channels were written down: said as unrecorded, never a guess, and everything was read", [out.refundsIn!.d90, out.cashflowComplete], [[{ source: "unrecorded", refunds: 1, cents: 100 }], true]);
+  refunds = [refund("pi_old0000001", 100), refund("pi_nobody00001", 100)];
+  is("a refund nobody can place still leaves the figures waiting", (await read()).cashflowComplete, false);
 
   part("A dispute of a renewal");
   invoices = [renewal("in_letter", "newsletter")];
@@ -117,6 +119,22 @@ async function main(): Promise<void> {
   out = await read();
   is("its refund is under the checkout's channel, and the product's", [out.refundsIn!.d90, out.refundsByProduct], [[{ source: out.bySource[0].source, refunds: 1, cents: 700 }], { club: { refunds: 1, cents: 700 } }]);
   is("and that is a real channel", out.bySource[0].source, "instagram");
+  const opening = renewal("in_first", undefined, { billing_reason: "subscription_create" });
+  older = [opening];
+  for (const state of ["cut", "down"] as const) {
+    bulk = state;
+    out = await read();
+    is(`the list ${state}: the payment's own invoice says the same, product and channel`, [out.refundsIn!.d90, out.refundsByProduct, out.cashflowComplete], [[{ source: "instagram", refunds: 1, cents: 700 }], { club: { refunds: 1, cents: 700 } }, true]);
+  }
+  bulk = "whole";
+  sessions = [];
+  payments = [pay("inpay_1", "in_first", "pi_first00001")];
+  older = [{ ...opening, created: at(200) }];
+  out = await read();
+  is("first paid before what is read of sales: under its product all the same", [out.refundsByProduct, out.cashflowComplete], [{ club: { refunds: 1, cents: 700 } }, true]);
+  older = [renewal("in_first", "podcast", { created: at(200) })];
+  is("control: a renewal's is under no product, which the page says", (await read()).refundsByProduct, {});
+  older = [];
 
   part("One payment of several invoices");
   sessions = [];

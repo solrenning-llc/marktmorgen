@@ -1707,16 +1707,19 @@ async function storeInvoiceOf(store: Store, paymentIntent: string): Promise<Reco
 /**
  * The payments among `payments` confirmed as this store's by their own invoice payment (paymentOfStoreInvoice): each
  * asked once, at most OLD_PAYMENT_LOOKUPS_PER_READING of them, in order; a lookup that fails proves nothing. Each with
- * the channel its membership or plan was sold through.
+ * its invoice, the channel its membership or plan was sold through, and the product when it is the first payment of
+ * one, which is a sale ("" for a renewal).
  */
-export async function confirmOldPayments(store: Store, payments: string[]): Promise<Map<string, string>> {
-  const confirmed = new Map<string, string>();
+export async function confirmOldPayments(store: Store, payments: string[]): Promise<Map<string, { invoice: string; channel: string; sold: string }>> {
+  const confirmed = new Map<string, { invoice: string; channel: string; sold: string }>();
   for (const pi of [...new Set(payments)].slice(0, OLD_PAYMENT_LOOKUPS_PER_READING)) {
     const invoice = await storeInvoiceOf(store, pi).catch((error) => {
       console.error("reading a refunded payment's invoice failed", error);
       return null;
     });
-    if (invoice) confirmed.set(pi, channelOfInvoice(invoice));
+    if (!invoice) continue;
+    const sold = invoice.billing_reason === "subscription_create" ? invoiceMeta(invoice).product ?? "" : "";
+    confirmed.set(pi, { invoice: invoice.id as string, channel: channelOfInvoice(invoice), sold });
   }
   return confirmed;
 }
@@ -2105,10 +2108,15 @@ export async function readSales(store: Store, now = Date.now()): Promise<SalesSt
   }
   // A payment still unconfirmed (a membership payment older than the invoices read above) is looked up by its own
   // invoice payment, at most OLD_PAYMENT_LOOKUPS_PER_READING a reading (#4549); a lookup that fails proves nothing. Its
-  // one invoice names the channel too, where the list above was cut short or began after that invoice.
+  // one invoice names the channel too, and the sale it was the first payment of, where the list above was cut short or
+  // began after that invoice.
+  const productSold = new Map<string, string>();
   if (store.stripeAccountId) {
-    for (const [pi, channel] of await confirmOldPayments(store, adjustments.map((row) => row.paymentIntent).filter((pi) => pi && !known(pi)))) {
+    for (const [pi, { invoice, channel, sold }] of await confirmOldPayments(store, adjustments.map((row) => row.paymentIntent).filter((pi) => pi && !known(pi)))) {
       confirmedPayments.add(pi);
+      const sale = checkoutInvoices.get(invoice);
+      if (sale) byPayment.set(pi, sale);
+      if (sold) productSold.set(pi, sold);
       if (!channelOfPayment.has(pi) || channelOfPayment.get(pi) === UNRECORDED) channelOfPayment.set(pi, channel);
     }
   }
@@ -2140,9 +2148,9 @@ export async function readSales(store: Store, now = Date.now()): Promise<SalesSt
     const refundsByProduct: NonNullable<SalesStats["refundsByProduct"]> = Object.create(null);
     for (const refund of refundRows) {
       if (refund.currency !== store.currency) continue;
-      const sale = byPayment.get(refund.paymentIntent);
-      if (!sale?.product) continue;
-      const row = (refundsByProduct[sale.product] ??= { refunds: 0, cents: 0 });
+      const product = byPayment.get(refund.paymentIntent)?.product || productSold.get(refund.paymentIntent);
+      if (!product) continue;
+      const row = (refundsByProduct[product] ??= { refunds: 0, cents: 0 });
       row.refunds += 1;
       row.cents += refund.cents;
     }
@@ -2205,8 +2213,10 @@ export async function readSales(store: Store, now = Date.now()): Promise<SalesSt
     );
   }
   out.paymentsComplete = !partial && (!store.stripeAccountId || Boolean(renewals && !renewals.partial));
+  // A refund whose payment is not known to be the store's leaves the figures incomplete; one that is, sold before
+  // channels were recorded, is read whole and said under no channel.
   out.cashflowComplete = out.paymentsComplete && !readPartial && refundRead !== null && !refundRead.partial &&
-    !(out.refundsIn?.d90 ?? []).some((r) => r.source === UNRECORDED);
+    !(refundRows ?? []).some((refund) => refund.currency === store.currency && dayKey(refund.created) >= cut90 && placed(refund.paymentIntent) === UNRECORDED && !known(refund.paymentIntent));
   out.levers = measureSalesLevers(read,store.currency,readPartial,now);
   out.hours = hoursOfWeek(own.filter((sale) => !sale.upsell));
   const refundedIntents = new Set((refundRows ?? []).map((r) => r.paymentIntent).filter(Boolean));

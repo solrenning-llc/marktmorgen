@@ -327,14 +327,18 @@ export async function writePage(statsId: string, productId: string, page: SalesP
   const empty = page.blocks.length === 0 && !page.seoTitle && !page.seoDescription && !page.next;
   const json = JSON.stringify(page);
   const key = versionsKey(statsId, productId);
-  const [before, kept, oldest] = await redisPipeline([["GET", pageKey(statsId, productId)], ["LLEN", key], ["LINDEX", key, -1]]);
+  // Read exactly: what the page was is kept below, so a reply that does not say it stops the save. Taken as "no page",
+  // the earlier version would be lost, and a section it carried would still name it.
+  const [before, kept, oldest] = repliesFor(await redisPipeline([["GET", pageKey(statsId, productId)], ["LLEN", key], ["LINDEX", key, -1]]), 3) ?? [];
+  const count = countOf(kept);
+  if ((before !== null && typeof before !== "string") || count === null || (oldest !== null && typeof oldest !== "string")) throw new UnknownReplyError("a page and its versions");
   // What the page was, kept so a save can be undone from the studio. The
   // version pushed takes room; the oldest one it pushes out gives its own back.
   let versions = 0;
   let entry = "";
   if (typeof before === "string" && before && before !== json && before.length <= MAX_STORED_PAGE_BYTES) {
     entry = `${Date.now()}\n${before}`;
-    versions = dataBytes([entry], 1) - (Number(kept) >= MAX_VERSIONS && typeof oldest === "string" ? dataBytes([oldest], 1) : 0);
+    versions = dataBytes([entry], 1) - (count >= MAX_VERSIONS && typeof oldest === "string" ? dataBytes([oldest], 1) : 0);
   }
   const ended = testOfRecord(before);
   const changes: DataChange[] = [{ slot: PAGE_SLOT(productId), bytes: empty ? 0 : pageBytes(page, json), set: true }, { slot: VERSIONS_SLOT(productId), bytes: versions }];

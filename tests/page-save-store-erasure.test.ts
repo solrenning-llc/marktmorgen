@@ -12,6 +12,7 @@ import { sectionUses } from "@/lib/saved-block-store";
 import { type SalesPage, parsePage } from "@/lib/sales-page";
 import { STORE_KEEP_LIVE_COMMANDS } from "@/lib/live-fence";
 import { UnknownReplyError } from "@/lib/redis-reply";
+import { COPY_COMMANDS } from "@/lib/store-copy-rules";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -106,6 +107,28 @@ async function main(): Promise<void> {
     is(JSON.stringify(answer), await heldUp(async () => undefined, () => writePage(odd.statsId!, PRODUCT, page("Odd"), odd), answer), "unknown");
   }
 
+  part("What the page was is read exactly before it is saved over");
+  const read = await fixture();
+  await writePage(read.statsId!, PRODUCT, page("Kept", A), read);
+  const kept = JSON.stringify(left());
+  for (const [label, alter] of [
+    ["no reply", () => []],
+    ["not a list", () => null],
+    ["no page said", (r: unknown[]) => [undefined, r[1], r[2]]],
+    ["a page that is not text", (r: unknown[]) => [7, r[1], r[2]]],
+    ["a count as text", (r: unknown[]) => [r[0], "0", r[2]]],
+    ["a version that is not text", (r: unknown[]) => [r[0], r[1], 7]],
+    ["one reply too many", (r: unknown[]) => [...r, 1]],
+  ] as [string, (r: unknown[]) => unknown][]) {
+    redis.pipeline = (async (commands: Commands) => {
+      const replies = await real(commands);
+      return commands.length === 3 && commands[1][0] === "LLEN" ? alter(replies) : replies;
+    }) as typeof redis.pipeline;
+    const said = await writePage(read.statsId!, PRODUCT, page("Second", B), read).then(() => "saved", (error: Error) => error.name);
+    redis.pipeline = real;
+    is(`${label}: not saved, and nothing changed`, [said, JSON.stringify(left()), (await readPage(read.statsId!, PRODUCT)).blocks.map((b) => (b as { heading?: string }).heading)], ["UnknownReplyError", kept, ["Kept"]]);
+  }
+
   part("What it costs");
   const cost = await fixture();
   await writePage(cost.statsId!, PRODUCT, page("One", A), cost);
@@ -122,6 +145,8 @@ async function main(): Promise<void> {
   is("its bound is the calls written, each branch once", writePageCommands(1), 1 + calls - 3);
   // tests/plan-cost-registry.ts prices these on every studio request as the thanks note's fence, which a page save's equals.
   is("what the fence adds is the note's fence, already priced on every studio request", PAGE_FENCE_EXTRA_COMMANDS, STORE_KEEP_LIVE_COMMANDS - 1);
+  // A store copy pays for each page it writes, a product's or the store's own (17 and 8 before the fence).
+  is("a store copy pays for the fence of every page", [COPY_COMMANDS.product, COPY_COMMANDS.page], [17 + PAGE_FENCE_EXTRA_COMMANDS, 8 + PAGE_FENCE_EXTRA_COMMANDS]);
   done();
 }
 

@@ -75,15 +75,16 @@ export const COPY_COMMANDS = {
   /**
    * A product: its two records, its long description (read, room, and its write fenced by the store's erasure: an EVAL
    * with HGET, EXISTS and SET inside, lib/product-about-live.ts ABOUT_FENCE_EXTRA_COMMANDS more than a plain SET) and its
-   * page (read, room, three reads, write, sections).
+   * page (read, room, three reads, its write fenced the same way, lib/sales-page-store.ts PAGE_FENCE_EXTRA_COMMANDS more
+   * than plain ones, sections).
    */
-  product: 17,
+  product: 20,
   /** The products' one write: the store's lock, record, head and data room. */
   productWrite: 12,
   /** A form: its capacity check and its write. */
   form: 2,
-  /** A page: its blocks read, room, three reads and the write, with the store's own write of the pages, counted once a step. */
-  page: 8,
+  /** A page: its blocks read, room, three reads and the write, fenced as a product's page is, with the store's own write of the pages, counted once a step. */
+  page: 11,
   pagesWrite: 12,
   /** A funnel: the store's funnels read once a step, then its room and its write. */
   funnel: 3,

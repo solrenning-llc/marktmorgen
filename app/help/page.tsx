@@ -141,7 +141,7 @@ export default function HelpPage() {
                   {section.items.map((item) => (
                     <details key={item.q} id={answerId(item.q)} data-help-item className="group scroll-mt-24">
                       <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-6 px-5 py-5 font-semibold text-ink hover:bg-paper focus-visible:[outline-offset:-3px]! sm:px-6 [&::-webkit-details-marker]:hidden">
-                        {item.q}
+                        <span id={`${answerId(item.q)}-q`}>{item.q}</span>
                         <span aria-hidden="true" className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-line text-ink-soft group-open:border-violet-brand group-open:text-violet-deep">
                           <Icon name="plus" size={16} className="group-open:hidden" />
                           <Icon name="minus" size={16} className="hidden group-open:block" />
@@ -155,7 +155,13 @@ export default function HelpPage() {
                         ))}
                         <p className="flex flex-wrap items-center gap-x-4">
                           <CopyLink id={answerId(item.q)} />
-                          <Link href={helpAnswerPath(section.id, answerId(item.q))} className="inline-flex min-h-11 items-center text-sm font-medium text-violet-deep underline underline-offset-4">
+                          <Link
+                            href={helpAnswerPath(section.id, answerId(item.q))}
+                            // The question is part of the name, so a list of links tells them apart (WCAG 2.4.9; #4652).
+                            id={`${answerId(item.q)}-page`}
+                            aria-labelledby={`${answerId(item.q)}-page ${answerId(item.q)}-q`}
+                            className="inline-flex min-h-11 items-center text-sm font-medium text-violet-deep underline underline-offset-4"
+                          >
                             This answer on its own page
                           </Link>
                         </p>

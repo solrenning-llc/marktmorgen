@@ -51,9 +51,9 @@ export default async function CheckoutScriptPage() {
       <p>
         Put a link on any page of your own site, on WordPress, Webflow, Squarespace, Ghost or plain HTML, and it opens your product&apos;s card, or
         your email list&apos;s sign-up form, over that page. Your buyer pays on Stripe&apos;s checkout page, on your own connected Stripe account:
-        the money goes from your buyer to you and never passes through Marktmorgen. Your page is told what happened, and so are your{" "}
+        the money goes from your buyer to you and never passes through Marktmorgen. Your page is told what happened, and so are{" "}
         <Link href="/help#can-i-connect-zapier-make-or-my-own-server" className="text-black underline underline-offset-2 hover:no-underline">
-          webhooks
+          the webhooks you connect
         </Link>
         . Every plan has it. Make the code in your studio, under Checkout on your own website.
       </p>

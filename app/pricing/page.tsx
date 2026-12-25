@@ -60,7 +60,7 @@ export default function PricingPage() {
    <a href="#plan-fit-heading">Find your plan</a>
    <a href="#calculator-heading">Calculator</a>
    <a href="#compare-heading">Compare tools</a>
-   <a href="#faq-heading">Questions</a>
+   <a href="#faq-heading">Questions about pricing</a>
   </nav>
   <div className="mt-20"><PricingValue place="plans" /></div>
   <section aria-labelledby="limits-heading" className="mt-20">

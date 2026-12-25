@@ -85,7 +85,7 @@ async function main(): Promise<void> {
     fresh();
     const [a, b, c] = [await shop("a", 3), await shop("b", 3), await shop("c", 3)];
     is("it stops inside its time", await run(5), { sent: 5, courses: 2, failed: 0, pending: 2 });
-    is("the place is kept", redis.run(["GET", CURSOR]), b.member);
+    is("the place is kept", redis.run(["GET", CURSOR]), b.course.id);
     is("the next run starts there and ends", await run(5), { sent: 4, courses: 3, failed: 0, pending: 0 });
     is("every student is emailed once", [got(a), got(b), got(c)].flat(), Array(9).fill(1));
     is("the place is let go", redis.run(["EXISTS", CURSOR]), 0);
@@ -107,7 +107,21 @@ async function main(): Promise<void> {
     fresh();
     const c = [await shop("a", 1), await shop("b", 1), await shop("c", 3)][2];
     is("two courses done, the third begun", await run(3), { sent: 3, courses: 3, failed: 0, pending: 1 });
-    is("its place is kept", redis.run(["GET", CURSOR]), c.member);
+    is("its place is kept", redis.run(["GET", CURSOR]), c.course.id);
+  }
+
+  part("Stopped inside a course whose place the run had just moved to the store's id: the next run starts at it");
+  {
+    fresh();
+    const [a, b, c] = [await shop("a", 1), await shop("b", 5), await shop("c", 3)];
+    // Kept under an address that sorts after any id, from before the ids were.
+    b.store.handle = "zebra";
+    redis.run(["SREM", LIST, b.member]);
+    redis.run(["SADD", LIST, `${b.course.id}|zebra|${b.member.split("|")[2]}`]);
+    is("the second is begun", await run(3), { sent: 3, courses: 2, failed: 0, pending: 2 });
+    is("its place names the store by its id now", redis.run(["SISMEMBER", LIST, `${b.course.id}|${b.store.sid}|${b.member.split("|")[2]}`]), 1);
+    await run(4);
+    is("the next run ends it before the third", [got(a), got(b), got(c)], [[1], [1, 1, 1, 1, 1], [1, 0, 0]]);
   }
 
   part("Time already over: nothing is started");

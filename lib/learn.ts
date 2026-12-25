@@ -1431,7 +1431,7 @@ export async function registerDrip(store: Store, product: Listing, course: Cours
   else await redisPipeline([["SADD", DRIP_SET, place], ...(older.length ? [["SREM", DRIP_SET, ...older]] : [])]);
 }
 
-/** Where the drip run goes on from when the one before ran out of time: a member of DRIP_SET. */
+/** Where the drip run goes on from when the one before ran out of time: a course's id, which its member of DRIP_SET begins with, whatever else the run changes in it. */
 const DRIP_CURSOR = "nl:courses:cursor";
 
 /**
@@ -1479,7 +1479,7 @@ export async function sendDripEmails(
     }
     if (whole) continue;
     counts.pending = walk.length - i;
-    next = i === 0 && walk.length > 1 ? walk[1] : member;
+    next = (i === 0 && walk.length > 1 ? walk[1] : member).split("|")[0];
     break;
   }
   if (next !== null || from) await redisPipeline([next === null ? ["DEL", DRIP_CURSOR] : ["SET", DRIP_CURSOR, next, "EX", 30 * 86_400]]);

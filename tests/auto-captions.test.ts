@@ -234,6 +234,12 @@ async function main(): Promise<void> {
       const own = receipt && "id" in receipt && receipt.id === "in_Captions00001";
       if (own) is("and it is not said as a declined card", answer.ok ? "asked" : answer.reason === "declined", false);
     }
+    // Its own answer that it was paid without a card's payment: refused as before, and nothing is asked of the supplier.
+    redis.run(["DEL", pending]);
+    bunny.length = 0;
+    paidReceipt = { id: "in_Captions00001", status: "paid", payment_intent: null };
+    const noCard = await requestAutoCaptions(store, PATH, "en", ["es"]);
+    is("paid with no payment of its own: refused, the supplier not asked", [noCard.ok ? "asked" : noCard.reason, bunny.length], ["declined", 0]);
   } finally {
     paidReceipt = undefined;
     stripe = [];

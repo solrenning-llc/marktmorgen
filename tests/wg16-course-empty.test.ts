@@ -33,7 +33,7 @@ is("the page imports the studio empty state", /import \{[^}]*\bStudioEmptyState\
 is("the page imports how a product's sale page is addressed", /import \{[^}]*\bproductSegment\b[^}]*\} from "@\/lib\/product-slug";/.test(course), true);
 is(
   "no students: the studio empty state, an h3 under the section's h2",
-  course.includes(' students.length === 0 ? (\n            <StudioEmptyState\n              level={3}\n              compact\n              className="mt-5"\n              title="No students yet"'),
+  course.includes(' total === 0 ? (\n            <StudioEmptyState\n              level={3}\n              compact\n              className="mt-5"\n              title="No students yet"'),
   true,
 );
 is(

@@ -1268,10 +1268,8 @@ export function courseSender(store: Store): string {
   return `"${displayName(store.name)} via Marktmorgen" <${senderAddress()}>`;
 }
 
-/** A student's own address, as they gave it, by the key of it; null if they never opened the course. */
-export async function studentEmail(courseId: string, key: string): Promise<string | null> {
-  if (!isRedisConfigured()) return null;
-  const [raw] = await redisPipeline([["HGET", studentsKey(courseId), key]]);
+/** The address in a student's row; null when there is no row, or it does not read. */
+function addressIn(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   try {
     const row = JSON.parse(raw) as StudentRow;
@@ -1279,6 +1277,21 @@ export async function studentEmail(courseId: string, key: string): Promise<strin
   } catch {
     return null;
   }
+}
+
+/** A student's own address, as they gave it, by the key of it; null if they never opened the course. */
+export async function studentEmail(courseId: string, key: string): Promise<string | null> {
+  if (!isRedisConfigured()) return null;
+  const [raw] = await redisPipeline([["HGET", studentsKey(courseId), key]]);
+  return addressIn(raw);
+}
+
+/** Several students' addresses (studentEmail), in the order asked, in one command; every one null when it does not read. */
+export async function studentEmails(courseId: string, keys: string[]): Promise<(string | null)[]> {
+  if (!isRedisConfigured() || !keys.length) return keys.map(() => null);
+  const replies = repliesFor(await redisPipeline([["HMGET", studentsKey(courseId), ...keys]]), 1);
+  const rows = replies ? repliesFor(replies[0], keys.length) : null;
+  return keys.map((_, i) => addressIn(rows?.[i]));
 }
 
 function senderAddress(): string {

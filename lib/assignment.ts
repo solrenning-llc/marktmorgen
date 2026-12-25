@@ -263,12 +263,14 @@ export function isUnreadSubmission(value: Submission | UnreadSubmission | null |
  * Several students' work at once, in the order asked, null where there is none (an explicit nil). A reply cut short
  * or of another shape throws UnknownReplyError (CX-123 rule 24); a record that is there but does not read is
  * answered `{ unread: true }`, never null, so it does not drop out of the person's copy of their data
- * (lib/person-copy.ts) nor out of the studio's list of work, which say it could not be read.
+ * (lib/person-copy.ts) nor out of the studio's list of work, which say it could not be read. One command, whatever the
+ * number asked.
  */
 export async function submissionsOf(courseId: string, rows: { lessonId: string; who: string }[]): Promise<(Submission | UnreadSubmission | null)[]> {
   const asked = rows.filter((r) => WHO.test(r.who) && ITEM_ID_PATTERN.test(r.lessonId));
   if (!isRedisConfigured() || !asked.length) return rows.map(() => null);
-  const raws = repliesFor(await redisPipeline(asked.map((r) => ["GET", subKey(courseId, r.lessonId, r.who)])), asked.length);
+  const replies = repliesFor(await redisPipeline([["MGET", ...asked.map((r) => subKey(courseId, r.lessonId, r.who))]]), 1);
+  const raws = replies ? repliesFor(replies[0], asked.length) : null;
   if (!raws || !raws.every((raw) => raw === null || typeof raw === "string")) throw new UnknownReplyError("several students' work on assignments");
   const read = (raw: unknown): Submission | UnreadSubmission | null => (raw === null ? null : (storedSubmission(raw as string) ?? { unread: true }));
   const found = new Map(asked.map((r, i) => [`${r.lessonId}|${r.who}`, read(raws[i])]));

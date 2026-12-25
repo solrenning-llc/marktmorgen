@@ -18,7 +18,7 @@ import { activePlan } from "@/lib/product-extras";
 import { accessEndAhead, lessonCount, lessonsInOrder, readCourse } from "@/lib/course";
 import { captionsAnchor, lessonCaptionCheck } from "@/lib/course-access-check";
 import { CourseAccessCheck } from "@/components/course-access-check";
-import { emailKey, studentEmail, studentsOf } from "@/lib/learn";
+import { emailKey, studentEmails, studentsOf } from "@/lib/learn";
 import { canSellProduct } from "@/lib/store-checkout";
 import { passedFor } from "@/lib/quiz";
 import { certificatesFor } from "@/lib/certificate";
@@ -138,7 +138,7 @@ export default async function StudioCoursePage({
   const work = hasTasks ? await waitingWork(course.id, 50, showingWork === "all") : { rows: [], total: 0 };
   const [handed, addresses] = await Promise.all([
     submissionsOf(course.id, work.rows),
-    seesBuyers ? Promise.all(work.rows.map((row) => studentEmail(course.id, row.who).catch(() => null))) : work.rows.map(() => null),
+    seesBuyers ? studentEmails(course.id, work.rows.map((row) => row.who)).catch(() => work.rows.map(() => null)) : work.rows.map(() => null),
   ]);
   const workRows: StudioWork[] = work.rows.flatMap((row, i) => {
     const submission = handed[i];

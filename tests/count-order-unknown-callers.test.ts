@@ -197,6 +197,27 @@ async function main(): Promise<void> {
     is("and never counted twice", [(await counted()) - before[0], (await held()) - before[1]], [1, 0]);
   }
 
+  part("One whose mark does not read at first is counted only when it is paid, and this store's");
+  for (const [name, over, meta, counts] of [
+    ["an unpaid gift", { status: "open", payment_status: "unpaid" }, {}, 0],
+    ["a paid gift of another store", {}, { store: "another-store" }, 0],
+    ["a paid gift of this store", {}, {}, 1],
+  ] as const) {
+    const before = [await counted(), await held()];
+    const { id, session } = await paidCheckout();
+    const base = session as unknown as { metadata: Record<string, string> };
+    redis.pipeline = async (commands: Commands) => {
+      if (commands.length === 1 && commands[0][0] === "GET" && String(commands[0][1]).includes(id)) {
+        healthy();
+        return [7];
+      }
+      return plain(commands);
+    };
+    const outcome = await confirmPurchase(store, id, { ...base, ...over, metadata: { ...base.metadata, gift: "1", ...meta } } as never);
+    healthy();
+    is(name, [outcome, (await counted()) - before[0], (await held()) - before[1]], ["failed", counts, 1 - counts]);
+  }
+
   part("The same, its count failing while the email does: its place stays held until it is counted");
   {
     const before = [await counted(), await held()];

@@ -657,18 +657,19 @@ export async function confirmPurchase(
   const outcome = await confirmOnce(store, sessionId, known, read);
   // One of the month's orders (lib/orders.ts): once, by the checkout, and not
   // at all when its sale paid a share. One whose email did not go is one too
-  // (issue #5685; confirmOnce answers "failed" only of a checkout it read as
-  // paid): counted only with its email, a store whose emails kept failing for
+  // (issue #5685), when its checkout reads as paid and as this store's:
+  // counted only with its email, a store whose emails kept failing for
   // longer than a checkout's place is held was sold more orders than its plan
   // has. The pass that sends the email finds it counted. Not while its amount
   // does not read: whether its share covers it is not known then.
-  if (outcome === "sent" || (outcome === "failed" && chargeReads(read.session ?? {}))) {
+  const owed = outcome === "failed" && read.session !== undefined && isSettled(read.session) && saleHandles(store).has(read.session.metadata?.store ?? "") && chargeReads(read.session);
+  if (outcome === "sent" || owed) {
     const paid = typeof read.session?.amount_total === "number" ? read.session.amount_total : 0;
     // A count not confirmed keeps the place its checkout was admitted with until its hours end, never given back as
     // if counted (lib/orders.ts, countOrder).
     const counted = await countOrder(store, `checkout:${sessionId}`, paid, Date.now());
     // A pass whose email failed again finds the order counted by the one before it, and goes no further.
-    if (counted === "unknown" || (outcome === "failed" && !counted)) return outcome;
+    if (counted === "unknown" || (owed && !counted)) return outcome;
     // The hour its checkout was held in gives it back, now that it is counted (lib/order-admission.ts): once per
     // checkout, however many runs answer "sent" for it; a Stripe recovery copy only by taking its original's record,
     // so a place given back at expiry is never given back twice.

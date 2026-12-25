@@ -210,7 +210,7 @@ async function main(): Promise<void> {
   part("Every page and press says when its request began");
   for (const [file, call] of [
     ["app/[handle]/course/[product]/page.tsx", /touchStudent\([^;]*membersFence\(store, \[email\], startedAt\)\)/],
-    ["app/api/store/course/start/route.ts", /touchStudent\([^;]*membersFence\(store, \[order\.email\], startedAt\)\)/],
+    ["app/api/store/course/start/route.ts", /touchStudent\([^;]*membersFence\(store, \[order\.email\], since\)\)/],
     ["app/api/store/course/progress/route.ts", /markLesson\([^;]*membersFence\(store, \[access\.learner\.email\], startedAt\)/],
     ["app/api/store/course/quiz/route.ts", /markLesson\([^;]*membersFence\(store, \[access\.learner\.email\], startedAt\)\)/],
     ["app/api/store/course/route.ts", /review\([^;]*membersFence\(store, \[to\], startedAt\)/],

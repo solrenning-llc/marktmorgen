@@ -129,7 +129,13 @@ async function main(): Promise<void> {
     const links = () => redis.keys().filter((key) => key.startsWith("nl:recover:link:")).map((key) => (JSON.parse(String(redis.run(["GET", key]))) as { e: string }).e);
     let gone = "";
     let ok = false;
+    // The store's own record read between the stop mark and the first link: a list read once is not read again for each link.
+    let marked = false;
+    let rereads = 0;
     redis.pipeline = async (batch: (string | number)[][]) => {
+      if (guardsIn(batch)["the stop mark"]) marked = true;
+      if (guardsIn(batch)["the stop link"]) marked = false;
+      if (marked && batch.some((command) => command.includes(record))) rereads += 1;
       const there = names.filter((email) => links().includes(email));
       if (!gone && there.length === 1 && guardsIn(batch)["the stop link"]) {
         gone = there[0];
@@ -142,6 +148,7 @@ async function main(): Promise<void> {
     redis.pipeline = original;
     const written = emails.slice(sentBefore).map((e) => [e.to].flat()[0]);
     is("deleted in between; the other one is written to once, and no link names them", [names.includes(gone), ok, ended?.state, written, links().includes(gone)], [true, true, "done", names.filter((email) => email !== gone), false]);
+    is("the list read once for the portion, not once a link", rereads, 0);
   }
   done();
 }

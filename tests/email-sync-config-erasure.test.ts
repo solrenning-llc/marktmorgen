@@ -118,6 +118,25 @@ for (const [landed, again] of [[true, false], [false, false], [true, true]]) {
   });
 }
 
+test("the answer does not read, and the store was deleted and another made meanwhile: the new store keeps its own", async () => {
+  const store = await liveStore();
+  const plain = redis.pipeline;
+  redis.pipeline = (async (batch: (string | number)[][]) => {
+    if (!String(batch[0]?.[1]).startsWith("-- marktmorgen:store-keep-live:v1")) return plain(batch);
+    redis.pipeline = plain;
+    await erasedAndMadeAgain(store);
+    await setEmailSyncRef(OWNER, { buyers: "all", products: [] });
+    return [null];
+  }) as typeof redis.pipeline;
+  try {
+    answerWith([ACCOUNT, FORMS]);
+    assert.equal((await connect(store, "kit", KEY)).ok, false);
+    assert.deepEqual((await again(store))[0], { buyers: "all", products: [] });
+  } finally {
+    redis.pipeline = plain;
+  }
+});
+
 test("a live store connects and keeps its sealed key (control)", async () => {
   const store = await liveStore();
   answerWith([ACCOUNT, FORMS]);

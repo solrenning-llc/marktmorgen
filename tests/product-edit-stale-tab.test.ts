@@ -8,9 +8,9 @@
  */
 import { NextRequest } from "next/server";
 import { POST as saveProduct } from "@/app/api/store/product/route";
-import { addProduct, claimHandle, ensureStatsId, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
+import { addProduct, claimHandle, ensureStatsId, setStoreTiers, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { readProduct } from "@/lib/catalog";
-import { editBase } from "@/lib/product-edit-base";
+import { type SaveEnd, editBase, noteSave, saveEnd } from "@/lib/product-edit-base";
 import { readAbout } from "@/lib/product-about";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { store as redis } from "./redis-stub";
@@ -20,6 +20,16 @@ import { paidPeriod } from "./billing-period-fixture";
 globalThis.fetch = (async () => new Response(JSON.stringify({ object: "list", data: [], has_more: false }), { status: 200 })) as typeof fetch;
 
 const OWNER = "tabs@example.com";
+
+/** The form's own memory of the saves it was not told the end of: one product's saves, each ending as `end`. */
+const formOf = () => {
+  const untold = new Map<string, Set<string>>();
+  return (payload: Record<string, unknown>, opened: Record<string, unknown>, end: SaveEnd) => {
+    const base = editBase(payload, opened, untold.get("p"));
+    noteSave(untold, "p", payload, base.tried, end);
+    return base;
+  };
+};
 
 type Fields = { title: string; summary: string; price: string; pwyw: string | null; about: string; every?: "" | "month" };
 /** The studio's payloadOf (components/product-editor.tsx): a one-time product, or a monthly one with `every`. */
@@ -219,34 +229,63 @@ async function main(): Promise<void> {
     const all = { title: "Ink club", summary: "", price: "20.00", every: "month", everyCount: 1, trial: "", payments: "", intro: null, yearly: null, pwyw: null, about: "" };
     const typed = { title: "Ink set", summary: "Blue.", price: "9", every: "week", everyCount: 1, trial: "5", payments: "4", intro: null, yearly: null, pwyw: null, about: "Ink." };
     await send({ ...all, base: {} });
-    const tried = new Set<string>();
-    is("(the first save lands, and its answer is lost)", await send({ ...typed, base: editBase(typed, all, tried) }), true);
-    is("the fields typed back are sent as changed", await send({ ...all, base: editBase(all, all, tried) }), true);
+    const tried = formOf();
+    is("(the first save lands, and its answer is lost)", await send({ ...typed, base: tried(typed, all, "unknown") }), true);
+    is("the fields typed back are sent as changed", await send({ ...all, base: tried(all, all, "unknown") }), true);
     const back = (await readProduct((await storeForEmail(OWNER))!, one.product.id))!;
     is("and each is as the creator left it", [back.title, back.summary, back.priceCents, back.recurring, back.about ? await readAbout(store.statsId!, back.id) : ""], ["Ink club", "", 2000, { interval: "month", trialDays: 0, payments: 0 }, ""]);
     const quarterly = { ...all, everyCount: 3 };
-    const third = new Set<string>();
-    is("charged every 3 months", [await send({ ...quarterly, base: editBase(quarterly, all, third) }), (await readProduct((await storeForEmail(OWNER))!, one.product.id))!.recurring], [true, { interval: "month", trialDays: 0, payments: 0, every: 3 }]);
-    is("back to every month", [await send({ ...all, base: editBase(all, all, third) }), (await readProduct((await storeForEmail(OWNER))!, one.product.id))!.recurring], [true, { interval: "month", trialDays: 0, payments: 0 }]);
+    const third = formOf();
+    is("charged every 3 months", [await send({ ...quarterly, base: third(quarterly, all, "unknown") }), (await readProduct((await storeForEmail(OWNER))!, one.product.id))!.recurring], [true, { interval: "month", trialDays: 0, payments: 0, every: 3 }]);
+    is("back to every month", [await send({ ...all, base: third(all, all, "unknown") }), (await readProduct((await storeForEmail(OWNER))!, one.product.id))!.recurring], [true, { interval: "month", trialDays: 0, payments: 0 }]);
     const offers = { ...all, intro: { price: "5", count: 1 } };
-    const again = new Set<string>();
-    await send({ ...offers, base: editBase(offers, all, again) });
-    await send({ ...all, base: editBase(all, all, again) });
+    const again = formOf();
+    await send({ ...offers, base: again(offers, all, "unknown") });
+    await send({ ...all, base: again(all, all, "unknown") });
     const yearly = { ...all, yearly: { price: "100" } };
-    await send({ ...yearly, base: editBase(yearly, all, again) });
+    await send({ ...yearly, base: again(yearly, all, "unknown") });
     is("(a yearly price is saved)", (await readProduct((await storeForEmail(OWNER))!, one.product.id))!.yearly?.cents, 10000);
-    await send({ ...all, base: editBase(all, all, again) });
+    await send({ ...all, base: again(all, all, "unknown") });
     const clean = (await readProduct((await storeForEmail(OWNER))!, one.product.id))!;
     is("the introductory and yearly prices too", [clean.intro ?? null, clean.yearly ?? null], [null, null]);
     const choose = { ...all, every: "", pwyw: "30" };
     const once = { ...all, every: "" };
     await send({ ...once, base: {} });
-    const more = new Set<string>();
-    await send({ ...choose, base: editBase(choose, once, more) });
+    const more = formOf();
+    await send({ ...choose, base: more(choose, once, "unknown") });
     is("(a price the buyer chooses is saved)", (await readProduct((await storeForEmail(OWNER))!, one.product.id))!.pwyw?.suggestedCents, 3000);
-    await send({ ...once, base: editBase(once, once, more) });
+    await send({ ...once, base: more(once, once, "unknown") });
     is("and taken off again", (await readProduct((await storeForEmail(OWNER))!, one.product.id))!.pwyw, null);
   }
+
+  part("What the form remembers of a save (lib/product-edit-base.ts)");
+  {
+    const { form, send, saved } = await memberClub("Color club");
+    const typed = { ...form, price: "4", intro: { price: "5", count: 1 } };
+    const at = formOf();
+    is("(a price below its introductory price is refused)", await send(typed, at(typed, form, "refused")), { ok: false, error: "intro_price" });
+    is("(another tab saves $25)", (await send({ ...form, price: "25" })).ok, true);
+    const titled = { ...form, title: "Colors club" };
+    is("a refused save wrote nothing: its price typed back is untouched, and the other tab's stays", [(await send(titled, at(titled, form, "saved"))).ok, (await saved()).cents], [true, 2500]);
+
+    const other = await memberClub("Tone club");
+    const low = { ...other.form, price: "9" };
+    const kept = formOf();
+    is("(a $9 price lands and its answer is lost)", (await other.send(low, kept(low, other.form, "unknown"))).ok, true);
+    const next = { ...other.form, title: "Tones club" };
+    is("the form, closed and opened again as the page still has it, saves the $20 it shows", [(await other.send(next, kept(next, other.form, "saved"))).ok, (await other.saved()).cents], [true, 2000]);
+    is("(another tab saves $30)", (await other.send({ ...next, price: "30" }, next)).ok, true);
+    const last = { ...next, title: "Tone club" };
+    is("a save that was confirmed leaves nothing to remember", [(await other.send(last, kept(last, next, "saved"))).ok, (await other.saved()).cents], [true, 3000]);
+
+    const map = new Map<string, Set<string>>();
+    noteSave(map, "p", { price: "9", about: "x" }, ["price", "about"], "unknown");
+    noteSave(map, "p", { price: "9" }, ["price", "about"], "refused");
+    is("a refusal after it forgets nothing", [...map.get("p")!], ["price", "about"]);
+    noteSave(map, "p", { price: "9" }, ["price", "about"], "saved");
+    is("a field the confirmed save did not send is still remembered", [[...map.get("p")!], map.get("q") ?? null], [["about"], null]);
+  }
+  is("how a save ended, by its answer", [saveEnd(200, { ok: true }), saveEnd(400, { ok: false, error: "title" }), saveEnd(400, { ok: false, error: "intro_price", partly: true }), saveEnd(500, { ok: false, error: "server_error" }), saveEnd(429, {}), saveEnd(200, { ok: false, error: "x" }), saveEnd(400, null)], ["saved", "refused", "unknown", "unknown", "unknown", "unknown", "unknown"]);
 
   part("An offer left on a product that can no longer carry it goes with the next save");
   for (const [name, offer] of [["introductory", { intro: { price: "10", count: 1 } }], ["yearly", { yearly: { price: "100" } }]] as const) {
@@ -301,6 +340,34 @@ async function main(): Promise<void> {
     const both = await crossed(() => send({ ...form, price: "4" }), () => send({ ...form, yearly: { price: "100" } }));
     is("the $100 yearly price is saved first; the $4 monthly price is then refused", [both.inside?.ok, both.outer.ok, both.outer.error], [true, false, "yearly_price"]);
     is("the product keeps its price and the yearly price", (({ cents, intro, yearly }) => ({ cents, intro, yearly }))(await saved()), { cents: 2000, intro: null, yearly: 10000 });
+  }
+  {
+    const { saved, form, send } = await memberClub("Season club");
+    const both = await crossed(() => send({ ...form, everyCount: 3 }), () => send({ ...form, payments: "12" }));
+    is("12 payments are saved first; every 3 months is then refused", [both.inside?.ok, both.outer.ok, both.outer.error], [true, false, "every_payments"]);
+    is("and it still charges every month, 12 times", (await saved()).recurring, { interval: "month", trialDays: 0, payments: 12 });
+    is("its title alone can be saved", (await send({ ...form, payments: "12", title: "Seasons club" }, { ...form, payments: "12" })).ok, true);
+  }
+  {
+    const { saved, form, send } = await memberClub("Plans club");
+    const both = await crossed(() => send({ ...form, everyCount: 3 }), async () => setStoreTiers(OWNER, [(await saved()).id]));
+    is("put in the plans first; every 3 months is then refused", [both.inside?.ok, both.outer.ok, both.outer.error], [true, false, "every_tiers"]);
+  }
+  {
+    const { form, send, saved } = await memberClub("Partly club");
+    const real = redis.pipeline.bind(redis);
+    let locks = 0;
+    // The product is written, and before its introductory price is, another tab lowers the price.
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0]?.[0] === "SET" && commands[0].includes("NX") && String(commands[0][1]).includes("lock") && (locks += 1) === 2) {
+        redis.pipeline = real;
+        await send({ ...form, price: "4" });
+      }
+      return real(commands);
+    }) as typeof redis.pipeline;
+    const cut = (await send({ ...form, title: "Parts club", intro: { price: "5", count: 1 } })) as { ok: boolean; error?: string; partly?: boolean };
+    redis.pipeline = real;
+    is("a refusal after the product was written says so", [cut.ok, cut.error, cut.partly, (await saved()).cents], [false, "intro_price", true, 400]);
   }
   {
     const { saved, form, send } = await memberClub("Clay club");

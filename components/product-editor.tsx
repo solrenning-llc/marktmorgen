@@ -2,7 +2,7 @@
 
 import { optionPriceReview, optionRemovalWords, priceReview as reviewPrice, type PriceField } from "@/lib/price-review";
 import { isBundle } from "@/lib/bundle-rules";
-import { editBase } from "@/lib/product-edit-base";
+import { type SaveEnd, editBase, noteSave, saveEnd } from "@/lib/product-edit-base";
 import { PRODUCT_OUTLINE, PRODUCT_OUTLINE_LEFT, productOutlineMessage } from "@/lib/product-outline";
 import { templatePublishMessage } from "@/lib/template-text-rules";
 import { BLOCK_KINDS, type BlockKind } from "@/lib/sales-page";
@@ -290,8 +290,9 @@ function typedFree(price: string): boolean {
 async function send(
   payload: Record<string, unknown>,
   currency: Currency,
-): Promise<{ problem: string | null; quiet: string[]; pending?: boolean }> {
-  const wrong = (message: string) => ({ problem: message, quiet: [] });
+): Promise<{ problem: string | null; quiet: string[]; pending?: boolean; end: SaveEnd }> {
+  let end: SaveEnd = "unknown";
+  const wrong = (message: string) => ({ problem: message, quiet: [], end });
   try {
     const response = await fetch("/api/store/product", {
       method: "POST",
@@ -305,8 +306,10 @@ async function send(
       reason?: string;
       quiet?: string[];
       cleanupPending?: boolean;
+      partly?: boolean;
     };
-    if (data.ok) return { problem: null, quiet: Array.isArray(data.quiet) ? data.quiet : [], pending: data.cleanupPending === true };
+    end = saveEnd(response.status, data);
+    if (data.ok) return { problem: null, quiet: Array.isArray(data.quiet) ? data.quiet : [], pending: data.cleanupPending === true, end };
     if (data.error === "link") {
       // The server says which way the link was wrong; the creator gets that
       // sentence rather than a generic failure they cannot act on.
@@ -2226,8 +2229,8 @@ export function ProductEditor({
   const [draft, setDraft] = useState<Draft>(EMPTY);
   // The form as it was opened: leaving with changes to it asks first (487 [IT4], item 6), an untouched one never.
   const [opened, setOpened] = useState<Draft>(EMPTY);
-  /** The fields an earlier save of this form changed (lib/product-edit-base.ts). */
-  const tried = useRef(new Set<string>());
+  /** By product, the fields of saves whose end was not told (lib/product-edit-base.ts). */
+  const untold = useRef(new Map<string, Set<string>>());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useLeaveGuard((adding || editingId !== null) && JSON.stringify(draft) !== JSON.stringify(opened) && !busy);
@@ -2374,13 +2377,16 @@ export function ProductEditor({
     router.refresh();
   }
 
-  async function run(payload: Record<string, unknown>, done: () => void, confirmation?: string) {
+  async function run(payload: Record<string, unknown>, done: () => void, confirmation?: string, ended?: (end: SaveEnd) => void) {
     setBusy(true);
     setError(null);
-    const { problem, quiet, pending } = await send(payload, currency);
+    const { problem, quiet, pending, end } = await send(payload, currency);
     setBusy(false);
+    ended?.(end);
     if (problem) {
       setError(problem);
+      // It may have been written: the page is read again, so a form opened next shows what is saved.
+      if (end === "unknown") router.refresh();
       return;
     }
     done();
@@ -2422,7 +2428,6 @@ export function ProductEditor({
     };
     setDraft(form);
     setOpened(form);
-    tried.current.clear();
     setPriceReview(null);
     setError(null);
     setAdding(false);
@@ -2607,13 +2612,15 @@ export function ProductEditor({
                 if (aboutUnread && !draft.about) delete payload.about;
                 // What the form showed when it was opened (issue #4165): a field left as it was keeps what is saved
                 // now, so a second tab on this product never undoes what the first one saved.
+                const base = editBase(payload, payloadOf(opened), untold.current.get(product.id));
                 run(
-                  { action: "edit", id: product.id, ...payload, base: editBase(payload, payloadOf(opened), tried.current) },
+                  { action: "edit", id: product.id, ...payload, base },
                   () => {
                     setEditingId(null);
                     setPriceReview(null);
                   },
                   "Product saved.",
+                  (end) => noteSave(untold.current, product.id, payload, base.tried, end),
                 );
               };
               return (

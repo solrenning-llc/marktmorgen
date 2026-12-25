@@ -61,7 +61,8 @@ import {
   parseDetails,
   type ProductOption,
 } from "@/lib/product-option";
-import { type Recurring } from "@/lib/product-recurring";
+import { type Recurring, everyOf } from "@/lib/product-recurring";
+import { type EveryProblem, everyProblem } from "@/lib/recurring-every-rules";
 import { type StoreLook, DEFAULT_LOOK, parseLook } from "@/lib/store-look";
 import { PHOTO_ID_PATTERN } from "@/lib/photo-limits";
 import { deletePhotos } from "@/lib/store-photo";
@@ -4109,7 +4110,7 @@ export async function setPhotoId(
 }
 
 /** Why a saved introductory or yearly price would not go with what an edit leaves (editProduct, `offers`). */
-export type OfferRefusal = `intro_${IntroProblem}` | `yearly_${YearlyProblem}`;
+export type OfferRefusal = `intro_${IntroProblem}` | `yearly_${YearlyProblem}` | `every_${EveryProblem}`;
 
 export type ProductResult =
   | { ok: true; store: Store; product: Product }
@@ -4313,14 +4314,17 @@ export async function addProduct(
  */
 export type ProductEditBase = { title: string; summary: string; price: string; recurring: Recurring | null; suggested: string | null; tried?: string[] };
 
-/** Whether the offers a product carries go with its price and schedule, by the rules that set them; null when they do. */
+/** Whether the offers a product carries go with its price and schedule, and its schedule with itself, by the rules that set them; null when they do. */
 function offerRefusal(product: Product, store: Store): OfferRefusal | null {
   const min = priceBounds(store.currency).min;
   const intro = product.intro ? introProblem(product, product.intro, min, store.tiers) : null;
   if (intro) return `intro_${intro}`;
   const yearly = product.yearly ? yearlyProblem(product, product.yearly, min, store.tiers) : null;
   if (yearly) return `yearly_${yearly}`;
-  return null;
+  // The schedule is three fields, each kept or written on its own (afterEdit): two tabs can leave a count beside a
+  // number of payments, or on a membership put in the plans meanwhile, that neither of them saw.
+  const every = product.recurring ? everyProblem(everyOf(product.recurring), { inTiers: store.tiers.includes(product.id), payments: product.recurring.payments }) : null;
+  return every ? `every_${every}` : null;
 }
 
 /** Changes something already on the store, keeping its place in the list. */

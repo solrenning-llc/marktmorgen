@@ -343,6 +343,9 @@ export async function POST(request: NextRequest) {
     if (problem) return Response.json({ ok: false, error: `every_${problem}` }, { status: 400 });
   }
 
+  // An edit is several writes: the product first, then its offers and its description. Once the first is made, a refusal
+  // says so (`partly`), or the form would take it that nothing was written (lib/product-edit-base.ts, saveEnd).
+  let wrote = false;
   try {
     let result: Outcome;
     // A removal whose campaign landings could not be confirmed gone (lib/sales-page-store.ts PageDropIncomplete).
@@ -353,6 +356,7 @@ export async function POST(request: NextRequest) {
           ? await addProduct(ref, title, summary, price, recurring, suggested)
           : await editProduct(ref, id, title, summary, price, recurring, suggested, base, { intro: intro !== undefined, yearly: yearly !== undefined });
       result = done.ok ? { ok: true, product: done.product } : done;
+      wrote = done.ok;
       // What is taken off goes first, so the one put on in its place is never refused for the other.
       const steps: (() => Promise<{ ok: true; product: Product } | { ok: false; reason: string }>)[] = [];
       if (done.ok) {
@@ -716,7 +720,7 @@ export async function POST(request: NextRequest) {
 
     if (!result.ok) {
       return Response.json(
-        { ok: false, error: result.reason, limit: result.limit, pwyw: result.pwyw },
+        { ok: false, error: result.reason, limit: result.limit, pwyw: result.pwyw, partly: wrote || undefined },
         { status: STATUS[result.reason] ?? 400 },
       );
     }
@@ -728,7 +732,7 @@ export async function POST(request: NextRequest) {
     return Response.json({ ok: true, product: result.product, quiet: quiet.length ? quiet : undefined, cleanupPending: cleanupPending || undefined });
   } catch (error) {
     if (error instanceof StoreFullError) {
-      return Response.json({ ok: false, error: "store_full" }, { status: 409 });
+      return Response.json({ ok: false, error: "store_full", partly: wrote || undefined }, { status: 409 });
     }
     console.error("changing a product failed", error);
     return Response.json({ ok: false, error: "server_error" }, { status: 500 });

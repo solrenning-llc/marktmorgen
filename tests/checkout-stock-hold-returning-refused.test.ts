@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { addProduct, claimHandle, ensureStatsId, ensureStoreId, setHasDiscounts, setProductExtras, setProductLink, setReturningCodes, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
+import { ERASING_KEY, addProduct, claimHandle, ensureStatsId, ensureStoreId, erasingField, setHasDiscounts, setProductExtras, setProductLink, setReturningCodes, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { readListing, readProduct } from "@/lib/catalog";
 import { HOLDS_PER_ADDRESS, stockLeft } from "@/lib/stock";
 import { POST as checkoutRoute } from "@/app/api/store/checkout/route";
@@ -17,11 +17,17 @@ const OWNER = "hold4409.owner@example.com";
 const PAST = "past.buyer@example.com";
 let pastProduct = "";
 let made = 0;
+/** What happens while Stripe makes a choose-your-price Price. */
+let duringPrice: () => Promise<void> = async () => {};
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
   const path = url.pathname.replace(/^\/v1/, "");
   const method = init?.method ?? "GET";
   const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  if (path === "/prices" && method === "POST") {
+    await duringPrice();
+    return answer({ id: "price_SyntheticHold0001", object: "price" });
+  }
   if (path === "/checkout/sessions" && method === "POST") {
     const body = new URLSearchParams(String(init?.body));
     // The returning code's coupon is used up on the creator's account: Stripe's 400 names it.
@@ -54,8 +60,8 @@ async function main(): Promise<void> {
   await setStripeAccount(OWNER, "acct_1TestHold44091", true);
   await setSubscription(OWNER, { customerId: "cus_Hold440900001", subscriptionId: "sub_Hold440900001", active: true, tier: "scale", cycle: "month", period: paidPeriod() });
   await setHasDiscounts(OWNER, true);
-  const make = async (title: string, price: string, stock: number | null) => {
-    const p = await addProduct(OWNER, title, "", price, null);
+  const make = async (title: string, price: string, stock: number | null, suggested: string | null = null) => {
+    const p = await addProduct(OWNER, title, "", price, null, suggested);
     if (!p.ok) throw new Error(title);
     if (stock !== null) {
       const limited = await setProductExtras(OWNER, p.product.id, { stock });
@@ -73,9 +79,9 @@ async function main(): Promise<void> {
   const token = /rtoken=([a-f0-9]{64})/.exec(captured.at(-1) ?? "")?.[1] ?? "";
   is("a returning link was made for the past buyer", token.length, 64);
 
-  const left = async () => {
+  const left = async (id = dropId) => {
     const now = (await storeForEmail(OWNER))!;
-    return stockLeft(now, (await readListing(now, dropId))!);
+    return stockLeft(now, (await readListing(now, id))!);
   };
   const press = async (fields: Record<string, string>) => {
     const f = new FormData();
@@ -98,6 +104,29 @@ async function main(): Promise<void> {
   console.log(`held after one refused code: ${heldAfterOne}; after five: ${heldByRefused}; after 20 plain presses more: ${heldByOne}`);
   is(`one connection holds at most HOLDS_PER_ADDRESS (${HOLDS_PER_ADDRESS}) units, refused codes included`, heldByOne <= HOLDS_PER_ADDRESS, true);
   is("a refused code (Stripe's 400, no checkout made) holds no unit", heldByRefused, 0);
+
+  part("A choose-your-price Price that was not kept (lib/store-live-cache.ts): no payment page, and no unit held");
+  for (const key of redis.keys()) if (key.startsWith("nl:rl:")) redis.run(["DEL", key]);
+  const openId = await make("Pay what you want print", "10", STOCK, "15");
+  const mark = await erasingField(OWNER);
+  duringPrice = async () => void redis.run(["HSET", ERASING_KEY, mark, String(Date.now())]);
+  const pages = made;
+  const gone = await press({ product: openId });
+  redis.run(["HDEL", ERASING_KEY, mark]);
+  is("the store is being deleted: the buyer is sent to its address", new URL(gone).pathname + new URL(gone).search, "/@hold4409shop");
+  duringPrice = async () => {};
+  const real = redis.pipeline;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    const replies = await real.call(redis, commands);
+    return commands.map((c, i) => (c[0] === "EVAL" && String(c[1]).includes("marktmorgen:store-cache-live") ? "odd" : replies[i]));
+  }) as typeof redis.pipeline;
+  const unread = await press({ product: openId });
+  redis.pipeline = real;
+  is("whether it is could not be read: the buyer may try again", new URL(unread).search, "?status=error");
+  is("no payment page was opened", made, pages);
+  is("and no unit is held", STOCK - ((await left(openId)) ?? 0), 0);
+  await press({ product: openId });
+  is("(control) a page that opens holds one", [made - pages, STOCK - ((await left(openId)) ?? 0)], [1, 1]);
   done();
 }
 

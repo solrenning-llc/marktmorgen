@@ -249,6 +249,23 @@ export function refusedUnapplied(error: unknown): error is StripeError {
 }
 
 /**
+ * Voids the invoice a declined switch left open. False when Stripe did not say that very invoice is void: while it is
+ * open Stripe may still take the payment and apply the switch, so the member is not told that nothing changed.
+ */
+export async function letGoOfDeclined(account: string, latest: unknown): Promise<boolean> {
+  const invoice = latest as { id?: unknown; status?: unknown } | null | undefined;
+  if (!invoice || typeof invoice.id !== "string" || invoice.status !== "open") return true;
+  try {
+    const reply = (await onAccount("POST", account, `/invoices/${encodeURIComponent(invoice.id)}/void`, new URLSearchParams())) as { id?: unknown; status?: unknown } | null;
+    if (reply?.id === invoice.id && reply.status === "void") return true;
+    console.error("voiding a declined switch was answered with a reply that does not say so", invoice.id);
+  } catch (error) {
+    console.error("voiding a declined switch failed", error);
+  }
+  return false;
+}
+
+/**
  * After an unconfirmed switch the membership's lock is held a full 60 seconds from that answer (withLock, keepFullTerm,
  * whatever the reads before the charge took) and left to run out rather than let go: a new preview, whose new second makes a new key, is "busy" while the first
  * request may still be running at Stripe, and is read again afterwards.
@@ -413,13 +430,7 @@ export async function switchTier(store: Store, token: string, subscription: stri
       if (answered === "pending") {
         // Declined, or the bank asked for a step the member was not there to
         // take: nothing changed. The invoice left open is voided so nothing is owed.
-        const invoice = updated.latest_invoice as { id?: unknown; status?: unknown } | null;
-        if (invoice && typeof invoice.id === "string" && invoice.status === "open") {
-          await onAccount("POST", account, `/invoices/${encodeURIComponent(invoice.id)}/void`, new URLSearchParams()).catch((error) =>
-            console.error("voiding a declined tier switch failed", error),
-          );
-        }
-        return { ok: false, reason: "declined" };
+        return { ok: false, reason: (await letGoOfDeclined(account, updated.latest_invoice)) ? "declined" : "unconfirmed" };
       }
       // The price already says the tier; the subscription's own record follows,
       // for Stripe's dashboard and for anything that reads it there.

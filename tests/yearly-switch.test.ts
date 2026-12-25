@@ -52,6 +52,8 @@ const calls: { method: string; path: string; body: URLSearchParams }[] = [];
 let product = "";
 let subs: Record<string, unknown>[] = [];
 let declined = false;
+/** What Stripe answers to the declined invoice being voided. */
+let voidReply: Record<string, unknown> = { id: "in_Declined0001", status: "void" };
 
 const member = (id: string, customer: string, email: string, over: Record<string, unknown> = {}) => ({
   id,
@@ -118,7 +120,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     }
     return json({ id: "sub_Dana00000001" });
   }
-  if (method === "POST" && path === "/invoices/in_Declined0001/void") return json({ id: "in_Declined0001", status: "void" });
+  if (method === "POST" && path === "/invoices/in_Declined0001/void") return json(voidReply);
   return json({ object: "list", data: [], has_more: false });
 }) as typeof fetch;
 
@@ -221,6 +223,13 @@ async function main(): Promise<void> {
   declined = true;
   is("a declined card changes nothing", await switchYearly(store, token, "sub_Dana00000001", preview.preview.at, TEST_CONSENT), { ok: false, reason: "declined" });
   is("and leaves nothing owed", calls.some((c) => c.path === "/invoices/in_Declined0001/void"), true);
+  // An invoice still open may be paid later and the move made with it: never told as "nothing changed".
+  for (const [said, reply] of [["still open", { id: "in_Declined0001", status: "open" }], ["another invoice", { id: "in_Another00001", status: "void" }], ["nothing", {}]] as const) {
+    voidReply = reply;
+    is(`declined, and its invoice answered as ${said}: not told that nothing changed`, await switchYearly(store, token, "sub_Dana00000001", preview.preview.at, TEST_CONSENT), { ok: false, reason: "unconfirmed" });
+    await redisPipeline([["DEL", "nl:tier:sub_Dana00000001:lock"]]);
+  }
+  voidReply = { id: "in_Declined0001", status: "void" };
   declined = false;
   mails.length = 0;
   is("made", await switchYearly(store, token, "sub_Dana00000001", preview.preview.at, TEST_CONSENT), { ok: true, title: "Supper Club" });

@@ -17,7 +17,7 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { repliesFor } from "@/lib/redis-reply";
 import { claimValue } from "@/lib/claim-mark";
 import { pushIfStoreLive, setIfStoreLive, type StoreLiveFence } from "@/lib/live-fence";
-import { ERASING_KEY, STORE_ID_PATTERN, erasingField, ownerKey, storeIdCommand, storeRef, type Store } from "@/lib/store";
+import { ERASING_KEY, STORE_ID_PATTERN, erasingField, ownerKey, storeIdCommand, storeRef, tellStoreApart, type Store } from "@/lib/store";
 
 /** The fence of this store (lib/live-fence.ts): its id key, or its record and statsId for a store kept from before ids. */
 export async function storeLiveFence(store: Pick<Store, "email" | "sid" | "extra" | "statsId">): Promise<StoreLiveFence> {
@@ -59,7 +59,14 @@ export class PriceStoreUnknownError extends Error {
  * L-20261119-1446, #5010 row 85). The price itself charges nobody and is left unused.
  */
 export async function keepPriceWhileLive(store: Pick<Store, "email" | "sid" | "extra" | "statsId">, key: string, id: string, seconds: number): Promise<void> {
-  const live = await setWhileStoreLive(store, key, id, seconds);
+  let live = await setWhileStoreLive(store, key, id, seconds);
+  // A store the fence cannot tell: from before ids with no statsId, or with an id whose key was never written. It is
+  // told apart now and asked once more, or it could never sell at such a price again.
+  const withId = STORE_ID_PATTERN.test(store.sid);
+  if (withId ? live === "gone" : live === "unknown" && !store.statsId) {
+    const told = await tellStoreApart(store);
+    if (told) live = await setWhileStoreLive(told, key, id, seconds);
+  }
   if (live === "gone") throw new PriceStoreGoneError();
   if (live !== "kept") throw new PriceStoreUnknownError();
 }

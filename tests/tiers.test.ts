@@ -36,6 +36,8 @@ skipWaits(["takeLock", "paced"]);
 const emails: { to: string | string[]; text: string; subject: string }[] = [];
 const calls: { method: string; path: string; body: URLSearchParams }[] = [];
 let declined = false;
+/** What Stripe says the declined invoice is, once asked to void it. */
+let voided = "void";
 /** Stripe answers the charging update in a shape no subscription has (Revisor 2, LEVE on #2764). */
 let unreadable = false;
 let tierA = "";
@@ -111,7 +113,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     }
     return json({ id: "sub_Member0001" });
   }
-  if (method === "POST" && path === "/invoices/in_Declined0001/void") return json({ id: "in_Declined0001", status: "void" });
+  if (method === "POST" && path === "/invoices/in_Declined0001/void") return json({ id: "in_Declined0001", status: voided });
   return new Response(JSON.stringify({ error: { message: `no stand-in for ${method} ${path}` } }), { status: 404 });
 }) as typeof fetch;
 
@@ -255,6 +257,12 @@ async function main(): Promise<void> {
   is("a declined card changes nothing", refused.ok ? "switched" : refused.reason, "declined");
   is("and the invoice is voided, so nothing is owed", calls.some((c) => c.path === "/invoices/in_Declined0001/void"), true);
   is("and nobody is told it happened", emails.length, 0);
+  // Its invoice still open may be paid later, and the switch made with it: never told as "nothing changed".
+  voided = "open";
+  const open = await switchTier(store, token, "sub_Member0001", b.product.id, preview.preview.at, TEST_CONSENT);
+  is("an invoice Stripe does not say is void: could not be confirmed", open.ok ? "switched" : open.reason, "unconfirmed");
+  redis.run(["DEL", ...redis.keys().filter((key) => key.startsWith("nl:tier:") && key.endsWith(":lock"))]);
+  voided = "void";
   declined = false;
   unreadable = true;
   emails.length = 0;

@@ -2240,6 +2240,26 @@ export async function withLiveStore<T>(
 }
 
 /**
+ * Puts right what a live store needs to be told from another (lib/store-live-cache.ts, storeLiveFence), under its lock:
+ * a store from before ids that has no statsId is given one, and a store whose id key was never written (ensureStoreId
+ * stopped between its two writes) gets it, only while the store's own record still carries that id. Returns the store
+ * as it is then; null when it is not this very store any more, is being erased, or is told apart already and so
+ * may be another. A key that names another ref is left as it is.
+ */
+export async function tellStoreApart(known: Pick<Store, "email" | "sid" | "extra" | "statsId">): Promise<Store | null> {
+  const ref = storeRef(known);
+  return withStore(ref, async (current, save) => {
+    if (current.sid !== known.sid || (current.statsId ?? "") !== (known.statsId ?? "")) return null;
+    if ((await erasingSince(ref)) !== null) return null;
+    if (STORE_ID_PATTERN.test(current.sid)) {
+      await redisPipeline([["SET", storeIdKey(current.sid), ref, "NX"]]);
+      return current;
+    }
+    return current.statsId ? current : save({ ...current, statsId: newListId() });
+  });
+}
+
+/**
  * Holds the locks of several stores at once, one inside the other, and hands
  * `work` the stores as they are with all of them held. A key with no store
  * behind it is left out. Only for a change that has to write several stores

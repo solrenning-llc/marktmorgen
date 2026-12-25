@@ -7,7 +7,7 @@
  * still keeps it, and so does a store kept from before ids (its sid is ""), fenced on its record.
  * Every service and identifier here is a local synthetic stand-in.
  */
-import { claimHandle, ERASING_KEY, erasingField, ownerKey, storeIdCommand, storeRef, type Store } from "@/lib/store";
+import { claimHandle, ERASING_KEY, erasingField, ownerKey, storeForEmail, storeIdCommand, storeRef, type Store } from "@/lib/store";
 import type { Listing } from "@/lib/catalog";
 import { yearlyPrice } from "@/lib/yearly-switch";
 import { tierPrice } from "@/lib/tier-switch";
@@ -92,6 +92,56 @@ async function main(): Promise<void> {
   }
   is("three prices made on Stripe, not six", made, 3);
   for (const family of FAMILIES) is(`one price kept under ${family}`, cached(family).length, 1);
+
+  for (const [what, strip] of [
+    ["a store from before ids, with no statsId either", (record: Record<string, unknown>) => { delete record.sid; delete record.statsId; }],
+    ["a store whose id key was never written", null],
+  ] as const) {
+    part(`${what}: told apart now, and its prices kept`);
+    redis.clear();
+    const mail = "price-cache-untold@example.com";
+    const whole = await shop(mail, "price-cache-untold");
+    const at = await ownerKey(storeRef(whole));
+    if (strip) {
+      const record = JSON.parse(redis.run(["GET", at]) as string) as Record<string, unknown>;
+      strip(record);
+      redis.run(["SET", at, JSON.stringify(record)]);
+    }
+    redis.run(["DEL", storeIdCommand(whole.sid)[1]]);
+    for (const [label, make] of makers) {
+      if (!strip) redis.run(["DEL", storeIdCommand(whole.sid)[1]]);
+      const outcome = await make({ ...((await storeForEmail(mail)) as Store), stripeAccountId: ACCOUNT }).then((id) => /^price_/.test(id), (error: unknown) => String(error));
+      is(`${label}: a price`, outcome, true);
+    }
+    for (const family of FAMILIES) is(`one price kept under ${family}`, cached(family).length, 1);
+    const now = { ...((await storeForEmail(mail)) as Store), stripeAccountId: ACCOUNT };
+    is("it is told from another from now on", strip ? /^[0-9a-f]{32}$/.test(now.statsId ?? "") : redis.run(["GET", storeIdCommand(now.sid)[1]]) === mail, true);
+
+    // Erased while Stripe answered, and its owner opened another store at the address: never taken for this one.
+    const before = { ...now, ...(strip ? { statsId: "" } : {}) } as Store;
+    for (const family of FAMILIES) for (const key of cached(family)) redis.run(["DEL", key]);
+    await erase(now, "gone");
+    await shop(mail, "price-cache-second");
+    if (!strip) redis.run(["DEL", storeIdCommand(now.sid)[1]]);
+    for (const [label, make] of makers) is(`${label}: another store at the address now: no price`, await make(before).then(() => "a price", () => "none"), "none");
+    for (const family of FAMILIES) is(`nothing kept under ${family}`, cached(family), []);
+    is("and no key made for the erased store", redis.run(["GET", storeIdCommand(now.sid || "0".repeat(32))[1]]), null);
+  }
+
+  part("being erased, its id key gone already: no price, and the key is not written back");
+  redis.clear();
+  const leaving = await shop("price-cache-leaving@example.com", "price-cache-leaving");
+  await erase(leaving, "erasing");
+  redis.run(["DEL", storeIdCommand(leaving.sid)[1]]);
+  for (const [label, make] of makers) is(`${label}: none`, await make(leaving).then(() => "a price", (error: unknown) => (error instanceof PriceStoreGoneError ? "gone" : String(error))), "gone");
+  redis.run(["HDEL", ERASING_KEY, await erasingField(storeRef(leaving))]);
+  redis.run(["SET", storeIdCommand(leaving.sid)[1], "moved-to@example.com"]);
+  for (const [label, make] of makers) is(`${label}: its id names another address: none`, await make(leaving).then(() => "a price", (error: unknown) => (error instanceof PriceStoreGoneError ? "gone" : String(error))), "gone");
+  is("which is left as it is", redis.run(["GET", storeIdCommand(leaving.sid)[1]]), "moved-to@example.com");
+  redis.run(["DEL", storeIdCommand(leaving.sid)[1]]);
+  await erase(leaving, "erasing");
+  await makers[0][1](leaving).catch(() => "");
+  is("the key stays gone", redis.run(["GET", storeIdCommand(leaving.sid)[1]]), null);
 
   part("a store from before ids (no sid) keeps its prices while its record is there");
   redis.clear();

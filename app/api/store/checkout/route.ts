@@ -8,6 +8,7 @@ import { type NextRequest, after } from "next/server";
 import { linkOrigin, originFrom } from "@/lib/request-origin";
 import { normaliseHandle, storeForHandle, syncTakesBuyer } from "@/lib/store";
 import { BoxesRefused, ReturningCodeRefused, canSellProduct, createCheckout } from "@/lib/store-checkout";
+import { PriceStoreGoneError, PriceStoreUnknownError } from "@/lib/store-live-cache";
 import { RETURNING_TRIES, RETURNING_TRIES_SECONDS, otherDiscountWins, redeemReturningLink, releaseReturningLink, requestReturningLink, spendReturningLink } from "@/lib/returning-code";
 import type { ReturningCode } from "@/lib/returning-code-rules";
 import { countHit } from "@/lib/visit";
@@ -489,7 +490,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     // Refused before a checkout opened (Stripe not asked, or its 400 refusal of the code's coupon): no unit stays
     // held, so the hold count is given back.
-    if (charged && (error instanceof OrdersPausedError || error instanceof DigitalConsentMissing || error instanceof ReturningCodeRefused || error instanceof EuVatCollectRefused)) await giveBackHold(store, clientAddress(request));
+    if (charged && (error instanceof OrdersPausedError || error instanceof DigitalConsentMissing || error instanceof ReturningCodeRefused || error instanceof EuVatCollectRefused || error instanceof PriceStoreGoneError || error instanceof PriceStoreUnknownError)) await giveBackHold(store, clientAddress(request));
     // No checkout opened: the link's claim is let go, so it can be used again.
     if (returning) await releaseReturningLink(linkToken);
     // The store's orders for the month are reached (lib/order-admission.ts): said plainly, nothing charged.
@@ -509,6 +510,8 @@ export async function POST(request: NextRequest) {
       return away(from ? `/@${store.handle}/${from}/${product.id}?status=${status}` : `/@${store.handle}/p/${product.id}?status=${status}#buy`);
     }
     if (error instanceof ReturningCodeRefused) return away(`/@${store.handle}/p/${product.id}?returning=${error.reason}#returning`);
+    // The store is being deleted (lib/store-live-cache.ts): no payment page was opened, and its page says the rest.
+    if (error instanceof PriceStoreGoneError) return away(`/@${store.handle}`);
     console.error("checkout failed", error);
     // A checkout Stripe would not open: counted, and the creator told (lib/checkout-trouble.ts).
     after(() => noteCheckoutTrouble(store, error).catch(() => {}));

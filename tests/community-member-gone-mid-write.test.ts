@@ -90,8 +90,12 @@ async function main(): Promise<void> {
   at = { step: files, act: async () => redis.run(["HSET", MEMBERS, ana, JSON.stringify({ ...JSON.parse(String(redis.run(["HGET", MEMBERS, ana]))), removed: true })]) };
   await notify([ana]);
   is("no notice, and their phone is not told", [await rows(ana), phones], [0, 0]);
+  let asked = 0;
+  const counted = redis.pipeline;
+  redis.pipeline = (async (batch: Batch) => { asked += batch.filter((c) => String(c[1]).includes("community-still-in:")).length; return counted(batch); }) as typeof redis.pipeline;
   await notify([ben]);
-  is("control: somebody still in has their phone told", phones, 1);
+  redis.pipeline = counted;
+  is("control: somebody still in has their phone told, and is asked about once", [phones, asked], [1, 1]);
 
   // The notice is not filed, so the script says nothing of who is in: asked again before a phone is told.
   const out = () => redis.run(["HSET", MEMBERS, ana, JSON.stringify({ ...JSON.parse(String(redis.run(["HGET", MEMBERS, ana]))), removed: true })]);

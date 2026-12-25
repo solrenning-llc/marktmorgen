@@ -40,7 +40,7 @@ export async function repairMove(email: string): Promise<boolean> {
     }
     if (await twoStepOn(away)) {
       if (await twoStepOn(home)) return false;
-      await moveTwoStep(away, home);
+      await moveTwoStep(away, home, home === from);
     }
     // An index a lost answer left on the other address is pointed back at the list's (C3-117).
     await repointPasskeys(home);

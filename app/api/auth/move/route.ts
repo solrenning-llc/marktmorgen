@@ -164,7 +164,7 @@ async function finishMove(from: string, to: string, op: string, link: string, aw
     }
     if (appMoved) {
       ok = (await step(() => discardTwoStep(from), () => console.error("forgetting two-step login added midway failed"))) && ok;
-      ok = (await step(() => moveTwoStep(to, from), () => console.error("moving two-step login back failed"))) && ok;
+      ok = (await step(() => moveTwoStep(to, from, true), () => console.error("moving two-step login back failed"))) && ok;
     } else if (appCopy) {
       ok = (await step(() => discardTwoStep(to), () => console.error("forgetting a copy of two-step login failed"))) && ok;
     }

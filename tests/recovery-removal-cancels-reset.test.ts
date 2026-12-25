@@ -20,8 +20,11 @@
  */
 import { createHash } from "node:crypto";
 import { NextRequest } from "next/server";
-import { openSession } from "@/lib/auth";
-import { RESET_DAYS, enterLocked, finishSetup, holdSignIn, lockedUntil, moveTwoStep, recoveryAddressOf, resetIfDue, sendRescue, spendRescue, startSetup, twoStepOn, twoStepStatus } from "@/lib/two-step";
+import { markBrokenMove, openSession, sendMoveLink } from "@/lib/auth";
+import { POST as moveRoute } from "@/app/api/auth/move/route";
+import { repairMove } from "@/lib/move-repair";
+import { claimHandle } from "@/lib/store";
+import { RESET_DAYS, enterLocked, finishSetup, holdSignIn, lockedUntil, moveTwoStep, recoveryAddressOf, resetIfDue, sendRescue, spendRescue, startSetup, turnOff, twoStepOn, twoStepStatus } from "@/lib/two-step";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { moveRecoveryAddress, recoveryAddress, sendLostEmailLink, spendLostEmailLink } from "@/lib/recovery-address";
 import { base32Decode, codeAt, STEP_SECONDS } from "@/lib/totp";
@@ -61,7 +64,7 @@ const recovery = async (session: string, body: Record<string, unknown>) => {
 const later = Date.now() + (RESET_DAYS + 1) * 86_400_000;
 
 /** Two-step login on with `backup` as its recovery address, a browser that got in with the app, then a login through the recovery inbox. */
-async function attacked(email: string, backup: string): Promise<{ owner: string; locked: string }> {
+async function attacked(email: string, backup: string): Promise<{ owner: string; locked: string; secret: string }> {
   const started = await startSetup(email, SETUP, backup);
   if (typeof started === "string") throw new Error(started);
   const finished = await finishSetup(email, SETUP, nowCode(started.secret), codeTo(backup));
@@ -69,7 +72,7 @@ async function attacked(email: string, backup: string): Promise<{ owner: string;
   const owner = await openSession(email, "app");
   const entered = await enterLocked(await holdSignIn(email, true));
   if (!entered) throw new Error("the recovery login did not open");
-  return { owner, locked: entered.session };
+  return { owner, locked: entered.session, secret: started.secret };
 }
 
 async function main(): Promise<void> {
@@ -207,6 +210,49 @@ async function main(): Promise<void> {
   is("the only one, on the record, goes and is told whatever a delete would answer", [await recovery(mia.owner, { action: "remove" }), (await twoStepStatus(MIA)).backup, told("mia-backup@example.org")], ["ok", "", 1]);
   redis.pipeline = pipeline;
 
+  const NIA = "nia-old@example.com";
+  const nia = await attacked(NIA, "nia-one@example.org");
+  await old(NIA, "nia-first@example.org", true);
+  await recovery(nia.owner, { action: "start", address: "nia-two@example.org" });
+  is("replaced while the record keeps an earlier one: both are told, once", [await recovery(nia.owner, { action: "confirm", code: codeTo("nia-two@example.org") }), told("nia-one@example.org"), told("nia-first@example.org"), told("nia-two@example.org")], ["ok", 1, 1, 0]);
+  // The delete lands and its answer is lost; then one that does not land.
+  let lands = true;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (!commands.some((c) => c[0] === "DEL" && c.includes(addressKey(NIA)))) return pipeline(commands);
+    if (lands) await pipeline(commands);
+    throw new UnknownReplyError("the delete");
+  }) as typeof redis.pipeline;
+  is("a delete that landed unanswered is said as done, and the address is told", [await recovery(nia.owner, { action: "remove" }), told("nia-two@example.org"), await recoveryAddress(NIA)], ["ok", 1, ""]);
+  lands = false;
+  await pipeline([["SET", addressKey(NIA), "nia-three@example.org"]]);
+  is("one that did not land is not said as done", [await recovery(nia.owner, { action: "remove" }), told("nia-three@example.org")], ["server_error", 0]);
+  redis.pipeline = pipeline;
+
+  part("Turning two-step login off never takes the only way back in with it");
+  /** Turns it off in each of the three ways; the record goes only once its address is kept under its own key. */
+  const turns: [string, (email: string, address: string, secret: string) => Promise<unknown>][] = [
+    ["the day of a request", (email) => resetIfDue(email, later)],
+    ["the link sent to it", async (email, address) => { await sendRescue(await holdSignIn(email), ORIGIN); return (await spendRescue(linkTo(address, "signin/rescue"))) === email; }],
+    ["a code in the studio", async (email, _address, secret) => (await turnOff(email, codeAt(base32Decode(secret)!, Math.floor(Date.now() / 1000 / STEP_SECONDS) + 1)).catch(() => "")) === "app"],
+  ];
+  for (const [n, [how, off]] of turns.entries()) {
+    const email = `sol${n}-old@example.com`;
+    const address = `sol${n}-backup@example.org`;
+    const { secret } = await attacked(email, address);
+    await old(email, address);
+    is(`${how}: it is off and the address is still the way back in`, [await off(email, address, secret), await twoStepOn(email), await recoveryAddressOf(email)], [true, false, address]);
+    const other = `tia${n}-old@example.com`;
+    const second = await attacked(other, `tia${n}-backup@example.org`);
+    await old(other, `tia${n}-backup@example.org`);
+    redis.pipeline = (async (commands: (string | number)[][]) => (commands.some((c) => c[0] === "SET" && c[1] === addressKey(other)) ? commands.map(() => 0) : pipeline(commands))) as typeof redis.pipeline;
+    is(`${how}: an address that is not confirmed as kept leaves it on`, [await off(other, `tia${n}-backup@example.org`, second.secret), await twoStepOn(other), await recoveryAddressOf(other)], [false, true, `tia${n}-backup@example.org`]);
+    redis.pipeline = pipeline;
+  }
+  const UMA = "uma-old@example.com";
+  await attacked(UMA, "uma-now@example.org");
+  await old(UMA, "uma-first@example.org", true);
+  is("a newer one in use is never written over", [await turns[0][1](UMA, "", ""), await recoveryAddress(UMA)], [true, "uma-now@example.org"]);
+
   part("Moving the sign-in address to the recovery address leaves none, on an old record either");
   /** The account's two-step login and recovery address moved to `to`, as app/api/auth/move does. */
   const moved = async (from: string, to: string) => {
@@ -227,8 +273,42 @@ async function main(): Promise<void> {
   await attacked("quin-old@example.com", "quin-backup@example.org");
   await old("quin-old@example.com", "quin-backup@example.org");
   await moveTwoStep("quin-old@example.com", "quin-backup@example.org");
-  await moveTwoStep("quin-backup@example.org", "quin-old@example.com");
+  await moveTwoStep("quin-backup@example.org", "quin-old@example.com", true);
   is("a move that is taken back leaves the way back in as it was", await recoveryAddressOf("quin-old@example.com"), "quin-backup@example.org");
+  is("an inbox the account leaves later is no way back in", await moved("oda-backup@example.org", "oda-third@example.com"), [true, ""]);
+
+  // The real tap on the move's link, to the address the old record keeps; the store's own lock, taken once the ways in
+  // have moved, fails, so everything is put back.
+  const VAL = "val-old@example.com";
+  const val = await attacked(VAL, "val-backup@example.org");
+  await old(VAL, "val-backup@example.org");
+  await claimHandle(VAL, "val-old", "Val", "");
+  await sendMoveLink(VAL, "val-backup@example.org", ORIGIN, val.owner);
+  let locks = 1;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    const c = commands[0];
+    if (locks && c?.[0] === "SET" && c.includes("NX") && c.includes(15)) {
+      locks = 0;
+      throw new Error("store lock busy (made up)");
+    }
+    return pipeline(commands);
+  }) as typeof redis.pipeline;
+  const tapped = await moveRoute(new NextRequest(`${ORIGIN}/api/auth/move`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ token: linkTo("val-backup@example.org", "confirm-move") }).toString() }));
+  redis.pipeline = pipeline;
+  is("a move to it that fails midway leaves the way back in as it was", [tapped.headers.get("location"), await twoStepOn(VAL), await recoveryAddressOf(VAL)], [`${ORIGIN}/signin?status=move-error`, true, "val-backup@example.org"]);
+
+  /** A broken move from the backup inbox, its store at `home` and its two-step login at the other address, repaired. */
+  const repaired = async (n: number, forward: boolean) => {
+    const [from, to] = [`rex${n}-backup@example.org`, `rex${n}-new@example.com`];
+    const [home, away] = forward ? [to, from] : [from, to];
+    await attacked(away, `rex${n}-other@example.org`);
+    await old(away, away);
+    await claimHandle(home, `rex-${n}`, "Rex", "");
+    await markBrokenMove(from, to);
+    const done = await repairMove(from);
+    return [done, await twoStepOn(home), (await record(home)).backup === away];
+  };
+  is("a repair that finishes the move leaves that inbox behind, and one that takes it back keeps the record as it was", [await repaired(1, true), await repaired(2, false)], [[true, true, false], [true, true, true]]);
 
   part("The way back in that the studio shows for an old record really lets the owner in");
   const RIA = "ria-old@example.com";

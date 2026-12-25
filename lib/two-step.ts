@@ -78,7 +78,7 @@ import { LOCKED_LIST } from "@/lib/locked-words";
 import { seal, unseal } from "@/lib/secret-box";
 import { SITE_URL } from "@/lib/site-url";
 import { newSecret, otpauthUri, stepOf } from "@/lib/totp";
-import { alignRecoveryLock, bindLink, endRecoveryLock, hideAddress, keepRecoveryAddress, linkStillBound, recoveryAddress } from "@/lib/recovery-address";
+import { alignRecoveryLock, bindLink, endRecoveryLock, hideAddress, keepOldRecoveryAddress, keepRecoveryAddress, linkStillBound, recoveryAddress } from "@/lib/recovery-address";
 
 export { hideAddress };
 
@@ -337,6 +337,17 @@ export async function forgetOldBackup(email: string): Promise<string> {
     if (!(await writeHeld(held, email, { ...record, backup: "" })) && (await read(email))?.backup) throw new UnknownReplyError("forgetting an old recovery address");
     return record.backup;
   });
+}
+
+/**
+ * Before a record from before goes: the recovery address it kept on itself is the only copy, and the owner's way back
+ * in, so it is kept under its own key first. False when that is not confirmed: the record must then stay.
+ */
+async function backupKept(email: string, record: TwoStep): Promise<boolean> {
+  if (!record.backup || normaliseEmail(record.backup) === normaliseEmail(email)) return true;
+  if (await keepOldRecoveryAddress(email, record.backup)) return true;
+  console.error("keeping an old recovery address before turning two-step login off failed");
+  return false;
 }
 
 /** The same for an address, read whether or not two-step login is on: what lib/passkeys.ts tells as well. */
@@ -761,7 +772,7 @@ export async function resetIfDue(email: string, now = Date.now()): Promise<boole
       console.error("reading the recovery address before turning two-step login off failed");
       return null;
     });
-    if (kept === null) return null;
+    if (kept === null || !(await backupKept(email, record))) return null;
     return (await deleteHeld(held, [recordKey(email), lockedSetKey(email)])) ? kept : null;
   });
   if (backup === null) return false;
@@ -953,7 +964,11 @@ export async function spendRescue(token: string): Promise<string | null> {
   const record = await read(address);
   if (!record || !(await linkStillBound("rescue", token, await backupOf(address, record)))) return null;
   // Never for an address in a move, or left by one that broke (lib/auth.ts isMoving): its two-step login stays.
-  const off = await withTwoStep(address, async (held) => !(await isMoving(address)) && (await twoStepOn(address)) && deleteHeld(held, [recordKey(address)]));
+  const off = await withTwoStep(address, async (held) => {
+    if (await isMoving(address)) return false;
+    const current = await read(address);
+    return current !== null && (await backupKept(address, current)) && deleteHeld(held, [recordKey(address)]);
+  });
   if (!off) return null;
   // What the app opened goes with it (lib/auth.ts dropSecondStep), as in resetIfDue.
   await dropAppSessions(email);
@@ -1025,6 +1040,8 @@ export async function turnOff(email: string, typed: string): Promise<CodeCheck> 
   const out = await withTwoStep(email, async (held) => {
     const checked = await checkHeld(held, email, typed, Date.now());
     if (checked.check !== "app" && checked.check !== "recovery") return checked;
+    const record = await read(email);
+    if (record && !(await backupKept(email, record))) throw new UnknownReplyError("keeping an old recovery address");
     return (await deleteHeld(held, [recordKey(email)])) ? checked : { check: "wrong" as CodeCheck };
   });
   if (out.check !== "app" && out.check !== "recovery") return out.check;
@@ -1147,7 +1164,10 @@ export async function discardTwoStep(email: string): Promise<boolean> {
   return withTwoStep(email, async (held) => (await read(email)) !== null && deleteHeld(held, [recordKey(email)]));
 }
 
-export async function moveTwoStep(from: string, to: string): Promise<void> {
+/**
+ * `back`: a move being taken back (its undo, or the repair of one that broke), so what the record kept stays as it was.
+ */
+export async function moveTwoStep(from: string, to: string, back = false): Promise<void> {
   await withTwoStep(from, (heldFrom) =>
     withTwoStep(to, async (heldTo) => {
       const record = await read(from);
@@ -1159,8 +1179,10 @@ export async function moveTwoStep(from: string, to: string): Promise<void> {
       // (SessionsUnknownError), nothing moves: the move is refused, or the repair waits (lib/move-repair.ts).
       await dropSecondStep(to, (mark) => mark === "app" || mark === "recovery");
       // One kept by an old record beside a newer address is not in use, and stays behind: carried along, it would come
-      // back into use when the newer one is the address moved to (lib/recovery-address.ts moveRecoveryAddress).
-      const moved = record.backup && (await recoveryAddress(from)) ? { ...record, backup: "" } : record;
+      // back into use when the newer one is the address moved to (lib/recovery-address.ts moveRecoveryAddress). Nor does
+      // the inbox the account is leaving come along: kept while it was the sign-in address, it was no way back in.
+      const left = !back && normaliseEmail(record.backup) === normaliseEmail(from);
+      const moved = record.backup && (left || (await recoveryAddress(from))) ? { ...record, backup: "" } : record;
       const opened = unseal(record.s, context(from));
       // The app's secret is sealed again for the new address. One that no longer
       // opens (the root secret was rolled) still moves, so its recovery codes go

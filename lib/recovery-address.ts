@@ -110,6 +110,15 @@ export async function keepRecoveryAddress(email: string, address: string): Promi
   return kept(await redisPipeline([["SET", addressKey(email), normaliseEmail(address)]]));
 }
 
+/**
+ * Keeps under its own key the address an old two-step record kept, before that record goes (lib/two-step.ts
+ * backupKept). Never over one kept already: that one is the one in use. False when Redis did not answer either.
+ */
+export async function keepOldRecoveryAddress(email: string, address: string): Promise<boolean> {
+  const reply = repliesFor(await redisPipeline([["SET", addressKey(email), normaliseEmail(address), "NX"]]), 1);
+  return reply !== null && (reply[0] === "OK" || reply[0] === null);
+}
+
 /** An address shown without giving it away: its first letters, the rest as dots. */
 export function hideAddress(address: string): string {
   const [name = "", domain = ""] = address.split("@");
@@ -201,9 +210,11 @@ export async function confirmRecoveryAddress(email: string, session: string, cod
   // One an old two-step record kept is replaced as well. The new one is in use already, and is the one read first:
   // when this cannot be done now, it is done when the new one is removed.
   const old = await forgetOldBackup(email).catch(() => (console.error("forgetting an old recovery address failed"), ""));
-  const before = replaced || old;
-  // The address it replaces is told too: it was where notices went that the sign-in inbox may not be trusted with (MM-SA-19).
-  if (before && normaliseEmail(before) !== normaliseEmail(pending.a)) await toldOldAddress(before, email, `It was replaced by ${hideAddress(pending.a)}.`);
+  // Each address it replaces is told too: it was where notices went that the sign-in inbox may not be trusted with
+  // (MM-SA-19). The record may have kept an earlier one than the one just replaced: nothing finds that one later.
+  for (const before of new Set([replaced, old].filter(Boolean).map(normaliseEmail))) {
+    if (before !== normaliseEmail(pending.a)) await toldOldAddress(before, email, `It was replaced by ${hideAddress(pending.a)}.`);
+  }
   return { address: pending.a };
 }
 
@@ -231,7 +242,8 @@ export async function removeRecoveryAddress(email: string): Promise<void> {
   const before = kept || old;
   // Nobody is told it went unless Redis answered the delete (review of #2883). When only the old record had one, it is
   // off already and there is nothing to delete: a delete that failed here would leave that address untold for good.
-  if ((kept || !old) && !deletedOne(await redisPipeline([["DEL", addressKey(email)]]))) throw new UnknownReplyError("removing a recovery address");
+  // A delete whose answer was lost is read back: asked again, a removal that landed would find no address to tell.
+  if ((kept || !old) && !deletedOne(await redisPipeline([["DEL", addressKey(email)]]).catch(() => null)) && (await recoveryAddress(email))) throw new UnknownReplyError("removing a recovery address");
   if (before) await toldOldAddress(before, email, "The account has no recovery address now.");
   await mail(normaliseEmail(email), "Your Marktmorgen account has no recovery address now", [
     "The recovery address of your Marktmorgen account was removed. If you can no longer open this inbox, a passkey is the way back in.",

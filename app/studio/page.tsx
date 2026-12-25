@@ -1370,6 +1370,8 @@ export default async function StudioPage({
   const twoStep = twoStepRead ?? { on: false, since: 0, codesLeft: 0, reset: 0, backup: "" };
   // The one an old two-step record still keeps is in use too (lib/two-step.ts backupOf): shown, so it can be taken away.
   const recoveryShown = recoveryRead || twoStep.backup;
+  // With none of its own and that record not read just now, whether there is one is not known: said, never "none".
+  const recoveryUnread = recoveryRead === null || (!recoveryRead && twoStepRead === null);
   // 757 [STN4] unit 3: the store's first sale, read exactly and only for an account with no second step at all, so a
   // protected one costs nothing; null (unknown) never asks (lib/two-step-ask.ts).
   const soldFirstAt = store && noSecondStep({ appOn: twoStepRead === null ? null : twoStep.on, passkeys: passkeysRead === null ? null : passkeysRead.length, locked: lockedRead === null ? null : lockedRead > 0 }) ? await firstSaleKnown(store) : null;
@@ -1379,7 +1381,7 @@ export default async function StudioPage({
   const lockUnread = lockedTill === null;
   const lockedNow = lockedTill !== null && lockedTill > 0;
   // The "Keep a way back in" step's check mark is known when a way back was read, or both were read as none.
-  const recoveryKnown = Boolean(recoveryRead) || passkeys.length > 0 || (recoveryRead !== null && passkeysRead !== null);
+  const recoveryKnown = Boolean(recoveryRead) || passkeys.length > 0 || (!recoveryUnread && passkeysRead !== null);
   const connectReady = isConnectConfigured();
   const billingReadyForSteps = isBillingConfigured();
   // The first steps of a store, each ticked from what the store really has.
@@ -3750,8 +3752,8 @@ export default async function StudioPage({
                 removalDays={REMOVAL_DAYS}
               />
               )}
-              {recoveryRead === null ? <RecoveryAddressUnread /> : <RecoveryAddressManager shown={recoveryShown} />}
-              <TwoStepManager on={twoStep.on} codesLeft={twoStep.codesLeft} reset={lockedNow ? 0 : twoStep.reset} backup={twoStep.backup || recoveryShown} recoveryUnknown={recoveryRead === null} fresh={freshLogin} locked={lockedNow} lockUnknown={lockUnread} unread={twoStepRead === null} />
+              {recoveryUnread ? <RecoveryAddressUnread /> : <RecoveryAddressManager shown={recoveryShown} />}
+              <TwoStepManager on={twoStep.on} codesLeft={twoStep.codesLeft} reset={lockedNow ? 0 : twoStep.reset} backup={twoStep.backup || recoveryShown} recoveryUnknown={recoveryUnread} fresh={freshLogin} locked={lockedNow} lockUnknown={lockUnread} unread={twoStepRead === null} />
 
               {role !== "owner" ? (
                 <section aria-labelledby="leave-title" className="mt-8 border-t border-line pt-6">
@@ -3842,8 +3844,8 @@ export default async function StudioPage({
                   removalDays={REMOVAL_DAYS}
                 />
                 )}
-                {recoveryRead === null ? <RecoveryAddressUnread /> : <RecoveryAddressManager shown={recoveryShown} />}
-                <TwoStepManager on={twoStep.on} codesLeft={twoStep.codesLeft} reset={lockedNow ? 0 : twoStep.reset} backup={twoStep.backup || recoveryShown} recoveryUnknown={recoveryRead === null} fresh={freshLogin} locked={lockedNow} lockUnknown={lockUnread} unread={twoStepRead === null} />
+                {recoveryUnread ? <RecoveryAddressUnread /> : <RecoveryAddressManager shown={recoveryShown} />}
+                <TwoStepManager on={twoStep.on} codesLeft={twoStep.codesLeft} reset={lockedNow ? 0 : twoStep.reset} backup={twoStep.backup || recoveryShown} recoveryUnknown={recoveryUnread} fresh={freshLogin} locked={lockedNow} lockUnknown={lockUnread} unread={twoStepRead === null} />
                 <p className="text-sm text-ink-soft">
                   <Link href="/signin" className="inline-flex min-h-11 items-center font-bold text-ink underline underline-offset-4">
                     Once it is set up, log in again with it

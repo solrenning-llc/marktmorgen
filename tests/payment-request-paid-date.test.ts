@@ -55,7 +55,7 @@ async function paidRequest(opened: number) {
   sessions.set(request.session, { ...sessions.get(request.session)!, status: "complete", payment_status: "paid", amount_total: 1200, currency: "usd", payment_intent: `pi_PaidDate${String(made).padStart(6, "0")}`, created: Math.floor(opened / 1000) });
   return request;
 }
-const settledAt = (ms: number) => ({ id: "ch_PaidDate000001", paid: true, created: Math.floor(ms / 1000) - 600, balance_transaction: { id: "txn_PaidDate1", created: Math.floor(ms / 1000) } });
+const settledAt = (ms: number) => ({ id: "ch_PaidDate000001", status: "succeeded", paid: true, created: Math.floor(ms / 1000) - 600, balance_transaction: { id: "txn_PaidDate1", created: Math.floor(ms / 1000) } });
 
 async function main(): Promise<void> {
   redis.clear();
@@ -90,6 +90,7 @@ async function main(): Promise<void> {
     ["no charge", null],
     ["a charge by its id only", "ch_PaidDate000001"],
     ["not said to be paid", { ...settledAt(paid), paid: undefined }],
+    ["not said to have succeeded", { ...settledAt(paid), status: "pending" }],
     ["not settled yet", { ...settledAt(paid), balance_transaction: null }],
     ["the settlement by its id only", { ...settledAt(paid), balance_transaction: "txn_PaidDate1" }],
     ["a time as text", { ...settledAt(paid), balance_transaction: { created: String(Math.floor(paid / 1000)) } }],

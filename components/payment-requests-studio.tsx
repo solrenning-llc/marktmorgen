@@ -424,7 +424,7 @@ export function PaymentRequestsStudio({
                       Cancel
                     </button>
                   ) : null}
-                  {canSend && r.state === "open" ? (
+                  {canSend && r.state === "open" && !r.broken ? (
                     <button type="button" className="btn btn-secondary btn-sm" disabled={busy !== ""} aria-expanded={outsideFor === r.id} aria-controls={`outside-${r.id}`} onClick={() => setOutsideFor(outsideFor === r.id ? "" : r.id)}>
                       Mark as paid outside Stripe
                     </button>
@@ -436,7 +436,7 @@ export function PaymentRequestsStudio({
                   ) : null}
                   {status === "open" && !again.ok && !r.broken && canSend ? <span className="text-xs text-ink-soft">{again.why}</span> : null}
                 </div>
-                {outsideFor === r.id && r.state === "open" ? (
+                {outsideFor === r.id && r.state === "open" && !r.broken ? (
                   <fieldset id={`outside-${r.id}`} className="mt-3 rounded-[10px] px-4 py-3 ring-1 ring-line" disabled={busy !== ""}>
                     <legend className="px-1 text-sm font-semibold text-ink">{`Paid outside Stripe: ${its(r.total)}`}</legend>
                     <p className="text-xs text-ink-soft">

@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { guardStoreWrite, text } from "@/lib/store-request";
 import { ensureStoreId } from "@/lib/store";
-import { DRAFT_PROBLEMS, ID_PATTERN, readDraft, readOutside } from "@/lib/payment-request-rules";
+import { BROKEN_REQUEST, DRAFT_PROBLEMS, ID_PATTERN, readDraft, readOutside } from "@/lib/payment-request-rules";
 import { createRequest, deleteRequest } from "@/lib/payment-request-store";
 import { markPaidOutside, remindNow, requestsOpen, sendRequestEmail, withdrawRequest } from "@/lib/payment-requests";
 import { LockBusyError } from "@/lib/redis-lock";
@@ -55,6 +55,7 @@ export async function POST(request: NextRequest) {
       if (done.ok) return Response.json({ ok: true });
       const why: Record<typeof done.reason, [string, number]> = {
         gone: ["Only an open request can be marked as paid. Reload the page.", 409],
+        broken: [BROKEN_REQUEST, 409],
         busy: ["The buyer is opening the payment page right now. Try again in a minute.", 409],
         paid_online: ["It was paid online through its payment page, so it is now marked as paid that way. Nothing else was changed.", 409],
         processing: ["The buyer's online payment is still being processed. Wait for it, then reload the page.", 409],

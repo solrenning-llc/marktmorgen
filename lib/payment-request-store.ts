@@ -504,7 +504,7 @@ function paidMoment(session: PaidSession, now: number): number {
   const part = (value: unknown, name: string): unknown => (value && typeof value === "object" ? (value as Record<string, unknown>)[name] : undefined);
   const charge = part(session.payment_intent, "latest_charge");
   const settled = part(part(charge, "balance_transaction"), "created");
-  if (part(charge, "paid") !== true || !Number.isSafeInteger(settled) || Number(settled) <= 0) return now;
+  if (part(charge, "status") !== "succeeded" || part(charge, "paid") !== true || !Number.isSafeInteger(settled) || Number(settled) <= 0) return now;
   return Math.min(now, Number(settled) * 1000);
 }
 
@@ -521,13 +521,15 @@ export async function markPaid(store: Store, id: string, session: PaidSession, n
     // else is unknown and throws, never the request's total before tax: nothing is written, the lock is let go, the
     // request stays open and its confirmation is tried again on the next pass.
     if (!Number.isSafeInteger(session.amount_total) || Number(session.amount_total) < 0) throw new UnknownReplyError("a paid request's amount");
-    // Cents are comparable only in the currency this request was issued in.
-    if (!isCurrency(session.currency) || session.currency !== request.currency) {
+    // Cents are comparable only in the currency this request was issued in. One whose own no longer reads (it is broken)
+    // takes that of its own checkout, made from it while it read: refused, it could be canceled although it was paid.
+    if (!isCurrency(session.currency) || (session.currency !== request.currency && isCurrency(request.currency))) {
       throw new UnknownReplyError("a paid request's currency");
     }
     const paid: PaymentRequest = {
       ...request,
       state: "paid",
+      currency: session.currency,
       paidAt: paidMoment(session, now),
       amountPaid: Number(session.amount_total),
       payment: intentOf(session.payment_intent).slice(0, 255),

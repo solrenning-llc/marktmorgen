@@ -12,9 +12,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { claimHandle, ensureStatsId, ensureStoreId, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { BROKEN_REQUEST, MAX_LINES, nextReminderAt, parseRequest, payableRequest, readDraft } from "@/lib/payment-request-rules";
 import { createRequest, deleteRequest, listRequests, markPaid, readRequest, sendReceipt } from "@/lib/payment-request-store";
-import { openRequestCheckout, remindNow, withdrawRequest } from "@/lib/payment-requests";
+import { markPaidOutside, openRequestCheckout, remindNow, withdrawRequest } from "@/lib/payment-requests";
 import { openRequestsFor } from "@/lib/buyer-waiting";
 import { requestWords } from "@/lib/buyer-words/requests";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { PaymentRequestsStudio } from "@/components/payment-requests-studio";
 import PaymentRequestPage from "@/app/[handle]/pay/[request]/page";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -114,6 +116,24 @@ async function main(): Promise<void> {
   sentMail.length = 0;
   await sendReceipt({ store, request: damaged, base: "https://marktmorgen.com/@x", from: "Shop <orders@marktmorgen.com>", idempotencyKey: "receipt-test-2" });
   is("with its total lost too: what was paid, and no tax worked out from it", [damaged.total, sentMail[0]?.includes(requestWords(store.language).emailTotal("$120")), /tax/i.test(sentMail[0] ?? "tax")], [0, true, false]);
+  redis.run(["SET", key, JSON.stringify(other)]);
+  const outside = await markPaidOutside(store, made.request.id, { method: "cash", note: "", paidAt: now }, now);
+  is("it is not marked as paid outside Stripe: what it asked for can't be read", [outside.ok ? "marked" : outside.reason, (await readRequest(made.request.id))?.state], ["broken", "open"]);
+  const studio = (row: object) =>
+    renderToStaticMarkup(createElement(AppRouterContext.Provider, { value: {} as never }, createElement(PaymentRequestsStudio, {
+      rows: [{ ...row, link: "https://marktmorgen.com/pay/x" }] as never, now, currency: "usd", canSend: true, open: true, closedWhy: "", limits: { open: 10, kept: 50 }, openNow: 1, emails: { used: 0, limit: 100 },
+      shareWords: "", taxOn: false, prefill: { email: "", name: "", text: "", amount: "" }, dueFirst: "2026-11-08", dueLast: "2026-12-08",
+    })));
+  const offered = [read!, { ...read!, broken: undefined }].map(studio);
+  is("the studio offers that button only on a request that reads, and says why beside the other", [offered.map((drawn) => drawn.includes("Mark as paid outside Stripe")), offered.map((drawn) => drawn.includes(BROKEN_REQUEST.slice(-30)))], [[false, true], [true, false]]);
+  // The money is in the currency of the checkout made from it while it read; another one of ours is still refused.
+  redis.run(["SET", key, JSON.stringify({ ...other, currency: "zzz" })]);
+  const lost = await markPaid(store, made.request.id, paidBefore as never, now);
+  is("with its currency lost, a paid checkout of its own is still written down, in the checkout's currency", [lost?.request.state, lost?.request.amountPaid, (await readRequest(made.request.id))?.currency], ["paid", 12000, "usd"]);
+  redis.run(["SET", key, JSON.stringify(other)]);
+  is("a currency that reads and is not the checkout's: nothing is written", [await markPaid(store, made.request.id, { ...paidBefore, currency: "eur" } as never, now).catch(() => "threw"), (await readRequest(made.request.id))?.state], ["threw", "open"]);
+  redis.run(["SET", key, JSON.stringify({ ...other, currency: "zzz" })]);
+  is("nor for a checkout whose own currency does not read", [await markPaid(store, made.request.id, { ...paidBefore, currency: "zzz" } as never, now).catch(() => "threw"), (await readRequest(made.request.id))?.state], ["threw", "open"]);
   redis.run(["SET", key, JSON.stringify(other)]);
   is("it can be canceled, then deleted", [(await withdrawRequest(store, made.request.id, now)).ok, await deleteRequest(store, made.request.id)], [true, "deleted"]);
 

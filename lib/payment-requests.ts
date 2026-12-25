@@ -595,7 +595,7 @@ export async function refreshRefunds(store: Store, requests: PaymentRequest[], n
 }
 
 /** Why a request could not be marked as paid outside Stripe. */
-export type OutsideRefusal = "gone" | "busy" | "paid_online" | "processing" | "error";
+export type OutsideRefusal = "gone" | "broken" | "busy" | "paid_online" | "processing" | "error";
 
 /** Stripe keeps a checkout open a day at most: one opened longer ago than this cannot be paid any more. */
 const CHECKOUT_LIFE_MS = 25 * 3_600 * 1000;
@@ -717,7 +717,10 @@ export async function markPaidOutside(
       (current) =>
         current.state !== "open"
           ? { next: null, answer: "gone" as const }
-          : // A checkout another press opened while the hold had run out (review of #4532, Claude 1 cloud R) can still be
+          : // Its total is what would be written as paid, and it can't be read (PaymentRequest.broken).
+            current.broken
+            ? { next: null, answer: "broken" as const }
+            : // A checkout another press opened while the hold had run out (review of #4532, Claude 1 cloud R) can still be
             // paid: never marked paid over it, so the request is paid once.
             current.session !== request.session || current.sessionAt !== request.sessionAt
             ? { next: null, answer: "busy" as const }
@@ -728,7 +731,7 @@ export async function markPaidOutside(
       now,
     );
     if (done?.answer === "marked") return { ok: true, request: done.request };
-    return { ok: false, reason: done?.answer === "busy" ? "busy" : "gone" };
+    return { ok: false, reason: done ? done.answer : "gone" };
   } catch (error) {
     console.error("marking a payment request paid outside Stripe failed", error);
     return { ok: false, reason: "error" };

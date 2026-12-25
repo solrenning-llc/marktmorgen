@@ -295,6 +295,34 @@ for (const review of [true, false]) {
     assert.equal((await sweepTaskUploads(removeFiles)).length, 2, "the other two go on the next run");
   });
 
+  test(`what the job cannot tell keeps the file (${how})`, async () => {
+    const w = await world(review ? "replkeeprev" : "replkeepnow", review);
+    const kept = await uploaded(w);
+    assert.equal((await handIn(w, kept)).status, 200);
+    const sub = `nl:course:${w.courseId}:task:${w.lessonId}:sub:${emailKey(BUYER)}`;
+    const listed = async () => (await realPipeline([["ZSCORE", "nl:tasks:held", kept]]))[0] !== null;
+    // One answer that does not read: whether the name came off the list, then the work that may keep the file.
+    for (const [what, wrong, there] of [
+      ["the list's answer", (c: (string | number)[]) => c[0] === "ZREM", false],
+      ["the student's work", (c: (string | number)[]) => c[0] === "GET" && c[1] === sub, true],
+    ] as const) {
+      await noteReplacedFile(kept);
+      let asked = 0;
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        const replies = await realPipeline(commands);
+        return commands.map((c, i) => (wrong(c) ? ((asked += 1), { odd: true }) : replies[i]));
+      }) as typeof redis.pipeline;
+      try {
+        assert.deepEqual(await sweepTaskUploads(removeFiles), [], what);
+      } finally {
+        redis.pipeline = realPipeline;
+      }
+      assert.deepEqual([asked > 0, files.has(kept), await listed()], [true, true, there], `${what}: the file stays`);
+    }
+    // Read, the work keeps it: the file stays, and its name is not asked about again.
+    assert.deepEqual([await sweepTaskUploads(removeFiles, Date.now() + 2 * 86_400_000), files.has(kept), await listed()], [[], true, false]);
+  });
+
   test(`a hand-in that fails after its work was written leaves the file it replaced to the daily job (${how})`, async () => {
     const w = await world(review ? "replafterrev" : "replafternow", review);
     const first = await uploaded(w);

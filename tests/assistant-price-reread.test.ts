@@ -15,7 +15,7 @@ async function main(): Promise<void> {
   /** What each GET of the lookup key answers, in order; empty: an empty list. */
   const lookups: Listed[] = [];
   /** What the POST /prices reply is: a 200 whose body is `null`, a 200 with an error shape and no id, or the price written. */
-  let postAs: "null" | "no-id" | "written" | "cut" | "lost" | "down" | "refused" = "null";
+  let postAs: "null" | "no-id" | "written" | "cut" | "lost" | "down" | "failing" | "refused" = "null";
   let pricesMade = 0;
   let lookupsAsked = 0;
   let requests = 0;
@@ -48,6 +48,7 @@ async function main(): Promise<void> {
       if (postAs === "cut") return new Response('{"id":"price_', { status: 200 });
       if (postAs === "lost") throw new TypeError("fetch failed");
       if (postAs === "down") return new Response("<html>Bad gateway</html>", { status: 502 });
+      if (postAs === "failing") return Response.json({ error: { type: "api_error", message: "synthetic failure" } }, { status: 500 });
       if (postAs === "refused") return Response.json({ error: { type: "invalid_request_error", message: "synthetic refusal" } }, { status: 400 });
       if (postAs === "no-id") return Response.json({ object: "price" });
       return Response.json(priceOf("price_Written0" + pricesMade, "own"));
@@ -83,7 +84,7 @@ async function main(): Promise<void> {
     is("one price made, read once after", [pricesMade, lookupsAsked], [1, 2]);
 
     part("The POST's answer cut off, lost, or a failure of Stripe's own: looked for once too");
-    for (const how of ["cut", "lost", "down"] as const) {
+    for (const how of ["cut", "lost", "down", "failing"] as const) {
       [pricesMade, lookupsAsked] = [0, 0];
       lookups.push("none", "amount");
       postAs = how;

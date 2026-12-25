@@ -54,6 +54,8 @@ let sessions: Session[] = [];
 let keys = new Map<string, { id: string; said: string }>();
 let posts: { key: string | null }[] = [];
 let sessionReadFails = false;
+/** Stripe answers the reading of one page with another page. */
+let readsAnother = false;
 /** What the next list of the customer's subscriptions answers, when not the real list. */
 let subscriptionList: ((url: URL) => Response) | null = null;
 /** What the next list of the customer's open checkout pages answers, when not the real list. */
@@ -149,6 +151,7 @@ function install(): void {
     if (method === "GET" && path.startsWith("/checkout/sessions/")) {
       if (sessionReadFails) return json({ error: { type: "api_error", message: "down" } }, 500);
       const id = decodeURIComponent(path.slice("/checkout/sessions/".length));
+      if (readsAnother) return json({ id: "cs_test_someotherpage1", status: "open" });
       const s = sessions.find((one) => one.id === id);
       return s ? json(s) : json({ error: { type: "invalid_request_error", message: "No such session" } }, 404);
     }
@@ -323,6 +326,10 @@ async function main(): Promise<void> {
     // never given; nor to the next start, which lists no open page and sends the same key.
     is(`${label}: expired, never given again, and no second page opened in this key's window`, [await outcome(store), await outcome(store), expired.length, sessions.filter((s) => s.status === "open").length], ["refused", "refused", 1, 0]);
   }
+  store = await freshStore();
+  readsAnother = true;
+  is("a page read back as another one is never given", await outcome(store), "refused");
+  readsAnother = false;
   store = await freshStore();
   const stale = await outcome(store);
   sessions.find((s) => s.url === stale.slice("checkout ".length))!.amount_subtotal = 4900;

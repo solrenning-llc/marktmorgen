@@ -330,6 +330,7 @@ type Session = {
   currency?: unknown;
   payment_intent?: unknown;
   metadata?: Record<string, string> | null;
+  recovered_from?: unknown;
   customer_details?: { email?: unknown } | null;
 };
 
@@ -441,8 +442,12 @@ export async function settleGroup(input: {
   }
   // A bundle hands over what it held when it was paid for, to every place.
   const items = bundleFromMeta(session.metadata ?? null, "bundle");
-  // The hour its checkout was admitted in, which held room for every place for a day (takePlace).
-  const admittedHour = Number(session.metadata?.[ADMITTED_FIELD] ?? "");
+  // The hour its checkout was admitted in, which held room for every place for a day (takePlace). None for a copy
+  // opened from a closed checkout's recovery link: it carries that hour and never held room of its own, and the closed
+  // one's goes back for every place at once (lib/order-admission.ts releaseExpiredHolds). Each of its places is admitted
+  // when it is taken, so no other checkout's room is given back in its name.
+  const copied = session.recovered_from !== undefined && session.recovered_from !== null;
+  const admittedHour = copied ? 0 : Number(session.metadata?.[ADMITTED_FIELD] ?? "");
   const paid: Group = { ...group, session: sessionId, pi, paid: now(), items: items.length ? items : null, ...(Number.isSafeInteger(admittedHour) && admittedHour > 0 ? { h: admittedHour } : {}) };
   // What a refund looks up (the payment's purchase, and that this store sold one) is written first and the purchase
   // marked paid last, each answered exactly "OK" (sweep A3; CX-123 rules 24 and 30): a write left unknown lets go of

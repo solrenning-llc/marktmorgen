@@ -68,7 +68,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { after } from "next/server";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { SAVE_CRM_PIPELINES as COMPARE_AND_SET } from "@/lib/crm";
-import { repliesFor, stringList, UnknownReplyError } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { type Store, accountStores, setPhoneSales, storeRef } from "@/lib/store";
 import { normaliseEmail } from "@/lib/auth";
 import { type Permission, type Role, can } from "@/lib/team-roles";
@@ -781,11 +781,18 @@ export async function forgetPerson(store: Store, who: string): Promise<number> {
 /** How many read and unlist-and-forget tries forgetPerson takes before it says the devices are still to remove. */
 const FORGET_ROUNDS = 3;
 
-/** Forgets every device of a deleted store, whoever's they were. */
-export async function forgetStorePhones(statsId: string | null, apply: (commands: (string | number)[][]) => Promise<unknown> = redisPipeline): Promise<void> {
+/**
+ * Forgets every device of a deleted store, whoever's they were. Done only on the count of the two records deleted
+ * (0 to 2, #4751): any other reply throws, and the deleted store's line (lib/store-forget-retry.ts) deletes them again.
+ */
+export async function forgetStorePhones(statsId: string | null, apply?: (commands: (string | number)[][]) => Promise<unknown>): Promise<void> {
   if (!statsId || !isRedisConfigured()) return;
-  // `apply` sends the deletes: the closing walk's makes them only while it still holds the store's lock (lib/closed-store-data.ts, fencedBy).
-  await apply([["DEL", cfgKey(statsId), stateKey(statsId)]]);
+  const command = ["DEL", cfgKey(statsId), stateKey(statsId)];
+  // `apply` sends the deletes: the closing walk's makes them only while it still holds the store's lock, and throws
+  // when they are not confirmed (lib/closed-store-data.ts, fencedBy).
+  if (apply) return void (await apply([command]));
+  const count = countOf(repliesFor(await redisPipeline([command]), 1)?.[0]);
+  if (count === null || count > 2) throw new UnknownReplyError("whether a deleted store's phone devices were deleted");
 }
 
 /** Sends one test notification to one of this person's devices, now, and says how it went. */

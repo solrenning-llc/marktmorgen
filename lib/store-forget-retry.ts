@@ -34,7 +34,8 @@
  * MAX_ENDPOINTS told on each of the last three days, lib/webhooks.ts, so
  * 4 × MAX_ENDPOINTS) and revokeAllKeys (4 + MAX_KEYS: the list read, each key's
  * lookup, and the list, its holds and its uses deleted) and forgetMemory (its
- * MEMORY_FORGET_COMMANDS: the assistant's notes, added 5 November 2026), plus at most five for
+ * MEMORY_FORGET_COMMANDS: the assistant's notes, added 5 November 2026) and forgetStorePhones (one DEL of its two
+ * records, lib/phone-alerts.ts; #4751), plus at most five for
  * the line itself (four until #4348; now queueStoreForget's two exact reads, given up and files seen to, and its three
  * writes, and a try's end at most four): FORGET_TRY_COMMANDS, its worst (review of #2556 at c6267d1ef). At most FORGET_TRIES tries
  * a deleted store in each round, at most FORGET_PER_RUN stores a day, and only for a store
@@ -62,6 +63,7 @@ import { LOG_SIZE, forgetStoreWebhooks } from "@/lib/webhooks";
 import { MAX_ENDPOINTS } from "@/lib/webhook-limits";
 import { MAX_KEYS, revokeAllKeys } from "@/lib/api-keys";
 import { MEMORY_FORGET_COMMANDS, forgetMemory } from "@/lib/assistant-memory-store";
+import { forgetStorePhones } from "@/lib/phone-alerts";
 import { OutOfTime, removeDeletedStoreFiles } from "@/lib/deleted-store-files";
 import { COMMUNITY_ID } from "@/lib/community-text";
 
@@ -72,7 +74,7 @@ export const FORGET_LATE_PASSES = 8;
 /** Stores tried again in one run of the closing job. */
 export const FORGET_PER_RUN = 25;
 /** The most Redis commands one try can send (see above). */
-export const FORGET_TRY_COMMANDS = 13 + 2 * LOG_SIZE + 3 * 4 * MAX_ENDPOINTS + 4 + MAX_KEYS + MEMORY_FORGET_COMMANDS + 5;
+export const FORGET_TRY_COMMANDS = 13 + 2 * LOG_SIZE + 3 * 4 * MAX_ENDPOINTS + 4 + MAX_KEYS + MEMORY_FORGET_COMMANDS + 1 + 5;
 /** Redis commands one monthly owner-report read sends; company cost, not a store allowance. */
 export const STORE_FORGET_MONTH_READ_COMMANDS = 4;
 /** How long a month's counts are kept: past the next yearly look at them. */
@@ -200,7 +202,7 @@ export async function queueUnseenFiles(statsId: string | null, sid: string, now 
 
 /**
  * What one try does: the forgets, each safe to run again (lib/webhooks.ts,
- * lib/api-keys.ts, lib/assistant-memory-store.ts). The assistant's notes give
+ * lib/api-keys.ts, lib/assistant-memory-store.ts, lib/phone-alerts.ts). The assistant's notes give
  * their room back to the store's data room, which outlives the store.
  */
 export type ForgetWork = (statsId: string | null, sid: string, community: string | null, until: number, files: boolean) => Promise<void>;
@@ -213,6 +215,8 @@ export const forgetBoth = async (statsId: string | null, sid: string): Promise<v
     revokeAllKeys(sid),
     // A deleted store has no plan: its room is given back as a store without one.
     forgetMemory(statsId, { sid, statsId, subscriptionActive: false, subscriptionId: null, trialEnds: 0, planEndedAt: "" }),
+    // Its phone alerts: the push addresses of its owner's and its team's devices (#4751).
+    forgetStorePhones(statsId),
   ]);
   const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
   if (failures.length) throw new AggregateError(failures, "a deleted store's forgetting is incomplete");

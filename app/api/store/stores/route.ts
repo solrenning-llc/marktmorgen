@@ -137,11 +137,13 @@ export async function POST(request: NextRequest) {
       // Its webhooks (with the bodies sent, which can hold buyers' data) and its API keys: a failure is put in a
       // durable line that the daily closing job tries again, with a ceiling of tries, and counted for the owner's
       // report (lib/store-forget-retry.ts; review of #2556), never only a log line.
-      // The store assistant's notes too: an unconfirmed forgetting goes in the same line, never counted as done.
+      // The store assistant's notes and its phones' push addresses too (#4751): an unconfirmed forgetting goes in the
+      // same line, never counted as done.
       const forgetHooksAndKeys = async () => {
         await forgetStoreWebhooks(result.store.statsId);
         await revokeAllKeys(result.store.sid);
         await forgetMemory(result.store.statsId ?? null, result.store);
+        await forgetStorePhones(result.store.statsId);
       };
       // Its files: an empty store still keeps pictures (links, pages, emails, its community's posts) that app/api/image
       // hands to anybody with the address; its record is gone now, so only this and the line find them. A folder not
@@ -164,11 +166,11 @@ export async function POST(request: NextRequest) {
                 )
               : putInLine(),
           ),
-        Promise.all([forgetStoreSync(result.store.statsId), forgetStorePhones(result.store.statsId), forgetPersonNotes(result.store.statsId), forgetStoreBenefits(result.store.statsId), forgetCrm(result.store.statsId), forgetRecentSales(result.store.statsId), forgetStoreWorkflows(result.store), forgetPath(result.store), forgetStoreCalendar(result.store.statsId), forgetStoreReadings(result.store.statsId)]).catch((error: unknown) =>
+        Promise.all([forgetStoreSync(result.store.statsId), forgetPersonNotes(result.store.statsId), forgetStoreBenefits(result.store.statsId), forgetCrm(result.store.statsId), forgetRecentSales(result.store.statsId), forgetStoreWorkflows(result.store), forgetPath(result.store), forgetStoreCalendar(result.store.statsId), forgetStoreReadings(result.store.statsId)]).catch((error: unknown) =>
           console.error("forgetting a deleted store's integrations failed", error),
         ),
         forgetHooksAndKeys().catch(async (error: unknown) => {
-          console.error("forgetting a deleted store's webhooks, keys and assistant notes failed; put in line to try again", error);
+          console.error("forgetting a deleted store's webhooks, keys, assistant notes and phones failed; put in line to try again", error);
           await putInLine();
         }),
       ]);

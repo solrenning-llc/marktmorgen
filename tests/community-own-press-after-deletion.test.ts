@@ -106,7 +106,9 @@ async function main(): Promise<void> {
   at = { step: names(unlocked), act: touch };
   is("a caller that waits on an unknown answer waits", await earned(true), "UnknownReplyError");
   // Whether a certificate is withdrawn after a refund is decided on this (lib/certificate-refunds.ts).
-  const shop = { ...(await claimHandle("own-press-owner@example.com", "ownpress", "Own Press", "")).store!, community: { id: ID, on: true } } as unknown as Store;
+  const claimed = await claimHandle("own-press-owner@example.com", "ownpress", "Own Press", "");
+  if (!claimed.ok) throw new Error("no store");
+  const shop = { ...claimed.store, community: { id: ID, on: true } } as unknown as Store;
   const standing = () => courseStandingFor(shop, ANA, COURSE).catch((error: Error) => error.constructor.name);
   await world();
   // Read twice there: with their other courses, which only logs, and by itself.

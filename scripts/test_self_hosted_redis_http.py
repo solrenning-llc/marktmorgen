@@ -219,6 +219,9 @@ def main():
         worker.join(timeout=5)
         direct.command("DEL", *keys)  # Unique synthetic namespace only.
         direct.close()
+    # A pre-order kept with its line in the buyer's index, in the same dedicated service.
+    from test_preorder_record_redis import main as preorder_record
+    preorder_record()
 
 
 if __name__ == "__main__":

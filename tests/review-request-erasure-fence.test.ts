@@ -172,9 +172,9 @@ test("(control) nobody deleted: one email, its stop link and its review link", a
   assert.deepEqual([r.result, r.emails, r.grants, r.month], [{ sent: 1, dropped: 0, waiting: 0 }, 1, 2, 1]);
 });
 
-test("a store with no contact list has deleted nobody: its link is written", async () => {
+test("a store whose list has deleted nobody: its link is written", async () => {
   redis.clear();
-  assert.equal(await grantUnlessErased({ statsId: "statsofnolist" }, person, ["SET", "nl:rev:stop:nolist", "{}", "EX", 60]), true);
+  assert.equal(await grantUnlessErased({ statsId: "statsofnolist", listId: "listofnobody" }, person, ["SET", "nl:rev:stop:nolist", "{}", "EX", 60]), true);
   assert.equal(redis.run(["GET", "nl:rev:stop:nolist"]), "{}");
 });
 

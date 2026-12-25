@@ -5,7 +5,8 @@
  *    started again from the newest checkouts, and an old paid order could leave the day unread. The place is let go
  *    only when Stripe says it has no session of that very id;
  *  - #4729: the list of stores with open payment requests, when it did not read, was taken for "no store": a store
- *    that only takes requests was passed over and the sweep's place moved on. The run now stops with its place kept.
+ *    that only takes requests was passed over and the sweep's place moved on. The run now stops with its place kept,
+ *    after the work that needs no such list.
  *
  * Checked against stand-ins for Stripe, the mail and Redis; nothing real is reached.
  */
@@ -20,18 +21,21 @@ import { installSesMailFixture } from "./ses-mail-fixture";
 type Failure = { status: number; body: unknown } | "unreachable";
 let failWith: Failure | null = null;
 let from: (string | null)[] = [];
+/** The kinds of checkouts asked for, in order. */
+let kinds: (string | null)[] = [];
 const mail = installSesMailFixture({
   fallback: (input) => {
     const url = new URL(String(input));
     if (url.pathname === "/v1/checkout/sessions") {
       const after = url.searchParams.get("starting_after");
       from.push(after);
+      kinds.push(url.searchParams.get("status"));
       if (failWith && after) {
         if (failWith === "unreachable") throw new TypeError("fetch failed");
         return new Response(JSON.stringify(failWith.body), { status: failWith.status });
       }
     }
-    if (url.pathname === "/v1/checkout/sessions" && page) return new Response(JSON.stringify({ object: "list", ...page }));
+    if (url.pathname === "/v1/checkout/sessions" && page && url.searchParams.get("status") === "complete") return new Response(JSON.stringify({ object: "list", ...page }));
     return new Response(JSON.stringify({ object: "list", data: [], has_more: false }));
   },
 });
@@ -40,6 +44,7 @@ const PLACE_ID = "cs_test_sweepplace0000001";
 /** What every page of checkouts answers instead of the empty end of the day. */
 let page: { data: unknown[]; has_more: boolean } | null = null;
 const INDEX = "nl:payreq:stores";
+const PENDING_DUE = "nl:aff:pend:due";
 const CURSOR = "nl:sweep:cursor";
 
 async function quietly<T>(run: () => Promise<T>): Promise<T | "stopped"> {
@@ -71,11 +76,13 @@ async function main(): Promise<void> {
   const store = (await storeForEmail(OWNER))!;
   const key = `nl:sweep:walk:complete:${store.stripeAccountId}:${store.sid || store.handle}`;
   const place = `${Math.floor(Date.now() / 1000) - 300}|${PLACE_ID}`;
+  let failures: number | null = null;
   const walkFrom = async (failure: Failure | null) => {
     await redis.pipeline([["SET", key, place], ["DEL", CURSOR]]);
     failWith = failure;
     from = [];
-    await quietly(() => sweepCheckouts(Date.now() + 20_000));
+    const counts = await quietly(() => sweepCheckouts(Date.now() + 20_000));
+    failures = counts === "stopped" ? null : counts.failed;
     failWith = null;
     return (await redis.pipeline([["GET", key]]))[0];
   };
@@ -101,7 +108,11 @@ async function main(): Promise<void> {
   part("Was RED (read before review): a page that says more follow, and not from where, is not the end of the day");
   for (const [label, data] of [["empty", []], ["its last with no id", [{}]], ["its last with an id of something else", [{ id: "pi_notasession00001" }]]] as const) {
     page = { data: [...data], has_more: true };
-    is(`${label}: the place is kept`, await walkFrom(null), place);
+    kinds = [];
+    const kept = await walkFrom(null);
+    is(`${label}: the place is kept`, kept, place);
+    is(`${label}: the store's expired checkouts are read all the same`, kinds, ["complete", "expired"]);
+    is(`${label}: and the run says that it failed`, failures, 1);
   }
   page = null;
   part("The day's sessions read to the end: the place is let go, as before");
@@ -109,6 +120,7 @@ async function main(): Promise<void> {
 
   part("Was RED: the list of stores with open payment requests not read stops the run, its place kept");
   const real = redis.pipeline.bind(redis);
+  const asked: string[] = [];
   for (const [label, reply] of [
     ["a number", () => 12],
     ["nothing", () => null],
@@ -118,11 +130,16 @@ async function main(): Promise<void> {
     ["a timeout", () => { throw new Error("synthetic Redis timeout"); }],
   ] as const) {
     await redis.pipeline([["SADD", INDEX, "request-store"], ["SET", CURSOR, "0|1"]]);
-    redis.pipeline = (async (commands: (string | number)[][]) => (commands[0]?.[0] === "SMEMBERS" && commands[0]?.[1] === INDEX ? [(reply as () => unknown)()] : real(commands))) as typeof redis.pipeline;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      asked.push(...commands.map((command) => String(command[1])));
+      return commands[0]?.[0] === "SMEMBERS" && commands[0]?.[1] === INDEX ? [(reply as () => unknown)()] : real(commands);
+    }) as typeof redis.pipeline;
     from = [];
+    asked.length = 0;
     const outcome = await quietly(() => sweepCheckouts(Date.now() + 20_000));
     redis.pipeline = real;
     is(`${label}: stopped before any store, the place kept`, [outcome, from.length, (await redis.pipeline([["GET", CURSOR]]))[0]], ["stopped", 0, "0|1"]);
+    is(`${label}: the affiliate links that wait, no store's to open, are read all the same`, asked.includes(PENDING_DUE), true);
   }
   part("The list read: its stores, or none");
   is("the stores it holds", [...(await storesWithRequests())], ["request-store"]);

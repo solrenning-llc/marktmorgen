@@ -72,7 +72,7 @@ export default async function MovePage({ params, searchParams }: Params) {
   // "abroad" and "country" are the EU VAT gate's (lib/eu-vat-gate.ts pressGate), said as on the product's page: only while
   // the button is there, since what stops the member now (a membership kept already, for one) is not the country.
   const vat = !blocking && (status === "abroad" || status === "country") ? status : null;
-  const said = status === "price" || ((status === "abroad" || status === "country") && !vat) ? undefined : vat ? say.w.notices[vat] : m.notices[status as keyof typeof m.notices];
+  const said = status === "price" ? undefined : vat ? say.w.notices[vat] : m.notices[status as keyof typeof m.notices];
   // An unknown state is what the page says, whatever the address carries: never "moved" from a status in the link.
   const notice = unknownState ? m.notices.unknown : priceGone ? m.notices.price : (said ?? blocking);
   // Where the prices offered today are, when the one named is gone: the product's own page, while buyers can see it.

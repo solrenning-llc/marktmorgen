@@ -1052,7 +1052,7 @@ export async function advanceBroadcast(
       const tag: MailTag | undefined = b.tagged ? { medium: "broadcast", campaign } : undefined;
       // And only one made since links could be changed after sending sends them through their redirect (lib/sent-links.ts).
       const via = tag && b.links === true ? sentLinksFor(store.handle, id, campaign, b.body) : undefined;
-      const result = await sendTo(store, emails, subject, b.body, `bc:${id}:${b.sent}`, tag && via ? { ...tag, via } : tag);
+      const result = await sendTo(store, emails, subject, b.body, `bc:${id}`, tag && via ? { ...tag, via } : tag);
       // Whatever went before a stop counts, so the next run starts after it.
       const processed = emails.length - result.rest.length;
       if (processed > 0) b = { ...b, sent: b.sent + processed };

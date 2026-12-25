@@ -622,6 +622,11 @@ export async function sendTo(
   emails: string[],
   subject: string,
   body: string,
+  /**
+   * What Amazon's mark for each person is kept under (lib/ses.ts didKey): whoever it took under this key is not written
+   * to again. So it names the email, never the batch: how many go at a time follows the day's room, which a first
+   * attempt itself uses up, and a retry under another key wrote to the same people twice (#4282).
+   */
   keyBase: string,
   /** Which email this is, so a sale from one of its links can be counted for it (lib/mail-links.ts). */
   tag?: MailTag,
@@ -674,7 +679,7 @@ export async function sendTo(
         return { from: fromLine(store), to: email, subject: r.subject, text: r.text, html: r.html, replyTo: store.email, headers: r.headers, tags };
       });
     if (messages.length) await paced();
-    const outcome = await sendListBatch(messages, `${keyBase}:${i}:${chunk.length}`, { by: "monthly" });
+    const outcome = await sendListBatch(messages, keyBase, { by: "monthly" });
     if (outcome === "waiting") {
       // This invocation made no provider send. Existing allowance/portion
       // reservations may be returned; unknown acceptance never uses this path.

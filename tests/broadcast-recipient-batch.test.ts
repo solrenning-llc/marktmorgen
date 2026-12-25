@@ -42,8 +42,7 @@ async function main() {
   };
   const seed = async (over: Record<string, unknown> = {}, recipients = emails.slice(0, 2)) => {
     mail.clearCaptured();
-    mail.clearBatch(`bc:${id}:0:0:2`, recipients);
-    mail.clearBatch(`bc:${id}:1:0:2`, recipients);
+    mail.clearBatch(`bc:${id}`, emails);
     reply = normal; saveReply = normal; applySave = false;
     await original.call(redis, [["SET", key, JSON.stringify({ ...base, ...over })], ["DEL", toKey], ["RPUSH", toKey, ...recipients], ["SADD", "nl:mail:queue", id]]);
   };

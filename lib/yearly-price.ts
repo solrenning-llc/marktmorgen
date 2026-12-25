@@ -73,12 +73,19 @@ export const FIRST_CENTS_KEY = "first_cents";
  * What the first charge after a membership's free trial, or on the day a moved one renews, costs: the figure its
  * checkout was made with, kept on the order (#4723). Never the price the product has now, which the creator may have
  * changed since. Null when the order carries none that reads, or when a code was typed on Stripe's page, or may have
- * been (the box was there and Stripe did not say): the amount is then left unsaid.
+ * been (the box was there and Stripe did not say): the amount is then left unsaid. So it is when the membership Stripe
+ * sent with the order is not at that price: a member may switch to another tier, or to the yearly price, in the trial.
  */
-export function firstChargeCents(session: { metadata?: unknown; discounts?: unknown; allow_promotion_codes?: unknown }): number | null {
+export function firstChargeCents(session: { metadata?: unknown; discounts?: unknown; allow_promotion_codes?: unknown; subscription?: unknown }): number | null {
   const { discounts } = session;
   const none = discounts === undefined ? session.allow_promotion_codes !== true : discounts === null || (Array.isArray(discounts) && discounts.length === 0);
   if (!none) return null;
   const kept = (session.metadata as Record<string, unknown> | null | undefined)?.[FIRST_CENTS_KEY];
-  return typeof kept === "string" && /^[1-9][0-9]{0,11}$/.test(kept) ? Number(kept) : null;
+  if (typeof kept !== "string" || !/^[1-9][0-9]{0,11}$/.test(kept)) return null;
+  const { subscription } = session;
+  if (subscription && typeof subscription === "object") {
+    const items = (subscription as { items?: { data?: unknown } | null }).items?.data;
+    if (!Array.isArray(items) || !items.some((item) => item?.price?.unit_amount === Number(kept))) return null;
+  }
+  return Number(kept);
 }

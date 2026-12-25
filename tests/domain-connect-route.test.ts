@@ -158,6 +158,14 @@ async function main(): Promise<void> {
     is("the project itself not found: not known, never said as gone", await say({ action: "check" }), "unavailable");
   }
 
+  part("The owner moves to another sign-in address while a removal waits for Vercel");
+  {
+    await setUp();
+    await connect();
+    removing = async () => void (await moveAccount(OWNER, "moved@example.com"));
+    is("the domain is still on the store, so it is not said to be removed", [await say({ action: "remove" }), (await storeForEmail("moved@example.com"))?.domain?.name], ["unfinished", NAME]);
+  }
+
   part("Check and Remove change only the domain they read");
   for (const action of ["check", "remove"]) {
     await setUp();

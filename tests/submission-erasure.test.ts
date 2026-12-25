@@ -201,6 +201,32 @@ async function main(): Promise<void> {
     is("an entry that does not read is unknown, never left out", await threw(() => forgetSubmissionsPerson(FOLDER, "f".repeat(32), [], world().steps)), "unknown");
   }
 
+  {
+    part("A deletion that answers more than it can take out: unknown, never done");
+    const who = "7".repeat(32);
+    const { steps } = world();
+    const real = redis.pipeline.bind(redis);
+    let of = 0;
+    for (let at = 0; at === 0 || at < of; at += 1) {
+      await send(who, lesson(1), steps);
+      let seen = 0;
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        const replies = await real(commands);
+        return commands.map((c, i) => ((c[0] === "DEL" || c[0] === "ZREM") && seen++ === at ? c.length : replies[i]));
+      }) as typeof redis.pipeline;
+      is(`its deletion ${at + 1}`, await threw(() => forgetSubmissionsPerson(FOLDER, who, [], steps, SHOP)), "unknown");
+      redis.pipeline = real;
+      seen = 0;
+      await threw(() => forgetSubmissionsPerson(FOLDER, who, [], steps, SHOP));
+      await send(who, lesson(1), steps);
+      redis.pipeline = (async (commands: (string | number)[][]) => (seen += commands.filter((c) => c[0] === "DEL" || c[0] === "ZREM").length, real(commands))) as typeof redis.pipeline;
+      is("read exactly, it is done", await threw(() => forgetSubmissionsPerson(FOLDER, who, [], steps, SHOP)), "no");
+      redis.pipeline = real;
+      of = seen;
+    }
+    is("each of its deletions was tried", of >= 5, true);
+  }
+
   part("A retry can still empty the buyer's room after an unconfirmed room update");
   {
     const { steps } = world();

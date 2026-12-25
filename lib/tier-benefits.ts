@@ -30,7 +30,7 @@ import { randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline, redisPipelineBase64 } from "@/lib/redis";
 import { onAccount } from "@/lib/stripe-account";
 import { STRIPE_LIST_VERSION, StripeListUnreadable, ownField, plainObject, readStripePage } from "@/lib/stripe-list";
-import { countOf, repliesFor, stringList, UnknownReplyError } from "@/lib/redis-reply";
+import { countOf, countWithin, repliesFor, stringList, UnknownReplyError } from "@/lib/redis-reply";
 import { type Store, ensureListId, saleHandles } from "@/lib/store";
 import { suppressedAmong, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { readListings } from "@/lib/catalog";
@@ -536,13 +536,14 @@ export async function forgetBenefitPerson(store: Store, person: string): Promise
   const key = marksKey(store.statsId, person);
   const [held] = repliesFor(await redisPipeline([["HGETALL", key]]), 1) ?? [];
   const flat = stringList(held);
-  const replies = repliesFor(await redisPipeline([["DEL", key], ["SREM", whoKey(store.statsId), person]]), 2);
-  const gone = replies ? countOf(replies[0]) : null;
-  if (gone === null || !replies || countOf(replies[1]) === null) throw new UnknownReplyError("deleting a person's benefit marks");
+  const commands = [["DEL", key], ["SREM", whoKey(store.statsId), person]];
+  const replies = repliesFor(await redisPipeline(commands), 2);
+  const [gone, out] = commands.map((command, i) => countWithin(replies?.[i], command));
+  if (gone === null || out === null) throw new UnknownReplyError("deleting a person's benefit marks");
   let bytes = 0;
   if (flat) for (let i = 0; i + 1 < flat.length; i += 2) bytes += dataBytes([flat[i], flat[i + 1]], 1);
   // Their place in the list goes with them, and its room.
-  if (countOf(replies[1]) === 1) bytes += whoBytes(person);
+  if (out === 1) bytes += whoBytes(person);
   if (bytes) await giveData(store, [{ slot: SLOT, bytes }]);
   return gone;
 }

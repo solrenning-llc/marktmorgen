@@ -7,8 +7,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { claimHandle, ensureStatsId, ensureStoreId, storeForEmail, type Store } from "@/lib/store";
-import { KeysNotSwept, moveMemberships, putMember, removeMember } from "@/lib/team";
+import { KeysNotSwept, dropMemberships, moveMemberships, putMember, removeMember, type Role } from "@/lib/team";
 import { writePipelineAccess } from "@/lib/pipeline-access";
+import { NextRequest } from "next/server";
+import { POST as teamRoute } from "@/app/api/store/team/route";
+import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { store as redis } from "./redis-stub";
 
 const real = redis.pipeline.bind(redis);
@@ -71,6 +74,31 @@ test("a teammate who moves to another address: asked again once for the old one,
   await moveMemberships(MATE, AFTER);
   assert.deepEqual([asked(), left(), redis.run(["HGET", `nl:crm:pacc:${store.statsId}`, AFTER]) !== null], [2, null, true]);
   redis.pipeline = real;
+});
+
+test("moved with the old one's record twice not known gone: the move's clean-up is told, and takes it", async () => {
+  const { store, asked, left } = await setup(2, false, () => []);
+  const unswept = new Map<string, Role>();
+  await moveMemberships(MATE, "forget-access-moved@example.test", unswept);
+  assert.deepEqual([asked(), left() !== null, [...unswept]], [2, true, [[store.sid, "support"]]]);
+  assert.deepEqual(await dropMemberships(MATE, unswept), { settled: true, unswept: [] });
+  assert.equal(left(), null);
+  redis.pipeline = real;
+});
+
+test("a teammate who leaves by themselves: what did not finish is tried once more, and they are off either way", async () => {
+  process.env.NIMBUS_DATA_KEY ??= "tests-only-not-a-real-deployment-secret";
+  for (const [bad, gone] of [[2, true], [99, false]] as const) {
+    const { store, left } = await setup(bad, false, () => []);
+    const answer = await teamRoute(new NextRequest(`https://marktmorgen.com/api/store/team?store=${store.sid}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", host: "marktmorgen.com", origin: "https://marktmorgen.com", cookie: `${SESSION_COOKIE}=${await openSession(MATE)}` },
+      body: JSON.stringify({ action: "leave" }),
+    }));
+    assert.deepEqual([answer.status, left() === null], [200, gone]);
+    redis.pipeline = real;
+    assert.equal(await removeMember(store, MATE), false);
+  }
 });
 
 test("(control) read exactly, once, with or without a record", async () => {

@@ -32,7 +32,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { deriveKey } from "@/lib/secret-box";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, countWithin, repliesFor, stringList } from "@/lib/redis-reply";
 import { type DataStore, dataKey, giveData, needData, noteData, takeData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
 import { UPLOAD_SECONDS, readVaultPath } from "@/lib/vault-rules";
@@ -1013,7 +1013,8 @@ export async function forgetSubmissionsPerson(
   // it writes nothing. Deleted after the records instead, a close waiting at the vault could write in between and its
   // record outlive the erasure that said done (Codex N1 on #3570, MEDIUM). The same commands, in this order.
   if (places.length > 0) {
-    if (countOf(repliesFor(await redisPipeline([["DEL", ...places]]), 1)?.[0]) === null) throw new UnknownReplyError("a buyer's submission places deleted");
+    const command = ["DEL", ...places];
+    if (countWithin(repliesFor(await redisPipeline([command]), 1)?.[0], command) === null) throw new UnknownReplyError("a buyer's submission places deleted");
   }
   // Every upload still open is given up first. One that is not stops there: those before it are finished below, and the
   // erasure is not, so pressing again goes on from it.
@@ -1037,21 +1038,19 @@ export async function forgetSubmissionsPerson(
   if (owed.length > 0 && !(await giveStorageBack(folder, owed))) throw new Error("the storage of a submission upload could not be given back");
   for (const { entry, pathname, open } of given) {
     if (pathname) files.push(pathname);
-    const replies = repliesFor(
-      await redisPipeline([
-        ["DEL", recordKey(folder, entry.id)],
-        // The upload's own record goes with its door, in one command: the door is what pressing again finds the upload by,
-        // and the record is what the vault is asked again by, so neither is ever left without the other.
-        ["DEL", doorKey(folder, entry.id), ...(open ? [vaultUploadRecordKey(open)] : [])],
-        ["ZREM", listKey(folder, entry.courseId), listMember(entry.lessonId, entry.id)],
-        // The file stays on the sweep's list, due at once (Claude 6 on #3570): the caller deletes it at the end of the
-        // erasure, but if that delete fails or never runs, this entry is its only durable reminder, and the next daily
-        // sweep deletes it. Deleting a file already gone is harmless, and the sweep's record DEL finds nothing.
-        ...(pathname ? [["ZADD", DUE_KEY, nowSeconds, dueMember(folder, pathname)]] : []),
-      ]),
-      3 + (pathname ? 1 : 0),
-    );
-    if (!replies || replies.some((reply) => countOf(reply) === null)) throw new UnknownReplyError("a buyer's submission deleted");
+    const commands: (string | number)[][] = [
+      ["DEL", recordKey(folder, entry.id)],
+      // The upload's own record goes with its door, in one command: the door is what pressing again finds the upload by,
+      // and the record is what the vault is asked again by, so neither is ever left without the other.
+      ["DEL", doorKey(folder, entry.id), ...(open ? [vaultUploadRecordKey(open)] : [])],
+      ["ZREM", listKey(folder, entry.courseId), listMember(entry.lessonId, entry.id)],
+      // The file stays on the sweep's list, due at once (Claude 6 on #3570): the caller deletes it at the end of the
+      // erasure, but if that delete fails or never runs, this entry is its only durable reminder, and the next daily
+      // sweep deletes it. Deleting a file already gone is harmless, and the sweep's record DEL finds nothing.
+      ...(pathname ? [["ZADD", DUE_KEY, nowSeconds, dueMember(folder, pathname)]] : []),
+    ];
+    const replies = repliesFor(await redisPipeline(commands), commands.length);
+    if (!replies || replies.some((reply, i) => countWithin(reply, commands[i]) === null)) throw new UnknownReplyError("a buyer's submission deleted");
     if (replies[0] === 1) gone += 1;
   }
   if (stopped) throw stopped.error;
@@ -1067,7 +1066,7 @@ export async function forgetSubmissionsPerson(
   const commands: (string | number)[][] = [...(keys.length > 0 ? [["DEL", ...keys]] : []), ...(turns.length > 0 ? [["ZREM", slotsKey(folder), ...turns]] : [])];
   if (commands.length > 0) {
     const replies = repliesFor(await redisPipeline(commands), commands.length);
-    if (!replies || replies.some((reply) => countOf(reply) === null)) throw new UnknownReplyError("a buyer's submission doors and turns deleted");
+    if (!replies || replies.some((reply, i) => countWithin(reply, commands[i]) === null)) throw new UnknownReplyError("a buyer's submission doors and turns deleted");
   }
   // And their room slots (buyerSlotFor), emptied in one step so the store's room keeps nothing of them; a step not
   // known to be done leaves the erasure unfinished, to be pressed again.

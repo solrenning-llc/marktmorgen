@@ -27,7 +27,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { noteForErasure } from "@/lib/erasure-index";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, countWithin, repliesFor, stringList } from "@/lib/redis-reply";
 import { MAX_STOCK_ALERTS, stockAlertSignup } from "@/lib/stock-alert-rules";
 import { type DataChange, type DataStore, giveData, takeData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
@@ -337,11 +337,12 @@ export async function clearStockAlerts(store: DataStore, productId: string, emai
 export async function forgetStockAlertPerson(sid: string | null, productIds: string[], email: string): Promise<number> {
   if (!sid || !productIds.length || !isRedisConfigured()) return 0;
   const address = normaliseEmail(email);
-  const replies = repliesFor(await redisPipeline(productIds.map((p) => ["HDEL", listKey(sid, p), address])), productIds.length);
+  const commands = productIds.map((p) => ["HDEL", listKey(sid, p), address]);
+  const replies = repliesFor(await redisPipeline(commands), commands.length);
   if (!replies) throw new UnknownReplyError("forgetting a person's back-in-stock places");
   let gone = 0;
-  for (const reply of replies) {
-    const n = countOf(reply);
+  for (const [i, reply] of replies.entries()) {
+    const n = countWithin(reply, commands[i]);
     if (n === null) throw new UnknownReplyError("forgetting a person's back-in-stock places");
     gone += n;
   }

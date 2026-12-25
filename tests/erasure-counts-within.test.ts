@@ -12,6 +12,9 @@ import { forgetVoicePerson } from "@/lib/customer-voice";
 import { forgetAccessPerson } from "@/lib/community-access";
 import { forgetRsvpsPerson } from "@/lib/community-events";
 import { forgetPointsPerson } from "@/lib/community-points";
+import { forgetStockAlertPerson } from "@/lib/stock-alerts";
+import { forgetBenefitPerson } from "@/lib/tier-benefits";
+import type { Store } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -84,6 +87,28 @@ async function main(): Promise<void> {
       }
     }
   }
+
+  part("A buyer's back-in-stock places and benefit marks");
+  const SHOP = { statsId: "b".repeat(32), sid: "d".repeat(32) } as Store;
+  /** Runs `run` with only the `at`-th command that takes something out answered `count`. */
+  const oneWrong = async (at: number, count: number, run: () => Promise<number>): Promise<number | "threw"> => {
+    let seen = 0;
+    redis.pipeline = (async (commands: Command[]) => {
+      const replies = await real(commands);
+      return commands.map((c, i) => {
+        return ["DEL", "HDEL", "SREM", "ZREM"].includes(String(c[0])) && seen++ === at ? count : replies[i];
+      });
+    }) as typeof redis.pipeline;
+    try {
+      return await outcome(run());
+    } finally {
+      redis.pipeline = real;
+    }
+  };
+  const stock = () => forgetStockAlertPerson(SHOP.sid, ["prod00000001", "prod00000002"], "member@example.com");
+  is("back-in-stock: each HDEL of one address, 1 a count and 2 never", [await oneWrong(0, 1, stock), await oneWrong(1, 1, stock), await oneWrong(0, 2, stock), await oneWrong(1, 2, stock)], [1, 1, "threw", "threw"]);
+  const marks = () => forgetBenefitPerson(SHOP, MEMBER);
+  is("benefit marks: the marks and the place in the list, 1 a count and 2 never", [await oneWrong(0, 1, marks), await oneWrong(1, 2, marks), await oneWrong(0, 2, marks)], [1, "threw", "threw"]);
 
   part("Row 72: a member's RSVPs and community points");
   const events = ["event0000001", "event0000002"];

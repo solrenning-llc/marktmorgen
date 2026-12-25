@@ -7,6 +7,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { forgetTold, toldKey } from "@/lib/closing-buyers";
+import { HELD_INDEX, forgetHeld } from "@/lib/closing-holds";
+import type { Store } from "@/lib/store";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { store as redis } from "./redis-stub";
 
@@ -40,4 +42,17 @@ test("a confirmed DEL (1, or 0 when already gone) is done", async () => {
   await forgetTold(folder);
   assert.equal(redis.run(["EXISTS", key]), 0);
   await forgetTold(folder);
+});
+
+test("the members' written-down payments: done only on counts their deletion can give", async () => {
+  const store = { email: "held-owner@example.test" } as Store;
+  for (const [at, reply] of [[0, 3], [0, "OK"], [0, null], [1, 2], [1, undefined]] as const) {
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const replies = await original(commands);
+      return commands[1]?.[1] === HELD_INDEX ? replies.map((r, i) => (i === at ? reply : r)) : replies;
+    }) as typeof redis.pipeline;
+    await assert.rejects(() => forgetHeld(store, folder), UnknownReplyError, `${at}: ${String(reply)}`);
+    redis.pipeline = original;
+  }
+  await forgetHeld(store, folder);
 });

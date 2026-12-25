@@ -47,7 +47,7 @@ import { onAccount } from "@/lib/stripe-account";
 import { StripeListUnreadable } from "@/lib/stripe-list";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { signedOf } from "@/lib/redis-count";
-import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, countWithin, repliesFor, stringList } from "@/lib/redis-reply";
 import { type Store, saleHandles, storeFolder, storeForRefExact, storeRef } from "@/lib/store";
 import { standingOf } from "@/lib/plan-standing";
 import { normaliseEmail } from "@/lib/auth";
@@ -620,9 +620,14 @@ export async function savePaidPeriod(store: Store, sub: string, row: PaidPeriod)
   await redisPipeline([["HSET", paidKey(await storeFolder(storeRef(store))), sub, JSON.stringify(row)]]);
 }
 
-/** Once the store is closed or runs again: its written-down payments are deleted, and it leaves the line. */
+/**
+ * Once the store is closed or runs again: its written-down payments, each with its member's address, are deleted, and
+ * it leaves the line. Done only on counts these two can give; any other answer throws, and the next round does it again.
+ */
 export async function forgetHeld(store: Store, folder: string): Promise<void> {
-  await redisPipeline([["DEL", paidKey(folder), workKey(folder)], ["ZREM", HELD_INDEX, storeRef(store)]]);
+  const commands = [["DEL", paidKey(folder), workKey(folder)], ["ZREM", HELD_INDEX, storeRef(store)]];
+  const replies = repliesFor(await redisPipeline(commands), commands.length);
+  if (!replies || replies.some((reply, i) => countWithin(reply, commands[i]) === null)) throw new UnknownReplyError("whether a closing's written-down payments were let go");
   await forgetCredit(folder);
 }
 

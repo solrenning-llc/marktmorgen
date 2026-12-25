@@ -175,7 +175,13 @@ export async function POST(request: NextRequest) {
       if (role === "owner" || !parseTeamRole(role)) return fail("owner");
       // Off the team even when the sweep after could not finish: a request with any key they made is refused all the same,
       // as its maker is on the team no more (lib/api-keys.ts pauseWhy), and the owner's next removal of anybody sweeps again.
-      const left = await removeMember(store, email).catch((error: unknown) => (error instanceof KeysNotSwept ? true : Promise.reject(error)));
+      // What did not finish (that sweep, or their pipeline access forgotten, #4799) is tried once more here: gone from the
+      // team, they cannot press again.
+      const left = await removeMember(store, email).catch(async (error: unknown) => {
+        if (!(error instanceof KeysNotSwept)) throw error;
+        await removeMember(store, email, { repeat: true }).catch((again: unknown) => console.error("finishing what a teammate leaving left behind failed", again));
+        return true;
+      });
       if (!left) return fail("unknown");
       await forgetDevices(store, email);
       await logTeam(store.sid, { who: email, role, what: "Left the team" });

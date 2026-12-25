@@ -40,7 +40,7 @@ import { type DataStore, giveData, needData, noteData, takeData } from "@/lib/st
 import { dataBytes } from "@/lib/store-data-rules";
 import { orderWrite } from "@/lib/order-data";
 import { accessFence, keepLink, membersFence } from "@/lib/erasure-fence";
-import { type MembersFence, addUnlessErased, fencedBy, keepUnlessJustErased } from "@/lib/suppression";
+import { type MembersFence, addUnlessErased, fencedBy, justErased, keepUnlessJustErased } from "@/lib/suppression";
 import { earnedCourses } from "@/lib/community-points";
 import { onAccount } from "@/lib/stripe-account";
 import { StripeListUnreadable, readStripePage } from "@/lib/stripe-list";
@@ -252,6 +252,18 @@ export async function dropEnrollment(store: Store, email: string, productId: str
     2,
   );
   if (!replies || !(replies[0] === 0 || replies[0] === 1 || replies[0] === 2) || !(replies[1] === 0 || replies[1] === 1)) throw new UnknownReplyError("taking a course off a ledger");
+}
+
+/**
+ * recordEnrollment for a request that may have waited while the buyer was deleted from the store: false when they were,
+ * since `startedAt` (lib/erasure-fence.ts), with the course taken off again. The course is written first and the print
+ * asked after, so a deletion that has not left its print yet finds the course and takes it.
+ */
+export async function enrollUnlessErased(store: Store, email: string, productId: string, startSeconds: number, startedAt: number): Promise<boolean> {
+  await recordEnrollment(store, email, productId, startSeconds);
+  if (!(await justErased(await accessFence(store, email, startedAt)))) return true;
+  await dropEnrollment(store, email, productId, startSeconds);
+  return false;
 }
 
 /**

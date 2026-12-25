@@ -2889,7 +2889,9 @@ export const COST_LINES: CostLine[] = [
       // emailed-link branch the student row is read first (HGET), and a learner with no row adds that HGET alone; for a
       // row that exists the reading, the row's HSET and, for a new end, its room are paid first as one more public
       // request (takePublicRequest), a later page of its own, refused past the store's window (C2's L-1 on #3445).
-      { file: "app/api/store/course/start/route.ts", names: ["purchaseStamp(store, email, product.id)", "noteStudentStamp(", "takePublicRequest(store, \"buyer\")"] },
+      // Whether the buyer was just deleted, asked once the course's place is written (25 December 2026): one script of up
+      // to 3 billed (lib/suppression.ts ERASED_WITHIN), and the 4 that take the place off again for one who was.
+      { file: "app/api/store/course/start/route.ts", names: ["enrollUnlessErased(", "purchaseStamp(store, email, product.id)", "noteStudentStamp(", "takePublicRequest(store, \"buyer\")"] },
       // A license key's device activation or release (610 [WP9] unit 2): at most ACTIVATION_COMMANDS commands and the record's
       // bytes, counted as ACTIVATION_REQUEST_UNITS requests before anything is read (the price is held in tests/licence-activations.test.ts);
       // its record takes its room in the store's data room before it is written (tests/store-data-registry.ts).

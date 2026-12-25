@@ -15,6 +15,7 @@ import { GET as openCourse } from "@/app/api/store/course/open/route";
 import { POST as startCourse } from "@/app/api/store/course/start/route";
 import { GET as openLetter } from "@/app/api/store/letters/open/route";
 import { BUYER_COOKIE, buyerFingerprint, emailKey, forgetLearnerPerson, paidCourses, storeKey } from "@/lib/learn";
+import { boughtSince } from "@/lib/erasure-fence";
 import { erasePerson } from "@/lib/person-erasure";
 import { type Store, addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setProductCourse, setStripeAccount, setSubscription, ownerKey, storeForEmail, storeRef } from "@/lib/store";
 import { DELETION_RUN_SECONDS, KEEP_UNLESS_JUST_ERASED, keepUnlessJustErased, suppressedKey, suppressionPrint } from "@/lib/suppression";
@@ -30,6 +31,8 @@ const TOKEN = "a".repeat(64);
 const SECRET = "b".repeat(48);
 /** A new order each time: one order is started only a few times an hour. */
 let orders = 0;
+/** How many seconds ago an order was opened. */
+let boughtAgo = 0;
 const nextOrder = () => `cs_test_passKeptAfterErasure${String((orders += 1)).padStart(2, "0")}`;
 type Batch = (string | number)[][];
 type World = { store: Store; product: string };
@@ -112,7 +115,7 @@ const WAYS: Way[] = [
     press: async (w, email) => {
       const id = nextOrder();
       sessions = [{
-        id, object: "checkout.session", status: "complete", payment_status: "paid", mode: "payment", created: Math.floor(Date.now() / 1000), amount_total: 4900, currency: "usd",
+        id, object: "checkout.session", status: "complete", payment_status: "paid", mode: "payment", created: Math.floor(Date.now() / 1000) - boughtAgo, amount_total: 4900, currency: "usd",
         metadata: { store: w.store.handle, product: w.product, buyer_key: buyerFingerprint(SECRET) }, customer_details: { email }, payment_intent: null, subscription: null,
       }];
       return startCourse(new NextRequest(`${ORIGIN}/api/store/course/start`, {
@@ -150,6 +153,40 @@ async function main(): Promise<void> {
     is(`control: ${way.name}: asked again since`, said(await way.press(w, DANA, { t: minutes(10) })), ["303", true]);
     deleted(90);
     is(`control: ${way.name}: no time said, and deleted before any link that still opens`, said(await way.press(w, DANA, {})), ["303", true]);
+    // An order just paid counts a deletion only from the order on (boughtSince), so its link may say up to 15 minutes ahead.
+    const paid = { t: boughtSince(Date.now(), Math.floor(minutes(2) / 1000)) };
+    // One link opens only so many times.
+    for (const key of redis.keys()) if (key.endsWith(":opens")) redis.run(["DEL", key]);
+    deleted(5);
+    is(`${way.name}: made for an order of two minutes ago, by somebody deleted three before it`, said(await way.press(w, DANA, paid)), ["303", true]);
+    deleted(1);
+    is(`${way.name}: and deleted since that order`, said(await way.press(w, DANA, paid)), [way.refused, false]);
+  }
+
+  part("The browser that paid, and the course's place");
+  {
+    const start = WAYS[WAYS.length - 1];
+    const w = await world();
+    const ledger = () => redis.keys().filter((key) => key.startsWith("nl:learn:enr:")).length;
+    const stripe = globalThis.fetch;
+    let held: (() => Promise<unknown>) | null = deletion(w);
+    globalThis.fetch = (async (input: RequestInfo | URL) => { const run = held; held = null; if (run) await run(); return stripe(input); }) as typeof fetch;
+    try {
+      is("deleted while Stripe was answering: not let in, and the place is not kept again", [said(await start.press(w, DANA)), deletedWhole, ledger(), keptOf(w, DANA)], [[start.refused, false], true, 0, [0, 0, 0]]);
+    } finally {
+      globalThis.fetch = stripe;
+    }
+    is("control: somebody else's place is kept", [said(await start.press(w, HAL)), ledger()], [["303", true], 1]);
+    const print = (ago: number) => redis.run(["HSET", suppressedKey(w.store.listId!), suppressionPrint(w.store.listId!, DANA), Math.floor(Date.now() / 1000) - ago]);
+    print(300);
+    is("deleted five minutes ago and bought again since: let into what they paid for", [said(await start.press(w, DANA)), ledger(), keptOf(w, DANA).slice(0, 2)], [["303", true], 2, [1, 1]]);
+    boughtAgo = 600;
+    is("deleted five minutes ago, for an order of ten: not let in, and the place goes", [said(await start.press(w, DANA)), redis.keys().filter((key) => key.startsWith("nl:learn:enr:") && key.includes(emailKey(DANA)) && Number(redis.run(["HGET", key, w.product])) <= Math.floor(Date.now() / 1000) - 600)], [[start.refused, false], []]);
+    boughtAgo = 0;
+    const real2 = redis.pipeline;
+    redis.pipeline = (async (commands: Batch) => { const out = await real(commands); return commands.map((c, i) => (c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:erased-within") ? null : out[i])); }) as typeof redis.pipeline;
+    const unknown = await start.press(w, HAL).finally(() => { redis.pipeline = real2; });
+    is("whether they were deleted does not read: not let in, and told to try again", said(unknown), [start.unread, false]);
   }
 
   part("A store with no list of deleted people whose one try of the day is used: a buyer is still let in");

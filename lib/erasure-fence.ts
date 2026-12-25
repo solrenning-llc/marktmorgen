@@ -1,6 +1,6 @@
 import { type Store, ensureListId, storeForIdExact, storeRef } from "@/lib/store";
 import { listForNaming } from "@/lib/store-readings";
-import { type MembersFence, keepUnlessJustErased } from "@/lib/suppression";
+import { DELETION_RUN_SECONDS, type MembersFence, keepUnlessJustErased } from "@/lib/suppression";
 
 /** The store has no list of deleted people to ask today: nothing was written, and a route answers 503 (limitUnknownResponse). */
 export class NoDeletedList extends Error {
@@ -74,9 +74,19 @@ export async function keepLink(store: Store, email: string, startedAt: number, k
 
 /**
  * When an emailed link that lets a browser in was asked for, which its record keeps as `t`: opened later, it lets in
- * nobody deleted from the store since then, not only since it was opened. A record without it (one written before this,
- * or one that does not read) may be as old as such a link lives.
+ * nobody deleted from the store since then, not only since it was opened. For an order just paid it is boughtSince, which
+ * may be up to DELETION_RUN_SECONDS ahead. A record without it (one written before this, or one that does not read) may
+ * be as old as such a link lives.
  */
 export function linkAskedAt(t: unknown, lifeSeconds: number, now = Date.now()): number {
-  return typeof t === "number" && Number.isSafeInteger(t) && t > 0 && t <= now ? t : now - lifeSeconds * 1000;
+  return typeof t === "number" && Number.isSafeInteger(t) && t > 0 && t <= now + DELETION_RUN_SECONDS * 1000 ? t : now - lifeSeconds * 1000;
+}
+
+/**
+ * From when a deletion counts for somebody let into an order they paid for, as `startedAt` of the fences above: since
+ * the request began, or, when it is later, since the order was opened (`createdSeconds`). Somebody deleted who then buys
+ * again is let into what they bought at once, not after the time a deletion may run; one deleted after their order is not.
+ */
+export function boughtSince(startedAt: number, createdSeconds: number): number {
+  return Math.max(startedAt, (createdSeconds + DELETION_RUN_SECONDS) * 1000);
 }

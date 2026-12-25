@@ -1,4 +1,4 @@
-import { NoDeletedList, membersFence } from "@/lib/erasure-fence";
+import { NoDeletedList, boughtSince, membersFence } from "@/lib/erasure-fence";
 import { withinStore } from "@/lib/metered-limits";
 import type { NextRequest } from "next/server";
 import { linkOrigin, originFrom } from "@/lib/request-origin";
@@ -9,12 +9,12 @@ import { takePublicRequest } from "@/lib/traffic";
 import {
   BUYER_COOKIE,
   buyerFingerprint,
+  enrollUnlessErased,
   PassErased,
   mintPass,
   noteStudentStamp,
   passCookie,
   purchaseStamp,
-  recordEnrollment,
   sendCourseLink,
   touchStudent,
 } from "@/lib/learn";
@@ -76,7 +76,14 @@ export async function POST(request: NextRequest) {
   if (!order.email) return away(`${path}?link=ask`);
 
   const email = order.email;
-  await recordEnrollment(store, email, product.id, order.created);
+  // Nothing of a buyer deleted from the store since this order is kept, their course's place included.
+  const since = boughtSince(startedAt, order.created);
+  try {
+    if (!(await enrollUnlessErased(store, email, product.id, order.created, since))) return away(`${path}?link=ask`);
+  } catch (error) {
+    console.error("a course's place was not confirmed kept", error);
+    return away(`${path}?link=error`);
+  }
   // The end the gate now holds for this learner (24 [E7]), kept on their student row so the drip emails follow it at
   // once, without waiting for a visit to the course page.
   const stampNow = () => purchaseStamp(store, email, product.id).catch(() => "unknown" as const);
@@ -85,7 +92,7 @@ export async function POST(request: NextRequest) {
     // This browser goes to the course page next, which reads the same answer, then cached.
     const stamp = await stampNow();
     try {
-      await touchStudent(course.id, order.email, order.created, store, stamp === "unknown" ? undefined : stamp, undefined, await membersFence(store, [order.email], startedAt));
+      await touchStudent(course.id, order.email, order.created, store, stamp === "unknown" ? undefined : stamp, undefined, await membersFence(store, [order.email], since));
     } catch (error) {
       // No list of deleted people to ask today: the buyer still gets their course, and its page writes the row later.
       if (!(error instanceof NoDeletedList)) throw error;
@@ -93,7 +100,7 @@ export async function POST(request: NextRequest) {
     }
     let token: string;
     try {
-      token = await mintPass(store, order.email, [course.id], startedAt);
+      token = await mintPass(store, order.email, [course.id], since);
     } catch (error) {
       // Deleted from the store since: its page asks for the way in by email. Not known: said on that page, never let in.
       if (error instanceof PassErased) return away(`${path}?link=ask`);
@@ -109,7 +116,7 @@ export async function POST(request: NextRequest) {
   await noteStudentStamp(course.id, order.email, paidStampNow, store).catch((error) => console.error("keeping a student's end failed", error));
   // An unreadable count is said as a link that could not go, on the course's own page, never a silent trip back.
   if (tries === "unknown") return away(`${path}?link=error`);
-  const sent = await sendCourseLink(store, product, order.email, linkOrigin(request, store), startedAt).catch((error) => {
+  const sent = await sendCourseLink(store, product, order.email, linkOrigin(request, store), since).catch((error) => {
     console.error("a course link was not confirmed kept, and was not sent", error);
     return false;
   });

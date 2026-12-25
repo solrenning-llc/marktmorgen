@@ -136,7 +136,7 @@ async function main(): Promise<void> {
     ["lib/letter-access.ts", /const startedAt = Date\.now\(\);\s*afterAnswer\(\(\) => sendLetterLink\([^;]*, startedAt\)\)/],
     ["lib/buyer-orders.ts", /async function sendLink\([^)]*\): Promise<void> \{\s*const startedAt = Date\.now\(\);/],
     ["lib/returning-code.ts", /const startedAt = Date\.now\(\);\s*later\(\(\) => sendReturningLink\([^;]*, startedAt\)\)/],
-    ["app/api/store/course/start/route.ts", /sendCourseLink\([^;]*, startedAt\)/],
+    ["app/api/store/course/start/route.ts", /const since = boughtSince\(startedAt, order\.created\);[^]*sendCourseLink\([^;]*, since\)/],
   ] as const) is(`${file} says when the request began`, call.test(readFileSync(file, "utf8")), true);
   done();
 }

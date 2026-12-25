@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 
 type State =
@@ -17,7 +18,7 @@ const MESSAGES: Record<string, string> = {
   already: "This account already has a store.",
   too_many: "An account runs five stores at most.",
   first: "Make your first store before another one.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   server_error: "We could not confirm whether your store was created. Check the studio before trying again.",
 };

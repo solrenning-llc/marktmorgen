@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { toast } from "@/components/toast";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import type { Product } from "@/lib/store";
 import { MAX_UPDATE_NOTE, canTellBuyers } from "@/lib/product-updates-rules";
 
@@ -12,7 +13,7 @@ const MESSAGES: Record<string, string> = {
   stripe: "Your Stripe account did not answer just now. Nothing was sent. Try again in a moment.",
   switched_off: "Your store's pages and sales are switched off after notices about its content, so nothing was sent. You can tell your buyers once your store is back on.",
   role: "Your role on this store does not include sending email.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
 };
 
 const when = (seconds: number) => new Date(seconds * 1000).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });

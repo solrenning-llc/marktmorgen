@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "@/components/toast";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 import { MAX_ADDRESSES } from "@/lib/store-field-rules";
 
@@ -20,7 +21,7 @@ const MESSAGES: Record<string, string> = {
   taken: "Someone already has that address. Pick another one.",
   same: "That is already your address.",
   none: "This account has no store yet.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   server_error: "We could not confirm whether your address changed. Reload this page to check before trying again.",
 };

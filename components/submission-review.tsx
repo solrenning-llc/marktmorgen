@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { toast } from "@/components/toast";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { MAX_SUBMISSION_REPLY, type SubmissionReply, type SubmissionState, type SubmittedFile } from "@/lib/submission-rules";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 import { NO_BUYER_ADDRESSES } from "@/lib/buyer-addresses";
@@ -32,7 +33,7 @@ const ERRORS: Record<string, string> = {
   full: "Your store's data room is full. Remove something you no longer need, then try again.",
   limit: "Your plan's studio requests for this month are used up. Nothing was sent.",
   unavailable: "We could not reach your store's data just now. Nothing was sent. Try again in a moment.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
 };
 
 export function day(seconds: number): string {

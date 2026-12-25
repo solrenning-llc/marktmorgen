@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "@/components/toast";
 import { UrlField } from "@/components/url-field";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { type LinkCheck, roomOnLeave } from "@/lib/url-check";
 import type { MeetAccount } from "@/components/call-editor";
 import { MEET_NAMES, type MeetProvider } from "@/lib/call-setup";
@@ -90,7 +91,7 @@ const MESSAGES: Record<string, string> = {
   not_set_up: "Set the community up first.",
   role: "Your role on this store cannot change events.",
   none: "This account has no store yet.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   invalid: "That could not be read. Nothing was changed.",
   server_error: "Something went wrong on our side. Try again in a moment.",

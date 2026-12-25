@@ -5,6 +5,7 @@ import Link from "next/link";
 import { toast } from "@/components/toast";
 import { Icon } from "@/components/icons";
 import { MAKER_UNRECORDED, MAX_KEY_NAME, MAX_KEYS, pausedWords, type ShownKey, turnOnNote } from "@/lib/api-key-rules";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 
 const MESSAGES: Record<string, string> = {
@@ -15,7 +16,7 @@ const MESSAGES: Record<string, string> = {
   revoke_unconfirmed: "We could not confirm that this key was revoked. Try again, then check the list before relying on it being off.",
   unavailable: "Keys cannot be made right now. Nothing was changed.",
   make_unconfirmed: "We could not confirm this change. Reload your keys before trying again.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   role: "Only the store's owner and Admins can make a key that writes.",
   server_error: "Something went wrong on our side. Nothing was changed; try again in a moment.",
   reauth:

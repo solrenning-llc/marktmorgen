@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { uploadMessage, uploadThroughDoor } from "@/lib/upload-refusal";
 import { toast } from "@/components/toast";
 import { shrink } from "@/components/product-image-editor";
@@ -24,7 +25,7 @@ const MESSAGES: Record<string, string> = {
   // The file store did not answer while the picture was checked (app/api/store/link-image): nothing saved, the file kept.
   check_unavailable: "That picture could not be checked just now, so nothing was saved. Choose it from your device again in a moment.",
   none: "This account has no store yet.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   store_full: "Your store is full. Remove something before adding more.",
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   server_error: "Something went wrong on our side. Try again in a moment.",

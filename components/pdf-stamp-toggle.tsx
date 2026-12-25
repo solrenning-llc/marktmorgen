@@ -3,13 +3,14 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "@/components/toast";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import type { Product } from "@/lib/store";
 import { MAX_STAMP_BYTES, isEpub, isPdf, readableSize } from "@/lib/product-file";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 
 const MESSAGES: Record<string, string> = {
   ...STUDIO_MESSAGES,
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   unknown: "This product was not found. It may have been deleted; reload the page.",
   none: "This account has no store yet.",
   unavailable: "Stores are not switched on yet, so nothing was saved.",

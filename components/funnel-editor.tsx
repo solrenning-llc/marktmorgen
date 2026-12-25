@@ -12,6 +12,7 @@ import {
   MAX_HEADLINE_LENGTH,
   MAX_STEP_TEXT_LENGTH,
 } from "@/lib/funnel";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 import { randomLetters } from "@/lib/random-letters";
 import { useLeaveGuard } from "@/components/leave-guard";
@@ -26,7 +27,7 @@ const MESSAGES: Record<string, string> = {
   unknown: "That product is no longer in your store. Reload the page.",
   store_full: "Your store is full. Remove something before adding more.",
   none: "This account has no store yet.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   server_error: "Something went wrong on our side. Try again in a moment.",
 };

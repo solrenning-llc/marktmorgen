@@ -2,6 +2,7 @@
 
 import { ELSEWHERE_NOTE, MAX_REVIEW_URL, parseReviewElsewhere } from "@/lib/review-elsewhere";
 import { UrlField } from "@/components/url-field";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { checkWith } from "@/lib/url-check";
 import { useContext, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -22,7 +23,7 @@ const MESSAGES: Record<string, string> = {
   email: "Review requests are email, so they need Pro with your email set up (the sender name and postal address). Set that up in Email first.",
   busy: "Someone else changed this review at the same moment. Try again.",
   missing: "That review is not there anymore: its buyer may have deleted it. Reload the page.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   server_error: "Something went wrong on our side. Try again in a moment.",
 };

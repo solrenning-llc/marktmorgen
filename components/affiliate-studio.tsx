@@ -42,6 +42,7 @@ import { MAX_TERM_DAYS, changeOpen, lastDaySeconds, lastDayWords, shareRunning, 
 import { StoreField } from "@/components/studio-store-pin";
 import { LeadReview, type LeadRow, LeadTerms, type LeadTermsState } from "@/components/affiliate-leads-studio";
 import { MAX_LEAD_BUDGET_CENTS, MAX_LEAD_CAP, MAX_LEAD_CENTS, MAX_LEAD_HOLD_DAYS, MIN_LEAD_BUDGET_CENTS, MIN_LEAD_CENTS, MIN_LEAD_HOLD_DAYS } from "@/lib/affiliate-lead-rules";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 import { NewTab } from "@/components/new-tab";
 import { MAX_NOTICE_DAYS, MIN_NOTICE_DAYS, noticeLines } from "@/lib/affiliate-notice";
@@ -91,7 +92,7 @@ const MESSAGES: Record<string, string> = {
   unknown: "That affiliate or payout is no longer on record. Reload the page.",
   sent: "PayPal already sent this payout, so it stays on the record. Taking it off would pay the affiliate again on the next payday.",
   none: "This account has no store yet.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   unavailable: "This could not be done just now, so nothing was saved. Try again in a moment.",
   listing: "Your program was saved, but the affiliate directory could not be updated just now. Save again in a moment so the directory shows what you chose.",
   suspended: "Your store is switched off after notices about its content, so it takes no new partners. Nothing was sent. You can invite them once your store is back on.",

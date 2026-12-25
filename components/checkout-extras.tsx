@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "@/components/toast";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import type { Listing, Product } from "@/lib/store";
 import type { BumpChoice } from "@/lib/catalog";
 import { useStudioHref } from "@/components/studio-store-pin";
@@ -36,7 +37,7 @@ const MESSAGES: Record<string, string> = {
   unknown: "That product is no longer in your store. Reload the page.",
   store_full: "Your store is full. Remove something before adding more.",
   none: "This account has no store yet.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   server_error: "Something went wrong on our side. Try again in a moment.",
 };
 

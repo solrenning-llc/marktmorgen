@@ -13,6 +13,7 @@ import {
 } from "@/lib/discount-rules";
 import { type Currency, fieldPrefix } from "@/lib/money";
 import { toast } from "@/components/toast";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 import { discountListComplete, readDiscountConfirmation } from "@/lib/discount-confirmation";
 import {
@@ -33,7 +34,7 @@ const MESSAGES: Record<string, string> = {
   taken: "You already have a live code with that word. Pick another.",
   stripe: "Stripe did not answer just now. Try again in a moment.",
   live: "Stripe made this code live right away, and we could not switch it off. Reload this page, then switch it off in your list of live codes.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   server_error: "Something went wrong on our side. Try again in a moment.",
 };

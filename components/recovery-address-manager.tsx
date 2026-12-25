@@ -5,6 +5,7 @@ import { EmailInput } from "@/components/email-input";
 import Link from "next/link";
 import { toast } from "@/components/toast";
 import { Icon } from "@/components/icons";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 
 const MESSAGES: Record<string, string> = {
   invalid: "Type the email address of a second inbox you can open.",
@@ -17,7 +18,7 @@ const MESSAGES: Record<string, string> = {
   reauth: "This needs a login from the last 15 minutes. Log in again, then come back here.",
   second_step: "Your account has a passkey or two-step login, so changing the recovery address needs a login with one of them. Log in again with your passkey or your app's code, then come back here.",
   rate_limited: "That is a lot of changes in an hour. Try again later.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   server_error: "Something went wrong on our side. Try again in a moment.",
 };
 

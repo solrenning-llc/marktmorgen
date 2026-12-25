@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "@/components/toast";
 import { MAX_RECOVERY_ADDRESS, parseRecovery, type RecoverySetting } from "@/lib/recovery-setting-rules";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 
 const MESSAGES: Record<string, string> = {
@@ -13,7 +14,7 @@ const MESSAGES: Record<string, string> = {
   stripe: "Connect your Stripe account first.",
   unavailable: "Email sending is not set up on our side yet, so nothing was changed.",
   none: "This account has no store yet.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   invalid: "That could not be read. Nothing was changed.",
   server_error: "We could not confirm whether your checkout reminder settings were saved. Reload this page to check before trying again.",
 };

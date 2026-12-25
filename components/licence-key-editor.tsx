@@ -4,6 +4,7 @@ import { ConfirmAction } from "@/components/confirm-action";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "@/components/toast";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { SITE_URL } from "@/lib/site-url";
 import { NO_BUYER_ADDRESSES } from "@/lib/buyer-addresses";
 import type { Product } from "@/lib/store";
@@ -42,7 +43,7 @@ const MESSAGES: Record<string, string> = {
   no_keys: "No keys were found in that. Put one key per line, or the key in the first column of a CSV.",
   unknown_key: "That key was never given by this product.",
   off: "License keys are off for this product.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   store_full: "Your store has reached the most it can hold. Remove something, or shorten a long list of choices, first.",
   server_error: "Something went wrong on our side. Nothing was changed; try again in a moment.",
 };

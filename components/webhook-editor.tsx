@@ -6,6 +6,7 @@ import { WEBHOOK_CHECK } from "@/lib/fetch-url-check";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "@/components/toast";
 import { Icon } from "@/components/icons";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import type { DeliveryView, WebhookEvent, WebhooksView } from "@/lib/webhooks";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 import { DELIVERY_WRITE_MAX_BYTES, MAX_ENDPOINTS, MESSAGE_TEXT_MAX } from "@/lib/webhook-limits";
@@ -30,7 +31,7 @@ const ALL = EVENTS.map((e) => e.key);
 const MESSAGES: Record<string, string> = {
   ...STUDIO_MESSAGES,
   none: "This account has no store yet.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   events: "Choose at least one event to send.",
   missing: "That endpoint is no longer there. Reload the page.",

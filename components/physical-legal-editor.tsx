@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "@/components/toast";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import type { Product } from "@/lib/store";
 import { SHIP_COUNTRIES } from "@/lib/shipping";
 import { GPSR_AREA, MAX_ELECTRONIC, MAX_IDENTIFIER, MAX_NAME, MAX_POSTAL, MAX_PROP65, MAX_TYPE, MAX_WARNINGS, QUANTITY_UNITS, type QuantityUnit, readSafetyInfo } from "@/lib/physical-legal";
@@ -14,7 +15,7 @@ const REFUSALS: Record<string, string> = {
   ship_first: "Set up shipping for this product first: these fields are for a product you ship.",
   quantity_price: "Net quantity: one of these prices is no longer on this product. Reload the page and try again.",
   store_full: "Your store is full. Remove something before adding more.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
 };
 
 const UNIT_WORDS: Record<QuantityUnit, string> = {

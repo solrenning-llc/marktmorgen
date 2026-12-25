@@ -3,6 +3,7 @@
 import { useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "@/components/toast";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import type { Product } from "@/lib/store";
 import {
   type CheckoutField,
@@ -45,7 +46,7 @@ function problemText(reason: string, at: number | undefined): string {
     too_many: `Stripe's checkout asks up to ${MAX_CHECKOUT_FIELDS} questions.`,
     free: "something free never reaches the checkout, so it cannot ask questions.",
     store_full: "your store has reached the most it can hold. Shorten a long list of choices, or remove something.",
-    signed_out: "your session ended. Log in again.",
+    signed_out: SIGNED_OUT.charAt(0).toLowerCase() + SIGNED_OUT.slice(1),
     unknown: "that product is no longer in your store. Reload the page.",
     role: "your role on this store does not include this. The store's owner can change your role.",
     store_gone: "this store was deleted, or you are no longer on its team. Reload the page to see your stores.",

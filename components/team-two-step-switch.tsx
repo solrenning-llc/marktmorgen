@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { MAKER_FORMER, MAKER_UNRECORDED, type PausePreview } from "@/lib/api-key-rules";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 
 /** How the owner's own session stands: logged in with a second step, has one but logged in without it, or has none. */
 export type OwnerStep = "live" | "other_session" | "none";
@@ -9,7 +10,7 @@ export type OwnerStep = "live" | "other_session" | "none";
 const ERRORS: Record<string, string> = {
   owner_no_step: "Set up your own second step first: add a passkey or turn on an authenticator app under Two-step login in the studio, then log in again with it.",
   owner_step_session: "You logged in this time without your passkey or app code. Log in again with one of them, then come back here.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
 };
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;

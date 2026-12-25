@@ -18,6 +18,7 @@ import {
   socialUrl,
   typedOf,
 } from "@/lib/store-socials";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 
 type Row = { key: number; network: SocialNetwork; typed: string };
 
@@ -39,7 +40,7 @@ const serverReady = () => false;
 const MESSAGES: Record<string, string> = {
   too_many: `A store shows up to ${MAX_SOCIALS} profiles.`,
   not_a_profile: "One of the profiles is not an address for its network. It is marked below.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   forbidden: "Your role in this store cannot change its page.",
   unavailable: "Stores are not switched on yet, so nothing was saved.",
 };

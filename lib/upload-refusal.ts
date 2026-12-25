@@ -9,6 +9,7 @@
  * Here are only the words; the upload itself goes through lib/upload-through-door.ts (#3171, decision of the author
  * family, option (a): one protocol, no hand-back of this file's own).
  */
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 import { UploadRefused, uploadThroughDoor as throughDoor } from "@/lib/upload-through-door";
 
@@ -36,7 +37,7 @@ const ACCESS: Record<string, string> = {
 /** The doors' other words, when the form has none of its own. */
 const GENERIC: Record<string, string> = {
   ...STUDIO_MESSAGES,
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   none: "This account has no store yet.",
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   unknown: "What this upload was for is no longer on your store. Reload this page to see it as it is now.",

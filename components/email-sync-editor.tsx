@@ -6,6 +6,7 @@ import { toast } from "@/components/toast";
 import { Icon } from "@/components/icons";
 import type { EmailProvider, Target } from "@/lib/email-platforms";
 import type { Buyers, JobView, SyncView } from "@/lib/email-sync";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 
 const MAX_TAGS = 3;
@@ -50,7 +51,7 @@ const byKey = (key: EmailProvider) => PROVIDERS.find((p) => p.key === key) ?? PR
 const MESSAGES: Record<string, string> = {
   ...STUDIO_MESSAGES,
   none: "This account has no store yet.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   // Only the short window now: a figure used, or no place this month, comes with the server's own words (data.message).
   limited: "That is twenty requests in a minute. Wait a moment and try again.",

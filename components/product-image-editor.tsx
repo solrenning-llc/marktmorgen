@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { uploadMessage, uploadThroughDoor } from "@/lib/upload-refusal";
 import { toast } from "@/components/toast";
 import type { Product } from "@/lib/store";
@@ -36,7 +37,7 @@ const MESSAGES: Record<string, string> = {
   // elsewhere, or an upload a failed try already took. Said neutrally, so it is true either way.
   in_use: "That picture could not be used here. Choose it from your device again.",
   none: "This account has no store yet.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   store_full: "Your store has reached the most it can hold. Remove something, or shorten a long list of choices, first.",
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   server_error: "Something went wrong on our side. Try again in a moment.",

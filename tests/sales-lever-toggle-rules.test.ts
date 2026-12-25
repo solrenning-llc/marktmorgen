@@ -214,6 +214,6 @@ test("the rules are browser-safe: no server import", () => {
   const imports = [...source.matchAll(/^import\s+(type\s+)?[^;]*from\s+"([^"]+)"/gm)];
   for (const [line, typeOnly, from] of imports) {
     if (typeOnly) continue;
-    assert.ok(["@/lib/team-roles", "@/lib/recovery-setting-rules", "@/lib/buyer-words/next-offer"].includes(from), line);
+    assert.ok(["@/lib/team-roles", "@/lib/recovery-setting-rules", "@/lib/buyer-words/next-offer", "@/lib/signed-out-words"].includes(from), line);
   }
 });

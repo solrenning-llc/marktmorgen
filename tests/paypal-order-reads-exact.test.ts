@@ -90,8 +90,9 @@ async function main(): Promise<void> {
   await pipeline([["ZADD", pending, String(Math.floor(Date.now() / 1000)), order]]);
   const handed: string[] = [];
   const on = { handOver: async (paid: { order?: string }) => { handed.push(String(paid.order ?? "paid")); }, dropStart: async () => {} };
-  const orderGet = (batch: Batch) => batch.length === 1 && batch[0][0] === "GET" && batch[0][1] === `nl:ppsell:o:${order}`;
-  for (const [label, reply] of [["cut short", []], ["a number", [7]], ["an object", [{ s: store.statsId }]], ["a list", [["x"]]]] as [string, unknown[]][]) {
+  // The record is read with the order's count of tries, in one request of two.
+  const orderGet = (batch: Batch) => batch.length === 2 && batch[0][0] === "GET" && batch[0][1] === `nl:ppsell:o:${order}`;
+  for (const [label, reply] of [["cut short", [null]], ["a number", [7, null]], ["an object", [{ s: store.statsId }, null]], ["a list", [["x"], null]]] as [string, unknown[]][]) {
     redis.pipeline = (async (batch: Batch) => (orderGet(batch) ? reply : pipeline(batch))) as typeof redis.pipeline;
     try {
       await watchPayPal(store, Date.now() + 10_000, on);

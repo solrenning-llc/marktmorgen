@@ -96,13 +96,14 @@ redis.clear();
 
 // ------------------------------------------------------------------ 1. the pending sweep (readOpened, readPaid, settle)
 
+// The opened record, then the order's count of tries.
 const openedReplies: [string, () => unknown[]][] = [
   ["a missing envelope", () => []],
-  ["a number for the record", () => [42]],
-  ["text that is not JSON", () => ["{"]],
-  ["JSON null", () => ["null"]],
-  ["a record without its store", () => ["{}"]],
-  ["a slot too many", () => [JSON.stringify(opened()), "extra"]],
+  ["a number for the record", () => [42, null]],
+  ["text that is not JSON", () => ["{", null]],
+  ["JSON null", () => ["null", null]],
+  ["a record without its store", () => ["{}", null]],
+  ["a slot too many", () => [JSON.stringify(opened()), null, "extra"]],
 ];
 for (const [label, reply] of openedReplies) {
   test(`the sweep keeps a pending order whose opened record answers ${label}, and asks PayPal nothing`, async () => {

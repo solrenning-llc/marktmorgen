@@ -40,6 +40,7 @@ import { csvCell } from "@/lib/csv";
 import { redisPipeline } from "@/lib/redis";
 import type { Held } from "@/lib/redis-lock";
 import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
+import { TAKE_DATA } from "@/lib/store-data";
 import { storeLiveFence } from "@/lib/store-live-cache";
 import { plainAmount } from "@/lib/money";
 import type { Store } from "@/lib/store";
@@ -268,31 +269,36 @@ for i = 8, #ARGV do redis.call("HDEL", KEYS[3], ARGV[i]) end
 return 1`;
 
 /**
- * Writes a file down, whole, and lets it go. KEYS[5], KEYS[6]: the affiliates and the payouts. ARGV[5], ARGV[6]: the
- * file's id and text; ARGV[7]: how many payouts the book had when it was checked; ARGV[8]: how many files are let go,
- * then their ids; then each line's affiliate, payout id and payout. {1, and the place of each line whose affiliate has
- * no record, not written}; or, with nothing written, the guard's answers, or 3: the file or the payouts changed.
+ * Writes a file down, whole, and lets it go. KEYS[5] to KEYS[7]: the affiliates, the payouts and the store's data room.
+ * ARGV[5], ARGV[6]: the file's id and text; ARGV[7]: how many payouts the book had when it was checked; ARGV[8] to
+ * ARGV[11]: the room's limit, month, slot and what the lines take; ARGV[12]: how many files are let go, then their ids;
+ * then each line's affiliate, payout id and payout. The room's own answer: {1, total} written, {0, total} full. Or, with
+ * nothing written or taken, the guard's answers, 3: the file or the payouts changed, or 4: an affiliate's record, which
+ * nothing deletes while the store is live, is not there or does not read.
  */
 export const WRITE_PAY_FILE = `-- marktmorgen:pay-file-write:v1
+local function payFileRoom(limit, month, slot, size)
+  local KEYS = {KEYS[7]}
+  local ARGV = {limit, '0', month, 'a', slot, size}
+${TAKE_DATA}
+end
 ${PAY_FILE_GUARD}
 if redis.call("HGET", KEYS[3], ARGV[5]) ~= ARGV[6] or redis.call("HLEN", KEYS[6]) ~= tonumber(ARGV[7]) then return 3 end
-local first = 9 + tonumber(ARGV[8])
-local answer, ids, lines = {1}, {}, {}
-for i = first, #ARGV, 3 do ids[#ids + 1] = ARGV[i] end
-for from = 0, #ids - 1, 1000 do
-  local there = redis.call("HMGET", KEYS[5], unpack(ids, from + 1, math.min(from + 1000, #ids)))
+local first = 13 + tonumber(ARGV[12])
+local ids, lines = {}, {}
+for i = first, #ARGV, 3 do ids[#ids + 1], lines[#lines + 1], lines[#lines + 2] = ARGV[i], ARGV[i + 1], ARGV[i + 2] end
+for from = 1, #ids, 1000 do
+  local there = redis.call("HMGET", KEYS[5], unpack(ids, from, math.min(from + 999, #ids)))
   for i = 1, #there do
-    local at = first + (from + i - 1) * 3
-    if there[i] then
-      lines[#lines + 1], lines[#lines + 2] = ARGV[at + 1], ARGV[at + 2]
-    else
-      answer[#answer + 1] = from + i
-    end
+    local ok, person = pcall(cjson.decode, there[i] or "")
+    if not ok or type(person) ~= "table" or person["id"] ~= ids[from + i - 1] or type(person["email"]) ~= "string" or type(person["code"]) ~= "string" then return 4 end
   end
 end
+local taken = payFileRoom(ARGV[8], ARGV[9], ARGV[10], ARGV[11])
+if taken[1] ~= 1 then return taken end
 for from = 1, #lines, 1000 do redis.call("HSET", KEYS[6], unpack(lines, from, math.min(from + 999, #lines))) end
-for i = 9, first - 1 do redis.call("HDEL", KEYS[3], ARGV[i]) end
-return answer`;
+redis.call("HDEL", KEYS[3], unpack(ARGV, 13, first - 1))
+return taken`;
 
 /** The keys and first arguments of both scripts, for a store and the payout lock held. */
 export async function payFileGuard(store: Store, held: Held): Promise<{ keys: string[]; args: string[] }> {

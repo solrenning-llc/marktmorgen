@@ -87,9 +87,9 @@ import { NIMBUS_FROM, type SendOutcome, isSenderConfigured, sendEmail, sendEmail
 import { REFUSED_TRIES, countRefusal, refusedTooOften } from "@/lib/refused-tries";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
-import { giveData, needData } from "@/lib/store-data";
+import { dataKey, giveData, monthOf, needData } from "@/lib/store-data";
 import { orderWrite, orderWriteIfStoreLive } from "@/lib/order-data";
-import { dataBytes } from "@/lib/store-data-rules";
+import { contentRoomFor, dataBytes } from "@/lib/store-data-rules";
 import { affiliatePromotionFrom, readAffiliatePromotion, type AffiliatePromotion } from "@/lib/affiliate-promotion";
 import { StripeError, onAccount } from "@/lib/stripe-account";
 import { STRIPE_LIST_VERSION, hasOwnField, ownField, plainObject, readStripePage, StripeListUnreadable, type StripePage } from "@/lib/stripe-list";
@@ -2908,20 +2908,13 @@ export async function readPayoutsExact(statsId: string): Promise<Payout[]> {
   return hashPairsExact(await redisPipeline([["HGETALL", payoutsKey(statsId)]]), "the payouts written down").map(([, raw]) => exactPayout(raw));
 }
 
-/**
- * The payouts that write down a file's lines (WRITE_PAY_FILE, lib/affiliate-payouts.ts), each under a new id, with the
- * data room they take, taken here for all (DataRoomError when they do not fit). `give` gives back that of those not written.
- */
-export async function filePayouts(store: Store, inputs: PayoutInput[]): Promise<{ keys: [people: string, payouts: string]; lines: { id: string; json: string }[]; give: (places: number[]) => Promise<void> }> {
-  const statsId = store.statsId as string;
-  const lines = inputs.map((input) => {
-    const payout = payoutOf(input, randomBytes(6).toString("hex"));
-    return { id: payout.id, json: JSON.stringify(payout) };
-  });
-  const room = (some: typeof lines) => [{ slot: PAYOUTS_SLOT, bytes: some.reduce((sum, line) => sum + dataBytes([line.id, line.json], 1), 0) }];
-  await needData(store, room(lines));
-  const give = async (places: number[]) => void (places.length && (await giveData(store, room(places.map((at) => lines[at])))));
-  return { keys: [peopleKey(statsId), payoutsKey(statsId)], lines, give };
+/** What writes down a file's lines (WRITE_PAY_FILE, lib/affiliate-payouts.ts): its last keys, the room's arguments, and each line's own, under a new id. */
+export function filePayouts(store: Store, inputs: PayoutInput[], now = Date.now()): { keys: string[]; room: (string | number)[]; lines: string[] } {
+  const room = dataKey(store);
+  if (!store.statsId || !room) throw new Error("a payout file needs a store that can be told from another");
+  const made = inputs.map((input) => payoutOf(input, randomBytes(6).toString("hex"))).map((payout) => [payout.aff, payout.id, JSON.stringify(payout)]);
+  const bytes = made.reduce((sum, [, id, json]) => sum + dataBytes([id, json], 1), 0);
+  return { keys: [peopleKey(store.statsId), payoutsKey(store.statsId), room], room: [contentRoomFor(store, now / 1000), monthOf(now), PAYOUTS_SLOT, bytes], lines: made.flat() };
 }
 
 /**

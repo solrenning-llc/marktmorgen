@@ -8,11 +8,12 @@ import { confirmPayFile, keepPayFileLocked, onTheirWay, payableLines, unsettledB
 import { LockBusyError } from "@/lib/redis-lock";
 import { DataRoomError } from "@/lib/store-data";
 
+const PAY_FILE_UNITS = 2; // The studio requests writing a file down takes, by its commands (tests/affiliate-payout-file-one-step.test.ts).
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
- * Why no file is made, in the words the studio gives the confirmation's same refusal (components/affiliate-studio.tsx,
- * MESSAGES): the download is a page the browser shows, not JSON.
+ * Why no file is made: the download is a page the browser shows, not JSON. A file already paid is written down whatever
+ * the book says (confirmPayFile).
  */
 const UNSETTLED_TEXT: Record<NonNullable<ReturnType<typeof unsettledBook>>, string> = {
   refunds:
@@ -47,7 +48,7 @@ export async function GET(request: NextRequest) {
     const book = await readBook(store, undefined, { titles: false });
     // The file is paid from as it is: while refunds or chargebacks could not
     // be read from Stripe in full, what is owed is not known, so no file is
-    // handed out, as "Mark as paid" below and payWithPayPal refuse too.
+    // handed out, as payWithPayPal refuses too.
     if (!book.refundsChecked) {
       return new Response(
         "We could not check every refund and chargeback on your Stripe account just now, so what each affiliate is owed is not settled yet. Reload the affiliates page in a minute and download the file again.",
@@ -90,11 +91,10 @@ export async function GET(request: NextRequest) {
  * `{ date: "2026-09-30", reference: "PayPal batch 4821", file: "<id>" }` — the
  * creator confirming they have just paid a downloaded file in their own
  * provider: exactly what it paid is written down (confirmPayFile), never what
- * is owed now. Nothing is asked of Stripe: the money was sent, whatever a
- * refund makes the book owe since, and unwritten it would be sent again.
+ * is owed now, and nothing is asked of Stripe: unwritten, it would be paid again.
  */
 export async function POST(request: NextRequest) {
-  const guarded = await guardStoreWrite(request, "settings", 8_000);
+  const guarded = await guardStoreWrite(request, "settings", 8_000, undefined, PAY_FILE_UNITS);
   if (!guarded.ok) return guarded.response;
   const body = guarded.body;
   const fail = (error: string, status = 400) => Response.json({ ok: false, error }, { status });

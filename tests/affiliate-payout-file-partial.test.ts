@@ -87,23 +87,21 @@ async function main(): Promise<void> {
   ]);
   const kept = async (id: string) => (await redis.pipeline([["HEXISTS", `nl:affpay:${statsId}`, id]]))[0];
 
-  part("A line whose affiliate is gone is counted apart, never as written");
+  part("A file with an affiliate's record gone is written down whole once it is back, never in part");
   const file = await download();
   is("the file pays Ana and Bea $30 each", [file.status, file.body.split(",30.00,USD,").length - 1], [200, 2]);
   await redis.pipeline([["HDEL", `nl:aff:${statsId}:people`, BEA]]);
   const partial = await confirm({ date: "2026-11-20", reference: "PayPal batch 7", file: file.file });
-  is("written, with what could not be", [partial.status, partial.data], [200, { ok: true, written: 1, cents: 3_000, gone: 1, goneCents: 3_000, others: 0 }]);
-  is("Ana's line is in the book, Bea's is not", await paidTo(), { [ANA]: 3_000 });
-  is("the file is used up", await kept(file.file), 0);
+  is("Was RED (GPT-6.1 Terra on #6012): nothing written, for Ana either, and the file waits", [partial.status, partial.data, await paidTo(), await kept(file.file)], [409, { ok: false, error: "people" }, {}, 1]);
+  await redis.pipeline([["HSET", `nl:aff:${statsId}:people`, BEA, person(BEA, "bea")]]);
+  const whole = await confirm({ date: "2026-11-20", reference: "PayPal batch 7", file: file.file });
+  is("its record back: written whole, and the file is used up", [whole.status, whole.data, await paidTo(), await kept(file.file)], [200, { ok: true, written: 2, others: 0 }, { [ANA]: 3_000, [BEA]: 3_000 }, 0]);
   const retry = await confirm({ date: "2026-11-20", reference: "PayPal batch 7", file: file.file });
-  is("a retry writes nothing", [retry.status, retry.data.error, await paidTo()], [409, "file", { [ANA]: 3_000 }]);
+  is("a retry writes nothing", [retry.status, retry.data.error, Object.keys(await paidTo()).length], [409, "file", 2]);
 
   part("What the studio says after a file is written down");
-  is("whole: nothing more to say", writtenNote({ written: 2, gone: 0, goneCents: 0, others: 0 }, "usd"), "");
-  const goneWords = writtenNote({ written: 1, gone: 1, goneCents: 3_000, others: 0 }, "usd");
-  is("a line not written: how much, in the file's own currency, and never to pay it again", [/1 line of that file \(\$30(\.00)?\)/.test(goneWords), goneWords.includes("The other 1 line is in your records."), goneWords.includes("Do not pay the file again.")], [true, true, true]);
-  is("in yen for a file in yen", /¥3,000/.test(writtenNote({ written: 0, gone: 1, goneCents: 3_000, others: 0 }, "jpy")), true);
-  is("other files let go: not to be paid", writtenNote({ written: 1, gone: 0, goneCents: 0, others: 2 }, "usd"), "2 other downloaded files paid some of the same people for the same commission and were taken off the list. Do not pay them: download a new file for what is still owed.");
+  is("whole: nothing more to say", writtenNote({ written: 2, others: 0 }), "");
+  is("other files let go: not to be paid", writtenNote({ written: 1, others: 2 }), "2 other downloaded files paid some of the same people for the same commission and were taken off the list. Do not pay them: download a new file for what is still owed.");
 
   part("An answer that did not arrive never reads as nothing written");
   const realFetch = globalThis.fetch;
@@ -118,7 +116,7 @@ async function main(): Promise<void> {
   };
   const json = (body: unknown, status: number) => () => new Response(JSON.stringify(body), { status });
   try {
-    is("written", await answers(json({ ok: true, written: 2, cents: 6_000, gone: 0, goneCents: 0, others: 1 }, 200)), { ok: true, written: 2, cents: 6_000, gone: 0, goneCents: 0, others: 1 });
+    is("written", await answers(json({ ok: true, written: 2, others: 1 }, 200)), { ok: true, written: 2, others: 1 });
     is("the request names the chosen file, with the date and reference typed", sent[0], { date: "2026-11-20", reference: "PayPal batch 9", file: "f-usd" });
     for (const [what, reply] of [
       ["no connection", () => { throw new TypeError("offline"); }],
@@ -126,9 +124,12 @@ async function main(): Promise<void> {
       ["a page that is not an answer", () => new Response("<html>", { status: 502 })],
     ] as [string, () => Response][]) {
       const words = String(await answers(reply));
+      is(`Was RED (GPT-6.1 Terra on #6012): ${what}: a file gone from the list is never said to be in the records`, [/are in your records/.test(words), /check each affiliate’s recorded payments/.test(words), /may not have been written down/.test(words)], [false, true, true]);
       is(`${what}: not confirmed, and not to be paid again`, [words.startsWith("We could not confirm that this file was written down. Do not pay it again."), /nothing was saved/.test(words)], [true, false]);
     }
+    const peopleSaid = await answers(json({ ok: false, error: "people" }, 409));
     is("busy: nothing was saved", /nothing was saved/.test(String(await answers(json({ ok: false, error: "busy" }, 409)))), true);
+    is("an affiliate that does not read: nothing was written, and not to be paid again", [/nothing was written down/, /Do not pay it again/].map((words) => words.test(String(peopleSaid))), [true, true]);
     is("a full store has its own words", /store is full/.test(String(await answers(json({ ok: false, error: "store_full" }, 409)))), true);
   } finally {
     globalThis.fetch = realFetch;

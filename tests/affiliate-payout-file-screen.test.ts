@@ -20,7 +20,7 @@ type Host = { type?: unknown; props?: Record<string, unknown> & { children?: unk
 (globalThis as unknown as { window: unknown }).window = new EventTarget();
 
 const sent: { file?: string }[] = [];
-let reply: () => Response = () => Response.json({ ok: true, written: 1, cents: 3_000, gone: 0, goneCents: 0, others: 0 });
+let reply: () => Response = () => Response.json({ ok: true, written: 1, others: 0 });
 globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
   sent.push(JSON.parse(String(init?.body)) as { file?: string });
   return reply();
@@ -93,11 +93,11 @@ async function main(): Promise<void> {
   await open();
   await read([file("c")]);
   is("the only file is the one picked, named as its file is", [picker().props?.value, words(all((n) => n.type === "option" && n.props?.value === file("c").id)[0]).startsWith("2026-11-20-CCCCCC: 1 affiliate, $30")], [file("c").id, true]);
-  reply = () => Response.json({ ok: true, written: 1, cents: 3_000, gone: 1, goneCents: 3_000, others: 1 });
+  reply = () => Response.json({ ok: true, written: 1, others: 1 });
   await submit();
   is("that file was sent", sent.map((one) => one.file), [file("c").id]);
   const said = all((n) => n.type === "p" && n.props?.role === "status").map(words).join(" ");
-  is("the line not written and the file let go are said, the form is closed", [said.includes("1 line of that file ($30"), said.includes("Do not pay it: download a new file"), form() === undefined], [true, true, true]);
+  is("the file let go is said, the form is closed", [said.includes("Do not pay it: download a new file"), form() === undefined], [true, true]);
   is("and the files are read again", refreshes.length, 1);
 
   part("Refused: said in place, the form stays, and the files are read again");

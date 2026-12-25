@@ -12,6 +12,7 @@
  * The real routes, book and payout writer over the Redis stub; Stripe answered by a synthetic fetch. The scripts
  * themselves run on a real Redis in scripts/test_pay_file_redis.py.
  */
+import { readFileSync } from "node:fs";
 import { NextRequest } from "next/server";
 import { KEEP_PAY_FILE, WRITE_PAY_FILE, heldPayFiles, payFilesKey } from "@/lib/affiliate-payouts";
 import { MAX_AFFILIATES, NO_AFFILIATES } from "@/lib/affiliate-setting";
@@ -19,7 +20,7 @@ import { STUDIO_UNIT_COMMANDS } from "@/lib/affiliates";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { ERASING_KEY, claimHandle, ensureStatsId, ensureStoreId, erasingField, setAffiliateSetting, setStripeAccount, setSubscription, storeForEmail, storeIdCommand, storeRef } from "@/lib/store";
 import { confirmPayFile } from "@/lib/paypal-payouts";
-import { dataUsed, giveData, needDataBytes } from "@/lib/store-data";
+import { dataUsed, giveData, needDataBytes, takeDataCommands } from "@/lib/store-data";
 import { contentRoomFor } from "@/lib/store-data-rules";
 import { GET, POST } from "@/app/api/store/affiliates/payout-batch/route";
 import { store as redis } from "./redis-stub";
@@ -102,21 +103,24 @@ async function main(): Promise<void> {
   landed = before(WRITE_PAY_FILE, () => real([["SET", lock, "another request"]]));
   is("the lock run out and taken by another: busy, nothing written", [await confirm(file), landed(), await paid(), await kept()], [[409, "busy"], true, [], 1]);
   await real([["DEL", lock]]);
-  landed = before(WRITE_PAY_FILE, () => real([["HSET", erasing[0], erasing[1], String(Date.now())]]));
-  is("the store's erasure begun: refused, nothing written", [(await confirm(file))[0] === 200, landed(), await paid()], [false, true, []]);
+  const roomKey = `nl:data:${store.sid}`;
+  landed = before(WRITE_PAY_FILE, () => real([["HSET", erasing[0], erasing[1], String(Date.now())], ["DEL", roomKey]]));
+  is("Was RED (Gemini 4 Neon on #6012): the store's erasure begun, its data room gone: refused, and neither made again", [(await confirm(file))[0] === 200, landed(), await paid(), (await real([["EXISTS", roomKey]]))[0]], [false, true, [], 0]);
   await real([["HDEL", ...erasing]]);
 
   part("An answer that is not known is said as such");
-  for (const [what, answer] of [["none", null], ["a number", 1], ["a list that is not one of ours", [1, 9]], ["-1", -1]] as [string, unknown][]) {
+  for (const [what, answer] of [["none", null], ["a number", 1], ["a list that is not one of ours", [2, 9]], ["-1", -1], ["the room not read", [-1, 0]]] as [string, unknown][]) {
     landed = before(WRITE_PAY_FILE, none, answer);
     is(`${what}: an error, never written nor busy`, [await confirm(file), landed()], [[500, "server_error"], true]);
   }
   const slots = async () => JSON.stringify(await real([["HGETALL", `nl:data:${store.sid}`]]));
   const room = await slots();
   landed = before(WRITE_PAY_FILE, none, 3);
-  is("changed as it was read: busy, and the room taken for it is given back", [await confirm(file), landed(), (await slots()) === room, room.includes("aff:payouts")], [[409, "busy"], true, true, true]);
-  landed = before(WRITE_PAY_FILE, () => real([["HDEL", people, ANA]]));
-  is("its only affiliate gone: no line written, and the room of it is given back", [await confirm(file), landed(), await paid(), (await slots()) === room], [[200, 0], true, [], true]);
+  is("changed as it was read: busy, and no room is taken for it", [await confirm(file), landed(), (await slots()) === room], [[409, "busy"], true, true]);
+  for (const [what, record] of [["gone", null], ["not text of ours", "{"], ["with no address", JSON.stringify({ id: ANA, code: "ana" })], ["with no code", JSON.stringify({ id: ANA, email: "a@example.com" })], ["somebody else's", person(BEA, "bea")], ["a list", "[]"]] as [string, string | null][]) {
+    await real([record === null ? ["HDEL", people, ANA] : ["HSET", people, ANA, record]]);
+    is(`Was RED (GPT-6.1 Terra on #6012): an affiliate's record ${what}: nothing written, the file kept, no room taken`, [await confirm(file), await paid(), await kept(), (await slots()) === room], [[409, "people"], [], 1, true]);
+  }
   await real([["HSET", people, ANA, person(ANA, "ana")]]);
   const again = (await download()).file;
   const { used } = (await dataUsed(store))!;
@@ -134,7 +138,7 @@ async function main(): Promise<void> {
   await real([["HSET", people, ANA, person(ANA, "ana")]]);
   const both = (await download()).file;
   is("three wait: Ana's, Bea's and both's", (await heldPayFiles(store))?.map((one) => [one.id, one.people]).sort(), [[ana, 1], [bea, 1], [both, 2]].sort());
-  is("Ana's is written down: both's goes with it, Bea's stays", [await confirmPayFile(store, ana, { date: "2026-11-12", reference: "x" }), (await heldPayFiles(store))?.map((one) => one.id)], [{ ok: true, written: 1, cents: 3_000, gone: 0, goneCents: 0, others: 1 }, [bea]]);
+  is("Ana's is written down: both's goes with it, Bea's stays", [await confirmPayFile(store, ana, { date: "2026-11-12", reference: "x" }), (await heldPayFiles(store))?.map((one) => one.id)], [{ ok: true, written: 1, others: 1 }, [bea]]);
   is("and Bea's can still be written down", await confirm(bea), [200, 1]);
 
   part("A file is kept only for the request that holds the lock, and only for a store that is live");
@@ -173,9 +177,11 @@ async function main(): Promise<void> {
   stripeAsked = 0;
   const whole = await confirmPayFile(store, all, { date: "2026-11-12", reference: "PayPal batch" });
   redis.pipeline = real;
-  is("written down, every one", [whole, (await paid()).length], [{ ok: true, written: MAX_AFFILIATES, cents: 3_000 * MAX_AFFILIATES, gone: 0, goneCents: 0, others: 0 }, MAX_AFFILIATES]);
-  const commands = sent + redis.scriptCalls - inside;
-  is(`in ${commands} commands, no more than one studio request covers, and nothing asked of Stripe`, [commands <= STUDIO_UNIT_COMMANDS, stripeAsked], [true, 0]);
+  is("written down, every one", [whole, (await paid()).length], [{ ok: true, written: MAX_AFFILIATES, others: 0 }, MAX_AFFILIATES]);
+  // What the in-memory store does not count: the room's own steps at their most, and the two of the lock let go.
+  const commands = sent + redis.scriptCalls - inside + (takeDataCommands(1) - 1) + 2;
+  const units = Number(/const PAY_FILE_UNITS = (\d+);/.exec(readFileSync("app/api/store/affiliates/payout-batch/route.ts", "utf8"))?.[1]);
+  is(`in ${commands} commands, no more than the ${units} studio requests it takes cover, and nothing asked of Stripe`, [commands <= units * STUDIO_UNIT_COMMANDS, commands > STUDIO_UNIT_COMMANDS, stripeAsked], [true, true, 0]);
 
   done();
 }

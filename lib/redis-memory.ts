@@ -684,22 +684,23 @@ export class MemoryRedis {
           if (this.run(["GET", lock]) !== token) return [2, 0];
           return this.storeData([room, limit, "2", month, "s", "paths", size]);
         }
-        // lib/affiliate-payouts.ts KEEP_PAY_FILE and WRITE_PAY_FILE: a payout file kept, or written down whole and let
-        // go, only while its store is live and the payout lock is still the request's; each inner call counted.
-        const payFile = key.startsWith("-- marktmorgen:pay-file-keep:v1\n") ? "4" : key.startsWith("-- marktmorgen:pay-file-write:v1\n") ? "6" : "";
+        // lib/affiliate-payouts.ts KEEP_PAY_FILE and WRITE_PAY_FILE, each inner call but the data room's counted.
+        const payFile = key.startsWith("-- marktmorgen:pay-file-keep:v1\n") ? "4" : key.startsWith("-- marktmorgen:pay-file-write:v1\n") ? "7" : "";
         if (payFile && args[0] === payFile) {
-          const [live, erasing, files, lock, people, payouts] = args.slice(1, 1 + Number(payFile));
+          const [live, erasing, files, lock, people, payouts, room] = args.slice(1, 1 + Number(payFile));
           const [field, statsId, ref, token, id, text, third, ...rest] = args.slice(1 + Number(payFile));
           const call = (command: (string | number)[]) => ((this.scriptCalls += 1), this.run(command));
+          const table = (text: unknown): Record<string, unknown> | null => {
+            let value: unknown = null;
+            try { value = JSON.parse(String(text)); } catch {}
+            return value && typeof value === "object" ? (value as Record<string, unknown>) : null;
+          };
           if (call(["HGET", erasing, field]) !== null) return 0;
           const raw = call(["GET", live]);
           if (statsId === "" ? raw !== ref : raw === null) return 0;
           if (statsId !== "") {
-            let record: { statsId?: unknown } | null = null;
-            try {
-              record = JSON.parse(String(raw));
-            } catch {}
-            if (!record || typeof record !== "object") return -1;
+            const record = table(raw);
+            if (!record) return -1;
             if (record.statsId !== statsId) return 0;
           }
           if (call(["GET", lock]) !== token) return 2;
@@ -710,15 +711,19 @@ export class MemoryRedis {
             return 1;
           }
           if (call(["HGET", files, id]) !== text || call(["HLEN", payouts]) !== Number(third)) return 3;
-          const drop = rest.slice(1, 1 + Number(rest[0]));
-          const lines = rest.slice(1 + drop.length);
+          const [limit, month, slot, bytes, dropped, ...more] = rest;
+          const lines = more.slice(Number(dropped));
           const ids = lines.filter((_, i) => i % 3 === 0);
-          const there: unknown[] = [];
-          for (let from = 0; from < ids.length; from += 1000) there.push(...(call(["HMGET", people, ...ids.slice(from, from + 1000)]) as unknown[]));
-          const pairs = lines.filter((_, i) => i % 3 !== 0 && there[Math.floor(i / 3)] !== null);
+          for (let from = 0; from < ids.length; from += 1000) {
+            const there = call(["HMGET", people, ...ids.slice(from, from + 1000)]) as unknown[];
+            if (there.map(table).some((person, i) => person?.id !== ids[from + i] || typeof person.email !== "string" || typeof person.code !== "string")) return 4;
+          }
+          const taken = this.storeData([room, limit, "0", month, "a", slot, bytes]);
+          if (!Array.isArray(taken) || taken[0] !== 1) return taken;
+          const pairs = lines.filter((_, i) => i % 3 !== 0);
           for (let from = 0; from < pairs.length; from += 1000) call(["HSET", payouts, ...pairs.slice(from, from + 1000)]);
-          for (const old of drop) call(["HDEL", files, old]);
-          return [1, ...there.flatMap((record, i) => (record === null ? [i + 1] : []))];
+          call(["HDEL", files, ...more.slice(0, Number(dropped))]);
+          return taken;
         }
         // lib/buyer-profile.ts ADD_RUN_NOTE: a run's note, only while the run holds its take at its exact score.
         if (key.startsWith("-- marktmorgen:person-run-note:v1\n") && args[0] === "3" && args.length === 10) {

@@ -122,7 +122,7 @@ async function main(): Promise<void> {
   is("$30 for Ana, nothing for Bea", await paidTo(), { [ANA]: 3_000 });
   is("the $75 nobody sent is still owed", await owed(), { [ANA]: 4_500, [BEA]: 3_000 });
   const winner = first.data.ok ? first.data : second.data;
-  is("the answer says what was written, whole", [winner.written, winner.cents, winner.gone, winner.others], [1, 3_000, 0, 0]);
+  is("the answer says what was written, whole", [winner.written, winner.others], [1, 0]);
 
   part("Confirmed again later: written once");
   const again = await confirm({ date: "2026-11-12", reference: "PayPal batch 1", file: file.file });
@@ -143,7 +143,7 @@ async function main(): Promise<void> {
   const f2 = await download();
   is("f2 pays Ana $75, f1's $45 included", f2.body.includes(",75.00,USD,"), true);
   const paidF2 = await confirm({ date: "2026-11-12", reference: "PayPal batch 2", file: f2.file });
-  is("f2 is written down, and f1 is let go with it", [paidF2.status, paidF2.data.cents, paidF2.data.others], [200, 10_500, 1]);
+  is("f2 is written down, and f1 is let go with it", [paidF2.status, paidF2.data.written, paidF2.data.others], [200, 2, 1]);
   is("nobody is owed anything", await owed(), { [ANA]: 0, [BEA]: 0 });
   const paidF1 = await confirm({ date: "2026-11-12", reference: "PayPal batch 1b", file: f1.file });
   is("f1 is refused afterward", [paidF1.status, paidF1.data.ok], [409, false]);

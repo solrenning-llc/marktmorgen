@@ -86,6 +86,7 @@ const MESSAGES: Record<string, string> = {
   nothing: "Nobody is owed anything right now, so there was nothing to write down.",
   file: "This payout file can no longer be checked, so no new payout was recorded. If you already paid it, check each affiliate’s recorded payments and use their payout form to record only any missing amounts from that file. Do not pay it again or confirm a new file for that payment. If you have not paid it, download a new file.",
   busy: "Payments to your affiliates are being written down right now, so nothing was saved. Try again in a minute.",
+  people: "One of the affiliates in that file could not be read just now, so nothing was written down and the file stays in the list. Do not pay it again. Try again in a minute.",
   stale: "That file is out of date, so no new payout was recorded: another payment overlaps the balance in the file. If you paid this file too, check each affiliate’s recorded payments and record only any missing amounts from that file by hand. Otherwise, download a new file.",
   refunds:
     "Stripe could not be asked about refunds just now, so what is owed is not settled. Try again in a moment rather than record a payout against a guess.",
@@ -185,20 +186,15 @@ async function postUndo(payload: Record<string, unknown>): Promise<{ ok: true; u
   }
 }
 
-/** A payout file written down. gone: its lines whose affiliate is no longer on the list; others: files let go with it. */
-type FileWritten = { written: number; gone: number; goneCents: number; others: number };
-
-/** What the creator still has to know once a file is written down, in counts and an amount; "" when there is nothing. */
-export function writtenNote({ written, gone, goneCents, others }: FileWritten, currency: string): string {
-  const lines = (n: number) => `${n} ${n === 1 ? "line" : "lines"}`;
-  const rest = written ? `The other ${lines(written)} ${written === 1 ? "is" : "are"} in your records. ` : "";
-  const missing = `${lines(gone)} of that file (${money(goneCents, currency)}) could not be written down, because the affiliate is no longer on your list. ${rest}Do not pay the file again.`;
+type FileWritten = { written: number; others: number };
+/** What the creator still has to know once a file is written down (others: the files let go with it); "" when there is nothing. */
+export function writtenNote({ others }: FileWritten): string {
+  if (!others) return "";
   const [which, it, was] = others === 1 ? ["Another downloaded file", "it", "was"] : [`${others} other downloaded files`, "them", "were"];
-  const replaced = `${which} paid some of the same people for the same commission and ${was} taken off the list. Do not pay ${it}: download a new file for what is still owed.`;
-  return [gone ? missing : "", others ? replaced : ""].filter(Boolean).join(" ");
+  return `${which} paid some of the same people for the same commission and ${was} taken off the list. Do not pay ${it}: download a new file for what is still owed.`;
 }
 
-const BATCH_UNKNOWN = "We could not confirm that this file was written down. Do not pay it again. Reload the page: if the file is no longer in the list, its payouts are in your records.";
+const BATCH_UNKNOWN = "We could not confirm that this file was written down. Do not pay it again. Reload the page and check each affiliate’s recorded payments. A file that is no longer in the list may not have been written down: files also leave it after 30 days, or when newer ones take their place.";
 
 /**
  * Writing down a file the creator has just paid in their own provider. An answer that did not arrive never reads as
@@ -297,8 +293,7 @@ export function AffiliateStudio({
   // Everyone who can be paid today: what one batch file holds. A sale still
   // inside the wait is owed but not payable, so the two totals differ while
   // anything is clearing.
-  // Never on a book the batch's confirmation would refuse (app/api/store/affiliates/payout-batch, unsettledBook): a
-  // file paid and then not recorded would come back with the same lines and be paid twice (review of #3378, HIGH).
+  // Never on a book the download would refuse (app/api/store/affiliates/payout-batch, unsettledBook; review of #3378).
   // Nor with a paid invoice left out with its commission not known (Codex X5 and Claude 1 cloud on #3378).
   const settled = refundsChecked && invoicesChecked && unlinkedInvoices === 0;
   const owedNow = pendingPayoutsChecked && settled ? rows.filter((r) => r.payable > 0 && r.affiliate.status === "approved" && !away.includes(r.affiliate.id)) : [];
@@ -496,7 +491,7 @@ export function AffiliateStudio({
                     setBatchOpen(false);
                     setBatchReference("");
                     toast(`${done.written} ${done.written === 1 ? "payout" : "payouts"} written down.`);
-                    setBatchNote(writtenNote(done, chosenFile.currency));
+                    setBatchNote(writtenNote(done));
                   }}
                 >
                   <div className="grid gap-3 sm:grid-cols-[10rem_minmax(0,1fr)]">

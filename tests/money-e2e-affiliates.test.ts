@@ -222,7 +222,7 @@ async function payouts(): Promise<void> {
   is("the file's total is the sum of its lines", [fileSum, batchTotal(lines)], [4_500, 4_500]);
   const { id: file } = await keepPayFileLocked(store, lines, readAt);
   const first = await confirmPayFile(store, file, { date: "2026-11-12", reference: "PayPal batch 1" });
-  is("written down: one payout line each", [first.ok && first.written, first.ok && first.cents, await payoutsCount()], [2, 4_500, 2]);
+  is("written down: one payout line each", [first.ok && first.written, await payoutsCount()], [2, 2]);
   const second = await confirmPayFile(store, file, { date: "2026-11-12", reference: "PayPal batch 1" });
   is("written down twice: refused, nothing written the second time", [second, await payoutsCount()], [{ ok: false, reason: "file" }, 2]);
   is("ANA paid once, owes nothing", [(await row(ANA))?.paid, (await row(ANA))?.owed], [3_000, 0]);

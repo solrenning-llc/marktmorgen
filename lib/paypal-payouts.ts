@@ -42,6 +42,7 @@ import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { LockBusyError, holdLock, withLock } from "@/lib/redis-lock";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { readPendingPayoutBatches, type PendingPayoutBatch } from "@/lib/pending-payouts";
+import { DataRoomError, dataTakenOf } from "@/lib/store-data";
 import { ERASING_KEY, MAX_STORE_BYTES, type Store, erasingField, ownerKey, storeForId, storeIdCommand, storeIdGone, storeRef } from "@/lib/store";
 
 /** Local tests may point this at a stand-in on 127.0.0.1; nothing else is taken. */
@@ -426,7 +427,6 @@ export async function onTheirWay(store: Store): Promise<Set<string>> {
  * were not all read from Stripe, "invoices" while the membership and plan payments were not, and "invoices_ceiling"
  * while those are past what the book can keep between readings (Book.invoicesPastCeiling), which reloading does not
  * change. The one test every way of paying a batch makes first: the file (GET payout-batch), the PayPal press and payday.
- * A file handed out is written down without it (confirmPayFile): exactly what it paid, whatever is read since.
  */
 export function unsettledBook(book: Pick<Book, "refundsChecked" | "invoicesChecked" | "invoicesPastCeiling" | "unlinkedInvoices">): "refunds" | "invoices" | "invoices_ceiling" | "invoices_unlinked" | null {
   if (!book.refundsChecked) return "refunds";
@@ -792,10 +792,9 @@ export async function payWithPayPal(store: Store): Promise<PayResult> {
 }
 
 export type FileConfirmed =
-  /** gone, goneCents: the lines not written, whose affiliate has no record any more; others: the files let go with it. */
-  | { ok: true; written: number; cents: number; gone: number; goneCents: number; others: number }
-  /** Nothing written. "file": none kept under that id; "stale": somebody in it was paid since its book was read; "busy": the payouts are being written by another request. */
-  | { ok: false; reason: "file" | "stale" | "busy" };
+  | { ok: true; written: number; others: number }
+  /** others: the files let go with it. Nothing written: "file": none kept under that id; "stale": somebody in it was paid since its book was read; "busy": the payouts are being written by another request; "people": an affiliate's record does not read. */
+  | { ok: false; reason: "file" | "stale" | "busy" | "people" };
 
 /**
  * Whether an affiliate of `ids` was paid, or is being paid through PayPal, since the book read at `readAt` (the same
@@ -840,21 +839,15 @@ export async function confirmPayFile(store: Store, id: string, input: { date: st
     if (since.paid) return { ok: false, reason: "stale" };
     const others = files.filter((one) => one !== asked && one.file?.lines.some((line) => inFile.has(line.a))).map((one) => one.id);
     const { keys, args } = await payFileGuard(store, held);
-    const book = await filePayouts(store, lines.map((line) => ({ aff: line.a, cents: line.c, currency, ...input })));
-    const written = lines.flatMap((line, at) => [line.a, book.lines[at].id, book.lines[at].json]);
-    const command = ["EVAL", WRITE_PAY_FILE, 6, ...keys, ...book.keys, ...args, id, asked.raw, since.payouts, 1 + others.length, id, ...others, ...written];
+    const book = filePayouts(store, lines.map((line) => ({ aff: line.a, cents: line.c, currency, ...input })));
+    const command = ["EVAL", WRITE_PAY_FILE, 7, ...keys, ...book.keys, ...args, id, asked.raw, since.payouts, ...book.room, 1 + others.length, id, ...others, ...book.lines];
     const answer = repliesFor(await redisPipeline([command]), 1)?.[0];
-    if (answer === 2 || answer === 3) {
-      await book.give(lines.map((_, at) => at));
-      return { ok: false, reason: "busy" };
-    }
-    // Anything but {1, places} may have written it or not: the room stays counted, and a retry is told which.
-    const places = Array.isArray(answer) && answer[0] === 1 ? answer.slice(1).map((at) => Number(at) - 1) : null;
-    if (!places || places.some((at) => !lines[at])) throw new UnknownReplyError("a payout file written down");
-    await book.give(places);
-    const cents = lines.reduce((total, line) => total + line.c, 0);
-    const goneCents = places.reduce((total, at) => total + lines[at].c, 0);
-    return { ok: true, written: lines.length - places.length, cents: cents - goneCents, gone: places.length, goneCents, others: others.length };
+    if (answer === 2 || answer === 3) return { ok: false, reason: "busy" };
+    if (answer === 4) return { ok: false, reason: "people" };
+    // Anything else that is not the room's own answer may have written it or not: a retry is told which.
+    const taken = dataTakenOf(store, answer);
+    if (!taken.ok) throw taken.reason === "full" ? new DataRoomError(taken) : new UnknownReplyError("a payout file written down");
+    return { ok: true, written: lines.length, others: others.length };
   }).catch((error): FileConfirmed => {
     if (error instanceof LockBusyError) return { ok: false, reason: "busy" };
     throw error;

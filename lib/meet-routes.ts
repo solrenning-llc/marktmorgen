@@ -22,7 +22,7 @@ import { clientAddress, withinLimit } from "@/lib/request-guard";
 import { originFrom } from "@/lib/request-origin";
 import { ensureStatsId } from "@/lib/store";
 import { integrationPauseWord } from "@/lib/integration-pause";
-import { away, creatorFrom, resolveAccess, studioPath } from "@/lib/studio-route";
+import { away, creatorFrom, lockedReturn, resolveAccess, studioPath } from "@/lib/studio-route";
 import { logTeam } from "@/lib/team";
 import { PERMISSION_WORDS } from "@/lib/team-roles";
 
@@ -156,6 +156,8 @@ export async function finishConnect(request: NextRequest, provider: MeetProvider
   if (!taken) return away(origin, `/studio?meet=expired&p=${provider}`);
   // A team host connecting their own calendar: a page of its own, and checks of its own.
   if (taken.host) return finishHostConnect(request, origin, email, taken);
+  const locked = await lockedReturn(cookie, origin);
+  if (locked) return locked;
   // Still allowed on that very store, read now: a role taken away while the
   // person was on the provider's page counts.
   const allowed = await resolveAccess(email, { pinned: taken.sid, session: cookie }, "settings");

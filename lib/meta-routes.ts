@@ -15,7 +15,7 @@ import { clientAddress, essentialLimitState } from "@/lib/request-guard";
 import { originFrom } from "@/lib/request-origin";
 import { ensureStatsId, type Store } from "@/lib/store";
 import { integrationPauseWord } from "@/lib/integration-pause";
-import { away, creatorFrom, resolveAccess, studioPath } from "@/lib/studio-route";
+import { away, creatorFrom, lockedReturn, resolveAccess, studioPath } from "@/lib/studio-route";
 import { logTeam } from "@/lib/team";
 import { PERMISSION_WORDS } from "@/lib/team-roles";
 
@@ -60,6 +60,9 @@ export async function finishMetaConnect(request: NextRequest): Promise<Response>
   const cookie = request.cookies.get(SESSION_COOKIE)?.value ?? "";
   const email = await emailForSession(cookie);
   if (!email) return away(origin, "/signin?status=expired");
+  // Before the state is taken, which works once: the same address still finishes it when the lock is over or reads.
+  const locked = await lockedReturn(cookie, origin);
+  if (locked) return locked;
   const params = request.nextUrl.searchParams;
   const taken = await takeMeta(params.get("state") ?? "", { sessionCookie: cookie, email });
   if (!taken) return away(origin, "/studio?metaads=expired#numbers");

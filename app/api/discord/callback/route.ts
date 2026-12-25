@@ -11,7 +11,7 @@ import { PERMISSION_WORDS } from "@/lib/team-roles";
 import { clientAddress, withinLimit, unknownLimit, limitUnknownResponse } from "@/lib/request-guard";
 import { originFrom } from "@/lib/request-origin";
 import { storeForId } from "@/lib/store";
-import { away, resolveAccess, studioPath } from "@/lib/studio-route";
+import { away, lockedReturn, resolveAccess, studioPath } from "@/lib/studio-route";
 
 const CODE = /^[A-Za-z0-9._~-]{1,512}$/;
 
@@ -51,6 +51,8 @@ export async function GET(request: NextRequest) {
   const session = request.cookies.get(SESSION_COOKIE)?.value ?? "";
   const email = await emailForSession(session);
   if (!email || email.toLowerCase() !== trip.by.toLowerCase()) return away(origin, "/signin?status=expired");
+  const locked = await lockedReturn(session, origin);
+  if (locked) return locked;
   const allowed = await resolveAccess(email, { pinned: trip.sid, session }, "settings");
   if (!allowed.ok) return away(origin, allowed.store ? studioPath(allowed.store, "team=forbidden") : "/studio?team=gone");
   const { role } = allowed.access;

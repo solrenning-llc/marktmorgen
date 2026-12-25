@@ -305,9 +305,8 @@ export function copyFolder(file: Pick<ProductFile, "pathname">): string {
  * The stamped copies kept for one person in one store (board #5427, row #3312): a set of "<record key> <copy's path>",
  * under the store's id and a one-way key of the address, never the address. A copy carries the address on its pages,
  * so it is noted here before it is written (noteCopy), and deleting the person (forgetStampedPerson) deletes each copy
- * and its record. No expiry: a copy lives as long as the file it was made from, so the note that finds it must too,
- * and removing that file takes the note out (dropStamped, through the file's own list, stampedFileKey). At most
- * COPIES_PER_PERSON members; closing the store deletes it with the store's other keys.
+ * and its record. No expiry: the note lives as long as the file, whose removal takes it out (dropStamped, through
+ * stampedFileKey). At most COPIES_PER_PERSON members; closing the store deletes it with the store's other keys.
  */
 export const stampedCopiesKey = (sid: string, email: string) => whoKey(sid, personKey(sid, email));
 const whoKey = (sid: string, person: string) => `nl:stamp:who:${sid}:${person}`;
@@ -315,9 +314,8 @@ const whoKey = (sid: string, person: string) => `nl:stamp:who:${sid}:${person}`;
  * The same notes, listed by the file the copies were made from (Claude 5 iYwjc's MÉDIO on #5475): a set of
  * "<the person's one-way key> <note>", under the store's id and the file's id in its copies' paths (copyFolder), so
  * removing the file finds every buyer's note of its copies and takes it out (dropStamped). Each note is counted once in
- * the store's data room, at COPY_NOTE_BYTES for both its places, while its entry here is there: the room is taken
- * before the entry is written and given back only when its removal from this list is confirmed, by whichever of the
- * file's removal or the person's deletion takes it out. Closing the store deletes it with the store's other keys.
+ * the store's data room, at COPY_NOTE_BYTES for both its places: taken before the entry is written, and given back only
+ * when its removal from this list is confirmed. Closing the store deletes it with the store's other keys.
  */
 export const stampedFileKey = (sid: string, file: Pick<ProductFile, "pathname">) => byFileKey(sid, fileIdOf(file));
 const byFileKey = (sid: string, fileId: string) => `nl:stamp:byfile:${sid}:${fileId}`;
@@ -406,7 +404,7 @@ export async function stampedCopiesOf(sid: string, email: string): Promise<{ pat
  * list (stampedFileKey, one SREM a file, at most COPIES_PER_PERSON), giving back the room of each entry whose removal
  * is confirmed. Answers how many copies were noted. Replies read exactly: DEL at most the records named, each SREM at
  * most the members it names; any other answer throws UnknownReplyError, and the erasure is not done (pressed again, it
- * finds them again; an entry a failed try left on a file's list goes with the file's removal or the store's closing).
+ * finds them again; an entry left on a file's list goes with the file's removal or the store's closing).
  */
 export async function forgetStampedPerson(store: DataStore, email: string, found: { records: string[]; members: string[] }): Promise<number> {
   if (!store.sid || !found.members.length) return 0;

@@ -160,7 +160,7 @@ export const SAVED_FILTER_ID = /^[0-9a-f]{12}$/;
 /** A filter kept under a name: `query` is the page's address for it (filterQuery), never with a buyer's address. */
 export type SavedFilter = { id: string; name: string; query: string };
 
-export type SavedFilterRefusal = "name" | "empty" | "email" | "taken" | "full" | "gone" | "long";
+export type SavedFilterRefusal = "name" | "empty" | "email" | "taken" | "full" | "gone" | "erased" | "long";
 
 /** What the studio says for each refusal, and when the saved filters could not be read. Plain words, no plan talk. */
 export const SAVED_FILTER_REFUSALS: Record<SavedFilterRefusal | "unavailable", string> = {
@@ -170,6 +170,7 @@ export const SAVED_FILTER_REFUSALS: Record<SavedFilterRefusal | "unavailable", s
   taken: "You already have a filter with this name. Choose another name.",
   full: `A store keeps up to ${MAX_SAVED_FILTERS} saved filters. Delete one to save a new one.`,
   gone: "This filter was deleted. Open the list again.",
+  erased: "The store changed while this was being saved, so nothing was saved. Open the studio and try again.",
   long: "This filter is too long to save. Shorten the product words.",
   unavailable: "Your saved filters could not be read just now. Try again in a moment.",
 };

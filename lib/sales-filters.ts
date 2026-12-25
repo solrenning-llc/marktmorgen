@@ -120,7 +120,7 @@ export async function saveSalesFilter(store: FilterStore, rawName: unknown, give
   if (filters.length >= MAX_SAVED_FILTERS) return { ok: false, reason: "full" };
   const written = await writeFilter(store, saved, true);
   // The store erased, erasing or moved while the save waited: nothing was written, and there is no list to keep it in.
-  if (written === "erased") return { ok: false, reason: "gone" };
+  if (written === "erased") return { ok: false, reason: "erased" };
   // A new id already there ("gone" for a new one) is a twelve-hex-digit collision: unknown, never kept.
   if (written === "gone") throw new UnknownReplyError("a saved filter's new id");
   if (written === "full") return { ok: false, reason: "full" };
@@ -137,7 +137,8 @@ export async function renameSalesFilter(store: FilterStore, id: unknown, rawName
   if (!before) return { ok: false, reason: "gone" };
   if (sameName(filters, name, before.id)) return { ok: false, reason: "taken" };
   const renamed: SavedFilter = { ...before, name };
-  if ((await writeFilter(store, renamed, false)) !== "ok") return { ok: false, reason: "gone" };
+  const written = await writeFilter(store, renamed, false);
+  if (written !== "ok") return { ok: false, reason: written === "erased" ? "erased" : "gone" };
   return { ok: true, filter: renamed, filters: filters.map((f) => (f.id === renamed.id ? renamed : f)).sort(byName) };
 }
 

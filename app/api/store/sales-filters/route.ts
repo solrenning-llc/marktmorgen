@@ -15,7 +15,7 @@ import { readSavedFilters, removeSalesFilter, renameSalesFilter, saveSalesFilter
 const headers = { "Cache-Control": "private, no-store" };
 const unavailable = () => Response.json({ ok: false, error: "unavailable", message: SAVED_FILTER_REFUSALS.unavailable }, { status: 503, headers });
 const refuse = (reason: SavedFilterRefusal) =>
-  Response.json({ ok: false, error: reason, message: SAVED_FILTER_REFUSALS[reason] }, { status: reason === "gone" ? 404 : 400, headers });
+  Response.json({ ok: false, error: reason, message: SAVED_FILTER_REFUSALS[reason] }, { status: reason === "gone" || reason === "erased" ? 404 : 400, headers });
 
 export async function GET(request: NextRequest) {
   const access = await jsonAccess(request, "orders");

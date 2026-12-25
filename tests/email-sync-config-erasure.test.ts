@@ -7,8 +7,8 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { connect, saveSettings } from "@/lib/email-sync";
-import { ERASING_KEY, claimHandle, ensureStatsId, erasingField, storeForEmail, storeRef } from "@/lib/store";
+import { connect, disconnect, saveSettings } from "@/lib/email-sync";
+import { ERASING_KEY, claimHandle, ensureStatsId, erasingField, ownerKey, setEmailSyncRef, storeForEmail, storeRef } from "@/lib/store";
 import { answerWith } from "./email-sync-config-erasure-world";
 import { store as redis } from "./redis-stub";
 
@@ -52,6 +52,71 @@ test("the store's erasure during a settings save's list read leaves no sealed ke
   assert.equal(saved.ok, false, "the creator is not told it was saved");
   assert.equal(redis.run(["GET", `nl:esync:cfg:${connected.statsId}`]), null, "no sealed key is written back");
 });
+
+/** The store deleted whole, as closeStoreRecord leaves it, and another made by the same owner under the same address. */
+async function erasedAndMadeAgain(store: Awaited<ReturnType<typeof liveStore>>) {
+  redis.run(["DEL", await ownerKey(storeRef(store)), `nl:store:id:${store.sid}`, `nl:esync:cfg:${store.statsId}`]);
+  redis.run(["DEL", "nl:handle:configerasure"]);
+  await claimHandle(OWNER, "configagain", "Synthetic second store", "");
+  await ensureStatsId(OWNER);
+}
+const again = async (old: Awaited<ReturnType<typeof liveStore>>) => {
+  const now = (await storeForEmail(OWNER))!;
+  assert.notEqual(now.sid, old.sid, "control: another store, under the same address");
+  return [now.emailSync, redis.run(["GET", `nl:esync:cfg:${old.statsId}`]), redis.run(["GET", `nl:esync:cfg:${now.statsId}`])];
+};
+
+test("a store deleted and another made under the same address during a connect: no key, and the new store is as it was", async () => {
+  const store = await liveStore();
+  answerWith([ACCOUNT, FORMS], 1, () => erasedAndMadeAgain(store));
+  assert.equal((await connect(store, "kit", KEY)).ok, false);
+  assert.deepEqual(await again(store), [null, null, null]);
+});
+
+test("the same during a settings save, and a disconnect asked by the old store", async () => {
+  const store = await liveStore();
+  answerWith([ACCOUNT, TWO_FORMS]);
+  assert.equal((await connect(store, "kit", KEY)).ok, true);
+  const connected = (await storeForEmail(OWNER))!;
+  answerWith([TWO_FORMS], 0, () => erasedAndMadeAgain(connected));
+  assert.equal((await saveSettings(connected, { target: "chosen", free: true, buyers: "all", products: [], tags: {} } as never)).ok, false);
+  assert.deepEqual(await again(connected), [null, null, null]);
+  await setEmailSyncRef(OWNER, { buyers: "all", products: [] });
+  await disconnect(connected);
+  assert.deepEqual((await storeForEmail(OWNER))!.emailSync, { buyers: "all", products: [] }, "the new store keeps its own");
+});
+
+for (const [landed, again] of [[true, false], [false, false], [true, true]]) {
+  test(`the fenced write's answer is lost${again ? ", and the reading back too" : ""}, and it had ${landed ? "" : "not "}been made`, async () => {
+    const store = await liveStore();
+    const plain = redis.pipeline;
+    let down = false;
+    redis.pipeline = (async (batch: (string | number)[][]) => {
+      if (down && batch[0]?.[0] === "GET") throw new Error("synthetic: nothing answers");
+      if (!String(batch[0]?.[1]).startsWith("-- marktmorgen:store-keep-live:v1")) return plain(batch);
+      if (landed) await plain(batch);
+      down = again;
+      throw new Error("synthetic: the answer was lost");
+    }) as typeof redis.pipeline;
+    const quiet = console.error;
+    console.error = () => {};
+    try {
+      answerWith([ACCOUNT, FORMS]);
+      const result = await connect(store, "kit", KEY);
+      down = false;
+      if (again) {
+        assert.equal(result.ok, false, "not known is never said to be saved, nor thrown at the creator");
+        return;
+      }
+      const now = (await storeForEmail(OWNER))!;
+      const key = redis.run(["GET", `nl:esync:cfg:${store.statsId}`]);
+      assert.deepEqual([result.ok, typeof key === "string", now.emailSync !== null], [landed, landed, landed], "the answer, the key and the store agree");
+    } finally {
+      redis.pipeline = plain;
+      console.error = quiet;
+    }
+  });
+}
 
 test("a live store connects and keeps its sealed key (control)", async () => {
   const store = await liveStore();

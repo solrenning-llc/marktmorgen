@@ -2218,6 +2218,11 @@ async function withStore<T>(email: string, work: (store: Store, save: Save, held
   }
 }
 
+/** Whether `current` is the store read before as `known`, and not one its owner made since under the same address. */
+function sameStore(known: Pick<Store, "sid" | "statsId">, current: Store): boolean {
+  return STORE_ID_PATTERN.test(known.sid) ? current.sid === known.sid : Boolean(known.statsId) && current.statsId === known.statsId;
+}
+
 /**
  * Runs `work` only while this very store is live, under the same lock closeStoreRecord takes (Codex L-20261120-1151):
  * for a write beside the record (a key of a family the closing walk deletes) that read the store before and writes
@@ -2232,8 +2237,7 @@ export async function withLiveStore<T>(
 ): Promise<T | null> {
   const ref = storeRef(known);
   return withStore(ref, async (current) => {
-    const same = STORE_ID_PATTERN.test(known.sid) ? current.sid === known.sid : Boolean(known.statsId) && current.statsId === known.statsId;
-    if (!same) return null;
+    if (!sameStore(known, current)) return null;
     if ((await erasingSince(ref)) !== null) return null;
     return work(current);
   });
@@ -3952,12 +3956,19 @@ export async function setPixels(
   return next ? { ok: true, store: next } : { ok: false, reason: "none" };
 }
 
-/** Keeps the store's copy of which buyers go to its email platform (lib/email-sync.ts). */
-export async function setEmailSyncRef(email: string, ref: EmailSyncRef | null): Promise<Store | null> {
-  return patchStore(email, (store) => {
+/**
+ * Keeps the store's copy of which buyers go to its email platform (lib/email-sync.ts). With `only`, a store read before
+ * a wait: null, and nothing changed, when the one under this key now is another (deleted meanwhile, and a new one made).
+ */
+export async function setEmailSyncRef(email: string, ref: EmailSyncRef | null, only?: Pick<Store, "sid" | "statsId">): Promise<Store | null> {
+  let another = false;
+  const next = await patchStore(email, (store) => {
+    another = only !== undefined && !sameStore(only, store);
+    if (another) return null;
     const emailSync = parseEmailSyncRef(ref);
     return JSON.stringify(emailSync) === JSON.stringify(store.emailSync) ? null : { emailSync };
   });
+  return another ? null : next;
 }
 
 /** Whether the store shows its latest real purchases (lib/recent-sales.ts). */

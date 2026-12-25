@@ -55,7 +55,7 @@ async function withPause<T>(before: () => Promise<unknown>, write: () => Promise
 }
 
 const kept = (result: unknown) => typeof result === "object" && result !== null && (result as { ok?: unknown }).ok === true;
-/** The answer's refusal, so a store erased meanwhile is told "gone" (the route's 404), never "full" (Claude 1's NIT 1 on #5329, 7098033249). */
+/** The answer's refusal, so a store erased meanwhile is told "erased" (the route's 404), never that the filter was deleted, never "full" (Claude 1's NIT 1 on #5329, 7098033249). */
 const reason = (result: unknown) => (typeof result === "object" && result !== null ? (result as { reason?: unknown }).reason : undefined);
 
 async function main(): Promise<void> {
@@ -75,7 +75,7 @@ async function main(): Promise<void> {
     await redis.pipeline([["DEL", storeIdCommand(erased.sid)[1]], ["DEL", hash(sid)]]);
   }, () => saveSalesFilter(erased, "Courses", courses(), []));
   is("RED: the save is not called kept", kept(gone), false);
-  is("the save is refused as gone, not as full", reason(gone), "gone");
+  is("the save is refused as erased, not as full", reason(gone), "erased");
   is("RED: the erased store's filters are not recreated", await exists(hash(sid)), 0);
 
   part("The store marked erasing while the save waited: nothing is written, new or rename");
@@ -86,10 +86,10 @@ async function main(): Promise<void> {
   const mark = async () => redis.pipeline([["HSET", ERASING_KEY, await erasingField(storeRef(erasing)), String(Date.now())]]);
   const newOne = await withPause(mark, () => saveSalesFilter(erasing, "Refunds", filterFromQuery("product=Refund&kind=products")));
   is("RED: a new filter is refused", kept(newOne), false);
-  is("the new filter is refused as gone, not as full", reason(newOne), "gone");
+  is("the new filter is refused as erased, not as full", reason(newOne), "erased");
   const renamed = await withPause(async () => undefined, () => renameSalesFilter(erasing, keptId, "Renamed"));
   is("RED: a rename is refused too", kept(renamed), false);
-  is("the rename is refused as gone", reason(renamed), "gone");
+  is("the rename is refused as erased", reason(renamed), "erased");
   const raw = ((await redis.pipeline([["HGET", hash(erasing.statsId!), keptId]])) as (string | null)[])[0];
   is("the filter stays as it was before the erasure began", raw === null ? null : (JSON.parse(raw) as { name: string }).name, "Courses");
   is("and nothing new was added", await held(erasing.statsId!), 1);
@@ -100,7 +100,7 @@ async function main(): Promise<void> {
     await redis.pipeline([["SET", storeIdCommand(moved.sid)[1], "someone-else@example.test"]]);
   }, () => saveSalesFilter(moved, "Courses", courses(), []));
   is("RED: the save is not called kept", kept(movedRun), false);
-  is("the moved store's save is refused as gone, not as full", reason(movedRun), "gone");
+  is("the moved store's save is refused as erased, not as full", reason(movedRun), "erased");
   is("RED: nothing was written for the old store", await held(moved.statsId!), 0);
 
   part("A store from before ids is told by its own record: kept while it is there, refused once another has its place");
@@ -112,7 +112,7 @@ async function main(): Promise<void> {
   const before2 = { ...old, sid: "" };
   is("its filter is kept", kept(await saveSalesFilter(before2, "Courses", courses(), [])), true);
   redis.run(["SET", at, JSON.stringify({ ...rest, statsId: "f".repeat(32) })]);
-  is("another store at that address: refused as gone", reason(await saveSalesFilter(before2, "Refunds", courses(), [])), "gone");
+  is("another store at that address: refused as erased", reason(await saveSalesFilter(before2, "Refunds", courses(), [])), "erased");
   const nameless = await withPause(async () => undefined, () => saveSalesFilter({ ...before2, statsId: null }, "Courses", courses(), []));
   is("a store that cannot be told from another keeps nothing", nameless instanceof UnknownReplyError, true);
   is("and only the first filter was written", await held(old.statsId!), 1);

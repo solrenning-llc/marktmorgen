@@ -6,7 +6,7 @@
  * Synthetic only: Vercel is a stand-in fetch, Redis the in-memory stand-in.
  */
 import { NextRequest } from "next/server";
-import { claimHandle, deleteStore, ensureStoreId, moveAccount, setSubscription, storeForEmail, storeRef } from "@/lib/store";
+import { claimHandle, deleteStore, ensureStoreId, moveAccount, setDomain, setSubscription, storeForEmail, storeRef } from "@/lib/store";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { queueDeleted } from "@/lib/closed-store-data";
 import { domainKey } from "@/lib/domains";
@@ -29,8 +29,13 @@ const OWNER = "connects@example.com";
 /** The domains Vercel's project has, and what it does when asked to add one. */
 let project = new Set<string>();
 let adding: () => Promise<number> = async () => 200;
-/** Waited on before Vercel's answer to a removal arrives. */
-let removing: Promise<void> | null = null;
+/** Done before Vercel's answer to a removal, or to what it knows of the domain, arrives. */
+let removing: (() => Promise<void>) | null = null;
+let looking: (() => Promise<void>) | null = null;
+/** Whether Vercel knows the project itself. */
+let projectThere = true;
+/** The store's writes fail. */
+let failing = false;
 let session = "";
 const ask = (body: object) =>
   domainRoute(new NextRequest("https://marktmorgen.com/api/store/domain", { method: "POST", headers: { host: "marktmorgen.com", origin: "https://marktmorgen.com", "content-type": "application/json", cookie: `${SESSION_COOKIE}=${session}` }, body: JSON.stringify(body) }));
@@ -46,10 +51,15 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     status = project.delete(NAME) ? 200 : 404;
     const wait = removing;
     removing = null;
-    if (wait) await wait;
+    if (wait) await wait();
   }
-  else if (url.pathname.endsWith(NAME)) status = project.has(NAME) ? 200 : 404;
-  return new Response(JSON.stringify({ name: NAME, verified: true }), { status, headers: { "Content-Type": "application/json" } });
+  else if (url.pathname.endsWith(NAME)) {
+    status = project.has(NAME) ? 200 : 404;
+    const wait = looking;
+    looking = null;
+    if (wait) await wait();
+  } else if (!projectThere) status = 404;
+  return new Response(JSON.stringify({ name: NAME, verified: true, misconfigured: false }), { status, headers: { "Content-Type": "application/json" } });
 }) as typeof fetch;
 
 async function setUp(): Promise<string> {
@@ -58,6 +68,9 @@ async function setUp(): Promise<string> {
   project = new Set();
   adding = async () => 200;
   removing = null;
+  looking = null;
+  projectThere = true;
+  failing = false;
   afterTasks.length = 0;
   await claimHandle("first@example.com", "firststore", "First", "");
   await claimHandle(OWNER, "mystore", "My Store", "");
@@ -71,10 +84,19 @@ const connect = async () => {
   const said = (await response.json()) as { ok: boolean; error?: string };
   return said.ok ? "added" : said.error;
 };
+const say = async (body: object) => {
+  const said = (await (await ask(body)).json()) as { ok: boolean; error?: string };
+  return said.ok ? "ok" : said.error;
+};
 const onStore = async () => (await storeForEmail(OWNER))?.domain?.name ?? null;
 
 async function main(): Promise<void> {
   console.error = () => {};
+  const pipeline = redis.pipeline.bind(redis);
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (failing && commands.some((c) => c[0] === "EVAL" && c.some((part) => String(part).includes('"statsId"')))) throw new Error("synthetic: timed out");
+    return pipeline(commands);
+  }) as typeof redis.pipeline;
 
   part("The store is deleted while Vercel is asked: refused, since the domain is on it already");
   {
@@ -88,33 +110,65 @@ async function main(): Promise<void> {
     is("the delete was refused for its domain", (deleted as { ok: boolean }).ok, false);
   }
 
-  part("Taken off in another tab while Vercel is asked: it does not stay at Vercel with no store");
+  part("Another tab, while Vercel is asked: one change at a time");
   {
     await setUp();
+    const others: unknown[] = [];
     adding = async () => {
-      await ask({ action: "remove" });
+      for (const action of ["remove", "check"]) others.push(await say({ action }));
+      others.push(await say({ action: "connect", name: "other.example.com" }));
       return 200;
     };
-    is("not said as added; nothing left on the store, at Vercel or claimed", [await connect(), await onStore(), [...project], redis.run(["GET", KEY])], ["unavailable", null, [], null]);
+    is("each of the others is told to wait, and changes nothing", [await connect(), others, await onStore(), [...project]], ["added", ["busy", "busy", "busy"], NAME, [NAME]]);
+    is("once it is done, the domain can be taken off", [await say({ action: "remove" }), await onStore(), [...project], redis.run(["GET", KEY])], ["ok", null, [], null]);
+    await setUp();
+    await connect();
+    let added: unknown;
+    removing = () => connect().then((said) => void (added = said));
+    is("added again only once a removal is done", [await say({ action: "remove" }), added, await onStore(), [...project], await connect(), [...project]], ["ok", "busy", null, [], "added", [NAME]]);
+    answer((c) => c[0] === "SET" && String(c[1]).startsWith("nl:domain:busy:"), () => [], { run: false });
+    answer((c) => c[0] === "GET" && String(c[1]).startsWith("nl:domain:busy:"), () => [], { run: false });
+    is("not known whether another is going: nothing is done", [await say({ action: "remove" }), await onStore(), [...project]], ["unavailable", NAME, [NAME]]);
+    clearAnswers();
   }
 
-  part("Taken off in another tab, whose write to the store comes only after this one read it: not left at Vercel either");
+  part("The store's domain is dropped while Vercel is asked: it does not stay at Vercel with no store");
+  for (const [name, status] of [["Vercel adds it", 200], ["Vercel adds it, and its answer never comes", 502]] as const) {
+    await setUp();
+    adding = async () => {
+      await setDomain(OWNER, null);
+      if (status !== 200) project.add(NAME);
+      return status;
+    };
+    is(name, [await connect(), await onStore(), [...project], redis.run(["GET", KEY])], ["unavailable", null, [], null]);
+  }
+
+  part("Check again, for a domain Vercel does not have");
   {
     await setUp();
-    let go = () => {};
-    let taking: Promise<unknown> = Promise.resolve();
-    adding = async () => {
-      removing = new Promise((resolve) => (go = resolve));
-      taking = ask({ action: "remove" });
-      // The removal has asked Vercel, which has nothing yet, and its answer is on its way.
-      while (removing) await new Promise((resolve) => setTimeout(resolve, 1));
-      return 200;
-    };
-    const said = await connect();
-    is("this tab read the domain on the store", [said, [...project]], ["added", [NAME]]);
-    go();
-    await taking;
-    is("once the other is done, it is nowhere", [await onStore(), [...project], redis.run(["GET", KEY])], [null, [], null]);
+    adding = async () => 500;
+    await connect();
+    is("said so, and it can be removed and added again", [await say({ action: "check" }), await say({ action: "remove" }), await onStore()], ["gone", "ok", null]);
+    adding = async () => 200;
+    await connect();
+    await setDomain(OWNER, { ...(await storeForEmail(OWNER))!.domain!, liveAt: new Date().toISOString() });
+    project.clear();
+    is("one that was live is not said to be live any more", [await say({ action: "check" }), (await storeForEmail(OWNER))?.domain?.liveAt], ["gone", ""]);
+    projectThere = false;
+    is("the project itself not found: not known, never said as gone", await say({ action: "check" }), "unavailable");
+  }
+
+  part("Check and Remove change only the domain they read");
+  for (const action of ["check", "remove"]) {
+    await setUp();
+    await connect();
+    redis.run(["SET", KEY, "mystore"]);
+    const other = { name: "new.example.com", addedAt: new Date().toISOString(), liveAt: "" };
+    const swap = async () => void (await setDomain(OWNER, other));
+    if (action === "check") looking = swap;
+    else removing = swap;
+    await say({ action });
+    is(`${action}: another domain written meanwhile stays as it is`, (await storeForEmail(OWNER))?.domain, other);
   }
 
   part("The owner moves to another sign-in address while Vercel is asked: the store keeps its domain");
@@ -135,6 +189,20 @@ async function main(): Promise<void> {
     await setUp();
     adding = async () => 400;
     is("refused: no notice", [await connect(), afterTasks.length], ["shape", 0]);
+    await setUp();
+    // Refused, and the write that takes it off the store does not land.
+    adding = async () => {
+      failing = true;
+      return 429;
+    };
+    is("refused and still on the store: never said as nothing changed, and no notice", [await connect(), await onStore(), redis.run(["GET", KEY]) !== null, afterTasks.length], ["unsure", NAME, true, 0]);
+    failing = false;
+    await setUp();
+    adding = async () => {
+      await setDomain(OWNER, null);
+      return 429;
+    };
+    is("refused and off the store already: refused", [await connect(), redis.run(["GET", KEY]), afterTasks.length], ["unavailable", null, 0]);
   }
 
   part("Whether it was taken off cannot be read: it stays as added");

@@ -117,7 +117,7 @@ async function main(): Promise<void> {
     const result = await connectDomain(onPlan(store), NAME, pendingFor(ref, store.sid)).catch(() => "threw" as const);
     postStatus = 200;
     postThrows = false;
-    is(`${label}: said as not known`, result, { ok: false, reason: "unsure", name: NAME });
+    is(`${label}: said as not known`, result, { ok: false, reason: "unsure", name: NAME, asked: true });
     is(`${label}: the store still holds the domain, for Remove`, await domainOf(ref), NAME);
     is(`${label}: the claim is kept`, redis.run(["GET", KEY]) !== null, true);
   }
@@ -176,7 +176,7 @@ async function main(): Promise<void> {
   for (const [label, held, expected, asked, claimStays] of [
     ["it landed", null, { ok: true, name: NAME }, 1, true],
     ["it did not land", async () => false, { ok: false, reason: "unavailable" }, 0, false],
-    ["nothing reads", async () => Promise.reject(new Error("synthetic")), { ok: false, reason: "unsure", name: NAME }, 0, true],
+    ["nothing reads", async () => Promise.reject(new Error("synthetic")), { ok: false, reason: "unsure", name: NAME, asked: false }, 0, true],
   ] as [string, (() => Promise<boolean>) | null, unknown, number, boolean][]) {
     redis.run(["DEL", KEY]);
     const { ref, store } = await extraStore();
@@ -203,7 +203,7 @@ async function main(): Promise<void> {
     const result = await connectDomain(onPlan(store), NAME, pendingFor(ref, store.sid)).catch(() => "threw" as const);
     postStatus = 200;
     getStatus = 200;
-    is(`a ${status} to the question: said as not known, the domain and the claim stay`, [result, await domainOf(ref), redis.run(["GET", KEY]) !== null], [{ ok: false, reason: "unsure", name: NAME }, NAME, true]);
+    is(`a ${status} to the question: said as not known, the domain and the claim stay`, [result, await domainOf(ref), redis.run(["GET", KEY]) !== null], [{ ok: false, reason: "unsure", name: NAME, asked: true }, NAME, true]);
   }
 
   part("A refusal whose clear cannot be confirmed keeps the claim, so Remove can finish it");
@@ -214,7 +214,7 @@ async function main(): Promise<void> {
     const stuck = { ...pendingFor(ref, store.sid), clear: async () => false };
     const result = await connectDomain(onPlan(store), NAME, stuck).catch(() => "threw" as const);
     postStatus = 200;
-    is("refused as a bad name", result, { ok: false, reason: "shape" });
+    is("refused, and still on the store: never said as nothing changed", result, { ok: false, reason: "unsure", name: NAME, asked: false });
     is("the claim is kept while the store may still hold the domain", redis.run(["GET", KEY]) !== null, true);
     is("and the store does hold it", await domainOf(ref), NAME);
     redis.run(["DEL", KEY]);

@@ -96,7 +96,7 @@ async function main(): Promise<void> {
   await setUp();
   redis.run(["SET", KEY, "mystore"]);
   postStatus = 500;
-  is("proved for this store, Vercel failing: not known, the proved key never deleted", [await connect(), held()], [{ ok: false, reason: "unsure", name: NAME }, "mystore"]);
+  is("proved for this store, Vercel failing: not known, the proved key never deleted", [await connect(), held()], [{ ok: false, reason: "unsure", name: NAME, asked: true }, "mystore"]);
 
   await setUp();
   await renameHandle(owner, "newstore");
@@ -108,7 +108,7 @@ async function main(): Promise<void> {
   postThrows = true;
   // Not answering is not a refusal: Vercel may have added it, so the store's own claim is kept, with the pending domain,
   // for the studio's Remove (Claude 1 on #5108; Codex L-20261120-0152).
-  is("Vercel's call throwing: not known, the store's own claim kept", [await connect(), held()], [{ ok: false, reason: "unsure", name: NAME }, "?mystore"]);
+  is("Vercel's call throwing: not known, the store's own claim kept", [await connect(), held()], [{ ok: false, reason: "unsure", name: NAME, asked: true }, "?mystore"]);
   postThrows = false;
   is("the next press connects", [await connect(), held()], [{ ok: true, name: NAME }, "?mystore"]);
 

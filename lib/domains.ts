@@ -19,7 +19,7 @@
 import { createHash } from "node:crypto";
 import { DOMAINS_TIMEOUT_MS, timed } from "@/lib/fetch-timeout";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { claimMark, releaseMark } from "@/lib/claim-mark";
+import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { type Held, RELEASE } from "@/lib/redis-lock";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { canUse } from "@/lib/plan";
@@ -340,8 +340,32 @@ async function readDomain(name: string, store: Pick<Store, "sid" | "handle" | "p
 export type ConnectResult =
   | { ok: true; name: string }
   | { ok: false; reason: "shape" | "taken" | "elsewhere" | "has_one" | "unavailable" | "plan" }
-  /** Not known whether Vercel added it, or whether the store's own write landed: `name` stays, or may be, on the store. */
-  | { ok: false; reason: "unsure"; name: string };
+  /**
+   * Not known whether Vercel added it, or whether the store's own write landed: `name` stays, or may be, on the store.
+   * `asked`: Vercel may have added it, so it may go live.
+   */
+  | { ok: false; reason: "unsure"; name: string; asked: boolean };
+
+/** Longer than everything one request about a domain waits for: Vercel's answers (15 s each) and the DNS. */
+const DOMAIN_BUSY_SECONDS = 180;
+
+/**
+ * Runs one change to a store's domain at a time: "busy" while another tab's is still going. A change waits for Vercel
+ * between reading the store and writing it, so two at once could leave a domain at Vercel with no store, or on a store
+ * that let it go. Throws, with nothing done, when it cannot be told whether another is going.
+ */
+export async function oneDomainChange<T>(sid: string, change: () => Promise<T>): Promise<T | "busy"> {
+  const key = `nl:domain:busy:${sid}`;
+  const mine = claimValue();
+  const got = await claimMark(key, DOMAIN_BUSY_SECONDS, mine);
+  if (got === "unknown") throw new UnknownReplyError("whether a domain is being changed");
+  if (got === "taken") return "busy";
+  try {
+    return await change();
+  } finally {
+    await releaseMark(key, mine);
+  }
+}
 
 /**
  * How connectDomain writes the domain into the store before the provider is asked, and takes it off again if the
@@ -405,7 +429,7 @@ export async function connectDomain(store: Store, raw: string, pending: PendingD
       kept = await pending.held(name);
     } catch {
       cache.delete(name);
-      return { ok: false, reason: "unsure", name };
+      return { ok: false, reason: "unsure", name, asked: false };
     }
   }
   if (kept !== true) {
@@ -432,22 +456,29 @@ export async function connectDomain(store: Store, raw: string, pending: PendingD
     // unproved claim this store connected beside included), and only once the pending domain is confirmed off the
     // store; otherwise both stay, and Remove finishes it.
     const refused = added.status === 409 ? here === 404 : added.status >= 400 && added.status < 500;
-    if (refused && (await pending.clear(name).catch(() => false))) await releaseMark(domainKey(name), claim);
+    const cleared = refused && ((await pending.clear(name).catch(() => false)) || !(await pending.held(name).catch(() => true)));
+    if (cleared) await releaseMark(domainKey(name), claim);
     cache.delete(name);
-    if (!refused) return { ok: false, reason: "unsure", name };
+    // Still on the store, or not known to be off it: never said as "nothing was changed".
+    if (!cleared && (refused || !(await droppedMeanwhile(store, name, pending)))) return { ok: false, reason: "unsure", name, asked: !refused };
     if (added.status === 409) return { ok: false, reason: "elsewhere" };
     if (added.status === 400) return { ok: false, reason: "shape" };
     return { ok: false, reason: "unavailable" };
   }
   cache.delete(name);
-  // Taken off in the studio while the provider was still being asked: that Remove found nothing there to take off, so
-  // the domain just added would stay with no store holding it. It is taken off as Remove does it. Not known, it stays.
-  if (!(await pending.held(name).catch(() => true))) {
-    const removed = await disconnectDomain(name, [store.handle, ...store.previousHandles]);
-    if (removed !== "removed" && removed !== "absent") console.error("a domain removed while it was being added is still at the provider", name, removed);
-    return { ok: false, reason: "unavailable" };
-  }
+  if (await droppedMeanwhile(store, name, pending)) return { ok: false, reason: "unavailable" };
   return { ok: true, name };
+}
+
+/**
+ * Whether the store no longer holds the domain once the provider was asked to add it (its data was deleted meanwhile):
+ * it would stay there with no store, so it is taken off as Remove does it. Not known, it stays as added.
+ */
+async function droppedMeanwhile(store: Store, name: string, pending: PendingDomain): Promise<boolean> {
+  if (await pending.held(name).catch(() => true)) return false;
+  const removed = await disconnectDomain(name, [store.handle, ...store.previousHandles]).catch(() => "unavailable" as const);
+  if (removed !== "removed") console.error("a domain dropped while it was being added may still be at the provider", name, removed);
+  return true;
 }
 
 /** Asks Vercel to check the proving record again, for a domain in use elsewhere. */
@@ -456,12 +487,12 @@ export async function verifyDomain(name: string): Promise<void> {
 }
 
 /**
- * What taking a domain off came to: "removed"; "absent" when Vercel did not have it, and this side let it go;
+ * What taking a domain off came to: "removed";
  * "unavailable" when nothing was changed (Vercel did not drop it);
  * "unfinished" when Vercel has already dropped it, so it no longer serves the store, but letting its key go here
  * could not be confirmed (review L1 on #2859): never said as "nothing was changed", and the next press finishes it.
  */
-export type DisconnectResult = "removed" | "absent" | "unavailable" | "unfinished";
+export type DisconnectResult = "removed" | "unavailable" | "unfinished";
 
 /** Takes a domain off a store. The marktmorgen.com address carries on as before. */
 export async function disconnectDomain(name: string, handles: string[]): Promise<DisconnectResult> {
@@ -477,6 +508,5 @@ export async function disconnectDomain(name: string, handles: string[]): Promise
   // the next press finds Vercel's side already gone (404) and lets the key go again.
   const letGo = raw === null || (await letGoOf(name, raw));
   cache.delete(name);
-  if (!letGo) return "unfinished";
-  return removed.status === 404 ? "absent" : "removed";
+  return letGo ? "removed" : "unfinished";
 }

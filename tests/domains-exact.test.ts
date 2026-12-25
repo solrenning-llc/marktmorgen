@@ -92,7 +92,7 @@ async function main(): Promise<void> {
   is("Vercel refusing the drop: unavailable (nothing changed), its key kept", [await disconnectDomain(NAME, ["mystore"]), vercelCalls, held()], ["unavailable", [vercelDelete], "mystore"]);
   reset("mystore");
   deleteStatus = 404;
-  is("Vercel no longer having it (a retry): absent there, its key gone", [await disconnectDomain(NAME, ["mystore"]), vercelCalls, held()], ["absent", [vercelDelete], null]);
+  is("Vercel no longer having it (a retry): removed, its key gone", [await disconnectDomain(NAME, ["mystore"]), vercelCalls, held()], ["removed", [vercelDelete], null]);
 
   part("1. disconnectDomain — the holder read in an unknown shape: nothing sent to Vercel, nothing deleted");
   for (const [shape, reply] of UNKNOWN_READS) {

@@ -22,6 +22,9 @@ def script(path, name):
 def main():
     if os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
         raise RuntimeError("Run only against dedicated CI Redis on loopback port 16379")
+    # Kept as its own small suite; run by the CI's list through this file.
+    from test_hash_field_if_equal_redis import main as hash_field_main
+    hash_field_main()
     root = Path(__file__).resolve().parents[1]
     write = script(root / "lib/order-data.ts", "ORDER_WRITE")
     # ORDER_WRITE_IF_NEW is put together in lib/order-data.ts exactly this way: the guard, then ORDER_WRITE below its first line.

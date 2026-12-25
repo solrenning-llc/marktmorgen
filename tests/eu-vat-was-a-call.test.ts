@@ -9,7 +9,7 @@ import { consumerGate } from "@/lib/eu-vat-gate";
 import { euSupplyOf } from "@/lib/eu-vat-supply";
 import { readListing } from "@/lib/catalog";
 import type { CallSetup } from "@/lib/call-setup";
-import { addProduct, claimHandle, ensureStatsId, setCallPackage, setProductCall, setProductLink, storeForEmail } from "@/lib/store";
+import { addOption, addProduct, claimHandle, ensureStatsId, removeOption, setCallPackage, setProductBundle, setProductCall, setProductLink, setProductPublication, storeForEmail } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -49,7 +49,7 @@ async function main(): Promise<void> {
 
   part("The call is turned off");
   is("turned off", (await setProductCall(OWNER, id, null)).ok, true);
-  is("the package's settings stay, for buyers who paid for one", (await now()).callPackage, { sessions: 5, priceCents: 50000, days: 90 });
+  is("the package's settings stay on the product when its call is turned off", (await now()).callPackage, { sessions: 5, priceCents: 50000, days: 90 });
   is("with nothing handed over, it is refused there", [euSupplyOf(await now()), await gate("DE"), await gate("GB")], ["unknown", false, false]);
 
   part("It becomes a link to download");
@@ -61,6 +61,38 @@ async function main(): Promise<void> {
   is("only once the link is gone", [(await setProductCall(OWNER, id, weekly)).ok, (await setProductLink(OWNER, id, null)).ok, (await setProductCall(OWNER, id, weekly)).ok], [false, true, true]);
   is("a person delivers it again", [euSupplyOf(await now()), await gate("DE")], ["human", true]);
   is("and a link cannot be put beside it", (await setProductLink(OWNER, id, "https://example.com/guide")).ok, false);
+
+  part("What it answered about being a publication is about what it delivered then (review of #6036)");
+  const template = await addProduct(OWNER, "Template", "", "30", null);
+  if (!template.ok) throw new Error("no template");
+  const other = template.product.id;
+  const link = async (at: string | null) => (await setProductLink(OWNER, other, at)).ok;
+  const said = async () => (await readListing((await storeForEmail(OWNER))!, other))!.publication;
+  is("answered before it delivers anything", [(await setProductPublication(OWNER, other, false)).ok, await link("https://example.com/template"), await said()], [true, true, false]);
+  is("its link changed for another, the next version: still answered", [await link("https://example.com/template-2"), await said()], [true, false]);
+  is("sold as a call with a package: not answered", [await link(null), (await setProductCall(OWNER, other, weekly)).ok, (await setCallPackage(OWNER, other, { sessions: 5, priceCents: 50000, days: 90 })).ok, await said()], [true, true, true, undefined]);
+  is("answered as a call", [(await setProductPublication(OWNER, other, false)).ok, await said()], [true, false]);
+  is("the call turned off, and a link to an e-book put there: not answered", [(await setProductCall(OWNER, other, null)).ok, await link("https://example.com/book"), await said()], [true, true, undefined]);
+  is("a yes goes the same way, with the link", [(await setProductPublication(OWNER, other, true)).ok, await said(), await link(null), await said()], [true, true, true, undefined]);
+  const parts: string[] = [];
+  for (const title of ["Part one", "Part two"]) {
+    const part = await addProduct(OWNER, title, "", "10", null);
+    if (part.ok && (await setProductLink(OWNER, part.product.id, "https://example.com/part")).ok) parts.push(part.product.id);
+  }
+  is("a bundle's too, once it is none", [
+    (await setProductBundle(OWNER, other, parts)).ok, (await setProductPublication(OWNER, other, false)).ok, await said(),
+    (await setProductBundle(OWNER, other, null)).ok, await said(),
+  ], [true, true, false, true, undefined]);
+  const option = await addOption(OWNER, other, "Printable", "12");
+  const its = option.ok ? option.store.catalog.items.find((item) => item.id === other)!.options[0] : "";
+  is("and what an option delivers counts: its link taken off", [
+    (await setProductLink(OWNER, its, "https://example.com/printable")).ok, (await setProductPublication(OWNER, other, false)).ok, await said(),
+    (await setProductLink(OWNER, its, null)).ok, await said(),
+  ], [true, true, false, true, undefined]);
+  is("and an option taken away with its link", [
+    (await setProductLink(OWNER, its, "https://example.com/printable")).ok, (await setProductPublication(OWNER, other, false)).ok, await said(),
+    (await removeOption(OWNER, its)).ok, await said(),
+  ], [true, true, false, true, undefined]);
   done();
 }
 

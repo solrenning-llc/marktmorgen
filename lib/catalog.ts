@@ -257,7 +257,8 @@ export type Product = {
    * The creator's own answer to whether this product is an electronically supplied publication (an e-book, an
    * e-magazine, an e-newspaper), for VAT: a Member State may tax one at a reduced rate, and the UK zero-rates it
    * (789 [IV1] step 3, unit 5a; lib/eu-vat-collect.ts). Absent is not answered, and VAT is never collected on a guess:
-   * only an explicit `false` lets EU or UK VAT be collected.
+   * only an explicit `false` lets EU or UK VAT be collected. Taken off when the product comes to deliver another kind
+   * of thing (lib/store.ts, answeredStill).
    */
   publication?: boolean;
   /**

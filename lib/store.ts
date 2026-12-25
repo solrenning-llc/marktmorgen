@@ -3332,6 +3332,28 @@ function refused<R extends string>(value: unknown): value is Refusal<R> {
   return typeof value === "object" && value !== null && (value as { ok?: unknown }).ok === false;
 }
 
+/** The kinds of thing a product delivers, itself or by its options, in one text: which are set, not what is in each. */
+const deliveredKinds = (product: Product): string =>
+  [
+    ...(["file", "link"] as const).filter((field) => Boolean(product[field]) || product.options.some((option) => Boolean(option[field]))),
+    ...(["keys", "course", "podcast", "call", "bundle", "shipping"] as const).filter((field) => Boolean(product[field])),
+  ].join(" ");
+
+/**
+ * `changed` without the creator's answer to whether it is a publication (lib/catalog.ts, Product.publication) when it
+ * delivers other kinds of thing than `before` did: the answer was about those, and VAT is never collected on a guess
+ * (review of #6036: a template answered for, turned into a call and later into a link to an e-book, kept it). One given
+ * while the product delivered nothing yet is about what is put in it next, so it stays; so does one whose file or link
+ * is changed for another, the product's next version.
+ */
+function answeredStill(before: Product, changed: Product): Product {
+  const was = deliveredKinds(before);
+  if (changed.publication === undefined || was === "" || was === deliveredKinds(changed)) return changed;
+  const rest: Product = { ...changed };
+  delete rest.publication;
+  return rest;
+}
+
 /**
  * Reads one product in full under the store's lock, lets `change` rewrite it
  * or refuse, and saves it. `extra` changes the store record in the same
@@ -3348,8 +3370,9 @@ async function onProduct<R extends string>(
   const result = await withStore(email, async (store, save) => {
     const product = await readProduct(store, id);
     if (!product) return { ok: false as const, reason: "unknown" as const };
-    const changed = await change(product, store);
-    if (refused<R>(changed)) return changed;
+    const rewritten = await change(product, store);
+    if (refused<R>(rewritten)) return rewritten;
+    const changed = answeredStill(product, rewritten);
     const saved = await save({ ...store, ...extra(store, changed) }, { put: [changed] });
     // Still under the lock: what has to be written with the record, so no other write of the product comes between.
     if (after) await after(saved, changed);
@@ -4533,7 +4556,7 @@ async function changeDelivery(
     if (giving && product.shipping) return { ok: false as const, reason: "shipped" as const };
     const done = rewriteDelivery(product, id, change);
     if (!done) return { ok: false as const, reason: "unknown" as const };
-    const next = await save(store, { put: [done.product] });
+    const next = await save(store, { put: [answeredStill(product, done.product)] });
     return { ok: true as const, store: next, previous: done.previous };
   });
   return result ?? { ok: false, reason: "none" };
@@ -4908,7 +4931,7 @@ async function onOption(
     const done = change(product, at, store);
     if (!done) return { ok: true, store, removed: [] };
     if ("ok" in done) return done;
-    const next = await save(store, { put: [done.product] });
+    const next = await save(store, { put: [answeredStill(product, done.product)] });
     return { ok: true, store: next, removed: done.removed };
   });
   return result ?? { ok: false, reason: "none" };

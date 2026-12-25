@@ -182,7 +182,7 @@ test("a healthy link is written, noted for erasure, opened by its key and delete
   redis.clear();
   linkKey = "";
   const token = await mintReviewLink(store, REFERENCE, EMAIL);
-  assert.match(token, REVIEW_LINK_PATTERN);
+  assert.match(String(token), REVIEW_LINK_PATTERN);
   const [raw] = await redis.pipeline([["GET", linkKey]]);
   assert.deepEqual(JSON.parse(String(raw)), { s: STATS, r: REFERENCE, e: EMAIL });
   assert.ok((await forgetNoted(STATS, EMAIL)) >= 1, "the erasure finds the link through its note");
@@ -194,7 +194,7 @@ test("a store with no stats id writes the link alone and reads its one reply (co
   redis.clear();
   linkKey = "";
   const token = await mintReviewLink({ ...store, statsId: null } as unknown as Store, REFERENCE, EMAIL);
-  assert.match(token, REVIEW_LINK_PATTERN);
+  assert.match(String(token), REVIEW_LINK_PATTERN);
   const [raw] = await redis.pipeline([["GET", linkKey]]);
   assert.equal(typeof raw, "string");
 });

@@ -41,7 +41,7 @@
  */
 import { fromPrice, listedLengths } from "@/lib/call-lengths";
 import { takeDataBytes } from "@/lib/store-data";
-import { saleHandles } from "@/lib/store";
+import { ensureListId, saleHandles, storeRef } from "@/lib/store";
 import { activeIntro } from "@/lib/intro-price";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { normaliseEmail } from "@/lib/auth";
@@ -184,24 +184,20 @@ async function stopLink(store: Store, email: string): Promise<{ token: string; p
   // it. Read in its exact shape (CX-123 rule 24): anything else is unknown, and the reminder is not sent with a stop
   // link that may lead nowhere (docs/reviews/pf1-sweep-r24.md, F1).
   let erased = false;
-  let replies: unknown = ["OK"];
   try {
-    if (store.listId) erased = (await keepUnlessErased(linkKey(token), store.listId, JSON.stringify(grant), LINK_SECONDS, [normaliseEmail(email)])).size > 0;
-    else replies = await redisPipeline([["SET", linkKey(token), JSON.stringify(grant), "EX", LINK_SECONDS]]);
+    // A store read before it had a list may have one now, made by the first deletion: read again, never taken as
+    // "nobody was deleted". Once a store has a list it keeps it, so this is asked of a store without one only.
+    const listId = store.listId ?? (await ensureListId(storeRef(store)))?.listId;
+    if (!listId) throw new Error("no list to read the store's deleted people on");
+    erased = (await keepUnlessErased(linkKey(token), listId, JSON.stringify(grant), LINK_SECONDS, [normaliseEmail(email)])).size > 0;
   } catch (error) {
-    // The call can reject after the write landed (a connection reset before the reply): the link is taken back the
-    // same way as an unknown reply below, and the error goes on unchanged (#5285 row #2929, LEVE 1).
+    // The call can reject after the write landed (a connection reset before the reply): the link, with the
+    // address in it, is taken back at once (best effort, its reply not read as anything), as after a reply that is not
+    // known, and the error goes on unchanged (#5285 row #2929, LEVE 1; Claude 5's LOW on #2951).
     await redisPipeline([["DEL", linkKey(token)]]).catch(() => null);
     throw error;
   }
   if (erased) throw new StopLinkErased("the address was deleted before its stop link was written");
-  if (repliesFor(replies, 1)?.[0] !== "OK") {
-    // The write may have landed: the link, with the address in it, is taken back at once (best effort, its reply not
-    // read as anything), so a pass that tries again later does not leave one more link kept LINK_SECONDS that was never
-    // sent and that erasure may not find (Claude 5's LOW on #2951).
-    await redisPipeline([["DEL", linkKey(token)]]).catch(() => null);
-    throw new UnknownReplyError("a reminder's stop link");
-  }
   return {
     token,
     page: `${SITE_URL}/unsubscribe?r=${token}`,
@@ -673,6 +669,9 @@ async function deliver(
   const name = store.name;
   const { w, money } = speech(store);
   const g = givingWords(store.language);
+  // Before the stop link, not after it (#4768): the store assistant's sentence can take seconds, and somebody deleted
+  // while it is written is then found by the link's own check, just before the email goes.
+  const noted = how.note ? await how.note(about.kind === "cart" ? about.items : [about.product]).catch(() => [] as string[]) : [];
   // An unknown stop link write sends nothing (stopLink throws), and lets go
   // of both claims as a failed send does: a "sending" mark left behind would
   // skip this checkout, and the once-a-week mark the address, for a week.
@@ -694,7 +693,6 @@ async function deliver(
   // reminders' sendReminder), never marks kept on an email never sent.
   let written = false;
   try {
-    const noted = how.note ? await how.note(about.kind === "cart" ? about.items : [about.product]).catch(() => [] as string[]) : [];
     const note = noted.length ? ["", ...noted] : [];
     const foot = [how.only ?? g.recoverOnly(how.why), "", g.recoverStop(name, stop.page), `${name} · ${store.recovery.address}`, g.sentWith];
     if (about.kind === "cart") {

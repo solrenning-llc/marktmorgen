@@ -55,7 +55,7 @@ import { type Listing, type Store, saleHandles, storeForHandle } from "@/lib/sto
 import { MAX_UPDATE_NOTE, MAX_UPDATE_RECIPIENTS, UPDATE_GAP_SECONDS, canTellBuyers } from "@/lib/product-updates-rules";
 import { noteForErasure } from "@/lib/erasure-index";
 import { grantUnlessErased, orderWrite } from "@/lib/order-data";
-import { suppressedCommand } from "@/lib/suppression";
+import { suppressedAmong, suppressedCommand } from "@/lib/suppression";
 import { BUYER_LEDGER_UNITS, ledgerReadBytes, ledgerUnits } from "@/lib/segments";
 import { paypalKept } from "@/lib/paypal-sales";
 import { countUnits } from "@/lib/person-agenda-read";
@@ -595,6 +595,15 @@ export async function advanceUpdate(id: string, load: (handle: string) => Promis
             lang: speech(store).lang.locale,
           });
           messages.push({ from: fromLine(store), to: email, subject: r.subject, text: r.text, html: r.html, replyTo: store.email, headers: r.headers, tags: stopTags(store) });
+        }
+        // The links are written one by one: somebody deleted from the store after theirs was is found here, just before
+        // the batch goes (#4781). Then, or when it cannot be read, nothing goes in this run, and the next one reads the
+        // recipients again, without them.
+        const gone = await suppressedAmong(store.listId, recipients).catch(() => null);
+        if (gone === null || gone.size) {
+          await giveBack(store, recipients.length, day);
+          job = { ...job, status: "waiting", note: "The recipients could not be checked just now. Nothing more was sent. We will try again." };
+          break;
         }
         const outcome = await sendBatch(messages, `upd:${id}:${job.done}:${emails.length}`, { by: "monthly" });
         if (outcome !== "sent") {

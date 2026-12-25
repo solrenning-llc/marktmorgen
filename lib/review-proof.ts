@@ -30,6 +30,7 @@
  *   nl:rev:refunds:since:<statsId> -> how far the refund pass has read
  *   nl:rev:refunds:seen:<statsId>  -> refunds already handled
  */
+import { keepUnlessErased } from "@/lib/suppression";
 import { saleHandles } from "@/lib/store";
 import { createHash, randomBytes } from "node:crypto";
 import { normaliseEmail } from "@/lib/auth";
@@ -213,8 +214,13 @@ type LinkGrant = { s: string; r: string; e: string };
 const REVIEW_LINK_IF_NOTED =
   '-- marktmorgen:review-link-if-noted:v1\nif redis.call("ZSCORE", KEYS[1], ARGV[1]) then redis.call("SET", KEYS[2], ARGV[2], "EX", ARGV[3]) return 1 else return 0 end';
 
-/** A link for the review request: one order, one address, 60 days. Throws when its erasure note or its write does not read exactly, or when the address was erased meanwhile; nothing may be sent then. */
-export async function mintReviewLink(store: Store, reference: string, email: string): Promise<string> {
+/**
+ * A link for the review request: one order, one address, 60 days. Null when the address is deleted from the store: the
+ * link is written only while it is not, in one step (#4464), so a deletion that finished before the note was written
+ * leaves no link with the address in it. Throws when its erasure note or its write does not read exactly, or when the
+ * address was erased meanwhile in a store with no list; nothing may be sent then.
+ */
+export async function mintReviewLink(store: Store, reference: string, email: string): Promise<string | null> {
   const token = randomBytes(24).toString("hex");
   const key = linkKey(token);
   const grant: LinkGrant = { s: store.statsId ?? "", r: reference, e: email };
@@ -227,7 +233,16 @@ export async function mintReviewLink(store: Store, reference: string, email: str
     const noted = repliesFor(await redisPipeline(notes), notes.length);
     if (!noted || noted.some((reply) => countOf(reply) === null)) throw new UnknownReplyError("a review request's erasure note");
   }
-  // Then the link: with a note, only while that note is still there (1 written, 0 not, as one step); without one (a
+  if (store.listId && notes.length) {
+    try {
+      const deleted = await keepUnlessErased(key, store.listId, JSON.stringify(grant), REVIEW_LINK_SECONDS, [normaliseEmail(email)]);
+      return deleted.size ? null : token;
+    } catch (error) {
+      await takeBackLink(key, true);
+      throw error;
+    }
+  }
+  // Then, in a store with no list, the link: with a note, only while that note is still there (1 written, 0 not, as one step); without one (a
   // store with no stats id has no erasure note), a plain SET, "OK". Unknown, or a pipeline that threw, may have landed:
   // it is taken back at once so it is not kept 60 days unsent, and no token comes back, so no request is sent with a
   // link that may lead nowhere.

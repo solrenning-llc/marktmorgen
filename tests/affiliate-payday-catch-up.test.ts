@@ -163,9 +163,9 @@ async function main(): Promise<void> {
   for (const day of [26, 27, 28]) {
     await begin(10);
     is(`the ${day}th chosen on March 1: when is kept`, await choose("2027-03-01T10:00:00Z", day), Date.parse("2027-03-01T10:00:00Z") / 1000);
-    await at("2027-03-01T14:00:00Z");
-    await at("2027-03-02T14:00:00Z");
+    const early = [await at("2027-03-01T14:00:00Z"), await at("2027-03-02T14:00:00Z")];
     is(`nothing is paid and nobody is written to before March ${day}`, [presses, sent.length], [0, 0]);
+    is("and the run does not say that the store was due", early.map((run) => run.due), [0, 0]);
     mock.timers.setTime(Date.parse("2027-03-20T10:00:00Z"));
     await pay();
     await at(`2027-03-${day}T14:00:00Z`);

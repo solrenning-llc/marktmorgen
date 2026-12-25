@@ -440,7 +440,7 @@ export async function sendPaydayEmails(deadline: number, now = new Date()): Prom
     const { stores, next } = page;
     for (const store of stores) {
       counts.seen += 1;
-      if (!paydayDue(store.affiliates.payday, now)) continue;
+      if (!paydayDue(store.affiliates.payday, now, store.affiliates.paydayOn)) continue;
       counts.due += 1;
       try {
         const done = await payday(store, now);

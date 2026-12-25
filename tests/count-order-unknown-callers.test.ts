@@ -219,7 +219,7 @@ async function main(): Promise<void> {
     is(name, [outcome, (await counted()) - before[0], (await held()) - before[1]], ["failed", counts, 1 - counts]);
   }
 
-  part("One paid for a product removed while its checkout was open is one of the month's orders all the same");
+  part("One paid for with no email to send is one of the month's orders all the same: its product removed meanwhile");
   for (const [name, over, meta, counts] of [
     ["paid", {}, {}, 1],
     ["a gift", {}, { gift: "1" }, 1],
@@ -231,11 +231,12 @@ async function main(): Promise<void> {
     ["of another store", {}, { store: "another-store" }, 0],
     ["an amount that does not read", { amount_total: "4900" }, {}, 0],
     ["two days old", { created: NOW - 2 * 86_400 }, {}, 0],
+    ["its product there, and no address", { customer_details: null }, { product: product.id }, 1],
   ] as const) {
     const before = [await counted(), await held()];
     const { id, session } = await paidCheckout();
     const base = session as unknown as { metadata: Record<string, string> };
-    const late = { ...base, ...over, metadata: { ...base.metadata, ...meta, product: "removed01" } } as never;
+    const late = { ...base, ...over, metadata: { ...base.metadata, product: "removed01", ...meta } } as never;
     is(name, [await confirmPurchase(store, id, late), (await counted()) - before[0], (await held()) - before[1]], ["skip", counts, 1 - counts]);
     is(`${name}: opened again, counted no more`, [await confirmPurchase(store, id, late), (await counted()) - before[0], (await held()) - before[1]], ["skip", counts, 1 - counts]);
   }

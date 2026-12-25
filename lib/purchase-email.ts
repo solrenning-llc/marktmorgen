@@ -661,9 +661,10 @@ export async function confirmPurchase(
   // counted only with its email, a store whose emails kept failing for
   // longer than a checkout's place is held was sold more orders than its plan
   // has. The pass that sends the email finds it counted. Not while its amount
-  // does not read: whether its share covers it is not known then. One paid for
-  // a product removed meanwhile has no email to go, and is one of them too.
-  const owed = (outcome === "failed" || (outcome === "skip" && read.removed === true)) && read.session !== undefined && isSettled(read.session) && saleHandles(store).has(read.session.metadata?.store ?? "") && chargeReads(read.session);
+  // does not read: whether its share covers it is not known then. One paid
+  // for with no email to send ("skip": its product was removed meanwhile, or
+  // it has no address) is one of them too.
+  const owed = (outcome === "failed" || (outcome === "skip" && read.recent === true)) && read.session !== undefined && isSettled(read.session) && saleHandles(store).has(read.session.metadata?.store ?? "") && chargeReads(read.session);
   if (outcome === "sent" || owed) {
     const paid = typeof read.session?.amount_total === "number" ? read.session.amount_total : 0;
     // A count not confirmed keeps the place its checkout was admitted with until its hours end, never given back as
@@ -681,8 +682,8 @@ export async function confirmPurchase(
   return outcome;
 }
 
-/** What confirmOnce read on its way. `removed`: the product sold today is not in the store any more, and the order is counted nowhere else. */
-type CheckoutRead = { session?: SessionRecord; items?: number; removed?: boolean };
+/** What confirmOnce read on its way. `recent`: an order of the last day that is counted nowhere else. */
+type CheckoutRead = { session?: SessionRecord; items?: number; recent?: boolean };
 
 async function confirmOnce(
   store: Store,
@@ -722,10 +723,7 @@ async function confirmOnce(
   read.items = listings.reduce((n, product) => n + (isBundle(product) ? (product.bundle?.length ?? 1) : 1), 0) || 1;
   // A call is counted when it is booked (lib/calls.ts). Only within the day a confirmation is sent in: an old thanks
   // page opened again never adds an order to this month.
-  const sold = session.metadata?.product;
-  read.removed =
-    Boolean(sold) && session.metadata?.kind !== "call" && !listings.some((p) => p.id === sold) &&
-    typeof session.created === "number" && Date.now() / 1000 - session.created <= CONFIRM_WITHIN_SECONDS;
+  read.recent = session.metadata?.kind !== "call" && typeof session.created === "number" && Date.now() / 1000 - session.created <= CONFIRM_WITHIN_SECONDS;
   // The three below keep "sent" at the key and take no turn on it, so a read that does not say is asked again next time.
   if (mark !== null && (session.metadata?.gift || session.metadata?.group || session.metadata?.kind === "package")) return "failed";
   // Bought for somebody else: handed to them, and the buyer gets a receipt

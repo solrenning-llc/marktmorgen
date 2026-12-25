@@ -214,11 +214,17 @@ async function main(): Promise<void> {
   redis.pipeline = answered;
   is("(the write's answer and the record read back are both lost) paid, nothing handed over yet, still watched", [(await readUpsell(lost))?.state, emails.length - mails, (await listed(lost)) !== null], ["paid", 0, true]);
   ahead = 60 * 60_000;
+  watchedAtEmail = 0;
   await job();
-  is("the next look hands it over and lets it go", [emails.length - mails, await listed(lost)], [1, null]);
+  is("the next look hands it over, watched until then, and lets it go", [emails.length - mails, watchedAtEmail, await listed(lost)], [1, 1, null]);
   redis.run(["ZADD", "nl:upsell:pending", 1, `harbor|${lost}|`]);
   await job();
   is("looked at again, nothing goes twice", [emails.length - mails, await listed(lost)], [1, null]);
+  redis.run(["ZADD", "nl:upsell:pending", 1, `harbor|${lost}|`]);
+  made[made.length - 1].status = "canceled";
+  await job();
+  made[made.length - 1].status = "succeeded";
+  is("an offer written down as paid is never put back to not paid", (await readUpsell(lost))?.state, "paid");
 
   part("What one lost look costs");
   ahead = 0;

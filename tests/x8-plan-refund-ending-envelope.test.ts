@@ -40,7 +40,7 @@ const bodies = [
   ["a search envelope", { object: "search_result", data: [], has_more: false }],
 ] as const;
 
-for (const status of ["open", "draft"]) {
+for (const status of ["open", "uncollectible", "draft"]) {
   for (const [name, body] of bodies) {
     test(`ending keeps recovery pending when ${status} invoices answer ${name}`, async () => {
       const { result } = await attempt(status, body);
@@ -50,13 +50,13 @@ for (const status of ["open", "draft"]) {
   }
 }
 
-test("exact invoice lists finish the refund, void the invoice and remove the draft", async () => {
+test("exact invoice lists finish the refund, void the invoice and the draft", async () => {
   redis.clear();
   const shop = await paidShop();
   const answer = await refundAndEndPlan(await shop.store(), NOW, 6_900);
   assert.equal(answer.ok && answer.ended, true);
   assert.deepEqual([shop.refunds().length, await shop.note(), (await shop.store()).subscriptionActive, shop.invoices()],
-    [1, null, false, [`in_${(await shop.store()).handle}open:void`]]);
+    [1, null, false, [`in_${(await shop.store()).handle}open:void`, `in_${(await shop.store()).handle}draft:void`]]);
 });
 
 test("truly empty exact lists finish without inventing an invoice", async () => {

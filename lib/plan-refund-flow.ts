@@ -44,6 +44,7 @@
  * job skips a store whose lock is held.
  */
 import { BillingError, PLAN_REFUND_STOP_MARK, PLAN_STOP_LOCK_SECONDS, PLAN_STOP_LOCK_WAIT_MS, isBillingConfigured, onPlatform, planStopLockKey } from "@/lib/billing";
+import { PAYABLE_STATUSES, voidPlanInvoice } from "@/lib/plan-invoice-void";
 import { holdLock, withLock } from "@/lib/redis-lock";
 import { LOCK_SECONDS, type PlanRefundMade, refundPlanPayment } from "@/lib/plan-refund-write";
 import { dropPause } from "@/lib/plan-pause";
@@ -417,7 +418,7 @@ export async function endPlanNow(store: Store, id: string): Promise<boolean> {
     }
     if (!sub || sub.id !== id || !ENDED.includes(String(sub.status))) sub = await subscriptionOf(id);
     if (!sub || !ENDED.includes(String(sub.status))) return false;
-    for (const status of ["open", "draft"] as const) {
+    for (const status of PAYABLE_STATUSES) {
       const listed = await onPlatform("GET", `/invoices?${new URLSearchParams({ subscription: id, status, limit: "10" })}`, undefined, { version: AT });
       // An unnamed or differently named reply cannot prove that no invoice remains payable.
       if (ownValue(listed, "object") !== "list") return false;
@@ -428,15 +429,9 @@ export async function endPlanNow(store: Store, id: string): Promise<boolean> {
       if (page.hasMore || page.unreadable > 0) return false;
       for (const invoice of page.rows) {
         const invoiceId = invoice.id as string;
-        // Done only once Stripe confirms that very invoice void, or that very draft deleted (#4689): an answer still
-        // open, about another invoice, or `deleted: false` leaves the plan for the daily job, never written as ended.
-        if (status === "open") {
-          const voided = await onPlatform("POST", `/invoices/${encodeURIComponent(invoiceId)}/void`, new URLSearchParams(), { version: AT, idempotencyKey: `plan-refund-void:${invoiceId}` });
-          if (!voided || voided.id !== invoiceId || voided.status !== "void") return false;
-        } else {
-          const removed = await onPlatform("DELETE", `/invoices/${encodeURIComponent(invoiceId)}`, undefined, { version: AT });
-          if (!removed || removed.id !== invoiceId || removed.deleted !== true) return false;
-        }
+        // Done only once Stripe confirms that very invoice void (#4689): any other answer leaves the plan for the daily
+        // job, never written as ended.
+        if (!(await voidPlanInvoice(invoiceId, status, "plan-refund-void", AT))) return false;
       }
     }
     // Only the subscription this store still names: a plan started since is not this one's to end.

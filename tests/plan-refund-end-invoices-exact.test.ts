@@ -1,6 +1,6 @@
 /**
- * After a plan refund, endPlanNow (lib/plan-refund-flow.ts) ends the subscription and voids its open invoices and
- * deletes its drafts, so nothing of the refunded plan is left payable. A page of invoices that does not read (its
+ * After a plan refund, endPlanNow (lib/plan-refund-flow.ts) ends the subscription and voids its unpaid
+ * invoices, so nothing of the refunded plan is left payable. A page of invoices that does not read (its
  * `data` not a list, a row with no id, a row of another status than the one asked for) proved nothing about what is
  * still open, yet the plan was taken as ended with no invoice voided (Claude 2 nuvem A's reading of the refund code,
  * 12/11/2026; rule 24). It is unknown now: false, so the note stays for the daily job. Synthetic Stripe only.

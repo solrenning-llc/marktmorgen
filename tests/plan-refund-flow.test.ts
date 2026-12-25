@@ -89,7 +89,7 @@ async function main() {
   const stop = steps.indexOf("POST /subscriptions/:sub"), refund = steps.indexOf("POST /refunds"), end = steps.indexOf("DELETE /subscriptions/:sub");
   is("set to stop, then refunded, then ended", stop >= 0 && stop < refund && refund < end, true);
   is("ended at Stripe", a.sub().status, "canceled");
-  is("its open invoice voided, its draft deleted", a.invoices(), [`in_flow${n}open:void`]);
+  is("its open invoice and its draft voided", a.invoices(), [`in_flow${n}open:void`, `in_flow${n}draft:void`]);
   const after = await a.store();
   is("the store has no plan any more (the closing rules start)", [after.subscriptionActive, after.planEndedAt !== ""], [false, true]);
   is("no note left", await a.note(), null);

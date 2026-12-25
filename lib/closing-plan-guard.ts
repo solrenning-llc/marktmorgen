@@ -40,6 +40,7 @@
  */
 import { createHash } from "node:crypto";
 import { BillingError, type StartedSubscription, isBillingConfigured, onPlatform, ownedBy, startedFromObservedSubscription } from "@/lib/billing";
+import { PAYABLE_STATUSES, voidPlanInvoice } from "@/lib/plan-invoice-void";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { SUPPORT_EMAIL } from "@/lib/creator-research";
 import { EMAIL_PATTERN, normaliseEmail } from "@/lib/auth";
@@ -577,8 +578,8 @@ async function giveBack(id: string, key: string, intent: string, least = 1): Pro
 }
 
 /**
- * Settles one subscription in line, as far as it can today: ended, its open
- * invoices voided and drafts deleted, its payments since the closing day
+ * Settles one subscription in line, as far as it can today: ended, its unpaid
+ * invoices voided, its payments since the closing day
  * began returned, its creator told. True once it is all done. `recheck`
  * looks again at one settled already: a refund the bank sent back since is
  * made again, and it goes back in line if that cannot be done now.
@@ -615,6 +616,8 @@ export async function settleOne(id: string, recheck = false, onStopped?: () => v
     // plan is kept in line (catch below), never settled as having had no payment.
     const invoices = await allRows("/invoices", new URLSearchParams({ subscription: id, limit: "100" }), invoiceKnown(id), 10, OBJECT_ID);
     let settled = true;
+    // An unpaid invoice Stripe did not say is void: it could still be paid, so the plan stays in line.
+    let unvoided = false;
     // An invoice still open with an amount remaining, or one whose remaining amount does not read: still payable.
     let openRest = false;
     let returned = 0;
@@ -627,11 +630,8 @@ export async function settleOne(id: string, recheck = false, onStopped?: () => v
       const amountPaid = invoice.amount_paid as number;
       if (invoice.status === "open" && amountPaid > 0 && ownField(invoice, "amount_remaining") !== 0) openRest = true;
       if (amountPaid === 0) {
-        if (invoice.status === "open") {
-          await onPlatform("POST", `/invoices/${encodeURIComponent(invoiceId)}/void`, new URLSearchParams(), { version: AT, idempotencyKey: `closing-plan-void:${invoiceId}` });
-        } else if (invoice.status === "draft") {
-          await onPlatform("DELETE", `/invoices/${encodeURIComponent(invoiceId)}`, undefined, { version: AT });
-        }
+        const payable = PAYABLE_STATUSES.find((status) => status === invoice.status);
+        if (payable && !(await voidPlanInvoice(invoiceId, payable, "closing-plan-void", AT))) unvoided = true;
         continue;
       }
       // Money on it, whatever its status: given back. (An open one paid in part is not voided: Stripe refuses an
@@ -667,6 +667,7 @@ export async function settleOne(id: string, recheck = false, onStopped?: () => v
       }
     }
     if (!settled) return keep("a refund is not made in full yet");
+    if (unvoided) return keep("an unpaid invoice is not void yet");
     if (entry.done) {
       // A recheck keeps the mark of an invoice still open in line with what Stripe says now and, past DONE_KEEP_DAYS,
       // sets the next look a week on (OPEN_RECHECK_DAYS).

@@ -187,6 +187,9 @@ export function planRefund(input: PlanRefundInput): PlanRefund {
   // period's start and paid then or on a later retry). A period starting more than a day after the payment is a line
   // that does not read: counted as it is, its months would not have started and the whole year would come back.
   if (input.periodStartSeconds > c.paidAtSeconds + PERIOD_START_SLACK_SECONDS) return { kind: "unknown", reason: "unreadable" };
+  // Nor is a year paid once it is over: a start that far back does not read either, and counted as it is, every month
+  // would be used and nothing owed.
+  if (c.paidAtSeconds >= addMonthsLikeStripe(input.periodStartSeconds, 12)) return { kind: "unknown", reason: "unreadable" };
   const kept = monthsStarted(input.periodStartSeconds, input.nowSeconds);
   const preTaxPaid = c.amountCents - c.taxCents;
   const keptCents = Math.min(preTaxPaid, kept * input.monthlyCents);

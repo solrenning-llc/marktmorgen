@@ -164,6 +164,10 @@ part("A yearly period starting after its payment does not read");
   is("a period starting a day and a second after the payment is unreadable", yearly(T0 + DAY + 1), { kind: "unknown", reason: "unreadable" });
   is("a period starting within a day of the payment still reads (skew)", yearly(T0 + DAY).kind !== "unknown", true);
   is("a period starting at the payment reads", yearly(T0).kind !== "unknown", true);
+  // One so far back that its year was over when it was paid: every month would count as used, and nothing be owed.
+  const over = Math.floor(new Date(T0 * 1000).setUTCFullYear(new Date(T0 * 1000).getUTCFullYear() - 1) / 1000);
+  for (const [what, start] of [["at 0", 0], ["before 1970", -1], ["a year before the payment", over]] as const) is(`a period starting ${what} is unreadable, never every month used`, yearly(start), { kind: "unknown", reason: "unreadable" });
+  is("a period paid in its last day still reads", yearly(over + DAY).kind !== "unknown", true);
 }
 
 part("Months start on Stripe's billing anchor");

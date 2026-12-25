@@ -129,10 +129,12 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     row.status = "void";
     return json(row);
   }
-  const invoice = path.match(/^\/invoices\/(in_\w+)$/);
-  if (invoice && method === "DELETE") {
-    world.invoices = world.invoices.filter((i) => i.id !== invoice[1]);
-    return json({ id: invoice[1], deleted: true });
+  // Stripe deletes only the drafts of one-off invoices: a plan's own is finalized, then voided.
+  const finalizing = path.match(/^\/invoices\/(in_\w+)\/finalize$/);
+  if (finalizing && method === "POST") {
+    const row = world.invoices.find((i) => i.id === finalizing[1])!;
+    row.status = "open";
+    return json(row);
   }
   if (method !== "GET") return json({ error: { message: `no stand-in for ${method} ${path}` } }, 400);
   if (path === "/invoices") return page(world.invoices.filter((i) => i.subscription === q.get("subscription") && i.status === q.get("status")));

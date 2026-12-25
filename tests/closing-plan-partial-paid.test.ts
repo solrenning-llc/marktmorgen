@@ -48,7 +48,10 @@ const world = {
   charges: new Map<string, number>(),
   refunds: [] as Refund[],
   voids: [] as string[],
-  deletes: [] as string[],
+  /** The drafts finalized, and how. */
+  finals: [] as string[],
+  /** Invoices Stripe answers are still open when asked to void them. */
+  stuck: [] as string[],
   paymentReads: [] as string[],
 };
 const sent: { to: string; subject: string; text: string }[] = [];
@@ -86,14 +89,17 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     const row = world.invoices.find((one) => one.id === voided[1]);
     // As Stripe does: an invoice with open or paid payments cannot be voided.
     if (!row || (row.amount_paid as number) > 0) return json({ error: { type: "invalid_request_error", message: "This invoice has payments and cannot be voided." } }, 400);
+    if (world.stuck.includes(voided[1])) return json({ id: voided[1], status: "open" });
     row.status = "void";
     return json({ id: voided[1], status: "void" });
   }
-  const deleted = path.match(/^\/invoices\/(in_\w+)$/);
-  if (deleted && method === "DELETE") {
-    world.deletes.push(deleted[1]);
-    world.invoices = world.invoices.filter((one) => one.id !== deleted[1]);
-    return json({ id: deleted[1], deleted: true });
+  // Stripe deletes only the drafts of one-off invoices: a plan's own is finalized, then voided.
+  const finalized = path.match(/^\/invoices\/(in_\w+)\/finalize$/);
+  if (finalized && method === "POST") {
+    world.finals.push(`${finalized[1]} auto_advance=${new URLSearchParams(String(init?.body ?? "")).get("auto_advance")}`);
+    const row = world.invoices.find((one) => one.id === finalized[1]);
+    if (row) row.status = "open";
+    return json({ id: finalized[1], status: "open", amount_paid: 0 });
   }
   if (path === "/invoice_payments" && method === "GET") {
     const invoice = String(url.searchParams.get("invoice"));
@@ -366,9 +372,16 @@ async function main() {
     const reads = world.paymentReads.length;
     const one = await inLine("unpaid01", [invoiceRow("in_unpaid01o", "open", 0), invoiceRow("in_unpaid01d", "draft", 0), invoiceRow("in_unpaid01u", "uncollectible", 0), invoiceRow("in_unpaid01v", "void", 0)]);
     is("fully unpaid: settled", await settleOne(one.id), true);
-    is("its open invoice is voided and its draft deleted, the others left as they are", [world.voids.filter((id) => id.startsWith("in_unpaid01")), world.deletes, world.invoices.filter((row) => row.subscription === one.id).map((row) => [row.id, row.status])], [["in_unpaid01o"], ["in_unpaid01d"], [["in_unpaid01o", "void"], ["in_unpaid01u", "uncollectible"], ["in_unpaid01v", "void"]]]);
+    is("every one that could still be paid is void", [world.voids.filter((id) => id.startsWith("in_unpaid01")), world.finals, world.invoices.filter((row) => row.subscription === one.id).map((row) => [row.id, row.status])], [["in_unpaid01o", "in_unpaid01d", "in_unpaid01u"], ["in_unpaid01d auto_advance=false"], [["in_unpaid01o", "void"], ["in_unpaid01d", "void"], ["in_unpaid01u", "void"], ["in_unpaid01v", "void"]]]);
     is("the letter says no payment was taken", lettersTo(one.to).map((m) => m.text.includes("No payment was taken for it.")), [true]);
     is("no invoice's payments are read for it", world.paymentReads.length - reads, 0);
+  }
+  {
+    const one = await inLine("stuck01", [invoiceRow("in_stuck01o", "open", 0)]);
+    world.stuck = ["in_stuck01o"];
+    is("an unpaid invoice Stripe does not say is void: kept in line, nobody told", [await settleOne(one.id), await settledOf(one.id), lettersTo(one.to).length], [false, false, 0]);
+    world.stuck = [];
+    is("void on the next run: settled, told once", [await settleOne(one.id), lettersTo(one.to).length], [true, 1]);
   }
   {
     const reads = world.paymentReads.length;

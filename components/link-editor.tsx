@@ -15,6 +15,7 @@ import {
 } from "@/lib/store-link";
 import { PROVIDER_NAMES, readVideo } from "@/lib/sales-page";
 import { AUDIO_NAMES, readAudio } from "@/lib/audio-embed";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 import { NewTab } from "@/components/new-tab";
 
@@ -31,7 +32,7 @@ const MESSAGES: Record<string, string> = {
   title: "Give the button a name before saving.",
   unknown: "That is no longer on your page.",
   none: "This account has no store yet.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   store_full: "Your store is full. Remove something before adding more.",
   server_error: "Something went wrong on our side. Try again in a moment.",

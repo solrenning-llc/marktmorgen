@@ -24,6 +24,7 @@ import {
 } from "@/lib/store-look";
 import { MAX_PHOTO_BYTES, PHOTO_SIDE, photoUrl } from "@/lib/photo-limits";
 import { emailColourNotice } from "@/lib/email-theme";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 
 const MESSAGES: Record<string, string> = {
@@ -31,7 +32,7 @@ const MESSAGES: Record<string, string> = {
   theme: "Pick one of the themes before saving.",
   accent: "That color could not be read. Pick one of the swatches or your own.",
   none: "This account has no store yet.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   too_big: "That picture is still too big after shrinking. Try another one.",
   type: "That picture could not be read. Try a JPEG, PNG or WebP.",

@@ -5,6 +5,7 @@ import { shrink } from "@/components/shrink-image";
 import { IMAGE_ACCEPT, MAX_SOURCE_BYTES } from "@/lib/product-image";
 import { MAIL_PICTURE_SIDE, MAX_MAIL_PICTURES, MAX_MAIL_PICTURE_BYTES, pictureCount, pictureLine, readPicture } from "@/lib/mail-picture-rules";
 import { confirmedMailPictureUrl } from "@/lib/mail-picture-response";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { SITE_URL } from "@/lib/site-url";
 
 const PROBLEMS: Record<string, string> = {
@@ -13,7 +14,7 @@ const PROBLEMS: Record<string, string> = {
   changed: "The email changed while the picture was being added. Your current text was kept. Add the picture again to insert it into this version.",
   big: `That file is too large to start from. Choose one under ${Math.round(MAX_SOURCE_BYTES / 1024 / 1024)} MB.`,
   slow: "That is a lot of pictures in an hour. Wait a little and try again.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   forbidden: "Your role on this store cannot write emails.",
   server_error: "The picture could not be kept just now. Try again in a moment.",
 };

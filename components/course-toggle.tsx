@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import type { Product } from "@/lib/store";
 import { useStudioHref } from "@/components/studio-store-pin";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
@@ -16,7 +17,7 @@ const MESSAGES: Record<string, string> = {
   bundle: "A bundle cannot be a course. Stop it being a bundle first.",
   unknown: "That product is no longer in your store. Reload the page.",
   busy: "This course is being changed right now. Try again in a moment.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   server_error: "Something went wrong on our side. Try again in a moment.",
 };
 

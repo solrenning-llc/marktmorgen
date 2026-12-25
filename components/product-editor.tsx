@@ -3,6 +3,7 @@
 import { optionPriceReview, optionRemovalWords, priceReview as reviewPrice, type PriceField } from "@/lib/price-review";
 import { isBundle } from "@/lib/bundle-rules";
 import { PRODUCT_OUTLINE, PRODUCT_OUTLINE_LEFT, productOutlineMessage } from "@/lib/product-outline";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { templatePublishMessage } from "@/lib/template-text-rules";
 import { BLOCK_KINDS, type BlockKind } from "@/lib/sales-page";
 import { PackageEditor } from "@/components/package-editor";
@@ -122,7 +123,7 @@ const OPTION_MESSAGES: Record<string, string> = {
   free: "This one is free, so it has no prices to add. Give it a price first.",
   unknown: "That price is no longer on this product.",
   none: "This account has no store yet.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   call: "This is a paid call, so it has one price. Stop selling it as a call first to add others.",
   course: "A course or podcast sold as a membership charges one amount each time, so it cannot have several prices.",
@@ -206,7 +207,7 @@ const MESSAGES: Record<string, string> = {
   storage_full: "This file does not fit within your store's remaining storage. Delete a file you no longer sell to make room — nothing already bought is affected.",
   wrong_type: "That kind of file is not one a store can sell here.",
   none: "This account has no store yet.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   server_error: "Something went wrong on our side. Try again in a moment.",
 };

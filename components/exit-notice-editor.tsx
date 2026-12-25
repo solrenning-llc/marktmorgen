@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useStudioStore } from "@/components/studio-store-pin";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 
 /**
  * The form of app/studio/moved: the closing store's new address, saved or
@@ -33,7 +34,7 @@ function refusal(code: unknown): string {
     case "not_closing":
       return "This can be set only before your store's closing day. Nothing was changed.";
     case "signed_out":
-      return "Sign in again, then come back to this page. Nothing was changed.";
+      return SIGNED_OUT;
     case "forbidden":
       return "Your role on this store cannot change this. Nothing was changed.";
     default:

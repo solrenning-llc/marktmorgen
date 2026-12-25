@@ -12,6 +12,7 @@ import {
   type SubmissionKind,
   type SubmissionSetup,
 } from "@/lib/submission-rules";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 
 const MiB = 1024 * 1024;
@@ -41,7 +42,7 @@ const ERRORS: Record<string, string> = {
   unavailable: "We could not reach your store's data just now. Nothing was changed. Try again in a moment.",
   unknown: "This lesson is no longer in the course. Reload the page.",
   full: "Your store's data room is full. Remove something you no longer need, then try again.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
 };
 
 /** The setup in one line, for the lesson's panel. */

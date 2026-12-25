@@ -12,6 +12,7 @@ import { customRangeComparison } from "@/lib/custom-range-comparison";
 import { useState } from "react";
 import { formatMoney } from "@/lib/money";
 import { channelName } from "@/lib/channel-names";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import type { RangeData } from "@/lib/stats";
 import type { AutoMark } from "@/lib/auto-marks";
 
@@ -20,7 +21,7 @@ const MESSAGES: Record<string, string> = {
   order: "The start date comes after the end date. Swap them.",
   future: "The end date is in the future. Pick today or a day before it.",
   kept: "Visits are kept for 400 days. Pick a start date inside them.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   server_error: "Your numbers could not be read just now. Try again in a moment.",
 };
 

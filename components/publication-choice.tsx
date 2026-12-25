@@ -3,13 +3,14 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "@/components/toast";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import type { Product } from "@/lib/store";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 import { euVatCollectOn, ukVatCollectOn } from "@/lib/vat-registrations";
 
 const MESSAGES: Record<string, string> = {
   ...STUDIO_MESSAGES,
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   unknown: "This product was not found. It may have been deleted; reload the page.",
   none: "This account has no store yet.",
   invalid: "That answer could not be saved. Pick one of the three choices.",

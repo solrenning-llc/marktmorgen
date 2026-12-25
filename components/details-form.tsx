@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "@/components/toast";
 import { Icon } from "@/components/icons";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { MAX_BIO_LENGTH, MAX_NAME_LENGTH } from "@/lib/store-field-rules";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 import { closeDisclosure } from "@/lib/close-disclosure";
@@ -12,7 +13,7 @@ const MESSAGES: Record<string, string> = {
   ...STUDIO_MESSAGES,
   name: "Give the store a name before saving.",
   none: "This account has no store yet.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   server_error: "We could not confirm whether your name and description changed. Check your page before trying again.",
 };

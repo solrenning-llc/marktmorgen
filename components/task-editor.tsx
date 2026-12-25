@@ -5,6 +5,7 @@ import { useLeaveGuard } from "@/components/leave-guard";
 import { toast } from "@/components/toast";
 import type { Course } from "@/lib/course";
 import { MAX_TASK_PROMPT, type Task, type TaskSetup } from "@/lib/assignment-rules";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 
 type Draft = { prompt: string; review: boolean; gate: boolean; file: boolean };
@@ -14,7 +15,7 @@ const small = "inline-flex min-h-11 min-w-11 items-center text-ink-soft underlin
 const ERRORS: Record<string, string> = {
   prompt: "Write what the student should do or hand in.",
   quiz_there: "This lesson has a quiz. A lesson is finished by its quiz or by an assignment, not both: remove the quiz first.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   busy: "Another change to this course is being saved. Try again in a moment.",
 };
 

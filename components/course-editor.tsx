@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { useLeaveGuard } from "@/components/leave-guard";
 import { UrlField } from "@/components/url-field";
 import { LessonText } from "@/components/lesson-text";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { type StoreLook, lookStyle } from "@/lib/store-look";
 import { LANGUAGES, type LanguageCode } from "@/lib/store-language";
 import { accessEndWhen } from "@/lib/course-access-end";
@@ -66,7 +67,7 @@ const MESSAGES: Record<string, string> = {
   busy: "Another change to this course is still saving. Try again in a moment.",
   invalid: "That upload could not be checked. Try again.",
   storage_full: "This file does not fit within your store's remaining storage. Delete a file you no longer sell to make room — nothing already bought is affected.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   video_unavailable: "Videos cannot be taken in just now. Try again in a few minutes.",
   // Also the store's calls to connected services used, or no place this month (lib/metered-limits.ts): no reason is claimed.

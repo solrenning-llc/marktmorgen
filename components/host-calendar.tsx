@@ -6,13 +6,14 @@ import { HOST_ICS_CHECK } from "@/lib/fetch-url-check";
 import { toast } from "@/components/toast";
 import { Icon } from "@/components/icons";
 import type { HostCalendarView, HostSource, SyncState } from "@/lib/host-calendar";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 import { ProviderAccessNotice } from "@/components/meeting-connections";
 import { HOST_STALE_MINUTES, HOST_SYNC_MINUTES } from "@/lib/team-scheduling-rules";
 
 const MESSAGES: Record<string, string> = {
   ...STUDIO_MESSAGES,
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   limited: "That is too many changes in a few minutes. Wait a moment and try again.",
   server_error: "Something went wrong on our side. Nothing was changed; try again in a moment.",
   google_off: "Google Calendar sync for hosts is not switched on yet. Add your calendar's private iCal address instead.",

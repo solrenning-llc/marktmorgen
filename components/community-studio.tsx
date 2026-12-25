@@ -24,6 +24,7 @@ import {
   MAX_QUESTIONS,
   MAX_WELCOME,
 } from "@/lib/community-text";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 import { MAX_SLOW } from "@/lib/community-chat-rules";
 import { LEVELS, MAX_LEVEL, type Reward, levelOf } from "@/lib/community-levels";
@@ -80,7 +81,7 @@ const MESSAGES: Record<string, string> = {
   not_set_up: "Set the community up first.",
   unknown: "That is not there anymore. Reload the page.",
   none: "This account has no store yet.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   invalid: "That could not be read. Nothing was changed.",
   rewards: "Pick one of your courses for each level, or no course.",

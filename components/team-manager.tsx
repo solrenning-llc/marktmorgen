@@ -5,6 +5,7 @@ import { EmailInput } from "@/components/email-input";
 import { useRouter } from "next/navigation";
 import { toast } from "@/components/toast";
 import { Icon } from "@/components/icons";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { type Permission, type TeamRole, ROLE_NAMES, ROLE_SUMMARIES, TEAM_ROLES, can } from "@/lib/team-roles";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 
@@ -27,7 +28,7 @@ const MESSAGES: Record<string, string> = {
   unsure: "We could not check the team's activity just now, so nothing was changed. Try again in a moment.",
   repeat: "They are off the team, but some of the API keys they made may still work. Press Remove again to finish.",
   unread: "We could not read your team just now. Reload the page and try again in a moment.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   server_error: "Something went wrong on our side. Try again in a moment.",
 };
 

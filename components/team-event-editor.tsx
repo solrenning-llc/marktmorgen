@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { toast } from "@/components/toast";
 import { useStudioHref } from "@/components/studio-store-pin";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import type { Product } from "@/lib/store";
 import { BUFFERS, DAY_NAMES, MAX_RANGES_PER_DAY, NOTICE_CHOICES, type Range, clock, fromClock } from "@/lib/call-setup";
 import {
@@ -53,7 +54,7 @@ const MESSAGES: Record<string, string> = {
   team_lengths: "A call that offers several lengths is booked on your own calendar. Keep one length in its hours first, then book it with your team.",
   team_not_member: "Someone picked is not on this store's team any more. Reload the page.",
   unknown: "That product is not a call any more. Reload the page.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   role: "Your role cannot change products.",
   // The route answers 503 "unavailable" when the save could not be confirmed (it may have landed), never "nothing saved".
   unavailable: "We could not confirm the save. Reload the page to see what is saved, then try again.",

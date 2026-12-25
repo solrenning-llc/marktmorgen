@@ -9,6 +9,7 @@ import { toast } from "@/components/toast";
 import { Icon } from "@/components/icons";
 import type { CalendarView } from "@/lib/calendar-sync";
 import { CALENDAR_CREDITS_PER_DAY, CALENDAR_POLLS_PER_HOUR, CALENDAR_REFUSED_PER_HOUR } from "@/lib/calendar-limits";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 import { LOOKAHEAD_DAYS, MAX_FEEDS } from "@/lib/calendar-limits";
 
@@ -16,7 +17,7 @@ import { LOOKAHEAD_DAYS, MAX_FEEDS } from "@/lib/calendar-limits";
 const MESSAGES: Record<string, string> = {
   ...STUDIO_MESSAGES,
   none: "This account has no store yet.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   slow: "Too many calendar addresses were tried from this store, or from this connection, in the last few minutes. Nothing was saved. Wait ten minutes, then try again.",
   busy: "We could not check this just now, so the calendar was not read or saved. Try again in a moment.",

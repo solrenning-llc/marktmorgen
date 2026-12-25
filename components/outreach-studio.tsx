@@ -26,6 +26,7 @@ import {
   draftLinks,
   pitchText,
 } from "@/lib/outreach-rules";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 import { NewTab } from "@/components/new-tab";
 import { OutreachResultsCard } from "@/components/outreach-results";
@@ -49,7 +50,7 @@ const MESSAGES: Record<string, string> = {
   busy: "This can't be saved right now. Nothing was counted. Try again in a minute.",
   slow: "That was a lot in a short time. Wait a minute, then try again.",
   day: "That is today's limit of site reads. Try again tomorrow.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   unknown: "That pitch is no longer here. Reload the page.",
   server_error: "Something went wrong on our side. Try again in a moment. If an email was being written, this try may have counted as one of this month's writing jobs.",
   unavailable: "This could not be checked just now. Reload the page to see where it stands, then try again.",

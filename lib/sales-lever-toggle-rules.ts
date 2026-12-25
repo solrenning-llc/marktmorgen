@@ -29,6 +29,7 @@
  *
  * Pure and browser-safe: no server import, no request, no write.
  */
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { type Permission, type Role, can } from "@/lib/team-roles";
 import { MAX_RECOVERY_ADDRESS } from "@/lib/recovery-setting-rules";
 import { NEXT_OFFER_WORDS } from "@/lib/buyer-words/next-offer";
@@ -290,7 +291,7 @@ const REFUSED: Record<string, string> = {
   stripe: "Connect your Stripe account first.",
   role: "Your role on this store does not include that setting.",
   forbidden: "This request came from another site.",
-  signed_out: "You were signed out. Sign in again.",
+  signed_out: SIGNED_OUT,
   unavailable: "This could not be done just now, because a service it needs is not available. Try again later.",
   server_error: "This could not be saved just now. Try again in a moment.",
   studio_used: "Your studio has reached its limit of changes for now. Try again later.",

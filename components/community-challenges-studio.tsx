@@ -13,6 +13,7 @@ import {
   MAX_KEPT_CHALLENGES,
   MAX_OPEN_CHALLENGES,
 } from "@/lib/community-text";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 
 /** One challenge as the studio shows it: its words, its days (UTC) and its counts. */
@@ -44,7 +45,7 @@ const MESSAGES: Record<string, string> = {
   unknown: "That challenge is not there anymore. Reload the page.",
   not_set_up: "Set the community up first.",
   role: "Your role on this store cannot change challenges.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   invalid: "That could not be read. Nothing was changed.",
   server_error: "Something went wrong on our side. Try again in a moment.",

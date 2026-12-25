@@ -9,6 +9,7 @@ import { toast } from "@/components/toast";
 import { useStudioStore } from "@/components/studio-store-pin";
 import { type ParsedCsv, csvLine, decodeCsvBytes, guessColumn, parseCsv, readConsent } from "@/lib/csv";
 import { CLICKFUNNELS_EXAMPLES, CLICKFUNNELS_HEADERS, CLICKFUNNELS_LAST_NAME, readClickFunnelsStatus } from "@/lib/clickfunnels-csv";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
 import { IMPORTS_PAUSED } from "@/lib/import-limits";
 import { type DateOrder, datesInFile, letteredDate, readRenewal } from "@/lib/move-rules";
@@ -154,7 +155,7 @@ const MESSAGES: Record<string, string> = {
   starts_month: "Your store has started all the imports it can for now. More can start when that figure opens again.",
   // A ClickFunnels file is imported only after a finished check (dryFresh), so it waits; any other file can go in.
   checks_month: "Your store has used all its dry runs for now. Any other file can still be imported; a ClickFunnels file waits until a check can finish again.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   role: "Only the store's owner and Admins can import.",
   unavailable: "Imports are not switched on yet.",
   server_error: "Something went wrong on our side. Nothing more was changed. Try again in a moment.",

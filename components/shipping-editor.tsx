@@ -3,6 +3,7 @@
 import { useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "@/components/toast";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import type { Product } from "@/lib/store";
 import { fieldPrefix, formatMoney, moneyField, readMoney } from "@/lib/money";
 import { useStoreCurrency } from "@/components/store-currency";
@@ -35,7 +36,7 @@ const MESSAGES: Record<string, string> = {
   ship_plan: "A product you ship is paid in full. Stop its payment plan first.",
   ship_delivery: "This product already hands over a file, a link, a course, a podcast or a bundle. Take that off first, or make a new product to ship.",
   store_full: "Your store is full. Remove something before adding more.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
 };
 
 const REGIONS: { id: ShipRegion; label: string }[] = [

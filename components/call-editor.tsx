@@ -6,6 +6,7 @@ import { useStoreCurrency } from "@/components/store-currency";
 import { MAX_CALL_LENGTHS, lengthsRefusal, problemOnPrice } from "@/lib/call-lengths";
 import { type Currency, priceExample, rangeWords, toMajor } from "@/lib/money";
 import { UrlField } from "@/components/url-field";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 import { roomOnLeave } from "@/lib/url-check";
 import { useRouter } from "next/navigation";
 import { toast } from "@/components/toast";
@@ -73,7 +74,7 @@ export const MESSAGES: Record<string, string> = {
   lengths_price: "This product's price changed while you were editing, so the other lengths were not saved. Close the hours, open them again and save.",
   lengths: "The other lengths could not be read, so nothing was saved. Close the hours, open them again and save.",
   none: "This account has no store yet.",
-  signed_out: "Your session ended. Log in again.",
+  signed_out: SIGNED_OUT,
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   server_error: "Something went wrong on our side. Try again in a moment.",
 };

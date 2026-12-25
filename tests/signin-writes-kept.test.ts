@@ -13,7 +13,7 @@
  */
 import { NextRequest } from "next/server";
 import { POST as ask } from "@/app/api/auth/request/route";
-import { noteSignIn, sendSignInLink, takeSignInLink } from "@/lib/auth";
+import { moveDevices, noteSignIn, sendSignInLink, takeSignInCode, takeSignInLink } from "@/lib/auth";
 import { done, is, part } from "./check";
 import { store as redis } from "./redis-stub";
 
@@ -67,14 +67,14 @@ async function main(): Promise<void> {
     const replies = await send(batch.filter((_, i) => i !== slot));
     return [...replies.slice(0, slot), null, ...replies.slice(slot)];
   };
+  const markMoved = (batch: Batch) => batch.length === 1 && ["SET", "DEL"].includes(String(batch[0][0])) && String(batch[0][1]).startsWith("nl:auth:lastcode:");
   const cases: [string, (batch: Batch) => Promise<unknown[]>][] = [
     ["the link", without(0)],
     ["the code", without(1)],
     ["part of the code", async (batch) => (await send(batch)).map((reply, i) => (i === 1 ? 6 : reply))],
     ["how long the code lasts", without(2)],
     ["which code the link spends", without(3)],
-    ["which code is the newest", without(4)],
-    ["a reply is missing", async (batch) => (await send(batch)).slice(0, 4)],
+    ["a reply is missing", async (batch) => (await send(batch)).slice(0, 3)],
     ["the store did not answer", async (batch) => { await send(batch); throw new Error("synthetic: no answer"); }],
   ];
   for (const [what, how] of cases) {
@@ -83,6 +83,24 @@ async function main(): Promise<void> {
     const { out, hits } = await changed(wholeRequest, how, () => sendSignInLink(LIA, ORIGIN));
     is(`${what}: nothing is emailed`, [hits, out.sent, mails.length], [1, false, 0]);
     is(`${what}: nothing of the request stays`, ["link", "code", "linkcode"].flatMap((kind) => under(`nl:auth:${kind}:`)).concat(redis.keys().filter((key) => ttl(key) < 0)), []);
+  }
+
+  part("Which code is the newest is not confirmed");
+  for (const [what, how] of [["no reply", without(0)], ["the store did not answer", async () => { throw new Error("synthetic: no answer"); }]] as [string, (batch: Batch) => Promise<unknown[]>][]) {
+    redis.clear();
+    mails.length = 0;
+    const { out, hits } = await changed(markMoved, how, () => sendSignInLink(LIA, ORIGIN));
+    is(`${what}: nothing is emailed, and nothing of the request stays`, [hits, out.sent, mails.length, ["link", "code", "linkcode"].flatMap((kind) => under(`nl:auth:${kind}:`))], [1, false, 0, []]);
+  }
+
+  part("A request that fails leaves the code before it working");
+  for (const [what, how] of cases) {
+    redis.clear();
+    mails.length = 0;
+    const first = await sendSignInLink(LIA, ORIGIN);
+    const code = /\b\d{6}\b/.exec(mails[0]?.text ?? "")?.[0] ?? "";
+    is(`${what}: refused`, (await changed(wholeRequest, how, () => sendSignInLink(LIA, ORIGIN))).out.sent, false);
+    is(`${what}: the earlier code still opens`, await takeSignInCode(first.request, code), { owner: LIA });
   }
 
   part("What the page is told");
@@ -101,7 +119,7 @@ async function main(): Promise<void> {
   mails.length = 0;
   const alone = await sendSignInLink(LIA, ORIGIN);
   is("sent, with no code", [alone.sent, mails.length, /\b\d{6}\b/.test(mails[0]?.text ?? ""), under("nl:auth:code:")], [true, 1, false, []]);
-  is("not confirmed: not sent", [(await changed(wholeRequest, without(1), () => sendSignInLink(LIA, ORIGIN))).out.sent, mails.length], [false, 1]);
+  is("not confirmed: not sent", [(await changed(markMoved, without(0), () => sendSignInLink(LIA, ORIGIN))).out.sent, mails.length], [false, 1]);
   process.env.NIMBUS_DATA_KEY = secret;
 
   part("A browser is remembered with its days");
@@ -128,6 +146,21 @@ async function main(): Promise<void> {
   await changed(never, async (batch) => { if (noting(batch)) await send(batch.slice(0, 1)); throw new Error("synthetic: no answer"); }, () => noteSignIn(LIA, "b".repeat(64), "link", "Safari"));
   is("the first is still remembered with its days, the second is not", [redis.run(["SCARD", devices]), ttl(devices) > 0], [1, true]);
   is("and the owner is told of the new one", [mails.length, mails[0]?.to, mails[0]?.text.includes("from a browser that had not been used with it before")], [1, LIA, true]);
+
+  part("An account that moves to a new address keeps the browsers it knows");
+  redis.clear();
+  const NEW = "lia.new@example.com";
+  await noteSignIn(LIA, "a".repeat(64), "link", "Firefox");
+  const reads = (batch: Batch) => batch[0][0] === "SMEMBERS";
+  for (const reply of [null, "none", [1]]) {
+    await changed(reads, async () => [reply], () => moveDevices(LIA, NEW));
+    is(`${JSON.stringify(reply)} for which they are: they stay`, [under("nl:auth:devices:"), redis.run(["SCARD", devices])], [[devices], 1]);
+  }
+  await moveDevices(LIA, NEW);
+  const [moved] = under("nl:auth:devices:");
+  is("read whole, they move with their days", [under("nl:auth:devices:").length, moved !== devices, redis.run(["SCARD", moved]), ttl(moved) === DEVICE_TTL_SECONDS], [1, true, 1, true]);
+  await moveDevices("nobody@example.com", NEW);
+  is("none to move changes nothing", redis.run(["SCARD", moved]), 1);
   done();
 }
 main().catch((error) => { console.error(error); process.exit(1); });

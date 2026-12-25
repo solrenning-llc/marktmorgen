@@ -737,16 +737,20 @@ export async function sendSignInLink(
           ["HSET", record, "k", link, "p", pointer, "a", newest, "t", await codeTriesKey(address), "d", await codeDayKey(address), "h", verifier, "n", 0],
           ["EXPIRE", record, LINK_TTL_SECONDS],
           ["SET", pointer, record, "EX", LINK_TTL_SECONDS],
-          // Only the newest code of an address opens (Claude 4 on 652 [WG12]): an older one is refused by this mark.
-          ["SET", newest, record, "EX", LINK_TTL_SECONDS],
         ]
-      : [["DEL", newest]]),
+      : []),
   ]).catch(() => null);
   // Each write confirmed in its exact shape before anything is sent (CX-123 rule 24, #4231): a link that was not kept
   // would open nothing, and a code whose expiry was not kept would stay for good when nobody uses it. Otherwise all of
   // this request goes and nothing is sent; the page says to try again, and that try starts from nothing.
-  const replies = repliesFor(written, verifier ? 5 : 2);
-  const kept = replies?.[0] === "OK" && (verifier ? replies[1] === 7 && replies[2] === 1 && replies[3] === "OK" && replies[4] === "OK" : countOf(replies[1]) !== null);
+  const replies = repliesFor(written, verifier ? 4 : 1);
+  let kept = replies?.[0] === "OK" && (!verifier || (replies[1] === 7 && replies[2] === 1 && replies[3] === "OK"));
+  if (kept) {
+    // Only the newest code of an address opens (Claude 4 on 652 [WG12]): an older one is refused by this mark, moved
+    // only once this request's own link and code are kept, so a request that fails leaves the code before it working.
+    const moved = repliesFor(await redisPipeline([verifier ? ["SET", newest, record, "EX", LINK_TTL_SECONDS] : ["DEL", newest]]).catch(() => null), 1);
+    kept = verifier ? moved?.[0] === "OK" : countOf(moved?.[0]) !== null;
+  }
   if (!kept) {
     console.error("a login link was not sent: keeping it was not confirmed");
     await redisPipeline([["DEL", link, record, pointer]]).catch(() => console.error("removing a login link that was not confirmed failed"));
@@ -1213,8 +1217,9 @@ export async function noteSignIn(
 /** Carries the browsers an account knows to its new address, when it moves. */
 export async function moveDevices(from: string, to: string): Promise<void> {
   if (!isRedisConfigured()) return;
-  const [members] = await redisPipeline([["SMEMBERS", await devicesKey(from)]]);
-  const list = Array.isArray(members) ? members.filter((m): m is string => typeof m === "string") : [];
+  // Not known which they are: they stay where they are until their days end, never deleted as if there were none.
+  const list = stringList(repliesFor(await redisPipeline([["SMEMBERS", await devicesKey(from)]]), 1)?.[0]);
+  if (!list) return;
   await redisPipeline([
     ...(list.length ? [["SADD", await devicesKey(to), ...list], ["EXPIRE", await devicesKey(to), DEVICE_TTL_SECONDS]] : []),
     ["DEL", await devicesKey(from)],

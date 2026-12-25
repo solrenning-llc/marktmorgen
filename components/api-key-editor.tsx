@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { useStudioHref } from "@/components/studio-store-pin";
 import { toast } from "@/components/toast";
 import { Icon } from "@/components/icons";
 import { MAKER_UNRECORDED, MAX_KEY_NAME, MAX_KEYS, pausedWords, type ShownKey, turnOnNote } from "@/lib/api-key-rules";
@@ -50,6 +51,7 @@ export const KEYS_UNREAD = "We could not read your keys just now, so they are no
  * be read, which is said as such, never as no keys.
  */
 export function ApiKeyEditor({ keys: first }: { keys: ShownKey[] | "unread" }) {
+  const studioHref = useStudioHref();
   const [keys, setKeys] = useState<ShownKey[] | null>(first === "unread" ? null : first);
   const [name, setName] = useState("");
   const [write, setWrite] = useState(false);
@@ -148,7 +150,7 @@ export function ApiKeyEditor({ keys: first }: { keys: ShownKey[] | "unread" }) {
       <p className="mt-2 text-ink-soft">
         An AI assistant that uses a key to prepare changes never changes your store by itself: what it prepares waits for
         you to confirm on{" "}
-        <Link href="/studio/agent" className="font-semibold text-ink underline underline-offset-4">
+        <Link href={studioHref("/studio/agent")} className="font-semibold text-ink underline underline-offset-4">
           What the AI proposes
         </Link>
       </p>

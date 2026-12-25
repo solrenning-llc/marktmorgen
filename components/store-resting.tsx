@@ -68,9 +68,9 @@ export function StoreResting({ store, suspended = false, buyer = false }: { stor
                 </Link>
               </p>
             ) : null}
-            {/* Absolute on Marktmorgen, as the store page's badge is: on a creator's own domain "/" and "/studio" are
-                that creator's pages, so the owner's link and "Made with Marktmorgen" would lead back to the store
-                (Claude 6's LEVE on #5304, #5285 row #3429). */}
+            {/* Absolute on Marktmorgen, as the store page's badge is: on a creator's own domain "/" is that creator's
+                page, so "Made with Marktmorgen" would lead back to the store (Claude 6's LEVE on #5304, #5285 row
+                #3429). The owner's link is written the same way; "/studio" there was already sent on (proxy.ts). */}
             <p className="mb-4">
               <Link href={`${SITE_URL}/studio`} prefetch={false} className="st-footer-link text-sm font-semibold">
                 {w.restingOwner}

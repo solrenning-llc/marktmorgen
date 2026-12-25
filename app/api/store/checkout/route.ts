@@ -239,7 +239,7 @@ export async function POST(request: NextRequest) {
   // (lib/member-price.ts): a claim with a payment plan, a box ticked, a gift,
   // places for others or a pre-order goes back to the page before anything
   // is written down or charged.
-  if (memberAsked && (plan || bumps.length > 0 || giftTo.trim() || people.trim() || wantsPreorder)) return away(`/@${store.handle}/p/${product.id}?member=alone#buy`);
+  if (memberAsked && (plan || bumps.length > 0 || giftTo.trim() || people.trim() || wantsPreorder)) return away(`/@${store.handle}/p/${product.id}?member=alone${linkBack}#buy`);
   // A code only for people who already bought here (554 [DS1], unit 2;
   // lib/returning-code.ts), handled before anything is written down or held.
   // A typed code and email only ask for a link, answered "sent" the same for
@@ -250,8 +250,11 @@ export async function POST(request: NextRequest) {
   // buyer can still buy without it.
   let returning: { code: ReturningCode; email: string } | null = null;
   // The link stays with the buyer while it may still work: another use of it under way, too many tries, an answer that
-  // did not come, or something else on the form to take off. One that is spent, or whose code ended, is not kept.
-  const backToField = (status: string) => away(`/@${store.handle}/p/${product.id}?returning=${status}${["busy", "unknown", "other"].includes(status) ? linkBack : ""}#returning`);
+  // did not come, or something on the form to take off (`onForm`). One that is spent, or whose code ended, is not
+  // kept. Nor is one that loses to a discount the buyer cannot take off (a sale across the store, a fair price): with
+  // it still on the page, every next try would be sent back too, and nothing could be bought.
+  const backToField = (status: string, onForm = false) =>
+    away(`/@${store.handle}/p/${product.id}?returning=${status}${onForm || status === "busy" || status === "unknown" ? linkBack : ""}#returning`);
   if (linkToken || typedCode) {
     // Another discount wins this checkout (a sale across the store, a fair price here, an introductory price or a
     // price the buyer names): the code could never go on, so nothing is read, held or emailed for it.
@@ -260,11 +263,11 @@ export async function POST(request: NextRequest) {
     // opens for the proved address alone, so the pair is refused before the link is read, used or sent (Claude 1
     // cloud, money review on #2999). otherDiscountWins does not count the member price: this check is what keeps
     // the two apart here, and lib/store-checkout.ts refuses a code that did not go on as a second guard.
-    if (memberAsked) return backToField("other");
+    if (memberAsked) return backToField("other", true);
     // Each try may read the creator's Stripe account or use a link: a few per connection.
     if (!(await withinLimit("returning-code", `${clientAddress(request)}|${store.handle}`, RETURNING_TRIES, RETURNING_TRIES_SECONDS))) return backToField("busy");
     // For a purchase of the buyer's own, at the price set: never a gift, a group or a pre-order.
-    if (giftTo.trim() || people.trim() || wantsPreorder) return backToField("other");
+    if (giftTo.trim() || people.trim() || wantsPreorder) return backToField("other", true);
     if (!linkToken) return backToField(await requestReturningLink({ store, productId: product.id, productTitle: product.title, code: typedCode, email: typedEmail, origin: linkOrigin(request, store) }));
   }
 
@@ -295,7 +298,7 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  // Claimed only once nothing is left that sends the buyer back to try again with the same link.
+  // Claimed only once nothing is left on the form that sends the buyer back to change it and try again with the same link.
   if (linkToken) {
     const redeemed = await redeemReturningLink(store, product.id, linkToken);
     if (!redeemed.ok) return backToField(redeemed.reason);
@@ -342,6 +345,8 @@ export async function POST(request: NextRequest) {
     charged = limitedStock(product) !== null && !handedBack;
     if (charged) {
       const admitted = await holdAdmission(store, clientAddress(request));
+      // No checkout opens: the link's claim is let go, so it can be used again.
+      if (returning && (admitted === "unknown" || admitted === "exceeded")) await releaseReturningLink(linkToken);
       if (admitted === "unknown") return away(`/@${store.handle}?status=error`);
       if (admitted === "exceeded") return away(`/@${store.handle}?status=slow`);
     }

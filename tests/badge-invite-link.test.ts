@@ -101,8 +101,8 @@ async function main(): Promise<void> {
   is("and the code is read only when the badge is shown", /const showBadge = store\.look\.badge \|\| !canUse\(store, "branding"\);/.test(page) && /showBadge \? badgeInviteCode\(store\.sid\) : null/.test(page), true);
 
   part("7. A resting or switched-off store's page leaves for Marktmorgen too (Claude 6's LEVE on #5304)");
-  // On a creator's own domain app/[handle]/page.tsx renders StoreResting for a resting or switched-off store: "/" and
-  // "/studio" there are that creator's pages, so both links must be absolute on Marktmorgen.
+  // On a creator's own domain app/[handle]/page.tsx renders StoreResting for a resting or switched-off store: "/" there
+  // is that creator's page, so the badge must be absolute on Marktmorgen, and the owner's link is written the same way.
   await claimHandle("resting-badge@example.com", "resting-badge-shop", "Resting Badge", "");
   const resting = (await storeForEmail("resting-badge@example.com"))!;
   for (const suspended of [false, true]) {

@@ -10,13 +10,14 @@
  */
 import { NextRequest } from "next/server";
 import { afterTasks } from "./next-server-after-world";
-import { addProduct, claimHandle, ensureStatsId, ensureStoreId, setHasDiscounts, setProductBundle, setProductExtras, setProductLink, setProductShipping, setReturningCodes, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
+import { addProduct, claimHandle, ensureStatsId, ensureStoreId, setHasDiscounts, setProductBundle, setProductExtras, setProductLink, setProductShipping, setReturningCodes, setStoreSale, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { readProduct } from "@/lib/catalog";
 import { POST as checkoutRoute } from "@/app/api/store/checkout/route";
 import { type ReturningCode } from "@/lib/returning-code-rules";
 import { sendReturningLink } from "@/lib/returning-code";
 import { createHash } from "node:crypto";
 import { withConsent } from "./digital-consent-fixture";
+import { HOLDS_PER_ADDRESS } from "@/lib/stock";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
@@ -185,7 +186,33 @@ async function main(): Promise<void> {
   const gone = "0".repeat(64);
   is("a link that is not there: told, and not kept", await press(pastProduct, gone, "198.51.100.64"), `${pastProduct}?returning=link#returning`);
   is("none of them opened a checkout", opened.length - before, 0);
+  is("a member price asked with a box ticked: told, with the link kept", await press(shippedId, token, "198.51.100.66", [["member", "10"], ["bump", pastProduct]]), `${shippedId}?member=alone&rtoken=${token}#buy`);
   is("and the link still opens one", await press(pastProduct, alone, "198.51.100.65"), "https://checkout.stripe.com/c/pay/test");
+  opened.pop();
+
+  part("A discount the buyer cannot take off lets the next try buy");
+  const second = await linkFor(PAST, pastProduct);
+  const now = Math.floor(Date.now() / 1000);
+  await setStoreSale(OWNER, { name: "Spring", percent: 10, starts: now - 60, ends: now + 3_600, all: true, products: [], coupon: "cpn_Spring10" });
+  is("a sale across the store: told, and the link is not kept", await press(pastProduct, second, "198.51.100.67"), `${pastProduct}?returning=other#returning`);
+  await setStoreSale(OWNER, { name: "", percent: 0, starts: 0, ends: 0, all: true, products: [], coupon: "" });
+
+  part("No hold for a limited product lets go of the link's claim");
+  const few = await addProduct(OWNER, "Signed copy", "", "12", null);
+  if (!few.ok || !(await setProductExtras(OWNER, few.product.id, { stock: 50 })).ok) throw new Error("could not make the limited fixture");
+  await setProductLink(OWNER, few.product.id, `https://example.com/${few.product.id}`);
+  const third = await linkFor(PAST, few.product.id);
+  const claims = async () => redis.run(["EXISTS", CLAIM(third)]);
+  for (const [what, answer, status] of [["the most holds a connection may start", HOLDS_PER_ADDRESS + 1, "slow"], ["a count that could not be read", null, "error"]] as const) {
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const replies = await line.call(redis, commands);
+      return replies.map((reply, i) => (commands[i][0] === "INCR" && String(commands[i][1]).startsWith("nl:rl:stock-hold:") ? answer : reply));
+    }) as typeof redis.pipeline;
+    const sent = await press(few.product.id, third, "198.51.100.68");
+    redis.pipeline = line;
+    is(`${what}: sent back, and the link can be used again`, [sent, await claims()], [`https://marktmorgen.com/@returnshop?status=${status}`, 0]);
+  }
+  is("the link then opens the checkout", await press(few.product.id, third, "198.51.100.69"), "https://checkout.stripe.com/c/pay/test");
   opened.pop();
 
   const withBox = new FormData();

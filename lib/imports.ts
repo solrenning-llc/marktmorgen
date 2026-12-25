@@ -88,11 +88,11 @@ import { ContactImportUnknownError, type ContactOutcome, type ImportedContact, M
 import { moveStopLink, remindersStoppedAmong } from "@/lib/checkout-recovery";
 import { csvLine, readConsent } from "@/lib/csv";
 import { suppressedAmong, suppressedKey, suppressionPrint } from "@/lib/suppression";
-import { grantUnlessErased, importedFor } from "@/lib/imported-purchases";
+import { grantUnlessErased, importedFor, importedFrom, importedKey } from "@/lib/imported-purchases";
 import { deliverableItems } from "@/lib/bundle-rules";
 import { NIMBUS_FROM, isSenderConfigured, sendBatch } from "@/lib/email";
 import { GIVE_BACK_FLOOR, GIVE_BACK_FLOOR_EXTRA_COMMANDS, giveBackToMonth, mailDay, monthlyAllowance, releaseDay, reserveDay, takeFromMonth, takeFromMonthExact } from "@/lib/mail";
-import { IMPORT_MIN_ROWS_PER_UPLOAD, IMPORT_ROW_BYTES, importAllowanceFor, importRowsFor } from "@/lib/import-limits";
+import { IMPORT_MIN_ROWS_PER_UPLOAD, IMPORT_ROW_BYTES, IMPORT_WORST_BYTES_PER_ROW, importAllowanceFor, importRowsFor } from "@/lib/import-limits";
 import { newCostCode } from "@/lib/plan-standing";
 import { healthTags, moveTags, noteSent, pauseForSending, rampBack, rampRoom, startRamp } from "@/lib/mail-health";
 import { stopTags } from "@/lib/mail-health-rules";
@@ -101,7 +101,7 @@ import { storeBase } from "@/lib/purchase-email";
 import { movedPurchaseWords } from "@/lib/buyer-words/moved-purchases";
 import { LANGUAGES, parseLanguage } from "@/lib/store-language";
 import { canSell, canSellProduct } from "@/lib/store-checkout";
-import { inviteEmail, inviteMembers, keptAlready, moveFoot, movePostal, noteKept, dropReminder, dueReminders, remindLater, reminderEmail, readInvite } from "@/lib/move-members";
+import { INVITE_OWN_READ_COMMANDS, inviteEmail, inviteMembers, keptAlready, moveFoot, movePostal, noteKept, dropReminder, dueReminders, remindLater, reminderEmail, readInvite } from "@/lib/move-members";
 import { type DateOrder, MAX_AHEAD_DAYS, MAX_MOVED_MEMBERS, REMIND_DAYS_BEFORE, readRenewal } from "@/lib/move-rules";
 import { type ContactConsent, consentFrom, readClickFunnelsStatus, readOrderStatus } from "@/lib/clickfunnels-csv";
 import { emailDocument, emailParagraphs } from "@/lib/email-document";
@@ -135,6 +135,17 @@ const CELL_CAPS: Record<ImportKind, number[]> = {
 
 /** Rows applied in one step, by kind: small enough that a step is a few seconds at most. */
 const CHUNK: Record<ImportKind, number> = { contacts: 1_000, products: 50, purchases: 250, members: 250 };
+/** The same figures, for the cost line and the tests that hold a step's reads to them. */
+export const IMPORT_STEP_ROWS: Readonly<Record<ImportKind, number>> = CHUNK;
+/**
+ * What a step done again reads of what it may have written on the try that failed (issue #3957), priced on every
+ * step, since any step can be one: a purchases step one HGET for each row it saw before that answered "already"
+ * (grantedByThisImport, at most a step's rows), a members step one HMGET of the invitations found already written
+ * (lib/move-members.ts ownInvites). Each record read is one this import wrote for one row, at most a row's
+ * IMPORT_WORST_BYTES_PER_ROW (tests/import-mail-retry.test.ts measures both).
+ */
+export const RETRY_OWN_READ_COMMANDS = Math.max(CHUNK.purchases, INVITE_OWN_READ_COMMANDS);
+export const RETRY_OWN_READ_BYTES = Math.max(CHUNK.purchases, CHUNK.members) * IMPORT_WORST_BYTES_PER_ROW;
 /** Buyers emailed in one step. */
 const MAIL_CHUNK = 100;
 /**
@@ -434,6 +445,8 @@ export type ImportJob = {
    * the report can still say it once its rows are deleted at their deadline (reportCsv). Absent before 22/11/2026.
    */
   reason?: string;
+  /** Stopped before its last row (stopShort): it still emails the people it brought in, and then ends as failed. */
+  short?: boolean;
 };
 
 const jobKey = (id: string) => `nl:import:${id}`;
@@ -980,6 +993,25 @@ async function failWith(job: ImportJob, words: string): Promise<void> {
   await note(job, [{ line: 0, column: "", problem: words, value: "" }], "errors");
 }
 
+/**
+ * Stops an import before its last row, saying why. True when people it already brought in still wait for their email:
+ * their access was given and the creator asked for them to be told, so it goes on to its emails and ends as failed
+ * after them; its rows are let go now. False when nobody waits: the caller ends it. The line is counted first, exactly,
+ * so a count that does not read throws with nothing said yet, and the step is tried again.
+ */
+async function stopShort(job: ImportJob, words: string): Promise<boolean> {
+  let waiting: number | null = 0;
+  if (job.options.email && job.kind !== "contacts") waiting = countOf(repliesFor(await redisPipeline([["SCARD", mailKey(job.id)]]), 1)?.[0]);
+  if (waiting === null) throw new UnknownReplyError("the addresses an import is to email");
+  await failWith(job, words);
+  if (waiting === 0) return false;
+  job.state = "mailing";
+  job.short = true;
+  await startRamp(job.sid, waiting);
+  await redisPipeline([saveJob(job), ["DEL", rowsKey(job.id)]]);
+  return true;
+}
+
 async function note(job: ImportJob, problems: Problem[], kind: "errors" | "skipped"): Promise<void> {
   if (!problems.length) return;
   job.counts[kind] += problems.length;
@@ -995,22 +1027,32 @@ async function note(job: ImportJob, problems: Problem[], kind: "errors" | "skipp
 /**
  * Notes each key as seen on its row; answers, for each, the earlier row it
  * was seen on, or null when this is the first. Seeing the same row again
- * (a step repeated after a failure) is not a repeat.
+ * (a step repeated after a failure) is not a repeat: its index is put in
+ * `tried`, when given, for a step that must tell its own earlier writes.
  */
-async function firstSeen(job: ImportJob, keys: { key: string; line: number }[]): Promise<(number | null)[]> {
+async function firstSeen(job: ImportJob, keys: { key: string; line: number }[], tried?: Set<number>): Promise<(number | null)[]> {
   if (!keys.length) return [];
-  const answers = await redisPipeline([
+  const answers = repliesFor(await redisPipeline([
     ...keys.map(({ key, line }) => ["HSETNX", seenKey(job.id), key, String(line)]),
     ["EXPIRE", seenKey(job.id), KEEP_SECONDS],
-  ]);
-  const again = keys.map((_, i) => Number(answers[i]) !== 1);
-  const lines = again.some(Boolean)
-    ? ((await redisPipeline([["HMGET", seenKey(job.id), ...keys.map((k) => k.key)]]))[0] as unknown[])
-    : [];
+  ]), keys.length + 1);
+  const marks = answers?.slice(0, keys.length);
+  if (!marks || answers?.[keys.length] !== 1 || marks.some((mark) => mark !== 0 && mark !== 1)) {
+    throw new UnknownReplyError("which import rows were already seen");
+  }
+  if (!marks.includes(0)) return keys.map(() => null);
+
+  const read = repliesFor(await redisPipeline([["HMGET", seenKey(job.id), ...keys.map(({ key }) => key)]]), 1);
+  const lines = repliesFor(read?.[0], keys.length);
+  if (!lines || !lines.every((row) => typeof row === "string" && /^[1-9]\d*$/.test(row) && Number.isSafeInteger(Number(row)))) {
+    throw new UnknownReplyError("where the import rows were first seen");
+  }
   return keys.map(({ line }, i) => {
-    if (!again[i]) return null;
-    const earlier = Number(Array.isArray(lines) ? lines[i] : NaN);
-    return Number.isFinite(earlier) && earlier !== line ? earlier : null;
+    if (marks[i] === 1) return null;
+    const earlier = Number(lines[i]);
+    if (earlier !== line) return earlier;
+    tried?.add(i);
+    return null;
   });
 }
 
@@ -1375,6 +1417,19 @@ function classifyPurchases(listings: Awaited<ReturnType<typeof readListings>>, r
   return { valid, problems, skipped };
 }
 
+/**
+ * Of these rows, seen by an earlier try of this step, those the store already keeps: "own" when this import itself gave
+ * it, its record naming this import's job (lib/imported-purchases.ts), "other" for any other record. One HGET a row, read exactly (CX-123 rule 24): any reply but text or nothing
+ * throws, the step left as it was, never taken as somebody else's grant. Nothing is read when there are no rows.
+ */
+async function grantedByThisImport<T extends { email: string; productId: string }>(statsId: string, job: ImportJob, rows: T[]): Promise<Map<T, "own" | "other">> {
+  if (!rows.length) return new Map();
+  const replies = repliesFor(await redisPipeline(rows.map((v) => ["HGET", importedKey(statsId, v.email), v.productId])), rows.length);
+  if (!replies || replies.some((raw) => raw !== null && typeof raw !== "string")) throw new UnknownReplyError("the purchases an import gave before");
+  // Nothing there: the earlier try failed before the grant, so the row is asked for like any other.
+  return new Map(rows.flatMap((v, i) => (replies[i] === null ? [] : [[v, importedFrom([v.productId, replies[i]])[0]?.job === job.id ? "own" : "other"] as const])));
+}
+
 async function purchasesStep(job: ImportJob, store: Store, rows: string[][]): Promise<void> {
   const statsId = store.statsId;
   if (!statsId) throw new Error("the store has no statsId");
@@ -1392,7 +1447,9 @@ async function purchasesStep(job: ImportJob, store: Store, rows: string[][]): Pr
     skipped.push({ line: v.line, column: "email", problem: DELETED, value: "" });
     return false;
   });
-  const seen = await firstSeen(job, kept.map((v) => ({ key: `p:${v.email}|${v.productId}`, line: v.line })));
+  const tried = new Set<number>();
+  const seen = await firstSeen(job, kept.map((v) => ({ key: `p:${v.email}|${v.productId}`, line: v.line })), tried);
+  const retried = new Set(kept.filter((_, i) => tried.has(i)));
   const repeats: { v: (typeof kept)[number]; earlier: number }[] = [];
   const fresh = kept.filter((v, i) => {
     if (seen[i] === null) return true;
@@ -1401,7 +1458,16 @@ async function purchasesStep(job: ImportJob, store: Store, rows: string[][]): Pr
   });
   // Checked again where each is written, in the same step (GRANT_UNLESS_ERASED): somebody deleted since is left out
   // the same way, nothing written for them, and let go from the rows the import saw.
-  const given = await grantUnlessErased(statsId, job.id, fresh.map((v) => ({ email: v.email, productId: v.productId, items: v.bundle })), erasedCheck(listId), store).catch(writeUnknown);
+  // A row this step saw before, in an earlier try that failed after the grant (issue #3957): when its grant is this
+  // import's own, it is still added and still emailed, never lost between the grant and the queue. It is told apart
+  // first and not asked for again: asking takes its room in the store a second time before it answers "already", and
+  // a store with no room left for that would end the import with these people never emailed. Nor is one another import
+  // gave: it is "already", for the same reason with nothing asked for it.
+  const before = await grantedByThisImport(statsId, job, fresh.filter((v) => retried.has(v)));
+  const asked = fresh.filter((v) => !before.has(v));
+  const answers = await grantUnlessErased(statsId, job.id, asked.map((v) => ({ email: v.email, productId: v.productId, items: v.bundle })), erasedCheck(listId), store).catch(writeUnknown);
+  const answered = new Map(asked.map((v, i) => [v, answers[i]]));
+  const given = fresh.map((v) => answered.get(v) ?? (before.get(v) === "other" ? "already" : "new"));
   // A repeated row is said once that step has answered: of an address it found deleted, as deleted, by its row only.
   const goneNow = new Set(fresh.filter((_, i) => given[i] === "erased").map((v) => v.email));
   for (const { v, earlier } of repeats) {
@@ -1636,7 +1702,8 @@ async function membersStep(job: ImportJob, store: Store, rows: string[][], now =
     skipped.push({ line: v.line, column: "email", problem: DELETED, value: "" });
     return false;
   });
-  const seen = await firstSeen(job, kept.map((v) => ({ key: `m:${v.email}|${v.productId}`, line: v.line })));
+  const tried = new Set<number>();
+  const seen = await firstSeen(job, kept.map((v) => ({ key: `m:${v.email}|${v.productId}`, line: v.line })), tried);
   const repeats: { v: (typeof kept)[number]; earlier: number }[] = [];
   const fresh = kept.filter((v, i) => {
     if (seen[i] === null) return true;
@@ -1644,7 +1711,7 @@ async function membersStep(job: ImportJob, store: Store, rows: string[][], now =
     return false;
   });
   // Checked again where each is written, in the same step (INVITE_UNLESS_ERASED), as for past buyers.
-  const fields = await inviteMembers(store, job.id, fresh, now, erasedCheck(listId)).catch(writeUnknown);
+  const fields = await inviteMembers(store, job.id, fresh, now, erasedCheck(listId), new Set(kept.filter((_, i) => tried.has(i)))).catch(writeUnknown);
   // A repeated row is said once that step has answered, as for past buyers.
   const goneNow = new Set(fresh.filter((_, i) => fields[i] === false).map((v) => v.email));
   for (const { v, earlier } of repeats) {
@@ -2115,7 +2182,7 @@ export async function runImport(id: string, deadline: number): Promise<ImportJob
         if (job.cursor.batch >= count) {
           // Rows let go before they were brought in (RAW_DAYS): say so, rather than call it done.
           if (job.done < job.total) {
-            await failWith(job, `The rows waited more than ${RAW_DAYS} days to be brought in, so the rest were let go. Start the import again with the rows not brought in yet.`);
+            if (await stopShort(job, `The rows waited more than ${RAW_DAYS} days to be brought in, so the rest were let go. Start the import again with the rows not brought in yet.`)) continue;
             job.state = "failed";
             job.finishedAt = Date.now();
             const back = heldLeft(job);
@@ -2157,7 +2224,7 @@ export async function runImport(id: string, deadline: number): Promise<ImportJob
             // brought in stays, nothing more is, and the import says why
             // rather than trying the same rows again every few minutes.
             if (!(error instanceof DataRoomError)) throw error;
-            await failWith(job, error.message);
+            if (await stopShort(job, error.message)) continue;
             // The contacts already brought in are of unknown age too: their next emails still go out in portions that double.
             if (job.kind === "contacts") await startRamp(job.sid, job.counts.added + (job.counts.maybeAdded ?? 0));
             job.state = "failed";
@@ -2178,12 +2245,12 @@ export async function runImport(id: string, deadline: number): Promise<ImportJob
         const step = await mailStep(job, store);
         await redisPipeline([saveJob(job)]);
         if (step === "retry") break;
-        if (step === "done") job.state = "done";
+        if (step === "done") job.state = job.short ? "failed" : "done";
         continue;
       }
       break;
     }
-    if (job.state === "done") {
+    if (job.state === "done" || job.state === "failed") {
       job.finishedAt = Date.now();
       const back = heldLeft(job);
       await saveThenGiveBack([saveJob(job), ["SREM", ACTIVE_KEY, id], ["DEL", rowsKey(id), mailKey(id)]], job.sid, back, store);

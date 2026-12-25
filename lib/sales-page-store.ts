@@ -36,7 +36,9 @@ import { HDEL_IF_EQUAL, UnknownReplyError, countOf, repliesFor } from "@/lib/red
 import { returnToDoor, takePictureDoor } from "@/lib/picture-door";
 import { EMPTY_PAGE, MAX_STORED_PAGE_BYTES, type SalesPage, parsePage, picturePaths } from "@/lib/sales-page";
 import { sectionsOn } from "@/lib/saved-blocks";
-import { usesCommands } from "@/lib/saved-block-store";
+import { sectionUsesKey, usesCommands } from "@/lib/saved-block-store";
+import { storeLiveFence } from "@/lib/store-live-cache";
+import type { Store } from "@/lib/store";
 import { type DataChange, type DataStore, giveData, needData, noteData } from "@/lib/store-data";
 import { ENTRY_BYTES, dataBytes } from "@/lib/store-data-rules";
 
@@ -280,23 +282,59 @@ export function hasBlocks(page: SalesPage): boolean {
 }
 
 /**
- * Writes a page, or forgets it when it has no blocks and nothing else set.
+ * One page save, whole, only while its store is live (#5255, Codex L-20261120-1749), by the rule of store-cache-live:v3
+ * (lib/live-fence.ts). A save goes on after the store lock's lease when its request was held up, and the store may have
+ * been erased by then: the page, its earlier versions and its section uses would be back with nothing left to delete
+ * them. KEYS: the store's live key, the erasing hash, the page, its versions, then the section uses. ARGV: the store's
+ * erasing field, its statsId ("" for a store with an id), its ref, the page ("" forgets it), the version kept ("" for
+ * none), how many versions, the page's name in the uses, and how many of the uses take it (the rest let it go).
+ * 1 written; 0 gone, erasing or moved, nothing written; -1 an owner's record that does not parse, nothing written.
+ */
+export const WRITE_PAGE_LIVE = `-- marktmorgen:page-write-live:v1
+if redis.call("HGET", KEYS[2], ARGV[1]) then return 0 end
+if ARGV[2] == "" then
+  if redis.call("GET", KEYS[1]) ~= ARGV[3] then return 0 end
+else
+  local raw = redis.call("GET", KEYS[1])
+  if not raw then return 0 end
+  local ok, record = pcall(cjson.decode, raw)
+  if not ok or type(record) ~= "table" then return -1 end
+  if record["statsId"] ~= ARGV[2] then return 0 end
+end
+if ARGV[4] == "" then redis.call("DEL", KEYS[3]) else redis.call("SET", KEYS[3], ARGV[4]) end
+if ARGV[5] ~= "" then
+  redis.call("LPUSH", KEYS[4], ARGV[5])
+  redis.call("LTRIM", KEYS[4], 0, tonumber(ARGV[6]) - 1)
+  redis.call("PERSIST", KEYS[4])
+end
+for i = 5, #KEYS do
+  if i - 4 <= tonumber(ARGV[8]) then redis.call("SADD", KEYS[i], ARGV[7]) else redis.call("SREM", KEYS[i], ARGV[7]) end
+end
+return 1`;
+
+/** Billed for one WRITE_PAGE_LIVE: the EVAL, the fence's two reads, the page, its version's three and one for each section use. */
+export const writePageCommands = (uses: number): number => 7 + uses;
+/** What the fence adds to a page save: its EVAL and its two reads, beside the SET, LPUSH, LTRIM and PERSIST sent before it. */
+export const PAGE_FENCE_EXTRA_COMMANDS = writePageCommands(0) - 4;
+
+/**
+ * Writes a page, or forgets it when it has no blocks and nothing else set, only while `room`'s store is live; throws
+ * when it is gone or the write is not confirmed.
  * Its room is taken first (DataRoomError when it does not fit); `always`
  * counts it whatever it comes to, for what the store already had.
  */
-export async function writePage(statsId: string, productId: string, page: SalesPage, room: DataStore, always = false): Promise<void> {
+export async function writePage(statsId: string, productId: string, page: SalesPage, room: DataStore & Pick<Store, "email" | "sid" | "extra" | "statsId">, always = false): Promise<void> {
   const empty = page.blocks.length === 0 && !page.seoTitle && !page.seoDescription && !page.next;
   const json = JSON.stringify(page);
   const key = versionsKey(statsId, productId);
   const [before, kept, oldest] = await redisPipeline([["GET", pageKey(statsId, productId)], ["LLEN", key], ["LINDEX", key, -1]]);
-  const commands: (string | number)[][] = [empty ? ["DEL", pageKey(statsId, productId)] : ["SET", pageKey(statsId, productId), json]];
   // What the page was, kept so a save can be undone from the studio. The
   // version pushed takes room; the oldest one it pushes out gives its own back.
   let versions = 0;
+  let entry = "";
   if (typeof before === "string" && before && before !== json && before.length <= MAX_STORED_PAGE_BYTES) {
-    const entry = `${Date.now()}\n${before}`;
+    entry = `${Date.now()}\n${before}`;
     versions = dataBytes([entry], 1) - (Number(kept) >= MAX_VERSIONS && typeof oldest === "string" ? dataBytes([oldest], 1) : 0);
-    commands.push(["LPUSH", key, entry], ["LTRIM", key, 0, MAX_VERSIONS - 1], ["PERSIST", key]);
   }
   const ended = testOfRecord(before);
   const changes: DataChange[] = [{ slot: PAGE_SLOT(productId), bytes: empty ? 0 : pageBytes(page, json), set: true }, { slot: VERSIONS_SLOT(productId), bytes: versions }];
@@ -304,8 +342,17 @@ export async function writePage(statsId: string, productId: string, page: SalesP
   if (always) await noteData(room, changes);
   else await needData(room, changes);
   // Which saved sections the page carries, before and after (lib/saved-blocks.ts).
-  commands.push(...usesCommands(statsId, productId, sectionsOfRecord(before), empty ? [] : sectionsOn(page)));
-  await redisPipeline(commands);
+  const now = empty ? [] : sectionsOn(page);
+  const left = sectionsOfRecord(before).filter((id) => !now.includes(id));
+  const fence = await storeLiveFence({ ...room, statsId });
+  if (fence.statsId === null) throw new UnknownReplyError("a page's save");
+  const uses = [...now, ...left].map((id) => sectionUsesKey(statsId, id));
+  const written = repliesFor(await redisPipeline([[
+    "EVAL", WRITE_PAGE_LIVE, 4 + uses.length, fence.live, fence.erasing, pageKey(statsId, productId), key, ...uses,
+    fence.field, fence.statsId, fence.ref, empty ? "" : json, entry, MAX_VERSIONS, productId, now.length,
+  ]]), 1)?.[0];
+  if (written === 0) throw new Error("a page was not saved: its store is gone or being erased");
+  if (written !== 1) throw new UnknownReplyError("a page's save");
 }
 
 /** The saved sections a stored record carries; none when it cannot be read. */

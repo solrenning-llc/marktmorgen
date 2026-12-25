@@ -10,7 +10,7 @@ import { writePage } from "@/lib/sales-page-store";
 import { EMPTY_PAGE, type SalesPage, newBlockId } from "@/lib/sales-page";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
-import { ROOM } from "./data-room";
+import { roomOf } from "./data-room";
 import { done, is, part } from "./check";
 
 const OWNER = "mcp-page-versions@example.com";
@@ -49,8 +49,8 @@ async function main(): Promise<void> {
 
     part("After two saves, the first is an earlier version");
     const quotes: SalesPage["blocks"][number] = { id: newBlockId(), kind: "quotes", heading: "Bakers say", items: [{ text: "My loaf rose!", name: "Ana", url: "https://example.com/ana" }] };
-    await writePage(store.statsId!, made.product.id, { ...EMPTY_PAGE, blocks: [hero("Bake bread"), quotes] }, ROOM, true);
-    await writePage(store.statsId!, made.product.id, { ...EMPTY_PAGE, blocks: [hero("Bake better bread")] }, ROOM, true);
+    await writePage(store.statsId!, made.product.id, { ...EMPTY_PAGE, blocks: [hero("Bake bread"), quotes] }, roomOf(store), true);
+    await writePage(store.statsId!, made.product.id, { ...EMPTY_PAGE, blocks: [hero("Bake better bread")] }, roomOf(store), true);
     const list = await tool({ product: made.product.id });
     const versions = list.value.versions as { version: number; headline: string; blocks: number }[];
     is("the list, newest first, with its headline", [list.isError, versions[0]?.version, versions[0]?.headline, versions[0]?.blocks], [false, 0, "Bake bread", 2]);

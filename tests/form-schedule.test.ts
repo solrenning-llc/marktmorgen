@@ -19,7 +19,7 @@ import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { POST as saveForms } from "@/app/api/store/forms/route";
 import { POST as sendForm } from "@/app/api/store/form/route";
 import { store as redis } from "./redis-stub";
-import { ROOM } from "./data-room";
+import { roomOf } from "./data-room";
 import { done, is, part } from "./check";
 
 const NOW = 1_790_000_000;
@@ -71,7 +71,7 @@ async function main(): Promise<void> {
   is("saved with its opening time", saved.opensAt, later);
   await setSitePages(OWNER, [{ id: "pagepage01", slug: "apply", title: "Apply", nav: false, target: "", from: 0 }]);
   const store = (await storeForEmail(OWNER))!;
-  await writePage(store.statsId!, siteKey("pagepage01"), { ...parsePage({}), blocks: [{ id: "blk001", kind: "form", heading: "", form: saved.id }] } as never, ROOM);
+  await writePage(store.statsId!, siteKey("pagepage01"), { ...parsePage({}), blocks: [{ id: "blk001", kind: "form", heading: "", form: saved.id }] } as never, roomOf(store));
   const post = () => sendForm(new NextRequest("https://marktmorgen.com/api/store/form", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-forwarded-for": "203.0.113.9" }, body: new URLSearchParams([["handle", "scheduleshop"], ["form", saved.id], ["page", "pagepage01"], ["q_aaaaaa", "b@example.com"]]) }));
   const refused = await post();
   is("before it opens: sent back with closed, nothing kept", [refused.headers.get("location")?.includes("status=closed"), (await readResponses(store.statsId, saved.id)).responses.length], [true, 0]);

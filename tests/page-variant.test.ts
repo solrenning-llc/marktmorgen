@@ -13,9 +13,8 @@ import { MAX_PAGE_BYTES, MAX_PAGE_PICTURES, asVersion, oversized, pageProblem, p
 import { readPage, writePage } from "@/lib/sales-page-store";
 import { pageWords } from "@/lib/page-translate";
 import { coachChecks } from "@/lib/page-coach";
-import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
-import { ROOM } from "./data-room";
+import { ROOM, resetLandingRoom } from "./landing-live-room";
 
 const FOLDER = "b".repeat(24);
 const path = (n: number) => `images/${FOLDER}/${String(n).padStart(32, "0")}.webp`;
@@ -29,7 +28,7 @@ const A = [hero("hero0001", "Forty dinners"), text("text0001", "Each one in thir
 const B = [hero("hero0002", "Dinner, sorted"), cta("cta00002"), text("text0002", "Each one in thirty minutes.")];
 
 async function main(): Promise<void> {
-  redis.clear();
+  resetLandingRoom();
 
   part("Kept beside the page");
   const page = parsePage({ blocks: A, variant: { blocks: B } });

@@ -238,3 +238,6 @@ def static_number(source, name):
 
 if __name__ == "__main__":
     main()
+    # Run here because the CI runs this script: a page's save, only while its store is live (lib/sales-page-store.ts).
+    from test_page_write_live_redis import main as page_write_checks
+    page_write_checks()

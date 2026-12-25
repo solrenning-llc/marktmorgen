@@ -29,7 +29,7 @@ import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { POST } from "@/app/api/store/funnel-share/route";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
-import { ROOM } from "./data-room";
+import { roomOf } from "./data-room";
 // Each store's copies are counted in its calendar month, read again at each copy: a run crossing 00:00 UTC on a month's
 // last day inside the loop below started a new month's count, and the copy past the limit went through. Only Date is
 // stopped, for the whole run; timers and performance.now() run as usual.
@@ -79,7 +79,7 @@ async function main(): Promise<void> {
         { id: "qt000001", kind: "quotes", heading: "Said elsewhere", items: [{ text: "Clear and practical.", name: "A reader", url: "https://example.com/post/1" }] },
       ],
     },
-    ROOM,
+    roomOf(first),
   );
   is("the first store has its funnel", [started.ok, Boolean(funnel)], [true, true]);
 

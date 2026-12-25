@@ -27,16 +27,15 @@ import {
   picturePaths,
 } from "@/lib/sales-page";
 import { claimPictures, dropPage, releasePictures, writePage } from "@/lib/sales-page-store";
-import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
-import { ROOM } from "./data-room";
+import { ROOM, resetLandingRoom } from "./landing-live-room";
 
 const FOLDER = "a".repeat(24);
 const path = (n: number) => `images/${FOLDER}/${String(n).padStart(32, "0")}.webp`;
 const picture = (n: number, more: Record<string, unknown> = {}) => ({ path: path(n), width: 1200, height: 800, alt: "A page of the book", caption: "Week one", ...more });
 
 async function main(): Promise<void> {
-  redis.clear();
+  resetLandingRoom();
 
   part("Pictures");
   const sent = {

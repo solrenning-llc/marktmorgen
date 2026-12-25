@@ -13,14 +13,14 @@ import { keepPictures, parsePage } from "@/lib/sales-page";
 import { MAX_VERSIONS, dropPage, readVersions, writePage } from "@/lib/sales-page-store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
-import { ROOM } from "./data-room";
+import { ROOM, resetLandingRoom } from "./landing-live-room";
 
 const STATS = "s".repeat(16);
 const page = (headline: string, more: Record<string, unknown> = {}) =>
   parsePage({ blocks: [{ id: "hero0001", kind: "hero", headline, sub: "", media: "none", video: null }], ...more });
 
 async function main(): Promise<void> {
-  redis.clear();
+  resetLandingRoom();
 
   part("What each save keeps");
   is("a page never saved has none", await readVersions(STATS, "p1"), []);

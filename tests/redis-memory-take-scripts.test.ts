@@ -49,6 +49,18 @@ const CASES: Record<string, Case[]> = {
     { what: "as read, taken off the directory", setup: [["HSET", "k:m", "u1", "old"], ["ZADD", "k:dir", 1, "u1"]], keys: ["k:m", "k:dir"], argv: ["u1", "old", "new", "0", 1700000000] },
     { what: "changed meanwhile", setup: [["HSET", "k:m", "u1", "other"]], keys: ["k:m", "k:dir"], argv: ["u1", "old", "new", "1", 1700000000] },
   ],
+  "page-write-live:v1": [
+    { what: "a live store, a page over another", setup: [["SET", "k:live", "ref1"], ["SET", "k:page", "old"], ["SADD", "k:u2", "p1"]], keys: ["k:live", "k:erasing", "k:page", "k:vers", "k:u1", "k:u2"], argv: ["f1", "", "ref1", "new", "1\nold", 5, "p1", 1] },
+    { what: "the oldest version pushed out", setup: [["SET", "k:live", "ref1"], ["RPUSH", "k:vers", "b", "a"], ["SET", "k:page", "old"], ["SADD", "k:u2", "p1"]], keys: ["k:live", "k:erasing", "k:page", "k:vers", "k:u1", "k:u2"], argv: ["f1", "", "ref1", "new", "c", 2, "p1", 1] },
+    { what: "a page forgotten, no version kept", setup: [["SET", "k:live", "ref1"], ["SET", "k:page", "old"], ["SADD", "k:u2", "p1"]], keys: ["k:live", "k:erasing", "k:page", "k:vers", "k:u1", "k:u2"], argv: ["f1", "", "ref1", "", "", 5, "p1", 0] },
+    { what: "an id key holding another ref", setup: [["SET", "k:live", "ref2"], ["SET", "k:page", "old"], ["SADD", "k:u2", "p1"]], keys: ["k:live", "k:erasing", "k:page", "k:vers", "k:u1", "k:u2"], argv: ["f1", "", "ref1", "new", "c", 5, "p1", 1] },
+    { what: "an erasing store", setup: [["SET", "k:live", "ref1"], ["HSET", "k:erasing", "f1", "1"], ["SET", "k:page", "old"], ["SADD", "k:u2", "p1"]], keys: ["k:live", "k:erasing", "k:page", "k:vers", "k:u1", "k:u2"], argv: ["f1", "", "ref1", "new", "c", 5, "p1", 1] },
+    { what: "no store", setup: [], keys: ["k:live", "k:erasing", "k:page", "k:vers", "k:u1", "k:u2"], argv: ["f1", "", "ref1", "new", "c", 5, "p1", 1] },
+    { what: "a store from before ids, its own record", setup: [["SET", "k:live", record("s1")]], keys: ["k:live", "k:erasing", "k:page", "k:vers", "k:u1", "k:u2"], argv: ["f1", "s1", "ref1", "new", "c", 5, "p1", 1] },
+    { what: "a store from before ids, its owner's next store", setup: [["SET", "k:live", record("s2")]], keys: ["k:live", "k:erasing", "k:page", "k:vers", "k:u1", "k:u2"], argv: ["f1", "s1", "ref1", "new", "c", 5, "p1", 1] },
+    { what: "a store from before ids, no record", setup: [], keys: ["k:live", "k:erasing", "k:page", "k:vers", "k:u1", "k:u2"], argv: ["f1", "s1", "ref1", "new", "c", 5, "p1", 1] },
+    { what: "an owner's record that does not parse", setup: [["SET", "k:live", "{"]], keys: ["k:live", "k:erasing", "k:page", "k:vers", "k:u1", "k:u2"], argv: ["f1", "s1", "ref1", "new", "c", 5, "p1", 1] },
+  ],
   "recent-feed-live:v2": [
     { what: "a live store", setup: [["SET", "k:live", "ref1"]], keys: ["k:live", "k:erasing", "k:feed"], argv: ["f1", "[]", 300, "ref1"] },
     { what: "an id key holding another ref", setup: [["SET", "k:live", "ref2"]], keys: ["k:live", "k:erasing", "k:feed"], argv: ["f1", "[]", 300, "ref1"] },

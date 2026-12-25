@@ -33,7 +33,7 @@ import { siteKey } from "@/lib/site-page-rules";
 import { readCourse, saveCourse } from "@/lib/course";
 import { addComment, readComment, setCommentsOn } from "@/lib/lesson-comments";
 import { store as redis } from "./redis-stub";
-import { ROOM } from "./data-room";
+import { ROOM, roomOf } from "./data-room";
 import { done, is, part } from "./check";
 import { LOCK_UNREAD, LOCK_UNREAD_MESSAGE, lockOrUnread, lockRead } from "@/lib/two-step-unknown";
 import { POST as passkey } from "@/app/api/auth/passkey/route";
@@ -219,13 +219,13 @@ async function main(): Promise<void> {
   is("and the product keeps its picture", (await readListing((await storeForEmail(OWNER))!, xid))?.image?.path, picture("1"));
   await setProductPage(OWNER, xid, true);
   const pictures = { ...parsePage({}), blocks: [{ id: "blk001", kind: "pictures", heading: "", items: [{ path: picture("3"), width: 10, height: 10, alt: "", caption: "" }] }] };
-  await writePage(store.statsId!, xid, pictures as never, ROOM);
+  await writePage(store.statsId!, xid, pictures as never, roomOf(store));
   is("a page saved without a picture it showed (JSON)", await unreadJson(page as Handler, json("/api/store/page", full, { id: xid, page: { blocks: [] } })), JSON_UNREAD);
   is("and the page still shows it", (await readPage(store.statsId!, xid)).blocks.length, 1);
 
   part("The store's pages: a site page, a link and its picture, the store photo");
   await setSitePages(OWNER, [{ id: "pagepage01", slug: "about", title: "About", nav: false, target: "", from: 0 }]);
-  await writePage(store.statsId!, siteKey("pagepage01"), pictures as never, ROOM);
+  await writePage(store.statsId!, siteKey("pagepage01"), pictures as never, roomOf(store));
   is("a site page saved without a picture it showed (JSON)", await unreadJson(sitePage as Handler, json("/api/store/site-page", full, { action: "save", id: "pagepage01", page: { blocks: [] } })), JSON_UNREAD);
   is("and the site page still shows it", (await readPage(store.statsId!, siteKey("pagepage01"))).blocks.length, 1);
   const linked = await addStoreLink(OWNER, "My site", "https://example.com", {});

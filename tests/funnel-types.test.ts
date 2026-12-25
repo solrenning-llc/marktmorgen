@@ -11,6 +11,7 @@
  *   - it is refused without room for its pages, for the wrong product, and
  *     to a role that cannot make the store's pages.
  */
+import { WRITE_PAGE_LIVE } from "@/lib/sales-page-store";
 import { NextRequest } from "next/server";
 import { FUNNEL_TYPES, choicesOf, freeSlug, funnelType, pagesOf, slotProblem } from "@/lib/funnel-types";
 import { readForm } from "@/lib/form-store";
@@ -175,7 +176,7 @@ async function main(): Promise<void> {
   } finally { redis.pipeline = pipeline; }
   try {
     redis.pipeline = async commands => {
-      if (commands.some(c => c[0] === "SET" && String(c[1]).startsWith(`nl:product:page:${recoveryStore.statsId}:`))) throw new Error("Injected page write failure");
+      if (commands.some(c => c[0] === "EVAL" && c[1] === WRITE_PAGE_LIVE)) throw new Error("Injected page write failure");
       return pipeline(commands);
     };
     const partial = await (await recover()).json();

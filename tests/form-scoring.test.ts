@@ -33,7 +33,7 @@ import { POST as saveForms } from "@/app/api/store/forms/route";
 import { POST as sendForm } from "@/app/api/store/form/route";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
-import { ROOM } from "./data-room";
+import { roomOf } from "./data-room";
 import { FUNNEL_STARTERS } from "@/lib/funnel-starters";
 import { readBundle } from "@/lib/funnel-bundle";
 
@@ -176,7 +176,7 @@ async function main(): Promise<void> {
   part("Sent from a store's page");
   await setSitePages(OWNER, [{ id: "pagepage01", slug: "quiz", title: "Quiz", nav: false, target: "", from: 0 }]);
   const store = (await storeForEmail(OWNER))!;
-  await writePage(store.statsId!, siteKey("pagepage01"), { ...parsePage({}), blocks: [{ id: "blk001", kind: "form", heading: "", form: formId }] } as never, ROOM);
+  await writePage(store.statsId!, siteKey("pagepage01"), { ...parsePage({}), blocks: [{ id: "blk001", kind: "form", heading: "", form: formId }] } as never, roomOf(store));
   const post = (fields: [string, string][]) =>
     sendForm(new NextRequest("https://marktmorgen.com/api/store/form", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-forwarded-for": "203.0.113.9" }, body: new URLSearchParams(fields) }));
   const base: [string, string][] = [["handle", "scoreshop"], ["form", formId], ["page", "pagepage01"]];

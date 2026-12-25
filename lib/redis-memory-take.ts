@@ -42,6 +42,32 @@ export const TAKE_SCRIPTS: Readonly<Record<string, TakeScript>> = {
     run(listed === "1" ? ["ZADD", dir, at, member] : ["ZREM", dir, member]);
     return 1;
   },
+  // lib/sales-page-store.ts WRITE_PAGE_LIVE: a page, the version before it and its section uses, only while its store is live.
+  "page-write-live:v1": (run, [live, erasing, page, versions, ...uses], [field, statsId, ref, json, entry, most, member, taking]) => {
+    if (run(["HGET", erasing, field]) !== null) return 0;
+    if (statsId === "") {
+      if (run(["GET", live]) !== ref) return 0;
+    } else {
+      const raw = run(["GET", live]);
+      if (raw === null) return 0;
+      let record: unknown;
+      try {
+        record = JSON.parse(String(raw));
+      } catch {
+        return -1;
+      }
+      if (!record || typeof record !== "object") return -1;
+      if ((record as { statsId?: unknown }).statsId !== statsId) return 0;
+    }
+    run(json === "" ? ["DEL", page] : ["SET", page, json]);
+    if (entry !== "") {
+      run(["LPUSH", versions, entry]);
+      run(["LTRIM", versions, "0", String(Number(most) - 1)]);
+      run(["PERSIST", versions]);
+    }
+    uses.forEach((use, i) => run([i < Number(taking) ? "SADD" : "SREM", use, member]));
+    return 1;
+  },
   "recent-feed-live:v2": (run, [live, erasing, feed], [field, json, seconds, ref]) => {
     if (run(["GET", live]) !== ref || Number(run(["HEXISTS", erasing, field])) === 1) return "gone";
     run(["SET", feed, json, "EX", seconds]);

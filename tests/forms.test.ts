@@ -27,7 +27,7 @@ import { store as redis } from "./redis-stub";
 import { personKey } from "@/lib/person-key";
 import { redisPipeline } from "@/lib/redis";
 import { done, is, part } from "./check";
-import { ROOM } from "./data-room";
+import { ROOM, roomOf } from "./data-room";
 
 const quiz = {
   id: "quizquiz01",
@@ -90,7 +90,7 @@ async function main(): Promise<void> {
   const formId = saved.form.id as string;
   await setSitePages(OWNER, [{ id: "pagepage01", slug: "quiz", title: "Quiz", nav: false, target: "", from: 0 }]);
   const store = (await storeForEmail(OWNER))!;
-  await writePage(store.statsId!, siteKey("pagepage01"), { ...parsePage({}), blocks: [{ id: "blk001", kind: "form", heading: "", form: formId }] } as never, ROOM);
+  await writePage(store.statsId!, siteKey("pagepage01"), { ...parsePage({}), blocks: [{ id: "blk001", kind: "form", heading: "", form: formId }] } as never, roomOf(store));
 
   const post = (fields: [string, string][]) => {
     const body = new URLSearchParams(fields);
@@ -119,7 +119,7 @@ async function main(): Promise<void> {
   const plain = await (
     await saveForms(new NextRequest("https://marktmorgen.com/api/store/forms", { method: "POST", headers: { "content-type": "application/json", cookie: `${SESSION_COOKIE}=${session}` }, body: JSON.stringify({ form: { name: "Survey", fields: [{ id: "gggggg", type: "short", label: "Your name", required: true }] } }) }))
   ).json();
-  await writePage(store.statsId!, siteKey("pagepage01"), { ...parsePage({}), blocks: [{ id: "blk001", kind: "form", heading: "", form: plain.form.id }] } as never, ROOM);
+  await writePage(store.statsId!, siteKey("pagepage01"), { ...parsePage({}), blocks: [{ id: "blk001", kind: "form", heading: "", form: plain.form.id }] } as never, roomOf(store));
   const onward = await post([["handle", "formshop"], ["form", plain.form.id], ["page", "pagepage01"], ["f", "funnel0001"], ["q_gggggg", "Dana"]]);
   is("a form with no result leads straight on to the next step", onward.headers.get("location"), `https://marktmorgen.com/@formshop/p/course-${course.product.id}?f=funnel0001`);
 

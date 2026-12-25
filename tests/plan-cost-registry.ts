@@ -101,6 +101,7 @@ import { MAX_POLL_OPTION, MAX_POLL_OPTIONS, MAX_POLL_QUESTION, POLL_VOTE_COMMAND
 import { MAX_TRIMMED_PAGE_CHARS } from "@/lib/clickfunnels-page";
 import { IMPORTS_PER_SHARE_MONTH, MAX_APPLY_PAGES, PREVIEWS_PER_SHARE_MONTH, SHARE_LIMITS } from "@/lib/funnel-share-rules";
 import { SHARE_FENCE_EXTRA_BYTES, SHARE_FENCE_EXTRA_COMMANDS } from "@/lib/funnel-share-store";
+import { PAGE_FENCE_EXTRA_COMMANDS } from "@/lib/sales-page-store";
 import { MAX_SECTION_BYTES } from "@/lib/saved-blocks";
 import { MAX_PAGE_BYTES, MAX_PAGE_PICTURES } from "@/lib/sales-page";
 import { PICTURE_DOOR_MAX } from "@/lib/picture-door";
@@ -1394,6 +1395,9 @@ export function teamLogFenceUsd(tier: Tier): number {
  * so saves are bounded only by the studio figure: priced on every studio request of the month (coordinator 00:53 on
  * #5164). A store in its trial can save notes too (the route is open to it): nonPayingWorst prices its saves with the
  * same helper at the trial's own studio figure (Claude 4 3Kc on #5164 @587c97e836).
+ * A page's save is fenced by its store too (lib/sales-page-store.ts WRITE_PAGE_LIVE, #5255), for the same three commands
+ * more (PAGE_FENCE_EXTRA_COMMANDS), and one studio request saves a note or a page, never both: the page's three are these.
+ * Requests that write many pages at once are priced on their own figures (lines funnel-share and import).
  */
 export function thanksNoteFenceCost(allowances: Record<AllowanceKind, number>): number {
   return allowances.studio * (STORE_KEEP_LIVE_COMMANDS - 1) * COMMAND;
@@ -2761,7 +2765,7 @@ export const COST_LINES: CostLine[] = [
         + a.buyerChecks * request("heavy", 506 + 6, BATCH_BYTES)
         + a.pageReads * request("heavy", 4, 2 * MAX_TRIMMED_PAGE_CHARS)
         + a.funnelChecks * request("heavy", 29, 10 * MAX_PAGE_BYTES)
-        + a.funnelSaves * request("write", 200, 30 * MAX_PAGE_BYTES);
+        + a.funnelSaves * request("write", 200 + 30 * PAGE_FENCE_EXTRA_COMMANDS, 30 * MAX_PAGE_BYTES);
     },
     sources: [
       { file: "lib/import-limits.ts", names: ["IMPORT_ALLOWANCES"] },
@@ -2779,9 +2783,9 @@ export const COST_LINES: CostLine[] = [
       const kept = (l.shares * 2 * l.bundleBytes + l.savedBlocks * MAX_SECTION_BYTES) * DB_BYTE_MONTH;
       // A link's reads by other stores are counted by the calendar month: a billing month touches two.
       const linkReads = 2 * l.shares * (IMPORTS_PER_SHARE_MONTH * request("light", 6, l.bundleBytes) + PREVIEWS_PER_SHARE_MONTH * request("light", 4, 20_000));
-      const own = l.importsPerMonth * request("write", 300, l.bundleBytes + 30 * MAX_PAGE_BYTES)
+      const own = l.importsPerMonth * request("write", 300 + 30 * PAGE_FENCE_EXTRA_COMMANDS, l.bundleBytes + 30 * MAX_PAGE_BYTES)
         + l.previewsPerMonth * request("light", 30, 50_000)
-        + l.appliesPerMonth * request("write", MAX_APPLY_PAGES * 10, MAX_APPLY_PAGES * 4 * MAX_PAGE_BYTES)
+        + l.appliesPerMonth * request("write", MAX_APPLY_PAGES * (10 + PAGE_FENCE_EXTRA_COMMANDS), MAX_APPLY_PAGES * 4 * MAX_PAGE_BYTES)
         // Each link's creation fenced by the store's erasure (CREATE_STORE_SHARE: its HGET and GET more, Codex L-20261120-1836, and the admitted owner ref it carries, SHARE_FENCE_EXTRA_BYTES, L-20261121-0043).
         + l.sharesPerMonth * request("write", 60 + SHARE_FENCE_EXTRA_COMMANDS, 10 * MAX_PAGE_BYTES + 3 * l.bundleBytes + SHARE_FENCE_EXTRA_BYTES)
         + l.exportsPerMonth * request("write", 40, 10 * MAX_PAGE_BYTES + l.bundleBytes);
@@ -2790,6 +2794,7 @@ export const COST_LINES: CostLine[] = [
     sources: [
       { file: "lib/funnel-share-rules.ts", names: ["SHARE_LIMITS", "IMPORTS_PER_SHARE_MONTH", "PREVIEWS_PER_SHARE_MONTH", "PREVIEWS_PER_STORE_HOUR", "MAX_APPLY_PAGES"] },
       { file: "lib/funnel-share-store.ts", names: ["storeMonthKey", "shareMonthKey", "SHARE_FENCE_EXTRA_COMMANDS", "SHARE_FENCE_EXTRA_BYTES", "CREATE_STORE_SHARE"] },
+      { file: "lib/sales-page-store.ts", names: ["PAGE_FENCE_EXTRA_COMMANDS", "WRITE_PAGE_LIVE"] },
       { file: "lib/saved-blocks.ts", names: ["MAX_SECTION_BYTES"] },
     ],
     basis: "Links and sections kept, every link read by others at its monthly figure in both calendar months a billing month touches, and every import, preview, update from a section, link made and file exported of the store's window, each page read and written with its earlier version.",

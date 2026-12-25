@@ -42,7 +42,7 @@
  */
 import { folderOwnerKey, storeKeysOf } from "@/lib/delivery";
 import { WINDOW_ID, allowanceWindow, calendarWindow } from "@/lib/allowance-window";
-import { ERASING_KEY, erasingField, storeFolder, storeRef } from "@/lib/store";
+import { ERASING_KEY, storeFolder, storeRef } from "@/lib/store";
 import { storeForRefExactly } from "@/lib/store-exact";
 import { storeLiveFence } from "@/lib/store-live-cache";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
@@ -56,16 +56,21 @@ const secondsKey = (folder: string, month: string) => `nl:watch:sec:${folder}:${
 const foldersKey = (month: string) => `nl:watch:folders:${month}`;
 const openedKey = (folder: string) => `nl:watch:opened:${folder}`;
 const DUE = "nl:watch:due";
+/**
+ * The stores whose data the walk is deleting, by their owner key: BATCH_KEY of lib/closed-store-data.ts, which reaches
+ * this file through the courses. A store is in it before its record goes and until its last key is gone.
+ */
+const DELETING = "nl:closed:batch";
 
 /**
  * Applies one measurement only while the store identity resolved before the
  * video-service request is still live, by the rule of lib/live-fence.ts: its id key still names this store or, for a
  * store kept from before ids (sid "", ARGV[1] empty; Claude 6's MEDIUM on #4888), its owner record is still there and
  * is this store's by its statsId (ARGV[3], empty when it has none: then the record being there is all that can be
- * asked). Store erasure removes both first and keeps the erasing field for the walk, so neither a stale service answer
- * nor a stale due snapshot can recreate usage after deletion. For a folder whose store is under another address by now
- * (scopeOfFolder), KEYS[1] is the folder's own note of whose it was, which an erasure deletes too. KEYS[2] the
- * erasing index, KEYS[3..] the keys written. ARGV[2] the erasing field, then each write as its command, its key's place
+ * asked), and KEYS[2] is the erasing index with its field in ARGV[2]. A deletion removes the record and the id key first,
+ * so neither a stale service answer nor a stale due snapshot can recreate usage after it. For a folder with no store
+ * under the address it is noted with (scopeOfFolder), KEYS[1] is that note, which a deletion takes too, and KEYS[2] the
+ * stores being deleted (DELETING), where such a store stays until all its keys are gone. KEYS[3..] the keys written; then each write as its command, its key's place
  * in KEYS, how many words follow, and the words, as they were given: no number changes its form. 1 written, 0 not live,
  * -1 a record that does not read.
  */
@@ -90,14 +95,15 @@ const WATCH_FORGET_AT_ONCE = 1_000;
 /** WATCH_WRITE_IF_LIVE for these writes, every key it writes declared. */
 function watchWriteCommand(live: WatchLive, writes: (string | number)[][]): (string | number)[] {
   const keys = [...new Set(writes.map((write) => String(write[1])))];
-  return ["EVAL", WATCH_WRITE_IF_LIVE, 2 + keys.length, live.key, ERASING_KEY, ...keys, live.match, live.erasing, live.statsId,
+  return ["EVAL", WATCH_WRITE_IF_LIVE, 2 + keys.length, live.key, live.index, ...keys, live.match, live.field, live.statsId,
     ...writes.flatMap(([op, key, ...words]) => [op, 3 + keys.indexOf(String(key)), words.length, ...words])];
 }
 /**
- * The EVAL itself and its two guard reads, and one more look at the address of a folder with no store under it
- * (storeForRefExactly); the remaining calls replace the old write commands.
+ * What a reading sends more than it did with plain writes, at its most: whose the folder is and that store, asked on
+ * every reading and not only when something was watched, one more look when there is none under that address, and the
+ * EVAL with its two guard reads (tests/watch-legacy-store-fence.test.ts measures each kind of reading).
  */
-export const WATCH_WRITE_FENCE_EXTRA_COMMANDS = 4;
+export const WATCH_WRITE_FENCE_EXTRA_COMMANDS = 6;
 /** A billing window can touch parts of 32 UTC days, with at most one scheduled read an hour. */
 export const WATCH_MEASURE_RUNS_PER_WINDOW = 32 * 24;
 
@@ -185,7 +191,7 @@ export async function watchedFolders(month = calendarWindow().id): Promise<strin
  * rule 24): the calendar month then would put the seconds where the store's
  * own window, which the video admission reads, never sees them.
  */
-type WatchLive = { key: string; match: string; erasing: string; statsId: string };
+type WatchLive = { key: string; match: string; index: string; field: string; statsId: string };
 type WatchScope = { window: string; live?: WatchLive };
 
 async function scopeOfFolder(folder: string, now: number): Promise<WatchScope | null> {
@@ -202,12 +208,17 @@ async function scopeOfFolder(folder: string, now: number): Promise<WatchScope | 
       const fence = await storeLiveFence(store);
       // A store kept from before ids has no id key: an empty match tells the script to read its record (statsId "" is a
       // store with an id, null one from before ids with none).
-      return { window, live: { key: fence.live, match: fence.statsId === "" ? ref : "", erasing: fence.field, statsId: fence.statsId ?? "" } };
+      return { window, live: { key: fence.live, match: fence.statsId === "" ? ref : "", index: ERASING_KEY, field: fence.field, statsId: fence.statsId ?? "" } };
     }
     // Read exactly as no store under the address the folder is noted with: its owner moved to another sign-in address
-    // and the videos stayed in this folder, or the store was erased. The first goes on being counted, by the calendar
-    // month as before. An erasure takes the note with it and marks the address first, so the second writes nothing.
-    if (key) return { window: calendarWindow(now).id, live: { key: folderOwnerKey(folder), match: key, erasing: await erasingField(key), statsId: "" } };
+    // and the videos stayed in this folder, or the store was deleted. The first goes on being counted, by the calendar
+    // month as before. The second is among the stores being deleted (DELETING) until the note is gone with the rest,
+    // so it writes nothing.
+    if (key) return { window: calendarWindow(now).id, live: { key: folderOwnerKey(folder), match: key, index: DELETING, field: key, statsId: "" } };
+    // No note: one that was never made, or one that a deletion still under way has taken already. Then the folder is
+    // among that store's ids, and it is read again once the deletion is over, which takes it off the line.
+    const deleting = stringList(repliesFor(await redisPipeline([["HGETALL", DELETING]]), 1)?.[0]);
+    if (!deleting || deleting.some((entry) => entry.includes(folder))) return null;
   } catch (error) {
     console.error("could not read whose video was watched; measured again soon", error);
     return null;
@@ -289,7 +300,12 @@ async function measureOne(folder: string, now: number): Promise<MeasureResult | 
     else {
       const read = repliesFor(await redisPipeline([watchWriteCommand(scope.live, writes)]), 1);
       const kept = read ? countOf(read[0]) : null;
-      if (kept === 0) return { added: 0, live: false };
+      if (kept === 0) {
+        // Gone, unless whose it is changed while the service answered (its owner moved to another address): then what
+        // was watched is still to be counted, so it is read again soon.
+        const live = (await scopeOfFolder(folder, now))?.live;
+        return live && live.key === scope.live.key && live.match === scope.live.match ? { added: 0, live: false } : null;
+      }
       if (kept !== 1) return null;
     }
   }

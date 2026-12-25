@@ -7,9 +7,10 @@
  */
 import { folderOwnerKey, rememberFolderOwner } from "@/lib/delivery";
 import { allowanceWindow, calendarWindow } from "@/lib/allowance-window";
-import { ERASING_KEY, claimHandle, ensureStoreId, erasingField, moveAccount, ownerKey, setSubscription, storeFolder, storeForEmail, storeIdCommand, storeRef } from "@/lib/store";
+import { BATCH_KEY, queueDeleted } from "@/lib/closed-store-data";
+import { ERASING_KEY, claimHandle, createStore, deleteStore, ensureStoreId, erasingField, moveAccount, ownerKey, setSubscription, storeFolder, storeForEmail, storeForId, storeIdCommand, storeRef } from "@/lib/store";
 import { STREAM_API_ORIGIN } from "@/lib/stream-rules";
-import { measure } from "@/lib/watch";
+import { WATCH_WRITE_FENCE_EXTRA_COMMANDS, measure } from "@/lib/watch";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -88,14 +89,14 @@ async function main(): Promise<void> {
 
   part("Its record is another store's by the time the service answers: nothing is written for it");
   /** What happens while the video service answers. */
-  const answering = async (change: () => void) => {
+  const answering = async (change: () => void | Promise<void>, of = folder) => {
     const service = globalThis.fetch;
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const response = await service(input, init);
-      change();
+      await change();
       return response;
     }) as typeof fetch;
-    const result = await measure(folder, now);
+    const result = await measure(of, now);
     globalThis.fetch = service;
     return result;
   };
@@ -127,20 +128,56 @@ async function main(): Promise<void> {
   is("counted, by the calendar month", [await measure(left, now), redis.run(["GET", calendar])], [600, "600"]);
   is("and once", [await measure(left, now), redis.run(["GET", calendar])], [0, "600"]);
 
-  part("That address's store was erased instead: nothing is written again");
-  redis.run(["DEL", calendar, `nl:watch:last:${left}`]);
-  const mark = await erasingField(before);
-  redis.run(["HSET", ERASING_KEY, mark, String(now)]);
-  is("while its data is being deleted", [await measure(left, now), redis.run(["EXISTS", calendar])], [0, 0]);
-  redis.run(["HDEL", ERASING_KEY, mark]);
-  const service = globalThis.fetch;
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const response = await service(input, init);
-    redis.run(["DEL", folderOwnerKey(left)]);
-    return response;
-  }) as typeof fetch;
-  is("once the folder's note has gone, while the service was answering", [await measure(left, now), redis.run(["EXISTS", calendar])], [0, 0]);
-  globalThis.fetch = service;
+  part("It moves while the video service is answering: read again soon, and then counted");
+  const third = "watch-moved-again@example.com";
+  const here = await storeFolder(after);
+  await rememberFolderOwner(here, after);
+  await redis.pipeline([["SET", `nl:stream:col:${here}`, COLLECTION], ["ZADD", "nl:watch:due", now, here]]);
+  const hereSecs = `nl:watch:sec:${here}:${calendarWindow(now).id}`;
+  is("nothing written, and it is not taken for a deleted store's", [await answering(async () => void (await moveAccount(after, third)), here), redis.run(["EXISTS", hereSecs])], [null, 0]);
+  is("(control) the store moved", (await storeForEmail(third))?.handle, "watch-moved");
+  is("the next reading counts it", [await measure(here, now), redis.run(["GET", hereSecs])], [600, "600"]);
+
+  part("Another store of the account is deleted: nothing is written until all its data is gone");
+  const made = await createStore(third, "watch-spare", "Watch spare", "");
+  if (!made.ok) throw new Error("synthetic second store was not made");
+  const spare = storeRef(made.store);
+  const kept = await storeFolder(spare);
+  await rememberFolderOwner(kept, spare);
+  await redis.pipeline([["SET", `nl:stream:col:${kept}`, COLLECTION]]);
+  const written = () => redis.run(["EXISTS", `nl:watch:sec:${kept}:${calendarWindow(now).id}`]);
+  is("deleted while the service was answering: nothing", [await answering(async () => void (await deleteStore(spare, queueDeleted)), kept), written()], [null, 0]);
+  is("the store is gone, its walk is waiting, and its folder still says whose it was", [await storeForId(made.store.sid), redis.run(["HEXISTS", BATCH_KEY, spare]), redis.run(["GET", folderOwnerKey(kept)])], [null, 1, spare]);
+  is("a later reading writes nothing either, and answers that the store is gone", [await measure(kept, now), written()], [0, 0]);
+  is("nor when the walk takes the folder's note while the service answers", [await answering(() => void redis.run(["DEL", folderOwnerKey(kept)]), kept), written()], [null, 0]);
+  is("nor once the note has gone, while the walk is not over", [await measure(kept, now), written()], [null, 0]);
+  const queue = redis.pipeline.bind(redis);
+  redis.pipeline = async (list: (string | number)[][]) => (list[0]?.[0] === "HGETALL" && list[0][1] === BATCH_KEY ? ["?"] : queue(list));
+  is("nor when the stores being deleted do not read", [await measure(kept, now), written()], [null, 0]);
+  redis.pipeline = queue;
+  redis.run(["DEL", BATCH_KEY]);
+  is("(control) a folder nobody was ever noted for is counted, as on main", [await measure(kept, now), written()], [600, 1]);
+
+  part("What a reading sends more than with plain writes, for a folder whose owner moved (the dearest)");
+  /** Commands as billed: a script is itself and each call it makes. */
+  const billed = async (last: string[]) => {
+    redis.run(["DEL", `nl:watch:last:${left}`]);
+    if (last.length) redis.run(["HSET", `nl:watch:last:${left}`, ...last]);
+    let sent = 0;
+    const plain = redis.pipeline.bind(redis);
+    redis.pipeline = async (list: (string | number)[][]) => {
+      const inside = redis.scriptCalls;
+      const reply = await plain(list);
+      sent += list.length + redis.scriptCalls - inside;
+      return reply;
+    };
+    await measure(left, now);
+    redis.pipeline = plain;
+    return sent;
+  };
+  // Main's own: it asked whose the folder was only when something was watched. 9, 2 and 3 commands.
+  const extra = [(await billed([VIDEO, "0"])) - 9, (await billed([VIDEO, "600"])) - 2, (await billed([VIDEO, "600", "gone", "5"])) - 3];
+  is("something watched, nothing new, and only a video gone", extra, [4, 3, WATCH_WRITE_FENCE_EXTRA_COMMANDS]);
   done();
 }
 

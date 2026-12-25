@@ -426,7 +426,7 @@ export async function POST(request: NextRequest) {
     if (action === "like") {
       if (!owner && !(await within(id, key, "like"))) return back(fromPage, "slow", `post-${post.id}`);
       // The like and the author's point under one lock per member and post (lib/community.ts pressLike).
-      await pressLike(id, post.id, null, key, post.a, store, store);
+      if ((await pressLike(id, post.id, null, key, post.a, store, store, Boolean(viewer.member))) === null) return back(fromPage, "gone");
       return back(fromPage, "liked", `post-${post.id}`);
     }
 
@@ -434,7 +434,7 @@ export async function POST(request: NextRequest) {
       const comment = await readComment(id, post.id, field("comment", 12));
       if (!comment || (comment.hid && !owner)) return back(postPage, "gone");
       if (!owner && !(await within(id, key, "like"))) return back(postPage, "slow", `comment-${comment.id}`);
-      await pressLike(id, post.id, comment.id, key, comment.a, store, store);
+      if ((await pressLike(id, post.id, comment.id, key, comment.a, store, store, Boolean(viewer.member))) === null) return back(postPage, "gone");
       return back(postPage, "liked", `comment-${comment.id}`);
     }
 

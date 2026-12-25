@@ -21,7 +21,7 @@ import { advance, store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
 type Command = (string | number)[];
-type Press = (id: string, post: string, comment: string | null, who: string, author: string, room: typeof ROOM, owner: typeof ROOM) => Promise<boolean | null>;
+type Press = (id: string, post: string, comment: string | null, who: string, author: string, room: typeof ROOM, owner: typeof ROOM, recorded: boolean) => Promise<boolean | null>;
 const pressLike = (community as Record<string, unknown>).pressLike as Press;
 
 const ID = "c".repeat(32);
@@ -96,11 +96,11 @@ async function main(): Promise<void> {
     redis.clear();
     await seedAuthor();
     const paused = holdAt(pointStep);
-    const first = settle(pressLike(ID, POST, null, WHO, AUTHOR, ROOM, ROOM));
+    const first = settle(pressLike(ID, POST, null, WHO, AUTHOR, ROOM, ROOM, false));
     await paused.reached;
     advance(21_000);
     // The second press takes the lock the first one lost, and changes the like back.
-    await settle(pressLike(ID, POST, null, WHO, AUTHOR, ROOM, ROOM));
+    await settle(pressLike(ID, POST, null, WHO, AUTHOR, ROOM, ROOM, false));
     paused.release();
     await first;
     is("the like and the author's point agree", await agree(), true);
@@ -110,14 +110,14 @@ async function main(): Promise<void> {
   for (const start of [false, true]) {
     redis.clear();
     await seedAuthor();
-    if (start) await pressLike(ID, POST, null, WHO, AUTHOR, ROOM, ROOM);
+    if (start) await pressLike(ID, POST, null, WHO, AUTHOR, ROOM, ROOM, false);
     fail = pointStep;
-    const outcome = await settle(pressLike(ID, POST, null, WHO, AUTHOR, ROOM, ROOM));
+    const outcome = await settle(pressLike(ID, POST, null, WHO, AUTHOR, ROOM, ROOM, false));
     fail = null;
     is(`${start ? "taking a like back" : "a new like"}: the press is refused`, outcome, "refused");
     is(`${start ? "taking a like back" : "a new like"}: the like and the author's point agree`, await agree(), true);
     // Pressed again: one point for one like at the most, never two.
-    await pressLike(ID, POST, null, WHO, AUTHOR, ROOM, ROOM);
+    await pressLike(ID, POST, null, WHO, AUTHOR, ROOM, ROOM, false);
     is(`${start ? "taking a like back" : "a new like"}, pressed again: they still agree`, await agree(), true);
   }
 
@@ -125,12 +125,12 @@ async function main(): Promise<void> {
   {
     redis.clear();
     await seedAuthor();
-    await pressLike(ID, POST, null, WHO, AUTHOR, ROOM, ROOM);
+    await pressLike(ID, POST, null, WHO, AUTHOR, ROOM, ROOM, false);
     const paused = holdAt(likeStep);
-    const first = settle(pressLike(ID, POST, null, WHO, AUTHOR, ROOM, ROOM));
+    const first = settle(pressLike(ID, POST, null, WHO, AUTHOR, ROOM, ROOM, false));
     await paused.reached;
     advance(21_000);
-    await settle(pressLike(ID, POST, null, WHO, AUTHOR, ROOM, ROOM));
+    await settle(pressLike(ID, POST, null, WHO, AUTHOR, ROOM, ROOM, false));
     paused.release();
     await first;
     // What the room holds for this post's likes and the member's trace: the like's entry and its trace entry while

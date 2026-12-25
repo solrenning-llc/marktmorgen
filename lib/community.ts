@@ -1374,7 +1374,8 @@ async function toggleIn(id: string, key: string, ref: string, post: string, who:
  *   {1, 0, t, 0}      taken back (t: 1 the trace entry went, 0 it was not there); the point taken back as
  *                     lib/community-points.ts REMOVE_POINT takes it (never below zero, a negative score repaired).
  */
-export const LIKE_PRESS = `-- marktmorgen:community-like-press:v1
+export const LIKE_PRESS = `-- marktmorgen:community-like-press:v2
+local recorded = table.remove(ARGV) == '1'
 local point = table.remove(ARGV) == '1'
 local expect = tonumber(table.remove(ARGV))
 local ref = table.remove(ARGV)
@@ -1389,6 +1390,7 @@ local function write()
 ${ORDER_WRITE.slice(ORDER_WRITE.indexOf("\n") + 1)}
 end
 if held == 0 then
+  if recorded and redis.call('HEXISTS', members, who) == 0 then return {3} end
   local charged = 0
   if point then
     local raw = redis.call('HGET', members, author)
@@ -1436,6 +1438,11 @@ const LIKE_PRESS_TRIES = 3;
  * when the like was not there, and given back when the step did not add it; a removal gives its entries' room back
  * once the step confirms it. A reply of any other shape keeps the room taken and throws UnknownReplyError (rule 24).
  * The author is given or loses a point only when this press changed the like, never for their own like.
+ *
+ * `recorded` is whether the presser had a member record when the press was let in (the creator has none, nor has a buyer
+ * let in while the community is full): then a like is added only while that record is there, in the same step, so none
+ * is kept for a person deleted meanwhile (#6056). Such a press answers null, with nothing written and the room given
+ * back.
  */
 export async function pressLike(
   id: string,
@@ -1445,6 +1452,7 @@ export async function pressLike(
   author: string,
   room: DataStore,
   owner: DataOwner,
+  recorded: boolean,
 ): Promise<boolean | null> {
   const key = comment ? commentLikesKey(id, post, comment) : likesKey(id, post);
   const ref = comment ? `lc:${post}:${comment}` : `l:${post}`;
@@ -1469,6 +1477,7 @@ export async function pressLike(
         ref,
         held,
         earns ? 1 : 0,
+        recorded ? 1 : 0,
       ]);
       const reply = repliesFor(await redisPipeline([step]), 1)?.[0];
       const answer = Array.isArray(reply) ? reply : null;
@@ -1479,6 +1488,10 @@ export async function pressLike(
       if (answer && answer.length === 1 && answer[0] === 2) {
         await giveBack();
         continue;
+      }
+      if (answer && answer.length === 1 && answer[0] === 3 && recorded && held === 0) {
+        await giveBack();
+        return null;
       }
       if (answer && answer.length === 1 && answer[0] === -1) {
         await giveBack();

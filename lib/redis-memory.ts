@@ -1565,11 +1565,11 @@ export class MemoryRedis {
         }
         // lib/community.ts LIKE_PRESS: the like, its trace entry and the author's point in one step, only while the
         // like's lock is the press's and the like is as it was read.
-        if (key.startsWith("-- marktmorgen:community-like-press:v1\n") && Number(args[0]) >= 7 && args.length >= 1 + Number(args[0]) + 6) {
+        if (key.startsWith("-- marktmorgen:community-like-press:v2\n") && Number(args[0]) >= 7 && args.length >= 1 + Number(args[0]) + 7) {
           const count = Number(args[0]);
           const keys = args.slice(1, 1 + count);
           const argv = args.slice(1 + count);
-          const [author, token, who, ref, expect, point] = argv.splice(argv.length - 6, 6);
+          const [author, token, who, ref, expect, point, recorded] = argv.splice(argv.length - 7, 7);
           const [lock, likes, trace, members] = keys.slice(-4);
           const call = (command: string[]) => {
             this.scriptCalls += 1;
@@ -1579,6 +1579,7 @@ export class MemoryRedis {
           const held = call(["SISMEMBER", likes, who]);
           if (String(held) !== expect) return [2];
           if (held === 0) {
+            if (recorded === "1" && call(["HEXISTS", members, who]) === 0) return [3];
             let charged = 0;
             if (point === "1") {
               const raw = call(["HGET", members, author]);

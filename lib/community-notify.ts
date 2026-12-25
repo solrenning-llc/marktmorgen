@@ -27,9 +27,10 @@
  * waking their phone for, and nothing else is. What the phone is sent is
  * thinner still — who did what, and where to go, never the words.
  */
+import { createHash } from "node:crypto";
 import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
-import { type DataOwner, orderWrite } from "@/lib/order-data";
+import { type DataOwner, orderWrite, orderWriteIfSame } from "@/lib/order-data";
 import { CREATOR } from "@/lib/community";
 import { type StillIn, membersKey, pushMembers, stillMembers } from "@/lib/community-push";
 import { communityWords } from "@/lib/buyer-words/community";
@@ -208,9 +209,24 @@ export async function unreadCount(id: string, who: string): Promise<number> {
   return n;
 }
 
-/** Marks everything up to now as looked at: a member's mark, counted in the store's room once (lib/order-data.ts). */
+/**
+ * Marks everything up to now as looked at: a member's mark, counted in the store's room once (lib/order-data.ts).
+ * It is kept only while their record is still the one read here, in the same step: a visit under way while they are
+ * deleted leaves nothing of theirs (#6056). Somebody with no record is told nothing (stillMembers), so has nothing to
+ * mark; the creator has none either, and their mark is the store's.
+ */
 export async function markSeen(id: string, who: string, owner: DataOwner): Promise<void> {
-  await orderWrite(owner, [["SET", seenKey(id, who), String(now())]]).catch(() => {});
+  const mark = [["SET", seenKey(id, who), String(now())]];
+  try {
+    if (who === CREATOR) {
+      await orderWrite(owner, mark);
+      return;
+    }
+    const raw = repliesFor(await redisPipeline([["HGET", membersKey(id), who]]), 1)?.[0];
+    if (typeof raw === "string") await orderWriteIfSame(owner, [{ key: membersKey(id), field: who, sha1: createHash("sha1").update(raw).digest("hex") }], mark);
+  } catch {
+    // Not marked: what is new stays shown as new.
+  }
 }
 
 /** What a member leaves behind when they are removed. */

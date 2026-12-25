@@ -117,7 +117,7 @@ const order = (body: string, commands: string[][], more: { keys?: string[]; befo
 const sha1 = (text: string) => createHash("sha1").update(text).digest("hex");
 const refused = (error: string) => `\u0000order-write-error:${error}`;
 const setnx = ["HSETNX", "k", "f", "v"];
-const press = (token: string, expect: string, point: string) => order(LIKE_PRESS, [["ZINCRBY", "k", "1", "au"]], { keys: ["lock", "likes", "trace", "members"], after: ["au", token, "who", "ref", expect, point] });
+const press = (token: string, expect: string, point: string, recorded = "0") => order(LIKE_PRESS, [["ZINCRBY", "k", "1", "au"]], { keys: ["lock", "likes", "trace", "members"], after: ["au", token, "who", "ref", expect, point, recorded] });
 const locked = ["SET", "lock", "tok"];
 const author = ["HSET", "members", "au", JSON.stringify({ k: "au", e: "p", removed: false, muted: false })];
 const ORDER_RUNS: (Run & { made: string })[] = [
@@ -150,6 +150,9 @@ const ORDER_RUNS: (Run & { made: string })[] = [
   { name: "LIKE_PRESS, the lock another press's", setup: [locked], eval: press("mine", "0", "1"), made: "get", calls: 1, reply: [0] },
   { name: "LIKE_PRESS, the like changed", setup: [locked, ["SADD", "likes", "who"]], eval: press("tok", "0", "1"), made: "get sismember", calls: 2, reply: [2] },
   { name: "LIKE_PRESS, liked with no point", setup: [locked], eval: press("tok", "0", "0"), made: "get sismember sadd sadd", calls: 4, reply: [1, 1, 1, 0] },
+  { name: "LIKE_PRESS, a member liked with no point", setup: [locked, ["HSET", "members", "who", "{}"]], eval: press("tok", "0", "0", "1"), made: "get sismember hexists sadd sadd", calls: 5, reply: [1, 1, 1, 0] },
+  { name: "LIKE_PRESS, a member whose record is gone", setup: [locked, author], eval: press("tok", "0", "1", "1"), made: "get sismember hexists", calls: 3, reply: [3] },
+  { name: "LIKE_PRESS, taken back by a member whose record is gone", setup: [locked, ["SADD", "likes", "who"]], eval: press("tok", "1", "0", "1"), made: "get sismember srem srem", calls: 4, reply: [1, 0, 0, 0] },
   { name: "LIKE_PRESS, liked with a point", setup: [locked, author], eval: press("tok", "0", "1"), made: "get sismember hget, the eight of a ZINCRBY that makes its key, sadd sadd", calls: 13, reply: [1, 1, 1, 304] },
   { name: "LIKE_PRESS, liked with a point, a room of another kind", setup: [locked, author, ["SET", "room", "x"]], eval: press("tok", "0", "1"), made: "get sismember hget exists type zincrby zscore exists hget", calls: 9, reply: null, error: WRONGTYPE },
   { name: "LIKE_PRESS, taken back, one board to lower and one to repair", setup: [locked, ["SADD", "likes", "who"], ["ZADD", "k", "2", "au"], ["ZADD", "l", "-1", "au"]], eval: press("tok", "1", "1"), made: "get sismember zscore zscore zincrby zadd srem srem", calls: 8, reply: [1, 0, 0, 0] },

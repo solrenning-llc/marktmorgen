@@ -94,16 +94,6 @@ export async function forgetCommunityPerson(id: string, who: string, email: stri
   if (unsub) await step(() => forgetCommunityUnsub(unsub));
   const namedGone = named !== null && failures.length === beforeNamed;
   await step(() => unindexMember(id, who));
-  // Their trace (lib/community-trace.ts): what they wrote and did, by
-  // reference; counted and deleted in one step, each entry's room given back once.
-  // Read exactly (Claude 6's note on #2576): a reply that is not one whole count is unknown, never "nothing was
-  // there", so the person is not reported deleted with the trace maybe kept, and no room is given back for it.
-  await step(async () => {
-    const [traced] = exactReplies(await redisPipeline([["EVAL", SET_TAKE_COUNT, 1, traceKey(id, who)]]), 1, "a member's trace deletion");
-    const entries = replyCount(traced, "a member's trace deletion");
-    if (room && entries > 0) await giveData(room, [{ ...TRACE_ENTRY, bytes: entries * TRACE_ENTRY.bytes }]);
-    return entries ? 1 : 0;
-  });
   await step(() => forgetPushPerson(id, who, room));
   await step(() => forgetDmPerson(id, who, room));
   await step(() => forgetChatPerson(id, who));
@@ -127,6 +117,16 @@ export async function forgetCommunityPerson(id: string, who: string, email: stri
   // given in between stayed for good, after the deletion was said to be done (#4788, #4789).
   await step(() => forgetPointsPerson(id, who));
   await step(() => forgetNoticesPerson(id, who));
+  // Their trace too (lib/community-trace.ts): what they wrote and did, by reference; a like of theirs is written only
+  // while their record is there (#6056). Counted and deleted in one step, each entry's room given back once.
+  // Read exactly (Claude 6's note on #2576): a reply that is not one whole count is unknown, never "nothing was
+  // there", so the person is not reported deleted with the trace maybe kept, and no room is given back for it.
+  await step(async () => {
+    const [traced] = exactReplies(await redisPipeline([["EVAL", SET_TAKE_COUNT, 1, traceKey(id, who)]]), 1, "a member's trace deletion");
+    const entries = replyCount(traced, "a member's trace deletion");
+    if (room && entries > 0) await giveData(room, [{ ...TRACE_ENTRY, bytes: entries * TRACE_ENTRY.bytes }]);
+    return entries ? 1 : 0;
+  });
   if (failures.length) throw failures[0];
   return records;
 }

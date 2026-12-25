@@ -28,9 +28,10 @@
  *   nl:cm:<id>:rw             what each level opens: { level, product }[]
  *   nl:cm:<id>:unl:<member>   when each reward reached this member (hash)
  */
+import { createHash } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
-import { type DataOwner, orderWrite } from "@/lib/order-data";
+import { type DataOwner, orderWrite, orderWriteIfSame } from "@/lib/order-data";
 import { LEVELS, MAX_LEVEL, MAX_REWARDS, type Reward, levelOf, parseRewards, toNextLevel } from "@/lib/community-levels";
 
 export { LEVELS, MAX_LEVEL, MAX_REWARDS, type Reward, levelOf, parseRewards, toNextLevel };
@@ -292,7 +293,11 @@ export async function earnedCourses(
   if (due.length) {
     const at = Math.floor(now / 1000);
     const writes = due.map((r) => ["HSETNX", unlockedKey(id, member), r.product, at]);
-    const answers = await (owner ? orderWrite(owner, writes) : redisPipeline(writes));
+    // Kept only while the member's record is still the one read above, in the same step: a course is never handed over to
+    // a member deleted or taken out meanwhile (#6056). One whose record changed is handed theirs at the next read.
+    const same = { key: membersKey(id), field: member, sha1: createHash("sha1").update(record).digest("hex") };
+    const answers = await (owner ? orderWriteIfSame(owner, [same], writes) : redisPipeline(writes));
+    if (answers === null && strict) throw new UnknownReplyError("a member's courses earned in a community");
     if (!Array.isArray(answers) || answers.length !== due.length || answers.some((a) => a !== 0 && a !== 1)) return out;
     for (let i = 0; i < due.length; i += 1) {
       // Zero means another writer already created it. Its original date is

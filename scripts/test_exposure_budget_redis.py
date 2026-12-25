@@ -123,3 +123,6 @@ if __name__ == '__main__':
     # And a community notice, only for a person still in (lib/community-notify.ts).
     from test_community_notice_file_redis import main as notice_checks
     notice_checks()
+    # And a community like, only for a member still there (lib/community.ts LIKE_PRESS).
+    from test_community_like_press_redis import main as like_checks
+    like_checks()

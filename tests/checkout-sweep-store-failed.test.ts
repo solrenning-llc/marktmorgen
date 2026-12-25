@@ -3,7 +3,7 @@
  * is right, and answered as if every store had been read. Real sweep and real store functions; Stripe is a stand-in.
  */
 import { sweepCheckouts } from "@/lib/checkout-sweep";
-import { addProduct, claimHandle, ensureListId, ensureStatsId, setMailSettings, setProductLink, setStripeAccount, setSubscription } from "@/lib/store";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, setMailSettings, setPayPalSeller, setProductLink, setStripeAccount, setSubscription } from "@/lib/store";
 import { store as redis } from "@/tests/redis-stub";
 import { paidPeriod } from "@/tests/billing-period-fixture";
 import { installSesMailFixture } from "@/tests/ses-mail-fixture";
@@ -11,6 +11,7 @@ import { done, is, part } from "@/tests/check";
 
 const REFUSED = "acct_1TestSwpFail1";
 const READ = "acct_1TestSwpFail2";
+const PAYPAL = { PAYPAL_PARTNER_CLIENT_ID: "AZpartnerClientId0123456789", PAYPAL_PARTNER_SECRET: "EPpartnerSecret0123456789", PAYPAL_PARTNER_MERCHANT_ID: "PARTNERMERCH01", PAYPAL_BN_CODE: "NimbusLabs_SP" };
 let answer: "down" | "revoked" | "no list" | "well" = "down";
 let sessions: unknown[] = [];
 const asked = new Set<string>();
@@ -79,6 +80,18 @@ async function main() {
   part("Both stores read");
   answer = "well";
   is("nothing is counted as failed", await run(), { asked: [REFUSED, READ], stores: 2, failed: 0, confirmed: 0 });
+
+  part("A store that sells with PayPal, whose waiting orders do not read");
+  for (const [name, value] of Object.entries(PAYPAL)) process.env[name] = value;
+  await setPayPalSeller("second@example.com", "MERCHANTSWPF1");
+  is("both read: none", await run(), { asked: [REFUSED, READ], stores: 2, failed: 0, confirmed: 0 });
+  const pipeline = redis.pipeline.bind(redis);
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands.some((command) => String(command[1]).startsWith("nl:ppsell:pending:"))) throw new Error("synthetic: not read");
+    return pipeline(commands);
+  }) as typeof redis.pipeline;
+  is("counted once, and its Stripe checkouts are still read", await run(), { asked: [REFUSED, READ], stores: 2, failed: 1, confirmed: 0 });
+  redis.pipeline = pipeline;
 }
 
 main().then(() => done(), (error) => { console.error(error); process.exit(1); });

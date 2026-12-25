@@ -528,6 +528,7 @@ async function sweepStore(store: Store, counts: SweepCounts, deadline: number, r
       counts.confirmed += paypal.cleared;
       counts.revoked += paypal.revoked;
     } catch (error) {
+      counts.failed += 1;
       console.error("asking PayPal about a store's orders failed", store.handle, error);
     }
     // A PayPal order whose affiliate link could not be read at checkout, decided or told about as a Stripe one is

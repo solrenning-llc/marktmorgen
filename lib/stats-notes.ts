@@ -60,6 +60,18 @@ return 1`;
 /** Billed for one note added: the EVAL and its HGET, GET, HSET and EXPIRE, where the plain write was two commands. */
 export const ADD_NOTE_COMMANDS = 5;
 
+/**
+ * The store is gone, moved or being erased (ADD_NOTE_IF_LIVE answered 0): an expected refusal, nothing written. The
+ * studio route answers it 410 "gone", with this message for the creator, without logging a server failure, as the other
+ * erasure fences do (Claude 4 AC on #5251, comment 7090663224).
+ */
+export class NoteStoreGoneError extends Error {
+  constructor() {
+    super("Your note was not saved, because this store is no longer open here. Reload the page to see your stores.");
+    this.name = "NoteStoreGoneError";
+  }
+}
+
 /** A note's words as they are kept: one line, trimmed, at most MAX_NOTE_LENGTH characters. */
 export function noteText(raw: unknown): string {
   return typeof raw === "string" ? raw.replace(/\s+/g, " ").trim().slice(0, MAX_NOTE_LENGTH).trimEnd() : "";
@@ -135,13 +147,16 @@ export async function readNotes(statsId: string | null): Promise<StatsNote[]> {
  * days of visits are, from the last note added. Null when the day or the
  * words are not ones a note can have.
  */
-export async function addNote(store: NoteStore, dayRaw: unknown, textRaw: unknown, now = Date.now()): Promise<StatsNote[] | null> {
+export async function addNote(store: NoteStore, dayRaw: unknown, textRaw: unknown, now = Date.now(), opRaw?: unknown): Promise<StatsNote[] | null> {
   const day = noteDay(dayRaw, now);
   const text = noteText(textRaw);
   if (!day || !text || !isRedisConfigured()) return null;
   const statsId = store.statsId;
   if (!statsId) return null;
-  const id = randomBytes(4).toString("hex");
+  // The studio sends one operation id per note it means to add, kept across its tries until one is confirmed: it is the
+  // note's field, so a try sent again after a write that landed but whose reading failed writes the same field again,
+  // never a second note (Claude 3's LOW on #2689, board #5285). Without one, a new random id, as before.
+  const id = typeof opRaw === "string" && ID.test(opRaw) ? opRaw : randomBytes(4).toString("hex");
   // Written only while the store is live, in one step with its fence (Codex L-20261119-1516, #5010 row 128): a note in
   // flight while the store is erased never puts its private notes back with a 400-day expiry. A store gone or being
   // erased refuses the note; any other answer is unknown (CX-123 rule 24); neither falls back to a plain HSET.
@@ -152,8 +167,11 @@ export async function addNote(store: NoteStore, dayRaw: unknown, textRaw: unknow
     "EVAL", ADD_NOTE_IF_LIVE, 3, fence.live, fence.erasing, key(statsId),
     fence.field, fence.statsId, fence.ref, id, JSON.stringify({ day, text }), KEEP_SECONDS,
   ]]), 1)?.[0];
-  if (reply === 0) throw new Error("the store is gone or being erased: no note kept");
+  if (reply === 0) throw new NoteStoreGoneError();
   if (reply !== 1) throw new UnknownReplyError("a chart note kept");
+  // A reading that fails here leaves the note written and untrimmed (an incomplete read never authorizes deleting
+  // notes): the studio's next try of the same note carries the same operation id and writes the same field, so tries
+  // never grow the list (Claude 3's LOW on #2689, board #5285), and the trim runs on the next reading that works.
   const complete = await readAllNotes(statsId);
   const notes = complete.slice(-MAX_NOTES);
   const [raw] = exactArray(await redisPipeline([["HLEN", key(statsId)]]), 1);

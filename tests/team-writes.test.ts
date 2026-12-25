@@ -124,6 +124,17 @@ async function main(): Promise<void> {
   await holdWrite(store, "other@example.test", "editor");
   waited = [];
   is("somebody else's write holds nobody up", [(await team({ action: "remove", email: EDITOR })).body, waited.length > 0], [{ ok: true }, false]);
+  await world();
+  await putMember(store, "other@example.test", "editor");
+  await holdWrite(store, EDITOR, "editor");
+  redis.advance(200_000);
+  const realNow = Date.now;
+  Date.now = () => realNow() + 200_000;
+  await holdWrite(store, "other@example.test", "editor");
+  redis.advance(140_000);
+  Date.now = () => realNow() + 340_000;
+  is("one cut off runs out while somebody else's keeps the list there", [notes().length, (await team({ action: "remove", email: EDITOR })).body], [1, { ok: true }]);
+  Date.now = realNow;
   is("no address is in the notes", JSON.stringify(redis.run(["ZRANGEBYSCORE", notes()[0], "-inf", "+inf"])).includes("other"), false);
 
   part("what does not read is never taken as yes");

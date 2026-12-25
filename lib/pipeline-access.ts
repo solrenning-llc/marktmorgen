@@ -273,8 +273,12 @@ export async function forgetPipelineAccess(store: DataStore, email: string): Pro
   if (!statsId || !isRedisConfigured()) return;
   const who = normaliseEmail(email);
   // Room is given back only on the exact replies; an unknown one keeps it counted, never giving back room still in use.
-  const [raw, deleted] = repliesFor(await redisPipeline([["HGET", accessKey(statsId), who], ["HDEL", accessKey(statsId), who]]), 2) ?? [];
-  if (deleted === 1 && typeof raw === "string" && raw) await giveData(store, [{ slot: ACCESS_SLOT, bytes: dataBytes([who, raw], 1) }]);
+  // Forgotten only on one text or null and a deletion of 0 or 1; anything else throws, so removing a teammate does it
+  // again or says it did not finish, never that the record of what they could open is gone (#4799).
+  const replies = repliesFor(await redisPipeline([["HGET", accessKey(statsId), who], ["HDEL", accessKey(statsId), who]]), 2);
+  const [raw, deleted] = replies ?? [];
+  if ((raw !== null && typeof raw !== "string") || (deleted !== 0 && deleted !== 1)) throw new UnknownReplyError("whether a teammate's pipeline access was deleted");
+  if (deleted === 1 && raw) await giveData(store, [{ slot: ACCESS_SLOT, bytes: dataBytes([who, raw], 1) }]);
 }
 
 /**

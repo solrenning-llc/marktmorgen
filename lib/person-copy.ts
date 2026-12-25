@@ -77,9 +77,10 @@ import { paypalOrdersOf } from "@/lib/paypal-sales";
 import { preordersOf } from "@/lib/preorders";
 import { toldOf } from "@/lib/closing-buyers";
 import { MAX_PAID_CHECKOUTS, paidCheckoutsOf } from "@/lib/person-copy-stripe";
-import { readGift } from "@/lib/gifts";
-import { isGroupJob, readGroup } from "@/lib/group-buy";
-import { type Bought, packageKeys } from "@/lib/call-packages";
+import { buyerField } from "@/lib/buyer-field";
+import { giftsBoughtBy, readGift } from "@/lib/gifts";
+import { isGroupJob, readGroup, groupsBoughtBy } from "@/lib/group-buy";
+import { type Bought, packageKeys, packagesBoughtBy } from "@/lib/call-packages";
 import { readShipped } from "@/lib/shipments";
 import { callScope, readRecords } from "@/lib/meet-records";
 import { heldPaymentsOf } from "@/lib/closing-holds";
@@ -262,11 +263,16 @@ function checkoutsOf(s: ErasureScope): Promise<PaidCheckout[]> {
 const grantsOf = async (s: ErasureScope) => importedFrom((await redisPipeline([["HGETALL", importedKey(s.statsId, s.email)]]))[0], { complete: true });
 
 /**
- * The most Redis commands the call-packages copier sends for one copy (#5125 (1)): one GET a package checkout of the
- * person's, and a copy lists at most MAX_PAID_CHECKOUTS of their checkouts (lib/person-copy-stripe.ts). Before, it read
- * the store's whole set of packages, which never shrinks, and one GET a package anyone bought there.
+ * The most commands the call-packages copier sends for one person: two SMEMBERS of their own index (#5125, the
+ * Stripe-read copiers row), then one GET a package they bought, so its reads follow their own purchases, never the
+ * store's other buyers. It is the same bound the copier was held to while it read their checkouts from Stripe
+ * (MAX_PAID_CHECKOUTS). A person with more packages than it allows gets a copy that says the part was not read in
+ * full, as an address with more checkouts than the Stripe listing could read did before (Claude 6 z5v4's LEVE on
+ * #5149): no package is read past it.
  */
 export const CALL_PACKAGE_COPY_READS_MAX = MAX_PAID_CHECKOUTS;
+/** One buyer-index read, one grant read, then at most the remaining record GETs; no silent truncation. */
+export const GIFT_GROUP_COPY_READS_MAX = MAX_PAID_CHECKOUTS;
 
 /** One reader per copied module, each only reading. */
 // A Stripe Checkout Session id, the same shape lib/call-packages.ts keeps a package under.
@@ -568,15 +574,19 @@ export const COPIERS: Readonly<Record<string, Copier>> = {
     return told ? [{ toldTheStoreCloses: told.toldAt ? iso(told.toldAt) : "not yet" }] : [];
   },
   "lib/gifts.ts": async (s) => {
-    const bought = (await checkoutsOf(s)).map((c) => c.meta.gift).filter((id): id is string => Boolean(id));
-    const received = (await grantsOf(s)).map((g) => g.job).filter((job) => job.startsWith("gift:")).map((job) => job.slice(5));
+    // The gifts they bought, from their own index (#5125: never through the store's current Stripe account, which a
+    // creator may disconnect or replace), each read and kept only when it names them as its buyer.
+    const bought = [...new Set(await giftsBoughtBy(s.statsId, s.email))];
+    const received = [...new Set((await grantsOf(s)).map((g) => g.job).filter((job) => job.startsWith("gift:")).map((job) => job.slice(5)))];
+    // The two index/grant reads above and every GET in both loops share this copier's existing ceiling.
+    if (bought.length + received.length > GIFT_GROUP_COPY_READS_MAX - 2) throw new UnknownReplyError("a person's gifts, more than one copy reads");
     const out: unknown[] = [];
-    for (const id of [...new Set(bought)]) {
+    for (const id of bought) {
       const gift = await readGift(id);
       // A gift they bought: they typed who it was for.
-      if (gift) out.push({ youBought: true, product: gift.p, to: gift.to, from: gift.from, message: gift.message, at: iso(gift.at), ...(gift.given ? { given: iso(gift.given) } : {}), ...(gift.revoked ? { refunded: iso(gift.revoked) } : {}) });
+      if (gift && gift.b === buyerField(s.email)) out.push({ youBought: true, product: gift.p, to: gift.to, from: gift.from, message: gift.message, at: iso(gift.at), ...(gift.given ? { given: iso(gift.given) } : {}), ...(gift.revoked ? { refunded: iso(gift.revoked) } : {}) });
     }
-    for (const id of [...new Set(received)]) {
+    for (const id of received) {
       const gift = await readGift(id);
       // A gift to them: the name and words the giver chose to send, not the giver's payment.
       if (gift) out.push({ youReceived: true, product: gift.p, from: gift.from, message: gift.message, at: iso(gift.at), ...(gift.given ? { given: iso(gift.given) } : {}), ...(gift.revoked ? { refunded: iso(gift.revoked) } : {}) });
@@ -584,27 +594,30 @@ export const COPIERS: Readonly<Record<string, Copier>> = {
     return out;
   },
   "lib/group-buy.ts": async (s) => {
-    const bought = (await checkoutsOf(s)).map((c) => c.meta.group).filter((id): id is string => Boolean(id));
-    const taken = (await grantsOf(s)).map((g) => g.job).filter(isGroupJob).map((job) => job.slice(6));
+    // The purchases they paid, from their own index (#5125: never through the store's current Stripe account).
+    const bought = [...new Set(await groupsBoughtBy(s.statsId, s.email))];
+    const taken = [...new Set((await grantsOf(s)).map((g) => g.job).filter(isGroupJob).map((job) => job.slice(6)))];
+    if (bought.length + taken.length > GIFT_GROUP_COPY_READS_MAX - 2) throw new UnknownReplyError("a person's purchases for several, more than one copy reads");
     const out: unknown[] = [];
     // Who took the places they bought are those people's addresses, not theirs: the number is given.
-    for (const id of [...new Set(bought)]) {
+    for (const id of bought) {
       const group = await readGroup(id);
-      if (group) out.push({ youBought: true, product: group.p, places: group.people, at: iso(group.at), ...(group.paid ? { paid: iso(group.paid) } : {}) });
+      if (group && group.b === buyerField(s.email)) out.push({ youBought: true, product: group.p, places: group.people, at: iso(group.at), ...(group.paid ? { paid: iso(group.paid) } : {}) });
     }
-    for (const id of [...new Set(taken)]) {
+    for (const id of taken) {
       const group = await readGroup(id);
       if (group) out.push({ youTookAPlace: true, product: group.p, at: iso(group.at) });
     }
     return out;
   },
   "lib/call-packages.ts": async (s) => {
-    // Only the person's own packages (#5125 (1)): a package is kept under the checkout that paid for it, and is written
-    // down only for a checkout marked kind "package" (lib/call-packages.ts, recordPackage), so the person's paid
-    // checkouts, already read whole for this copy (checkoutsOf), name every package of theirs. The store's whole set of
-    // packages (packagesKey), which never shrinks, is no longer read: one GET a package checkout of theirs, at most
-    // CALL_PACKAGE_COPY_READS_MAX.
-    const checkouts = (await checkoutsOf(s)).filter((c) => c.meta.kind === "package").map((c) => c.id);
+    // Only the person's own packages, from their own index (#5125, the Stripe-read copiers row: never through the
+    // store's current Stripe account, which the creator may disconnect or replace): a package's checkout is put in its
+    // buyer's index in the same write as its booking link's token (lib/call-packages.ts, finishPackage). The store's
+    // whole set of packages (packagesKey), which never shrinks, is not read: two SMEMBERS, then one GET a package of theirs.
+    const checkouts = await packagesBoughtBy(s.statsId, s.email);
+    // Past the bound, nothing is read and the copy says the part was not read in full (CALL_PACKAGE_COPY_READS_MAX).
+    if (checkouts.length > CALL_PACKAGE_COPY_READS_MAX - 2) throw new UnknownReplyError("a person's call packages, more than one copy reads");
     const out: unknown[] = [];
     // Each package read exactly: one that cannot be read fails the copy, never taken as somebody else's
     // (packageForCopy). A record that ran out is none; the record's own buyer still decides whose it is.

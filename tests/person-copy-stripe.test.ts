@@ -7,8 +7,10 @@
  * fails rather than leave a part out.
  */
 import { importedKey } from "@/lib/imported-purchases";
+import { buyerField, buyerGiftsKey } from "@/lib/gifts";
+import { buyerGroupsKey } from "@/lib/group-buy";
 import { claimHandle, ensureListId, ensureStatsId, setStripeAccount, setSubscription, storeFolder, storeForEmail, storeRef } from "@/lib/store";
-import { packagesKey } from "@/lib/call-packages";
+import { buyerField as packageBuyerField, buyerPackagesKey, packagesKey } from "@/lib/call-packages";
 import { paidKey } from "@/lib/closing-holds";
 import { erasureScope } from "@/lib/person-erasure";
 import { COPY_COMPLETE, copyPerson } from "@/lib/person-copy";
@@ -50,14 +52,21 @@ async function main(): Promise<void> {
   // Their call package is found through its own checkout (#5125 (1)), never through the store's set of packages.
   sessions.push({ id: "cs_test_" + "p".repeat(24), status: "complete", payment_status: "paid", payment_intent: "pi_2", metadata: { store: store.handle, product: "call000001", kind: "package" } });
   sessions.push({ id: "cs_test_" + "o".repeat(24), status: "complete", payment_status: "paid", metadata: { store: "another-store", gift: "gft_" + "f".repeat(24) } });
-  redis.run(["SET", `nl:gift:${GIFT_BOUGHT}`, JSON.stringify({ id: GIFT_BOUGHT, s: statsId, p: "prod000001", to: "friend@example.com", from: "Mia", message: "Enjoy", at: 1_790_000_000 })]);
+  // A gift handed over names its buyer and is in their index (#5125), as lib/gifts.ts saveGift writes it.
+  redis.run(["SET", `nl:gift:${GIFT_BOUGHT}`, JSON.stringify({ id: GIFT_BOUGHT, s: statsId, p: "prod000001", to: "friend@example.com", from: "Mia", message: "Enjoy", at: 1_790_000_000, b: buyerField(PERSON) })]);
+  redis.run(["SADD", buyerGiftsKey(statsId, buyerField(PERSON)), GIFT_BOUGHT]);
   redis.run(["SET", `nl:gift:${GIFT_GOT}`, JSON.stringify({ id: GIFT_GOT, s: statsId, p: "prod000002", to: PERSON, from: "Sam", message: "For you", at: 1_790_000_000 })]);
   redis.run(["HSET", importedKey(statsId, PERSON), "prod000002", JSON.stringify({ at: 1_790_000_000, job: `gift:${GIFT_GOT}`, items: null })]);
-  redis.run(["SET", `nl:grp:${GROUP}`, JSON.stringify({ id: GROUP, s: statsId, p: "prod000001", people: 5, at: 1_790_000_000 })]);
+  // A paid purchase for several names its buyer and is in their index (#5125), as lib/group-buy.ts saveGroup writes it.
+  redis.run(["SET", `nl:grp:${GROUP}`, JSON.stringify({ id: GROUP, s: statsId, p: "prod000001", people: 5, at: 1_790_000_000, b: buyerField(PERSON) })]);
+  redis.run(["SADD", buyerGroupsKey(statsId, buyerField(PERSON)), GROUP]);
   redis.run(["SET", `nl:ship:done:${SESSION}`, JSON.stringify({ at: 1_790_000_000, tracking: "https://track.example.com/1" })]);
   redis.run(["SADD", packagesKey(statsId), "cs_test_" + "p".repeat(24), "cs_test_" + "q".repeat(24)]);
   redis.run(["SET", "nl:pkg:cs_test_" + "p".repeat(24), JSON.stringify({ s: statsId, h: store.handle, p: "call000001", e: PERSON, total: 4, at: 1_790_000_000, until: 0, token: PACKAGE_TOKENS[0], holds: [] })]);
   redis.run(["SET", "nl:pkg:cs_test_" + "q".repeat(24), JSON.stringify({ s: statsId, h: store.handle, p: "call000001", e: OTHER, total: 4, at: 1_790_000_000, until: 0, token: PACKAGE_TOKENS[1], holds: [] })]);
+  // Each package in its buyer's index, as finishPackage writes it (#5125): no last day, so the set kept for good.
+  redis.run(["SADD", buyerPackagesKey(statsId, packageBuyerField(PERSON), true), "cs_test_" + "p".repeat(24)]);
+  redis.run(["SADD", buyerPackagesKey(statsId, packageBuyerField(OTHER), true), "cs_test_" + "q".repeat(24)]);
   redis.run(["HSET", paidKey(await storeFolder(storeRef(store))), "sub_1", JSON.stringify({ inv: "in_1", amt: 900, cur: "usd", ps: 1, pe: 2, e: PERSON }), "sub_2", JSON.stringify({ inv: "in_2", amt: 900, cur: "usd", ps: 1, pe: 2, e: OTHER })]);
   const scope = (await erasureScope(store, PERSON))!;
 

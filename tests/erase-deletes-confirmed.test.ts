@@ -59,6 +59,24 @@ async function main(): Promise<void> {
   }
   is("somebody marked before is deleted too", (await erasePerson(store, "person1@example.com", { kind: "person" })).ok, true);
 
+  part("The mark written again as the row goes, not known written: the row stays, and the deletion is not done");
+  for (const [name, answer] of [["nothing", null], ["a word", "OK"], ["two", 2]] as [string, unknown][]) {
+    n += 1;
+    const email = `person${n}@example.com`;
+    await importContacts(listId, [email], store);
+    let marks = 0;
+    redis.pipeline = (async (commands: Command[]) => {
+      const mark = commands.findIndex((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:erased-print:v1"));
+      if (mark < 0 || (marks += 1) === 1) return real(commands);
+      const replies = await real(commands.filter((_, i) => i !== mark));
+      return [...replies.slice(0, mark), answer, ...replies.slice(mark)];
+    }) as typeof redis.pipeline;
+    const said = await erasePerson(store, email, { kind: "person" }).then((r) => r.ok, () => false);
+    redis.pipeline = real;
+    is(`${name}: not done, the row still there`, [said, marks > 1, listed(email)], [false, true, 1]);
+    is("asked again, it deletes them", [(await erasePerson(store, email, { kind: "person" })).ok, listed(email), marked(email)], [true, 0, 1]);
+  }
+
   part("A deleted store's webhooks: said gone only when every delete answered");
   const ids = ["a", "b"].map((letter) => `dlv_${letter.repeat(24)}`);
   const keys = [...ids.map((id) => `nl:hooks:d:${id}`), `nl:hooks:cfg:${STATS}`, `nl:hooks:log:${STATS}`];

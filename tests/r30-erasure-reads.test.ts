@@ -301,7 +301,7 @@ async function main(): Promise<void> {
       said.push((await walkPage([INDEX], new Map([[entry.ref, entry]]), { byMark: new Map([[LIST, entry.ref]]), byHandle: new Map(), byRef: new Map() })).pruned);
       redis.pipeline = original;
     }
-    is("what was taken out is what the database says was: one, and none for a member already gone", said, [1, 0]);
+    is("of the members proved the store's own, what was taken out is what the database says was: one, and none for one already gone", said, [1, 0]);
   }
 
   done();

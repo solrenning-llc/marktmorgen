@@ -11,7 +11,7 @@
 import { createHash } from "node:crypto";
 import { openSession } from "@/lib/auth";
 import { FORGET_TRY_COMMANDS, queueStoreForget, retryStoreForgets } from "@/lib/store-forget-retry";
-import { LOG_SIZE } from "@/lib/webhooks";
+import { LOG_SIZE, forgetStoreWebhooks } from "@/lib/webhooks";
 import { MAX_ENDPOINTS } from "@/lib/webhook-limits";
 import { MAX_KEYS, makeKey } from "@/lib/api-keys";
 import { cancelReset, enterLocked, finishSetup, holdSignIn, lockedUntil, startSetup } from "@/lib/two-step";
@@ -65,6 +65,16 @@ async function main(): Promise<void> {
   is("(done)", result.done, 1);
   // The line's own HGETALL is the run's, not the try's.
   is("commands of the try stay within FORGET_TRY_COMMANDS", counted - 1 <= FORGET_TRY_COMMANDS ? "within" : `${counted - 1} > ${FORGET_TRY_COMMANDS}`, "within");
+
+  await real(writes);
+  let webhooks = 0;
+  redis.pipeline = async (commands: Command[]) => {
+    webhooks += commands.length;
+    return real(commands);
+  };
+  await forgetStoreWebhooks(STATS);
+  redis.pipeline = real;
+  is("its webhooks' part, counted: 14, two for each delivery and three for each endpoint", webhooks, 14 + 2 * LOG_SIZE + 3 * 4 * MAX_ENDPOINTS);
 
   part("a: the list of accounts kept locked grows with each failure, not with each account");
   const LOST = "rv3-lost@example.com";

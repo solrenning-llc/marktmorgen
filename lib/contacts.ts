@@ -1764,7 +1764,9 @@ export async function forgetContactPerson(listId: string | null, rawEmail: strin
     // The erasure's mark, written again as the row goes (the last of its steps, lib/person-erasure.ts): a yes given
     // while the erasure ran (a join confirmed with its link, lib/store-join.ts) lifted the one written first, and the
     // person must not end with neither a row nor a mark (pre-review of 9 November 2026).
-    const [raw] = exactReplies(await redisPipeline([["HGET", leadsKey(listId), email], suppressCommand(listId, email)]), 2, "a contact's read");
+    const [raw, printed] = exactReplies(await redisPipeline([["HGET", leadsKey(listId), email], suppressCommand(listId, email)]), 2, "a contact's read");
+    // Not known written, the row stays and the deletion is asked for again, as for the first mark (#3946).
+    if (printed !== 0 && printed !== 1) throw new UnknownReply("a deleted contact's mark");
     if (raw === null) return 0;
     if (typeof raw !== "string") throw new UnknownReply("a contact's read");
     const contact = parseContact(raw);

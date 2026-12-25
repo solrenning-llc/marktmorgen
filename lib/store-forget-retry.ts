@@ -29,7 +29,7 @@
  *                                     lib/data-families.ts), after which no round of the walk starts for it
  *
  * Its cost is Redis commands only, no supplier: each try runs
- * forgetStoreWebhooks (three pipelines: 13 + 2 × LOG_SIZE commands, and 3 more
+ * forgetStoreWebhooks (three pipelines: 14 + 2 × LOG_SIZE commands, and 3 more
  * for each endpoint it names: the MAX_ENDPOINTS configured and up to
  * MAX_ENDPOINTS told on each of the last three days, lib/webhooks.ts, so
  * 4 × MAX_ENDPOINTS) and revokeAllKeys (4 + MAX_KEYS: the list read, each key's
@@ -72,7 +72,7 @@ export const FORGET_LATE_PASSES = 8;
 /** Stores tried again in one run of the closing job. */
 export const FORGET_PER_RUN = 25;
 /** The most Redis commands one try can send (see above). */
-export const FORGET_TRY_COMMANDS = 13 + 2 * LOG_SIZE + 3 * 4 * MAX_ENDPOINTS + 4 + MAX_KEYS + MEMORY_FORGET_COMMANDS + 5;
+export const FORGET_TRY_COMMANDS = 14 + 2 * LOG_SIZE + 3 * 4 * MAX_ENDPOINTS + 4 + MAX_KEYS + MEMORY_FORGET_COMMANDS + 5;
 /** Redis commands one monthly owner-report read sends; company cost, not a store allowance. */
 export const STORE_FORGET_MONTH_READ_COMMANDS = 4;
 /** How long a month's counts are kept: past the next yearly look at them. */

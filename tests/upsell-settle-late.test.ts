@@ -39,6 +39,8 @@ let nextCharge: "succeeded" | "requires_action" | "declined" | "lost" | "process
 const made: Record<string, unknown>[] = [];
 const sessions: Record<string, Record<string, unknown>> = {};
 const emails: string[] = [];
+/** How many offers the job still watched when the last email went. */
+let watchedAtEmail = 0;
 const stripeReads: string[] = [];
 /** Payments whose GET Stripe answers with an error, as a 500 or a timeout would. */
 const unreadable = new Set<string>();
@@ -53,6 +55,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   if (url.hostname === "api.resend.com") {
     emails.push(String(init?.body ?? ""));
+    watchedAtEmail = Number(redis.run(["ZCARD", "nl:upsell:pending"]));
     return answer({ id: "email_1" });
   }
   const path = url.pathname.replace(/^\/v1/, "");
@@ -179,7 +182,45 @@ async function main(): Promise<void> {
   await job();
   is("paid, off the list, confirmed, and not again", [(await readUpsell("cs_test_settlelate000009"))?.state, await listed("cs_test_settlelate000009"), sentOnce > sentBefore, emails.length === sentOnce], ["paid", null, true, true]);
 
-  part("What one late look costs");
+  part("Paid and cut off before it is handed over: the job hands it over, once");
+  ahead = 0;
+  nextCharge = "succeeded";
+  redis.run(["DEL", "nl:upsell:pending"]);
+  sessions.cs_test_settlelate000010 = paidCheckout("cs_test_settlelate000010", front, browser.fingerprint);
+  is("paid at once", (await take("cs_test_settlelate000010", "kit001", "yes")).kind, "done");
+  is("the job watches it until it is handed over, and no longer", [watchedAtEmail, await listed("cs_test_settlelate000010")], [1, null]);
+  ahead = 0;
+  nextCharge = "processing";
+  const lost = "cs_test_settlelate000011";
+  sessions[lost] = paidCheckout(lost, front, browser.fingerprint);
+  await take(lost, "kit001", "yes");
+  made[made.length - 1].status = "succeeded";
+  ahead = 5 * 60_000;
+  let written = false;
+  redis.pipeline = async (list: (string | number)[][]) => {
+    if (written && list[0]?.[0] === "GET" && String(list[0][1]).startsWith(`nl:upsell:${lost}`)) {
+      written = false;
+      throw new Error("synthetic: not read");
+    }
+    const reply = await answered(list);
+    if (String(list[0]?.[1]).startsWith("-- marktmorgen:upsell-write-if-read:")) {
+      written = true;
+      throw new Error("synthetic: the answer was lost");
+    }
+    return reply;
+  };
+  const mails = emails.length;
+  await job();
+  redis.pipeline = answered;
+  is("(the write's answer and the record read back are both lost) paid, nothing handed over yet, still watched", [(await readUpsell(lost))?.state, emails.length - mails, (await listed(lost)) !== null], ["paid", 0, true]);
+  ahead = 60 * 60_000;
+  await job();
+  is("the next look hands it over and lets it go", [emails.length - mails, await listed(lost)], [1, null]);
+  redis.run(["ZADD", "nl:upsell:pending", 1, `harbor|${lost}|`]);
+  await job();
+  is("looked at again, nothing goes twice", [emails.length - mails, await listed(lost)], [1, null]);
+
+  part("What one lost look costs");
   ahead = 0;
   nextCharge = "processing";
   sessions.cs_test_settlelate000004 = paidCheckout("cs_test_settlelate000004", front, browser.fingerprint);

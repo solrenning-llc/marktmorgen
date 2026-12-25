@@ -295,8 +295,8 @@ if at and (not string.match(at, "^%d+$") or tonumber(at) >= tonumber(redis.call(
   return 0
 end
 local bs = string.char(92)
-local listed = string.gsub(redis.call("GET", KEYS[6]) or "[]", "(" .. bs .. "+)u([dD][89a-fA-F]%x%x)", function(slashes, hex)
-  if #slashes % 2 == 1 then return string.sub(slashes, 1, -2) .. bs .. "ufffd" end
+local listed = string.gsub(redis.call("GET", KEYS[6]) or "[]", bs .. "(.[dD]?[89a-fA-F]?%x?%x?)", function(e)
+  if #e == 5 and string.sub(e, 1, 1) == "u" then return bs .. "ufffd" end
   return nil
 end)
 local read, flows = pcall(cjson.decode, listed)

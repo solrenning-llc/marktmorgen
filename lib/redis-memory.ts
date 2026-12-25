@@ -154,7 +154,7 @@ const asText = (held: Entry | undefined): Entry | undefined => (held instanceof 
  * FLOW_RUN_OPEN), since Redis's cjson refuses it (JSON.parse alone would take it, and a test would pass where Redis does not).
  */
 const cjsonText = (kept: string): string =>
-  kept.replace(/(\\+)u([dD][89a-fA-F][0-9a-fA-F]{2})/g, (whole, slashes: string) => (slashes.length % 2 === 1 ? `${slashes.slice(0, -1)}\\ufffd` : whole));
+  kept.replace(/\\(u[dD][89a-fA-F][0-9a-fA-F]{2}|[^])/g, (whole, escape: string) => (escape.length === 5 ? "\\ufffd" : whole));
 
 export class MemoryRedis {
   /** When a key stops existing, in ms since the epoch. */

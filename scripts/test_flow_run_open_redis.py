@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import re
+import time
 import unittest
 import uuid
 from test_form_opportunity_redis import Redis
@@ -81,6 +82,14 @@ class FlowRunOpen(unittest.TestCase):
             self.redis.command("SET", self.claim, "pending")
             self.redis.command("SET", self.flows, '[{"id":"other","name":"' + name + '","active":true},{"id":"flow1","active":true}]')
             self.assertEqual(self.open(), 1, name)
+
+    def test_a_long_run_of_backslashes_takes_no_longer_than_other_words(self):
+        # Redis answers nobody while a script runs: its time must grow with the text and no more.
+        self.redis.command("SET", self.claim, "pending")
+        self.redis.command("SET", self.flows, '[{"id":"other","name":"' + chr(92) * 40_000 + '","active":true},{"id":"flow1","active":true}]')
+        began = time.monotonic()
+        self.assertEqual(self.open(), 1)
+        self.assertLess(time.monotonic() - began, 1.5)
 
     def test_a_deletion_long_over_does_not_refuse(self):
         self.mark(960)

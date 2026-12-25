@@ -44,6 +44,7 @@ import { stampLine } from "@/lib/pdf-stamp-line";
 import { PDFDocument, PDFName, PDFOperator, PDFOperatorNames, degrees, rgb } from "pdf-lib";
 import fontkit from "@pdf-lib/fontkit";
 import { loadFonts } from "@/lib/certificate-pdf";
+import { copiesOf } from "@/lib/file-copies";
 import { deleteFile, headFile, listFiles, readFileWhole, writeFileWhole } from "@/lib/file-store";
 import { VAULT_PREFIX, isVaultPath, keyName } from "@/lib/vault-rules";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
@@ -283,7 +284,7 @@ export function copyFolder(file: Pick<ProductFile, "pathname">): string {
   // A copy is kept in the store its original is in, so handing it to the
   // buyer costs what handing over the original would.
   const root = isVaultPath(file.pathname) ? VAULT_PREFIX : "stores";
-  return `${root}/${folder}/stamped/${sha(file.pathname).slice(0, 24)}/`;
+  return `${root}/${folder}/stamped/${copiesOf(file.pathname)}/`;
 }
 
 /**

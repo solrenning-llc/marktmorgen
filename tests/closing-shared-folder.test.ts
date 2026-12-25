@@ -6,8 +6,9 @@
  *
  * Synthetic stores, in-memory Redis, file store and video service.
  */
-import { claimHandle, addProduct, imageFolder, moveAccount, setCommunity, setProductFile, storeFolder, storeForEmail } from "@/lib/store";
+import { claimHandle, addProduct, heldSince, imageFolder, moveAccount, setCommunity, setProductFile, storeFolder, storeForEmail } from "@/lib/store";
 import { communityFolder } from "@/lib/community-image";
+import { copyFolder } from "@/lib/pdf-stamp";
 import { listFiles } from "@/lib/file-store";
 import { removeStored } from "@/lib/plan-closing";
 import { dropAllStreams } from "@/lib/stream";
@@ -98,6 +99,27 @@ async function main(): Promise<void> {
   is("it is seen through, and says others' files are there", [closed.clean, closed.others], [true, true]);
   is("the video that is left still plays from its record", [await one("EXISTS", `nl:stream:v:${video(1)}`), await one("EXISTS", `nl:stream:v:${video(2)}`)], [1, 0]);
   is("run again, it is the same", [(await removeStored(OLD, undefined, undefined, true)).clean, files.size, videos.size], [true, 2, 1]);
+
+  part("the copies stamped for the buyers of the store that moved stay with their originals, whenever they were made");
+  const world = await shared();
+  const since = heldSince((await storeForEmail(OLD))!);
+  // Made while the next store stands there: a buyer's copy and the preview of the file that moved, and a copy of its own.
+  const copy = (original: string, name: string) => `${copyFolder({ pathname: original })}${name}`;
+  const kept = [copy(world.theirs[1], "0123456789abcdef01234567/guide.pdf"), copy(world.theirs[1], "preview-3-0123456789ab.pdf")];
+  for (const path of [...kept, copy(world.own[0], "0123456789abcdef01234567/own.pdf")]) put(path);
+  const shut = await removeStored(OLD, undefined, undefined, true);
+  is("the closing store's file and its copy go, the other's stay with their copies", [shut.clean, shut.others, [...files.keys()].sort()], [true, true, [...world.theirs, ...kept].sort()]);
+  // The other file store, listed the same way: the copy comes before its original, or after.
+  const place = `vault/${world.vault}/`;
+  const sold = [`${place}moved/guide.pdf`, `${place}own/guide.pdf`];
+  const listed = [[copy(sold[0], "a/guide.pdf"), since], [sold[0], since - 1], [sold[1], since], [copy(sold[1], "a/guide.pdf"), since]] as const;
+  const usual = globalThis.fetch;
+  for (const order of [listed, [...listed].reverse()]) {
+    globalThis.fetch = (async () => new Response(`<ListBucketResult><IsTruncated>false</IsTruncated>${order.map(([key, at]) => `<Contents><Key>${key}</Key><Size>5</Size><LastModified>${new Date(at).toISOString()}</LastModified></Contents>`).join("")}</ListBucketResult>`)) as typeof fetch;
+    is("in the other file store too", (await listFiles(place, 1, { from: since, to: since + DAY })).sort(), [sold[1], copy(sold[1], "a/guide.pdf")].sort());
+    is("with no time asked, every file is listed", (await listFiles(place, 1)).length, 4);
+  }
+  globalThis.fetch = usual;
 
   part("a store alone in its folders empties them, and says nothing of others");
   redis.clear();

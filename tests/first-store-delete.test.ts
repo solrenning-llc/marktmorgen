@@ -164,6 +164,9 @@ async function main(): Promise<void> {
   await one("SET", calendar[0], "{}");
   const folder = `nl:store:folder-owner:${await storeFolder(OWNER)}`;
   await one("SET", folder, OWNER);
+  // The new store's own places in the company's lists, under the key both stores have.
+  await one("ZADD", "nl:plan:ended", 1, OWNER);
+  await one("SADD", "nl:share:stores", OWNER);
   is("deleted again too soon, it stays: the walk still needs the first one's entry", [(await press(after)).to, (await storeForEmail(OWNER))?.sid], ["waiting", after.sid]);
   // Past the hour a delete may take to settle: an entry whose own record still stood would be dropped by now.
   const second = await walk(Date.now() + 2 * HOUR);
@@ -171,6 +174,7 @@ async function main(): Promise<void> {
   is("what the one deleted kept is erased", await kept(before), [false, 0]);
   is("the one there now keeps its photo, its list, its folder and its owner's calendar", [await kept(after), await one("EXISTS", folder), await one("EXISTS", calendar[0])], [[true, 1], 1, 1]);
   is("and it is found as before, by its address and by its id", [(await storeForEmail(OWNER))?.handle, (await storeForId(after.sid))?.sid, await one("GET", "nl:store:handle:makeragain")], ["makeragain", after.sid, OWNER]);
+  is("its places in the company's lists stay as well", [await one("ZSCORE", "nl:plan:ended", OWNER) !== null, await one("SISMEMBER", "nl:share:stores", OWNER)], [true, 1]);
   await gapPassed();
   is("once that walk is done, it can be deleted as well", (await press(after)).to, "deleted-last");
   await gapPassed();

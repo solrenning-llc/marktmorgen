@@ -130,9 +130,9 @@ async function main(): Promise<void> {
   const direct = limited("ss_direct", 20);
   await lapsed(direct.id, 50, 2, 0);
   const two = await billed(() => redis.pipeline([["EVAL", STOCK_SELL, 1, key(direct.id), session(50), session(51)]]));
-  is("two checkouts in one script: both counted, the EVAL, one HDEL and one HINCRBY", [two.value, two.commands], [[2], STOCK_SELL_COMMANDS]);
+  is("two checkouts in one script: both counted, the EVAL, one read of the units sold, one HDEL and one HINCRBY", [two.value, two.commands], [[2], STOCK_SELL_COMMANDS]);
   const again = await billed(() => redis.pipeline([["EVAL", STOCK_SELL, 1, key(direct.id), session(50), session(51)]]));
-  is("told again: the EVAL and its HDEL, nothing counted", [again.value, again.commands, (await soldOf(direct.id)).sold], [[0], 2, "2"]);
+  is("told again: the EVAL, its read of the units sold and its HDEL, nothing counted", [again.value, again.commands, (await soldOf(direct.id)).sold], [[0], 3, "2"]);
   const many = Array.from({ length: MAX_CHECKS + 1 }, (_, i) => session(60 + i));
   is("more checkouts than a page asks Stripe about: refused", await redis.pipeline([["EVAL", STOCK_SELL, 1, key(direct.id), ...many]]), [-1]);
 

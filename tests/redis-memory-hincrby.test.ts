@@ -151,24 +151,29 @@ const RUNS: Run[] = [
   { name: "flow-queued, counted", setup: [["SET", "claim", "pending"]], eval: ["EVAL", FLOW_QUEUED, "3", "queue", "stats", "claim", "100", "60", "pending", "member"], calls: 4, reply: 1 },
   { name: "flow-queued, a count Redis refuses", setup: [["SET", "claim", "pending"], ["HSET", "stats", "started", "01"]], eval: ["EVAL", FLOW_QUEUED, "3", "queue", "stats", "claim", "100", "60", "pending", "member"], calls: 4, reply: { error: NOT_HASH_INTEGER } },
   { name: "flow-queued, nothing to queue", setup: [], eval: ["EVAL", FLOW_QUEUED, "3", "queue", "stats", "claim", "100", "60", "pending", "member"], calls: 1, reply: 0 },
-  // FLY_SHARE_HOLD: HSETNX, then HINCRBY, then EXPIRE; a refused HINCRBY ends the script before the EXPIRE.
+  // FLY_SHARE_HOLD (v2, issue #5921): HINCRBY, then HSETNX, then EXPIRE; a refused HINCRBY ends the script first; a token
+  // already there takes the units back with one more HINCRBY.
   { name: "fly-share-hold, held", setup: [], eval: ["EVAL", FLY_SHARE_HOLD, "1", "share", "count", "token", "3", "3600"], calls: 3, reply: 3 },
-  { name: "fly-share-hold, a count Redis refuses", setup: [["HSET", "share", "count", "01"]], eval: ["EVAL", FLY_SHARE_HOLD, "1", "share", "count", "token", "3", "3600"], calls: 2, reply: { error: NOT_HASH_INTEGER } },
-  { name: "fly-share-hold, an overflow", setup: [["HSET", "share", "count", MAX]], eval: ["EVAL", FLY_SHARE_HOLD, "1", "share", "count", "token", "3", "3600"], calls: 2, reply: { error: OVERFLOW } },
-  { name: "fly-share-hold, a token already there", setup: [["HSET", "share", "token", "3"]], eval: ["EVAL", FLY_SHARE_HOLD, "1", "share", "count", "token", "3", "3600"], calls: 1, reply: -1 },
-  // PATH_LEAD_COUNT: HEXISTS, TYPE, TYPE, ZADD, ZREMRANGEBYSCORE, EXPIRE, SET, then the HINCRBY; each stop ends it.
+  { name: "fly-share-hold, a count Redis refuses", setup: [["HSET", "share", "count", "01"]], eval: ["EVAL", FLY_SHARE_HOLD, "1", "share", "count", "token", "3", "3600"], calls: 1, reply: { error: NOT_HASH_INTEGER } },
+  { name: "fly-share-hold, an overflow", setup: [["HSET", "share", "count", MAX]], eval: ["EVAL", FLY_SHARE_HOLD, "1", "share", "count", "token", "3", "3600"], calls: 1, reply: { error: OVERFLOW } },
+  { name: "fly-share-hold, a token already there", setup: [["HSET", "share", "token", "3"]], eval: ["EVAL", FLY_SHARE_HOLD, "1", "share", "count", "token", "3", "3600"], calls: 3, reply: -1 },
+  // PATH_LEAD_COUNT (v3, issue #5921): HEXISTS, HGET of the count, TYPE, ZADD, ZREMRANGEBYSCORE, EXPIRE, SET, then the
+  // HINCRBY; each stop ends it, and a count the HINCRBY would refuse stops it at the HGET.
   ...((lead: string[]): Run[] => [
     { name: "path-lead-count, counted", setup: [], eval: lead, calls: 8, reply: 1 },
-    { name: "path-lead-count, a count Redis refuses", setup: [["HSET", "life", "leads", "01"]], eval: lead, calls: 8, reply: { error: NOT_HASH_INTEGER } },
+    { name: "path-lead-count, a count the HINCRBY would refuse", setup: [["HSET", "life", "leads", "01"]], eval: lead, calls: 2, reply: -1 },
+    { name: "path-lead-count, a count at the largest 64-bit number", setup: [["HSET", "life", "leads", MAX]], eval: lead, calls: 2, reply: -1 },
     { name: "path-lead-count, an address deleted", setup: [["HSET", "erased", "print", "1"]], eval: lead, calls: 1, reply: -2 },
     { name: "path-lead-count, a record of another kind", setup: [["SET", "life", "x"]], eval: lead, calls: 2, reply: -1 },
     { name: "path-lead-count, notes of another kind", setup: [["SET", "notes", "x"]], eval: lead, calls: 3, reply: -1 },
     { name: "path-lead-count, already counted", setup: [["SET", "mark", "1"]], eval: lead, calls: 7, reply: 0 },
   ])(["EVAL", PATH_LEAD_COUNT, "4", "notes", "mark", "life", "erased", "100", "0", "60", "60", "leads", "print"]),
-  // STOCK_SELL: HDEL, then the HINCRBY of the sales when something was taken.
-  { name: "stock-sell, counted", setup: [["HSET", "stock", "cs_1", "1"]], eval: ["EVAL", STOCK_SELL, "1", "stock", "cs_1"], calls: 2, reply: 1 },
-  { name: "stock-sell, a count Redis refuses", setup: [["HSET", "stock", "cs_1", "1", "#sold", "01"]], eval: ["EVAL", STOCK_SELL, "1", "stock", "cs_1"], calls: 2, reply: { error: NOT_HASH_INTEGER } },
-  { name: "stock-sell, nothing to count", setup: [["HSET", "stock", "cs_2", "1"]], eval: ["EVAL", STOCK_SELL, "1", "stock", "cs_1"], calls: 1, reply: 0 },
+  // STOCK_SELL (v3, issue #5921): HGET of the sales, HDEL, then the HINCRBY of the sales when something was taken; a
+  // count the HINCRBY would refuse stops it at the HGET.
+  { name: "stock-sell, counted", setup: [["HSET", "stock", "cs_1", "1"]], eval: ["EVAL", STOCK_SELL, "1", "stock", "cs_1"], calls: 3, reply: 1 },
+  { name: "stock-sell, a count the HINCRBY would refuse", setup: [["HSET", "stock", "cs_1", "1", "#sold", "01"]], eval: ["EVAL", STOCK_SELL, "1", "stock", "cs_1"], calls: 1, reply: -1 },
+  { name: "stock-sell, a count at the largest 64-bit number", setup: [["HSET", "stock", "cs_1", "1", "#sold", MAX]], eval: ["EVAL", STOCK_SELL, "1", "stock", "cs_1"], calls: 1, reply: -1 },
+  { name: "stock-sell, nothing to count", setup: [["HSET", "stock", "cs_2", "1"]], eval: ["EVAL", STOCK_SELL, "1", "stock", "cs_1"], calls: 2, reply: 0 },
   { name: "stock-sell, a record of another kind", setup: [["SET", "stock", "x"]], eval: ["EVAL", STOCK_SELL, "1", "stock", "cs_1"], calls: 1, reply: { error: WRONGTYPE } },
 ];
 
@@ -183,12 +188,12 @@ for (const one of RUNS) {
   });
 }
 
-test("stand-in: a refused HINCRBY in fly-share-hold leaves the share with no expiry, as the EXPIRE never runs", () => {
+test("stand-in: a refused HINCRBY in fly-share-hold writes nothing, neither the token nor the expiry (issue #5921)", () => {
   const store = new MemoryRedis();
   store.run(["HSET", "share", "count", "01"]);
   assert.throws(() => store.run(["EVAL", FLY_SHARE_HOLD, "1", "share", "count", "token", "3", "3600"]), { message: NOT_HASH_INTEGER });
   assert.equal(store.run(["TTL", "share"]), -1);
-  assert.equal(store.run(["HGET", "share", "token"]), "3");
+  assert.equal(store.run(["HGET", "share", "token"]), null);
 });
 
 test("Redis 7 answers every case as written here", { skip: !process.env.REDIS_ARITY_SERVER }, async () => {
@@ -266,6 +271,7 @@ test("Redis 7 answers every case as written here", { skip: !process.env.REDIS_AR
     await send(["HSET", "share", "count", "01"]);
     await send(["EVAL", FLY_SHARE_HOLD, "1", "share", "count", "token", "3", "3600"]);
     assert.equal(await send(["TTL", "share"]), ":-1\r\n");
+    assert.equal(await send(["HEXISTS", "share", "token"]), ":0\r\n");
   } finally {
     child.kill("SIGTERM");
     await closed;

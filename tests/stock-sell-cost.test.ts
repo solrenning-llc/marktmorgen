@@ -70,9 +70,9 @@ async function main(): Promise<void> {
   part("The memory model bills STOCK_SELL's own calls");
   await hold("sx_one", 1);
   const counted = await billed(() => redis.pipeline([["EVAL", STOCK_SELL, 1, key("sx_one"), session(1)]]));
-  is("a unit counted: the EVAL and its HDEL and HINCRBY", [counted.value, counted.commands], [[1], STOCK_SELL_COMMANDS]);
+  is("a unit counted: the EVAL, its read of the units sold, its HDEL and HINCRBY", [counted.value, counted.commands], [[1], STOCK_SELL_COMMANDS]);
   const again = await billed(() => redis.pipeline([["EVAL", STOCK_SELL, 1, key("sx_one"), session(1)]]));
-  is("told again: the EVAL and its HDEL, nothing counted", [again.value, again.commands], [[0], 2]);
+  is("told again: the EVAL, its read of the units sold and its HDEL, nothing counted", [again.value, again.commands], [[0], 3]);
 
   part("A paid order's confirmation at its worst: a cart of MAX_CART limited products");
   const cart = Array.from({ length: MAX_CART }, (_, i) => limited(`sx_cart${i}`, 5));

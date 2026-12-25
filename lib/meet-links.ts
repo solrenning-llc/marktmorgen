@@ -69,7 +69,7 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { noticeCreator } from "@/lib/account-notice";
 import { roomOf } from "@/lib/call-rooms";
 import type { Store } from "@/lib/store";
-import { storeLiveFence } from "@/lib/store-live-cache";
+import { whereStoreIs } from "@/lib/store-live-cache";
 import { hostWriteTarget } from "@/lib/host-calendar";
 
 /** Minutes between the tries after a failure; one more try than there are gaps is the first. */
@@ -106,9 +106,11 @@ return 1`;
 export async function keepLiveMeetStore(store: Pick<Store, "statsId" | "sid" | "handle" | "callsId" | "email" | "extra">, end: number): Promise<void> {
   if (!store.callsId) return;
   try {
-    const fence = await storeLiveFence(store);
-    if (fence.statsId === null) return;
-    await redisPipeline([["EVAL", MEET_STORE_IF_LIVE, 3, MEET_STORES, fence.live, fence.erasing, fence.field, fence.statsId, fence.ref, end, `${store.callsId}|${store.handle}`]]);
+    await whereStoreIs(store, async (fence) => {
+      if (fence.statsId === null) return "unknown";
+      const kept = await redisPipeline([["EVAL", MEET_STORE_IF_LIVE, 3, MEET_STORES, fence.live, fence.erasing, fence.field, fence.statsId, fence.ref, end, `${store.callsId}|${store.handle}`]]);
+      return kept[0] === 0 ? "gone" : "kept";
+    });
   } catch (error) {
     console.error("keeping a store among those with meetings to come failed", error);
   }
@@ -250,7 +252,7 @@ export async function meetingFor(ask: MeetingAsk): Promise<MeetRecord> {
         }
       }
       // Otherwise something is already waiting to be done, and the guest list goes with it.
-      await writeRecord(record, await storeLiveFence(ask.store));
+      await whereStoreIs(ask.store, (fence) => writeRecord(record, fence));
       return record;
     }
     const base: MeetRecord = {
@@ -294,7 +296,7 @@ export async function meetingFor(ask: MeetingAsk): Promise<MeetRecord> {
       if (ask.start - now > SWITCH_BEFORE_MS) record = nextTry({ ...record, todo: "create" }, now);
     }
     // A store erased while the provider answered keeps no record: this booking's link is given, and nothing is written.
-    await writeRecord(record, await storeLiveFence(ask.store));
+    await whereStoreIs(ask.store, (fence) => writeRecord(record, fence));
     return record;
   };
   if (!isRedisConfigured() || !ask.store.statsId) {
@@ -354,7 +356,7 @@ async function onRecord(store: StoreRef, scope: string, change: (record: MeetRec
     const record = await readRecord(scope);
     if (!record) return null;
     const next = await change(record);
-    if (next && (await writeRecord(next, await storeLiveFence(store))) === "gone") return null;
+    if (next && (await whereStoreIs(store, (fence) => writeRecord(next, fence))) === "gone") return null;
     return next ?? record;
   });
 }

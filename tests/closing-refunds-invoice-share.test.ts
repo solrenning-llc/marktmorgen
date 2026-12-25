@@ -162,6 +162,22 @@ async function main() {
   run = await closing({ final: true, charges: [[A, { amount: 8000, share: 5000 }], [B, { amount: 5000, share: 5000 }]], made: [refund(B, 5000, INVOICE, "pending"), refund(A, 300, null)], tot: 12_000 });
   is("beside one of ours still pending, the rest in doubt is said too", [posts, run.saved.r, run.saved.want], [[[A, 700]], "over", 300]);
 
+  part("The closing day stopped after it sent the certain part, before it said the rest");
+  for (const status of ["succeeded", "pending"]) {
+    run = await closing({ tot: 2000, final: true, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 700, INVOICE, status), refund(A, 300, null)] });
+    is(`ours ${status}: nothing is sent again, and the member is told of the $3`, [posts, run.saved.r, run.saved.want, run.out.unmade.map((u) => u.amount), run.waiting], [[], "over", 300, [300], 0]);
+  }
+  run = await closing({ tot: 2000, final: true, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 1000, INVOICE)] });
+  is("control: given whole, it is done", [posts, run.saved.r, run.saved.back, run.out.unmade.length], [[], "done", 1000, 0]);
+
+  part("Too little left in the payments, and one of ours is still on its way");
+  for (const final of [false, true]) {
+    run = await closing({ final, charges: [[A, { amount: 8000, share: 6000 }], [B, { amount: 4000, share: 4000 }]], made: [refund(A, 7500, OTHER), refund(B, 4000, INVOICE, "pending")] });
+    is(final ? "on the closing day the member is told of the $5" : "before it the member stays to be reconciled", [posts, run.saved.r ?? null, run.saved.want ?? null, run.out.unmade.map((u) => u.amount), run.out.pending], final ? [[[A, 500]], "over", 500, [500], 0] : [[[A, 500]], null, null, [], 0]);
+  }
+  run = await closing({ final: true, charges: [[A, { amount: 8000, share: 6000 }], [B, { amount: 4000, share: 4000 }]], made: [refund(B, 4000, INVOICE, "pending")] });
+  is("control: with nothing short, it waits as pending", [posts, run.saved.r, run.saved.back, run.out.unmade.length], [[[A, 1000]], "pending", 5000, 0]);
+
   part("Was RED (read before review): a canceled plan's late refund names its own invoice too");
   run = await closing({ tot: 2000, charges: [[A, { amount: 8000, share: 2000 }]], made: [{ ...refund(A, 1000, OTHER), mark: "plan_late_refund" }] });
   is("it is the other invoice's, and the member has their $10 back", [posts, run.saved.r], [[[A, 1000]], "done"]);

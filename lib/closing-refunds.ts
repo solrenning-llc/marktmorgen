@@ -610,7 +610,8 @@ export async function giveBackUnused(
       // Even a full payment list can leave an unpaid part: a partial dispute does not make the rest of its charge
       // refundable, and the other charges may not cover what is left. Keep trying before closing, then report only
       // the unpaid remainder through the existing notice for refunds that could not be made automatically.
-      if (left > 0 && (!pending || doubt)) {
+      // A refund of ours still on its way is already counted in what was given back, so it is no part of what is left.
+      if (left > 0) {
         if (ops.final) {
           await ops.settle("over", left);
           out.unmade.push({ sub: row.sub, amount: left, cur: row.paid.cur, email: row.paid.e });
@@ -743,7 +744,25 @@ export async function giveBackUnused(
         // not read, is unknown, and nothing is sent, so a second refund is never made on a guess.
         const prior = priorRefund(made, intent, row.paid.inv, row.paid.cur);
         if (prior === "unknown") throw new Error("the refunds already made for this payment could not be read whole");
+        // Of what the charge gave back, this invoice's part (#4451): the invoice's one payment may also have paid
+        // another. A payment proven the only one when it was held paid all this invoice took (`tot`).
+        const amount = charge.amount as number;
+        const share = shares.get(intent) ?? (proven ? row.paid.tot : undefined) ?? amount;
+        const beside = besideOf(made, intent, row, share < amount);
+        const own = prior?.amount ?? 0;
+        // The charge's own figure may not count a pending refund yet, so never less than its list of refunds says.
+        const held = Math.max(charge.amount_refunded as number, own + beside.elsewhere + beside.loose);
+        const { gone, most, sure } = goneOfShare({ amount, gone: held }, share, own, beside.elsewhere);
+        const owed = (gone: number) => Math.min(stillToGive(row.unused, gone), Math.max(0, (row.paid.tot ?? row.paid.amt) - gone));
+        const due = owed(gone);
         if (prior) {
+          // The closing day may have sent only the certain part of what is owed, and stopped before it said so: the
+          // rest is still told, as it is when nothing stops it (below).
+          if (options.final && due > 0) {
+            await settle("over", due);
+            out.unmade.push({ sub: row.sub, amount: due, cur: row.paid.cur, email: row.paid.e });
+            continue;
+          }
           await settle(prior.state, prior.amount);
           if (prior.state === "pending") out.pending += 1;
           else out.done.push({ sub: row.sub, amount: prior.amount, cur: row.paid.cur });
@@ -751,16 +770,6 @@ export async function giveBackUnused(
         }
         // Confirmed failures under this invoice move the key on (#4480); with none it is the key used before.
         const failures = failedRefunds(made, intent, row.paid.inv, row.paid.cur);
-        // Of what the charge gave back, this invoice's part (#4451): the invoice's one payment may also have paid
-        // another. A payment proven the only one when it was held paid all this invoice took (`tot`).
-        const amount = charge.amount as number;
-        const share = shares.get(intent) ?? (proven ? row.paid.tot : undefined) ?? amount;
-        const beside = besideOf(made, intent, row, share < amount);
-        // The charge's own figure may not count a pending refund yet, so never less than its list of refunds says.
-        const held = Math.max(charge.amount_refunded as number, beside.elsewhere + beside.loose);
-        const { gone, most, sure } = goneOfShare({ amount, gone: held }, share, 0, beside.elsewhere);
-        const owed = (gone: number) => Math.min(stillToGive(row.unused, gone), Math.max(0, (row.paid.tot ?? row.paid.amt) - gone));
-        const due = owed(gone);
         // On the closing day, what is owed whichever invoice the doubtful part was, within what the payment has left.
         const give = sure && due <= amount - held ? due : options.final ? Math.max(0, Math.min(owed(most), amount - held)) : 0;
         // Asked for more than the payment has left, Stripe refuses every time, and the closing would never end.

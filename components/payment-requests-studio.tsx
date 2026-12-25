@@ -26,6 +26,7 @@ import {
   type CheckedRequest,
   type RequestDraft,
   type RequestStatus,
+  BROKEN_REQUEST,
   canSendAgain,
   nextReminderAt,
   requestBounds,
@@ -396,6 +397,7 @@ export function PaymentRequestsStudio({
                     r.refunded > 0 ? (unchecked ? `at least ${its(r.refunded)} refunded` : `${its(r.refunded)} refunded`) : "",
                   ].filter(Boolean).join(" · ")}
                 </p>
+                {r.broken && status === "open" ? <p className="mt-1 text-xs font-semibold text-danger">{BROKEN_REQUEST}</p> : null}
                 {r.failed && status === "open" ? <p className="mt-1 text-xs font-semibold text-danger">{r.failed}</p> : null}
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   <button

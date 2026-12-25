@@ -127,6 +127,17 @@ async function main(): Promise<void> {
   redis.pipeline = real;
   is("whether it is could not be read: the buyer may try again", new URL(unread).search, "?status=error");
   is("and no hold is counted against them either", counted(), 0);
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands.some((c) => c[0] === "EVAL" && String(c[1]).includes("marktmorgen:store-cache-live"))) throw new Error("synthetic: nothing answers");
+    return real.call(redis, commands);
+  }) as typeof redis.pipeline;
+  for (const key of redis.keys()) if (key.startsWith("nl:pwyw:")) redis.run(["DEL", key]);
+  const quiet = console.error;
+  console.error = () => {};
+  const silent = await press({ product: openId });
+  redis.pipeline = real;
+  console.error = quiet;
+  is("nor when nothing answered", [new URL(silent).search, counted()], ["?status=error", 0]);
   is("no payment page was opened", made, pages);
   is("and no unit is held", STOCK - ((await left(openId)) ?? 0), 0);
   await press({ product: openId });

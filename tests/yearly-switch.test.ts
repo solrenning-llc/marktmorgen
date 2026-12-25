@@ -53,6 +53,7 @@ let product = "";
 let subs: Record<string, unknown>[] = [];
 let declined = false;
 /** What Stripe answers to the declined invoice being voided. */
+let declinedInvoice: unknown = { id: "in_Declined0001", status: "open", total: 19333 };
 let voidReply: Record<string, unknown> = { id: "in_Declined0001", status: "void" };
 
 const member = (id: string, customer: string, email: string, over: Record<string, unknown> = {}) => ({
@@ -113,7 +114,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     if (body.get("items[0][price]")) {
       return json(
         declined
-          ? { id: "sub_Dana00000001", pending_update: { expires_at: 1 }, latest_invoice: { id: "in_Declined0001", status: "open", total: 19333 } }
+          ? { id: "sub_Dana00000001", pending_update: { expires_at: 1 }, latest_invoice: declinedInvoice }
           : // Applied: Stripe answers the subscription as it now is, on the new price and with the yes sent (lib/tier-switch.ts, switchReply).
             { id: "sub_Dana00000001", pending_update: null, items: { data: [{ id: "si_Dana00000001", price: { id: body.get("items[0][price]") } }] }, metadata: body.get("metadata[dc]") ? { dc: body.get("metadata[dc]") } : {}, latest_invoice: { id: "in_Paid0001", status: "paid", total: 19333, amount_paid: 19333, currency: "usd" } },
       );
@@ -230,6 +231,23 @@ async function main(): Promise<void> {
     await redisPipeline([["DEL", "nl:tier:sub_Dana00000001:lock"]]);
   }
   voidReply = { id: "in_Declined0001", status: "void" };
+  // Nor when Stripe did not name the invoice, or says it is anything but open or void: it may have been paid.
+  const voids = () => calls.filter((c) => c.path.endsWith("/void")).length;
+  const voidsBefore = voids();
+  for (const [said, invoice, reason] of [
+    ["not there", null, "unconfirmed"],
+    ["only its id", "in_Declined0001", "unconfirmed"],
+    ["no id", { status: "void" }, "unconfirmed"],
+    ["no status", { id: "in_Declined0001" }, "unconfirmed"],
+    ["a draft", { id: "in_Declined0001", status: "draft" }, "unconfirmed"],
+    ["paid", { id: "in_Declined0001", status: "paid" }, "unconfirmed"],
+    ["void already", { id: "in_Declined0001", status: "void" }, "declined"],
+  ] as const) {
+    declinedInvoice = invoice;
+    is(`declined, its invoice ${said}: ${reason}`, await switchYearly(store, token, "sub_Dana00000001", preview.preview.at, TEST_CONSENT), { ok: false, reason });
+    await redisPipeline([["DEL", "nl:tier:sub_Dana00000001:lock"]]);
+  }
+  is("and none of those is asked to be voided", voids(), voidsBefore);
   declined = false;
   mails.length = 0;
   is("made", await switchYearly(store, token, "sub_Dana00000001", preview.preview.at, TEST_CONSENT), { ok: true, title: "Supper Club" });

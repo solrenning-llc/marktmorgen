@@ -249,12 +249,14 @@ export function refusedUnapplied(error: unknown): error is StripeError {
 }
 
 /**
- * Voids the invoice a declined switch left open. False when Stripe did not say that very invoice is void: while it is
- * open Stripe may still take the payment and apply the switch, so the member is not told that nothing changed.
+ * Voids the invoice a declined switch left open. True only when Stripe says that very invoice is void: while it is open
+ * Stripe may still take the payment and apply the switch, and one paid or not named may have done so already, so the
+ * member is not told that nothing changed.
  */
 export async function letGoOfDeclined(account: string, latest: unknown): Promise<boolean> {
   const invoice = latest as { id?: unknown; status?: unknown } | null | undefined;
-  if (!invoice || typeof invoice.id !== "string" || invoice.status !== "open") return true;
+  if (typeof invoice?.id !== "string" || !invoice.id) return false;
+  if (invoice.status !== "open") return invoice.status === "void";
   try {
     const reply = (await onAccount("POST", account, `/invoices/${encodeURIComponent(invoice.id)}/void`, new URLSearchParams())) as { id?: unknown; status?: unknown } | null;
     if (reply?.id === invoice.id && reply.status === "void") return true;

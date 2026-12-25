@@ -5,8 +5,8 @@
  * (lib/eu-vat-checkout.ts), and answers "go on", with the VAT to add when it is collected, or a refusal with the plain
  * sentence the buyer reads. Pure; nothing is opened, written or asked here.
  *
- * Nothing calls it yet: the routes and the billing-country field are wired in a later unit, once the coordinator says
- * so, and sales stay closed by lib/opening.ts regardless (PLANS_ON_SALE false, DEEMED_SUPPLIER_RECORDS empty).
+ * Every route that opens a checkout calls it (tests/checkout-gate-walk.ts), and sales stay closed by lib/opening.ts
+ * regardless (PLANS_ON_SALE false, DEEMED_SUPPLIER_RECORDS empty).
  */
 import { type EuSupplyFields, REFUSED_PLACES, euSupplyOf } from "@/lib/eu-vat-supply";
 import { BILLING_COUNTRY_FIELD, checkoutEvidence } from "@/lib/eu-vat-evidence";

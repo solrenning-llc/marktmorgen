@@ -24,7 +24,7 @@ import { answering } from "./security/next-headers";
 import { addOption, addProduct, claimHandle, ensureStatsId, setProductBundle, setProductCall, setProductLink, setStripeAccount, setSubscription, setWelcomeOffer, setWinBack, storeForEmail } from "@/lib/store";
 import { readListing, readProduct } from "@/lib/catalog";
 import { requestCopy } from "@/lib/free";
-import { inviteMembers, readInvite } from "@/lib/move-members";
+import { inviteMembers, noteKept, readInvite } from "@/lib/move-members";
 import { pressCountryKept } from "@/lib/eu-vat-gate";
 import { REFUSE_CONSUMERS_DRAFTS, REFUSE_CONSUMERS_OPEN } from "@/lib/deemed-supplier-drafts";
 import { POST as welcomeRoute } from "@/app/api/store/welcome/open/route";
@@ -249,6 +249,11 @@ async function main(): Promise<void> {
     is("the page puts the country back after that refusal (WCAG 3.3.7)", field(await movePage({ status: "consent", from: "US" }), `bc-move-${product}`, "move-country-problem"), { chosen: "US", invalid: false, noticeThere: false });
     const abroadMove = await movePage({ status: "abroad" });
     is("after abroad: no country put back, the field tied to the notice, said as an alert (WCAG 3.3.1, 4.1.3)", [field(abroadMove, `bc-move-${product}`, "move-country-problem"), /<div id="move-country-problem"[^>]*role="alert"/.test(abroadMove)], [{ chosen: null, invalid: true, noticeThere: true }, true]);
+    await noteKept(store, "ben@example.com", product);
+    for (const status of ["abroad", "country"]) {
+      const page = await movePage({ status });
+      is(`a membership kept since is what the page says, not ${status}: no field, no country asked for`, [page.includes("You already kept this membership"), page.includes("move-country-problem"), page.includes("billing_country")], [true, false, false]);
+    }
   }
 
   part("Every caller of createCheckout asks the EU VAT gate first, in the same function (tests/checkout-gate-walk.ts)");

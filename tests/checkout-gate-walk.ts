@@ -2,7 +2,8 @@
  * Every call that opens a checkout asks the EU VAT gate first, read from the syntax tree, not the text (Claude 1 coord's
  * LEVEs on #5121, 20th audit batch): tests/eu-vat-offer-paths-gate.test.ts runs it over app/ and lib/.
  *
- * What it holds, for each call of createCheckout, or of a function that only hands its arguments on to it (written
+ * What it holds, for each call of createCheckout by its own name, imported with an import statement (not one taken from
+ * an `await import(...)`, a namespace or another file that exports it again: none is in app/ or lib/), or of a function that only hands its arguments on to it (written
  * `(...args: Parameters<typeof createCheckout>)`, as lib/held-checkout.ts createCheckoutUnlessHeld in Claude 2's
  * child-safety stack):
  *   - the outermost function around the call (a route's POST, a lib function such as openWelcome) calls consumerGate,

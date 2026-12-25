@@ -69,9 +69,10 @@ export default async function MovePage({ params, searchParams }: Params) {
   const blocking = unknown ? m.notices.refused : !invite ? m.notices.expired : unknownState ? m.notices.unknown : invite.kept !== 0 ? m.notices.kept : priceGone ? m.notices.price : !price ? m.notices.unavailable : null;
   // With the price gone there is no button, so never "try again" or "press the button again": only that it is gone.
   // "price" in the address says nothing by itself: only the product does.
-  // "abroad" and "country" are the EU VAT gate's (lib/eu-vat-gate.ts pressGate), said as on the product's page.
-  const vat = status === "abroad" || status === "country" ? status : null;
-  const said = status === "price" ? undefined : vat ? say.w.notices[vat] : m.notices[status as keyof typeof m.notices];
+  // "abroad" and "country" are the EU VAT gate's (lib/eu-vat-gate.ts pressGate), said as on the product's page: only while
+  // the button is there, since what stops the member now (a membership kept already, for one) is not the country.
+  const vat = !blocking && (status === "abroad" || status === "country") ? status : null;
+  const said = status === "price" || ((status === "abroad" || status === "country") && !vat) ? undefined : vat ? say.w.notices[vat] : m.notices[status as keyof typeof m.notices];
   // An unknown state is what the page says, whatever the address carries: never "moved" from a status in the link.
   const notice = unknownState ? m.notices.unknown : priceGone ? m.notices.price : (said ?? blocking);
   // Where the prices offered today are, when the one named is gone: the product's own page, while buyers can see it.

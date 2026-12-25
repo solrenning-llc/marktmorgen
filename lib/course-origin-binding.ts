@@ -54,12 +54,13 @@ function frozen<T>(value:T):T{
  return Object.freeze(value);
 }
 function storeSnapshot(value:unknown):Data|null{
- const store=select(value,["sid","statsId","stripeAccountId","handle","name","email","currency","language","extra","shared","subscriptionActive","subscriptionId","trialEnds","tier","planEndedAt","cycle","period"]);
+ const store=select(value,["sid","statsId","stripeAccountId","handle","name","email","currency","language","extra","shared","subscriptionActive","subscriptionId","trialEnds","tier","planEndedAt","cycle","period","place"]);
  if(!store)return null;
  for(const [key,max]of Object.entries({sid:32,statsId:32,stripeAccountId:128,handle:128,name:300,email:320,currency:3,language:12,subscriptionId:128,tier:16,planEndedAt:64,cycle:5})){
   if(typeof store[key]==="string"&&(store[key] as string).length>max)return null;
  }
  if(store.period!==null&&store.period!==undefined){const period=select(store.period,["start","end","renews","funded"]);if(!period)return null;store.period=Object.freeze(period);}
+ if(store.place!==undefined){const place=select(store.place,["files","images"]);if(!place)return null;store.place=Object.freeze(place);}
  return Object.freeze(store);
 }
 function productSnapshot(value:unknown):Data|null{

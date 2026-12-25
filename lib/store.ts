@@ -264,7 +264,7 @@ export const RELEASE_QUARANTINE_DAYS = 30;
 const RELEASED_PREFIX = "released:";
 
 /** Whose a folder is (lib/delivery.ts rememberFolderOwner): the key its store is kept under. */
-const folderOwnerKey = (folder: string) => `nl:store:folder-owner:${folder}`;
+export const folderOwnerKey = (folder: string) => `nl:store:folder-owner:${folder}`;
 
 /*
  * Prices are held as whole numbers of the store's currency's smallest unit
@@ -3141,11 +3141,10 @@ async function closingUnderway(store: Store): Promise<boolean> {
  * they are: their records are filed under the catalog's own id, which the
  * record carries along.
  *
- * Files already attached keep working. Their paths were written down when they
- * were uploaded and are read back as written, so they stay reachable in the
- * folder of the old address; only new uploads land in the new one. The
- * account's other stores keep their folders as they are, because their keys
- * never held the address.
+ * Its folders go with it: the record names the ones it had (`place`), so its
+ * files, new uploads and its counts stay where they are. The account's other
+ * stores keep their folders as they are, because their keys never held the
+ * address.
  */
 /** Deletes only the unchanged losing copy, with both locks, the handle and stable id still agreeing. */
 const SETTLE_MOVE_COPY = '-- marktmorgen:move-copy-settle:v1\nif redis.call("GET", KEYS[1]) ~= ARGV[1] or redis.call("GET", KEYS[2]) ~= ARGV[2] then return 0 end\nif redis.call("GET", KEYS[3]) ~= ARGV[3] or redis.call("GET", KEYS[4]) ~= ARGV[3] or redis.call("GET", KEYS[5]) ~= ARGV[4] then return 0 end\nreturn redis.call("DEL", KEYS[5])';
@@ -3161,7 +3160,7 @@ const SETTLE_MOVE_COPY = '-- marktmorgen:move-copy-settle:v1\nif redis.call("GET
  * copyPrint noted with the move's record, and its whole stored record exactly
  * what its reader gives back, at its own address), however the store itself changed
  * since (its daily jobs and Stripe's answers write to it by its id); without
- * that print, only when the two records are the same but for the address and the time of the move.
+ * that print, only when the two records are the same but for the address and the folders.
  * A copy somebody edited is never deleted: null is answered and the record
  * stays for a person (scripts/move-repair.mjs). Answers the address that
  * keeps it, or null when that cannot be told.

@@ -12,10 +12,10 @@ import {DIGITAL_CONSENT_WORDS} from "@/lib/buyer-words/digital-consent";
 
 process.env.NIMBUS_DATA_KEY="SYNTHETIC_ONLY_course_origin_binding_key_2026";
 globalThis.fetch=async()=>{throw Error("No provider may be called in course binding tests");};
-async function fixture(){
+async function fixture(moved:{place?:Store["place"]}={}){
  redis.clear();const world=courseCandidateWorld(),at=Date.now()-1000;
  const store={...world.store,extra:false,shared:false,subscriptionActive:true,subscriptionId:"sub_SyntheticCourseBinding",
-  trialEnds:0,tier:"creator",planEndedAt:"",cycle:"month",period:{start:Math.floor(at/1000)-86400,end:Math.floor(at/1000)+86400,renews:true}} as Store;
+  trialEnds:0,tier:"creator",planEndedAt:"",cycle:"month",period:{start:Math.floor(at/1000)-86400,end:Math.floor(at/1000)+86400,renews:true},...moved} as Store;
  const pipeline=redis.pipeline;let admission;
  try{redis.pipeline=async()=>[1];admission=await admitOrders(store,1,at,1);}finally{redis.pipeline=pipeline;}
  assert.ok(admission.ok);
@@ -32,6 +32,11 @@ async function fixture(){
 type Fixture=Awaited<ReturnType<typeof fixture>>;
 function rehash(f:Fixture,change:(form:URLSearchParams)=>void){const form=new URLSearchParams(f.input.body);change(form);form.set("metadata[mm_order_hash]",confirmationBodyDigest(form.toString()));f.input.body=form.toString();}
 function closed(value:{admitted:boolean;permitsCheckout:boolean;grantsAccess:boolean}){assert.equal(value.admitted,false);assert.equal(value.permitsCheckout,false);assert.equal(value.grantsAccess,false);}
+
+test("a store whose record names its folders is bound as any other: its order was admitted in them",async()=>{
+ const f=await fixture({place:{files:"a".repeat(32),images:"b".repeat(24)}});
+ assert.ok(await prepareCourseOriginBinding(f.input,{now:()=>f.at}));
+});
 
 test("genuine admission issues an authenticated original snapshot, never a checkout/payment capability",async()=>{
  const f=await fixture(),pipeline=redis.pipeline;let calls=0;

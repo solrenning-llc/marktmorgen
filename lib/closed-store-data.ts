@@ -74,7 +74,7 @@ import { readAllListings } from "@/lib/catalog";
 import { readCourses } from "@/lib/course";
 import { readFlows } from "@/lib/flows";
 import { FINAL_INDEX, finalScoreOf } from "@/lib/closing-holds";
-import { type FirstPlace, type Store, MAX_STORES_PER_ACCOUNT, STORE_ID_PATTERN, STRIPE_ACCOUNT_PATTERN, accountStores, closeStoreRecord, ERASING_KEY, erasingField, erasingSince, firstPlaceOf, handleLeadsToStore, saleHandles, settleDeletedStore, storeExactly, storeFolder, storeForEmailSeen, storeForRefExact, storeHandleKey, storeRecordAt, storeRef, filesFolder } from "@/lib/store";
+import { type FirstPlace, type Store, MAX_STORES_PER_ACCOUNT, STORE_ID_PATTERN, STRIPE_ACCOUNT_PATTERN, accountStores, closeStoreRecord, ERASING_KEY, erasingField, erasingSince, firstPlaceOf, folderOwnerKey, handleLeadsToStore, saleHandles, settleDeletedStore, storeExactly, storeFolder, storeForEmailSeen, storeForRefExact, storeHandleKey, storeRecordAt, storeRef, filesFolder } from "@/lib/store";
 import { domainKey } from "@/lib/domains";
 import { dropTeam, memberStoresExact, readTeam } from "@/lib/team";
 import { hostCalendarKeys } from "@/lib/host-calendar";
@@ -149,6 +149,12 @@ export type Batched = {
   calendars?: string[];
   /** Where an account's first store, deleted, kept its files, and since when (lib/store.ts firstPlaceOf): its record is gone when they are asked for. */
   place?: FirstPlace;
+  /**
+   * The folder its record named (Store.place), made from an address that may not be its owner's any more. Whose it is
+   * (folderOwnerKey, lib/store.ts) goes last, once the walk is over (finishStores): a store opened at that address
+   * meanwhile must find the folder taken, or the walk would go on to delete what that store keeps by it.
+   */
+  folder?: string;
   /** Its last mark was written (ms; finishStores): it stays in the batch only for `calendars`, and is not told again. */
   finished?: number;
   /**
@@ -532,6 +538,7 @@ export async function prepareStore(store: Store, now = Date.now()): Promise<Batc
     endedAt: Date.parse(store.planEndedAt) || now,
     at: now,
     ...(calendars.length ? { calendars } : {}),
+    ...(store.place ? { folder: store.place.files } : {}),
   };
   // The walk's entry is written before the record goes: once the record is gone, only this entry names the store's
   // keys. A write that fails throws with the record still there, and the walk tries the store again later.
@@ -794,6 +801,7 @@ export async function queueDeleted(store: Store, now = Date.now()): Promise<Batc
     // Its owner's own calendar goes with the last store they serve, decided once this one is walked (decideCalendars).
     ...(store.extra ? {} : { calendars: [store.email], place: await firstPlaceOf(store, Date.parse(store.createdAt), now) }),
     ...(store.community?.id ? { community: store.community.id } : {}),
+    ...(store.place ? { folder: store.place.files } : {}),
   };
   const written = repliesFor(await redisPipeline([["HSET", BATCH_KEY, ref, JSON.stringify(entry)]]), 1)?.[0];
   if (written !== 0 && written !== 1) throw new UnknownReplyError("a deleted store's walk entry written");
@@ -1546,7 +1554,9 @@ export async function walkPage(keys: string[], batch: Map<string, Batched>, owne
   // The page's keys of a closing store, sorted first: whether a live store holds an id one of them is named by alone
   // is read before any of the page's keys is deleted, so a read that is unknown stops the run with them all kept.
   const claimed: { key: string; family: string; claim: Claim }[] = [];
+  const last = new Set([...batch.values()].flatMap((entry) => (entry.folder ? [folderOwnerKey(entry.folder)] : [])));
   for (const key of keys) {
+    if (last.has(key)) continue;
     const family = closingFamilyOf(key);
     const rule = family ? CLOSING[family] : null;
     if (!rule) continue;
@@ -1743,6 +1753,10 @@ async function finishStores(entries: Iterable<[string, Batched]>, finish: Finish
     // Its last mark is written once: a store kept in the batch only for its hosts' calendars is not told again.
     if (!entry.finished) {
       try {
+        if (entry.folder) {
+          const gone = repliesFor(await redisPipeline([["DEL", folderOwnerKey(entry.folder)]]), 1)?.[0];
+          if (gone !== 0 && gone !== 1) throw new UnknownReplyError("whose a closed store's folder was (DEL)");
+        }
         // A deleted store has no closing record, and its owner deleted it: only a closed store is finished.
         if (!entry.deleted) await finish(entry, now);
       } catch (error) {
@@ -1764,7 +1778,7 @@ async function finishStores(entries: Iterable<[string, Batched]>, finish: Finish
         // never its owner's address, name, addresses, marks or stats id, which a walk no longer needs once it is told.
         const slim = !entry.email && !entry.name && !entry.handle && !entry.handles.length && !entry.marks.length && entry.statsId === null;
         if (entry.finished && entry.unfinished && slim && undecided.length === entry.calendars.length) continue;
-        const kept: Batched = { ...entry, email: "", name: "", handle: "", handles: [], marks: [], statsId: null, calendars: undecided, finished: entry.finished ?? now, unfinished: entry.unfinished ?? now };
+        const kept: Batched = { ...entry, email: "", name: "", handle: "", handles: [], marks: [], folder: undefined, statsId: null, calendars: undecided, finished: entry.finished ?? now, unfinished: entry.unfinished ?? now };
         const set = repliesFor(await redisPipeline([["HSET", BATCH_KEY, ref, JSON.stringify(kept)]]), 1)?.[0];
         if (set !== 0 && set !== 1) confirmed = false;
         continue;

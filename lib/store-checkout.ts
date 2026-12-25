@@ -179,6 +179,15 @@ export class ReturningCodeRefused extends Error {
   }
 }
 
+/** The store as a paid order keeps it, to be counted and answered from later: with its folders, when its record names them (filesFolder). */
+export function orderStore(store: Store) {
+  return { handle: store.handle, name: store.name, email: store.email, sid: store.sid, extra: store.extra,
+    ...(store.place ? { place: { files: store.place.files, images: store.place.images } } : {}),
+    previousHandles: [...store.previousHandles], releasedHandles: [...store.releasedHandles], stripeAccountId: store.stripeAccountId,
+    statsId: store.statsId, currency: store.currency, language: store.language, domain: null,
+    affiliates: { enabled: false, buyers: false }, tax: { enabled: store.tax.enabled, included: store.tax.included } };
+}
+
 /**
  * Opens a checkout for one product and returns where to send the buyer.
  *
@@ -917,10 +926,7 @@ export async function createCheckout(
     const preintent = await prepareOrderConfirmationPreintent(store, admitted, { nonce, accountId, bodyDigest }, { now: confirmationRuntime.now });
     if (!preintent) throw new Error("The payment page could not be opened");
     const reserved = await reserveConfirmationOrigin({ statsId: store.statsId, nonce, accountId, body: body.toString(), preintent,
-      snapshot: { store: { handle: store.handle, name: store.name, email: store.email, sid: store.sid, extra: store.extra,
-        previousHandles: [...store.previousHandles], releasedHandles: [...store.releasedHandles], stripeAccountId: accountId,
-        statsId: store.statsId, currency: store.currency, language: store.language, domain: null,
-        affiliates: { enabled: false, buyers: false }, tax: { enabled: store.tax.enabled, included: store.tax.included } },
+      snapshot: { store: orderStore(store),
         product: { id: product.id, title: product.title, priceCents: product.priceCents, options: [], call: null,
           recurring: null, course: null, podcast: null, shipping: product.shipping, bundle: null, note: false, keys: null } },
     }, confirmationRuntime);

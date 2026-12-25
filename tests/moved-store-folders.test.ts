@@ -9,12 +9,13 @@
  * Synthetic data, in-memory Redis and file store.
  */
 import { backupStoresPage } from "@/lib/backup-stores";
-import { WALK_KEY, eraseClosed, queueDeleted } from "@/lib/closed-store-data";
+import { BATCH_KEY, WALK_KEY, eraseClosed, queueDeleted } from "@/lib/closed-store-data";
 import { allowanceWindow, calendarWindow } from "@/lib/allowance-window";
 import { rememberFolderOwner } from "@/lib/delivery";
 import { admitOrders } from "@/lib/order-admission";
 import { commitOrderConfirmationSettlement, countOrder, prepareOrderConfirmationSettlement, storeOrdersThisMonth } from "@/lib/orders";
 import { finishClosed, removeStored } from "@/lib/plan-closing";
+import { orderStore } from "@/lib/store-checkout";
 import { type Store, claimHandle, createStore, deleteStore, filesFolder, imageFolder, moveAccount, picturesFolder, setSubscription, settleDoubledStore, storeFolder, storeForEmail, storeForRefExact, storeRef } from "@/lib/store";
 import { countKey, recordParts, recordVisit, trafficIn } from "@/lib/traffic";
 import { storeOf } from "@/lib/usage-billing";
@@ -91,6 +92,9 @@ async function main(): Promise<void> {
   is("in the store's own folder", [sent.filter((word) => String(word).startsWith("nl:orders:n:")), sent.includes(`nl:store:folder-owner:${folder}`)], [[`nl:orders:n:${folder}:${allowanceWindow(back, now)!.id}`], true]);
   sent = [];
   is("a store with another folder is refused, and nothing is written", [await settle({ ...back, place: { files: "0".repeat(32), images: "0".repeat(24) } }), sent], ["unknown", []]);
+
+  part("the store an order keeps is counted in the folder of the store that sold it");
+  is("one that moved names its folder, and one that did not names none", [await filesFolder(orderStore(back)), Object.hasOwn(orderStore({ ...back, place: undefined }), "place")], [folder, false]);
 
   part("a store opened at the old address has folders of its own");
   const next = await opened(OLD, "makernext");
@@ -170,6 +174,37 @@ async function main(): Promise<void> {
     is(`${what}: ${reads ? "the backup names the same folder" : "nor does the backup name one"}`, page, reads ? [place ? good.files : await storeFolder(OLD)] : "threw");
   }
   console.error = quiet;
+
+  part("whose a deleted store's folder was is forgotten last: a store opened there while the walk goes on has its own");
+  {
+    redis.clear();
+    const leaving = await opened(OLD, "maker");
+    const left = await filesFolder(leaving);
+    await one("SET", countKey(left, month), 3);
+    await moved(OLD, NEW);
+    if (!(await deleteStore(NEW, queueDeleted)).ok) throw new Error("not deleted");
+    await one("HSET", WALK_KEY, "started", 0);
+    // The walk has read the last page of keys, and has not finished the store: somebody opens one at the old address.
+    let since: Store | null = null;
+    // Told of the folder's going in a way that is not read: the store waits to be finished again.
+    broken = (command) => command[0] === "DEL" && command[1] === `nl:store:folder-owner:${left}`;
+    console.error = () => {};
+    redis.pipeline = async (commands: (string | number)[][]) => {
+      const replies = await served(commands);
+      if (!since && commands.some((command) => command[0] === "HSET" && command[1] === WALK_KEY && command.includes("finish"))) since = await opened(OLD, "makeragain");
+      return replies;
+    };
+    await eraseClosed(Date.now() + 20_000, finishClosed, Date.now() + 2 * 3_600_000);
+    redis.pipeline = served;
+    broken = undefined;
+    is("a going that is not confirmed leaves the store to be finished again", await one("HLEN", BATCH_KEY), 1);
+    await eraseClosed(Date.now() + 20_000, finishClosed, Date.now() + 2 * 3_600_000);
+    console.error = quiet;
+    is("and then it is finished", await one("HLEN", BATCH_KEY), 0);
+    if (!since) throw new Error("the walk did not reach its end");
+    is("the new one's folder is another", (await filesFolder(since)) === left, false);
+    is("the walk erased the count, and whose the folder was once it was over", [await one("EXISTS", countKey(left, month)), await one("EXISTS", `nl:store:folder-owner:${left}`)], [0, 0]);
+  }
 
   part("what a deleted store kept by its folder is erased, though a store is open at its address again");
   for (const own of [true, false]) {

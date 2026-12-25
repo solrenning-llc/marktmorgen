@@ -10,7 +10,7 @@
  * never a refunded one. Nothing is picked for its stars: these are simply
  * the newest, and the page says so.
  */
-import { type Review, studioReviews } from "@/lib/reviews";
+import { type Review, newestReviews } from "@/lib/reviews";
 import { readListings } from "@/lib/catalog";
 import { STORE_ID_PATTERN, type Store, dropQuotes, keepQuotes, storeRef } from "@/lib/store";
 import { MAX_STORE_QUOTES, type StoreQuote, quoteText } from "@/lib/store-quotes-rules";
@@ -59,7 +59,7 @@ export async function keepStoreQuotes(store: Store): Promise<void> {
   try {
     const kept = await keepQuotes(storeRef(store), async (current) => {
       sameStoreOrThrow(store, current);
-      const { rows } = await studioReviews(statsId, { queue: false, offset: 0, limit: LOOK_AT });
+      const rows = await newestReviews(statsId, LOOK_AT);
       const quotes: StoreQuote[] = [];
       for (const row of rows) {
         if (row.hidden || row.refunded || row.text.replace(/\s+/g, " ").trim().length < MIN_QUOTE) continue;

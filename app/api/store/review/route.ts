@@ -1,4 +1,6 @@
 import { withinStore } from "@/lib/metered-limits";
+import { REVIEW_WRITE_UNITS } from "@/lib/review-summary";
+import { takePublicRequestExact } from "@/lib/traffic";
 import { type NextRequest, after } from "next/server";
 import { originFrom } from "@/lib/request-origin";
 import { dropReviewQuote, refreshStoreQuotes } from "@/lib/store-quotes";
@@ -81,6 +83,10 @@ export async function POST(request: NextRequest) {
   const room = await withinLimit("review-order", proof.reference, ORDER_LIMIT, 3600).catch(unknownLimit);
   if (room === "unknown") return answer("error");
   if (!room) return answer("slow");
+  // The rest of what a review costs, once the order is this store's and before anything is written (#6040).
+  const paid = await takePublicRequestExact(store, "public", Date.now(), REVIEW_WRITE_UNITS - 1).catch(unknownLimit);
+  if (paid === "unknown") return answer("error");
+  if (!paid) return answer("slow");
 
   if (!store.statsId) {
     // By the key the store is kept under: an account's other stores are not

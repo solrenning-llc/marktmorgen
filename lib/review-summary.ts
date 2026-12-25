@@ -97,6 +97,12 @@ export const REVIEW_PHOTO_SIDE = 1200;
  * Taking a photo off needs no put and takes none of them.
  */
 export const MAX_REVIEW_PHOTOS = 3;
+/**
+ * The store's public requests one buyer's review takes, whether written, rewritten or deleted (#6040): the first at
+ * the door, the rest once the order is proved and before anything is written. Its commands, the quotes read again
+ * after the answer included, stay within this many requests' (tests/review-write-units.test.ts measures them).
+ */
+export const REVIEW_WRITE_UNITS = 8;
 
 /** The numbers a product's page and its card show, kept up to date on every change. */
 export type Summary = {

@@ -731,14 +731,11 @@ export async function markSeen(statsId: string, members: string[] | "all"): Prom
 
 export type StudioRow = Review & { unseen: boolean };
 
-/**
- * What the studio lists: the queue (reviews not seen yet), or every review,
- * newest first, one page at a time.
- */
-export async function studioReviews(
+/** One page of the queue, or of every review, newest first: which reviews it holds and what each one says. */
+async function reviewPage(
   statsId: string | null,
   options: { queue: boolean; offset: number; limit: number },
-): Promise<{ rows: StudioRow[]; total: number; unseen: number }> {
+): Promise<{ statsId: string; list: string[]; found: Map<string, Review>; total: number; unseen: number }> {
   if (!statsId || !STATS_ID_PATTERN.test(statsId) || !isRedisConfigured()) throw new Error("Review list unavailable");
   const source = options.queue ? newKey(statsId) : allKey(statsId);
   const index = await redisPipeline([
@@ -780,6 +777,27 @@ export async function studioReviews(
       found.set(`${review.productId}|${review.id}`, review);
     });
   });
+  return { statsId, list, found, total: Number(total) || 0, unseen: Number(unseen) || 0 };
+}
+
+/**
+ * The newest reviews of a store, at most `limit`, for a reader that does not ask which of them the creator has seen
+ * (lib/store-quotes.ts): studioReviews without that question, which is one command for every review it lists.
+ */
+export async function newestReviews(statsId: string | null, limit: number): Promise<Review[]> {
+  const { list, found } = await reviewPage(statsId, { queue: false, offset: 0, limit });
+  return list.map((member) => found.get(member)).filter((review): review is Review => review !== undefined);
+}
+
+/**
+ * What the studio lists: the queue (reviews not seen yet), or every review,
+ * newest first, one page at a time.
+ */
+export async function studioReviews(
+  store: string | null,
+  options: { queue: boolean; offset: number; limit: number },
+): Promise<{ rows: StudioRow[]; total: number; unseen: number }> {
+  const { statsId, list, found, total, unseen } = await reviewPage(store, options);
   // Which of these are still in the queue: one score each, in one round trip.
   const flags = options.queue || list.length === 0 ? [] : await redisPipeline(list.map((member) => ["ZSCORE", newKey(statsId), member]));
   if (!options.queue && list.length && (!Array.isArray(flags) || flags.length !== list.length ||
@@ -790,7 +808,7 @@ export async function studioReviews(
     if (!review) return;
     rows.push({ ...review, unseen: options.queue ? true : flags[i] !== null && flags[i] !== undefined });
   });
-  return { rows, total: Number(total) || 0, unseen: Number(unseen) || 0 };
+  return { rows, total, unseen };
 }
 
 /** The most reviews the studio's overview reads at once (636 [GL4](c)). */

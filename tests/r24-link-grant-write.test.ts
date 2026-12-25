@@ -69,7 +69,7 @@ let odd: { prefix: string; reply: unknown } | null = null;
 const pipeline = redis.pipeline.bind(redis);
 redis.pipeline = (async (commands: (string | number)[][]) => {
   const first = commands[0];
-  if (odd && commands.length === 1 && first?.[0] === "SET" && String(first[1]).startsWith(odd.prefix)) {
+  if (odd && commands.length === 1 && ((first?.[0] === "SET" && String(first[1]).startsWith(odd.prefix)) || (first?.[0] === "EVAL" && String(first[3]).startsWith(odd.prefix)))) {
     if (odd.reply === THROWN) throw new Error("synthetic Redis error for a link's grant");
     return odd.reply;
   }
@@ -199,7 +199,8 @@ async function main(): Promise<void> {
     for (const [i, [what, reply]] of SHAPES.entries()) {
       const email = `orders.s${i}@example.com`;
       const [m, q, l] = [mails.length, await mossUsed(), logged.length];
-      odd = { prefix: "nl:orders:link:", reply };
+      // This grant is kept by a script answering 1 (lib/erasure-fence.ts keepLink): the number it cannot give is 2.
+      odd = { prefix: "nl:orders:link:", reply: Array.isArray(reply) && reply[0] === 1 ? [2] : reply };
       const got = await ask(email, i + 2);
       odd = null;
       const said = logged.slice(l).some((line) => line.includes("sending a purchases link failed"));

@@ -35,6 +35,7 @@ import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { NIMBUS_FROM, sendEmail, serviceMailKnownUnavailable } from "@/lib/email";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
+import { keepLink } from "@/lib/erasure-fence";
 import { holdsProductsOrThrow } from "@/lib/community-access";
 import { TOKEN_PATTERN, learnerFrom, storeKey } from "@/lib/learn";
 import { LETTER_ID, type Letter, membersOnly } from "@/lib/letter-rules";
@@ -168,26 +169,30 @@ export async function requestLetterLink(input: { store: Store; letter: Letter; e
   // check): "error" for everyone, before anything is asked, so it never says
   // a link is on its way and never tells a holder from anyone else.
   if (serviceMailKnownUnavailable()) return "error";
-  afterAnswer(() => sendLetterLink(store, letter, raw, origin));
+  const startedAt = Date.now();
+  afterAnswer(() => sendLetterLink(store, letter, raw, origin, startedAt));
   return "sent";
 }
 
 /**
  * The link itself, for an address that holds one of the email's products; nothing for one that does not, or when
- * that cannot be known (logged). The grant's SET is read only in its exact shape (CX-123 rule 24): one reply,
- * "OK". Any other means the link may open nothing, so no email is sent and none of the store's transactional
- * allowance is taken (the meter is taken inside sendEmail); it is said in the server's log, and asking again makes
- * a new link.
+ * that cannot be known (logged). The grant is kept only while the address was not deleted from the store since it was
+ * asked for (keepLink, lib/erasure-fence.ts): one that was gets no link and no email. A grant not confirmed kept may
+ * open nothing, so no email is sent either and none of the store's transactional allowance is taken (the meter is
+ * taken inside sendEmail); it is said in the server's log, and asking again makes a new link.
  */
-async function sendLetterLink(store: Store, letter: Letter, raw: string, origin: string): Promise<void> {
+async function sendLetterLink(store: Store, letter: Letter, raw: string, origin: string, startedAt: number): Promise<void> {
   if (!(await holdsLetter(store, letter, raw))) return;
   const token = randomBytes(32).toString("hex");
   const grant: LetterGrant = { e: normaliseEmail(raw), k: storeKey(store), h: store.handle, l: letter.id };
-  const kept = repliesFor(await redisPipeline([["SET", linkKey(token), JSON.stringify(grant), "EX", LETTER_LINK_SECONDS]]), 1);
-  if (kept?.[0] !== "OK") {
-    console.error("a link to read an email kept for members was not sent: its grant was not confirmed kept", new UnknownReplyError("an emailed link's grant"));
+  let kept: boolean;
+  try {
+    kept = await keepLink(store, raw, startedAt, linkKey(token), grant, LETTER_LINK_SECONDS);
+  } catch (error) {
+    console.error("a link to read an email kept for members was not sent: its grant was not confirmed kept", error);
     return;
   }
+  if (!kept) return;
   const link = `${origin}/api/store/letters/open?token=${token}`;
   const w = letterWords(store.language);
   const sent = await sendEmail({

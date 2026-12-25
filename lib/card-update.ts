@@ -26,6 +26,7 @@
  */
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { countOf, repliesFor } from "@/lib/redis-reply";
+import { keepLink } from "@/lib/erasure-fence";
 import { StripeError, onAccount } from "@/lib/stripe-account";
 import { ERASING_KEY, STORE_ID_PATTERN, erasingField, ownerKey, saleHandles, storeIdCommand, storeRef, type Store } from "@/lib/store";
 import { readListings } from "@/lib/catalog";
@@ -75,29 +76,29 @@ return 1`;
 export type CardGrant = { a: string; c: string; s: string };
 
 /**
- * A new link for one membership, to put in an email, only once Redis answered its SET with exactly "OK" (CX-123
- * rule 24, the exact SET of lib/membership-manage.ts and lib/buyer-library.ts). Any other answer (none, nil, a
- * word, two replies, or a reply lost after the SET may have landed) throws, so the caller emails nothing and lets
+ * A new link for one membership, to put in an email, only once its write was answered as kept (CX-123 rule 24;
+ * lib/erasure-fence.ts, keepLink); null, with nothing kept, for a member deleted from the store since the membership
+ * began (`since`, milliseconds; #4766): their membership can still run at the creator's Stripe, but nobody writes to
+ * them. One who joined again after a deletion gets theirs. Any other answer (none, nil, a
+ * word, two replies, or a reply lost after the write may have landed) throws, so the caller emails nothing and lets
  * its mark go for the next run (lib/payment-recovery.ts, noticeCards); the link, in case it did land, is removed
  * first, since nobody was given it. Removal is best effort: CARD_LINK_SECONDS still ends it.
  *
  * A link that was stored is kept when its email then fails: the notice is sent under an idempotency key, and a
  * send whose outcome was unknown may have reached the member, so their link must still open.
  */
-export async function cardLink(account: string, customer: string, subscription: string): Promise<string> {
+export async function cardLink(store: Store, member: { email: string; since: number }, customer: string, subscription: string): Promise<string | null> {
   const bytes = new Uint8Array(32);
   crypto.getRandomValues(bytes);
   const token = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-  const grant: CardGrant = { a: account, c: customer, s: subscription };
+  const grant: CardGrant = { a: store.stripeAccountId as string, c: customer, s: subscription };
   const key = await linkKey(token);
-  let stored = false;
   try {
-    stored = repliesFor(await redisPipeline([["SET", key, JSON.stringify(grant), "EX", CARD_LINK_SECONDS]]), 1)?.[0] === "OK";
-  } finally {
-    if (!stored) await redisPipeline([["DEL", key]]).catch((error) => console.error("removing a card link that was not stored failed", error));
+    return (await keepLink(store, member.email, member.since, key, grant, CARD_LINK_SECONDS)) ? token : null;
+  } catch (error) {
+    await redisPipeline([["DEL", key]]).catch((failed) => console.error("removing a card link that was not stored failed", failed));
+    throw error;
   }
-  if (!stored) throw new Error("a card link was not stored, so no notice is sent with it");
-  return token;
 }
 
 /** What a link names, when it is still good and belongs to this store's account. */

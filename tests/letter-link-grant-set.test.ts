@@ -1,9 +1,10 @@
 /**
  * The emailed link to read an email kept for members (lib/letter-access.ts, sendLetterLink) is sent only once the
- * SET that keeps its grant answered "OK" (CX-123 rule 24). Before, the reply was never read: when the SET did not
+ * write that keeps its grant answered so (CX-123 rule 24): one step that also asks whether the address was just
+ * deleted from the store, answering 1 (#4772; tests/link-kept-after-erasure.test.ts holds that part). Before, the reply was never read: when the SET did not
  * land, the holder was still emailed a link, taken from the store's transactional allowance, that opens nothing.
  *
- * Here, every other shape of that reply (none, undefined, a hole, "QUEUED", null, a lower-case "ok", a number, an error object)
+ * Here, every other shape of that reply (none, undefined, a hole, "OK", null, "1", another number, an error object)
  * sends no email, takes nothing from the store's transactional allowance and says so in the server's log; the form's
  * answer stays "sent" for everyone, as it is designed to (the answer never tells a holder from anyone else). A
  * pipeline that throws sends nothing either. A healthy SET still emails a link that opens, and asking again after a
@@ -15,6 +16,7 @@ import { publishLetter } from "@/lib/letters";
 import type { Letter } from "@/lib/letter-rules";
 import { readLetterGrant, requestLetterLink } from "@/lib/letter-access";
 import { allowanceUsed } from "@/lib/store-allowance";
+import { KEEP_UNLESS_JUST_ERASED } from "@/lib/suppression";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
@@ -58,7 +60,7 @@ function broadcast(store: Store, id: string): Broadcast {
 }
 const settle = () => new Promise((r) => setTimeout(r, 200));
 const isGrantSet = (commands: (string | number)[][]) =>
-  commands[0]?.[0] === "SET" && String(commands[0][1]).startsWith("nl:letters:link:") && !String(commands[0][1]).endsWith(":opens");
+  commands[0]?.[0] === "EVAL" && commands[0][1] === KEEP_UNLESS_JUST_ERASED && String(commands[0][3]).startsWith("nl:letters:link:");
 const tokenOf = (text: string | undefined) => /token=([0-9a-f]{64})/.exec(text ?? "")?.[1] ?? "";
 
 async function main(): Promise<void> {
@@ -93,13 +95,13 @@ async function main(): Promise<void> {
     ["no reply", []],
     ["undefined", [undefined]],
     ["a hole", new Array(1)],
-    ["QUEUED", ["QUEUED"]],
+    ["OK", ["OK"]],
     ["null", [null]],
-    ["lower-case ok", ["ok"]],
-    ["a number", [1]],
+    ["1 as text", ["1"]],
+    ["another number", [2]],
     ["an error object", [new Error("WRONGTYPE")]],
-    ["two replies", ["OK", "OK"]],
-    ["not a list", "OK"],
+    ["two replies", [1, 1]],
+    ["not a list", 1],
   ];
   let member = 1;
   for (const [label, shape] of shapes) {

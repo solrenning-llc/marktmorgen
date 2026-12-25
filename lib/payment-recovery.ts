@@ -357,6 +357,7 @@ const BRANDS: Record<string, string> = {
 export const brandName = (brand: string) => BRANDS[brand] ?? "Card";
 
 type RunningSub = Sub & {
+  created?: unknown;
   cancel_at_period_end?: unknown;
   cancel_at?: unknown;
   pause_collection?: unknown;
@@ -455,7 +456,12 @@ async function noticeCards(store: Store, deadline: number): Promise<number> {
     const value = claimValue();
     if ((await claimMark(key, CARD_SENT_SECONDS, value)) !== "ours") continue;
     try {
-      const token = await cardLink(account, customer, subId);
+      // A membership whose start does not read counts from the beginning: any deletion of the member then stops the notice.
+      const token = await cardLink(store, { email, since: typeof sub.created === "number" ? sub.created * 1000 : 0 }, customer, subId);
+      if (!token) {
+        await releaseMark(key, value);
+        continue;
+      }
       const mail = cardNoticeEmail({
         storeName: store.name,
         title: titles.get(sub.metadata?.product ?? "") || null,

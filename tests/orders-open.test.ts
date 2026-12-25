@@ -744,7 +744,7 @@ test("a link request says sent whatever happens past its units: the email not se
 
 test("a link request answers sent before it reads anything for the address, writes a grant or emails, whether or not it bought; the link still goes after", async () => {
   const { store } = await linkStore();
-  const grants = () => sent.filter((command) => command.startsWith("SET nl:orders:link:")).length;
+  const grants = () => sent.filter((command) => (command.startsWith("EVAL ") && command.includes(" nl:orders:link:"))).length;
   // What was sent before the answer, by kind: the limits' keys differ by address and IP, and the window's
   // expiry is set by its first request only, whoever made it.
   const shape = () => sent.filter((command) => !command.startsWith("EXPIRE nl:traffic:")).map((command) => command.replace(/[0-9a-f]{32}/g, "#"));

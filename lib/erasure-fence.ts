@@ -1,6 +1,6 @@
 import { type Store, storeForIdExact } from "@/lib/store";
 import { listForNaming } from "@/lib/store-readings";
-import type { MembersFence } from "@/lib/suppression";
+import { type MembersFence, keepUnlessJustErased } from "@/lib/suppression";
 
 /** The store has no list of deleted people to ask today: nothing was written, and a route answers 503 (limitUnknownResponse). */
 export class NoDeletedList extends Error {
@@ -40,4 +40,15 @@ export async function membersFence(store: Store, emails: string[], startedAt: nu
   }
   if (!listId) throw new NoDeletedList();
   return { listId, emails: named, ranSeconds: (Date.now() - startedAt) / 1000 };
+}
+
+/**
+ * Keeps an emailed link's record, which holds the address it is for, only while that address was not deleted from the
+ * store since the request began at `startedAt`, in one step (lib/suppression.ts, keepUnlessJustErased; #4769, #4772).
+ * False when it was: no link was kept, and the caller emails nothing. Anything unknown is thrown.
+ */
+export async function keepLink(store: Store, email: string, startedAt: number, key: string, record: object, seconds: number): Promise<boolean> {
+  const fence = await membersFence(store, [email], startedAt);
+  if (!fence) throw new Error("a link for nobody");
+  return keepUnlessJustErased(fence, key, JSON.stringify(record), seconds);
 }

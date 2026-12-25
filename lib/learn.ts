@@ -39,7 +39,7 @@ import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { type DataStore, giveData, needData, noteData, takeData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
 import { orderWrite } from "@/lib/order-data";
-import { membersFence } from "@/lib/erasure-fence";
+import { keepLink, membersFence } from "@/lib/erasure-fence";
 import { type MembersFence, addUnlessErased, fencedBy, keepUnlessJustErased } from "@/lib/suppression";
 import { earnedCourses } from "@/lib/community-points";
 import { onAccount } from "@/lib/stripe-account";
@@ -1376,6 +1376,7 @@ export async function requestCourseLink(input: {
   ip: string;
   origin: string;
 }): Promise<LinkRequest> {
+  const startedAt = Date.now();
   const { store, product, ip, origin } = input;
   const raw = input.email.trim();
   if (!raw || raw.length > MAX_EMAIL_LENGTH || !EMAIL_PATTERN.test(raw)) return "email";
@@ -1392,15 +1393,19 @@ export async function requestCourseLink(input: {
   // email that never comes. "error" for every address, whatever it bought, so it says nothing about who bought what.
   if (unknown) return "error";
   if (!paid.has(product.id)) return "sent";
-  return (await sendCourseLink(store, product, raw, origin)) ? "sent" : "error";
+  // Deleted from the store since it was asked for: said as to an address that holds nothing.
+  return (await sendCourseLink(store, product, raw, origin, startedAt)) === false ? "error" : "sent";
 }
 
-/** Sends the link itself. Also used when a buyer pays in another browser. */
-export async function sendCourseLink(store: Store, product: Listing, email: string, origin: string): Promise<boolean> {
+/**
+ * Sends the link itself. Also used when a buyer pays in another browser. "erased" when the address was deleted from
+ * the store since the request began at `startedAt` (keepLink, lib/erasure-fence.ts): no link was kept, nothing sent.
+ */
+export async function sendCourseLink(store: Store, product: Listing, email: string, origin: string, startedAt = Date.now()): Promise<boolean | "erased"> {
   if (serviceMailKnownUnavailable()) return false;
   const token = randomBytes(32).toString("hex");
   const grant: LinkGrant = { e: normaliseEmail(email), k: storeKey(store), h: store.handle, p: product.id };
-  await redisPipeline([["SET", linkKey(token), JSON.stringify(grant), "EX", LINK_SECONDS]]);
+  if (!(await keepLink(store, email, startedAt, linkKey(token), grant, LINK_SECONDS))) return "erased";
   const link = `${origin}/api/store/course/open?token=${token}`;
   // In the store's language (lib/buyer-words/courses.ts).
   const w = coursesWords(store.language);

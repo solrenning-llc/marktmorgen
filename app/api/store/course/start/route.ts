@@ -109,6 +109,9 @@ export async function POST(request: NextRequest) {
   await noteStudentStamp(course.id, order.email, paidStampNow, store).catch((error) => console.error("keeping a student's end failed", error));
   // An unreadable count is said as a link that could not go, on the course's own page, never a silent trip back.
   if (tries === "unknown") return away(`${path}?link=error`);
-  const sent = await sendCourseLink(store, product, order.email, linkOrigin(request, store));
-  return away(`${path}?link=${sent ? "sent" : "error"}`);
+  const sent = await sendCourseLink(store, product, order.email, linkOrigin(request, store), startedAt).catch((error) => {
+    console.error("a course link was not confirmed kept, and was not sent", error);
+    return false;
+  });
+  return away(`${path}?link=${sent === "erased" ? "ask" : sent ? "sent" : "error"}`);
 }

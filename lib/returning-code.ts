@@ -36,6 +36,7 @@ import { importedFor } from "@/lib/imported-purchases";
 import { NEXT_OFFER_REQUEST_UNITS } from "@/lib/next-offer-rules";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { repliesFor } from "@/lib/redis-reply";
+import { keepLink } from "@/lib/erasure-fence";
 import { withinLimit } from "@/lib/request-guard";
 import { type ReturningCode, otherDiscountForAll, readLinkToken, returningCodeFor } from "@/lib/returning-code-rules";
 import { activePwyw } from "@/lib/pay-what-you-want";
@@ -90,7 +91,8 @@ export async function requestReturningLink(input: { store: Store; productId: str
   if (!(await takeBuyerRead(store, RETURNING_CODE_REQUEST_UNITS).catch(() => false))) return "unknown";
   // Read as typed and as kept here (paidHere tries both); kept and sent to the address as kept here.
   const typed = input.email.trim().slice(0, MAX_EMAIL_LENGTH);
-  later(() => sendReturningLink(store, input.productId, input.productTitle, code, email, input.origin, sendEmail, typed));
+  const startedAt = Date.now();
+  later(() => sendReturningLink(store, input.productId, input.productTitle, code, email, input.origin, sendEmail, typed, startedAt));
   return "sent";
 }
 
@@ -123,13 +125,13 @@ function later(task: () => Promise<void>): void {
 }
 
 /** Emails the link only when the address paid for an order here before; anything unknown sends nothing. */
-export async function sendReturningLink(store: Store, productId: string, productTitle: string, code: ReturningCode, email: string, origin: string, send: typeof sendEmail = sendEmail, typed = email): Promise<void> {
+export async function sendReturningLink(store: Store, productId: string, productTitle: string, code: ReturningCode, email: string, origin: string, send: typeof sendEmail = sendEmail, typed = email, startedAt = Date.now()): Promise<void> {
   if ((await paidHere(store, typed)) !== true) return;
   const token = randomBytes(32).toString("hex");
   const record: LinkRecord = { s: store.handle, p: productId, c: code.code, e: email };
-  // Only a SET answered exactly "OK" is a link (CX-123 rule 24): anything else emails nothing.
-  const written = repliesFor(await redisPipeline([["SET", linkKey(token), JSON.stringify(record), "EX", RETURNING_LINK_SECONDS]]), 1);
-  if (!written || written[0] !== "OK") throw new Error("a returning-buyer code link was not confirmed written");
+  // Only a link confirmed kept is one (CX-123 rule 24): anything unknown is thrown and emails nothing.
+  // One deleted from the store since the code was asked for gets no link and no email (keepLink, lib/erasure-fence.ts).
+  if (!(await keepLink(store, email, startedAt, linkKey(token), record, RETURNING_LINK_SECONDS))) return;
   const words = returningLinkWords(store.language);
   const link = `${origin}/@${store.handle}/p/${encodeURIComponent(productId)}?rtoken=${token}#returning`;
   const sent = await send({

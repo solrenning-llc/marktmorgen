@@ -99,7 +99,7 @@ import {
   touchMember,
 } from "@/lib/community";
 import { send as sendMessage } from "@/lib/community-dm";
-import { membersFence } from "@/lib/erasure-fence";
+import { keepLink, membersFence } from "@/lib/erasure-fence";
 import type { MembersFence } from "@/lib/suppression";
 
 const OPEN_SECONDS = 5 * 60;
@@ -1009,6 +1009,7 @@ export async function requestCommunityLink(input: {
   ip: string;
   origin: string;
 }): Promise<LinkRequest> {
+  const startedAt = Date.now();
   const { store, ip, origin } = input;
   const raw = input.email.trim();
   if (!raw || raw.length > MAX_EMAIL_LENGTH || !EMAIL_PATTERN.test(raw)) return "email";
@@ -1041,7 +1042,8 @@ export async function requestCommunityLink(input: {
 
   const token = randomBytes(32).toString("hex");
   const grant: LinkGrant = { e: normaliseEmail(raw), k: storeKey(store), h: store.handle };
-  await redisPipeline([["SET", linkKey(token), JSON.stringify(grant), "EX", LINK_SECONDS]]);
+  // Deleted from the store since it was asked for: no link, no email, and said as to an address that holds nothing.
+  if (!(await keepLink(store, raw, startedAt, linkKey(token), grant, LINK_SECONDS))) return "sent";
   const link = `${origin}/api/store/community/open?token=${token}`;
   const sent = await sendEmail({ meter: { by: "store", store: store, kind: "transactional" },
     from: `"${displayName(store.name)} via Marktmorgen" <${senderAddress()}>`,

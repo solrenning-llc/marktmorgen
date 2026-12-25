@@ -9,10 +9,16 @@
  * lost after the SET landed, the notice still went out (or the link was left behind), and a member could get a link
  * that does not open. Now any reply but exactly ["OK"] sends nothing, removes the link in case it landed, and lets
  * the notice's mark go so the next daily run tells them, with a link that opens.
+ *
+ * Since #4766 (Codex S) the link is kept by a script that also asks whether the member was deleted from the store
+ * since their membership began: somebody deleted, whose membership still runs at the creator's Stripe, was sent a new
+ * link and one more email. Now neither; one who joined again after a deletion is told as before.
  */
 import { recoverFailedPayments } from "@/lib/payment-recovery";
 import { cardGrant } from "@/lib/card-update";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
+import { erasePerson } from "@/lib/person-erasure";
+import { suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
@@ -40,7 +46,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 
 const original = redis.pipeline.bind(redis);
 const isLinkSet = (commands: (string | number)[][]) =>
-  commands.length === 1 && String(commands[0][0]).toUpperCase() === "SET" && String(commands[0][1]).startsWith("nl:card:link:");
+  commands.length === 1 && commands[0][0] === "EVAL" && String(commands[0][3]).startsWith("nl:card:link:");
 const links = () => redis.keys().filter((k) => k.startsWith("nl:card:link:"));
 const marks = () => redis.keys().filter((k) => k.startsWith("nl:dun:card:"));
 const tokenIn = (mail: Mail) => mail.text.match(/manage\/card\?t=([0-9a-f]{64})/)?.[1] ?? "";
@@ -49,8 +55,9 @@ const tokenIn = (mail: Mail) => mail.text.match(/manage\/card\?t=([0-9a-f]{64})/
 const CASES: { name: string; applied: boolean; reply: (real: unknown[]) => unknown[] }[] = [
   { name: "no reply at all", applied: false, reply: () => [] },
   { name: "nil", applied: false, reply: () => [null] },
+  { name: "\"OK\", which the script never says", applied: false, reply: () => ["OK"] },
   { name: "\"QUEUED\"", applied: false, reply: () => ["QUEUED"] },
-  { name: "two replies for one SET", applied: true, reply: () => ["OK", "OK"] },
+  { name: "two replies for one SET", applied: true, reply: () => [1, 1] },
   { name: "the SET landed and its reply was lost", applied: true, reply: () => { throw new Error("the connection closed before the reply"); } },
 ];
 
@@ -111,13 +118,33 @@ async function main(): Promise<void> {
     for (const key of [...links(), ...marks()]) await original([["DEL", key]]);
   }
 
-  part("Redis answers exactly \"OK\"");
+  part("Redis answers that it kept it");
   const before = mails.length;
   await run();
   is("the notice the failed runs did not send now goes out, once", mails.length - before, 1);
   is("its link opens", (await cardGrant(store, tokenIn(mails.at(-1)!)))?.s, "sub_Running000001");
   await run();
   is("and the member is not told twice", mails.length - before, 1);
+
+  part("A member deleted from the store, whose membership still runs at Stripe");
+  const HOUR = 3_600;
+  const nowS = Math.floor(Date.now() / 1000);
+  const deleted = (at: number) => redis.run(["HSET", suppressedKey(store.listId!), suppressionPrint(store.listId!, "cy@example.com"), String(at)]);
+  /** One run from a clean slate: the emails sent, and the links and marks it leaves. */
+  const told = async (created: unknown) => {
+    for (const key of [...links(), ...marks()]) await original([["DEL", key]]);
+    state.active = [{ ...state.active[0], created }];
+    const from = mails.length;
+    await run();
+    return [mails.length - from, links().length, marks().length];
+  };
+  const gone = await erasePerson(store, "cy@example.com", { kind: "person" });
+  is("control: the deletion completed", gone.ok, true);
+  is("deleted since they joined: no email, no link, and the mark let go", await told(nowS - 30 * 24 * HOUR), [0, 0, 0]);
+  deleted(nowS - 20 * 24 * HOUR);
+  is("deleted weeks ago, still after they joined: the same", await told(nowS - 30 * 24 * HOUR), [0, 0, 0]);
+  for (const created of [undefined, null, "1700000000"]) is(`a start that does not read (${String(created)}): the same`, await told(created), [0, 0, 0]);
+  is("one who joined again after it is told", await told(nowS - 10 * 24 * HOUR), [1, 1, 1]);
 
   done();
 }

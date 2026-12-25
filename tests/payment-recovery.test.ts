@@ -277,7 +277,7 @@ async function main(): Promise<void> {
   is("control: its own page and membership still set the card", [await finishCardUpdate(store, sessionId), touched(mark)], ["updated", ["/subscriptions/sub_Running000001"]]);
 
   part("A setup page cannot recreate its pointer after store erasure");
-  const erasedToken = await cardLink("acct_1TestHarbor0001", "cus_Member000001", "sub_Running000001");
+  const erasedToken = (await cardLink(store, { email: "member@example.com", since: Date.now() }, "cus_Member000001", "sub_Running000001"))!;
   eraseStoreDuringSetup = {
     liveKey: `nl:store:id:${store.sid}`,
     openKey: openKey("acct_1TestHarbor0001", "sub_Running000001"),
@@ -295,13 +295,13 @@ async function main(): Promise<void> {
   const legacy = { ...store, sid: "", extra: false };
   const legacyOpenKey = openKey("acct_1TestHarbor0001", "sub_Running000001");
   await redis.pipeline([["DEL", legacyOpenKey]]);
-  const legacyOpen = await openCardUpdate(legacy, await cardLink("acct_1TestHarbor0001", "cus_Member000001", "sub_Running000001"), "https://marktmorgen.com");
+  const legacyOpen = await openCardUpdate(legacy, (await cardLink(store, { email: "member@example.com", since: Date.now() }, "cus_Member000001", "sub_Running000001"))!, "https://marktmorgen.com");
   const [legacyKept] = await redis.pipeline([["GET", legacyOpenKey]]);
   is("a store from before ids opens its card page, and its page is kept", [legacyOpen.ok, typeof legacyKept === "string" && legacyKept.startsWith("cs_test_")], [true, true]);
   const legacyRecord = await ownerKey(OWNER);
   const [legacySaved] = await redis.pipeline([["GET", legacyRecord]]);
   eraseStoreDuringSetup = { liveKey: legacyRecord, openKey: legacyOpenKey };
-  const legacyErased = await openCardUpdate(legacy, await cardLink("acct_1TestHarbor0001", "cus_Member000001", "sub_Running000001"), "https://marktmorgen.com");
+  const legacyErased = await openCardUpdate(legacy, (await cardLink(store, { email: "member@example.com", since: Date.now() }, "cus_Member000001", "sub_Running000001"))!, "https://marktmorgen.com");
   eraseStoreDuringSetup = null;
   const [legacyRecreated] = await redis.pipeline([["GET", legacyOpenKey]]);
   is("a store from before ids whose record went during the setup gets no URL and no recreated open pointer", [legacyErased.ok, legacyRecreated], [false, null]);

@@ -35,6 +35,7 @@ import { after } from "next/server";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { keepLink } from "@/lib/erasure-fence";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { StripeError, onAccount, platformKey } from "@/lib/stripe-account";
 import { StripeListUnreadable, readStripePage } from "@/lib/stripe-list";
@@ -1148,8 +1149,12 @@ function afterAnswer(task: () => Promise<void>): void {
   }
 }
 
-/** Reads what the address has and, when it has anything, emails it the link; throws or logs what failed, never says it. */
+/**
+ * Reads what the address has and, when it has anything, emails it the link; throws or logs what failed, never says it.
+ * One deleted from the store since this began gets neither the grant nor the email (lib/erasure-fence.ts, keepLink).
+ */
 async function sendLink(store: Store, raw: string, email: string, origin: string): Promise<void> {
+  const startedAt = Date.now();
   const meter = new OrdersMeter(store);
   const read = await withinOpening(Promise.all([purchasesFor(store, raw, meter), callsFor(store, raw, meter)]), meter, ORDERS_LINK_READ_MS);
   if (read === "late") return;
@@ -1162,10 +1167,9 @@ async function sendLink(store: Store, raw: string, email: string, origin: string
   const token = randomBytes(32).toString("hex");
   // Kept as typed: Stripe matches the address as it was written at checkout.
   const grant: Grant = { a: grantAccount(store), e: raw };
-  // Only a SET answered exactly "OK" is a grant (CX-123 rule 24): any other reply emails nothing and takes no store
+  // Only a write answered as kept is a grant (CX-123 rule 24): any other reply emails nothing and takes no store
   // email, and afterAnswer logs it; whoever asked was already answered "sent", so it tells them nothing.
-  const written = repliesFor(await redisPipeline([["SET", tokenKey(token), JSON.stringify(grant), "EX", ORDERS_LINK_SECONDS]]), 1);
-  if (!written || written[0] !== "OK") throw new UnknownReplyError("a purchases link's grant");
+  if (!(await keepLink(store, raw, startedAt, tokenKey(token), grant, ORDERS_LINK_SECONDS))) return;
 
   const name = store.name;
   // Only what was checked is counted; the rest is said as older purchases not checked yet, never as bought for certain.

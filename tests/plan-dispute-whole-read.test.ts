@@ -96,6 +96,19 @@ async function main(): Promise<void> {
   const later = (await storeForEmail(owner))!;
   is("read whole on the next run: lost, it pauses to the plan's own end", [planDisputed(later, NOW + 39 * DAY), planDisputed(later, NOW + 41 * DAY)], [true, false]);
 
+  part("Once its period is known, its lines are not asked for again");
+  decision = "needs_response";
+  await read(page([NOW + DAY], true), page([NOW + 40 * DAY]));
+  const look = async (what: string) => {
+    decision = what;
+    asked.length = 0;
+    listed = [lost(page([NOW + DAY], true))];
+    const { recorded, failed } = await syncPlanDisputes(Date.now() + 60_000, NOW);
+    return [recorded, failed, asked.length];
+  };
+  is("still open: the list, and nothing else", await look("needs_response"), [0, 0, 1]);
+  is("lost: the same, and paused to the end already known", [await look("lost"), planDisputed((await storeForEmail(owner))!, NOW + 39 * DAY), planDisputed((await storeForEmail(owner))!, NOW + 41 * DAY)], [[1, 0, 1], true, false]);
+
   part("Decided for us while its lines still give no answer");
   const paused = async () => planDisputed((await storeForEmail(owner))!, NOW + 1);
   const next = async (what: string, list = true) => {

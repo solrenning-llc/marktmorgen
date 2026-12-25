@@ -24,7 +24,7 @@
  */
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { isAddOn, isBillingConfigured, onPlatformAt } from "@/lib/billing";
-import { type PlanDisputeStatus, coveredUntil, disputeStatusOf } from "@/lib/plan-dispute-rules";
+import { type PlanDisputeStatus, coveredUntil, disputeStatusOf, periodUnread } from "@/lib/plan-dispute-rules";
 import { recordPlanDispute, storeForHandle, storeForId, storeRef } from "@/lib/store";
 import { type StripePage, readStripePage } from "@/lib/stripe-list";
 
@@ -39,9 +39,11 @@ export const UNMATCHED_RETRY_DAYS = 7;
 /**
  * What each dispute already read turned out to be, by id: "final" (decided,
  * written), "unmatched:<seconds>" (not a plan payment, asked again for a
- * week), or "open:<store id>" (the store's id, never an address). A known
- * one costs no Stripe read when it is listed again, so the newest page is
- * always reached first and a run never spends its time on settled ones.
+ * week), or "open:<store id>" (the store's id, never an address). A decided
+ * one costs no Stripe read when it is listed again, and an open one only
+ * while the period its invoice covered is not known, so the newest page is
+ * always reached first and a run never spends its time on settled ones. The
+ * field LAST_ASKED holds the id of a dispute, not what one turned out to be.
  */
 export const SEEN_KEY = "nl:plan-disputes:seen";
 /** The field of SEEN_KEY with the last dispute asked by id: the next run goes on after it, whatever stopped this one. */
@@ -67,14 +69,19 @@ async function remember(id: string, what: string): Promise<void> {
   await redisPipeline([["HSET", SEEN_KEY, id, what], ["EXPIRE", SEEN_KEY, SEEN_SECONDS]]);
 }
 
-/** Writes a dispute's status on a store already known. Answers whether it changed. */
-async function writeStatus(sid: string, id: string, status: PlanDisputeStatus, at: number, coversUntil: number, nowSeconds: number): Promise<boolean> {
+/**
+ * Writes a dispute's status on a store already known. Answers whether it changed. `period` gives the end of what its
+ * invoice covered: asked only when the one kept is not known, since a known one is never changed (withPlanDispute).
+ */
+async function writeStatus(sid: string, id: string, status: PlanDisputeStatus, at: number, period: number | (() => Promise<number>), nowSeconds: number): Promise<boolean> {
   const store = await storeForId(sid);
   if (!store) {
     await remember(id, `unmatched:${nowSeconds}`);
     return false;
   }
   const before = JSON.stringify(store.planDisputes ?? []);
+  const kept = store.planDisputes?.find((dispute) => dispute.id === id);
+  const coversUntil = typeof period === "number" ? period : kept && !periodUnread(kept) ? kept.coversUntil : await period();
   const after = await recordPlanDispute(storeRef(store), { id, status, at, coversUntil }, nowSeconds);
   if (!after) throw new Error("the dispute could not be written down");
   await remember(id, status === "open" ? `open:${sid}` : "final");
@@ -106,7 +113,7 @@ async function applyDispute(dispute: Record<string, unknown>, known: string | un
   const invoice = objectOf(objectOf(dispute.charge)?.invoice);
   const status = disputeStatusOf(dispute.status);
   if (known?.startsWith("open:")) {
-    return (await writeStatus(known.slice(5), id, status, created, await endOfPeriod(invoice, status), nowSeconds)) ? "recorded" : "unchanged";
+    return (await writeStatus(known.slice(5), id, status, created, () => endOfPeriod(invoice, status), nowSeconds)) ? "recorded" : "unchanged";
   }
   const subscriptionId = idOf(invoice?.subscription);
   if (!invoice || !SUBSCRIPTION_ID.test(subscriptionId)) {
@@ -130,7 +137,8 @@ async function applyDispute(dispute: Record<string, unknown>, known: string | un
   } catch (error) {
     // An open one pauses whatever its end is: written now, with a year, and remembered as this store's, so the next run
     // asks for its lines again and gives it its own end (withPlanDispute), and a decision is still seen once the list no
-    // longer reaches it.
+    // longer reaches it. One already lost is not: what is written of a decided one is never changed, so the year would
+    // stay on a month's plan; it is read whole on the next run.
     if (status === "open") await writeStatus(store.sid, id, status, created, 0, nowSeconds);
     throw error;
   }

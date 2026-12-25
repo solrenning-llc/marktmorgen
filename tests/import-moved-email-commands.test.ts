@@ -35,11 +35,11 @@ const GUARDS: [string, (c: (string | number)[]) => boolean][] = [
   ["the list's rows", (c) => c[0] === "HMGET" && String(c[1]).startsWith("nl:store:leads:")],
   ["the stop mark", (c) => c[0] === "EXISTS" && String(c[1]).startsWith("nl:recover:off:")],
   ["the stop link's erasure notes", (c) => String(c[1]).startsWith("nl:erase:ix:")],
-  // Written only while its erasure note is there (#5010 row 103): one EVAL, billed with its ZSCORE and its SET.
-  ["the stop link", (c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:move-stop-link-if-noted:v1\n")],
+  // Written only while its erasure note is there (#5010 row 103): one EVAL, billed with its HEXISTS, its ZSCORE and its SET.
+  ["the stop link", (c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:move-stop-link-if-noted:v2\n")],
 ];
-/** The calls a guard's script makes inside Redis, billed one by one as Upstash bills a script (its ZSCORE and SET). */
-const INNER: Record<string, number> = { "the stop link": 2 };
+/** The calls a guard's script makes inside Redis, billed one by one as Upstash bills a script (its HEXISTS, ZSCORE and SET). */
+const INNER: Record<string, number> = { "the stop link": 3 };
 const original = redis.pipeline.bind(redis);
 async function recorded<T>(run: () => Promise<T>): Promise<{ result: T; commands: (string | number)[][] }> {
   const commands: (string | number)[][] = [];

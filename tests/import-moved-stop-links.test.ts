@@ -50,7 +50,7 @@ const tokenOf = (e: Sent | undefined) => e?.text.match(/\/unsubscribe\?r=([0-9a-
 const keysLike = (pattern: string) => (redis.run(["SCAN", "0", "MATCH", pattern, "COUNT", 1_000_000]) as [string, string[]])[1];
 /** Every stop link kept, by token. */
 /** The stop link's write: since #5010 row 103 one EVAL that writes the grant only while its erasure note is there. */
-const isLinkWrite = (c: (string | number)[]) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:move-stop-link-if-noted:v1\n");
+const isLinkWrite = (c: (string | number)[]) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:move-stop-link-if-noted:v2\n");
 const links = () => keysLike("nl:recover:link:*").map((k) => k.slice("nl:recover:link:".length)).sort();
 /** Every erasure note of a stop link, across every address. */
 const linkNotes = () =>

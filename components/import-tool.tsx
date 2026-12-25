@@ -208,7 +208,7 @@ export function ImportProgress({
             ? "Finished"
             : job.state === "canceled"
               ? "Canceled. What was brought in before stays."
-              : "Stopped: the store is no longer there.";
+              : `Stopped before the end.${job.counts.errors > 0 ? " The file below says why." : ""}`;
   const report = `/api/store/import?${new URLSearchParams({ id: job.id, report: "1", ...(sid ? { store: sid } : {}) })}`;
   return (
     <div className="rounded-2xl bg-white p-4 ring-1 ring-line" aria-live="polite">

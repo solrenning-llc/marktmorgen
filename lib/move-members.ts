@@ -37,7 +37,7 @@ import { membershipLine, speech } from "@/lib/buyer-words";
 import { moveWords } from "@/lib/buyer-words/move";
 import { activeIntro } from "@/lib/intro-price";
 import { firstChargeAt, linkSeconds, reminderAt } from "@/lib/move-rules";
-import { dataKey, giveData, needData } from "@/lib/store-data";
+import { DataRoomError, dataKey, giveData, needData } from "@/lib/store-data";
 import { takePublicRequest } from "@/lib/traffic";
 import { AFFILIATE_STRIPE_PAGES_PER_UNIT } from "@/lib/public-read-rules";
 import { dataBytes } from "@/lib/store-data-rules";
@@ -195,7 +195,13 @@ export async function inviteMembers(
    * is answered as such, with no room asked for it either.
    */
   tried: ReadonlySet<unknown> = new Set(),
-): Promise<(string | null | false | "gone")[]> {
+  /**
+   * For an import: told when the store has no room for the new rows while others were invited by an earlier try. Those
+   * are answered then, and each new row, not written, answers "full". Without it, or with nobody to answer for, the
+   * refusal is thrown.
+   */
+  noRoom: ((error: DataRoomError) => void) | null = null,
+): Promise<(string | null | false | "gone" | "full")[]> {
   const statsId = store.statsId;
   if (!rows.length || !statsId || !store.sid || !isRedisConfigured()) return rows.map(() => null);
   const at = Math.floor(now / 1000);
@@ -216,10 +222,16 @@ export async function inviteMembers(
   const asked = made.filter((m) => !own.has(m.field) && !others.has(m.field));
   if (!asked.length) return made.map((m) => (own.has(m.field) ? m.field : null));
   const longest = Math.max(...asked.map(({ row }) => linkSeconds(row.renews, now)));
-  await needData(store, [
-    { slot: INVITES_SLOT, bytes: asked.reduce((sum, m) => sum + m.bytes, 0) },
-    { until: now + longest * 1000, bytes: asked.reduce((sum, m) => sum + m.link, 0) },
-  ], now);
+  try {
+    await needData(store, [
+      { slot: INVITES_SLOT, bytes: asked.reduce((sum, m) => sum + m.bytes, 0) },
+      { until: now + longest * 1000, bytes: asked.reduce((sum, m) => sum + m.link, 0) },
+    ], now);
+  } catch (error) {
+    if (!noRoom || !(error instanceof DataRoomError) || asked.length === made.length) throw error;
+    noRoom(error);
+    return made.map((m) => (own.has(m.field) ? m.field : others.has(m.field) ? null : "full"));
+  }
   if (erased) {
     // The record, its link and its reminder written in the one step that checks the address and the membership.
     const answers = await invitedUnlessErased(store.sid, statsId, asked.map((m) => ({ ...m, when: reminderAt(m.row.renews, now), seconds: linkSeconds(m.row.renews, now) })), erased);

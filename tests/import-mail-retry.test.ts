@@ -13,7 +13,7 @@
 import { addProduct, claimHandle, ensureListId, ensureStatsId, setMailSettings, setProductLink, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { IMPORT_STEP_ROWS, RETRY_OWN_READ_BYTES, RETRY_OWN_READ_COMMANDS, addRows, finishUpload, runImport, startImport } from "@/lib/imports";
 import { IMPORT_WORST_BYTES_PER_ROW } from "@/lib/import-limits";
-import { importedFor } from "@/lib/imported-purchases";
+import { importedFor, importedKey } from "@/lib/imported-purchases";
 import { INVITE_OWN_READ_COMMANDS, inviteMembers, linkKey, readInvite, inviteField } from "@/lib/move-members";
 import { dataKey } from "@/lib/store-data";
 import { dataRoomFor } from "@/lib/store-data-rules";
@@ -501,6 +501,39 @@ async function main(): Promise<void> {
     }
     is("done, already, and nobody emailed", [failure.fired(), after?.state, after?.counts.added, after?.counts.already, sentTo("member@example.com", before)], [true, "done", 0, 1, 0]);
   }
+  for (const [who, label, title, cells] of [
+    ["purchases", "past buyers", "The Guide", ["Paid"]],
+    ["members", "members", "The Inner Circle", [renews, ""]],
+  ] as const) {
+    part(`A step done again with a new row beside one it wrote, and no room for the new one (${label}): the one written is told first`);
+    const before = emails.length;
+    monthUnused(store.sid);
+    const people = [`beside-${who}@example.com`, `noroom-${who}@example.com`];
+    const job = await startImport(store, OWNER, who, who === "purchases" ? { expected: 2, file: "orders.csv", email: true } : { expected: 2, file: "patrons.csv", stopped: true });
+    if (!job.ok) throw new Error(`${who} not started: ${job.reason}`);
+    const id = job.job.id;
+    await addRows(store, id, people.map((email, i) => [String(i + 2), email, title, ...cells]));
+    await finishUpload(store, id);
+    const failure = failOnce((c) => {
+      if (!queues(id)(c)) return false;
+      // As if the failed try had not come to the second one, and the store had filled up since.
+      if (who === "purchases") redis.run(["DEL", importedKey(store.statsId!, people[1])]);
+      else redis.run(["HDEL", `nl:mv:${store.statsId}`, inviteField(people[1], club.product.id)]);
+      redis.run(["HSET", dataKey(store)!, "#", dataRoomFor(store)]);
+      return true;
+    });
+    let after;
+    try {
+      for (let i = 0; i < 10 && (!after || !["done", "failed"].includes(after.state)); i += 1) after = await runImport(id, Date.now() + 30_000);
+    } finally {
+      restore();
+      redis.run(["HSET", dataKey(store)!, "#", 1000]);
+    }
+    is("the step was done again", failure.fired(), true);
+    is("the one written is counted and emailed once, the other is not brought in nor called already there", [after?.counts.added, after?.counts.already, people.map((email) => sentTo(email, before))], [1, 0, [1, 0]]);
+    is("and the import ends as failed, saying why", [after?.state, Boolean(after?.reason), after?.counts.errors], ["failed", true, 1]);
+  }
+
   // The cost line these reads are priced on (tests/plan-cost-registry.ts "imports"): every step at RETRY_OWN_READ_COMMANDS
   // and RETRY_OWN_READ_BYTES, each record at most a row's IMPORT_WORST_BYTES_PER_ROW. Measured on the two retries that
   // reach them: a purchases step failing between the grant and the queue, and a members step whose reply is lost.

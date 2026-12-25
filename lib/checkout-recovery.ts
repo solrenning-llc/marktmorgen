@@ -41,7 +41,7 @@
  */
 import { fromPrice, listedLengths } from "@/lib/call-lengths";
 import { takeDataBytes } from "@/lib/store-data";
-import { saleHandles } from "@/lib/store";
+import { ensureListId, saleHandles, storeRef } from "@/lib/store";
 import { activeIntro } from "@/lib/intro-price";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { normaliseEmail } from "@/lib/auth";
@@ -204,10 +204,14 @@ type StopGrant = { k: string; e: string; n?: unknown; h?: unknown; w?: unknown }
  * The stop link's grant, written only while its erasure note is still there (#5010 row 103; Codex G,
  * G-20261119-0934): an erasure of the address that finished between the note and this write took the note away,
  * and a plain SET here would put the grant, with the address, back for LINK_SECONDS with nothing left to find it.
- * KEYS: the address's scored notes, the link. ARGV: the link's key as noted, the grant, its seconds. 1: written;
- * 0: the note is gone (the address was erased), nothing written. Billed as the EVAL, its ZSCORE and its SET.
+ * An erasure that finished before the note was written took nothing away, so the store's print of a deleted person
+ * (lib/suppression.ts) is asked too: nobody deleted from the store is brought back by an import (lib/imports.ts).
+ * KEYS: the address's scored notes, the link, the store's prints. ARGV: the link's key as noted, the grant, its
+ * seconds, the address's print. 1: written; 0: the address was erased, nothing written. Billed as the EVAL, its
+ * HEXISTS, its ZSCORE and its SET.
  */
-const MOVE_STOP_LINK_IF_NOTED = `-- marktmorgen:move-stop-link-if-noted:v1
+const MOVE_STOP_LINK_IF_NOTED = `-- marktmorgen:move-stop-link-if-noted:v2
+if redis.call("HEXISTS", KEYS[3], ARGV[4]) == 1 then return 0 end
 if not redis.call("ZSCORE", KEYS[1], ARGV[1]) then return 0 end
 redis.call("SET", KEYS[2], ARGV[2], "EX", ARGV[3])
 return 1`;
@@ -227,12 +231,16 @@ return 1`;
  * note is written first and confirmed before the link: a link is never kept
  * that erasure cannot find, and a note whose link was never written only
  * names a key that is not there; the link is written only while its note is
- * still there (MOVE_STOP_LINK_IF_NOTED). Throws when either is not confirmed
+ * still there and the address was not deleted from the store
+ * (MOVE_STOP_LINK_IF_NOTED). Throws when either is not confirmed
  * written, or when there is no key to sign with: nothing is sent then.
  */
 export async function moveStopLink(store: Store, email: string): Promise<{ page: string; oneClick: string }> {
   const key = deriveKey("move-stop");
   if (!key || !store.statsId) throw new Error("no key to sign a moved member's stop link with");
+  // The import gave the store its list (listFor), which this copy of the store may have been read before.
+  const listId = store.listId ?? (await ensureListId(storeRef(store)))?.listId;
+  if (!listId) throw new Error("the store's list could not be read");
   const token = createHmac("sha256", key).update(`${store.statsId}|${normaliseEmail(email)}`).digest("hex").slice(0, 40);
   const grant = { k: store.statsId, e: normaliseEmail(email), h: store.handle, n: store.name, w: "move" };
   const notes = noteForErasure(store.statsId, email, linkKey(token));
@@ -241,7 +249,7 @@ export async function moveStopLink(store: Store, email: string): Promise<{ page:
   // The note and the link in two steps, the link only while its note is there: an erasure in between wins, and the
   // email is not sent with a link that no later erasure could find.
   const [, index, , notedKey] = notes[0];
-  const written = repliesFor(await redisPipeline([["EVAL", MOVE_STOP_LINK_IF_NOTED, 2, String(index), linkKey(token), String(notedKey), JSON.stringify(grant), LINK_SECONDS]]), 1);
+  const written = repliesFor(await redisPipeline([["EVAL", MOVE_STOP_LINK_IF_NOTED, 3, String(index), linkKey(token), suppressedKey(listId), String(notedKey), JSON.stringify(grant), LINK_SECONDS, suppressionPrint(listId, email)]]), 1);
   if (written?.[0] === 0) throw new Error("a moved member's address was erased before its stop link was written: no link, nothing sent");
   if (!written || written[0] !== 1) throw new UnknownReplyError("a moved member's stop link");
   return {

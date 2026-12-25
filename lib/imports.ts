@@ -328,11 +328,12 @@ export const IMPORT_END_EXTRA_COMMANDS = END_TRIES * (1 + JOB_WRITE_IF_EXTRA_COM
  * cost MEDIUM 1), the creator's list's rows read (one HMGET a portion, at most one an email: leftListAmong), and for a
  * member's email or reminder the stop mark read (one EXISTS: remindersStoppedAmong) and its stop link, one a store and
  * address, written with its erasure notes once the day and the month have room for the email (three, then the link
- * written only while its note is still there: the EVAL, its ZSCORE and its SET, #5010 row 103; lib/checkout-recovery.ts
+ * written only while its note is still there and the address was not deleted: the EVAL, its HEXISTS, its ZSCORE and
+ * its SET, #5010 row 103; lib/checkout-recovery.ts
  * moveStopLink, lib/erasure-index.ts noteForErasure). Held, command by command, on a member's email and reminder in
  * tests/import-moved-email-commands.test.ts.
  */
-export const MOVED_EMAIL_EXTRA_COMMANDS = 1 + 1 + 1 + 3 + 3;
+export const MOVED_EMAIL_EXTRA_COMMANDS = 1 + 1 + 1 + 3 + 4;
 /**
  * A member's reminder held because the creator's postal address is missing (review of #3476, Claude 7's cost MEDIUM 1)
  * is tried again once a day (MOVE_HELD_RETRY_MS), not every hour, and only while the renewal date is still more than a
@@ -1465,7 +1466,14 @@ async function purchasesStep(job: ImportJob, store: Store, rows: string[][]): Pr
   // gave: it is "already", for the same reason with nothing asked for it.
   const before = await grantedByThisImport(statsId, job, fresh.filter((v) => retried.has(v)));
   const asked = fresh.filter((v) => !before.has(v));
-  const answers = await grantUnlessErased(statsId, job.id, asked.map((v) => ({ email: v.email, productId: v.productId, items: v.bundle })), erasedCheck(listId), store).catch(writeUnknown);
+  // No room for these: the step ends the import, but only once those given before are counted and in line for their
+  // email, or a step with both would leave them never told.
+  let full: DataRoomError | null = null;
+  const answers = await grantUnlessErased(statsId, job.id, asked.map((v) => ({ email: v.email, productId: v.productId, items: v.bundle })), erasedCheck(listId), store).catch((error) => {
+    if (!(error instanceof DataRoomError) || !before.size) return writeUnknown(error);
+    full = error;
+    return asked.map(() => "full" as const);
+  });
   const answered = new Map(asked.map((v, i) => [v, answers[i]]));
   const given = fresh.map((v) => answered.get(v) ?? (before.get(v) === "other" ? "already" : "new"));
   // A repeated row is said once that step has answered: of an address it found deleted, as deleted, by its row only.
@@ -1482,7 +1490,7 @@ async function purchasesStep(job: ImportJob, store: Store, rows: string[][]): Pr
     } else if (answer === "new") {
       job.counts.added += 1;
       toMail.push(fresh[i].email);
-    } else job.counts.already += 1;
+    } else if (answer !== "full") job.counts.already += 1;
   });
   if (unseen.length) await redisPipeline([["HDEL", seenKey(job.id), ...unseen]]);
   if (job.options.email && toMail.length) {
@@ -1490,6 +1498,7 @@ async function purchasesStep(job: ImportJob, store: Store, rows: string[][]): Pr
   }
   await note(job, skipped, "skipped");
   await note(job, problems, "errors");
+  if (full) throw full;
 }
 
 // ---- The dry run -------------------------------------------------------------
@@ -1711,7 +1720,10 @@ async function membersStep(job: ImportJob, store: Store, rows: string[][], now =
     return false;
   });
   // Checked again where each is written, in the same step (INVITE_UNLESS_ERASED), as for past buyers.
-  const fields = await inviteMembers(store, job.id, fresh, now, erasedCheck(listId), new Set(kept.filter((_, i) => tried.has(i)))).catch(writeUnknown);
+  // No room for the new ones: said once those invited before are counted and in line, as for past buyers.
+  let full: DataRoomError | null = null;
+  const noRoom = (error: DataRoomError) => void (full = error);
+  const fields = await inviteMembers(store, job.id, fresh, now, erasedCheck(listId), new Set(kept.filter((_, i) => tried.has(i))), noRoom).catch(writeUnknown);
   // A repeated row is said once that step has answered, as for past buyers.
   const goneNow = new Set(fresh.filter((_, i) => fields[i] === false).map((v) => v.email));
   for (const { v, earlier } of repeats) {
@@ -1727,6 +1739,8 @@ async function membersStep(job: ImportJob, store: Store, rows: string[][], now =
       // Its membership was removed from the store after this step read the catalog (Claude 7, MEDIUM on #3473): nothing was written.
       problems.push({ line: fresh[i].line, column: "product", problem: "This membership was removed from your store while the file was being brought in", value: fresh[i].productId });
       unseen.push(`m:${fresh[i].email}|${fresh[i].productId}`);
+    } else if (field === "full") {
+      return;
     } else if (field) {
       job.counts.added += 1;
       toMail.push(field);
@@ -1736,6 +1750,7 @@ async function membersStep(job: ImportJob, store: Store, rows: string[][], now =
   if (toMail.length) await redisPipeline([["SADD", mailKey(job.id), ...toMail], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
   await note(job, skipped, "skipped");
   await note(job, problems, "errors");
+  if (full) throw full;
 }
 
 

@@ -21,16 +21,16 @@ class MoveStopLink(unittest.TestCase):
     def setUp(self):
         self.redis = Redis()
         prefix = "marktmorgen:integration:move-stop-link:" + uuid.uuid4().hex + ":"
-        self.notes, self.link = prefix + "notes", prefix + "link"
+        self.notes, self.link, self.prints = prefix + "notes", prefix + "link", prefix + "prints"
 
     def tearDown(self):
         try:
-            self.redis.command("DEL", self.notes, self.link)
+            self.redis.command("DEL", self.notes, self.link, self.prints)
         finally:
             self.redis.close()
 
     def write(self, grant):
-        return self.redis.command("EVAL", self.script, 2, self.notes, self.link, "noted", grant, 600)
+        return self.redis.command("EVAL", self.script, 3, self.notes, self.link, self.prints, "noted", grant, 600, "print")
 
     def test_a_noted_link_is_written_and_renewed(self):
         self.redis.command("ZADD", self.notes, 0, "noted")
@@ -41,6 +41,15 @@ class MoveStopLink(unittest.TestCase):
     def test_a_link_whose_note_is_gone_is_never_written(self):
         self.assertEqual(self.write("first"), 0)
         self.redis.command("ZADD", self.notes, 5, "another")
+        self.assertEqual(self.write("first"), 0)
+        self.assertEqual(self.redis.command("EXISTS", self.link), 0)
+
+    def test_nobody_deleted_from_the_store_is_given_a_link(self):
+        self.redis.command("ZADD", self.notes, 0, "noted")
+        self.redis.command("HSET", self.prints, "another", "1")
+        self.assertEqual(self.write("first"), 1)
+        self.redis.command("DEL", self.link)
+        self.redis.command("HSET", self.prints, "print", "1")
         self.assertEqual(self.write("first"), 0)
         self.assertEqual(self.redis.command("EXISTS", self.link), 0)
 

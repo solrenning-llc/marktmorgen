@@ -853,9 +853,11 @@ export class MemoryRedis {
           return 1;
         }
         // lib/checkout-recovery.ts MOVE_STOP_LINK_IF_NOTED: a moved member's stop link, written only while its erasure
-        // note is still there (#5010 row 103); each inner call counted as Upstash bills it.
-        if (key.startsWith("-- marktmorgen:move-stop-link-if-noted:v1\n") && args[0] === "2" && args.length === 6) {
-          const [, notes, link, noted, grant, seconds] = args;
+        // note is still there and the address has no deletion print (#5010 row 103); each inner call counted as Upstash bills it.
+        if (key.startsWith("-- marktmorgen:move-stop-link-if-noted:v2\n") && args[0] === "3" && args.length === 8) {
+          const [, notes, link, prints, noted, grant, seconds, print] = args;
+          this.scriptCalls += 1;
+          if (this.run(["HEXISTS", prints, print]) === 1) return 0;
           this.scriptCalls += 1;
           if (this.run(["ZSCORE", notes, noted]) === null) return 0;
           this.scriptCalls += 1;

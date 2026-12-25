@@ -8,11 +8,13 @@
 import { moveStopLink } from "@/lib/checkout-recovery";
 import { forgetNoted } from "@/lib/erasure-index";
 import type { Store } from "@/lib/store";
+import { suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
 const STATS = "c".repeat(32);
-const store = { statsId: STATS, handle: "race-shop", name: "Race Shop" } as unknown as Store;
+const LIST = "d".repeat(32);
+const store = { statsId: STATS, listId: LIST, handle: "race-shop", name: "Race Shop" } as unknown as Store;
 const member = "moved-member@example.test";
 
 /** Runs moveStopLink with `between` run right after the pipeline that writes the erasure notes. */
@@ -59,6 +61,15 @@ async function main(): Promise<void> {
     is("the link is refused, and why is said: nothing is sent with it", [got.threw, got.error.includes("address was erased")], [true, true]);
     is("and no grant holding the address is written", linkKeys(), []);
     is("the write is one step that checks the note (no plain SET of the grant)", got.sent.some((c) => c[0] === "SET" && String(c[1]).startsWith("nl:recover:link:")), false);
+  }
+
+  part("An erasure that finished before the note was written: the deleted address gets no link");
+  {
+    redis.clear();
+    redis.run(["HSET", suppressedKey(LIST), suppressionPrint(LIST, member), "1700000000"]);
+    const got = await withBetween(async () => {});
+    is("the link is refused, and why is said", [got.threw, got.error.includes("address was erased")], [true, true]);
+    is("and no grant holding the address is written", linkKeys(), []);
   }
 
   part("Control: with no erasure in between, the link is written and noted");

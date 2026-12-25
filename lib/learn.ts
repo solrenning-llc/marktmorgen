@@ -39,7 +39,8 @@ import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { type DataStore, giveData, needData, noteData, takeData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
 import { orderWrite } from "@/lib/order-data";
-import { type MembersFence, addUnlessErased, fencedBy } from "@/lib/suppression";
+import { membersFence } from "@/lib/erasure-fence";
+import { type MembersFence, addUnlessErased, fencedBy, keepUnlessJustErased } from "@/lib/suppression";
 import { earnedCourses } from "@/lib/community-points";
 import { onAccount } from "@/lib/stripe-account";
 import { StripeListUnreadable, readStripePage } from "@/lib/stripe-list";
@@ -120,15 +121,24 @@ export const passKeyOfHash = (hash: string) => `nl:learn:pass:${hash}`;
  */
 const passesKey = (store: Store, email: string) => `nl:learn:passes:${storeKey(store)}:${emailKey(email)}`;
 
-/** Lets this browser in: to every course the address bought here, or to some. */
-export async function mintPass(store: Store, email: string, scope: string[] | "all"): Promise<string> {
+/** The address was deleted from the store while its link was being opened, or just before: no pass was kept (#4470). */
+export class PassErased extends Error {
+  constructor() {
+    super("the address was just deleted from the store: no pass was kept");
+  }
+}
+
+/**
+ * Lets this browser in: to every course the address bought here, or to some. Kept, with what finds it again, only
+ * while the address was not deleted from the store since the request began at `startedAt` (lib/erasure-fence.ts), in
+ * one step: throws PassErased when it was, and any other error when that cannot be known, so nobody is let in.
+ */
+export async function mintPass(store: Store, email: string, scope: string[] | "all", startedAt = Date.now()): Promise<string> {
   const token = randomBytes(32).toString("hex");
   const pass: Pass = { e: normaliseEmail(email), k: storeKey(store), c: scope };
-  await redisPipeline([
-    ["SET", passKey(token), JSON.stringify(pass), "EX", PASS_SECONDS],
-    ["SADD", passesKey(store, email), sha(token)],
-    ["EXPIRE", passesKey(store, email), PASS_SECONDS],
-  ]);
+  const fence = await membersFence(store, [pass.e], startedAt);
+  if (!fence) throw new Error("no address to let in");
+  if (!(await keepUnlessJustErased(fence, passKey(token), JSON.stringify(pass), PASS_SECONDS, { key: passesKey(store, email), member: sha(token) }))) throw new PassErased();
   return token;
 }
 
@@ -466,6 +476,7 @@ export async function paidCoursesExact(store: Store, email: string): Promise<Map
  * their own, and what was brought over and the courses earned by level are read exactly).
  */
 async function courseLedger(store: Store, email: string, read: "lenient" | "strict" | "exact" = "lenient"): Promise<Omit<Ledger, "ends"> & { ends: CourseEnds; undecided: Set<string>; unknown: boolean }> {
+  const startedAt = Date.now();
   const exact = read === "exact";
   const strict = read === "strict";
   const result = new Map<string, number>();
@@ -497,7 +508,11 @@ async function courseLedger(store: Store, email: string, read: "lenient" | "stri
         // Only the stamped ends are kept (24 [E7]): a course without one in `e` has none, which keeps the answer as short
         // as it was for the stores whose courses have no end date.
         const kept = JSON.stringify({ p: Object.fromEntries(asked.paid), x: [...asked.ended], r: [...asked.refunded], a: [...asked.again], e: Object.fromEntries([...asked.ends].filter(([, end]) => end !== null)) });
-        await redisPipeline([["SET", paidCacheKey(store, email), kept, "EX", PAID_SECONDS]]);
+        // Kept only while the address was not deleted from the store since this began (#4478); the answer is given either
+        // way, and one that could not be kept is asked again on the next page.
+        await membersFence(store, [normaliseEmail(email)], startedAt)
+          .then((fence) => fence && keepUnlessJustErased(fence, paidCacheKey(store, email), kept, PAID_SECONDS))
+          .catch((error) => console.error("keeping what an address bought failed", error));
       }
     } catch (error) {
       // Unknown, not none, where the caller can wait (CX-123 rule 24): a purchase refunded in full stays shut.

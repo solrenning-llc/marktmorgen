@@ -9,6 +9,7 @@ import { takePublicRequest } from "@/lib/traffic";
 import {
   BUYER_COOKIE,
   buyerFingerprint,
+  PassErased,
   mintPass,
   noteStudentStamp,
   passCookie,
@@ -90,7 +91,15 @@ export async function POST(request: NextRequest) {
       if (!(error instanceof NoDeletedList)) throw error;
       console.error("a student's row is left for a later visit", error);
     }
-    const token = await mintPass(store, order.email, [course.id]);
+    let token: string;
+    try {
+      token = await mintPass(store, order.email, [course.id], startedAt);
+    } catch (error) {
+      // Deleted from the store since: its page asks for the way in by email. Not known: said on that page, never let in.
+      if (error instanceof PassErased) return away(`${path}?link=ask`);
+      console.error("letting the browser that paid into its course failed", error);
+      return away(`${path}?link=error`);
+    }
     return away(path, passCookie(store, token, origin.startsWith("https://")));
   }
   // Elsewhere: only a student row that already exists is updated, and the courses are read only then (C2's L-1 on

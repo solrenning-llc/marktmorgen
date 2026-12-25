@@ -165,12 +165,14 @@ async function main(): Promise<void> {
     is("the time the request already ran counts", await openedAfter(60), false);
     is("a deletion that is over stops nobody who came back", await openedAfter(0), true);
     is("nor their quiz", [await attempt(w, DANA, await pass(w, DANA)), (await attemptOf(w.course.id, w.lesson, emailKey(DANA))).used], ["303 /@keptschool/course/P/L?quiz=marked", 1]);
+    // Let in while the mark still reads: with one that does not, no pass is given either (tests/pass-kept-after-erasure.test.ts).
+    const cookie = await pass(w, DANA);
     print("yesterday");
     redis.run(["DEL", `nl:course:${w.course.id}:open:${emailKey(DANA)}`]);
     is("a mark of deletion that does not read keeps nothing", await openedAfter(0), false);
     for (const key of redis.keys().filter((name) => /:(quiz|passed):/.test(name) && name.includes(emailKey(DANA)))) redis.run(["DEL", key]);
     const before = await spent(w);
-    is("and a try is said not to have been taken", [await attempt(w, DANA, await pass(w, DANA)), await spent(w)], ["503", before]);
+    is("and a try is said not to have been taken", [await attempt(w, DANA, cookie), await spent(w)], ["503", before]);
   }
 
   part("Every page says when its request began");

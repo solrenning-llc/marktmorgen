@@ -3510,6 +3510,22 @@ export class MemoryRedis {
           this.scriptCalls += 1;
           return this.run(["SADD", set, member]);
         }
+        // lib/suppression.ts, KEEP_UNLESS_JUST_ERASED: a person's record, and what finds it, only while they were not just deleted.
+        if (key.startsWith("-- marktmorgen:keep-unless-just-erased:v1\n") && ((args[0] === "2" && args.length === 7) || (args[0] === "3" && args.length === 9))) {
+          const keys = Number(args[0]);
+          const [record, prints, index] = args.slice(1, 1 + keys);
+          const [text, seconds, print, fence, member] = args.slice(1 + keys);
+          const erased = this.erasedWithin(prints, print, fence);
+          if (erased) return erased === "unread" ? -2 : -1;
+          if (keys === 3) {
+            this.scriptCalls += 2;
+            this.run(["SADD", index, member]);
+            this.run(["EXPIRE", index, seconds]);
+          }
+          this.scriptCalls += 1;
+          this.run(["SET", record, text, "EX", seconds]);
+          return 1;
+        }
         // lib/learn.ts, KEEP_STUDENT_ROW: a student's row only over the one read, and with prints only while they were not just deleted.
         if (key.startsWith("-- marktmorgen:student-row-keep:v1\n") && ((args[0] === "1" && args.length === 5) || (args[0] === "2" && args.length === 8))) {
           const keys = Number(args[0]);

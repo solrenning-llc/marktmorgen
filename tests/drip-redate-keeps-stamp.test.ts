@@ -25,7 +25,7 @@ const base: Course = {
 };
 let current: Course = base;
 const product = { id: "prod_dripmail1", title: "Drip course", priceCents: 4900, course: { id: courseId, lessons: 4 } } as unknown as Listing;
-const store = { handle: "drip-school", previousHandles: [], name: "Drip School", email: "owner@example.test", statsId: "6".repeat(32), sid: "5".repeat(32), language: "en", stripeAccountId: "acct_synthetic02" } as unknown as Store;
+const store = { handle: "drip-school", previousHandles: [], name: "Drip School", email: "owner@example.test", statsId: "6".repeat(32), listId: "7".repeat(32), sid: "5".repeat(32), language: "en", stripeAccountId: "acct_synthetic02" } as unknown as Store;
 const buyer = "buyer-drip@example.test";
 const DAY = 86_400;
 const first = Math.floor(Date.UTC(2026, 0, 1, 12) / 1000);

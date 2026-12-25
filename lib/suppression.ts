@@ -277,3 +277,39 @@ export async function addUnlessErased(key: string, member: string, fence: Member
   if (gate && reply === -2) return "unread";
   throw new UnknownReplyError("whether something of a student was kept");
 }
+
+/**
+ * Keeps one record about a person for a while, only while they were not deleted from the store in the last ARGV[4]
+ * seconds, in one step with the write (#4470, #4478): what a request let in before the deletion read is never written
+ * back behind it. KEYS[1] the record, KEYS[2] the store's prints, and KEYS[3], when there is one, the set a deletion
+ * finds the record by, written first; ARGV[1] the record, ARGV[2] its seconds, ARGV[3] the person's print and ARGV[5]
+ * what the set keeps of it. Answers 1, -1 for a deletion that recent and -2 for a print that is not whole seconds:
+ * nothing written. Billed 1 + 2, 2 more with a set, and 1 more (TIME) for a person who has a print;
+ * lib/redis-memory.ts runs it the same way.
+ */
+export const KEEP_UNLESS_JUST_ERASED = `-- marktmorgen:keep-unless-just-erased:v1
+local at = redis.call("HGET", KEYS[2], ARGV[3])
+if at then
+  if not string.match(at, "^%d+$") then return -2 end
+  if tonumber(at) >= tonumber(redis.call("TIME")[1]) - tonumber(ARGV[4]) then return -1 end
+end
+if KEYS[3] then
+  redis.call("SADD", KEYS[3], ARGV[5])
+  redis.call("EXPIRE", KEYS[3], ARGV[2])
+end
+redis.call("SET", KEYS[1], ARGV[1], "EX", ARGV[2])
+return 1`;
+
+/**
+ * Keeps `text` at `key` for `seconds` (KEEP_UNLESS_JUST_ERASED), found again by `index` when given: false when the one
+ * person the fence names was just deleted, and then nothing is kept. Any other reply is unknown and thrown
+ * (CX-123 rule 24).
+ */
+export async function keepUnlessJustErased(fence: MembersFence, key: string, text: string, seconds: number, index?: { key: string; member: string }): Promise<boolean> {
+  const gate = fencedBy(fence);
+  const keys = [key, gate.key, ...(index ? [index.key] : [])];
+  const reply = repliesFor(await redisPipeline([["EVAL", KEEP_UNLESS_JUST_ERASED, keys.length, ...keys, text, seconds, gate.print, gate.seconds, ...(index ? [index.member] : [])]]), 1)?.[0];
+  if (reply === 1) return true;
+  if (reply === -1) return false;
+  throw new UnknownReplyError("whether a person's record was kept");
+}

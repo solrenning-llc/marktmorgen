@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { originFrom } from "@/lib/request-origin";
 import { type ExactStore, storeForHandleExactly } from "@/lib/store-exact";
-import { mintPass, passCookie, storeKey } from "@/lib/learn";
+import { PassErased, mintPass, passCookie, storeKey } from "@/lib/learn";
 import { readLetterGrant, spendLetterOpen } from "@/lib/letter-access";
 import { letterWords } from "@/lib/buyer-words/letters";
 import { restingAway, takeBuyerReadExact } from "@/lib/buyer-actions";
@@ -23,6 +23,8 @@ function browserLanguage(request: NextRequest): string {
  * a link writes nothing.
  */
 export async function GET(request: NextRequest) {
+  // When this request began: an address deleted from the store since is not let in (lib/learn.ts, mintPass).
+  const startedAt = Date.now();
   const origin = originFrom(request);
   const token = request.nextUrl.searchParams.get("token") ?? "";
   const busy = (language: unknown) =>
@@ -70,7 +72,14 @@ export async function GET(request: NextRequest) {
     return busy(store.language);
   }
   if (!spent) return gone(store.language);
-  const pass = await mintPass(store, grant.e, "all");
+  let pass: string;
+  try {
+    pass = await mintPass(store, grant.e, "all", startedAt);
+  } catch (error) {
+    if (error instanceof PassErased) return gone(store.language);
+    console.error("letting a browser in from an emailed link failed", error);
+    return busy(store.language);
+  }
   const headers = new Headers({ Location: `${origin}/@${store.handle}/letters/${grant.l}`, "Cache-Control": "no-store" });
   headers.append("Set-Cookie", passCookie(store, pass, origin.startsWith("https://")));
   return new Response(null, { status: 303, headers });

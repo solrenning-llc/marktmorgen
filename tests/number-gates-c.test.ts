@@ -487,7 +487,9 @@ async function main(): Promise<void> {
     const openIt = () => openRoute(new NextRequest(`https://marktmorgen.com/api/store/community/open?token=${token}`, { headers: { Host: "marktmorgen.com" } }));
     const isOpen = (commands: Command[]) =>
       commands.length === 3 && commands[0]?.[0] === "GET" && key(commands[0]).startsWith("nl:cm:link:") && commands[2]?.[0] === "INCR";
-    const passes = (from: number) => wroteSince(from, (c) => c[0] === "SET" && key(c).startsWith("nl:learn:"));
+    // The pass is kept by a script, its key first (lib/suppression.ts, KEEP_UNLESS_JUST_ERASED).
+    const isPass = (c: Command | undefined) => c?.[0] === "EVAL" && String(c[3]).startsWith("nl:learn:pass:");
+    const passes = (from: number) => wroteSince(from, isPass);
     for (const [label, reply] of SET_INCR_UNKNOWN) {
       counter = { match: isOpen, reply: Array.isArray(reply) ? [null, ...reply] : reply };
       const from = seen.length;
@@ -496,7 +498,7 @@ async function main(): Promise<void> {
       is(`${label}: 503 "nothing was changed", no pass, no cookie`, [got, passes(from)], [{ status: 503, store: "no-store", cookie: false, location: null, body: en.error }, 0]);
     }
     // The store is known once the link is read: what fails after that is said in its language.
-    counter = { match: (commands) => commands[0]?.[0] === "SET" && key(commands[0]).startsWith("nl:learn:"), reply: "throw" };
+    counter = { match: (commands) => isPass(commands[0]), reply: "throw" };
     is("Redis lost while the pass is written: 503 in Spanish, no cookie", await read(openIt), { status: 503, store: "no-store", cookie: false, location: null, body: es.error });
     counter = null;
     {

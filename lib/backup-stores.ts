@@ -137,7 +137,9 @@ export async function backupStoresPage(cursor: string | null, options: { now?: (
   let found = 0;
   let stoppedByTime = false;
   do {
-    if (now() >= options.stopAt) {
+    // One step at least, looked for here and read whole below: a call already past its cutoff answered an empty page
+    // with the cursor it was given, and a Worker repeating it never moved (as in lib/backup-files-source.ts).
+    if (steps.length > 0 && now() >= options.stopAt) {
       stoppedByTime = true;
       break;
     }
@@ -156,7 +158,7 @@ export async function backupStoresPage(cursor: string | null, options: { now?: (
   let resumeAt: string | null = null;
   reading: for (const step of steps) {
     for (let at = 0; at < step.keys.length; at += GET_BATCH) {
-      if (now() >= options.stopAt) {
+      if (step !== steps[0] && now() >= options.stopAt) {
         resumeAt = step.from;
         break reading;
       }

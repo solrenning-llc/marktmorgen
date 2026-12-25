@@ -21,7 +21,7 @@
  */
 import * as route from "@/app/api/backup/files/route";
 import { parseDeletionPage, parseStoresPage } from "@/lib/backup-files-contract";
-import { BACKUP_DELETION_CLOSE_MS } from "@/lib/backup-deletions";
+import { BACKUP_DELETION_CLOSE_MS, decodeDeletionsCursor, deletionsPage } from "@/lib/backup-deletions";
 import * as stores from "@/lib/backup-stores";
 import { admitFilesReview } from "@/lib/backup-files-source";
 import { MAX_STORE_BYTES } from "@/lib/store";
@@ -319,7 +319,7 @@ async function main(): Promise<void> {
   part("the stores page past its cutoff between rounds: the stores read so far, resumed at the SCAN step, none lost");
   reset();
   for (let n = 1; n <= 30; n++) await seedStore(n, storeValue(`c${n}@x.test`, { tier: "pro" }));
-  inject = pagedScan(30);
+  inject = pagedScan(20);
   let late = false;
   const realInject = inject;
   inject = (list) => {
@@ -328,11 +328,45 @@ async function main(): Promise<void> {
     return answerOf;
   };
   const cut = await stores.backupStoresPage(null, { now: () => (late ? 10_000 : 0), stopAt: 5_000 });
-  is("cut after its first round: 10 stores, not complete, by the cutoff", [cut.stores.length, cut.complete, cut.reason], [10, false, "cutoff"]);
-  is("its cursor goes back to the SCAN step whose records were not all read", cut.cursor === null ? null : stores.decodeStoresCursor(cut.cursor), "0");
+  is("cut in its first round: the first SCAN step is still read whole, 20 stores, not complete, by the cutoff", [cut.stores.length, cut.complete, cut.reason], [20, false, "cutoff"]);
+  const from = cut.cursor === null ? null : stores.decodeStoresCursor(cut.cursor);
+  is("its cursor goes back to the SCAN step whose records were not all read, never to the one it was given", [from !== null, from !== "0"], [true, true]);
   inject = realInject;
   const rest2 = await stores.backupStoresPage(cut.cursor === null ? null : stores.decodeStoresCursor(cut.cursor), { stopAt: Date.now() + 60_000 });
   is("the next call reads every store of that step, complete", [new Set([...cut.stores, ...rest2.stores].map((s) => s.store)).size, rest2.complete], [30, true]);
+
+  part("a call already past its cutoff before its first reading still moves the walk on");
+  reset();
+  for (let n = 1; n <= 30; n++) await seedStore(n, storeValue(`l${n}@x.test`, { tier: "pro" }));
+  inject = pagedScan(10);
+  const lateStores = new Set<string>();
+  let lateAt: string | null = null;
+  let lateCalls = 0;
+  let lateEnded = false;
+  do {
+    const page = await stores.backupStoresPage(lateAt, { now: () => 1, stopAt: 0 });
+    for (const row of page.stores) lateStores.add(row.store);
+    lateEnded = page.complete;
+    lateAt = page.cursor === null ? null : stores.decodeStoresCursor(page.cursor);
+    lateCalls += 1;
+  } while (!lateEnded && lateCalls < 10);
+  is("stores: repeated, it ends with every store, one SCAN step a call", [lateEnded, lateStores.size, lateCalls], [true, 30, 3]);
+
+  reset();
+  await record(today - 1, [rec(21, (today - 1) * DAY + 5)]);
+  await record(today, [rec(22, now)]);
+  const handed: string[] = [];
+  let mark: { d: number; i: number } | null = { d: today - 1, i: 0 };
+  let last = "";
+  for (let n = 0; n < 5 && mark; n++) {
+    const page: Awaited<ReturnType<typeof deletionsPage>> = await deletionsPage(mark, { now: () => now, stopAt: 0 });
+    handed.push(...page.records.map((r) => r.key.slice(-7)));
+    last = page.reason;
+    mark = page.complete ? null : decodeDeletionsCursor(page.cursor, now);
+  }
+  is("deletion records: repeated, it ends with every record once", [handed, last], [["f21.pdf", "f22.pdf"], "done"]);
+  const oneDay = await deletionsPage({ d: today - 1, i: 0 }, { now: () => now, stopAt: 0 });
+  is("and a call past its cutoff reads one day, no more", [oneDay.records.map((r) => r.key.slice(-7)), oneDay.complete, oneDay.reason], [["f21.pdf"], false, "cutoff"]);
 
   part("the deletions page while the deletion records have no review of their own (Claude 2, MEDIUM 2 on #3349)");
   reset();

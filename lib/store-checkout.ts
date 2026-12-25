@@ -1427,7 +1427,8 @@ export async function listSales(store: Store): Promise<SaleList> {
   const titles = new Map((await listingsNamedIn(store, rows)).map((p) => [p.id, p.title]));
   // Sales made under an address the store used before are still its sales.
   const handles = saleHandles(store);
-  const settled = rows.filter((row) => isSettled(row) && handles.has(row.metadata?.store ?? ""));
+  // A member changing their card finishes a checkout too (lib/card-update.ts): it sells nothing and has no currency.
+  const settled = rows.filter((row) => isSettled(row) && row.mode !== "setup" && handles.has(row.metadata?.store ?? ""));
   // A sale's currency must be given, as an offer's is below (#5010 row 95, Codex X8-20261119-1617): a missing, empty
   // or malformed code is unknown, never proof that the buyer paid in US dollars nor in the store's own currency today.
   // Shown as a sum in the wrong currency, it would be money the creator never saw; the whole list is unknown instead.

@@ -71,6 +71,9 @@ async function main(): Promise<void> {
   rows = [row("cs_test_currency_elsewhere", null, "another-store"), row("cs_test_currency_ours", "eur")];
   const other = await listSales(store);
   is("another store's checkout with no currency is not this store's sale, and does not hide this store's", other.state === "ok" ? other.sales.map((s) => [s.reference, s.currency]) : other.state, [["cs_test_currency_ours", "eur"]]);
+  rows = [{ ...row("cs_test_card_update", null), mode: "setup", payment_status: "no_payment_required", amount_total: null, metadata: { store: store.handle, kind: "card" } }, row("cs_test_currency_beside", "usd")];
+  const card = await listSales(store);
+  is("a member who changed their card bought nothing: it is not a sale, and does not hide the sales", card.state === "ok" ? card.sales.map((s) => s.reference) : card.state, ["cs_test_currency_beside"]);
   rows = [{ ...row("cs_test_currency_unpaid", null), status: "open", payment_status: "unpaid" }, row("cs_test_currency_paid", "usd")];
   const unpaid = await listSales(store);
   is("an unpaid checkout with no currency is not a sale, and does not hide the paid one", unpaid.state === "ok" ? unpaid.sales.map((s) => s.reference) : unpaid.state, ["cs_test_currency_paid"]);

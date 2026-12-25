@@ -123,12 +123,13 @@ function takers(store: Store): Record<keyof typeof EARNINGS_STRIPE_PAGES, (row: 
   // `absent`: every checkout and subscription Marktmorgen makes writes metadata[store], so a checkout or an invoice
   // without it is a sale made outside it on the creator's account (a Payment Link, a renewal of the platform the
   // creator moved from), skipped, never hiding its month and every older one (#5196 triple audit, coordinator 090d).
+  // So is one whose name no handle has and that carries neither a product nor a kind, one of which Marktmorgen always
+  // writes beside it: another tool's own label ("My Shop").
   const ours = (meta: Record<string, unknown>, absent: false | null): boolean | null => {
     const owner = ownField(meta, "store");
     if (owner === undefined) return absent;
-    if (typeof owner !== "string") return null;
-    if (handles.has(owner)) return true;
-    return HANDLE_PATTERN.test(owner) ? false : null;
+    if (typeof owner === "string" && handles.has(owner)) return true;
+    return typeof owner === "string" && HANDLE_PATTERN.test(owner) ? false : ownField(meta, "product") === undefined && ownField(meta, "kind") === undefined ? absent : null;
   };
   const text = (row: Record<string, unknown>, field: string): string | null => {
     const value = ownField(row, field);

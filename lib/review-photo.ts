@@ -15,7 +15,10 @@ import { imageFolder } from "@/lib/store";
 import { imagePath } from "@/lib/product-image";
 import { imageSize } from "@/lib/image-size";
 import { sniffPhotoType } from "@/lib/store-photo";
-import { MAX_REVIEW_PHOTO_BYTES, REVIEW_PHOTO_SIDE, type ReviewPhoto } from "@/lib/review-summary";
+import { ORDERS_INCLUDED } from "@/lib/order-rules";
+import type { Tier } from "@/lib/plan";
+import { withinEssentialLimit } from "@/lib/request-guard";
+import { MAX_REVIEW_PHOTO_BYTES, MAX_REVIEW_PHOTOS, REVIEW_PHOTO_SIDE, REVIEW_PHOTO_WINDOW_DAYS, type ReviewPhoto } from "@/lib/review-summary";
 
 export type PhotoProblem = "photo";
 
@@ -32,6 +35,14 @@ export function checkReviewPhoto(raw: string): CheckedPhoto | PhotoProblem {
   const size = imageSize(bytes);
   if (!size || size.width < 16 || size.height < 16 || Math.max(size.width, size.height) > REVIEW_PHOTO_SIDE + 1) return "photo";
   return { bytes, type, width: size.width, height: size.height };
+}
+
+/**
+ * Takes one of the new review photos a store may keep in a window (REVIEW_PHOTO_WINDOW_DAYS), what the photos' cost line
+ * is priced at (tests/plan-cost-registry.ts). False when they are used, or when the count is not known: nothing is put.
+ */
+export function takeReviewPhoto(statsId: string, tier: Tier | null): Promise<boolean> {
+  return withinEssentialLimit("review-photos", statsId, ORDERS_INCLUDED[tier ?? "creator"] * MAX_REVIEW_PHOTOS, REVIEW_PHOTO_WINDOW_DAYS * 86_400);
 }
 
 /** Where a checked photo is kept: a new name in the store's own picture folder. */

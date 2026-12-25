@@ -6,7 +6,7 @@ import { ensureStatsId, normaliseHandle, setReviewed, storeForHandle, storeRef }
 import { clientAddress, fromAnotherSite, limited, withinLimit, unknownLimit } from "@/lib/request-guard";
 import { type Door, doorFields, openDoor, readDoor, reviewPagePath } from "@/lib/review-proof";
 import { MAX_REVIEW_PHOTO_BYTES, type ReviewPhoto, deleteReview, markOneRefunded, readRating, readReview, reviewId, saveReview, setReviewPhoto } from "@/lib/reviews";
-import { checkReviewPhoto, dropReviewPhoto, putReviewPhoto } from "@/lib/review-photo";
+import { checkReviewPhoto, dropReviewPhoto, putReviewPhoto, takeReviewPhoto } from "@/lib/review-photo";
 import { newCostCode } from "@/lib/plan-standing";
 import { forgetReviewWords, forgetVoicePerson } from "@/lib/customer-voice";
 
@@ -132,7 +132,7 @@ export async function POST(request: NextRequest) {
     // lib/plan-standing.ts newCostCode), a new photo is new storage nobody is
     // paying for: the words are still saved, the photo is not kept, and the
     // buyer is told.
-    const photoPaused = Boolean(read("photo")) && newCostCode(store) !== null;
+    let photoPaused = Boolean(read("photo")) && newCostCode(store) !== null;
     const sentPhoto = photoPaused ? "" : read("photo");
     const checked = sentPhoto ? checkReviewPhoto(sentPhoto) : null;
     if (checked === "photo") return answer("photo");
@@ -159,7 +159,10 @@ export async function POST(request: NextRequest) {
     // Past the ceiling: the words are saved, the photo is not stored, and the buyer is told.
     const photoLimit = written && checked !== null && !granted;
     let photoFailed = false;
-    if (granted && checked) {
+    // And only while the store may keep one more in this window (takeReviewPhoto): asked last, so a photo that is not
+    // kept for another reason takes nothing from the other buyers' reviews.
+    if (granted && checked && !(await takeReviewPhoto(statsId, store.tier).catch(() => false))) photoPaused = true;
+    else if (granted && checked) {
       try {
         photo = await putReviewPhoto(storeRef(store), checked);
       } catch (error) {

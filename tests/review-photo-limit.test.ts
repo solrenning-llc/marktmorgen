@@ -30,6 +30,7 @@ import { REVIEW_NOTICES } from "@/components/review-form";
 import { GIVING_WORDS } from "@/lib/buyer-words/giving";
 import { PERSON_DATA } from "@/lib/person-data";
 import { paidPeriod } from "./billing-period-fixture";
+import { ORDERS_INCLUDED } from "@/lib/order-rules";
 import { store as redis } from "./redis-stub";
 import { blobControl } from "./review-photo-limit-blob";
 import { files } from "./failure-cleanup-world";
@@ -301,7 +302,39 @@ async function main() {
   const unknown = await swap(true, true);
   is("not known, even read again: neither is deleted, since the review may show either", [unknown.status, unknown.oldKept, unknown.fresh], ["error", true, [unknown.on]]);
 
+  part("A store keeps new photos for as many orders as its plan covers, whatever an order holds (#4180)");
+  {
+    const mine = () => redis.keys().filter((key) => key.startsWith("nl:rl:review-photos:"));
+    const most = ORDERS_INCLUDED.pro * Number(MAX);
+    is("one count for the store, for thirty days", [mine().length, Number(redis.run(["TTL", mine()[0]])) > 29 * 86_400], [1, true]);
+    const fresh = async () => {
+      redis.run(["DEL", ...redis.keys().filter((key) => key.startsWith("nl:rl:") && !key.startsWith("nl:rl:review-photos:"))]);
+      await dropReviews(statsId, productId);
+    };
+    const press = async (): Promise<unknown[]> => {
+      await fresh();
+      const before = blobControl.puts.length;
+      return [statusOf(await send(ONE, { photo: jpeg(800, 600) })), blobControl.puts.length - before, (await kept(idOne))?.text !== undefined, Boolean((await kept(idOne))?.photo)];
+    };
+    redis.run(["SET", mine()[0], String(most - 1), "EX", 1_000]);
+    is("the last one is kept", await press(), ["saved", 1, true, true]);
+    is("past it the words are saved, no photo is put, and the buyer is told", await press(), ["photoPaused", 0, true, false]);
+    is("the store's next window opens again", [redis.run(["DEL", mine()[0]]), await press()], [1, ["saved", 1, true, true]]);
+    const real = redis.pipeline.bind(redis);
+    for (const lost of [true, false]) {
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        if (!commands.some((c) => String(c[1]).startsWith("nl:rl:review-photos:"))) return real(commands);
+        if (lost) throw new Error("the database did not answer (synthetic)");
+        return [];
+      }) as typeof redis.pipeline;
+      const said = await press().finally(() => { redis.pipeline = real; });
+      is(`the count ${lost ? "is lost" : "comes back in another shape"}: no photo is put on a guess`, said, ["photoPaused", 0, true, false]);
+    }
+    await fresh();
+  }
+
   part("The kept count goes with the product's reviews");
+  await send(ONE, { photo: jpeg(800, 600) });
   is("control: the count is kept on its own hash", redis.keys().includes(countKey), true);
   await dropReviews(statsId, productId);
   is("dropReviews deletes it with the reviews", redis.keys().includes(countKey), false);

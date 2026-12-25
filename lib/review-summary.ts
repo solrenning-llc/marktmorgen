@@ -97,6 +97,14 @@ export const REVIEW_PHOTO_SIDE = 1200;
  * Taking a photo off needs no put and takes none of them.
  */
 export const MAX_REVIEW_PHOTOS = 3;
+/**
+ * A store keeps new review photos for as many orders as its plan covers in a month, each with one review's photos
+ * (lib/review-photo.ts takeReviewPhoto), in windows of REVIEW_PHOTO_WINDOW_DAYS from the first photo of each, so at most
+ * REVIEW_PHOTO_WINDOWS_A_YEAR of them in a year. An order may hold many products, each with a review of its own, so the
+ * orders alone never bounded the photos (#4180). Past it the words are still saved, and the buyer is told.
+ */
+export const REVIEW_PHOTO_WINDOW_DAYS = 30;
+export const REVIEW_PHOTO_WINDOWS_A_YEAR = Math.ceil(365 / REVIEW_PHOTO_WINDOW_DAYS);
 
 /** The numbers a product's page and its card show, kept up to date on every change. */
 export type Summary = {

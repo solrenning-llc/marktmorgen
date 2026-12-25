@@ -31,7 +31,8 @@ globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
   if (stripeDown) return answer({ error: { message: "synthetic" } }, 500);
   const list = (data: unknown[]) => answer({ object: "list", data, has_more: false });
   if (url.pathname.endsWith("/checkout/sessions")) return list(sessions[url.searchParams.get("payment_intent") ?? ""] ?? []);
-  return list(url.pathname.endsWith("/refunds") ? refunds : []);
+  // As Stripe does: only what was made since the time asked for.
+  return list(url.pathname.endsWith("/refunds") ? refunds.filter((row) => Number(row.created) >= Number(url.searchParams.get("created[gte]"))) : []);
 }) as typeof fetch;
 
 const real = redis.pipeline.bind(redis);
@@ -98,11 +99,12 @@ async function main(): Promise<void> {
   await real([["DEL", `nl:keys:${store.statsId}:${id}:pool`]]);
   const fourth = await waits("4");
   const fifth = await waits("5");
-  refunds = [refund("4", "pending"), { ...refund("6", "requires_action"), charge: { object: "charge", id: "ch_LicRestock006", amount: 4_000, amount_refunded: 0, refunded: false } }];
+  const old = { created: NOW - 5_000 };
+  refunds = [refund("1"), { ...refund("4", "pending"), ...old }, { ...refund("6", "requires_action"), charge: { object: "charge", id: "ch_LicRestock006", amount: 4_000, amount_refunded: 0, refunded: false } }];
   const partly = await addKeys(store, product, ["STOCK-CCCC-0001", "STOCK-CCCC-0002"]);
   is("the other is served", [partly.served, (await keyOfSale(store, product, fourth)) ?? null, (await keyOfSale(store, product, fifth))?.state], [1, null, "issued"]);
-  refunds = [refund("4", "failed")];
-  is("it failed: they are served at the next upload", [(await addKeys(store, product, ["STOCK-CCCC-0003"])).served, letterTo("buyer4@example.test")], [1, 1]);
+  refunds = [{ ...refund("4", "failed"), ...old }];
+  is("it failed, long after newer ones were read: they are served at the next upload", [(await addKeys(store, product, ["STOCK-CCCC-0003"])).served, letterTo("buyer4@example.test")], [1, 1]);
 
   part("One buyer who cannot be read holds nobody up, and a lost answer still writes to the buyer");
   await real([["DEL", `nl:keys:${store.statsId}:${id}:pool`]]);

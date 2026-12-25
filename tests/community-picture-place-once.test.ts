@@ -109,6 +109,7 @@ async function main(): Promise<void> {
     is("asked twice and never reached: it stays counted, and nothing throws", [await give(never, ["lost before", "lost before"]), await count()], [true, 1]);
     redis.clear();
     is("a count already gone is never under zero", [await give(fresh(), []), await count()], [true, 0]);
+    is("and is not written again (its store was erased)", (await redis.pipeline([["EXISTS", `nl:cimg:n:${folder}`]]))[0], 0);
   } finally {
     console.error = quiet;
   }

@@ -72,7 +72,7 @@ async function main(): Promise<void> {
   is("Ben votes", await vote(cid, polled.post.id, poll, ben, ["1"], club), true);
 
   part("Deleting the post");
-  await deletePost(cid, written.post, club);
+  is("two presses at once: one of them took it away, and its picture is that one's to drop", (await Promise.all([deletePost(cid, written.post, club), deletePost(cid, written.post, club)])).sort(), [false, true]);
   for (const [name, who] of [["Ana", ana], ["Ben", ben], ["Cleo", cleo], ["Dan", dan], ["the creator", CREATOR]] as const) {
     is(`nothing in ${name}'s trace names the deleted post`, (await trace(who)).filter((ref) => ref.includes(post)), []);
   }

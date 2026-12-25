@@ -4338,7 +4338,7 @@ export class MemoryRedis {
         if (key.startsWith("-- marktmorgen:community-picture-place-give:v1\n") && args[0] === "2" && args.length === 4) {
           const [, count, mark, seconds] = args;
           if (this.run(["SET", mark, "1", "NX", "EX", seconds]) !== "OK") return 0;
-          if (Number(this.run(["DECR", count])) < 0) this.run(["SET", count, "0"]);
+          if (Number(this.run(["DECR", count])) < 0) this.run(["DEL", count]);
           return 1;
         }
         // lib/community-files.ts UNDO_PLACE: a take not confirmed undone only if its mark shows it landed (issue #4020).
@@ -4347,7 +4347,7 @@ export class MemoryRedis {
           const was = this.run(["GET", mark]);
           this.run(["SET", mark, "undone", "EX", seconds]);
           if (was !== "1") return 0;
-          if (Number(this.run(["DECR", count])) < 0) this.run(["SET", count, "0"]);
+          if (Number(this.run(["DECR", count])) < 0) this.run(["DEL", count]);
           return 1;
         }
         // lib/community-files.ts TAKE_PICTURE: the member's note becomes the picture's mark, kept with no end, and the

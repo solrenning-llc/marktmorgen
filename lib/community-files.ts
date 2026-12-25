@@ -121,23 +121,25 @@ return 0`;
 /**
  * Undoes a take whose reply was not known, only if it landed: its mark gives its place back; no mark, no change. The
  * mark is left as "undone" for TOOK_SECONDS either way, so the same take arriving late, after this, is refused by its
- * NX and counts nothing. 1 undone, 0 not. KEYS[1] the count, KEYS[2] the mark; ARGV[1] the mark's seconds. Modelled in
+ * NX and counts nothing. A count that would go under zero is deleted (none is zero): it was not there, its store erased.
+ * 1 undone, 0 not. KEYS[1] the count, KEYS[2] the mark; ARGV[1] the mark's seconds. Modelled in
  * lib/redis-memory.ts.
  */
 export const UNDO_PLACE = `-- marktmorgen:community-picture-place-undo:v1
 local mark = redis.call('GET', KEYS[2])
 redis.call('SET', KEYS[2], 'undone', 'EX', tonumber(ARGV[1]))
 if mark ~= '1' then return 0 end
-if redis.call('DECR', KEYS[1]) < 0 then redis.call('SET', KEYS[1], 0) end
+if redis.call('DECR', KEYS[1]) < 0 then redis.call('DEL', KEYS[1]) end
 return 1`;
 /**
- * Gives a place back once: the giving's own mark set for TOOK_SECONDS and the count lowered, never under zero; 1. A
+ * Gives a place back once: the giving's own mark set for TOOK_SECONDS and the count lowered, one that would go under zero
+ * deleted, as in UNDO_PLACE; 1. A
  * mark already there means this same giving landed before: no change; 0. KEYS[1] the count, KEYS[2] the mark; ARGV[1]
  * the mark's seconds. Modelled in lib/redis-memory.ts.
  */
 export const GIVE_PLACE = `-- marktmorgen:community-picture-place-give:v1
 if not redis.call('SET', KEYS[2], '1', 'NX', 'EX', tonumber(ARGV[1])) then return 0 end
-if redis.call('DECR', KEYS[1]) < 0 then redis.call('SET', KEYS[1], 0) end
+if redis.call('DECR', KEYS[1]) < 0 then redis.call('DEL', KEYS[1]) end
 return 1`;
 const DOORS_KEY = "nl:cimg:doors";
 /**

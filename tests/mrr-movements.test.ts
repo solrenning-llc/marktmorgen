@@ -86,6 +86,9 @@ part("Months before the first paid invoice keep the price they were billed at");
   is("only the earliest of them, and only up to the paid one", pricesFrom(paused, both).get("sub_ana")?.map((e) => e.value), [2000, 4000]);
   is("nobody paid any: the first bill's price", pricesFrom(paused.slice(0, 3), both).get("sub_ana")?.map((e) => e.value), [2000]);
   is("a change nobody paid is not that price", pricesFrom([bill("void", 6, 6000, "subscription_update"), bill("paid", 9, 4000)], both).get("sub_ana")?.map((e) => e.value), [4000]);
+  // The void bill of August also bills a change made on July 10 at $60, undone since; the membership itself is at $20.
+  const mixed: Invoice = { ...bill("void", 8, 2000), lines: { data: [old(at(2026, 7, 10), 6000, true), old(at(2026, 8, 5), 2000)] } };
+  is("nor is one billed beside the period itself", pricesFrom([mixed, bill("paid", 9, 4000)], both).get("sub_ana")?.map((e) => e.value), [2000, 4000]);
   is("nor is a bill cut short", pricesFrom([{ ...bill("void", 6, 6000), lines: { data: [old(at(2026, 6, 5), 6000)], has_more: true } }, bill("paid", 9, 4000)], both).get("sub_ana")?.map((e) => e.value), [4000]);
   is("one after the first paid one changes nothing", pricesFrom([bill("paid", 6, 2000), bill("void", 7, 6000)], both).get("sub_ana")?.map((e) => e.value), [2000]);
 }

@@ -182,6 +182,8 @@ export function pricesFrom(invoices: Invoice[], subs: Map<string, Sub>): Map<str
       const price = obj(line.price, "an invoice line's price");
       const unit = num(price?.unit_amount, "an invoice line's price") || num(obj(line.pricing, "an invoice line's decimal pricing")?.unit_amount_decimal, "an invoice line's decimal price") || 0;
       const proration = bool(line.proration, "an invoice line's proration") || bool(details(line)?.proration, "an invoice line's proration");
+      // A change billed along with a period nobody paid is no more proof than a bill of its own.
+      if (!paid && proration) continue;
       // A line without its price says only what a part of a period cost; that is not a month's worth.
       if (!unit && proration) continue;
       // None given counts one; 0 is worth nothing, never one at the full price.

@@ -1016,11 +1016,11 @@ export function StatsPanel({
             typing your address is still counted under Instagram. Where the law asks visitors first (the EU, the UK,
             Switzerland and Brazil), or a browser asks not to be followed, only the page&apos;s tags count.
             {withRenewalColumn ? " A renewal counts under the channel its membership or plan was sold through." : ""}
-            {withRefundColumn ? " A refund counts under the channel of the sale it gave back, on the day it was given." : ""}
-            {withDisputeColumn ? " A dispute counts under the channel of the sale it takes back, on the day it was opened, before Stripe's dispute fee." : ""}
+            {withRefundColumn ? " A refund counts under the channel of the sale or renewal it gave back, on the day it was made." : ""}
+            {withDisputeColumn ? " A dispute counts under the channel of the sale or renewal it takes back, on the day it was opened, before Stripe's dispute fee." : ""}
             {!data.disputesComplete ? " Disputes could not all be read, so the totals do not take them out." : ""}
             {refunds90.get("unrecorded")?.cents
-              ? ` Refunds of renewals, or of sales from before the last 180 days, are not under any channel: ${money(refunds90.get("unrecorded")!.cents)} in these 90 days.`
+              ? ` Refunds that match no sale or renewal read are not under any channel: ${money(refunds90.get("unrecorded")!.cents)} in these 90 days.`
               : ""}
           </p>
         </div>
@@ -1502,8 +1502,8 @@ export function StatsPanel({
         Counted without cookies, and your own visits and your team&apos;s while logged in are not counted, nor those of a device you marked. A visitor is one person on one
         device on one day. Days run midnight to midnight UTC. Sales are read from your own Stripe account: new
         purchases and new members, before Stripe&apos;s fee and any refund. Renewals are the payments after the first of
-        memberships and payment plans, from the paid invoices of your store&apos;s subscriptions over the last 90 days;
-        all of them are in your Stripe dashboard.
+        memberships and payment plans, from the paid invoices of your store&apos;s subscriptions over the last 90 days,
+        each on the day its invoice was made, even when it was paid later; all of them are in your Stripe dashboard.
         {data.partial ? " The recent purchase reading is incomplete. Paid totals, rates and product rankings wait for complete figures; visits and checkouts remain available." : ""}
         {data.renewals?.partial ? " The invoice reading is incomplete, so renewal totals are unavailable." : ""}
       </p>

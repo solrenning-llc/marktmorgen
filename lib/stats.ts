@@ -1521,7 +1521,7 @@ export function renewalEntries(store: Store, invoices: Record<string, unknown>[]
   return out;
 }
 
-async function readRenewals(store: Store, since: number, now: number, pages: number): Promise<SalesStats["renewals"] & { entries: Entry[]; paymentIntents: Set<string>; invoiceIds: Set<string> }> {
+async function readRenewals(store: Store, since: number, now: number, pages: number): Promise<SalesStats["renewals"] & { entries: Entry[]; paymentIntents: Set<string>; invoiceIds: Set<string>; channels: Map<string, string> }> {
   const invoices: Record<string, unknown>[] = [];
   let after = "";
   const seen = new Set<string>();
@@ -1549,7 +1549,15 @@ async function readRenewals(store: Store, since: number, now: number, pages: num
   if (invoices.some((invoice) => isStoreRenewal(handles, invoice) && minorUnits(invoice.amount_paid) === null)) partial = true;
   // The store's own renewal invoices, to find a payment the invoice does not name among the account's invoice payments.
   const invoiceIds = new Set(invoices.filter((invoice) => invoice.status === "paid" && isStoreRenewal(handles, invoice) && typeof invoice.id === "string").map((invoice) => invoice.id as string));
-  return { ...renewalsFrom(store, invoices, now, store.currency), partial, entries, paymentIntents: renewalPaymentIntents(store, invoices), invoiceIds };
+  // Each one's channel, so what was given back of it is put where it was sold (#4375).
+  const channels = new Map<string, string>();
+  for (const invoice of invoices) {
+    const id = typeof invoice.id === "string" ? invoice.id : "";
+    if (!invoiceIds.has(id)) continue;
+    const meta = invoiceMeta(invoice);
+    channels.set(id, "channel" in meta ? (meta.channel === "direct" ? "" : meta.channel) : meta.utm_source || UNRECORDED);
+  }
+  return { ...renewalsFrom(store, invoices, now, store.currency), partial, entries, paymentIntents: renewalPaymentIntents(store, invoices), invoiceIds, channels };
 }
 
 /**
@@ -2037,16 +2045,63 @@ export async function readSales(store: Store, now = Date.now()): Promise<SalesSt
   out.byCountryIn = { d7: countryIn(cut7), d30: countryIn(cut30), d90: countryIn("") };
   // The tax collected at checkout, every currency each on its own, from the same 90 days' sales (lib/tax-summary.ts).
   out.taxIn = taxSummary(sales, { d7: cut7, d30: cut30, d90: cut90 }, store.currency, readPartial);
+  // The payment each refund and each dispute names, found among the sales and the store's renewals read above, so it is
+  // put under the channel of what it takes back (#4375).
+  const byPayment = new Map(read.filter((sale) => sale.paymentIntent).map((sale) => [sale.paymentIntent, sale]));
+  // Channel attribution is separate from proof that a payment belongs to this store.
+  // A renewal or invoice-backed checkout can name a payment shared with other invoices.
+  const invoiceBacked = new Set(renewalRead?.paymentIntents ?? []);
+  const confirmedPayments = new Set<string>();
+  const checkoutInvoices = new Map<string, (typeof read)[number]>();
+  for (const sale of read) {
+    const invoice = sale.row.invoice;
+    if (typeof invoice === "string" && invoice) checkoutInvoices.set(invoice, sale);
+    if (!sale.paymentIntent) continue;
+    if (sale.row.mode === "subscription" || (invoice !== undefined && invoice !== null)) invoiceBacked.add(sale.paymentIntent);
+    else confirmedPayments.add(sale.paymentIntent);
+  }
+  for (const intent of invoiceBacked) confirmedPayments.delete(intent);
+  const known = (pi: string) => confirmedPayments.has(pi);
+  const adjustments = [...(refundRead?.rows ?? []), ...(disputeRead?.rows ?? [])];
+  const storeInvoices = new Set([...(renewalRead?.invoiceIds ?? []), ...checkoutInvoices.keys()]);
+  // The invoices each payment paid, from the account's own list, never from one invoice alone, which may not be its only one.
+  const invoicesOf = new Map<string, Set<string>>();
+  if (store.stripeAccountId && storeInvoices.size > 0 && adjustments.some((row) => row.paymentIntent && !known(row.paymentIntent))) {
+    const paid = await readInvoicePayments(store, sinceBefore, 5).catch((error) => {
+      console.error("reading invoice payments failed", error);
+      return null;
+    });
+    // The bulk read only places a payment's channel: it is filtered by created[gte], so it cannot list an allocation
+    // made before its window, and never proves a payment the store's alone (Codex N1 on #4549). A read whole whose
+    // invoices for that payment are all the store's lets their channel be named; the proof is left to the one-by-one
+    // lookup below, which lists every allocation of the payment, at most OLD_PAYMENT_LOOKUPS_PER_READING.
+    if (paid && !paid.partial) {
+      for (const [invoice, intents] of paid.byInvoice) {
+        for (const intent of intents) {
+          if (intent && !paid.unconfirmedIntents.has(intent)) invoicesOf.set(intent, (invoicesOf.get(intent) ?? new Set<string>()).add(invoice));
+        }
+      }
+    }
+  }
+  // A payment of several invoices has a channel only when they all agree on it; one that is not the store's says none.
+  const channelOfPayment = new Map<string, string>();
+  for (const [intent, paidInvoices] of invoicesOf) {
+    const [only] = paidInvoices;
+    const sale = paidInvoices.size === 1 ? checkoutInvoices.get(only) : undefined;
+    if (sale) byPayment.set(intent, sale);
+    const channels = new Set([...paidInvoices].map((invoice) => checkoutInvoices.get(invoice)?.source ?? renewalRead?.channels.get(invoice) ?? UNRECORDED));
+    if (channels.size === 1) channelOfPayment.set(intent, [...channels][0]);
+  }
+  const placed = (paymentIntent: string) => (paymentIntent ? byPayment.get(paymentIntent)?.source ?? channelOfPayment.get(paymentIntent) : undefined) ?? UNRECORDED;
   if (refundRows) {
     // A refund is credited to the channel and product of the sale it gave back,
-    // found by the payment it names among every sale read, the 180 days.
-    const byPayment = new Map(read.filter((sale) => sale.paymentIntent).map((sale) => [sale.paymentIntent, sale]));
+    // found by the payment it names among every sale read, the 180 days, and one
+    // of a renewal to the channel its membership or plan was sold through.
     const refundsFrom = (cut: string) => {
       const by = new Map<string, { source: string; refunds: number; cents: number }>();
       for (const refund of refundRows) {
         if (dayKey(refund.created) < cut || refund.currency !== store.currency) continue;
-        const sale = byPayment.get(refund.paymentIntent);
-        const source = sale ? sale.source : UNRECORDED;
+        const source = placed(refund.paymentIntent);
         const row = by.get(source) ?? { source, refunds: 0, cents: 0 };
         row.refunds += 1;
         row.cents += refund.cents;
@@ -2087,14 +2142,12 @@ export async function readSales(store: Store, now = Date.now()): Promise<SalesSt
   out.buyers = buyersFrom(read, store.currency, now);
   out.buyerChannels = buyerChannelsFrom(read, store.currency, now, readPartial);
   if (disputeRead) {
-    // A dispute is credited to the channel of the sale it takes back, as a refund is.
-    const byPayment = new Map(read.filter((sale) => sale.paymentIntent).map((sale) => [sale.paymentIntent, sale]));
+    // A dispute is credited to the channel of the sale or renewal it takes back, as a refund is.
     const disputesFrom = (cut: string) => {
       const by = new Map<string, { source: string; disputes: number; cents: number }>();
       for (const dispute of disputeRead.rows) {
         if (dayKey(dispute.created) < cut || dispute.currency !== store.currency) continue;
-        const sale = dispute.paymentIntent ? byPayment.get(dispute.paymentIntent) : undefined;
-        const source = sale ? sale.source : UNRECORDED;
+        const source = placed(dispute.paymentIntent);
         const row = by.get(source) ?? { source, disputes: 0, cents: 0 };
         row.disputes += 1;
         row.cents += dispute.cents;
@@ -2111,50 +2164,6 @@ export async function readSales(store: Store, now = Date.now()): Promise<SalesSt
   out.paypalDisputesUnread = sellsThroughPayPal(store);
   {
     // What each currency kept (lib/retained-revenue.ts): every reading as entries with its channel.
-    const byPayment = new Map(read.filter((sale) => sale.paymentIntent).map((sale) => [sale.paymentIntent, sale]));
-    const placed = (paymentIntent: string) => (paymentIntent ? byPayment.get(paymentIntent)?.source : undefined) ?? UNRECORDED;
-    // Channel attribution is separate from proof that a payment belongs to this store.
-    // A renewal or invoice-backed checkout can name a payment shared with other invoices.
-    const invoiceBacked = new Set(renewalRead?.paymentIntents ?? []);
-    const confirmedPayments = new Set<string>();
-    const checkoutInvoices = new Map<string, (typeof read)[number]>();
-    for (const sale of read) {
-      const invoice = sale.row.invoice;
-      if (typeof invoice === "string" && invoice) checkoutInvoices.set(invoice, sale);
-      if (!sale.paymentIntent) continue;
-      if (sale.row.mode === "subscription" || (invoice !== undefined && invoice !== null)) invoiceBacked.add(sale.paymentIntent);
-      else confirmedPayments.add(sale.paymentIntent);
-    }
-    for (const intent of invoiceBacked) confirmedPayments.delete(intent);
-    const known = (pi: string) => confirmedPayments.has(pi);
-    const adjustments = [...(refundRead?.rows ?? []), ...(disputeRead?.rows ?? [])];
-    const storeInvoices = new Set([...(renewalRead?.invoiceIds ?? []), ...checkoutInvoices.keys()]);
-    if (store.stripeAccountId && storeInvoices.size > 0 && adjustments.some((row) => row.paymentIntent && !known(row.paymentIntent))) {
-      const paid = await readInvoicePayments(store, sinceBefore, 5).catch((error) => {
-        console.error("reading invoice payments failed", error);
-        return null;
-      });
-      // The bulk read only places a payment's channel: it is filtered by created[gte], so it cannot list an allocation
-      // made before its window, and never proves a payment the store's alone (Codex N1 on #4549). A read whole whose
-      // invoices for that payment are all the store's lets its single checkout name the channel; the proof is left to
-      // the one-by-one lookup below, which lists every allocation of the payment, at most OLD_PAYMENT_LOOKUPS_PER_READING.
-      const invoicesOf = new Map<string, Set<string>>();
-      if (paid && !paid.partial) {
-        for (const [invoice, intents] of paid.byInvoice) {
-          for (const intent of intents) {
-            if (intent && !paid.unconfirmedIntents.has(intent)) {
-              invoicesOf.set(intent, (invoicesOf.get(intent) ?? new Set<string>()).add(invoice));
-            }
-          }
-        }
-      }
-      for (const [intent, paidInvoices] of invoicesOf) {
-        if (![...paidInvoices].every((invoice) => storeInvoices.has(invoice))) continue;
-        const [only] = paidInvoices;
-        const sale = paidInvoices.size === 1 ? checkoutInvoices.get(only) : undefined;
-        if (sale) byPayment.set(intent, sale);
-      }
-    }
     // A payment still unconfirmed (a membership payment older than the invoices read above) is looked up by its own
     // invoice payment, at most OLD_PAYMENT_LOOKUPS_PER_READING a reading (#4549); a lookup that fails proves nothing.
     if (store.stripeAccountId) {

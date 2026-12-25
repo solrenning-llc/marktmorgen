@@ -100,6 +100,9 @@ async function main(): Promise<void> {
     is("the post fails before its write", await withReply("INCR", new Error("synthetic: connection reset"), () => outcome(() => createPost(ID, post({ path, w: 10, h: 10, alt: "" }), store))), "not written");
     await untakeCommunityUpload(path, AUTHOR);
     is("the member can post it again", await takeCommunityUpload(path, AUTHOR), true);
+    for (const reply of [[null], ["garbled"], [2], []]) {
+      is(`given back, answered ${JSON.stringify(reply)}: not known, so it throws and the route logs it`, await withReply("EVAL", reply, () => untakeCommunityUpload(path, AUTHOR).then(() => "said nothing", (e: Error) => e.name)), "UnknownReplyError");
+    }
     await untakeCommunityUpload(path, AUTHOR);
     advance(DAY_MS + 1_000);
     await sweepCommunityUploads(Date.now() + DAY_MS + 2 * 3_600_000);

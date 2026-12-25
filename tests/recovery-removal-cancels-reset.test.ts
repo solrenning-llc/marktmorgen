@@ -15,8 +15,8 @@
  */
 import { createHash } from "node:crypto";
 import { NextRequest } from "next/server";
-import { openSession } from "@/lib/auth";
-import { RESET_DAYS, enterLocked, finishSetup, holdSignIn, lockedUntil, resetIfDue, sendRescue, spendRescue, startSetup, twoStepOn, twoStepStatus } from "@/lib/two-step";
+import { emailForSession, openSession } from "@/lib/auth";
+import { RESET_DAYS, cancelReset, enterLocked, finishSetup, holdSignIn, lockedUntil, resetIfDue, sendRescue, spendRescue, startSetup, twoStepOn, twoStepStatus } from "@/lib/two-step";
 import { keepRecoveryAddress, recoveryAddress, sendLostEmailLink, spendLostEmailLink } from "@/lib/recovery-address";
 import { base32Decode, codeAt, STEP_SECONDS } from "@/lib/totp";
 import { POST as recoveryRoute } from "@/app/api/auth/recovery-address/route";
@@ -125,7 +125,7 @@ async function main(): Promise<void> {
   is("the owner takes the address away", await recovery(fay.owner, { action: "remove" }), "ok");
   is("the rescue link mailed there before turns nothing off", [await spendRescue(rescue), await twoStepOn(FAY)], [null, true]);
 
-  part("A two-step record from before November 4, 2026 kept the address as its own");
+  part("A two-step record from the login's first hours keeps the address as its own");
   const HAL = "hal-old@example.com";
   const HAL_BACKUP = "hal-backup@example.org";
   const old = async (email: string, backup: string) => {
@@ -156,6 +156,36 @@ async function main(): Promise<void> {
   is("that address is told", mails.filter((m) => m.to === HAL_BACKUP).map((m) => m.subject), ["This is no longer the recovery address of a Marktmorgen account"]);
   is("the link mailed there before turns nothing off", [await spendRescue(halRescue), await twoStepOn(HAL)], [null, true]);
   is("and no other goes there", [await sendRescue(await holdSignIn(HAL), ORIGIN), mails.filter((m) => m.to === HAL_BACKUP).length], ["none", 1]);
+
+  /** The next write of this record that the test picks lands, and its answer is lost. */
+  const losing = async <T,>(key: string, which: number, run: () => Promise<T>): Promise<T> => {
+    let seen = 0;
+    console.error = () => {};
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const replies = await send(commands);
+      if (commands[0][0] === "EVAL" && commands[0].includes(key) && ++seen === which) throw new Error("the answer was lost");
+      return replies;
+    }) as typeof redis.pipeline;
+    try {
+      return await run();
+    } finally {
+      redis.pipeline = send as typeof redis.pipeline;
+      console.error = quiet;
+    }
+  };
+  const LEA = "lea-lost@example.com";
+  const lea = await old(LEA, "lea-backup@example.org");
+  redis.run(["DEL", `nl:auth:rec:${hex(`nimbus-rec:${LEA}`).slice(0, 40)}`]);
+  mails.length = 0;
+  is("taken out, with the answer lost: done, and that address is told", [await losing(lea.key, 2, () => recovery(lea.owner, { action: "remove" })), mails.filter((m) => m.to === "lea-backup@example.org").length], ["ok", 1]);
+  const MAX = "max-lost@example.com";
+  const max = await old(MAX, "max-backup@example.org");
+  const inside = await enterLocked(await holdSignIn(MAX, true));
+  is("somebody is in without the second step", (await lockedUntil(inside!.session)) > 0, true);
+  mails.length = 0;
+  is("the day called off, with the answer lost: done", await losing(max.key, 1, () => cancelReset(MAX, "studio")), true);
+  is("they are logged out, and the owner is told", [await emailForSession(inside!.session), mails.filter((m) => m.to === MAX && m.subject.startsWith("Two-step login stays on")).length], [null, 1]);
+
   const IDA = "ida-old@example.com";
   const ida = await old(IDA, "ida-first@example.org");
   await keepRecoveryAddress(IDA, "ida-newer@example.org");

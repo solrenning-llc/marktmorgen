@@ -180,6 +180,17 @@ async function writeHeld(held: Held, email: string, record: TwoStep, options: { 
   return setIfHeldOnly(held, recordKey(email), JSON.stringify(record), options);
 }
 
+/**
+ * The same, for a change that something else must follow (who is logged out, who is told): one whose answer was lost is
+ * read back, under the same lock, and is made when the record says so. Read as not made, the retry would find it done
+ * already and what follows would never happen.
+ */
+async function changedHeld(held: Held, email: string, record: TwoStep, made: (now: TwoStep) => boolean): Promise<boolean> {
+  if (await writeHeld(held, email, record)) return true;
+  const now = await read(email);
+  return now !== null && made(now);
+}
+
 async function deleteHeld(held: Held, keys: string[]): Promise<boolean> {
   return deleteIfHeldOnly(held, keys);
 }
@@ -317,8 +328,8 @@ async function backupOf(email: string, record: TwoStep): Promise<string> {
 }
 
 /**
- * Takes the address a two-step record from before November 4, 2026 kept as its own, before the account's recovery
- * address is removed (#4262): left there, it would come back as the recovery address (backupOf), and rescue links
+ * Takes the address that a two-step record made in the login's first hours (October 13, 2026: the account's own
+ * recovery address came that afternoon) keeps as its own, before the account's recovery address is removed (#4262): left there, it would come back as the recovery address (backupOf), and rescue links
  * would go on being emailed to an inbox the owner took away. Answers that address, or "" when the record holds none.
  * A write that is not confirmed throws, so the caller removes nothing and never says that it did.
  */
@@ -326,7 +337,7 @@ export async function takeOldBackup(email: string): Promise<string> {
   return withTwoStep(email, async (held) => {
     const record = await read(email);
     if (!record || !record.backup) return "";
-    if (!(await writeHeld(held, email, { ...record, backup: "" }))) throw new UnknownReplyError("taking the recovery address out of the two-step record");
+    if (!(await changedHeld(held, email, { ...record, backup: "" }, (now) => !now.backup))) throw new UnknownReplyError("taking the recovery address out of the two-step record");
     return record.backup;
   });
 }
@@ -774,7 +785,7 @@ export async function cancelReset(email: string, why: "login" | "studio" | "reco
   const called = await withTwoStep(email, async (held) => {
     const record = await read(email);
     if (!record || record.reset === 0) return false;
-    if (!(await writeHeld(held, email, { ...record, reset: 0 }))) throw new UnknownReplyError("calling off the request to turn off two-step login");
+    if (!(await changedHeld(held, email, { ...record, reset: 0 }, (now) => now.reset === 0))) throw new UnknownReplyError("calling off the request to turn off two-step login");
     return true;
   });
   if (!called) return false;

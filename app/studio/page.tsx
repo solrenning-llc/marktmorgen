@@ -1366,7 +1366,8 @@ export default async function StudioPage({
   // Not read just now (null) is not "no passkeys": each Passkeys section says so in place of its manager (rule 24).
   const passkeys = passkeysRead ?? [];
   // Not read just now (null) is not "none": the recovery section says so in place of its manager (rule 24).
-  const recoveryShown = recoveryRead ?? "";
+  // One that only an old two-step record keeps is shown here too, with its Remove (lib/two-step.ts takeOldBackup).
+  const recoveryShown = recoveryRead || (recoveryRead === null ? "" : twoStepRead?.backup ?? "");
   // When it could not be read, the banner over Today and Two-step login below say so (unread); neither takes it for "off".
   const twoStep = twoStepRead ?? { on: false, since: 0, codesLeft: 0, reset: 0, backup: "" };
   // 757 [STN4] unit 3: the store's first sale, read exactly and only for an account with no second step at all, so a

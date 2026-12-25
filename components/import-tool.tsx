@@ -178,6 +178,10 @@ function emailsMonthWords(left: number, members: number, opens?: string): string
   return `Each member must get an email with their own link. ${can}, and this file has ${n(members)} members, so nothing was imported.${part} ${opens ?? ""}`.trim();
 }
 
+/** A session that ended after the import began: the import is still open on the server, so it is canceled before another. */
+const SIGNED_OUT_SENDING =
+  "Your session ended, so the whole file was not sent and nothing was brought in. Log in again in a new tab, then come back to this tab, cancel this import and start it again.";
+
 const running = (state: ImportView["state"]) => state === "receiving" || state === "queued" || state === "running" || state === "mailing";
 
 /** The progress of one import, and what came of it. */
@@ -553,6 +557,8 @@ export function ImportTool({
       for (const [from, to] of batches) {
         const sent = await post(rowsBody(rows.slice(from, to)));
         if (!sent.ok || !sent.import) {
+          // The server still holds the import, and an ended session cannot cancel it: it stays here, to be canceled.
+          if (sent.error === "signed_out") return void setError(SIGNED_OUT_SENDING);
           setError(MESSAGES[sent.error ?? ""] ?? MESSAGES.server_error);
           await post({ action: "cancel", id: current.id }).catch(() => null);
           setJob(null);
@@ -566,7 +572,9 @@ export function ImportTool({
       if (!finished.ok || !finished.import) {
         // Refused: let go of, so the file can be chosen again. No answer that
         // can be read: it may have started, so it is left as it is.
-        if (finished.error && finished.error !== "server_error") {
+        if (finished.error === "signed_out") {
+          setError(SIGNED_OUT_SENDING);
+        } else if (finished.error && finished.error !== "server_error") {
           setError(MESSAGES[finished.error] ?? MESSAGES.server_error);
           await post({ action: "cancel", id: current.id }).catch(() => null);
           setJob(null);

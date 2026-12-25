@@ -1,5 +1,5 @@
 /**
- * What every studio form says when the session ended before the change was made (WCAG 2.2, 2.2.5 Re-authenticating):
+ * What a studio form says when the session ended before the change was made (WCAG 2.2, 2.2.5 Re-authenticating):
  * the form keeps what was typed in this tab, and logging in here would lose it, so it says where to log in instead.
  */
 export const SIGNED_OUT =

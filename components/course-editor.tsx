@@ -674,6 +674,9 @@ const SKIPPED_WORDS: Record<Skipped["reason"], string> = {
 /** An upload that went wrong this way stops the rest: the next one would go wrong the same way. */
 const STOPS_THE_REST = new Set(["renewal_unpaid", "plan_disputed", "uploads_pending", "upload_refresh", "slow_down", "video_unavailable", "storage_full", "signed_out", "unavailable", "not_course", "too_many", "unknown", "forbidden"]);
 
+/** Said beside each video an ended session left out: those already made are lessons, so only these are chosen again. */
+const VIDEO_SIGNED_OUT = "Not sent: your session ended. Log in again in a new tab, then choose this video again here.";
+
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 /** Asks the course to change, once more after a moment while another change to it is still saving. */
@@ -691,7 +694,7 @@ async function postPatiently(payload: Record<string, unknown>): Promise<Answer> 
  * names, each lesson made just before its video goes up and taken away
  * again when its video could not go.
  */
-function VideosToLessons({
+export function VideosToLessons({
   unit,
   index,
   productId,
@@ -747,7 +750,7 @@ function VideosToLessons({
       if (!added.ok || !added.course || !lesson) {
         const code = added.error && MESSAGES[added.error] ? added.error : "server_error";
         if (STOPS_THE_REST.has(code)) {
-          rest(MESSAGES[code]);
+          rest(code === "signed_out" ? VIDEO_SIGNED_OUT : MESSAGES[code]);
           break;
         }
         missed.push({ name: file.name, why: MESSAGES[code] });
@@ -776,7 +779,7 @@ function VideosToLessons({
         // Its lesson goes again, so no empty lesson is left behind.
         const removed = await postPatiently({ id: productId, action: "edit", op: "lesson-remove", lessonId: lesson.id });
         if (removed.ok && removed.course) onCourse(removed.course);
-        missed.push({ name: file.name, why: words ?? MESSAGES[problem] });
+        missed.push({ name: file.name, why: words ?? (problem === "signed_out" ? `${VIDEO_SIGNED_OUT}${removed.ok ? "" : " Delete the empty lesson it left first."}` : MESSAGES[problem]) });
         // A refusal in the studio's own words holds for the next video too.
         if (STOPS_THE_REST.has(problem) || words !== undefined) {
           take.slice(i + 1).forEach((f) => missed.push({ name: f.name, why: "Not sent, because the video before it could not go." }));

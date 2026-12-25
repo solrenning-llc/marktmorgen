@@ -5,11 +5,13 @@
 import { MAX_FAIR_PRODUCTS } from "@/lib/fair-price";
 import { PLANS_ON_SALE } from "@/lib/opening";
 import { SETUP_STORAGE_BYTES } from "@/lib/plan-standing";
+import { SIGNED_OUT } from "@/lib/signed-out-words";
 
 const GB = 1024 * 1024 * 1024;
 const SETUP_GB = SETUP_STORAGE_BYTES / GB;
 
 export const STUDIO_MESSAGES: Record<string, string> = {
+  signed_out: SIGNED_OUT,
   role: "You need permission for this change. Ask the store owner to review your role.",
   // A session let in without its second step (lib/two-step.ts LOCKED_NEEDS).
   locked: "This action is locked because you signed in without your second step. Check the recovery date at the top of your studio.",

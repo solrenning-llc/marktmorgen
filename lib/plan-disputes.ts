@@ -11,7 +11,7 @@
  * decision the bank makes later is seen too.
  *
  * Bounded: a deadline, at most MAX_PAGES pages of a hundred and MAX_REREADS
- * re-reads by id, a different part each day when there are more. What each dispute turned out to be is remembered
+ * re-reads by id, each run going on after the last one asked. What each dispute turned out to be is remembered
  * (SEEN_KEY), so a dispute already settled costs no Stripe read when it is
  * listed again and every run reaches the newest first. One dispute that
  * cannot be read never stops the others. Only reads Stripe; the writes are
@@ -44,6 +44,8 @@ export const UNMATCHED_RETRY_DAYS = 7;
  * always reached first and a run never spends its time on settled ones.
  */
 export const SEEN_KEY = "nl:plan-disputes:seen";
+/** The field of SEEN_KEY with the last dispute asked by id: the next run goes on after it, whatever stopped this one. */
+const LAST_ASKED = "last-asked";
 const SEEN_SECONDS = 400 * 24 * 60 * 60;
 const DISPUTE_ID = /^du_[A-Za-z0-9]+$/;
 const SUBSCRIPTION_ID = /^sub_[A-Za-z0-9]+$/;
@@ -121,7 +123,16 @@ async function applyDispute(dispute: Record<string, unknown>, known: string | un
     await remember(id, known?.startsWith("unmatched:") ? known : `unmatched:${nowSeconds}`);
     return "unmatched";
   }
-  return (await writeStatus(store.sid, id, status, created, await endOfPeriod(invoice), nowSeconds)) ? "recorded" : "unchanged";
+  let end: number;
+  try {
+    end = await endOfPeriod(invoice);
+  } catch (error) {
+    // An open one pauses whatever its end is: written now, with a year, and not remembered, so the next run reads it
+    // whole and gives it its own end (withPlanDispute).
+    if (status === "open" && !(await recordPlanDispute(storeRef(store), { id, status, at: created, coversUntil: 0 }, nowSeconds))) throw new Error("the dispute could not be written down");
+    throw error;
+  }
+  return (await writeStatus(store.sid, id, status, created, end, nowSeconds)) ? "recorded" : "unchanged";
 }
 
 function sameCustomer(customerId: string | null | undefined, subscription: Record<string, unknown>): boolean {
@@ -190,13 +201,21 @@ export async function syncPlanDisputes(deadline: number, nowSeconds = Math.floor
     }
   }
   if (!listDone) console.error("plan disputes: more than one run's pages; the oldest wait for the next run");
-  // Still open, and no longer in the list: asked by id. With more than one run may ask, each day starts where the day
-  // before stopped, around the list in the order of their ids, so every one is asked again in turn (#4465).
+  // Still open, and no longer in the list: asked by id. Each run goes on after the last one
+  // asked, around the list in the order of their ids: whether it stopped at MAX_REREADS or at its deadline, every one is
+  // asked again in turn (#4465).
   const waiting = [...seen].filter(([id, what]) => what.startsWith("open:") && !listed.has(id)).sort(([a], [b]) => (a < b ? -1 : 1));
-  const start = waiting.length > MAX_REREADS ? (Math.floor(nowSeconds / 86_400) * MAX_REREADS) % waiting.length : 0;
+  const last = seen.get(LAST_ASKED) ?? "";
+  const start = Math.max(0, waiting.findIndex(([id]) => id > last));
   const stale = [...waiting.slice(start), ...waiting.slice(0, start)].slice(0, MAX_REREADS);
+  let askedLast = "";
+  let inTime = true;
   for (const [id, what] of stale) {
-    if (Date.now() > deadline) return counts;
+    if (Date.now() > deadline) {
+      inTime = false;
+      break;
+    }
+    askedLast = id;
     try {
       const dispute = await onPlatformAt(DISPUTE_VERSION, "GET", `/disputes/${encodeURIComponent(id)}`);
       if (dispute.id !== id) throw new Error("Stripe answered another dispute");
@@ -208,6 +227,7 @@ export async function syncPlanDisputes(deadline: number, nowSeconds = Math.floor
       console.error(`re-reading plan dispute ${id} failed`, error);
     }
   }
-  counts.complete = listDone && readable && waiting.length <= MAX_REREADS;
+  if (askedLast) await remember(LAST_ASKED, askedLast).catch((error: unknown) => console.error("keeping the last plan dispute asked failed", error));
+  counts.complete = inTime && listDone && readable && waiting.length <= MAX_REREADS;
   return counts;
 }

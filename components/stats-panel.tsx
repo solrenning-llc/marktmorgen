@@ -622,13 +622,20 @@ export function StatsPanel({
   const withDisputeColumn = disputes90.size > 0;
   // A channel with nothing sold or renewed in the 90 days still has its row when money was given back or is disputed
   // there: the totals of the table are what was kept. "unrecorded" is no channel: only what was renewed under it has a
-  // row, and without one the note under the table says what was given back or disputed.
+  // row, and without one a note says what was given back or disputed, also when there is no table.
   const channelRows = [
     ...data.revenueBySource,
     ...[...new Set([...refunds90.keys(), ...disputes90.keys()])]
       .filter((source) => source !== "unrecorded" && !data.revenueBySource.some((row) => row.source === source))
       .map((source) => ({ source, cents: 0, sales: 0, renewalCents: 0, renewals: 0 })),
   ];
+  const noRow = (rows: ReadonlyMap<string, { cents: number }>) => (channelRows.some((row) => row.source === "unrecorded") ? 0 : rows.get("unrecorded")?.cents ?? 0);
+  // A refund here is proved to be the store's (cashflowComplete); a dispute that matched no sale may be of a payment
+  // the creator took outside the store, so it is not called the dispute of a sale.
+  const underNoChannel = [
+    noRow(refunds90) ? `Refunds of a sale whose channel is not known are not under any channel: ${money(noRow(refunds90))} in these 90 days.` : "",
+    noRow(disputes90) ? `Disputes we could not match to a channel are not under any: ${money(noRow(disputes90))} in these 90 days. Some may be of payments made outside this store.` : "",
+  ].filter(Boolean).join(" ");
   // The few things worth acting on, in words (lib/insights.ts).
   const insights = range === "all" ? [] : insightsFrom(data, range, spendsKnown ?? [], 4, insightContext);
   const sid = useStudioStore();
@@ -1028,14 +1035,11 @@ export function StatsPanel({
             {withRefundColumn ? " A refund counts under the channel of the sale or renewal it gave back, on the day it was made." : ""}
             {withDisputeColumn ? " A dispute counts under the channel of the sale or renewal it takes back, on the day it was opened, before Stripe's dispute fee." : ""}
             {!data.disputesComplete ? " Disputes could not all be read, so the totals do not take them out." : ""}
-            {refunds90.get("unrecorded")?.cents && !channelRows.some((row) => row.source === "unrecorded")
-              ? ` Refunds of a sale whose channel is not known are not under any channel: ${money(refunds90.get("unrecorded")!.cents)} in these 90 days.`
-              : ""}
-            {disputes90.get("unrecorded")?.cents && !channelRows.some((row) => row.source === "unrecorded")
-              ? ` Disputes of a sale whose channel is not known are not under any channel: ${money(disputes90.get("unrecorded")!.cents)} in these 90 days.`
-              : ""}
           </p>
         </div>
+      ) : null}
+      {underNoChannel && paidFiguresComplete(data) && !data.renewals?.partial && data.cashflowComplete === true ? (
+        <p className={`${channelRows.length ? "mt-2 text-xs" : "mt-6 text-sm"} text-ink-soft`}>{underNoChannel}</p>
       ) : null}
 
       {range !== "all" && data.buyers ? (

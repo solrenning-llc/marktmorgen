@@ -994,7 +994,7 @@ export type SalesStats = {
    * the sales above, with no read of its own. Absent on a reading from before.
    */
   taxIn?: TaxSummary;
-  /** Refunds made in each window, by the channel of the sale refunded; "" is direct, UNRECORDED a payment not among the sales read. */
+  /** Refunds made in each window, by the channel of the sale refunded; "" is direct, UNRECORDED a payment with no channel known: not among the sales read, or sold before channels were recorded. */
   refundsIn?: Record<"d7" | "d30" | "d90", { source: string; refunds: number; cents: number }[]>;
   /** Refunds by product over the 90 days. */
   refundsByProduct?: Record<string, { refunds: number; cents: number }>;

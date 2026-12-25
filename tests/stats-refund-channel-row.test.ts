@@ -49,9 +49,11 @@ async function main(): Promise<void> {
   is("both under one channel are one row", table([row("instagram", 9000, 2)], [back("podcast", 900)], [back("podcast", 700)]), [["instagram", "2", "$90"], ["podcast", "0", "-$16"]]);
   is("with no sale at all, the table is still there", table([], [back("podcast", 900)], []), [["podcast", "0", "-$9"]]);
   is("a sale whose channel is not known has no row: the note says it", table([row("instagram", 9000, 2)], [back("unrecorded", 900)], []), [["instagram", "2", "$90"]]);
-  const notes = () => ["Refunds", "Disputes"].map((what) => new RegExp(`${what} of a sale whose channel is not known are not under any channel: (\\$[0-9]+) in these 90 days`).exec(shown)?.[1] ?? null);
+  const notes = () => [/Refunds of a sale whose channel is not known are not under any channel: (\$[0-9]+) in these 90 days\./, /Disputes we could not match to a channel are not under any: (\$[0-9]+) in these 90 days\. Some may be of payments made outside this store\./].map((what) => what.exec(shown)?.[1] ?? null);
   is("and how much", notes(), ["$9", null]);
   is("a dispute's the same", [table([row("instagram", 9000, 2)], [], [back("unrecorded", 700)]), notes()], [[["instagram", "2", "$90"]], [null, "$7"]]);
+  is("with no channel to draw a table of, both are still said", [table([], [back("unrecorded", 900)], [back("unrecorded", 700)]), notes()], [null, ["$9", "$7"]]);
+  is("nothing under no channel: nothing said", [table([row("instagram", 9000, 2)], [back("instagram", 500)], []), notes()], [[["instagram", "2", "$85"]], [null, null]]);
   const old = { ...row("unrecorded", 0, 0), renewalCents: 5000, renewals: 1 };
   is("what was renewed with no channel known has a row, and what was given back of it is there, not in a note", [table([old], [back("unrecorded", 900)], [back("unrecorded", 700)]), notes()], [[["sold before channels were recorded", "0", "$34"]], [null, null]]);
   done();

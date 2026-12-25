@@ -195,7 +195,8 @@ return redis.call("SREM", KEYS[2], ARGV[1])`;
  * A batch whose answer was not known marked for the creator's own check and counted for the owner's monthly report, in
  * one step (Claude 5 idCF's MEDIUM on #5074): the same live checks as KEEP_OPEN_IF_LIVE (-1, nothing written, when the
  * store is gone, being erased or no longer its owner's); then, when the entry already carries the mark (a mark whose
- * answer was lost, or another run's), nothing is written or counted ({0, 0}); otherwise the marked entry is written
+ * answer was lost, or another run's), or is there no more (another run learned what PayPal calls the batch, or settled
+ * it, while this one asked), nothing is written or counted ({0, 0}); otherwise the marked entry is written
  * and the month's "manual" count goes up with it ({HSET's answer, 1}). So a batch is counted once whether or not the
  * answer comes back: a lost answer to a mark that ran leaves it marked and counted, one that did not run is tried again.
  * Billed 1 + HGET + GET + HGET + HSET + HINCRBY + EXPIRE. lib/redis-memory.ts runs it the same way.
@@ -211,10 +212,9 @@ else
   if not ok or type(record) ~= "table" or record["statsId"] ~= ARGV[4] then return -1 end
 end
 local kept = redis.call("HGET", KEYS[3], ARGV[2])
-if kept then
-  local ok, batch = pcall(cjson.decode, kept)
-  if ok and type(batch) == "table" and batch["m"] == 1 then return {0, 0} end
-end
+if not kept then return {0, 0} end
+local ok, batch = pcall(cjson.decode, kept)
+if ok and type(batch) == "table" and batch["m"] == 1 then return {0, 0} end
 local held = redis.call("HSET", KEYS[3], ARGV[2], ARGV[3])
 redis.call("HINCRBY", KEYS[4], "manual", 1)
 redis.call("EXPIRE", KEYS[4], ARGV[6])
@@ -1030,7 +1030,7 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
 
 /**
  * Marks a batch whose answer is not known for the creator's own check, once, and counts it. Written only while the
- * store is live (KEEP_OPEN_IF_LIVE; Claude 6 on #4963): it can run outside the press's lock, after the settling's slow
+ * store is live (MARK_MANUAL_IF_LIVE; Claude 6 on #4963): it can run outside the press's lock, after the settling's slow
  * calls, and an erased store's batch is never written back nor counted.
  */
 async function needsManualCheck(store: Store, field: string, sent: OpenBatch): Promise<"manual"> {

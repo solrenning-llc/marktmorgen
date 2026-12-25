@@ -319,6 +319,29 @@ async function main(): Promise<void> {
     }
   }
 
+  part("Another reading learned the batch's own id while this one asked: the old entry is not written back");
+  {
+    const real = redis.pipeline.bind(redis);
+    await seed(store);
+    next = "drop-before";
+    await payWithPayPal(store);
+    await age("at", 7 * DAY);
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0]?.[0] === "EVAL" && /paypal-manual-mark/.test(String(commands[0][1]))) {
+        const entry = String(redis.run(["HGET", OPEN, String((redis.run(["HKEYS", OPEN]) as string[])[0])]));
+        redis.run(["DEL", OPEN]);
+        redis.run(["HSET", OPEN, "BATCH1REC", entry]);
+      }
+      return real(commands);
+    }) as typeof redis.pipeline;
+    try {
+      await settlePayPal(store);
+    } finally {
+      redis.pipeline = real;
+    }
+    is("only the batch by its own id, and nothing counted for a manual check", [await fields(), (await counts()).manual ?? 0], [["BATCH1REC"], 0]);
+  }
+
   part("The settling gets the batch back and writing its id fails: the evidence stays, nobody is paid twice (review of Codex G on #2681)");
   {
     await seed(store);

@@ -2793,8 +2793,8 @@ export class MemoryRedis {
           return 1;
         }
         // lib/paypal-payouts.ts MARK_MANUAL_IF_LIVE: a batch marked for the creator's own check and counted for the
-        // month, in one step, only while the store is live (-1, nothing written); {0, 0} when it already carries the mark,
-        // otherwise {HSET's answer, 1} with the month's "manual" count gone up (Claude 5 idCF's MEDIUM on #5074).
+        // month, in one step, only while the store is live (-1, nothing written); {0, 0} when it already carries the mark
+        // or is there no more, otherwise {HSET's answer, 1} with the month's "manual" count gone up (Claude 5 idCF's MEDIUM on #5074).
         if (key.startsWith("-- marktmorgen:paypal-manual-mark:v1\n") && args[0] === "4" && args.length === 11) {
           const [, live, erasing, open, month, field, batch, value, statsId, ref, seconds] = args;
           this.scriptCalls += 2;
@@ -2814,7 +2814,8 @@ export class MemoryRedis {
           }
           this.scriptCalls += 1;
           const kept = this.run(["HGET", open, batch]);
-          if (kept !== null) {
+          if (kept === null) return [0, 0];
+          {
             let marked = false;
             try {
               const parsed = JSON.parse(String(kept)) as unknown;

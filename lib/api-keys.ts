@@ -206,7 +206,15 @@ export async function makeKey(sid: string, rawName: unknown, now = Date.now(), w
   // An unknown count is not room for one more (audit SG2, rule 30).
   const held = countOf(count);
   if (held === null) return { ok: false, reason: "unavailable" };
-  if (held >= MAX_KEYS) return { ok: false, reason: "full" };
+  // A record the studio cannot list (keyRecords) opens nothing and cannot be revoked there, so it never holds one of
+  // the places the creator sees. Looked for only when the count says full: one read more, on that press alone.
+  let hidden = 0;
+  if (held >= MAX_KEYS) {
+    const flat = await readList(sid).catch(() => null);
+    if (!flat) return { ok: false, reason: "unavailable" };
+    for (let i = 0; i + 1 < flat.length; i += 2) if (parseStored(flat[i + 1])?.id !== flat[i]) hidden += 1;
+    if (flat.length / 2 - hidden >= MAX_KEYS) return { ok: false, reason: "full" };
+  }
 
   const key = `${KEY_PREFIX}${randomBytes(20).toString("hex")}`;
   const id = randomBytes(6).toString("hex");
@@ -221,7 +229,7 @@ export async function makeKey(sid: string, rawName: unknown, now = Date.now(), w
   // Counted again after writing, and the one just made is taken back if it
   // went over, or if the count cannot be read, so the limit is the limit.
   const afterCount = countOf(Array.isArray(created) ? created[2] : undefined);
-  if (afterCount === null || afterCount > MAX_KEYS) {
+  if (afterCount === null || afterCount - hidden > MAX_KEYS) {
     const undone = repliesFor(await redisPipeline([["DEL", lookupKey(hash)], ["HDEL", listKey(sid), id]]).catch(() => null), 2);
     if (!undone || undone.some((reply) => reply !== 0 && reply !== 1)) return { ok: false, reason: "make_unconfirmed" };
     return { ok: false, reason: afterCount === null ? "unavailable" : "full" };
@@ -297,7 +305,9 @@ export async function keyRecords(sid: string, _strict?: true): Promise<KeyRecord
   const out: KeyRecord[] = [];
   for (let i = 0; i + 1 < flat.length; i += 2) {
     const s = parseStored(flat[i + 1]);
-    if (!s) continue;
+    // A record naming another id than the field it is kept under is not that key (resolveKey, keyStates and
+    // revokeKeyOutcome refuse it too): never listed, paused or held under the id it names (#4175).
+    if (!s || s.id !== flat[i]) continue;
     const usedAt = Math.max(s.usedAt, Number(used.get(s.id)) || 0);
     out.push({ id: s.id, name: s.name, hint: s.hint, madeAt: s.madeAt, usedAt, write: s.write, agent: s.agent, maker: s.maker ?? null, hold: holdOf(held.get(s.id)) });
   }
@@ -438,7 +448,8 @@ export async function rewriteMakers(sid: string, change: (maker: KeyMaker, id: s
     const swaps: string[] = [];
     for (let i = 0; i + 1 < flat.length; i += 2) {
       const s = parseStored(flat[i + 1]);
-      if (!s?.maker || done.includes(s.id)) continue;
+      // Match the hash field before using its embedded id, as keyRecords does (#4175).
+      if (!s?.maker || s.id !== flat[i] || done.includes(s.id)) continue;
       const next = change(s.maker, s.id);
       if (!next) continue;
       swaps.push(s.id, String(flat[i + 1]), JSON.stringify({ ...s, maker: next }));

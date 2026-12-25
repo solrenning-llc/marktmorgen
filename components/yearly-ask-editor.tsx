@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { STORE_BUSY_MESSAGE } from "@/lib/store-busy-words";
 import { useRouter } from "next/navigation";
 import { toast } from "@/components/toast";
 import { parseYearlyAsk, type YearlyAsk } from "@/lib/yearly-switch-rules";
@@ -11,6 +12,8 @@ const MESSAGES: Record<string, string> = {
   address: "Type the postal address where you can be reached. The law in the United States asks every email like this to carry one.",
   none: "This account has no store yet.",
   signed_out: "Your session ended. Log in again.",
+  // The route's own words for "busy" (lib/store-request.ts storeWriteFailed, issue #5954).
+  busy: STORE_BUSY_MESSAGE,
   server_error: "We could not confirm these yearly offer settings. Reload this page to check before trying again.",
 };
 

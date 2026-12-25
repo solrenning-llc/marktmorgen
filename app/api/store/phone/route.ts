@@ -1,7 +1,7 @@
 import { type NextRequest, after } from "next/server";
 import { noticeCreator } from "@/lib/account-notice";
 import { ensureStatsId } from "@/lib/store";
-import { guardStoreWrite, text } from "@/lib/store-request";
+import { guardStoreWrite, storeWriteFailed, text } from "@/lib/store-request";
 import { addDevice, findDevice, removeDevice, renewDevice, sendTest, setDeviceEvents } from "@/lib/phone-alerts";
 
 /** A subscription and a few words: well under this. */
@@ -65,7 +65,7 @@ export async function POST(request: NextRequest) {
     }
     return Response.json({ ok: false, error: "invalid" }, { status: 400 });
   } catch (error) {
-    console.error("changing phone notifications failed", error);
-    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    // A store busy past the wait is "busy", to try again, never a fault (issue #5954).
+    return storeWriteFailed(error, "changing phone notifications");
   }
 }

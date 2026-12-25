@@ -1,6 +1,7 @@
 "use client";
 
 import { PRODUCT_OUTLINE_LEFT } from "@/lib/product-outline";
+import { STORE_BUSY_MESSAGE } from "@/lib/store-busy-words";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Icon } from "@/components/icons";
@@ -49,6 +50,8 @@ const MESSAGES: Record<string, string> = {
   signed_out: "Your session ended. Log in again.",
   role: "Your role on this store does not change products.",
   unavailable: "Stores are not switched on yet, so nothing was saved.",
+  // The route's own words for "busy" (lib/store-request.ts storeWriteFailed, issue #5954).
+  busy: STORE_BUSY_MESSAGE,
   server_error: "Something went wrong on our side. Try again in a moment.",
 };
 

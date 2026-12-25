@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { MAX_BIO_LENGTH, MAX_NAME_LENGTH, updateDetails } from "@/lib/store";
-import { guardStoreWrite, text } from "@/lib/store-request";
+import { guardStoreWrite, storeWriteFailed, text } from "@/lib/store-request";
 
 /** Changes the name and the description shown on the creator's public page. */
 export async function POST(request: NextRequest) {
@@ -21,7 +21,7 @@ export async function POST(request: NextRequest) {
       bio: result.store.bio,
     });
   } catch (error) {
-    console.error("saving the store details failed", error);
-    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    // A store busy past the wait is "busy", to try again, never a fault (issue #5954).
+    return storeWriteFailed(error, "saving the store details");
   }
 }

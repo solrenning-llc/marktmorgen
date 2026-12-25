@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { setEmbedSites } from "@/lib/store";
-import { guardStoreWrite } from "@/lib/store-request";
+import { guardStoreWrite, storeWriteFailed } from "@/lib/store-request";
 
 /**
  * The creator's own websites that may open the store's checkout with the
@@ -20,7 +20,7 @@ export async function POST(request: NextRequest) {
     }
     return Response.json({ ok: true, sites: result.store.embedSites });
   } catch (error) {
-    console.error("saving the checkout script's sites failed", error);
-    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    // A store busy past the wait is "busy", to try again, never a fault (issue #5954).
+    return storeWriteFailed(error, "saving the checkout script's sites");
   }
 }

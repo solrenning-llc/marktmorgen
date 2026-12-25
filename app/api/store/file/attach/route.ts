@@ -3,7 +3,7 @@ import { lockRead } from "@/lib/two-step-unknown";
 import { headFile as head } from "@/lib/file-store";
 import { deleteOrSweep } from "@/lib/file-drop";
 import { setProductFile, storeForEmail, storeFolder } from "@/lib/store";
-import { guardStoreWrite, text } from "@/lib/store-request";
+import { guardStoreWrite, storeWriteFailed, text } from "@/lib/store-request";
 import { ownsPath, safeFileName, type ProductFile } from "@/lib/product-file";
 import { dropStamped } from "@/lib/pdf-stamp";
 import { deliveredFile, readDelivery } from "@/lib/catalog";
@@ -128,7 +128,7 @@ export async function POST(request: NextRequest) {
 
     return Response.json({ ok: true });
   } catch (error) {
-    console.error("attaching a file failed", error);
-    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    // A store busy past the wait is "busy", to try again, never a fault (issue #5954).
+    return storeWriteFailed(error, "attaching a file");
   }
 }

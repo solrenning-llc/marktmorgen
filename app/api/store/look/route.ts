@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { updateLook } from "@/lib/store";
 import { isFont, isBackdrop, isTheme, normaliseHex } from "@/lib/store-look";
 import { canUse } from "@/lib/plan";
-import { guardStoreWrite } from "@/lib/store-request";
+import { guardStoreWrite, storeWriteFailed } from "@/lib/store-request";
 
 /** Changes the theme, the colour, the letters, the footer badge and the bought count of the creator's public page. */
 export async function POST(request: NextRequest) {
@@ -45,7 +45,7 @@ export async function POST(request: NextRequest) {
     }
     return Response.json({ ok: true, look: result.store.look });
   } catch (error) {
-    console.error("saving the store look failed", error);
-    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    // A store busy past the wait is "busy", to try again, never a fault (issue #5954).
+    return storeWriteFailed(error, "saving the store look");
   }
 }

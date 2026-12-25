@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { releaseHandle } from "@/lib/store";
-import { guardStoreWrite } from "@/lib/store-request";
+import { guardStoreWrite, storeWriteFailed } from "@/lib/store-request";
 
 const MAX_BODY_BYTES = 2_000;
 
@@ -24,7 +24,7 @@ export async function POST(request: NextRequest) {
     }
     return Response.json({ ok: true, handle });
   } catch (error) {
-    console.error("releasing an address failed", error);
-    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    // A store busy past the wait is "busy", to try again, never a fault (issue #5954).
+    return storeWriteFailed(error, "releasing an address");
   }
 }

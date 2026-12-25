@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { setPixels } from "@/lib/store";
 import { readPixels } from "@/lib/pixels";
-import { guardStoreWrite } from "@/lib/store-request";
+import { guardStoreWrite, storeWriteFailed } from "@/lib/store-request";
 
 /**
  * Saves the creator's ad pixel ids. An empty field turns that pixel off; any
@@ -19,7 +19,7 @@ export async function POST(request: NextRequest) {
     if (!result.ok) return Response.json({ ok: false, error: result.reason }, { status: 400 });
     return Response.json({ ok: true, pixels: result.store.pixels });
   } catch (error) {
-    console.error("saving pixels failed", error);
-    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    // A store busy past the wait is "busy", to try again, never a fault (issue #5954).
+    return storeWriteFailed(error, "saving pixels");
   }
 }

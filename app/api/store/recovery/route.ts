@@ -3,7 +3,7 @@ import { setRecovery, storeForEmail } from "@/lib/store";
 import { MAX_RECOVERY_ADDRESS } from "@/lib/recovery-setting";
 import { accountCountry } from "@/lib/checkout-recovery";
 import { isSenderConfigured } from "@/lib/email";
-import { guardStoreWrite, text } from "@/lib/store-request";
+import { guardStoreWrite, storeWriteFailed, text } from "@/lib/store-request";
 
 /**
  * Switches the abandoned-checkout reminder on or off.
@@ -39,7 +39,7 @@ export async function POST(request: NextRequest) {
     if (!result.ok) return Response.json({ ok: false, error: result.reason }, { status: 400 });
     return Response.json({ ok: true, recovery: result.store.recovery });
   } catch (error) {
-    console.error("saving the reminder setting failed", error);
-    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    // A store busy past the wait is "busy", to try again, never a fault (issue #5954).
+    return storeWriteFailed(error, "saving the reminder setting");
   }
 }

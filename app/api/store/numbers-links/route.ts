@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { guardStoreWrite } from "@/lib/store-request";
+import { guardStoreWrite, storeWriteFailed } from "@/lib/store-request";
 import { addNumbersLink, removeNumbersLink } from "@/lib/store";
 import { LINK_ID, indexLink, linkStore, makeLink, unindexLink } from "@/lib/numbers-links";
 import { readVerified, refreshVerified } from "@/lib/verified-numbers";
@@ -41,7 +41,7 @@ export async function POST(request: NextRequest) {
     const { id, label, expires, money, made: created } = made.link;
     return Response.json({ ok: true, link: { id, label, expires, money, made: created, url: `${SITE_URL}/numbers/${id}` } });
   } catch (error) {
-    console.error("saving a numbers link failed", error);
-    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    // A store busy past the wait is "busy", to try again, never a fault (issue #5954).
+    return storeWriteFailed(error, "saving a numbers link");
   }
 }

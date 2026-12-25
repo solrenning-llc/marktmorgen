@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { dropPhotoUpload, notePhotoUpload, setPhotoId, settlePhotos, storeForEmail, storeForEmailSeen } from "@/lib/store";
 import { MAX_PHOTO_BYTES, decodePhoto, deletePhoto, newPhotoId, writePhoto } from "@/lib/store-photo";
 import { newCostCode } from "@/lib/plan-standing";
-import { guardStoreWrite } from "@/lib/store-request";
+import { guardStoreWrite, storeWriteFailed } from "@/lib/store-request";
 import { refusedJson } from "@/lib/studio-route";
 import { lockedFor } from "@/lib/two-step";
 import { lockRead } from "@/lib/two-step-unknown";
@@ -128,7 +128,7 @@ export async function POST(request: NextRequest) {
     if (result.store.photoLeft?.length) await settlePhotos(guarded.ref);
     return Response.json({ ok: true, photoId: id });
   } catch (error) {
-    console.error("saving the store photo failed", error);
-    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    // A store busy past the wait is "busy", to try again, never a fault (issue #5954).
+    return storeWriteFailed(error, "saving the store photo");
   }
 }

@@ -2,7 +2,8 @@ import type { NextRequest } from "next/server";
 import { SESSION_COOKIE, emailForSession } from "@/lib/auth";
 import { isRedisConfigured } from "@/lib/redis";
 import { fromAnotherSite, limited } from "@/lib/request-guard";
-import type { Store } from "@/lib/store";
+import { StoreBusyError, type Store } from "@/lib/store";
+import { STORE_BUSY_MESSAGE } from "@/lib/store-busy-words";
 import { type Role, isPermission } from "@/lib/team-roles";
 import { type Need, refusedJson, studioAccess } from "@/lib/studio-route";
 
@@ -92,4 +93,15 @@ export async function guardStoreWrite(
 /** A field read as text, or an empty string when it is anything else. */
 export function text(value: unknown, max: number): string {
   return typeof value === "string" ? value.slice(0, max) : "";
+}
+
+/**
+ * The answer of a studio write that failed: "busy" (409, with STORE_BUSY_MESSAGE) when the store's lock was held past
+ * the wait, as the studio answers its other locks; otherwise the failure goes to the log under `what` and the answer is
+ * the usual "server_error" (500).
+ */
+export function storeWriteFailed(error: unknown, what: string): Response {
+  if (error instanceof StoreBusyError) return Response.json({ ok: false, error: "busy", message: STORE_BUSY_MESSAGE }, { status: 409 });
+  console.error(`${what} failed`, error);
+  return Response.json({ ok: false, error: "server_error" }, { status: 500 });
 }

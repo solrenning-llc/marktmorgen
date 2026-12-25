@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { renameHandle } from "@/lib/store";
-import { guardStoreWrite } from "@/lib/store-request";
+import { guardStoreWrite, storeWriteFailed } from "@/lib/store-request";
 
 const MAX_BODY_BYTES = 2_000;
 
@@ -25,7 +25,7 @@ export async function POST(request: NextRequest) {
     // The store's own domain not known to have followed: said, so the studio can name the step that moves it.
     return Response.json(result.domainBehind ? { ok: true, handle: result.store.handle, domainBehind: true } : { ok: true, handle: result.store.handle });
   } catch (error) {
-    console.error("changing an address failed", error);
-    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    // A store busy past the wait is "busy", to try again, never a fault (issue #5954).
+    return storeWriteFailed(error, "changing an address");
   }
 }

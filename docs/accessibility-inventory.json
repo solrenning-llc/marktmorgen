@@ -1578,6 +1578,7 @@
     "components/feature-catalogue.tsx",
     "components/feature-demos.tsx",
     "components/feature-visuals.tsx",
+    "components/focus-reveal-list.tsx",
     "components/forget-inbox-drafts.tsx",
     "components/forget-lesson-positions.tsx",
     "components/form-answers.tsx",

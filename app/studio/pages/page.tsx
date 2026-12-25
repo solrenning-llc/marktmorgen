@@ -30,6 +30,7 @@ import { readStats } from "@/lib/stats";
 import { readCourse } from "@/lib/course";
 import { missedQuestions } from "@/lib/answers";
 import { AiOn } from "@/components/ai-assist";
+import { FocusRevealList } from "@/components/focus-reveal-list";
 import { aiAvailableFor, aiLeft } from "@/lib/ai";
 import { storeBase } from "@/lib/purchase-email";
 import { productSegment } from "@/lib/product-slug";
@@ -182,7 +183,7 @@ export default async function StudioPagesPage({ searchParams }: Params) {
                   </p>
                 </form>
               ) : null}
-              <ul className="flex gap-2 overflow-x-auto pb-1 [scrollbar-width:thin] lg:block lg:space-y-1 lg:overflow-visible">
+              <FocusRevealList className="flex gap-2 overflow-x-auto pb-1 [scrollbar-width:thin] lg:block lg:space-y-1 lg:overflow-visible">
                 {listed.map((p) => {
                   const on = p.id === selected.id;
                   return (
@@ -206,7 +207,7 @@ export default async function StudioPagesPage({ searchParams }: Params) {
                     </li>
                   );
                 })}
-              </ul>
+              </FocusRevealList>
             </nav>
 
             <div className="min-w-0">

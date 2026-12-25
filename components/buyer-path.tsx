@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useId, useRef, useState } from "react";
 import { Icon, type IconName } from "@/components/icons";
 import { InstallApp } from "@/components/install-app";
+import { revealFocused } from "@/components/reveal-focus";
 
 /**
  * A sale, from the link in a bio to the money in the creator's account, as one
@@ -246,6 +247,7 @@ export function BuyerPath() {
                refuses to shrink and the whole page grows a sideways scrollbar
                at 320px instead of scrolling inside this strip. */
             className="flex min-w-0 gap-2 overflow-x-auto pb-1 [scrollbar-width:none] lg:flex-col lg:overflow-visible lg:pb-0"
+            onFocus={revealFocused}
             onKeyDown={(e) => {
               if (e.key === "ArrowDown" || e.key === "ArrowRight") {
                 e.preventDefault();

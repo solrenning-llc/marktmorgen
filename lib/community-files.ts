@@ -356,13 +356,18 @@ export async function untakeCommunityUpload(path: string, author: string, now = 
  * Deletes a picture a post no longer needs, and gives its place back. Never throws. A delete that fails (a timeout of
  * the file store) is not lost: the path is listed for the daily sweep (sweepCommunityUploads), already past its day,
  * which deletes it and gives its place back once. Every caller has taken the path off that list before
- * (takeCommunityUpload), and its door is spent, so nobody can put it in a post again.
+ * (takeCommunityUpload), and its door is spent, so nobody can put it in a post again. Two people who delete the same
+ * post at once both come here, so the picture goes even when the answer of the first one's press was lost; its place is
+ * given back once (removeCommunityImage).
  */
 export async function dropCommunityImage(path: string | undefined | null): Promise<void> {
   if (!path) return;
-  // With nothing else naming it, false means only that the delete failed.
-  if (await removeCommunityImage(path)) return;
-  console.error("a community picture whose delete failed is listed for the daily sweep");
+  if ((await removeImage(path, async () => true)) === "kept") await leaveToSweep(path);
+}
+
+/** Lists a picture nothing shows any more for the daily sweep, which deletes its file and gives its place back once. */
+async function leaveToSweep(path: string): Promise<void> {
+  console.error("a community picture whose delete was not finished is listed for the daily sweep");
   // Its mark becomes DROPPED (merge of main's 25c1b63df with this PR's mark: a picture marked TAKEN is kept by the
   // sweep, so a dropped picture listed with its mark would stay in storage for good, its place counted). No post keeps
   // it any more, and its name stays held until the sweep has given its place back: a delete whose answer was lost may
@@ -376,38 +381,54 @@ export async function dropCommunityImage(path: string | undefined | null): Promi
 /**
  * Deletes a picture, then, once the file is gone, lets `forget` take away what names it (a held post's line), and only
  * once that is confirmed gives its place back: a picture whose file could not be deleted keeps its name where an
- * erasure finds it again (Codex G on #3020, 6751455863). `forget` answers true when this call took the name away (its
- * own one-time right to give the place back), "gone" when the name was already gone (somebody else took it, and gave
- * the place back), and false when that is not confirmed: only true gives the place back, so a picture deleted by two
- * callers at once is given back once (Codex P on #3020). True when the file and the name are both confirmed gone.
- * Never throws.
+ * erasure finds it again (Codex G on #3020, 6751455863). `forget` answers true when nothing names it any more, whoever
+ * took the name away, and false when that is not confirmed. The one-time right to give the place back is the picture's
+ * mark: only the call whose DEL took it away (1) gives it back, so a picture deleted by two callers at once is given
+ * back once (Codex P on #3020), and one whose name went in an earlier try is still given back by the next. True when
+ * the file, the name and the mark are all confirmed gone. When the file is gone and the rest is not confirmed, the
+ * daily sweep has it too (leaveToSweep), so its place comes back even if nobody tries again. Never throws.
  */
-export async function removeCommunityImage(path: string, forget: () => Promise<boolean | "gone"> = async () => true): Promise<boolean> {
+export async function removeCommunityImage(path: string, forget: () => Promise<boolean> = async () => true): Promise<boolean> {
+  return (await removeImage(path, forget)) === "gone";
+}
+
+/** removeCommunityImage, saying whether the file is still there ("kept") or the rest was left to the sweep ("swept"). */
+async function removeImage(path: string, forget: () => Promise<boolean>): Promise<"gone" | "kept" | "swept"> {
   try {
     await del(path);
   } catch (error) {
     console.error("could not delete a community picture", error);
-    return false;
+    return "kept";
   }
   const forgot = await forget().catch(() => false as const);
-  // Its post still holds the name (or that is not known): the mark and its listing stay, so no door is opened again
-  // for the same name while a post may show it (Claude 7 on #3414). The removal is tried again by its caller.
-  if (forgot === false) return false;
+  // Its post still holds the name (or that is not known): the name stays held, so no door is opened again for it while
+  // a post may show it (Claude 7 on #3414). The removal is tried again by its caller, or finished by the sweep.
+  if (!forgot) {
+    await leaveToSweep(path);
+    return "swept";
+  }
+  let freed: number | null;
   try {
     // Its mark and any listing left for it go with the file (security reviews of #3414): the name is free again only
     // once nothing holds it, and a listing left behind can never give its place back a second time.
-    await redisPipeline([
-      ["DEL", uploadKey(path)],
-      ["ZREM", DOORS_KEY, path],
-    ]);
+    freed = countOf(
+      repliesFor(
+        await redisPipeline([
+          ["DEL", uploadKey(path)],
+          ["ZREM", DOORS_KEY, path],
+        ]),
+        2,
+      )?.[0],
+    );
+    if (freed !== 0 && freed !== 1) throw new UnknownReplyError("a community picture's name freed");
   } catch (error) {
-    // The name stays held, the safe way; its place is not given back until its mark goes.
+    // The name is held again, the safe way, and the sweep gives its place back.
     console.error("could not free a community picture's name", error);
-    return false;
+    await leaveToSweep(path);
+    return "swept";
   }
-  // The place is given back only once `forget` confirms (main, Codex G and Codex P on #3020).
-  if (forgot === true) await givePicturePlace(path);
-  return true;
+  if (freed === 1) await givePicturePlace(path);
+  return "gone";
 }
 
 /**

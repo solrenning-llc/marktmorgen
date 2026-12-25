@@ -63,7 +63,7 @@ async function main(): Promise<void> {
   await noteCommunityUpload(gone, author, now);
   files.add(gone);
   await takeCommunityUpload(gone, author);
-  is("said done", await removeCommunityImage(gone, async () => "gone" as const), true);
+  is("said done", await removeCommunityImage(gone, async () => true), true);
   is("its name can be taken by a new door", await noteCommunityUpload(gone, "someone-else", now), true);
 
   // Codex X6's LOW on #3414 @d8cad607cd (Board #5285, row #3414): a delete whose answer was lost after the file store

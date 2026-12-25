@@ -468,7 +468,8 @@ export async function POST(request: NextRequest) {
 
     if (action === "delete") {
       if (!owner && post.a !== key) return back(fromPage, "forbidden");
-      if (await deletePost(id, post, store)) await dropCommunityImage(post.img?.path);
+      await deletePost(id, post, store);
+      await dropCommunityImage(post.img?.path);
       let next = config;
       if (config.pinned.includes(post.id)) next = withPin(next, post.id, false) ?? next;
       if (config.start === post.id) next = { ...next, start: null };

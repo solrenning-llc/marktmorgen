@@ -8,7 +8,7 @@
  *
  * Synthetic only: the real lib/community-files.ts on the repository's in-memory Redis, with replies bent on demand.
  */
-import { removeCommunityImage, takePicturePlace } from "@/lib/community-files";
+import { dropCommunityImage, noteCommunityUpload, removeCommunityImage, sweepCommunityUploads, takeCommunityUpload, takePicturePlace } from "@/lib/community-files";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -43,8 +43,15 @@ async function take(path: string, bend: "lost after" | "bent after" | "lost befo
   }
 }
 
+/** The picture as a post that keeps it leaves it: its door used, its mark kept. */
+async function posted(path: string): Promise<void> {
+  await noteCommunityUpload(path, "synthetic-member");
+  if (!(await takeCommunityUpload(path, "synthetic-member"))) throw new Error("not taken into a post");
+}
+
 /** Removes a picture with the first askings for its place back answered as `bends` says, one after the other. */
 async function give(path: string, bends: ("lost after" | "bent after" | "lost before" | "bent before")[]): Promise<boolean> {
+  await posted(path);
   const left = [...bends];
   redis.pipeline = (async (batch: (string | number)[][]) => {
     const bend = String(batch[0]?.[1]).includes("picture-place-give") ? left.shift() : undefined;
@@ -110,6 +117,53 @@ async function main(): Promise<void> {
     redis.clear();
     is("a count already gone is never under zero", [await give(fresh(), []), await count()], [true, 0]);
     is("and is not written again (its store was erased)", (await redis.pipeline([["EXISTS", `nl:cimg:n:${folder}`]]))[0], 0);
+
+    part("A post deleted by two people at once: its picture goes, and its place comes back once");
+    const two = async () => {
+      redis.clear();
+      const [stays, goes] = [fresh(), fresh()];
+      for (const path of [stays, goes]) {
+        await take(path, null, 9);
+        await posted(path);
+      }
+      return goes;
+    };
+    const both = await two();
+    await Promise.all([dropCommunityImage(both), dropCommunityImage(both)]);
+    is("the place of the picture that stays is still counted", await count(), 1);
+    is("and a sweep changes nothing", [await sweepCommunityUploads(Date.now() + 2 * 86_400_000), await count()], [0, 1]);
+    // The first press's answer was lost before it came to the picture: the second one's is enough.
+    const second = await two();
+    await dropCommunityImage(second);
+    is("one press alone gives it back too", await count(), 1);
+
+    part("A picture waiting for approval, removed with an answer lost on the way: its place comes back once");
+    const DOORS = "nl:cimg:doors";
+    for (const [what, lost, forgets] of [
+      ["the name's going", false, [false, true]],
+      ["the mark's going, after it went", true, [true, true]],
+    ] as const) {
+      for (const again of [true, false]) {
+        const path = await two();
+        const answers = [...forgets];
+        let bent = lost;
+        redis.pipeline = (async (batch: (string | number)[][]) => {
+          const reply = await real(batch);
+          if (bent && batch.some((c) => c[0] === "ZREM" && c[1] === DOORS)) {
+            bent = false;
+            throw new Error("synthetic: the reply was lost");
+          }
+          return reply;
+        }) as typeof redis.pipeline;
+        const remove = () => removeCommunityImage(path, async () => answers.shift() ?? true);
+        is(`${what}: not said done`, await remove(), false);
+        is("its place is still counted, and no door opens for its name", [await count(), await noteCommunityUpload(path, "someone-else")], [2, false]);
+        if (again) is("tried again: done, its place back", [await remove(), await count()], [true, 1]);
+        redis.pipeline = real;
+        const day = Date.now() + 2 * 86_400_000;
+        is(`the daily sweep ${again ? "has nothing left to do" : "finishes it"}`, [await sweepCommunityUploads(day), await count()], [again ? 0 : 1, 1]);
+      }
+    }
   } finally {
     console.error = quiet;
   }

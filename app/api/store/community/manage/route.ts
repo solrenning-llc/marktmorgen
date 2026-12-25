@@ -275,7 +275,8 @@ export async function POST(request: NextRequest) {
       if (action === "report-delete") await deleteComment(id, post.id, comment, store);
       else await setCommentHidden(id, post.id, comment, true);
     } else if (action === "report-delete") {
-      if (await deletePost(id, post, store)) await dropCommunityImage(post.img?.path);
+      await deletePost(id, post, store);
+      await dropCommunityImage(post.img?.path);
       let next = config;
       if (config.pinned.includes(post.id)) next = withPin(next, post.id, false) ?? next;
       if (config.start === post.id) next = { ...next, start: null };

@@ -1198,12 +1198,8 @@ function commentRows(raw: unknown): { ids: string[]; comments: Comment[] } | nul
   return { ids: pairs.map(([field]) => field as string), comments };
 }
 
-/**
- * Takes a post away for good, with its comments, likes, votes and reports, every member's trace of them, and gives
- * back its room. False only when another call had already taken it off the feed: its picture and the place it holds
- * are that call's to give back, so two presses at once give one place back.
- */
-export async function deletePost(id: string, post: Post, room: DataStore): Promise<boolean> {
+/** Takes a post away for good, with its comments, likes, votes and reports, every member's trace of them, and gives back its room. */
+export async function deletePost(id: string, post: Post, room: DataStore): Promise<void> {
   // Everything done under the post is in its member's trace (lib/community-trace.ts), each entry with its
   // TRACE_ENTRY of the store's data room: read who did what first, so each entry goes, and its room comes back,
   // with the post. A read in an unknown shape deletes nothing (rule 24): the entries would stay, their room taken.
@@ -1232,7 +1228,7 @@ export async function deletePost(id: string, post: Post, room: DataStore): Promi
     ...commentIds.flatMap((c, i) => commentLikers[i].map((who): [string, string] => [who, `lc:${post.id}:${c}`])),
     ...targets.flatMap((t, i) => reporters[i].map((who): [string, string] => [who, `r:${t}`])),
   ];
-  const gone = await redisPipeline([
+  await redisPipeline([
     ["DEL", postKey(id, post.id), commentsKey(id, post.id), likesKey(id, post.id), ...pollKeys(id, post.id), ...commentIds.map((c) => commentLikesKey(id, post.id, c)), ...targets.map((t) => reportersKey(id, t))],
     ["ZREM", feedKey(id), post.id],
     ["ZREM", spaceKey(id, post.sp), post.id],
@@ -1245,7 +1241,6 @@ export async function deletePost(id: string, post: Post, room: DataStore): Promi
     console.error("taking a deleted post out of the search index failed", error);
   });
   await giveData(room, [{ slot: POST_SLOT(post.id), bytes: 0, set: true }]);
-  return countOf(repliesFor(gone, 4)?.[1]) !== 0;
 }
 
 export type FeedPage = { posts: Post[]; next: number | null };

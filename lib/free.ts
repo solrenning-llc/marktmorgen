@@ -37,6 +37,7 @@ import { UnknownReplyError, countOf, repliesFor, scanPage } from "@/lib/redis-re
 import { isPaidUp } from "@/lib/billing";
 import { csvCell } from "@/lib/csv";
 import { type Listing, type Store, isFree } from "@/lib/store";
+import { storeLiveFence } from "@/lib/store-live-cache";
 import { givingWords } from "@/lib/buyer-words/giving";
 import {
   type AddResult,
@@ -194,9 +195,12 @@ const DELETION_SECONDS = 15 * 60;
  * An emailed link's claim kept with its note (lib/erasure-index.ts noteForErasure), only while its person was not
  * deleted from the store in the last ARGV[3] seconds, on Redis's clock (#4683): a deletion writes its print first and
  * then takes what is noted, so a request that began before it leaves no address behind. KEYS: the claim, the store's
- * prints and, for a store that keeps notes, the person's; ARGV: the claim, its seconds, the fence's seconds, the print,
- * then the note's time, the time notes are let go before, and their seconds. 1 kept, -1 deleted that recently, -2 a
- * print that is not whole seconds: nothing written. Billed 1 + 6.
+ * prints, the store's live key and the erasing index (lib/live-fence.ts: a claim is not kept either for a store erased
+ * meanwhile) and, for a store that keeps notes, the person's; ARGV: the claim, its seconds, the fence's seconds, the
+ * print, the store's ref ("" for a store from before ids, told by its statsId, when it has one), its erasing field and
+ * that statsId, then the note's time, the time notes are let go before, and their seconds. 1 kept, -1 deleted that
+ * recently or the store gone, -2 a print that is not whole seconds or a record that does not read: nothing written.
+ * Billed 1 + 8.
  */
 export const KEEP_CLAIM = `-- marktmorgen:free-claim-keep:v1
 local at = redis.call("HGET", KEYS[2], ARGV[4])
@@ -204,23 +208,34 @@ if at then
   if not string.match(at, "^%d+$") then return -2 end
   if tonumber(at) >= tonumber(redis.call("TIME")[1]) - tonumber(ARGV[3]) then return -1 end
 end
+local held = redis.call("GET", KEYS[3])
+if not held or redis.call("HEXISTS", KEYS[4], ARGV[6]) == 1 then return -1 end
+if ARGV[5] ~= "" then
+  if held ~= ARGV[5] then return -1 end
+else
+  local ok, record = pcall(cjson.decode, held)
+  if not ok or type(record) ~= "table" then return -2 end
+  if ARGV[7] ~= "" and record["statsId"] ~= ARGV[7] then return -1 end
+end
 redis.call("SET", KEYS[1], ARGV[1], "EX", ARGV[2])
-if KEYS[3] then
-  redis.call("ZADD", KEYS[3], ARGV[5], KEYS[1])
-  redis.call("ZREMRANGEBYSCORE", KEYS[3], "-inf", ARGV[6])
-  redis.call("EXPIRE", KEYS[3], ARGV[7])
+if KEYS[5] then
+  redis.call("ZADD", KEYS[5], ARGV[8], KEYS[1])
+  redis.call("ZREMRANGEBYSCORE", KEYS[5], "-inf", ARGV[9])
+  redis.call("EXPIRE", KEYS[5], ARGV[10])
 end
 return 1`;
 
 /**
- * Whether the claim was kept; false when its person's deletion may still be running. Throws when that is not known.
- * `listId` is the store's: one with no list gives nothing (canGiveProduct).
+ * Whether the claim was kept; false when its person's deletion may still be running, or its store is gone or being
+ * erased. Throws when that is not known. A store with no list gives nothing (canGiveProduct).
  */
-async function keepClaim(listId: string, statsId: string | null, claimed: string, claim: Claim, startedAt: number): Promise<boolean> {
+async function keepClaim(store: Store, claimed: string, claim: Claim, startedAt: number): Promise<boolean> {
   const now = Date.now();
-  const keys = [claimed, suppressedKey(listId), ...(statsId ? [notesKey(statsId, claim.e)] : [])];
+  const listId = store.listId as string;
+  const fence = await storeLiveFence(store);
+  const keys = [claimed, suppressedKey(listId), fence.live, fence.erasing, ...(store.statsId ? [notesKey(store.statsId, claim.e)] : [])];
   const seconds = DELETION_SECONDS + Math.max(0, Math.ceil((now - startedAt) / 1000));
-  const reply = repliesFor(await redisPipeline([["EVAL", KEEP_CLAIM, keys.length, ...keys, JSON.stringify(claim), CLAIM_TTL_SECONDS, seconds, suppressionPrint(listId, claim.e), now, now - INDEX_SECONDS * 1000, INDEX_SECONDS]]), 1)?.[0];
+  const reply = repliesFor(await redisPipeline([["EVAL", KEEP_CLAIM, keys.length, ...keys, JSON.stringify(claim), CLAIM_TTL_SECONDS, seconds, suppressionPrint(listId, claim.e), fence.statsId === "" ? fence.ref : "", fence.field, fence.statsId ?? "", now, now - INDEX_SECONDS * 1000, INDEX_SECONDS]]), 1)?.[0];
   if (reply !== 1 && reply !== -1) throw new UnknownReplyError("the keeping of a free copy's link");
   return reply === 1;
 }
@@ -280,7 +295,7 @@ export async function requestCopy(input: {
     ...(input.lead && /^[0-9a-f]{12}$/.test(input.lead) ? { a: input.lead } : {}),
   };
   const claimed = await claimKey(token);
-  if (!(await keepClaim(store.listId as string, store.statsId, claimed, claim, startedAt))) {
+  if (!(await keepClaim(store, claimed, claim, startedAt))) {
     await settleAdmitted(store, admitted.hour);
     return "error";
   }

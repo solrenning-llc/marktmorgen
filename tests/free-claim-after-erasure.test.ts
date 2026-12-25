@@ -9,7 +9,7 @@ import { erasePerson } from "@/lib/person-erasure";
 import { notesKey } from "@/lib/erasure-index";
 import { suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { readListing } from "@/lib/catalog";
-import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setProductLink, setSubscription, storeForEmail } from "@/lib/store";
+import { ERASING_KEY, addProduct, claimHandle, erasingField, storeIdCommand, ensureListId, ensureStatsId, ensureStoreId, setProductLink, setSubscription, storeForEmail } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
 import { store as redis } from "./redis-stub";
@@ -124,6 +124,15 @@ async function main(): Promise<void> {
   redis.pipeline = real;
   is("nothing is kept by either", claims().length, before);
 
+  part("The store is deleted, or goes to another address, while the request is on its way");
+  const beforeStore = claims().length;
+  const field = await erasingField(OWNER);
+  is("its deletion began: refused, nothing kept", [await crossing("jill@example.com", async () => redis.run(["HSET", ERASING_KEY, field, "1"])), claims().length], [{ crossed: true, result: "error" }, beforeStore]);
+  redis.run(["HDEL", ERASING_KEY, field]);
+  const idKey = storeIdCommand(store.sid)[1];
+  is("its id names another address by now: the same", [await crossing("kim@example.com", async () => redis.run(["SET", idKey, "moved@example.com"])), claims().length], [{ crossed: true, result: "error" }, beforeStore]);
+  redis.run(["SET", idKey, OWNER]);
+
   part("What it costs");
   let cost = 0;
   redis.pipeline = (async (commands: Command[]) => {
@@ -135,7 +144,7 @@ async function main(): Promise<void> {
   redis.run(["HSET", suppressedKey(listId), print("ines@example.com"), "1"]);
   is("the dearest one is kept", await ask("ines@example.com"), "sent");
   redis.pipeline = real;
-  is("seven commands", cost, 7);
+  is("nine commands", cost, 9);
   done();
 }
 

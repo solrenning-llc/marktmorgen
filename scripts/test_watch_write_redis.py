@@ -34,10 +34,10 @@ class WatchWriteIfLive(unittest.TestCase):
         finally:
             self.redis.close()
 
-    def write(self, match="ref"):
+    def write(self, match="ref", stats=""):
         gone = ["old"] + ["gone%d" % n for n in range(999)]
         return self.redis.command(
-            "EVAL", self.script, 4, *self.keys, match, "field",
+            "EVAL", self.script, 4, *self.keys, match, "field", stats,
             "HSET", 3, 2, "video", 1234567890123456, "HDEL", 3, len(gone), *gone,
             "INCRBY", 4, 1, 600, "EXPIRE", 4, 1, 1000)
 
@@ -62,6 +62,14 @@ class WatchWriteIfLive(unittest.TestCase):
         self.nothing_written()
 
     def test_a_store_from_before_ids_is_live_while_its_record_is_there(self):
+        for held, answer in (('{"statsId":"another"}', 0), ("{", -1), ("7", -1)):
+            self.redis.command("SET", self.live, held)
+            self.assertEqual(self.write("", "theirs"), answer)
+            self.nothing_written()
+        self.redis.command("SET", self.live, '{"statsId":"theirs"}')
+        self.assertEqual(self.write("", "theirs"), 1)
+        self.redis.command("DEL", self.last, self.seconds)
+        self.redis.command("HSET", self.last, "old", "60")
         self.assertEqual(self.write(""), 1)
         self.redis.command("DEL", *self.keys)
         self.redis.command("HSET", self.last, "old", "60")

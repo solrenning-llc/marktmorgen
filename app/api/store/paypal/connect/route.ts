@@ -19,6 +19,7 @@ export async function POST(request: NextRequest) {
   if (!store.statsId) return away(origin, studio("paypal=error#paypal"));
   const refused = await withinServiceWhy("paypal-sell-connect", `${clientAddress(request)}|${store.handle}`, 10, 3600, store);
   if (refused) return away(origin, studio(`paypal=${serviceRefusalCode(refused, "slow")}#paypal`));
+  const pressed = Date.now();
   try {
     const pin = store.sid ? `?store=${encodeURIComponent(store.sid)}` : "";
     // A store whose erasure has begun, or that is gone, asks PayPal nothing: read in one step, without writing
@@ -30,7 +31,7 @@ export async function POST(request: NextRequest) {
     // written once PayPal answered, and only while the store is still live, in the same step as that check
     // (lib/live-fence.ts): a store whose erasure began while PayPal answered gets no mark and no page (Codex
     // L-20261120-0310), and a connect that failed leaves an earlier attempt, still open in another tab, as it was.
-    if (!(await markOnboarding(store))) return away(origin, studio("paypal=error#paypal"));
+    if (!(await markOnboarding(store, pressed))) return away(origin, studio("paypal=error#paypal"));
     return new Response(null, { status: 303, headers: { Location: url, "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("starting PayPal onboarding failed", error);

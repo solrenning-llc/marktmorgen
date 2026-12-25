@@ -21,7 +21,8 @@ class FreeClaim(unittest.TestCase):
     def setUp(self):
         self.redis = Redis()
         prefix = "marktmorgen:integration:free-claim:" + uuid.uuid4().hex + ":"
-        self.claim, self.prints, self.notes = self.keys = [prefix + name for name in ("claim", "prints", "notes")]
+        self.claim, self.prints, self.live, self.erasing, self.notes = self.keys = [prefix + name for name in ("claim", "prints", "live", "erasing", "notes")]
+        self.redis.command("SET", self.live, "ref")
 
     def tearDown(self):
         try:
@@ -32,9 +33,9 @@ class FreeClaim(unittest.TestCase):
     def now(self):
         return int(self.redis.command("TIME")[0])
 
-    def keep(self, notes=True):
-        keys = self.keys if notes else self.keys[:2]
-        return self.redis.command("EVAL", self.SCRIPT, len(keys), *keys, "claim", 604800, 900, "print", 5000, 1000, 34646400)
+    def keep(self, notes=True, ref="ref", stats=""):
+        keys = self.keys if notes else self.keys[:4]
+        return self.redis.command("EVAL", self.SCRIPT, len(keys), *keys, "claim", 604800, 900, "print", ref, "field", stats, 5000, 1000, 34646400)
 
     def held(self):
         return [self.redis.command("GET", self.claim), self.redis.command("ZRANGE", self.notes, 0, -1)]
@@ -63,6 +64,23 @@ class FreeClaim(unittest.TestCase):
         for value in ("yesterday", "", "-1", "1.5"):
             self.redis.command("HSET", self.prints, "print", value)
             self.assertEqual([self.keep(), self.held()], [-2, [None, []]])
+
+    def test_a_store_gone_moved_or_being_erased(self):
+        self.redis.command("HSET", self.erasing, "field", "1")
+        self.assertEqual([self.keep(), self.held()], [-1, [None, []]])
+        self.redis.command("DEL", self.erasing)
+        self.assertEqual([self.keep(ref="another"), self.held()], [-1, [None, []]])
+        self.redis.command("DEL", self.live)
+        self.assertEqual([self.keep(), self.held()], [-1, [None, []]])
+
+    def test_a_store_from_before_ids(self):
+        self.redis.command("SET", self.live, '{"statsId":"theirs"}')
+        self.assertEqual([self.keep(ref="", stats="another"), self.held()], [-1, [None, []]])
+        self.redis.command("SET", self.live, "{")
+        self.assertEqual([self.keep(ref="", stats="theirs"), self.held()], [-2, [None, []]])
+        self.redis.command("SET", self.live, '{"statsId":"theirs"}')
+        self.assertEqual(self.keep(ref="", stats="theirs"), 1)
+        self.assertEqual(self.keep(ref=""), 1)
 
 
 def main():

@@ -149,6 +149,18 @@ class HyperLogLog {
 /** A value as the string commands read it: a HyperLogLog is a string in Redis. */
 const asText = (held: Entry | undefined): Entry | undefined => (held instanceof HyperLogLog ? held.text() : held);
 
+/** What a script reads of a store's live key: 1 this store's, 0 another's, -1 a record that does not read (lib/watch.ts, lib/free.ts). */
+function liveRecord(held: string, ref: string, statsId: string): 1 | 0 | -1 {
+  if (ref !== "") return held === ref ? 1 : 0;
+  try {
+    const record = JSON.parse(held) as { statsId?: unknown } | null;
+    if (!record || typeof record !== "object") return -1;
+    return statsId === "" || record.statsId === statsId ? 1 : 0;
+  } catch {
+    return -1;
+  }
+}
+
 export class MemoryRedis {
   /** When a key stops existing, in ms since the epoch. */
   private until = new Map<string, number>();
@@ -655,10 +667,10 @@ export class MemoryRedis {
         }
 
         // lib/free.ts KEEP_CLAIM: an emailed link's claim kept with its note unless its person was just deleted.
-        if (key.startsWith("-- marktmorgen:free-claim-keep:v1\n") && ((args[0] === "2" && args.length === 10) || (args[0] === "3" && args.length === 11))) {
+        if (key.startsWith("-- marktmorgen:free-claim-keep:v1\n") && ((args[0] === "4" && args.length === 15) || (args[0] === "5" && args.length === 16))) {
           const count = Number(args[0]);
-          const [claim, prints, notes] = args.slice(1, 1 + count);
-          const [json, life, seconds, print, score, before, notesLife] = args.slice(1 + count);
+          const [claim, prints, liveKey, erasing, notes] = args.slice(1, 1 + count);
+          const [json, life, seconds, print, match, field, statsId, score, before, notesLife] = args.slice(1 + count);
           const call = (command: (string | number)[]) => {
             this.scriptCalls += 1;
             return this.run(command);
@@ -669,6 +681,10 @@ export class MemoryRedis {
             this.scriptCalls += 1;
             if (Number(at) >= Math.floor(this.now() / 1000) - Number(seconds)) return -1;
           }
+          const held = call(["GET", liveKey]);
+          if (typeof held !== "string" || call(["HEXISTS", erasing, field]) === 1) return -1;
+          const own = liveRecord(held, match, statsId);
+          if (own !== 1) return own === 0 ? -1 : -2;
           call(["SET", claim, json, "EX", life]);
           if (notes) {
             call(["ZADD", notes, score, claim]);
@@ -1973,11 +1989,11 @@ export class MemoryRedis {
         if (key.startsWith("-- marktmorgen:watch-write-live:v1\n")) {
           const count = Number(args[0]);
           const keys = args.slice(1, 1 + count);
-          const [match, field, ...writes] = args.slice(1 + count);
-          // An empty match: a store kept from before ids, fenced on its owner record existing (Claude 6 on #4888).
+          const [match, field, statsId, ...writes] = args.slice(1 + count);
           this.scriptCalls += 1;
-          const live = match === "" ? this.run(["EXISTS", keys[0]]) === 1 : this.run(["GET", keys[0]]) === match;
-          if (!live) return 0;
+          const held = this.run(["GET", keys[0]]);
+          const own = typeof held === "string" ? liveRecord(held, match, statsId) : 0;
+          if (own !== 1) return own;
           this.scriptCalls += 1;
           if (this.run(["HEXISTS", keys[1], field]) === 1) return 0;
           for (let at = 0; at < writes.length; ) {

@@ -14,7 +14,7 @@
 import { NextRequest } from "next/server";
 import { POST as connect } from "@/app/api/store/paypal/connect/route";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
-import { markOnboarding, onboardingStarted } from "@/lib/paypal-sales";
+import { attemptStartedAt, markOnboarding, onboardingStarted } from "@/lib/paypal-sales";
 import { ERASING_KEY, claimHandle, closeStoreRecord, ensureStatsId, ensureStoreId, erasingField, storeForEmail, storeRef } from "@/lib/store";
 import { creatorFrom } from "@/lib/studio-route";
 import { TAKE_COMMANDS } from "./plan-cost-registry";
@@ -68,6 +68,13 @@ async function main() {
     is("sent to PayPal's page", [response.status, sentToPayPal(response)], [303, true]);
     is("PayPal was asked once", referrals, 1);
     is("the connect mark is kept", typeof (await onboardingStarted(store.statsId!)), "string");
+    const real = Date.now;
+    const pressed = real();
+    Date.now = () => pressed;
+    duringReferral = async () => { Date.now = () => pressed + 5_000; };
+    await press();
+    Date.now = real;
+    is("and says when the creator pressed, not when PayPal answered", attemptStartedAt(String(await onboardingStarted(store.statsId!))), pressed);
   }
 
   part("A store already being erased asks PayPal nothing");

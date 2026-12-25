@@ -5,9 +5,9 @@
  * the watching. A store with no id is fenced on its owner record (ownerKey(ref)), as lib/store-live-cache.ts does;
  * once that record is gone (erasure), nothing is written. Synthetic store and video service; MemoryRedis.
  */
-import { rememberFolderOwner } from "@/lib/delivery";
-import { allowanceWindow } from "@/lib/allowance-window";
-import { ERASING_KEY, claimHandle, erasingField, ownerKey, setSubscription, storeFolder, storeForEmail, storeIdCommand, storeRef } from "@/lib/store";
+import { folderOwnerKey, rememberFolderOwner } from "@/lib/delivery";
+import { allowanceWindow, calendarWindow } from "@/lib/allowance-window";
+import { ERASING_KEY, claimHandle, ensureStoreId, erasingField, moveAccount, ownerKey, setSubscription, storeFolder, storeForEmail, storeIdCommand, storeRef } from "@/lib/store";
 import { STREAM_API_ORIGIN } from "@/lib/stream-rules";
 import { measure } from "@/lib/watch";
 import { paidPeriod } from "./billing-period-fixture";
@@ -82,9 +82,28 @@ async function main(): Promise<void> {
 
   part("A folder that says whose it is, while that store does not read: unknown, never a store of nobody's");
   const saved = String(redis.run(["GET", owner]));
-  redis.run(["DEL", owner]);
+  redis.run(["SET", owner, "{"]);
   is("nothing is counted, and it is read again soon", await measure(folder, now), null);
   redis.run(["SET", owner, saved]);
+
+  part("Its record is another store's by the time the service answers: nothing is written for it");
+  /** What happens while the video service answers. */
+  const answering = async (change: () => void) => {
+    const service = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const response = await service(input, init);
+      change();
+      return response;
+    }) as typeof fetch;
+    const result = await measure(folder, now);
+    globalThis.fetch = service;
+    return result;
+  };
+  const secs = `nl:watch:sec:${folder}:${month}`;
+  redis.run(["DEL", last, secs]);
+  is("made again under the same address", [await answering(() => redis.run(["SET", owner, JSON.stringify({ ...JSON.parse(saved), statsId: "another" })])), redis.run(["EXISTS", secs])], [0, 0]);
+  redis.run(["SET", owner, saved]);
+  is("(control) still its own: counted", [await answering(() => {}), redis.run(["GET", secs])], [600, "600"]);
 
   part("Once its erasure has begun, nothing is written for it");
   redis.run(["DEL", `nl:watch:sec:${folder}:${month}`]);
@@ -92,6 +111,36 @@ async function main(): Promise<void> {
   redis.run(["HSET", ERASING_KEY, await erasingField(ref), String(now)]);
   is("an erasing legacy store records no watching", await measure(folder, now + 1), 0);
   is("and no seconds are written", redis.run(["GET", `nl:watch:sec:${folder}:${month}`]), null);
+
+  part("Its owner moved to another sign-in address, and the videos stayed where they were: still counted, as on main");
+  const before = "watch-moved@example.com";
+  const after = "watch-moved-to@example.com";
+  const moving = await claimHandle(before, "watch-moved", "Watch moved", "");
+  if (!moving.ok) throw new Error("synthetic store was not made");
+  await ensureStoreId(before);
+  const left = await storeFolder(before);
+  await rememberFolderOwner(left, before);
+  await redis.pipeline([["SET", `nl:stream:col:${left}`, COLLECTION]]);
+  await moveAccount(before, after);
+  is("(control) the store is under the new address, and none under the old one", [(await storeForEmail(after))?.handle, await storeForEmail(before)], ["watch-moved", null]);
+  const calendar = `nl:watch:sec:${left}:${calendarWindow(now).id}`;
+  is("counted, by the calendar month", [await measure(left, now), redis.run(["GET", calendar])], [600, "600"]);
+  is("and once", [await measure(left, now), redis.run(["GET", calendar])], [0, "600"]);
+
+  part("That address's store was erased instead: nothing is written again");
+  redis.run(["DEL", calendar, `nl:watch:last:${left}`]);
+  const mark = await erasingField(before);
+  redis.run(["HSET", ERASING_KEY, mark, String(now)]);
+  is("while its data is being deleted", [await measure(left, now), redis.run(["EXISTS", calendar])], [0, 0]);
+  redis.run(["HDEL", ERASING_KEY, mark]);
+  const service = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const response = await service(input, init);
+    redis.run(["DEL", folderOwnerKey(left)]);
+    return response;
+  }) as typeof fetch;
+  is("once the folder's note has gone, while the service was answering", [await measure(left, now), redis.run(["EXISTS", calendar])], [0, 0]);
+  globalThis.fetch = service;
   done();
 }
 

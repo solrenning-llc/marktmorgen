@@ -415,11 +415,12 @@ export function attemptStartedAt(attempt: string): number {
  * is gone or being erased (nothing written); throws when the write is not confirmed (rule 24). A mark an unconfirmed
  * reply did write is left to run out within ONBOARDING_SECONDS, like the mark of a connect the creator left on PayPal's
  * page: no page was handed over for it, and the way back still connects only the seller PayPal confirms for this
- * store's own tracking id.
+ * store's own tracking id. `startedAt`: when the creator pressed, before PayPal was asked, so a disconnect made while
+ * it answered is later than this attempt (lib/store.ts connectPayPalSellerIf).
  */
-export async function markOnboarding(store: Pick<Store, "email" | "sid" | "extra" | "statsId">): Promise<string | null> {
+export async function markOnboarding(store: Pick<Store, "email" | "sid" | "extra" | "statsId">, startedAt = Date.now()): Promise<string | null> {
   if (!store.statsId) return null;
-  const attempt = `${String(Date.now()).padStart(13, "0")}-${randomBytes(16).toString("hex")}`;
+  const attempt = `${String(startedAt).padStart(13, "0")}-${randomBytes(16).toString("hex")}`;
   const kept = await setWhileStoreLive(store, onboardingKey(store.statsId), attempt, ONBOARDING_SECONDS);
   if (kept === "gone") return null;
   if (kept !== "kept") throw new UnknownReplyError("a PayPal connect's start");

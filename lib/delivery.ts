@@ -100,7 +100,7 @@ const overKey = (month: string) => `nl:store:delivery:over:${month}`;
  * uploads, which is the one moment both halves are in the same hand, and
  * read only by the daily run that writes to them.
  */
-const ownerKey = (folder: string) => `nl:store:folder-owner:${folder}`;
+export const folderOwnerKey = (folder: string) => `nl:store:folder-owner:${folder}`;
 
 /**
  * Remembers whose folder this is, so the allowance notice can reach them. With the store's `fence` (lib/live-fence.ts),
@@ -114,11 +114,11 @@ export async function rememberFolderOwner(folder: string, email: string, fence?:
   if (!isRedisConfigured() || !folder || !email) return;
   try {
     if (fence) {
-      const kept = await keepIfStoreLive(fence, ownerKey(folder), email.toLowerCase());
+      const kept = await keepIfStoreLive(fence, folderOwnerKey(folder), email.toLowerCase());
       if (kept === "unknown") console.error("could not remember a folder's owner", "unknown: a store from before ids with no statsId, or a reply that was not the script's");
       return;
     }
-    await redisPipeline([["SET", ownerKey(folder), email.toLowerCase()]]);
+    await redisPipeline([["SET", folderOwnerKey(folder), email.toLowerCase()]]);
   } catch (error) {
     console.error("could not remember a folder's owner", error);
   }
@@ -342,7 +342,7 @@ export async function storeKeysOf(folders: string[]): Promise<(string | null)[]>
  */
 export async function ownersOf(folders: string[]): Promise<(string | null | undefined)[]> {
   if (!isRedisConfigured() || folders.length === 0) return folders.map(() => null);
-  const replies = repliesFor(await redisPipeline(folders.map((f) => ["GET", ownerKey(f)])), folders.length);
+  const replies = repliesFor(await redisPipeline(folders.map((f) => ["GET", folderOwnerKey(f)])), folders.length);
   if (!replies) throw new UnknownReplyError("who a folder belongs to");
   return replies.map((v) => {
     if (v === null || (typeof v === "string" && OTHER_STORE_KEY.test(v))) return null;
@@ -355,7 +355,7 @@ const OTHER_STORE_KEY = /^#[0-9a-f]{32}$/;
 
 /** Each folder's kept owner key: a non-empty string, or null when none is kept; any other answer throws. */
 async function keptOwners(folders: string[], what: string): Promise<(string | null)[]> {
-  const replies = repliesFor(await redisPipeline(folders.map((f) => ["GET", ownerKey(f)])), folders.length);
+  const replies = repliesFor(await redisPipeline(folders.map((f) => ["GET", folderOwnerKey(f)])), folders.length);
   if (!replies) throw new UnknownReplyError(what);
   return replies.map((v) => {
     if (v === null) return null;

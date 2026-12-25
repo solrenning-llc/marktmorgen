@@ -40,9 +40,11 @@
  * A reading belongs to the month it is made in, so the last hour of a month
  * can land in the next. It is still counted once.
  */
-import { storeKeysOf } from "@/lib/delivery";
+import { folderOwnerKey, storeKeysOf } from "@/lib/delivery";
 import { WINDOW_ID, allowanceWindow, calendarWindow } from "@/lib/allowance-window";
-import { ERASING_KEY, STORE_ID_PATTERN, erasingField, ownerKey, storeFolder, storeForEmail, storeIdCommand, storeRef } from "@/lib/store";
+import { ERASING_KEY, erasingField, storeFolder, storeRef } from "@/lib/store";
+import { storeForRefExactly } from "@/lib/store-exact";
+import { storeLiveFence } from "@/lib/store-live-cache";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { textCountOf } from "@/lib/redis-count";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
@@ -57,18 +59,26 @@ const DUE = "nl:watch:due";
 
 /**
  * Applies one measurement only while the store identity resolved before the
- * video-service request is still live: its id key still names this store or, for a store kept from before ids
- * (sid ""), its owner record still exists (ARGV[1] empty; Claude 6's MEDIUM on #4888). Store erasure removes both first
- * and keeps the erasing field for the walk, so neither a stale service answer
- * nor a stale due snapshot can recreate usage after deletion. KEYS[1] the id key or the owner record, KEYS[2] the
+ * video-service request is still live, by the rule of lib/live-fence.ts: its id key still names this store or, for a
+ * store kept from before ids (sid "", ARGV[1] empty; Claude 6's MEDIUM on #4888), its owner record is still there and
+ * is this store's by its statsId (ARGV[3], empty when it has none: then the record being there is all that can be
+ * asked). Store erasure removes both first and keeps the erasing field for the walk, so neither a stale service answer
+ * nor a stale due snapshot can recreate usage after deletion. For a folder whose store is under another address by now
+ * (scopeOfFolder), KEYS[1] is the folder's own note of whose it was, which an erasure deletes too. KEYS[2] the
  * erasing index, KEYS[3..] the keys written. ARGV[2] the erasing field, then each write as its command, its key's place
- * in KEYS, how many words follow, and the words, as they were given: nothing is decoded, so no number changes its form.
+ * in KEYS, how many words follow, and the words, as they were given: no number changes its form. 1 written, 0 not live,
+ * -1 a record that does not read.
  */
 export const WATCH_WRITE_IF_LIVE = `-- marktmorgen:watch-write-live:v1
-local live
-if ARGV[1] == '' then live = redis.call('EXISTS', KEYS[1]) == 1 else live = redis.call('GET', KEYS[1]) == ARGV[1] end
+local held = redis.call('GET', KEYS[1])
+local live = held and held == ARGV[1]
+if held and ARGV[1] == '' then
+  local ok, record = pcall(cjson.decode, held)
+  if not ok or type(record) ~= 'table' then return -1 end
+  live = ARGV[3] == '' or record['statsId'] == ARGV[3]
+end
 if not live or redis.call('HEXISTS', KEYS[2], ARGV[2]) == 1 then return 0 end
-local at = 3
+local at = 4
 while at <= #ARGV do
   local words = tonumber(ARGV[at + 2])
   redis.call(ARGV[at], KEYS[tonumber(ARGV[at + 1])], unpack(ARGV, at + 3, at + 2 + words))
@@ -78,13 +88,16 @@ return 1`;
 /** The words of one HDEL at most: Redis's Lua hands a call about 8,000 values, and a store's videos can be more. */
 const WATCH_FORGET_AT_ONCE = 1_000;
 /** WATCH_WRITE_IF_LIVE for these writes, every key it writes declared. */
-function watchWriteCommand(live: { idKey: string; match: string; erasing: string }, writes: (string | number)[][]): (string | number)[] {
+function watchWriteCommand(live: WatchLive, writes: (string | number)[][]): (string | number)[] {
   const keys = [...new Set(writes.map((write) => String(write[1])))];
-  return ["EVAL", WATCH_WRITE_IF_LIVE, 2 + keys.length, live.idKey, ERASING_KEY, ...keys, live.match, live.erasing,
+  return ["EVAL", WATCH_WRITE_IF_LIVE, 2 + keys.length, live.key, ERASING_KEY, ...keys, live.match, live.erasing, live.statsId,
     ...writes.flatMap(([op, key, ...words]) => [op, 3 + keys.indexOf(String(key)), words.length, ...words])];
 }
-/** The EVAL itself and its two guard reads; the remaining calls replace the old write commands. */
-export const WATCH_WRITE_FENCE_EXTRA_COMMANDS = 3;
+/**
+ * The EVAL itself and its two guard reads, and one more look at the address of a folder with no store under it
+ * (storeForRefExactly); the remaining calls replace the old write commands.
+ */
+export const WATCH_WRITE_FENCE_EXTRA_COMMANDS = 4;
 /** A billing window can touch parts of 32 UTC days, with at most one scheduled read an hour. */
 export const WATCH_MEASURE_RUNS_PER_WINDOW = 32 * 24;
 
@@ -172,25 +185,29 @@ export async function watchedFolders(month = calendarWindow().id): Promise<strin
  * rule 24): the calendar month then would put the seconds where the store's
  * own window, which the video admission reads, never sees them.
  */
-type WatchScope = { window: string; live?: { idKey: string; match: string; erasing: string } };
+type WatchLive = { key: string; match: string; erasing: string; statsId: string };
+type WatchScope = { window: string; live?: WatchLive };
 
 async function scopeOfFolder(folder: string, now: number): Promise<WatchScope | null> {
   try {
     const [key] = await storeKeysOf([folder]);
-    const store = key ? await storeForEmail(key) : null;
-    if (store) {
+    const store = key ? await storeForRefExactly(key) : "none";
+    // An owner mapping whose store does not read is unknown, not an orphan.
+    if (store === "unknown") return null;
+    if (store !== "none") {
       const ref = storeRef(store);
       if ((await storeFolder(ref)) !== folder) return null;
       const window = allowanceWindow(store, now)?.id;
-      // A store kept from before ids (sid "") has no id key: it is fenced on its owner record existing, which erasure
-      // deletes, as lib/store-live-cache.ts does (Claude 6's MEDIUM on #4888); an empty match tells the script so.
-      // Otherwise a live legacy store read as erased. The script still makes one read either way (GET or EXISTS).
-      const hasId = STORE_ID_PATTERN.test(store.sid);
-      const idKey = hasId ? storeIdCommand(store.sid)[1] : await ownerKey(ref);
-      return window ? { window, live: { idKey, match: hasId ? ref : "", erasing: await erasingField(ref) } } : null;
+      if (!window) return null;
+      const fence = await storeLiveFence(store);
+      // A store kept from before ids has no id key: an empty match tells the script to read its record (statsId "" is a
+      // store with an id, null one from before ids with none).
+      return { window, live: { key: fence.live, match: fence.statsId === "" ? ref : "", erasing: fence.field, statsId: fence.statsId ?? "" } };
     }
-    // An owner mapping without a readable store is unknown, not an orphan.
-    if (key) return null;
+    // Read exactly as no store under the address the folder is noted with: its owner moved to another sign-in address
+    // and the videos stayed in this folder, or the store was erased. The first goes on being counted, by the calendar
+    // month as before. An erasure takes the note with it and marks the address first, so the second writes nothing.
+    if (key) return { window: calendarWindow(now).id, live: { key: folderOwnerKey(folder), match: key, erasing: await erasingField(key), statsId: "" } };
   } catch (error) {
     console.error("could not read whose video was watched; measured again soon", error);
     return null;
@@ -276,8 +293,8 @@ async function measureOne(folder: string, now: number): Promise<MeasureResult | 
       if (kept !== 1) return null;
     }
   }
-  // An orphan remains the historical, deliberate calendar-window case. Only
-  // a live store whose atomic fence was refused is an erased stale snapshot.
+  // A folder that no address is noted for remains the historical, deliberate calendar-window case, with no fence.
+  // Only one whose fence was refused is an erased stale snapshot.
   return { added, live: true };
 }
 

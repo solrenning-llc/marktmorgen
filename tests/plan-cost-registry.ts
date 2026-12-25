@@ -106,9 +106,11 @@ import { MAX_PAGE_BYTES, MAX_PAGE_PICTURES } from "@/lib/sales-page";
 import { PICTURE_DOOR_MAX } from "@/lib/picture-door";
 import { QUIZ_MONTHLY_SUBMISSIONS } from "@/lib/quiz-usage-rules";
 import { TEAM_LIMITS } from "@/lib/team-scheduling-rules";
+import { CLAIM_HOST_COMMANDS, CONFIRM_HOST_COMMANDS, CONFIRM_HOST_COMMANDS_MOST } from "@/lib/host-claims";
 import { HOST_LOCK_OWNER_COMMANDS, HOST_READING_FENCE_BYTES, HOST_READING_FENCE_COMMANDS, SYNC_SECONDS } from "@/lib/host-calendar";
 import { MAX_TEAM, MEMBER_STORES_READ, TEAM_LOG_FENCE_COMMANDS } from "@/lib/team";
 import { MAX_ANSWER_TEXT, MAX_FEEDBACK, MAX_TASK_FILE_BYTES, TASK_ROOM_BYTES, TRIAL_TASK_ROOM_BYTES } from "@/lib/assignment-rules";
+import { OWED_GIVE_BACK } from "@/lib/assignment";
 import { COMMUNITY_PICTURES, PICTURE_BYTES, TRIAL_COMMUNITY_PICTURES } from "@/lib/community-picture-rules";
 import { MAX_IMAGE_BYTES } from "@/lib/product-image";
 import { MAX_STORE_LINKS } from "@/lib/store-link";
@@ -817,9 +819,18 @@ export const SHORT_LINK_UNPAID_COMPANY_COST = {
  * The daily sweep's commands for one assignment door's file, on both its lists (lib/assignment.ts, sweepTaskUploads):
  * on each, its share of the list read, its ZREM, the doors' ZSCORE for a held name, the student's work read to keep a
  * handed-in file, and the ZADD when it is put back; and the hand-in's hold written, taken back or let go
- * (takeTaskUpload, releaseTaskHold).
+ * (takeTaskUpload, releaseTaskHold). Eight more for a replaced file whose delete failed (Claude 3 xvBY8's MEDIUM on #5350):
+ * the hand-in's SET of the room it still takes (noteOwedBytes), the sweep's GET of it once the file is deleted, then EVAL plus GET, DEL, EXISTS, DECRBY and the clamping SET inside
+ * OWED_GIVE_BACK (giveOwedBack). The non-clamping and refused paths cost no more.
  */
-export const TASK_SWEEP_COMMANDS = 14;
+export const TASK_SWEEP_COMMANDS = 22;
+/**
+ * Added JSON inputs and replies for noteOwedBytes and giveOwedBack: the actual Lua at six bytes per UTF-8 byte
+ * (a conservative JSON escape bound), plus 4 KiB for SET, GET and EVAL framing, keys, the mark and replies.
+ * An owed key has 54 ASCII characters, the counter at most 79, and a valid mark at most 81 (OWED_VALUE).
+ * This is an application payload allowance; it does not measure HTTP headers or TLS framing.
+ */
+export const TASK_SWEEP_OWED_BYTES = new TextEncoder().encode(OWED_GIVE_BACK).byteLength * 6 + 4_096;
 /**
  * The most one student's work on an assignment reads as (lib/assignment.ts, submissionOf), which the sweep reads to
  * keep a handed-in file: the answer and the creator's reply at their longest, each character escaped in JSON at six
@@ -846,7 +857,7 @@ export const TASK_DOOR_ADVANCED_OPERATIONS = 3;
 export const TASK_DOOR_COST =
   request("wait", 40 + TAKE_COMMANDS, MAX_STORE_BYTES + COURSE_BYTES + LISTING_BYTES + TASK_BYTES + DONE_SET_BYTES)
   + TASK_DOOR_SIMPLE_OPERATIONS * BLOB_SIMPLE_OPERATION + TASK_DOOR_ADVANCED_OPERATIONS * BLOB_ADVANCED_OPERATION
-  + TASK_SWEEP_COMMANDS * COMMAND + 2 * TASK_WORK_BYTES * DB_BYTE
+  + TASK_SWEEP_COMMANDS * COMMAND + (2 * TASK_WORK_BYTES + TASK_SWEEP_OWED_BYTES) * DB_BYTE
   // The put token is tallied before it is made (lib/blob.ts, lib/blob-tally.ts): two commands, 16 November 2026.
   + BLOB_TALLY_WRITE_COMMANDS * COMMAND;
 /**
@@ -893,7 +904,8 @@ export const BOOK_TIMES_SENT_BYTES = 100_000;
  * wraps all commits and releases: 1 + MAX_FEEDS x 7 + FEED_READING_FENCE_COMMANDS); the bookings' moves (CALENDAR_CALLS / 100
  * MGET); the refunded entries let go (1); the catch-up (20 EXISTS and 20 listings); the team asked whether it is one (2).
  */
-export const BOOK_TIMES_COMMANDS = 1 + 4 + 2 + 2 + 2 + 1 + MAX_FEEDS * 7 + FEED_READING_FENCE_COMMANDS + CALENDAR_CALLS / 100 + 1 + 20 + 20 + 2;
+export const BOOK_CATCH_UP_COMMANDS = 20 + 20;
+export const BOOK_TIMES_COMMANDS = 1 + 4 + 2 + 2 + 2 + 1 + MAX_FEEDS * 7 + FEED_READING_FENCE_COMMANDS + CALENDAR_CALLS / 100 + 1 + BOOK_CATCH_UP_COMMANDS + 2;
 export function bookTimesRead(listings: number): number {
   return readShapeCost({
     // The calendars are read beside Stripe (readBusy starts them before readCallSessions and waits on both): only what
@@ -2830,9 +2842,9 @@ export const COST_LINES: CostLine[] = [
     monthlyUsd: () => 0,
     sources: [
       { file: "lib/calls.ts", names: ["ownerClaims", "claimOwner", "bookingOwn", "OWN_CLAIM_CAP"] },
-      { file: "lib/host-claims.ts", names: ["readClaims", "claimHosts", "confirmClaim", "releaseClaim"] },
+      { file: "lib/host-claims.ts", names: ["readClaims", "claimHosts", "confirmClaim", "releaseClaim", "CLAIM_HOST_COMMANDS", "CONFIRM_HOST_COMMANDS", "CONFIRM_HOST_COMMANDS_MOST"] },
     ],
-    basis: "Nothing a visit, since the owner's decision of 16 November 2026 on #3490 (\"ler só no checkout\"): an ordinary weekly call's page, its embedded calendar, its move page and a checkout reminder's check for an open time (lib/checkout-recovery.ts, hasOpenTime, through slotsForProduct) no longer read the store owner's claims. They are read at the reservation, inside the order it is admitted as (CALL_ORDER_UNITS, ORDER_COMPUTE): the hold reads the claims and runs the claim script (two commands) and refuses a time sold on another store as just taken, with nothing charged; the confirmation reads its diary entry and writes the claim and its lifetime (at most four); a move reads and writes again (two) and refuses the same way; a hold given back or a refund lets it go (one). A few commands inside that order's own work, which ORDER_COMPUTE prices at well over a whole page.",
+    basis: `Nothing a visit, since the owner's decision of 16 November 2026 on #3490 ("ler só no checkout"): an ordinary weekly call's page, its embedded calendar, its move page and a checkout reminder's check for an open time (lib/checkout-recovery.ts, hasOpenTime, through slotsForProduct) no longer read the store owner's claims. They are read at the reservation, inside the order it is admitted as (CALL_ORDER_UNITS, ORDER_COMPUTE). In commands, each script and every command inside it counted: the hold reads the claims and runs the claim script (${1 + CLAIM_HOST_COMMANDS} at most) and refuses a time sold on another store as just taken, with nothing charged; the confirmation reads its diary entry and writes the claim and its lifetime (${1 + CONFIRM_HOST_COMMANDS} at most, ${1 + CONFIRM_HOST_COMMANDS_MOST} when its answers are lost); a move takes the new time as the hold does, or refuses the same way, keeps it as the confirmation does and lets the old one go (${1 + CLAIM_HOST_COMMANDS + CONFIRM_HOST_COMMANDS + 1} at most, ${1 + CLAIM_HOST_COMMANDS + CONFIRM_HOST_COMMANDS_MOST + 1} when answers are lost); a hold given back or a refund lets it go (one). All of it is a part of that order's own work, which ORDER_COMPUTE prices at well over a whole page: with every move a booking may make (MAX_MOVES) and answers lost, under a quarter of it. A move refused is not one of those and may be tried again: each try first pays for a whole reading of the times (payBookTimes), in which the ${BOOK_CATCH_UP_COMMANDS} commands of the catch-up, which a move does not make, are more than all of these (tests/host-claims-replies.test.ts).`,
   },
   {
     id: "quizzes",
@@ -3399,8 +3411,11 @@ export const COST_LINES: CostLine[] = [
       { file: "app/api/store/community/push/route.ts", names: ["takeBuyerAction"] },
       { file: "app/api/store/community/upload/route.ts", names: ["takeBuyerAction", "head(pathname)", "takePicturePlace"] },
       { file: "app/api/store/course/comment/route.ts", names: ["takeBuyerAction"] },
-      // The hand-in's head of its file and its deletes are priced with the door the file came through (TASK_DOOR_COST).
-      { file: "app/api/store/course/task/route.ts", names: ["takeBuyerAction(store)", "headFile(path)", "deleteFile(path, \"site_cleanup\")", "releaseTaskHold(file.path)"] },
+      // The hand-in's head of its file and its deletes are priced with the door the file came through (TASK_DOOR_COST); a
+      // replaced file whose delete failed is handed to the daily sweep with one ZADD (noteReplacedFile), inside the same
+      // buyer action's commands (#5285 row #4531), and the room it still takes kept with one SET (noteOwedBytes, counted
+      // in TASK_SWEEP_COMMANDS, Claude 1's NIT on #5350).
+      { file: "app/api/store/course/task/route.ts", names: ["takeBuyerAction(store)", "headFile(path)", "deleteFile(path, \"site_cleanup\")", "releaseTaskHold(file.path)", "noteOwedBytes(replaced, room, done.freedBytes)", "noteReplacedFile(replaced)"] },
       // The assignment door also asks the file store once whether the browser's name is already a file (one head, and
       // a listing it may take back), after its buyer action is taken (9 November 2026).
       { file: "app/api/store/course/task/upload/route.ts", names: ["takeBuyerAction(on.store)", "head(pathname)", "dropTaskDoor(pathname)"] },

@@ -99,3 +99,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # A replaced hand-in's room given back by the daily sweep (lib/assignment.ts), in the job that runs this file.
+    from test_task_owed_redis import main as task_owed_checks
+    task_owed_checks()

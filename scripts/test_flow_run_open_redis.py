@@ -1,4 +1,4 @@
-"""The script that opens a workflow's run (lib/flow-runs.ts), synthetic keys on disposable loopback Redis."""
+"""The scripts that open a workflow's run and count its waits (lib/flow-runs.ts), synthetic keys on disposable loopback Redis."""
 import os
 from pathlib import Path
 import re
@@ -76,8 +76,60 @@ class FlowRunOpen(unittest.TestCase):
         self.assertEqual(self.open(), 1)
 
 
+class FlowWait(unittest.TestCase):
+    """WAIT_IF_RUN: a run's waits, and since when its step has waited and been looked at switched off."""
+
+    @classmethod
+    def setUpClass(cls):
+        source = (Path(__file__).resolve().parents[1] / "lib/flow-runs.ts").read_text(encoding="utf-8")
+        match = re.search(r"export const WAIT_IF_RUN = `([^`]+)`;", source)
+        if not match or "${" in match[1] or "\\" in match[1]:
+            raise RuntimeError("Expected static Lua")
+        cls.SCRIPT = match[1]
+
+    def setUp(self):
+        self.redis = Redis()
+        self.run_key = "marktmorgen:integration:flow-wait:" + uuid.uuid4().hex
+        self.redis.command("HSET", self.run_key, "gen", "g1")
+
+    def tearDown(self):
+        try:
+            self.redis.command("DEL", self.run_key)
+        finally:
+            self.redis.close()
+
+    def wait(self, step, now, off=False, gen="g1"):
+        counted, other = ("offLooks", "waits") if off else ("waits", "offLooks")
+        return self.redis.command("EVAL", self.SCRIPT, 1, self.run_key, step, now, gen, counted, other)
+
+    def test_a_run_gone_or_another_run_counts_nothing(self):
+        self.assertEqual(self.wait(0, 100, gen="g2"), [-1])
+        self.assertEqual(self.redis.command("HLEN", self.run_key), 1)
+        self.redis.command("DEL", self.run_key)
+        self.assertEqual(self.wait(0, 100, off=True), [-1])
+        self.assertEqual(self.redis.command("EXISTS", self.run_key), 0)
+
+    def test_a_step_keeps_its_first_wait_and_its_first_switched_off_look(self):
+        self.assertEqual(self.wait(0, 100), [1, "", 100, 0])
+        self.assertEqual(self.wait(0, 300, off=True), [1, "1", 100, 300])
+        self.assertEqual(self.wait(0, 400, off=True), [2, "1", 100, 300])
+
+    def test_another_step_and_a_second_switch_off_start_their_own(self):
+        self.wait(0, 100, off=True)
+        self.assertEqual(self.wait(1, 200, off=True), [2, "", 200, 200])
+        self.assertEqual(self.wait(1, 300), [1, "2", 200, 0])
+        self.assertIsNone(self.redis.command("HGET", self.run_key, "offAt"))
+        self.assertEqual(self.wait(1, 400, off=True), [3, "1", 200, 400])
+
+    def test_a_kept_second_that_does_not_read_starts_again(self):
+        for odd in ("0:0", "0:x", "0", ""):
+            with self.subTest(odd=odd):
+                self.redis.command("HSET", self.run_key, "offAt", odd, "waitAt", odd)
+                self.assertEqual(self.wait(0, 500, off=True)[2:], [500, 500])
+
+
 def main():
-    suite = unittest.defaultTestLoader.loadTestsFromTestCase(FlowRunOpen)
+    suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case) for case in (FlowRunOpen, FlowWait))
     if not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful():
         raise SystemExit(1)
 

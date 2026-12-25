@@ -61,7 +61,7 @@ import { dmCount } from "@/lib/community-dm";
 import { roomSize } from "@/lib/community-chat";
 import { eventCount } from "@/lib/community-events";
 import { certificateCount } from "@/lib/certificate";
-import { forgetContactPerson } from "@/lib/contacts";
+import { bareContactPerson, forgetContactPerson } from "@/lib/contacts";
 import { forgetClicksPerson } from "@/lib/mail-clicks";
 import { forgetHealthPerson } from "@/lib/mail-health";
 import { forgetWorkflowPerson } from "@/lib/flows";
@@ -116,7 +116,7 @@ import { forgetOrderConfirmationMail } from "@/lib/order-confirmation-outbox";
  * (the FTC's rule on consumer reviews forbids suppressing them, lib/reviews.ts),
  * nor take away what an import gave a buyer for a purchase made elsewhere.
  */
-type Eraser = { module: string; only?: ErasureBy; waits?: string[] | "all"; run: (scope: ErasureScope, files: string[], notes: Set<ErasureNote>) => Promise<number> };
+type Eraser = { module: string; only?: ErasureBy; waits?: string[] | "all"; /** What is done instead while it waits. */ waiting?: (scope: ErasureScope) => Promise<void>; run: (scope: ErasureScope, files: string[], notes: Set<ErasureNote>) => Promise<number> };
 
 /** Something the creator should know, said with the result. */
 export type ErasureNote = "discord-roles" | "email-platform";
@@ -133,7 +133,8 @@ const OWED_PART = "lib/suppression.ts#owed";
  * go on being written to, exported and advertised to. It waits only for the
  * module that finds the key of their links by it, and for the note that the
  * deletion is not finished (lib/suppression.ts owedErasureCommand), which a
- * new link from the store is sent by once the row is gone (#4601).
+ * new link from the store is sent by once the row is gone (#4601); and while
+ * it waits, it keeps nothing but the token that module needs (#6023).
  */
 export const ERASERS: Eraser[] = [
   { module: "lib/order-confirmation-outbox.ts", run: (s) => forgetOrderConfirmationMail(s.statsId, s.email) },
@@ -247,6 +248,7 @@ export const ERASERS: Eraser[] = [
   {
     module: "lib/contacts.ts",
     waits: [OWED_PART, "lib/mail-clicks.ts"],
+    waiting: (s) => bareContactPerson(s.listId, s.email, s.store),
     run: (s) => forgetContactPerson(s.listId, s.email, s.store),
   },
   { module: "lib/buyer-library.ts", waits: "all", run: (s) => forgetLibraryPerson(s.sid, s.email) },
@@ -424,6 +426,8 @@ export async function erasePerson(
     if (eraser.only && eraser.only !== by.kind) return;
     if (eraser.waits === "all" ? failed.length : eraser.waits?.some((module) => failed.includes(module))) {
       waiting.push(eraser.module);
+      // Not finished either way, and said so: what could not be taken off it is taken off by the next try.
+      await eraser.waiting?.(scope).catch((error) => console.error(`deleting a person: ${eraser.module} still holds what the next try takes`, error));
       return;
     }
     try {

@@ -1758,6 +1758,19 @@ return 0`;
  * records went. Safe to run twice.
  */
 export async function forgetContactPerson(listId: string | null, rawEmail: string, room?: DataStore): Promise<number> {
+  return forgetContact(listId, rawEmail, room, false);
+}
+
+/**
+ * The same while something that needs the row's token is not deleted yet (lib/person-erasure.ts, #6023): the row stays
+ * with the token and nothing else, no yes and none of what was kept about them, so nothing that asks the list writes
+ * to them, exports them as agreed or advertises to them until the next try takes the row.
+ */
+export async function bareContactPerson(listId: string | null, rawEmail: string, room?: DataStore): Promise<void> {
+  await forgetContact(listId, rawEmail, room, true);
+}
+
+async function forgetContact(listId: string | null, rawEmail: string, room: DataStore | undefined, keepToken: boolean): Promise<number> {
   if (!listId || !isRedisConfigured()) return 0;
   const email = normaliseEmail(rawEmail);
   for (let tries = 0; tries < 3; tries += 1) {
@@ -1768,12 +1781,14 @@ export async function forgetContactPerson(listId: string | null, rawEmail: strin
     if (raw === null) return 0;
     if (typeof raw !== "string") throw new UnknownReply("a contact's read");
     const contact = parseContact(raw);
+    // Without `r`: the room of the whole row goes back below, so none is owed for what stays.
+    const bare = keepToken ? JSON.stringify({ agreed: false, agreedAt: "", firstAt: "", lastAt: "", titles: [], ids: [], source: "", unsub: false, unsubAt: "", t: contact?.t ?? "", name: "", tags: [], importedAt: "" } satisfies Contact) : null;
     // The row and its counts (CONTACT_FORGET, only while the row is still the one read) and its unsubscribe token,
     // whose record holds the plain address, go in ONE request: a failed request leaves the row for the next try to
     // find the token by, so the token is never left behind a deleted row (Claude 5 on #2576). The token goes even
     // when the row changed in between: the person is being deleted, and the next try takes the row.
     const commands: (string | number)[][] = [
-      ["EVAL", CONTACT_FORGET, 3, leadsKey(listId), agreedKey(listId), unsubKey(listId), email, raw, contact?.agreed ? "1" : "0", contact?.agreed && contact.unsub ? "1" : "0"],
+      ["EVAL", CONTACT_FORGET, 3, leadsKey(listId), agreedKey(listId), unsubKey(listId), email, raw, contact?.agreed ? "1" : "0", contact?.agreed && contact.unsub ? "1" : "0", ...(bare === null ? [] : [bare])],
     ];
     if (contact?.t) commands.push(["DEL", tokenKey(contact.t)]);
     const replies = exactReplies(await redisPipeline(commands), commands.length, "a contact's deletion");
@@ -1792,14 +1807,15 @@ export async function forgetContactPerson(listId: string | null, rawEmail: strin
 }
 
 /**
- * Deletes a contact's row (KEYS[1] field ARGV[1]) only while it still holds the value read (ARGV[2]), and in the same
+ * Deletes a contact's row (KEYS[1] field ARGV[1]) only while it still holds the value read (ARGV[2]), or writes ARGV[5]
+ * in its place when it is given (bareContactPerson), and in the same
  * step its place in the agreed and unsubscribed counts (KEYS[2], KEYS[3], when ARGV[3] and ARGV[4] are "1"), never
- * below zero, so a row is never uncounted twice. 1 when deleted, 0 when the row changed. Modelled by
+ * below zero, so a row is never uncounted twice. 1 when done, 0 when the row changed. Modelled by
  * lib/redis-memory.ts.
  */
-export const CONTACT_FORGET = `-- marktmorgen:contact-forget:v1
+export const CONTACT_FORGET = `-- marktmorgen:contact-forget:v2
 if redis.call("HGET", KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
-redis.call("HDEL", KEYS[1], ARGV[1])
+if ARGV[5] then redis.call("HSET", KEYS[1], ARGV[1], ARGV[5]) else redis.call("HDEL", KEYS[1], ARGV[1]) end
 local function down(key)
   local n = tonumber(redis.call("GET", key) or "0") or 0
   if n > 0 then redis.call("DECR", key) end

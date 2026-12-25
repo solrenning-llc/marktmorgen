@@ -3450,10 +3450,10 @@ export class MemoryRedis {
           return changed;
         }
         // lib/contacts.ts CONTACT_FORGET: the row and its counts in one step, only over the row read.
-        if (key.startsWith("-- marktmorgen:contact-forget:v1\n") && args[0] === "3" && args.length === 8) {
-          const [, leads, agreed, unsub, email, raw, wasAgreed, wasUnsub] = args;
+        if (key.startsWith("-- marktmorgen:contact-forget:v2\n") && args[0] === "3" && (args.length === 8 || args.length === 9)) {
+          const [, leads, agreed, unsub, email, raw, wasAgreed, wasUnsub, bare] = args;
           if (this.run(["HGET", leads, email]) !== raw) return 0;
-          this.run(["HDEL", leads, email]);
+          this.run(bare !== undefined ? ["HSET", leads, email, bare] : ["HDEL", leads, email]);
           const down = (counter: string) => {
             const n = Number(this.run(["GET", counter]) ?? "0") || 0;
             if (n > 0) this.run(["DECR", counter]);

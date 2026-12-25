@@ -2343,6 +2343,14 @@ async function landedAnyway(ref: string, mine: (kept: Store) => boolean): Promis
 }
 
 /**
+ * The id of a store made with its answer lost, written again. It goes before the record in the same request, so it is
+ * almost always there: a write that fails here is said in the log, never as a store that was not made.
+ */
+async function idAgain(byId: string[]): Promise<void> {
+  await redisPipeline([byId]).catch((error: unknown) => console.error("a new store's id could not be written again", error));
+}
+
+/**
  * Reserves a handle for a creator and creates their first store.
  *
  * The handle is the address other people will bookmark, so it is never handed
@@ -2371,13 +2379,13 @@ export async function claimHandle(
 
   const byId = ["SET", storeIdKey(store.sid), email.toLowerCase()];
   try {
-    await redisPipeline([["SET", await ownerKey(email), recordJson(store)], byId]);
+    await redisPipeline([byId, ["SET", await ownerKey(email), recordJson(store)]]);
   } catch (error) {
     // Made, its answer lost: the store and its address stay. Otherwise the name is given back rather than left locked
     // to a store that does not exist.
-    if (await landedAnyway(email, (kept) => kept.sid === store.sid)) await redisPipeline([byId]);
+    if (await landedAnyway(email, (kept) => kept.sid === store.sid)) await idAgain(byId);
     else {
-      await redisPipeline([["DEL", handleKey(handle)]]).catch(() => {});
+      await redisPipeline([["DEL", handleKey(handle)], ["DEL", storeIdKey(store.sid)]]).catch(() => {});
       throw error;
     }
   }
@@ -2454,13 +2462,14 @@ export async function createStore(
   const store = await freshStore({ handle, name: rawName, bio: rawBio, email, sid, extra: true });
   const byId = ["SET", storeIdKey(sid), ref];
   try {
-    await redisPipeline([["SET", await ownerKey(ref), recordJson(store)], byId]);
+    await redisPipeline([byId, ["SET", await ownerKey(ref), recordJson(store)]]);
   } catch (error) {
     // As in claimHandle: made, its answer lost, it stays, with its address and its place in the account.
-    if (await landedAnyway(ref, (kept) => kept.sid === sid)) await redisPipeline([byId]);
+    if (await landedAnyway(ref, (kept) => kept.sid === sid)) await idAgain(byId);
     else {
       await redisPipeline([
         ["DEL", handleKey(handle)],
+        ["DEL", storeIdKey(sid)],
         ["SREM", account, sid],
       ]).catch(() => {});
       throw error;
@@ -2795,7 +2804,9 @@ export async function renameHandle(
         renamedAt: new Date().toISOString(),
       });
     } catch (error) {
-      const landed = await landedAnyway(email, (kept) => kept.handle === handle);
+      // Taken for this store by this call, an address it has moved on from since is still its own: kept, not given back.
+      const landed = await landedAnyway(email, (kept) => kept.handle === handle || (claimed && kept.previousHandles.includes(handle)));
+      if (landed && landed.handle !== handle) throw error;
       if (!landed) {
         // The store was not moved: give the address back, or it would stay
         // claimed by a store that never took it, for this creator and everyone.

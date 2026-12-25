@@ -15,6 +15,10 @@ const original = redis.pipeline.bind(redis);
 /** The next write of a store's record is lost before it runs, or its answer after; the read after it can fail too. */
 let fault: "before" | "after" | "after, then unread" | "before, then unread" | "after, then unread twice" | null = null;
 let failRead = "";
+/** The next id written on its own fails. */
+let idFails = false;
+/** Runs once, just after the next write whose answer is lost. */
+let then: (() => void) | null = null;
 let failures = 0;
 redis.pipeline = (async (commands: Commands) => {
   const record = commands.flatMap((c) => c).find((arg) => String(arg).startsWith("nl:store:owner:"));
@@ -25,15 +29,20 @@ redis.pipeline = (async (commands: Commands) => {
     if (failures % 2 === 1) throw new Error("synthetic: not answered");
     return ["{"];
   }
+  if (idFails && commands.length === 1 && String(commands[0][1]).startsWith("nl:store:id:") && commands[0][0] === "SET") {
+    idFails = false;
+    throw new Error("synthetic: the id was not written");
+  }
   if (fault && record && (commands[0][0] === "SET" || commands[0][0] === "EVAL")) {
     const kind = fault;
     fault = null;
-    // Only the record itself: what went with it (the store's id) is not there either.
-    if (kind.startsWith("after")) await original(commands.slice(0, 1));
+    if (kind.startsWith("after")) await original(commands);
     if (kind.includes("unread")) {
       failRead = String(record);
       failures = kind.endsWith("twice") ? 2 : 3;
     }
+    then?.();
+    then = null;
     throw new Error("synthetic: the answer was lost");
   }
   return original(commands);
@@ -68,6 +77,30 @@ async function main(): Promise<void> {
   is("written, its answer lost: moved, both addresses lead to it", [await said(renameHandle(OWNER, "lostnew")), await leads("lostnew"), await leads("lostone")], ["ok", "lostnew", "lostnew"]);
   fault = "after";
   is("back to an address it already has: the same", [await said(renameHandle(OWNER, "lostone")), await leads("lostone"), await leads("lostnew")], ["ok", "lostone", "lostone"]);
+
+  part("A new store's id");
+  const third = "address-lost-three@example.com";
+  fault = "after";
+  idFails = true;
+  is("made, its answer lost and its id not written again: it is made", await said(claimHandle(third, "lostid", "Id", "")), "ok");
+  is("and found by its id, which went before the record", redis.run(["GET", `nl:store:id:${(await storeForEmail(third))!.sid}`]), third);
+  const ids = () => redis.keys().filter((k) => k.startsWith("nl:store:id:")).length;
+  const before = ids();
+  fault = "before";
+  await said(createStore(third, "lostidtwo", "Id", ""));
+  is("a store that was not made leaves no id", ids(), before);
+
+  part("Another tab moves the store again before the lost answer is looked into");
+  fault = "after";
+  const at = await ownerKey(third);
+  then = () => {
+    const kept = JSON.parse(String(redis.run(["GET", at])));
+    redis.run(["SET", at, JSON.stringify({ ...kept, handle: "lostlater", previousHandles: [...kept.previousHandles, kept.handle] })]);
+    redis.run(["SET", "nl:store:handle:lostlater", third]);
+  };
+  is("the address in between stays the store's own", [await said(renameHandle(third, "lostmiddle")), await leads("lostmiddle")], ["failed", "lostlater"]);
+  fault = "before";
+  is("an address it already had, and a move that was not written: said so, both still its own", [await said(renameHandle(third, "lostid")), await leads("lostid"), await leads("lostlater")], ["failed", "lostlater", "lostlater"]);
 
   part("The record cannot be read after the failed write");
   fault = "after, then unread";

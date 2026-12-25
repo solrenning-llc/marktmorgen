@@ -24,6 +24,7 @@ import type { Store } from "@/lib/store";
 import { storeForIdExactly } from "@/lib/store-exact";
 import { giveRole, putMember, removeMember, takeRole } from "@/lib/discord";
 import { KICK_TRIES, rolesDiff, rolesFor } from "@/lib/discord-rules";
+import { erasedWithinCommand } from "@/lib/suppression";
 import {
   type Member,
   accountOf,
@@ -99,6 +100,7 @@ export type Joined =
 /** Puts a buyer who agreed on Discord's page in the creator's server, with the roles of what they hold. */
 export async function joinServer(input: { store: Store; email: string; accessToken: string; user: { id: string; name: string }; now?: number }): Promise<Joined> {
   const { store, email, accessToken, user } = input;
+  const began = Date.now();
   const room = storeKey(store);
   const server = await readServer(room);
   if (!server || !store.sid) return { ok: false, reason: "off" };
@@ -114,12 +116,27 @@ export async function joinServer(input: { store: Store; email: string; accessTok
   if (!wanted.length) return { ok: false, reason: "none" };
   try {
     const before = await accountOf(room, email);
-    return await withMembers(room, before ? [user.id, before] : [user.id], MEMBER_LOCK_WAITS, () => placeMember({ ...input, sid: store.sid!, room, server, held, wanted, before }));
+    return await withMembers(room, before ? [user.id, before] : [user.id], MEMBER_LOCK_WAITS, () => placeMember({ ...input, sid: store.sid!, room, server, held, wanted, before, began }));
   } catch (error) {
     if (!(error instanceof UnknownReplyError || error instanceof LockBusyError)) throw error;
     console.error("reading a buyer's Discord accounts failed", error);
     return { ok: false, reason: "failed" };
   }
+}
+
+/** How long a person's deletion may still be running after its first step, the note that they were deleted: longer than any function may run. */
+const DELETION_RUN_SECONDS = 15 * 60;
+
+/**
+ * Whether the person was deleted from the store while they joined, or so shortly before that the deletion may still
+ * run. It notes them first and looks for their Discord account later: asked here once the account is written, either
+ * this finds the note or the deletion finds the account. Not read: taken as deleted, and the buyer is asked to try again.
+ */
+async function deletedMeanwhile(store: Store, email: string, began: number): Promise<boolean> {
+  if (!store.listId) return false;
+  const seconds = DELETION_RUN_SECONDS + Math.max(0, Math.ceil((Date.now() - began) / 1000));
+  const replies = await redisPipeline([erasedWithinCommand(store.listId, email, seconds)]).catch(() => null);
+  return repliesFor(replies, 1)?.[0] !== 0;
 }
 
 /**
@@ -128,8 +145,13 @@ export async function joinServer(input: { store: Store; email: string; accessTok
  * in its place, the account goes too, with the link from its address (#4669). Not read: it stays, and its next check
  * looks at the server again. Answers "kept", or why the join did not end well.
  */
-async function keepJoined(store: Store, room: string, serverId: string, userId: string, member: Member, at?: number): Promise<"kept" | "off" | "failed"> {
+async function keepJoined(store: Store, room: string, serverId: string, userId: string, member: Member, began: number, at?: number): Promise<"kept" | "off" | "failed"> {
   if (!(await keepJoinedMember(room, store, userId, member, at))) return "off";
+  if (await deletedMeanwhile(store, member.e, began)) {
+    for (const role of member.r.slice(0, ERASE_ROLE_CALLS)) await takeRole(serverId, userId, role, "Marktmorgen: deleted at their request").catch(() => "failed" as const);
+    await forgetMember(room, store.sid, userId, member.e);
+    return "failed";
+  }
   const server = await readServerOrThrow(room).catch(() => undefined);
   if (server === undefined || server?.id === serverId) return "kept";
   await forgetMember(room, store.sid, userId, member.e);
@@ -139,9 +161,9 @@ async function keepJoined(store: Store, room: string, serverId: string, userId: 
 /** joinServer's changes, made with the buyer's account, and the one they joined with before, held (withMembers). */
 async function placeMember(input: {
   store: Store; email: string; accessToken: string; user: { id: string; name: string }; now?: number;
-  sid: string; room: string; server: NonNullable<Awaited<ReturnType<typeof readServer>>>; held: string[]; wanted: string[]; before: string | null;
+  sid: string; room: string; server: NonNullable<Awaited<ReturnType<typeof readServer>>>; held: string[]; wanted: string[]; before: string | null; began: number;
 }): Promise<Joined> {
-  const { store, email, accessToken, user, sid, room, server, held, wanted, before } = input;
+  const { store, email, accessToken, user, sid, room, server, held, wanted, before, began } = input;
   const reason = `Marktmorgen: bought from ${store.name}`.slice(0, 200);
 
   // One Discord account per address: one brought in before gives its roles up. Every account is read before anything
@@ -165,7 +187,7 @@ async function placeMember(input: {
         // Its record then lists only the roles Discord still gives it: one taken is not held any more, so the next
         // check (rolesDiff(member.r, wanted)) gives it back while the buyer still holds it, and the failed one stays
         // on the record to be taken later (#4087 review).
-        const left = old ? await keepJoined(store, room, server.id, before, { ...old, r: kept }, input.now) : "failed";
+        const left = old ? await keepJoined(store, room, server.id, before, { ...old, r: kept }, began, input.now) : "failed";
         return { ok: false, reason: left === "off" ? "off" : "failed" };
       }
       await forgetMember(room, sid, before, email);
@@ -191,7 +213,7 @@ async function placeMember(input: {
   }
   const at = Math.floor((input.now ?? Date.now()) / 1000);
   // A role no longer held whose take failed stays in `r`, as checkMember keeps it, so the next check takes it back.
-  const left = await keepJoined(store, room, server.id, user.id, { e: email, n: user.name, p: held, r: given, at: mine?.at || at, checked: at }, input.now);
+  const left = await keepJoined(store, room, server.id, user.id, { e: email, n: user.name, p: held, r: given, at: mine?.at || at, checked: at }, began, input.now);
   if (left !== "kept") return { ok: false, reason: left };
   return { ok: true, serverId: server.id, added: placed === "added", roles: wanted.length };
 }

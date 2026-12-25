@@ -13,6 +13,7 @@ import { MEMBER_LOCK_SECONDS, checkMember, joinServer, sweepDiscord } from "@/li
 import { forgetServer } from "@/lib/discord-store";
 import { erasePerson } from "@/lib/person-erasure";
 import { normaliseEmail } from "@/lib/auth";
+import { suppressCommand, suppressedKey } from "@/lib/suppression";
 import { store as redis } from "./redis-stub";
 import { makeWorld } from "./erasure-world";
 import { done, is, part } from "./check";
@@ -117,7 +118,7 @@ async function main(): Promise<void> {
 
   part("a role being given while the person is deleted, and while they join again");
   const without = JSON.stringify({ e: EMAIL, n: "buyer", p: [], r: [], at: 1, checked: 1 });
-  const ready = () => original([["SET", `nl:dc:srv:${room}`, JSON.stringify({ id: SERVER, name: "Server", at: 1, kick: false })], ["HSET", `nl:dc:prod:${room}`, productId, JSON.stringify([ROLE])], ["HSET", memberKey, USER, without], ["SET", addressKey, USER], ["SET", heldKey, JSON.stringify({ v: "1", ok: true })]]);
+  const ready = () => original([["DEL", suppressedKey(store.listId as string)], ["SET", `nl:dc:srv:${room}`, JSON.stringify({ id: SERVER, name: "Server", at: 1, kick: false })], ["HSET", `nl:dc:prod:${room}`, productId, JSON.stringify([ROLE])], ["HSET", memberKey, USER, without], ["SET", addressKey, USER], ["SET", heldKey, JSON.stringify({ v: "1", ok: true })]]);
   await ready();
   roles.length = 0;
   let after: Promise<unknown> = Promise.resolve();
@@ -144,6 +145,28 @@ async function main(): Promise<void> {
   const [mark] = await original([["PTTL", `nl:dc:mlock:${room}:${USER}`]]);
   is("the lock is let go", mark, -2);
   is("and outlasts any request here", MEMBER_LOCK_SECONDS > 300, true);
+
+  part("a first join, while the person is deleted: the deletion has no account to wait for yet");
+  const nobody = async () => { await ready(); await original([["HDEL", memberKey, USER], ["DEL", addressKey], ["DEL", "nl:dc:due"]]); roles.length = 0; };
+  const line = async () => (await original([["EXISTS", "nl:dc:due"]]))[0];
+  await nobody();
+  let deleted: unknown;
+  whileGiven = async () => { whileGiven = null; deleted = (await erasePerson(store, EMAIL, { kind: "person" })).ok; };
+  is("the join asks to try again", [await join(), deleted], [{ ok: false, reason: "failed" }, true]);
+  is("nothing is kept of them, and the role is taken back", [await kept(), await line(), roles], [{ member: false, link: null }, 0, [`PUT ${ROLE}`, `DELETE ${ROLE}`]]);
+  await nobody();
+  await original([suppressCommand(store.listId as string, EMAIL, Math.floor(Date.now() / 1000) - 600)]);
+  is("a deletion that began ten minutes ago may still run: the same", [(await join()).ok, await kept()], [false, { member: false, link: null }]);
+  await nobody();
+  await original([suppressCommand(store.listId as string, EMAIL, Math.floor(Date.now() / 1000) - 3_600)]);
+  is("control: deleted an hour ago, and bought again: they are in, and kept", [(await join()).ok, await kept()], [true, { member: true, link: USER }]);
+  for (const reply of [null, -1, "0", []]) {
+    await nobody();
+    redis.pipeline = (async (commands: Command[]) => (await original(commands)).map((said, i) => (String(commands[i][1]).startsWith("-- marktmorgen:erased-within:") ? reply : said))) as typeof redis.pipeline;
+    const unsure = (await join()).ok;
+    redis.pipeline = original as typeof redis.pipeline;
+    is(`whether they were deleted reads as ${JSON.stringify(reply)}: not kept, and to try again`, [unsure, await kept()], [false, { member: false, link: null }]);
+  }
 
   part("another account comes in for the address before its lock is taken: nothing is done on the one read before");
   const OTHER = "523456789012345678";

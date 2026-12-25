@@ -148,7 +148,7 @@ async function main() {
     refusals.set(DRAFT, ["refused", "refused", "refused", "refused"]);
     is("the first day: not done, and every member let go", [await run(), freed, later.map((s) => s.pause_collection)], [{ done: false, released: 2, failed: 1 }, true, [null, null]]);
     is("the draft is still to go on", [await kept(), advancing()], [DRAFT, [false]]);
-    is("the second day tries it again, from the first page", [await run(), await kept()], [{ done: false, released: 0, failed: 1 }, DRAFT]);
+    is("the second day tries it again, from the first page, and passes it again", [await run(), freed, await kept()], [{ done: false, released: 0, failed: 1 }, true, DRAFT]);
     const told: string[] = [];
     await redis.pipeline([["ZADD", HELD_INDEX, Number(ENDED_AT), storeRef(store)]]);
     await setSubscription(EMAIL, { customerId: "cus_closingdraftback1", subscriptionId: "sub_closingdraftback1", active: true, tier: "creator", cycle: "month", trialEnds: 0 });

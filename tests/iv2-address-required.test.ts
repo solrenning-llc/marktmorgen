@@ -101,6 +101,9 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     const id = `cs_test_${String(sessions.length).padStart(24, "a")}`;
     return new Response(JSON.stringify({ id, url: `https://checkout.stripe.com/c/pay/${id}`, status: "open" }));
   }
+  // One page read again (the add-on's checkout, before its address is given).
+  const again = /^\/checkout\/sessions\/(cs_test_[a0-9]+)$/.exec(path)?.[1];
+  if (again && method === "GET") return new Response(JSON.stringify({ id: again, url: `https://checkout.stripe.com/c/pay/${again}`, status: "open" }));
   if (path === "/prices" && method === "GET") {
     const key = url.searchParams.get("lookup_keys[]") ?? "";
     if (/assistant/i.test(key)) return new Response(JSON.stringify({ object: "list", data: [{ id: "price_Iv2Assistant01", unit_amount: ASSISTANT_PRICE_CENTS, currency: "usd", recurring: { interval: "month", interval_count: 1 } }], has_more: false }));

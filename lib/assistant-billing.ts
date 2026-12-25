@@ -75,7 +75,7 @@ let priceId: string | null = null;
  * used for a checkout, nor kept for the next. Every month is a month unit with interval_count exactly 1 (Codex P on
  * #3107): a month unit every two months is another frequency, and a reply with no count says no frequency at all.
  */
-const isAssistantPrice = (price: Record<string, unknown> | undefined): price is Record<string, unknown> & { id: string } => {
+const isAssistantPrice = (price: Record<string, unknown> | null | undefined): price is Record<string, unknown> & { id: string } => {
   const recurring = price?.recurring as { interval?: unknown; interval_count?: unknown } | null | undefined;
   return Boolean(price) && typeof price?.id === "string" && price.unit_amount === ASSISTANT_PRICE_CENTS && price.currency === "usd" &&
     recurring?.interval === "month" && recurring.interval_count === 1;

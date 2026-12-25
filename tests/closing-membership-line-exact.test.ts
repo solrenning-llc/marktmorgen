@@ -64,6 +64,8 @@ is("its period ending before it starts", share(invoice([membership({ period: { s
 is("its amount read as 0: no paid membership, null", share(invoice([membership({ amount: 0, discount_amounts: [] }), other()], 1_000)), null);
 is("a proration line is still never the membership's own", share(invoice([membership({ proration: true }), other()])), null);
 is("a US$0 subscription line listed first never hides the paid one: its share, 1,000", share(invoice([membership({ amount: 0, discount_amounts: [] }), membership(), other()])), 1_000);
+is("nor does one a coupon made free: the paid one's share, 1,000", share(invoice([membership({ discount_amounts: [{ amount: 2_000 }] }), membership(), other()])), 1_000);
+is("every one made free by a coupon: no paid membership", share(invoice([membership({ discount_amounts: [{ amount: 2_000 }] }), other()], 1_000)), null);
 is("a US$0 subscription line whose period does not read still throws", share(invoice([membership({ amount: 0, discount_amounts: [], period: { start: PERIOD.start } }), membership(), other()])), "unknown");
 
 part("What the invoice took must be whole cents too");

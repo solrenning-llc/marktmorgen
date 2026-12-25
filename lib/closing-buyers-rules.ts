@@ -265,8 +265,9 @@ export function membershipLineOf(invoice: { lines?: { data?: InvoiceLine[]; has_
   // Every subscription line that is not a proration is the membership's own, read by what it is, never by whether its
   // figures read (coordinator 7405): if any of them has an amount or a period that is text, NaN, past a safe integer
   // or missing, or an end not after its start, the membership could not be read, so it throws (the member is tried
-  // again, f:) and an older invoice's period is never taken for it. Then the first with a positive amount is the paid
-  // one, so a US$0 item listed first never hides it (coordinator 7091257612); none positive is no paid membership.
+  // again, f:) and an older invoice's period is never taken for it. Then the first that cost something once its
+  // discounts are off is the paid one, so an item of US$0, or one a coupon made free, listed first never hides it
+  // (coordinator 7091257612); none is no paid membership.
   const owns = lines.filter((line) => {
     const proration = line.proration === true || line.parent?.subscription_item_details?.proration === true;
     const subscription = line.type === "subscription" || line.parent?.type === "subscription_item_details";
@@ -277,9 +278,6 @@ export function membershipLineOf(invoice: { lines?: { data?: InvoiceLine[]; has_
     const start = line.period?.start, end = line.period?.end;
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || (end as number) <= (start as number)) throw new Error("a paid invoice's membership period could not be read");
   }
-  const own = owns.find((line) => (line.amount as number) > 0);
-  if (!own) return null;
-  const ps = own.period!.start as number, pe = own.period!.end as number;
   // Every line's money is read as whole smallest units (rule 24): an amount or a discount that is text, a fraction,
   // past a safe integer, or a negative discount, is money that could not be read, never zero, so the share is not
   // made up; it throws, and the closing tries the member again (lib/closing-holds.ts, f:). The same for what the
@@ -292,6 +290,9 @@ export function membershipLineOf(invoice: { lines?: { data?: InvoiceLine[]; has_
     if (!Number.isSafeInteger(amount)) throw new Error("a paid invoice line's net amount could not be read");
     return amount;
   };
+  const own = owns.find((line) => net(line) > 0);
+  if (!own) return null;
+  const ps = own.period!.start as number, pe = own.period!.end as number;
   const nets = lines.reduce((sum, line) => sum + net(line), 0);
   if (!Number.isSafeInteger(nets)) throw new Error("a paid invoice's line total could not be read");
   const paid = invoice.amount_paid;

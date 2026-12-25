@@ -1,0 +1,91 @@
+/**
+ * Issue #4049 (Codex C2): GET /api/v1/bookings reads at most MAX_PAGES pages of the creator's completed Stripe
+ * checkouts (lib/calls.ts, readCallSessions), which says `partial` when the last page read still had more behind it.
+ * The API read through paidCalls, which drops that, and answered 200 with the bookings it reached as the whole list:
+ * an integration synchronising bookings could miss paid ones without any sign. Now the answer says `has_more`, as
+ * GET /api/v1/codes does for its newest page: true when Stripe holds older checkouts this read did not reach.
+ *
+ * Synthetic store, key and Stripe answers only.
+ */
+import { readFileSync } from "node:fs";
+import { type ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import DevelopersPage from "@/app/developers/page";
+import { GET as bookingsRead } from "@/app/api/v1/bookings/route";
+import { makeKey } from "@/lib/api-keys";
+import { claimHandle, ensureStatsId, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
+import { paidPeriod } from "./billing-period-fixture";
+import { store as redis } from "./redis-stub";
+import { done, is, part } from "./check";
+
+process.env.STRIPE_SECRET_KEY = "sk_test_api_bookings_has_more_only";
+
+// Each page holds a real booking, so a cut reading with non-empty data must keep has_more.
+const clock = Date.now();
+Date.now = () => clock;
+const callsSource = readFileSync("lib/calls.ts", "utf8");
+const pageBound = Number(callsSource.match(/const MAX_PAGES = (\d+)/)?.[1]);
+let seenSince = "";
+let olderOnly = false;
+let alwaysMore = true;
+let pages = 0;
+globalThis.fetch = (async (input: string | URL | Request) => {
+  const url = new URL(String(input instanceof Request ? input.url : input));
+  if (url.pathname.endsWith("/checkout/sessions")) {
+    pages += 1;
+    seenSince = url.searchParams.get("created[gte]") ?? "";
+    const row = { id: `cs_test_HasMore${pages}`, object: "checkout.session", created: Math.floor(clock / 1000) - (olderOnly ? 150 * 86400 : 1), status: "complete", payment_status: "paid", amount_total: 12000, currency: "usd", customer_details: { email: "buyer@example.com", name: "Test buyer" }, metadata: { kind: "call", store: "bookingsmore", start: String(clock + 86400000), end: String(clock + 90000000), product: "synthetic", title: "Synthetic call", tz: "UTC" } };
+    return new Response(JSON.stringify({ object: "list", data: row.created >= Number(seenSince) ? [row] : [], has_more: alwaysMore }), { status: 200 });
+  }
+  return new Response(JSON.stringify({ object: "list", data: [], has_more: false }), { status: 200 });
+}) as typeof fetch;
+
+async function main(): Promise<void> {
+  redis.clear();
+  const owner = "api-bookings-more@example.com";
+  await claimHandle(owner, "bookingsmore", "Bookings More", "");
+  await ensureStatsId(owner);
+  await setSubscription(owner, { customerId: "cus_BookingsMore01", subscriptionId: "sub_BookingsMore01", active: true, tier: "pro", cycle: "month", period: paidPeriod() });
+  await setStripeAccount(owner, "acct_1BookingsMore01", true);
+  const made = await makeKey((await storeForEmail(owner))!.sid, "Synthetic reader");
+  if (!made.ok) throw new Error("no synthetic key");
+  const get = (path: string) => bookingsRead(new Request(`https://marktmorgen.com${path}`, { headers: { Authorization: `Bearer ${made.key}` } }));
+
+  part("Stripe still has more after the last page read: the answer says so");
+  const cut = await get("/api/v1/bookings");
+  const cutBody = (await cut.json()) as { data?: unknown[]; has_more?: unknown };
+  is("200, with the bookings it reached", [cut.status, Array.isArray(cutBody.data)], [200, true]);
+  is("has_more is true, never a complete-looking list", cutBody.has_more, true);
+  is("a cut reading still has booking rows", (cutBody.data?.length ?? 0) > 0, true);
+  is("it stopped at its exact page bound", pages, pageBound);
+  is("the read requests only checkouts created in the last 120 days", seenSince, String(Math.floor(clock / 1000) - 120 * 86400));
+
+  part("The developer page says what the list may leave out");
+  const page = renderToStaticMarkup(DevelopersPage() as ReactElement).replace(/<[^>]*>/g, "").replace(/\s+/g, " ");
+  is("it counts checkouts, never promising that many bookings", page.includes("it reads your newest 500 completed checkouts of the last 120 days, whatever they sold"), true);
+  is("has_more: the list may not have every booking", page.includes("has_more is true when those days had more checkouts than that, so the list may not have every booking."), true);
+  is("a booking paid for before those days is never in it", page.includes("A booking paid for more than 120 days ago is never in the list, whatever has_more says."), true);
+
+  part("Kept with ?fields=, which shapes the rows, not the answer");
+  pages = 0;
+  const shaped = (await (await get("/api/v1/bookings?fields=id")).json()) as { has_more?: unknown };
+  is("has_more still true", shaped.has_more, true);
+
+  part("Control: Stripe's list ends inside the bound: has_more is false");
+  alwaysMore = false;
+  pages = 0;
+  const whole = (await (await get("/api/v1/bookings")).json()) as { data?: unknown[]; has_more?: unknown };
+  is("has_more is false, one page read", [whole.has_more, pages], [false, 1]);
+
+  part("A future booking paid 150 days ago is outside this window even when has_more is false");
+  olderOnly = true;
+  pages = 0;
+  const older = (await (await get("/api/v1/bookings")).json()) as { data?: unknown[]; has_more?: unknown };
+  is("false does not include bookings bought before the window", [older.data?.length, older.has_more, pages], [0, false, 1]);
+
+  done();
+}
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

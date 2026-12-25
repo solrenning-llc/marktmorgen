@@ -469,9 +469,11 @@ function escapeHtml(text: string): string {
 }
 
 /** A notice's email, which is not a list email: no way to stop it, just why it came. */
-function noticeHtml(body: string, why: string, lang: string, sent: string): string {
-  return `<!doctype html><html lang="${escapeHtml(lang)}"><body style="margin:0;padding:0;background:#f7f5f0">
-<div style="max-width:560px;margin:0 auto;padding:32px 20px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:16px;line-height:1.6;color:#1c1917">
+/** The notice as a whole document, as every other email is (lib/email-document.ts): its language, its title, its character set and one named article (AX274; issue #4156). */
+export function noticeHtml(subject: string, body: string, why: string, lang: string, sent: string): string {
+  const title = escapeHtml(subject.replace(/[\r\n]+/g, " ").trim());
+  return `<!doctype html><html lang="${escapeHtml(lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title></head><body style="margin:0;padding:0;background:#f7f5f0">
+<div role="article" aria-roledescription="email" aria-label="${title}" lang="${escapeHtml(lang)}" style="max-width:560px;margin:0 auto;padding:32px 20px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:16px;line-height:1.6;color:#1c1917">
 <div style="background:#ffffff;border-radius:16px;padding:28px 24px">${bodyHtml(body)}</div>
 <div style="padding:20px 8px 0;font-size:13px;line-height:1.5;color:#57534e">
 <p style="margin:0 0 8px">${escapeHtml(why)}</p>
@@ -747,7 +749,7 @@ export async function advanceEventJob(
               to: member.e,
               subject: words.subject.slice(0, 150),
               text: `${words.body}\n\n—\n${words.why}\n${communityWords(store.language).mailSentWith}`,
-              html: noticeHtml(words.body, words.why, LANGUAGES[parseLanguage(store.language)].locale, communityWords(store.language).mailSentWith),
+              html: noticeHtml(words.subject.slice(0, 150), words.body, words.why, LANGUAGES[parseLanguage(store.language)].locale, communityWords(store.language).mailSentWith),
               replyTo: store.email,
             });
           }

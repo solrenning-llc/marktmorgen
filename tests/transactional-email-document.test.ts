@@ -5,11 +5,14 @@
  * moved" and member invitation letters, and the store-closing letter. Each is
  * now a whole document: doctype, `lang` (3.1.1), a `<title>` from the subject
  * (2.4.2), the character set, a viewport (1.4.10), one named article, and every
- * text color at 7:1 or more on every background the email paints (1.4.6).
+ * text color at 7:1 or more on every background the email paints (1.4.6). The
+ * notice of a community event and the week's ads are too (issue #4156).
  */
 import { letterHtml as closingLetterHtml } from "@/lib/closing-buyers-rules";
 import { letterHtml as importLetterHtml } from "@/lib/imports";
 import { givenEmailHtml } from "@/lib/api-write";
+import { noticeHtml } from "@/lib/community-event-mail";
+import { weeklyAdReport } from "@/lib/ad-weekly-report";
 import { emailDocument, emailParagraphs } from "@/lib/email-document";
 import { done, is, part } from "./check";
 
@@ -70,6 +73,21 @@ part("the access an API gave");
 {
   const html = givenEmailHtml({ language: "en" }, "You have access to Course", "Hi\n\nOpen: https://example.test/o");
   wholeDocument("api give", html, "en-US", "You have access to Course");
+}
+
+// Issue #4156.
+part("the notice of a community event");
+{
+  const html = noticeHtml('Moved: "Café" <live>\r\n', "Hallo\n\nhttps://example.test/e", "Why <you>", "de-DE", "Sent with Marktmorgen");
+  wholeDocument("event", html, "de-DE", "Moved: &quot;Café&quot; &lt;live&gt;");
+  is("event: the words, the reason and who sent it stay", ["https://example.test/e", "Why &lt;you&gt;", "Sent with Marktmorgen"].map((words) => html.includes(words)), [true, true, true]);
+}
+
+part("the week's ads");
+{
+  const { html, subject } = weeklyAdReport({ results: null, currency: "usd" } as unknown as Parameters<typeof weeklyAdReport>[0]);
+  wholeDocument("ads", html, "en-US", subject);
+  is("ads: it starts at the first heading", [html.match(/<h\d/)?.[0], html.split("<h1").length - 1], ["<h1", 1]);
 }
 
 done();

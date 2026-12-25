@@ -103,7 +103,7 @@ is("every column header is a th with scope col", headers(full.html), [...WEEKLY_
 is("column headers are marked as such", (full.html.match(/<th scope="col">/g) ?? []).length, WEEKLY_AD_COLUMNS.length);
 is("each row is headed by its campaign with scope row", (full.html.match(/<th scope="row">/g) ?? []).length, full.rows.length);
 is("the report says its language", full.html.includes('lang="en-US"'), true);
-is("headings and words come before the table", full.html.indexOf("<h2>") >= 0 && full.html.indexOf("<h2>") < full.html.indexOf("<table"), true);
+is("headings and words come before the table", full.html.indexOf("<h1>") >= 0 && full.html.indexOf("<h1>") < full.html.indexOf("<table"), true);
 for (const report of [full, noSpend, partialReport, bigReport]) {
   const rows = bodyRows(report.html);
   is("the table has every row", rows.length, report.rows.length);

@@ -5,6 +5,7 @@
  * daily job tries (lib/store-forget-retry.ts), and leaves it only once Redis answered each delete with its own count.
  * Synthetic only, through the real POST route.
  */
+import { createHash } from "node:crypto";
 import { NextRequest } from "next/server";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { claimHandle, createStore, ensureStatsId, storeForId } from "@/lib/store";
@@ -82,6 +83,47 @@ async function main(): Promise<void> {
     redis.pipeline = real;
     is("the next one finishes it", [await retryStoreForgets(Date.now() + 30_000).then((r) => [r.done, r.failed]), line()], [[1, 0], 0]);
     is("nothing of its team is kept", [kept(store.sid), (await memberStores(mate(0))).length], [[0, 0], 0]);
+  }
+
+  part("Was RED (GPT-6.1 Terra on #6037): a try that cannot read the team, or takes out only part of the index, is not done");
+  {
+    const index = (sid: string) => Array.from({ length: MAX_TEAM }, (_, n) => redis.run(["SISMEMBER", `nl:team:of:${createHash("sha256").update(`nimbus-team-of:${mate(n)}`).digest("hex").slice(0, 40)}`, sid])).join("");
+    const store = await extraWithTeam("indexextra");
+    is("control: every teammate's index holds the store", index(store.sid), "11111");
+    const reads = (commands: Command[]) => commands.length === 1 && commands[0][0] === "GET" && commands[0][1] === `nl:team:${store.sid}`;
+    redis.pipeline = async (commands: Command[]) => (reads(commands) ? [7] : real(commands));
+    is("said partly deleted", await deleteFromStudio("indexextra", store.sid), "partly");
+    const tryAgain = () => retryStoreForgets(Date.now() + 30_000).then((r) => [r.done, r.failed]);
+    is("a daily try whose read answers in another shape fails, with nothing of the team deleted", [await tryAgain(), kept(store.sid), index(store.sid), line()], [[0, 1], [1, 1], "11111", 1]);
+    for (const [what, answer] of [["failed", null], ["was answered with another count", [1, 1, 1, 7, 1]]] as [string, unknown[] | null][]) {
+      let cut = false;
+      redis.pipeline = async (commands: Command[]) => {
+        if (cut || commands[0]?.[0] !== "SREM") return real(commands);
+        cut = true;
+        // The rest of the index fails; whatever else came in the same request is done, as Redis does it.
+        await real(commands.filter(([name], i) => i < 2 || name !== "SREM"));
+        if (answer === null) throw new Error("synthetic Redis failure");
+        return answer;
+      };
+      is(`a try whose index delete ${what} fails, and the team that names its people stays`, [await tryAgain(), cut, kept(store.sid), index(store.sid)], [[0, 1], true, [1, 1], "00111"]);
+    }
+    redis.pipeline = real;
+    is("the next one finishes it, and no index holds the store", [await tryAgain(), kept(store.sid), index(store.sid), line()], [[1, 0], [0, 0], "00000", 0]);
+  }
+
+  part("A store with nobody else on its team");
+  {
+    const made = await createStore(OWNER, "aloneextra", "Alone store", "");
+    if (!made.ok) throw new Error("no extra store");
+    await logTeam(made.store.sid, { who: OWNER, role: "owner", what: "Synthetic entry" });
+    const sizes: number[] = [];
+    redis.pipeline = async (commands: Command[]) => {
+      sizes.push(commands.length);
+      return real(commands);
+    };
+    await dropTeam(made.store);
+    redis.pipeline = real;
+    is("its log goes, and no request without a command is sent", [kept(made.store.sid), sizes], [[0, 0], [1, 2]]);
   }
 
   part("A delete's answer that is not its own count is not taken for done");

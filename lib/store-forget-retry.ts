@@ -351,11 +351,11 @@ export async function storeForgetMonth(month: string): Promise<StoreForgetMonth 
  * numbers only). Empty when nothing is in line and nothing was given up.
  */
 export function storeForgetLine(m: StoreForgetMonth | null): string {
-  if (m === null) return "Apagamento de webhooks e chaves de lojas excluídas: não foi possível ler a fila neste mês; o estado é desconhecido.";
+  if (m === null) return "Apagamento dos dados de lojas excluídas (equipe, webhooks, chaves, notas do assistente ou arquivos): não foi possível ler a fila neste mês; o estado é desconhecido.";
   if (!m.queued && !m.gaveUp && !m.waitingNow && !m.keptNow) return "";
   const parts = [
-    `Apagamento de webhooks e chaves de lojas excluídas em ${m.month}: ${m.queued} entraram na fila de nova tentativa, ${m.done} terminaram, ${m.gaveUp} esgotaram as ${FORGET_TRIES} tentativas.`,
-    `Agora: ${m.waitingNow} aguardando nova tentativa; ${m.keptNow} com dados ainda guardados depois de todas as tentativas (registros de entregas de webhooks, que podem conter dados de compradores, e chaves de API), que precisam de ação manual.`,
+    `Apagamento dos dados de lojas excluídas (equipe, webhooks, chaves, notas do assistente ou arquivos) em ${m.month}: ${m.queued} entraram na fila de nova tentativa, ${m.done} terminaram, ${m.gaveUp} esgotaram as ${FORGET_TRIES} tentativas.`,
+    `Agora: ${m.waitingNow} aguardando nova tentativa; ${m.keptNow} com dados ainda guardados depois de todas as tentativas (de um ou mais desses grupos: registros de entregas de webhooks, que podem conter dados de compradores, endereços da equipe, chaves de API, notas ou arquivos), que precisam de ação manual.`,
   ];
   return parts.join(" ");
 }

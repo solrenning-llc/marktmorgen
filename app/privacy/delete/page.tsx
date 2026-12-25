@@ -181,6 +181,11 @@ export default async function DeletePage({ searchParams }: Params) {
                   This page cannot confirm the deletion result. Ask for a new link below to check which stores still hold your data.
                 </p>
               ) : null}
+              {statusKey === "more" && confirmed && n > 0 ? (
+                <p className="notice notice-info mb-6" role="status">
+                  {n === 1 ? "You were deleted from 1 store. That store will not email you again." : `You were deleted from ${n} stores. Those stores will not email you again.`}
+                </p>
+              ) : null}
               {token && !status ? (
                 <p className="notice notice-error mb-6" role="alert">
                   That link has run out or was already used. Ask for a new one below.

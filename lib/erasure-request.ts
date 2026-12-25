@@ -33,6 +33,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { applyIfHeld } from "@/lib/redis-lock";
+import { UnknownReplyError } from "@/lib/redis-reply";
 import { withinLimit } from "@/lib/request-guard";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { type Store, storeForHandleExact, storeForId } from "@/lib/store";
@@ -341,6 +342,7 @@ export async function confirmErasure(token: string, now = Date.now()): Promise<E
   const asRead = { key, token: raw as string };
   const deleted: string[] = [];
   const later: string[] = [];
+  const finished = new Set<string>();
   for (const sid of grant.s) {
     if (Date.now() - now > PRESS_MS) {
       later.push(sid);
@@ -359,6 +361,7 @@ export async function confirmErasure(token: string, now = Date.now()): Promise<E
       continue;
     }
     deleted.push(store.name);
+    finished.add(sid);
     await tellOwner(store, grant.e).catch((error: unknown) => console.error("telling a store's owner about a deletion failed", error));
   }
   if (later.length) {
@@ -373,26 +376,56 @@ export async function confirmErasure(token: string, now = Date.now()): Promise<E
         console.error("keeping what is left of a deletion link was not confirmed", error);
         return true;
       });
-    return kept ? { state: "more", deleted, later } : afterAnotherPress(key, deleted);
+    if (kept) return { state: "more", deleted, later };
+    const now = await afterAnotherPress(key, deleted, finished);
+    if (now) return now;
+  } else {
+    // Every store of the link as it was read is done, whatever another press wrote meanwhile; one not let go runs out by itself.
+    await letGo(asRead, ttl, finished).catch((error: unknown) => console.error("letting go of a used deletion link failed", error));
   }
-  // Every store of the link as it was read is done, whatever another press wrote meanwhile; one not let go runs out by itself.
-  await applyIfHeld({ ...asRead, ttlSeconds: ttl }, [{ op: "DEL", key, words: [] }]).catch((error: unknown) => console.error("letting go of a used deletion link failed", error));
   // The link was made when more stores knew the address; another link may have finished them since. Not read: said to
   // be left, so the person asks again rather than believe it is done.
   const rest = grant.m === true && (await openStoresKnowing(grant.e, 0).then((left) => left.more, () => true));
-  return { state: "done", deleted, later, ...(rest ? { rest: true as const } : {}) };
+  return { state: "done", deleted, later: [], ...(rest ? { rest: true as const } : {}) };
 }
+
+/**
+ * Lets go of a link whose every store this press finished, only while it is still the one read. Another press may have
+ * written it again meanwhile with stores it left, all of them done here: it is read again and let go as it is then, up
+ * to LET_GO_TRIES times. One that names a store not finished here is left as it is.
+ */
+async function letGo(read: { key: string; token: string }, ttlSeconds: number, finished: ReadonlySet<string>): Promise<void> {
+  let token = read.token;
+  for (let tries = 0; tries < LET_GO_TRIES; tries += 1) {
+    if (await applyIfHeld({ key: read.key, token, ttlSeconds }, [{ op: "DEL", key: read.key, words: [] }])) return;
+    const reply = await redisPipeline([["GET", read.key]]);
+    if (!exactGrantReply(reply, 1)) throw new UnknownReplyError("a deletion link read again");
+    const raw = reply[0];
+    if (raw === null) return;
+    const left = parseGrant(raw)?.s;
+    if (!left || !left.every((sid) => finished.has(sid))) return;
+    token = raw as string;
+  }
+  throw new Error("the link kept changing");
+}
+const LET_GO_TRIES = 3;
 
 /**
  * What a press says when its link changed under it (#4281): the link as it is now. Gone (another press used it up, or
  * it ran out) is "gone", as for a link already used: this press cannot tell which of the other stores are done.
- * Still there, or not known: "more", with nothing written.
+ * Still there, or not known: "more", with nothing written, and never a store this press finished among those left. When
+ * only such stores are left, the other press did the rest: the link is let go, and the answer is null, all done.
  */
-async function afterAnotherPress(key: string, deleted: string[]): Promise<EraseDone> {
-  const reply = await redisPipeline([["GET", key]]).catch(() => null);
-  if (!exactGrantReply(reply, 1)) return { state: "more", deleted, later: [] };
-  if (reply[0] === null) return { state: "gone", deleted, later: [] };
-  return { state: "more", deleted, later: parseGrant(reply[0])?.s ?? [] };
+async function afterAnotherPress(key: string, deleted: string[], finished: ReadonlySet<string>): Promise<EraseDone | null> {
+  const reply = await redisPipeline([["GET", key], ["TTL", key]]).catch(() => null);
+  if (!exactGrantReply(reply, 2)) return { state: "more", deleted, later: [] };
+  const [raw, ttl] = reply;
+  if (raw === null) return { state: "gone", deleted, later: [] };
+  const held = parseGrant(raw)?.s;
+  const later = (held ?? []).filter((sid) => !finished.has(sid));
+  if (!held || later.length || typeof ttl !== "number" || !Number.isSafeInteger(ttl) || ttl <= 0) return { state: "more", deleted, later };
+  await letGo({ key, token: raw as string }, ttl, finished).catch((error: unknown) => console.error("letting go of a used deletion link failed", error));
+  return null;
 }
 
 /** The owner's note: done, not asked. One of the store's own emails (lib/store-allowance-rules.ts, "email"). */

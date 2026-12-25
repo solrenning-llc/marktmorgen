@@ -46,11 +46,12 @@ export async function POST(request: NextRequest) {
     if (action === "confirm") {
       const token = String(form.get("token") ?? "").slice(0, 80);
       const done = await confirmErasure(token);
-      if (done.state === "gone") return away("status=expired");
-      const state = done.rest ? "part" : done.state;
+      if (done.state === "gone" && !done.deleted.length) return away("status=expired");
+      // Used up in another tab, or its hour over, while this press deleted from some: said with what it did.
+      const state = done.rest ? "part" : done.state === "gone" ? "more" : done.state;
       const receipt = makeErasureReceipt(state, done.deleted.length, token);
       const result = receipt ? `&receipt=${encodeURIComponent(receipt)}` : "";
-      if (done.state === "more") return away(`status=more&token=${encodeURIComponent(token)}${result}`);
+      if (state === "more") return away(`status=more&token=${encodeURIComponent(token)}${result}`);
       return away(`status=${state}${result}`);
     }
     return new Response("Bad request", { status: 400 });

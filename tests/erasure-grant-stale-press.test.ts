@@ -10,6 +10,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
+import { isValidElement, type ReactNode } from "react";
+import { NextRequest } from "next/server";
+import DeletePage from "@/app/privacy/delete/page";
+import { POST } from "@/app/api/privacy/erase/route";
 import { confirmErasure, readErasureLink } from "@/lib/erasure-request";
 import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, storeForEmail, type Store } from "@/lib/store";
 import { store as redis } from "./redis-stub";
@@ -163,4 +167,91 @@ test("a link changed under a press, then not read: more, never an error", async 
   } finally {
     redis.pipeline = original;
   }
+});
+
+/** Runs `press` with the link written, by another tab, right before its first write of it. */
+async function meanwhile<T>(key: string, act: () => void, press: () => Promise<T>): Promise<T> {
+  const original = redis.pipeline.bind(redis);
+  let done = false;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (!done && commands.some(writes(key))) {
+      done = true;
+      act();
+    }
+    return original(commands);
+  }) as typeof redis.pipeline;
+  try {
+    return await press();
+  } finally {
+    redis.pipeline = original;
+    assert.ok(done, "the link was written meanwhile");
+  }
+}
+
+test("a press that finished every store lets go of the link another press wrote again meanwhile", async () => {
+  redis.clear();
+  const x = await storeNamed("stalebothx");
+  const y = await storeNamed("stalebothy");
+  const token = "1".repeat(64);
+  const key = keyOf(token);
+  redis.run(["SET", key, JSON.stringify({ e: PERSON, s: [x.sid, y.sid] }), "EX", 3600]);
+  const done = await meanwhile(key, () => redis.run(["SET", key, JSON.stringify({ e: PERSON, s: [y.sid] }), "EX", 3000]), () => confirmErasure(token));
+  assert.deepEqual(done, { state: "done", deleted: [x.name, y.name], later: [] });
+  assert.equal(redis.run(["GET", key]), null, "nothing is left to press again");
+});
+
+test("but never a link that names a store it did not finish", async () => {
+  redis.clear();
+  const x = await storeNamed("staleotherx");
+  const y = await storeNamed("staleothery");
+  const token = "2".repeat(64);
+  const key = keyOf(token);
+  const other = JSON.stringify({ e: PERSON, s: [y.sid] });
+  redis.run(["SET", key, JSON.stringify({ e: PERSON, s: [x.sid] }), "EX", 3600]);
+  await meanwhile(key, () => redis.run(["SET", key, other, "EX", 3000]), () => confirmErasure(token));
+  assert.equal(redis.run(["GET", key]), other);
+});
+
+test("two presses that finished one store each: done, and the link is let go", async () => {
+  redis.clear();
+  const x = await storeNamed("stalehalvesx");
+  const y = "e".repeat(32);
+  const token = "3".repeat(64);
+  const key = keyOf(token);
+  redis.run(["SET", key, JSON.stringify({ e: PERSON, s: [x.sid, y] }), "EX", 3600]);
+  const done = await meanwhile(key, () => redis.run(["SET", key, JSON.stringify({ e: PERSON, s: [x.sid] }), "EX", 3000]), () => confirmErasure(token));
+  assert.deepEqual(done, { state: "done", deleted: [x.name], later: [] });
+  assert.equal(redis.run(["GET", key]), null);
+});
+
+test("a store this press finished is never said to be left", async () => {
+  redis.clear();
+  const x = await storeNamed("stalesaidx");
+  const y = "e".repeat(32);
+  const z = "f".repeat(32);
+  const token = "4".repeat(64);
+  const key = keyOf(token);
+  redis.run(["SET", key, JSON.stringify({ e: PERSON, s: [x.sid, y, z] }), "EX", 3600]);
+  const left = JSON.stringify({ e: PERSON, s: [x.sid, z] });
+  assert.deepEqual(await meanwhile(key, () => redis.run(["SET", key, left, "EX", 3000]), () => confirmErasure(token)), { state: "more", deleted: [x.name], later: [z] });
+  assert.equal(redis.run(["GET", key]), left);
+});
+
+const textOf = (node: ReactNode): string =>
+  Array.isArray(node) ? node.map(textOf).join("") : typeof node === "string" || typeof node === "number" ? String(node) : isValidElement<{ children?: ReactNode }>(node) ? textOf(node.props.children) : "";
+
+test("a link used up meanwhile: the page still says from how many stores this press deleted", async () => {
+  process.env.NIMBUS_DATA_KEY ??= "erasure-render-key-32-characters-long";
+  redis.clear();
+  const x = await storeNamed("stalepagex");
+  const token = "5".repeat(64);
+  const key = keyOf(token);
+  const press = () => POST(new NextRequest("https://marktmorgen.com/api/privacy/erase", { method: "POST", headers: { host: "marktmorgen.com", origin: "https://marktmorgen.com", "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ action: "confirm", token }).toString() }));
+  redis.run(["SET", key, JSON.stringify({ e: PERSON, s: [x.sid, "f".repeat(32)] }), "EX", 3600]);
+  const answered = await meanwhile(key, () => redis.run(["DEL", key]), press);
+  const shown = async (at: Response) => textOf(await DeletePage({ searchParams: Promise.resolve(Object.fromEntries(new URL(at.headers.get("location")!).searchParams)) }));
+  const said = await shown(answered);
+  assert.ok(said.includes("You were deleted from 1 store. That store will not email you again."), said.slice(0, 600));
+  assert.ok(said.includes("That link has run out or was already used."));
+  assert.equal(new URL((await press()).headers.get("location")!).searchParams.get("status"), "expired", "pressed again, with nothing deleted: only that it was used");
 });

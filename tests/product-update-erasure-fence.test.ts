@@ -60,7 +60,12 @@ async function started(buyers: string[]) {
   return { shop, emails, job: update.job.id };
 }
 
-test("a completed erasure falls between the confirmed note and the stop-grant write", async () => {
+/** The store as a run read it before it had a list: who was deleted is asked on the list it has by then (#5167). */
+const beforeItsList = async (handle: string) => {
+  const found = await storeForHandle(handle);
+  return found && { ...found, listId: null };
+};
+for (const [name, load] of [["", storeForHandle], [", the store read before it had a list", beforeItsList]] as const) test(`a completed erasure falls between the confirmed note and the stop-grant write${name}`, async () => {
   const { shop, emails, job } = await started([person]);
   let reached!: () => void;
   const reachedP = new Promise<void>((r) => (reached = r));
@@ -71,7 +76,7 @@ test("a completed erasure falls between the confirmed note and the stop-grant wr
     if (!paused && isGrantWrite(commands)) { paused = true; reached(); await hold; }
     return original(commands);
   }) as Pipeline;
-  const pending = advanceUpdate(job, storeForHandle, Date.now() + 20000);
+  const pending = advanceUpdate(job, load, Date.now() + 20000);
   await reachedP;
   let erased = false;
   try {
@@ -87,7 +92,7 @@ test("a completed erasure falls between the confirmed note and the stop-grant wr
   assert.deepEqual([emails, grants()], [[], []], "nor does the next run write or send");
 });
 
-test("somebody deleted while the other links of the batch are written: nothing goes in that run, and the next leaves them out", async () => {
+for (const [name, load] of [["", storeForHandle], [", the store read before it had a list", beforeItsList]] as const) test(`somebody deleted while the other links of the batch are written: nothing goes in that run, and the next leaves them out${name}`, async () => {
   const other = "w-second-person@example.test";
   const { shop, emails, job } = await started([person, other]);
   let first = "";
@@ -101,7 +106,7 @@ test("somebody deleted while the other links of the batch are written: nothing g
     }
     return original(commands);
   }) as Pipeline;
-  const run = await advanceUpdate(job, storeForHandle, Date.now() + 20000);
+  const run = await advanceUpdate(job, load, Date.now() + 20000);
   redis.pipeline = original;
   assert.deepEqual([[person, other].includes(first), erased, emails, run?.status], [true, true, [], "waiting"]);
   await advanceUpdate(job, storeForHandle, Date.now() + 20000);

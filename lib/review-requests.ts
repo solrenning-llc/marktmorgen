@@ -51,7 +51,7 @@ import { ASK_DUE_KEY, type AskEntry, againDueAt, dueAt, readAskMember } from "@/
 import { mintReviewLink, provePurchase } from "@/lib/review-proof";
 import { readReview, reviewId } from "@/lib/reviews";
 import { REVIEW_SITES, parseReviewElsewhere } from "@/lib/review-elsewhere";
-import { type Store, storeForHandle } from "@/lib/store";
+import { type Store, storeForHandle, withList } from "@/lib/store";
 import { storeOrGone } from "@/lib/store-gone";
 import { speech } from "@/lib/buyer-words";
 import { givingWords } from "@/lib/buyer-words/giving";
@@ -100,7 +100,7 @@ function stopToken(statsId: string, email: string): string {
 }
 
 /** The request's stop link, or null when the address was deleted from the store meanwhile: nothing is kept, and nothing may be sent. */
-async function stopLink(store: Store, email: string): Promise<string | null> {
+async function stopLink(store: Store & { listId: string }, email: string): Promise<string | null> {
   const token = stopToken(store.statsId ?? "", email);
   const grant = { s: store.statsId, e: normaliseEmail(email), h: store.handle, n: store.mail?.fromName || store.name };
   // The link itself is counted in the store's room at what it really adds,
@@ -284,7 +284,7 @@ export async function sendReviewRequests(
   const raw = repliesFor(await redisPipeline([["ZRANGEBYSCORE", ASK_DUE_KEY, 0, nowSeconds, "LIMIT", 0, MAX_ASKS_PER_RUN]]), 1)?.[0];
   if (!Array.isArray(raw) || !raw.every((m) => typeof m === "string")) throw new exactReply.UnknownReplyError("the review requests that are due");
   const members = raw as string[];
-  const stores = new Map<string, Store | null>();
+  const stores = new Map<string, (Store & { listId: string }) | null>();
   const groups = new Map<string, { store: Store; ready: Ready[] }>();
   const drop = async (member: string) => {
     counts.dropped += 1;
@@ -325,7 +325,7 @@ export async function sendReviewRequests(
     // and the failure is not kept for the run, so the store's other orders are read again.
     if (!stores.has(entry.handle)) {
       const loaded = await storeOrGone(load, entry.handle).then(
-        (found) => ({ found }),
+        async (found) => ({ found: found?.reviewAsk.days ? await withList(found) : null }),
         (error: unknown) => {
           console.error("reading a store for a review request failed", error);
           return null;

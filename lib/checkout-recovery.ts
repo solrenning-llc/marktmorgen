@@ -41,7 +41,7 @@
  */
 import { fromPrice, listedLengths } from "@/lib/call-lengths";
 import { takeDataBytes } from "@/lib/store-data";
-import { ensureListId, saleHandles, storeRef } from "@/lib/store";
+import { saleHandles, withList } from "@/lib/store";
 import { activeIntro } from "@/lib/intro-price";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { normaliseEmail } from "@/lib/auth";
@@ -185,10 +185,7 @@ async function stopLink(store: Store, email: string): Promise<{ token: string; p
   // link that may lead nowhere (docs/reviews/pf1-sweep-r24.md, F1).
   let erased = false;
   try {
-    // A store read before it had a list may have one now, made by the first deletion: read again, never taken as
-    // "nobody was deleted". Once a store has a list it keeps it, so this is asked of a store without one only.
-    const listId = store.listId ?? (await ensureListId(storeRef(store)))?.listId;
-    if (!listId) throw new Error("no list to read the store's deleted people on");
+    const { listId } = await withList(store);
     erased = (await keepUnlessErased(linkKey(token), listId, JSON.stringify(grant), LINK_SECONDS, [normaliseEmail(email)])).size > 0;
   } catch (error) {
     // The call can reject after the write landed (a connection reset before the reply): the link, with the
@@ -235,13 +232,8 @@ export async function moveStopLink(store: Store, email: string): Promise<{ page:
   const notes = noteForErasure(store.statsId, email, linkKey(token));
   const noted = repliesFor(await redisPipeline(notes), notes.length);
   if (!noted || noted.some((reply) => countOf(reply) === null)) throw new UnknownReplyError("a moved member's stop link");
-  if (store.listId) {
-    const erased = await keepUnlessErased(linkKey(token), store.listId, JSON.stringify(grant), LINK_SECONDS, [normaliseEmail(email)]);
-    if (erased.size) throw new StopLinkErased("a moved member's address was deleted before their stop link was written");
-  } else {
-    const written = repliesFor(await redisPipeline([["SET", linkKey(token), JSON.stringify(grant), "EX", LINK_SECONDS]]), 1);
-    if (!written || written[0] !== "OK") throw new UnknownReplyError("a moved member's stop link");
-  }
+  const erased = await keepUnlessErased(linkKey(token), (await withList(store)).listId, JSON.stringify(grant), LINK_SECONDS, [normaliseEmail(email)]);
+  if (erased.size) throw new StopLinkErased("a moved member's address was deleted before their stop link was written");
   return {
     page: `${SITE_URL}/unsubscribe?r=${token}`,
     oneClick: `${SITE_URL}/api/mail/unsubscribe?r=${token}`,

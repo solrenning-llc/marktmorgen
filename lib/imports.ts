@@ -77,6 +77,7 @@ import {
   setPastBuyers,
   storeForId,
   storeRef,
+  withList,
 } from "@/lib/store";
 import { readAllListings, readListings, readTitles } from "@/lib/catalog";
 import { priceInRange, rangeWords, readMoney } from "@/lib/money";
@@ -315,13 +316,14 @@ export const IMPORT_END_EXTRA_COMMANDS = END_TRIES * (1 + JOB_WRITE_IF_EXTRA_COM
  * The most each email to somebody brought over costs in commands beside what it did before: the store's deleted people
  * read (one HMGET a portion, at most one an email: deletedAmong, lib/suppression.ts suppressedAmong; review of #3476,
  * cost MEDIUM 1), the creator's list's rows read (one HMGET a portion, at most one an email: leftListAmong), and for a
- * member's email or reminder the stop mark read (one EXISTS: remindersStoppedAmong) and its stop link, one a store and
+ * member's email or reminder the stop mark read (one EXISTS: remindersStoppedAmong), for a first email the deleted
+ * people read once more just before it goes (one HMGET a portion, at most one an email) and its stop link, one a store and
  * address, written with its erasure notes once the day and the month have room for the email (three, then one script
  * that keeps the link only while the address is not deleted, billed with its HMGET and SET: lib/checkout-recovery.ts
  * moveStopLink, lib/suppression.ts keepUnlessErased, #5167; lib/erasure-index.ts noteForErasure). Held, command by command, on a member's
  * email and reminder in tests/import-moved-email-commands.test.ts.
  */
-export const MOVED_EMAIL_EXTRA_COMMANDS = 1 + 1 + 1 + 3 + 3;
+export const MOVED_EMAIL_EXTRA_COMMANDS = 1 + 1 + 1 + 1 + 3 + 3;
 /**
  * A member's reminder held because the creator's postal address is missing (review of #3476, Claude 7's cost MEDIUM 1)
  * is tried again once a day (MOVE_HELD_RETRY_MS), not every hour, and only while the renewal date is still more than a
@@ -1034,11 +1036,7 @@ const DELETED = "Deleted from your store before, so left alone";
  * The store's list, given one when it has none yet (as a deletion gives one), so that who was deleted can be checked
  * where the rows are written: a store made before every store had a list is checked the same way.
  */
-async function listFor(store: Store): Promise<string> {
-  const listId = store.listId ?? (await ensureListId(storeRef(store)))?.listId;
-  if (!listId) throw new Error("the store's list could not be read");
-  return listId;
-}
+const listFor = async (store: Store): Promise<string> => (await withList(store)).listId;
 
 /** How the rows' writes check the store's deleted people in the same step (lib/imported-purchases.ts, lib/move-members.ts). */
 const erasedCheck = (listId: string) => ({ key: suppressedKey(listId), print: (email: string) => suppressionPrint(listId, email) });
@@ -1808,11 +1806,12 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   // Those left out for it are counted as not emailed only once nothing is put back, so a pass tried again never
   // counts them twice.
   let refusedCount = 0;
+  let listId = "";
   if (messages.length) {
     let deleted: Set<string>;
     let refused: Set<string>;
     try {
-      const listId = await listFor(store).catch(() => {
+      listId = await listFor(store).catch(() => {
         throw new UnknownReplyError("the store's list");
       });
       // Every store email names its list (stopTags), so a bounce for good or a spam report on it takes the address off
@@ -1890,12 +1889,15 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   if (members) {
     try {
       for (const message of sending) {
-        const stop = await moveStopLink(store, message.to);
+        const stop = await moveStopLink({ ...store, listId }, message.to);
         message.text = [message.text, ...moveFoot(store, stop.page)].join("\n");
         message.headers = { "List-Unsubscribe": `<${stop.oneClick}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" };
       }
+      // The links are written one by one: somebody deleted from the store after theirs was is found here, just before
+      // the portion goes (#5167). It then waits, and the next pass leaves them out.
+      if ((await deletedAmong(listId, sending.map((message) => message.to))).size) throw new Error("a member was deleted from the store after their stop link was written");
     } catch (error) {
-      console.error("a moved member's stop link was not confirmed written; the portion waits", error);
+      console.error("a moved member's portion could not be made ready, or changed; it waits", error);
       await giveBack();
       return "retry";
     }

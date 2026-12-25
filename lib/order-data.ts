@@ -539,10 +539,9 @@ export async function orderWriteIfSame(owner: DataOwner, same: SameField[], comm
 
 /**
  * One record about a person written, and charged as orderWrite charges it, only while their address is not deleted from
- * the store, in the same step (#4781, #4464): false when it is, and nothing is written. A store with no list has
- * deleted nobody. Any other answer is unknown and thrown.
+ * the store, in the same step (#4781, #4464): false when it is, and nothing is written. Any other answer is unknown
+ * and thrown. The store's list is its own (lib/store.ts withList).
  */
-export async function grantUnlessErased(owner: DataOwner & { listId?: string | null }, email: string, command: Command): Promise<boolean> {
-  if (!owner.listId) return (await orderWrite(owner, [command])).length === 1;
+export async function grantUnlessErased(owner: DataOwner & { listId: string }, email: string, command: Command): Promise<boolean> {
   return (await orderWriteIfSame(owner, [{ key: suppressedKey(owner.listId), field: suppressionPrint(owner.listId, email), sha1: "" }], [command])) !== null;
 }

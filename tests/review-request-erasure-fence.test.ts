@@ -80,7 +80,7 @@ const lastLook = (commands: Commands) => commands.length === 1 && commands[0][0]
 const writesNote = (commands: Commands) => commands[0]?.[0] === "ZADD" && String(commands[0][3]).startsWith("nl:rev:stop:");
 
 /** One run of the job, with the person deleted from the store `before` or after the first call that `when` names. */
-async function race(when: (commands: Commands) => boolean, before: boolean) {
+async function race(when: (commands: Commands) => boolean, before: boolean, load: typeof storeForHandle = storeForHandle) {
   const oldFetch = globalThis.fetch;
   const r = await setup();
   let erased: { ok: boolean } | null = null;
@@ -95,7 +95,7 @@ async function race(when: (commands: Commands) => boolean, before: boolean) {
       if (now && !before) erased = await erasePerson(r.shop, person, { kind: "person" });
       return replies;
     }) as typeof redis.pipeline;
-    const result = await sendReviewRequests(storeForHandle, Date.now() + 20000, r.now);
+    const result = await sendReviewRequests(load, Date.now() + 20000, r.now);
     redis.pipeline = r.original;
     const left = redis.run(["ZSCORE", ASK_DUE_KEY, r.member]);
     const month = Math.max(0, ...redis.keys().filter((key) => key.startsWith("nl:mail:used:")).map((key) => Number(redis.run(["GET", key]))));
@@ -125,6 +125,15 @@ test("deleted between the link's note and the link", async () => {
 });
 test("deleted after the link was written, while the batch is prepared: the link goes and no email is sent", async () => {
   assert.deepEqual(await race(writesLink, false), { ...GONE, looks: 1 });
+});
+
+test("the same for a store read before it had a list: who was deleted is asked on the list it has by then (#5167)", async () => {
+  const beforeItsList = async (handle: string) => {
+    const found = await storeForHandle(handle);
+    return found && { ...found, listId: null };
+  };
+  assert.deepEqual(await race(writesLink, true, beforeItsList), GONE);
+  assert.deepEqual(await race(writesLink, false, beforeItsList), { ...GONE, looks: 1 });
 });
 
 /** One run with the first call that `when` names answered by `reply`; then a healthy run. */

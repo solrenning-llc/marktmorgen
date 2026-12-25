@@ -3526,6 +3526,17 @@ export async function ensureListId(email: string): Promise<Store | null> {
   return patchStore(email, (current) => (current.listId ? null : { listId: newListId() }));
 }
 
+/**
+ * The store with its list, given one when it has none. A store read before it had one may have it by now, made by the
+ * first deletion, so who was deleted is asked on the list the store has, never taken as nobody (#5167). Once a store
+ * has a list it keeps it, so only a store read without one costs a read. Throws when it cannot be had.
+ */
+export async function withList(store: Store): Promise<Store & { listId: string }> {
+  const listId = store.listId ?? (await ensureListId(storeRef(store)))?.listId;
+  if (!listId) throw new Error("the store's list could not be read");
+  return { ...store, listId };
+}
+
 export type ExtrasResult =
   | { ok: true; store: Store; product: Product }
   | { ok: false; reason: "none" | "unknown" | "kind" | "target" | "price" | "plan_price" | "sold_with" | "twice" | "full" | "slot" };

@@ -8,13 +8,14 @@
 import { moveStopLink } from "@/lib/checkout-recovery";
 import { notesKey } from "@/lib/erasure-index";
 import { UnknownReplyError } from "@/lib/redis-reply";
-import type { Store } from "@/lib/store";
+import { type Store, claimHandle, ensureListId } from "@/lib/store";
 import { suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
 type Commands = (string | number)[][];
 const EMAIL = "Moved.Member@example.test";
+const OWNER = "harbor-owner@example.test";
 const LIST = "movestoplist0001";
 const shop = (listId: string | null) => ({ statsId: "movestoprace0001", handle: "harbor", name: "Harbor Kitchen", listId }) as unknown as Store;
 const links = () => redis.keys().filter((key) => key.startsWith("nl:recover:link:"));
@@ -61,10 +62,16 @@ async function main(): Promise<void> {
   is("made again: the same one", [await linkFor(shop(LIST), nothing), links()], ["made 1", [first]]);
   is("the email's page names it", (await moveStopLink(shop(LIST), EMAIL)).page.endsWith(first.slice("nl:recover:link:".length)), true);
 
-  part("A store with no list has nobody deleted from it: written as before, its answer read exactly");
+  part("A store read before it had a list: who was deleted is asked on the one it has by then");
   redis.clear();
-  is("made", [await linkFor(shop(null), nothing), links().length], ["made 1", 1]);
-  is("not confirmed", await linkFor(shop(null), nothing, "QUEUED"), "unknown 1");
+  await claimHandle(OWNER, "harborlist", "Harbor Kitchen", "");
+  const now = (await ensureListId(OWNER))!;
+  const stale = { ...now, listId: null } as Store;
+  is("made, with nobody deleted", [await linkFor(stale, nothing), links().length], ["made 1", 1]);
+  await real([["DEL", ...links()], ["HSET", suppressedKey(now.listId!), suppressionPrint(now.listId!, EMAIL.toLowerCase()), "1"]]);
+  is("refused once they are, and nothing left", [await linkFor(stale, nothing), links()], ["refused 1", []]);
+  redis.clear();
+  is("no list to be had: nothing is written", [await linkFor(shop(null), nothing), links()], ["refused 0", []]);
 
   part("An answer that is not the script's own is not a link kept");
   redis.clear();

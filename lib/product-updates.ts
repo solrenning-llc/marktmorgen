@@ -51,7 +51,7 @@ import { bumpsFromMeta } from "@/lib/bundle-rules";
 import { speech } from "@/lib/buyer-words";
 import { givingWords } from "@/lib/buyer-words/giving";
 import { updatesWords } from "@/lib/buyer-words/updates";
-import { type Listing, type Store, saleHandles, storeForHandle } from "@/lib/store";
+import { type Listing, type Store, saleHandles, storeForHandle, withList } from "@/lib/store";
 import { MAX_UPDATE_NOTE, MAX_UPDATE_RECIPIENTS, UPDATE_GAP_SECONDS, canTellBuyers } from "@/lib/product-updates-rules";
 import { noteForErasure } from "@/lib/erasure-index";
 import { grantUnlessErased, orderWrite } from "@/lib/order-data";
@@ -381,7 +381,7 @@ function noted(replies: unknown[] | null): boolean {
   return !!replies && replies.length === 3 && (replies[0] === 0 || replies[0] === 1) && countOf(replies[1]) !== null && replies[2] === 1;
 }
 
-async function stopLink(store: Store, email: string): Promise<string> {
+async function stopLink(store: Store & { listId: string }, email: string): Promise<string> {
   const token = stopToken(store.statsId ?? "", email);
   const grant = { s: store.statsId, e: normaliseEmail(email), h: store.handle, n: store.mail?.fromName || store.name };
   // The link itself is counted in the store's room at what it really adds,
@@ -466,13 +466,14 @@ export async function advanceUpdate(id: string, load: (handle: string) => Promis
       await redisPipeline([["SREM", QUEUE, id], ["ZREM", HELD, id]]);
       return job;
     }
-    const store = await load(job.handle);
-    if (!store || store.statsId !== job.statsId) {
+    const found = await load(job.handle);
+    if (!found || found.statsId !== job.statsId) {
       job = { ...job, status: "failed", note: "The store is not here anymore." };
       await save(job);
       await redisPipeline([["SREM", QUEUE, id], ["ZREM", HELD, id]]);
       return job;
     }
+    const store = await withList(found);
     const nowSeconds = Math.floor(Date.now() / 1000);
     // A send lives KEEP_SECONDS from its start, as its recipient list does: past that it ends here, before either
     // wait below, so a send held while the store is off or its plan has no email never stays queued without end.

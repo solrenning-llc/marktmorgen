@@ -78,8 +78,21 @@ async function main(): Promise<void> {
   const again = await retryStoreForgets(Date.now() + 30_000);
   is("a daily try not confirmed either has failed, and the store stays in line", [again.done, again.failed, redis.run(["HLEN", "nl:forget:q"])], [0, 1, 1]);
   redis.pipeline = real;
+
+  // The three before it: a forgetting that fails must not keep the phones waiting for the daily job.
+  const beside = await remove("phonesbeside");
+  let refused = 0;
+  redis.pipeline = (async (commands: Commands) => {
+    if (!commands.some((command) => command.slice(1).some((word) => String(word).startsWith(`nl:hooks:`) && String(word).includes(beside.statsId)))) return real(commands);
+    refused += 1;
+    return [];
+  }) as typeof redis.pipeline;
+  is("its webhooks not confirmed deleted: the store is still deleted for its owner", [await beside.press(), refused > 0], [[303, true], true]);
+  redis.pipeline = real;
+  is("its phone alerts are gone at once, and the store is in the line for its webhooks", [left(beside.statsId), redis.run(["HEXISTS", "nl:forget:q", `${beside.statsId}|${beside.sid}`])], [0, 1]);
+
   const last = await retryStoreForgets(Date.now() + 30_000);
-  is("the next one finishes it", [last.done, last.failed, left(lost.statsId), redis.run(["HLEN", "nl:forget:q"])], [1, 0, 0, 0]);
+  is("the next one finishes it", [last.done, last.failed, left(lost.statsId), redis.run(["HLEN", "nl:forget:q"])], [2, 0, 0, 0]);
   done();
 }
 main().catch((error) => {

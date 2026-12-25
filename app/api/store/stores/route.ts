@@ -139,11 +139,16 @@ export async function POST(request: NextRequest) {
       // report (lib/store-forget-retry.ts; review of #2556), never only a log line.
       // The store assistant's notes and its phones' push addresses too (#4751): an unconfirmed forgetting goes in the
       // same line, never counted as done.
+      // Each is tried whatever happens to the others, as in the line's own tries: one that fails never keeps another waiting.
       const forgetHooksAndKeys = async () => {
-        await forgetStoreWebhooks(result.store.statsId);
-        await revokeAllKeys(result.store.sid);
-        await forgetMemory(result.store.statsId ?? null, result.store);
-        await forgetStorePhones(result.store.statsId);
+        const tried = await Promise.allSettled([
+          forgetStoreWebhooks(result.store.statsId),
+          revokeAllKeys(result.store.sid),
+          forgetMemory(result.store.statsId ?? null, result.store),
+          forgetStorePhones(result.store.statsId),
+        ]);
+        const failures = tried.flatMap((one) => (one.status === "rejected" ? [one.reason] : []));
+        if (failures.length) throw new AggregateError(failures, "a deleted store's forgetting is incomplete");
       };
       // Its files: an empty store still keeps pictures (links, pages, emails, its community's posts) that app/api/image
       // hands to anybody with the address; its record is gone now, so only this and the line find them. A folder not

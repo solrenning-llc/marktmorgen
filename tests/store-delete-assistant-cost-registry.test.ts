@@ -74,7 +74,7 @@ async function main(): Promise<void> {
   console.log("Observed retry queue rows / external dispatches / JSON-serialized stub reply bytes (not RESP, wire or billed bytes):", rows, commands.length, replyBytes);
   const route = readFileSync("app/api/store/stores/route.ts", "utf8");
   const admission = route.indexOf('creatorFrom(request, "delete")');
-  is("the store-deletion caller follows the essential delete admission", admission >= 0 && admission < route.indexOf("await forgetMemory("), true);
+  is("the store-deletion caller follows the essential delete admission", admission >= 0 && route.includes("forgetMemory(") && admission < route.indexOf("forgetMemory("), true);
   const registry = readFileSync("tests/plan-cost-registry.ts", "utf8");
   is("the company retry and assistant-delete sources are explicitly classified, with unknown funding preserved", ["MEMORY_FORGET_COMMANDS", "FORGET_TRY_COMMANDS", "FORGET_TRIES", "FORGET_PER_RUN"].every(name => registry.includes(name)), true);
   const paths = execFileSync("git", ["grep", "-l", "-E", "forgetMemory[[:space:]]*\\(", "--", "app", "lib"], { encoding: "utf8", maxBuffer: 8192 }).trim().split("\n");

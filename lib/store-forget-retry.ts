@@ -296,7 +296,7 @@ export async function retryStoreForgets(deadline: number, now = Date.now(), work
       }
       const tries = (entry?.tries ?? FORGET_TRIES - 1) + 1;
       const gaveUp = !known || tries >= FORGET_TRIES;
-      console.error(gaveUp ? "forgetting a deleted store's webhooks, keys and assistant notes was given up" : "forgetting a deleted store's webhooks, keys and assistant notes failed again", error);
+      console.error(gaveUp ? "forgetting a deleted store's webhooks, keys, assistant notes and phones was given up" : "forgetting a deleted store's webhooks, keys, assistant notes and phones failed again", error);
       // The line keeps the community while it may still walk the files; the given-up record does not (Codex N1,
       // N1-20261119-1017, LOW 2 on #4348): a kept field puts the store back in line with files: false, so the id of a
       // deleted community there would only be kept for good with no use.
@@ -356,7 +356,7 @@ export function storeForgetLine(m: StoreForgetMonth | null): string {
   if (!m.queued && !m.gaveUp && !m.waitingNow && !m.keptNow) return "";
   const parts = [
     `Apagamento de webhooks e chaves de lojas excluídas em ${m.month}: ${m.queued} entraram na fila de nova tentativa, ${m.done} terminaram, ${m.gaveUp} esgotaram as ${FORGET_TRIES} tentativas.`,
-    `Agora: ${m.waitingNow} aguardando nova tentativa; ${m.keptNow} com dados ainda guardados depois de todas as tentativas (registros de entregas de webhooks, que podem conter dados de compradores, e chaves de API), que precisam de ação manual.`,
+    `Agora: ${m.waitingNow} aguardando nova tentativa; ${m.keptNow} com dados ainda guardados depois de todas as tentativas (registros de entregas de webhooks, que podem conter dados de compradores, chaves de API, notas do assistente ou endereços de avisos no celular), que precisam de ação manual.`,
   ];
   return parts.join(" ");
 }

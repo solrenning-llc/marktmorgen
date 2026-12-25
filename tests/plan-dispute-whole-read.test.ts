@@ -40,7 +40,8 @@ globalThis.fetch = (async (input: string | URL | Request) => {
 }) as typeof fetch;
 const line = (end: unknown) => ({ id: "il_1", object: "line_item", period: { start: NOW - 60 * DAY, end } });
 const page = (ends: unknown[], more: unknown = false) => ({ object: "list", data: ends.map(line), has_more: more });
-const lost = (own: unknown, invoice = "in_DisputeWhole01") => ({ id: "du_Whole1", object: "dispute", status: "lost", created: NOW - DAY, charge: { id: "ch_Whole1", invoice: { id: invoice, subscription: SUB, lines: own } } });
+let decision = "lost";
+const lost = (own: unknown, invoice = "in_DisputeWhole01") => ({ id: "du_Whole1", object: "dispute", status: decision, created: NOW - DAY, charge: { id: "ch_Whole1", invoice: { id: invoice, subscription: SUB, lines: own } } });
 async function read(own: unknown, rest: unknown, invoice?: string) {
   redis.clear();
   asked.length = 0;
@@ -84,6 +85,17 @@ async function main(): Promise<void> {
   await syncPlanDisputes(Date.now() + 60_000, NOW);
   is("and read whole on the next run", planDisputed((await storeForEmail(owner))!, NOW + 299 * DAY), true);
 
+  part("The same, while the bank still looks at it");
+  decision = "needs_response";
+  is("paused at once, whatever the lines say, and counted as failed", await read(page([NOW + DAY], true), "down"), { days: 500, asked: LINES, recorded: 0, failed: 1 });
+  lines = page([NOW + 40 * DAY]);
+  await syncPlanDisputes(Date.now() + 60_000, NOW);
+  decision = "lost";
+  listed = [lost(page([NOW + DAY], true))];
+  await syncPlanDisputes(Date.now() + 60_000, NOW);
+  const later = (await storeForEmail(owner))!;
+  is("read whole on the next run: lost, it pauses to the plan's own end", [planDisputed(later, NOW + 39 * DAY), planDisputed(later, NOW + 41 * DAY)], [true, false]);
+
   part("More old disputes still open than one run may ask");
   const run = async (count: number, days: number) => {
     redis.clear();
@@ -106,6 +118,34 @@ async function main(): Promise<void> {
   };
   is("51: two days ask them all, 50 a day, none twice in a day", await run(MAX_REREADS + 1, 2), { most: MAX_REREADS, missed: [], twice: false, complete: [false, false] });
   is("170: four days", await run(170, 4), { most: MAX_REREADS, missed: [], twice: false, complete: [false, false, false, false] });
+  const slow = async (count: number, days: number) => {
+    redis.clear();
+    listed = [];
+    const ids = Array.from({ length: count }, (_, i) => `du_Old${String(i).padStart(3, "0")}`);
+    for (const id of ids) redis.run(["HSET", SEEN_KEY, id, "open:0123456789abcdef0123456789abcdef"]);
+    const clock = Date.now;
+    const quiet = console.error;
+    console.error = () => {};
+    const all = new Set<string>();
+    const complete: boolean[] = [];
+    try {
+      for (let day = 0; day < days; day += 1) {
+        for (const id of ids) redis.run(["HSET", SEEN_KEY, id, "open:0123456789abcdef0123456789abcdef"]);
+        asked.length = 0;
+        const began = clock();
+        // Each request to Stripe takes 300 ms, and the run has eight seconds.
+        Date.now = () => began + asked.length * 300;
+        complete.push((await syncPlanDisputes(began + 8_000, NOW + day * DAY)).complete);
+        for (const path of asked) if (path.startsWith("/v1/disputes/")) all.add(path);
+      }
+    } finally {
+      Date.now = clock;
+      console.error = quiet;
+    }
+    return { missed: count - all.size, complete };
+  };
+  is("40 with Stripe slow, stopped by the time: two days ask them all, and no run says it is complete", await slow(40, 2), { missed: 0, complete: [false, false] });
+  is("100 the same way: four days", (await slow(100, 4)).missed, 0);
   is("50: every day, and the run says it is complete", await run(MAX_REREADS, 1), { most: MAX_REREADS, missed: [], twice: false, complete: [true] });
   is("3: the same", await run(3, 1), { most: 3, missed: [], twice: false, complete: [true] });
   done();

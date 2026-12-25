@@ -85,13 +85,13 @@ export function parsePlanDisputes(value: unknown): PlanDispute[] {
 
 /**
  * The list with `entry` written in: a known dispute still open takes its
- * new status, a decided one stays as decided (the date it was opened and the period it covered stay as first read); a
- * new one is added. Past the limit, decided ones that no longer pause
+ * new status, a decided one stays as decided (the date it was opened and the period it covered stay as first read,
+ * except the year kept while the period was not known, which gives way to the period read later); a new one is added. Past the limit, decided ones that no longer pause
  * anything go first, never one that still pauses.
  */
 export function withPlanDispute(list: PlanDispute[], entry: PlanDispute, nowSeconds: number): PlanDispute[] {
   // A decided dispute stays decided: a status Stripe adds later never reopens it.
-  const next = list.map((kept) => (kept.id === entry.id && kept.status === "open" ? { ...kept, status: entry.status } : kept));
+  const next = list.map((kept) => (kept.id === entry.id && kept.status === "open" ? { ...kept, status: entry.status, coversUntil: kept.coversUntil === kept.at + YEAR ? entry.coversUntil : kept.coversUntil } : kept));
   if (!next.some((kept) => kept.id === entry.id)) next.push(entry);
   while (next.length > PLAN_DISPUTES_KEPT) {
     const spent = next.findIndex((kept) => !pauses(kept, nowSeconds));

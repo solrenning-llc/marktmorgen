@@ -201,6 +201,7 @@ async function main(): Promise<void> {
   for (const [name, over, meta, counts] of [
     ["an unpaid gift", { status: "open", payment_status: "unpaid" }, {}, 0],
     ["a paid gift of another store", {}, { store: "another-store" }, 0],
+    ["a paid gift whose amount does not read", { amount_total: "4900" }, {}, 0],
     ["a paid gift of this store", {}, {}, 1],
   ] as const) {
     const before = [await counted(), await held()];

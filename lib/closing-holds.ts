@@ -352,10 +352,13 @@ async function holdOne(account: string, folder: string, sub: Row, endedAt: numbe
   if (!(await takeCalls(folder, 5 + (plan ? 0 : REFUND_CALLS_PER_MEMBER)))) return "over";
   // Every list read and checked row by row before any write (ownInvoices): a row that is not the member's own decides nothing.
   const customer = idOf(sub.customer);
+  // The drafts first: one Stripe finalizes meanwhile is then in the open list, read after. The other way round it would
+  // be in neither, and stay to be collected. In both, it is open by now, and voided.
+  const listed = await everyInvoice(account, folder, "draft", id, customer, "a draft");
+  if (listed === "over") return "over";
   const open = await everyInvoice(account, folder, "open", id, customer, "an open invoice");
   if (open === "over") return "over";
-  const drafts = await everyInvoice(account, folder, "draft", id, customer, "a draft");
-  if (drafts === "over") return "over";
+  const drafts = listed.filter((draft) => !open.some((invoice) => invoice.id === draft.id));
   // One a hold kept before, and marked: a run cut short left it so, and it is to go on with the others on a release.
   const kept = drafts.filter((d) => d.auto_advance === false && Boolean((d.metadata as Record<string, unknown> | null | undefined)?.closing_draft));
   const going = drafts.filter((d) => d.auto_advance !== false);

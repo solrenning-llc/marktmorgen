@@ -29,6 +29,9 @@ let lists: Record<string, Invoice[]> = {};
 const asIs = new Map<string, unknown>();
 const writes: { path: string; body: URLSearchParams }[] = [];
 const pages: string[] = [];
+/** Before which list asked, counted from 1, a draft is finalized; and whether the drafts' list still gives it. */
+let finalizes = 0;
+let staysDraft = false;
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
@@ -44,6 +47,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     const status = url.searchParams.get("status") ?? "";
     const after = url.searchParams.get("starting_after");
     if (status !== "paid") pages.push(status);
+    // Stripe finalizes the member's draft once the first of the two lists is answered.
+    if (finalizes === pages.length) lists = { open: [...(lists.open ?? []), ...(lists.draft ?? [])], ...(staysDraft ? { draft: lists.draft ?? [] } : {}) };
     const given = asIs.get(`${status} ${pages.filter((one) => one === status).length}`);
     if (given !== undefined) return json(given);
     const all = lists[status] ?? [];
@@ -99,6 +104,15 @@ async function main() {
     is(`${count}: all kept and written down, the member held`, [held.drafts, held.kept, held.paused, held.failed], [count, count, true, 0]);
     is(`${count}: the calls taken`, 1000 - held.left, OWN + (asked - 1) + 2 * count);
   }
+
+  part("A draft Stripe finalizes while the lists are read is voided like any open invoice");
+  for (const stays of [false, true]) {
+    finalizes = stays ? 1 : 2;
+    staysDraft = stays;
+    const held = await tryMember(1000, { draft: many("draft", 1) });
+    is(stays ? "given in both lists" : "between the two", [held.voided, held.drafts, held.kept, held.paused, held.failed], [1, 0, 0, true, 0]);
+  }
+  finalizes = 0;
 
   part("A list that is not proved whole holds nobody: nothing is written, and the member is tried again");
   for (const status of ["open", "draft"]) {

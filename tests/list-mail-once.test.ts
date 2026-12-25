@@ -108,9 +108,11 @@ async function main(): Promise<void> {
   await mail.setReady(true, { max24: 50_000, rate: 100 });
   const one = (to: string) => ({ from: "Shop <shop@marktmorgen.com>", to, subject: "Hello", text: "It is ready." });
   await sesBatch(sesConfig()!, (await sesReady())!, [one("one@example.com")], "bc:kept");
-  is("its marks last as long as the list of who it goes to", marks(), [60 * 86_400]);
+  is("its marks last as long as the list of who it goes to can", marks(), [60 * 86_400]);
+  await sesBatch(sesConfig()!, (await sesReady())!, [one("three@example.com")], "cm:0123456789abcdef0123456789abcdef:0:1");
+  is("a community announcement's too, which can wait for the month as well", marks(), [60 * 86_400, 60 * 86_400]);
   await sesBatch(sesConfig()!, (await sesReady())!, [one("two@example.com")], "flow:kept");
-  is("control: another batch's last two days", marks(), [2 * 86_400, 60 * 86_400]);
+  is("control: another batch's last two days", marks(), [2 * 86_400, 60 * 86_400, 60 * 86_400]);
 
   part("Control: people not reached before the interruption are written to by the next run");
   const half = await shop();

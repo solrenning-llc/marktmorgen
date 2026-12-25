@@ -23,7 +23,6 @@ import { assistReminderShown, keepAssistReminder } from "@/lib/assistant-reminde
 import * as reminder from "@/lib/assistant-reminder";
 import { erasePerson } from "@/lib/person-erasure";
 import { suppressedKey, suppressionPrint } from "@/lib/suppression";
-import { ERASURE_SECONDS } from "@/lib/waitlist";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
@@ -106,13 +105,11 @@ async function main(): Promise<void> {
   part("What a kept yes is billed: ASSIST_REMIND_KEEP_COMMANDS, named in the cost registry (Claude 2 lpgvy's LOW on #5081)");
   {
     const store = await liveStore(now);
-    // The dearest keep: the buyer was deleted from the store long ago, so Redis's clock is read too.
-    redis.run(["HSET", suppressedKey(store.listId!), suppressionPrint(store.listId!, "ana@example.com"), String(Math.floor(now / 1000) - 30 * 86_400)]);
     meter.on = true;
     const outcome = await keep(store);
     meter.on = false;
     is("kept", outcome, "kept");
-    is("the fenced step is billed as its EVAL and its eight calls", meter.fenced, 9);
+    is("the fenced step is billed as its EVAL and its seven calls", meter.fenced, 8);
     // Read by name, so this fails while the figure is missing (RED), not only fails to build.
     is("the whole keep, the daily limit's count with it, is ASSIST_REMIND_KEEP_COMMANDS", meter.commands, (reminder as Record<string, unknown>).ASSIST_REMIND_KEEP_COMMANDS);
   }
@@ -182,13 +179,10 @@ async function main(): Promise<void> {
     is("no consent, no index, no queue member", await residue(), NONE);
     const prints = suppressedKey(store.listId!);
     const print = suppressionPrint(store.listId!, "ana@example.com");
-    redis.run(["HSET", prints, print, String(Math.floor(Date.now() / 1000) - ERASURE_SECONDS + 60)]);
-    is("a deletion that may still be running: not kept", await keep(store), "closed");
-    redis.run(["HSET", prints, print, String(Math.floor(Date.now() / 1000) - ERASURE_SECONDS - 5)]);
-    is("back after that deletion, with the box checked again: kept", await keep(store), "kept");
-    redis.run(["HSET", prints, print, "soon"]);
-    is("a mark that does not read: not kept", await keep(store), "closed");
-    is("one consent only", (await residue()).consents, 1);
+    redis.run(["HSET", prints, print, String(Math.floor(Date.now() / 1000) - 30 * 86_400)]);
+    is("deleted long ago, no reminder would be sent to them: their address is not kept again", [await keep(store), await residue()], ["closed", NONE]);
+    redis.run(["HDEL", prints, print]);
+    is("the mark gone, as when they join the store's list themselves: kept", [await keep(store), (await residue()).consents], ["kept", 1]);
   }
 
   part("An answer of the fenced step that does not read: never kept, never thrown");

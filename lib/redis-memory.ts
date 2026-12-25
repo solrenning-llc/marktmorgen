@@ -449,8 +449,8 @@ export class MemoryRedis {
         }
         // lib/assistant-reminder.ts KEEP_IF_STORE_LIVE: a buyer's yes, its queue member and its erasure index written in
         // one step only while the store is live and not being erased, by the rule of chat-address-live:v3 below.
-        if (key.startsWith("-- marktmorgen:assist-reminder-keep-live:v1\n") && args[0] === "6" && args.length === 17) {
-          const [, live, erasing, consent, queue, who, prints, field, statsId, ref, value, seconds, due, member, session, print, within] = args;
+        if (key.startsWith("-- marktmorgen:assist-reminder-keep-live:v1\n") && args[0] === "6" && args.length === 16) {
+          const [, live, erasing, consent, queue, who, prints, field, statsId, ref, value, seconds, due, member, session, print] = args;
           // Each redis.call counted as Upstash bills it inside the EVAL (ASSIST_REMIND_KEEP_COMMANDS, lib/assistant-reminder.ts).
           this.scriptCalls += 1;
           if (this.run(["HGET", erasing, field]) !== null) return 0;
@@ -470,12 +470,7 @@ export class MemoryRedis {
             if ((record as { statsId?: unknown }).statsId !== statsId) return 0;
           }
           this.scriptCalls += 1;
-          const at = this.run(["HGET", prints, print]);
-          if (at !== null && at !== undefined) {
-            if (!/^\d+$/.test(String(at))) return -1;
-            this.scriptCalls += 1;
-            if (Number(at) >= Math.floor(this.now() / 1000) - Number(within)) return 0;
-          }
+          if (this.run(["HEXISTS", prints, print]) === 1) return 0;
           this.scriptCalls += 4;
           this.run(["SET", consent, value, "EX", seconds]);
           this.run(["ZADD", queue, due, member]);

@@ -40,7 +40,6 @@ import { REMINDER_RETRIES, reminderRetryAfter, retriesOf } from "@/lib/reminder-
 import type { SessionRecord } from "@/lib/purchase-email";
 import { type Listing, type Store, ensureListId, storeRef } from "@/lib/store";
 import { suppressedKey, suppressionPrint } from "@/lib/suppression";
-import { ERASURE_SECONDS } from "@/lib/waitlist";
 import { storeLiveFence } from "@/lib/store-live-cache";
 import { LANGUAGES } from "@/lib/store-language";
 import { assistReminderWords } from "@/lib/buyer-words/assistant-reminder";
@@ -119,25 +118,25 @@ export type KeepOutcome = "kept" | "email" | "version" | "limited" | "closed";
 
 /**
  * What keeping one buyer's yes is billed, at most once a checkout (Claude 2 lpgvy's LOW on #5081): the daily limit's
- * count (withinEssentialLimit: INCR and EXPIRE) and the fenced step below, its EVAL and the eight calls it makes (HGET,
- * GET, HGET, TIME, SET, ZADD, SADD, EXPIRE; TIME only for an address deleted from the store before). A store gone,
+ * count (withinEssentialLimit: INCR and EXPIRE) and the fenced step below, its EVAL and the seven calls it makes (HGET,
+ * GET, HEXISTS, SET, ZADD, SADD, EXPIRE). A store gone,
  * moved or erasing stops it after fewer. Not in it: a store with no email list yet is given its list's id first, once
  * in its life (ensureListId: its record read twice and written once, under its lock). Inside the checkout's own order
  * (line orders, ORDER_COMPUTE in tests/plan-cost-registry.ts); measured in tests/assist-reminder-after-erasure.test.ts
  * and held with an order's other shares in tests/order-compute-shares.test.ts.
  */
-export const ASSIST_REMIND_KEEP_COMMANDS = 2 + 9;
+export const ASSIST_REMIND_KEEP_COMMANDS = 2 + 8;
 
 /**
  * The buyer's yes, its queue member and its erasure index, written in one step only while the store is live, by the
  * rule of lib/live-fence.ts (SET_IF_STORE_LIVE): the store's erasing mark absent, and its id key still holding this
  * very store's ref (ARGV[2] ""), or, for a store from before ids, its owner's record still carrying its statsId
- * (ARGV[2]). Nor is it written when the buyer was deleted from the store within ARGV[10] seconds (#4381): their
- * deletion writes its mark first and then looks for this index, so a yes written after both would stay. A mark older
- * than that is not of this checkout: the buyer has come back and checked the box again. KEYS: the live key, the erasing
- * hash, the consent, the queue, the index, the store's deleted people. 1: written; 0: the store is gone, moved or being
- * erased, or the buyer was just deleted, and nothing was written; -1: the owner's record or the mark does not read
- * (unknown).
+ * (ARGV[2]). Nor is it written when the buyer was deleted from the store (#4381): their deletion writes its mark first
+ * and then looks for this index, so a yes written after both would stay. One deleted long ago is not kept either: no
+ * reminder is ever sent to a deleted address (lib/checkout-recovery.ts deliver), so the yes could only keep the address
+ * again; the mark goes when they join the store's list themselves. KEYS: the live key, the erasing hash, the consent,
+ * the queue, the index, the store's deleted people. 1: written; 0: the store is gone, moved or being erased, or the
+ * buyer was deleted, and nothing was written; -1: the owner's record does not read (unknown).
  */
 const KEEP_IF_STORE_LIVE = `-- marktmorgen:assist-reminder-keep-live:v1
 if redis.call("HGET", KEYS[2], ARGV[1]) then return 0 end
@@ -150,11 +149,7 @@ else
   if not ok or type(record) ~= "table" then return -1 end
   if record["statsId"] ~= ARGV[2] then return 0 end
 end
-local at = redis.call("HGET", KEYS[6], ARGV[9])
-if at then
-  if not string.match(at, "^%d+$") then return -1 end
-  if tonumber(at) >= tonumber(redis.call("TIME")[1]) - tonumber(ARGV[10]) then return 0 end
-end
+if redis.call("HEXISTS", KEYS[6], ARGV[9]) == 1 then return 0 end
 redis.call("SET", KEYS[3], ARGV[4], "EX", ARGV[5])
 redis.call("ZADD", KEYS[4], ARGV[6], ARGV[7])
 redis.call("SADD", KEYS[5], ARGV[8])
@@ -194,7 +189,7 @@ export async function keepAssistReminder(input: { store: Store; session: string;
     const replies = repliesFor(await redisPipeline([[
       "EVAL", KEEP_IF_STORE_LIVE, 6, fence.live, fence.erasing, key, QUEUE, whoKey(statsId, email), suppressedKey(listId),
       fence.field, fence.statsId, fence.ref, JSON.stringify(consent), ASSIST_REMIND_KEEP_SECONDS, due, member, input.session,
-      suppressionPrint(listId, email), ERASURE_SECONDS,
+      suppressionPrint(listId, email),
     ]]), 1);
     const answer = replies?.[0];
     if (answer === 0) return "closed";

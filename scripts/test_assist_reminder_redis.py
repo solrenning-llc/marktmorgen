@@ -41,7 +41,7 @@ class AssistReminder(unittest.TestCase):
     def keep(self, stats=""):
         return self.redis.command(
             "EVAL", self.SCRIPTS["KEEP_IF_STORE_LIVE"], 6, *self.keys,
-            "field", stats, REF, YES, 600, 1000, "member", "session", "print", 900,
+            "field", stats, REF, YES, 600, 1000, "member", "session", "print",
         )
 
     def requeue(self, stats=""):
@@ -56,10 +56,6 @@ class AssistReminder(unittest.TestCase):
             self.redis.command("ZRANGE", self.queue, 0, -1),
             self.redis.command("SMEMBERS", self.who),
         ]
-
-    def deleted(self, seconds_ago):
-        now = int(self.redis.command("TIME")[0])
-        self.redis.command("HSET", self.people, "print", str(now - seconds_ago))
 
     def test_a_live_store_keeps_all_three_for_the_time_given(self):
         self.assertEqual([self.keep(), self.left()], [1, [YES, ["member"], ["session"]]])
@@ -82,13 +78,12 @@ class AssistReminder(unittest.TestCase):
             self.redis.command("SET", self.live, record)
             self.assertEqual([self.keep(STATS), self.requeue(STATS)], [answer, answer], record)
 
-    def test_a_buyer_deleted_a_moment_ago_is_not_kept(self):
-        self.deleted(10)
+    def test_a_deleted_buyer_is_not_kept(self):
+        self.redis.command("HSET", self.people, "print", "1700000000")
         self.assertEqual([self.keep(), self.left()], [0, [None, [], []]])
-        self.deleted(2_000)
+        self.redis.command("DEL", self.people)
+        self.redis.command("HSET", self.people, "another", "1700000000")
         self.assertEqual(self.keep(), 1)
-        self.redis.command("HSET", self.people, "print", "soon")
-        self.assertEqual(self.keep(), -1)
 
     def test_a_yes_deleted_meanwhile_is_not_put_back(self):
         self.assertEqual([self.requeue(), self.left()], [0, [None, [], []]])

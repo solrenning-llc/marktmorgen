@@ -2483,7 +2483,7 @@ export const COST_LINES: CostLine[] = [
       { file: "lib/email-sync.ts", names: ["HAND_OVER_ERASED_READS"] },
       { file: "lib/order-rules.ts", names: ["CALL_ORDER_UNITS", "TRIAL_ORDERS"] },
       // A checkout's yes to its reminder, kept once a checkout after it opens (Claude 2 lpgvy's LOW on #5081): the daily limit's
-      // count and one fenced EVAL with its eight calls, ASSIST_REMIND_KEEP_COMMANDS, inside that order's own work (ORDER_COMPUTE);
+      // count and one fenced EVAL with its seven calls, ASSIST_REMIND_KEEP_COMMANDS, inside that order's own work (ORDER_COMPUTE);
       // measured in tests/assist-reminder-after-erasure.test.ts and held with the order's other shares in tests/order-compute-shares.test.ts.
       { file: "lib/assistant-reminder.ts", names: ["keepAssistReminder", "KEEP_IF_STORE_LIVE", "ASSIST_REMIND_KEEP_COMMANDS"] },
       { file: "lib/calls.ts", names: ["admitOrders(store, CALL_ORDER_UNITS)", "countOrder"] },

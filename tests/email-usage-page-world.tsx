@@ -29,6 +29,7 @@ export const PLANS_ON_SALE = false;
 export function studioPath() { return "/studio"; }
 /** Main's email page pays its studio requests before it reads the broadcast heads; both are synthetic here. */
 export async function countStudio() { return { ok: true as const }; }
+export const viewMay = () => true;
 export async function studioView() {
   return { ok: true, view: { role: "editor", stores: [], owned: [], email: "owner@example.com", store: {
     sid: "synthetic-store", listId: world.list, statsId: "synthetic-stats", handle: "harbor", name: "Harbor",

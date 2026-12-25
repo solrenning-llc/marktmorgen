@@ -13,5 +13,9 @@ export const LOCKED_LIST =
 export const LOCKED_MESSAGE =
   "You got in without your second step, so this waits until two-step login turns off. To do it now, log in with your app's code or a passkey.";
 
+/** Said on the studio's forms page in place of the answers, to a login held back from what a role may download. */
+export const FORM_ANSWERS_LOCKED =
+  "The answers are not shown here right now: this login came in without your second step, or that could not be checked. Log in with your app's code or a passkey to see them.";
+
 /** The same list at the start of a sentence. */
 export const LOCKED_LIST_START = LOCKED_LIST.charAt(0).toUpperCase() + LOCKED_LIST.slice(1);

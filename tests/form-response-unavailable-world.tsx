@@ -17,6 +17,7 @@ export function studioPath(){return '/studio';}
 export async function countStudio(){return {ok:true as const};}
 // Merged with main of 15 November 2026 (Claude 1 cloud O): main's forms route gives a store with no stats id its id (ensureStatsId); this synthetic store has one.
 export async function ensureStatsId(){throw Error('unexpected: the synthetic store has its stats id');}
+export const viewMay = () => true;
 export async function studioView(){return {ok:true,view:{store,role:'owner',email:store.email,stores:[],owned:[]}};}
 export async function creatorFrom(){return state.denied?new Response('forbidden',{status:403}):{store};}
 export async function guardStoreWrite(){return state.denied?{ok:false,response:new Response('forbidden',{status:403})}:{ok:true,store,role:'owner',body:state.body??{form:form.id,responseRef:'a'.repeat(64)}};}

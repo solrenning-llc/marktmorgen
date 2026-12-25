@@ -35,7 +35,7 @@ import { fromAnotherSite as crossSite } from "@/lib/request-guard";
 import { SESSION_COOKIE, emailForSession } from "@/lib/auth";
 import { LOCKED_MESSAGE } from "@/lib/locked-words";
 import { lockedOut, lockedUntil } from "@/lib/two-step";
-import { LOCK_UNREAD, lockOrUnread, lockUnreadJson, lockUnreadPage } from "@/lib/two-step-unknown";
+import { LOCK_UNREAD, LOCK_UNREAD_MARK, lockOrUnread, lockUnreadJson, lockUnreadPage } from "@/lib/two-step-unknown";
 import { type Store, STORE_ID_PATTERN, accountStores, ensureStoreId, storeForEmail, storeForId, storeRef } from "@/lib/store";
 import { type Permission, type Role, PERMISSION_WORDS, can } from "@/lib/team-roles";
 import { logTeam, memberStores, roleIn, teamTwoStepBlocks } from "@/lib/team";
@@ -365,7 +365,16 @@ export type StudioView = Access & {
   stores: { store: Store; role: Role }[];
   /** How many stores this person owns. */
   owned: number;
+  /**
+   * Whether this login came in without the second step, or that could not be read, on a page that asked
+   * (`options.lock`): the page then draws nothing that a locked permission covers (viewMay).
+   */
+  locked: boolean;
 };
+
+/** Whether this view may show what a permission covers: the role has it, and the login is not held back from it. */
+export const viewMay = (view: Pick<StudioView, "role" | "locked">, permission: Permission): boolean =>
+  can(view.role, permission) && !(view.locked && lockedOut(permission));
 
 /**
  * The same questions for a studio page: `?store=` first, then the switcher's
@@ -377,7 +386,8 @@ export async function studioView(
   cookies: CookieJar,
   asked: string | undefined,
   need: Need | null,
-  options: { count?: boolean } = {},
+  /** `lock`: the page itself is open to a locked login but shows, to some roles, what a locked permission covers. */
+  options: { count?: boolean; lock?: boolean } = {},
 ): Promise<
   | { ok: true; view: StudioView; fellBack: boolean }
   | { ok: false; reason: Refusal; email: string | null; store?: Store }
@@ -385,6 +395,18 @@ export async function studioView(
   const session = cookies.get(SESSION_COOKIE)?.value;
   const email = await emailForSession(session);
   if (!email) return { ok: false, reason: "signed_out", email: null };
+  // The same question studioAccess asks, before anything of the store is read (#3973): a page behind a permission a
+  // session let in without the second step may not use shows nothing to it. Locked, it goes where creatorFrom sends
+  // it; a lock that could not be read is never read as free (rule 24): it goes to the studio's home with the unread
+  // marker, and the home says from that marker, in plain words, that the page asked for was not opened and why
+  // (LOCK_UNREAD_PAGE_NOTICE, lib/two-step-unknown.ts), whatever the home's own read of the lock answers next.
+  if (need && lockedOut(need)) {
+    const until = await lockOrUnread(lockedUntil(session));
+    if (until === LOCK_UNREAD) redirect(`/studio?two-step=${LOCK_UNREAD_MARK}`);
+    if (until > 0) redirect("/studio?two-step=locked");
+  }
+  // Not read is held back too, never free: the page still opens, without that part.
+  const lock = options.lock ? await lockOrUnread(lockedUntil(session)) : 0;
 
   const pinned = typeof asked === "string" && STORE_ID_PATTERN.test(asked) ? asked : null;
   let result = await resolveAccess(email, { pinned, remembered: cookies.get(STORE_COOKIE)?.value ?? null, session }, need);
@@ -417,7 +439,7 @@ export async function studioView(
     ...owned.map((store) => ({ store: store.sid === access.store.sid ? access.store : store, role: "owner" as Role })),
     ...member.map((m) => ({ store: m.store, role: m.role as Role })),
   ];
-  return { ok: true, view: { ...access, stores, owned: owned.length }, fellBack };
+  return { ok: true, view: { ...access, stores, owned: owned.length, locked: lock === LOCK_UNREAD || lock > 0 }, fellBack };
 }
 
 /**

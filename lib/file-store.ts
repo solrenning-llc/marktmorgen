@@ -127,17 +127,36 @@ export async function writeFileWhole(pathname: string, bytes: Uint8Array, conten
  * thousand paths a page) bounds what one listing may ask: a folder with more throws, never read further.
  */
 export async function listFiles(prefix: string, maxPages = Number.POSITIVE_INFINITY): Promise<string[]> {
+  return (await walkFiles(prefix, maxPages, true)).paths;
+}
+
+/**
+ * The first `maxPages` pages of what is kept under a prefix (a thousand paths a page), read exactly as listFiles reads
+ * them, and whether that was all of it (`complete`). For work done a bounded part at a time (lib/pdf-stamp.ts, the
+ * stamped copies' folders; issue #4137): a folder with more is never read further in one call, and never taken for
+ * the whole folder.
+ */
+export async function listFilesUpTo(prefix: string, maxPages: number): Promise<{ paths: string[]; complete: boolean }> {
+  return walkFiles(prefix, maxPages, false);
+}
+
+async function walkFiles(prefix: string, maxPages: number, overThrows: boolean): Promise<{ paths: string[]; complete: boolean }> {
   const out: string[] = [];
   const seen = new Set<string>();
   let pages = 0;
+  /** False when the pages allowed are spent: a listing that must be whole throws instead. */
   const nextPage = () => {
-    if (pages >= maxPages) throw new Error("storage listing exceeded page limit");
+    if (pages >= maxPages) {
+      if (overThrows) throw new Error("storage listing exceeded page limit");
+      return false;
+    }
     pages += 1;
+    return true;
   };
   if (prefix.startsWith(`${VAULT_PREFIX}/`)) {
     let cursor: string | undefined;
     do {
-      nextPage();
+      if (!nextPage()) return { paths: out, complete: false };
       const page = await listVault(prefix, cursor);
       if (!page) throw new Error("the file store could not be listed");
       out.push(...page.files.map((file) => file.pathname));
@@ -145,18 +164,18 @@ export async function listFiles(prefix: string, maxPages = Number.POSITIVE_INFIN
       if (cursor !== undefined && seen.has(cursor)) throw new Error("incomplete file store listing");
       if (cursor !== undefined) seen.add(cursor);
     } while (cursor);
-    return out;
+    return { paths: out, complete: true };
   }
   let cursor: string | undefined;
   for (;;) {
-    nextPage();
+    if (!nextPage()) return { paths: out, complete: false };
     const page = await blob.list({ prefix, cursor, limit: 1000 });
     if (!page || !Array.isArray(page.blobs) || typeof page.hasMore !== "boolean") throw new Error("invalid storage listing");
     for (const entry of page.blobs) {
       if (!entry || typeof entry.pathname !== "string" || !entry.pathname.startsWith(prefix)) throw new Error("invalid storage entry");
       out.push(entry.pathname);
     }
-    if (!page.hasMore) return out;
+    if (!page.hasMore) return { paths: out, complete: true };
     if (typeof page.cursor !== "string" || !page.cursor || seen.has(page.cursor)) throw new Error("incomplete storage listing");
     seen.add(page.cursor);
     cursor = page.cursor;

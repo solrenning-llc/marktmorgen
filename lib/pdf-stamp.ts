@@ -44,7 +44,7 @@ import { stampLine } from "@/lib/pdf-stamp-line";
 import { PDFDocument, PDFName, PDFOperator, PDFOperatorNames, degrees, rgb } from "pdf-lib";
 import fontkit from "@pdf-lib/fontkit";
 import { loadFonts } from "@/lib/certificate-pdf";
-import { deleteFile, headFile, listFiles, readFileWhole, writeFileWhole } from "@/lib/file-store";
+import { deleteFile, headFile, listFilesUpTo, readFileWhole, writeFileWhole } from "@/lib/file-store";
 import { VAULT_PREFIX, isVaultPath, keyName } from "@/lib/vault-rules";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
@@ -503,11 +503,24 @@ const RETRY_PER_CALL = 2;
 /** What copyFolder makes, and so the only thing read from the list that is ever listed and deleted. */
 const COPY_FOLDER = new RegExp(`^(?:${VAULT_PREFIX}|stores)/[^/]+/stamped/[0-9a-f]{24}/$`);
 
-/** Deletes every file in a folder of stamped copies. Throws when the folder cannot be listed whole or a file not deleted. */
-async function deleteFolder(folder: string): Promise<void> {
-  const copies = await listFiles(folder);
+/**
+ * The most pages (a thousand copies each) one try lists in one folder of stamped copies (issue #4137, Codex V): a
+ * folder holding more is emptied that many pages at a time, over several tries, so no try asks the file store for
+ * more listings, or holds more names in memory, than this. High enough that nearly every file's copies, which carry
+ * their buyers' addresses, go at once.
+ */
+export const STAMP_DROP_LIST_PAGES = 10;
+
+/**
+ * Deletes the files of a folder of stamped copies, at most STAMP_DROP_LIST_PAGES pages of them: answers true when that
+ * was the whole folder (it is empty now), false when more are left for a later try. Throws when a page cannot be read
+ * in its exact shape or a file is not deleted; only files listed in a page read whole are deleted.
+ */
+async function deleteFolder(folder: string): Promise<boolean> {
+  const { paths: copies, complete } = await listFilesUpTo(folder, STAMP_DROP_LIST_PAGES);
   // The site's own copies: their backup records say so (lib/backup-deletions.ts).
   for (let i = 0; i < copies.length; i += 1000) await deleteFile(copies.slice(i, i + 1000), "site_cleanup");
+  return complete;
 }
 
 /** Puts a folder down to be tried again. False when that could not be confirmed (rule 24: SADD answers 0 or 1). */
@@ -524,7 +537,8 @@ async function noteDrop(folder: string): Promise<boolean> {
 
 /**
  * Tries again up to `limit` folders a deletion left behind, and answers how many were emptied. A folder leaves the
- * list only after every copy in it is confirmed deleted; the first that fails stops the try and stays. A list read
+ * list only after every copy in it is confirmed deleted, emptied STAMP_DROP_LIST_PAGES pages a try (a folder with more
+ * stays for the next try); the first that fails stops the try and stays. A list read
  * in any shape but an exact list of text throws (UnknownReplyError), and nothing is deleted on it.
  */
 export async function retryStampDrops(limit: number, keep?: string): Promise<number> {
@@ -537,7 +551,8 @@ export async function retryStampDrops(limit: number, keep?: string): Promise<num
     // `keep` is the folder of a copy being handed over right now: it stays on the list for a later try, so a new
     // copy is never deleted by its own call (Codex M on #3312).
     if (!COPY_FOLDER.test(folder) || folder === keep) continue;
-    await deleteFolder(folder);
+    // Emptied a part at a time: a folder with more than one try lists stays on the list for the next (issue #4137).
+    if (!(await deleteFolder(folder))) continue;
     const gone = repliesFor(await redisPipeline([["SREM", DROP_QUEUE, folder]]), 1);
     const count = gone ? countOf(gone[0]) : null;
     if (count === null || count > 1) throw new UnknownReplyError("a folder of deleted copies taken off the list");
@@ -572,7 +587,10 @@ export async function dropStamped(file: Pick<ProductFile, "pathname" | "name" | 
   await retryStampDrops(RETRY_PER_CALL).catch((error: unknown) => console.error("stamped copies left from before could not be deleted yet; they stay on the list", error));
   const folder = copyFolder(file);
   try {
-    await deleteFolder(folder);
+    // A folder with more copies than one try lists is put down for the next tries, as a failed one is (issue #4137).
+    if (!(await deleteFolder(folder)) && !(await noteDrop(folder))) {
+      console.error(`stamped copies left in ${folder} after one try's pages, and nothing will try again: the list could not be written`);
+    }
   } catch (error) {
     if (await noteDrop(folder)) console.error("could not delete stamped copies; put down to be tried again", error);
     else console.error(`could not delete stamped copies in ${folder}, and nothing will try again: the list could not be written`, error);

@@ -12,7 +12,7 @@
  */
 import { createHash } from "node:crypto";
 import { folderFromPathname } from "@/lib/delivery";
-import { deleteFile, fileUrl, headFile, listFiles, readFileWhole, writeFileWhole } from "@/lib/file-store";
+import { deleteFile, fileUrl, headFile, listFiles, listFilesUpTo, readFileWhole, writeFileWhole } from "@/lib/file-store";
 import { ownsPath } from "@/lib/product-file";
 import {
   abortVaultUpload,
@@ -362,6 +362,9 @@ async function main() {
   part("What a store keeps here");
   is("is every file in its folder, page after page", await vaultHeld(FOLDER), big.byteLength + 5000 + 2000);
   is("a listing gives a page at a time", [(await listVault(`vault/${FOLDER}/`))?.files.length, typeof (await listVault(`vault/${FOLDER}/`))?.cursor], [2, "string"]);
+  const upTo = async (pages: number) => { const got = await listFilesUpTo(`vault/${FOLDER}/`, pages); return [got.paths.length, got.complete]; };
+  is("so many pages of it at most, said to be a part (#4137)", [await upTo(1), await upTo(2)], [[2, false], [3, true]]);
+  is("and a listing that must be whole throws past its pages", await listFiles(`vault/${FOLDER}/`, 1).then(() => "listed", () => "threw"), "threw");
   is("a store with nothing here keeps nothing", await vaultHeld(OTHER_FOLDER), 0);
   service = "down";
   is("and a count that cannot be read is said to be unknown, not zero", await vaultHeld(FOLDER), null);

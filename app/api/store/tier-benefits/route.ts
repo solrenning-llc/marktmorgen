@@ -59,6 +59,7 @@ export async function POST(request: NextRequest) {
       benefits: [benefitsUnread, 502],
       stripe: [unread, 502],
       erased: [erasedUnread, 502],
+      gone: ["Your store changed while this was being saved. Reload the page to see what was marked.", 409],
       used: used(done.message),
       full: [done.message ?? "Your store's data room is full, so nothing was marked.", 409],
       room: ["Your store's data room could not be counted just now, so nothing was marked. Try again in a minute.", 502],

@@ -71,7 +71,7 @@ async function main(): Promise<void> {
   const person = personKey(legacy.statsId!, ANN);
   const marks = `nl:tben:given:${legacy.statsId}:${person}`;
   const given = await giveBenefit(legacy, "teammate@example.com", benefit, [{ sub: "sub_active00001", period: "once" }], NOW * 1000, async () => ({ ok: true }));
-  is("given, not refused as erased", given, { ok: true, given: 1, already: 0, notOwed: 0, unknown: 0 });
+  is("given, not refused as a store no longer there", given, { ok: true, given: 1, already: 0, notOwed: 0, unknown: 0 });
   is("and its mark written", Number((await redis.pipeline([["HLEN", marks]]))[0]), 1);
 
   part("its owner key now holds another store's record: a late mark of the erased store is refused");
@@ -80,7 +80,7 @@ async function main(): Promise<void> {
   await redis.pipeline([["SET", owned, JSON.stringify({ ...record, statsId: "s_another_store_0003" })]]);
   const bo = `nl:tben:given:${legacy.statsId}:${personKey(legacy.statsId!, "bo@example.com")}`;
   const late = await giveBenefit(legacy, "teammate@example.com", benefit, [{ sub: "sub_other000001", period: "once" }], NOW * 1000, async () => ({ ok: true }));
-  is("refused as erased", late, { ok: false, reason: "erased" });
+  is("refused as a store no longer there", late, { ok: false, reason: "gone" });
   is("and nothing written for that person", Number((await redis.pipeline([["HLEN", bo]]))[0]), 0);
 
   part("its owner's record cannot be read: not known, and never said to be given");

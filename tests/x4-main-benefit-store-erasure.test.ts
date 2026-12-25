@@ -1,5 +1,5 @@
 /** Main store-erasure race: a give press paused at its EVAL must not restore a member mark or its index. Synthetic only. */
-import { addProduct, claimHandle, ensureListId, ensureStatsId, setStripeAccount, setSubscription, storeForEmail, storeIdCommand, storeRef, erasingField, ERASING_KEY } from "@/lib/store";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, moveAccount, setStripeAccount, setSubscription, storeForEmail, storeIdCommand, storeRef, erasingField, ERASING_KEY } from "@/lib/store";
 import { addBenefit, giveBenefit, BENEFIT_MARK } from "@/lib/tier-benefits";
 import { personKey } from "@/lib/person-key";
 import { store as redis } from "./redis-stub";
@@ -84,6 +84,33 @@ async function main(): Promise<void> {
     is("no member mark resurrected after store erasure", Number((await real([["HLEN", marks]]))[0]), mode === "live" ? 1 : 0);
     is("no person index resurrected after store erasure", Number((await real([["SISMEMBER", who, person]]))[0]), mode === "live" ? 1 : 0);
     if (mode === "gone") is("no late room refund recreates the erased counter", (await real([["HGETALL", dataKey(store)!]]))[0], []);
+  }
+  for (const mode of ["moved", "gone before its room was taken", "not read"] as const) {
+    part(`Store ${mode}, found at the mark`);
+    const benefit = await setUp(true);
+    const store = (await storeForEmail(owner))!;
+    const room = dataKey(store)!;
+    const idKey = String(storeIdCommand(store.sid)[1]);
+    const before = (await redis.pipeline([["HGET", room, "#"]]))[0];
+    const real = redis.pipeline.bind(redis);
+    let landed = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const at = (what: string) => commands.some((c) => c[0] === "EVAL" && String(c[1]).startsWith(`-- marktmorgen:${what}:`));
+      if (!landed && (mode === "gone before its room was taken" ? commands.some((c) => c.includes(room)) : at("benefit-mark"))) {
+        landed = true;
+        if (mode === "gone before its room was taken") await real([["DEL", idKey, room]]);
+        else if (!(await moveAccount(owner, "moved@example.com")).ok) throw new Error("the move failed");
+      }
+      if (landed && mode === "not read" && commands[0][0] === "GET" && commands[0][1] === idKey) return [7];
+      return real(commands);
+    }) as typeof redis.pipeline;
+    const answer = await giveBenefit(store, "teammate@example.com", benefit, [{ sub: "sub_active00001", period: "once" }], NOW * 1000, async () => ({ ok: true }));
+    redis.pipeline = real;
+    is("refused as not where it was", [landed, answer], [true, { ok: false, reason: "gone" }]);
+    const after = (await redis.pipeline([["HGET", room, "#"]]))[0];
+    if (mode === "moved") is("the room taken is given back", Number(after), Number(before));
+    else if (mode === "not read") is("the room is kept while nothing is known", Number(after) > Number(before), true);
+    else is("no counter is left", after, null);
   }
   part("Mark work refused before the room or any mark is written");
   const benefit = await setUp(true);

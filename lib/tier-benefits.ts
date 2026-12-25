@@ -31,7 +31,8 @@ import { isRedisConfigured, redisPipeline, redisPipelineBase64 } from "@/lib/red
 import { onAccount } from "@/lib/stripe-account";
 import { STRIPE_LIST_VERSION, StripeListUnreadable, ownField, plainObject, readStripePage } from "@/lib/stripe-list";
 import { countOf, repliesFor, stringList, UnknownReplyError } from "@/lib/redis-reply";
-import { type Store, ensureListId, saleHandles } from "@/lib/store";
+import { type Store, STORE_ID_PATTERN, ensureListId, saleHandles } from "@/lib/store";
+import { storeForIdExactly } from "@/lib/store-exact";
 import { storeLiveFence } from "@/lib/store-live-cache";
 import { cameBackSince, deletedAt, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { readListings } from "@/lib/catalog";
@@ -39,7 +40,7 @@ import { productOfSub } from "@/lib/tier-rules";
 import { type PauseSub, pausedNow } from "@/lib/membership-pause-rules";
 import { normaliseEmail } from "@/lib/auth";
 import { personKey } from "@/lib/person-key";
-import { giveData, takeData } from "@/lib/store-data";
+import { dataKey, giveData, takeData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
 import { countStudio } from "@/lib/studio-route";
 import {
@@ -372,7 +373,7 @@ export async function benefitsDue(store: Store, now = Date.now(), charge: Benefi
 
 export type GiveResult =
   | { ok: true; given: number; already: number; notOwed: number; unknown: number }
-  | { ok: false; reason: "too_many" | "missing" | "who" | "benefits" | "stripe" | "erased" | "used" | "full" | "room" | "unknown"; message?: string };
+  | { ok: false; reason: "too_many" | "missing" | "who" | "benefits" | "stripe" | "erased" | "gone" | "used" | "full" | "room" | "unknown"; message?: string };
 
 
 /**
@@ -449,8 +450,19 @@ export async function giveBenefit(store: Store, by: string, benefit: unknown, it
     ...own.flatMap((w) => [w.field, givenJson(mark)]),
   ]);
   const replies = repliesFor(await redisPipeline(commands).catch(() => null), commands.length);
-  // The closing walk owns the room now; do not recreate even its counter by giving a late reservation back.
-  if (replies?.some((reply) => reply === -2)) return { ok: false, reason: "erased" };
+  if (replies?.some((reply) => reply === -2)) {
+    // Not where this press read it: erased, or its owner changed the address they sign in with. Read again by its id.
+    // One that goes on gets back the room of what was not written. One that is gone keeps no counter: the reservation
+    // above may have made it again after the closing walk deleted it. Anything else changes nothing.
+    const found = STORE_ID_PATTERN.test(store.sid) ? await storeForIdExactly(store.sid).catch(() => "unknown" as const) : "unknown";
+    const room = dataKey(store);
+    if (found === "none" && room) await redisPipeline([["DEL", room]]).catch(() => {});
+    else if (typeof found !== "string") {
+      const unwritten = byPerson.filter((_, i) => replies[i] === -2).reduce((sum, { person, writes: own }) => sum + whoBytes(person) + own.reduce((n, w) => n + w.bytes, 0), 0);
+      await giveData(store, [{ slot: SLOT, bytes: unwritten }], now);
+    }
+    return { ok: false, reason: "gone" };
+  }
   // The owner's record could not be read: not known whether this store is still its own. Nothing was written; the room
   // is kept (errs fuller, never short).
   if (replies?.some((reply) => reply === -3)) return { ok: false, reason: "unknown" };

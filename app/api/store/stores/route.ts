@@ -176,7 +176,7 @@ export async function POST(request: NextRequest) {
       ]);
       // Back to the owner's first store (or, with none left, to where one is opened), and the switcher forgets this one.
       const last = result.store.extra ? "" : "-last";
-      const response = away(origin, unsure ? "/studio?stores=partly" : `/studio?stores=deleted${last}`);
+      const response = away(origin, unsure ? `/studio?stores=partly${last}` : `/studio?stores=deleted${last}`);
       response.headers.append("Set-Cookie", storeCookie("", request).replace(/Max-Age=\d+/, "Max-Age=0"));
       return response;
     } catch (error) {

@@ -11,6 +11,9 @@
  * 4. a copy edited since (its name) is not deleted
  * 5. with no print noted, the old whole-record rule still settles two identical records
  *
+ * 6. a move cut before its handle points to the new address changes nothing here; cut after it, the copy left at the old
+ *    address, which holds no time of the move, is deleted, with the print noted by a move of a store moved before too
+ *
  * Synthetic only: a stand-in Redis; the move is broken by refusing its last step, as a lost connection would.
  */
 import { createHash } from "node:crypto";
@@ -107,6 +110,28 @@ async function main(): Promise<void> {
   await brokenMove(I, J, "settle-five");
   is("the repair keeps the store where its handle points", await settleDoubledStore(I, J), I);
   is("and deletes the copy", await both(I, J), [true, false]);
+
+  part("6. the handle already points to the new address: the copy left at the old one is deleted");
+  const K = "settle-k@example.com";
+  const L = "settle-l@example.com";
+  const M = "settle-m@example.com";
+  const N = "settle-n@example.com";
+  for (const [from, to, handle, first] of [[K, L, "settle-six", ""], [M, N, "settle-seven", "settle-first@example.com"]] as const) {
+    if (first) {
+      await claimHandle(first, handle, `Store ${handle}`, "");
+      is("(it moved once before)", [(await moveAccount(first, from)).ok, typeof (await storeForEmail(from))?.place], [true, "object"]);
+    }
+    // Written once since it opened, as a store in use is.
+    await claimHandle(from, handle, `Store ${handle}`, "");
+    await setSubscription(from, { subscriptionId: "sub_Settle05", active: true });
+    const print = await brokenMove(from, to, handle);
+    const sid = (await storeForEmail(from))!.sid;
+    // The last step reached Redis but for its end: the address and the id lead to the new record, the old one stays.
+    await real([["SET", `nl:store:handle:${handle}`, to], ["SET", `nl:store:id:${sid}`, to]]);
+    await setSubscription(to, { subscriptionId: "sub_Settle06", active: true });
+    is("the repair keeps the store at the new address", await settleDoubledStore(from, to, print), to);
+    is("and deletes the copy", await both(from, to), [false, true]);
+  }
   done();
 }
 

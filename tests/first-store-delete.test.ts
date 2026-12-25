@@ -70,9 +70,17 @@ const walk = async (now = Date.now()) => eraseClosed(Date.now() + 20_000, finish
 const gapPassed = () => one("HSET", WALK_KEY, "started", 0);
 
 /** The site's and the database's clock, moved on by the test. */
-const real = Date.now;
+const Clock = Date;
 let clock = 0;
-Date.now = () => real() + clock;
+globalThis.Date = class extends Clock {
+  constructor(...given: unknown[]) {
+    if (given.length) super(...(given as [number]));
+    else super(Clock.now() + clock);
+  }
+  static now() {
+    return Clock.now() + clock;
+  }
+} as DateConstructor;
 /** The key an account's first store is kept under. */
 const ownerKeyOf = async () => redis.keys().find((key) => /^nl:store:owner:[0-9a-f]{40}$/.test(key))!;
 
@@ -124,6 +132,30 @@ async function main(): Promise<void> {
   console.error = quiet;
   is("nor when the walk's line cannot be read", [unreadLine.to, (await storeForEmail(OWNER))?.sid], ["error", unread.sid]);
 
+  part("a last step whose answer is not Redis's own is said, and no other store is spoken of");
+  redis.clear();
+  const shaky = await opened("makerhome");
+  garble = (command) => command[0] === "SREM";
+  is("deleted, with a step not confirmed", [(await press(shaky)).to, await storeForEmail(OWNER)], ["partly-last", null]);
+  garble = undefined;
+
+  part("another store being made at that very moment: the first one stays, since it is no longer the only one");
+  redis.clear();
+  const atOnce = await opened("makerhome");
+  const sending = redis.pipeline;
+  let pressing: ReturnType<typeof press> | null = null;
+  redis.pipeline = async (commands: (string | number)[][]) => {
+    if (!pressing && commands.some((c) => c[0] === "SADD" && String(c[1]).startsWith("nl:account:stores:"))) {
+      pressing = press(atOnce);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    return sending(commands);
+  };
+  const beside = await createStore(OWNER, "makerbeside", "Beside", "");
+  const answer = await (pressing as ReturnType<typeof press> | null);
+  redis.pipeline = sending;
+  is("the new store is made, and the first one is not deleted", [beside.ok, answer?.to, (await storeForEmail(OWNER))?.sid], [true, "others", atOnce.sid]);
+
   part("a store opened again under the same account before the walk keeps everything of its own");
   redis.clear();
   const before = await opened("makerhome");
@@ -132,6 +164,9 @@ async function main(): Promise<void> {
   await one("SET", calendar[0], "{}");
   const folder = `nl:store:folder-owner:${await storeFolder(OWNER)}`;
   await one("SET", folder, OWNER);
+  // The new store's own places in the company's lists, under the key both stores have.
+  await one("ZADD", "nl:plan:ended", 1, OWNER);
+  await one("SADD", "nl:share:stores", OWNER);
   is("deleted again too soon, it stays: the walk still needs the first one's entry", [(await press(after)).to, (await storeForEmail(OWNER))?.sid], ["waiting", after.sid]);
   // Past the hour a delete may take to settle: an entry whose own record still stood would be dropped by now.
   const second = await walk(Date.now() + 2 * HOUR);
@@ -139,6 +174,7 @@ async function main(): Promise<void> {
   is("what the one deleted kept is erased", await kept(before), [false, 0]);
   is("the one there now keeps its photo, its list, its folder and its owner's calendar", [await kept(after), await one("EXISTS", folder), await one("EXISTS", calendar[0])], [[true, 1], 1, 1]);
   is("and it is found as before, by its address and by its id", [(await storeForEmail(OWNER))?.handle, (await storeForId(after.sid))?.sid, await one("GET", "nl:store:handle:makeragain")], ["makeragain", after.sid, OWNER]);
+  is("its places in the company's lists stay as well", [await one("ZSCORE", "nl:plan:ended", OWNER) !== null, await one("SISMEMBER", "nl:share:stores", OWNER)], [true, 1]);
   await gapPassed();
   is("once that walk is done, it can be deleted as well", (await press(after)).to, "deleted-last");
   await gapPassed();

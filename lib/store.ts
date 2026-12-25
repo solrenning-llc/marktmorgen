@@ -2081,12 +2081,12 @@ function recordJson(store: Store): string {
 }
 
 /**
- * A store record's fingerprint without its address: what a move writes at its
+ * A store record's fingerprint without its address and its folders: what a move writes at its
  * new address, so that a copy left behind by a broken move can be known for
  * one nobody edited since (settleDoubledStore).
  */
 export async function copyPrint(store: Store): Promise<string> {
-  return sha256Hex(`nimbus-move-copy:${recordJson({ ...store, email: "" })}`);
+  return sha256Hex(`nimbus-move-copy:${recordJson({ ...store, email: "", place: undefined })}`);
 }
 
 function byteLength(text: string): number {
@@ -2467,8 +2467,13 @@ export async function createStore(
   const handle = normaliseHandle(rawHandle);
   const problem = newAddressProblem(handle);
   if (problem) return { ok: false, reason: problem };
-  if (!(await storeForEmail(email))) return { ok: false, reason: "first" };
+  // Under the first store's lock: its deletion and its move to another address count the account's stores under it, so
+  // one of them never goes while this one is being made, which would leave a store on an account with no first one.
+  const made = await withStore<CreateResult>(email, () => createBeside(email, handle, rawName, rawBio));
+  return made ?? { ok: false, reason: "first" };
+}
 
+async function createBeside(email: string, handle: string, rawName: string, rawBio: string): Promise<CreateResult> {
   const sid = newListId();
   const ref = extraRef(sid);
   const account = await accountKey(email);
@@ -2526,9 +2531,10 @@ return 1`;
  * (lib/closed-store-data.ts, admitDeleted), since a delete may have answered `unsure` and nothing else tries again
  * (Claude 6's LOW 1 on #3670): its addresses held back (DELETED_HOLD) and its id out of its account's stores and the
  * company's lists. Each step can run again. True only when every reply is Redis's own; false or a throw is unknown,
- * and the walk tries again on its next run (rule 24).
+ * and the walk tries again on its next run (rule 24). `reopened`: another store is kept under that key by now (its owner
+ * opened one again), so the key's place in the company's lists is that store's, and stays.
  */
-export async function settleDeletedStore(gone: { ref: string; sid: string; email: string; holds: string[] }): Promise<boolean> {
+export async function settleDeletedStore(gone: { ref: string; sid: string; email: string; holds: string[]; reopened?: boolean }): Promise<boolean> {
   // Its own key: "#<id>", or its owner's address for an account's first store.
   if (!STORE_ID_PATTERN.test(gone.sid) || (gone.ref !== extraRef(gone.sid) && gone.ref !== gone.email)) return false;
   const released = `${RELEASED_PREFIX}${new Date().toISOString()}`;
@@ -2536,8 +2542,7 @@ export async function settleDeletedStore(gone: { ref: string; sid: string; email
   const removals = [
     ["DEL", storeIdKey(gone.sid)],
     ["SREM", await accountKey(gone.email), gone.sid],
-    ["ZREM", ENDED_INDEX, gone.ref],
-    ["SREM", SHARING_INDEX, gone.ref],
+    ...(gone.reopened ? [] : [["ZREM", ENDED_INDEX, gone.ref], ["SREM", SHARING_INDEX, gone.ref]]),
   ];
   const replies = repliesFor(await redisPipeline([...holds, ...removals]), holds.length + removals.length);
   return replies !== null && replies.every((reply, i) => (i < holds.length ? reply === 0 || reply === 1 : countOf(reply) !== null));

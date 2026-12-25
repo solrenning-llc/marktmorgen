@@ -59,7 +59,7 @@ import { NIMBUS_FROM, sendEmail } from "@/lib/email";
 import { communityWords } from "@/lib/buyer-words/community";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
-import { orderWrite } from "@/lib/order-data";
+import { orderWrite, orderWriteUnlessErased } from "@/lib/order-data";
 import { type DataStore, DataRoomError } from "@/lib/store-data";
 import { StripeBodyTooLarge, StripeError, onAccount } from "@/lib/stripe-account";
 import { STRIPE_TIMEOUT_MS } from "@/lib/fetch-timeout";
@@ -100,7 +100,7 @@ import {
 } from "@/lib/community";
 import { send as sendMessage } from "@/lib/community-dm";
 import { membersFence } from "@/lib/erasure-fence";
-import type { MembersFence } from "@/lib/suppression";
+import { DELETION_RUN_SECONDS, type MembersFence, suppressedKey, suppressionPrint } from "@/lib/suppression";
 
 const OPEN_SECONDS = 5 * 60;
 const SHUT_SECONDS = 60;
@@ -952,17 +952,19 @@ export async function communityViewer(store: Store, cookies: CookieJar): Promise
 export async function welcome(id: string, config: CommunityConfig, member: string, room: DataStore, against?: () => Promise<MembersFence | null>): Promise<boolean> {
   if (!config.welcome.trim() || !config.dm.on) return false;
   const fence = against ? await against() : null;
-  // The welcome's mark, once a member: counted in the store's room (lib/order-data.ts).
-  const [first] = await orderWrite(room, [["HSETNX", `nl:cm:${id}:wel`, member, Math.floor(Date.now() / 1000)]]);
-  if (Number(first) !== 1) return false;
+  // The welcome's mark, once a member: counted in the store's room (lib/order-data.ts). Not written for somebody deleted
+  // from the store meanwhile, so it either comes before their deletion, which takes it, or is never made: they are
+  // welcomed when they come back as anybody new.
+  const mark = [["HSETNX", `nl:cm:${id}:wel`, member, Math.floor(Date.now() / 1000)]];
+  const marked = fence
+    ? await orderWriteUnlessErased(room, mark, suppressedKey(fence.listId), suppressionPrint(fence.listId, fence.emails[0]), DELETION_RUN_SECONDS + Math.max(0, Math.ceil(fence.ranSeconds)))
+    : await orderWrite(room, mark);
+  if (Number(marked?.[0]) !== 1) return false;
   // A welcome that does not fit in the store's data room is not sent; the member still comes in.
   const sent = await sendMessage(id, config.dm, CREATOR, member, config.welcome, room, { fence }).catch((error) => {
     if (error instanceof DataRoomError) return { ok: false as const };
     throw error;
   });
-  // Deleted from the store meanwhile: the mark, which may come after the deletion took theirs, is not left behind, and
-  // they are welcomed when they come back as anybody new.
-  if (!sent.ok && "reason" in sent && sent.reason === "erased") await redisPipeline([["HDEL", `nl:cm:${id}:wel`, member]]);
   return sent.ok;
 }
 

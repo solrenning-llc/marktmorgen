@@ -28,6 +28,8 @@ export async function storeForHandle(handle: string) { return handle === shop.ha
 /** The store has its list (lib/erasure-fence.ts), so none is ever asked for. */
 export async function listForNaming() { throw new Error('the synthetic store already has its list'); }
 export async function storeForIdExact() { throw new Error('the synthetic store already has its list'); }
+export async function ensureListId() { throw new Error('the synthetic store already has its list'); }
+export const storeRef = (store: { email: string }) => store.email;
 export async function enroll() { effects.enroll++; }
 export async function askToJoin() { effects.joins++; return 'sent'; }
 export async function leadAffiliate() { return null; }

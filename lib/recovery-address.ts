@@ -202,7 +202,6 @@ export async function confirmRecoveryAddress(email: string, session: string, cod
   return { address: pending.a };
 }
 
-/** Forgets the recovery address; the sign-in address is told. */
 /** The recovery address an account stops using is told, with what to do if its owner did not ask. */
 async function toldOldAddress(old: string, email: string, what: string): Promise<void> {
   await mail(normaliseEmail(old), "This is no longer the recovery address of a Marktmorgen account", [
@@ -214,8 +213,12 @@ async function toldOldAddress(old: string, email: string, what: string): Promise
   ]);
 }
 
-export async function removeRecoveryAddress(email: string): Promise<void> {
-  const before = await recoveryAddress(email);
+/**
+ * Forgets the recovery address; the sign-in address is told, and so is the address itself: the account's, or `old`,
+ * the one an old two-step record kept (lib/two-step.ts takeOldBackup), when the account has no other.
+ */
+export async function removeRecoveryAddress(email: string, old = ""): Promise<void> {
+  const before = (await recoveryAddress(email)) || old;
   // Nobody is told it went unless Redis answered the delete (review of #2883).
   if (!deletedOne(await redisPipeline([["DEL", addressKey(email)]]))) throw new UnknownReplyError("removing a recovery address");
   if (before) await toldOldAddress(before, email, "The account has no recovery address now.");

@@ -316,6 +316,21 @@ async function backupOf(email: string, record: TwoStep): Promise<string> {
   return (await recoveryAddress(email)) || record.backup;
 }
 
+/**
+ * Takes the address a two-step record from before November 4, 2026 kept as its own, before the account's recovery
+ * address is removed (#4262): left there, it would come back as the recovery address (backupOf), and rescue links
+ * would go on being emailed to an inbox the owner took away. Answers that address, or "" when the record holds none.
+ * A write that is not confirmed throws, so the caller removes nothing and never says that it did.
+ */
+export async function takeOldBackup(email: string): Promise<string> {
+  return withTwoStep(email, async (held) => {
+    const record = await read(email);
+    if (!record || !record.backup) return "";
+    if (!(await writeHeld(held, email, { ...record, backup: "" }))) throw new UnknownReplyError("taking the recovery address out of the two-step record");
+    return record.backup;
+  });
+}
+
 /** The same for an address, read whether or not two-step login is on: what lib/passkeys.ts tells as well. */
 export async function recoveryAddressOf(email: string): Promise<string> {
   const record = await read(email);

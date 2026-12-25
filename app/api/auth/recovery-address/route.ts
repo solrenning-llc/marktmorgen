@@ -3,7 +3,7 @@ import { SESSION_COOKIE, emailForSession, isFreshSession } from "@/lib/auth";
 import { isRedisConfigured } from "@/lib/redis";
 import { fromAnotherSite, limited, withinLimit, unknownLimit } from "@/lib/request-guard";
 import { confirmRecoveryAddress, removeRecoveryAddress, startRecoveryAddress } from "@/lib/recovery-address";
-import { cancelReset, lockedUntil } from "@/lib/two-step";
+import { cancelReset, lockedUntil, takeOldBackup } from "@/lib/two-step";
 import { lockRead } from "@/lib/two-step-unknown";
 import { hasSecondStep, liveSecondStep } from "@/lib/second-step-gate";
 
@@ -67,7 +67,8 @@ export async function POST(request: NextRequest) {
     if (body.action === "remove") {
       // Called off first: when this throws, nothing is removed and asking again does both.
       await cancelReset(email, "recovery");
-      await removeRecoveryAddress(email);
+      // One an old two-step record kept goes first, or it would take the removed one's place (#4262).
+      await removeRecoveryAddress(email, await takeOldBackup(email));
       return Response.json({ ok: true });
     }
     return Response.json({ ok: false, error: "invalid" }, { status: 400 });

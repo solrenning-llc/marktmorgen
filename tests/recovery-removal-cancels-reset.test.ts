@@ -13,10 +13,11 @@
  *
  * Synthetic accounts, Redis stand-in, emails caught here.
  */
+import { createHash } from "node:crypto";
 import { NextRequest } from "next/server";
 import { openSession } from "@/lib/auth";
 import { RESET_DAYS, enterLocked, finishSetup, holdSignIn, lockedUntil, resetIfDue, sendRescue, spendRescue, startSetup, twoStepOn, twoStepStatus } from "@/lib/two-step";
-import { recoveryAddress, sendLostEmailLink, spendLostEmailLink } from "@/lib/recovery-address";
+import { keepRecoveryAddress, recoveryAddress, sendLostEmailLink, spendLostEmailLink } from "@/lib/recovery-address";
 import { base32Decode, codeAt, STEP_SECONDS } from "@/lib/totp";
 import { POST as recoveryRoute } from "@/app/api/auth/recovery-address/route";
 import { store as redis } from "./redis-stub";
@@ -37,6 +38,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 }) as typeof fetch;
 
 const ORIGIN = "https://marktmorgen.com";
+const hex = (value: string) => createHash("sha256").update(value).digest("hex");
 const SETUP = "c".repeat(64);
 const nowCode = (secret: string) => codeAt(base32Decode(secret)!, Math.floor(Date.now() / 1000 / STEP_SECONDS));
 const linkTo = (to: string, path: string) => new RegExp(`${path}\\?token=([0-9a-f]{64})`).exec([...mails].reverse().find((m) => m.to === to)?.text ?? "")?.[1] ?? "";
@@ -122,6 +124,44 @@ async function main(): Promise<void> {
   const rescue = linkTo("fay-backup@example.org", "signin/rescue");
   is("the owner takes the address away", await recovery(fay.owner, { action: "remove" }), "ok");
   is("the rescue link mailed there before turns nothing off", [await spendRescue(rescue), await twoStepOn(FAY)], [null, true]);
+
+  part("A two-step record from before November 4, 2026 kept the address as its own");
+  const HAL = "hal-old@example.com";
+  const HAL_BACKUP = "hal-backup@example.org";
+  const old = async (email: string, backup: string) => {
+    const { owner } = await attacked(email, backup);
+    const key = redis.keys().find((k) => k.startsWith("nl:2fa:") && String(redis.run(["TYPE", k])) === "string" && k.endsWith(hex(`nimbus-2fa:${email}`).slice(0, 40)))!;
+    redis.run(["SET", key, JSON.stringify({ ...JSON.parse(String(redis.run(["GET", key]))), backup })]);
+    return { owner, key };
+  };
+  const hal = await old(HAL, HAL_BACKUP);
+  redis.run(["DEL", `nl:auth:rec:${hex(`nimbus-rec:${HAL}`).slice(0, 40)}`]);
+  is("the studio shows it", (await twoStepStatus(HAL)).backup, "h•••@e•••.org");
+  is("a rescue link goes there", await sendRescue(await holdSignIn(HAL), ORIGIN), "sent");
+  const halRescue = linkTo(HAL_BACKUP, "signin/rescue");
+  const send = redis.pipeline.bind(redis);
+  const quiet = console.error;
+  console.error = () => {};
+  let writes = 0;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    // The first write of the record calls the day off; the second takes the old address out.
+    if (commands[0][0] === "EVAL" && commands[0].includes(hal.key) && ++writes === 2) return [0];
+    return send(commands);
+  }) as typeof redis.pipeline;
+  mails.length = 0;
+  is("taking it away is not said when it could not be written", [await recovery(hal.owner, { action: "remove" }), writes, mails.some((m) => m.subject.includes("no recovery address"))], ["server_error", 2, false]);
+  redis.pipeline = send as typeof redis.pipeline;
+  console.error = quiet;
+  is("asked again: taken away", [await recovery(hal.owner, { action: "remove" }), (await twoStepStatus(HAL)).backup], ["ok", ""]);
+  is("that address is told", mails.filter((m) => m.to === HAL_BACKUP).map((m) => m.subject), ["This is no longer the recovery address of a Marktmorgen account"]);
+  is("the link mailed there before turns nothing off", [await spendRescue(halRescue), await twoStepOn(HAL)], [null, true]);
+  is("and no other goes there", [await sendRescue(await holdSignIn(HAL), ORIGIN), mails.filter((m) => m.to === HAL_BACKUP).length], ["none", 1]);
+  const IDA = "ida-old@example.com";
+  const ida = await old(IDA, "ida-first@example.org");
+  await keepRecoveryAddress(IDA, "ida-newer@example.org");
+  mails.length = 0;
+  is("with a newer address too, both go", [await recovery(ida.owner, { action: "remove" }), (await twoStepStatus(IDA)).backup, await recoveryAddress(IDA)], ["ok", "", ""]);
+  is("and the newer one is the one told", mails.filter((m) => m.to !== IDA).map((m) => m.to), ["ida-newer@example.org"]);
 
   part("A link to the address still kept works as before");
   const GUS = "gus-kept@example.com";

@@ -67,16 +67,15 @@ export default async function PaymentRequestPage({ params, searchParams }: Param
   const said = speechFor(store.language, request.currency);
   const w = requestWords(store.language);
   // One whose lines do not make its total (PaymentRequest.broken) is shown without them and can't be paid: the page says
-  // the payment page could not be opened, as pressing Pay in a tab opened before would.
+  // so, whatever the tab it came from was told, and to ask the store for a new one.
   const payable = status === "open" && !request.broken && requestsOpen(store);
   // The EU VAT gate's answers (app/api/store/pay-request) ask the buyer to choose a country and try again: said only
   // while the request can still be paid here, never beside "Payment received" or "withdrawn". The billing-country field
   // is then marked invalid and described by the notice, so a screen reader names the problem on reaching it (WCAG
   // 3.3.1, 3.3.3).
   const countryAnswer = query.notice === "abroad" || query.notice === "country";
-  const notice =
-    (typeof query.notice === "string" && (payable || !countryAnswer) ? w.notices[query.notice] : undefined) ??
-    (status === "open" && !sessionId && request.broken ? w.notices.error : undefined);
+  const broken = status === "open" && !sessionId && request.broken === true;
+  const notice = broken ? w.notices.broken : typeof query.notice === "string" && (payable || !countryAnswer) ? w.notices[query.notice] : undefined;
   const countryProblem = notice && countryAnswer ? "pay-request-notice" : undefined;
   const day = (d: string) => said.date(Date.parse(`${d}T12:00:00Z`));
   const total = said.money(request.total);
@@ -109,7 +108,7 @@ export default async function PaymentRequestPage({ params, searchParams }: Param
           {status === "canceled" ? <p className="st-muted mt-4 text-lg">{w.canceledBody(store.name)}</p> : null}
           {status === "expired" ? <p className="st-muted mt-4 text-lg">{w.expiredBody(store.name)}</p> : null}
           {status === "open" && sessionId ? <p className="st-muted mt-4">{w.waitingBody}</p> : null}
-          {status === "open" && !sessionId ? <p className="st-muted mt-4 text-lg">{w.lead(store.name)}</p> : null}
+          {status === "open" && !sessionId && !broken ? <p className="st-muted mt-4 text-lg">{w.lead(store.name)}</p> : null}
           {notice ? (
             <div id="pay-request-notice" className="st-note mt-5" role="alert">
               <p className="font-bold" style={{ color: "var(--st-text)" }}>{notice.title}</p>

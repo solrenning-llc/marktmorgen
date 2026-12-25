@@ -7,7 +7,7 @@
  * Synthetic: in-memory Redis, stand-in Stripe, no email sent.
  */
 import { readFileSync } from "node:fs";
-import type { ReactElement } from "react";
+import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { claimHandle, ensureStatsId, ensureStoreId, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { BROKEN_REQUEST, MAX_LINES, nextReminderAt, parseRequest, payableRequest, readDraft } from "@/lib/payment-request-rules";
@@ -91,10 +91,10 @@ async function main(): Promise<void> {
     renderToStaticMarkup((await PaymentRequestPage({ params: Promise.resolve({ handle: `@${store.handle}`, request: made.request.id }), searchParams: Promise.resolve(query) } as never)) as ReactElement);
   answering(new Request("https://marktmorgen.com/pay", { headers: { "x-forwarded-for": "203.0.113.7" } }));
   const words = requestWords(store.language);
-  for (const query of [{}, { notice: "error" }, { notice: "anything" }] as Record<string, string>[]) {
+  for (const query of [{}, { notice: "error" }, { notice: "abroad" }, { notice: "anything" }] as Record<string, string>[]) {
     const drawn = await page(query);
-    is(`its page${query.notice ? ` with the notice "${query.notice}"` : ""} says it could not be opened, with no line and no Pay button`,
-      [drawn.includes(words.notices.error.title), drawn.includes("Coaching session"), drawn.includes("/api/store/pay-request"), drawn.includes("take payments right now")], [true, false, false, false]);
+    is(`its page${query.notice ? ` with the notice "${query.notice}"` : ""} says it can't be paid and what to do, never to try again, with no line, no "pay for the following" and no Pay button`,
+      [drawn.includes(renderToStaticMarkup(createElement("i", null, words.notices.broken.title)).slice(3, -4)), drawn.includes(words.notices.broken.body.slice(-24)), drawn.includes("Try again"), drawn.includes("the following"), drawn.includes("Coaching session"), drawn.includes("/api/store/pay-request"), drawn.includes("take payments right now")], [true, true, false, false, false, false, false]);
   }
   const onList = { ...read!, sent: [now] };
   is("nobody is asked to pay it: not on the buyer's orders page, an agreement or the studio's choice for one",

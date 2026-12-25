@@ -434,7 +434,7 @@ export function PaymentRequestsStudio({
                       <Icon name="trash" size={15} /> Delete
                     </button>
                   ) : null}
-                  {status === "open" && !again.ok && canSend ? <span className="text-xs text-ink-soft">{again.why}</span> : null}
+                  {status === "open" && !again.ok && !r.broken && canSend ? <span className="text-xs text-ink-soft">{again.why}</span> : null}
                 </div>
                 {outsideFor === r.id && r.state === "open" ? (
                   <fieldset id={`outside-${r.id}`} className="mt-3 rounded-[10px] px-4 py-3 ring-1 ring-line" disabled={busy !== ""}>

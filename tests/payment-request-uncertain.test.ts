@@ -27,7 +27,7 @@ const handed = (to: string) => fixture.sesAttempts.filter((m) => m.to.includes(t
 /**
  * The next daily run is a day later (RETRY_MS, 86,400,000 ms), and the SES once-only mark of a key lasts 86,400 s
  * (lib/email.ts, viaAmazon): by then it has run out. The in-memory Redis keeps real time, so the day is played by
- * letting those marks go, as their expiry does.
+ * letting those marks go, as their expiry does. These emails no longer have one; on main, which has, the test fails.
  */
 const aDayPasses = (...keys: string[]) => {
   for (const key of keys) redis.run(["DEL", `nl:ses:once:${createHash("sha256").update(key).digest("hex").slice(0, 40)}`]);
@@ -90,6 +90,23 @@ async function main(): Promise<void> {
   aDayPasses(`nimbus-payreq:${second.request.id}:1`);
   await sendDueReminders(Date.now() + 10_000, firstDay + DAY + 1);
   is("and sent the day after", [toRefused(), (await readRequest(second.request.id))!.sent.length], [3, 2]);
+
+  part("The database fails before any sender is asked: nobody was written to, so it is never written down as sent");
+  for (const landed of [false, true]) {
+    const third = readDraft({ email: `early-${landed}@example.com`, name: "Kim", lines: [LINE], note: "", dueDate: "", autoReminders: 0, consent: true }, "usd", now);
+    if (!third.ok) throw new Error("no draft");
+    const asked = await createRequest(store, third.draft, now);
+    if (!asked.ok) throw new Error("no request");
+    const real = redis.pipeline.bind(redis);
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (!String(commands[0]?.[1]).startsWith("nl:ses:once:")) return real(commands);
+      if (landed) await real(commands);
+      throw new Error("synthetic: timed out");
+    }) as typeof redis.pipeline;
+    const said = await sendRequestEmail(store, asked.request, now);
+    redis.pipeline = real;
+    is(`the sender's own mark ${landed ? "is written and its answer lost" : "is not written"}: what the request says is what happened`, [said.sent, (await readRequest(asked.request.id))!.sent.length], [handed(`early-${landed}@example.com`) === 1, handed(`early-${landed}@example.com`)]);
+  }
   done();
 }
 

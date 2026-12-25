@@ -104,7 +104,7 @@ export async function sendRequestEmail(store: Store, request: PaymentRequest, no
   const ordinal = request.sent.length;
   // The attempt is written onto the request before the email goes (Codex L, MEDIUM, review of #4501): an outcome
   // whose write then fails leaves it there, and the next try records that email as sent at its attempt, handing
-  // nothing over again, since the senders forget the idempotency key after a day. Only a certain refusal, written
+  // nothing over again, since the senders keep nothing of it. Only a certain refusal, written
   // down, lets the same email go again. A write whose answer is lost is looked at again: with this very attempt on the
   // record (still open, or taken as sent by another press meanwhile), the email goes, so none is written down that
   // nobody was asked to send. It throws, with nothing handed over, only when no answer came to any of CHANGE_TRIES.
@@ -161,7 +161,8 @@ export async function sendRequestEmail(store: Store, request: PaymentRequest, no
     replyTo: store.email,
     subject: (reminder ? w.reminderSubject(store.name, total) : w.subject(store.name, total)).slice(0, 180),
     text,
-    idempotencyKey: `nimbus-payreq:${request.id}:${ordinal}`,
+    // No idempotencyKey: `sendingAt`, above, is what sends it once, and for longer than a sender's key. With a key, a
+    // database failure before any sender was asked came back as "uncertain", and nobody's email was written down as sent.
   }).catch(() => "refused" as const);
   // An answer that is not known (a server error or a lost answer after the email was handed over) may have reached
   // the buyer: it counts as sent (rule 30), so the daily job never asks again a day later, when neither sender still

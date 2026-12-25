@@ -6,8 +6,8 @@
  * disputed plan payment paused nothing, a lapsed plan paid again stayed closed, a trial got no email, and an assistant
  * whose plan had ended went on charging. So the store the name leads to counts at once only when it keeps this very
  * subscription. Otherwise the stores of the account Stripe's customer signs in with are read: the one that keeps it,
- * or the one that let this address go and pays as this customer. Failing both, the store the name leads to, which the
- * caller holds to its own checks as before. Null when there is none, or when two keep it. Throws when the account's
+ * then the one the address leads to now, then the one that let it go and pays as this customer. Failing all, the store
+ * the name leads to, which the caller holds to its own checks as before. Null when there is none, or when two keep it. Throws when the account's
  * stores cannot be read, so nothing is settled on an unknown.
  */
 import { customerOf, ownedBy } from "@/lib/billing";
@@ -21,6 +21,7 @@ export async function storeOfSubscription(subscription: Record<string, unknown>,
   const stores = (await accountStores(customer.email)).filter((store) => store.stripeCustomerId === customer.id || ownedBy(store, subscription));
   const keeping = stores.filter(keeps);
   if (keeping.length) return keeping.length === 1 ? keeping[0] : null;
+  if (named && stores.some((store) => store.sid === named.sid)) return named;
   const letGo = stores.filter((store) => store.releasedHandles.includes(handle) && store.stripeCustomerId === customer.id);
   return letGo.length === 1 ? letGo[0] : named;
 }

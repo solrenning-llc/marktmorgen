@@ -5,6 +5,7 @@
  * Synthetic Stripe and email, in-memory Redis.
  */
 import { syncSubscriptions } from "@/lib/billing-sync";
+import { markShut } from "@/lib/closing-plan-guard";
 import { syncPlanDisputes } from "@/lib/plan-disputes";
 import { type Store, claimHandle, createStore, ensureStatsId, ensureStoreId, releaseHandle, renameHandle, setAssistantPlan, setSubscription, storeForEmail, storeForHandle, storeRef } from "@/lib/store";
 import { sendTrialNudges } from "@/lib/trial-nudges";
@@ -157,6 +158,27 @@ async function main(): Promise<void> {
   await second("harbor-two");
   listed = [plan({ id: "sub_ReleasedNext01" }), plan({ id: "sub_SecondStore01", metadata: { store: "harbor-two" } })];
   is("a plan never written down goes to the store that let the address go, not to the other one", [(await sync()).adopted, (await mine()).subscriptionId, (await storeForHandle("harbor-two"))?.subscriptionId], [1, "sub_ReleasedNext01", "sub_SecondStore01"]);
+
+  part("The creator's second store is at the address now");
+  await moved(false, false);
+  await redis.pipeline([["DEL", `nl:store:handle:${OLD}`]]);
+  const there = await second(OLD);
+  await setSubscription(storeRef(there), { customerId: CUSTOMER, subscriptionId: "sub_SecondStore01", active: false, tier: "creator", cycle: "month", trialEnds: 0, period });
+  listed = [plan({ id: "sub_SecondNext001" })];
+  is("a plan paid for and never written down is that store's", [(await sync()).adopted, (await storeForHandle(OLD))?.subscriptionId, (await mine()).subscriptionActive], [1, "sub_SecondNext001", false]);
+  listed = [plan({ id: "sub_SecondStore01" })];
+  disputes = [{ ...disputed(), charge: { id: "ch_Released1", invoice: { id: "in_Released1", subscription: "sub_SecondStore01", lines: { object: "list", data: [], has_more: false } } } }];
+  is("and so is a disputed payment for a plan it has since replaced", [(await syncPlanDisputes(Date.now() + 30_000)).recorded, (await storeForHandle(OLD))?.planDisputes?.length, (await mine()).planDisputes ?? []], [1, 1, []]);
+
+  part("The creator's second store was at the address, and was closed and removed");
+  for (const running of [true, false]) {
+    await moved(false, running);
+    await markShut({ handle: OLD, previousHandles: [], releasedHandles: [] }, Date.now() - 1000, Date.now() - 1000);
+    listed = [plan({ id: "sub_ForRemoved001" })];
+    const counts = await sync();
+    is(`a plan paid for it late is put in line to be ended and returned (the first store's plan ${running ? "runs" : "has lapsed"})`,
+      [counts.adopted, (await mine()).subscriptionId, (await redis.pipeline([["HEXISTS", "nl:closing:undo", "sub_ForRemoved001"]]))[0]], [0, PLAN, 1]);
+  }
 
   part("The creator's second store had the address too, and let it go as well");
   await moved(false, false);

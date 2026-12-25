@@ -190,10 +190,14 @@ async function applyListed(subscription: Record<string, unknown>, counts: SyncCo
   // A plan for a store already closing, or already removed, is never written
   // down: it is ended and its payment returned (queue item 307 [EC1],
   // lib/closing-plan-guard.ts). Only one that can still charge is looked at.
-  if (!over && (!store || (store.planEndedAt && ownedBy(store, subscription)))) {
+  // One the store no longer at its address did not write down may be for a later store there, removed since: the address
+  // itself is asked about.
+  const past = store !== null && store.subscriptionId !== id && store.releasedHandles.includes(handle);
+  const asked = [...(!store || (store.planEndedAt && ownedBy(store, subscription)) ? [store] : []), ...(past ? [null] : [])];
+  if (!over && asked.length) {
     const customer = subscription.customer;
     const customerId = typeof customer === "string" ? customer : typeof (customer as { id?: unknown } | null)?.id === "string" ? String((customer as { id: string }).id) : "";
-    if ((await refusePlanIfClosing({ store, handle, subscriptionId: id, customerId })) !== "no") return false;
+    for (const one of asked) if ((await refusePlanIfClosing({ store: one, handle, subscriptionId: id, customerId })) !== "no") return false;
   }
   if (!store) return false;
 

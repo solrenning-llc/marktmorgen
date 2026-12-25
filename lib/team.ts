@@ -897,13 +897,18 @@ export async function peekInvite(token: string): Promise<{ store: Store; email: 
 
 const isOn = (team: Pick<Team, "members">, email: string) => team.members.some((m) => m.email === email);
 
-/** Whether a move whose save was not answered is known to have been made: the record, read again under the team's lock, and the new address's index. */
-async function landedAt(sid: string, before: string, after: string): Promise<boolean> {
+/**
+ * What became of a move whose save was not answered: "moved" when the record, read again, names the new address alone
+ * and the new address's index is known to have the store; "not" when the record names the old address and not the new
+ * one; else "unknown".
+ */
+async function landedAt(sid: string, before: string, after: string): Promise<"moved" | "not" | "unknown"> {
   const kept = await readTeam(sid).catch(() => null);
-  if (!kept || isOn(kept, before) || !isOn(kept, after)) return false;
+  if (kept && isOn(kept, before) && !isOn(kept, after)) return "not";
+  if (!kept || isOn(kept, before) || !isOn(kept, after)) return "unknown";
   const entry = ["SADD", indexKey(after), sid];
   const replies = repliesFor(await redisPipeline([entry]).catch(() => null), 1);
-  return replies !== null && countWithin(replies[0], entry) !== null;
+  return replies !== null && countWithin(replies[0], entry) !== null ? "moved" : "unknown";
 }
 
 export type JoinResult =
@@ -1033,7 +1038,8 @@ export async function moveMemberships(from: string, to: string, unswept: Map<str
   for (const sid of list) {
     // Read exactly (Codex G's 4224): a store that does not read stays on the old index; only one confirmed gone
     // leaves it. One the new address owns is not skipped: its old place is taken off below.
-    const found = await storeForIdExactly(sid);
+    // A read that fails is that store's trouble too, never the end of the ones after it.
+    const found = await storeForIdExactly(sid).catch(() => "unknown" as const);
     // Confirmed gone: nothing opens it, and its index entry goes. Not known: never read as gone.
     if (found === "none") continue;
     if (found === "unknown") {
@@ -1078,13 +1084,17 @@ export async function moveMemberships(from: string, to: string, unswept: Map<str
       } catch (error) {
         // The write may have landed with its answer lost: a record that names the new address and not the old one, with
         // the new address's index known to have the store, is the move made. Anything else, unknown too, is not saved.
-        if (await landedAt(sid, before, after)) {
+        const became = await landedAt(sid, before, after);
+        if (became === "moved") {
           await forgetPipelineAccess(store, before).catch((late) => console.error("forgetting the old address's pipeline access failed", late));
           return { moved: mine.role };
         }
         // Not saved: the keys go back to the old address with the membership.
         const { movedMaker } = await import("@/lib/api-key-pause");
         await movedMaker(sid, after, before).catch((back: unknown) => console.error("moving a teammate's API keys back to their old address failed", back));
+        // And the restrictions copied to the new address go, but only when the record is known not to name it: were it
+        // on the team after all, it would have the store without them.
+        if (became === "not") await undoPipelineAccessCopy(store, after, copied).catch((undo: unknown) => console.error("putting back the new address's pipeline access failed", undo));
         throw error;
       }
       // The old address's restrictions go only once the team names the new one, still under the lock, so

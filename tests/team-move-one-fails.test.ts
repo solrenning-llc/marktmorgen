@@ -84,11 +84,14 @@ async function main(): Promise<void> {
   part("Trouble with the second team only: the other two are carried, and kept by the clean-up");
   const unsaved = await moving(once((commands, sid) => (saves(commands, sid) ? Promise.reject(new Error("down")) : null)));
   is("its save fails: its place and its key stay whole on the old address", [{ ...unsaved, whose: undefined }, unsaved.whose.map((w) => w.slice(0, 2))], [{ ...STAYED, whose: undefined }, [["new", "new"], ["old", "old"], ["new", "new"]]]);
-  is("and the old address is still restricted there", unsaved.whose[1][2].includes("old"), true);
+  is("and the old address is still restricted there, the new one no more", unsaved.whose[1][2], "old");
   const busy = await moving((commands, sid) => (commands.some((c) => c[0] === "SET" && c.includes("NX") && String(c[1]).includes(sid)) ? Promise.resolve(commands.map(() => null)) : null));
   is("it is busy", [busy.answer, busy.whose, busy.new, busy.kept], [[2], [MOVED, ["old", "old", "old"], MOVED], STAYED.new, 2]);
   const unread = await moving(once((commands, sid) => (commands.some((c) => c[0] === "GET" && c[1] === `nl:team:${sid}`) ? Promise.resolve([["odd"]]) : null)));
   is("it does not read", [unread.answer, unread.whose, unread.new, unread.kept], [[2], [MOVED, ["old", "old", "old"], MOVED], STAYED.new, 2]);
+
+  const away = await moving(once((commands, sid) => (commands.length === 1 && commands[0][0] === "GET" && commands[0][1] === `nl:store:id:${sid}` ? Promise.reject(new Error("down")) : null)));
+  is("the read of its store fails", [away.answer, away.whose, away.new, away.kept], [[2], [MOVED, ["old", "old", "old"], MOVED], STAYED.new, 2]);
 
   part("Saved or not, not known: never said as moved");
   let lost = false;
@@ -98,6 +101,7 @@ async function main(): Promise<void> {
     return null;
   });
   is("the record cannot be read again: that team is said as not carried, the others are", [unknown.answer, unknown.whose[0], unknown.whose[2]], [[2], MOVED, MOVED]);
+  is("and the new address, on the record after all, still has its restrictions there", [unknown.whose[1][0], unknown.whose[1][2].includes("new")], ["new", true]);
   lost = false;
   const unlisted = await moving((commands, sid) => {
     if (saves(commands, sid) && !lost) return real(commands).then(() => { lost = true; throw new Error("timeout"); });

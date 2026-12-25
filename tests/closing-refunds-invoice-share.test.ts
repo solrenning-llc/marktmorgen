@@ -167,6 +167,7 @@ async function main() {
     run = await closing({ tot: 2000, final: true, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 700, INVOICE, status), refund(A, 300, null)] });
     is(`ours ${status}: nothing is sent again, and the member is told of the $3`, [posts, run.saved.r, run.saved.want, run.out.unmade.map((u) => u.amount), run.waiting], [[], "over", 300, [300], 0]);
   }
+  is("before the closing day the member stays to be reconciled", await closing({ tot: 2000, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 700, INVOICE), refund(A, 300, null)] }).then((early) => [posts, early.saved.r ?? null, early.out.failed]), [[], null, 1]);
   run = await closing({ tot: 2000, final: true, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 1000, INVOICE)] });
   is("control: given whole, it is done", [posts, run.saved.r, run.saved.back, run.out.unmade.length], [[], "done", 1000, 0]);
 

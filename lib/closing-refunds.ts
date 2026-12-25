@@ -757,10 +757,9 @@ export async function giveBackUnused(
         const due = owed(gone);
         if (prior) {
           // The closing day may have sent only the certain part of what is owed, and stopped before it said so: the
-          // rest is still told, as it is when nothing stops it (below).
-          if (options.final && due > 0) {
-            await settle("over", due);
-            out.unmade.push({ sub: row.sub, amount: due, cur: row.paid.cur, email: row.paid.e });
+          // rest is still told, as it is when nothing stops it (below). Never two of ours on one payment.
+          if (due > 0) {
+            await unclear(row, settle, due);
             continue;
           }
           await settle(prior.state, prior.amount);

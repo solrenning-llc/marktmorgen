@@ -35,15 +35,18 @@ async function main(): Promise<void> {
   const voids = () => calls.filter((c) => c.endsWith("/void")).length;
 
   part("Control: a page that reads, with one open invoice");
-  openPage = { object: "list", data: [{ id: "in_Open00000001", object: "invoice", status: "open" }], has_more: false };
+  openPage = { object: "list", data: [{ id: "in_Open00000001", object: "invoice", status: "open", amount_paid: 0 }], has_more: false };
   calls.length = 0;
   is("ended, its open invoice voided", [await endPlanNow(store, SUB), voids()], [true, 1]);
 
   part("A page of open invoices that does not read is unknown: not ended");
   const bad: [string, unknown][] = [
     ["data is not a list", { object: "list", data: "garbled", has_more: false }],
-    ["a row with no id", { object: "list", data: [{ object: "invoice", status: "open" }], has_more: false }],
-    ["a row of another status than asked", { object: "list", data: [{ id: "in_Draft0000001", object: "invoice", status: "draft" }], has_more: false }],
+    ["a row with no id", { object: "list", data: [{ object: "invoice", status: "open", amount_paid: 0 }], has_more: false }],
+    ["a row of another status than asked", { object: "list", data: [{ id: "in_Draft0000001", object: "invoice", status: "draft", amount_paid: 0 }], has_more: false }],
+    ["a row that does not say what was paid on it", { object: "list", data: [{ id: "in_Open00000001", object: "invoice", status: "open" }], has_more: false }],
+    ["a row paid in parts of a cent", { object: "list", data: [{ id: "in_Open00000001", object: "invoice", status: "open", amount_paid: 0.5 }], has_more: false }],
+    ["a row with less than nothing paid", { object: "list", data: [{ id: "in_Open00000001", object: "invoice", status: "open", amount_paid: -1 }], has_more: false }],
     ["a row that is not an object", { object: "list", data: [null], has_more: false }],
   ];
   for (const [what, page] of bad) {

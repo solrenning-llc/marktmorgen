@@ -50,13 +50,13 @@ for (const status of ["open", "uncollectible", "draft"]) {
   }
 }
 
-test("exact invoice lists finish the refund, void the invoice and the draft", async () => {
+test("exact invoice lists finish the refund, void the invoice and hold the draft", async () => {
   redis.clear();
   const shop = await paidShop();
   const answer = await refundAndEndPlan(await shop.store(), NOW, 6_900);
   assert.equal(answer.ok && answer.ended, true);
   assert.deepEqual([shop.refunds().length, await shop.note(), (await shop.store()).subscriptionActive, shop.invoices()],
-    [1, null, false, [`in_${(await shop.store()).handle}open:void`, `in_${(await shop.store()).handle}draft:void`]]);
+    [1, null, false, [`in_${(await shop.store()).handle}open:void`, `in_${(await shop.store()).handle}draft:draft held`]]);
 });
 
 test("truly empty exact lists finish without inventing an invoice", async () => {

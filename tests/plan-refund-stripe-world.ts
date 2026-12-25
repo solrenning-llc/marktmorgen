@@ -129,11 +129,11 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     row.status = "void";
     return json(row);
   }
-  // Stripe deletes only the drafts of one-off invoices: a plan's own is finalized, then voided.
-  const finalizing = path.match(/^\/invoices\/(in_\w+)\/finalize$/);
-  if (finalizing && method === "POST") {
-    const row = world.invoices.find((i) => i.id === finalizing[1])!;
-    row.status = "open";
+  // Stripe deletes only the drafts of one-off invoices: a plan's own is told not to advance.
+  const holding = path.match(/^\/invoices\/(in_\w+)$/);
+  if (holding && method === "POST") {
+    const row = world.invoices.find((i) => i.id === holding[1])!;
+    row.auto_advance = form.get("auto_advance") !== "false";
     return json(row);
   }
   if (method !== "GET") return json({ error: { message: `no stand-in for ${method} ${path}` } }, 400);
@@ -160,7 +160,7 @@ export async function paidShop(o: { at?: number; stopSet?: boolean } = {}) {
   const at = o.at ?? NOW - 3 * DAY;
   const id = `ch_${handle}x1`;
   world.invoices.push({ id: `in_${handle}x1`, subscription: subId, status: "paid", created: at, total: 6_900, tax: null, billing_reason: "subscription_create", charge: id, status_transitions: { paid_at: at }, lines: { data: [{ type: "subscription", period: { start: at }, price: { unit_amount: 6_900, currency: "usd", recurring: { interval: "month" } } }] } });
-  world.invoices.push({ id: `in_${handle}open`, subscription: subId, status: "open" }, { id: `in_${handle}draft`, subscription: subId, status: "draft" });
+  world.invoices.push({ id: `in_${handle}open`, subscription: subId, status: "open", amount_paid: 0, auto_advance: true }, { id: `in_${handle}draft`, subscription: subId, status: "draft", amount_paid: 0, auto_advance: true });
   world.charges.push({ id, customer, invoice: `in_${handle}x1`, payment_intent: `pi_${handle}x1`, status: "succeeded", paid: true, currency: "usd", created: at, amount_captured: 6_900, amount_refunded: 0, disputed: false, payment_method_details: { card: { fingerprint: `fp${handle}` } }, balance_transaction: { object: "balance_transaction", type: "charge", source: id, fee: 230, currency: "usd" } });
   const store = async () => (await storeForEmail(email))!;
   /** Another paid plan invoice and its charge (a renewal by default), `at` seconds. */
@@ -178,7 +178,7 @@ export async function paidShop(o: { at?: number; stopSet?: boolean } = {}) {
     allRefunds: () => world.refunds.filter((r) => world.charges.some((c) => c.id === r.charge && c.customer === customer)),
     sub: () => world.subs.get(subId)!,
     refunds: () => world.refunds.filter((r) => r.charge === id),
-    invoices: () => world.invoices.filter((i) => i.subscription === subId && i.status !== "paid").map((i) => `${i.id}:${i.status}`),
+    invoices: () => world.invoices.filter((i) => i.subscription === subId && i.status !== "paid").map((i) => `${i.id}:${i.status}${i.status === "draft" && i.auto_advance === false ? " held" : ""}`),
     note: async () => (await redisPipeline([["HGET", ENDING_KEY, (await store()).sid]]))[0],
   };
 }

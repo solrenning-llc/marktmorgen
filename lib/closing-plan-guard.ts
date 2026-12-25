@@ -13,7 +13,7 @@
  *   - it is put in line here (UNDO_KEY) before anything else is done, so a
  *     step that fails is tried again on every later run, never dropped;
  *   - the subscription is ended at once (no final bill, no proration);
- *   - its unpaid open invoices are voided and its unpaid drafts deleted;
+ *   - its unpaid invoices are voided and its drafts told never to advance;
  *   - every payment made for it since the closing day began is refunded in
  *     full, on any invoice that holds money (one paid in parts stays open or
  *     is marked uncollectible, and a paid one can be paid in several
@@ -202,7 +202,8 @@ export type Undo = {
   /** It was paid before the closing day began: it came too late to stop the closing, not after it began. */
   e?: 1;
   /**
-   * One of its invoices is still open with an amount remaining (Stripe does not void an invoice with money on it): the
+   * One of its invoices, open or marked uncollectible, still has an amount remaining after a payment in part (Stripe
+   * does not void an invoice with money on it, and either can still be paid): the
    * settled entry is looked at again past DONE_KEEP_DAYS while one is, so a payment made on it later is given back
    * (#5285 row #3274; Claude 7 xAF's LEVE on #5344): once every OPEN_RECHECK_DAYS, until OPEN_KEEP_DAYS.
    */
@@ -612,13 +613,13 @@ export async function settleOne(id: string, recheck = false, onStopped?: () => v
     // store's own plan from before that end gives back only what it was paid since the closing day began.
     const before = plan.created > 0 && (entry.ended ? plan.created * 1000 < entry.ended : plan.created * 1000 < entry.since);
     const cutoff = before ? entry.since : (entry.ended ?? entry.since);
-    // Every page read before anything is voided, deleted or refunded; a list not known in full throws, and the
+    // Every page read before anything is voided or refunded; a list not known in full throws, and the
     // plan is kept in line (catch below), never settled as having had no payment.
     const invoices = await allRows("/invoices", new URLSearchParams({ subscription: id, limit: "100" }), invoiceKnown(id), 10, OBJECT_ID);
     let settled = true;
     // An unpaid invoice Stripe did not say is void: it could still be paid, so the plan stays in line.
     let unvoided = false;
-    // An invoice still open with an amount remaining, or one whose remaining amount does not read: still payable.
+    // An invoice paid in part with an amount remaining, or whose remaining amount does not read: still payable.
     let openRest = false;
     let returned = 0;
     let disputed = 0;
@@ -628,10 +629,16 @@ export async function settleOne(id: string, recheck = false, onStopped?: () => v
       if (!OBJECT_ID.test(invoiceId)) continue;
       // Read by invoiceKnown: amount_paid is a whole number whatever the status.
       const amountPaid = invoice.amount_paid as number;
-      if (invoice.status === "open" && amountPaid > 0 && ownField(invoice, "amount_remaining") !== 0) openRest = true;
+      const payable = PAYABLE_STATUSES.find((status) => status === invoice.status);
+      if (payable && amountPaid > 0 && ownField(invoice, "amount_remaining") !== 0) openRest = true;
       if (amountPaid === 0) {
-        const payable = PAYABLE_STATUSES.find((status) => status === invoice.status);
-        if (payable && !(await voidPlanInvoice(invoiceId, payable, "closing-plan-void", AT))) unvoided = true;
+        // One Stripe refuses to void keeps the plan in line, and never the payments on the invoices after it from
+        // being given back.
+        const closed = !payable || (await voidPlanInvoice({ id: invoiceId, auto_advance: ownField(invoice, "auto_advance") }, payable, "closing-plan-void", AT).catch((error: unknown) => {
+          console.error(`closing-plan-guard: voiding invoice ${invoiceId} of ${id} failed`, error);
+          return false;
+        }));
+        if (!closed) unvoided = true;
         continue;
       }
       // Money on it, whatever its status: given back. (An open one paid in part is not voided: Stripe refuses an
@@ -649,7 +656,7 @@ export async function settleOne(id: string, recheck = false, onStopped?: () => v
       else {
         // Paid in parts, or paid with no payment named: every payment of it, from its own list.
         // The plan is ended above, so Stripe's own default payment for what remains is not "more may yet be taken".
-        const parts = await paidParts(invoiceId, amountPaid, invoice.status === "open" ? ownField(invoice, "amount_remaining") : undefined);
+        const parts = await paidParts(invoiceId, amountPaid, payable ? ownField(invoice, "amount_remaining") : undefined);
         paidAt = Math.max(paidAt, ...parts.paid.map((one) => one.paidAt));
         if (Math.max(paidAt, created) * 1000 < cutoff) continue;
         for (const one of parts.paid) {

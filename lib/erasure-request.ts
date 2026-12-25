@@ -32,6 +32,7 @@ import { after } from "next/server";
 import { createHash, randomBytes } from "node:crypto";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { applyIfHeld } from "@/lib/redis-lock";
 import { withinLimit } from "@/lib/request-guard";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { type Store, storeForHandleExact, storeForId } from "@/lib/store";
@@ -328,6 +329,7 @@ export type EraseDone = {
 export async function confirmErasure(token: string, now = Date.now()): Promise<EraseDone> {
   if (!ERASE_TOKEN.test(token) || !isRedisConfigured()) return { state: "gone", deleted: [], later: [] };
   const key = linkKey(token);
+  const began = Date.now();
   const reply = await redisPipeline([["GET", key], ["TTL", key]]);
   // Unknown scope stays pending without consuming or rewriting its grant.
   const pending: EraseDone = { state: "more", deleted: [], later: [] };
@@ -336,6 +338,7 @@ export async function confirmErasure(token: string, now = Date.now()): Promise<E
   if (raw === null && ttl === -2) return { state: "gone", deleted: [], later: [] };
   const grant = parseGrant(raw);
   if (!grant || typeof ttl !== "number" || !Number.isSafeInteger(ttl) || ttl <= 0) return pending;
+  const asRead = { key, token: raw as string };
   const deleted: string[] = [];
   const later: string[] = [];
   for (const sid of grant.s) {
@@ -359,14 +362,31 @@ export async function confirmErasure(token: string, now = Date.now()): Promise<E
     await tellOwner(store, grant.e).catch((error: unknown) => console.error("telling a store's owner about a deletion failed", error));
   }
   if (later.length) {
-    await redisPipeline([["SET", key, JSON.stringify({ ...grant, s: later } satisfies Grant), "EX", Math.max(60, ttl)]]);
-    return { state: "more", deleted, later };
+    // Written only over the link as this press read it, for the time it had left (#4281): another press that finished
+    // the same link meanwhile is never undone, and a link is never kept past its own end. Said to be kept only when
+    // Redis confirms it (applyIfHeld throws on any other answer, #4803): the page then asks to try again.
+    const left = Math.max(1, ttl - Math.ceil(Math.max(0, Date.now() - began) / 1000));
+    const kept = await applyIfHeld({ ...asRead, ttlSeconds: left }, [{ op: "SETEX", key, words: [JSON.stringify({ ...grant, s: later } satisfies Grant), String(left)] }]);
+    return kept ? { state: "more", deleted, later } : afterAnotherPress(key, deleted);
   }
-  await redisPipeline([["DEL", key]]);
+  // Every store of the link as it was read is done, whatever another press wrote meanwhile; one not let go runs out by itself.
+  await applyIfHeld({ ...asRead, ttlSeconds: ttl }, [{ op: "DEL", key, words: [] }]).catch((error: unknown) => console.error("letting go of a used deletion link failed", error));
   // The link was made when more stores knew the address; another link may have finished them since. Not read: said to
   // be left, so the person asks again rather than believe it is done.
   const rest = grant.m === true && (await openStoresKnowing(grant.e, 0).then((left) => left.more, () => true));
   return { state: "done", deleted, later, ...(rest ? { rest: true as const } : {}) };
+}
+
+/**
+ * What a press says when its link changed under it (#4281): the link as it is now. Gone (another press used it up, or
+ * it ran out) is "gone", as for a link already used: this press cannot tell which of the other stores are done.
+ * Still there, or not known: "more", with nothing written.
+ */
+async function afterAnotherPress(key: string, deleted: string[]): Promise<EraseDone> {
+  const reply = await redisPipeline([["GET", key]]);
+  if (!exactGrantReply(reply, 1)) return { state: "more", deleted, later: [] };
+  if (reply[0] === null) return { state: "gone", deleted, later: [] };
+  return { state: "more", deleted, later: parseGrant(reply[0])?.s ?? [] };
 }
 
 /** The owner's note: done, not asked. One of the store's own emails (lib/store-allowance-rules.ts, "email"). */

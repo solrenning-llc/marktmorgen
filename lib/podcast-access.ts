@@ -110,7 +110,7 @@ async function withGrant(store: Store, token: string, grant: FeedGrant): Promise
   if (held === undefined) return null;
   if (held !== null) return sameGrant(held, grant) ? token : null;
   // Written again only while its index still names this token (ORDER_WRITE_IF_HELD, #3968): the index was read before
-  // this write, and a person's deletion in between takes the index and the grant in one DEL. A grant written after it
+  // this write, and a person's deletion in between takes the index and the grant in one step (FORGET_FEEDS). A grant written after it
   // would hold their address with no index leading to it, out of reach of any later deletion, also when they bought
   // again meanwhile and the index names a new token. Then this hands out nothing.
   const wrote = await orderWriteIfHeld(store, [["SET", tokenKey(token), JSON.stringify(grant), "NX"]], byKey(grant.s, grant.p, grant.e), token);
@@ -292,7 +292,7 @@ export async function forgetPodcastPerson(store: Store, catalogIds: string[], em
   const held = tokens.filter((t): t is string => t !== null);
   const keys = [...productIds.map((p) => byKey(sid, p, email)), ...productIds.map((p) => okKey(sid, p, email)), ...held.map(tokenKey)];
   const reply = repliesFor(await redisPipeline([["EVAL", FORGET_FEEDS, keys.length, ...keys, ...tokens.map((t) => t ?? "")]]), 1);
-  if (reply?.[0] === -1) throw new Error("a person's podcast feed changed while it was being deleted; nothing was deleted, and the deletion is tried again");
+  if (reply?.[0] === -1) throw new Error("a person's podcast feed changed while it was being deleted; nothing was deleted, and the deletion can be asked for again");
   const gone = reply ? countOf(reply[0]) : null;
   // A DEL deletes at most the distinct keys it names: a larger count is no evidence of this command, so it is unknown
   // and the erasure stays not finished (rule 24; Codex V, #4791).

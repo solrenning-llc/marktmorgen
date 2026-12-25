@@ -70,9 +70,17 @@ const walk = async (now = Date.now()) => eraseClosed(Date.now() + 20_000, finish
 const gapPassed = () => one("HSET", WALK_KEY, "started", 0);
 
 /** The site's and the database's clock, moved on by the test. */
-const real = Date.now;
+const Clock = Date;
 let clock = 0;
-Date.now = () => real() + clock;
+globalThis.Date = class extends Clock {
+  constructor(...given: unknown[]) {
+    if (given.length) super(...(given as [number]));
+    else super(Clock.now() + clock);
+  }
+  static now() {
+    return Clock.now() + clock;
+  }
+} as DateConstructor;
 /** The key an account's first store is kept under. */
 const ownerKeyOf = async () => redis.keys().find((key) => /^nl:store:owner:[0-9a-f]{40}$/.test(key))!;
 
@@ -123,6 +131,30 @@ async function main(): Promise<void> {
   garble = undefined;
   console.error = quiet;
   is("nor when the walk's line cannot be read", [unreadLine.to, (await storeForEmail(OWNER))?.sid], ["error", unread.sid]);
+
+  part("a last step whose answer is not Redis's own is said, and no other store is spoken of");
+  redis.clear();
+  const unsure = await opened("makerhome");
+  garble = (command) => command[0] === "SREM";
+  is("deleted, with a step not confirmed", [(await press(unsure)).to, await storeForEmail(OWNER)], ["partly-last", null]);
+  garble = undefined;
+
+  part("another store being made at that very moment: the first one stays, since it is no longer the only one");
+  redis.clear();
+  const atOnce = await opened("makerhome");
+  const sending = redis.pipeline;
+  let pressing: ReturnType<typeof press> | null = null;
+  redis.pipeline = async (commands: (string | number)[][]) => {
+    if (!pressing && commands.some((c) => c[0] === "SADD" && String(c[1]).startsWith("nl:account:stores:"))) {
+      pressing = press(atOnce);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    return sending(commands);
+  };
+  const beside = await createStore(OWNER, "makerbeside", "Beside", "");
+  const answer = await (pressing as ReturnType<typeof press> | null);
+  redis.pipeline = sending;
+  is("the new store is made, and the first one is not deleted", [beside.ok, answer?.to, (await storeForEmail(OWNER))?.sid], [true, "others", atOnce.sid]);
 
   part("a store opened again under the same account before the walk keeps everything of its own");
   redis.clear();

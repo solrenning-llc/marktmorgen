@@ -794,6 +794,10 @@ const STORES_NOTICES: Record<string, { title: string; body: string }> = {
     title: "The store was deleted, but a last step was not confirmed",
     body: "We could not confirm one last step, such as holding back its addresses for 30 days or taking it off its team's lists. Your other stores are as they were.",
   },
+  "partly-last": {
+    title: "Your store was deleted, but a last step was not confirmed",
+    body: "We could not confirm one last step, such as holding back its addresses for 30 days or taking it off its team's lists. You are still logged in, and you can open a new store at any time.",
+  },
   confirm: {
     title: "Type the store's address to delete it",
     body: "Nothing was deleted: the address typed did not match this store's.",

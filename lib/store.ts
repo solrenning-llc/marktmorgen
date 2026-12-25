@@ -2425,8 +2425,13 @@ export async function createStore(
   const handle = normaliseHandle(rawHandle);
   const problem = newAddressProblem(handle);
   if (problem) return { ok: false, reason: problem };
-  if (!(await storeForEmail(email))) return { ok: false, reason: "first" };
+  // Under the first store's lock: its deletion and its move to another address count the account's stores under it, so
+  // one of them never goes while this one is being made, which would leave a store on an account with no first one.
+  const made = await withStore<CreateResult>(email, () => createBeside(email, handle, rawName, rawBio));
+  return made ?? { ok: false, reason: "first" };
+}
 
+async function createBeside(email: string, handle: string, rawName: string, rawBio: string): Promise<CreateResult> {
   const sid = newListId();
   const ref = extraRef(sid);
   const account = await accountKey(email);

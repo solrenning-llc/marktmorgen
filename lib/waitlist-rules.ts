@@ -85,8 +85,21 @@ export type LaunchJob = {
   sent: number;
   started: number;
   finished: number;
-  /** When it stopped unfinished because its store stayed switched off (LAUNCH_HOLD_SECONDS); 0 otherwise. */
+  /** When it stopped unfinished (`why`); 0 otherwise. */
   stopped: number;
+  /**
+   * How many addresses the batch at the cursor was tried with, 0 before its first try. A batch tried again is always
+   * the same one: part of it may have gone, and its key is what keeps those from being written to twice.
+   */
+  size: number;
+  /** When that batch's emails were taken from its store's figure, once for all its tries (seconds); 0 before. */
+  taken: number;
+  /**
+   * What it waits for, or stopped for: "room", the store's figure of emails did not take the next batch; "refused",
+   * the email service would not take it as it is; "unsure", nobody can tell any more who of the batch in hand got it
+   * (lib/waitlist.ts, SURE_SECONDS); "", nothing, or its store switched off (LAUNCH_HOLD_SECONDS).
+   */
+  why: "" | "room" | "refused" | "unsure";
 };
 
 export function parseJob(raw: unknown): LaunchJob | null {
@@ -104,6 +117,9 @@ export function parseJob(raw: unknown): LaunchJob | null {
       started: Number(v.started) || 0,
       finished: Number(v.finished) || 0,
       stopped: Number(v.stopped) || 0,
+      size: Number.isSafeInteger(v.size) && Number(v.size) > 0 ? Math.min(Number(v.size), LAUNCH_BATCH) : 0,
+      taken: Number.isSafeInteger(v.taken) && Number(v.taken) > 0 ? Number(v.taken) : 0,
+      why: v.why === "room" || v.why === "refused" || v.why === "unsure" ? v.why : "",
     };
   } catch {
     return null;

@@ -28,6 +28,10 @@ import { upsertContact } from "@/lib/contacts";
 import { SITE_URL } from "@/lib/site-url";
 import { handleLeadsToStore, storeHandleKey, type Listing, type Store } from "@/lib/store";
 import { takePublicRequest } from "@/lib/traffic";
+import { allowanceUsedExact, giveAllowance, takeAllowance } from "@/lib/store-allowance";
+import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
+import { stopTags } from "@/lib/mail-health-rules";
+import { allowanceFor } from "@/lib/store-allowance-rules";
 import { listingSizes, productIds } from "@/lib/catalog";
 import { MAX_PRODUCTS } from "@/lib/catalog-rules";
 import { speech } from "@/lib/buyer-words";
@@ -75,6 +79,15 @@ const JOB_SECONDS = LAUNCH_HOLD_SECONDS;
  * leave it to lapse with nobody told.
  */
 const HOLD_LAST_STRETCH = 7 * 86_400;
+/** The first part of an hour, or of a UTC day, in which launches waiting for room are looked at: two runs of the job. */
+const WAITING_LOOK_SECONDS = 600;
+/** Launches' records read in one MGET (batchesTried). */
+const JOBS_AT_ONCE = 200;
+/**
+ * How long a batch may be tried again under its key: less than the day Resend keeps one, and than the two days of the
+ * marks of whom Amazon took (lib/ses.ts, DID_SECONDS). Past it, sending could write to the same person twice.
+ */
+const SURE_SECONDS = 20 * 3_600;
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -478,7 +491,7 @@ export const LONGEST_HANDLE = 24;
 /**
  * What a place's link to leave is counted at, the same when it is taken and
  * whenever it is given back: as if the store had the longest handle, so a
- * store renamed afterwards never has more given back than was taken.
+ * store renamed afterward never has more given back than was taken.
  */
 const leaveBytes = (sid: string, productId: string, email: string, token: string) =>
   dataBytes([tokenKey(token), JSON.stringify({ s: sid, h: "x".repeat(LONGEST_HANDLE), p: productId, e: email, k: "leave" } satisfies TokenGrant)], 1);
@@ -693,7 +706,7 @@ export async function launch(store: Store, product: Listing, input: { note: unkn
   if (total > 0 && !address) return { ok: false, reason: "address" };
   // The launch goes on the queue (JOBS) unfinished even with nobody to email, so a deletion of the list that is
   // not confirmed here is done by the next run (Claude 1 on #2576); it is finished here once it is.
-  const job: LaunchJob = { handle: store.handle, note, address, total, cursor: 0, sent: 0, started: now(), finished: 0, stopped: 0 };
+  const job: LaunchJob = { handle: store.handle, note, address, total, cursor: 0, sent: 0, started: now(), finished: 0, stopped: 0, size: 0, taken: 0, why: "" };
   await redisPipeline([
     ["SREM", soonKey(sid), product.id],
     ["SET", jobKey(sid, product.id), JSON.stringify(job), "EX", JOB_SECONDS],
@@ -752,18 +765,89 @@ async function launchTarget(
   return sizes?.[0] === 0 ? "gone" : "unknown";
 }
 
+/** How many emails the store's own figure still takes in its window; null when it could not be read. */
+async function launchRoom(store: Store): Promise<number | null> {
+  const used = await allowanceUsedExact(store, "email").catch(() => null);
+  return used === null ? null : Math.max(0, allowanceFor(store, "email") - used);
+}
+
+/**
+ * Takes one batch's emails from the store's own figure, and writes down that they were, with who the batch is: once,
+ * for every try of it, so a retry asks for no room and takes nothing more. False when nothing may be sent now, and null
+ * when it is not known whether that was written down: the record is then left as it is for the next run to read.
+ */
+async function takeBatch(store: Store, sid: string, pid: string, job: LaunchJob, size: number, emails: number): Promise<boolean | null> {
+  const at = Date.now();
+  const { period, tier, statsId } = store;
+  // As the emails' own meter asks (lib/email.ts, meterCohortReady): a funded month's resources are reserved first.
+  if (period?.funded === true && (!tier || !(await reservePaidResourceWindow({ ...store, tier, statsId: statsId ?? null })))) return false;
+  if (emails > 0 && !(await takeAllowance(store, "email", emails, at)).ok) return false;
+  const next = JSON.stringify({ ...job, size, taken: now(), why: "" });
+  const [set] = repliesFor(await redisPipeline([["SET", jobKey(sid, pid), next, "EX", JOB_SECONDS]]).catch(() => null), 1) ?? [];
+  if (set !== "OK") {
+    // Not known to be written: the next run goes by what is there. Given back only when the record is known to say
+    // nothing of it, so no batch is ever sent that the figure does not hold.
+    const [kept] = repliesFor(await redisPipeline([["GET", jobKey(sid, pid)]]).catch(() => null), 1) ?? [];
+    if (typeof kept !== "string") return null;
+    if (kept !== next) {
+      if (emails > 0) await giveAllowance(store, "email", emails, at);
+      return false;
+    }
+  }
+  Object.assign(job, JSON.parse(next) as LaunchJob);
+  return true;
+}
+
+/**
+ * The launches with a batch tried and not yet confirmed, read all at once (one MGET for each JOBS_AT_ONCE) for a run
+ * that would pass some by. One whose record does not read counts as such a launch: it is looked at on its own.
+ */
+async function batchesTried(members: string[]): Promise<Set<string>> {
+  const tried = new Set<string>();
+  for (let from = 0; from < members.length; from += JOBS_AT_ONCE) {
+    const lot = members.slice(from, from + JOBS_AT_ONCE);
+    const keys = lot.map((member) => jobKey(member.split("|")[0], member.split("|")[1]));
+    const records = repliesFor(repliesFor(await redisPipeline([["MGET", ...keys]]).catch(() => null), 1)?.[0], lot.length);
+    lot.forEach((member, i) => {
+      const record = records?.[i];
+      const job = typeof record === "string" ? parseJob(record) : null;
+      if (!job || job.size > 0) tried.add(member);
+    });
+  }
+  return tried;
+}
+
 /**
  * Sends what launches still owe, a hundred at a time, until `deadline`.
  * Each batch carries a key made of where it starts, so a batch tried again
  * is never sent twice. Returns how many emails went.
+ *
+ * The emails are the store's own ("email", lib/store-allowance-rules.ts), and
+ * a plan's figure may be smaller than one batch: a batch is made no larger
+ * than the room left and takes its emails from the figure once (takeBatch),
+ * and a launch with no room waits for the next window with everyone not yet
+ * emailed still on it (#3934). It used to pass them
+ * over, and then the waitlist was deleted. Launches wait for as long as a
+ * month, so they are not read through every five minutes: one waiting is
+ * looked at in the first minutes of each hour, and once a store is found
+ * with no room its other launches are passed by until the day's first run,
+ * except one with a batch tried before (batchesTried): its emails are taken
+ * already, and it has SURE_SECONDS to go again.
  */
 export async function runLaunches(load: (handle: string) => Promise<Store | null>, readProduct: (store: Store, id: string) => Promise<Listing | null>, deadline: number): Promise<number> {
   if (!isRedisConfigured()) return 0;
   const [members] = await redisPipeline([["SMEMBERS", JOBS]]);
   let sent = 0;
-  for (const member of Array.isArray(members) ? (members as string[]) : []) {
+  const startsHour = now() % 3_600 < WAITING_LOOK_SECONDS;
+  const startsDay = now() % 86_400 < WAITING_LOOK_SECONDS;
+  /** The stores found in this run with no room for their emails. */
+  const full = new Set<string>();
+  const queue = Array.isArray(members) ? (members as string[]) : [];
+  let tried: Set<string> | null = null;
+  for (const member of queue) {
     if (Date.now() > deadline) break;
     const [sid, pid] = member.split("|");
+    if (full.has(sid) && !startsDay && !(tried ??= await batchesTried(queue)).has(member)) continue;
     // Only an exact answer that the launch is gone takes it off the queue
     // (rule 24). A read that came back in another shape holds it where it is:
     // nothing reserved, nothing sent, the cursor left, tried again next run.
@@ -778,6 +862,10 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
     }
     if (job.finished) {
       await redisPipeline([["SREM", JOBS, member]]);
+      continue;
+    }
+    if (job.why === "room" && !startsHour) {
+      full.add(sid);
       continue;
     }
     const target = await launchTarget(job.handle, sid, pid, load, readProduct);
@@ -818,10 +906,26 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
       // the run stops the rest (one store read a batch). Anything but this
       // store, read and on, waits for the next run, which reads it in full.
       if (batches++ > 0) {
-        const again = await load(job.handle).catch(() => null);
-        if (!again || again.statsId !== sid || again.suspended) break;
+        const still = await load(job.handle).catch(() => null);
+        if (!still || still.statsId !== sid || still.suspended) break;
       }
-      const [slice] = await redisPipeline([["LRANGE", sendKey(sid, pid), job.cursor, job.cursor + LAUNCH_BATCH - 1]]);
+      // A batch tried before goes again as it was, its emails already taken from the figure: part of it may have gone.
+      const retried = job.size > 0;
+      if (retried && now() - job.taken >= SURE_SECONDS) {
+        // Who of it got the email can no longer be told. The launch stops with all of it still on the waitlist, so
+        // the creator is the one to say whether to write to them again; nobody is passed over, or written to twice.
+        await stopLaunch(store, sid, pid, member, { ...job, why: "unsure" });
+        break;
+      }
+      const free = retried ? job.size : await launchRoom(store);
+      if (free === null || free < 1) {
+        // No room, or not known (null): only the first is said as such, and waits for the next hour.
+        if (free === 0) full.add(sid);
+        await waitForRoom(store, sid, pid, member, { ...job, why: free === null ? job.why : "room" });
+        break;
+      }
+      const room = Math.min(LAUNCH_BATCH, free);
+      const [slice] = await redisPipeline([["LRANGE", sendKey(sid, pid), job.cursor, job.cursor + room - 1]]);
       const emails = Array.isArray(slice) ? (slice as string[]) : [];
       if (!emails.length) break;
       const [rows] = await redisPipeline([["HMGET", listKey(sid, pid), ...emails]]);
@@ -850,6 +954,15 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
       }
       const day = mailDay();
       if (!(await reserveDay(chunk.length, day))) break;
+      // Taken and written before anything goes, so the next try is of these same people even if this run ends here.
+      // Not taken (another email took the room first, or it could not be counted): the next run reads the room again.
+      const took = retried || (await takeBatch(store, sid, pid, job, emails.length, chunk.length));
+      if (!took) {
+        await releaseDay(chunk.length, day);
+        // Not known whether the batch was written down: writing over it here could lose what it took.
+        if (took === false) await waitForRoom(store, sid, pid, member, job);
+        break;
+      }
       const messages = chunk.map(([email, entry]) => {
         const page = `${SITE_URL}/@${store.handle}/waitlist?leave=${entry.t}`;
         const door = {
@@ -863,19 +976,27 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
           lang: said.lang.locale,
         };
         const r = render(sender, words.subject, words.body, null, door);
-        return { from: fromLine(sender), to: email, subject: r.subject, text: r.text, html: r.html, replyTo: store.email, headers: r.headers };
+        return { from: fromLine(sender), to: email, subject: r.subject, text: r.text, html: r.html, replyTo: store.email, headers: r.headers, tags: stopTags(store) };
       });
-      const outcome = await sendBatch(messages, `waitlist:${sid}:${pid}:${job.started}:${job.cursor}`, { by: "store", store, kind: "email" });
+      const outcome = await sendBatch(messages, `waitlist:${sid}:${pid}:${job.started}:${job.cursor}`, { by: "monthly" });
       if (outcome === "retry") {
         await releaseDay(chunk.length, day);
         break;
       }
-      if (outcome === "refused") await releaseDay(chunk.length, day);
-      else {
-        job.sent += chunk.length;
-        sent += chunk.length;
+      if (outcome === "refused") {
+        await releaseDay(chunk.length, day);
+        // The email service will not take the batch as it is, now or later. The launch stops, and whoever was not
+        // emailed stays on the waitlist, so the creator can change the note or the address and start it again.
+        // One tried before may have gone in part.
+        await stopLaunch(store, sid, pid, member, { ...job, why: retried ? "unsure" : "refused" });
+        break;
       }
+      job.sent += chunk.length;
+      sent += chunk.length;
       job.cursor += emails.length;
+      job.size = 0;
+      job.taken = 0;
+      job.why = "";
       // The send list is renewed with the record, so it never lapses while the record lives.
       await redisPipeline([
         ["SET", jobKey(sid, pid), JSON.stringify(job), "EX", JOB_SECONDS],
@@ -1001,7 +1122,7 @@ export async function finishWaitlistDrop(sid: string | null | undefined, pid: st
 }
 
 /**
- * A launch owed while its store is switched off. Before LAUNCH_HOLD_SECONDS
+ * A launch owed while its store is switched off, or while its emails have no room (`why`). Before LAUNCH_HOLD_SECONDS
  * from its start, one EXPIRE pair renews its send list and its record, so it
  * still goes out once the store is back on; a reply not in its shape is logged
  * and the launch held as it is, tried again next run (rule 24), except in the
@@ -1014,7 +1135,7 @@ export async function finishWaitlistDrop(sid: string | null | undefined, pid: st
  * creator can start the launch again. The handled addresses are read exactly
  * (LRANGE of the cursor's length); another shape holds it for the next run.
  */
-async function holdLaunch(room: DataStore, sid: string, pid: string, member: string, job: LaunchJob): Promise<void> {
+async function holdLaunch(room: DataStore, sid: string, pid: string, member: string, job: LaunchJob, why: LaunchJob["why"] = ""): Promise<void> {
   if (now() - job.started < LAUNCH_HOLD_SECONDS) {
     const renewed = repliesFor(
       await redisPipeline([
@@ -1035,6 +1156,20 @@ async function holdLaunch(room: DataStore, sid: string, pid: string, member: str
       return;
     }
   }
+  await stopLaunch(room, sid, pid, member, { ...job, why: job.size > 0 ? "unsure" : why });
+}
+
+/**
+ * A launch the store's own figure of emails has no room for now (or whose room could not be read): it is held as one
+ * of a switched-off store is, for as long, and its record says so ("room") once that is known. Nobody is passed over.
+ */
+async function waitForRoom(room: DataStore, sid: string, pid: string, member: string, job: LaunchJob): Promise<void> {
+  await redisPipeline([["SET", jobKey(sid, pid), JSON.stringify(job), "EX", JOB_SECONDS]]);
+  await holdLaunch(room, sid, pid, member, job, job.why);
+}
+
+/** Ends a launch that will not go on, as holdLaunch says; `job.why` is kept in its record. */
+async function stopLaunch(room: DataStore, sid: string, pid: string, member: string, job: LaunchJob): Promise<void> {
   const handled = job.cursor > 0 ? stringList(repliesFor(await redisPipeline([["LRANGE", sendKey(sid, pid), 0, job.cursor - 1]]), 1)?.[0]) : [];
   // An exact list of the cursor's length, or an exact empty one when the list is gone; anything else waits.
   if (!handled || (handled.length !== job.cursor && handled.length !== 0)) {

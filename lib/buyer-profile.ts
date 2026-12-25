@@ -41,6 +41,7 @@ import { randomBytes } from "node:crypto";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
+import type { ErasureNote } from "@/lib/person-erasure";
 import { type DataStore, giveData, needData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
 import { HASH_TAKE_ALL, takenPairs } from "@/lib/redis-take";
@@ -99,6 +100,60 @@ export async function findToken(store: Pick<Store, "sid">, email: string): Promi
   const token = randomBytes(24).toString("hex");
   await redisPipeline([["SET", findKey(token), JSON.stringify({ s: store.sid, e: normaliseEmail(email) }), "EX", FIND_SECONDS]]);
   return token;
+}
+
+/**
+ * What a search's token stands for on this store, read once (app/api/store/person/route.ts): the address it found; or,
+ * after the person was erased and the token's own delete did not answer, the answer that erasure gave, kept in the
+ * token's place without the address (keepErasedAnswer); or nothing. Only a missing token is none; an unreadable reply
+ * is unknown, so the route can ask the creator to try again rather than say the search expired.
+ */
+export type FindTokenState = { kind: "address"; email: string } | { kind: "erased"; records: number; notes: ErasureNote[] } | { kind: "none" };
+// Exhaustive: extending ErasureNote must also extend the kept answer's accepted notes.
+const ERASURE_NOTES: Readonly<Record<ErasureNote, true>> = { "discord-roles": true, "email-platform": true };
+const isErasureNote = (note: unknown): note is ErasureNote =>
+  typeof note === "string" && Object.prototype.hasOwnProperty.call(ERASURE_NOTES, note);
+
+export async function findTokenState(store: Pick<Store, "sid">, token: string): Promise<FindTokenState> {
+  if (!FIND_TOKEN.test(token) || !isRedisConfigured()) return { kind: "none" };
+  const replies = repliesFor(await redisPipeline([["GET", findKey(token)]]), 1);
+  if (!replies) throw new UnknownReplyError("a buyer page's search token");
+  const raw = replies[0];
+  if (raw === null) return { kind: "none" };
+  if (typeof raw !== "string" || !raw) throw new UnknownReplyError("a buyer page's search token");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new UnknownReplyError("a buyer page's search token");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new UnknownReplyError("a buyer page's search token");
+  const value = parsed as { s?: unknown; e?: unknown; erased?: unknown; r?: unknown; n?: unknown };
+  if (typeof value.s !== "string" || !value.s) throw new UnknownReplyError("a buyer page's search token");
+  if (value.s !== store.sid) return { kind: "none" };
+  if (value.erased === true) {
+    if (!Number.isSafeInteger(value.r) || (value.r as number) < 0 || !Array.isArray(value.n) || !value.n.every(isErasureNote)) {
+      throw new UnknownReplyError("a buyer page's search token");
+    }
+    return { kind: "erased", records: value.r as number, notes: value.n };
+  }
+  if (value.erased === undefined && typeof value.e === "string" && value.e) return { kind: "address", email: value.e };
+  throw new UnknownReplyError("a buyer page's search token");
+}
+
+/**
+ * After an erasure whose token's delete did not answer (Claude 3's two LOWs on #4868): the token's value is replaced by
+ * the erasure's answer, without the address, kept FIND_SECONDS (an hour) from when it is written, so up to about two
+ * hours from the token's making. It is a SET with EX, never KEEPTTL: the lost DEL may have removed the key already, and
+ * KEEPTTL on a key written new would keep it with no expiry (Claude 5 iacVn3r's NIT on #5451). The address is gone
+ * from it either way, a press again answers what the erasure answered, and the erasure is never run twice for it.
+ * Read exactly: anything but OK throws UnknownReplyError, and the erasure is said not finished, as before.
+ */
+export async function keepErasedAnswer(store: Pick<Store, "sid">, token: string, answer: { records: number; notes: ErasureNote[] }): Promise<void> {
+  if (!FIND_TOKEN.test(token) || !isRedisConfigured() || !store.sid) throw new UnknownReplyError("a buyer page's search token replaced");
+  const value = JSON.stringify({ s: store.sid, erased: true, r: answer.records, n: answer.notes.filter(isErasureNote) });
+  const set = repliesFor(await redisPipeline([["SET", findKey(token), value, "EX", FIND_SECONDS]]), 1)?.[0];
+  if (set !== "OK") throw new UnknownReplyError("a buyer page's search token replaced");
 }
 
 /** The address a search's token stands for, when it was made on this store and has not run out. */

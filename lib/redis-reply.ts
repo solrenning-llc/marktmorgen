@@ -101,6 +101,14 @@ export function countOf(reply: unknown): number | null {
   return typeof reply === "number" && Number.isSafeInteger(reply) && reply >= 0 ? reply : null;
 }
 
+/** A counter kept with GET/INCR: nothing yet is 0; a whole number as Redis sends it; anything else unknown (null). A DECR can take one below 0: the caller clamps it. */
+export function counterOf(reply: unknown): number | null {
+  if (reply === null) return 0;
+  if (typeof reply === "number") return Number.isSafeInteger(reply) ? reply : null;
+  if (typeof reply !== "string" || !/^-?\d{1,15}$/.test(reply)) return null;
+  return Number(reply);
+}
+
 /**
  * A deletion's or write's count read exactly, and only when the command sent could give it (CX-123 rule 24; #4795,
  * #4796, #4798, #4794, Codex V): DEL and UNLINK at most their distinct keys; ZREM, SREM and HDEL at most their distinct

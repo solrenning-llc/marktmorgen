@@ -33,7 +33,7 @@ import { freeCopiesLimitFor } from "@/lib/order-rules";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, countOf, repliesFor, scanPage } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, counterOf, repliesFor, scanPage } from "@/lib/redis-reply";
 import { isPaidUp } from "@/lib/billing";
 import { csvCell } from "@/lib/csv";
 import { type Listing, type Store, isFree } from "@/lib/store";
@@ -392,14 +392,6 @@ export async function recordLead(
 }
 
 export type ListSize = { total: number; agreed: number; full: boolean };
-
-/** A counter kept with GET/INCR: nothing yet is 0; a whole number as Redis sends it; anything else unknown (null). */
-function counterOf(reply: unknown): number | null {
-  if (reply === null) return 0;
-  if (typeof reply === "number") return Number.isSafeInteger(reply) ? reply : null;
-  if (typeof reply !== "string" || !/^-?\d{1,15}$/.test(reply)) return null;
-  return Number(reply);
-}
 
 /**
  * How many addresses the list holds, and how many may be written to.

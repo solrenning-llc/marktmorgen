@@ -42,7 +42,7 @@ import { EMAIL_GROWTH_BYTES } from "@/lib/sent-links";
 import { broadcastMoney, flowMoney, keptMailRevenueBytes, readMailRevenuePaid } from "@/lib/mail-revenue";
 import { flowsBytes, readFlows } from "@/lib/flows";
 import { readFlowStatsStrict } from "@/lib/flow-stats";
-import { listCounts } from "@/lib/contacts";
+import { listCountsExact } from "@/lib/contacts";
 import { affiliatesOn, readBook } from "@/lib/affiliates";
 import { type Charge, type Hold, chargeBook, invoicesSettled } from "@/lib/api-read";
 import {
@@ -273,7 +273,16 @@ export async function productsTool(store: Store, data: StatsData, w: Window, met
     if (held instanceof Response) skipped = true;
     else settle = held;
   }
-  const paths = skipped ? null : await readPaths(store.statsId).catch(() => null);
+  let readFailed = false;
+  const paths = skipped
+    ? null
+    : await readPaths(store.statsId).catch(() => {
+        readFailed = true;
+        return null;
+      });
+  // A kept record measured above zero bytes (or a read that failed) that does not come back as buyer paths is
+  // unknown, never "no path data": said in bought_next_note, not shown as the empty case (#4133).
+  const unreadable = !skipped && paths === null && (readFailed || pathSize > 0);
   const ids = paths ? [...Object.keys(paths.starts), ...Object.entries(paths.next).flatMap(([from, steps]) => [from, ...steps.map((step) => step.id)])] : [];
   const { titles, named } = await titlesFor(store, ids, new Map(data.products.map((p) => [p.id, p.title])), meter?.charge ?? null, most);
   const name = (id: string) => titles.get(id) ?? id;
@@ -309,7 +318,11 @@ export async function productsTool(store: Store, data: StatsData, w: Window, met
       }))
       .sort((a, b) => (b.revenue ?? 0) - (a.revenue ?? 0) || b.page_views - a.page_views),
     bought_next: shown,
-    ...(skipped || over ? { bought_next_note: "What buyers bought next was not read: your store's API requests left did not cover it." } : {}),
+    ...(skipped || over
+      ? { bought_next_note: "What buyers bought next was not read: your store's API requests left did not cover it." }
+      : unreadable
+        ? { bought_next_note: "What buyers bought next could not be read just now. Null here is unavailable, not none." }
+        : {}),
   };
 }
 
@@ -404,7 +417,7 @@ export async function emailsTool(store: Store, meter: { charge: Charge; hold: Ho
   };
   const [measured, flowBytes, revenueBytes, paypal] = await Promise.all([
     // An email whose record expired is gone, left out (as main's listBroadcasts read it), not a refused reading.
-    measureBroadcastHeads(store.listId, EMAILS_BROADCASTS, paySizes, { expired: "skip" }).catch(() => null),
+    measureBroadcastHeads(store.listId, EMAILS_BROADCASTS, paySizes, { expired: "skip", more: true }).catch(() => null),
     flowsBytes(store.listId),
     keptMailRevenueBytes(store),
     paypalCounts(store.statsId),
@@ -431,7 +444,7 @@ export async function emailsTool(store: Store, meter: { charge: Charge; hold: Ho
     grew.units += more;
     return { ok: true };
   };
-  const [counts, heads, flows] = await Promise.all([listCounts(store.listId), readMeasuredHeads(sizes, regrow), readFlows(store.listId)]);
+  const [counts, heads, flows] = await Promise.all([listCountsExact(store.listId), readMeasuredHeads(sizes, regrow), readFlows(store.listId)]);
   if (grew.refused) return grew.refused;
   if (!heads.ok) throw new Error("the emails could not be read");
   const broadcasts = heads.heads;
@@ -466,7 +479,13 @@ export async function emailsTool(store: Store, meter: { charge: Charge; hold: Ho
   const revenue = revenueRead === "refused" ? null : revenueRead;
   return {
     currency: store.currency,
-    list: { people: counts.total, agreed_to_hear: counts.agreed, left: counts.left, can_be_emailed: counts.mailable },
+    // Read exactly (issue #4079): counts that could not be read are null, with counts_unavailable true, never 0.
+    list: counts
+      ? { people: counts.total, agreed_to_hear: counts.agreed, left: counts.left, can_be_emailed: counts.mailable, counts_unavailable: false }
+      : { people: null, agreed_to_hear: null, left: null, can_be_emailed: null, counts_unavailable: true },
+    // The newest EMAILS_BROADCASTS only: emails_more is true when the email just older than these is still kept; false
+    // says only that that one is gone, not that every older one is (see the tool's description; issue #4062).
+    emails_more: sizes.more === true,
     emails: broadcasts.map((b) => {
       const money = broadcastMoney(revenue, b.id);
       return {

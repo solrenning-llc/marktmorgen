@@ -1,8 +1,9 @@
 /**
- * Each email to somebody brought over costs, beside what it did before, exactly MOVED_EMAIL_EXTRA_COMMANDS Redis
+ * Each email to somebody brought over costs, beside what it did before, at most MOVED_EMAIL_EXTRA_COMMANDS Redis
  * commands, the figure the imports cost line prices on every one (tests/plan-cost-registry.ts; review of #3476, cost
  * MEDIUM 1). Counted on the real send paths, a member's first email (runImport) and their reminder
- * (sendMoveReminders), every command recorded: the store's deleted people read (one HMGET: suppressedAmong), the
+ * (sendMoveReminders), every command recorded: the store's deleted people read (one HMGET: suppressedAmong; a first
+ * email reads them once more after its link is written, so a reminder costs one command fewer), the
  * creator's list's rows (one HMGET: leftListAmong), the stop mark (one EXISTS: remindersStoppedAmong), and the stop
  * link written with its three erasure notes (lib/checkout-recovery.ts moveStopLink, lib/erasure-index.ts
  * noteForErasure). Synthetic only: Stripe and the sender are stand-ins for fetch, Redis is lib/redis-memory.ts.

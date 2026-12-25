@@ -9,6 +9,7 @@
  *
  * Synthetic only: the in-memory Redis.
  */
+import { createHash } from "node:crypto";
 import { SessionsUnknownError, dropSecondStep, emailForSession, endAllSessions, endOtherSessions, openSession } from "@/lib/auth";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -52,6 +53,9 @@ async function main(): Promise<void> {
   part("dropSecondStep (a passkey removed, the app turned off): a member that is not a session key");
   await openSession(email);
   redis.run(["SET", VICTIM, "kept"]);
+  // The other key carries a second step that matches too: only the member's shape keeps it from being deleted.
+  const victimMark = `nl:auth:second:${createHash("sha256").update(`nimbus-auth-second:${VICTIM}`).digest("hex").slice(0, 40)}`;
+  redis.run(["SET", victimMark, "app"]);
   extra = VICTIM;
   const dropped = await dropSecondStep(email, () => true).then(
     (count) => `closed ${count}`,
@@ -59,7 +63,7 @@ async function main(): Promise<void> {
   );
   extra = null;
   is("the set is unknown: nothing is closed", dropped, "unknown");
-  is("the key it named is untouched", redis.run(["GET", VICTIM]), "kept");
+  is("the key it named is untouched, and so is its mark", [redis.run(["GET", VICTIM]), redis.run(["GET", victimMark])], ["kept", "app"]);
 
   done();
 }

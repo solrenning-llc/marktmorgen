@@ -192,7 +192,7 @@ async function main() {
         if (fields.action === "delete") {
           await put(other, new Uint8Array(3));
           const on = await setReviewPhoto(statsId, productId, reviewId(statsId, productId, BUYER), { path: other, width: 1200, height: 900 });
-          if (!on?.review.photo) throw new Error("the other tab's photo was not put");
+          if (typeof on !== "object" || !on?.review.photo) throw new Error("the other tab's photo was not put");
         }
         redis.run(["SET", lock, "reader", "EX", 600]);
       }

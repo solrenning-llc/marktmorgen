@@ -325,15 +325,17 @@ function Profile({ store, profile, fields, values, eraseToken, tasks, assignees,
     { label: "Latest purchase", value: profile.lastAt ? day(profile.lastAt) : "—", note: !profile.channelKnown ? (profile.lastAt ? "channel not recorded" : "nothing bought yet") : profile.lastChannel ? `came through ${channelName(profile.lastChannel)}` : "came direct, or from somewhere unnamed" },
   ];
   const contact = profile.contact;
+  // The day they stopped being written to: their own leaving, or the day they were taken off when they had not left.
+  const since = contact && isoDay(contact.unsubAt) ? ` Not written to since ${isoDay(contact.unsubAt)}.` : "";
   const listWords = !contact
     ? "Not on your list."
     : contact.unsub
       ? contact.gone === "bounced"
-        ? "Taken off your list: their address could not receive email."
+        ? `Taken off your list: their address could not receive email.${since}`
         : contact.gone === "complained"
-          ? "Taken off your list: they marked an email as spam."
+          ? `Taken off your list: they marked an email as spam.${since}`
           : contact.gone === "refused"
-            ? "Taken off your list: the email service refused their address."
+            ? `Taken off your list: the email service refused their address.${since}`
             : `Left your list${isoDay(contact.unsubAt) ? ` on ${isoDay(contact.unsubAt)}` : ""}. They are not written to again.`
       : contact.agreed
         ? `On your list, and agreed to hear from you${isoDay(contact.agreedAt) ? ` on ${isoDay(contact.agreedAt)}` : ""}.`

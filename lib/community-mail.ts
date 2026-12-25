@@ -114,10 +114,10 @@ export const ANNOUNCEMENT_HELD_DAYS = 60;
  * store (the coordinator's cost line, ibqho c2c2; tests/plan-cost-registry.ts, ANNOUNCEMENT_HELD_EXPOSURE).
  */
 export const ANNOUNCEMENTS_HELD_MOST = 3;
-/** The commands one run of the mail job sends for a held send before its hour is past: the lock's claim, its GET, the lock's release. */
-export const ANNOUNCEMENT_HELD_RUN_COMMANDS = 3;
-/** The commands an hourly look at a held send sends of its own, besides its store's and its settings' reads: the lock's claim, its GET, its SET, its list's EXPIRE, the lock's release. */
-export const ANNOUNCEMENT_HELD_LOOK_OWN_COMMANDS = 5;
+/** The commands one run of the mail job sends for a held send before its hour is past: the lock's claim, its GET, and the lock's release (one EVAL and, inside it, GET and DEL). */
+export const ANNOUNCEMENT_HELD_RUN_COMMANDS = 5;
+/** The commands an hourly look at a held send sends of its own, besides its store's and its settings' reads: the lock's claim, its GET, its SET, its list's EXPIRE, and the lock's release (3, as above). */
+export const ANNOUNCEMENT_HELD_LOOK_OWN_COMMANDS = 7;
 /**
  * The commands a send's first hold adds once: the community's held sends read (SMEMBERS), their records (MGET), the
  * SREM of those that ended, and its place taken (HOLD_PLACE: one EVAL and, inside it, SISMEMBER, SCARD, SADD, EXPIRE).
@@ -128,7 +128,8 @@ export const ANNOUNCEMENT_HELD_ENTER_COMMANDS = 8;
 const heldKey = (community: string) => `nl:cm:mailq:held:${community}`;
 
 /**
- * A held send: looked at again in an hour, or ended once it has waited ANNOUNCEMENT_HELD_DAYS. A send's first hold
+ * A held send: looked at again in an hour, or ended once it has waited ANNOUNCEMENT_HELD_DAYS. A look that ends in
+ * the hold was a good one, so the errors before it were not in a row. A send's first hold
  * takes a place among its community's held sends, read exactly: past ANNOUNCEMENTS_HELD_MOST it ends at once with
  * `full`. It never waits without its place (Claude 2 upbeat's LEVE on #5341): a read of the others that does not
  * answer only skips giving back places of sends that ended, the place is still asked of the atomic step, and when that
@@ -142,7 +143,7 @@ async function hold(job: AnnouncementJob, note: string, ended: string, full: str
     if (job.heldPlaced) await redisPipeline([["SREM", heldKey(job.community), job.id]]);
     return { ...job, status: "failed", note: ended, retryAt: undefined, heldPlaced: undefined };
   }
-  const waiting = (): AnnouncementJob => ({ ...job, status: "waiting", note, retryAt: now + ANNOUNCEMENT_RETRY_SECONDS * 1000, heldSince, heldPlaced: true });
+  const waiting = (): AnnouncementJob => ({ ...job, status: "waiting", note, retryAt: now + ANNOUNCEMENT_RETRY_SECONDS * 1000, heldSince, heldPlaced: true, failures: 0 });
   if (job.heldPlaced) return waiting();
   const key = heldKey(job.community);
   // Places held by sends that ended or are gone are given back first. A send still under way is never taken out on a

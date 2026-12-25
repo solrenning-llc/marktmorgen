@@ -8,7 +8,7 @@
  * itself, as before. Synthetic data only (tests/community-mail-read-world.ts).
  */
 import * as communityMail from "@/lib/community-mail";
-import { advanceAnnouncement, type AnnouncementJob } from "@/lib/community-mail";
+import { advanceAnnouncement, advanceAnnouncements, type AnnouncementJob } from "@/lib/community-mail";
 import type { Store } from "@/lib/store";
 import { commandsSeen, db, members, reset, sent, store } from "./community-mail-read-world";
 import { done, is, part } from "./check";
@@ -104,18 +104,45 @@ async function main(): Promise<void> {
     is("the first three wait", answers.slice(0, 3).map((a) => a?.status), ["waiting", "waiting", "waiting"]);
     is("the fourth ends, out of line, nothing sent", [answers[3]?.status, db.run(["SISMEMBER", "nl:cm:mailq", ids[3]]), sent.length], ["failed", 0, 0]);
     is("saying that only 3 wait at a time", /3 announcements/.test(answers[3]?.note ?? ""), true);
+    // Upstash bills what a script calls too: the lock's release is an EVAL with a GET and a DEL in it.
+    const billed = () => commandsSeen.reduce((sum, c) => sum + (c[0] === "EVAL" ? 3 : 1), 0);
     commandsSeen.length = 0;
     await advanceAnnouncement(ids[0], async () => off, Date.now() + 10_000);
-    is(`a run while held sends at most ANNOUNCEMENT_HELD_RUN_COMMANDS (${String(RUN)}) commands`, typeof RUN === "number" && commandsSeen.length <= RUN, true);
+    is(`a run while held is billed ANNOUNCEMENT_HELD_RUN_COMMANDS (${String(RUN)}) commands`, [billed(), commandsSeen.map((c) => c[0])], [RUN, ["SET", "GET", "EVAL"]]);
     shift = 3_600_000 + 1_000;
     commandsSeen.length = 0;
     await advanceAnnouncement(ids[0], async () => off, Date.now() + 10_000);
-    is(`an hourly look sends at most ANNOUNCEMENT_HELD_LOOK_OWN_COMMANDS (${String(LOOK_OWN)}) of its own, besides the store's and the settings' reads`, typeof LOOK_OWN === "number" && commandsSeen.length <= LOOK_OWN, true);
+    is(`an hourly look is billed ANNOUNCEMENT_HELD_LOOK_OWN_COMMANDS (${String(LOOK_OWN)}) of its own, besides the store's and the settings' reads`, [billed(), commandsSeen.map((c) => c[0])], [LOOK_OWN, ["SET", "GET", "SET", "EXPIRE", "EVAL"]]);
     shift = 0;
     // Back on, the first goes out, and a new send can be held again in its place.
     shift = 2 * 3_600_000;
     const resumed = await advanceAnnouncement(ids[1], async () => store, Date.now() + 10_000);
     is("back on, a held send goes out", resumed?.status, "sent");
+  }
+
+  part("Errors with good looks between them are not in a row, and end nothing");
+  {
+    reset();
+    shift = 0;
+    const off = { ...store, suspended: "2026-11-09T12:00:00.000Z" } as Store;
+    db.run(["SET", `nl:cm:mail:${id}`, JSON.stringify(job)]);
+    db.run(["RPUSH", `nl:cm:mail:${id}:to`, ...members.map((m) => m.k)]);
+    db.run(["SADD", "nl:cm:mailq", id]);
+    const quiet = console.error;
+    console.error = () => {};
+    const seen: unknown[] = [];
+    for (let time = 0; time < 7; time += 1) {
+      const held = await advanceAnnouncement(id, async () => off, Date.now() + 10_000);
+      shift += 25 * 3_600_000;
+      await advanceAnnouncements(async () => { throw new Error("synthetic: the store did not answer"); }, Date.now() + 10_000);
+      const kept = JSON.parse(String(db.run(["GET", `nl:cm:mail:${id}`]))) as { failures: number; status: string };
+      seen.push([held?.status, kept.failures, kept.status === "failed"]);
+      shift += 25 * 3_600_000;
+    }
+    console.error = quiet;
+    is("seven errors, days apart, a good look before each", seen, Array.from({ length: 7 }, () => ["waiting", 1, false]));
+    shift += 3_600_000;
+    is("back on, it goes out", (await advanceAnnouncement(id, async () => store, Date.now() + 10_000))?.status, "sent");
   }
 
   // Claude 7 xAF's MEDIUM on #5341: the place among the held sends is taken in one atomic step, so sends held at the

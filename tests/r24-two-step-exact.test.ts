@@ -229,7 +229,7 @@ test("the code page: no wait left after an unknown reply says the login could no
   const text = readFileSync("app/signin/code/page.tsx", "utf8");
   assert.match(text, /if \(!email\) redirect\(\["unknown", "reset-unknown"\]\.includes\(status\) \? "\/signin\?status=login-unknown" : "\/signin\?status=expired"\);/);
   assert.doesNotMatch(text, /shows then\./);
-  assert.match(text, /unknown: "Your code could not be checked just now, and nothing was opened\. Wait a moment, then type the code your app shows now\."/);
+  assert.match(text, /unknown: "Your code could not be checked just now, and nothing was opened\. Wait a moment, then type the code your app shows now\. If you typed a recovery code, use another one: that one may be used up\."/);
 });
 
 // Claude 5 on #2896 (MEDIUM, rule 30): the day two-step login turns off by itself is read only in a shape this code

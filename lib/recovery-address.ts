@@ -164,8 +164,11 @@ export async function startRecoveryAddress(email: string, session: string, raw: 
   return sent ? "sent" : "unsent";
 }
 
-/** Keeps the address once its code is right; the sign-in address is told. */
-export async function confirmRecoveryAddress(email: string, session: string, code: string): Promise<{ address: string } | "expired" | "wrong"> {
+/**
+ * Keeps the address once its code is right; the sign-in address is told. `takeOld` takes the address an old two-step
+ * record keeps out of it (lib/two-step.ts takeOldBackup): it was shown as the recovery address too, so it is told as well.
+ */
+export async function confirmRecoveryAddress(email: string, session: string, code: string, takeOld: TakeOld = async () => ""): Promise<{ address: string } | "expired" | "wrong"> {
   const reply = repliesFor(await redisPipeline([["GET", setKey(session)]]), 1);
   // Absent (null) is an expired code; an answer in another shape, or text that is not the object written by
   // startRecoveryAddress, is not known, never "expired" (rule 24).
@@ -198,7 +201,14 @@ export async function confirmRecoveryAddress(email: string, session: string, cod
     "If this was not you, log in, change it under Account in your studio, choose “Log out of all devices”, and reply to this email.",
   ]);
   // The address it replaces is told too: it was where notices went that the sign-in inbox may not be trusted with (MM-SA-19).
-  if (before && normaliseEmail(before) !== normaliseEmail(pending.a)) await toldOldAddress(before, email, `It was replaced by ${hideAddress(pending.a)}.`);
+  // One that cannot be taken out now stays out of use behind the new one, and goes when that one is removed.
+  const old = await takeOld().catch(() => {
+    console.error("taking an old two-step record's recovery address away failed");
+    return "";
+  });
+  for (const gone of new Set([before, old].filter(Boolean).map(normaliseEmail))) {
+    if (gone !== normaliseEmail(pending.a)) await toldOldAddress(gone, email, `It was replaced by ${hideAddress(pending.a)}.`);
+  }
   return { address: pending.a };
 }
 
@@ -213,15 +223,21 @@ async function toldOldAddress(old: string, email: string, what: string): Promise
   ]);
 }
 
+/** Takes the recovery address out of an old two-step record, and answers it ("" for none); throws when that is not confirmed. */
+type TakeOld = () => Promise<string>;
+
 /**
- * Forgets the recovery address; the sign-in address is told, and so is the address itself: the account's, or `old`,
- * the one an old two-step record kept (lib/two-step.ts takeOldBackup), when the account has no other.
+ * Forgets the recovery address; the sign-in address is told, and so is the address itself: the account's, and the one an
+ * old two-step record keeps (`takeOld`, lib/two-step.ts takeOldBackup), each as soon as it is gone. When the second
+ * cannot be taken out this throws; asked again, it does what is left.
  */
-export async function removeRecoveryAddress(email: string, old = ""): Promise<void> {
-  const before = (await recoveryAddress(email)) || old;
+export async function removeRecoveryAddress(email: string, takeOld: TakeOld = async () => ""): Promise<void> {
+  const before = await recoveryAddress(email);
   // Nobody is told it went unless Redis answered the delete (review of #2883).
   if (!deletedOne(await redisPipeline([["DEL", addressKey(email)]]))) throw new UnknownReplyError("removing a recovery address");
-  if (before) await toldOldAddress(before, email, "The account has no recovery address now.");
+  if (before) await toldOldAddress(before, email, "It was removed from the account.");
+  const old = await takeOld();
+  if (old && normaliseEmail(old) !== normaliseEmail(before)) await toldOldAddress(old, email, "It was removed from the account.");
   await mail(normaliseEmail(email), "Your Marktmorgen account has no recovery address now", [
     "The recovery address of your Marktmorgen account was removed. If you can no longer open this inbox, a passkey is the way back in.",
     "",

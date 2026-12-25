@@ -329,9 +329,9 @@ async function backupOf(email: string, record: TwoStep): Promise<string> {
 
 /**
  * Takes the address that a two-step record made in the login's first hours (October 13, 2026: the account's own
- * recovery address came that afternoon) keeps as its own, before the account's recovery address is removed (#4262): left there, it would come back as the recovery address (backupOf), and rescue links
- * would go on being emailed to an inbox the owner took away. Answers that address, or "" when the record holds none.
- * A write that is not confirmed throws, so the caller removes nothing and never says that it did.
+ * recovery address came that afternoon) keeps as its own, when the account's recovery address is removed or replaced (#4262): left there, it would come back as
+ * the recovery address (backupOf), and rescue links would go on being emailed to an inbox the owner took away. Answers that address, or "" when the record holds none.
+ * A write that is not confirmed throws, so the caller never says that it went.
  */
 export async function takeOldBackup(email: string): Promise<string> {
   return withTwoStep(email, async (held) => {
@@ -568,6 +568,14 @@ export async function enterLocked(token: string, now = Date.now()): Promise<{ se
     session = await openLockedSession(email, until, now);
     // The same day for a later login through the recovery address, which then opens everything once it has passed.
     await alignRecoveryLock(email, until, now);
+    // Called off while this session was being opened (cancelReset): who called it off read the list without it, and it
+    // would have been let in after the owner was told that everybody had been logged out.
+    const still = await read(email);
+    if (still && still.reset !== until) {
+      if (!(await endSession(session))) console.error("logging out a session let in while its reset day was called off was not confirmed");
+      await endRecoveryLock(email);
+      return null;
+    }
   } catch (error) {
     if (session && !(await endSession(session).catch(() => false))) console.error("taking back a locked session whose recovery lock was not aligned failed");
     if (first) await takeBackReset(email, until);
@@ -769,6 +777,16 @@ async function keepLocked(email: string, now: number): Promise<boolean> {
   return kept;
 }
 
+/** Whether browsers let in without the second step are still on the account's list; not known is said and taken for none, so it never stops a login. */
+async function anyLetIn(email: string): Promise<boolean> {
+  try {
+    return (countOf(repliesFor(await redisPipeline([["SCARD", lockedSetKey(email)]]), 1)?.[0]) ?? 0) > 0;
+  } catch {
+    console.error("counting the sessions let in without a second step failed");
+    return false;
+  }
+}
+
 /**
  * Calls off a pending request: the owner logged in with a code or a passkey,
  * or pressed Cancel. The locked sessions are logged out: true. "kept-locked"
@@ -780,17 +798,30 @@ async function keepLocked(email: string, now: number): Promise<boolean> {
  * confirmed throws (#4355): the day may still stand, and would turn two-step
  * login off behind the owner's back, so nobody is told it was called off and
  * no login succeeds on it. Asked again, it is called off then.
+ *
+ * With no request waiting, browsers still on the list are ones an earlier call-off did not log out (its answer was lost,
+ * or their logout was not confirmed): they are logged out now, and the owner is told that alone.
  */
 export async function cancelReset(email: string, why: "login" | "studio" | "recovery"): Promise<boolean | "kept-locked" | "not-kept"> {
   const called = await withTwoStep(email, async (held) => {
     const record = await read(email);
-    if (!record || record.reset === 0) return false;
+    if (!record) return false;
+    if (record.reset === 0) return (await anyLetIn(email)) ? "before" : false;
     if (!(await changedHeld(held, email, { ...record, reset: 0 }, (now) => now.reset === 0))) throw new UnknownReplyError("calling off the request to turn off two-step login");
     return true;
   });
   if (!called) return false;
   const ended = await endLocked(email);
   await endRecoveryLock(email);
+  if (called === "before") {
+    const now = why === "login" ? "Your account was just logged in with a code or a passkey" : "Somebody with your second step just asked for it from your studio";
+    await tell(
+      email,
+      ended === "ended" ? "Browsers let in without your second step were logged out" : "Log out of all devices to close browsers let in without your second step",
+      ended === "ended" ? `${now}, so the browsers that had been let in without it were logged out.` : `${now}, but the browsers that had been let in without it could not be logged out just now. ${ended === "kept" ? STILL_LOCKED : NOT_KEPT}`,
+    );
+    return ended === "ended" ? true : ended === "kept" ? "kept-locked" : "not-kept";
+  }
   const canceled =
     why === "login"
       ? "Your account was just logged in with a code or a passkey, so the request to turn off two-step login was canceled"

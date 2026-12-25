@@ -191,7 +191,79 @@ async function main(): Promise<void> {
   await keepRecoveryAddress(IDA, "ida-newer@example.org");
   mails.length = 0;
   is("with a newer address too, both go", [await recovery(ida.owner, { action: "remove" }), (await twoStepStatus(IDA)).backup, await recoveryAddress(IDA)], ["ok", "", ""]);
-  is("and the newer one is the one told", mails.filter((m) => m.to !== IDA).map((m) => m.to), ["ida-newer@example.org"]);
+  is("and each is told", mails.filter((m) => m.to !== IDA).map((m) => m.to), ["ida-newer@example.org", "ida-first@example.org"]);
+
+  /** Runs `run` with every step that `match` picks failing before it is sent. */
+  const failing = async <T,>(match: (commands: (string | number)[][]) => boolean, run: () => Promise<T>): Promise<T> => {
+    console.error = () => {};
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (match(commands)) throw new Error("synthetic: nothing answers");
+      return send(commands);
+    }) as typeof redis.pipeline;
+    try {
+      return await run();
+    } finally {
+      redis.pipeline = send as typeof redis.pipeline;
+      console.error = quiet;
+    }
+  };
+  const told = (to: string) => mails.filter((m) => m.to === to).length;
+  const OLA = "ola-half@example.com";
+  const ola = await old(OLA, "ola-first@example.org");
+  await keepRecoveryAddress(OLA, "ola-newer@example.org");
+  const own = `nl:auth:rec:${hex(`nimbus-rec:${OLA}`).slice(0, 40)}`;
+  mails.length = 0;
+  is("the account's own cannot be deleted: an error, nobody is told, and both are still there", [await failing((c) => c[0][0] === "DEL" && c[0][1] === own, () => recovery(ola.owner, { action: "remove" })), told("ola-newer@example.org"), told("ola-first@example.org"), await recoveryAddress(OLA)], ["server_error", 0, 0, "ola-newer@example.org"]);
+  is("the old one cannot be taken out: an error, and only the one that went is told", [await failing((c) => c[0][0] === "EVAL" && c[0].includes(ola.key), () => recovery(ola.owner, { action: "remove" })), told("ola-newer@example.org"), told("ola-first@example.org")], ["server_error", 1, 0]);
+  is("asked again: the old one goes, and is told", [await recovery(ola.owner, { action: "remove" }), told("ola-newer@example.org"), told("ola-first@example.org"), (await twoStepStatus(OLA)).backup], ["ok", 1, 1, ""]);
+
+  const PIA = "pia-new@example.com";
+  const pia = await old(PIA, "pia-first@example.org");
+  redis.run(["DEL", `nl:auth:rec:${hex(`nimbus-rec:${PIA}`).slice(0, 40)}`]);
+  is("replacing an old record's address", [await recovery(pia.owner, { action: "start", address: "pia-second@example.org" }), await recovery(pia.owner, { action: "confirm", code: codeTo("pia-second@example.org") })], ["ok", "ok"]);
+  is("tells it once, and the record keeps it no more", [mails.filter((m) => m.to === "pia-first@example.org" && m.subject.startsWith("This is no longer")).length, JSON.parse(String(redis.run(["GET", pia.key]))).backup, await recoveryAddress(PIA)], [1, "", "pia-second@example.org"]);
+
+  part("Somebody being let in at the very moment the owner presses Cancel");
+  const QUI = "qui-race@example.com";
+  await attacked(QUI, "qui-backup@example.org");
+  await cancelReset(QUI, "studio");
+  let pressed: unknown = null;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (pressed === null && commands.some((c) => c[0] === "SADD")) {
+      pressed = false;
+      pressed = await cancelReset(QUI, "studio");
+    }
+    return send(commands);
+  }) as typeof redis.pipeline;
+  console.error = () => {};
+  const late = await enterLocked(await holdSignIn(QUI, true));
+  redis.pipeline = send as typeof redis.pipeline;
+  console.error = quiet;
+  is("they are not let in, and no day waits", [pressed, late, (await twoStepStatus(QUI)).reset, redis.keys().some((k) => k === `nl:auth:rec:until:${hex(`nimbus-rec:${QUI}`).slice(0, 40)}`)], [true, null, 0, false]);
+
+  part("The day called off, but neither the answer nor the reading back came: asked again, they are logged out");
+  const RAY = "ray-lost@example.com";
+  const { locked } = await attacked(RAY, "ray-backup@example.org");
+  const record = `nl:2fa:${hex(`nimbus-2fa:${RAY}`).slice(0, 40)}`;
+  let written = false;
+  console.error = () => {};
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (written && commands[0][0] === "GET" && commands[0][1] === record) throw new Error("synthetic: nothing answers");
+    const replies = await send(commands);
+    if (!written && commands[0][0] === "EVAL" && commands[0].includes(record)) {
+      written = true;
+      throw new Error("synthetic: the answer was lost");
+    }
+    return replies;
+  }) as typeof redis.pipeline;
+  const first = await cancelReset(RAY, "studio").then(() => "said to be canceled", () => "an error");
+  redis.pipeline = send as typeof redis.pipeline;
+  console.error = quiet;
+  mails.length = 0;
+  is("an error first", [first, written, await emailForSession(locked)], ["an error", true, RAY]);
+  is("then they are logged out, and the owner is told once", [await cancelReset(RAY, "studio"), await emailForSession(locked), mails.filter((m) => m.to === RAY).map((m) => m.subject)], [true, null, ["Browsers let in without your second step were logged out"]]);
+  mails.length = 0;
+  is("once more: nothing waits, and nobody is written to", [await cancelReset(RAY, "login"), mails.length], [false, 0]);
 
   part("A link to the address still kept works as before");
   const GUS = "gus-kept@example.com";

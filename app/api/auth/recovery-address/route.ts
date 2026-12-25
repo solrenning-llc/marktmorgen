@@ -58,17 +58,17 @@ export async function POST(request: NextRequest) {
       return sent === "sent" ? Response.json({ ok: true }) : Response.json({ ok: false, error: sent }, { status: sent === "limited" ? 429 : sent === "unsent" ? 503 : 400 });
     }
     if (body.action === "confirm") {
-      const done = await confirmRecoveryAddress(email, session, typeof body.code === "string" ? body.code.slice(0, 20) : "");
+      const done = await confirmRecoveryAddress(email, session, typeof body.code === "string" ? body.code.slice(0, 20) : "", () => takeOldBackup(email));
       if (typeof done === "string") return Response.json({ ok: false, error: done }, { status: 400 });
       // The address is replaced already; a day that could not be called off stays shown in the studio, with Cancel.
       await cancelReset(email, "recovery").catch(() => console.error("calling off a two-step reset after a new recovery address failed"));
       return Response.json({ ok: true, address: done.address });
     }
     if (body.action === "remove") {
-      // Called off first: when this throws, nothing is removed and asking again does both.
+      // Called off first: when this throws, nothing is removed. Asking again does what is left.
       await cancelReset(email, "recovery");
-      // One an old two-step record kept goes first, or it would take the removed one's place (#4262).
-      await removeRecoveryAddress(email, await takeOldBackup(email));
+      // One an old two-step record keeps goes with it, or it would take the removed one's place (#4262).
+      await removeRecoveryAddress(email, () => takeOldBackup(email));
       return Response.json({ ok: true });
     }
     return Response.json({ ok: false, error: "invalid" }, { status: 400 });

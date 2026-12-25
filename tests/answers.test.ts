@@ -111,6 +111,8 @@ async function main(): Promise<void> {
   is("said plainly", unknown.ok ? [unknown.answer, unknown.known] : null, [unknownWords("Answer Shop"), false]);
   const missed = await missedQuestions(store);
   is("the question is kept for the creator, with the product and nothing about who asked", missed.map((m) => [m.productId, m.question, Object.keys(m).sort().join(",")]), [[product.id, "Does it include vegan dinners?", "at,productId,question"]]);
+  await ask("Can you call me on +49 151 2345 6789 about vegan dinners?");
+  is("a phone number typed in one is not kept with it (#4118)", (await missedQuestions(store))[0].question, "Can you call me on [number] about vegan dinners?");
   reply = '{"known": true, "answer": "   "}';
   const empty = await ask("Is there a mobile app?");
   is("an answer with no words is not an answer", empty.ok ? empty.known : null, false);
@@ -128,7 +130,7 @@ async function main(): Promise<void> {
   reply = null;
   is("a model that is down gives no answer", (await ask("How many recipes?")).ok, false);
   is("and retains the started attempt", await answersUsed(store), before + 1);
-  is("a question too short to be one is not sent", [(await ask("?")).ok, asked.length], [false, 6]);
+  is("a question too short to be one is not sent", [(await ask("?")).ok, asked.length], [false, 7]);
 
   part("Past the month's number");
   is("a store on Studio gets its number, and Store none", [answersAllowance({ ...store, trialEnds: 0 }), answersAllowance({ ...store, tier: "creator", trialEnds: 0 })], [ANSWERS_MONTHLY.pro, 0]);
@@ -137,7 +139,7 @@ async function main(): Promise<void> {
   reply = '{"known": true, "answer": "Yes."}';
   const closed = await ask("Is there a second volume?", { now });
   is("the box is closed", closed.ok ? "answered" : closed.reason, "closed");
-  is("the model is not asked, and the count does not move", [asked.length, await answersUsed(store, now)], [6, answersAllowance(store, now)]);
+  is("the model is not asked, and the count does not move", [asked.length, await answersUsed(store, now)], [7, answersAllowance(store, now)]);
   const kept = await ask("Is it a PDF?", { now });
   is("an answer already in memory is still given", kept.ok, true);
 

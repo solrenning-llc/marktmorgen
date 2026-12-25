@@ -42,7 +42,27 @@ test("a store with no questions kept has none, legitimately", async () => {
   assert.deepEqual(await missedQuestions(store), []);
 });
 
-const ROW = { p: "prodaaaaaa", q: "Is there a printable version?", at: 1_790_000_000 };
+const TYPED = "Do you ship to Berlin? I am Jane, jane.roe@example.com, +49 151 2345 6789, see www.jane.example";
+const CLEAN = "Do you ship to Berlin? I am Jane, [email] [number], see [link]";
+const kept = async (id: string) => (await redis.pipeline([["LRANGE", `nl:ask:missed:${id}`, 0, -1]]))[0] as string[];
+
+test("an address, a phone number and a link typed in a question are never kept (#4118)", async () => {
+  const store = await storeOf("owner.typed@example.com", "typedq");
+  await keepAnswer(store, "h3", "x", { productId: "prodaaaaaa", question: TYPED, now: Date.now() });
+  assert.deepEqual((await kept(store.statsId!)).map((row) => (JSON.parse(row) as { q: string }).q), [CLEAN]);
+  assert.deepEqual((await missedQuestions(store)).map((m) => m.question), [CLEAN]);
+});
+
+test("nor shown from a question an older build kept as typed; one older than the stated time is not shown", async () => {
+  const store = await storeOf("owner.older@example.com", "olderq");
+  const now = 1_800_000_000_000;
+  const at = (days: number) => now / 1000 - days * 86_400;
+  const rows = [{ p: "p1", q: TYPED, at: at(1) }, { p: "p1", q: "Still within the time?", at: at(119) }, { p: "p1", q: "Asked at the limit?", at: at(120) }, { p: "p1", q: "Asked long ago?", at: at(121) }];
+  await redis.pipeline([["RPUSH", `nl:ask:missed:${store.statsId}`, ...rows.map((row) => JSON.stringify(row))]]);
+  assert.deepEqual((await missedQuestions(store, 20, now)).map((m) => m.question), [CLEAN, "Still within the time?"]);
+});
+
+const ROW = { p: "prodaaaaaa", q: "Is there a printable version?", at: Math.floor(Date.now() / 1000) - 60 };
 for (const [label, reply] of [
   ["no reply at all", []],
   ["a null where the list should be", [null]],

@@ -13,7 +13,8 @@
  *
  * What is kept: the count, the answer for a day (so the same question costs
  * nothing twice), and a question the page could not answer, with the product
- * and the day, for the creator to read. Never who asked.
+ * and the day, for the creator to read. Never who asked: an address, a phone
+ * number or a link typed in the question is taken out first (#4118).
  */
 import { placeLine } from "@/lib/call-place";
 import { listedLengths } from "@/lib/call-lengths";
@@ -27,6 +28,7 @@ import { aiAvailableFor, answerModel, askModel, jsonIn } from "@/lib/ai";
 import { inTrial } from "@/lib/mail";
 import { formatMoney } from "@/lib/money";
 import { speech } from "@/lib/buyer-words";
+import { forAi } from "@/lib/inbox-rules";
 import { heldToFacts, speaksOfTerms } from "@/lib/store-assistant-rules";
 import { type Listing, type Store, isFree } from "@/lib/store";
 import { membershipPrice } from "@/lib/product-recurring";
@@ -41,6 +43,7 @@ import {
   ANSWER_KEPT_SECONDS,
   MAX_ANSWER,
   MAX_FACTS_CHARS,
+  MAX_QUESTION,
   MISSED_KEPT,
   MISSED_SECONDS,
   PAGE_GOES_ON,
@@ -58,6 +61,12 @@ const monthKey = (store: Store, now: Date): string | null => {
 };
 const answerKey = (hash: string) => `nl:ask:a:${hash}`;
 const missedKey = (statsId: string) => `nl:ask:missed:${statsId}`;
+/** Puts a question on the creator's list, with no address, phone number or link the visitor typed in it (#4118). */
+const missedCommands = (statsId: string, productId: string, question: string, now: number): (string | number)[][] => [
+  ["LPUSH", missedKey(statsId), JSON.stringify({ p: productId, q: forAi(question, MAX_QUESTION), at: Math.floor(now / 1000) })],
+  ["LTRIM", missedKey(statsId), 0, MISSED_KEPT - 1],
+  ["EXPIRE", missedKey(statsId), MISSED_SECONDS],
+];
 
 /** Whether this store's product pages offer the box at all. */
 export function answersOn(store: Store): boolean {
@@ -426,11 +435,7 @@ export async function answerQuestion(input: {
   // The page does say it, so it is not on the creator's list of what pages are missing.
   if (!known && shaped && !termsCut) {
     // What the page could not answer, for the creator: the question, the product and the day. Never who asked.
-    commands.push(
-      ["LPUSH", missedKey(store.statsId), JSON.stringify({ p: product.id, q: question, at: Math.floor(now / 1000) })],
-      ["LTRIM", missedKey(store.statsId), 0, MISSED_KEPT - 1],
-      ["EXPIRE", missedKey(store.statsId), MISSED_SECONDS],
-    );
+    commands.push(...missedCommands(store.statsId, product.id, question, now));
   }
   await redisPipeline(commands).catch((error) => console.error("keeping an answer failed", error));
   return { ok: true, answer, known };
@@ -470,13 +475,7 @@ export async function keptAnswer(hash: string): Promise<string | null> {
 /** Keeps an answer for a day; with `missed`, also puts what was asked on the creator's list. */
 export async function keepAnswer(store: Store, hash: string, value: string, missed: { productId: string; question: string; now: number } | null): Promise<void> {
   const commands: (string | number)[][] = [["SET", answerKey(hash), value, "EX", ANSWER_KEPT_SECONDS]];
-  if (missed && store.statsId) {
-    commands.push(
-      ["LPUSH", missedKey(store.statsId), JSON.stringify({ p: missed.productId, q: missed.question, at: Math.floor(missed.now / 1000) })],
-      ["LTRIM", missedKey(store.statsId), 0, MISSED_KEPT - 1],
-      ["EXPIRE", missedKey(store.statsId), MISSED_SECONDS],
-    );
-  }
+  if (missed && store.statsId) commands.push(...missedCommands(store.statsId, missed.productId, missed.question, missed.now));
   await redisPipeline(commands).catch((error) => console.error("keeping an answer failed", error));
 }
 
@@ -503,16 +502,24 @@ function missedRow(row: string): { p: string; q: string; at: number } | null {
  * list that is not there is none; a reply in any other shape, or a row that
  * is not one of ours, throws UnknownReplyError (rule 24), never read as "no
  * questions". A question too short for today's rules is left out, as before.
+ *
+ * So is one asked more than MISSED_SECONDS ago, the time the privacy policy
+ * states: each new question renews the whole list's expiry, so in a quiet
+ * store an old one would be shown for longer. Each goes through forAi again,
+ * so one kept as typed by an older build shows no address, phone or link
+ * (#4118; lib/store-assistant.ts assistantMissed does the same).
  */
-export async function missedQuestions(store: Store, limit = 20): Promise<Missed[]> {
+export async function missedQuestions(store: Store, limit = 20, now = Date.now()): Promise<Missed[]> {
   if (!store.statsId || !isRedisConfigured()) return [];
   const rows = stringList(repliesFor(await redisPipeline([["LRANGE", missedKey(store.statsId), 0, Math.max(0, limit - 1)]]), 1)?.[0]);
   if (!rows) throw new UnknownReplyError("the questions a store's pages could not answer");
+  const since = Math.floor(now / 1000) - MISSED_SECONDS;
   const out: Missed[] = [];
   for (const row of rows) {
     const value = missedRow(row);
     if (!value) throw new UnknownReplyError("a question a store's page could not answer");
-    const question = readQuestion(value.q);
+    if (value.at <= since) continue;
+    const question = readQuestion(forAi(value.q, MAX_QUESTION));
     if (question) out.push({ productId: value.p, question, at: value.at });
   }
   return out;

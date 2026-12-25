@@ -147,7 +147,7 @@ async function main(): Promise<void> {
     is("the '?' entry is still there beside the batch's id", (await openFields()).length, 2);
     is("both affiliates on their way", [...(await onTheirWay(store))].sort(), ["aaaaaaaaaaaa", "bbbbbbbbbbbb"]);
     // Rule 23: new assertion, red on main (checking 2): a batch held under PayPal's id is not also "being checked".
-    is("nobody is shown as being checked: the batch is known", await paypalChecks(store), { checking: 0, manual: 0 });
+    is("nobody is shown as being checked: the batch is known", await paypalChecks(store), { checking: 0, manual: 0, differs: 0 });
     const settled = await settlePayPal(store);
     // Rule 23: new assertion, red on main (2 money requests): the "?" left beside a held batch is never sent to PayPal again.
     is("the settling sends PayPal no second money request", posts, 1);
@@ -156,7 +156,7 @@ async function main(): Promise<void> {
     is("no unknown batch is counted settled", (await payoutUnknownMonth(month))?.settled ?? -1, 0);
     is("nothing stays open", await openFields(), []);
     is("nobody is left on their way", (await onTheirWay(store)).size, 0);
-    is("and nothing is left for the creator's own check", await paypalChecks(store), { checking: 0, manual: 0 });
+    is("and nothing is left for the creator's own check", await paypalChecks(store), { checking: 0, manual: 0, differs: 0 });
   }
 
   part("The settling's own removal of the '?' entry left beside a held batch fails too: kept on its way, never sent, dropped next run");

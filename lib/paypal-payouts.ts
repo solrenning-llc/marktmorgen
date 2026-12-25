@@ -665,18 +665,19 @@ export async function payoutUnknownMonth(month: string): Promise<Record<UnknownC
 }
 
 /**
- * People in batches whose answer is not known: being asked again, or left for the creator's own check; and, for that
- * check too, those PayPal answered for with another amount or receiver than theirs, who stay on their way until it
- * answers with their own (settlePayPal).
+ * People in batches whose answer is not known: being asked again (`checking`), or left for the creator's own check
+ * (`manual`), who may be paid by hand since nothing of ours reads that payment again. `differs`: those PayPal answered
+ * for with another amount or receiver than theirs. Their batch is known and still read (settlePayPal): a failure said
+ * later has them owed again, so the creator is never told to pay them by hand (GPT-6.1 Terra on #6038).
  */
-export async function paypalChecks(store: Store): Promise<{ checking: number; manual: number }> {
+export async function paypalChecks(store: Store): Promise<{ checking: number; manual: number; differs: number }> {
   if (!store.statsId || !isRedisConfigured()) throw new Error("Pending payout records are unavailable");
-  const out = { checking: 0, manual: 0 };
+  const out = { checking: 0, manual: 0, differs: 0 };
   const open = await readOpen(store.statsId);
   // A "?" entry left beside the batch PayPal named for it is that known batch, not one being checked.
   const known = heldUnknowns(open);
   for (const [id, batch] of open) {
-    if (!id.startsWith(UNKNOWN_BATCH_PREFIX)) out.manual += batch.lines.filter((line) => line.d === 1).length;
+    if (!id.startsWith(UNKNOWN_BATCH_PREFIX)) out.differs += batch.lines.filter((line) => line.d === 1).length;
     if (!id.startsWith(UNKNOWN_BATCH_PREFIX) || known.has(id)) continue;
     if (batch.m === 1) out.manual += batch.lines.length;
     else out.checking += batch.lines.length;
@@ -947,10 +948,13 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
     }
     const still: Sent[] = [];
     let references: Set<string> | undefined;
-    for (const { a, c, r } of sent.lines) {
-      // Its doubt (`d`) only from this answer, never from one before.
-      const line: Sent = { a, c, ...(r ? { r } : {}) };
-      const got = statusOf.get(line.a);
+    for (const before of sent.lines) {
+      const { a, c, r } = before;
+      const got = statusOf.get(a);
+      // Its doubt (`d`) ends only with an answer that names its own amount and receiver, never with one that names
+      // nothing, or still another (GPT-6.1 Terra on #6038).
+      const own = got && sameAmount(got.amount, c, sent.currency) && (!r || sameReceiver(got.receiver, r));
+      const line: Sent = own ? { a, c, ...(r ? { r } : {}) } : before;
       const status = batchStatus === "DENIED" || batchStatus === "CANCELED" ? "FAILED" : got?.status ?? "PENDING";
       // Paid to the receiver it was sent to (#4657): a line that kept the receiver's print is booked only when the
       // receiver PayPal answers has that same print. Another receiver, none, or no key to print with keeps it on

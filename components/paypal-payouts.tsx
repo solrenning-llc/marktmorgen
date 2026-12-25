@@ -51,6 +51,7 @@ export function PayPalPayouts({
   onTheirWay,
   checking = 0,
   manualCheck = 0,
+  differs = 0,
   payday,
 }: {
   initial: View | null;
@@ -69,6 +70,8 @@ export function PayPalPayouts({
   checking?: number;
   /** Of those, the ones PayPal could not confirm after a week, or said exist without saying which: not sent again. */
   manualCheck?: number;
+  /** Of those, the ones PayPal answered for with another amount or address: asked again once a day, never sent again. */
+  differs?: number;
   /** The day of the month the creator pays; 0 when none is set. */
   payday: number;
 }) {
@@ -217,6 +220,16 @@ export function PayPalPayouts({
           {checking > 0 ? (
             <p className="mt-3 text-sm text-ink-soft" role="status">
               {`${checking} of these ${checking === 1 ? "is" : "are"} being checked with PayPal: its answer to the payment did not reach us, so the same payment request is sent to PayPal once a day until it answers. Nobody is paid twice.`}
+            </p>
+          ) : null}
+          {differs > 0 ? (
+            <p className="notice notice-warn mt-3 text-sm" role="status">
+              {`PayPal answered for ${differs} ${differs === 1 ? "payment" : "payments"} with a different amount or PayPal address than the one we sent. ${differs === 1 ? "It stays" : "They stay"} on the way, and we ask PayPal again once a day. Please do not pay ${differs === 1 ? "this person" : "these people"} again: if PayPal says a payment did not go through, the money shows here as owed again. You can compare ${differs === 1 ? "the payment" : "the payments"} in `}
+              <a className="underline underline-offset-2" href="https://www.paypal.com/myaccount/activities/" target="_blank" rel="noreferrer">
+                your PayPal activity
+                <NewTab />
+              </a>
+              .
             </p>
           ) : null}
           {manualCheck > 0 ? (

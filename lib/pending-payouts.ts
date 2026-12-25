@@ -3,7 +3,7 @@ export type PendingPayoutBatch = {
   at: number;
   currency: string;
   /** `r`: the SHA-256 (hex) of the PayPal address the line was sent to, never the address itself (lib/paypal-payouts.ts).
-   * `d`: 1 when PayPal last answered for it with another amount or receiver, so it needs the creator's own check. */
+   * `d`: 1 when PayPal last answered for it with another amount or receiver, until it answers with its own. */
   lines: { a: string; c: number; r?: string; d?: 1 }[];
   /** An HMAC (hex) of the PayPal app (Client ID) the batch was sent from (lib/paypal-payouts.ts); absent on older batches. */
   p?: string;

@@ -245,6 +245,7 @@ export default async function StudioAffiliatesPage({ searchParams }: Params) {
                 onTheirWay={away.size}
                 checking={checks.checking}
                 manualCheck={checks.manual}
+                differs={checks.differs}
                 payday={store.affiliates.payday}
               />
             ) : null

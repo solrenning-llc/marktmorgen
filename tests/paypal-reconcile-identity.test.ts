@@ -42,8 +42,10 @@ let posts = 0;
 /** The receivers of each POST, in order (review of Codex H2 on #2681). */
 let receivers: string[][] = [];
 const items = new Map<string, { status: string; receiver: string; amount: unknown }>();
+/** What PayPal answers about a batch, before a case changes it. */
+type Told = { batch_header?: Record<string, unknown>; items: { payout_item_id: string; payout_item: { sender_item_id: string; receiver?: string; amount?: unknown } }[] };
 /** Tamper with what the stand-in answers for a batch read. */
-let tamper: ((body: { batch_header?: Record<string, unknown>; items: { payout_item_id: string; payout_item: { sender_item_id: string; receiver?: string; amount?: unknown } }[] }) => void) | null = null;
+let tamper: ((body: Told) => void) | null = null;
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
@@ -169,7 +171,7 @@ async function main(): Promise<void> {
   const wrong = await settlePayPal(store);
   tamper = null;
   is("the mismatched line is not booked and stays waiting", [wrong.paid, wrong.waiting, wrong.released], [1, 1, 0]);
-  is("Was RED (read before review): the creator is told to check that payment", (await paypalChecks(store)).manual, 1);
+  is("Was RED (read before review): the creator is told PayPal named another receiver", (await paypalChecks(store)).differs, 1);
   is("the batch remains open", await fields(), ["BATCH1REC"]);
   const healthy = await settlePayPal(store);
   is("the next healthy read books the line it held, once", [healthy.paid, await paidCents(store), await fields()], [1, 4500, []]);
@@ -244,10 +246,21 @@ async function main(): Promise<void> {
       tamper = null;
       is("neither booked nor released; the other is booked", [held.paid, held.waiting, held.released], [1, 1, 0]);
       is("the book holds only the other's amount, and the batch stays open", [await paidCents(store), await fields()], [1500, ["BATCH1REC"]]);
-      is("Was RED (read before review): the creator is told to check that payment", await paypalChecks(store), { checking: 0, manual: 1 });
+      is("Was RED (Terra on #6038): said as an answer that differs, never as one to pay by hand", await paypalChecks(store), { checking: 0, manual: 0, differs: 1 });
       [...items.values()][0].status = "PENDING";
+      for (const [doubt, change] of [
+        ["still naming other figures", (body: Told) => { body.items[0].payout_item.amount = amount; }],
+        ["still naming another receiver", (body: Told) => { body.items[0].payout_item.receiver = "someone-else@example.com"; }],
+        ["without its item", (body: Told) => { body.items.splice(0, 1); }],
+        ["about another batch", (body: Told) => { body.batch_header = { payout_batch_id: "BATCHOTHER", batch_status: "PENDING" }; }],
+      ] as [string, NonNullable<typeof tamper>][]) {
+        tamper = change;
+        const read = await settlePayPal(store);
+        tamper = null;
+        is(`Was RED (Terra on #6038): answered PENDING ${doubt}, the doubt stays`, [read.waiting, await paypalChecks(store)], [1, { checking: 0, manual: 0, differs: 1 }]);
+      }
       await settlePayPal(store);
-      is("answered with its own figures, still pending: nothing left to check", (await paypalChecks(store)).manual, 0);
+      is("answered with its own figures, still pending: nothing left to check", await paypalChecks(store), { checking: 0, manual: 0, differs: 0 });
       [...items.values()][0].status = "SUCCESS";
       const later = await settlePayPal(store);
       is("the next healthy read books it, once", [later.paid, await paidCents(store), await fields()], [1, 4500, []]);

@@ -44,7 +44,7 @@ globalThis.fetch = (async (input: string | URL | Request) => {
   return answer({ object: "list", data: [], has_more: false });
 }) as typeof fetch;
 
-const failedCharge = { id: "ch_TestWgFailed01", object: "charge", status: "failed", paid: false, captured: false, amount_captured: 0 };
+const failedCharge = { id: "ch_TestWgFailed01", object: "charge", status: "failed", paid: false, captured: false, amount_captured: 0, payment_intent: "pi_TestWgEight001" };
 const paidCharge = { id: "ch_TestWgPaid0001", object: "charge", status: "succeeded", paid: true, captured: true, amount_captured: 4900 };
 const declinedError = { type: "card_error", code: "card_declined", decline_code: "insufficient_funds" };
 
@@ -74,6 +74,22 @@ async function proofs(): Promise<void> {
     is(`a PaymentIntent ${status}: checking, never "not charged"`, unpaidProof(back({ payment_intent: intent(status) })), "checking");
   }
   is("a charge that went through: checking", unpaidProof(back({ payment_intent: intent("requires_payment_method", { latest_charge: paidCharge }) })), "checking");
+  for (const [name, change] of [
+    ["money captured", { captured: true, amount_captured: 4900 }],
+    ["the amount captured missing", { amount_captured: undefined }],
+    ["the amount captured as text", { amount_captured: "0" }],
+    ["another payment's", { payment_intent: "pi_TestWgOther001" }],
+    ["no payment named", { payment_intent: null }],
+    ["paid", { paid: true }],
+  ] as [string, Record<string, unknown>][]) {
+    const charge = { ...failedCharge, ...change };
+    is(`a failed charge, ${name}: checking, never "not charged" (#4700)`, [
+      unpaidProof(back({ status: "expired", payment_intent: intent("canceled", { latest_charge: charge }) })),
+      unpaidProof(back({ payment_intent: intent("requires_payment_method", { last_payment_error: declinedError, latest_charge: charge }) })),
+    ], ["checking", "checking"]);
+  }
+  is("a PaymentIntent that names itself nowhere, nor its charge: checking", unpaidProof(back({ payment_intent: { ...intent("canceled"), id: undefined, latest_charge: { ...failedCharge, payment_intent: undefined } } })), "checking");
+  is("its own failed charge with nothing captured, canceled: not charged", unpaidProof(back({ payment_intent: intent("canceled", { latest_charge: failedCharge }) })), "none");
   is("a charge in another shape: checking", unpaidProof(back({ payment_intent: intent("canceled", { latest_charge: "ch_TestWgOnlyAnId" }) })), "checking");
   is("a charge missing its own field: checking", unpaidProof(back({ payment_intent: { id: "pi_x", status: "canceled", last_payment_error: null } })), "checking");
   is("the PaymentIntent not expanded: checking", unpaidProof(back({ payment_intent: "pi_TestWgEight001" })), "checking");

@@ -168,7 +168,8 @@ function chargedOf(session: { payment_status?: unknown; amount_total?: unknown; 
 
 /**
  * What the page a visitor comes back to says: paid, with the amount Stripe
- * took, only for a finished checkout of this store's that was a gift. Anything
+ * took, only for a finished checkout of this store's that was a gift, and only
+ * from an answer about that very checkout. Anything
  * else — an id that is not one, another store's, a product's, unpaid — is
  * "waiting", which says nothing was confirmed and promises nothing.
  *
@@ -187,6 +188,7 @@ export async function readTip(store: Store, sessionId: string): Promise<TipOutco
   }
   try {
     const session = (await onAccount("GET", store.stripeAccountId, `/checkout/sessions/${encodeURIComponent(sessionId)}`)) as {
+      id?: unknown;
       status?: unknown;
       payment_status?: unknown;
       amount_total?: unknown;
@@ -194,6 +196,8 @@ export async function readTip(store: Store, sessionId: string): Promise<TipOutco
       metadata?: Record<string, string> | null;
     };
     const meta = session.metadata ?? {};
+    // Only this very checkout's answer confirms it (#4686): another's, or one that names none, says nothing about it.
+    if (session.id !== sessionId) return { state: "waiting" };
     if (meta.kind !== "tip" || !saleHandles(store).has(meta.store ?? "") || !isSettled(session)) return { state: "waiting" };
     const charged = chargedOf(session);
     return charged ? { state: "paid", ...charged } : { state: "paid", amount: null, currency: null };

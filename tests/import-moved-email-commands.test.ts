@@ -35,7 +35,9 @@ const GUARDS: [string, (c: (string | number)[]) => boolean][] = [
   ["the list's rows", (c) => c[0] === "HMGET" && String(c[1]).startsWith("nl:store:leads:")],
   ["the stop mark", (c) => c[0] === "EXISTS" && String(c[1]).startsWith("nl:recover:off:")],
   ["the stop link's erasure notes", (c) => String(c[1]).startsWith("nl:erase:ix:")],
-  ["the stop link", (c) => c[0] === "SET" && String(c[1]).startsWith("nl:recover:link:")],
+  // Kept only while the address is not deleted from the store (#5167): one EVAL (KEEP_UNLESS_ERASED), its link the first
+  // key, billed with its HMGET and SET (billed below).
+  ["the stop link", (c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:reading-copy:v1") && String(c[3]).startsWith("nl:recover:link:")],
 ];
 const original = redis.pipeline.bind(redis);
 async function recorded<T>(run: () => Promise<T>): Promise<{ result: T; commands: (string | number)[][] }> {
@@ -52,6 +54,8 @@ async function recorded<T>(run: () => Promise<T>): Promise<{ result: T; commands
 }
 const guardsIn = (commands: (string | number)[][]) => Object.fromEntries(GUARDS.map(([name, test]) => [name, commands.filter(test).length]));
 const total = (counts: Record<string, number>) => Object.values(counts).reduce((s, n) => s + n, 0);
+/** The guards' commands as Upstash bills them: the stop link's script is one, plus its HMGET and SET. */
+const billed = (counts: Record<string, number>) => total(counts) + 2 * (counts["the stop link"] ?? 0);
 
 async function main(): Promise<void> {
   process.env.STRIPE_SECRET_KEY = "sk_test_move_only_a_stand_in";
@@ -95,7 +99,7 @@ async function main(): Promise<void> {
   is("control: the member is emailed once, with a stop link", [job?.state, emails.filter((e) => [e.to].flat()[0] === member).length], ["done", 1]);
   is("control: that pass also wrote the member's chunk (one script), its read priced a chunk", chunks, 1);
   is("each guard once", mailing, { "the store's deleted people": 1, "the list's rows": 1, "the stop mark": 1, "the stop link's erasure notes": 3, "the stop link": 1 });
-  is("as many as the cost line prices an email", total(mailing), MOVED_EMAIL_EXTRA_COMMANDS);
+  is("as many as the cost line prices an email", billed(mailing), MOVED_EMAIL_EXTRA_COMMANDS);
 
   part("The member's reminder: the same commands, the same figure");
   const before = emails.length;
@@ -103,7 +107,7 @@ async function main(): Promise<void> {
   is("control: the reminder goes, once", [reminder.result.sent, emails.length - before], [1, 1]);
   const reminded = guardsIn(reminder.commands);
   is("each guard once", reminded, { "the store's deleted people": 1, "the list's rows": 1, "the stop mark": 1, "the stop link's erasure notes": 3, "the stop link": 1 });
-  is("as many as the cost line prices an email", total(reminded), MOVED_EMAIL_EXTRA_COMMANDS);
+  is("as many as the cost line prices an email", billed(reminded), MOVED_EMAIL_EXTRA_COMMANDS);
   done();
 }
 

@@ -225,8 +225,11 @@ type StopGrant = { k: string; e: string; n?: unknown; h?: unknown; w?: unknown }
  * an email already carries is never taken back by a later pass. Its erasure
  * note is written first and confirmed before the link: a link is never kept
  * that erasure cannot find, and a note whose link was never written only
- * names a key that is not there. Throws when either is not confirmed
- * written, or when there is no key to sign with: nothing is sent then.
+ * names a key that is not there. The link is written only while the address
+ * is not deleted from the store, in one step (#5167), so a deletion that
+ * finishes between the two leaves no link behind. Throws when either is not
+ * confirmed written, when the address was deleted meanwhile, or when there is
+ * no key to sign with: nothing is sent then.
  */
 export async function moveStopLink(store: Store, email: string): Promise<{ page: string; oneClick: string }> {
   const key = deriveKey("move-stop");
@@ -236,8 +239,13 @@ export async function moveStopLink(store: Store, email: string): Promise<{ page:
   const notes = noteForErasure(store.statsId, email, linkKey(token));
   const noted = repliesFor(await redisPipeline(notes), notes.length);
   if (!noted || noted.some((reply) => countOf(reply) === null)) throw new UnknownReplyError("a moved member's stop link");
-  const written = repliesFor(await redisPipeline([["SET", linkKey(token), JSON.stringify(grant), "EX", LINK_SECONDS]]), 1);
-  if (!written || written[0] !== "OK") throw new UnknownReplyError("a moved member's stop link");
+  if (store.listId) {
+    const erased = await keepUnlessErased(linkKey(token), store.listId, JSON.stringify(grant), LINK_SECONDS, [normaliseEmail(email)]);
+    if (erased.size) throw new StopLinkErased("a moved member's address was deleted before their stop link was written");
+  } else {
+    const written = repliesFor(await redisPipeline([["SET", linkKey(token), JSON.stringify(grant), "EX", LINK_SECONDS]]), 1);
+    if (!written || written[0] !== "OK") throw new UnknownReplyError("a moved member's stop link");
+  }
   return {
     page: `${SITE_URL}/unsubscribe?r=${token}`,
     oneClick: `${SITE_URL}/api/mail/unsubscribe?r=${token}`,

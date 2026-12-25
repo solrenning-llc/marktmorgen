@@ -138,7 +138,7 @@ async function main(): Promise<void> {
     // member's first email carries is kept.
     redis.pipeline = async (commands: (string | number)[][]) => {
       const out = (await original(commands)) as unknown[];
-      return commands.map((c, i) => (c[0] === "SET" && String(c[1]).startsWith("nl:recover:link:") ? "QUEUED" : out[i]));
+      return commands.map((c, i) => (c[0] === "EVAL" && String(c[3]).startsWith("nl:recover:link:") ? "QUEUED" : out[i]));
     };
     let unknown;
     before = emails.length;
@@ -222,7 +222,7 @@ async function main(): Promise<void> {
     const heldBefore = heldOf();
     redis.pipeline = async (commands: (string | number)[][]) => {
       const out = (await original(commands)) as unknown[];
-      return commands.map((c, i) => (c[0] === "SET" && String(c[1]).startsWith("nl:recover:link:") ? "QUEUED" : out[i]));
+      return commands.map((c, i) => (c[0] === "EVAL" && String(c[3]).startsWith("nl:recover:link:") ? "QUEUED" : out[i]));
     };
     before = emails.length;
     let first;

@@ -54,6 +54,7 @@
 import type { Flow } from "@/lib/flows";
 import { parseFlowList } from "@/lib/flow-list";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { WHOLE_TEXT_LUA } from "@/lib/redis-whole-text";
 import type { Store } from "@/lib/store";
 import { DataRoomError, type DataStore, giveData, needData } from "@/lib/store-data";
 import { dataBytes, dataBytesOfLength, utf8Length } from "@/lib/store-data-rules";
@@ -95,9 +96,10 @@ export function changesWhatItDoes(before: Flow, after: Flow): boolean {
  * G on #1927). Modelled by lib/redis-memory.ts.
  */
 export const KEEP_FLOW_VERSION = `-- marktmorgen:flow-version-keep:v3
+${WHOLE_TEXT_LUA}
 local raw = redis.call('GET', KEYS[2])
 if not raw then return 2 end
-local ok, flows = pcall(cjson.decode, raw)
+local ok, flows = pcall(cjson.decode, whole(raw))
 if not ok or type(flows) ~= 'table' then return 2 end
 local found = false
 for _, flow in ipairs(flows) do

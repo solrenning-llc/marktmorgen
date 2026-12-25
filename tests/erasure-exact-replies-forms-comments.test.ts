@@ -10,6 +10,7 @@
 import { parseForm, type FormResponse } from "@/lib/forms";
 import { addResponse, forgetFormsPerson, readResponses, writeForm } from "@/lib/form-store";
 import { addComment, forgetLessonCommentsPerson, lessonComments } from "@/lib/lesson-comments";
+import { MAX_LESSON_COMMENT } from "@/lib/lesson-comments-rules";
 import { emailKey } from "@/lib/learn";
 import { dataUsed } from "@/lib/store-data";
 import { store as redis } from "./redis-stub";
@@ -69,11 +70,33 @@ async function comments(): Promise<void> {
   is("a confirmed empty answer is none", await forgetLessonCommentsPerson(COURSE, [L1], ana, ROOM), 0);
 }
 
+async function cutTexts(): Promise<void> {
+  part("A text cut in the middle of an emoji goes with its person");
+  // Real Redis refuses half an emoji in its own JSON reader; scripts/test_half_emoji_redis.py runs the scripts there.
+  const STATS = "c".repeat(16);
+  const COURSE = "d".repeat(32);
+  const L1 = "lessonone001";
+  const long = `${"a".repeat(MAX_LESSON_COMMENT - 1)}😀`;
+  const form = parseForm({ id: "cutform001", name: "Application", fields: [{ id: "email1", type: "email", label: "Email", required: true }], offerList: false })!;
+  await writeForm(STATS, form);
+  await addResponse(STATS, form.id, { at: 1, page: "/apply", answers: { email1: "ana@example.com", why001: "Because 😀".slice(0, 9) }, outcome: "", joined: false }, ROOM);
+  is("her answer goes", [await forgetFormsPerson(STATS, "ana@example.com", ROOM), (await readResponses(STATS, form.id)).total], [1, 0]);
+  const ana = emailKey("ana@example.com");
+  const bo = emailKey("bo@example.com");
+  const made = await addComment({ room: ROOM, courseId: COURSE, lessonId: L1, by: ana, text: long, name: "Ana Lopes", parent: null });
+  if (!made.ok) throw new Error(`no comment: ${made.reason}`);
+  is("the comment kept does end in half an emoji", made.comment.text.isWellFormed(), false);
+  const answered = await addComment({ room: ROOM, courseId: COURSE, lessonId: L1, by: bo, text: "Yes", name: "Bo", parent: made.comment.id });
+  is("it can be answered", answered.ok, true);
+  is("her comment goes, with the answer under it", [await forgetLessonCommentsPerson(COURSE, [L1], ana, ROOM), (await lessonComments(COURSE, L1)).length], [2, 0]);
+}
+
 async function main(): Promise<void> {
   redis.clear();
   process.env.UPSTASH_REDIS_REST_URL ??= "http://stub";
   await forms();
   await comments();
+  await cutTexts();
   done();
 }
 

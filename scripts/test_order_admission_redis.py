@@ -160,6 +160,9 @@ main().catch(error=>{console.error(error);process.exitCode=1;});
 def main():
     if os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
         raise RuntimeError("Run only against dedicated CI Redis on loopback port 16379")
+    # CI runs this file; the scripts that read a text cut in the middle of an emoji are run with it.
+    from test_half_emoji_redis import main as half_emoji_main
+    half_emoji_main()
     root = Path(__file__).resolve().parents[1]
     admit = script(root / "lib/order-admission.ts", "ADMIT_ORDERS")
     settle = script(root / "lib/order-admission.ts", "SETTLE_ADMITTED")

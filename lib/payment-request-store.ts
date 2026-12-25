@@ -489,10 +489,24 @@ export async function letGo(held: Held): Promise<void> {
 }
 
 /** A checkout as Stripe returns it, with what is read here. */
-export type PaidSession = { id?: unknown; amount_total?: unknown; currency?: unknown; payment_intent?: unknown; created?: unknown };
+export type PaidSession = { id?: unknown; amount_total?: unknown; currency?: unknown; payment_intent?: unknown };
 
 const intentOf = (value: unknown): string =>
   typeof value === "string" ? value : value && typeof value === "object" && typeof (value as { id?: unknown }).id === "string" ? (value as { id: string }).id : "";
+
+/**
+ * When a settled checkout's money came in, in milliseconds (#4685), as lib/affiliates.ts paidAtOf reads it: when the
+ * payment's own charge settled, its balance transaction, which every reading of a request's checkout asks for with it
+ * (lib/payment-requests.ts readCheckout). Not told by Stripe, it is when the payment was seen. Never the checkout's
+ * `created`: its page may have been opened the day before.
+ */
+function paidMoment(session: PaidSession, now: number): number {
+  const part = (value: unknown, name: string): unknown => (value && typeof value === "object" ? (value as Record<string, unknown>)[name] : undefined);
+  const charge = part(session.payment_intent, "latest_charge");
+  const settled = part(part(charge, "balance_transaction"), "created");
+  if (part(charge, "paid") !== true || !Number.isSafeInteger(settled) || Number(settled) <= 0) return now;
+  return Math.min(now, Number(settled) * 1000);
+}
 
 /**
  * Writes down that a request was paid, from a settled checkout of its own
@@ -514,7 +528,7 @@ export async function markPaid(store: Store, id: string, session: PaidSession, n
     const paid: PaymentRequest = {
       ...request,
       state: "paid",
-      paidAt: typeof session.created === "number" ? Math.min(now, session.created * 1000) : now,
+      paidAt: paidMoment(session, now),
       amountPaid: Number(session.amount_total),
       payment: intentOf(session.payment_intent).slice(0, 255),
       session: typeof session.id === "string" ? session.id.slice(0, 255) : request.session,

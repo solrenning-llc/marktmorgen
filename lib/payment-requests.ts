@@ -229,6 +229,11 @@ function ownRequestCheckout(known: Record<string, unknown>, request: { id: strin
   return meta.kind === "request" && meta.request === request.id && saleHandles(store).has(meta.store ?? "");
 }
 
+/** A request's checkout as Stripe holds it, with the charge that paid it and when that settled: the day it was paid (#4685). */
+async function readCheckout(account: string, id: string): Promise<Record<string, unknown>> {
+  return (await onAccount("GET", account, `/checkout/sessions/${encodeURIComponent(id)}?expand[]=payment_intent.latest_charge.balance_transaction`)) as Record<string, unknown>;
+}
+
 /**
  * Opens the payment for one request and returns where to send the buyer:
  * the checkout already opened for it in the last day, while Stripe still
@@ -254,7 +259,7 @@ export async function openRequestCheckout(store: Store, id: string, origin: stri
     // checkout beside the first, and a buyer who paid both was charged twice for one request.
     if (SESSION_ID.test(request.session) && now - request.sessionAt < CHECKOUT_LIFE_MS) {
       // The current account may not know a checkout still payable on a previous account.
-      const known = (await onAccount("GET", store.stripeAccountId, `/checkout/sessions/${encodeURIComponent(request.session)}`)) as Record<string, unknown>;
+      const known = await readCheckout(store.stripeAccountId, request.session);
       // Read only from a reply about this very checkout in a state Stripe documents: any other 200 reply (no status, a
       // status not known here, another checkout's id) says nothing about whether it is still payable, so nothing new
       // opens beside it (Claude 7, 14 November 2026).
@@ -386,7 +391,7 @@ export async function createRequestCheckout(store: Store, request: PaymentReques
 export async function settleFromReturn(store: Store, request: PaymentRequest, sessionId: string, now = Date.now()): Promise<PaymentRequest> {
   if (!store.stripeAccountId || !SESSION_ID.test(sessionId) || request.state !== "open") return request;
   try {
-    const session = (await onAccount("GET", store.stripeAccountId, `/checkout/sessions/${encodeURIComponent(sessionId)}`)) as Record<string, unknown>;
+    const session = await readCheckout(store.stripeAccountId, sessionId);
     const meta = (session.metadata ?? {}) as Record<string, string>;
     if (meta.kind !== "request" || meta.request !== request.id || !saleHandles(store).has(meta.store ?? "") || !isSettled(session)) return request;
     return (await markPaid(store, request.id, session, now))?.request ?? request;
@@ -479,7 +484,9 @@ export async function refreshRefunds(store: Store, requests: PaymentRequest[], n
   };
   const paid = requests.filter((r) => onStripe(r) && PAYMENT_INTENT.test(r.payment));
   if (!paid.length || !store.stripeAccountId) return requests.map((r) => shown(r, false));
-  const since = Math.floor(Math.min(...paid.map((r) => r.paidAt)) / 1000) - 60;
+  // From when its checkout was opened, never later: a payment whose own time was not read is dated when it was seen, and
+  // may have been refunded before that.
+  const since = Math.floor(Math.min(...paid.map((r) => (r.sessionAt > 0 ? Math.min(r.paidAt, r.sessionAt) : r.paidAt))) / 1000) - 60;
   let read: Awaited<ReturnType<typeof readRefunds>>;
   try {
     read = await readRefunds(store.stripeAccountId, since, new Map(paid.map((r) => [r.payment, r.currency.toLowerCase()])));
@@ -554,7 +561,7 @@ export async function withdrawRequest(store: Store, id: string, now = Date.now()
       // not know the checkout, which stays payable on the first one. Stripe has no way to delete a checkout, so it
       // throws to the catch below ("error", still open); once CHECKOUT_LIFE_MS has gone by, no read is made and the
       // withdrawal goes through, so it is never stuck for good.
-      const known = (await onAccount("GET", store.stripeAccountId, `/checkout/sessions/${encodeURIComponent(current.session)}`)) as Record<string, unknown>;
+      const known = await readCheckout(store.stripeAccountId, current.session);
       // Only this request's own checkout decides (rule 30; Claude 1's money review of #4513, the class of #4447): a
       // reply that does not name it, an empty one included (Claude 4 on #4513), says nothing about it.
       if (known.id !== current.session || !ownRequestCheckout(known, current, store)) return { ok: false, reason: "error" };
@@ -615,7 +622,7 @@ export async function markPaidOutside(
     if (SESSION_ID.test(request.session) && now - request.sessionAt < CHECKOUT_LIFE_MS) {
       if (!store.stripeAccountId) return { ok: false, reason: "error" };
       // The current account may not know a checkout still payable on a previous account.
-      const known = (await onAccount("GET", store.stripeAccountId, `/checkout/sessions/${encodeURIComponent(request.session)}`)) as Record<string, unknown>;
+      const known = await readCheckout(store.stripeAccountId, request.session);
       // Read only from a reply about this very checkout in a state Stripe documents: any other 200 reply (no status, a
       // status not known here, another checkout's id) says nothing about whether it is still payable or paid, so nothing
       // is marked, closed or written down (Claude 7, 14 November 2026).

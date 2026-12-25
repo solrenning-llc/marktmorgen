@@ -5,6 +5,7 @@
  * buyer) and the link. The real functions run with a synthetic Zoom.
  */
 import { claimHandle, closeStoreRecord, ensureStatsId, ERASING_KEY, erasingField, moveAccount, storeForEmail, storeRef, type Store } from "@/lib/store";
+import { logProblem } from "@/lib/meet-connect";
 import { finishConsent } from "@/lib/meet-connect";
 import { MEET_STORES, cancelMeeting, keepLiveMeetStore, leaveMeeting, meetingFor, moveMeeting, retryRecord, type MeetingAsk } from "@/lib/meet-links";
 import { MEET_QUEUE, readRecord, recordKey, writeRecord, type MeetRecord } from "@/lib/meet-records";
@@ -185,6 +186,14 @@ async function main(): Promise<void> {
     await keepLiveMeetStore(store, 9_000);
     await keepLiveMeetStore(store, 5_000);
     is("an earlier booking never lowers the store's place", redis.run(["ZSCORE", MEET_STORES, member]), "9000");
+  }
+
+  part("The owner's address changes just before a problem is written down");
+  {
+    const store = await fixture();
+    if (!(await moveAccount(OWNER, "meeting-record-moved@example.com")).ok) throw new Error("the move failed");
+    await logProblem(store, "zoom", "Making the meeting", "Zoom did not answer");
+    is("it is listed all the same", redis.run(["LLEN", `nl:meet:log:${store.statsId}`]), 1);
   }
 
   part("An answer that is not known is never taken as written");

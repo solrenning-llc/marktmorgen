@@ -59,8 +59,8 @@ import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-
 import * as exactReply from "@/lib/redis-reply";
 import { type Held, LockBusyError, withLock } from "@/lib/redis-lock";
 import { WRITE_LIVE } from "@/lib/storage-reservations";
-import { pushWhileStoreLive, storeLiveFence, whereStoreIs } from "@/lib/store-live-cache";
-import type { StoreLiveFence } from "@/lib/live-fence";
+import { StorePlaceUnknownError, storeLiveFence, whereStoreIs } from "@/lib/store-live-cache";
+import { pushIfStoreLive, type StoreLiveFence } from "@/lib/live-fence";
 import { canSeal, seal, unseal } from "@/lib/secret-box";
 import { type MeetProvider, MEET_NAMES, isMeetProvider } from "@/lib/call-setup";
 import {
@@ -313,7 +313,8 @@ export async function usableProviders(statsId: string | null): Promise<MeetProvi
 export async function logProblem(store: Pick<Store, "email" | "sid" | "extra" | "statsId">, provider: MeetProvider, what: string, error: string): Promise<void> {
   if (!store.statsId || !isRedisConfigured()) return;
   const entry: MeetProblem = { at: Date.now(), provider, what: what.slice(0, 200), error: error.slice(0, 300) };
-  await pushWhileStoreLive(store, logKey(store.statsId), JSON.stringify(entry), LOG_SIZE, LOG_SECONDS).catch(() => {});
+  const list = logKey(store.statsId);
+  await whereStoreIs(store, (fence) => pushIfStoreLive(fence, list, JSON.stringify(entry), LOG_SIZE, LOG_SECONDS)).catch(() => {});
 }
 
 // ---- Connecting --------------------------------------------------------------
@@ -527,8 +528,13 @@ async function keepConnection(
   const fence = await storeLiveFence(input.store);
   // A store from before ids with no statsId cannot be told from its owner's next one: nothing is kept (lib/live-fence.ts).
   if (fence.statsId === null) throw new LockBusyError("the store of the connection is not known");
+  /** Nothing was kept, and whether the store is gone is not known: the access goes back, as it does for one that is. */
+  const placeless = async (error: unknown): Promise<never> => {
+    if (error instanceof StorePlaceUnknownError && !(host && before?.account.id === traded.account.id)) await revoke(provider, access).catch(() => {});
+    throw error;
+  };
   if (host) {
-    const kept = await whereStoreIs(input.store, (at) => setConnection(held, at, connKey(input.statsId, provider, host), connection), fence);
+    const kept = await whereStoreIs(input.store, (at) => setConnection(held, at, connKey(input.statsId, provider, host), connection), fence).catch(placeless);
     if (kept === "gone") {
       // Not when the host had this same account connected already: they may serve another store with it, and giving the
       // new access back can end the one that store uses.
@@ -555,7 +561,7 @@ async function keepConnection(
       1,
     );
     return replies?.[0] === 3 ? "gone" : replies?.[0];
-  }, fence);
+  }, fence).catch(placeless);
   const keptAs = countOf(reply);
   if (keptAs === 0) throw new LockBusyError("the connection changed while it was saved");
   if (keptAs === 2) {

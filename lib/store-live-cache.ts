@@ -30,18 +30,30 @@ export async function storeLiveFence(store: Pick<Store, "email" | "sid" | "extra
   return { live, erasing: ERASING_KEY, field: await erasingField(ref), statsId, ref };
 }
 
+/** A fenced write was refused, so nothing is written, and where its store is now is not known. */
+export class StorePlaceUnknownError extends UnknownReplyError {}
+
 /**
  * Runs a write fenced on `store`, and once more when it says "gone" of a store that only moved: a creator who changes
  * the address they sign in with takes their first store to another ref (lib/store.ts moveAccount), and a fence made of
  * the store as it was read before a slow provider call no longer finds it. The store is read again by its id, exactly:
  * the same store under another ref has the write made under its fence now. "gone" stays the answer for one that is not
- * there, or is being erased. An answer that is not known is thrown, never taken for gone.
+ * there, or is being erased. An answer that is not known is thrown (StorePlaceUnknownError), never taken for gone. A
+ * store from before ids cannot be found again: with no record at its place and no erasing mark it may have moved, so
+ * that is not known either.
  */
 export async function whereStoreIs<T>(store: Pick<Store, "email" | "sid" | "extra" | "statsId">, write: (fence: StoreLiveFence) => Promise<T | "gone">, fence?: StoreLiveFence): Promise<T | "gone"> {
   const first = await write(fence ?? (await storeLiveFence(store)));
-  if (first !== "gone" || !STORE_ID_PATTERN.test(store.sid)) return first;
-  const now = await storeForIdExactly(store.sid);
-  if (now === "unknown") throw new UnknownReplyError("the store a write is for, after it was not found");
+  if (first !== "gone") return first;
+  const unknown = () => new StorePlaceUnknownError("the store a write is for, after it was not found");
+  if (!STORE_ID_PATTERN.test(store.sid)) {
+    const at = await storeLiveFence(store);
+    const left = repliesFor(await redisPipeline([["GET", at.live], ["HGET", at.erasing, at.field]]).catch(() => null), 2);
+    if (!left || (left[0] === null && left[1] === null)) throw unknown();
+    return first;
+  }
+  const now = await storeForIdExactly(store.sid).catch(() => "unknown" as const);
+  if (now === "unknown") throw unknown();
   if (now === "none" || storeRef(now) === storeRef(store)) return first;
   return write(await storeLiveFence(now));
 }

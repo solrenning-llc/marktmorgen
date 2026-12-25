@@ -205,6 +205,36 @@ async function main(): Promise<void> {
     is("an error that is not \"not connected\", and the access is not given back", [outcome instanceof Error, outcome instanceof NotConnected, revoked], [true, false, []]);
   }
 
+  part("Erased while Zoom answers, and what is there now does not read: nothing is kept, and the access is given back");
+  for (const [who, host] of WHO) {
+    const store = await fixture();
+    atCommit = async () => {
+      await erase(store, "closed");
+      odd = storeIdCommand(store.sid)[1];
+    };
+    const outcome = await consent(store, host).catch((error) => error);
+    is(who, [outcome instanceof Error, kept(), revoked], [true, [], ["access-1"]]);
+    const again = await fixture();
+    if (!(await consent(again, host)).ok) throw new Error("set-up failed");
+    atCommit = async () => {
+      await moveAccount(OWNER, MOVED);
+      odd = storeIdCommand(again.sid)[1];
+    };
+    await consent(again, host).catch((error) => error);
+    is(`${who}, connected again with the same account: a host's other stores keep theirs`, revoked, host ? [] : ["access-2"]);
+  }
+
+  part("A store from before ids, whose owner changes address meanwhile: not taken for erased");
+  for (const [who, host] of WHO) {
+    const store = await fixture();
+    if (!(await consent(store, host)).ok) throw new Error("set-up failed");
+    Date.now = () => realNow() + 2 * 3600_000;
+    atCommit = async () => { await moveAccount(OWNER, MOVED); };
+    const outcome = await accessFor(store.statsId!, "zoom", undefined, host, { ...store, sid: "" }).catch((error) => error);
+    Date.now = realNow;
+    is(`${who}: an error that is not "not connected", and nothing is given back`, [outcome instanceof Error, outcome instanceof NotConnected, revoked], [true, false, []]);
+  }
+
   part("A store's record that cannot be read: nothing is kept, and the access is given back");
   for (const [who, host] of WHO) {
     const store = await fixture();

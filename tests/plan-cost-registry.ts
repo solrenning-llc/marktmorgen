@@ -109,6 +109,7 @@ import { TEAM_LIMITS } from "@/lib/team-scheduling-rules";
 import { CLAIM_HOST_COMMANDS, CONFIRM_HOST_COMMANDS, CONFIRM_HOST_COMMANDS_MOST } from "@/lib/host-claims";
 import { HOST_LOCK_OWNER_COMMANDS, HOST_READING_FENCE_BYTES, HOST_READING_FENCE_COMMANDS, SYNC_SECONDS } from "@/lib/host-calendar";
 import { MAX_TEAM, MEMBER_STORES_READ, TEAM_LOG_FENCE_COMMANDS } from "@/lib/team";
+import { TEAM_WRITE_COMMANDS } from "@/lib/team-writes";
 import { MAX_ANSWER_TEXT, MAX_FEEDBACK, MAX_TASK_FILE_BYTES, TASK_ROOM_BYTES, TRIAL_TASK_ROOM_BYTES } from "@/lib/assignment-rules";
 import { COMMUNITY_PICTURES, PICTURE_BYTES, TRIAL_COMMUNITY_PICTURES } from "@/lib/community-picture-rules";
 import { MAX_IMAGE_BYTES } from "@/lib/product-image";
@@ -1384,6 +1385,14 @@ export function teamLogFenceUsd(tier: Tier): number {
   // And on every essential request of the month (Claude 6 i51q on #4988), counted apart from the studio figure: a
   // teammate's export goes through studioAccess, a teammate leaving through the team route.
   return (STORE_ALLOWANCES[tier].studio + ESSENTIAL_PER_DAY * DAY_WINDOWS) * TEAM_LOG_LINES_PER_STUDIO_REQUEST * TEAM_LOG_FENCE_COMMANDS * COMMAND;
+}
+/**
+ * A teammate's write notes itself and reads the team again (lib/team-writes.ts, #3985): TEAM_WRITE_COMMANDS, priced on
+ * every studio and essential request of the month, as if a teammate sent each and each were a write. Taking somebody
+ * off the team, which only the owner may, notes nothing and looks at the notes as many times at the most.
+ */
+export function teamWriteUsd(tier: Tier): number {
+  return (STORE_ALLOWANCES[tier].studio + ESSENTIAL_PER_DAY * DAY_WINDOWS) * TEAM_WRITE_COMMANDS * COMMAND;
 }
 
 /**
@@ -3085,7 +3094,7 @@ export const COST_LINES: CostLine[] = [
     feature: "The studio's own reads and writes: every page of it drawn (STUDIO_PAGE_UNITS each), every save and read, its refreshing; and the never-paused plan, cancel, delete and data-download requests (17 October 2026)",
     // And the beside pool's read, take and give-back on a product save while the store pays, priced on every studio
     // request (besideSaveUsd; TAKE_DATA's inner commands, as Upstash bills them).
-    monthlyUsd: (tier) => figureCost(STORE_ALLOWANCES[tier], "studio") + ESSENTIAL_PER_DAY * DAY_WINDOWS * request("heavy", 40, 200_000) + PAUSED_PER_DAY * DAY_WINDOWS * request("light", 8) + besideSaveUsd(tier) + aboutFenceUsd(tier) + newFeedFenceUsd(tier) + teamLogFenceUsd(tier) + thanksNoteFenceUsd(tier),
+    monthlyUsd: (tier) => figureCost(STORE_ALLOWANCES[tier], "studio") + ESSENTIAL_PER_DAY * DAY_WINDOWS * request("heavy", 40, 200_000) + PAUSED_PER_DAY * DAY_WINDOWS * request("light", 8) + besideSaveUsd(tier) + aboutFenceUsd(tier) + newFeedFenceUsd(tier) + teamLogFenceUsd(tier) + teamWriteUsd(tier) + thanksNoteFenceUsd(tier),
     sources: [
       // A product's long description written fenced by the store's erasure (aboutFenceUsd).
       { file: "lib/product-about-live.ts", names: ["ABOUT_FENCE_EXTRA_COMMANDS", "ABOUT_WRITE_IF_STORE_LIVE"] },
@@ -3106,6 +3115,8 @@ export const COST_LINES: CostLine[] = [
       // The activity log's fence, priced on every studio request (teamLogFenceUsd).
       { file: "lib/team.ts", names: ["TEAM_LOG_COMMANDS", "TEAM_LOG_FENCE_COMMANDS", "KEEP_LOG_IF_LIVE"] },
       { file: "lib/studio-route.ts", names: ["logTeam(access.store.sid"] },
+      // A teammate's write noted while it runs, priced on every studio request (teamWriteUsd).
+      { file: "lib/team-writes.ts", names: ["TEAM_WRITE_COMMANDS", "WRITES_ENDED_WAITS"] },
       // An after-payment thanks note kept only while its store is live, priced on every studio request (thanksNoteFenceUsd).
       { file: "lib/live-fence.ts", names: ["KEEP_IF_STORE_LIVE", "STORE_KEEP_LIVE_COMMANDS", "keepIfStoreLive"] },
       { file: "lib/thanks-note-store.ts", names: ["keepIfStoreLive(await storeLiveFence(room)"] },

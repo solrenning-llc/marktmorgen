@@ -31,7 +31,7 @@ const MESSAGES: Record<string, string> = {
   server_error: "Something went wrong on our side. Try again in a moment.",
 };
 
-type Answer = { ok?: boolean; error?: string };
+type Answer = { ok?: boolean; error?: string; /** Something the person had already begun had not ended yet (lib/team-writes.ts). */ writing?: boolean };
 
 async function call(payload: Record<string, unknown>): Promise<Answer> {
   try {
@@ -83,7 +83,7 @@ export function TeamManager({
       setError(MESSAGES[answer.error ?? ""] ?? MESSAGES.server_error);
       return false;
     }
-    toast(done);
+    toast(answer.writing ? `${done} A change they had already sent may still finish in the next few minutes.` : done);
     router.refresh();
     return true;
   }

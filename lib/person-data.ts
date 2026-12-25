@@ -193,6 +193,7 @@ export const PERSON_DATA: PersonData[] = [
   { file: "lib/partner-invites.ts", how: "account", what: "Invitations to Marktmorgen's partner offer, by a one-way hash" },
   { file: "lib/creator-invites.ts", how: "account", what: "Which store invited which store" },
   { file: "lib/team.ts", how: "account", what: "A store's team and invitations" },
+  { file: "lib/team-writes.ts", how: "expires", days: 1, what: "That somebody on a store's team is changing something in it right now, under a code and never their address; it goes when their request ends, within six minutes" },
   { file: "lib/pipeline-access.ts", how: "account", what: "What each teammate may do with each sales pipeline, under the teammate's sign-in address; it goes when they leave the team" },
   { file: "lib/store.ts", how: "account", what: "Which stores an account owns" },
   { file: "lib/closed-store-data.ts", how: "account", what: "Reads which stores an account owns (lib/store.ts's set), never writes it, before the closing walk deletes what a closing store's Stripe account names" },

@@ -1,0 +1,165 @@
+/**
+ * Somebody taken off a store's team, or given a smaller role, changes nothing of it once the owner is told so (#3985).
+ * The real product and team routes over the in-memory Redis. Synthetic data only.
+ */
+import { NextRequest } from "next/server";
+import { POST as productPost } from "@/app/api/store/product/route";
+import { POST as teamPost } from "@/app/api/store/team/route";
+import { SESSION_COOKIE, openSession } from "@/lib/auth";
+import { readListingsExact } from "@/lib/catalog";
+import { claimHandle, ensureStoreId, storeForEmail, type Store } from "@/lib/store";
+import { putMember, readTeam } from "@/lib/team";
+import type { TeamRole } from "@/lib/team-roles";
+import { TEAM_WRITE_COMMANDS, TEAM_WRITE_SECONDS, WRITES_ENDED_WAITS, holdWrite, writesEnded } from "@/lib/team-writes";
+import { STORE_ALLOWANCES } from "@/lib/store-allowance-rules";
+import { afterTasks } from "./next-server-after-world";
+import { store as redis } from "./redis-stub";
+import { COMMAND, teamWriteUsd } from "./plan-cost-registry";
+import { done, is, part } from "./check";
+
+const OWNER = "owner@example.test";
+const EDITOR = "editor@example.test";
+const SITE = "https://marktmorgen.com";
+type Batch = (string | number)[][];
+const pipe = redis.pipeline.bind(redis);
+let store: Store;
+let boss = "";
+let helper = "";
+
+async function world(role: TeamRole = "editor"): Promise<void> {
+  redis.clear();
+  afterTasks.length = 0;
+  await claimHandle(OWNER, "kiln", "Kiln", "");
+  await ensureStoreId(OWNER);
+  store = (await storeForEmail(OWNER))!;
+  await putMember(store, EDITOR, role);
+  boss = await openSession(OWNER);
+  helper = await openSession(EDITOR);
+}
+async function send(post: (request: NextRequest) => Promise<Response>, path: string, session: string, body: unknown): Promise<{ status: number; body: Record<string, unknown> }> {
+  const response = await post(new NextRequest(`${SITE}${path}?store=${store.sid}`, {
+    method: "POST",
+    headers: { origin: SITE, host: "marktmorgen.com", "Content-Type": "application/json", cookie: `${SESSION_COOKIE}=${session}` },
+    body: JSON.stringify(body),
+  }));
+  return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+}
+const add = (session = helper) => send(productPost, "/api/store/product", session, { action: "add", title: "Glaze guide", price: "24", url: "https://example.com/guide" });
+const team = (body: unknown) => send(teamPost, "/api/store/team", boss, body);
+const products = async () => (await readListingsExact((await storeForEmail(OWNER))!)).length;
+const notes = () => redis.keys().filter((key) => key.startsWith("nl:team:writes:"));
+const answered = async () => { for (const task of afterTasks.splice(0)) await (task as () => Promise<unknown>)(); };
+/** Runs `act` just before the first batch `when` picks. */
+function before(when: (batch: Batch) => boolean, act: () => Promise<unknown>): () => boolean {
+  let met = false;
+  redis.pipeline = (async (batch: Batch) => {
+    if (!met && when(batch)) {
+      met = true;
+      await act();
+    }
+    return pipe(batch);
+  }) as typeof redis.pipeline;
+  return () => {
+    redis.pipeline = pipe as typeof redis.pipeline;
+    return met;
+  };
+}
+const noting = (batch: Batch) => batch.some((c) => c[0] === "ZADD" && String(c[1]).startsWith("nl:team:writes:"));
+/** The waits between looks take no time here; what happens in one is `meanwhile`. */
+const realTimeout = globalThis.setTimeout;
+let waited: number[] = [];
+function noWaits(meanwhile: () => Promise<unknown> = async () => undefined): void {
+  waited = [];
+  globalThis.setTimeout = ((run: () => void, ms = 0) => {
+    if (!WRITES_ENDED_WAITS.includes(ms)) return realTimeout(run, ms);
+    waited.push(ms);
+    return realTimeout(() => void meanwhile().then(run), 0);
+  }) as typeof setTimeout;
+}
+
+async function main(): Promise<void> {
+  part("a teammate's write, let in and then taken off the team");
+  await world();
+  noWaits();
+  is("control: an editor adds a product", [(await add()).status, await products()], [200, 1]);
+  await answered();
+  is("and nothing stays noted once it answered", notes(), []);
+
+  await world();
+  let removed: unknown;
+  let restore = before(noting, async () => { removed = (await team({ action: "remove", email: EDITOR })).body; });
+  const late = await add();
+  is("taken off just before it writes: refused, and nothing is written", [restore(), removed, late.status, late.body.error, await products()], [true, { ok: true }, 409, "store_gone", 0]);
+  await answered();
+  is("with nothing left noted", notes(), []);
+
+  await world();
+  restore = before(noting, () => team({ action: "role", email: EDITOR, role: "support" }));
+  const smaller = await add();
+  is("given a role that may not do it: refused too", [restore(), smaller.status, smaller.body.error, await products()], [true, 403, "role", 0]);
+  await world("support");
+  restore = before(noting, () => team({ action: "role", email: EDITOR, role: "editor" }));
+  is("control: a role that may not is refused before anything is noted", [(await add()).body.error, restore(), notes()], ["role", false, []]);
+  await world("admin");
+  restore = before(noting, () => team({ action: "role", email: EDITOR, role: "editor" }));
+  is("another role that may do it goes on", [(await add()).status, restore(), await products()], [200, true, 1]);
+
+  part("the owner's answer waits for a write already past that look");
+  await world();
+  await holdWrite(store, EDITOR, "editor");
+  noWaits(async () => { if (waited.length === 2) await answered(); });
+  is("told once it ended", [(await team({ action: "remove", email: EDITOR })).body, waited.length], [{ ok: true }, 2]);
+  await world();
+  await holdWrite(store, EDITOR, "editor");
+  noWaits();
+  is("one that does not end in time: they are off, and the answer says something may still finish", [(await team({ action: "remove", email: EDITOR })).body, waited, (await readTeam(store.sid)).members.length], [{ ok: true, writing: true }, [...WRITES_ENDED_WAITS], 0]);
+  is("pressed again, it still says so", (await team({ action: "remove", email: EDITOR })).body, { ok: true, already: true, writing: true });
+  redis.advance((TEAM_WRITE_SECONDS + 1) * 1000);
+  is("one that was cut off runs out by itself", [(await team({ action: "remove", email: EDITOR })).body, notes()], [{ ok: true, already: true }, []]);
+  await world();
+  await holdWrite(store, EDITOR, "editor");
+  is("a role changed waits as well", (await team({ action: "role", email: EDITOR, role: "support" })).body, { ok: true, writing: true });
+  await world();
+  await putMember(store, "other@example.test", "editor");
+  await holdWrite(store, "other@example.test", "editor");
+  waited = [];
+  is("somebody else's write holds nobody up", [(await team({ action: "remove", email: EDITOR })).body, waited.length > 0], [{ ok: true }, false]);
+  is("no address is in the notes", JSON.stringify(redis.run(["ZRANGEBYSCORE", notes()[0], "-inf", "+inf"])).includes("other"), false);
+
+  part("what does not read is never taken as yes");
+  for (const [slot, value] of [[0, null], [0, 0], [1, "OK"], [1, 0], [2, "{cut"], [2, 7]] as const) {
+    await world();
+    redis.pipeline = (async (batch: Batch) => { const replies = await pipe(batch); return noting(batch) ? replies.map((reply, i) => (i === slot ? value : reply)) : replies; }) as typeof redis.pipeline;
+    const refused = await holdWrite(store, EDITOR, "editor").then((role) => role, () => "threw");
+    redis.pipeline = pipe as typeof redis.pipeline;
+    is(`the note's reply ${slot} as ${JSON.stringify(value)}`, refused, "threw");
+  }
+  for (const answer of [async () => [], async () => ["x"], async () => [[1]], async () => { throw new Error("Redis request timed out"); }] as (() => Promise<unknown[]>)[]) {
+    await world();
+    redis.pipeline = answer as typeof redis.pipeline;
+    const ended = await writesEnded(store, EDITOR);
+    redis.pipeline = pipe as typeof redis.pipeline;
+    is("notes that do not read are not 'ended'", ended, false);
+  }
+
+  part("what it costs");
+  await world();
+  let commands = 0;
+  redis.pipeline = (async (batch: Batch) => { commands += batch.length; return pipe(batch); }) as typeof redis.pipeline;
+  await holdWrite(store, EDITOR, "editor");
+  await answered();
+  const teammate = commands;
+  await holdWrite(store, OWNER, "owner");
+  redis.pipeline = pipe as typeof redis.pipeline;
+  is("a teammate's write runs what is priced, the owner's nothing", [teammate, commands - teammate], [TEAM_WRITE_COMMANDS, 0]);
+  is("the owner's looks are no more than that", WRITES_ENDED_WAITS.length + 1 <= TEAM_WRITE_COMMANDS, true);
+  is("priced on every studio request", (Object.keys(STORE_ALLOWANCES) as (keyof typeof STORE_ALLOWANCES)[]).every((tier) => teamWriteUsd(tier) >= STORE_ALLOWANCES[tier].studio * TEAM_WRITE_COMMANDS * COMMAND), true);
+}
+
+const quiet = console.error;
+console.error = () => {};
+main().then(() => { console.error = quiet; globalThis.setTimeout = realTimeout; done(); }, (error) => {
+  console.error = quiet;
+  console.error(error);
+  process.exit(1);
+});

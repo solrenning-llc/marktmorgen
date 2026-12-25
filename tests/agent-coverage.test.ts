@@ -13,7 +13,7 @@ const root = process.cwd();
 const api = join(root, "app/api");
 
 /** The studio's own guards (lib/store-request.ts, lib/studio-route.ts): a route that calls one is a studio action. */
-const STUDIO_GUARD = /\b(guardStoreWrite|jsonAccess|creatorFrom|studioAccess|resolveAccess|countStudio)\(/;
+const STUDIO_GUARD = /\b(guardStoreWrite|jsonAccess|creatorFrom|studioAccess|resolveAccess|resolveWriter|countStudio)\(/;
 const METHOD = /export\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE)\b|export\s+const\s+(GET|POST|PUT|PATCH|DELETE)\b/g;
 
 function routeFiles(dir: string): string[] {

@@ -9,10 +9,16 @@ import { hasSecondStep, liveSecondStep } from "@/lib/second-step-gate";
 import { ROLE_NAMES, parseTeamRole } from "@/lib/team-roles";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { forgetPerson } from "@/lib/phone-alerts";
+import { writesEnded } from "@/lib/team-writes";
 
 /** A person off the team keeps no device here (lib/phone-alerts.ts). Never fails the change itself. */
 async function forgetDevices(store: Parameters<typeof forgetPerson>[0], who: string): Promise<void> {
   await forgetPerson(store, who).catch((error: unknown) => console.error("forgetting a team member's devices failed", error));
+}
+
+/** Done, once what the person had already begun has ended; when that is not so yet, the answer says it (lib/team-writes.ts). */
+async function doneOnceEnded(store: Parameters<typeof writesEnded>[0], who: string, more: Record<string, unknown> = {}): Promise<Response> {
+  return Response.json({ ok: true, ...more, ...((await writesEnded(store, who)) ? {} : { writing: true }) });
 }
 
 const ANSWERS: Record<string, number> = {
@@ -87,7 +93,7 @@ export async function POST(request: NextRequest) {
       const to = ROLE_NAMES[result.role];
       await logTeam(store.sid, { who: email, role, what: `Changed ${who.toLowerCase()} from ${from} to ${to}` });
       after(() => noticeCreator(store, { kind: "team-role", who: who.toLowerCase(), from, to }));
-      return Response.json({ ok: true });
+      return await doneOnceEnded(store, who);
     }
 
     if (action === "remove") {
@@ -106,10 +112,10 @@ export async function POST(request: NextRequest) {
         await logTeam(store.sid, { who: email, role, what: `Took ${who} off the team` });
         return repeat();
       }
-      if (!removed) return gone ? Response.json({ ok: true, already: true }) : log === null || log.skipped > 0 ? fail("unsure") : fail("not_found");
+      if (!removed) return gone ? await doneOnceEnded(store, who, { already: true }) : log === null || log.skipped > 0 ? fail("unsure") : fail("not_found");
       await forgetDevices(store, who);
       await logTeam(store.sid, { who: email, role, what: `Took ${who.toLowerCase()} off the team` });
-      return Response.json({ ok: true });
+      return await doneOnceEnded(store, who);
     }
 
     // 612 [WP11], owner C3-100: the owner requires two-step sign-in of the

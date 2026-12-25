@@ -32,6 +32,7 @@ export async function redisPipeline(commands:(string|number)[][]):Promise<unknow
 export const SESSION_COOKIE='oauth-proof-session';
 export async function emailForSession(){return state.session?fixture.email:null;}
 export async function resolveAccess(){state.accessCalls++;return state.access?{ok:true as const,access:{store:fixture,role:'owner' as const}}:{ok:false as const};}
+export const resolveWriter=resolveAccess;
 export const studioPath=(_store:unknown,query='',part='')=>'/studio?'+query+(part?'#'+part:'');
 export const away=(origin:string,path:string)=>new Response(null,{status:303,headers:{Location:new URL(path,origin).href}});
 export const creatorFrom=async()=>{throw new Error('Only callbacks are exercised');};

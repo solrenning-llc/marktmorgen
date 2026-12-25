@@ -39,6 +39,7 @@ import { LOCK_UNREAD, lockOrUnread, lockUnreadJson, lockUnreadPage } from "@/lib
 import { type Store, STORE_ID_PATTERN, accountStores, ensureStoreId, storeForEmail, storeForId, storeRef } from "@/lib/store";
 import { type Permission, type Role, PERMISSION_WORDS, can } from "@/lib/team-roles";
 import { logTeam, memberStores, roleIn, teamTwoStepBlocks } from "@/lib/team";
+import { holdWrite } from "@/lib/team-writes";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { essentialLimitState, essentialTakeBelow, type LimitState } from "@/lib/request-guard";
 import { forceAllowance, giveAllowance, takeAllowance } from "@/lib/store-allowance";
@@ -168,6 +169,21 @@ export async function resolveAccess(
   return { ok: true, access };
 }
 
+/** The refusal when somebody was taken off the team since resolveAccess read it, or given a role that may not do this; null when they may go on, in the role they have now. */
+async function stoppedMeanwhile(access: Access, need: Need | null): Promise<{ ok: false; reason: Refusal; store: Store } | null> {
+  const now = await holdWrite(access.store, access.email, access.role);
+  if (!now) return { ok: false, reason: "gone", store: access.store };
+  if (need && need !== "member" && !can(now, need)) return { ok: false, reason: "forbidden", store: access.store };
+  access.role = now;
+  return null;
+}
+
+/** resolveAccess, for a request that goes on to write without studioAccess: a provider's way back (Google, Zoom, Meta, Discord). */
+export async function resolveWriter(...asked: Parameters<typeof resolveAccess>): ReturnType<typeof resolveAccess> {
+  const allowed = await resolveAccess(...asked);
+  return allowed.ok ? ((await stoppedMeanwhile(allowed.access, asked[2])) ?? allowed) : allowed;
+}
+
 /** The store a request names: its header first, then `?store=`. */
 export function pinnedStore(request: NextRequest): string | null {
   return request.headers.get(PIN_HEADER) || request.nextUrl.searchParams.get("store") || null;
@@ -211,6 +227,12 @@ export async function studioAccess(
   if (!counted.ok) return { ok: false, reason: "used", store: access.store, message: counted.message, why: counted.reason };
   if (counted.store) result.access = { ...result.access, store: counted.store };
   const reading = request.method === "GET" || request.method === "HEAD";
+  // A teammate's write is noted, and the team read once more, before the route writes anything (lib/team-writes.ts):
+  // taking them off waits for it. Leaving the team is their own, and waits for nobody.
+  if (!reading && need !== "member") {
+    const stopped = await stoppedMeanwhile(access, need);
+    if (stopped) return stopped;
+  }
   // The team's own route writes its lines itself, in words of its own.
   // Counting who an email would reach changes nothing, and would fill the log.
   // An import is logged when it starts, finishes uploading or is cancelled,

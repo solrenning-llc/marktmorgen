@@ -22,7 +22,7 @@ import { clientAddress, withinLimit } from "@/lib/request-guard";
 import { originFrom } from "@/lib/request-origin";
 import { ensureStatsId } from "@/lib/store";
 import { integrationPauseWord } from "@/lib/integration-pause";
-import { away, creatorFrom, resolveAccess, studioPath } from "@/lib/studio-route";
+import { away, creatorFrom, resolveWriter, studioPath } from "@/lib/studio-route";
 import { logTeam } from "@/lib/team";
 import { PERMISSION_WORDS } from "@/lib/team-roles";
 
@@ -105,7 +105,7 @@ async function finishHostConnect(
   email: string,
   taken: { statsId: string; sid: string; verifier: string; host: string; at: number },
 ): Promise<Response> {
-  const allowed = await resolveAccess(email, { pinned: taken.sid, session: request.cookies.get(SESSION_COOKIE)?.value ?? "" }, "member");
+  const allowed = await resolveWriter(email, { pinned: taken.sid, session: request.cookies.get(SESSION_COOKIE)?.value ?? "" }, "member");
   if (!allowed.ok) return away(origin, allowed.store ? studioPath(allowed.store, "team=forbidden") : "/studio?team=gone");
   const { store } = allowed.access;
   const back = (query: string) => away(origin, studioPath(store, query, "calendar"));
@@ -158,7 +158,7 @@ export async function finishConnect(request: NextRequest, provider: MeetProvider
   if (taken.host) return finishHostConnect(request, origin, email, taken);
   // Still allowed on that very store, read now: a role taken away while the
   // person was on the provider's page counts.
-  const allowed = await resolveAccess(email, { pinned: taken.sid, session: cookie }, "settings");
+  const allowed = await resolveWriter(email, { pinned: taken.sid, session: cookie }, "settings");
   if (!allowed.ok) return away(origin, allowed.store ? studioPath(allowed.store, "team=forbidden") : "/studio?team=gone");
   const { store, role } = allowed.access;
   // A consent for a provider the store is not openly offered was started

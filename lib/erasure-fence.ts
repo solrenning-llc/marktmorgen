@@ -1,4 +1,4 @@
-import { type Store, storeForIdExact } from "@/lib/store";
+import { type Store, ensureListId, storeForIdExact, storeRef } from "@/lib/store";
 import { listForNaming } from "@/lib/store-readings";
 import type { MembersFence } from "@/lib/suppression";
 
@@ -40,4 +40,24 @@ export async function membersFence(store: Store, emails: string[], startedAt: nu
   }
   if (!listId) throw new NoDeletedList();
   return { listId, emails: named, ranSeconds: (Date.now() - startedAt) / 1000 };
+}
+
+/**
+ * The same, for a way into what somebody bought. That is owed to them today, so a store with no list whose one try of
+ * the day is spent (membersFence) has its list made here rather than leaving a buyer outside until the next day. When
+ * it cannot be made, NoDeletedList is thrown as there.
+ */
+export async function accessFence(store: Store, email: string, startedAt: number): Promise<MembersFence> {
+  const ask = async (of: Store) => {
+    const fence = await membersFence(of, [email], startedAt);
+    if (!fence) throw new Error("no address to let in");
+    return fence;
+  };
+  try {
+    return await ask(store);
+  } catch (error) {
+    const listId = error instanceof NoDeletedList ? (await ensureListId(storeRef(store)))?.listId : null;
+    if (!listId) throw error;
+    return ask({ ...store, listId });
+  }
 }

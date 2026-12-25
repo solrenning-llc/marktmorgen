@@ -39,7 +39,7 @@ import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { type DataStore, giveData, needData, noteData, takeData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
 import { orderWrite } from "@/lib/order-data";
-import { membersFence } from "@/lib/erasure-fence";
+import { accessFence, membersFence } from "@/lib/erasure-fence";
 import { type MembersFence, addUnlessErased, fencedBy, keepUnlessJustErased } from "@/lib/suppression";
 import { earnedCourses } from "@/lib/community-points";
 import { onAccount } from "@/lib/stripe-account";
@@ -136,8 +136,7 @@ export class PassErased extends Error {
 export async function mintPass(store: Store, email: string, scope: string[] | "all", startedAt = Date.now()): Promise<string> {
   const token = randomBytes(32).toString("hex");
   const pass: Pass = { e: normaliseEmail(email), k: storeKey(store), c: scope };
-  const fence = await membersFence(store, [pass.e], startedAt);
-  if (!fence) throw new Error("no address to let in");
+  const fence = await accessFence(store, pass.e, startedAt);
   if (!(await keepUnlessJustErased(fence, passKey(token), JSON.stringify(pass), PASS_SECONDS, { key: passesKey(store, email), member: sha(token) }))) throw new PassErased();
   return token;
 }

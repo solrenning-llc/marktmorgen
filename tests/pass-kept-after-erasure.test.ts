@@ -16,7 +16,7 @@ import { POST as startCourse } from "@/app/api/store/course/start/route";
 import { GET as openLetter } from "@/app/api/store/letters/open/route";
 import { BUYER_COOKIE, buyerFingerprint, emailKey, forgetLearnerPerson, paidCourses, storeKey } from "@/lib/learn";
 import { erasePerson } from "@/lib/person-erasure";
-import { type Store, addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setProductCourse, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
+import { type Store, addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setProductCourse, setStripeAccount, setSubscription, ownerKey, storeForEmail, storeRef } from "@/lib/store";
 import { DELETION_RUN_SECONDS, KEEP_UNLESS_JUST_ERASED, keepUnlessJustErased, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { store as redis } from "./redis-stub";
@@ -137,6 +137,19 @@ async function main(): Promise<void> {
     for (const reply of [null, 0, 2, "1", -2]) is(`Redis answering ${JSON.stringify(reply)}: not let in, and told to try again`, said(await answering(reply, () => way.press(w, HAL))), [way.unread, false]);
     redis.run(["HSET", suppressedKey(w.store.listId!), suppressionPrint(w.store.listId!, DANA), Math.floor(Date.now() / 1000) - DELETION_RUN_SECONDS - 60]);
     is("control: deleted long ago and back since, they are let in", said(await way.press(w, DANA)), ["303", true]);
+  }
+
+  part("A store with no list of deleted people whose one try of the day is used: a buyer is still let in");
+  for (const way of WAYS) {
+    const w = await world();
+    const key = await ownerKey(storeRef(w.store));
+    const without = JSON.parse(String(redis.run(["GET", key]))) as Record<string, unknown>;
+    delete without.listId;
+    const off = () => { redis.run(["SET", key, JSON.stringify(without)]); redis.run(["SET", `nl:list:try:${w.store.statsId}:${new Date().toISOString().slice(0, 10)}`, "1"]); };
+    off();
+    is(way.name, [said(await way.press(w, HAL)), keptOf(w, HAL).slice(0, 2)], [["303", true], [1, 1]]);
+    off();
+    is(`${way.name}: somebody deleted meanwhile is not`, said(await between(async () => { await erasePerson((await storeForEmail("passschool@example.com"))!, DANA, { kind: "person" }); }, () => way.press(w, DANA))), [way.refused, false]);
   }
 
   part("A course lookup that was waiting on Stripe when its person was deleted");

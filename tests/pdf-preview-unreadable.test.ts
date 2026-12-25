@@ -164,6 +164,26 @@ async function main(): Promise<void> {
     await redis.pipeline([["DEL", previewKey(noted.file, 3)]]);
   }
 
+  part("A preview whose file cannot be written takes no room, however often it is asked for (#4215)");
+  const unwritten = await product("Unwritten ebook", await readablePdf());
+  const roomUnwritten = await used();
+  const put = files.set;
+  files.set = () => { throw new Error("synthetic: the file store refused the write"); };
+  const asked: number[] = [];
+  for (let i = 0; i < 5; i += 1) asked.push(await ask(unwritten.id));
+  files.set = put;
+  is("no preview right now, five times", asked, [404, 404, 404, 404, 404]);
+  is("and nothing taken", (await used()) - roomUnwritten, 0);
+
+  part("A preview written with no room left for its record is deleted");
+  const kept = () => [...files.keys()].filter((path) => path.includes("preview-")).length;
+  const filesBefore = kept();
+  const isRoomTake = (commands: (string | number)[][]) => commands[0]?.[0] === "EVAL" && String(commands[0][1]).startsWith("-- marktmorgen:store-data:v1") && kept() > filesBefore;
+  const noRoom = await tampered(isRoomTake, () => [[0, 0]], () => ask(unwritten.id));
+  is("no preview right now, the room asked for once", [noRoom.result, noRoom.picked], [404, 1]);
+  is("and its file is not left behind", kept(), filesBefore);
+  is("control: with room, it is kept", [await ask(unwritten.id), kept()], [200, filesBefore + 1]);
+
   part("A store whose data room is full does not read the PDF for a preview it cannot keep");
   const full = await product("Full-room ebook", await readablePdf());
   const left = (await dataUsed(store))!;

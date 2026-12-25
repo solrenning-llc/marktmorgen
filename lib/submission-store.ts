@@ -732,9 +732,11 @@ export async function signSubmissionDoor(
   steps: DoorSteps = VAULT_STEPS,
 ): Promise<{ ok: true; pieces: { number: number; url: string; type: string | null }[] } | { ok: false; reason: "unknown" | "budget" }> {
   if (!(await ownDoor(pathname, where.folder, where.courseId, where.lessonId, where.who))) return { ok: false, reason: "unknown" };
-  if (!(await steps.reserveUploadControl(where.store))) return { ok: false, reason: "budget" };
+  // Signed first, as app/api/store/vault does (#4029): an upload that is not there takes none of the month's budget.
   const pieces = await steps.signPieces(pathname, numbers);
-  return pieces ? { ok: true, pieces } : { ok: false, reason: "unknown" };
+  if (!pieces) return { ok: false, reason: "unknown" };
+  if (!(await steps.reserveUploadControl(where.store))) return { ok: false, reason: "budget" };
+  return { ok: true, pieces };
 }
 
 /** A kept record: the submission, where its file is, and whose. */

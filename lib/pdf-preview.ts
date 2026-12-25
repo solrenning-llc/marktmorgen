@@ -56,8 +56,8 @@ const PREVIEW_SECONDS = 400 * 24 * 60 * 60;
 /**
  * What a preview's record takes in the store's data room for the year it is
  * kept (lib/store-data.ts): the copy's name and place, under its key. Taken
- * once the copy is cut and before it is written, so a PDF that cannot be cut
- * takes nothing; a store whose room is full shows no preview it has not made
+ * once the copy is written, so one that cannot be cut or written takes
+ * nothing; a store whose room is full shows no preview it has not made
  * yet (without reading the file), and every one it has.
  */
 export const PREVIEW_RECORD_BYTES = 1_024;
@@ -134,13 +134,17 @@ export async function previewCopy(file: ProductFile, pages: number, store: DataS
       if (isRedisConfigured()) await redisPipeline([["SET", problemKey(file.pathname), "unreadable", "EX", UNREADABLE_SECONDS]]).catch(() => {});
       throw error;
     }
-    // Room for its record only once there is a preview to keep: a failure takes none.
-    if (isRedisConfigured() && !(await keepFor(store, PREVIEW_RECORD_BYTES, PREVIEW_SECONDS))) return null;
     const base = file.name.replace(/\.pdf$/i, "") || "preview";
     const name = `${base} (preview).pdf`;
     const pathname = `${copyFolder(file)}preview-${pages}-${sha(file.addedAt).slice(0, 12)}.pdf`;
     // A new file in the store's folder: made only within its plan's storage (lib/pdf-stamp.ts writeWithinStorage).
     if ((await writeWithinStorage(file, pathname, bytes, "application/pdf", store, meter)) !== "kept") return null;
+    // Room for its record only once its file is kept, since room taken until a month ends is never given back early: a
+    // write that failed took a year's room for nothing, each time it was asked for (#4215).
+    if (isRedisConfigured() && !(await keepFor(store, PREVIEW_RECORD_BYTES, PREVIEW_SECONDS))) {
+      await dropWrittenCopy(file, pathname);
+      return null;
+    }
     const copy: ProductFile = { pathname, name, bytes: bytes.byteLength, contentType: "application/pdf", addedAt: new Date().toISOString() };
     if (isRedisConfigured()) {
       // This is after the file write: deletion may have passed this key while the preview was being made.

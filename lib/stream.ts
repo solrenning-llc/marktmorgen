@@ -427,11 +427,14 @@ export type UploadDoor = {
  * page): SHA-256 of the library, the library's key, the hour it stops being
  * good and the video's id, in that order with nothing between. It lets its
  * holder send that one video and nothing else.
+ *
+ * `kept` on a refusal: the video's record may be there all the same, so the room its caller took for it is not given
+ * back (#4177). It throws only before that record is written.
  */
 export async function openUpload(
   input: { folder: string; lessonId: string; name: string; bytes: number; type: string },
   now = Date.now(),
-): Promise<{ ok: true; door: UploadDoor } | { ok: false; reason: "off" | "unavailable" }> {
+): Promise<{ ok: true; door: UploadDoor } | { ok: false; reason: "off" | "unavailable"; kept?: true }> {
   const config = streamConfig();
   if (!config || !isRedisConfigured()) return { ok: false, reason: "off" };
   const collection = await collectionFor(config, input.folder);
@@ -458,14 +461,27 @@ export async function openUpload(
     height: 0,
     settled: false,
   };
-  const [saved, scheduled] = await redisPipeline([
-    ["SET", recordKey(id), JSON.stringify(record)],
-    // Looked at again only to be taken away, if no lesson is told of it.
-    ["ZADD", DUE, now + ABANDONED_AFTER_MS + 60_000, id],
-  ]);
-  if (saved !== "OK" || (scheduled !== 0 && scheduled !== 1)) {
-    await removeProviderVideo(config, id);
-    return { ok: false, reason: "unavailable" };
+  const failed = (error: unknown) => {
+    console.error("keeping a new video's record failed", error);
+    return null;
+  };
+  const wrote = repliesFor(
+    await redisPipeline([
+      ["SET", recordKey(id), JSON.stringify(record)],
+      // Looked at again only to be taken away, if no lesson is told of it.
+      ["ZADD", DUE, now + ABANDONED_AFTER_MS + 60_000, id],
+    ]).catch(failed),
+    2,
+  );
+  if (!wrote || wrote[0] !== "OK" || (wrote[1] !== 0 && wrote[1] !== 1)) {
+    // The record may have been written all the same: it goes once the service's video is on its way out. While that is
+    // not so, it stays, for the five-minute job to take both away.
+    const dropped = await removeProviderVideo(config, id).then(
+      async () => repliesFor(await redisPipeline([["DEL", recordKey(id)], ["ZREM", DUE, id]]).catch(failed), 2),
+      failed,
+    );
+    const gone = dropped !== null && dropped.every((one) => one === 0 || one === 1);
+    return gone ? { ok: false, reason: "unavailable" } : { ok: false, reason: "unavailable", kept: true };
   }
   const expires = Math.floor(now / 1000) + UPLOAD_WINDOW_SECONDS;
   const signature = createHash("sha256").update(`${config.library}${config.key}${expires}${id}`).digest("hex");

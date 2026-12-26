@@ -2,8 +2,8 @@
  * A payout file whose affiliate is no longer on the list, and what the studio says and offers for the files kept
  * (#4479; Codex N1 on #3906 @fcfbff44c4, MEDIUM, money).
  *
- *   - A file pays Ana and Bea, and Bea's affiliate record is gone before it is written down: Ana's line is written, and
- *     the answer counts Bea's apart, how many and how much, never who. The studio says so and keeps it on screen.
+ *   - A file pays Ana and Bea, and Bea's affiliate record is gone before it is written down: nothing is written, for Ana
+ *     either, and the file stays. The studio says so, and not to pay it again. Once the record is back, it is written whole.
  *   - An answer that did not arrive never reads as nothing written: the creator would pay the file again.
  *   - Files kept can be written down when nobody is owed anything, and while the book is not settled.
  *   - With more than one file waiting, none is picked for the creator, and while they are read again none can be sent.

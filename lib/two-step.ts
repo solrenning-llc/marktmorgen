@@ -763,9 +763,12 @@ async function keepLocked(email: string, now: number): Promise<boolean> {
  * throws, the owner emailed first when they could not be: called off or not,
  * the page may show no request, and no Cancel, when it is opened again. Asked
  * again from the studio it may then find nothing pending, so it logs out any
- * session still locked, and answers for it with no notice of a request.
+ * session still locked, and answers for it with no notice of a request. With
+ * the app turned off meanwhile they are logged out too: "off", or "off-open"
+ * when they could not be. For the recovery address a browser that could not be
+ * logged out throws, whatever was found: the address is not taken away then.
  */
-export async function cancelReset(email: string, why: "login" | "studio" | "recovery"): Promise<boolean | "kept-locked" | "not-kept"> {
+export async function cancelReset(email: string, why: "login" | "studio" | "recovery"): Promise<boolean | "kept-locked" | "not-kept" | "off" | "off-open"> {
   const called = await withTwoStep(email, async (held) => {
     const record = await read(email);
     if (!record) return "off";
@@ -774,13 +777,14 @@ export async function cancelReset(email: string, why: "login" | "studio" | "reco
     // Its answer may be all that was lost.
     return (await read(email).catch(() => null))?.reset === 0 ? "called" : "unknown";
   });
-  // With no app on, nothing is locked. A login meets no request on most days, and closes nothing then.
-  if (called === "off" || (called === "none" && why === "login")) return false;
+  // A login meets no request on most days, and closes nothing then.
+  if ((called === "off" || called === "none") && why === "login") return false;
   const ended = await endLocked(email);
   const left = ended === "kept" ? STILL_LOCKED : NOT_KEPT;
-  if (called === "none") {
-    if (ended === "ended") return false;
+  if (called === "none" || called === "off") {
+    if (ended === "ended") return called === "off" ? "off" : false;
     if (why === "recovery") throw new UnknownReplyError("the sessions let in without a second step");
+    if (called === "off") return "off-open";
     return ended === "kept" ? "kept-locked" : "not-kept";
   }
   if (called === "unknown") {
@@ -809,6 +813,7 @@ export async function cancelReset(email: string, why: "login" | "studio" | "reco
       ? `${canceled}, and the browsers let in without it were logged out.`
       : `${canceled}, but the browsers let in without it could not be logged out just now. ${left}`,
   );
+  if (ended !== "ended" && why === "recovery") throw new UnknownReplyError("the sessions let in without a second step");
   return ended === "ended" ? true : ended === "kept" ? "kept-locked" : "not-kept";
 }
 

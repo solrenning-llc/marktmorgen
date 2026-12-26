@@ -89,6 +89,8 @@ export async function POST(request: NextRequest) {
       // Passkey removals stay: only "Keep it", next to the passkey, calls one off (lib/passkeys.ts).
       // Canceled either way; browsers that could not be logged out are said as such (review of #2556).
       // Not kept either (review of #4491): never said to stay locked.
+      // Turned off elsewhere meanwhile: never said to stay on.
+      if (canceled === "off" || canceled === "off-open") return Response.json({ ok: true, on: false, loggedOut: canceled === "off" });
       if (canceled === "not-kept") return Response.json({ ok: true, loggedOut: false, locked: false });
       return Response.json({ ok: true, loggedOut: canceled !== "kept-locked" });
     }

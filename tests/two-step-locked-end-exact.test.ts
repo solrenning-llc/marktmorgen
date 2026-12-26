@@ -398,7 +398,7 @@ async function main(): Promise<void> {
 
   part("Cancel in a page left open after two-step login was turned off elsewhere");
   {
-    const { OWNER } = await twoLocked("d6");
+    const { OWNER, a: first, b: second } = await twoLocked("d6");
     const ownerBrowser = await openSession(OWNER, "app");
     is("(control) its record goes", redis.run(["DEL", recordKeyOf(OWNER)]), 1);
     const mailsBefore = mails.length;
@@ -409,7 +409,21 @@ async function main(): Promise<void> {
     } finally {
       restore();
     }
-    is("nobody is told that it stays on", [answer, mails.length - mailsBefore], [[200, { ok: true, loggedOut: true }], 0]);
+    is("the browsers cannot be read: said as off, and that they are still in, with no email that it stays on", [answer, mails.length - mailsBefore, await emailForSession(first)], [[200, { ok: true, on: false, loggedOut: false }], 0, OWNER]);
+    is("nor may the recovery address go then", await (async () => { intercept((commands) => (commands[0]?.[0] === "SMEMBERS" ? [null] : undefined)); try { return await cancelReset(OWNER, "recovery"); } catch { return "threw"; } finally { restore(); } })(), "threw");
+    is("a login closes nothing there", [await cancelReset(OWNER, "login"), await emailForSession(first)], [false, OWNER]);
+    is("pressed again, they are logged out", [await pressCancel(ownerBrowser), await emailForSession(first), await emailForSession(second)], [[200, { ok: true, on: false, loggedOut: true }], null, null]);
+    const source = readFileSync("components/two-step-manager.tsx", "utf8");
+    is("and the page says that it is off, never that it stays on", [String((manager as Record<string, unknown>).ALREADY_OFF).includes("already off"), source.indexOf("if (answer.on === false) {") > 0 && source.indexOf("if (answer.on === false) {") < source.indexOf('toast("Canceled. Two-step login stays on.")')], [true, true]);
+  }
+
+  part("The recovery address stays while a browser let in could not be logged out");
+  {
+    const { OWNER, a: first } = await twoLocked("d7");
+    intercept((commands) => (commands[0]?.[0] === "SMEMBERS" ? [null] : undefined));
+    const answer = await cancelReset(OWNER, "recovery").catch(() => "threw");
+    restore();
+    is("the day called off, and an error all the same", [answer, lastTo(OWNER).includes("could not be logged out"), await emailForSession(first)], ["threw", true, OWNER]);
   }
 
   part("Somebody let in while the owner calls the day off is not left in");

@@ -28,13 +28,16 @@ const MESSAGES: Record<string, string> = {
   sessions: "Two-step login was not turned on: we could not check your other browsers just now. Try again in a moment.",
 };
 
-type Answer = { ok?: boolean; error?: string; secret?: string; uri?: string; codes?: string[]; loggedOut?: boolean; locked?: boolean };
+type Answer = { ok?: boolean; error?: string; secret?: string; uri?: string; codes?: string[]; on?: boolean; loggedOut?: boolean; locked?: boolean };
 
 /** Said when the request is canceled but the browsers let in without the second step could not be logged out (review of #2556). */
 export const CANCEL_NOT_LOGGED_OUT = "Canceled. Two-step login stays on, but the browsers let in without it could not be logged out just now. They stay locked until they are. Choose “Log out of all devices” at the bottom of your studio.";
 
 /** Said instead when they could not be kept locked either (review of #4491): never that they stay locked. */
 export const CANCEL_NOT_LOCKED = "Canceled. Two-step login stays on, but the browsers let in without it could not be logged out just now, and we could not confirm that they are still locked. Choose “Log out of all devices” at the bottom of your studio now.";
+
+/** Said to a Cancel pressed in a page left open after it was turned off elsewhere. */
+export const ALREADY_OFF = "Two-step login is already off, so there was nothing to cancel.";
 
 /** Said when the app is off but the browsers it let in could not be logged out (audit SG2, finding 6). */
 export const OFF_NOT_LOGGED_OUT = "Two-step login is off, but the browsers it let in could not be logged out just now. Choose “Log out of all devices” at the bottom of your studio.";
@@ -207,6 +210,13 @@ export function TwoStepManager({ on: initialOn, codesLeft: initialLeft, reset: i
             onClick={() =>
               void run({ action: "cancel" }, (answer) => {
                 setReset(0);
+                // Turned off meanwhile, in another page.
+                if (answer.on === false) {
+                  setOn(false);
+                  if (answer.loggedOut === false) setError(OFF_NOT_LOGGED_OUT);
+                  else toast(ALREADY_OFF);
+                  return;
+                }
                 // Something to act on stays inline, never in a toast that goes (components/toast.tsx).
                 if (answer.locked === false) setError(CANCEL_NOT_LOCKED);
                 else if (answer.loggedOut === false) setError(CANCEL_NOT_LOGGED_OUT);

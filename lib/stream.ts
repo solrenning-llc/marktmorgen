@@ -646,28 +646,14 @@ export type Player = {
 };
 
 /**
- * The player for a lesson's video, for somebody who may watch it. The
- * caller has already decided that; nothing here does.
- *
- * The token is the service's own recipe (its "Token authentication" page):
- * SHA-256 of the token key, the video's id and the second it stops being
- * good, in that order with nothing between.
- *
- * A video still being prepared is asked about on the way, at most once in
- * thirty seconds whoever is waiting, so the first student to open a lesson
- * is not the one who has to wait for the five-minute job. So is one that
- * plays and has not been measured yet, so it is not shown in a shape that is
- * not its own for longer than that.
- *
- * `life`, when given, is asked how long the token may be good for, once the
- * video is ready and before the token is signed, with the video's record (its
- * length): whole seconds, at most PLAYER_SECONDS. Anything else, null
- * included, signs no token and answers null (lib/watch.ts, holdPlayback: the
- * time a token allows is held before it is signed).
+ * A video's record, for the page or the press about to show it. One still
+ * being prepared is asked about on the way, at most once in thirty seconds
+ * whoever is waiting, so the first student to open a lesson is not the one
+ * who has to wait for the five-minute job. So is one that plays and has not
+ * been measured yet, so it is not shown in a shape that is not its own for
+ * longer than that.
  */
-export async function playerFor(pathname: string, now = Date.now(), life?: (record: StreamRecord) => Promise<number | null>): Promise<Player | null> {
-  const config = streamConfig();
-  if (!config) return null;
+export async function freshRecord(pathname: string, now = Date.now()): Promise<StreamRecord | null> {
   let record = await streamRecord(pathname);
   if (!record) return null;
   const unmeasured = record.state === "ready" && !record.settled && !(record.width > 0 && record.height > 0);
@@ -683,6 +669,28 @@ export async function playerFor(pathname: string, now = Date.now(), life?: (reco
       record = looked ?? record;
     }
   }
+  return record;
+}
+
+/**
+ * The player for a lesson's video, for somebody who may watch it. The
+ * caller has already decided that; nothing here does.
+ *
+ * The token is the service's own recipe (its "Token authentication" page):
+ * SHA-256 of the token key, the video's id and the second it stops being
+ * good, in that order with nothing between.
+ *
+ * `life`, when given, is asked how long the token may be good for, once the
+ * video is ready and before the token is signed, with the video's record (its
+ * length): whole seconds, at most PLAYER_SECONDS. Anything else, null
+ * included, signs no token and answers null (lib/watch.ts, holdPlayback: the
+ * time a token allows is held before it is signed).
+ */
+export async function playerFor(pathname: string, now = Date.now(), life?: (record: StreamRecord) => Promise<number | null>): Promise<Player | null> {
+  const config = streamConfig();
+  if (!config) return null;
+  const record = await freshRecord(pathname, now);
+  if (!record) return null;
   const shape = shapeOf(record.width, record.height, null);
   if (record.state !== "ready") return { state: record.state, src: null, ...shape, record };
   const seconds = life ? await life(record) : PLAYER_SECONDS;

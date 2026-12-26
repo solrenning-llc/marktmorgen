@@ -78,26 +78,6 @@ const AGAIN_MS = 15 * 60 * 1000;
 const FOLDER_PATTERN = /^[0-9a-f]{32}$/;
 
 /**
- * A lesson video of this store was just framed for somebody. Puts the store
- * in line to be read, if it is not in line already.
- *
- * Never throws: a line that cannot be written must not cost a student the
- * lesson they opened.
- */
-export async function opened(folder: string, now = Date.now()): Promise<void> {
-  if (!isRedisConfigured() || !FOLDER_PATTERN.test(folder)) return;
-  try {
-    await redisPipeline([
-      ["SET", openedKey(folder), String(now), "EX", OPENED_KEEP_SECONDS],
-      // NX: a store already in line keeps its place.
-      ["ZADD", DUE, "NX", now + MEASURE_SOON_MS, folder],
-    ]);
-  } catch (error) {
-    console.error("could not put a store in line to be measured", error);
-  }
-}
-
-/**
  * The seconds of video a store's students watched in a month ("2026-10");
  * this month by default. Throws (UnknownReplyError, or the database's own
  * error) when the count cannot be read in its exact shape: an unknown month

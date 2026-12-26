@@ -13,14 +13,15 @@
  * (tokensFor, so sendTo): a row that exists for an address the store deleted is never written to, and a mark
  * that cannot be read stops the send for a retry, never "nobody deleted".
  */
-import { forgetContactPerson, leadsKey, noteProduct, orderRoom, readUnsubToken, stopWriting, tokensFor, unsubscribe, upsertContact } from "@/lib/contacts";
+import { CONTACT_FENCED_WRITE_IF, CONTACT_WRITE_IF, forgetContactPerson, leadsKey, noteProduct, orderRoom, readUnsubToken, stopWriting, tokensFor, unsubscribe, upsertContact } from "@/lib/contacts";
 import { stopCounting } from "@/lib/mail-clicks";
 import { sendTo } from "@/lib/mail";
 import { suppressCommand, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { claimHandle, ensureListId, setMailSettings, setSubscription, storeForEmail } from "@/lib/store";
-import { joinedKeys } from "@/lib/joined-stores";
+import { joinedCommands, joinedKeys } from "@/lib/joined-stores";
 import { forgetLibraryPerson } from "@/lib/buyer-library";
+import { dataUsed } from "@/lib/store-data";
 import { store as redis } from "./redis-stub";
 import { ROOM } from "./data-room";
 import { paidPeriod } from "./billing-period-fixture";
@@ -299,7 +300,7 @@ async function main() {
     const list = "pre_p6", email = "joiner@example.com", sid = "0123456789abcdef0123456789abcdef";
     let wrote = false;
     redis.pipeline = async (commands: Commands) => {
-      if (commands.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:contact-write-if:v2"))) {
+      if (commands.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:contact-write-if:v3"))) {
         wrote = true;
         return real(commands);
       }
@@ -311,6 +312,121 @@ async function main() {
     const listed = joinedKeys(email).some((k) => redis.run(["SISMEMBER", k, sid]) === 1);
     is("P6: control: the row was written", row(list, email) !== null, true);
     is("P6: a row written is always findable by \"delete me from every store\"", listed, true);
+  }
+  // P8 (#5911): Redis undoes nothing when it refuses a script's later call, and the row read back was taken for the whole
+  // write. So the store joined and the end of its set come before the row, in both scripts, and the counts after it.
+  for (const [n, what, fence] of [[8, "a sign-up"], [9, "a sign-up behind a link", { key: "nl:test:p8-fence", seconds: 3600 }]] as const) {
+    const list = `pre_p${n}`, email = `joiner.${n}@example.com`, sid = `${n}123456789abcdef0123456789abcdef`;
+    const said = { agreed: true, explicit: true, source: "free", sid, at: new Date().toISOString(), ...(fence ? { fence } : {}) } as const;
+    if (fence) redis.run(["SET", fence.key, "1", "EX", fence.seconds]);
+    redis.run(["SET", `nl:store:leads:${list}:agreed`, "bad"]);
+    const result = await upsertContact(list, email, said, ROOM);
+    const listed = () => joinedKeys(email).some((k) => redis.run(["TYPE", k]) === "set" && redis.run(["SISMEMBER", k, sid]) === 1);
+    is(`${what} whose count is refused is kept`, [result.joined, row(list, email) !== null], [true, true]);
+    is(`${what} whose count is refused: "delete me from every store" finds it`, listed(), true);
+    const other = `other.${n}@example.com`;
+    for (const k of joinedKeys(other)) redis.run(["SET", k, "not a set"]);
+    const taken = async () => (await dataUsed(ROOM))?.used ?? null;
+    const room = await taken();
+    const again = async (address: string) => upsertContact(list, address, said, ROOM).then(() => "written", (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : String(error)));
+    is(`${what} that cannot be put among the stores joined is not written, nor said to be`, [await again(other), await again(other), row(list, other)], ["unknown", "unknown", null]);
+    is(`${what} refused twice takes nothing of the store's room`, [typeof room, await taken()], ["number", room]);
+    // Each write refused in turn, as a Redis user who may not run it would find: no row is ever written that no set names.
+    // A store that this put there is taken out again; one that may not be is never put there.
+    const run = redis.run.bind(redis);
+    for (const [no, there] of ([["EXPIREAT"], ["HSET"], ["SREM"], ["EXPIREAT", "SREM"], ["HSET", "SREM"]] as string[][]).flatMap((names) => [[names, false], [names, true]] as const)) {
+      const late = `late.${n}.${no.join(".").toLowerCase()}.${there}@example.com`, [, set, end] = joinedCommands(sid, late)[1].map(String);
+      if (there) for (const command of [["SADD", set, sid], ["EXPIREAT", set, end]]) redis.run(command);
+      const used = await taken();
+      redis.run = ((command: (string | number)[]) => {
+        if (no.includes(String(command[0])) && [set, leadsKey(list)].includes(String(command[1]))) throw new Error("NOPERM no permissions to access one of the keys used as arguments");
+        return run(command);
+      }) as typeof redis.run;
+      const answer = await again(late);
+      redis.run = run;
+      is(`${what} whose ${no.join(" and ")} is refused is not written, nor said to be, and takes no room (the store ${there ? "" : "not "}joined before)`,
+        [answer, row(list, late), redis.run(["SISMEMBER", set, sid]), redis.run(["PEXPIRETIME", set]), await taken()], ["unknown", null, there ? 1 : 0, there ? Number(end) * 1000 : -2, used]);
+      const then = await again(late);
+      is(`${what} written once they may: its set names the store until its day (${no.join(" and ")}, ${there ? "" : "not "}joined before)`,
+        [then, row(list, late) !== null, redis.run(["SISMEMBER", set, sid]), redis.run(["PEXPIRETIME", set])], ["written", true, 1, Number(end) * 1000]);
+    }
+    // #5966 (review of #6021, 1): the answer lost, a row that held just that before says nothing of the stores joined.
+    const same = `same.${n}@example.com`, still = Date.now(), Real = Date, theSet = joinedCommands(sid, same)[1].map(String)[1];
+    globalThis.Date = class extends Real {
+      constructor(...given: [] | [string | number]) {
+        super(...((given.length ? given : [still]) as [number]));
+      }
+      static now() {
+        return still;
+      }
+    } as DateConstructor;
+    const losing = async (address: string, refuse: string) => {
+      redis.run = ((command: (string | number)[]) => {
+        if (command[0] === refuse && command[1] === theSet) throw new Error("NOPERM no permissions to access one of the keys used as arguments");
+        return run(command);
+      }) as typeof redis.run;
+      redis.pipeline = async (commands: Commands) => {
+        const replies = await real(commands);
+        if (commands.some((c) => c[0] === "EVAL" && /^-- marktmorgen:contact-(fenced-)?write-if:/.test(String(c[1])))) throw new Error("synthetic network failure");
+        return replies;
+      };
+      const answer = await again(address);
+      redis.pipeline = real;
+      redis.run = run;
+      return answer;
+    };
+    const first = [await losing(same, "none"), redis.run(["SISMEMBER", theSet, sid])], held = row(list, same);
+    redis.run(["SREM", theSet, sid]);
+    const second = [await losing(same, "SREM"), redis.run(["SISMEMBER", theSet, sid]), row(list, same) === held];
+    const third = [await again(same), redis.run(["SISMEMBER", theSet, sid]), row(list, same) === held];
+    // Somebody deleted an hour before, their row still there (a deletion that stopped part way): the mark tells.
+    const marked = () => redis.run(["HEXISTS", suppressedKey(list), suppressionPrint(list, same)]);
+    const deleted = () => redis.run(suppressCommand(list, same, Math.floor(still / 1000) - 3_600));
+    deleted();
+    const fourth = [marked(), await losing(same, "none"), marked(), redis.run(["SISMEMBER", theSet, sid]), row(list, same) === held];
+    deleted();
+    redis.run(["SREM", theSet, sid]);
+    const fifth = [await losing(same, "SREM"), marked(), redis.run(["SISMEMBER", theSet, sid]), row(list, same) === held];
+    globalThis.Date = Real;
+    is(`${what} that lifts a deleted mark is known by the mark, gone, its row the same`, fourth, [1, "written", 0, 1, true]);
+    is(`${what} that lifts a deleted mark, still there when the answer is lost, is unknown`, fifth, ["unknown", 1, 0, true]);
+    is(`(control) ${what} whose answer is lost is known by its row, new`, first, ["written", 1]);
+    is(`${what} whose row does not change is unknown when the answer is lost: its store may be in no set`, second, ["unknown", 0, true]);
+    is(`(control) ${what} answered again, its row the same, is written, and its set names the store`, third, ["written", 1, true]);
+    const dayless = `dayless.${n}@example.com`, [, set, end] = joinedCommands(sid, dayless)[1].map(String), theirs = "f".repeat(32);
+    redis.run(["SADD", set, theirs]);
+    redis.run = ((command: (string | number)[]) => {
+      if (command[0] === "HSET" && String(command[1]) === leadsKey(list)) throw new Error("NOPERM no permissions to access one of the keys used as arguments");
+      return run(command);
+    }) as typeof redis.run;
+    const refused = await again(dayless);
+    redis.run = run;
+    is(`${what} whose row is refused leaves the stores of a set that had no day as they were, and gives it its day`,
+      [refused, row(list, dayless), redis.run(["SMEMBERS", set]), redis.run(["PEXPIRETIME", set])], ["unknown", null, [theirs], Number(end) * 1000]);
+  }
+  {
+    const list = "pre_p10", email = "leaver@example.com";
+    const token = await setup(list, email);
+    redis.run(["SET", `nl:store:leads:${list}:unsub`, "bad"]);
+    // Said to be unknown, as before (its write is never read back), so the page asks them to try again: they are off already.
+    const said = await unsubscribe(token).then(() => "written", (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : String(error)));
+    is("an unsubscribe whose count is refused is kept", [said, JSON.parse(String(row(list, email))).unsub], ["unknown", true]);
+    const stays = "stays@example.com", link = await setup(list, stays), run = redis.run.bind(redis);
+    redis.run = ((command: (string | number)[]) => {
+      if (command[0] === "HSET" && command[1] === leadsKey(list)) throw new Error("NOPERM no permissions to access one of the keys used as arguments");
+      return run(command);
+    }) as typeof redis.run;
+    const answer = await unsubscribe(link).then(() => "written", (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : String(error)));
+    redis.run = run;
+    is("an unsubscribe whose row is refused is never said to be done", [answer, JSON.parse(String(row(list, stays))).unsub], ["unknown", false]);
+  }
+  {
+    // The stand-in does not run the Lua: the order is read in the text of each script.
+    const order = (script: string) => ["SREM", "SADD", "EXPIREAT", "HSET", "INCR", "DECR"].map((name) => script.search(new RegExp(`redis\\.p?call\\("${name}"`)));
+    for (const [name, script] of [["CONTACT_WRITE_IF", CONTACT_WRITE_IF], ["CONTACT_FENCED_WRITE_IF", CONTACT_FENCED_WRITE_IF]] as const) {
+      const at = order(script);
+      is(`${name} asks whether the store may be taken out, then puts it there and the end of its set, before the row, and the counts after it`, [at.every((i) => i > 0), at.every((i, n) => n === 0 || i > at[n - 1])], [true, true]);
+    }
   }
   {
     // The counts go with the row, in the same step: a round trip lost after it never leaves them behind.

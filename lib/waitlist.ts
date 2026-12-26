@@ -407,10 +407,12 @@ export const WAIT_CONFIRM_UNITS = 1;
 
 /**
  * Presses the button in the email: the address now counts, and joins the creator's list if it asked to. `first` is
- * true when this press found the spot unconfirmed, false on any press after; read and then written in two trips, so
- * two presses at once can both see true: a filter only, never a count (lib/path-lead.ts decides once).
+ * true when this press found the spot unconfirmed, or put somebody deleted from the store back on the list, false on
+ * any press after; read and then written in two trips, so two presses at once can both see true: a filter only, never
+ * a count (lib/path-lead.ts decides once). "busy" is a press that did not finish, or is not known to have: the page
+ * says to press the link again, and nothing of what was or was not saved.
  */
-export async function confirmSpot(token: string, store: Store | null): Promise<{ ok: true; productId: string; first: boolean } | { ok: false; reason?: "busy" }> {
+export async function confirmSpot(token: string, store: Store | null): Promise<{ ok: true; productId: string; first: boolean } | { ok: false; reason?: "busy"; first?: boolean }> {
   // Switched off after notices about its content: the spot does not count and joins no list (lib/store-join.ts listOpen).
   if (store?.suspended) return { ok: false };
   const grant = await readWaitToken(token);
@@ -424,7 +426,7 @@ export async function confirmSpot(token: string, store: Store | null): Promise<{
   // Paid before it spends: a press that writes takes WAIT_CONFIRM_UNITS of the store's public requests, or is refused.
   // A press whose first read is already confirmed writes nothing back, and one that is not pays here for both writes.
   const joins = Boolean(first.read.c && store.listId);
-  // Refused for want of a request: the link still works, so the page says to press it again later, never "expired".
+  // Refused for want of a request: the page says to press the link again later, never "expired".
   if ((!first.read.ok || joins) && !(await takePublicRequest(store, "public", Date.now(), WAIT_CONFIRM_UNITS))) return { ok: false, reason: "busy" };
   // Both writes are fenced by this link (#4268): the person's erasure deletes it (its erasure note, joinWaitlist), so
   // a press read before an erasure that completes meanwhile neither writes the entry back nor puts the address on
@@ -458,10 +460,15 @@ export async function confirmSpot(token: string, store: Store | null): Promise<{
   if (entry.c && store.listId) {
     const added = await upsertContact(store.listId, grant.e, { agreed: true, explicit: true, clicks: entry.k === true, source: "free", at: new Date().toISOString(), sid: store.sid, fence: { key: tokenKey(token), seconds: CONFIRM_SECONDS } }, store, () => takePublicRequest(store, "public")).catch((error) => {
       console.error("could not add a waitlist address to a list", error);
-      // An answer that is not known is not finished (CX-123 rule 24); a full list or room still confirms the spot.
-      return error instanceof UnknownReplyError ? ({ gone: true } as const) : null;
+      // Refused by Redis, or an answer that is not known, is not finished (CX-123 rule 24): the link is pressed again.
+      // A full list or room still confirms the spot.
+      return error instanceof UnknownReplyError ? ("again" as const) : null;
     });
+    if (added === "again") return { ok: false, reason: "busy", first: !entry.ok };
     if (added?.gone) return { ok: false };
+    // Somebody deleted from the store is no lead until this puts them back on the list (lib/path-lead.ts), so a press
+    // after the one that confirmed the spot asks too, and pays a request more for it, or does not ask.
+    if (added?.lifted && entry.ok) return { ok: true, productId: grant.p, first: await takePublicRequest(store, "public").catch(() => false) };
   }
   return { ok: true, productId: grant.p, first: !entry.ok };
 }

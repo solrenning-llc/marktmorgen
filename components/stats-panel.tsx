@@ -15,6 +15,7 @@ import { channelCashflows, cashflowStatus } from "@/lib/channel-cashflow";
 import { creativeResultsReport } from "@/lib/channel-reports";
 import { ReportDownload } from "@/components/report-download";
 import { CampaignResultsPanel } from "@/components/campaign-results";
+import { campaignResultsState } from "@/lib/campaign-results-jump";
 import { PromotionPlanner } from "@/components/promotion-planner";
 import { PaymentComparisonPanel } from "@/components/payment-comparison";
 import { PaymentMixPanel } from "@/components/payment-mix";
@@ -779,7 +780,7 @@ export function StatsPanel({
       ) : null}
 
       {range !== "all" && insightContext?.promotionProducts?.length ? (
-        <PromotionPlanner key={range} data={data} range={range} products={insightContext.promotionProducts} spendUnread={spendsUnread !== null} />
+        <PromotionPlanner key={range} data={data} range={range} products={insightContext.promotionProducts} results={campaignResultsState(data, range, spendsKnown)} />
       ) : null}
 
       {range !== "all" && insights.length ? (

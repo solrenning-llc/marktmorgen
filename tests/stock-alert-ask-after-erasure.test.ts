@@ -166,8 +166,9 @@ async function main(): Promise<void> {
     is(`read as ${JSON.stringify(reply)}`, [await ask(), emails, redis.run(["HLEN", listKey])], ["error", 0, 0]);
     redis.pipeline = pipe as typeof redis.pipeline;
   }
-  // Somebody who asked before, and may well not be deleted: the place they had is theirs, and so is its link to leave.
-  for (const [reply, stays] of [[null, [1, 1]], [1, [0, 0]]] as const) {
+  // Somebody who asked before, and may well not be deleted: what they had stays, the
+  // link to confirm of the email they already have included (the same one all day).
+  for (const [reply, stays] of [[null, [1, 2]], [1, [0, 0]]] as const) {
     fresh();
     redis.run(["DEL", listKey]);
     between(() => false, async () => {});

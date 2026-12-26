@@ -58,7 +58,6 @@ import {
   stillWaiting,
   stockAlertAddresses,
   takeBackStockAlert,
-  takeBackStockConfirm,
 } from "@/lib/stock-alerts";
 import { type ExactStore, storeForIdExactly } from "@/lib/store-exact";
 import { ensureListId, storeRef, type Listing, type Store } from "@/lib/store";
@@ -167,9 +166,11 @@ export async function askBackInStock(input: { store: Store; product: Listing; em
   if (wrote) {
     const deleted = await deletedMeanwhile(store, input.email, began);
     if (deleted !== "no") {
-      // Not known, and they had asked before: the place they had stays, and only the new link goes.
-      const back = deleted === "unknown" && wrote.again ? takeBackStockConfirm(wrote) : takeBackStockAlert(store, product.id, input.email.trim(), wrote);
-      await back.catch((error) => console.error("taking back what a back-in-stock request wrote failed", error));
+      // Not known, and they had asked before: what they had stays, their link to confirm too, since asked again on the
+      // same day it is the one in the email they already have.
+      if (deleted === "yes" || !wrote.again) {
+        await takeBackStockAlert(store, product.id, input.email.trim(), wrote).catch((error) => console.error("taking back what a back-in-stock request wrote failed", error));
+      }
       return "error";
     }
   }

@@ -193,11 +193,6 @@ export async function takeBackStockAlert(store: DataStore, productId: string, em
   await once().catch(once);
 }
 
-/** Takes back only the link to confirm, of a place asked for before: the place itself, and its link to leave, are the person's. */
-export async function takeBackStockConfirm(asked: { confirm: string }): Promise<void> {
-  await dropLinks([asked.confirm]);
-}
-
 async function dropLinks(tokens: string[]): Promise<void> {
   const links = repliesFor(await redisPipeline([["DEL", ...tokens.map(tokenKey)]]), 1);
   if (!links || countOf(links[0]) === null) throw new UnknownReplyError("taking back a back-in-stock place's links");

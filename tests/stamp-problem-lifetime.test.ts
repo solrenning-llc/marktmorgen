@@ -41,7 +41,7 @@ async function main(): Promise<void> {
   part("The preview's own mark is priced and closed for its longest life");
   const m = rules as { PREVIEW_MARK_SECONDS?: number; PREVIEW_MARK_LONGEST_DAYS?: number };
   is("its time and longest life are named (60 days, then 120)", [m.PREVIEW_MARK_SECONDS, m.PREVIEW_MARK_LONGEST_DAYS], [60 * DAY, (2 * (m.PREVIEW_MARK_SECONDS ?? 0)) / DAY]);
-  const markDays = (FAMILIES["nl:preview:bad:@lib/pdf-preview.ts"]?.parts ?? []).map((p) => ("days" in p ? Number((p as { days: number }).days) : 0));
+  const markDays = (FAMILIES["nl:preview:bad:@lib/pdf-stamp.ts"]?.parts ?? []).map((p) => ("days" in p ? Number((p as { days: number }).days) : 0));
   is("the registry prices the mark per file for at least its longest life", markDays.length > 0 && markDays.every((d) => d >= (m.PREVIEW_MARK_LONGEST_DAYS ?? Infinity)), true);
   const markClosing = closingOf("nl:preview:bad:0123456789abcdef");
   is("its closing rule says it expires within at least its longest life",

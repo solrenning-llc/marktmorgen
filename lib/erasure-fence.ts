@@ -1,4 +1,4 @@
-import { type Store, storeForIdExact } from "@/lib/store";
+import { type Store, ensureListId, storeForIdExact, storeRef } from "@/lib/store";
 import { listForNaming } from "@/lib/store-readings";
 import type { MembersFence } from "@/lib/suppression";
 
@@ -25,7 +25,9 @@ const LIST_LOOK_WAIT_MS = 250;
 export async function membersFence(store: Store, emails: string[], startedAt: number, now = Date.now()): Promise<MembersFence | null> {
   const named = emails.filter((email) => email !== "");
   if (!named.length) return null;
-  let listId = store.listId ?? (await listForNaming(store, now));
+  // One from before stats or product records, which has no try of the day, is given its list here: once, for good.
+  const early = !store.listId && (!store.statsId || !store.catalog.id);
+  let listId = early ? ((await ensureListId(storeRef(store)))?.listId ?? null) : (store.listId ?? (await listForNaming(store, now)));
   for (let look = 0; !listId && look < LIST_LOOKS; look += 1) {
     if (look) await new Promise((resolve) => setTimeout(resolve, LIST_LOOK_WAIT_MS));
     listId = (await storeForIdExact(store.sid))?.listId ?? null;

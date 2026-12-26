@@ -1,7 +1,8 @@
 /**
  * A product is removed while people wait to hear that it is back. The restock job deletes only a list somebody
  * confirmed; one nobody did was kept for up to a year, with the addresses in plain text, and a person's deletion
- * never looked under a product the store no longer lists. Synthetic data only.
+ * never looked under a product the store no longer lists. Now the job is always told, and deletes the places with
+ * their links to leave, which hold the addresses too. Synthetic data only.
  */
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/store/product/route";
@@ -9,7 +10,8 @@ import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { COPIERS } from "@/lib/person-copy";
 import { erasePerson, erasureScope } from "@/lib/person-erasure";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setProductExtras, setSubscription, storeForEmail } from "@/lib/store";
-import { STOCK_ALERT_DUE, askStockAlert, confirmStockAlert, dueMember } from "@/lib/stock-alerts";
+import { runRestocks } from "@/lib/stock-alert-send";
+import { STOCK_ALERT_DUE, askStockAlert, clearStockAlerts, confirmStockAlert, dueMember } from "@/lib/stock-alerts";
 import { dataKey } from "@/lib/store-data";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
@@ -44,6 +46,13 @@ const list = ({ shop }: World, id: string) => redis.run(["HKEYS", `nl:sa:${shop.
 const due = ({ shop }: World, id: string) => redis.run(["ZSCORE", STOCK_ALERT_DUE, dueMember(shop.sid, id)]) !== null;
 const room = ({ shop }: World, id: string) => redis.run(["HGET", dataKey(shop)!, `sa:${id}`]) !== null;
 
+/** The addresses still held by the links to leave of one product's places. */
+const leaves = (id: string) => redis.keys().filter((key) => key.startsWith("nl:sa:t:")).map((key) => JSON.parse(redis.run(["GET", key]) as string) as { p: string; e: string; k: string })
+  .filter((grant) => grant.p === id && grant.k === "leave").map((grant) => grant.e).sort();
+const noted = ({ shop }: World, id: string) => redis.run(["SISMEMBER", `nl:wl:${shop.statsId}:soon:dropping`, id]) === 1;
+const batch = ({ shop }: World, id: string) => `nl:sa:${shop.statsId}:${id}:job`;
+const job = () => runRestocks(Date.now() + 40_000);
+
 async function remove(id: string) {
   const answer = await POST(new NextRequest("https://marktmorgen.com/api/store/product", {
     method: "POST",
@@ -53,11 +62,11 @@ async function remove(id: string) {
   return { status: answer.status, body: (await answer.json()) as { ok?: boolean; cleanupPending?: boolean } };
 }
 
-/** The database answers the drop of this product's list as given, or not at all. */
-function dropAnswers(w: World, id: string, answer: unknown[] | null): () => void {
+/** The database answers the look for this product's list, or the job being told, as given, or not at all. */
+function dropAnswers(w: World, id: string, answer: unknown[] | null, which: "EXISTS" | "ZADD"): () => void {
   const plain = redis.pipeline.bind(redis);
   redis.pipeline = (async (commands: (string | number)[][]) => {
-    if (commands[0]?.[0] === "DEL" && commands[0][1] === `nl:sa:${w.shop.statsId}:${id}`) {
+    if (commands[0]?.[0] === which && (commands[0][1] === `nl:sa:${w.shop.statsId}:${id}` || commands[0][3] === dueMember(w.shop.sid, id))) {
       if (!answer) throw new Error("no answer");
       return answer;
     }
@@ -73,16 +82,57 @@ async function main() {
     part(confirmed ? "People who confirmed" : "People who never confirmed");
     const w = await world(confirmed);
     is("both wait on the product, and its list takes room", [list(w, w.ids.gone).length, room(w, w.ids.gone), due(w, w.ids.gone)], [2, true, confirmed]);
+    redis.run(["SET", batch(w, w.ids.gone), JSON.stringify({ at: Date.now(), emails: [ANN, BEA] })]);
     const answer = await remove(w.ids.gone);
-    is("it is removed, with nothing left to finish", [answer.body.ok, answer.body.cleanupPending ?? false], [true, false]);
-    is("its list, its place on the job and its room go with it", [list(w, w.ids.gone), due(w, w.ids.gone), room(w, w.ids.gone)], [[], false, false]);
-    is("another product's stay", [list(w, w.ids.kept).length, room(w, w.ids.kept), due(w, w.ids.kept)], [2, true, confirmed]);
+    is("it is removed, with nothing left for the creator to finish", [answer.body.ok, answer.body.cleanupPending ?? false], [true, false]);
+    is("its list is due at the job, and a person's deletion still finds it", [list(w, w.ids.gone).length, due(w, w.ids.gone), noted(w, w.ids.gone)], [2, true, true]);
+    is("the job writes to nobody", await job(), 0);
+    is("and its list, its room, its batch and its place on the job are gone", [list(w, w.ids.gone), room(w, w.ids.gone), redis.run(["EXISTS", batch(w, w.ids.gone)]), due(w, w.ids.gone), noted(w, w.ids.gone)], [[], false, 0, false, false]);
+    is("with every link that held an address for a year", leaves(w.ids.gone), []);
+    is("another product's stay", [list(w, w.ids.kept).length, room(w, w.ids.kept), due(w, w.ids.kept), leaves(w.ids.kept)], [2, true, confirmed, [ANN, BEA]]);
   }
 
-  for (const [what, answer] of [["no answer", null], ["an answer that does not read", ["OK", 0]], ["one reply for two", [1]]] as const) {
-    part(`The list's removal gets ${what}`);
+  part("Nobody waits on it");
+  {
     const w = await world(false);
-    const heal = dropAnswers(w, w.ids.gone, answer as unknown[] | null);
+    await clearStockAlerts(w.shop, w.ids.gone, [ANN, BEA]);
+    await remove(w.ids.gone);
+    is("the job is not told, and nothing is noted", [due(w, w.ids.gone), noted(w, w.ids.gone), room(w, w.ids.gone)], [false, false, false]);
+  }
+
+  part("Somebody asks while the job clears");
+  {
+    const w = await world(false);
+    await remove(w.ids.gone);
+    const plain = redis.pipeline.bind(redis);
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const replies = await plain(commands as never);
+      if (commands[0]?.[0] === "DEL" && commands[0][1] === batch(w, w.ids.gone)) await askStockAlert({ store: w.shop, productId: w.ids.gone, email: "late@example.test", left: 0 });
+      return replies;
+    }) as never;
+    await job();
+    redis.pipeline = plain;
+    is("the job keeps it, still noted", [list(w, w.ids.gone), due(w, w.ids.gone), noted(w, w.ids.gone)], [["late@example.test"], true, true]);
+    redis.run(["ZADD", STOCK_ALERT_DUE, 0, dueMember(w.shop.sid, w.ids.gone)]);
+    await job();
+    is("and takes it at its next look", [list(w, w.ids.gone), leaves(w.ids.gone), due(w, w.ids.gone), noted(w, w.ids.gone)], [[], [], false, false]);
+  }
+
+  part("The batch's own delete does not answer");
+  {
+    const w = await world(false);
+    await remove(w.ids.gone);
+    const plain = redis.pipeline.bind(redis);
+    redis.pipeline = (async (commands: (string | number)[][]) => commands[0]?.[0] === "DEL" && commands[0][1] === batch(w, w.ids.gone) ? [null] : plain(commands as never)) as never;
+    await job();
+    redis.pipeline = plain;
+    is("so the job looks again", [due(w, w.ids.gone), noted(w, w.ids.gone)], [true, true]);
+  }
+
+  for (const which of ["EXISTS", "ZADD"] as const) for (const [what, answer] of [["no answer", null], ["an answer that does not read", ["OK"]], ["no reply", []]] as const) {
+    part(`${which === "EXISTS" ? "The look for the list" : "Telling the job"} gets ${what}`);
+    const w = await world(false);
+    const heal = dropAnswers(w, w.ids.gone, answer as unknown[] | null, which);
     const first = await remove(w.ids.gone);
     is("the product goes, and what is left is said", [first.body.ok, first.body.cleanupPending], [true, true]);
     is("the list is still there", list(w, w.ids.gone).length, 2);
@@ -92,7 +142,9 @@ async function main() {
     const erased = await erasePerson((await storeForEmail(OWNER))!, ANN, { kind: "person" });
     is("and their deletion reaches it", [erased.ok, list(w, w.ids.gone), list(w, w.ids.kept)], [true, [BEA], [BEA]]);
     const again = await remove(w.ids.gone);
-    is("the same removal asked again finishes it", [again.body.ok, list(w, w.ids.gone), room(w, w.ids.gone)], [true, [], false]);
+    is("the same removal asked again tells the job", [again.body.ok, due(w, w.ids.gone)], [true, true]);
+    await job();
+    is("which finishes it", [list(w, w.ids.gone), room(w, w.ids.gone), leaves(w.ids.gone)], [[], false, []]);
     is("and only once: nothing is left to finish", (await remove(w.ids.gone)).body.ok ?? false, false);
   }
   console.error = said;

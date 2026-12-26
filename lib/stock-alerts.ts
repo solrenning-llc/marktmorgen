@@ -363,19 +363,25 @@ export async function clearStockAlerts(store: DataStore, productId: string, emai
 }
 
 /**
- * A removed product's back-in-stock list goes with it, with its place on the restock job and the room it took. The job
- * (lib/stock-alert-send.ts) deletes only a list somebody confirmed: one nobody did was kept for a year, in plain text,
- * for a product that could never be back. Its links end by themselves and answer as expired. Asked by lib/waitlist.ts
- * dropWaitlist, whose note leads a person's deletion to the list until this is confirmed; anything else throws.
+ * A removed product's back-in-stock list: true when there is none left, with the room it took given back; false when
+ * people are still on it, and it is due now at the restock job (lib/stock-alert-send.ts), which deletes every place
+ * with its link to leave, both with the address in plain text. That is more than one studio request pays for, and the
+ * job came only for a list somebody confirmed: one nobody did was kept for a year. Asked by lib/waitlist.ts
+ * dropWaitlist, whose note leads a person's deletion to the list until it is gone; an answer that does not read throws.
  */
-export async function dropStockAlerts(store: DataStore, productId: string): Promise<void> {
-  if (!store.statsId || !store.sid || !productId || !isRedisConfigured()) return;
-  const gone = repliesFor(await redisPipeline([
-    ["DEL", listKey(store.statsId, productId)],
-    ["ZREM", STOCK_ALERT_DUE, dueMember(store.sid, productId)],
-  ]), 2);
-  if (!gone || !gone.every((reply) => reply === 0 || reply === 1)) throw new UnknownReplyError("the removal of a product's back-in-stock list");
+export async function dropStockAlerts(store: DataStore, productId: string): Promise<boolean> {
+  if (!store.statsId || !store.sid || !productId || !isRedisConfigured()) return true;
+  const one = async (command: (string | number)[]) => {
+    const reply = repliesFor(await redisPipeline([command]), 1)?.[0];
+    if (reply !== 0 && reply !== 1) throw new UnknownReplyError("the removal of a product's back-in-stock list");
+    return reply === 1;
+  };
+  if (await one(["EXISTS", listKey(store.statsId, productId)])) {
+    await one(["ZADD", STOCK_ALERT_DUE, Date.now(), dueMember(store.sid, productId)]);
+    return false;
+  }
   await giveData(store, [{ slot: slotOf(productId), bytes: 0, set: true }]);
+  return true;
 }
 
 /**

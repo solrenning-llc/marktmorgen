@@ -894,9 +894,9 @@ export async function waitlistMarks(sid: string | null): Promise<{ ids: string[]
 export const WAITLIST_DROP_UNITS = 1;
 /**
  * SADD (the hold) or SISMEMBER (asked again); SREM, DEL and SREM; the room given back (lib/store-data.ts run, at most 6);
- * SREM; and the back-in-stock list (lib/stock-alerts.ts dropStockAlerts): DEL, ZREM and its room.
+ * SREM; and the back-in-stock list (lib/stock-alerts.ts dropStockAlerts): EXISTS, then ZADD or its room.
  */
-export const WAITLIST_DROP_COMMANDS = 20;
+export const WAITLIST_DROP_COMMANDS = 19;
 /** Its keys, the product's id, the replies and the room's script, at the most. */
 export const WAITLIST_DROP_BYTES = 20_000;
 
@@ -919,10 +919,11 @@ export async function holdWaitlistDrop(sid: string | null | undefined, pid: stri
  * The mark goes first, in the same ordered pipeline as the DEL, so a join already past its check writes nothing after
  * it (WAIT_JOIN). Each reply is held to what it can be (0 or 1 for an SREM, 0 to 3 for the DEL of three keys); anything
  * else throws (rule 24, #4462). The note holdWaitlistDrop made goes only once all of that is confirmed: until then it is
- * what leads a deletion to the addresses.
+ * what leads a deletion to the addresses. False when people wait on its back-in-stock list: the restock job deletes
+ * that one and asks here again (lib/stock-alert-send.ts), and the note stays until then.
  */
-export async function dropWaitlist(sid: string | null | undefined, pid: string, room?: DataStore): Promise<void> {
-  if (!sid || !pid || !isRedisConfigured()) return;
+export async function dropWaitlist(sid: string | null | undefined, pid: string, room?: DataStore): Promise<boolean> {
+  if (!sid || !pid || !isRedisConfigured()) return true;
   const what = "the removal of a product's waitlist";
   const gone = repliesFor(await redisPipeline([
     ["SREM", soonKey(sid), pid],
@@ -931,16 +932,19 @@ export async function dropWaitlist(sid: string | null | undefined, pid: string, 
   ]), 3);
   if (!gone || !within(gone[0], 1) || !within(gone[1], 3) || !within(gone[2], 1)) throw new UnknownReplyError(what);
   // Its back-in-stock list too: the note below stays until both are confirmed gone.
-  if (room) await dropStockAlerts(room, pid);
+  const whole = room ? await dropStockAlerts(room, pid) : true;
   // The room its addresses and their links took (joinWaitlist), given back as dropThanksNote gives back its own.
   if (room) await giveData(room, [{ slot: `wl:${pid}`, bytes: 0, set: true }]);
+  if (!whole) return false;
   const released = repliesFor(await redisPipeline([["SREM", droppingKey(sid), pid]]), 1);
   if (!released || !within(released[0], 1)) throw new UnknownReplyError(what);
+  return true;
 }
 
 /**
  * Asked again for a product already removed (app/api/store/product/route.ts): a waitlist still noted as dropping is
- * dropped now. "none" when it is not noted (an exact 0), "dropped" once its drop is confirmed; anything else throws.
+ * dropped now. "none" when it is not noted (an exact 0), "dropped" once its drop is confirmed, or its back-in-stock
+ * list left to the restock job; anything else throws.
  */
 export async function finishWaitlistDrop(sid: string | null | undefined, pid: string, room?: DataStore): Promise<"none" | "dropped"> {
   if (!sid || !pid || !isRedisConfigured()) return "none";

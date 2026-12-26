@@ -63,6 +63,7 @@ import {
 import { type ExactStore, storeForIdExactly } from "@/lib/store-exact";
 import { ensureListId, storeRef, type Listing, type Store } from "@/lib/store";
 import { erasedWithinCommand } from "@/lib/suppression";
+import { dropWaitlist } from "@/lib/waitlist";
 
 /** The most products one run of the email job looks at. */
 export const RESTOCK_RUN_PRODUCTS = 10;
@@ -346,16 +347,19 @@ async function restockOne(member: string, budget: number, deadline: number, deps
   if (found === "none") return { sent: 0, next: "done" };
   if (found === "unknown") return { sent: 0, next: "later" };
   const store = found;
-  if (!store.statsId || store.suspended || !store.mail?.address) return { sent: 0, next: "later" };
+  if (!store.statsId) return { sent: 0, next: "later" };
   const product = await deps.readProduct(store, productId);
-  // A product that left the store, exactly: its list goes whole, nobody emailed.
+  // A product that left the store, exactly: its list goes whole, with a batch written down for it, and nobody is
+  // emailed, so it needs no address of the store's. Its waitlist's note goes last (lib/waitlist.ts dropWaitlist).
   if (!product) {
     if (store.catalog.items.some((item) => item.id === productId)) return { sent: 0, next: "later" };
     const everyone = await stockAlertAddresses(store, productId);
     await clearStockAlerts(store, productId, everyone.map((a) => a.email));
-    return { sent: 0, next: "done" };
+    const batch = repliesFor(await redisPipeline([["DEL", jobKey(store.statsId, productId)]]), 1);
+    if (!batch || countOf(batch[0]) === null) throw new UnknownReplyError("a removed product's back-in-stock batch");
+    return { sent: 0, next: (await dropWaitlist(store.statsId, productId, store)) ? "done" : "later" };
   }
-  if (product.hidden) return { sent: 0, next: "later" };
+  if (store.suspended || !store.mail?.address || product.hidden) return { sent: 0, next: "later" };
 
   const pending = await readJob(store.statsId, productId);
   // A batch left waiting goes only when what is left of this run holds it whole (its key is its batch, so it is never

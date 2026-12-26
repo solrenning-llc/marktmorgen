@@ -4,11 +4,25 @@ import { linkOrigin } from "@/lib/request-origin";
 import { noticeCreator } from "@/lib/account-notice";
 import { KeysNotSwept, inviteMember, logTeam, readLogWhole, readTeam, removeMember, revokeInvite, setMemberRole, setRequireTwoStep } from "@/lib/team";
 import { applyPause, pauseForRule, pausePreview, planPause, tellPaused, undoPause } from "@/lib/api-key-pause";
-import { SESSION_COOKIE } from "@/lib/auth";
+import { SESSION_COOKIE, isMoving } from "@/lib/auth";
 import { hasSecondStep, liveSecondStep } from "@/lib/second-step-gate";
 import { ROLE_NAMES, parseTeamRole } from "@/lib/team-roles";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { forgetPerson, hasDevices } from "@/lib/phone-alerts";
+
+/**
+ * Whether a phone still listed under an address that is not on the team is one a removal left: false when its person
+ * only moved their sign-in, as their phones follow the team later, or stay under the old address when that fails
+ * (app/api/auth/move/route.ts), and they are still on the team. The log is read after the move's own mark, so a move
+ * that ends between the two has written its line. Throws when that cannot be told.
+ */
+async function gonePhones(sid: string, who: string): Promise<boolean> {
+  if (await isMoving(who)) return false;
+  const log = await readLogWhole(sid);
+  if (!log || log.skipped > 0) throw new UnknownReplyError("the team's activity log");
+  const moved = `Moved their sign-in from ${who}`;
+  return !log.lines.some((line) => line.what === moved || line.what.startsWith(`${moved},`));
+}
 
 /**
  * A person off the team keeps no device here (lib/phone-alerts.ts). False when that could not be confirmed (#4811,
@@ -121,8 +135,9 @@ export async function POST(request: NextRequest) {
       const log = await readLogWhole(store.sid).catch(() => null);
       const logged = log !== null && log.lines.some((line) => line.what === `Took ${who} off the team` || (line.who === who && line.what === "Left the team"));
       // The line is written after the removal and may be lost with it, or be older than the lines kept: a phone of theirs
-      // still on the store's list says the same. A list that could not be read says nothing, as the log.
-      const phones = logged ? false : await hasDevices(store, who).catch(() => null);
+      // still on the store's list says the same, unless they only moved their sign-in to another address (gonePhones).
+      // A list that could not be read says nothing, as the log.
+      const phones = logged ? false : await hasDevices(store, who).then((some) => some && gonePhones(store.sid, who)).catch(() => null);
       const gone = logged || phones === true;
       const removed = await removeMember(store, who, { repeat: gone }).catch((error: unknown) => (error instanceof KeysNotSwept ? "repeat" : Promise.reject(error)));
       if (removed === "repeat") {

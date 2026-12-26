@@ -7,12 +7,12 @@ import { createECDH } from "node:crypto";
 import { NextRequest } from "next/server";
 import StudioTeamPage from "@/app/studio/team/page";
 import { POST as teamRoute } from "@/app/api/store/team/route";
-import { SESSION_COOKIE, endMoving, markMoving, openSession } from "@/lib/auth";
+import { SESSION_COOKIE, endMoving, isMoving, markMoving, openSession } from "@/lib/auth";
 import { answering } from "./security/next-headers";
 import { makeKey, makerPrint } from "@/lib/api-keys";
-import { addDevice, forgetPerson } from "@/lib/phone-alerts";
+import { addDevice, forgetFormerTeam, forgetPerson } from "@/lib/phone-alerts";
 import { type Store, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setSubscription, storeForEmail } from "@/lib/store";
-import { putMember, readLog, readTeam, removeMember } from "@/lib/team";
+import { moveMemberships, putMember, readLog, readTeam, removeMember } from "@/lib/team";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -119,6 +119,78 @@ async function main(): Promise<void> {
   await endMoving(max.email, "forget-route-max-new@example.com", token);
   await open();
   is("control: once nothing is moving, it goes too", [await kay.listed(), await max.listed()], [true, false]);
+
+  part("Remove on the old address of a teammate who only moved their sign-in: nobody is removed, no key is paused");
+  for (const during of [true, false]) {
+    const name = during ? "nia" : "noa";
+    const old = await mate(name);
+    const now = `forget-route-${name}-new@example.com`;
+    // A key from before keys kept who made them: the owner's own, and what a repeated removal pauses.
+    const old1 = await makeKey(store.sid!, `Old key ${name}`);
+    if (!old1.ok) throw new Error("setup: no key");
+    const held = () => JSON.stringify(redis.run(["HGETALL", `nl:api:hold:${store.sid}`]));
+    const mark = (await markMoving(old.email, now))!;
+    await moveMemberships(old.email, now);
+    // The phones follow later, or, when carrying them failed, stay under the old address after the move.
+    if (!during) await endMoving(old.email, now, mark);
+    // While it runs, the line that says so may still be to write.
+    if (during) redis.run(["DEL", `nl:team:log:${store.sid}`]);
+    const before = held();
+    is(`${during ? "while the move runs" : "after it, with the phones left behind"}: not found, as an address not on the team`, await press(owner, { action: "remove", email: old.email }), [404, "not_found"]);
+    is("they are on the team at the new address, with their phone still listed", [await onTeam(now), await old.listed()], [true, true]);
+    is("and no key is paused", held(), before);
+    if (during) await endMoving(old.email, now, mark);
+    await removeMember(store, now);
+    await forgetPerson(store, old.email);
+  }
+  {
+    const old = await mate("ned");
+    await removeMember(store, old.email);
+    let reads = 0;
+    lost = (c) => c[0] === "LRANGE" && String(c[1]).startsWith("nl:team:log:") && ++reads === 2;
+    is("with the log not read the second time, it cannot be told: unsure", [await press(owner, { action: "remove", email: old.email }), await old.listed()], [[503, "unsure"], true]);
+    lost = () => false;
+    is("control: read, it is a removal to finish", [await press(owner, { action: "remove", email: old.email }), await old.listed()], [[200, true], false]);
+  }
+
+  part("Two changes to the list while it is read: the third try lands, and it is said done");
+  {
+    const pat = await mate("pat");
+    let changes = 0;
+    redis.pipeline = (async (commands: Commands) => {
+      if (commands.some(phones) && changes < 2) {
+        changes += 1;
+        const config = JSON.parse(String(redis.run(["GET", `nl:phone:cfg:${store.statsId}`]))) as { devices: { label: string }[] };
+        config.devices[0].label = `Changed ${changes}`;
+        redis.run(["SET", `nl:phone:cfg:${store.statsId}`, JSON.stringify(config)]);
+      }
+      return real(commands);
+    }) as typeof redis.pipeline;
+    const said = await press(owner, { action: "remove", email: pat.email });
+    redis.pipeline = (async (commands: Commands) => (commands.some((c) => lost(c)) ? [] : real(commands))) as typeof redis.pipeline;
+    is("said done, and it is", [changes, said, await pat.listed()], [2, [200, true], false]);
+  }
+
+  part("Somebody who joins again while the Team page takes off the phone they had left behind");
+  {
+    const quin = await mate("quin");
+    await removeMember(store, quin.email);
+    let again = false;
+    redis.pipeline = (async (commands: Commands) => {
+      const replies = await real(commands);
+      // The page has read the list and the team; before it takes the phone off, they are back with another phone.
+      if (!again && commands.length === 2 && commands.every((c) => c[0] === "EXISTS")) {
+        again = true;
+        await mate("quin");
+      }
+      return replies;
+    }) as typeof redis.pipeline;
+    await forgetFormerTeam(store, async () => (await readTeam(store.sid!)).members.map((m) => m.email), isMoving);
+    redis.pipeline = (async (commands: Commands) => (commands.some((c) => lost(c)) ? [] : real(commands))) as typeof redis.pipeline;
+    const left = (JSON.parse(String(redis.run(["GET", `nl:phone:cfg:${store.statsId}`]))) as { devices: { who: string; endpoint: string }[] }).devices.filter((d) => d.who === quin.email);
+    is("the old phone goes and the new one stays", [again, left.map((d) => d.endpoint)], [true, [`https://fcm.googleapis.com/fcm/send/synthetic-route-${n}`]]);
+    is("control: taken off again, it goes", [await press(owner, { action: "remove", email: quin.email }), await quin.listed()], [[200, true], false]);
+  }
 
   part("Remove, with their API keys not all paused: the phones are tried too, and the answer says which are left");
   for (const [name, both] of [["ana", true], ["bea", false]] as const) {

@@ -374,7 +374,7 @@ async function main() {
 
     const dropped = await withPhoto();
     before = new Set(pictures());
-    let said = "";
+    let said: string | null = null;
     const back = await meanwhile((c) => c[0] === "DEL" && c[1] === reviewsKey, async () => { said = statusOf(await other(dropped.session)); }, () => dropReviews(statsId, productId));
     is("the product removed: the other tab is told nothing was saved, and no photo is left out", [said, back.includes(dropped.path), pictures().filter((path) => !before.has(path))], ["busy", true, []]);
     const held = await withPhoto();

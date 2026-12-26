@@ -39,7 +39,8 @@ is("what is open, who is left out, not to pay again, and the way out", said(two,
 ]), [true, true, true, true, true]);
 is("of the one PayPal never answered for: what the same app does, for how long, and what is left to the creator", said(two, [
   "PayPal never answered for 1 of them",
-  `connected within ${UNKNOWN_MANUAL_AFTER_MS / 86_400_000} days of the payment, we send PayPal the same request again`,
+  // The daily run may take a day to come.
+  `connected within ${UNKNOWN_MANUAL_AFTER_MS / 86_400_000 - 1} days of the payment, we send PayPal the same request again within a day`,
   "After that, or with another app, we ask you to check it in PayPal yourself",
 ]), [true, true, true]);
 is("alone, in the singular; none, nothing of it", [...said(view(false, { onTheirWay: 1, checking: 1 }), ["PayPal never answered for it."]), ...said(view(false, { onTheirWay: 1 }), ["never answered"])], [true, false]);

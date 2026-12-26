@@ -14,7 +14,7 @@
  * Synthetic only: a stand-in for PayPal that gives each app its own token
  * and records the token of every payout POST.
  */
-import { connectPayPal, onTheirWay, payWithPayPal, paypalChecks, settlePayPal } from "@/lib/paypal-payouts";
+import { UNKNOWN_MANUAL_AFTER_MS, connectPayPal, disconnectPayPal, onTheirWay, payWithPayPal, paypalChecks, settlePayPal } from "@/lib/paypal-payouts";
 import type { Store } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { markLive } from "./live-store";
@@ -112,6 +112,26 @@ async function main(): Promise<void> {
   is("a later settling sends nothing either", postsBy.length, 1);
   is("and a press pays nobody in it", (await payWithPayPal(store)).ok ? "paid" : "held", "held");
   is("still one POST in all", postsBy.length, 1);
+
+  part("Never answered, and PayPal not connected since: left to the creator once it is not sent again");
+  await seed();
+  await linked(store, CLIENT_A, SECRET_A);
+  mode = "drop";
+  await payWithPayPal(store);
+  await disconnectPayPal(store);
+  const [asked] = (await redis.pipeline([["HKEYS", OPEN]]))[0] as string[];
+  const [mine] = await unknownEntries();
+  const aged = async (ms: number) => {
+    await redis.pipeline([["HSET", OPEN, asked, JSON.stringify({ ...mine, at: Date.now() - ms })]]);
+    await settlePayPal(store);
+    return paypalChecks(store);
+  };
+  is("a day before: still one the same app can ask PayPal about", await aged(UNKNOWN_MANUAL_AFTER_MS - 86_400_000), { checking: 1, manual: 0, differs: 0 });
+  is("from the last day on: the creator's own check, though no run could mark it", await aged(UNKNOWN_MANUAL_AFTER_MS), { checking: 0, manual: 1, differs: 0 });
+  await linked(store, CLIENT_A, SECRET_A);
+  mode = "make";
+  await settlePayPal(store);
+  is("and the same app connected then sends nothing", [postsBy.length, await paypalChecks(store)], [1, { checking: 0, manual: 1, differs: 0 }]);
 
   part("Sent from A, B connected, then A again: still the account that sent it, so the retry is made");
   await seed();

@@ -78,7 +78,8 @@ const UNREADABLE = {
  * Payments still on the way while nothing of ours can read PayPal's answer: PayPal disconnected, its Secret not
  * readable any more, or its connection not read. Those people are left out of every payout meanwhile, which the page has
  * to say (#6049). `checking` of them never had an answer to the payment itself: only the app that sent them can ask
- * again, for the days lib/paypal-payouts.ts (UNKNOWN_MANUAL_AFTER_MS) allows, and then the creator checks by hand.
+ * again, for the days lib/paypal-payouts.ts (UNKNOWN_MANUAL_AFTER_MS) allows less the one the daily run may take, and
+ * then the creator checks by hand.
  */
 function UnreadableNotice({ state, waiting, checking }: { state: keyof typeof UNREADABLE; waiting: number; checking: number }) {
   if (waiting <= 0) return null;
@@ -88,7 +89,7 @@ function UnreadableNotice({ state, waiting, checking }: { state: keyof typeof UN
     <p className="notice notice-warn mt-3 text-sm" role="status">
       {`${waiting} ${one ? "payment is" : "payments are"} still on the way through PayPal, but ${why}, so we cannot read its answer. Until then, we leave ${one ? "this person" : "these people"} out of your payouts. Please do not pay ${one ? "this person" : "these people"} another way: PayPal may have paid them already.${then}`}
       {checking > 0
-        ? ` PayPal never answered for ${one ? "it" : `${checking} of them`}. With the same app connected within 7 days of the payment, we send PayPal the same request again, and nobody is paid twice. After that, or with another app, we ask you to check ${checking === 1 ? "it" : "them"} in PayPal yourself.`
+        ? ` PayPal never answered for ${one ? "it" : `${checking} of them`}. With the same app connected within 6 days of the payment, we send PayPal the same request again within a day, and nobody is paid twice. After that, or with another app, we ask you to check ${checking === 1 ? "it" : "them"} in PayPal yourself.`
         : ""}
     </p>
   );

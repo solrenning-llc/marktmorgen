@@ -679,7 +679,8 @@ export async function paypalChecks(store: Store): Promise<{ checking: number; ma
   for (const [id, batch] of open) {
     if (!id.startsWith(UNKNOWN_BATCH_PREFIX)) out.differs += batch.lines.filter((line) => line.d === 1).length;
     if (!id.startsWith(UNKNOWN_BATCH_PREFIX) || known.has(id)) continue;
-    if (batch.m === 1) out.manual += batch.lines.length;
+    // Past the days it is asked again (settleUnknown), it is left to the creator too: with PayPal not connected, no run marks it.
+    if (batch.m === 1 || Date.now() - batch.at >= UNKNOWN_MANUAL_AFTER_MS) out.manual += batch.lines.length;
     else out.checking += batch.lines.length;
   }
   return out;

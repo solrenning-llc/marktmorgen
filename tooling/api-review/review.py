@@ -32,10 +32,11 @@ and publishes nothing, and recorded gives them for a run an interruption left in
 command line ("full"), which writes the run's record and comments to stdout as one JSON text (run_json) and publishes
 nothing. output_end and fail_lines give what the model gets of a test's output: its end, and the lines that report a
 failure (RA (e)); make_test_copy and put_files make the copy a test runs in, from the commit's objects, with the files
-the model writes and copies from the other copy and a record of each (RA (e)). README.md lists what these parts
-guarantee and what they do not.
+the model writes and copies from the other copy and a record of each; and RunGroup, folder_bytes and run_limited bound a
+test's run, its memory and processes in control groups of its own, its folder's disk and its time, and end every process
+it left (RA (e)). README.md lists what these parts guarantee and what they do not.
 """
-import bisect, codecs, decimal, fractions, functools, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, stat, subprocess, sys, tempfile, threading, time
+import bisect, codecs, decimal, errno, fractions, functools, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, stat, subprocess, sys, tempfile, threading, time
 import unicodedata
 import urllib.error, urllib.request
 
@@ -5287,6 +5288,381 @@ def put_files(repo, dest, source, writes=(), copies=()):
     return record
 
 
+# The limits of one test run (RA (e)): its time, its memory and processes (in control groups of its own), and the disk
+# its folder takes (its copy and its output). With no control groups to bound it, no test runs.
+TEST_SECONDS = 600               # the run's time, at which it is ended
+TEST_MEMORY_BYTES = 4 << 30      # the memory of all its processes together, swap included
+TEST_PROCESSES = 512             # its processes and threads together
+TEST_DISK_BYTES = 2 << 30        # the files and folders under its folder, its copy and its output included
+TEST_DISK_LEFT = 2 << 30         # what the disk it is on is to have left, before a run and all along it
+ENTRY_BYTES = 4096               # what each of them counts for at least, so empty ones are bounded too (524,288 of them)
+CGROUP_ROOT = "/sys/fs/cgroup"
+END_ROUNDS, END_PAUSE = 100, 0.05   # the rounds in which every process left in a run's groups is ended, and the pause
+
+
+class HeldBack:
+    """The interruptions of this process (every signal with a handler of Python's, as a Ctrl+C or the SIGTERM of cli)
+    held back while a block runs, so what the block makes is known before one is raised, and what it has to undo is
+    undone whole: each is handed to its handler where the block says (now), or as the block ends. A signal that ends the
+    process by itself is not held. Python runs handlers in the main thread alone: in another one there is none to hold.
+    Before the block begins, and once it has ended, each signal goes straight to the handler it had, and when that one
+    raises, the others are still given back; should another raise as they are, a signal may be left with take, which
+    only hands it on."""
+
+    def __enter__(self):
+        self.came, self.found, self.holding = [], {}, False
+        try:
+            if threading.current_thread() is threading.main_thread():
+                for number in signal.valid_signals():
+                    handler = signal.getsignal(number)
+                    if callable(handler): self.found[number] = handler; signal.signal(number, self.take)
+            self.holding = True
+        except BaseException: self.give_back(); raise
+        return self
+
+    def take(self, number, frame):
+        if self.holding: self.came.append(number)
+        else: self.found[number](number, frame)
+
+    def give_back(self):
+        for number, handler in self.found.items():
+            if signal.getsignal(number) == self.take: signal.signal(number, handler)
+
+    def now(self):
+        """Hands each signal that came to its handler, in order, whatever the handler of one before it raises."""
+        raised = None
+        while self.came:
+            number = self.came.pop(0)
+            try: self.found[number](number, None)
+            except BaseException as e: raised = e   # the last one raised is the one raised here
+        if raised is not None: raise raised
+
+    def __exit__(self, *said):
+        try: self.holding = False; self.give_back()
+        finally:
+            try: self.give_back()
+            finally: self.now()
+
+
+class RunGroup:
+    """The control groups of one test run, made at once under root: with cgroup v2 (root has cgroup.controllers, and
+    memory and pids in its cgroup.subtree_control), one group with memory.max, memory.swap.max 0 and pids.max; with
+    cgroup v1, one group in root/memory, with memory.limit_in_bytes and memory.memsw.limit_in_bytes (memory and swap
+    together: a system that does not give it could take a run's memory past its limit into swap, and is refused), and
+    one in root/pids, with pids.max. With neither, or when they cannot be read or a limit cannot be written, SystemExit,
+    after removing what was made: no test runs without its limits. Any other error is raised as it is, after that too, from
+    the SystemExit that names what could not be removed, if any. join(pid) puts a process into them (the run's, before it
+    starts its command), end_processes() ends every process left in them and remove() removes them. It is made
+    and used with interruptions held back (HeldBack, in run_limited)."""
+
+    def __init__(self, root=CGROUP_ROOT):
+        name, self.groups = "api-review-run-" + os.urandom(8).hex(), []
+        def read(path):
+            try:
+                with open(path) as f: return f.read().split()
+            except FileNotFoundError: return None
+            except OSError as e: raise SystemExit(f"no test runs: {path} could not be read ({described(e)})") from None
+        enabled = read(os.path.join(root, "cgroup.subtree_control"))
+        if read(os.path.join(root, "cgroup.controllers")) is not None:
+            if not enabled or not {"memory", "pids"} <= set(enabled):
+                raise SystemExit(f"no test runs: {root} does not give memory and pids to its groups"
+                                 " (cgroup.subtree_control)")
+            self.v2, groups = True, [os.path.join(root, name)]
+            limits = [(groups[0], "memory.max", TEST_MEMORY_BYTES), (groups[0], "memory.swap.max", 0),
+                      (groups[0], "pids.max", TEST_PROCESSES)]
+        elif os.path.isdir(os.path.join(root, "memory")) and os.path.isdir(os.path.join(root, "pids")):
+            if not os.path.exists(os.path.join(root, "memory", "memory.memsw.limit_in_bytes")):
+                raise SystemExit(f"no test runs: {root} does not limit memory and swap together"
+                                 " (memory.memsw.limit_in_bytes)")
+            self.v2, groups = False, [os.path.join(root, "memory", name), os.path.join(root, "pids", name)]
+            limits = [(groups[0], "memory.limit_in_bytes", TEST_MEMORY_BYTES),
+                      (groups[0], "memory.memsw.limit_in_bytes", TEST_MEMORY_BYTES),
+                      (groups[1], "pids.max", TEST_PROCESSES)]
+        else:
+            raise SystemExit(f"no test runs: no control groups with memory and pids under {root}")
+        try:
+            for group in groups:
+                # A name that is there is another program's: never among the groups removed, whatever error comes next.
+                if os.path.lexists(group): raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), group)
+                self.groups.append(group)   # before it is made, so whatever comes next, it is removed
+                try: os.mkdir(group, 0o755)
+                except OSError: self.groups.pop(); raise   # not made: another's, if its name was taken, is never removed
+            for group, limit, value in limits: self.write(group, limit, value)
+        except BaseException as e:
+            left = None   # no process is in a group yet (join comes after), so they are only removed
+            try: self.remove()
+            except SystemExit as said: left = said
+            if isinstance(e, OSError):
+                raise SystemExit(f"no test runs: the run's limits could not be set ({described(e)})"
+                                 + (f"; {left}" if left else "")) from None
+            if left: raise e from left   # as itself, for what catches it, with what was left as its cause
+            raise
+
+    @staticmethod
+    def write(group, name, value):
+        """Writes value to the file name of group."""
+        with open(os.path.join(group, name), "w") as f: f.write(str(value))
+
+    def join(self, pid):
+        """Puts the process pid into the run's groups."""
+        for group in self.groups: self.write(group, "cgroup.procs", pid)
+
+    def left(self):
+        """The processes still in the run's groups; a group already removed has none."""
+        pids = set()
+        for group in self.groups:
+            try:
+                with open(os.path.join(group, "cgroup.procs")) as f: pids |= {int(x) for x in f.read().split()}
+            except FileNotFoundError: pass
+        return pids
+
+    def memory_killed(self):
+        """Whether the system ended a process of the run for its memory limit (oom_kill, in memory.events with cgroup v2
+        and in memory.oom_control with cgroup v1)."""
+        path = os.path.join(self.groups[0], "memory.events" if self.v2 else "memory.oom_control")
+        try:
+            with open(path) as f: fields = dict(line.split() for line in f if len(line.split()) == 2)
+        except FileNotFoundError: return False
+        return int(fields.get("oom_kill", 0)) > 0
+
+    def end_processes(self):
+        """Ends every process left in the run's groups: no process can start one more (pids.max 0), and each is sent
+        SIGKILL, in rounds until none is left (END_ROUNDS at most, END_PAUSE apart), by the kernel itself where it can
+        (cgroup.kill, with cgroup v2). A process that is still there after the last round is an error that says so: never
+        a run whose processes may still be going. A round the system refuses is made again too: a count that is being
+        told to stop may hold, for a moment more, every file this process may open."""
+        for _ in range(END_ROUNDS):
+            wrong = None
+            try:
+                pids = self.left()
+                if not pids: return
+                self.write(self.groups[-1], "pids.max", 0)
+                if self.v2 and os.path.exists(os.path.join(self.groups[0], "cgroup.kill")):
+                    self.write(self.groups[0], "cgroup.kill", 1)
+                else:
+                    for pid in pids: self.kill(pid)
+            except OSError as e: wrong = e
+            time.sleep(END_PAUSE)
+        if wrong: raise wrong
+        pids = self.left()
+        if pids: raise SystemExit(f"processes of a test run could not be ended: {sorted(pids)[:20]}")
+
+    def kill(self, pid):
+        """Sends SIGKILL to pid, a process of the run's groups. The process is held (pidfd) before its number is looked
+        for in the groups again, so a number that another process has taken since is never sent it; nor is 0, which the
+        kernel lists for a process this one cannot see, and which would be this process's own group."""
+        if not pid: return
+        held = None
+        try:
+            held = os.pidfd_open(pid)
+            if pid in self.left(): signal.pidfd_send_signal(held, signal.SIGKILL)
+        except ProcessLookupError: pass
+        finally:
+            if held is not None: os.close(held)
+
+    def remove(self):
+        """Removes the run's groups, once no process is left in them, each one tried whatever becomes of another; what
+        cannot be removed is an error that names it."""
+        left = []
+        for group in self.groups:
+            for _ in range(END_ROUNDS):
+                try: os.rmdir(group); break
+                except OSError:
+                    # A system that only reads refuses the removal before it looks whether the group is there.
+                    try: os.lstat(group)
+                    except FileNotFoundError: break
+                    except OSError: pass   # it cannot be looked at either: it is tried again, then named as left
+                    time.sleep(END_PAUSE)
+            else: left.append(group)
+        if left: raise SystemExit(f"a test run's control group could not be removed: {', '.join(left)}")
+
+
+def folder_bytes(path, most, stop=lambda: False, within=None):
+    """The disk space the files and folders under path (from the open folder within, where given) take (st_blocks, and ENTRY_BYTES at least for each), counted until
+    it passes most or stop(), asked at each one, says so. Each folder is opened from the one it is in, never by a path
+    and never through a link, so whatever replaces a folder while it is counted, nothing outside path is read. A link
+    counts as itself; a file or folder that goes away while it is counted, or is no longer a folder, counts no further;
+    and what cannot be counted for any other reason (folders one in another, more than this process may hold open) counts
+    as more than most, so it is never taken for no space. A count made while processes write under path can miss what
+    they move from what is still to be counted to what already was, and what one holds open once it is removed: during a
+    run those are bounded by what the disk is to have left (run_limited), and the count after it is whole."""
+    total, walk = 0, []   # walk: [(each folder being counted, open; what is left to read of it)], the deepest last
+    def enter(name, within=None):
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=within)
+        try: walk.append((fd, os.scandir(fd)))
+        except BaseException: os.close(fd); raise
+    def leave():
+        fd, entries = walk.pop()
+        try: entries.close()
+        finally: os.close(fd)
+    try:
+        try: enter(path, within)
+        except (FileNotFoundError, NotADirectoryError): return 0
+        while walk and total <= most and not stop():
+            e = next(walk[-1][1], None)
+            if e is None: leave(); continue
+            try:
+                found = e.stat(follow_symlinks=False)
+                total += max(found.st_blocks * 512, ENTRY_BYTES)
+                if stat.S_ISDIR(found.st_mode): enter(e.name, walk[-1][0])
+            except (FileNotFoundError, NotADirectoryError): pass
+    except OSError: return most + 1
+    finally:
+        while walk: leave()
+    return total
+
+
+RUN_THREADS, RUN_LOCK = [], threading.Lock()   # the threads of the runs here, each with its run's done; changed by one run at a time
+STUCK_MOST = 4   # how many threads of runs that are done the system may still hold up for one more run to start
+HURRY = 10   # the rounds a thread of a run is still waited for once it is to be left behind
+
+# What a run is started as: a shell that waits for a line, and becomes the run's command then, with nothing to read. A
+# command that is not there, or that may not be run, ends as the shell says it: 127 or 126, and why in what the run wrote.
+GATE = ["/bin/sh", "-c", 'read -r go && exec "$@" </dev/null', "sh"]
+
+
+def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, groups=RunGroup):
+    """Runs command (a list of arguments) with cwd as its working directory, its output written to out and err (open
+    files), inside control groups made for it (groups(), a RunGroup), in a session of its own, and looks at it every
+    poll seconds. Its process waits (GATE) until it is in the groups, and only then becomes the command, so every process
+    it starts is in them; the seconds are counted from before that, and end a run that is not in them yet too. It is
+    ended when folder takes more than TEST_DISK_BYTES (folder_bytes) or its disk has less than TEST_DISK_LEFT left
+    ("disk"), or when it has lasted seconds ("time"). With less than that left before it starts, no test runs
+    (SystemExit), nor with STUCK_MOST threads of runs that are done still held up by the system, each with files open: what
+    never answers is left behind a bounded number of times. The threads of runs still going do not count. The folder is
+    counted in a thread of its own, every poll seconds too, so a count that takes long, or one held up by the disk, keeps
+    neither the time nor what the disk has left from being looked at; and what a count finds ends the run then, not at
+    the next look. A count that fails ends it too, and its error is raised, whatever limit the run had passed. The folder is held open from before the run, so what is counted is the one given, wherever
+    a process moves it; and one no longer at its path, or with another there, as a count begins or as it ends, is taken
+    for one past its limit. However the run is over, by itself too, every process of it is ended and its groups are
+    removed. A run that passed no limit then has its folder counted once more, whole, as nothing writes under it any
+    longer, with no other count going on; one that passed a limit is not counted again.
+    A count the disk holds up is waited for END_ROUNDS rounds at most, and the last one TEST_SECONDS. Past that the
+    folder could not be counted, an error unless the run had passed a limit, and the count is left behind HURRY rounds
+    later, as it is once an interruption has ended the run, with its own hold on the folder.
+    Interruptions are held back (HeldBack) from before the groups are made until they are removed, and handed on between
+    two looks, where one ends the run as any other end does, and while a count is waited for: none comes while the
+    command is being started, or leaves half of this undone. The thread that puts the run into its groups is waited for
+    HURRY rounds before they are removed, so it is over, its files closed, unless the system itself holds it up.
+    Returns (exit code, the limit passed: "disk", "time", "memory" or None)."""
+    with HeldBack() as held:
+        disk = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        def short():
+            has = os.fstatvfs(disk)
+            return has.f_bavail * has.f_frsize < TEST_DISK_LEFT
+        def moved(at):
+            try: return not os.path.samestat(os.lstat(folder), os.fstat(at))
+            except OSError: return True
+        def full(at, stop): return moved(at) or folder_bytes(".", TEST_DISK_BYTES, stop, at) > TEST_DISK_BYTES or moved(at)
+        over, answered, past = threading.Event(), threading.Event(), []   # past: what the counts found, True or the error of one
+        done = threading.Event()   # its threads are waited for no more
+        looks, found, ends, counter, rounds = select.poll(), None, None, None, END_ROUNDS   # found: ready once past has something; ends: once the command is over
+        def beside(work):
+            """The thread of work(at), which says whether the folder is past its limit. at, the folder held open, and found
+            are its own, closed as it ends, so one the disk holds up can be left behind."""
+            mine = []
+            def run():
+                try:
+                    if work(mine[0]): past.append(True)
+                except BaseException as e: past.append(e)
+                finally:
+                    if past: os.eventfd_write(mine[1], 1)
+                    for one in mine: os.close(one)
+            try:
+                for one in (disk, found): mine.append(os.dup(one))
+                thread = threading.Thread(target=run, daemon=True); thread.done = done
+                with RUN_LOCK: RUN_THREADS.append(thread)
+                thread.start()   # noted first: once started, its files are its own
+            except BaseException:
+                for one in mine: os.close(one)
+                raise
+            return thread
+        def ended(thread, seconds):
+            """Whether thread ends within seconds, the interruptions that come meanwhile handed on."""
+            nonlocal rounds
+            until = time.monotonic() + seconds
+            while thread.is_alive():
+                if time.monotonic() >= until: rounds = HURRY; return False
+                hand_on(); thread.join(END_PAUSE)
+            return True
+        def hand_on():
+            nonlocal rounds
+            try: held.now()
+            except BaseException: rounds = HURRY; raise
+        def enters(at):
+            """Puts the run in its groups and lets it go on: in a thread too, so its seconds end it here as well."""
+            try:
+                with proc.stdin as go:
+                    if over.is_set(): return   # its number may be another process's by now
+                    try: group.join(proc.pid)
+                    except BaseException as e:   # noted before its shell, told nothing, ends by itself
+                        if not over.is_set(): past.append(e)   # once the run is over, it has no groups to be in
+                        return
+                    go.write(b"\n")
+            except BrokenPipeError: pass   # its shell is gone, so the run is over, which is seen by itself
+            except OSError:
+                if not over.is_set(): raise
+        def counts(at):
+            while not over.wait(poll):
+                if full(at, over.is_set): return True
+        try:
+            found = os.eventfd(0)
+            with RUN_LOCK:
+                RUN_THREADS[:] = [one for one in RUN_THREADS if one.is_alive() or not one.done.is_set()]
+                left = sum(one.done.is_set() for one in RUN_THREADS)
+            if left >= STUCK_MOST: raise SystemExit(f"no test runs: {left} threads of the runs before are still held up by the system")
+            if short(): raise SystemExit(f"no test runs: its disk has less than {TEST_DISK_LEFT} bytes left")
+            group, proc, entering, limit, memory, stuck = groups(), None, None, None, False, None
+            try:
+                hand_on()
+                end = time.monotonic() + seconds
+                proc = subprocess.Popen(GATE + command, cwd=cwd, stdin=subprocess.PIPE, stdout=out, stderr=err,
+                                        start_new_session=True)
+                ends = os.pidfd_open(proc.pid)
+                for one in (ends, found): looks.register(one, select.POLLIN)
+                entering = beside(enters); counter = beside(counts)
+                while not limit:
+                    hand_on()
+                    looks.poll(1000 * max(0, min(poll, end - time.monotonic())))
+                    if past or proc.poll() is not None: break
+                    if time.monotonic() >= end: limit = "time"
+                    elif short(): limit = "disk"
+            finally:
+                over.set()
+                try:
+                    if proc: proc.kill()   # it may not be in the groups yet
+                    if entering: entering.join(HURRY * END_PAUSE)   # while its number is still its own, and its groups are there
+                    group.end_processes()
+                    if proc: proc.wait()
+                    memory = group.memory_killed()
+                except (Exception, SystemExit) as e: stuck = e; raise
+                finally:
+                    if proc and not entering: proc.stdin.close()
+                    try: group.remove()
+                    except SystemExit as left:   # neither hides the other: what still runs, and the group left with it
+                        if stuck is None: raise
+                        raise SystemExit(f"{stuck if isinstance(stuck, SystemExit) else described(stuck)}; {left}") from None
+            # The last count waits for the one before it: the two at once could hold more files open than this process may.
+            counted = ended(counter, END_ROUNDS * END_PAUSE)
+            if not limit: limit = "disk" if True in past else "memory" if memory else None
+            if counted and not past and not limit:
+                counter = beside(lambda at: full(at, answered.is_set))
+                counted = ended(counter, TEST_SECONDS)
+            for one in past:   # each thread may have added its own: an error is never hidden by what a count found
+                if one is not True: raise one
+            if past: limit = limit or "disk"
+            if not (counted or limit): raise SystemExit("a test run's folder could not be counted: its disk does not answer")
+        finally:
+            answered.set()
+            try:
+                if counter: ended(counter, rounds * END_PAUSE)
+            finally:
+                done.set()
+                for one in (disk, found, ends):
+                    if one is not None: os.close(one)
+        return proc.returncode, limit
+
+
 PROGRAM_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the checkout of this program
 FULL_REQUEST_DOC = "docs/outside-review-api-full-request.md"     # RA (c): the complete review's request, read only
 NOTICES_DOC = "docs/outside-review-api-limit-notices.md"         # RA (c): the limit notices
@@ -5934,7 +6310,7 @@ def cli(argv, **kwargs):
     on stderr and may leave the folder, while a failed removal by review_full that main then finishes is not told, as
     no copy is left (main; #5763 A4 of GPT-6.1 Terra). The handler it found is put back when main ends. A SIGTERM
     before the handler is given ends the process before anything is sent. No other handler is changed, and none
-    defers a signal (#5760)."""
+    defers a signal (#5760), but while a test runs (HeldBack, in run_limited), between two looks at it."""
     old = signal.signal(signal.SIGTERM, terminated)
     try: return main(argv, **kwargs)
     finally: signal.signal(signal.SIGTERM, old)

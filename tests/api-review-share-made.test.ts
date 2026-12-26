@@ -1,9 +1,10 @@
 /**
  * What tests/api-review-share.ts takes for a whole run of tooling/api-review/test_review.py: one that left a check out,
- * because the machine could not make it, is not one, even when its count reaches the floor of its share (#5941). The
+ * because the machine could not make it, is not one, even when its count reaches the floor of its share (#5941), unless
+ * it is one that no runner of the CI can make, named in RUNNER_CANNOT. The
  * lines are the ones report() writes there, held by that file's own check of report().
  */
-import { madeAll, runShare } from "./api-review-share";
+import { madeAll, RUNNER_CANNOT, runShare } from "./api-review-share";
 import { done, is, part } from "./check";
 
 part("a run counts only when it made every check");
@@ -12,6 +13,19 @@ is(
   "one that left a check out gives none, whatever its count",
   madeAll("NOT RUN wait_writable\n  why: the limit is 1024\n908 checks, all passing. 1 not run here, said above.\n"),
   undefined,
+);
+const [named] = RUNNER_CANNOT;
+is(
+  "one that left out only a check no runner can make gives its number, and none with another left out too, with one said twice, or with a count that is not theirs",
+  [
+    madeAll(`NOT RUN ${named}\n  why: z\n908 checks, all passing. 1 not run here, said above.\n`),
+    madeAll(`NOT RUN ${named}\n  why: z\nNOT RUN x\n  why: y\n908 checks, all passing. 2 not run here, said above.\n`),
+    madeAll(`NOT RUN ${named}\n  why: z\nNOT RUN ${named}\n  why: z\n908 checks, all passing. 2 not run here, said above.\n`),
+    madeAll(`NOT RUN ${named}\n  why: z\n908 checks, all passing. 2 not run here, said above.\n`),
+    madeAll(`NOT RUN ${named}\n  why: z\n908 checks, all passing.\n`),
+    madeAll(`NOT RUN ${named} and more\n  why: z\n908 checks, all passing. 1 not run here, said above.\n`),
+  ],
+  [908, undefined, undefined, undefined, undefined, undefined],
 );
 is("nor does one with a check failing, or one that did not end", [madeAll("FAIL x\n1 of 908 checks failing.\n"), madeAll("")], [undefined, undefined]);
 is(

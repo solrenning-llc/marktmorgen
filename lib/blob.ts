@@ -110,7 +110,7 @@ export const presignUrl: typeof sdk.presignUrl = async (token, options) => {
   const signed = new URL(made.presignedUrl);
   const unescaped = new URL(`${signed.origin}/${pathname}`).searchParams;
   const url = new URL(`${signed.origin}/${inAddress(pathname)}`);
-  for (const [key, value] of signed.searchParams) if (unescaped.get(key) !== value) url.searchParams.set(key, value);
+  for (const [key, value] of signed.searchParams) if (!unescaped.getAll(key).includes(value)) url.searchParams.set(key, value);
   url.searchParams.set("vercel-blob-delegation", token.delegationToken);
   return { ...made, presignedUrl: url.toString() };
 };

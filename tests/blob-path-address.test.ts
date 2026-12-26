@@ -126,6 +126,11 @@ async function main() {
   const keys = [...new URL((await presignUrl(plainScope, { operation: "get", pathname: "a.pdf", access: "private", validUntil: at })).presignedUrl).searchParams.keys()].sort();
   is("and nothing of the name is taken for a part of the signature", [...odd.searchParams.keys()].sort().filter((key) => !keys.includes(key)), []);
 
+  for (const name of ["a?x=1&x=2.pdf", "a?vercel-blob-valid-until=1&vercel-blob-valid-until=2.pdf"]) {
+    const url = new URL((await presignUrl(plainScope, { operation: "get", pathname: `stores/${FOLDER}/p1/${name}`, access: "private" })).presignedUrl);
+    is(`${name}: nor of a name that says one thing twice`, [...url.searchParams].filter(([, value]) => value === "1" || value === "2.pdf"), []);
+  }
+
   part("A buyer's marked copy of it");
   const copy = await download();
   is("a copy is made, saved under the creator's own name", [copy?.name, puts], [NAME, 1]);

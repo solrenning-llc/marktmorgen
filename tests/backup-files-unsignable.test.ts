@@ -5,6 +5,8 @@
  * The site writes Blob names that keep "%", "#" and "?" (lib/sold-file-upload.ts through safeFileName, which ownsPath
  * accepts: "50% off guide.pdf", "Workbook #2.pdf"). Blob signs the raw pathname and puts it into the address as it is,
  * so the signed address does not lead to that key, and the route refuses to hand it out (leadsTo, Claude 7's LEVE).
+ * lib/blob.ts signs such a name at its own address now (#4199; tests/blob-path-address.test.ts); the stand-in here signs
+ * as Blob's own client does, for any key whose address still does not lead to it.
  * That refusal used to throw the whole page: the other 999 entries never left, the cursor never moved, and each retry
  * from the same cursor took one more of the day's pages, a ceiling of the whole site.
  *

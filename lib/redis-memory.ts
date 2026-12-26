@@ -4854,6 +4854,13 @@ export class MemoryRedis {
         if (!Number.isSafeInteger(count) || count < 0) throw new Error("ERR value is not an integer or out of range");
         return [...this.set(key)].slice(0, count);
       }
+      case "SUNIONSTORE": {
+        const all = this.run(["SUNION", ...args]) as string[];
+        this.data.delete(key);
+        this.until.delete(key);
+        if (all.length) this.data.set(key, new Set(all));
+        return all.length;
+      }
       case "SUNION": {
         // Read without making any key, as Redis does; a key of another kind is refused.
         const out = new Set<string>();

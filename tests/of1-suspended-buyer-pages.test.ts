@@ -226,9 +226,9 @@ async function main(): Promise<void> {
     asked(`/@${HANDLE}/course/${courseId}`, who);
     return html(() => CoursePage({ params: Promise.resolve({ handle: `@${HANDLE}`, product: courseId }), searchParams: Promise.resolve({}) }));
   };
-  const lesson = (who: "visitor" | "student", lessonId: string) => {
+  const lesson = (who: "visitor" | "student", lessonId: string, query: Record<string, string> = {}) => {
     asked(`/@${HANDLE}/course/${courseId}/${lessonId}`, who);
-    return html(() => LessonPage({ params: Promise.resolve({ handle: `@${HANDLE}`, product: courseId, lesson: lessonId }), searchParams: Promise.resolve({}) }));
+    return html(() => LessonPage({ params: Promise.resolve({ handle: `@${HANDLE}`, product: courseId, lesson: lessonId }), searchParams: Promise.resolve(query) }));
   };
 
   const kilnLesson = (who: "visitor" | "student", lessonId: string) => {
@@ -324,6 +324,9 @@ async function main(): Promise<void> {
       },
       course: {
         freeLesson: visitorFront.includes(escaped(cw.tryFree("Free first look"))),
+        // Their comment was not kept, as they were deleted while it was sent (app/api/store/course/comment): the lesson, which
+        // shows no comments to a visitor, would say nothing of it.
+        previewAfterDeletion: shownOr(await lesson("visitor", "lesson000001", { c: "erased" })),
         previewToVisitor: await (async () => { const drawn = await lesson("visitor", "lesson000001"); return drawn.startsWith("redirect") ? drawn : "shown"; })(),
         buyerSignIn: visitorFront.includes('action="/api/store/course/link"'),
         studentFront: studentFront.startsWith("redirect") ? studentFront : "shown",
@@ -364,7 +367,7 @@ async function main(): Promise<void> {
   const on = await look();
   is("the community's door lists the products that open it, with the way in for members", on.gate, { products: true, memberSignIn: true });
   is("an event kept for a course lists it to a member without it", on.event, { products: true, gone: false, page: true });
-  is("the course's door offers its free lesson, which opens to a visitor; its student is in", on.course, { freeLesson: true, previewToVisitor: "shown", buyerSignIn: true, studentFront: "shown", studentLesson: "shown" });
+  is("the course's door offers its free lesson, which opens to a visitor; its student is in", on.course, { freeLesson: true, previewAfterDeletion: `redirect /@${HANDLE}/course/${courseId}`, previewToVisitor: "shown", buyerSignIn: true, studentFront: "shown", studentLesson: "shown" });
   is("a drip course: the student's way on leads to the free preview in the shut module, which opens; the rest of it waits; a visitor sees the preview", on.drip, { nextIsPreview: true, studentPreview: "shown", studentShut: `redirect /@${HANDLE}/course/${kilnId}`, visitorPreview: "shown" });
   is("the member's page: cancel and the card", on.manage, { cancel: true, card: true });
   is("asked why: a way to write to the store, and the way out", on.leave, { contact: true, cancel: true });

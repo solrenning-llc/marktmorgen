@@ -106,10 +106,19 @@ async function main(): Promise<void> {
   await read([file("d")]);
   reply = () => Response.json({ ok: false, error: "stale" }, { status: 409 });
   await submit();
+  is("with the list it was picked from", sent.at(-1), { date: "2026-11-20", reference: "", file: file("d").id, shown: [file("d").id] });
   is("the reason, with the form still open", [all((n) => n.props?.role === "alert").map(words).join(" ").includes("out of date"), Boolean(form()), refreshes.length], [true, true, 1]);
 
   await read([file("e")]);
   is("another file in its place is not picked for them", [picker().props?.value, all((n) => n.type === "option" && String(n.props?.value) === file("e").id).length], ["", 1]);
+
+  part("Refused for a file downloaded meanwhile: the list comes with both, and none is picked");
+  (picker().props!.onChange as (e: unknown) => void)({ target: { value: file("e").id } });
+  await view.settle();
+  reply = () => Response.json({ ok: false, error: "newer" }, { status: 409 });
+  await submit();
+  await read([file("f"), file("e")]);
+  is("said, with the form open and the pick asked again", [all((n) => n.props?.role === "alert").map(words).join(" ").includes("pick the file you paid"), picker().props?.value], [true, ""]);
 
   view.unmount();
   done();

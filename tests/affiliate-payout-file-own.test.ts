@@ -92,7 +92,7 @@ async function main(): Promise<void> {
   is("it is listed as the name of the file downloaded ends: its day and a code of its own", [/^\d{4}-\d\d-\d\d-[0-9A-F]{6}$/.test(listed?.name ?? ""), before.name === `paypal-payouts-rye-${listed?.name}.csv`, first.name === before.name], [true, true, false]);
 
   const line = { a: ANA, c: 3_000 };
-  const text = (lines: object[]) => JSON.stringify({ at: 2, readAt: 1, currency: "usd", lines });
+  const text = (lines: object[]) => JSON.stringify({ at: 2, readAt: 1, currency: "usd", paid: 0, lines });
   is("a text that names an affiliate twice is no payout file; once, it is", [parsePayFile(text([line, line])), parsePayFile(text([line]))?.lines], [null, [line]]);
 
   part("The same amount earned again is a new file, and the old one is never taken for it");

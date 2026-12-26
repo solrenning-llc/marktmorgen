@@ -11,10 +11,7 @@ import { DataRoomError } from "@/lib/store-data";
 const PAY_FILE_UNITS = 2; // The studio requests writing a file down takes, by its commands (tests/affiliate-payout-file-one-step.test.ts).
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-/**
- * Why no file is made: the download is a page the browser shows, not JSON. A file already paid is written down whatever
- * the book says (confirmPayFile).
- */
+/** Why no file is made: the download is a page the browser shows, not JSON. A file already paid is written down whatever the book says. */
 const UNSETTLED_TEXT: Record<NonNullable<ReturnType<typeof unsettledBook>>, string> = {
   refunds:
     "Stripe could not be asked about every refund just now, so what is owed is not settled and no batch file was made. Try again in a moment rather than pay against a guess.",
@@ -67,7 +64,7 @@ export async function GET(request: NextRequest) {
     const provider: BatchProvider = asked === "paypal" ? "paypal" : "worksheet";
     let file: { id: string; at: number };
     try {
-      file = await keepPayFileLocked(store, lines, readAt);
+      file = await keepPayFileLocked(store, lines, readAt, book.payouts);
     } catch (error) {
       if (!(error instanceof LockBusyError)) throw error;
       return new Response("Payments to your affiliates are being written down right now. Download the file again in a minute.", { status: 409, headers: { "Cache-Control": "no-store" } });
@@ -110,6 +107,7 @@ export async function POST(request: NextRequest) {
     const done = await confirmPayFile(store, text(body.file, 48), {
       date,
       reference: text(body.reference, MAX_REFERENCE_LENGTH * 2),
+      shown: Array.isArray(body.shown) ? body.shown.filter((id): id is string => typeof id === "string") : [],
     });
     return done.ok ? Response.json(done) : fail(done.reason, 409);
   } catch (error) {

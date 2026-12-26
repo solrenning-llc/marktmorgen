@@ -191,6 +191,11 @@ async function main(): Promise<void> {
   const paidSame = await paidTo();
   const sameMs = await confirm({ date: "2026-11-12", reference: "x", file: f6.file });
   is("refused as out of date, nothing written", [sameMs.status, sameMs.data.error, await paidTo()], [409, "stale", paidSame]);
+  // As many payouts as the book had, but one of them is new: an older one was undone meanwhile.
+  const [older] = await redis.pipeline([["HGET", payoutsKey, "abcdefabcdef"]]);
+  await redis.pipeline([["HDEL", payoutsKey, "abcdefabcdef"]]);
+  is("the same with an older payout undone meanwhile", (await confirm({ date: "2026-11-12", reference: "x", file: f6.file })).data.error, "stale");
+  await redis.pipeline([["HSET", payoutsKey, "abcdefabcdef", String(older)]]);
   is("the file is kept, not used up", (await redis.pipeline([["HEXISTS", `nl:affpay:${statsId}`, f6.file]]))[0], 1);
   await redis.pipeline([["HDEL", payoutsKey, "fafafafafafa"]]);
   is("control: without that payout the same file is written down", (await confirm({ date: "2026-11-12", reference: "x", file: f6.file })).status, 200);
@@ -225,7 +230,7 @@ async function main(): Promise<void> {
     is("and nothing is kept nor recorded a second time", [racedFile.file, await kept(), (await paidTo())[BEA]], ["", keptBefore, paidBeforeReadRace + 3_000]);
     const now = await download();
     is("control: asked again, the file pays only what is owed after it", now.status, 409);
-    const legacy: Record<string, unknown> = { at: Date.now(), currency: "usd", lines: [{ a: BEA, c: 3_000 }] };
+    const legacy: Record<string, unknown> = { at: Date.now(), currency: "usd", paid: 0, lines: [{ a: BEA, c: 3_000 }] };
     const legacyId = "edededededededededededed";
     await redis.pipeline([["HSET", `nl:affpay:${statsId}`, legacyId, JSON.stringify(legacy)]]);
     const paidBeforeLegacy = await paidTo();
@@ -241,10 +246,66 @@ async function main(): Promise<void> {
     }
     is("malformed or reversed book-read times never authorize a payout",
       unreadable, badReadTimes.map(() => [409, "file"]));
+    const badCounts: unknown[] = [undefined, null, "0", -1, 0.5];
+    const uncounted: unknown[] = [];
+    for (const paid of badCounts) {
+      await redis.pipeline([["HSET", `nl:affpay:${statsId}`, legacyId, JSON.stringify({ ...legacy, readAt: 1, paid })]]);
+      uncounted.push((await confirm({ date: "2026-11-12", reference: "invalid count", file: legacyId })).data.error);
+    }
+    is("nor does a file that does not say how many payouts its people had", uncounted, badCounts.map(() => "file"));
+    await redis.pipeline([["HDEL", `nl:affpay:${statsId}`, legacyId]]);
   } finally {
     redis.pipeline = pipelineBeforeReadRace;
     Date.now = actualNow;
   }
+
+  part("A payout by hand is dated before it is written: one that lands after the book was read is still seen");
+  // Every payout so far is put in the past, and Bea is owed $30 more. This minute's requests are counted again.
+  const past = async () => {
+    for (const key of redis.keys()) if (key.startsWith("nl:rl:")) await redis.pipeline([["DEL", key]]);
+    const flat = (await redis.pipeline([["HGETALL", payoutsKey]]))[0] as string[];
+    for (let i = 0; i < flat.length; i += 2) await redis.pipeline([["HSET", payoutsKey, flat[i], JSON.stringify({ ...(JSON.parse(flat[i + 1]) as object), at: 1 })]]);
+  };
+  await past();
+  await redis.pipeline([["DEL", `nl:affpay:${statsId}`], ["HSET", sales, "cs_bea5", sale("cs_bea5", BEA, 10_000)]]);
+  const slow = (id: string) => redis.pipeline([["HSET", payoutsKey, id, JSON.stringify({ id, aff: BEA, cents: 3_000, currency: "usd", date: "2026-11-12", reference: "cash", at: Date.now() - 5_000 })]]);
+  const plain = redis.pipeline;
+  let landed = false;
+  redis.pipeline = async (commands) => {
+    const reply = await plain(commands);
+    if (!landed && commands.length === 7 && commands.some((c) => c[0] === "HGETALL" && c[1] === payoutsKey)) {
+      landed = true;
+      redis.pipeline = plain;
+      await slow("acacacacacac");
+    }
+    return reply;
+  };
+  const crossed = await download();
+  redis.pipeline = plain;
+  is("before the file is kept: none is handed out", [landed, crossed.status, await kept()], [true, 409, []]);
+  await redis.pipeline([["HDEL", payoutsKey, "acacacacacac"]]);
+  const f7 = await download();
+  is("control: without it the file pays Bea $30", [f7.status, f7.body.includes(",30.00,USD,")], [200, true]);
+  await slow("acacacacacac");
+  const crossedPaid = await paidTo();
+  const after = await confirm({ date: "2026-11-12", reference: "x", file: f7.file });
+  is("after it was kept: refused as out of date, nothing written", [after.status, after.data.error, await paidTo()], [409, "stale", crossedPaid]);
+  await redis.pipeline([["HDEL", payoutsKey, "acacacacacac"]]);
+
+  part("A file downloaded after the list was made: the creator is asked which one they paid");
+  await redis.pipeline([["HSET", sales, "cs_bea6", sale("cs_bea6", BEA, 10_000)]]);
+  const f8 = await download();
+  is("f8 pays Bea both", f8.body.includes(",60.00,USD,"), true);
+  const unseen = await confirm({ date: "2026-11-12", reference: "x", file: f7.file, shown: [f7.file] });
+  is("f7, from a list without f8: nothing written, both stay", [unseen.status, unseen.data.error, await paidTo(), ((await kept()) as string[]).length], [409, "newer", { ...crossedPaid, [BEA]: crossedPaid[BEA] - 3_000 }, 2]);
+  is("the same with no list said", (await confirm({ date: "2026-11-12", reference: "x", file: f7.file })).data.error, "newer");
+  const seen = await confirm({ date: "2026-11-12", reference: "x", file: f7.file, shown: [f8.file, f7.file] });
+  is("from a list with both: written down, and f8 let go", [seen.status, seen.data.written, seen.data.others], [200, 1, 1]);
+  await past();
+  const f9 = await download();
+  await redis.pipeline([["HSET", sales, "cs_bea7", sale("cs_bea7", BEA, 10_000)]]);
+  const f10 = await download();
+  is("the newer one, from a list without the older: written down", [f9.status, (await confirm({ date: "2026-11-12", reference: "x", file: f10.file, shown: [f10.file] })).status], [200, 200]);
   done();
 }
 

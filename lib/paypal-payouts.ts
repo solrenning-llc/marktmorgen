@@ -793,27 +793,31 @@ export async function payWithPayPal(store: Store): Promise<PayResult> {
 
 export type FileConfirmed =
   | { ok: true; written: number; others: number }
-  /** others: the files let go with it. Nothing written: "file": none kept under that id; "stale": somebody in it was paid since its book was read; "busy": the payouts are being written by another request; "people": an affiliate's record does not read. */
-  | { ok: false; reason: "file" | "stale" | "busy" | "people" };
+  /** others: the files let go with it. Nothing written: "file": none kept under that id; "stale": somebody in it was paid since its book was read; "newer": a file that pays some of them was downloaded after the creator's list was made; "busy": the payouts are being written by another request; "people": an affiliate's record does not read. */
+  | { ok: false; reason: "file" | "stale" | "newer" | "busy" | "people" };
 
 /**
  * Whether an affiliate of `ids` was paid, or is being paid through PayPal, since the book read at `readAt` (the same
- * millisecond included), and how many payouts there are. Asked under the payout lock.
+ * millisecond included), and how many payouts there are. One by hand is dated before it is written, so theirs are also
+ * counted against the `known` that the book had. Asked under the payout lock.
  */
-async function paidSince(store: Store, ids: Set<string>, readAt: number): Promise<{ paid: boolean; payouts: number }> {
+async function paidSince(store: Store, ids: Set<string>, readAt: number, known: number): Promise<{ paid: boolean; payouts: number }> {
   const [away, payouts] = await Promise.all([onTheirWay(store), readPayoutsExact(store.statsId as string)]);
-  return { paid: [...ids].some((id) => away.has(id)) || payouts.some((payout) => ids.has(payout.aff) && payout.at >= readAt), payouts: payouts.length };
+  const theirs = payouts.filter((payout) => ids.has(payout.aff));
+  return { paid: [...ids].some((id) => away.has(id)) || theirs.length > known || theirs.some((payout) => payout.at >= readAt), payouts: payouts.length };
 }
 
 /**
- * keepPayFile under the store's payout lock, for a file made from the book read at `readAt`. LockBusyError when the
- * lock stays taken or is lost, and when somebody in the file was paid since: such a file would pay them again.
+ * keepPayFile under the store's payout lock, for a file made from the book read at `readAt`, with its `payouts`. LockBusyError
+ * when the lock stays taken or is lost, and when somebody in the file was paid since: it would pay them again.
  */
-export async function keepPayFileLocked(store: Store, lines: BatchLine[], readAt: number): Promise<{ id: string; at: number }> {
+export async function keepPayFileLocked(store: Store, lines: BatchLine[], readAt: number, payouts: { aff: string }[]): Promise<{ id: string; at: number }> {
   if (!store.statsId || !isRedisConfigured()) throw new Error("Payout records are unavailable");
   return withLock(`nl:pp:${store.statsId}:lock`, 120, 5_000, async (held) => {
-    if ((await paidSince(store, new Set(lines.map((line) => line.affiliate.id)), readAt)).paid) throw new LockBusyError("paid since the book was read");
-    const kept = await keepPayFile(store, held, lines, readAt);
+    const ids = new Set(lines.map((line) => line.affiliate.id));
+    const known = payouts.filter((payout) => ids.has(payout.aff)).length;
+    if ((await paidSince(store, ids, readAt, known)).paid) throw new LockBusyError("paid since the book was read");
+    const kept = await keepPayFile(store, held, lines, readAt, known);
     if (kept === null) throw new LockBusyError("the payout lock was lost before the file was kept");
     return kept;
   });
@@ -826,18 +830,21 @@ export async function keepPayFileLocked(store: Store, lines: BatchLine[], readAt
  * many payouts as were just checked, so one written by hand meanwhile (which takes no lock) stops it. The file goes in
  * the same step, and with it the others that pay any of the same people: each holds their whole balance, to pay again.
  */
-export async function confirmPayFile(store: Store, id: string, input: { date: string; reference: string }): Promise<FileConfirmed> {
+export async function confirmPayFile(store: Store, id: string, { shown, ...input }: { date: string; reference: string; shown?: string[] }): Promise<FileConfirmed> {
   if (!store.statsId || !isRedisConfigured()) throw new Error("Payout records are unavailable");
   const statsId = store.statsId;
   return withLock(`nl:pp:${statsId}:lock`, 120, 5_000, async (held): Promise<FileConfirmed> => {
     const files = await readPayFiles(statsId);
     const asked = files.find((one) => one.id === id);
     if (!asked?.file) return { ok: false, reason: "file" };
-    const { currency, lines, readAt } = asked.file;
+    const { currency, lines, readAt, paid, at } = asked.file;
     const inFile = new Set(lines.map((line) => line.a));
-    const since = await paidSince(store, inFile, readAt);
+    const since = await paidSince(store, inFile, readAt, paid);
     if (since.paid) return { ok: false, reason: "stale" };
-    const others = files.filter((one) => one !== asked && one.file?.lines.some((line) => inFile.has(line.a))).map((one) => one.id);
+    const same = files.filter((one) => one !== asked && one.file?.lines.some((line) => inFile.has(line.a)));
+    // Paid from a file that the list they picked from did not have yet: they are asked again, with it.
+    if (shown && same.some((one) => one.file!.at >= at && !shown.includes(one.id))) return { ok: false, reason: "newer" };
+    const others = same.map((one) => one.id);
     const { keys, args } = await payFileGuard(store, held);
     const book = filePayouts(store, lines.map((line) => ({ aff: line.a, cents: line.c, currency, ...input })));
     const command = ["EVAL", WRITE_PAY_FILE, 7, ...keys, ...book.keys, ...args, id, asked.raw, since.payouts, ...book.room, 1 + others.length, id, ...others, ...book.lines];

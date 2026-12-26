@@ -111,13 +111,13 @@ async function main(): Promise<void> {
       sent.push(JSON.parse(String(init?.body)));
       return reply();
     }) as typeof fetch;
-    const got = await postBatch({ date: "2026-11-20", reference: "PayPal batch 9" }, { id: "f-usd" });
+    const got = await postBatch({ date: "2026-11-20", reference: "PayPal batch 9" }, { id: "f-usd" }, [{ id: "f-usd" }, { id: "f-eur" }]);
     return "error" in got ? got.error : got;
   };
   const json = (body: unknown, status: number) => () => new Response(JSON.stringify(body), { status });
   try {
     is("written", await answers(json({ ok: true, written: 2, others: 1 }, 200)), { ok: true, written: 2, others: 1 });
-    is("the request names the chosen file, with the date and reference typed", sent[0], { date: "2026-11-20", reference: "PayPal batch 9", file: "f-usd" });
+    is("the request names the chosen file, with the date and reference typed", sent[0], { date: "2026-11-20", reference: "PayPal batch 9", file: "f-usd", shown: ["f-usd", "f-eur"] });
     for (const [what, reply] of [
       ["no connection", () => { throw new TypeError("offline"); }],
       ["our error", json({ ok: false, error: "server_error" }, 500)],

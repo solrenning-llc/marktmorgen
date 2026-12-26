@@ -86,6 +86,7 @@ const MESSAGES: Record<string, string> = {
   nothing: "Nobody is owed anything right now, so there was nothing to write down.",
   file: "This payout file can no longer be checked, so no new payout was recorded. If you already paid it, check each affiliate’s recorded payments and use their payout form to record only any missing amounts from that file. Do not pay it again or confirm a new file for that payment. If you have not paid it, download a new file.",
   busy: "Payments to your affiliates are being written down right now, so nothing was saved. Try again in a minute.",
+  newer: "Another payout file was downloaded after this list was made, so nothing was written down. It is in the list now: pick the file you paid.",
   people: "One of the affiliates in that file could not be read just now, so nothing was written down and the file stays in the list. Do not pay it again. Try again in a minute.",
   stale: "That file is out of date, so no new payout was recorded: another payment overlaps the balance in the file. If you paid this file too, check each affiliate’s recorded payments and record only any missing amounts from that file by hand. Otherwise, download a new file.",
   refunds:
@@ -200,12 +201,12 @@ const BATCH_UNKNOWN = "We could not confirm that this file was written down. Do 
  * Writing down a file the creator has just paid in their own provider. An answer that did not arrive never reads as
  * nothing written: the creator would pay it again.
  */
-export async function postBatch(batch: { date: string; reference: string }, file: { id: string }): Promise<FileWritten | { error: string }> {
+export async function postBatch(batch: { date: string; reference: string }, file: { id: string }, shown: { id: string }[]): Promise<FileWritten | { error: string }> {
   try {
     const response = await fetch("/api/store/affiliates/payout-batch", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ date: batch.date, reference: batch.reference, file: file.id }),
+      body: JSON.stringify({ date: batch.date, reference: batch.reference, file: file.id, shown: shown.map(({ id }) => id) }),
     });
     const data = (await response.json().catch(() => ({}))) as FileWritten & { ok?: boolean; error?: string };
     if (data.ok) return data;
@@ -462,9 +463,7 @@ export function AffiliateStudio({
               </p>
             </div>
           ) : null}
-          {batchNote ? (
-            <p className="notice mt-4 text-sm" role="status">{batchNote}</p>
-          ) : null}
+          {batchNote ? <p className="notice mt-4 text-sm" role="status">{batchNote}</p> : null}
           {owedNow.length || files.length || payFiles === null || batchOpen ? (
             <div className="mt-5 rounded-2xl border border-line bg-paper p-4">
               <h3 className="font-semibold text-ink">Write down a file you paid</h3>
@@ -474,17 +473,16 @@ export function AffiliateStudio({
                   className="mt-4 rounded-xl border-2 border-violet-brand/30 bg-white p-3"
                   onSubmit={async (e) => {
                     e.preventDefault();
-                    if (!chosenFile) {
-                      setError({ where: "batch", text: "Pick the file you paid." });
-                      return;
-                    }
+                    if (!chosenFile) return setError({ where: "batch", text: "Pick the file you paid." });
                     setBatchFileId(chosenFile.id);
                     setBusy("batch");
                     setError(null);
-                    const done = await postBatch({ date: batchDate, reference: batchReference }, chosenFile);
+                    const done = await postBatch({ date: batchDate, reference: batchReference }, chosenFile, files);
                     setBusy(null);
                     readFiles();
                     if ("error" in done) {
+                      // Picked from a list without the newer file: picked again, from the one with both.
+                      if (done.error === MESSAGES.newer) setBatchFileId("");
                       setError({ where: "batch", text: done.error });
                       return;
                     }
@@ -524,16 +522,14 @@ export function AffiliateStudio({
                     <label className="mt-3 block" htmlFor="batch-f">
                       <span className="field-label">File you paid</span>
                       <select id="batch-f" value={chosenFile?.id ?? ""} onChange={(e) => setBatchFileId(e.target.value)} className="field" disabled={readingFiles} required>
-                        {files.length > 1 || !chosenFile ? (
-                          <option value="" disabled>Pick the file you paid</option>
-                        ) : null}
+                        {files.length > 1 || !chosenFile ? <option value="" disabled>Pick the file you paid</option> : null}
                         {files.map((file) => (
                           <option key={file.id} value={file.id}>
                             {`${file.name}: ${file.people} ${file.people === 1 ? "affiliate" : "affiliates"}, ${money(file.cents, file.currency)}`}
                           </option>
                         ))}
                       </select>
-                      <span className="mt-1 block text-xs text-ink-soft">Each one is how the name of the file you downloaded ends.</span>
+                      <span className="mt-1 block text-xs text-ink-soft">Each one is how the name of the file you downloaded ends. If you downloaded the same amounts again, only the last download is listed: pick that one.</span>
                     </label>
                   ) : (
                     <p className="mt-3 text-sm text-ink-soft" role="status">

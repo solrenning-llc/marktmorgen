@@ -192,9 +192,7 @@ export function batchFile(
 }
 
 /**
- * A payout file the creator downloaded, kept so that writing it down as paid writes exactly what it paid (#4479): a
- * sale made after the download was not in it, stays owed and goes in the next file.
- *
+ * A payout file the creator downloaded, kept so that writing it down as paid writes exactly what it paid (#4479).
  * One hash a store, a field a file under a random id. The same lines downloaded again, the PayPal file and the
  * worksheet, take the place of the file before. At most MAX_PAY_FILES are kept, the oldest let go first, each for
  * PAY_FILE_SECONDS from its own download. Every write is made while the request still holds the store's payout lock
@@ -204,8 +202,8 @@ export const PAY_FILE_SECONDS = 30 * 86_400;
 export const MAX_PAY_FILES = 3;
 export const payFilesKey = (statsId: string) => `nl:affpay:${statsId}`;
 
-/** One kept file: hand-out and book-read start (ms), currency and lines (affiliate id, amount in the smallest unit). */
-export type KeptPayFile = { at: number; readAt: number; currency: string; lines: { a: string; c: number }[] };
+/** One kept file: hand-out and book-read start (ms), currency, how many payouts of its people its book had, and lines (affiliate id, amount in the smallest unit). */
+export type KeptPayFile = { at: number; readAt: number; currency: string; paid: number; lines: { a: string; c: number }[] };
 /** A file as it is kept: its text, and what it reads as (null: run out, or not a file). */
 export type StoredPayFile = { id: string; raw: string; file: KeptPayFile | null };
 /** A kept file as the studio lists it: never its addresses, only how its name ends, how many it pays and how much. */
@@ -225,11 +223,11 @@ export function parsePayFile(raw: string): KeptPayFile | null {
   } catch {
     return null;
   }
-  const { at, readAt, currency, lines } = value ?? {};
-  if (!positive(at) || !positive(readAt) || readAt > at || typeof currency !== "string" || !/^[a-z]{3}$/.test(currency)) return null;
+  const { at, readAt, currency, paid, lines } = value ?? {};
+  if (!positive(at) || !positive(readAt) || readAt > at || !(paid === 0 || positive(paid)) || typeof currency !== "string" || !/^[a-z]{3}$/.test(currency)) return null;
   if (!Array.isArray(lines) || lines.length === 0 || lines.length > MAX_BATCH_ROWS) return null;
   if (!lines.every((line) => typeof line?.a === "string" && AFFILIATE_ID_PATTERN.test(line.a) && positive(line.c))) return null;
-  return new Set(lines.map((line) => line.a)).size === lines.length ? { at, readAt, currency, lines } : null;
+  return new Set(lines.map((line) => line.a)).size === lines.length ? { at, readAt, currency, paid, lines } : null;
 }
 
 /** Every kept file of a store, newest first; UnknownReplyError when the reply is not a hash's field and value pairs. */
@@ -270,11 +268,10 @@ return 1`;
 
 /**
  * Writes a file down, whole, and lets it go. KEYS[5] to KEYS[7]: the affiliates, the payouts and the store's data room.
- * ARGV[5], ARGV[6]: the file's id and text; ARGV[7]: how many payouts the book had when it was checked; ARGV[8] to
- * ARGV[11]: the room's limit, month, slot and what the lines take; ARGV[12]: how many files are let go, then their ids;
- * then each line's affiliate, payout id and payout. The room's own answer: {1, total} written, {0, total} full. Or, with
- * nothing written or taken, the guard's answers, 3: the file or the payouts changed, or 4: an affiliate's record, which
- * nothing deletes while the store is live, is not there or does not read.
+ * ARGV[5], ARGV[6]: the file's id and text; ARGV[7]: the book's payouts when checked; ARGV[8] to ARGV[11]: the room's
+ * limit, month, slot and what the lines take; ARGV[12]: how many files are let go, then their ids; then each line's
+ * affiliate, payout id and payout. The room's own answer: {1, total} written, {0, total} full. With nothing written: the
+ * guard's, 3: the file or the payouts changed, or 4: an affiliate's record is not there or does not read.
  */
 export const WRITE_PAY_FILE = `-- marktmorgen:pay-file-write:v1
 local function payFileRoom(limit, month, slot, size)
@@ -307,14 +304,11 @@ export async function payFileGuard(store: Store, held: Held): Promise<{ keys: st
   return { keys: [live, erasing, payFilesKey(store.statsId), held.key], args: [field, statsId, ref, held.token] };
 }
 
-/**
- * Keeps the lines of a file about to be handed out; null when the lock was lost, and then nothing is kept. Throws when
- * Redis does not confirm it: a file that could never be written down is not handed out.
- */
-export async function keepPayFile(store: Store, held: Held, lines: BatchLine[], readAt: number, nowMs = Date.now()): Promise<{ id: string; at: number } | null> {
+/** Keeps the lines of a file about to be handed out; null when the lock was lost, with nothing kept. Throws when Redis does not confirm it. */
+export async function keepPayFile(store: Store, held: Held, lines: BatchLine[], readAt: number, paid: number, nowMs = Date.now()): Promise<{ id: string; at: number } | null> {
   if (!positive(readAt) || !positive(nowMs) || readAt > nowMs) throw new Error("a payout file needs a known book read time");
   const { keys, args } = await payFileGuard(store, held);
-  const file: KeptPayFile = { at: nowMs, readAt, currency: store.currency, lines: lines.map((line) => ({ a: line.affiliate.id, c: line.cents })) };
+  const file: KeptPayFile = { at: nowMs, readAt, currency: store.currency, paid, lines: lines.map((line) => ({ a: line.affiliate.id, c: line.cents })) };
   const paying = (one: KeptPayFile) => JSON.stringify([one.currency, one.lines]);
   const kept = await readPayFiles(store.statsId as string, nowMs);
   const stay = kept.filter((one) => one.file && paying(one.file) !== paying(file)).slice(0, MAX_PAY_FILES - 1);

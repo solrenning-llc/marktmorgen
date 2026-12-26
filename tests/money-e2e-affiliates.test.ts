@@ -215,12 +215,13 @@ async function payouts(): Promise<void> {
   await note(session("cs_p1"));
   await note(session("cs_p2", { aff: BEN, total: 5_000, tax: 0 }));
   const readAt = Date.now();
-  const lines = owedLines(await readBook(store));
+  const book = await readBook(store);
+  const lines = owedLines(book);
   is("the file pays each affiliate what is payable", lines.map((l) => [l.affiliate.id, l.cents]), [[ANA, 3_000], [BEN, 1_500]]);
   const { body } = batchFile("paypal", lines, store, "2026-11-12-ABCDEF");
   const fileSum = body.trim().split("\r\n").reduce((sum, row) => sum + Math.round(Number(row.split(",")[1]) * 100), 0);
   is("the file's total is the sum of its lines", [fileSum, batchTotal(lines)], [4_500, 4_500]);
-  const { id: file } = await keepPayFileLocked(store, lines, readAt);
+  const { id: file } = await keepPayFileLocked(store, lines, readAt, book.payouts);
   const first = await confirmPayFile(store, file, { date: "2026-11-12", reference: "PayPal batch 1" });
   is("written down: one payout line each", [first.ok && first.written, await payoutsCount()], [2, 2]);
   const second = await confirmPayFile(store, file, { date: "2026-11-12", reference: "PayPal batch 1" });
@@ -310,7 +311,8 @@ async function paypalPayouts(): Promise<void> {
   await note(session("cs_q1"));
   part("PayPal payday: one batch, paid once however often it is settled");
   const readAt = Date.now();
-  const { id: file } = await keepPayFileLocked(store, owedLines(await readBook(store)), readAt);
+  const book = await readBook(store);
+  const { id: file } = await keepPayFileLocked(store, owedLines(book), readAt, book.payouts);
   const sent = await payWithPayPal(store);
   is("sent", sent.ok ? [sent.people, sent.cents] : sent.reason, [1, 3_000]);
   is("on its way: out of the next file", payableLines(await readBook(store), await onTheirWay(store)).length, 0);

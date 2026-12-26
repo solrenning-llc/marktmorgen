@@ -6,6 +6,7 @@
  * prices its six inside). Counted from each script's own text, so a command added to it is priced at once.
  */
 import { PARK_IF_RUN, WAIT_IF_RUN } from "@/lib/flow-runs";
+import { takeDataCommands } from "@/lib/store-data";
 
 const callsIn = (script: string) => (script.match(/redis\.call\(/g) ?? []).length;
 /** Every redis.call in WAIT_IF_RUN: the most commands one wait counted sends inside its EVAL. */
@@ -13,9 +14,18 @@ export const WAIT_IF_RUN_INSIDE = callsIn(WAIT_IF_RUN);
 /** Every redis.call in PARK_IF_RUN: the most commands one park counted sends inside its EVAL. */
 export const PARK_IF_RUN_INSIDE = callsIn(PARK_IF_RUN);
 
+/** The commands inside a script at the most: every redis.call in its text, less those of the way it does not take. */
+function insideOf(script: string): number {
+  if (script.startsWith("-- marktmorgen:flow-settle:")) {
+    // One of its two ways: an attempt kept as uncertain, or closed (its line pushed, or taken back out when deferred).
+    const [head, uncertain, closed] = script.split(/if ARGV\[1\] == "uncertain" then|\n {2}return 1\nend\n/);
+    return callsIn(head) + Math.max(callsIn(uncertain), callsIn(closed) - 1);
+  }
+  // The store's data room, for one slot, at what lib/store-data.ts prices it (scripts/test_store_data_redis.py measures it).
+  if (script.startsWith("-- marktmorgen:store-data:")) return takeDataCommands(1) - 1;
+  return callsIn(script);
+}
+
 export function commandsOf(list: (string | number)[][]): number {
-  return list.reduce((sum, command) => {
-    const inside = command[0] !== "EVAL" ? 0 : command[1] === WAIT_IF_RUN ? WAIT_IF_RUN_INSIDE : command[1] === PARK_IF_RUN ? PARK_IF_RUN_INSIDE : 0;
-    return sum + 1 + inside;
-  }, 0);
+  return list.reduce((sum, command) => sum + 1 + (command[0] === "EVAL" ? insideOf(String(command[1])) : 0), 0);
 }

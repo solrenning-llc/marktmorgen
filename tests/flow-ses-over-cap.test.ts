@@ -14,6 +14,7 @@
  * Synthetic store, in-memory Redis, the SES stand-in.
  */
 import {
+  ACTION_COMMANDS_PER_STEP,
   HISTORY_COMMANDS_PER_STEP,
   MAX_RETRIES_BY_YOU,
   MAX_STEPS,
@@ -92,7 +93,7 @@ async function main(): Promise<void> {
   const tryCost = job - 3;
   console.log(`one SES try past the bound: ${tryCost} commands (job ${job})`);
   const countedWaitPrice =
-    (WORST_COMMANDS_PER_RUN - RUN_START_COMMANDS - (MAX_STEPS + MAX_RETRIES_BY_YOU) * (HISTORY_COMMANDS_PER_STEP + QUEUE_COMMANDS_PER_STEP) - SES_WAITS_PER_RUN * (SES_WAIT_COMMANDS_PER_TRY + SES_WAKE_COMMANDS_PER_TRY)) / MAX_WAITS_PER_RUN;
+    (WORST_COMMANDS_PER_RUN - RUN_START_COMMANDS - (MAX_STEPS + MAX_RETRIES_BY_YOU) * (HISTORY_COMMANDS_PER_STEP + QUEUE_COMMANDS_PER_STEP + ACTION_COMMANDS_PER_STEP) - SES_WAITS_PER_RUN * (SES_WAIT_COMMANDS_PER_TRY + SES_WAKE_COMMANDS_PER_TRY)) / MAX_WAITS_PER_RUN;
   is(`it stays within the price WORST_COMMANDS_PER_RUN gives each counted wait (${countedWaitPrice})`, tryCost <= countedWaitPrice, true);
 
   mail.restore();

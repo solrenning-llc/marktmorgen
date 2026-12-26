@@ -19,8 +19,8 @@
  * ceiling).
  *
  * Worst case per run, for the margin review: MAX_STEPS steps, each at most
- * HISTORY_COMMANDS_PER_STEP history commands and QUEUE_COMMANDS_PER_STEP queue
- * and contact commands, plus RUN_START_COMMANDS once. These are ceilings for
+ * HISTORY_COMMANDS_PER_STEP history commands, QUEUE_COMMANDS_PER_STEP queue
+ * and contact commands and ACTION_COMMANDS_PER_STEP of its own, plus RUN_START_COMMANDS once. These are ceilings for
  * the review's arithmetic, not measured averages.
  */
 import type { Tier } from "@/lib/plan";
@@ -94,19 +94,36 @@ export const MAX_WAIT_DAYS_PER_STEP = 35;
 export const MAX_RETRIES_BY_YOU = 1;
 
 /** Ceilings for the margin review's per-run arithmetic. */
-// A run's own start for one person, measured (tests/flow-run-start-commands.test.ts, 24 December 2026): the run's record
-// (openRuns: the EVAL of FLOW_RUN_OPEN with its GET of the claim, HGET of the deletion's mark, GET of the
-// store's workflows, DEL, HSET, EXPIRE of the run, RPUSH and EXPIRE of its log and ZADD of the index, then
-// ZREMRANGEBYSCORE and EXPIRE of the index: 12) and its first step queued with the start's 400-day mark (FLOW_QUEUED in lib/flows.ts: the EVAL, and the
-// GET, SET, ZADD and HINCRBY inside it: 5). 8 until then, which left out the first step's queueing.
-export const RUN_START_COMMANDS = 17;
-export const HISTORY_COMMANDS_PER_STEP = 9;
-// The queue's own commands for one person's step: the scan, the take from the queue, the lease, the person's row, the lease entry read with
-// it (since 4 November 2026: a stop step of another workflow may have removed it), the next step queued while leased, and the lease let go: 7.
-// Since 14 November 2026 one more, read in the same step: when the person's run last moved, for a workflow whose steps changed places (Flow.layoutAt in
-// lib/flows.ts), so a step removed or moved while people wait never sends them another step than the one they were due: 8.
-// The actions' own commands (a deal read and moved, a rotate's lock, a stop's removal) are not in it yet: measured and added in the follow-up on workflow step costs.
-export const QUEUE_COMMANDS_PER_STEP = 8;
+// Every figure below counts what Upstash bills: each command once, and for a script its EVAL and every command inside it
+// (#3966). Until 26 December 2026 most scripts were counted as one command, so a step was priced at 17 and costs up to 74.
+// A run's own start for one person (tests/flow-run-start-commands.test.ts): the store's workflows and the person read
+// (2), the claim that the person starts it once (1), the day's runs counted (2), the store's data room
+// (takeDataCommands of one slot: 10), the run's
+// record with its index (FLOW_RUN_OPEN: 12), and its first step queued with the start's 400-day mark (FLOW_QUEUED, its
+// EVAL and four inside: 5).
+export const RUN_START_COMMANDS = 32;
+/** One step's history: the attempt written down (CLAIM_IF_RUN, its EVAL and ten inside) and settled (SETTLE_IF_OPEN, its EVAL and eight inside). */
+export const HISTORY_COMMANDS_PER_STEP = 20;
+/**
+ * The queue's own commands for one person's step (the dearest case: a batch shares most of them): the job's four scans, the
+ * take from the queue (3), the store and its workflows (3), the person's row (1), their lease entry with their run's
+ * generation (3), when their run last moved, for a workflow whose steps changed places (1), the product, the course and
+ * where they are in it, for a condition on one (4), the lease read again (1), the next step queued while leased, with
+ * its tally (4), and the lease let go (3).
+ */
+export const QUEUE_COMMANDS_PER_STEP = 27;
+/**
+ * What the step itself does, for the dearest action: a deal given to whoever on the team has the fewest (the lock taken,
+ * extended and let go: 7, the pipelines and stages, the deals, the team and the deal read again: 5, the store's data
+ * room: 10, and the deal's write: 5). An email's own sending is priced with the email, and a workflow that a step starts with that run's start.
+ * tests/flow-step-commands.test.ts measures every kind of step against the three together.
+ */
+export const ACTION_COMMANDS_PER_STEP = 27;
+/**
+ * The store's workflows at the most, in bytes, read whole at a run's start and once in every run of the job that has a
+ * step of theirs due: they are kept as one record, and Upstash takes no request above 10 MB.
+ */
+export const FLOWS_READ_BYTES = 10_000_000;
 /**
  * One wait, at the most, for a batch of one person (the dearest case; a
  * batch shares its reads): the job's queue scans, take and lease (6), the
@@ -127,11 +144,12 @@ export const QUEUE_COMMANDS_PER_STEP = 8;
  * #5347): measured so at 27 for a wait on the day's room and 34 for the
  * month's emails, and at 22 for a look while the store is switched off. A
  * look counts as half a wait (SWITCHED_OFF_LOOKS_PER_WAIT), so a wait is
- * priced at twice the look: 44. WORST_COMMANDS_PER_RUN prices each counted
- * wait at the dearer SES_COUNTED_WAIT_COMMANDS_PER_TRY (75 since the same
- * review counts the park's inside too).
+ * priced at twice the look: 44. Since 26 December 2026 every other script
+ * counts its inside too (#3966): measured at 53, 60 and, for the look, 30;
+ * 62 with the run's last move read in either of the two looks. WORST_COMMANDS_PER_RUN
+ * prices each counted wait at the dearer SES_COUNTED_WAIT_COMMANDS_PER_TRY.
  */
-export const WAIT_COMMANDS_PER_TRY = 44;
+export const WAIT_COMMANDS_PER_TRY = 62;
 /**
  * The wait counted on a run (countWaits, WAIT_IF_RUN in lib/flow-runs.ts): one EVAL and the nine commands its script
  * can send inside it (EXISTS, the generation's HGET, HINCRBY, the other field's HGET, offAt's HDEL or HGET and HSET,
@@ -162,7 +180,8 @@ export const WAIT_COUNTED_COMMANDS = 10;
  *     Since 17 November 2026 the park is one script counted only while the
  *     run is there (PARK_IF_RUN, Claude 3 local's HIGH on #4234), priced as
  *     its call and its six inside: three more than the four commands it
- *     replaced, so 67.
+ *     replaced, so 67. Since 26 December 2026 every script counts its
+ *     inside (#3966): three less than the counted wait below, 98.
  *   - SES_WAKE_COMMANDS_PER_TRY: the step woken (1).
  *   - SES_WAITS_PER_RUN: every try a run can make other than a woken one can
  *     meet no room once: each step's first try, each "try it again", each
@@ -180,7 +199,7 @@ export const WAIT_COUNTED_COMMANDS = 10;
  *     read (lib/flows.ts, waitOrStop): otherwise nothing could ever wake the
  *     step, and the wait is counted as before (review of #4246, cloud B).
  */
-export const SES_WAIT_COMMANDS_PER_TRY = 67;
+export const SES_WAIT_COMMANDS_PER_TRY = 98;
 export const SES_WAKE_COMMANDS_PER_TRY = 1;
 export const SES_WAITS_PER_RUN = MAX_STEPS + MAX_RETRIES_BY_YOU + MAX_WAITS_PER_RUN;
 export const SES_PARKS_PER_RUN = SES_WAITS_PER_RUN;
@@ -204,15 +223,15 @@ export const SES_WAKE_JOBS_PER_DAY = 288;
  * room; 71 since the park is one guarded script priced with its six inside (PARK_IF_RUN, #4234), three more than the
  * four commands it replaced. Since 23 November 2026 the tests count every command inside the wait's and the park's
  * scripts (tests/flow-wait-inside.ts): measured so at 72 (Claude 5 icFoe's LEVE on #5347), 75 with the same room of
- * three. WORST_COMMANDS_PER_RUN prices each of the MAX_WAITS_PER_RUN counted waits at the dearer of this and
+ * three. Since 26 December 2026 every other script counts its inside too (#3966): measured at 98, 101 with that room. WORST_COMMANDS_PER_RUN prices each of the MAX_WAITS_PER_RUN counted waits at the dearer of this and
  * WAIT_COMMANDS_PER_TRY, since any of them may be such a try.
  */
-export const SES_COUNTED_WAIT_COMMANDS_PER_TRY = 75;
+export const SES_COUNTED_WAIT_COMMANDS_PER_TRY = 101;
 /**
  * A look at a step waiting while its store is switched off (lib/flow-retry.ts) reads only the queue, the store, its
  * workflows and the run's count, and puts the step back: measured at 13 commands for a batch of one person, the step's
  * first wait included (tests/suspended-store-mail.test.ts, 9 November 2026); 22 since 23 November 2026, with the
- * commands inside the wait's script counted (WAIT_COUNTED_COMMANDS), at most half of WAIT_COMMANDS_PER_TRY. So
+ * commands inside the wait's script counted (WAIT_COUNTED_COMMANDS), and 30 with every script's (#3966), at most half of WAIT_COMMANDS_PER_TRY. So
  * it counts as half a wait against MAX_WAITS_PER_RUN: a run may look SWITCHED_OFF_LOOKS_PER_WAIT times for each wait
  * it has left, and its commands stay within MAX_WAITS_PER_RUN × WAIT_COMMANDS_PER_TRY below.
  */
@@ -220,7 +239,7 @@ export const SWITCHED_OFF_LOOKS_PER_WAIT = 2;
 export const SWITCHED_OFF_LOOK_COMMANDS = WAIT_COMMANDS_PER_TRY / SWITCHED_OFF_LOOKS_PER_WAIT;
 export const WORST_COMMANDS_PER_RUN =
   RUN_START_COMMANDS +
-  (MAX_STEPS + MAX_RETRIES_BY_YOU) * (HISTORY_COMMANDS_PER_STEP + QUEUE_COMMANDS_PER_STEP) +
+  (MAX_STEPS + MAX_RETRIES_BY_YOU) * (HISTORY_COMMANDS_PER_STEP + QUEUE_COMMANDS_PER_STEP + ACTION_COMMANDS_PER_STEP) +
   MAX_WAITS_PER_RUN * Math.max(WAIT_COMMANDS_PER_TRY, SES_COUNTED_WAIT_COMMANDS_PER_TRY) +
   SES_WAITS_PER_RUN * (SES_WAIT_COMMANDS_PER_TRY + SES_WAKE_COMMANDS_PER_TRY);
 

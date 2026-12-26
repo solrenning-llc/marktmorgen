@@ -32,6 +32,8 @@ export const MAX_STAGE_NAME = 30;
 export const MAX_DEALS = 1_000;
 export const MAX_DEAL_TITLE = 90;
 export const MAX_DEAL_NOTE = 500;
+/** One kept deal at the most, in bytes: every field full, each character at its longest in JSON (6 bytes; tests/flow-step-commands.test.ts). */
+export const MAX_DEAL_BYTES = 9_000;
 /** A deal's worth, in cents: up to a hundred million in the store's currency. */
 export const MAX_DEAL_CENTS = 10_000_000_000;
 

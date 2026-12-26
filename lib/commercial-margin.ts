@@ -75,7 +75,8 @@ export const CURRENT_COMMERCIAL_TERMS = {
  // Schema24: a complete LLC inventory and its ceilings bind every financial review.
  // Schema 30: a workflow run's own start costs four commands more (RUN_START_COMMANDS), so its worst case (WORKFLOW_LIMITS) did too.
  // Schema 31: a workflow step's wait is priced with every command inside its script (WAIT_COMMANDS_PER_TRY, SES_COUNTED_WAIT_COMMANDS_PER_TRY).
- schemaVersion: 31,
+ // Schema 32: a workflow run's start, steps and waits are priced with every command inside every script, and with what a step itself does (#3966).
+ schemaVersion: 32,
  customerTaxReview: CUSTOMER_TAX_REVIEW_POLICY,
  planPaymentDisputes: PLAN_PAYMENT_DISPUTE_COST_RULES,
  marginPolicy: { decision: '2026-10-27T07:42:00-03:00', unit: 'strictly-positive-net-cents', minimumNetProfitCents: MINIMUM_NET_PROFIT_CENTS, company: 'nonnegative-at-computed-minimum-base', companyTargetBps: 6000, targetBasis: 'monthly-reconciled-actual-not-a-sales-gate', spendFloorRoom: COMMERCIAL_SPEND_FLOOR_ROOM_CENTS, assistantCostRoomCents: ADD_ON_ROOM_CENTS },

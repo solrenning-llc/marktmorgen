@@ -3154,9 +3154,9 @@ export const COST_LINES: CostLine[] = [
       // the PayPal settling) takes KEPT_INVOICES_STUDIO_UNITS studio requests before it reads and writes back the kept invoices,
       // priced in tests/affiliate-kept-invoices-counted.test.ts; refused, it reads none and nothing is paid (Claude 7's MEDIUM on #3378).
       // The daily sweep of idle affiliates, when it would warn or remove somebody, takes IDLE_INVOICES_STUDIO_UNITS for those and the pages of
-      // Stripe it waits on, and one more for each megabyte of the book it reads again, taken first at the most its entries can weigh; refused, it reads none and nobody is warned or removed.
+      // Stripe it waits on; refused, it reads none and nobody is warned or removed.
       { file: "lib/api-read-rules.ts", names: ["IDLE_INVOICES_STUDIO_UNITS", "KEPT_INVOICES_STUDIO_UNITS"] },
-      { file: "lib/affiliates.ts", names: ["takeAllowance(store, \"studio\", IDLE_INVOICES_STUDIO_UNITS + held, tookAt)", "takeAllowance(store, \"studio\", grown, tookAt)", "(entries * AFFILIATE_ENTRY_BYTES) / API_UNIT_BYTES", "takeAllowance(store, \"studio\", KEPT_INVOICES_STUDIO_UNITS)", "keptPaid"] },
+      { file: "lib/affiliates.ts", names: ["takeAllowance(store, \"studio\", IDLE_INVOICES_STUDIO_UNITS)", "takeAllowance(store, \"studio\", KEPT_INVOICES_STUDIO_UNITS)", "keptPaid"] },
       // A reading of PayPal asked for by a view or a press takes paypalReadingUnits studio requests before PayPal is asked,
       // and ends its calls inside PAYPAL_READING_MS of a 60 s function; refused, it reads nothing (C5-20261121-1459-PAYPAL-READING).
       { file: "lib/paypal-payouts.ts", names: ["paypalReadingUnits", "PAYPAL_READING_BASE_UNITS", "PAYPAL_READING_MS", "takeAllowance(store, \"studio\", paypalReadingUnits(open.size, lines))"] },

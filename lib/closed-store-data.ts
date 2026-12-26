@@ -146,8 +146,9 @@ export type Batched = {
   unfinished?: number;
   /**
    * Hosts (their emails) whose own calendar was kept at the preparation because whether they serve another store
-   * could not be known (servesAnother), or because they connected their own Google Calendar, whose access is given back
-   * outside the store's lock (#6026): each is read again before the store is finished (decideCalendars), and the
+   * could not be known (servesAnother), or because no other store of theirs is known, so a Google Calendar of their own
+   * may have to be ended, outside the store's lock (#6026); and everybody on the team of a store deleted from the
+   * studio (queueDeleted). Each is read again before the store is finished (decideCalendars), and the
    * store stays in the batch, set aside, until each is known (Claude 4 on #3660).
    */
   calendars?: string[];
@@ -523,7 +524,8 @@ export async function prepareStore(store: Store, now = Date.now()): Promise<Batc
     const claimsPlace = await clearClaims(store, hosts.map(hostId), own, keep, apply);
     await keep();
     await giveAccessBack(store.statsId, apply, keep);
-    await dropTeam(store, apply);
+    // Its record stays for the walk: a run that stops after this names the same hosts in its next entry (`calendars`).
+    await dropTeam(store, apply, true);
     if (store.sid) await revokeAllKeys(store.sid, apply);
     await forgetStoreWebhooks(store.statsId, apply);
     await forgetStoreSync(store.statsId, apply);
@@ -1777,8 +1779,7 @@ async function finishStores(entries: Iterable<[string, Batched]>, finish: Finish
 }
 
 /**
- * The hosts of a walked store whose own calendar was kept because whether they serve another store was not known
- * (prepareStore), or who connected their own Google Calendar, read again: one known to serve no other store loses their
+ * The hosts of a walked store whose own calendar was kept until now (Batched `calendars`), read again: one known to serve no other store loses their
  * calendar now, that connection first, its access given back at Google (#6026, endHostConnection), one known to serve another
  * keeps it, and one still not known is answered back, to be read again on the next run. A delete not confirmed is not
  * known either (rule 24). The store's record is gone by then, so the store itself is never counted as another.

@@ -943,9 +943,10 @@ export async function spendInvite(token: string): Promise<JoinResult> {
  * closing walk's makes them only while it still holds the store's lock (lib/closed-store-data.ts, fencedBy). A team
  * that answers in an unknown shape (rule 24) is still forgotten, so the store's deletion goes on; only the
  * teammates' index entries, which could not be read, are left, and memberStores drops each on the confirmed absence
- * that follows.
+ * that follows. `recordStays` leaves the team's own record: a closing that stops after this step reads who was on it
+ * again on its next run, and the walk erases it by the store's id once the store is gone (lib/data-families.ts).
  */
-export async function dropTeam(store: Store, apply: (commands: (string | number)[][]) => Promise<unknown> = redisPipeline): Promise<void> {
+export async function dropTeam(store: Store, apply: (commands: (string | number)[][]) => Promise<unknown> = redisPipeline, recordStays = false): Promise<void> {
   if (!store.sid) return;
   const members = await readTeam(store.sid).then(
     (team) => team.members,
@@ -956,7 +957,7 @@ export async function dropTeam(store: Store, apply: (commands: (string | number)
   );
   await apply([
     ...members.map((m) => ["SREM", indexKey(m.email), store.sid]),
-    ["DEL", teamKey(store.sid)],
+    ...(recordStays ? [] : [["DEL", teamKey(store.sid)]]),
     ["DEL", logKey(store.sid)],
   ]);
 }

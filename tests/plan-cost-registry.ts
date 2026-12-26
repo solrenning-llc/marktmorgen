@@ -3637,7 +3637,7 @@ export const ERASING_MARK_COMMANDS = 3 + 3 + 1 + 1 + 1 + PAYPAL_PRESS_LOCK_TRIES
  * fencedBy; lib/redis-lock.ts applyIfHeld, CLOSING_FENCED): the lock made to last again (holdLock: EVAL, GET, EXPIRE)
  * once before each host's claims and before the team and the last keys; each fenced step's EVAL and its read of the
  * lock (two commands beside its deletes) for each page of a host's claims and for the ten other steps (team, the two
- * steps of its keys for the API, webhooks, email platform, phones, Path, hosts' calendars and address, and the
+ * steps of its keys for the API, webhooks, email platform, phones, Path, the last keys and the address, and the
  * record's closing); and the record's closing made as one fenced step with the record and its copy from before a move
  * deleted one DEL each (one DEL more than the fenced-del it replaces).
  */

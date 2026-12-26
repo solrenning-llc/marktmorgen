@@ -917,7 +917,8 @@ export async function giveBackForClosing(statsId: string, hold: ClosingHold): Pr
  * decideCalendars): given back as a disconnect does, only when nothing else here uses the account, then forgotten.
  *
  * A reply that does not read, a renewal under way or too little time left (`room`) throws, and the person is decided
- * again on a later run with the connection still kept. What Google answers is only logged: it never keeps the data of
+ * again on a later run with the connection still kept. Only the second look, once it is gone, does not: one that does
+ * not read is logged. What Google answers is only logged too: it never keeps the data of
  * somebody who has no store here any more.
  */
 export async function endHostConnection(host: string, room: () => void): Promise<void> {
@@ -929,6 +930,8 @@ export async function endHostConnection(host: string, room: () => void): Promise
     const left = c ? { token: grantToken("", "google", c, host), accountId: c.account.id } : salvage(read[0], "", "google", host);
     const use = left.token && left.accountId ? await grantUse("google", left.accountId, hostMember(host)) : "free";
     if (use === "unread") throw new UnknownReplyError("who else uses a host's own Google account");
+    // Whoever else uses the account now may be gone at the second look, and Google is asked then.
+    if (left.token) room();
     const giveBack = async () => {
       const given = left.token
         ? await revoke("google", left.token).catch((error) => {
@@ -938,10 +941,7 @@ export async function endHostConnection(host: string, room: () => void): Promise
         : false;
       if (!given) console.error("a host's own Google connection was deleted without Google confirming that its access was given back");
     };
-    if (use === "free") {
-      room();
-      await giveBack();
-    }
+    if (use === "free") await giveBack();
     const gone = forgotten("", "google", host, left.accountId, hostMember(host));
     confirmCounts(await redisPipeline(gone), gone.length, "a host's own Google connection's deletion");
     // Of two leaving at once each finds the other: asked again once this one is gone, so the later gives the grant back.

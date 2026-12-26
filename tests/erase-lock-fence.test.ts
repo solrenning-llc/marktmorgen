@@ -159,7 +159,7 @@ async function main() {
   const reaches = (prefix: string) => [...touched].some((k) => k.startsWith(prefix));
   is("it reaches every step that deletes", {
     claims: reaches(claimsKey(hostId(owner))) && reaches(claimsKey(hostId(member))),
-    team: reaches(`nl:team:${store.sid}`),
+    team: reaches(`nl:team:log:${store.sid}`),
     apiKeys: reaches(`nl:api:keys:${store.sid}`),
     webhooks: reaches(`nl:hooks:cfg:${store.statsId}`),
     emailPlatform: reaches(`nl:esync:cfg:${store.statsId}`),

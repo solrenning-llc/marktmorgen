@@ -78,7 +78,7 @@ import { isSettled } from "@/lib/instant-pay";
 import { SafeFetchError, checkUrl, problemWords, safeFetch } from "@/lib/safe-fetch";
 import { suppressedAmongCommand, wholeErasedReply } from "@/lib/suppression";
 import { ERASING_KEY, MAX_STORE_BYTES, STORE_ID_PATTERN, type Store, erasingField, ownerKey, storeIdCommand, storeRef, storeForHandle, saleHandles } from "@/lib/store";
-import { allowanceUsedWords, allowancesUsedStrict, takeAllowance } from "@/lib/store-allowance";
+import { allowanceUsedWords, allowancesUsedStrict, giveAllowance, takeAllowance } from "@/lib/store-allowance";
 import { WEBHOOK_ADD_PAUSED_WORDS, WEBHOOK_PAUSED_COUNTED, WEBHOOK_PAUSED_NOT_SENT_WORDS, WEBHOOK_TEST_PAUSED_WORDS, integrationPauseWord } from "@/lib/integration-pause";
 import { namesAddress } from "@/lib/address-match";
 import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
@@ -88,6 +88,7 @@ import { SITE_URL } from "@/lib/site-url";
 import { type BundleSlot, bumpsFromMeta, bundleFromMeta } from "@/lib/bundle-rules";
 import { DELIVERY_MAX_BYTES, DELIVERY_UPDATE_ROOM_BYTES, DELIVERY_WRITE_MAX_BYTES, MAX_ENDPOINTS, MESSAGE_TEXT_MAX, shortAddress } from "@/lib/webhook-limits";
 import { suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { setWhileStoreLive } from "@/lib/store-live-cache";
 import { type FixedEndSub, stopsBeforeSoldEnd } from "@/lib/fixed-end-rules";
 
 export const WEBHOOK_EVENTS = [
@@ -273,6 +274,11 @@ const KEY_UNREAD_WORDS = {
   retrying: "Not sent yet: the state of the API key that added this endpoint could not be read. It will be tried again.",
   failed: "Not sent: the state of the API key that added this endpoint could not be read at any try. Once the key can be read again, you can send it again by hand.",
 };
+/** The same for a store that could not be read exactly, so not known to be closed: the message is kept. */
+const STORE_UNREAD_WORDS = {
+  retrying: "Not sent yet: the store's record could not be read. It will be tried again.",
+  failed: "Not sent: the store's record could not be read at any try. You can send it again by hand.",
+};
 /**
  * A delivery whose month's webhook count could not be made at this try, waiting on the published schedule: the
  * endpoint was not called, nothing can be resent by hand, and the next try can be a day away, so it never says to
@@ -309,6 +315,11 @@ export type Delivery = {
   notSentPaused?: true;
   /** The failed delivery this one sends again, by the creator's hand (378 [TB4] unit 3). */
   resentFrom?: string;
+  /**
+   * When an original was marked as sent again by hand (resentAs), in milliseconds (issue #3994): a resend it names
+   * with no record yet is under way, not gone, until RESEND_IN_FLIGHT_MS after this. Absent on marks written before.
+   */
+  resentAt?: number;
   /** On a failed delivery: the last time it was sent again by hand, so it is sent again only while that one failed. */
   resentAs?: string;
   /**
@@ -808,7 +819,8 @@ function sinceForPrint(address: string, purchase: boolean, madeSecond: number, p
 /** One try of one delivery. Returns the delivery as it stands after it. */
 /**
  * `store` is whose month the try is taken from, before the endpoint is
- * called; "taken" when the caller took it already (a test).
+ * called; "taken" when the caller took it already (a test); null when it was not
+ * found or could not be read.
  */
 async function attempt(delivery: Delivery, endpoint: Endpoint | undefined, store: Store | null | "taken", now = Date.now()): Promise<Delivery> {
   const next = { ...delivery, attempts: delivery.attempts + 1, lastAt: now };
@@ -818,13 +830,23 @@ async function attempt(delivery: Delivery, endpoint: Endpoint | undefined, store
     // this write would otherwise keep the buyers' data in it for DELIVERY_SECONDS more. Nothing can send it again.
     return { ...next, state: "failed", next: 0, lastStatus: 0, lastError: "The endpoint was removed.", body: "", givenUp: true };
   }
+  // No store at the address these settings hold. That is not proof that it closed: the owner may be changing their
+  // sign-in address, or its new public address did not reach the settings yet (keepHandle), and "Send again" works.
+  // A store that does close loses its settings with it (forgetStoreWebhooks), which is the case above. So the endpoint
+  // is not called, the try is counted and waits on the published schedule, and after the last one the message is kept
+  // and can be sent again by hand. Asked before what the endpoint hears, whose answer would keep the message too.
+  if (!store) {
+    const held = { ...next, counted: countedByMonth(delivery) };
+    const retryIn = delivery.type === "test" ? undefined : RETRY_MINUTES[next.attempts - 1];
+    if (retryIn === undefined) return { ...held, state: "failed", next: 0, lastStatus: 0, lastError: STORE_UNREAD_WORDS.failed };
+    return { ...held, state: "retrying", next: now + retryIn * 60_000, lastStatus: 0, lastError: STORE_UNREAD_WORDS.retrying };
+  }
   // An endpoint that no longer hears this kind of event is not sent it on a scheduled try either, as by hand
   // (resendDelivery, "not_heard"): its message (a buyer's name and email) never goes on to an address the creator
   // stopped from hearing it, and nothing of the month is taken (webhooks/cron audit, Claude 1, 12/11/2026).
   if (delivery.type !== "test" && !(endpoint.events as string[]).includes(delivery.type)) {
     return { ...delivery, state: "failed", next: 0, lastAt: now, lastStatus: 0, lastError: NOT_HEARD_WORDS };
   }
-  if (!store) return { ...delivery, state: "failed", next: 0, lastAt: now, lastStatus: 0, lastError: "The store could not be found." };
   // Its API key paused or revoked (owner C3-100), read now: nothing is sent, and nothing is counted.
   // A test and a resend ("taken") were checked the same way before they took their delivery.
   let keyHeld: EndpointHeld | null = null;
@@ -951,10 +973,12 @@ async function runClaimed(statsId: string, id: string, now = Date.now()): Promis
   const endpoint = config?.endpoints.find((e) => e.id === delivery.endpoint);
   // A store that cannot be read just now (a Redis call that failed or timed out) is unknown, never "not found"
   // (CX-123 rule 24): the read throws, the delivery stays on the queue under its lease and is tried again when the
-  // lease ends. Only a store that reads as gone (null) fails the delivery.
+  // lease ends. One not found at the settings' address, or another store there now, waits on the schedule (attempt).
   const store = endpoint && config?.handle ? await storeForHandle(config.handle) : null;
-  const done = await attempt(delivery, endpoint, store && store.statsId === delivery.statsId ? store : null, now);
-  const commands: (string | number)[][] = [["SET", deliveryKey(id), JSON.stringify(done), "EX", DELIVERY_SECONDS]];
+  const done = await attempt(delivery, endpoint, store?.statsId === delivery.statsId ? store : null, now);
+  // Only over the delivery still kept (XX): a store closed while the endpoint was answering took its deliveries away
+  // (forgetStoreWebhooks), and none is written back with a buyer's name and email in it.
+  const commands: (string | number)[][] = [["SET", deliveryKey(id), JSON.stringify(done), "XX", "EX", DELIVERY_SECONDS]];
   commands.push(
     done.state === "retrying" ? ["ZADD", QUEUE_KEY, done.next, `${statsId}|${id}`] : ["ZREM", QUEUE_KEY, `${statsId}|${id}`],
   );
@@ -1396,7 +1420,10 @@ for i = 1, #KEYS do
 end
 return {1, out}`;
 
-/** A reading of the deliveries whose answer did not come back whole, or one of which was larger than set aside. */
+/**
+ * A reading of the deliveries that cannot be taken for the history: its answer did not come back whole, one of them was
+ * larger than set aside, one that is there does not read, or the deletion marks of the addresses in them do not read.
+ */
 export class DeliveriesUnreadable extends Error {
   constructor() {
     super("the recent deliveries could not be read within what was set aside");
@@ -1426,18 +1453,32 @@ export async function recentMessagesOf(store: Store, type: WebhookEvent, ids: st
   const messages: Record<string, unknown>[] = [];
   // Each message's buyer and payment second (paidBuyerOf) with the second it was made in, as its tries read them.
   const paidBuyers: ({ address: string; second: number; madeSecond: number } | null)[] = [];
-  for (const delivery of raws.map(parseDelivery)) {
+  for (const [i, delivery] of raws.map(parseDelivery).entries()) {
     if (messages.length >= most) break;
-    if (!delivery || delivery.type !== type || delivery.statsId !== store.statsId || seen.has(delivery.eventId)) continue;
-    seen.add(delivery.eventId);
-    try {
-      messages.push(JSON.parse(delivery.body) as Record<string, unknown>);
-      const paid = paidBuyerOf(delivery);
-      const made = delivery.createdAt;
-      paidBuyers.push(paid && typeof made === "number" && Number.isFinite(made) && made >= 0 ? { ...paid, madeSecond: Math.floor(made / 1000) } : null);
-    } catch {
+    // A delivery gone (expired) is left out; one there that does not read is not a shorter history (#4204, rule 24):
+    // the reading is unavailable, as a reading not answered exactly is.
+    if (!delivery) {
+      if (raws[i] !== null) throw new DeliveriesUnreadable();
       continue;
     }
+    if (delivery.type !== type || delivery.statsId !== store.statsId || seen.has(delivery.eventId)) continue;
+    // A delivery given up keeps no message (body "", as this code writes it: the endpoint removed, the person deleted,
+    // the month's figure spent): left out, as before. Only a message kept that does not read is unreadable.
+    // Not the event's own answer: another endpoint's delivery of the same event may have kept it.
+    if (delivery.body === "") continue;
+    seen.add(delivery.eventId);
+    let message: Record<string, unknown>;
+    try {
+      message = JSON.parse(delivery.body) as Record<string, unknown>;
+    } catch {
+      throw new DeliveriesUnreadable();
+    }
+    // A kept message is the object this code sent; JSON that is not one (null, a number, a list) does not read either.
+    if (!message || typeof message !== "object" || Array.isArray(message)) throw new DeliveriesUnreadable();
+    messages.push(message);
+    const paid = paidBuyerOf(delivery);
+    const made = delivery.createdAt;
+    paidBuyers.push(paid && typeof made === "number" && Number.isFinite(made) && made >= 0 ? { ...paid, madeSecond: Math.floor(made / 1000) } : null);
   }
   // Never handed back about a person deleted from the store since (lib/person-data.ts: a webhook's message is never
   // acted on for a deleted address; Claude 7's webhook hunt, 14 November 2026): one HMGET of the store's prints for
@@ -1661,6 +1702,14 @@ export async function removeEndpoint(store: Store, id: string, withLog = true): 
 }
 
 /**
+ * How long a resend that a mark names, and that has no record yet, is taken as under way, not gone (issue #3994): from
+ * the mark to the record written after the endpoint's answer, a press runs one call of at most ATTEMPT_TIMEOUT_MS and a
+ * few Redis commands, far less than this. A press that stopped in between (a crash, the function's time limit) holds
+ * the original at most this long; then its resend reads as gone and the original may be sent again.
+ */
+export const RESEND_IN_FLIGHT_MS = 15 * 60_000;
+
+/**
  * A resend's mark on the original delivery (resendDelivery): written only while the original still holds the very
  * text read, as the settings' compare-and-set, with the same replies (1 written; [-1] or [-1, n] the text there was another), so
  * compareAndSetReply reads it. Unlike that script, its write keeps the original's expiry in the same step (KEEPTTL),
@@ -1723,6 +1772,12 @@ export async function resendDelivery(store: Store, deliveryId: string, now = Dat
     const last = lastRead[0] === null ? null : parseDelivery(lastRead[0]);
     if (lastRead[0] !== null && !last) return { ok: false, reason: "unavailable" };
     if (last && last.state !== "failed") return { ok: false, reason: "resent" };
+    // No record yet for a resend marked moments ago: that press is calling the endpoint now, and writes its record
+    // only after the answer. It is under way, never gone (issue #3994: a second press in that gap sent the event
+    // again). Only a mark older than RESEND_IN_FLIGHT_MS, or one from before resentAt was kept, reads as gone.
+    if (!last && typeof before.resentAt === "number" && Math.abs(now - before.resentAt) < RESEND_IN_FLIGHT_MS) {
+      return { ok: false, reason: "resent" };
+    }
   }
   // A message kept before the bound, larger than it, is not kept again by hand.
   if (tooLargeToKeep(JSON.stringify({ ...before, attempts: 0, state: "queued", next: 0, lastStatus: 0, lastError: "", lastAt: 0, resentFrom: before.id, resentAs: undefined }))) {
@@ -1744,27 +1799,39 @@ export async function resendDelivery(store: Store, deliveryId: string, now = Dat
     if (!(error instanceof UnknownReplyError)) throw error;
     return { ok: false, reason: "unavailable" };
   }
-  const againId = `dlv_${randomBytes(12).toString("hex")}`;
-  // Two presses at once: only the one that marks the original first goes on (a compare-and-set over the text read).
-  // A press refused below (the minute's limit, the month's deliveries) leaves a mark naming nothing, which allows the next.
-  // The mark read exactly (rules 24 and 30): [-1] / [-1, n] is another press first ("resent"); any other reply is
-  // unknown, never marked: nothing is taken or sent, and it could not be sent just now. A mark that did land names a
-  // resend that was never written, which reads as gone and allows the next press. The mark keeps the original's
-  // expiry in its own step (RESEND_MARK), so whatever fails after it, the original still goes when it would have.
-  let marked: "saved" | "changed";
-  try {
-    marked = compareAndSetReply(await redisPipeline([["EVAL", RESEND_MARK, 1, deliveryKey(deliveryId), raw, JSON.stringify({ ...before, resentAs: againId }), DELIVERY_SECONDS]]), "a webhook resend's mark");
-  } catch (error) {
-    if (!(error instanceof UnknownReplyError)) throw error;
-    return { ok: false, reason: "unavailable" };
-  }
-  if (marked !== "saved") return { ok: false, reason: "resent" };
-  // A count in any other shape is unknown (CX-123 rule 24): the endpoint is not called on it.
+  // The minute's limit, the paid window and the month's delivery are taken before the mark (issue #3994), so a mark
+  // is left only by a press that goes on to call the endpoint: a refused press never marks the original, and a mark
+  // with no record yet is a resend under way (RESEND_IN_FLIGHT_MS above). A count in any other shape is unknown
+  // (CX-123 rule 24): the endpoint is not called on it.
   const count = windowCountOf(await redisPipeline(windowCount(testsKey(statsId), 60)));
   if (count === null || count > TESTS_PER_MINUTE) return { ok: false, reason: "limited" };
   if (store.period?.funded === true && !(await reservePaidResourceWindow(store))) return { ok: false, reason: "unavailable" };
   const taken = await takeAllowance(store, "webhook", 1, now);
   if (!taken.ok) return { ok: false, reason: "used", message: taken.message };
+  const againId = `dlv_${randomBytes(12).toString("hex")}`;
+  // Two presses at once: only the one that marks the original first goes on (a compare-and-set over the text read).
+  // The mark read exactly (rules 24 and 30): [-1] / [-1, n] is another press first ("resent"); any other reply is
+  // unknown: nothing is sent, and it could not be sent just now. A press that does not go on gives back the month's
+  // delivery it took (best effort: a give-back that fails leaves it taken, never one sent twice). The mark keeps the
+  // original's expiry in its own step (RESEND_MARK), so whatever fails after it, the original still goes when it
+  // would have; and it keeps when it was made (resentAt), so the next press knows this one is under way.
+  const mark = JSON.stringify({ ...before, resentAs: againId, resentAt: now });
+  let marked: "saved" | "changed";
+  try {
+    marked = compareAndSetReply(await redisPipeline([["EVAL", RESEND_MARK, 1, deliveryKey(deliveryId), raw, mark, DELIVERY_SECONDS]]), "a webhook resend's mark");
+  } catch (error) {
+    // The mark may have been written and only its answer lost. Nothing goes on an unknown mark, so it is taken off
+    // again, only while the original still holds this very one: left there, it would refuse every press for
+    // RESEND_IN_FLIGHT_MS.
+    await redisPipeline([["EVAL", RESEND_MARK, 1, deliveryKey(deliveryId), mark, raw, DELIVERY_SECONDS]]).catch(() => undefined);
+    await giveAllowance(store, "webhook", 1, now).catch(() => undefined);
+    if (!(error instanceof UnknownReplyError)) throw error;
+    return { ok: false, reason: "unavailable" };
+  }
+  if (marked !== "saved") {
+    await giveAllowance(store, "webhook", 1, now).catch(() => undefined);
+    return { ok: false, reason: "resent" };
+  }
   const again: Delivery = {
     id: againId,
     statsId,
@@ -1785,12 +1852,26 @@ export async function resendDelivery(store: Store, deliveryId: string, now = Dat
   const tried = await attempt(again, endpoint, "taken", now);
   // Tried once, by hand: a failure is shown, never put back on the schedule.
   const done: Delivery = tried.state === "retrying" ? { ...tried, state: "failed", next: 0 } : tried;
+  if (!(await keepTried(store, statsId, done))) return { ok: false, reason: "missing" };
+  return { ok: true, delivery: done, view: await webhooksView(store) };
+}
+
+/**
+ * Writes down a delivery made by hand once its endpoint answered; false when the store closed meanwhile. Its line goes
+ * in the log first: a closing that reads the log finds it, and one already under way refuses the record, so a buyer's
+ * name and email are never written back for a store whose webhooks were forgotten (forgetStoreWebhooks). A refused one
+ * takes its line off again.
+ */
+async function keepTried(store: Store, statsId: string, done: Delivery): Promise<boolean> {
   await redisPipeline([
-    ["SET", deliveryKey(done.id), JSON.stringify(done), "EX", DELIVERY_SECONDS],
     ["LPUSH", logKey(statsId), done.id],
     ["LTRIM", logKey(statsId), 0, LOG_SIZE - 1],
   ]);
-  return { ok: true, delivery: done, view: await webhooksView(store) };
+  const kept = await setWhileStoreLive(store, deliveryKey(done.id), JSON.stringify(done), DELIVERY_SECONDS);
+  // Not known to be written: it went out, and is told so; the log leaves out a line whose record is not there.
+  if (kept === "unknown") console.error("WEBHOOK SENT BY HAND: whether its record was kept is not known", statsId, done.id);
+  if (kept === "gone") await redisPipeline([["LREM", logKey(statsId), 0, done.id]]);
+  return kept !== "gone";
 }
 
 /**
@@ -1838,11 +1919,7 @@ export async function sendTest(store: Store, id: string, now = Date.now()): Prom
     createdAt: now,
   };
   const done = await attempt(delivery, endpoint, "taken", now);
-  await redisPipeline([
-    ["SET", deliveryKey(done.id), JSON.stringify(done), "EX", DELIVERY_SECONDS],
-    ["LPUSH", logKey(statsId), done.id],
-    ["LTRIM", logKey(statsId), 0, LOG_SIZE - 1],
-  ]);
+  if (!(await keepTried(store, statsId, done))) return { ok: false, reason: "missing" };
   return { ok: true, delivery: done, view: await webhooksView(store) };
 }
 

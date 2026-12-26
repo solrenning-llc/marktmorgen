@@ -6013,9 +6013,9 @@ NOTICES_DOC = "docs/outside-review-api-limit-notices.md"         # RA (c): the l
 # the SHA-256 of each text as RA (c) holds it (PINS in tests/agents-ra-section.test.ts): a text that is not the one held
 # is never sent (#5735 A2 of GPT-6.1 Terra)
 HELD_TEXTS = {FULL_REQUEST_DOC: "ad49aed41b913b22bb3d9d3f63bcd687e6450b7ac5991f2c2049d0622db3758b",
-              FULL_REQUEST: "5c05a17a4e9e663491124517f8288f03748ba7e7fd6b35f1c06d0b01acdd8739",
+              FULL_REQUEST: "2052c3bb14f8fa0cd9bc39a7864d93d04022e5299091135d67a56d7c4027d31b",
               CONFERENCE_REQUEST_READ: "e4dd8b3f5390804423a8d0e1127b4e8dc305dc52a3e24a7aeaeb0e8b0836a9d0",
-              CONFERENCE_REQUEST: "bac4f7814965943da192382d740bc9d2e7f27b67f8a652835d27018d6715558e",
+              CONFERENCE_REQUEST: "816b310c12b77f0ae7b9c39f9692e03ffb77706d6372e8575fcfebe5b1f51058",
               NOTICES_DOC: "6894d293794effb0fed8f04f9d6678fff6ec190c621570862ce507515557e25b"}
 # the three reviewers RA (b) names, each with the name the comments give it and the name OpenRouter's price listing
 # gives the model (read on 15/12/2026), so a run is published under the model it asked for and the listing confirms the

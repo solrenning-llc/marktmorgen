@@ -214,14 +214,16 @@ export function linkCount(text: string): number {
 /**
  * Text a member sent, made fit to keep: line endings made one kind, the
  * characters that only exist to hide or reorder text taken out, runs of
- * blank lines folded to one, and cut to its limit.
+ * blank lines folded to one, and cut to its limit, never keeping half an
+ * emoji: Redis's own JSON reader refuses the whole record that holds one
+ * (issue #6063).
  */
 export function cleanText(raw: unknown, max: number): string {
   if (typeof raw !== "string") return "";
   // Cut to a little over the limit first: nothing past it is kept, and every
   // step below then costs time in proportion to what can be kept, never to
   // whatever size a form was sent with.
-  return raw
+  const clean = raw
     .slice(0, max * 2 + 1_000)
     .replace(/\r\n?/g, "\n")
     // Control characters, zero-width characters and the ones that flip the
@@ -234,15 +236,21 @@ export function cleanText(raw: unknown, max: number): string {
     .map((line) => line.slice(0, line.length - trailingRun(line, SPACES)))
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
-    .trim()
-    .slice(0, max);
+    .trim();
+  return cutWhole(clean, max);
+}
+
+/** Cut to `max`, never between the two halves an emoji is written in; a half sent alone is kept as U+FFFD, "�". */
+function cutWhole(text: string, max: number): string {
+  const inside = text.length > max && /[\ud800-\udbff]/.test(text.charAt(max - 1));
+  return text.slice(0, inside ? max - 1 : max).toWellFormed().trimEnd();
 }
 
 const SPACES = new Set([" ", "\t"]);
 
 /** A one-line name: a display name, a space's name, a title. */
 export function cleanLine(raw: unknown, max: number): string {
-  return cleanText(raw, max * 2).replace(/\s+/g, " ").trim().slice(0, max);
+  return cutWhole(cleanText(raw, max * 2).replace(/\s+/g, " ").trim(), max);
 }
 
 /** "just now", "5 min ago", "3 h ago", "Sep 4", "Sep 4, 2025". */

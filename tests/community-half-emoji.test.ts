@@ -1,0 +1,61 @@
+/**
+ * A text cut to its limit never keeps half an emoji (issue #6063). An emoji is written in two halves, and a cut
+ * between them left the first one in the record: JSON.stringify keeps it as an escape (\ud83d), and Redis's own JSON
+ * reader refuses the whole record. A member whose answer was cut that way could then not change their name without an
+ * error, and a notice that reached them and others reached nobody (lib/community-push.ts STILL_IN). The in-memory
+ * stand-in takes such an escape, so what is held here is that none is ever kept. Synthetic data only.
+ */
+import { freshConfig, memberKey, readMember, saveConfig, setProfile, type Member } from "@/lib/community";
+import { MAX_ANSWER, MAX_DISPLAY_NAME, cleanLine, cleanText } from "@/lib/community-text";
+import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, setCommunity, setSubscription, storeForEmail } from "@/lib/store";
+import { paidPeriod } from "./billing-period-fixture";
+import { store as redis } from "./redis-stub";
+import { done, is, part } from "./check";
+
+const HEART = "\u{1F496}";
+const escaped = (text: string) => /\\ud[89a-f]/i.test(JSON.stringify(text));
+
+async function main(): Promise<void> {
+  part("The cut");
+  for (const [name, clean] of [["a text", cleanText], ["a line", cleanLine]] as const) {
+    is(`${name}: an emoji the limit falls inside is left out whole`, clean(`${"a".repeat(9)}${HEART}b`, 10), "a".repeat(9));
+    is(`${name}: one that fits is kept`, clean(`${"a".repeat(8)}${HEART}b`, 10), `${"a".repeat(8)}${HEART}`);
+    is(`${name}: and no space is left at its end`, clean(`${"a".repeat(8)} ${HEART}b`, 10), "a".repeat(8));
+    is(`${name}: halves sent alone are kept as the unknown sign, as Redis reads it`, clean("\udc96one \ud83dtwo\ud83d", 40), "\ufffdone \ufffdtwo\ufffd");
+    is(`${name}: one that ends a text exactly at the limit too, since nothing was cut`, clean(`${"a".repeat(9)}\ud83d`, 10), `${"a".repeat(9)}\ufffd`);
+    is(`${name}: emoji one after another stay as they are`, clean(HEART.repeat(5), 10), HEART.repeat(5));
+    is(`${name}: cut at every length, no half is kept`, Array.from({ length: 24 }, (_, max) => escaped(clean(`x${HEART.repeat(12)}`, max))).includes(true), false);
+  }
+
+  part("A member's record");
+  redis.clear();
+  process.env.UPSTASH_REDIS_REST_URL ??= "http://stub";
+  const OWNER = "club@halfemoji.example";
+  if (!(await claimHandle(OWNER, "halfemojiclub", "Half Emoji Club", "")).ok) throw new Error("no store");
+  await ensureStatsId(OWNER);
+  await ensureStoreId(OWNER);
+  await ensureListId(OWNER);
+  await setSubscription(OWNER, { customerId: "cus_HalfEmoji1", subscriptionId: "sub_HalfEmoji1", active: true, tier: "creator", period: paidPeriod() });
+  await setCommunity(OWNER, true);
+  const club = (await storeForEmail(OWNER))!;
+  const cid = club.community!.id;
+  await saveConfig(cid, freshConfig(club.name));
+  const email = "ana@halfemoji.example";
+  const key = memberKey(email);
+  const record: Member = { k: key, e: email, n: "", h: "", dir: false, mail: false, at: 1, seen: 1, muted: false, removed: false, t: "", q: [], qa: 0, qq: [], s: [] };
+  await redis.pipeline([["HSET", `nl:cm:${cid}:m`, key, JSON.stringify(record)]]);
+  await setProfile(cid, (await readMember(cid, key))!, {
+    name: `${"n".repeat(MAX_DISPLAY_NAME - 1)}${HEART}`,
+    dir: true,
+    mail: false,
+    answers: [`${"a".repeat(MAX_ANSWER - 1)}${HEART}`],
+    questions: ["What do you make?"],
+  }, club);
+  const kept = String((await redis.pipeline([["HGET", `nl:cm:${cid}:m`, key]]))[0]);
+  const read = JSON.parse(kept) as Member;
+  is("the name and the answer are cut before the emoji", [read.n, read.q], ["n".repeat(MAX_DISPLAY_NAME - 1), ["a".repeat(MAX_ANSWER - 1)]]);
+  is("so the record holds no escape Redis would refuse", /\\ud[89a-f]/i.test(kept), false);
+  done();
+}
+
+void main();

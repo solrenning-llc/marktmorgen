@@ -331,6 +331,57 @@ async function main() {
       is(`the count ${lost ? "is lost" : "comes back in another shape"}: no photo is put on a guess`, said, ["photoPaused", 0, true, false]);
     }
     await fresh();
+    const again = async (width: number) => {
+      for (const key of redis.keys()) if (key.startsWith("nl:rl:") && !key.startsWith("nl:rl:review-photos:")) redis.run(["DEL", key]);
+      return statusOf(await send(ONE, { photo: jpeg(width, 600) }));
+    };
+    const window = mine()[0] ?? `nl:rl:review-photos:${statsId}`;
+    redis.run(["SET", window, String(most), "EX", 1_000]);
+    is("the same review, sent four times while the store can keep no more", [await again(800), await again(801), await again(802), await again(803)], Array(4).fill("photoPaused"));
+    is("none of its own three is used", [(await kept(idOne))?.photoPuts, redis.run(["HGET", `nl:rev:${statsId}:${productId}:photos`, idOne])], [undefined, null]);
+    redis.run(["DEL", ...mine()]);
+    is("so in the store's next window it takes all three, and no more", [await again(800), await again(801), await again(802), await again(803), (await kept(idOne))?.photoPuts], ["updated", "updated", "updated", "photoLimit", 3]);
+    is("and the one past its own three takes nothing from the store's count", mine().map((key) => redis.run(["GET", key])), ["3"]);
+    await fresh();
+  }
+
+  part("A photo put on while its review is taken away by something else");
+  {
+    /** The buyer puts a new photo on from another tab right before the first request `when` picks. */
+    const meanwhile = async <T>(when: (command: (string | number)[]) => boolean, put: () => Promise<unknown>, work: () => Promise<T>): Promise<T> => {
+      const real = redis.pipeline.bind(redis);
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        if (commands.some(when)) {
+          redis.pipeline = real;
+          await put();
+        }
+        return real(commands);
+      }) as typeof redis.pipeline;
+      return work().finally(() => { redis.pipeline = real; });
+    };
+    const pictures = () => [...files.keys()].filter((path) => path.startsWith("images/"));
+    const erased = await withPhoto();
+    let before = new Set(pictures());
+    const handed: string[] = [];
+    const other = (session: string) => send(session, { photo: jpeg(1000, 800), text: "From the other tab." });
+    const listed = (await meanwhile((c) => c[0] === "SET" && String(c[1]).startsWith("nl:rev:lock:"), () => other(erased.session), async () =>
+      forgetReviewsPerson(statsId, [productId], SESSIONS[erased.session].email, (await storeForEmail(OWNER))!, handed))).photos;
+    const fresh = pictures().filter((path) => !before.has(path));
+    is("the person erased: the photo that was read and the new one are both handed on to be deleted", [await kept(erased.id), fresh.length, listed, handed], [null, 1, [erased.path, ...fresh], [erased.path, ...fresh]]);
+
+    const plain = await withPhoto();
+    is("no other tab: its one photo, once", (await forgetReviewsPerson(statsId, [productId], SESSIONS[plain.session].email, (await storeForEmail(OWNER))!)).photos, [plain.path]);
+
+    const dropped = await withPhoto();
+    before = new Set(pictures());
+    let said = "";
+    const back = await meanwhile((c) => c[0] === "DEL" && c[1] === reviewsKey, async () => { said = statusOf(await other(dropped.session)); }, () => dropReviews(statsId, productId));
+    is("the product removed: the other tab is told nothing was saved, and no photo is left out", [said, back.includes(dropped.path), pictures().filter((path) => !before.has(path))], ["busy", true, []]);
+    const held = await withPhoto();
+    redis.run(["SET", `nl:rev:lock:${statsId}:${productId}`, "another", "EX", 60]);
+    is("its reviews being changed all the while: nothing is deleted, and it says so", [await dropReviews(statsId, productId).then(() => "done", () => "failed"), (await kept(held.id))?.photo?.path], ["failed", held.path]);
+    redis.run(["DEL", `nl:rev:lock:${statsId}:${productId}`]);
+    await dropReviews(statsId, productId);
   }
 
   part("The kept count goes with the product's reviews");

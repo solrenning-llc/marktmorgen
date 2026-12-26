@@ -152,17 +152,18 @@ export async function POST(request: NextRequest) {
       name: read("name"),
       paidAt: proof.paidAt,
       photo: checked !== null,
+      // The store's count for this window is asked under the review's lock, once a slot is free, and before the slot is
+      // taken: a photo that is not kept takes nothing from the other buyers' reviews, nor from this one's three.
+      mayKeep: () => takeReviewPhoto(statsId, store.tier),
     }, store);
     const written = saved.state === "created" || saved.state === "updated";
     const granted = written && saved.photoGranted;
     let photo: ReviewPhoto | null = null;
     // Past the ceiling: the words are saved, the photo is not stored, and the buyer is told.
-    const photoLimit = written && checked !== null && !granted;
+    if (written && saved.photoHeld) photoPaused = true;
+    const photoLimit = written && checked !== null && !granted && !photoPaused;
     let photoFailed = false;
-    // And only while the store may keep one more in this window (takeReviewPhoto): asked last, so a photo that is not
-    // kept for another reason takes nothing from the other buyers' reviews.
-    if (granted && checked && !(await takeReviewPhoto(statsId, store.tier).catch(() => false))) photoPaused = true;
-    else if (granted && checked) {
+    if (granted && checked) {
       try {
         photo = await putReviewPhoto(storeRef(store), checked);
       } catch (error) {

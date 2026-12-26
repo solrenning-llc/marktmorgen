@@ -55,7 +55,7 @@ export function DiscountImpact({ rows, refundsRead, currency, elsewhere = [], co
       <p className="mt-2 text-xs text-ink-soft">
         {`Discounts took ${money(given)} off ${count(discountedSales)} ${discountedSales === 1 ? "sale" : "sales"}, which brought in ${money(discountedMoney)}. `}
         Each checkout is grouped by the discount it had, as Stripe took it off: a code, your store sale, a fair price for the buyer&apos;s country, a
-        membership&apos;s introductory price or a come-back offer. Bought again counts any later purchase from the same address; refunded counts
+        membership&apos;s introductory price or a come-back offer. Bought again counts any later purchase from the same address, except a tip; refunded counts
         refunds in part too. For how long members who joined with a discount stay, see Membership numbers.
       </p>
       {abroad ? (
@@ -71,7 +71,7 @@ export function DiscountImpact({ rows, refundsRead, currency, elsewhere = [], co
 /** A code's row header: the code as a buyer types it, or what the row holds. */
 function codeName(row: DiscountCodeRow): string {
   if (row.group === "code" && row.code) return row.code;
-  return row.group === "others" ? "Other codes" : "Not named: typed at checkout, or from a code link this page cannot read";
+  return row.group === "others" ? "Other codes" : "Typed at checkout (Stripe does not say which code)";
 }
 
 /** The checkouts with a code, by the code they used, in the store's currency (lib/discount-impact.ts, discountCodes). */
@@ -107,7 +107,7 @@ function SalesByCode({ codes, refundsRead, money }: { codes: DiscountCodeRow[]; 
       </div>
       <p className="mt-2 text-xs text-ink-soft">
         Each sale with a code is listed under the code it used, so you can see which code sold. These rows add up to the Discount code row
-        above. When a buyer types a code in the payment page, Stripe does not tell us which one. When a buyer comes from an old or hand-made link, its code may be one this page cannot read. Both are counted together.
+        above. When a buyer types a code in the payment page, Stripe does not tell us which one, so those sales are counted together.
       </p>
     </div>
   );

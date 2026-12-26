@@ -306,14 +306,38 @@ function draftWords(key: keyof Draft, value: Draft[keyof Draft]): string {
   return String(value).trim() ? String(value) : "Empty";
 }
 
-/** Where what is saved now differs from the form. A field that means nothing in both is left out. */
-function changedRows(mine: Draft, saved: Draft, aboutUnread: boolean): { key: string; label: string; saved: string; mine: string }[] {
+/**
+ * The form as saving it leaves the product: a field that the choice of how it charges hides is sent empty (payloadOf),
+ * and an amount is the same however it was typed ("27.5" and "27.50").
+ */
+function asSaved(draft: Draft, currency: Currency): Draft {
+  const amount = (typed: string) => {
+    const read = readMoney(typed, currency);
+    return read === null ? typed.trim() : moneyField(read, currency);
+  };
+  const { every } = draft;
+  const pwyw = draft.pwyw && !every;
+  const introPrice = every ? amount(draft.introPrice) : "";
+  return {
+    ...draft,
+    price: amount(draft.price),
+    everyCount: every ? String(parseEvery(every, Number(draft.everyCount))) : "1",
+    trial: every ? draft.trial.trim() : "",
+    payments: every ? draft.payments.trim() : "",
+    introPrice,
+    introCount: introPrice && every === "month" ? String(Number(draft.introCount) || 1) : "1",
+    yearlyPrice: every === "month" ? amount(draft.yearlyPrice) : "",
+    pwyw,
+    suggested: pwyw ? amount(draft.suggested.trim() || draft.price) : "",
+  };
+}
+
+/** Where what is saved now differs from what saving the form would leave. */
+function changedRows(form: Draft, saved: Draft, aboutUnread: boolean, currency: Currency): { key: string; label: string; saved: string; mine: string }[] {
+  const mine = asSaved(form, currency);
   return DRAFT_LABELS.filter(([key]) =>
     String(mine[key]) !== String(saved[key]) &&
-    !(key === "about" && aboutUnread && !mine.about) &&
-    !(key === "introCount" && !mine.introPrice.trim() && !saved.introPrice) &&
-    !(key === "suggested" && !mine.pwyw && !saved.pwyw) &&
-    !(key === "everyCount" && !mine.every && !saved.every),
+    !(key === "about" && aboutUnread && !mine.about),
   ).map(([key, label]) => ({ key, label, saved: draftWords(key, saved[key]), mine: draftWords(key, mine[key]) }));
 }
 
@@ -2740,7 +2764,7 @@ export function ProductEditor({
               />
               {changed ? (
                 <ChangedNotice
-                  rows={changedRows(draft, draftOf(changed.now, currency, changed.now.about), aboutUnread)}
+                  rows={changedRows(draft, draftOf(changed.now, currency, changed.now.about), aboutUnread, currency)}
                   unshown={changed.unshown === true}
                   busy={busy}
                   onKeep={() => {

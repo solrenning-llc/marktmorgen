@@ -215,6 +215,34 @@ async function main() {
   await old.settle();
   is("then it is", (await listed()).priceCents, 2500);
 
+  part("The notice says what keeping the form would leave");
+  /** A form changed after somebody else gave the product a new yearly price and trial: what the notice compares. */
+  const compared = async (change: Record<string, unknown>, other: Record<string, unknown>) => {
+    await fresh();
+    const before = { yearly: { price: "190" }, trial: "7" };
+    await elsewhere(before);
+    old = await tab();
+    await elsewhere({ ...before, ...other });
+    await old.type(change);
+    await old.save();
+    return old.notice()?.rows.map((r) => [r.label, r.saved, r.mine]);
+  };
+  is("charged once a year, there is no yearly price beside it", await compared({ every: "year" }, { yearly: { price: "200" }, trial: "14" }), [
+    ["How often it charges", "Monthly", "Yearly"], ["Free trial, in days", "14", "7"], ["Or pay yearly", "200", "Empty"],
+  ]);
+  old.notice()?.onKeep();
+  await old.settle();
+  await old.save();
+  is("and none is saved", (await listed()).yearly, null);
+  is("sold once, nothing of a membership stays", await compared({ every: "" }, { title: "Fourth" }), [
+    ["What you are selling", "Fourth", "Weekly letters"], ["How often it charges", "Monthly", "Once (not a membership)"], ["Free trial, in days", "7", "Empty"], ["Or pay yearly", "190", "Empty"],
+  ]);
+  is("an amount typed another way is the same amount", await compared({ price: "27.5", yearlyPrice: "190.00" }, { price: "27.50", title: "Fifth" }), [["What you are selling", "Fifth", "Weekly letters"]]);
+  is("a price that buyers choose suggests the price when nothing else is typed", await compared({ every: "", pwyw: true, price: "25.00" }, { title: "Sixth" }), [
+    ["What you are selling", "Sixth", "Weekly letters"], ["Price", "20", "25"], ["How often it charges", "Monthly", "Once (not a membership)"], ["Free trial, in days", "7", "Empty"],
+    ["Or pay yearly", "190", "Empty"], ["Let buyers pay what they want", "No", "Yes"], ["Suggested price", "Empty", "25"],
+  ]);
+
   part("What is not another change");
   await fresh("The first words.");
   old = await tab();

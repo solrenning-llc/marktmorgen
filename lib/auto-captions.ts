@@ -206,7 +206,7 @@ function parsePending(raw: unknown): Pending | null {
 
 export type AutoAnswer =
   | { ok: true; writing: string[]; cents: number }
-  | { ok: false; reason: "off" | "unknown" | "not_ready" | "language" | "long" | "busy" | "held" | "checking" | "owed" | "refund_pending" | "refunded" | "credited" | "plan" | "card" | "declined" | "unavailable" };
+  | { ok: false; reason: "off" | "unknown" | "not_ready" | "language" | "long" | "busy" | "held" | "checking" | "unanswered" | "owed" | "refund_pending" | "refunded" | "credited" | "plan" | "card" | "declined" | "unavailable" };
 
 /** What captions for this video cost, by how many languages: its length as charged. Null when it cannot have them yet. */
 export async function autoQuote(pathname: string): Promise<{ minutes: number; seconds: number } | null> {
@@ -218,7 +218,8 @@ export async function autoQuote(pathname: string): Promise<{ minutes: number; se
 /**
  * Charges for captions in the languages asked, and asks the service to write
  * them. Nothing is charged unless all of it can be asked for; a request the
- * service refuses is refunded at once.
+ * service refuses is refunded at once, and one it did not answer is kept
+ * and looked at again ("unanswered").
  */
 export async function requestAutoCaptions(store: Store, pathname: string, spoken: unknown, also: unknown, now = Date.now()): Promise<AutoAnswer> {
   if (!streamConfig() || !isRedisConfigured() || !isBillingConfigured()) return { ok: false, reason: "off" };
@@ -303,7 +304,15 @@ export async function requestAutoCaptions(store: Store, pathname: string, spoken
     generateMoments: false,
   });
   const success = (answer.data as { success?: unknown } | null)?.success;
-  if (answer.status !== 200 || success === false) {
+  // No answer, a 408 or a 5xx does not say that nothing was started: the service may be writing them, and charging for
+  // it. The request stays recorded and queued, as written above: what arrives is listed, and what has not after
+  // GIVE_UP_HOURS is refunded. Only a refusal is refunded here.
+  const refused = (answer.status === 200 && success === false) || (answer.status >= 400 && answer.status < 500 && answer.status !== 408);
+  if (answer.status !== 200 && !refused) {
+    console.error("the video service did not answer a request for captions", answer.status);
+    return { ok: false, reason: "unanswered" };
+  }
+  if (refused) {
     console.error("the video service would not write captions", answer.status, answer.data);
     const refundKey = `nl-${sign}:refund`;
     if (await giveBack(pending, null, refundKey)) {

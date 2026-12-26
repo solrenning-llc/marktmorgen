@@ -3997,8 +3997,8 @@ export const MOVE_TAP_LOCKS: Record<string, { takes: number; waitMs: number; sou
  * and the exact read of every store of the account.
  */
 export const MOVE_TAP_COMMANDS_UNCONTENDED = 240;
-/** Pipelines a tap sends, each a trip to the database one after another: measured 101 (tests/move-cost.test.ts). */
-export const MOVE_TAP_PIPELINES = 105;
+/** Pipelines a tap sends, each a trip to the database one after another: measured 106 (tests/move-cost.test.ts), with the look at whose each session is (#6069). */
+export const MOVE_TAP_PIPELINES = 106;
 /**
  * Bytes a tap moves through the database both ways, as the REST API carries them, with every store at MAX_STORE_BYTES:
  * measured 26,374,335 since main's per-store pace reads the store once more (takeMove), 25,372,214 before it, 21,369,012
@@ -4048,7 +4048,7 @@ export const MOVES_MONTH_KEPT = MOVE_BROKEN_OPEN_MOST * (2 * MOVE_BROKEN_RECORD_
 export const MOVES_MONTH_COST = MOVES_PER_MONTH * MOVE_TAP_COST + MOVES_MONTH_KEPT;
 /** What MOVES_MONTH_COST does not bound, each open, never zero: while any is, the fixed-cost line's reviewed ceiling stays unknown. */
 export const MOVE_COST_UNKNOWNS: readonly string[] = [
-  "Sessions: the tap logs out every session of both addresses (lib/auth.ts endAllSessions: one SMEMBERS, then two DEL a session); no count of an account's sessions bounds them. Priced with the one session the move was asked from.",
+  "Sessions: the tap logs out every session of both addresses (lib/auth.ts endAllSessions: one SMEMBERS, one MGET of whose each is, then two DEL a session); no count of an account's sessions bounds them. Priced with the one session the move was asked from.",
   "Memberships: each team the address is on (lib/team.ts moveMemberships) takes its team's lock (4 s), reads and writes the team, copies its pipeline access and moves its API keys (lib/api-key-pause.ts movedMaker); no count bounds the teams one address may be on. Priced with none.",
   "Phone devices: lib/phone-alerts.ts movePhoneDevices reads every store of the account and every store the address helps run, with up to four compare-and-set tries of each one's device list; the lists' bytes are not bounded here and the member stores are counted with the memberships. Priced with no device lists.",
   "Undo and failures: a move refused or failing after the ways in moved (app/api/auth/move finishMove, undo and the catch that reads both addresses again) moves passkeys and two-step login back and logs out; not measured, priced as the tap that moved.",

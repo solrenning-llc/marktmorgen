@@ -194,6 +194,51 @@ for (const [who, op, key, run] of DELETIONS) {
   });
 }
 
+/** Runs the first pipeline that deletes `key`, and answers it as `told` says; what follows is answered as it is. */
+function once(key: string, told: () => unknown[], then: () => void = () => {}) {
+  let used = false;
+  redis.pipeline = (async (commands: Command[]) => {
+    sent.push(...commands);
+    const out = await real(commands);
+    if (used || commands[0]?.[0] !== "DEL" || commands[0][1] !== key) return out;
+    used = true;
+    then();
+    return told();
+  }) as typeof redis.pipeline;
+}
+for (const [label, told] of [["lost", () => { throw new Error("no answer (test)"); }], ["2", () => [2, 0, 0, 1, 1]]] as [string, () => unknown[]][]) {
+  test(`a deletion whose answer is ${label} is asked for once more, so the owner is still told of it`, async () => {
+    for (const [conn, run, said] of [
+      ["nl:metaads:conn:cstats", () => forgetMetaUser(META), (r: unknown) => (r as { statsId: string }[]).map((x) => x.statsId).join()],
+      ["nl:metaads:conn:cstats", () => disconnectMeta("cstats"), (r: unknown) => (r === false ? "none" : "cstats")],
+      [zoomConnKey("cstats"), () => forgetUser("zoom", ZOOM), (r: unknown) => (r as { statsId: string }[]).map((x) => x.statsId).join()],
+      [zoomConnKey("cstats"), () => disconnect("cstats", "zoom"), (r: unknown) => (r ? "cstats" : "none")],
+    ] as [string, () => Promise<unknown>, (r: unknown) => string][]) {
+      redis.clear();
+      seedZoom(ZOOM, "cstats");
+      seedMeta(META, "cstats");
+      once(conn, told);
+      try {
+        assert.equal(said(await run()), "cstats");
+        assert.equal(sent.filter((c) => c[0] === "DEL" && c[1] === conn).length, 2, "asked twice");
+      } finally { restore(); }
+      assert.equal(redis.run(["EXISTS", conn]), 0);
+    }
+  });
+}
+
+test("Meta: connected again while the answer was on its way: the new connection is not taken away", async () => {
+  redis.clear();
+  seedMeta(META, "cstats");
+  const key = metaConnKey("cstats");
+  const again = JSON.stringify({ ...(JSON.parse(String(redis.run(["GET", key]))) as object), connectedAt: Date.now() });
+  once(key, () => { throw new Error("no answer (test)"); }, () => { redis.run(["SET", key, again]); });
+  try {
+    await assert.rejects(() => forgetMetaUser(META));
+  } finally { restore(); }
+  assert.equal(redis.run(["GET", key]), again);
+});
+
 test("Meta callback: an unknown store list answers 503 with no confirmation code, so Meta asks again", async () => {
   redis.clear();
   seedMeta("10150000000000004", "mstats4");

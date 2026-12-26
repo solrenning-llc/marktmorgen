@@ -31,13 +31,16 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   return new Response("{}", { status: 200 });
 }) as typeof fetch;
 
-// The deletion is applied, then its reply is lost once: the first disconnect stops after forgetting the connection.
+// The deletion is applied, then its reply is lost, and lost again when it is asked for once more (#5234): the first
+// disconnect stops after forgetting the connection.
 const raw = redis.pipeline.bind(redis);
 let loseDeleteReply = "";
+let losses = 0;
 redis.pipeline = (async (commands: (string | number)[][]) => {
   const result = await raw(commands);
   if (loseDeleteReply && commands.some((c) => c[0] === "DEL" && c[1] === loseDeleteReply)) {
-    loseDeleteReply = "";
+    losses += 1;
+    if (losses === 2) loseDeleteReply = "";
     throw Error("synthetic lost deletion reply");
   }
   return result;
@@ -65,6 +68,7 @@ function fixture(provider: "google" | "zoom", host: string) {
 async function reset(how: typeof answer) {
   redis.clear();
   loseDeleteReply = "";
+  losses = 0;
   requests = 0;
   active = true;
   answer = how;

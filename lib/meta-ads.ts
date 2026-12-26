@@ -725,19 +725,29 @@ export async function disconnectMeta(statsId: string): Promise<MetaAccount | nul
   if (!c) return false;
   // Forgotten here whatever Meta says: a give-back that fails must not keep a connection the creator ended.
   await giveBack(statsId, c).catch((error) => console.error("giving the Meta permission back failed", error));
-  await forget(statsId, c.user);
+  await forget(statsId, c);
   return c.accounts.find((a) => a.id === c.account) ?? null;
 }
 
-/** Forgets one store's connection and what was read from it, each deletion confirmed. */
-async function forget(statsId: string, user: string): Promise<void> {
-  await deleteConfirmed([
+/**
+ * Forgets one store's connection and what was read from it, each deletion confirmed. When the answer is lost or cannot
+ * be this command's, it is asked for once more: left there, a connection already gone would be passed over by the next
+ * notice or press, and its owner never told. Never over a connection made since.
+ */
+async function forget(statsId: string, c: Connection): Promise<void> {
+  const deletions = [
     ["DEL", connKey(statsId)],
     ["DEL", readKey(statsId)],
     ["DEL", linesKey(statsId)],
     ["SREM", STORES_KEY, statsId],
-    ["SREM", userKey(user), statsId],
-  ], "a Meta connection's deletion");
+    ["SREM", userKey(c.user), statsId],
+  ];
+  const what = "a Meta connection's deletion";
+  await deleteConfirmed(deletions, what).catch(async (error: unknown) => {
+    const now = await exactConnection(statsId);
+    if (now && now.connectedAt !== c.connectedAt) throw error;
+    await deleteConfirmed(deletions, what);
+  });
 }
 
 // ---- Meta's notice that a person removed the app ---------------------------------------
@@ -859,7 +869,7 @@ export async function forgetMetaUser(
         kept.push(statsId);
         continue;
       }
-      await forget(statsId, user);
+      await forget(statsId, c);
       forgot.push({ statsId, owner: c.owner });
     }
     const walked = pass.filter((statsId) => !kept.includes(statsId));

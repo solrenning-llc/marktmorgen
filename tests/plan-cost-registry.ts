@@ -4178,7 +4178,8 @@ export const PAYPAL_WATCH_LOOKS = { looksPerOrderWatched: 410, lateLookSeconds: 
  *   LEVE on #5368), and the read of the user's stores (SMEMBERS), one pipeline;
  * - for each of at most storesPerPass (FORGET_PASS) stores: its renewal lock tried lockTries times in lockWaitMs
  *   (lib/redis-lock.ts takeLock, waits of 20 ms doubling to 250 ms), then storeCommandsAfterLock: the connection's
- *   GET, its DEL, the test mark's DEL and the store's SREM from the index, and the lock let go (EVAL, GET, DEL);
+ *   GET, its DEL, the test mark's DEL and the store's SREM from the index, those three once more when their answer is
+ *   lost, and the lock let go (EVAL, GET, DEL);
  * - markBytes kept markSeconds: the mark's key (58 bytes) and its value (at most the 16 digits KEEP_UNLESS_GONE
  *   reads), rounded up, one mark a Zoom account.
  * Bounded per sending address by the route's PER_MINUTE (noticesPerAddressMinute); a notice signed again by Zoom is a
@@ -4193,7 +4194,7 @@ export const ZOOM_NOTICE_FORGET = {
   storesPerPass: 50,
   lockWaitMs: 9_000,
   lockTries: 39,
-  storeCommandsAfterLock: 7,
+  storeCommandsAfterLock: 10,
   markBytes: 128,
   markSeconds: 86_400,
 } as const;

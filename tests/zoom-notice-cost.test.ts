@@ -107,10 +107,18 @@ async function main(): Promise<void> {
     redis.run(["SADD", index, other]);
   }
   const sent: Command[] = [];
+  const lost = new Set<string>();
   const pipeline = redis.pipeline.bind(redis);
   redis.pipeline = (async (commands: Command[]) => {
     sent.push(...commands);
-    return pipeline(commands);
+    const answered = await pipeline(commands);
+    // Each store's deletion runs and its answer is lost once, so it is asked for once more: the most a store takes.
+    const gone = String(commands[0]?.[1]);
+    if (commands[0]?.[0] === "DEL" && gone.startsWith("nl:meet:conn:") && !lost.has(gone)) {
+      lost.add(gone);
+      throw new Error("no answer (test)");
+    }
+    return answered;
   }) as typeof redis.pipeline;
   const outcome = await forgetUser("zoom", USER).catch((error: unknown) => error);
   redis.pipeline = pipeline as typeof redis.pipeline;

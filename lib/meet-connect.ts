@@ -575,10 +575,13 @@ function salvage(raw: string, statsId: string, provider: MeetProvider, host: str
 
 /**
  * Sends one pipeline that deletes, each reply confirmed by a count its own command could give (DEL, SREM), or
- * UnknownReplyError: never taken as done unseen, nor on an answer such as two for one key (#5234).
+ * UnknownReplyError: never taken as done unseen, nor on an answer such as two for one key (#5234). An answer that is
+ * lost, or not such a count, is asked for once more, under the same lock: left there, a connection already gone would be
+ * passed over by the next notice or press, and its owner never told.
  */
 async function deleteConfirmed(commands: (string | number)[][], what: string): Promise<void> {
-  if (!countsWithin(await redisPipeline(commands), commands)) throw new UnknownReplyError(what);
+  const done = async () => countsWithin(await redisPipeline(commands), commands);
+  if (!(await done().catch(() => false)) && !(await done())) throw new UnknownReplyError(what);
 }
 
 /**

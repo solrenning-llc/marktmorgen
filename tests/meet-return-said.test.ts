@@ -57,6 +57,7 @@ async function main() {
     redis.run(["DEL", "nl:rl:none", ...[...redis.keys()].filter((key) => key.startsWith("nl:rl:"))]);
     let page = await opened(await backFrom());
     is("is told that the attempt expired", [page.at, /connection attempt had expired/.test(page.html)], [at, true]);
+    if (email === OWNER) is("and where to start again, whichever connection it was", /from this page or, for the calendar of your own busy times, from Your calendar in the studio/.test(page.html), true);
     for (let i = 0; i < 80; i += 1) await backFrom();
     page = await opened(await backFrom());
     is("and that there were too many", [page.at, /too many attempts in a few minutes/.test(page.html)], [at, true]);

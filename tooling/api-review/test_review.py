@@ -12628,6 +12628,37 @@ def stuck_runs():
     finally: review.HURRY, SessionGroup.join = real; let.set()
     for one in review.RUN_THREADS: one.join(5)
     return held, max(most), run()[0] is not None
+def runs_at_once():
+    """What a run ends as while four others are still going, their counting threads with them, and what those end as; then
+    whether a thread a run has noted, and not started yet, is still noted once another run has come and gone."""
+    folder, got, real, seen = tempfile.mkdtemp(dir=TMP), [], threading.Thread.start, []
+    wait = ["sh", "-c", 'while [ ! -e "$0" ]; do sleep 0.05; done', os.path.join(folder, "go")]
+    def run(command): got.append(review.run_limited(command, TMP, TMP, None, None, 60, groups=SessionGroup))
+    def going(): return sum(one.is_alive() for one in review.RUN_THREADS)
+    for one in review.RUN_THREADS:   # of the checks before
+        if one.is_alive(): one.join(5)
+    others = [threading.Thread(target=run, args=(wait,)) for _ in range(4)]
+    for one in others: one.start()
+    try:
+        until = time.monotonic() + 30
+        while going() < 4 and time.monotonic() < until: time.sleep(0.05)
+        fifth = stopped_text(lambda: run(["true"])), got[:]
+    finally:
+        with open(wait[-1], "w"): pass
+        for one in others: one.join(60)
+    def start(thread):
+        if not seen and hasattr(thread, "done"):   # the first of the run's own: noted, and not alive yet
+            seen.append(thread)
+            between = threading.Thread(target=run, args=(["true"],))
+            real(between); between.join(60)
+            seen.append(thread in review.RUN_THREADS)
+        real(thread)
+    threading.Thread.start = start
+    try: run(["true"])
+    finally: threading.Thread.start = real
+    return fifth, got[1:5], seen[1:], got[5:]
+check("the threads of runs still going hold no other run back, and one noted and not started yet stays noted", runs_at_once(),
+      (("done", [(0, None)]), [(0, None)] * 4, [True], [(0, None)] * 2))
 check("a run that is over before the thread that puts it into its groups gets to it is put into none", late_thread(), ((-9, "time"), ENDED))
 check("with four threads of the runs before held up by the system, no other run starts, until they are let go", stuck_runs(),
       ([(-9, "time")] * 4 + ["no test runs: 4 threads of the runs before are still held up by the system"] * 2, 4, True))

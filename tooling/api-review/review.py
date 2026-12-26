@@ -5507,7 +5507,8 @@ def folder_bytes(path, most, stop=lambda: False, within=None):
     return total
 
 
-RUN_THREADS, STUCK_MOST = [], 4   # the threads of the runs here, and how many the system may still hold up for one more to start
+RUN_THREADS, RUN_LOCK = [], threading.Lock()   # the threads of the runs here, each with its run's done; changed by one run at a time
+STUCK_MOST = 4   # how many threads of runs that are done the system may still hold up for one more run to start
 HURRY = 10   # the rounds a thread of a run is still waited for once it is to be left behind
 
 # What a run is started as: a shell that waits for a line, and becomes the run's command then, with nothing to read. A
@@ -5522,11 +5523,11 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
     it starts is in them; the seconds are counted from before that, and end a run that is not in them yet too. It is
     ended when folder takes more than TEST_DISK_BYTES (folder_bytes) or its disk has less than TEST_DISK_LEFT left
     ("disk"), or when it has lasted seconds ("time"). With less than that left before it starts, no test runs
-    (SystemExit), nor with STUCK_MOST threads of the runs before it still held up by the system, each with files open: what
-    never answers is left behind a bounded number of times. The folder is counted in a thread of its own, every poll seconds too, so a count that takes long, or
-    one held up by the disk, keeps neither the time nor what the disk has left from being looked at; and what a count
-    finds ends the run then, not at the next look. A count that fails ends it too, and its error is raised, whatever
-    limit the run had passed. The folder is held open from before the run, so what is counted is the one given, wherever
+    (SystemExit), nor with STUCK_MOST threads of runs that are done still held up by the system, each with files open: what
+    never answers is left behind a bounded number of times. The threads of runs still going do not count. The folder is
+    counted in a thread of its own, every poll seconds too, so a count that takes long, or one held up by the disk, keeps
+    neither the time nor what the disk has left from being looked at; and what a count finds ends the run then, not at
+    the next look. A count that fails ends it too, and its error is raised, whatever limit the run had passed. The folder is held open from before the run, so what is counted is the one given, wherever
     a process moves it; and one no longer at its path, or with another there, as a count begins or as it ends, is taken
     for one past its limit. However the run is over, by itself too, every process of it is ended and its groups are
     removed. A run that passed no limit then has its folder counted once more, whole, as nothing writes under it any
@@ -5549,6 +5550,7 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
             except OSError: return True
         def full(at, stop): return moved(at) or folder_bytes(".", TEST_DISK_BYTES, stop, at) > TEST_DISK_BYTES or moved(at)
         over, answered, past = threading.Event(), threading.Event(), []   # past: what the counts found, True or the error of one
+        done = threading.Event()   # its threads are waited for no more
         looks, found, ends, counter, rounds = select.poll(), None, None, None, END_ROUNDS   # found: ready once past has something; ends: once the command is over
         def beside(work):
             """The thread of work(at), which says whether the folder is past its limit. at, the folder held open, and found
@@ -5563,7 +5565,9 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
                     for one in mine: os.close(one)
             try:
                 for one in (disk, found): mine.append(os.dup(one))
-                thread = threading.Thread(target=run, daemon=True); RUN_THREADS.append(thread); thread.start()   # noted first: once started, its files are its own
+                thread = threading.Thread(target=run, daemon=True); thread.done = done
+                with RUN_LOCK: RUN_THREADS.append(thread)
+                thread.start()   # noted first: once started, its files are its own
             except BaseException:
                 for one in mine: os.close(one)
                 raise
@@ -5598,9 +5602,10 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
                 if full(at, over.is_set): return True
         try:
             found = os.eventfd(0)
-            RUN_THREADS[:] = [one for one in RUN_THREADS if one.is_alive()]
-            if len(RUN_THREADS) >= STUCK_MOST:
-                raise SystemExit(f"no test runs: {len(RUN_THREADS)} threads of the runs before are still held up by the system")
+            with RUN_LOCK:
+                RUN_THREADS[:] = [one for one in RUN_THREADS if one.is_alive() or not one.done.is_set()]
+                left = sum(one.done.is_set() for one in RUN_THREADS)
+            if left >= STUCK_MOST: raise SystemExit(f"no test runs: {left} threads of the runs before are still held up by the system")
             if short(): raise SystemExit(f"no test runs: its disk has less than {TEST_DISK_LEFT} bytes left")
             group, proc, entering, limit, memory, stuck = groups(), None, None, None, False, None
             try:
@@ -5647,6 +5652,7 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
             try:
                 if counter: ended(counter, rounds * END_PAUSE)
             finally:
+                done.set()
                 for one in (disk, found, ends):
                     if one is not None: os.close(one)
         return proc.returncode, limit

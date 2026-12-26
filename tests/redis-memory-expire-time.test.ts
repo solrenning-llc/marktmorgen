@@ -8,7 +8,8 @@
  * so "060" there is 60 (A2). The stand-in reads those numbers only as the plain decimal digits lib/ sends, and refuses
  * any other text loudly, before the script writes anything: it does not imitate Lua's other readings.
  *
- * No case compared with the real server depends on how soon a key is read: a time there is a day or more, and the end
+ * No case compared with the real server depends on how soon a key is read, but the two of AT_THE_END, each one script,
+ * for which the server's clock stands still: a time in the others is a day or more, and the end
  * is read with PEXPIRETIME, held between the server's own TIME just before the command and just after it (A3). The few
  * whose reading changes sooner (TTL_ROUNDED), three of them with a time under two seconds, run the command, PEXPIRETIME
  * and that reading in one script, for which the server's clock stands still. The stand-in runs on a still clock, so its
@@ -266,9 +267,9 @@ test("stand-in: a key that ends at 2^53 + 1 is there when the clock is at 2^53",
   assert.equal(store.run(["GET", "s"]), "w");
 });
 
-// Was RED (GPT-6.1 Terra on #6045): a key that SET ends in this very millisecond is still there, as on Redis, which keeps
-// it to the end of it (the real server says so below, in one script); one that ended before is not. DEL counts it: it looks
-// only at its first key's time (issue #5998).
+// Was RED (GPT-6.1 Terra on #6045): SET leaves a key that ends in this very millisecond there, as Redis does, which keeps it
+// to the end of it (the real server says so below, in one script); one that ended before is not. DEL counts it here as
+// its second key, since it looks only at its first key's time (issue #5998). A read does not find it: the stand-in takes a key away at its end, not after it (#6022).
 test("stand-in: SET with an end at this very millisecond leaves the key there; one before does not", () => {
   const now = 1_800_000_000_000;
   for (const [unit, time, kept] of [["PXAT", now, 1], ["PXAT", now - 1, 0], ["EXAT", now / 1000, 1], ["EXAT", now / 1000 - 1, 0]] as const) {

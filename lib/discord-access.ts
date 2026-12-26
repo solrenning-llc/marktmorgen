@@ -20,7 +20,7 @@ import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
 import { LockBusyError, releaseLock, takeLock, type Held } from "@/lib/redis-lock";
 import { emailKey, storeKey } from "@/lib/learn";
-import type { Store } from "@/lib/store";
+import { ensureListId, storeRef, type Store } from "@/lib/store";
 import { storeForIdExactly } from "@/lib/store-exact";
 import { giveRole, putMember, removeMember, takeRole } from "@/lib/discord";
 import { KICK_TRIES, rolesDiff, rolesFor } from "@/lib/discord-rules";
@@ -133,9 +133,11 @@ const DELETION_RUN_SECONDS = 15 * 60;
  * this finds the note or the deletion finds the account. Not read: taken as deleted, and the buyer is asked to try again.
  */
 async function deletedMeanwhile(store: Store, email: string, began: number): Promise<boolean> {
-  if (!store.listId) return false;
+  // A store read before it had a list may have one now, made by its first deletion: read again, never taken as "nobody".
+  const listId = store.listId ?? (await ensureListId(storeRef(store)).catch(() => null))?.listId;
+  if (!listId) return true;
   const seconds = DELETION_RUN_SECONDS + Math.max(0, Math.ceil((Date.now() - began) / 1000));
-  const replies = await redisPipeline([erasedWithinCommand(store.listId, email, seconds)]).catch(() => null);
+  const replies = await redisPipeline([erasedWithinCommand(listId, email, seconds)]).catch(() => null);
   return repliesFor(replies, 1)?.[0] !== 0;
 }
 

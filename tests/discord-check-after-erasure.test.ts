@@ -13,6 +13,7 @@ import { MEMBER_LOCK_SECONDS, checkMember, joinServer, sweepDiscord } from "@/li
 import { forgetServer } from "@/lib/discord-store";
 import { erasePerson } from "@/lib/person-erasure";
 import { normaliseEmail } from "@/lib/auth";
+import { ownerKey, storeRef, type Store } from "@/lib/store";
 import { suppressCommand, suppressedKey } from "@/lib/suppression";
 import { store as redis } from "./redis-stub";
 import { makeWorld } from "./erasure-world";
@@ -160,6 +161,20 @@ async function main(): Promise<void> {
   await nobody();
   await original([suppressCommand(store.listId as string, EMAIL, Math.floor(Date.now() / 1000) - 3_600)]);
   is("control: deleted an hour ago, and bought again: they are in, and kept", [(await join()).ok, await kept()], [true, { member: true, link: USER }]);
+  await nobody();
+  whileGiven = async () => { whileGiven = null; deleted = (await erasePerson(store, EMAIL, { kind: "person" })).ok; };
+  const { listId: _made, ...older } = store;
+  const joinOlder = async (from: Store) => (await joinServer({ store: from, email: EMAIL, accessToken: "t", user: { id: USER, name: "buyer again" } })).ok;
+  is("deleted meanwhile, by a store read before it had a list: the same", [await joinOlder(older as Store), deleted, await kept()], [false, true, { member: false, link: null }]);
+  await nobody();
+  is("control: nobody was deleted from it, and they are kept", [await joinOlder(older as Store), await kept()], [true, { member: true, link: USER }]);
+  await nobody();
+  redis.pipeline = (async (commands: Command[]) => {
+    if (commands[0][0] === "GET" && commands[0][1] === (await ownerKey(storeRef(store)))) throw new Error("Redis request timed out");
+    return original(commands);
+  }) as typeof redis.pipeline;
+  is("whether it has a list does not read: they are asked to try again, and nothing is kept", [await joinOlder(older as Store), await kept()], [false, { member: false, link: null }]);
+  redis.pipeline = original as typeof redis.pipeline;
   for (const reply of [null, -1, "0", []]) {
     await nobody();
     redis.pipeline = (async (commands: Command[]) => (await original(commands)).map((said, i) => (String(commands[i][1]).startsWith("-- marktmorgen:erased-within:") ? reply : said))) as typeof redis.pipeline;

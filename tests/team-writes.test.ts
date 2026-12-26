@@ -171,7 +171,7 @@ async function main(): Promise<void> {
 
   part("a store whose billing month is read again on the way in");
   await world("admin");
-  await setSubscription(OWNER, { customerId: "cus_TeamWrites0001", subscriptionId: "sub_TeamWrites0001", active: true, tier: "creator", cycle: "month", trialEnds: null, period: null });
+  await setSubscription(OWNER, { customerId: "cus_TeamWrites0001", subscriptionId: "sub_TeamWrites0001", active: true, tier: "creator", cycle: "month", period: null });
   store = (await storeForEmail(OWNER))!;
   process.env.STRIPE_SECRET_KEY = "sk_test_team_writes_only";
   const begins = Math.floor(Date.now() / 1000) - 86_400;

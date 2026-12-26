@@ -218,6 +218,16 @@ async function main(): Promise<void> {
   is("then off the list", (await listed()).includes(fifth), false);
   mail = "up";
 
+  part("A payment PayPal held, cleared by the sweep while the sender refuses: counted when its receipt goes, not before");
+  const cleared = await openOrder(store, product, "https://marktmorgen.com", { digitalConsent: TEST_CONSENT });
+  if (!cleared.ok) throw new Error(cleared.reason);
+  orders.set(cleared.order, completed(cleared.order, "49.00", BUYER));
+  await redis.pipeline([["ZADD", `nl:ppsell:pending:${statsId}`, String(Math.floor(Date.now() / 1000)), cleared.order]]);
+  mail = "422";
+  is("granted, its receipt still owed: not counted yet", [await sweep(), Boolean(await readPaid(cleared.order)), (await listed()).includes(cleared.order)], [0, true, true]);
+  mail = "up";
+  is("counted once with its receipt", [await sweep(), toBuyer(cleared.order).length, (await listed()).includes(cleared.order)], [1, 1, false]);
+
   done();
 }
 

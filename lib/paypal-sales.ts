@@ -1560,7 +1560,8 @@ export async function watchPayPal(
   store: Store,
   deadline: number,
   on: {
-    handOver: (paid: Paid) => Promise<void>;
+    /** Whether the order is done with: false leaves it owed in the hand-over list, which has it since it was written down. */
+    handOver: (paid: Paid) => Promise<boolean | void>;
     dropStart: (email: string, productId: string) => Promise<void>;
     refunded?: (paid: Paid) => Promise<void>;
     /** Says in the store's webhook log that the refund was not sent, once `refunded` failed for REFUND_TELL_RETRY_SECONDS. */
@@ -1678,8 +1679,13 @@ export async function watchPayPal(
       }
       const { paid, fresh } = settled;
       if (fresh) {
-        await on.handOver(paid);
-        result.cleared += 1;
+        // One that fails stops nothing else: the store's other orders and its refunds still have their turn, and this
+        // one is tried again from the hand-over list. Counted only once done with, here or there.
+        const handed = await Promise.resolve(on.handOver(paid)).catch((error: unknown) => {
+          console.error("handing over a PayPal purchase failed; tried again from the hand-over list", order, error);
+          return false;
+        });
+        if (handed !== false) result.cleared += 1;
       }
       continue;
     }

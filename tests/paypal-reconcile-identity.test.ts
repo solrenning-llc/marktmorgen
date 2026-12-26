@@ -186,6 +186,22 @@ async function main(): Promise<void> {
   is("both paid lines are booked, none left waiting", [cased.paid, cased.waiting, cased.released], [2, 0, 0]);
   is("the book holds both amounts once, and the batch is closed", [await paidCents(store), await fields()], [4500, []]);
 
+  part("Was RED (read before the conference): the server got its own data key while a batch was on its way");
+  const dataKey = process.env.NIMBUS_DATA_KEY;
+  delete process.env.NIMBUS_DATA_KEY;
+  await seed(store);
+  next = "make";
+  is("control: a batch is made", (await payWithPayPal(store)).ok, true);
+  process.env.NIMBUS_DATA_KEY = "synthetic-data-key-for-this-test-only-32";
+  tamper = (body) => { body.items[0].payout_item.receiver = "different@example.test"; };
+  await settlePayPal(store);
+  tamper = null;
+  is("control: another receiver is still told apart", [await paidCents(store) > 0, (await paypalChecks(store)).differs], [true, 1]);
+  const rekeyed = await settlePayPal(store);
+  is("an exact answer is booked, and is never told as another receiver's", [rekeyed.paid, (await paypalChecks(store)).differs, await paidCents(store), await fields()], [1, 0, 4500, []]);
+  if (dataKey === undefined) delete process.env.NIMBUS_DATA_KEY;
+  else process.env.NIMBUS_DATA_KEY = dataKey;
+
   // Claude 5 on #4682 (6920583705, MÉDIO, money): an item that did NOT pay (FAILED, RETURNED, BLOCKED, REFUNDED,
   // REVERSED) released its line whatever receiver PayPal named, so the next payday paid the affiliate again. A read of
   // another receiver's item proves neither the payment nor its failure: the line stays on its way, as for SUCCESS.

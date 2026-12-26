@@ -1,7 +1,7 @@
 /**
  * The studio's two warnings about PayPal payments are not one (review of #6038): a payment whose batch PayPal never
- * named may be paid by hand, and one PayPal answered for with another amount or receiver must not be, since a failure
- * said later has it owed again here.
+ * named may be paid by hand, and one PayPal answered for with another amount or receiver must not be, since an answer
+ * for its own amount and receiver may still have it owed again here.
  */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -25,11 +25,14 @@ const one = view({ differs: 1 });
 is("one payment: what happened, that it is read again, and not to pay again", said(one, [
   "PayPal answered for 1 payment with a different amount or PayPal address than the one we sent. It stays on the way",
   "Please do not pay this person again",
+  "It counts as paid, or is owed again here, only when PayPal answers for the amount and address we sent.",
+  "If this note is still here after a few days, write to",
   "You can compare the payment in",
-]), [true, true, true]);
+]), [true, true, true, true, true]);
+is("Was RED (read before the conference): it never promises that a failure PayPal says puts the money back", said(one, ["if PayPal says a payment did not go through"]), [false]);
 is("nothing says to pay by hand", said(one, [PAY]), [false]);
 const two = view({ differs: 2 });
-is("two payments, in the plural", said(two, ["for 2 payments with", "They stay on the way", "do not pay these people again", "compare the payments in"]), [true, true, true, true]);
+is("two payments, in the plural", said(two, ["for 2 payments with", "They stay on the way", "do not pay these people again", "They count as paid, or are owed again here, only when", "compare the payments in"]), [true, true, true, true, true]);
 
 part("PayPal never named the batch");
 const manual = view({ manualCheck: 1 });

@@ -32,7 +32,7 @@
 import { createHmac } from "node:crypto";
 import { types } from "node:util";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { canSeal, deriveKey, seal, unseal } from "@/lib/secret-box";
+import { canSeal, deriveKey, deriveLegacyKey, seal, unseal } from "@/lib/secret-box";
 import { type Affiliate, type Book, BOOK_STRIPE_PAGES, addPayoutOnce, bookSizes, payAddress, payoutIdForItem, payoutReference, payoutReferences, readBook } from "@/lib/affiliates";
 import { type BookSizes, bookWork } from "@/lib/api-read-rules";
 import { type BatchLine, batchTotal, owedLinesWhere, payoutNote } from "@/lib/affiliate-payouts";
@@ -485,8 +485,7 @@ const paypalCanReceive = (affiliate: Affiliate) => payAddress(affiliate).length 
  * privacy note). Empty when there is no secret: then the batch keeps none and a retry is left for a manual check.
  */
 const RECEIVER_PRINT_LABEL = "paypal-payout-receiver/v1";
-function receiverPrint(address: string): string {
-  const key = deriveKey(RECEIVER_PRINT_LABEL);
+function receiverPrint(address: string, key = deriveKey(RECEIVER_PRINT_LABEL)): string {
   return key ? createHmac("sha256", key).update(address).digest("hex") : "";
 }
 /**
@@ -496,12 +495,15 @@ function receiverPrint(address: string): string {
 const receiverKey = (address: string) => address.trim().toLowerCase();
 /**
  * Whether an address is the receiver a line kept the print of: printed as compared, or exactly as a batch sent before
- * this change printed it. Never true without a print or without a key to print with.
+ * this change printed it. Never true without a print or without a key to print with. A line printed before the server
+ * got its own data key (NIMBUS_DATA_KEY) is compared with that earlier key too, as the saved PayPal link still opens
+ * with it (lib/secret-box.ts): or an exact answer would be told as another receiver's.
  */
 function sameReceiver(address: string, print: string | undefined): boolean {
   if (!print) return false;
-  const compared = receiverPrint(receiverKey(address));
-  return Boolean(compared) && (compared === print || receiverPrint(address) === print);
+  return [deriveKey(RECEIVER_PRINT_LABEL), deriveLegacyKey(RECEIVER_PRINT_LABEL)].some(
+    (key) => key !== null && (receiverPrint(receiverKey(address), key) === print || receiverPrint(address, key) === print),
+  );
 }
 
 /**
@@ -667,8 +669,9 @@ export async function payoutUnknownMonth(month: string): Promise<Record<UnknownC
 /**
  * People in batches whose answer is not known: being asked again (`checking`), or left for the creator's own check
  * (`manual`), who may be paid by hand since nothing of ours reads that payment again. `differs`: those PayPal answered
- * for with another amount or receiver than theirs. Their batch is known and still read (settlePayPal): a failure said
- * later has them owed again, so the creator is never told to pay them by hand (GPT-6.1 Terra on #6038).
+ * for with another amount or receiver than theirs. Their batch is known and still read (settlePayPal): an answer for
+ * their own amount and receiver books them or has them owed again, so the creator is never told to pay them by hand
+ * (GPT-6.1 Terra on #6038). An answer that stays as it is has no end here: the page says to write to us then.
  */
 export async function paypalChecks(store: Store): Promise<{ checking: number; manual: number; differs: number }> {
   if (!store.statsId || !isRedisConfigured()) throw new Error("Pending payout records are unavailable");

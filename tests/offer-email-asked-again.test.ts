@@ -241,6 +241,8 @@ async function main(): Promise<void> {
 
   part("The email's mark is left at \"sending\": asked again once that mark has ended, never let go on it");
   const mark = () => `nl:confirm:${String(made[made.length - 1].id)}`;
+  /** The mark, without the moment it was taken. */
+  const held = () => String(redis.run(["GET", mark()]) ?? "none").replace(/^sending:\d{13}$/, "sending");
   /** Runs `work` with every write of the email's mark that `which` picks not answered: before it lands, or after. */
   const losing = async (which: string, landed: boolean, times: number, work: () => Promise<unknown>) => {
     const whole = redis.pipeline.bind(redis);
@@ -260,17 +262,114 @@ async function main(): Promise<void> {
     ["refused, and the mark was not let go", "DEL", false, 2, 422, 1],
     ["the mark was taken and its answer lost, nothing sent", "SET", true, 1, 200, 0],
   ] as const) {
-    is(`${name}: (control)`, [await losing(which, landed, times, () => taken(answer)), asked.length, emails, redis.run(["GET", mark()])], [times, first, 0, "sending"]);
+    is(`${name}: (control)`, [await losing(which, landed, times, () => taken(answer)), asked.length, emails, held()], [times, first, 0, "sending"]);
     mailAnswer = 200;
     await passing(12 * 60_000, 60_000);
     is(`${name}: at its first look, still waiting`, [emails, (await waiting()).length], [0, 1]);
-    redis.advance(16 * 60_000);
     await passing(3 * 60 * 60_000);
     is(`${name}: then it goes, once`, [emails, await waiting()], [1, []]);
   }
   is("a mark let go at the second try", [await losing("DEL", false, 1, () => taken(422)), redis.run(["GET", mark()])], [1, null]);
-  is("taken, and its mark not written: (control)", [await losing("SET", false, 2, () => taken(200)), emails, redis.run(["GET", mark()])], [2, 1, "sending"]);
+  is("taken, and its mark not written: (control)", [await losing("SET", false, 2, () => taken(200)), emails, held()], [2, 1, "sending"]);
   is("nothing is left waiting, so it cannot go twice", await waiting(), []);
+
+  part("An ask that stopped half way is never a second email");
+  {
+    // Refused until its sixth hour; the ask at a day is taken, and the run stops there: its mark says it was being sent,
+    // and the offer is still listed.
+    await taken(422);
+    await passing(23 * 60 * 60_000, 30 * 60_000);
+    const [entry] = await waiting();
+    mailAnswer = 200;
+    await losing("SET", false, 2, () => passing(DAY + 10 * 60_000));
+    is("(control) the ask at a day was taken, and its mark was left half way", [emails, held()], [1, "sending"]);
+    redis.run(["ZADD", "nl:upsell:pending", Date.now() + 5 * 60_000, entry]);
+    // Past the day the senders know a key for, a second ask would be a second email.
+    ahead = 2 * DAY + 2 * 60_000;
+    await passing(4 * DAY, 30 * 60_000);
+    is("days later: not asked again, and marked as not known", [emails, held(), await waiting()], [1, "unknown", []]);
+  }
+  {
+    // The first ask stopped half way, and the second is refused: that says nothing of the first.
+    await losing("SET", true, 1, () => taken(200));
+    mailAnswer = 422;
+    await passing(2 * 60 * 60_000);
+    is("a second ask refused keeps the first one's mark", [asked.length > 0, emails, held(), (await waiting()).length], [true, 0, "sending", 1]);
+    mailAnswer = 200;
+    await passing(8 * 60 * 60_000);
+    is("then it goes, once", [emails, held(), await waiting()], [1, "sent", []]);
+  }
+
+  part("An answer that stopped before its email was asked for is finished by the job");
+  {
+    let listed: string[] = [];
+    const whole = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes("api.resend.com")) listed = await waiting();
+      return whole(input, init);
+    }) as typeof fetch;
+    const session = await taken(200);
+    globalThis.fetch = whole;
+    is("the offer is still on the job's list while its email is asked for, and off it after", [listed, await waiting()], [[`harbor|${session}|`], []]);
+    // The state such a stop leaves: paid, listed, and no mark.
+    const orders = ordersCounted();
+    redis.run(["DEL", mark()]);
+    redis.run(["ZADD", "nl:upsell:pending", Date.now(), `harbor|${session}|`]);
+    await passing(20 * 60_000);
+    // The sender took this one before, under the same key: it answers so, and no second email goes.
+    is("the job asks for the email, and it is not a second one", [emails, held(), await waiting()], [1, "sent", []]);
+    is("and counts nothing again", ordersCounted(), orders);
+  }
+
+  part("What an offer needs is read before it is written as paid");
+  {
+    const pendingOffer = async () => {
+      n += 1;
+      ahead = 0;
+      emails = 0;
+      asked.length = 0;
+      mailAnswer = 200;
+      redis.run(["DEL", "nl:upsell:pending"]);
+      const session = `cs_test_offermail${String(n).padStart(8, "0")}`;
+      sessions[session] = paidCheckout(session, front, browser.fingerprint, { customer_details: { email: `buyer${n}@example.com`, address: { country: "US" } } });
+      nextCharge = "processing";
+      is("(control) the offer waits on the bank", (await take(session, "kit001", "yes")).kind, "checking");
+      made[made.length - 1].status = "succeeded";
+      return session;
+    };
+    const state = (session: string) => (JSON.parse(String(redis.run(["GET", `nl:upsell:${session}`]))) as { state: string }).state;
+    const blind = async (handle: string) => {
+      const read = (await storeForHandle(handle))!;
+      return { ...read, catalog: { ...read.catalog, inline: undefined, head: [], id: "unreadable0001" } } as unknown as typeof read;
+    };
+    const whole = redis.pipeline.bind(redis);
+    const first = await pendingOffer();
+    redis.pipeline = async (list: (string | number)[][]) => {
+      if (list.some((command) => String(command[1]).includes("unreadable0001"))) throw new Error("the database did not answer (synthetic)");
+      return whole(list);
+    };
+    ahead = 2 * 60_000;
+    await settlePendingOffers(blind, Date.now() + 60_000);
+    redis.pipeline = whole;
+    is("its product not read: still waiting", [state(first), emails, (await waiting()).length], ["pending", 0, 1]);
+    await passing(20 * 60_000);
+    is("then paid, with its email", [state(first), emails, await waiting()], ["paid", 1, []]);
+
+    const second = await pendingOffer();
+    for (ahead = 2 * 60_000; ahead < 3 * DAY; ahead += 30 * 60_000) await settlePendingOffers(async () => null, Date.now() + 60_000);
+    is("its store not read for three days: still waiting", [state(second), (await waiting()).length], ["pending", 1]);
+    await passing(4 * DAY, 30 * 60_000);
+    is("then paid, with its email, too", [state(second), emails, await waiting()], ["paid", 1, []]);
+
+    // Paid on its third day and its email refused from then on: its seventh day is still counted from when it began.
+    const third = await pendingOffer();
+    mailAnswer = 422;
+    for (ahead = 2 * 60_000; ahead < 3 * DAY; ahead += 30 * 60_000) await settlePendingOffers(async () => null, Date.now() + 60_000);
+    await passing(4 * DAY, 30 * 60_000);
+    is("paid late and its email refused: still asked for", [state(third), asked.length > 0, (await waiting()).length], ["paid", true, 1]);
+    await passing(8 * DAY, 30 * 60_000);
+    is("and let go after the offer's own seventh day", [emails, await waiting()], [0, []]);
+  }
 
   part("The product is gone");
   await taken(422);

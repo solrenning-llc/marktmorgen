@@ -98,6 +98,13 @@ export const CONFIRM_WITHIN_SECONDS = 24 * 60 * 60;
 const SENT_MARK_SECONDS = 40 * 24 * 60 * 60;
 /** How long a send in progress holds the mark before another may try. */
 const SENDING_MARK_SECONDS = 15 * 60;
+/**
+ * An offer's own mark while it is sent: when that began, kept as long as a sent one, so an ask that stopped half way is
+ * never forgotten. It may have gone, so it is asked for again only while the sender still knows it by its key: Resend
+ * and lib/email.ts (its Amazon path) hold a key for 24 hours. After OFFER_ASK_AGAIN_MS it is marked as not known.
+ */
+const OFFER_SENDING = /^sending:(\d{13})$/;
+const OFFER_ASK_AGAIN_MS = 23 * 60 * 60 * 1000;
 
 export const confirmationKey = (session: string) => `nl:confirm:${session}`;
 /** A paid checkout whose course note (noteBoughtAgain) has landed, so a later pass does not note it again; kept as long
@@ -910,13 +917,23 @@ export function offerConfirmationFor(store: Store, offer: TakenOffer, key: SaleK
  * "failed" is a known refusal, nothing taken: its mark is let go, and the job asks again (lib/upsell.ts, mailAgain).
  * "unknown" may have gone (a server error, or its answer lost): it is never sent a second time, and its mark says so.
  * That mark is not "sent", which is what a right of withdrawal ends on (lib/withdrawal.ts, withConfirmations).
- * "sending": another ask has it now, or one stopped half way, whose mark ends by itself (SENDING_MARK_SECONDS).
+ * "sending": another ask has it now, or one stopped half way, which is asked for again after SENDING_MARK_SECONDS, under
+ * the same key (OFFER_SENDING). A refusal of that second ask is "failed" too, but says nothing of the first, so its mark stays.
  */
 export async function confirmOffer(store: Store, offer: TakenOffer): Promise<ConfirmOutcome | "unknown" | "sending"> {
   if (!canConfirm(store) || !INTENT_ID_PATTERN.test(offer.reference) || !offer.email) return "skip";
   const mark = confirmationKey(offer.reference);
   const [seen] = await redisPipeline([["GET", mark]]);
-  if (seen) return seen === "sending" ? "sending" : "already";
+  const began = OFFER_SENDING.exec(String(seen))?.[1];
+  if (seen && !began) return "already";
+  if (began) {
+    const age = Date.now() - Number(began);
+    if (age < SENDING_MARK_SECONDS * 1000) return "sending";
+    if (age >= OFFER_ASK_AGAIN_MS) {
+      await redisPipeline([["SET", mark, "unknown", "EX", SENT_MARK_SECONDS]]);
+      return "already";
+    }
+  }
   let key: SaleKey | null = null;
   if (activeKeys(offer.product)) {
     try {
@@ -940,8 +957,10 @@ export async function confirmOffer(store: Store, offer: TakenOffer): Promise<Con
   }
   const letter = offerConfirmationFor(store, offer, key, keys);
   if (!letter) return "skip";
-  const [claimed] = await redisPipeline([["SET", mark, "sending", "NX", "EX", SENDING_MARK_SECONDS]]);
-  if (claimed === null) return "sending";
+  if (!began) {
+    const [claimed] = await redisPipeline([["SET", mark, `sending:${Date.now()}`, "NX", "EX", SENT_MARK_SECONDS]]);
+    if (claimed === null) return "sending";
+  }
   let outcome: SendOutcome = "refused";
   try {
     outcome = await sendEmailOutcome({ meter: { by: "order", store }, tags: stopTags(store),
@@ -953,9 +972,10 @@ export async function confirmOffer(store: Store, offer: TakenOffer): Promise<Con
       idempotencyKey: `nimbus-confirm:${offer.reference}`,
     });
   } finally {
+    // A second ask refused says nothing of the first (lib/email.ts, SendOutcome): the mark it left stays as it is.
     const settled = outcome === "refused" ? ["DEL", mark] : ["SET", mark, outcome === "sent" ? "sent" : "unknown", "EX", SENT_MARK_SECONDS];
     // What became of the email is known: a mark that is not written, tried twice, does not have it asked for again.
-    await redisPipeline([settled]).catch(() => redisPipeline([settled])).catch((error) => console.error("marking an offer's email failed", error));
+    if (outcome !== "refused" || !began) await redisPipeline([settled]).catch(() => redisPipeline([settled])).catch((error) => console.error("marking an offer's email failed", error));
   }
   // Counted by the caller, which knows it was paid, whether or not this email went (lib/upsell.ts, afterPaid).
   return outcome === "refused" ? "failed" : outcome === "sent" ? "sent" : "unknown";

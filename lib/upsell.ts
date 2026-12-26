@@ -707,10 +707,11 @@ export async function takeUpsell(input: {
     }
     if (pi.status === "succeeded") {
       await writeUpsell(session, slot, { state: "paid", product: target.id, ...extra, pi: id, customer, at: Date.now() });
-      await unwatchPending(store, session, slot);
       // Its place is given back only once the offer is counted (or covered by its share): a count not confirmed
       // keeps it held until its hours end, never given back as if counted (lib/orders.ts, countOrder).
       if ((await afterPaid(store, session, slot, target, pi, email, Date.now())) !== "unknown") await settleAdmitted(store, admitted.hour);
+      // Last, so an answer that stops before its email was asked for leaves the offer to the job (settlePendingOffers).
+      await unwatchPending(store, session, slot);
       return { kind: "done" };
     }
     const next = pi.next_action as { redirect_to_url?: { url?: unknown } } | null;
@@ -951,13 +952,14 @@ async function settleOne(
     // it (UNREAD to the job, which never takes the status of a write that was lost for an offer with nothing left to
     // settle); one that lost to a "paid" or "failed" leaves the unwatching to the settle that wrote it.
     if (pi.status === "succeeded") {
+      // Read before "paid" is written: a product that could not be read leaves the offer waiting, and it is settled later.
+      const target = await readListing(store, record.product);
       // Another settle that wrote first also hands the purchase over: this one stops here.
       if (!(await rewriteUpsell(session, slot, record, { ...record, pi: id, state: "paid" }))) return UNREAD;
-      await unwatchPending(store, session, slot);
-      const target = await readListing(store, record.product);
       const email = typeof pi.receipt_email === "string" ? pi.receipt_email : "";
       // Under the id it was asked for by, so an answer that leaves its own out is still counted once.
       await afterPaid(store, session, slot, target, { ...pi, id }, email, record.at);
+      await unwatchPending(store, session, slot);
     } else if (pi.status === "requires_payment_method" || pi.status === "canceled") {
       if (!(await rewriteUpsell(session, slot, record, { ...record, pi: id, state: "failed" }))) return UNREAD;
       await unwatchPending(store, session, slot);
@@ -1057,16 +1059,26 @@ export async function settlePendingOffers(
     let at: number | null = null;
     try {
       const record = await readUpsell(session, slot);
-      if (!record || record.state !== "pending") {
+      if (!record || (record.state !== "pending" && record.state !== "paid")) {
         await drop();
         continue;
       }
       if (Number.isFinite(record.at)) at = record.at;
       const store = await storeFor(handle);
-      const status = store?.stripeAccountId ? await settleOne(store, session, slot, record, OFFER_PAGES_IN_JOB) : null;
-      const after = store?.stripeAccountId ? await readUpsell(session, slot) : record;
+      // It answers null for a record it could not read too, so an offer is never let go on it.
+      if (!store) throw new Error("the offer's store did not read");
+      // Paid, and still listed: its answer stopped before the email was asked for (afterPaid), or is being given now.
+      if (record.state === "paid") {
+        const look = (await mailAgain(store, session, slot, record.at)) ? nextLookUnsettled(record.at, Date.now()) : null;
+        await (look === null ? drop() : redisPipeline([["ZADD", PENDING_KEY, "XX", look, entry]]));
+        continue;
+      }
+      const status = store.stripeAccountId ? await settleOne(store, session, slot, record, OFFER_PAGES_IN_JOB) : null;
+      const after = store.stripeAccountId ? await readUpsell(session, slot) : record;
       if (!after || after.state !== "pending") {
         counts.settled += 1;
+        // Paid, and what follows it stopped on the way (settleOne, UNREAD): kept for its email, as above.
+        if (after?.state === "paid" && status === UNREAD) next = nextLookUnsettled(after.at, Date.now());
       } else {
         // Looked at again later, less often the longer it waits (WATCH_AFTER_MS); past its watch, a payment still
         // clearing at the bank is looked at once a day, so a late success is handed over in full. An answer that

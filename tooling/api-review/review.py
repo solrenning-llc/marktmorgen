@@ -35,7 +35,8 @@ failure (RA (e)); make_test_copy and put_files make the copy a test runs in, fro
 the model writes and copies from the other copy and a record of each; and RunGroup, folder_bytes and run_limited bound a
 test's run, its memory and processes in control groups of its own, its folder's disk and its time, and end every process
 it left; and isolated, launch and own_copy run one step as a user with no privileges, in an empty network namespace, with
-an empty environment, a size limit on each file and nothing it can write but its own folder (RA (e)). README.md lists what
+an empty environment, a size limit on each file and nothing it can write but its own folder and an empty
+/dev/shm (RA (e)). README.md lists what
 these parts guarantee and what they do not.
 """
 import bisect, codecs, ctypes, decimal, errno, fcntl, fractions, functools, hashlib, io, itertools, json, math, os, re, resource, secrets, select, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time
@@ -5432,16 +5433,21 @@ class RunGroup:
         """Ends every process left in the run's groups: no process can start one more (pids.max 0), and each is sent
         SIGKILL, in rounds until none is left (END_ROUNDS at most, END_PAUSE apart), by the kernel itself where it can
         (cgroup.kill, with cgroup v2). A process that is still there after the last round is an error that says so: never
-        a run whose processes may still be going."""
+        a run whose processes may still be going. A round the system refuses is made again too: a count that is being
+        told to stop may hold, for a moment more, every file this process may open."""
         for _ in range(END_ROUNDS):
-            pids = self.left()
-            if not pids: return
-            self.write(self.groups[-1], "pids.max", 0)
-            if self.v2 and os.path.exists(os.path.join(self.groups[0], "cgroup.kill")):
-                self.write(self.groups[0], "cgroup.kill", 1)
-            else:
-                for pid in pids: self.kill(pid)
+            wrong = None
+            try:
+                pids = self.left()
+                if not pids: return
+                self.write(self.groups[-1], "pids.max", 0)
+                if self.v2 and os.path.exists(os.path.join(self.groups[0], "cgroup.kill")):
+                    self.write(self.groups[0], "cgroup.kill", 1)
+                else:
+                    for pid in pids: self.kill(pid)
+            except OSError as e: wrong = e
             time.sleep(END_PAUSE)
+        if wrong: raise wrong
         pids = self.left()
         if pids: raise SystemExit(f"processes of a test run could not be ended: {sorted(pids)[:20]}")
 
@@ -5762,7 +5768,8 @@ def launch(argv, ops=None):
     step's command. The run's folder is the copy's parent, HOME and TMPDIR of the step. Leaves nothing the run can write
     but that folder and an empty /dev/shm, and of / nothing to find but SYSTEM_FOLDERS, that folder and what it is given
     to read, with no socket of the system's in any of it; brings the loopback interface up (the only one there: no site,
-    proxy or API is reachable), sets the size limit of each file the run writes, sets no_new_privs, drops to uid and gid
+    proxy or API is reachable through it; AF_VSOCK, a virtual machine's line to its host, is of no network namespace, and
+    is not closed here), sets the size limit of each file the run writes, sets no_new_privs, drops to uid and gid
     with no other group, checks that every id is now theirs and that root cannot be taken back, enters the copy as that
     user, and only then starts the step, under timeout (seconds, then SIGKILL after TEST_KILL_SECONDS), with an
     environment of TEST_PATH, HOME, TMPDIR and LANG=C.UTF-8 only. Any failure ends it before the step starts."""

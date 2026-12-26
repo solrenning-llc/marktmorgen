@@ -12060,7 +12060,7 @@ def ended(group, how="signal", rounds=None):
             limits.append(open(os.path.join(g, "pids.max")).read()); child.kill(); listed("")
     signal.pidfd_send_signal, review.RunGroup.write = send, staticmethod(write)
     if rounds: review.END_ROUNDS, review.END_PAUSE = rounds, 0.01
-    try: said = removing(lambda: refused(lambda: (group.end_processes(), group.remove())))
+    try: said = removing(lambda: refused_or_raised(lambda: (group.end_processes(), group.remove())))
     finally:
         signal.pidfd_send_signal, review.RunGroup.write = real, staticmethod(real_write)
         review.END_ROUNDS, review.END_PAUSE = saved
@@ -12075,6 +12075,23 @@ check("end_processes() lets no process start one more and ends every process lef
        ended(review.RunGroup(cg_root("stuck", "v2")), "stuck", rounds=3)],
       [("done", True, [False], ["0"]), ("done", True, [False], ["0"]), ("done", True, [False, False], ["0"]),
        ("processes of a test run could not be ended", False, [True], ["0"] * 3)])
+def refusing(times, how="signal"):
+    """What ended() gives when the first `times` readings of the groups are refused, as they are while a count of the run
+    still holds every file this process may open; and how many readings were made."""
+    group, seen = review.RunGroup(cg_root(f"full{next(OOM_N)}", "v1")), [0]
+    def left():
+        seen[0] += 1
+        if seen[0] <= times: raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+        return review.RunGroup.left(group)
+    group.left = left
+    return *ended(group, how, rounds=4)[:3], seen[0]
+check("a round of end_processes() that the system refuses is made again, so the run's processes are ended once it allows"
+      " it; refused in every round, it is that error, and the groups are left; and a process still there after rounds that"
+      " were not refused is said to be so",
+      [refusing(1), refusing(3), refusing(100), refusing(1, "stuck")],
+      [("done", True, [False, False], 4), ("done", True, [False, False], 6),
+       ("OSError: [Errno 24] Too many open files", False, [True, True], 4),
+       ("processes of a test run could not be ended", False, [True, True], 8)])
 def killed(pid, then):
     """The signals RunGroup.kill(pid) sends when the groups list then once the process is held, or the error it raises;
     and the files it left open."""

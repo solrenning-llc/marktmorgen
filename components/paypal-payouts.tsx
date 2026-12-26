@@ -39,12 +39,12 @@ async function send(payload: Record<string, unknown>): Promise<Record<string, un
 }
 
 /** Payments PayPal answered for otherwise, or could not confirm: said while there are any, connected or not (#6049). */
-function PaymentNotices({ connected, manualCheck, differs }: { connected: boolean; manualCheck: number; differs: number }) {
+function PaymentNotices({ again, manualCheck, differs }: { again: string; manualCheck: number; differs: number }) {
   return (
     <>
       {differs > 0 ? (
         <p className="notice notice-warn mt-3 text-sm" role="status">
-          {`PayPal answered for ${differs} ${differs === 1 ? "payment" : "payments"} with a different amount or PayPal address than the one we sent. ${differs === 1 ? "It stays" : "They stay"} on the way, ${connected ? "and we ask PayPal again once a day" : "and we ask PayPal again once it is connected"}. Please do not pay ${differs === 1 ? "this person" : "these people"} again: if PayPal says a payment did not go through, the money shows here as owed again. You can compare ${differs === 1 ? "the payment" : "the payments"} in `}
+          {`PayPal answered for ${differs} ${differs === 1 ? "payment" : "payments"} with a different amount or PayPal address than the one we sent. ${differs === 1 ? "It stays" : "They stay"} on the way, and we ask PayPal again ${again}. Please do not pay ${differs === 1 ? "this person" : "these people"} again: if PayPal says a payment did not go through, the money shows here as owed again. You can compare ${differs === 1 ? "the payment" : "the payments"} in `}
           <a className="underline underline-offset-2" href="https://www.paypal.com/myaccount/activities/" target="_blank" rel="noreferrer">
             your PayPal activity
             <NewTab />
@@ -66,16 +66,30 @@ function PaymentNotices({ connected, manualCheck, differs }: { connected: boolea
   );
 }
 
+const SAME_APP = "once the same PayPal app is connected";
+/** Why PayPal's answers cannot be read, and what the creator does about it. An unread connection has its own notice, with its own way out. */
+const UNREADABLE = {
+  off: { why: "PayPal is not connected", then: " Connect the same PayPal app again below, with the same Client ID, and we check with PayPal." },
+  broken: { why: "our connection to your PayPal no longer works", then: " Disconnect PayPal below, connect the same app again, with the same Client ID, and we check with PayPal." },
+  unread: { why: "your PayPal connection could not be read just now", then: "" },
+};
+
 /**
- * Payments still on the way once the creator has disconnected PayPal: nothing of ours reads PayPal's answer until it is
- * connected again, and those people are left out of every payout meanwhile, which the page has to say (#6049).
+ * Payments still on the way while nothing of ours can read PayPal's answer: PayPal disconnected, its Secret not
+ * readable any more, or its connection not read. Those people are left out of every payout meanwhile, which the page has
+ * to say (#6049). `checking` of them never had an answer to the payment itself: only the app that sent them can ask
+ * again, for the days lib/paypal-payouts.ts (UNKNOWN_MANUAL_AFTER_MS) allows, and then the creator checks by hand.
  */
-function DisconnectedNotice({ waiting }: { waiting: number }) {
+function UnreadableNotice({ state, waiting, checking }: { state: keyof typeof UNREADABLE; waiting: number; checking: number }) {
   if (waiting <= 0) return null;
   const one = waiting === 1;
+  const { why, then } = UNREADABLE[state];
   return (
     <p className="notice notice-warn mt-3 text-sm" role="status">
-      {`${waiting} ${one ? "payment is" : "payments are"} still on the way through PayPal, but PayPal is not connected, so we cannot read its answer. Until then, we leave ${one ? "this person" : "these people"} out of your payouts. Please do not pay ${one ? "this person" : "these people"} another way: PayPal may have paid them already. Connect the same PayPal account again below, and we check with PayPal.`}
+      {`${waiting} ${one ? "payment is" : "payments are"} still on the way through PayPal, but ${why}, so we cannot read its answer. Until then, we leave ${one ? "this person" : "these people"} out of your payouts. Please do not pay ${one ? "this person" : "these people"} another way: PayPal may have paid them already.${then}`}
+      {checking > 0
+        ? ` PayPal never answered for ${one ? "it" : `${checking} of them`}. With the same app connected within 7 days of the payment, we send PayPal the same request again, and nobody is paid twice. After that, or with another app, we ask you to check ${checking === 1 ? "it" : "them"} in PayPal yourself.`
+        : ""}
     </p>
   );
 }
@@ -148,8 +162,8 @@ export function PayPalPayouts({
       </h3>
       {!view ? (
         <>
-          <DisconnectedNotice waiting={onTheirWay - manualCheck - differs} />
-          <PaymentNotices connected={false} manualCheck={manualCheck} differs={differs} />
+          <UnreadableNotice state="off" waiting={onTheirWay - manualCheck - differs} checking={checking} />
+          <PaymentNotices again={SAME_APP} manualCheck={manualCheck} differs={differs} />
           <p className="mt-1 text-sm leading-relaxed text-ink-soft">
             Connect an app from your PayPal Business account and we tell PayPal who to pay. Every payment goes from your PayPal
             balance to your affiliate&rsquo;s PayPal: it never passes through us, and you can take the connection away at any time.
@@ -230,7 +244,7 @@ export function PayPalPayouts({
             <p className="mt-3 text-sm text-ink-soft">Nobody is owed anything that has cleared right now.</p>
           )}
           {leftOutNote ? <p className="notice notice-warn mt-3 text-sm">{leftOutNote}</p> : null}
-          {onTheirWay > 0 ? (
+          {onTheirWay > 0 && !view.broken ? (
             <div className="mt-3 flex flex-wrap items-center gap-3 text-sm text-ink-soft">
               <span>{`${onTheirWay} ${onTheirWay === 1 ? "payment is" : "payments are"} on the way through PayPal. Each shows as paid once PayPal confirms it; anyone PayPal cannot pay stays owed.`}</span>
               <button
@@ -261,12 +275,13 @@ export function PayPalPayouts({
               </button>
             </div>
           ) : null}
-          {checking > 0 ? (
+          {view.broken ? <UnreadableNotice state="broken" waiting={onTheirWay - manualCheck - differs} checking={checking} /> : null}
+          {checking > 0 && !view.broken ? (
             <p className="mt-3 text-sm text-ink-soft" role="status">
               {`${checking} of these ${checking === 1 ? "is" : "are"} being checked with PayPal: its answer to the payment did not reach us, so the same payment request is sent to PayPal once a day until it answers. Nobody is paid twice.`}
             </p>
           ) : null}
-          <PaymentNotices connected manualCheck={manualCheck} differs={differs} />
+          <PaymentNotices again={view.broken ? SAME_APP : "once a day"} manualCheck={manualCheck} differs={differs} />
           <label className="mt-4 flex min-h-[44px] items-center gap-3 text-sm text-ink">
             <input
               type="checkbox"
@@ -314,41 +329,45 @@ export function PayPalPayouts({
  * rule 24): paying from PayPal is unavailable, and Disconnect is the way out of a connection in an unknown shape, so
  * the creator is never stuck. Disconnecting deletes the connection whatever it holds; nothing is paid.
  */
-export function PayPalUnread() {
+export function PayPalUnread({ onTheirWay = 0, checking = 0, manualCheck = 0, differs = 0 }: { onTheirWay?: number; checking?: number; manualCheck?: number; differs?: number }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   return (
-    <div className="notice notice-warn mt-5">
-      {/* Plain text: it is drawn with the page, so an alert would interrupt on every load (AX274 2.2.4). */}
-      <p>
-        Your PayPal connection could not be read just now, so paying from PayPal is unavailable here. Nothing was changed.
-        Reload the page to try again. If this keeps happening, disconnect PayPal and connect it again.
-      </p>
-      <button
-        type="button"
-        className="btn btn-ghost btn-sm mt-2"
-        disabled={busy}
-        onClick={async () => {
-          setBusy(true);
-          setError(null);
-          const data = await send({ op: "disconnect" });
-          setBusy(false);
-          if (!data.ok) {
-            setError(MESSAGES[String(data.error)] ?? MESSAGES.error);
-            return;
-          }
-          toast("PayPal disconnected. Its Secret is deleted.");
-          router.refresh();
-        }}
-      >
-        Disconnect PayPal
-      </button>
-      {error ? (
-        <p className="notice notice-error mt-3 text-sm" role="alert">
-          {error}
+    <>
+      <div className="notice notice-warn mt-5">
+        {/* Plain text: it is drawn with the page, so an alert would interrupt on every load (AX274 2.2.4). */}
+        <p>
+          Your PayPal connection could not be read just now, so paying from PayPal is unavailable here. Nothing was changed.
+          Reload the page to try again. If this keeps happening, disconnect PayPal and connect it again.
         </p>
-      ) : null}
-    </div>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm mt-2"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            setError(null);
+            const data = await send({ op: "disconnect" });
+            setBusy(false);
+            if (!data.ok) {
+              setError(MESSAGES[String(data.error)] ?? MESSAGES.error);
+              return;
+            }
+            toast("PayPal disconnected. Its Secret is deleted.");
+            router.refresh();
+          }}
+        >
+          Disconnect PayPal
+        </button>
+        {error ? (
+          <p className="notice notice-error mt-3 text-sm" role="alert">
+            {error}
+          </p>
+        ) : null}
+      </div>
+      <UnreadableNotice state="unread" waiting={onTheirWay - manualCheck - differs} checking={checking} />
+      <PaymentNotices again="once your connection can be read" manualCheck={manualCheck} differs={differs} />
+    </>
   );
 }

@@ -242,7 +242,8 @@ async function main(): Promise<void> {
     const page = readFileSync("app/studio/affiliates/page.tsx", "utf8");
     const panel = readFileSync("components/paypal-payouts.tsx", "utf8");
     const unread = panel.slice(panel.indexOf("export function PayPalUnread"));
-    is("the studio shows the unread notice, not the connect form, when the link cannot be read", /paypal === undefined \? \(\s*<PayPalUnread \/>/.test(page), true);
+    is("the studio shows the unread notice, not the connect form, when the link cannot be read", /paypal === undefined \? \(\s*<PayPalUnread /.test(page), true);
+    is("with the payments still open, when they were read (#6049)", page.includes("<PayPalUnread {...(away !== null && checks !== null ? { onTheirWay: away.size, checking: checks.checking, manualCheck: checks.manual, differs: checks.differs } : {})} />"), true);
     is("and that notice offers Disconnect", [unread.includes('op: "disconnect"'), unread.includes("Disconnect PayPal")], [true, true]);
     // Claude 1's LOW 2 on #2844: the notice is drawn with the page, so it is plain text, never an alert announced as an
     // interruption on every load (AX274 2.2.4); only the button's own error, which answers a press, stays an alert.

@@ -233,8 +233,9 @@ export default async function StudioAffiliatesPage({ searchParams }: Params) {
           codes={codes}
           codeOwners={Object.fromEntries(owners)}
           payPanel={
+            // The payments still open are said beside an unread connection too, when both were read (#6049).
             paypal === undefined ? (
-              <PayPalUnread />
+              <PayPalUnread {...(away !== null && checks !== null ? { onTheirWay: away.size, checking: checks.checking, manualCheck: checks.manual, differs: checks.differs } : {})} />
             ) : book && away !== null && checks !== null ? (
               <PayPalPayouts
                 initial={paypal}

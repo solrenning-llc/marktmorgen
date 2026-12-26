@@ -487,15 +487,15 @@ export async function dropSecondStep(email: string, gone: (mark: string) => bool
   const keys = sessionMembers(members);
   const mine = keys && (await ownSessions(email, keys));
   if (!mine) throw new SessionsUnknownError("an account's sessions");
-  if (!mine.own.length) return 0;
-  const marks = await Promise.all(mine.own.map((key) => secondKeyOf(key)));
+  if (!mine.length) return 0;
+  const marks = await Promise.all(mine.map((key) => secondKeyOf(key)));
   const read = repliesFor(await redisPipeline(marks.map((mark) => ["GET", mark])), marks.length);
   // One answer for each mark, each a mark or none: anything else is not read as "no mark".
   if (!read || read.some((mark) => mark !== null && typeof mark !== "string")) throw new SessionsUnknownError("the second steps of an account's sessions");
   const kept = keep && /^[0-9a-f]{64}$/.test(keep) ? await sessionKey(keep) : "";
   const commands: (string | number)[][] = [];
   let ended = 0;
-  mine.own.forEach((key, i) => {
+  mine.forEach((key, i) => {
     const mark = read[i];
     if (typeof mark !== "string" || !gone(mark)) return;
     commands.push(["DEL", marks[i]]);
@@ -529,15 +529,15 @@ function sessionMembers(reply: unknown): string[] | null {
 
 /**
  * The sessions of `keys` that are the account's own, by each one's record (#6069): one whose record is gone is still
- * its own to clear, and one that is another account's is `strays`, which leave the set and stay open. Null when any
- * record did not read: then nothing is closed, and nothing is said to be. One command more, whatever their number.
+ * its own to clear, and another account's is left out, so it stays open; logging out everywhere, or everywhere else,
+ * also takes its name out of this set (endAllSessions, endOtherSessions). Null when any record did not read: then
+ * nothing is closed, and nothing is said to be. One command more, whatever their number.
  */
-async function ownSessions(email: string, keys: string[]): Promise<{ own: string[]; strays: string[] } | null> {
-  if (!keys.length) return { own: [], strays: [] };
+async function ownSessions(email: string, keys: string[]): Promise<string[] | null> {
+  if (!keys.length) return [];
   const owners: unknown = repliesFor(await redisPipeline([["MGET", ...keys]]), 1)?.[0];
   if (!Array.isArray(owners) || owners.length !== keys.length || owners.some((owner) => owner !== null && typeof owner !== "string")) return null;
-  const own = keys.filter((_, i) => owners[i] === null || owners[i] === normaliseEmail(email));
-  return { own, strays: keys.filter((key) => !own.includes(key)) };
+  return keys.filter((_, i) => owners[i] === null || owners[i] === normaliseEmail(email));
 }
 
 const sessionsKey = async (email: string) =>
@@ -1026,13 +1026,13 @@ export async function endAllSessions(email: string): Promise<number | null> {
     const keys = sessionMembers(members);
     const mine = keys && (await ownSessions(email, keys));
     if (!keys || !mine) throw new SessionsUnknownError("an account's sessions");
-    const marks = await Promise.all(mine.own.map((key) => secondKeyOf(key)));
+    const marks = await Promise.all(mine.map((key) => secondKeyOf(key)));
     // Only the sessions read leave the set (#4263, as dropSecondStep does): a login landing between the read and these
     // deletes keeps its session named in the set, so the next "log out of all devices" still closes it.
-    const commands: (string | number)[][] = [...mine.own.map((key) => ["DEL", key]), ...marks.map((mark) => ["DEL", mark]), ...keys.map((key) => ["SREM", owned, key])];
+    const commands: (string | number)[][] = [...mine.map((key) => ["DEL", key]), ...marks.map((mark) => ["DEL", mark]), ...keys.map((key) => ["SREM", owned, key])];
     // Each delete answers 0 or 1: an answer missing or in another shape is not a session closed (CX-123 rule 24).
     if (!removedEach(await redisPipeline(commands), commands.length)) throw new SessionsUnknownError("the logging out of an account's sessions");
-    return mine.own.length;
+    return mine.length;
   } catch (error) {
     console.error("sign-out everywhere failed");
     // Not "none were closed": unknown (audit SG2, rule 30).
@@ -1060,14 +1060,14 @@ export async function endOtherSessions(email: string, keep: string | undefined):
     const mine = others && (await ownSessions(email, others));
     if (!others || !mine) throw new SessionsUnknownError("an account's sessions");
     if (!others.length) return 0;
-    const marks = await Promise.all(mine.own.map((key) => secondKeyOf(key)));
+    const marks = await Promise.all(mine.map((key) => secondKeyOf(key)));
     const commands: (string | number)[][] = [
-      ...mine.own.map((key) => ["DEL", key]),
+      ...mine.map((key) => ["DEL", key]),
       ...marks.map((mark) => ["DEL", mark]),
       ...others.map((key) => ["SREM", owned, key]),
     ];
     if (!removedEach(await redisPipeline(commands), commands.length)) throw new SessionsUnknownError("the logging out of an account's other sessions");
-    return mine.own.length;
+    return mine.length;
   } catch (error) {
     console.error("logging out the other devices failed");
     return null;

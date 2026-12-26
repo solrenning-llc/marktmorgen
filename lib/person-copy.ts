@@ -32,7 +32,7 @@ import { type ErasureScope } from "@/lib/erasure-rules";
 import { leadsKey, parseContact } from "@/lib/contacts";
 import { readDeals, readFields, readPersonTasks, readStages, readValues } from "@/lib/crm";
 import { readPersonNotes } from "@/lib/buyer-profile";
-import { givesTwoAddresses, readForms, readResponses, whoseResponse } from "@/lib/form-store";
+import { mayBeAnothers, readForms, readResponses, whoseResponse } from "@/lib/form-store";
 import { requestsOfPerson } from "@/lib/payment-request-store";
 import { VersionUnreadError, listAgreements, readVersionExact } from "@/lib/agreement-store";
 import { doneLessons, studentDates } from "@/lib/learn";
@@ -238,7 +238,7 @@ export type PersonCopy = {
 };
 
 const iso = (seconds: number) => (seconds > 0 ? new Date(seconds * 1000).toISOString() : "");
-const TWO_ADDRESSES = "These answers give more than one email address, and the form does not say which one is the person's own. Check whose they are before you send this.";
+const WHOSE_ANSWERS = "These answers may be somebody else's: nothing in them says that this address is the person's own. Check whose they are before you send this.";
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 type Copier = (scope: ErasureScope) => Promise<unknown[]>;
@@ -357,7 +357,7 @@ export const COPIERS: Readonly<Record<string, Copier>> = {
           continue;
         }
         const answers = Object.fromEntries(form.fields.map((f) => [f.label, r.answers[f.id] ?? ""]));
-        out.push({ form: form.name, sent: iso(r.at), answers, ...(r.outcome ? { result: r.outcome } : {}), ...(typeof r.score === "number" ? { score: r.score } : {}), ...(whose === "unsaid" && givesTwoAddresses(form, r) ? { checkFirst: TWO_ADDRESSES } : {}) });
+        out.push({ form: form.name, sent: iso(r.at), answers, ...(r.outcome ? { result: r.outcome } : {}), ...(typeof r.score === "number" ? { score: r.score } : {}), ...(whose === "unsaid" && mayBeAnothers(form, r) ? { checkFirst: WHOSE_ANSWERS } : {}) });
       }
     }
     return out;

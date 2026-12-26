@@ -136,8 +136,8 @@ export type FormDef = {
   /** Whether it offers a box to hear from the creator by email: needs an email field. */
   offerList: boolean;
   /**
-   * In a form with more than one email question: the one people give their own address in, by its id, as the creator
-   * says. The store writes to that one, and only its address says whose a response is (lib/form-store.ts, whoseResponse).
+   * The email question people give their own address in, by its id, as the creator says once there is more than one.
+   * Kept when the others are removed, since responses still give their addresses. The store writes to that one, and only its address says whose a response is (lib/form-store.ts, whoseResponse).
    * Absent: not said.
    */
   own?: string;
@@ -291,8 +291,7 @@ export function parseForm(raw: unknown): FormDef | null {
   });
 
   const offerList = value.offerList === true && fields.some((f) => f.type === "email");
-  const emails = fields.filter((f) => f.type === "email");
-  const own = emails.length > 1 ? emails.find((f) => f.id === value.own)?.id : undefined;
+  const own = fields.find((f) => f.type === "email" && f.id === value.own)?.id;
   const updatedAt = typeof value.updatedAt === "number" && Number.isInteger(value.updatedAt) && value.updatedAt > 0 ? value.updatedAt : 0;
   return {
     id,

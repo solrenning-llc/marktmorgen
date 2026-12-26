@@ -15,6 +15,7 @@
  * kept (DataRoomError), and the oldest one let go past KEPT_RESPONSES gives
  * its room back. The forms themselves are few and bounded (MAX_FORMS).
  */
+import { EMAIL_PATTERN } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { WHOLE_TEXT_LUA } from "@/lib/redis-whole-text";
 import { type DataStore, giveData, needData, noteData } from "@/lib/store-data";
@@ -284,17 +285,18 @@ export async function responseCounts(statsId: string | null, ids: string[]): Pro
 
 /**
  * Whose a response is, for a person whose address it gives: "theirs", or "another's" when the creator said which question
- * people give their own address in (FormDef.own) and theirs is not the one there. "unsaid" when the form does not say:
- * the order of its questions cannot tell, since one may ask the friend's address first.
+ * people give their own address in (FormDef.own) and somebody else's is there. "unsaid" when the form does not say (the
+ * order of its questions cannot tell, since one may ask the friend's address first), or that question has no answer: it
+ * was left blank, or came after this response. Their deletion takes those whole, so their copy has them whole too.
  */
 export function whoseResponse(form: Pick<FormDef, "own">, response: Pick<FormResponse, "answers">, email: string): "theirs" | "another's" | "unsaid" {
-  if (!form.own) return "unsaid";
-  return plainAnswer(response.answers[form.own]) === plainAnswer(email) ? "theirs" : "another's";
+  const own = form.own ? plainAnswer(response.answers[form.own]) : "";
+  return !own ? "unsaid" : own === plainAnswer(email) ? "theirs" : "another's";
 }
 
-/** Whether a response gives more than one address in its email questions, so it may be about two people. */
-export function givesTwoAddresses(form: Pick<FormDef, "fields">, response: Pick<FormResponse, "answers">): boolean {
-  return new Set(form.fields.filter((f) => f.type === "email").map((f) => plainAnswer(response.answers[f.id])).filter(Boolean)).size > 1;
+/** Whether an unsaid response may be somebody else's: it gives more than one address, in any of its answers, or left the person's own blank. */
+export function mayBeAnothers(form: Pick<FormDef, "own">, response: Pick<FormResponse, "answers">): boolean {
+  return Boolean(form.own) || new Set(Object.values(response.answers).map(plainAnswer).filter((said) => EMAIL_PATTERN.test(said))).size > 1;
 }
 
 const plainAnswer = (said: unknown): string => (typeof said === "string" ? said.trim().toLowerCase() : "");

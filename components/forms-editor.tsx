@@ -588,7 +588,7 @@ export function FormsEditor({ saved, products, exportBase, dealStages = [], sid 
                 ))}
               </select>
               <span id="form-own-help" className="mt-2 block text-sm text-ink-soft">
-                Say it when another question asks for somebody else&rsquo;s address, such as a friend&rsquo;s. Your list then uses the person&rsquo;s own address, and deleting the friend&rsquo;s data does not delete these answers.
+                Say it when another question asks for somebody else&rsquo;s address, such as a friend&rsquo;s. Your list then uses the person&rsquo;s own address, and deleting the friend&rsquo;s data does not delete the answers of people who gave their own.
               </span>
             </label>
           ) : null}

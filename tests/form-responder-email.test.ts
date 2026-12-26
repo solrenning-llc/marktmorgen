@@ -69,7 +69,7 @@ async function main(): Promise<void> {
       await world(answer(anas, 1));
       await writeForm(STATS, parseForm({ ...refer, own: undefined, fields: order.map((i) => fields[i]) })!);
       const [one] = await copy(who);
-      is(`${who}, asked in the order ${order}: the copy says to look first`, [one.answers?.["Your name"], one.checkFirst?.startsWith("These answers give more than one email address")], ["Ana", true]);
+      is(`${who}, asked in the order ${order}: the copy says to look first`, [one.answers?.["Your name"], one.checkFirst?.startsWith("These answers may be somebody else's")], ["Ana", true]);
       is("and none of the answers outlives the deletion", [await forgetFormsPerson(STATS, who, ROOM), await kept(), room()], [1, [], 0]);
     }
   }
@@ -79,8 +79,21 @@ async function main(): Promise<void> {
 
   part("Their own question left blank");
   await world(answer({ ...anas, mine01: "" }, 1));
-  is("Bob's copy says only where his address is", (await copy(BOB)).map((r) => [r.answers, r.yourAddressIn]), [[undefined, ["Friend's email"]]]);
+  is("Bob's copy has it whole, as his deletion takes it, and says to look first", (await copy(BOB)).map((r) => [r.answers?.["Your name"], r.yourAddressIn, Boolean(r.checkFirst)]), [["Ana", undefined, true]]);
   is("nobody's own address: his deletion takes it whole", [await forgetFormsPerson(STATS, BOB, ROOM), await kept()], [1, []]);
+
+  part("The questions change after Ana answered");
+  await world(answer(anas, 1));
+  await writeForm(STATS, parseForm({ ...refer, fields: [fields[0], fields[1], fields[3]] })!);
+  is("the friend's is removed: hers is still not Bob's", (await copy(BOB)).map((r) => [r.answers, r.yourAddressIn]), [[undefined, ["a question the form no longer asks"]]]);
+  is("and his deletion still changes only his address in it", [await forgetFormsPerson(STATS, BOB, ROOM), await kept()], [1, [{ ...anas, friend: "" }]]);
+  is("hers is whole in her copy, with nothing to check", (await copy(ANA)).map((r) => [r.answers?.["Your name"], r.checkFirst]), [["Ana", undefined]]);
+  await world(answer(anas, 1));
+  await writeForm(STATS, parseForm({ ...refer, own: "newone", fields: [fields[0], { ...fields[1], id: "newone" }, fields[2]] })!);
+  is("her own is asked again, as another question: her copy has it whole, and says to look first", (await copy(ANA)).map((r) => [r.answers?.["Your name"], Boolean(r.checkFirst)]), [["Ana", true]]);
+  await world(answer({ name01: "Ana", mine01: ANA, friend: BOB }, 1));
+  await writeForm(STATS, parseForm({ ...refer, own: undefined, fields: [fields[0], fields[1]] })!);
+  is("never said, and the friend's is gone: Bob's copy still says to look first", (await copy(BOB)).map((r) => [Boolean(r.answers), Boolean(r.checkFirst)]), [[true, true]]);
 
   part("A response from before each had an id goes whole: its deal finds it by these answers");
   await world(answer(anas, 1, null));
@@ -120,7 +133,7 @@ async function main(): Promise<void> {
   is("said: the one there, or none", [sent(friendFirst, { friend: BOB, mine01: ANA }), sent(friendFirst, { friend: BOB })], [ANA, ""]);
   is("not said: the first given, as before", [sent({ ...friendFirst, own: undefined }, { friend: BOB, mine01: ANA }), sent({ ...friendFirst, own: undefined }, { mine01: ANA })], [BOB, ANA]);
   is("a deal made from the answers names the same person", [formDealDraft(friendFirst, answer(anas, 1)).email, formDealDraft({ ...friendFirst, own: undefined }, answer(anas, 1)).email], [ANA, BOB]);
-  is("kept only for an email question, of a form with more than one", [refer.own, parseForm({ ...refer, own: "name01" })!.own, parseForm({ ...refer, fields: [fields[1], fields[0]] })!.own], ["mine01", undefined, undefined]);
+  is("kept only for an email question the form has, the only one or not", [refer.own, parseForm({ ...refer, own: "name01" })!.own, parseForm({ ...refer, fields: [fields[1], fields[0]] })!.own, parseForm({ ...refer, fields: [fields[2], fields[0]] })!.own], ["mine01", undefined, "mine01", undefined]);
   is("and read back from where it is kept", (await readForm(STATS, refer.id))?.own, "mine01");
 
   part("A funnel's file carries it with its form");

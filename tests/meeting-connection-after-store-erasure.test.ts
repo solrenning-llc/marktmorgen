@@ -153,7 +153,8 @@ async function main(): Promise<void> {
   {
     const store = await fixture();
     if (!(await consent(store, HOST)).ok) throw new Error("set-up failed");
-    atCommit = () => erase(store, "erasing");
+    // The connection is the person's, not the store's: it stays, for the other stores they host on.
+    atCommit = async () => { await real([["HSET", ERASING_KEY, await erasingField(storeRef(store)), "1"]]); };
     is("said to start again, and nothing goes back", [await consent(store, HOST), revoked], [{ ok: false, error: "expired" }, []]);
   }
 
@@ -221,7 +222,17 @@ async function main(): Promise<void> {
       odd = storeIdCommand(again.sid)[1];
     };
     await consent(again, host).catch((error) => error);
-    is(`${who}, connected again with the same account: a host's other stores keep theirs`, revoked, host ? [] : ["access-2"]);
+    is(`${who}, connected again with the same account: the connection they have still uses it, so nothing goes back`, [revoked, kept().length], [[], 2]);
+  }
+
+  part("A host's first connection, for a store that moved and does not read: no place is left in the account's list");
+  {
+    const store = await fixture();
+    atCommit = async () => {
+      await moveAccount(OWNER, MOVED);
+      odd = storeIdCommand(store.sid)[1];
+    };
+    is("an error, nothing kept, and the access is given back", [(await consent(store, HOST).catch((error) => error)) instanceof Error, kept(), revoked], [true, [], ["access-1"]]);
   }
 
   part("A store from before ids, whose owner changes address meanwhile: not taken for erased");

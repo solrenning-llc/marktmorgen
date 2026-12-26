@@ -512,13 +512,14 @@ async function listHost(provider: MeetProvider, accountId: string, host: string)
 /**
  * Writes a connection only while the lock is ours and its store is there, in one step (lib/storage-reservations.ts,
  * WRITE_LIVE): a renewal answered after the store's erasure never puts its sealed tokens back (#5229). "lost" when the
- * lock is no longer ours or the answer is not known, as setIfHeld says; "gone" for a store erased or being erased.
+ * lock is no longer ours or the answer is not known, as setIfHeld says; "gone" for a store erased or being erased;
+ * "unread" when its record could not be read, and nothing was written.
  */
-async function setConnection(held: Held, fence: StoreLiveFence, key: string, connection: Connection): Promise<"kept" | "lost" | "gone"> {
+async function setConnection(held: Held, fence: StoreLiveFence, key: string, connection: Connection): Promise<"kept" | "lost" | "gone" | "unread"> {
   if (fence.statsId === null) return "lost";
   const command = ["EVAL", WRITE_LIVE, 4, held.key, key, fence.live, fence.erasing, held.token, JSON.stringify(connection), fence.field, fence.statsId, fence.ref];
   const written = repliesFor(await redisPipeline([command]).catch(() => []), 1)?.[0];
-  return written === 1 ? "kept" : written === -1 ? "gone" : "lost";
+  return written === 1 ? "kept" : written === -1 ? "gone" : written === -2 ? "unread" : "lost";
 }
 
 /** A malformed prior read stops this attempt before the grant's write. */
@@ -557,8 +558,15 @@ async function keepConnection(
   if (fence.statsId === null) throw new LockBusyError("the store of the connection is not known");
   /** Nothing was kept, and whether the store is gone is not known: the access goes back, as it does for one that is, unless it is still used here. */
   const placeless = async (error: unknown): Promise<never> => {
-    if (error instanceof StorePlaceUnknownError) await giveUnkeptBack(provider, traded).catch(() => {});
+    if (error instanceof StorePlaceUnknownError) {
+      await unlist();
+      await giveUnkeptBack(provider, traded).catch(() => {});
+    }
     throw error;
+  };
+  /** A host's place in the index, taken before a write that is known to have kept nothing. The one they had on this same account stays, and so does its place: they may serve another store with it. */
+  const unlist = async (): Promise<void> => {
+    if (host && before?.account.id !== traded.account.id) await redisPipeline([["SREM", userKey(provider, traded.account.id), hostMember(host)]]).catch(() => {});
   };
   if (host) {
     // Listed first, as a store's own is: a calendar kept outside the index would lose its access when a store on the
@@ -566,10 +574,13 @@ async function keepConnection(
     if (!(await listHost(provider, traded.account.id, host))) throw new LockBusyError("the host's calendar could not be listed under its account");
     const kept = await whereStoreIs(input.store, (at) => setConnection(held, at, connKey(input.statsId, provider, host), connection), fence).catch(placeless);
     if (kept === "gone") {
-      // The one they had on this same account stays, and so does its place: they may serve another store with it.
-      if (before?.account.id !== traded.account.id) await redisPipeline([["SREM", userKey(provider, traded.account.id), hostMember(host)]]).catch(() => {});
+      await unlist();
       await giveUnkeptBack(provider, traded);
       return { ok: false, error: "expired" };
+    }
+    if (kept === "unread") {
+      await unlist();
+      throw new LockBusyError("the store of the connection could not be read");
     }
     if (kept !== "kept") throw new LockBusyError("the connection changed while it was saved");
     // A different account connected in its place has its access given back.

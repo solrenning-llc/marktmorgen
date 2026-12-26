@@ -57,7 +57,7 @@ import { releaseLock } from "@/lib/redis-lock";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { EMAIL_PATTERN } from "@/lib/auth";
 import { addressHash, grantImported, importedKey } from "@/lib/imported-purchases";
-import { plainAmount, formatMoney } from "@/lib/money";
+import { decimalsOf, plainAmount, formatMoney } from "@/lib/money";
 import { saleOff, salePrice } from "@/lib/store-sale";
 import { sendEmailPinned } from "@/lib/email";
 import { isPaidUp } from "@/lib/billing";
@@ -258,6 +258,12 @@ export const refundedKey = (statsId: string) => `nl:ppsell:refunded:${statsId}`;
  * and asks refundedKey about its own orders only (lib/affiliates.ts, readBook).
  */
 export const backKey = (statsId: string) => `nl:ppsell:back:${statsId}`;
+/**
+ * The field of backKey that says how much of a payment went back when it was refunded in part: the cents, or
+ * PART_UNREAD while PayPal has said that some did and not how much. The affiliate book reads it beside the payment's own.
+ */
+export const partField = (payment: string) => `part:${payment}`;
+export const PART_UNREAD = "0";
 /** The most names one question of the affiliate book carries (an HMGET of backKey, a ZMSCORE of refundedKey); a longer list is asked in slices. */
 export const BOOK_KEPT_SLICE = 500;
 /**
@@ -1042,6 +1048,32 @@ function captureIn(done: Record<string, unknown>): { capture: CaptureRow | null;
   };
 }
 
+/**
+ * How much of a paid order PayPal says was refunded, when that is part of it: its refunds that were made or are on
+ * their way, from the order itself (checkout_orders_v2, purchase_units[].payments.refunds: "An array of refunds for a
+ * purchase unit"; the payment's own answer does not say how much). Null when it does not say so exactly: another
+ * order's answer or payment, no refund, one in another currency, listed twice or in a state not known here, or a sum
+ * that is not part of the price.
+ */
+export function partRefunded(done: Record<string, unknown>, paid: Pick<Paid, "order" | "capture" | "cents" | "currency">): number | null {
+  if (!ownAnswer(done, paid.order) || captureIn(done).capture?.id !== paid.capture) return null;
+  const refunds = (done.purchase_units as { payments?: { refunds?: unknown } }[])[0]?.payments?.refunds;
+  if (!Array.isArray(refunds)) return null;
+  const seen = new Set<string>();
+  let back = 0;
+  for (const row of refunds as unknown[]) {
+    const { id, status, amount } = (row && typeof row === "object" ? row : {}) as { id?: unknown; status?: unknown; amount?: { value?: unknown; currency_code?: unknown } };
+    if (typeof id !== "string" || !id || seen.has(id)) return null;
+    seen.add(id);
+    if (status === "CANCELLED" || status === "FAILED") continue;
+    if (status !== "COMPLETED" && status !== "PENDING") return null;
+    const cents = typeof amount?.value === "string" ? Math.round(Number(amount.value) * 10 ** decimalsOf(paid.currency)) : NaN;
+    if (!Number.isSafeInteger(cents) || cents <= 0 || amount?.value !== plainAmount(cents, paid.currency) || String(amount?.currency_code ?? "").toLowerCase() !== paid.currency.toLowerCase()) return null;
+    back += cents;
+  }
+  return back > 0 && back < paid.cents ? back : null;
+}
+
 /** Whether a capture took exactly what the order asked, into the creator's account. */
 function matches(opened: Opened, capture: CaptureRow, payee: unknown): boolean {
   return (
@@ -1817,6 +1849,28 @@ export async function watchPayPal(
         const part = await markIfLive(refundedKey(statsId), false, `part:${order}`);
         if (!markWritten(part)) {
           console.error("a PayPal partial refund could not be marked; looked at again in an hour", order);
+          await watchAt(now + 3600, order);
+          continue;
+        }
+        // And how much, for the affiliate book's lines, which are kept for good (backKey, partField). Not said by
+        // PayPal, or not read: written as such only when nothing was kept, so an amount known is never lost, and asked
+        // again at the next look. Behind the same fence and read as the full refund's record is below.
+        const back = await call("GET", `/v2/checkout/orders/${encodeURIComponent(order)}`, { merchant })
+          .then((done) => partRefunded(done, paid))
+          .catch((error: unknown) => {
+            console.error("reading how much of a PayPal payment was refunded failed", order, error);
+            return null;
+          });
+        const field = partField(paypalPaymentId(paid.capture));
+        const kept = await behindFence(
+          store,
+          (live, erasing, name) => orderWriteIfStoreLive(store, [back === null ? ["HSETNX", backKey(statsId), field, PART_UNREAD] : ["HSET", backKey(statsId), field, String(back)]], live, erasing, name),
+          (answer) => answer === null,
+        ).catch((error: unknown) => {
+          console.error("how much of a PayPal payment was refunded could not be kept", order, error);
+          return null;
+        });
+        if (!kept || kept.length !== 1 || !(kept[0] === 0 || kept[0] === 1)) {
           await watchAt(now + 3600, order);
           continue;
         }

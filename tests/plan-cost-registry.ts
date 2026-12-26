@@ -1017,9 +1017,9 @@ const stripePage = (bytes = STRIPE_PAGE_BYTES) => EXPORT_PAGE_SECONDS * MEMORY_S
 export function affiliatePageRead(size: AffiliatePageSize): number {
   const rows = Math.min(size.rows, AFFILIATE_ROW_CAP);
   // And the book's two questions about its PayPal payments (lib/affiliates.ts, readBook: an HMGET of the refunds kept
-  // for good and a ZMSCORE of the set, in slices of BOOK_KEPT_SLICE), each field a ceiling of the payments: their
-  // names sent and their answers, BOOK_KEPT_REFUND_BYTES a field, and two commands a slice (pre-review C).
-  const asks = 2 * Math.ceil(size.fields / BOOK_KEPT_SLICE);
+  // for good, two names a payment, and a ZMSCORE of the set, in slices of BOOK_KEPT_SLICE), each field a ceiling of the
+  // payments: their names sent and their answers, BOOK_KEPT_REFUND_BYTES a field, and three commands a slice (pre-review C).
+  const asks = 3 * Math.ceil(size.fields / BOOK_KEPT_SLICE);
   // Up to REFUND_MARKS_PER_READ fields could be a sale, share or lead whose refund is kept on it (lib/affiliates.ts,
   // AFFILIATE_REFUND_MARK): its whole new text sent, one script for each of the three hashes.
   const marks = 3;
@@ -1846,8 +1846,9 @@ export const PLAN_SETTLE_RUN = { readCommandsPerRun: 2, plansPerRun: 200, ownCom
  * sweep of a store with PayPal, which until now had no line here:
  * - listReadsPerStoreRun: one ZRANGEBYSCORE of the store's watch list a run;
  * - ordersPerStoreRun: at most REFUND_WATCH_BATCH due orders read from it a run;
- * - payPalReadsPerOrderLook: one GET of the order's capture at PayPal each time it is looked at (inside the job's run
- *   deadline; no dated source here gives PayPal's price per API call, so it is an open gap, never zero);
+ * - payPalReadsPerOrderLook: one GET of the order's capture at PayPal each time it is looked at, and one of the order
+ *   itself when the payment was refunded in part, which says how much (inside the job's run deadline; no dated source
+ *   here gives PayPal's price per API call, so it is an open gap, never zero);
  * - ownCommandsPerOrderLook: the paid record's GET and one write of the list: ZREM, or, for the next look, the order put
  *   back only while the store is live (PAYPAL_WATCH_IF_LIVE, Codex G-1144: the EVAL and its EXISTS, HEXISTS and ZADD), 5;
  * - looksPerOrderPerDayAtMost: nextLook asks hourly the first week (24 a day), every six hours until day 30 (4 a day)
@@ -1856,15 +1857,15 @@ export const PLAN_SETTLE_RUN = { readCommandsPerRun: 2, plansPerRun: 200, ownCom
  * The take-back marks (ZADD and EXPIRE of the refund set, and of the reversed set for a capture reversed, failed or
  * declined) are counted on every refund look, retries included, in PAYPAL_REFUND_KEPT.markCommandsPerRefundLookAtMost
  * (Claude 6 on #3464). A capture refunded in part writes its own mark each time it is looked at (PARTIAL_MARK, #4706), one
- * such script: a look at the one is never a look at the other, so its five are inside that same figure, held by
- * tests/paypal-partial-refund.test.ts. The rest of taking a payment back (the buyer's record, a course start) happens once an order
+ * such script, and how much went back (partField) with the same one ORDER_WRITE as PAYPAL_REFUND_KEPT's: a look at the
+ * one is never a look at the other, so both are inside those same figures, held by tests/paypal-partial-refund.test.ts. The rest of taking a payment back (the buyer's record, a course start) happens once an order
  * and is not priced apart here: an open gap, never zero. A scheduled job bounded by its schedule and the batch, a
  * company fixed cost like HAND_OVER_BATCH (NOT_A_COST.REFUND_WATCH_BATCH), held by tests/paypal-reversed-access.test.ts.
  */
 export const PAYPAL_REFUND_WATCH = {
   listReadsPerStoreRun: 1,
   ordersPerStoreRun: 25,
-  payPalReadsPerOrderLook: 1,
+  payPalReadsPerOrderLook: 2,
   ownCommandsPerOrderLook: 5,
   looksPerOrderPerDayAtMost: 24,
   looksPerOrderPerDayAfter30Days: 1,

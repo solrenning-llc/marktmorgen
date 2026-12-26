@@ -75,7 +75,7 @@
  */
 import { windowCount, windowCountOf } from "@/lib/window-count";
 import { rememberAffiliate } from "@/lib/affiliate-hub";
-import { BOOK_KEPT_SLICE, type Paid, backKey as paypalBackKey, paypalPaymentId, readPaidExact, refundedKey as paypalRefundedKey } from "@/lib/paypal-sales";
+import { BOOK_KEPT_SLICE, type Paid, backKey as paypalBackKey, partField as paypalPartField, paypalPaymentId, readPaidExact, refundedKey as paypalRefundedKey } from "@/lib/paypal-sales";
 import { ERASING_KEY, MAX_STORE_BYTES, erasingField, saleHandles, storeForEmailSeen, storeForId, storeIdCommand, storeRef } from "@/lib/store";
 import { setWhileStoreLive } from "@/lib/store-live-cache";
 import { storeForIdExactly } from "@/lib/store-exact";
@@ -5603,7 +5603,9 @@ export async function readBook(store: Store, only?: string, limits: { deadline?:
       const orders = [...paypalOrders.keys()];
       if (pis.length) {
         const slices = <T,>(list: T[]) => Array.from({ length: Math.ceil(list.length / BOOK_KEPT_SLICE) }, (_, i) => list.slice(i * BOOK_KEPT_SLICE, (i + 1) * BOOK_KEPT_SLICE));
-        const kept = slices(pis).map((names) => ["HMGET", paypalBackKey(statsId), ...names]);
+        // Each payment's own field, and how much of it went back when it was refunded in part (partField).
+        const names = pis.flatMap((pi) => [pi, paypalPartField(pi)]);
+        const kept = slices(names).map((part) => ["HMGET", paypalBackKey(statsId), ...part]);
         const marked = slices(orders).map((names) => ["ZMSCORE", paypalRefundedKey(statsId), ...names]);
         const replies = repliesFor(await redisPipeline([...kept, ...marked]), kept.length + marked.length);
         const answers = (from: number, commands: (string | number)[][]) => {
@@ -5618,10 +5620,18 @@ export async function readBook(store: Store, only?: string, limits: { deadline?:
         const back = answers(0, kept);
         const seen = answers(kept.length, marked);
         const answer = (v: unknown) => v === null || typeof v === "string";
-        if (!replies || back.length !== pis.length || seen.length !== orders.length || !back.every(answer) || !seen.every(answer)) refundsChecked = false;
+        if (!replies || back.length !== names.length || seen.length !== orders.length || !back.every(answer) || !seen.every(answer)) refundsChecked = false;
         else {
-          for (const [i, pi] of pis.entries()) if (back[i] !== null) refundedInFull(pi);
+          for (const [i, pi] of pis.entries()) if (back[2 * i] !== null) refundedInFull(pi);
           for (const [i, order] of orders.entries()) if (seen[i] !== null) refundedInFull(paypalOrders.get(order) as string);
+          // In part: what went back comes off, once. While PayPal has not said how much, only the payment's own lines
+          // are held (PART_UNREAD), never payable and never read as a refund of nothing; the rest of the book stays payable.
+          for (const [i, pi] of pis.entries()) {
+            const part = back[2 * i + 1] as string | null;
+            if (part === null || paypalSeen.has(pi)) continue;
+            if (/^[1-9]\d{0,11}$/.test(part)) refunds.set(pi, (refunds.get(pi) ?? 0) + Number(part));
+            else for (const r of everything) if (r.pi === pi) unchecked.add(r.ref);
+          }
         }
       }
     } catch (error) {

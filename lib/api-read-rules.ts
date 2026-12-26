@@ -178,10 +178,11 @@ export const BOOK_PAYPAL_REFUNDS = 500;
  * What the book's two questions about one PayPal payment weigh (lib/affiliates.ts, readBook): the name it sends to the
  * refunds kept for good (lib/paypal-sales.ts, backKey: "paypal:" and a capture id of up to 64 characters) and the
  * answer (null, or a time of up to 12 digits), and the order it sends to the set (up to 36 characters) and its score
- * (up to 24), each a bulk string with at most 8 bytes of framing ("$NN\r\n" and "\r\n"): 175, rounded up. Counted for
- * every entry, a ceiling of the payments.
+ * (up to 24), each a bulk string with at most 8 bytes of framing ("$NN\r\n" and "\r\n"): 175. Beside the payment, how
+ * much of it went back in part (partField): the name with "part:" before it, and up to 12 digits: 104. Rounded up.
+ * Counted for every entry, a ceiling of the payments.
  */
-export const BOOK_KEPT_REFUND_BYTES = 192;
+export const BOOK_KEPT_REFUND_BYTES = 288;
 /** A PayPal sale's record, read for its refund: the order, the payment, the buyer, what the visit carried. */
 export const PAYPAL_PAID_BYTES = 4_096;
 /** Open bookings whose moves readBook reads at the most, a hundred at a command (lib/call-moves-read.ts). */
@@ -231,11 +232,11 @@ export function bookWork(s: BookSizes, stripePages: number): ReadWork {
   return {
     // Counting it (seven counts and the PayPal refunds'), reading the seven records, then each read below; the moves a hundred at an MGET.
     // With anything credited, the book's two questions about its PayPal payments, in slices of BOOK_KEPT_SLICE (an
-    // HMGET of the refunds kept for good and a ZMSCORE of the set), BOOK_KEPT_REFUND_BYTES an entry; the set's listing
+    // HMGET of the refunds kept for good, two names a payment, and a ZMSCORE of the set), BOOK_KEPT_REFUND_BYTES an entry; the set's listing
     // and its records (1 + paypal) are no longer read by the book, still counted as a ceiling. Main's refund marks
     // (REFUND_MARKS_PER_READ, one round trip) are added on top: both are paid. The invoices kept between readings
     // (2 * kept, audit A1 on #3378) are counted on top of both.
-    commands: 8 + 7 + (any ? 1 + paypal + 2 * Math.ceil(s.entries / BOOK_KEPT_SLICE) : 0) + moveReads(moves) + products + 2 * kept + marks,
+    commands: 8 + 7 + (any ? 1 + paypal + 3 * Math.ceil(s.entries / BOOK_KEPT_SLICE) : 0) + moveReads(moves) + products + 2 * kept + marks,
     bytes: s.entries * AFFILIATE_ENTRY_BYTES + (any ? s.entries * BOOK_KEPT_REFUND_BYTES : 0) + paypal * PAYPAL_PAID_BYTES + moves * (MOVE_BYTES + MOVE_KEY_BYTES) + products * LISTING_BYTES + 2 * kept * BOOK_INVOICES_KEPT_BYTES + (marks ? Math.min(s.entries, REFUND_MARKS_PER_READ) * REFUND_MARK_BYTES : 0),
     sent: s.people * AFFILIATE_SENT_BYTES,
     // Invoices while it has affiliates; refunds and disputes while it has anything credited.

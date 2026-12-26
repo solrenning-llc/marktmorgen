@@ -1307,9 +1307,10 @@ export default function PrivacyPage() {
           score, worked out from the points the creator gave each answer; nothing
           else goes into it. The newest 2,000 responses of each form are kept, for
           the creator, and are deleted with the form, or when the person is deleted
-          from the store, found by the email address they gave as their own. When
-          somebody else&apos;s answers give that address, only the address is
-          deleted from them. The result
+          from the store, found by the email address in their answers. When a
+          form asks for more than one address and the creator has said which one
+          is the person&apos;s own, somebody else&apos;s answers lose only the
+          deleted person&apos;s address. The result
           page&apos;s web address names the result and the score, never the
           person&apos;s answers or email address. The creator is the controller of
           these answers.

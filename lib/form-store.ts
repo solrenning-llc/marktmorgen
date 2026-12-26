@@ -93,7 +93,7 @@ export function storedFormRecord(raw: unknown): FormDef | null {
  * knows must survive parsing unchanged.
  */
 const FORM_KEYS = new Set([
-  "id", "name", "fields", "button", "doneHeading", "doneBody", "outcomes", "offerList", "updatedAt", "scoring", "categories", "opensAt", "closesAt",
+  "id", "name", "fields", "button", "doneHeading", "doneBody", "outcomes", "offerList", "own", "updatedAt", "scoring", "categories", "opensAt", "closesAt",
   "type", "label", "required", "options", "outcome", "next", "points", "category", "title", "body", "product", "min", "max",
 ]);
 
@@ -248,7 +248,6 @@ function parseResponse(raw: unknown): FormResponse | null {
       answers: value.answers,
       outcome: typeof value.outcome === "string" ? value.outcome : "",
       joined: value.joined === true,
-      ...(typeof value.by === "string" ? { by: value.by } : {}),
       // A scored quiz's total and categories, kept with the answers and deleted with them (forgetFormsPerson).
       ...(score !== null ? { score, ...(scores ? { scores: scores as Record<string, number> } : {}) } : {}),
     };
@@ -283,28 +282,30 @@ export async function responseCounts(statsId: string | null, ids: string[]): Pro
   return Object.fromEntries(ids.map((id, i) => [id, confirmedCount(counts[i], what)]));
 }
 
-/** The email question a person gives their own address in: the first one they answer, the one the store replies to (lib/forms.ts, readAnswers). */
-export function responderQuestion(form: Pick<FormDef, "fields">, answers: Record<string, unknown>): string | undefined {
-  return form.fields.find((field) => field.type === "email" && plainAnswer(answers[field.id]))?.id;
+/**
+ * Whose a response is, for a person whose address it gives: "theirs", or "another's" when the creator said which question
+ * people give their own address in (FormDef.own) and theirs is not the one there. "unsaid" when the form does not say:
+ * the order of its questions cannot tell, since one may ask the friend's address first.
+ */
+export function whoseResponse(form: Pick<FormDef, "own">, response: Pick<FormResponse, "answers">, email: string): "theirs" | "another's" | "unsaid" {
+  if (!form.own) return "unsaid";
+  return plainAnswer(response.answers[form.own]) === plainAnswer(email) ? "theirs" : "another's";
+}
+
+/** Whether a response gives more than one address in its email questions, so it may be about two people. */
+export function givesTwoAddresses(form: Pick<FormDef, "fields">, response: Pick<FormResponse, "answers">): boolean {
+  return new Set(form.fields.filter((f) => f.type === "email").map((f) => plainAnswer(response.answers[f.id])).filter(Boolean)).size > 1;
 }
 
 const plainAnswer = (said: unknown): string => (typeof said === "string" ? said.trim().toLowerCase() : "");
 
 /**
- * Whose response this is, by the address in the question kept with it (`by`), so a form changed since never gives it to
- * somebody else; in one from before that was kept, by the form's questions as they are now. Null when neither says.
- */
-export function responderOf(form: Pick<FormDef, "fields">, response: Pick<FormResponse, "answers" | "by">): string | null {
-  const answers = response.answers as Record<string, unknown>;
-  return plainAnswer(answers[response.by ?? ""]) || plainAnswer(answers[responderQuestion(form, answers) ?? ""]) || null;
-}
-
-/**
  * Takes one person (ARGV[1], their address in lower case) out of every list of responses given, on the Redis side so no
- * response travels. ARGV[2] on: each list's email questions, in the form's order, by their ids with a space between,
- * asked for only by a response that does not say which one is its own (`by`). A
- * response that is theirs goes whole (responderOf), and so does one that names them and says nobody's address as its
- * own. In somebody else's, only the answers that are their address are emptied, and the rest stays that person's. The
+ * response travels. ARGV[2] on: each list's question for a person's own address (FormDef.own), or "". Where that
+ * question gives somebody else's address, the response is that person's: only the answers that are the deleted
+ * person's address are emptied. Every other response that names them goes whole: theirs, one whose own question was
+ * left blank, one of a form that does not say, since their answers must never stay, and one kept before responses had
+ * an id, which its deal finds by these very answers (lib/form-opportunity.ts). The
  * new text is read again before it is kept: one that does not come out as meant goes whole, so their address never
  * stays. An answer cut in the middle of an emoji still reads (lib/redis-whole-text.ts). Answers, for each response
  * changed, its form's place, its text and how many times it went, or the text kept in its place.
@@ -317,7 +318,7 @@ local function plain(answer)
 end
 local function answers(raw)
   local ok, value = pcall(cjson.decode, whole(raw))
-  if ok and type(value) == "table" and type(value.answers) == "table" then return value.answers, value.by end
+  if ok and type(value) == "table" and type(value.answers) == "table" then return value.answers, value.id end
   return nil
 end
 local out = {}
@@ -325,29 +326,26 @@ for k = 1, #KEYS do
   local items = redis.call("LRANGE", KEYS[k], 0, -1)
   local gone = {}
   for i, raw in ipairs(items) do
-    local said, by = answers(raw)
+    local said, id = answers(raw)
     local named = {}
-    for id, answer in pairs(said or {}) do
-      if plain(answer) == ARGV[1] then table.insert(named, id) end
+    for question, answer in pairs(said or {}) do
+      if plain(answer) == ARGV[1] then table.insert(named, question) end
     end
     if #named > 0 then
-      local whose = type(by) == "string" and plain(said[by]) or ""
-      for id in string.gmatch(ARGV[k + 1] or "", "%S+") do
-        if whose == "" then whose = plain(said[id]) or "" end
-      end
+      local whose = plain(said[ARGV[k + 1]]) or ""
       local left = nil
-      if whose ~= "" and whose ~= ARGV[1] then
+      if type(id) == "string" and whose ~= "" and whose ~= ARGV[1] then
         left = raw
-        for _, id in ipairs(named) do
-          local from, to = string.find(left, '"' .. id .. '":"', 1, true)
+        for _, question in ipairs(named) do
+          local from, to = string.find(left, '"' .. question .. '":"', 1, true)
           local stop = to and string.find(left, '"', to + 1, true)
           if stop then left = string.sub(left, 1, to) .. string.sub(left, stop) end
         end
         local after = answers(left) or {}
-        for id, answer in pairs(said) do
+        for question, answer in pairs(said) do
           local want = plain(answer) == ARGV[1] and "" or answer
-          if type(answer) ~= "table" and after[id] ~= want then left = nil end
-          if type(answer) == "table" and type(after[id]) ~= "table" then left = nil end
+          if type(answer) ~= "table" and after[question] ~= want then left = nil end
+          if type(answer) == "table" and type(after[question]) ~= "table" then left = nil end
           if left == nil then break end
         end
       end
@@ -406,7 +404,7 @@ export async function forgetFormsPerson(statsId: string | null, email: string, r
     forms.push(form);
   }
   if (!forms.length) return 0;
-  const [reply] = exactReplies(await redisPipeline([["EVAL", FORGET_FORM_PERSON, forms.length, ...forms.map((f) => responsesKey(statsId, f.id)), email.trim().toLowerCase(), ...forms.map((f) => f.fields.filter((q) => q.type === "email").map((q) => q.id).join(" "))]]), 1, what);
+  const [reply] = exactReplies(await redisPipeline([["EVAL", FORGET_FORM_PERSON, forms.length, ...forms.map((f) => responsesKey(statsId, f.id)), email.trim().toLowerCase(), ...forms.map((f) => f.own ?? "")]]), 1, what);
   // Exactly {form's place, response, times removed or what is left of it} for each: any other shape
   // leaves the deletion unknown (UnknownReply), and nothing is given back.
   const list = plainList(reply);

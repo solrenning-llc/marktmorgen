@@ -339,7 +339,7 @@ export function readBundle(raw: unknown, options: { maxBytes: number; own?: bool
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) return { ok: false, error: "forms" };
     const row = entry as Record<string, unknown>;
     // A scored quiz (lib/forms.ts) also carries its scoring, categories, points and score ranges.
-    if (!onlyKeys(row, ["ref", "name", "fields", "button", "doneHeading", "doneBody", "outcomes", "offerList", "scoring", "categories"])) return { ok: false, error: "shape" };
+    if (!onlyKeys(row, ["ref", "name", "fields", "button", "doneHeading", "doneBody", "outcomes", "offerList", "own", "scoring", "categories"])) return { ok: false, error: "shape" };
     if (typeof row.ref !== "string" || !FORM_REF.test(row.ref) || forms.some((f) => f.ref === row.ref)) return { ok: false, error: "forms" };
     const outcomes = Array.isArray(row.outcomes) ? row.outcomes : [];
     const refs: string[] = [];
@@ -367,6 +367,7 @@ export function readBundle(raw: unknown, options: { maxBytes: number; own?: bool
       parsed.outcomes.length !== outcomes.length ||
       parsed.fields.some((f, i) => f.options.length !== (Array.isArray((fields[i] as { options?: unknown }).options) ? ((fields[i] as { options: unknown[] }).options.length) : 0)) ||
       (row.offerList === true) !== parsed.offerList ||
+      row.own !== parsed.own ||
       (row.scoring === "points") !== (parsed.scoring === "points") ||
       (parsed.categories?.length ?? 0) !== (Array.isArray(row.categories) ? row.categories.length : 0) ||
       // A scored quiz arrives whole: every score with exactly one result, as the studio requires.

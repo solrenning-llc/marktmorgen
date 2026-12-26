@@ -145,7 +145,8 @@ export function FormsEditor({ saved, products, exportBase, dealStages = [], sid 
     }
   }
 
-  const hasEmail = draft?.fields.some((f) => f.type === "email") ?? false;
+  const emails = draft?.fields.filter((f) => f.type === "email") ?? [];
+  const hasEmail = emails.length > 0;
   const scoredDraft = draft ? isScored(draft) : false;
 
   /** Switches a draft between results by pointing answers and results by score, keeping what each needs. */
@@ -155,7 +156,7 @@ export function FormsEditor({ saved, products, exportBase, dealStages = [], sid 
       if (!on) {
         // Back to results by pointing answers: the points, categories and ranges are let go.
         return {
-          id: d.id, name: d.name, button: d.button, doneHeading: d.doneHeading, doneBody: d.doneBody, offerList: d.offerList, updatedAt: d.updatedAt,
+          id: d.id, name: d.name, button: d.button, doneHeading: d.doneHeading, doneBody: d.doneBody, offerList: d.offerList, ...(d.own ? { own: d.own } : {}), updatedAt: d.updatedAt,
           ...(d.opensAt ? { opensAt: d.opensAt } : {}), ...(d.closesAt ? { closesAt: d.closesAt } : {}),
           outcomes: d.outcomes.map((o) => ({ id: o.id, title: o.title, body: o.body, product: o.product })),
           fields: d.fields.map((f) => ({ ...f, options: f.options.map((o) => ({ id: o.id, label: o.label, outcome: o.outcome, ...(o.next ? { next: o.next } : {}) })) })),
@@ -576,6 +577,21 @@ export function FormsEditor({ saved, products, exportBase, dealStages = [], sid 
             <textarea className="field mt-2" rows={3} value={draft.doneBody} maxLength={MAX_DONE_BODY} placeholder="I read every application myself and answer within two days." onChange={(e) => patch({ doneBody: e.target.value })} />
           </label>
           <p className="mt-2 text-xs text-ink-soft">On a page that is a step of a funnel, a form with no results leads straight on to the next step instead.</p>
+
+          {emails.length > 1 ? (
+            <label className="mt-6 block">
+              <span className="field-label">Which question asks for the person&rsquo;s own email address?</span>
+              <select className="field mt-2" value={emails.some((f) => f.id === draft.own) ? draft.own : ""} aria-describedby="form-own-help" onChange={(e) => patch({ own: e.target.value || undefined })}>
+                <option value="">I have not said</option>
+                {emails.map((f) => (
+                  <option key={f.id} value={f.id}>{f.label || `Question ${draft.fields.indexOf(f) + 1}`}</option>
+                ))}
+              </select>
+              <span id="form-own-help" className="mt-2 block text-sm text-ink-soft">
+                Say it when another question asks for somebody else&rsquo;s address, such as a friend&rsquo;s. Your list then uses the person&rsquo;s own address, and deleting the friend&rsquo;s data does not delete these answers.
+              </span>
+            </label>
+          ) : null}
 
           <label className={`mt-6 flex min-h-11 items-start gap-3 text-sm font-semibold text-ink ${hasEmail ? "cursor-pointer" : "cursor-not-allowed opacity-60"}`}>
             <input type="checkbox" className="mt-1" checked={draft.offerList && hasEmail} disabled={!hasEmail} onChange={(e) => patch({ offerList: e.target.checked })} />

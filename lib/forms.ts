@@ -135,6 +135,12 @@ export type FormDef = {
   outcomes: FormOutcome[];
   /** Whether it offers a box to hear from the creator by email: needs an email field. */
   offerList: boolean;
+  /**
+   * In a form with more than one email question: the one people give their own address in, by its id, as the creator
+   * says. The store writes to that one, and only its address says whose a response is (lib/form-store.ts, whoseResponse).
+   * Absent: not said.
+   */
+  own?: string;
   /** "points" for a scored quiz: results by score range, not by the answers pointing at them. Absent otherwise. */
   scoring?: "points";
   /** A scored quiz's categories, in the creator's order. Absent outside one. */
@@ -285,6 +291,8 @@ export function parseForm(raw: unknown): FormDef | null {
   });
 
   const offerList = value.offerList === true && fields.some((f) => f.type === "email");
+  const emails = fields.filter((f) => f.type === "email");
+  const own = emails.length > 1 ? emails.find((f) => f.id === value.own)?.id : undefined;
   const updatedAt = typeof value.updatedAt === "number" && Number.isInteger(value.updatedAt) && value.updatedAt > 0 ? value.updatedAt : 0;
   return {
     id,
@@ -295,6 +303,7 @@ export function parseForm(raw: unknown): FormDef | null {
     doneBody: paragraphs(value.doneBody, MAX_DONE_BODY),
     outcomes,
     offerList,
+    ...(own ? { own } : {}),
     updatedAt,
     ...(scored ? { scoring: "points" as const, categories } : {}),
     ...schedule(value.opensAt, value.closesAt),
@@ -391,7 +400,7 @@ export function readAnswers(form: FormDef, get: (name: string) => string[]): Rea
         const text = sent[0].toLowerCase().slice(0, 254);
         if (!EMAIL.test(text)) return { ok: false, error: "email", field: field.id };
         answers[field.id] = text;
-        if (!email) email = text;
+        if (form.own ? form.own === field.id : !email) email = text;
         break;
       }
       case "choice": {
@@ -663,8 +672,6 @@ export type FormResponse = {
   /** In a scored quiz: the total, and each category's part, by category id. Absent otherwise. */
   score?: number;
   scores?: Record<string, number>;
-  /** The email question they gave their own address in, by its id, as the form was then. Absent when they answered none, and on older records. */
-  by?: string;
 };
 
 /** The responses as a spreadsheet: when, each question, the result, and whether they asked to hear from the creator. */

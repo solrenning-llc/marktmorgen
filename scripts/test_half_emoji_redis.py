@@ -65,24 +65,24 @@ class HalfEmoji(unittest.TestCase):
     def test_somebody_elses_form_answer_loses_only_the_persons_address(self):
         forget = script("lib/form-store.ts", "FORGET_FORM_PERSON")
 
-        def row(name, mine, friend, by=',"by":"mine01"', tags="[]"):
-            return ('{"id":"r1","at":1,"answers":{"name01":"' + name + '","mine01":"' + mine + '","friend":"' + friend
-                    + '","tags01":' + tags + ',"size01":3}' + by + "}")
+        def row(name, mine, friend, said='"id":"r1",', tags="[]"):
+            return ('{' + said + '"at":1,"answers":{"name01":"' + name + '","mine01":"' + mine + '","friend":"' + friend
+                    + '","tags01":' + tags + ',"size01":3}}')
         for text in HALVES + WHOLE:
-            for by in (',"by":"mine01"', ""):
-                hers, his = row(text, "ana@example.com", "Bo@example.com", by), row(text, "bo@example.com", "", by)
-                left = row(text, "ana@example.com", "", by)
-                self.redis.command("DEL", self.one, self.two)
-                self.redis.command("RPUSH", self.one, his, hers, hers)
-                self.redis.command("RPUSH", self.two, his)
-                got = self.redis.command("EVAL", forget, 2, self.two, self.one, "bo@example.com", "", "mine01 friend")
-                self.assertEqual(got, [1, his, 1, 2, hers, left, 2, hers, left, 2, his, 1], text)
-                self.assertEqual(self.redis.command("LRANGE", self.one, 0, -1), [left, left], text)
-                self.assertEqual(self.redis.command("LRANGE", self.two, 0, -1), [], text)
-        # The question kept with the response decides, not the form's order now.
-        moved = row("Ana", "ana@example.com", "bo@example.com")
-        self.redis.command("RPUSH", self.two, moved)
-        self.assertEqual(self.redis.command("EVAL", forget, 1, self.two, "ana@example.com", "friend mine01"), [1, moved, 1])
+            hers, his = row(text, "ana@example.com", "Bo@example.com"), row(text, "bo@example.com", "")
+            left = row(text, "ana@example.com", "")
+            self.redis.command("DEL", self.one, self.two)
+            self.redis.command("RPUSH", self.one, his, hers, hers)
+            self.redis.command("RPUSH", self.two, his)
+            got = self.redis.command("EVAL", forget, 2, self.two, self.one, "bo@example.com", "", "mine01")
+            self.assertEqual(got, [1, his, 1, 2, hers, left, 2, hers, left, 2, his, 1], text)
+            self.assertEqual(self.redis.command("LRANGE", self.one, 0, -1), [left, left], text)
+            self.assertEqual(self.redis.command("LRANGE", self.two, 0, -1), [], text)
+        # Whole when the form does not say, when the own question is blank, and when the response has no id.
+        hers = row("Ana", "ana@example.com", "bo@example.com")
+        for kept, own in ((hers, ""), (row("Ana", "", "bo@example.com"), "mine01"), (row("Ana", "ana@example.com", "bo@example.com", ""), "mine01")):
+            self.redis.command("RPUSH", self.two, kept)
+            self.assertEqual(self.redis.command("EVAL", forget, 1, self.two, "bo@example.com", own), [1, kept, 1])
         # Words that look like an answer stay; an address whose text cannot be taken out exactly takes the response with it.
         quoted = "a" + BS + '"b@example.com'
         self.redis.command("RPUSH", self.two, row("Ana", "ana@example.com", quoted))

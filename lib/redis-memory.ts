@@ -3767,26 +3767,25 @@ export class MemoryRedis {
           const keys = args.slice(1, 1 + count);
           const address = args[1 + count];
           const plain = (answer: unknown) => (typeof answer === "string" ? answer.trim().toLowerCase() : null);
-          const read = (raw: string): { said: Record<string, unknown>; by: string } => {
+          const read = (raw: string): { said: Record<string, unknown>; hasId: boolean } => {
             try {
-              const value = JSON.parse(cjsonText(raw)) as { answers?: unknown; by?: unknown } | null;
-              return { said: value && typeof value.answers === "object" ? ((value.answers ?? {}) as Record<string, unknown>) : {}, by: typeof value?.by === "string" ? value.by : "" };
+              const value = JSON.parse(cjsonText(raw)) as { answers?: unknown; id?: unknown } | null;
+              return { said: value && typeof value.answers === "object" ? ((value.answers ?? {}) as Record<string, unknown>) : {}, hasId: typeof value?.id === "string" };
             } catch {
-              return { said: {}, by: "" };
+              return { said: {}, hasId: false };
             }
           };
           const out: (string | number)[] = [];
           keys.forEach((listKey, k) => {
             this.live(listKey);
             if (!this.data.has(listKey)) return;
-            const emails = String(args[2 + count + k] ?? "").split(" ").filter(Boolean);
             const counts = new Map<string, number>();
             const kept = this.list(listKey).flatMap((raw) => {
-              const { said, by } = read(raw);
+              const { said, hasId } = read(raw);
               const named = Object.keys(said).filter((id) => plain(said[id]) === address);
               if (!named.length) return [raw];
-              const whose = [by, ...emails].map((id) => plain(said[id])).find(Boolean);
-              if (whose && whose !== address) {
+              const whose = plain(said[String(args[2 + count + k] ?? "")]);
+              if (hasId && whose && whose !== address) {
                 let left = raw;
                 for (const id of named) {
                   const at = left.indexOf(`"${id}":"`);

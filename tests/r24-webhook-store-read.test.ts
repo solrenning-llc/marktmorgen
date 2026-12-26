@@ -12,8 +12,8 @@
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
-import { RETRY_MINUTES, addEndpoint, deliverDue, emitEvent, forgetStoreWebhooks, resendDelivery, setEndpointEvents, setSendHooksForTests, webhooksView } from "@/lib/webhooks";
-import { claimHandle, ensureStatsId, moveAccount, ownerKey, setSubscription, storeForEmail, storeRef } from "@/lib/store";
+import { RETRY_MINUTES, addEndpoint, deliverDue, emitEvent, forgetStoreWebhooks, keepHandle, resendDelivery, setEndpointEvents, setSendHooksForTests, webhooksView } from "@/lib/webhooks";
+import { claimHandle, ensureStatsId, moveAccount, ownerKey, releaseHandle, renameHandle, setSubscription, storeForEmail, storeRef } from "@/lib/store";
 import { allowanceUsed } from "@/lib/store-allowance";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
@@ -136,7 +136,9 @@ async function main(): Promise<void> {
     let moved = false;
     afterHandleRead = async () => { moved = (await moveAccount("hook-read@example.com", "hook-moved@example.com")).ok; };
     const tried = await deliverDue(Date.now() + 10_000, due);
-    is("the store is alive: the message is delivered", [moved, tried, (await line())?.state], [true, { tried: 1, delivered: 1 }, "delivered"]);
+    const held = await line();
+    is("the store is alive: the message waits, its text kept", [moved, tried, held?.state, (await kept(held!.id)).includes("amount_cents")], [true, { tried: 1, delivered: 0 }, "retrying", true]);
+    is("and is delivered at its next try", [await deliverDue(Date.now() + 10_000, held!.next + 1000), (await line())?.state], [{ tried: 1, delivered: 1 }, "delivered"]);
   }
   store = (await storeForEmail("hook-moved@example.com"))!;
 
@@ -174,30 +176,55 @@ async function main(): Promise<void> {
     await original([["SET", `nl:hooks:cfg:${store.statsId}`, config]]);
   }
 
-  part("A closed store whose endpoint had stopped hearing the event");
+  part("The store's address was renamed and given up, and its webhook settings still hold it");
   {
-    const due = await waiting("cs_test_storeread14");
-    const id = (await line())!.id;
-    await setEndpointEvents(store, (await webhooksView(store)).endpoints[0].id, ["refund.issued"]);
-    const [owner] = await original([["GET", "nl:store:handle:hook-read-shop"]]);
-    await original([["DEL", "nl:store:handle:hook-read-shop"]]);
+    const due = await waiting("cs_test_storeread15");
+    const owner = "hook-moved@example.com";
+    is("renamed", (await renameHandle(owner, "hook-new-name")).ok, true);
+    store = (await storeForEmail(owner))!;
+    await releaseHandle(owner, "hook-read-shop");
     await deliverDue(Date.now() + 10_000, due);
-    is("its message is not kept either", [(await line())?.state, (await kept(id)).includes("amount_cents")], ["failed", false]);
-    await original([["SET", "nl:store:handle:hook-read-shop", String(owner)]]);
-    await setEndpointEvents(store, (await webhooksView(store)).endpoints[0].id, ["sale.completed"]);
+    const held = (await line())!;
+    is("not failed, its text kept: it waits on the schedule", [held.state, held.givenUp ?? false, (await kept(held.id)).includes("amount_cents")], ["retrying", false, true]);
+    // The settings are given the new address (keepHandle), as opening the studio does.
+    await keepHandle(store);
+    is("delivered once the settings hold the new one", [await deliverDue(Date.now() + 10_000, held.next + 1000), (await line())?.state], [{ tried: 1, delivered: 1 }, "delivered"]);
   }
 
-  part("A store that is really gone is still failed, at once");
-  answers.push(500);
-  const t2 = Date.now();
-  await emitEvent(store, "sale.completed", "cs_test_storeread03", { amount_cents: 6900 }, t2);
-  is("waiting for its retry", (await line())?.state, "retrying");
-  await original([["DEL", "nl:store:handle:hook-read-shop"]]);
-  await deliverDue(Date.now() + 10_000, t2 + RETRY_MINUTES[0] * 60_000 + 1000);
-  const gone = await line();
-  is("failed with the words of a store that is gone, and off the queue", [gone?.state, gone?.lastError, await queued()], ["failed", "The store could not be found.", 0]);
-  const keptText = String((await original([["GET", `nl:hooks:d:${gone!.id}`]]))[0]);
-  is("its message is not kept: nothing of the sale is left in the record", [gone?.givenUp, keptText.includes("amount_cents"), (JSON.parse(keptText) as { body?: unknown }).body], [true, false, ""]);
+  part("Another store has the address the settings hold: nothing goes out in its name");
+  {
+    const due = await waiting("cs_test_storeread16");
+    const [owner] = await original([["GET", "nl:store:handle:hook-new-name"]]);
+    await claimHandle("other@example.com", "hook-other", "Other", "");
+    const [other] = await original([["GET", "nl:store:handle:hook-other"]]);
+    await original([["SET", "nl:store:handle:hook-new-name", String(other)]]);
+    const before = received.length;
+    await deliverDue(Date.now() + 10_000, due);
+    is("not sent, and it waits", [received.length - before, (await line())?.state], [0, "retrying"]);
+    await original([["SET", "nl:store:handle:hook-new-name", String(owner)]]);
+    await deliverDue(Date.now() + 10_000, (await line())!.next + 1000);
+    is("(delivered when it is the store's own again)", (await line())?.state, "delivered");
+  }
+
+  part("A store that is really gone, its webhooks forgotten with it");
+  for (const heard of [true, false]) {
+    const due = await waiting(`cs_test_storeread${heard ? "03" : "14"}`);
+    const id = (await line())!.id;
+    if (!heard) await setEndpointEvents(store, (await webhooksView(store)).endpoints[0].id, ["refund.issued"]);
+    const [owner] = await original([["GET", "nl:store:handle:hook-new-name"]]);
+    await original([["DEL", "nl:store:handle:hook-new-name"]]);
+    // Its address goes first; a try between the two waits.
+    await deliverDue(Date.now() + 10_000, due);
+    is(`${heard ? "heard" : "no longer heard"}: before its webhooks are forgotten it waits`, [(await line())?.state, await queued()], ["retrying", 1]);
+    const next = (await line())!.next;
+    // The settings gone and the log no longer naming the delivery, as an older one than the log keeps.
+    const config = String((await original([["GET", `nl:hooks:cfg:${store.statsId}`]]))[0]);
+    await original([["DEL", `nl:hooks:cfg:${store.statsId}`]]);
+    await deliverDue(Date.now() + 10_000, next + 1000);
+    const text = await kept(id);
+    is("then its next try fails it, off the queue, with nothing of the sale left", [await queued(), text.includes("amount_cents"), (JSON.parse(text) as { body?: unknown; givenUp?: unknown }).body, (JSON.parse(text) as { givenUp?: unknown }).givenUp], [0, false, "", true]);
+    await original([["SET", "nl:store:handle:hook-new-name", String(owner)], ["SET", `nl:hooks:cfg:${store.statsId}`, config]]);
+  }
 
   server.close();
   done();

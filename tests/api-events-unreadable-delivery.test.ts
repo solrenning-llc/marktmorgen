@@ -58,6 +58,10 @@ async function main(): Promise<void> {
   read = await world((statsId, id) => record(id, statsId, { body: "", state: "failed", givenUp: true }));
   got = await read();
   is("a delivery given up, its message not kept (body \"\"): left out", [got.status, got.data?.length], [200, 1]);
+  // Two endpoints heard one event: one delivered, the newer line another's, given up with its endpoint removed.
+  read = await world((statsId, id) => record(id, statsId, { eventId: `evt_dlv_${"a".repeat(24)}`, body: "", state: "failed", givenUp: true }));
+  got = await read();
+  is("another endpoint's delivery of the same event given up: the event is still there", [got.status, got.data?.length], [200, 1]);
 
   part("A delivery there that does not read: unavailable, never a shorter history");
   for (const [label, raw] of [

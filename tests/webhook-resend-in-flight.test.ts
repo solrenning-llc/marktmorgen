@@ -17,8 +17,8 @@
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
-import { MAX_ATTEMPTS, RESEND_IN_FLIGHT_MS, RESEND_MARK, RETRY_MINUTES, addEndpoint, deliverDue, emitEvent, resendDelivery, setSendHooksForTests, webhooksView } from "@/lib/webhooks";
-import { claimHandle, ensureStatsId, setSubscription, storeForEmail } from "@/lib/store";
+import { MAX_ATTEMPTS, RESEND_IN_FLIGHT_MS, RESEND_MARK, RETRY_MINUTES, addEndpoint, deliverDue, emitEvent, forgetStoreWebhooks, resendDelivery, sendTest, setSendHooksForTests, webhooksView } from "@/lib/webhooks";
+import { ERASING_KEY, claimHandle, ensureStatsId, ensureStoreId, erasingField, setSubscription, storeForEmail, storeRef } from "@/lib/store";
 import { allowanceUsed } from "@/lib/store-allowance";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
@@ -29,12 +29,17 @@ const answers: number[] = [];
 /** While set, the endpoint holds its answer until it is released: a resend paused inside its call. */
 let hold: Promise<void> | null = null;
 let entered: () => void = () => {};
+/** Run once while the endpoint is answering. */
+let whileAnswering: (() => Promise<void>) | null = null;
 const server = http.createServer((request, response) => {
   request.on("data", () => {});
   request.on("end", async () => {
     calls += 1;
     entered();
     if (hold) await hold;
+    const during = whileAnswering;
+    whileAnswering = null;
+    await during?.();
     response.writeHead(answers.shift() ?? 200);
     response.end("ok");
   });
@@ -70,6 +75,7 @@ async function main(): Promise<void> {
   await claimHandle("inflight@example.com", "in-flight", "In Flight", "");
   await ensureStatsId("inflight@example.com");
   await setSubscription("inflight@example.com", { customerId: "cus_InFlight00001", subscriptionId: "sub_InFlight00001", active: true, period: paidPeriod() });
+  await ensureStoreId("inflight@example.com");
   const one = (await storeForEmail("inflight@example.com"))!;
   if (!(await addEndpoint(one, "https://hooks.example.com/sales", ["sale.completed"])).ok) throw new Error("not added");
 
@@ -160,6 +166,33 @@ async function main(): Promise<void> {
     const both = await Promise.all([resendDelivery(one, failed.id), resendDelivery(one, failed.id)]);
     is("one goes, the other is told it was sent again", [both.filter((r) => r.ok).length, both.filter((r) => !r.ok && r.reason === "resent").length, calls - before], [1, 1, 1]);
     is("one delivery of the month taken, not two", await allowanceUsed(one, "webhook"), used + 1);
+  }
+
+  part("The store's webhooks are forgotten, or it is being closed, while the endpoint answers a press");
+  for (const how of ["being closed", "closed and gone"]) {
+    redis.run(["DEL", `nl:rl:hooks:test:${one.statsId}`]);
+    const failed = await failAll(`cs_inflight_closing_${how.length}`);
+    const [idKey, field] = [`nl:store:id:${one.sid}`, await erasingField(storeRef(one))];
+    const held = String(redis.run(["GET", idKey]));
+    const config = String(redis.run(["GET", `nl:hooks:cfg:${one.statsId}`]));
+    whileAnswering = async () => {
+      if (how === "being closed") redis.run(["HSET", ERASING_KEY, field, "1"]);
+      else redis.run(["DEL", idKey]);
+      await forgetStoreWebhooks(one.statsId);
+    };
+    const before = calls;
+    const old = new Set(redis.keys());
+    const said = await resendDelivery(one, failed.id);
+    const left = redis.keys().filter((key) => key.startsWith("nl:hooks:d:") && String(redis.run(["GET", key])).includes("amount_cents") && !old.has(key));
+    is(`${how}: it went out, and nothing of it is written back`, [calls - before, said.ok, left.length, redis.run(["EXISTS", `nl:hooks:log:${one.statsId}`])], [1, false, 0, 0]);
+    redis.run(["HDEL", ERASING_KEY, field]);
+    redis.run(["SET", idKey, held]);
+    redis.run(["SET", `nl:hooks:cfg:${one.statsId}`, config]);
+  }
+  {
+    redis.run(["DEL", `nl:rl:hooks:test:${one.statsId}`]);
+    const said = await sendTest(one, (await webhooksView(one)).endpoints[0].id);
+    is("a test of a live store is kept and listed, as before", [said.ok, (await webhooksView(one)).log[0]?.type], [true, "test"]);
   }
 
   part("A press refused by the minute's limit leaves the original unmarked");

@@ -2291,7 +2291,7 @@ export class MemoryRedis {
               q.told !== now || typeof p.until !== "number" || p.until <= now ||
               fields.some(k => k !== "told" && p[k] !== q[k])) return 0;
           if (index !== undefined && (!Array.isArray(index) || (index.length > 0 && typeof index[0] !== "object"))) throw new Error("WRONGTYPE");
-          if (this.run(["ZSCORE", due, ref]) !== String(p.until)) return 0;
+          if (this.run(["ZSCORE", due, ref]) !== luaText(p.until)) return 0;
           // Match SET KEEPTTL: no expiry extension or removal.
           this.data.set(target, next);
           return 1;
@@ -2317,7 +2317,7 @@ export class MemoryRedis {
           try { p = JSON.parse(current as string); } catch { return 0; }
           if (!p || typeof p !== "object" || Object.hasOwn(p, "funding") || typeof p.until !== "number") return 0;
           if (index !== undefined && (!Array.isArray(index) || (index.length > 0 && typeof index[0] !== "object"))) throw new Error("WRONGTYPE");
-          if (this.run(["ZSCORE", due, ref]) !== String(p.until)) return 0;
+          if (this.run(["ZSCORE", due, ref]) !== luaText(p.until)) return 0;
           this.run(["DEL", target]); removeDue(); return 1;
         }
 
@@ -5944,6 +5944,29 @@ function luaNumber(raw: unknown): number {
 
 /** Whether a script that compares two numbers with tonumber() takes these as the same one (luaNumber). */
 const sameNumber = (held: unknown, asked: unknown): boolean => luaNumber(held) === luaNumber(asked);
+
+/**
+ * A number as a script's tostring() writes it (Lua 5.1, "%.14g"), which is neither JavaScript's text nor a score's: "inf",
+ * "1e+20", "1e-05", "-0", and 14 digits at the most, a tie going to the even one, as C's printf rounds.
+ */
+function luaText(value: number): string {
+  if (!Number.isFinite(value)) return Number.isNaN(value) ? "nan" : value > 0 ? "inf" : "-inf";
+  const sign = value < 0 || Object.is(value, -0) ? "-" : "";
+  if (value === 0) return `${sign}0`;
+  const [mantissa, power] = Math.abs(value).toExponential(100).split("e");
+  const all = mantissa.replace(".", "");
+  let digits = Number(all.slice(0, 14)), exponent = Number(power);
+  const rest = all.slice(14);
+  if (rest[0] > "5" || (rest[0] === "5" && (/[1-9]/.test(rest.slice(1)) || digits % 2 === 1))) digits += 1;
+  if (digits === 1e14) { digits = 1e13; exponent += 1; }
+  const text = String(digits).replace(/0+$/, "");
+  if (exponent < -4 || exponent >= 14) {
+    return `${sign}${text[0]}${text.length > 1 ? `.${text.slice(1)}` : ""}e${exponent < 0 ? "-" : "+"}${String(Math.abs(exponent)).padStart(2, "0")}`;
+  }
+  if (exponent < 0) return `${sign}0.${"0".repeat(-exponent - 1)}${text}`;
+  const whole = text.slice(0, exponent + 1).padEnd(exponent + 1, "0"), part = text.slice(exponent + 1);
+  return `${sign}${whole}${part ? `.${part}` : ""}`;
+}
 
 /** A score as a sorted set keeps it: -0 is kept as 0, as Redis 7.4 reads it back (ZADD k -0 m, then ZSCORE: "0"). */
 const kept = (score: number): number => (score === 0 ? 0 : score);

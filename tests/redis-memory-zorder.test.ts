@@ -259,6 +259,50 @@ test("stand-in: an exponent of ten million digits is read at once", () => {
   assert.ok(performance.now() - started < 1000, `${performance.now() - started} ms`);
 });
 
+/** The two scripts that ask whether a pause's own time, written by tostring(), is the text ZSCORE answers (lib/plan-pause.ts). */
+const pauseScript = (name: string) => readFileSync("lib/plan-pause.ts", "utf8").match(new RegExp(`const ${name} = \`([^\`]*)\``))?.[1] ?? "";
+const [PAUSE_NOTICE, PAUSE_FORGET] = [pauseScript("PAUSE_WORKER_NOTICE"), pauseScript("PAUSE_WORKER_FORGET")];
+/**
+ * Conference of #6020, N5: a pause's time, the score it is listed at, and whether the two are the same text to a script.
+ * On main an infinite one was, by the "Infinity" of both sides; and a time of more than 14 digits was the same too, which
+ * tostring() cuts.
+ */
+const TIMES: [until: string, score: string, same: 0 | 1][] = [
+  ["1800000000", "1800000000", 1], ["1800000000000", "1800000000000", 1], ["1800000000", "1800000001", 0],
+  ["1e400", "inf", 1], ["1e400", "-inf", 0], ["1e400", "1e308", 0], ["1.5", "1.5", 1], ["1e20", "1e20", 1], ["1.25e20", "1.25e20", 1],
+  ["99999999999999", "99999999999999", 1], ["100000000000000", "100000000000000", 0], ["123456789012345", "123456789012345", 0],
+  ["12345678901234.5", "12345678901234", 1], ["12345678901235.5", "12345678901236", 1], ["12345678901234.5", "12345678901235", 0],
+  ["12345678901234.501953125", "12345678901235", 1], ["9.99999999999999e20", "1e21", 1], ["100", "100", 1], ["1200.5", "1200.5", 1],
+];
+/** And those only the one that forgets reads: it asks nothing of a time but that it is a number. */
+const TIMES_FORGOTTEN: typeof TIMES = [
+  ["-1e400", "-inf", 1], ["0", "0", 1], ["-0", "0", 0], ["-1.5", "-1.5", 1], ["0.5", "0.5", 1], ["0.00012", "0.00012", 1], ["0.05", "0.05", 1], ["0.00001", "0.00001", 0], ["1e-12", "1e-12", 1], ["-1e-12", "-1e-12", 1], ["-1e20", "-1e20", 1],
+];
+/** Each time through a script, on a fresh key: its reply, then whether what it writes or takes away was. */
+async function pauses(run: (command: string[]) => Promise<Reply> | Reply): Promise<Reply[][]> {
+  const seen: Reply[][] = [];
+  const pause = (until: string, told: number) => `{"subscription":"sub","customer":"cus","paymentMethod":"pm","tier":"store","from":1,"until":${until},"told":${told}}`;
+  for (const [until, score] of TIMES) {
+    await run(["SET", "pause", pause(until, 0)]);
+    await run(["ZADD", "due", score, "ref"]);
+    seen.push([await run(["EVAL", PAUSE_NOTICE, "2", "pause", "due", "ref", pause(until, 0), pause(until, 1), "1"]), await run(["GET", "pause"])]);
+  }
+  for (const [until, score] of [...TIMES, ...TIMES_FORGOTTEN]) {
+    await run(["SET", "pause", pause(until, 0)]);
+    await run(["ZADD", "due", score, "ref"]);
+    seen.push([await run(["EVAL", PAUSE_FORGET, "2", "pause", "due", "ref", "known", pause(until, 0)]), await run(["EXISTS", "pause"]), await run(["ZCARD", "due"])]);
+  }
+  return seen;
+}
+const PAUSES_READ: Reply[][] = [
+  ...TIMES.map(([until, , same]) => [same, `{"subscription":"sub","customer":"cus","paymentMethod":"pm","tier":"store","from":1,"until":${until},"told":${same}}`]),
+  ...[...TIMES, ...TIMES_FORGOTTEN].map(([, , same]) => [same, 1 - same, 1 - same]),
+];
+test("stand-in: a pause's time is the score it is listed at only when a script's tostring() writes it so", async () => {
+  const store = new MemoryRedis();
+  assert.deepEqual(await pauses((command) => standIn(store, command)), PAUSES_READ);
+});
+
 for (const one of CASES) {
   const [start, command, reply, after] = one;
   test(`stand-in: ${label(one)}`, () => {
@@ -427,6 +471,8 @@ test("Redis 7 answers every case, and every reading after it, as written here", 
       assert.deepEqual(same ? [here[0], there[1], here[2], here[3]] : here, there, `${JSON.stringify(word)} as a score and as a bound`);
     }
     console.log(`# the sample: ${SAMPLE.length} words; ${grisu.length} scores written with another last digit by Redis: ${grisu.slice(0, 5).join("; ")}`);
+    await send(["FLUSHALL"]);
+    assert.deepEqual(await pauses(send), PAUSES_READ, "a pause's time and the score it is listed at");
     for (const one of CASES) {
       const [start, command, reply, after] = one;
       await send(["FLUSHALL"]);

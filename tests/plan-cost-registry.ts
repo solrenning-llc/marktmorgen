@@ -963,6 +963,12 @@ export const MOVED_EMAIL_COMMANDS_PRICED = MOVED_EMAIL_EXTRA_COMMANDS + MOVE_HEL
  */
 export const ASSIST_REMIND_READ = request("wait", ASSIST_REMIND_COMMANDS + TAKE_COMMANDS, 1_000_000 + ASSIST_REMIND_PRODUCTS * 16_384 + 4_096);
 /**
+ * A quiz's one script at its most (QUIZ_TRY, lib/quiz.ts), each command billed: the EVAL, the student's mark of
+ * deletion (HGET) and Redis's clock, the tries, the last answers and the month's count read (three GET), the month's
+ * count and its end (INCR, EXPIRE), the try and its answers written (INCR, SET), and the pass (SADD).
+ */
+export const QUIZ_TRY_COMMANDS = 1 + 2 + 3 + 2 + 2 + 1;
+/**
  * What one confirmed answer to a poll in a broadcast costs (lib/email-poll-vote.ts),
  * at the most: its commands and its counting, the store's record (1 MB at the
  * most) and the broadcast's record (its subject twice, for a second subject
@@ -2827,9 +2833,9 @@ export const COST_LINES: CostLine[] = [
   {
     id: "quizzes",
     feature: "Course quiz submissions",
-    monthlyUsd: ALL_TIERS_SAME(QUIZ_MONTHLY_SUBMISSIONS * request("light", 10)),
+    monthlyUsd: ALL_TIERS_SAME(QUIZ_MONTHLY_SUBMISSIONS * request("light", QUIZ_TRY_COMMANDS)),
     sources: [{ file: "lib/quiz-usage-rules.ts", names: ["QUIZ_MONTHLY_SUBMISSIONS"] }],
-    basis: "Every submission of the month, a request and its one script at its most: what it reads and writes, the student's mark of deletion (HGET) and, for whoever has one, Redis's clock (QUIZ_TRY).",
+    basis: "Every submission of the month, a request and its one script at its most (QUIZ_TRY_COMMANDS): the script, what it reads and writes, the student's mark of deletion (HGET) and, for whoever has one, Redis's clock (QUIZ_TRY).",
   },
   {
     id: "collections",
@@ -2887,7 +2893,8 @@ export const COST_LINES: CostLine[] = [
       // course page makes on every visit. In the paying browser it only comes before the course page's, which then
       // finds it cached: GET, HGETALL and the SISMEMBERs more (and those two reads), no Stripe call more. On the
       // emailed-link branch the student row is read first (HGET), and a learner with no row adds that HGET alone; for a
-      // row that exists the reading, the row's HSET and, for a new end, its room are paid first as one more public
+      // row that exists the reading, the row's write (KEEP_STUDENT_ROW: EVAL, HGET and HSET; once more, with its read,
+      // when a visit wrote the row meanwhile) and, for a new end, its room are paid first as one more public
       // request (takePublicRequest), a later page of its own, refused past the store's window (C2's L-1 on #3445).
       { file: "app/api/store/course/start/route.ts", names: ["purchaseStamp(store, email, product.id)", "noteStudentStamp(", "takePublicRequest(store, \"buyer\")"] },
       // A license key's device activation or release (610 [WP9] unit 2): at most ACTIVATION_COMMANDS commands and the record's
@@ -3246,7 +3253,7 @@ export const COST_LINES: CostLine[] = [
       { file: "lib/earnings-read.ts", names: ["readEarningsYear", 'keptReading(store, "earnings"', "EARNINGS_STRIPE_PAGES", "EARNINGS_PAYPAL_SALES", "EARNINGS_PAYPAL_REFUNDS"] },
       { file: "app/api/store/calendar/[token]/route.ts", names: ["listForNaming(store)"] },
       // A member's message, a form's answers and a student's comment, quiz try and course marks are written only against the store's list (CHAT_SAY_UNLESS_ERASED, DM_SEND_UNLESS_ERASED, KEEP_FORM_RESPONSE, ADD_LESSON_COMMENT, QUIZ_TRY, CLAIM_COURSE_MOMENT): a copy with none asks the same
-      // day's try (its SET NX, and at most three looks of two commands for a list another request is making, are inside the message's buyer action, line buyer-actions), never a try of its own.
+      // day's try (its SET NX, and at most three looks of two commands for a list another request is making, are inside the message's buyer action, line buyer-actions, or the form's public request, line public-requests), never a try of its own.
       { file: "lib/erasure-fence.ts", names: ["listForNaming(store, now)"] },
       { file: "lib/read-ceilings.ts", names: ["LIST_MADE_SHAPE", "STORE_LOCK_TRIES"] },
       { file: "app/studio/page.tsx", names: ["keptStats(current, undefined, freshNumbers)", "keptSales(current, undefined, freshNumbers)", "readingsLeft(current)"] },

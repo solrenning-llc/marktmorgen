@@ -9,9 +9,11 @@
  * Every person here is synthetic, and nothing outside is reached.
  */
 import { readFileSync } from "node:fs";
-import type { NextRequest } from "next/server";
+import { NextRequest } from "next/server";
 import { POST } from "@/app/api/store/course/progress/route";
+import { POST as STUDIO } from "@/app/api/store/course/route";
 import { handIn, review, submissionOf } from "@/lib/assignment";
+import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { editCourse, emptyCourse, saveCourse, type Course } from "@/lib/course";
 import { membersFence } from "@/lib/erasure-fence";
 import { KEEP_STUDENT_ROW, doneLessons, emailKey, markLesson, mintPass, noteStudentStamp, passCookieName, recordEnrollment, redateStudent, touchStudent } from "@/lib/learn";
@@ -74,6 +76,7 @@ async function between<T>(moment: (command: (string | number)[]) => boolean, dur
 const sends = (script: string) => (command: (string | number)[]) => command[1] === script;
 let deletedWhole = false;
 const deletion = (w: World) => async () => { deletedWhole = (await erasePerson(w.store, DANA, { kind: "person" })).ok; };
+const deletionOf = async (w: World, email: string) => { if (!(await erasePerson(w.store, email, { kind: "person" })).ok) throw new Error("the deletion did not complete"); };
 const one = async (command: (string | number)[]) => ((await real([command])) as unknown[])[0];
 const row = async (w: World, email: string) => (await one(["HGET", `nl:course:${w.course.id}:students`, emailKey(email)])) as string | null;
 /** What the course holds of the store's room: the students and lessons done, and the passes. */
@@ -112,6 +115,14 @@ async function main(): Promise<void> {
     await touchStudent(w.course.id, HAL, NOW() - 100, w.store);
     await noteStudentStamp(w.course.id, HAL, async () => 1_999_999_999, w.store);
     is("control: another student's end is kept", JSON.parse((await row(w, HAL))!).x, 1_999_999_999);
+    // They open the course while Stripe is asked: the row is another by the time it is written.
+    const visit = async (to: number) => { const now = JSON.parse((await row(w, HAL))!); await real([["HSET", `nl:course:${w.course.id}:students`, emailKey(HAL), JSON.stringify({ ...now, l: to })]]); };
+    await noteStudentStamp(w.course.id, HAL, async () => { await visit(1_800_000_000); return 1_999_999_000; }, w.store);
+    is("an end is kept over the visit they made meanwhile, and the visit with it", (({ x, l }) => [x, l])(JSON.parse((await row(w, HAL))!)), [1_999_999_000, 1_800_000_000]);
+    const took = (await room(w))[0];
+    await noteStudentStamp(w.course.id, HAL, async () => { await deletionOf(w, HAL); return 1_999_999_500; }, w.store);
+    is("control: deleted meanwhile, no row comes back, nor is more room taken", [await row(w, HAL), (await room(w))[0] <= took], [null, true]);
+    await touchStudent(w.course.id, HAL, NOW() - 100, w.store);
     await redateStudent(w.course, HAL, 1_700_000_000, NOW(), "unknown");
     is("control: and their moved start", JSON.parse((await row(w, HAL))!).s, 1_700_000_000);
   }
@@ -133,25 +144,32 @@ async function main(): Promise<void> {
         body: new URLSearchParams({ handle: w.store.handle, product: w.product, lesson: w.lesson, done: "1" }).toString(),
       });
       answering(request);
-      try { return (await POST(request as unknown as NextRequest)).status; } finally { answering(null); }
+      try {
+        const response = await POST(request as unknown as NextRequest);
+        return [response.status, new URL(response.headers.get("location") ?? "/", `https://${HOST}`).pathname];
+      } finally { answering(null); }
     };
-    await between(sends(ADD_UNLESS_ERASED), deletion(w), () => press(DANA));
+    const front = `/@${w.store.handle}/course/${w.product}`;
+    is("they are sent to the course's front page, not back to a lesson as if it were done", await between(sends(ADD_UNLESS_ERASED), deletion(w), () => press(DANA)), [303, front]);
     is("nothing is marked done, and the room went back", [deletedWhole, [...await doneLessons(w.course.id, DANA)], (await room(w))[0]], [true, [], 0]);
-    is("control: another student's is", [await press(HAL), [...await doneLessons(w.course.id, HAL)]], [303, [w.lesson]]);
+    is("control: another student's is", [await press(HAL), [...await doneLessons(w.course.id, HAL)]], [[303, `${front}/${w.lesson}`], [w.lesson]]);
     const held = (await room(w))[0];
     await between(sends(ADD_UNLESS_ERASED), () => real([["SADD", `nl:course:${w.course.id}:done:${emailKey(DANA)}`, w.lesson]]), async () => markLesson(w.course.id, DANA, w.lesson, true, w.store, false, await fence(w, HAL)));
     is("a lesson another press marked first is charged once", (await room(w))[0], held);
   }
 
   part("A store with no list of deleted people whose one try of the day is used");
-  {
-    const w = await world();
-    const cookie = `${passCookieName(w.store)}=${await mintPass(w.store, DANA, "all")}`;
+  const unlisted = async (w: World) => {
     const key = await ownerKey(storeRef(w.store));
     const without = JSON.parse(String(redis.run(["GET", key]))) as Record<string, unknown>;
     delete without.listId;
     redis.run(["SET", key, JSON.stringify(without)]);
     redis.run(["SET", `nl:list:try:${w.store.statsId}:${new Date().toISOString().slice(0, 10)}`, "1"]);
+  };
+  {
+    const w = await world();
+    const cookie = `${passCookieName(w.store)}=${await mintPass(w.store, DANA, "all")}`;
+    await unlisted(w);
     const request = new Request(`https://${HOST}/api/store/course/progress`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded", host: HOST, origin: `https://${HOST}`, cookie, "x-forwarded-for": "203.0.113.20" },
@@ -160,6 +178,23 @@ async function main(): Promise<void> {
     answering(request);
     const response = await POST(request as unknown as NextRequest).finally(() => answering(null));
     is("the student is told nothing was changed, and the lesson stays as it was", [response.status, /Nothing was changed\./.test(await response.text()), [...await doneLessons(w.course.id, DANA)]], [503, true, []]);
+  }
+  for (const [verdict, status, state] of [["approved", 503, "waiting"], ["again", 200, "again"]] as const) {
+    const w = await world();
+    // The lesson asks for work that the creator reads, and Dana's row holds her address.
+    const tasked = { ...w.course, modules: w.course.modules.map((one) => ({ ...one, lessons: one.lessons.map((lesson) => ({ ...lesson, task: { prompt: "Send your kiln log.", review: true } })) })) } as Course;
+    await saveCourse(tasked, w.store);
+    await touchStudent(w.course.id, DANA, NOW() - 100, w.store);
+    await handIn({ courseId: w.course.id, lessonId: w.lesson, who: emailKey(DANA), email: DANA, task: { review: true } as Parameters<typeof handIn>[0]["task"], text: "My kiln log", file: null, data: w.store, erasure: { listId: w.store.listId!, email: DANA } });
+    await unlisted(w);
+    const request = new NextRequest(`https://${HOST}/api/store/course`, {
+      method: "POST",
+      headers: { "content-type": "application/json", host: HOST, origin: `https://${HOST}`, cookie: `${SESSION_COOKIE}=${await openSession("rowschool@example.com")}`, "x-forwarded-for": "203.0.113.20" },
+      body: JSON.stringify({ action: "review", id: w.product, lessonId: w.lesson, who: emailKey(DANA), verdict, feedback: verdict === "again" ? "Add the cooling times." : "" }),
+    });
+    answering(request);
+    const response = await STUDIO(request).finally(() => answering(null));
+    is(verdict === "approved" ? "the creator approves work: told it did not go, and the work still waits" : "control: asking for another try marks nothing as the student's, so it needs no list", [response.status, (await submissionOf(w.course.id, w.lesson, emailKey(DANA)))?.state, [...await doneLessons(w.course.id, DANA)]], [status, state, []]);
   }
 
   part("A lesson done by work handed in, or approved");
@@ -215,7 +250,7 @@ async function main(): Promise<void> {
     ["app/api/store/course/start/route.ts", /if \(!\(error instanceof NoDeletedList\)\) throw error;[^}]*}\s*const token = await mintPass/],
     ["app/api/store/course/progress/route.ts", /markLesson\([^;]*membersFence\(store, \[access\.learner\.email\], startedAt\)/],
     ["app/api/store/course/quiz/route.ts", /markLesson\([^;]*membersFence\(store, \[access\.learner\.email\], startedAt\)\)/],
-    ["app/api/store/course/route.ts", /review\([^;]*membersFence\(store, \[to\], startedAt\)/],
+    ["app/api/store/course/route.ts", /if \(to && verdict === "approved"\) \{\s*try \{\s*fence = await membersFence\(store, \[to\], startedAt\);[^;]*;?[^}]*}[\s\S]{0,400}review\([^;]*data: store, fence \}\)/],
   ] as const) is(file, call.test(readFileSync(file, "utf8")), true);
   done();
 }

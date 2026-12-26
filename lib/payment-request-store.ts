@@ -361,14 +361,17 @@ export async function listRequests(store: Store, now = Date.now()): Promise<Paym
  * MAX_PER_PERSON, and twice that read at most): two commands whatever the
  * store keeps, for a page about one buyer (lib/buyer-waiting.ts). A record
  * gone is skipped; one that does not read as this store's is null, never a
- * guess.
+ * guess. So is a set with a member that is not a request's id, or longer than
+ * any the site can make: a shorter list is never "these are all of them", as
+ * lib/agreement-store.ts agreementsOfPerson reads its own.
  */
 export async function requestsOfPerson(store: Pick<Store, "sid">, email: string): Promise<PaymentRequest[] | null> {
   if (!isRedisConfigured() || !store.sid) return null;
   try {
     const [members] = await redisPipeline([["SMEMBERS", personSet(store.sid, email)]]);
-    if (!Array.isArray(members)) return null;
-    const ids = members.map(String).filter((id) => ID_PATTERN.test(id)).slice(0, MAX_PER_PERSON * 2);
+    if (!Array.isArray(members) || members.length > MAX_PER_PERSON * 2) return null;
+    if (!members.every((id): id is string => typeof id === "string" && ID_PATTERN.test(id))) return null;
+    const ids: string[] = members;
     if (!ids.length) return [];
     const [values] = await redisPipeline([["MGET", ...ids.map(recordKey)]]);
     if (!Array.isArray(values) || values.length !== ids.length) return null;

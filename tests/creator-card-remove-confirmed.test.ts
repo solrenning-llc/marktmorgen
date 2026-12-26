@@ -11,6 +11,7 @@ import { paidPeriod } from "./billing-period-fixture";
 import { done, is } from "./check";
 
 const url = "https://marktmorgen.com/api/store/creator-card";
+const CARD = (statsId: string) => `nl:vcard:${statsId}`;
 
 async function main() {
   redis.clear();
@@ -34,6 +35,22 @@ async function main() {
   is("removal says removed", answer.removed, true);
   is("removal sends the empty card", answer.card, NO_CARD);
   is("nothing is held after", (await readCreatorCardHeld(store.statsId)).held, false);
+
+  // Deleted, and what is kept now cannot be read: a deletion not confirmed, never "nothing was changed".
+  await post({ action: "save", ...hidden });
+  const plain = redis.pipeline.bind(redis);
+  let dropped = false;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (dropped && commands.length === 1 && commands[0][0] === "GET" && String(commands[0][1]).includes("card")) return [7];
+    const replies = await plain(commands);
+    if (commands[0]?.[0] === "EVAL" && (await plain([["GET", CARD(store.statsId!)]]))[0] === null) dropped = true;
+    return replies;
+  }) as typeof redis.pipeline;
+  const unread = await post({ action: "remove" });
+  redis.pipeline = plain;
+  const said = (await unread.json()) as { error: string; message: string };
+  is("the deletion ran and the read after it failed", dropped, true);
+  is("answered as a deletion not confirmed", [unread.status, said.error, /was deleted/.test(said.message), /nothing was changed/.test(said.message)], [503, "unconfirmed", true, false]);
 
   // The editor's rule, on the answers the route can give.
   is("editor: removed and empty is confirmed", confirmedRemoval({ card: NO_CARD, removed: true }), true);

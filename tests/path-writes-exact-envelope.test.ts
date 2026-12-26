@@ -61,6 +61,23 @@ async function main(): Promise<void> {
   }
   is("forgetPath throws, never answers as forgotten", forgot, "threw");
 
+  part("the script's own answer: two whole numbers, or it is unknown");
+  /** Every EVAL answers `reply` and does nothing; everything else is answered as it is. */
+  const evalAnswers = (reply: unknown) => {
+    redis.pipeline = (async (commands: (string | number)[][]) => (commands.some((c) => c[0] === "EVAL") ? [reply] : real(commands))) as typeof redis.pipeline;
+  };
+  for (const odd of [["1", "0"], [true, 0], [1], [1, 2, 3], [null, 0], ["", 0], [1, "0"], [1, null], [0], 1, null, "1"]) {
+    evalAnswers(odd);
+    const save = await startPath(store, { ...answers }, at).catch(() => ({ ok: false as const, reason: "threw" }));
+    const drop = await forgetPath(store).then(() => "done", () => "threw");
+    redis.pipeline = real;
+    is(`${JSON.stringify(odd)}: neither saved, nor full, nor forgotten`, [save.ok ? "ok" : save.reason, drop], ["unavailable", "threw"]);
+  }
+  evalAnswers([0, 0]);
+  const full = await startPath(store, { ...answers }, at);
+  redis.pipeline = real;
+  is("control: a full room is still said as one", full.ok ? "ok" : full.reason, "full");
+
   part("a real answer still forgets");
   const seeded = await startPath(store, { ...answers }, at);
   is("the forget control was seeded", seeded.ok, true);

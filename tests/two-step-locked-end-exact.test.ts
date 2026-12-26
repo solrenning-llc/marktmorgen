@@ -17,12 +17,13 @@
  * shape or throws. The reset day is called off first, so each of these set the locked sessions free on their day, or
  * told the owner they stay locked when nothing kept them so.
  */
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { NextRequest } from "next/server";
 import { emailForSession, openSession, sessionKeyOf } from "@/lib/auth";
 import { POST as twoStepRoute } from "@/app/api/auth/two-step/route";
 import * as manager from "@/components/two-step-manager";
-import { RESET_DAYS, cancelReset, endRecoveryAccess, enterLocked, finishSetup, holdSignIn, lockedUntil, startSetup } from "@/lib/two-step";
+import { RESET_DAYS, cancelReset, endRecoveryAccess, enterLocked, finishSetup, finishSignIn, holdSignIn, lockedUntil, startSetup } from "@/lib/two-step";
 import { base32Decode, codeAt, STEP_SECONDS } from "@/lib/totp";
 import { advance, store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -55,13 +56,17 @@ function logoutAnswers(key: string, shape: unknown): void {
 const codeTo = (to: string) => /Your code: (\d{6})/.exec([...mails].reverse().find((m) => m.to === to)?.text ?? "")?.[1] ?? "";
 const lastTo = (to: string) => [...mails].reverse().find((m) => m.to === to)?.text ?? "";
 
-async function turnOnApp(email: string, session: string, backup: string): Promise<void> {
+async function turnOnApp(email: string, session: string, backup: string): Promise<Buffer> {
   const setup = await startSetup(email, session, backup);
   if (typeof setup === "string") throw new Error(setup);
   const secret = base32Decode(setup.secret)!;
   const finished = await finishSetup(email, session, codeAt(secret, Math.floor(Date.now() / 1000 / STEP_SECONDS)), codeTo(backup));
   if (typeof finished === "string") throw new Error(finished);
+  return secret;
 }
+
+/** Where lib/recovery-address.ts keeps the day of an account's recovery lock. */
+const untilKeyOf = (email: string) => `nl:auth:rec:until:${createHash("sha256").update(`nimbus-rec-until:${email}`).digest("hex").slice(0, 40)}`;
 
 async function main(): Promise<void> {
   redis.clear();
@@ -263,6 +268,135 @@ async function main(): Promise<void> {
       [typeof said === "string" && said.includes("could not be logged out just now") && !said.includes("stay locked"), source.includes("if (answer.locked === false) setError(CANCEL_NOT_LOCKED);")],
       [true, true],
     );
+  }
+
+  /** The studio's Cancel, as the owner's own browser sends it: its status and its answer. */
+  const pressCancel = async (browser: string): Promise<unknown[]> => {
+    const response = await twoStepRoute(
+      new NextRequest("https://marktmorgen.com/api/auth/two-step", {
+        method: "POST",
+        headers: { "content-type": "application/json", host: "marktmorgen.com", origin: "https://marktmorgen.com", cookie: `nl_session=${browser}` },
+        body: JSON.stringify({ action: "cancel" }),
+      }),
+    );
+    return [response.status, await response.json()];
+  };
+  /** The write that calls the day off: the fenced SET of the account's record. */
+  const isCallOff = (command: Command | undefined) => command?.[0] === "EVAL" && String(command[1]).includes("fenced-set:v1") && String(command[6]).includes('"reset":0');
+
+  part("Cancel whose write lands and whose answer is lost still logs them out");
+  {
+    const { OWNER, a: first, b: second } = await twoLocked("d1");
+    const ownerBrowser = await openSession(OWNER, "app");
+    redis.pipeline = (async (commands: Command[]) => {
+      const replies = await real(commands);
+      if (isCallOff(commands[0])) throw new Error("the answer was lost (synthetic)");
+      return replies;
+    }) as typeof redis.pipeline;
+    let answer: unknown;
+    try {
+      answer = await pressCancel(ownerBrowser);
+    } finally {
+      restore();
+    }
+    is("the studio is told they were logged out", answer, [200, { ok: true, loggedOut: true }]);
+    is("and they were", [await emailForSession(first), await emailForSession(second), await emailForSession(ownerBrowser)], [null, null, OWNER]);
+    is("and the owner is told by email", lastTo(OWNER).includes("were logged out"), true);
+  }
+
+  part("Cancel whose write never lands is an error, never Canceled");
+  {
+    const { OWNER, a: first, b: second } = await twoLocked("d2");
+    const ownerBrowser = await openSession(OWNER, "app");
+    const mailsBefore = mails.length;
+    intercept((commands) => (isCallOff(commands[0]) ? [null] : undefined));
+    let answer: unknown;
+    try {
+      answer = await pressCancel(ownerBrowser);
+    } finally {
+      restore();
+    }
+    is("the studio is told to try again, and nobody is told it was canceled", [answer, mails.length - mailsBefore], [[500, { ok: false, error: "server_error" }], 0]);
+    is("the browsers let in are logged out already", [await emailForSession(first), await emailForSession(second)], [null, null]);
+    is("pressed again, the day is called off and the owner told", [await pressCancel(ownerBrowser), lastTo(OWNER).includes("Two-step login") || lastTo(OWNER).includes("were logged out")], [[200, { ok: true, loggedOut: true }], true]);
+    is("once more, nothing is pending", await pressCancel(ownerBrowser), [200, { ok: true, loggedOut: true }]);
+  }
+
+  part("Pressed again with nothing pending and a browser still let in, Cancel answers for it");
+  {
+    const { OWNER, a: first, b: second, keyA } = await twoLocked("d3");
+    const ownerBrowser = await openSession(OWNER, "app");
+    // The write lands, its answer and the read after it are lost, and one logout is not confirmed.
+    let off = false;
+    redis.pipeline = (async (commands: Command[]) => {
+      if (commands[0]?.[0] === "DEL" && commands[0][1] === keyA) return commands.map(() => null);
+      if (off && commands.length === 1 && commands[0][0] === "GET" && !String(commands[0][1]).includes("lock")) {
+        off = false;
+        throw new Error("the read was lost (synthetic)");
+      }
+      const replies = await real(commands);
+      if (isCallOff(commands[0])) {
+        off = true;
+        throw new Error("the answer was lost (synthetic)");
+      }
+      return replies;
+    }) as typeof redis.pipeline;
+    let one: unknown;
+    let two: unknown;
+    try {
+      one = await pressCancel(ownerBrowser);
+      two = await pressCancel(ownerBrowser);
+    } finally {
+      restore();
+    }
+    is("first an error, then never said to be logged out while one is in", [one, two], [[500, { ok: false, error: "server_error" }], [200, { ok: true, loggedOut: false }]]);
+    is("control: that one is still in, and the other is not", [await emailForSession(first), await emailForSession(second)].filter(Boolean), [OWNER]);
+    is("once the database answers, it is logged out", [await pressCancel(ownerBrowser), await emailForSession(first), await emailForSession(second)], [[200, { ok: true, loggedOut: true }], null, null]);
+  }
+
+  part("Somebody let in while the owner calls the day off is not left in");
+  {
+    const OWNER = "le-meanwhile@example.com";
+    await turnOnApp(OWNER, "e".repeat(64), "le-meanwhile-backup@example.org");
+    let canceled: unknown;
+    let joined = "";
+    // The day is set and the session not yet in the account's list when the owner's login calls it off.
+    redis.pipeline = (async (commands: Command[]) => {
+      if (canceled === undefined && commands.some((c) => c[0] === "SADD" && String(c[1]).startsWith("nl:2fa:lockedset:"))) {
+        canceled = null;
+        joined = String(commands.find((c) => c[0] === "SADD" && String(c[1]).startsWith("nl:2fa:lockedset:"))?.[2]);
+        canceled = await cancelReset(OWNER, "login");
+      }
+      return real(commands);
+    }) as typeof redis.pipeline;
+    let entered: Awaited<ReturnType<typeof enterLocked>> = null;
+    try {
+      entered = await enterLocked(await holdSignIn(OWNER));
+    } finally {
+      restore();
+    }
+    is("the call-off was answered, and nobody was let in", [canceled, entered], [true, null]);
+    is("the session that had been opened is closed", [/^[0-9a-f]{64}$/.test(joined), await emailForSession(joined)], [true, null]);
+    is("no day is left on the recovery address's lock", (await real([["GET", untilKeyOf(OWNER)]]))[0], null);
+    is("control: with nobody calling it off, the same person is let in", (await enterLocked(await holdSignIn(OWNER)))?.email, OWNER);
+  }
+
+  part("A right code still logs in when the call-off fails");
+  {
+    const OWNER = "le-code@example.com";
+    const secret = await turnOnApp(OWNER, "f".repeat(64), "le-code-backup@example.org");
+    const entered = await enterLocked(await holdSignIn(OWNER));
+    if (!entered) throw new Error("not let in");
+    const step = Math.floor(Date.now() / 1000 / STEP_SECONDS) + 1;
+    intercept((commands) => (isCallOff(commands[0]) ? [null] : undefined));
+    let answer: Awaited<ReturnType<typeof finishSignIn>> | string;
+    try {
+      answer = await finishSignIn(await holdSignIn(OWNER), codeAt(secret, step)).catch((error: unknown) => `threw: ${String(error)}`);
+    } finally {
+      restore();
+    }
+    is("the login goes on", typeof answer === "string" ? answer : answer.ok, true);
+    is("and the browser let in without the code is logged out", await emailForSession(entered.session), null);
   }
 
   console.error = quiet;

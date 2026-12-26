@@ -542,6 +542,13 @@ export async function enterLocked(token: string, now = Date.now()): Promise<{ se
     session = await openLockedSession(email, until, now);
     // The same day for a later login through the recovery address, which then opens everything once it has passed.
     await alignRecoveryLock(email, until, now);
+    // Asked once the session is in the account's list: the owner may have called the day off meanwhile, having read
+    // that list before this session joined it. The day still standing here means a later call-off finds it there.
+    if ((await read(email))?.reset !== until) {
+      if (!(await endSession(session))) throw new UnknownReplyError("closing a login the owner called off");
+      await endRecoveryLock(email);
+      return null;
+    }
   } catch (error) {
     if (session && !(await endSession(session).catch(() => false))) console.error("taking back a locked session whose recovery lock was not aligned failed");
     if (first) await takeBackReset(email, until);
@@ -750,16 +757,23 @@ async function keepLocked(email: string, now: number): Promise<boolean> {
  * until they end (endLocked); whoever says so to the owner never says they
  * were logged out (review of #2556). "not-kept" when, besides, the mark that
  * keeps them locked could not be confirmed: never said to stay locked (review
- * of #4491).
+ * of #4491). false only when no request was pending. When the write that calls
+ * it off is not confirmed, the record is read again: called off there, all of
+ * the above is done; otherwise it throws. Cancel pressed again may then find
+ * nothing pending, so it logs out and answers for any session still locked.
  */
 export async function cancelReset(email: string, why: "login" | "studio" | "recovery"): Promise<boolean | "kept-locked" | "not-kept"> {
   const called = await withTwoStep(email, async (held) => {
     const record = await read(email);
-    if (!record || record.reset === 0) return false;
-    return writeHeld(held, email, { ...record, reset: 0 });
+    if (!record || record.reset === 0) return "none";
+    if (await writeHeld(held, email, { ...record, reset: 0 })) return "called";
+    // Its answer may be all that was lost.
+    return (await read(email).catch(() => null))?.reset === 0 ? "called" : "unknown";
   });
-  if (!called) return false;
+  if (called === "none" && why !== "studio") return false;
   const ended = await endLocked(email);
+  if (called === "none" && ended === "ended") return false;
+  if (called === "unknown") throw new UnknownReplyError("calling off a request to turn two-step login off");
   await endRecoveryLock(email);
   const canceled =
     why === "login"
@@ -1120,7 +1134,8 @@ export async function finishSignIn(token: string, typed: string, now = Date.now(
     const [removed] = await redisPipeline([["DEL", key]]);
     if (countOf(removed) !== 1) return { ok: false, reason: "expired" };
     // The owner has the second step after all: anything opened without it is called off.
-    await cancelReset(hold.e, "login");
+    // The code is spent, so a call-off that fails never costs the login: the day stays shown in the studio, with Cancel.
+    await cancelReset(hold.e, "login").catch(() => console.error("calling off a two-step reset failed"));
     await endRecoveryAccess(hold.e);
     return { ok: true, email: hold.e, how: checked, byGoogle: hold.g === 1, generation };
   }

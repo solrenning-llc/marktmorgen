@@ -26,7 +26,8 @@ let reduce = false;
 const asked: unknown[] = [];
 const g = globalThis as unknown as Record<string, unknown>;
 g.window = { matchMedia: (query: string) => ({ matches: query === "(prefers-reduced-motion: reduce)" && reduce }) };
-g.document = { getElementById: (id: string) => (id === "numbers-posts" ? { scrollIntoView: (options: unknown) => asked.push(options) } : null) };
+// The button also moves the focus to the heading (WCAG 2.4.3), so the stand-in heading can take it.
+g.document = { getElementById: (id: string) => (id === "numbers-posts" ? { scrollIntoView: (options: unknown) => asked.push(options), focus: () => {} } : null) };
 
 async function main() {
   const view = await mount(PromotionPlanner as (p: Parameters<typeof PromotionPlanner>[0]) => unknown, {

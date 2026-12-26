@@ -5336,7 +5336,7 @@ export class MemoryRedis {
     if (typeof stored !== "string") return null;
     // A lone surrogate's escape is read as U+FFFD first, as the script does; one left would be refused, as Redis's
     // cjson refuses it (JSON.parse alone would take it, and a test would pass where Redis does not).
-    const raw = stored.replace(/(\\+)u([dD][89a-fA-F][0-9a-fA-F]{2})/g, (whole, slashes: string) => (slashes.length % 2 === 1 ? `${slashes.slice(0, -1)}\\ufffd` : whole));
+    const raw = stored.replace(/\\(u[dD][89a-fA-F][0-9a-fA-F]{2}|[^])/g, (whole, escape: string) => (escape.length === 5 ? "\\ufffd" : whole));
     if (/(^|[^\\])(\\\\)*\\u[dD][89a-fA-F][0-9a-fA-F]{2}/.test(raw)) return "";
     let r: Record<string, unknown>;
     try {

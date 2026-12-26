@@ -31,4 +31,7 @@ test("every in-page lever link names a section the studio draws",async()=>{
  // "Next offer" is a setting of the store assistant's card, not of "Answers before buying", which is only drawn where AI is set up.
  assert.equal(salesLeverSettings(store).find(lever=>lever.key==="next")?.path,"#assistant");
  assert.ok(readFileSync("components/store-assistant-editor.tsx","utf8").includes('id="assistant"'));
+ // The coach's "Answers before buying, by AI" leads to a card among the settings: suggested only to who has them, not to an editor.
+ const page=readFileSync("app/studio/page.tsx","utf8");
+ assert.match(page,/<StoreCoach checks=\{storeChecks\(store, \{ [^}]*ai: aiAvailableFor\(store\) && may\("settings"\) \}\)\} \/>/);
 });

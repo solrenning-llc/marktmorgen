@@ -47,7 +47,9 @@ is("so is an ad recorded for one", words(quiet, [spend]), "");
 is("or for none", words(quiet, [{ ...spend, campaign: "" }]), "");
 is("with the ad spend unread it says so, with the way to see them", /ad spend could not be read in full\. Reload/.test(words({ ...quiet, posts: { ...quiet.posts, d7: [post] } }, null) ?? ""), true);
 for (const [what, data] of [["not all read", { ...quiet, partial: true }], ["not read at all", { ...quiet, sales: "error" }]] as const)
-  is(`with payments ${what} it does not say there are none`, /payments could not be read in full/.test(words(data, []) ?? ""), true);
+  is(`with payments ${what} it does not say there are none`, /payments could (not be read in full|be read, so some may be missing)/.test(words(data, []) ?? ""), true);
+is("read in part, as on every reload of a store with more than one reading takes, it does not say to reload", /Reload/.test(words({ ...quiet, partial: true }, []) ?? "Reload"), false);
+is("not read at all, it does", /Reload to try again/.test(words({ ...quiet, sales: "error" }, []) ?? ""), true);
 is("a store that takes no payments yet has none to read", words({ ...quiet, sales: "none" }, []), NO_CAMPAIGN_RESULTS);
 const panel = readFileSync("components/stats-panel.tsx", "utf8");
 is("the numbers page asks it with what it draws the section with", [/<PromotionPlanner [^>]*results=\{campaignResultsState\(data, range, spendsKnown\)\}/.test(panel), /spendsKnown \? <CampaignResultsPanel data=\{data\} range=\{range\} spends=\{spendsKnown\}/.test(panel)], [true, true]);

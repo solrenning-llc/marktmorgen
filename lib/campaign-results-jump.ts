@@ -17,19 +17,22 @@ export const NO_CAMPAIGN_RESULTS = "No campaign results for this period yet. The
  * The section is also left out while the ad spend does not read (components/stats-panel.tsx draws it only with the
  * spend known): the campaigns may have visits and payments then, so "none yet" would be untrue. Nor is it known while
  * the period's payments did not all read: one of them may have come from a campaign with no visit counted. The planner
- * says these instead, with the way to see them.
+ * says these instead, with the way to see them when there is one: a store with more payments than one reading takes
+ * (lib/stats.ts) is in part on every reload.
  */
 export const CAMPAIGN_RESULTS_HIDDEN = "Campaign results are not shown while ad spend could not be read in full. Reload to try again.";
 export const CAMPAIGN_PAYMENTS_UNREAD = "No campaign results to show: this period's payments could not be read in full, so some may be missing. Reload to try again.";
+export const CAMPAIGN_PAYMENTS_PART = "No campaign results to show: only part of this period's payments could be read, so some may be missing.";
 
 /** Whether the Campaigns section is drawn for this period and, when it is not, why. `spends` is null while they do not read. */
-export type CampaignResultsState = "drawn" | "spend" | "payments" | "none";
+export type CampaignResultsState = "drawn" | "spend" | "payments" | "part" | "none";
 
 export function campaignResultsState(data: Pick<StatsData, "sales" | "partial" | "posts" | "days">, range: "d7" | "d30" | "d90", spends: AdSpend[] | null): CampaignResultsState {
   if (!spends) return "spend";
   const report = campaignResultsFrom(data, range, spends);
   if (report && (report.rows.length || report.unassignedAds)) return "drawn";
-  return data.sales === "error" || data.partial ? "payments" : "none";
+  if (data.sales === "error") return "payments";
+  return data.partial ? "part" : "none";
 }
 
 /** What the planner says when the section is not on the page; nothing once it is. */
@@ -37,6 +40,7 @@ export const CAMPAIGN_RESULTS_WORDS: Record<CampaignResultsState, string> = {
   drawn: "",
   spend: CAMPAIGN_RESULTS_HIDDEN,
   payments: CAMPAIGN_PAYMENTS_UNREAD,
+  part: CAMPAIGN_PAYMENTS_PART,
   none: NO_CAMPAIGN_RESULTS,
 };
 

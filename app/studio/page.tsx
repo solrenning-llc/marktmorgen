@@ -1603,8 +1603,9 @@ export default async function StudioPage({
             {/* "How do I…?": answered from the help center's own answers (lib/help-ask.ts). */}
             {ai.on ? <StudioHelp left={ai.known === false ? null : ai.left} /> : null}
             {/* Once there is something on the store: what else it does to sell, with a score (lib/store-coach.ts). */}
+            {/* Its card for answers by AI is among the settings, so only who sees those is sent to it. */}
             {may("page") ? (
-              <StoreCoach checks={storeChecks(store, { path: (page) => studioPath(store, "", page), ai: aiAvailableFor(store) })} />
+              <StoreCoach checks={storeChecks(store, { path: (page) => studioPath(store, "", page), ai: aiAvailableFor(store) && may("settings") })} />
             ) : null}
             {/* 98 [D2-COMPLIANCE-REVIEW] unit 1: pictures with no description, and what every store gets (lib/store-access-check.ts). */}
             {may("products") ? <StoreAccessCheck check={accessCheck(store)} /> : null}

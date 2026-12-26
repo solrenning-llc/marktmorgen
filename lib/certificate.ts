@@ -382,13 +382,19 @@ export async function issueCertificate(input: {
     // after its slot was claimed left it off them, and only a later press can repair that (#4277). Each reply read
     // exactly as 0 or 1 (rule 24); any other throws, and the next press tries again.
     const what = "a standing certificate's places in its course's lists";
-    exactReplies(
-      await redisPipeline([["SADD", allKey(input.course.id), existing.id], ["SADD", byKey(input.course.id, input.who), existing.id]]),
-      2,
+    const places = [allKey(input.course.id), byKey(input.course.id, input.who)];
+    // Its record is asked for after them: a deletion of the student takes the record first and its places after, so one
+    // still there has both taken by the deletion, and one already gone is not left named on either list.
+    const [all, mine, there] = exactReplies(
+      await redisPipeline([...places.map((key) => ["SADD", key, existing.id]), ["EXISTS", certKey(existing.id)]]),
+      3,
       what,
-    ).forEach((n) => {
-      if (replyCount(n, what) > 1) throw new UnknownReply(what);
-    });
+    ).map((n) => replyCount(n, what));
+    if (all > 1 || mine > 1 || there > 1) throw new UnknownReply(what);
+    if (there === 0) {
+      exactReplies(await redisPipeline(places.map((key) => ["SREM", key, existing.id])), 2, what).forEach((n) => replyCount(n, what));
+      return { ok: false, reason: "gone" };
+    }
     return { ok: true, certificate: existing, fresh: false };
   }
   await redisPipeline([["SADD", allKey(input.course.id), id], ["SADD", byKey(input.course.id, input.who), id]]);

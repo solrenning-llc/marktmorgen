@@ -26,6 +26,13 @@ def main():
     write = script(root / "lib/order-data.ts", "ORDER_WRITE")
     # ORDER_WRITE_IF_NEW is put together in lib/order-data.ts exactly this way: the guard, then ORDER_WRITE below its first line.
     if_new = script(root / "lib/order-data.ts", "ORDER_IF_NEW_GUARD") + "\n" + write.split("\n", 1)[1]
+    # ORDER_WRITE_UNLESS_ERASED holds ORDER_WRITE below its first line, inside a function of its own.
+    source = (root / "lib/order-data.ts").read_text(encoding="utf-8")
+    inside = '${ORDER_WRITE.slice(ORDER_WRITE.indexOf("\\n") + 1)}'
+    held_in = re.search(r"export const ORDER_WRITE_UNLESS_ERASED = `(.+?)`;", source, re.S)
+    if not held_in or held_in.group(1).count(inside) != 1:
+        raise RuntimeError("Expected application script ORDER_WRITE_UNLESS_ERASED")
+    unless_erased = held_in.group(1).replace(inside, write.split("\n", 1)[1])
     base = "marktmorgen:integration:order:" + uuid.uuid4().hex
     room = base + ":room"
     redis = Redis()
@@ -166,6 +173,27 @@ def main():
         assert run_if_new(("HSETNX", sale, "cs_2", "KEY-C"), ("HSET", info, "a", "b", "c")) == [-1]
         assert redis.command("HEXISTS", sale, "cs_2") == 0 and redis.command("HEXISTS", info, "KEY-C") == 0 and held() == before
         print("PASS: written if new: every command with the first HSETNX, or, when its field is there or the call is not one it takes, nothing")
+
+        # ORDER_WRITE_UNLESS_ERASED: the same write, unless the person was deleted in the last seconds on Redis's own clock.
+        prints, members = base + ":erased-prints", base + ":community-members"
+        made.update((prints, members))
+
+        def first(who):
+            return redis.command("EVAL", unless_erased, 3, room, members, prints, 1, "HSETNX", 2, 2, who, "{}", "print-" + who, 900)
+
+        now = int(redis.command("TIME")[0])
+        redis.command("HSET", prints, "print-ago", now - 960, "print-just", now - 840, "print-odd", "soon")
+        before = held()
+        assert first("just") == [-4] and first("odd") == [-5]
+        assert redis.command("EXISTS", members) == 0 and held() == before
+        charged = 0
+        for who in ("never", "ago"):
+            answer = first(who)
+            assert len(answer) == 2 and answer[0] > 0 and answer[1] == 1, answer
+            charged += answer[0]
+        assert first("never") == [0, 0]
+        assert sorted(redis.command("HKEYS", members)) == ["ago", "never"] and list(held()) == [n + charged for n in before]
+        print("PASS: written unless they were just deleted: nothing, and no charge, for a deletion that recent or one that does not read")
 
         o, whole = held()
         assert o > 0 and whole == o + 64

@@ -83,6 +83,14 @@ try {
  await page.keyboard.press('Tab');
  await page.keyboard.press('Shift+Tab');
  out.backFromFirst=await where();
+ // Open, then along the row with an arrow: the menu closes, and Tab goes through the row once.
+ await first.focus();
+ if(!(await page.evaluate(c=>Boolean(document.getElementById(c)),control))){await page.keyboard.press('Enter');await page.waitForSelector('#'+control+' a[href]');await first.focus();}
+ await page.keyboard.press('ArrowRight');
+ out.arrowTo=await where();
+ out.openAfterArrow=await page.evaluate(c=>Boolean(document.getElementById(c)),control);
+ out.afterArrow=[];
+ for(let i=0;i<60;i++){await page.keyboard.press('Tab');const at=await where();if(at==='body')break;out.afterArrow.push(at);if(at==='After')break;}
  console.log(JSON.stringify(out));
 } finally {
  if(browser)await browser.close();
@@ -101,6 +109,9 @@ const result = JSON.parse(execFileSync(process.execPath, ["--input-type=module",
   afterLast: string;
   openAfterLast: boolean;
   backFromFirst: string;
+  arrowTo: string;
+  openAfterArrow: boolean;
+  afterArrow: string[];
 };
 
 const button = result.row[0];
@@ -112,5 +123,7 @@ is("Tab walks the panel's links in order, every one of them", [result.walk.lengt
 is("Tab from the panel's last link: the row's next item, never past the header", result.afterLast, nextInRow);
 is("and the panel it left is closed", result.openAfterLast, false);
 is("Shift+Tab from the panel's first link: back on the menu's button", result.backFromFirst, button);
+is("an arrow from the open menu's button: the row's next item, the menu closed", [result.arrowTo, result.openAfterArrow], [nextInRow, false]);
+is("and Tab from there goes on through the header once, with no link of the menu", [result.afterArrow.some((w) => w.startsWith(`${result.control} > `)), new Set(result.afterArrow).size === result.afterArrow.length, result.afterArrow.includes(nextInRow)], [false, true, false]);
 is("no page error, nothing fetched from outside", [result.errors, result.outside], [[], 0]);
 done();

@@ -253,6 +253,8 @@ export function SiteNav({ opening }: { opening: NavOpening }) {
     const next = moveFocus(event.key, at, items.length, "row");
     if (next === null) return;
     event.preventDefault();
+    // A menu left open behind the focus would come after the whole row for Tab, and lead through the row again.
+    if (items[next] !== items[at]) setOpenMenu(null);
     items[next].focus();
   };
   const onListKey = (event: React.KeyboardEvent<HTMLElement>) => {

@@ -30,11 +30,12 @@ const mail = installSesMailFixture({
       const after = url.searchParams.get("starting_after");
       from.push(after);
       kinds.push(url.searchParams.get("status"));
-      if (failWith && after) {
+      if (failWith && (after || everyPage)) {
         if (failWith === "unreachable") throw new TypeError("fetch failed");
         return new Response(JSON.stringify(failWith.body), { status: failWith.status });
       }
     }
+    if (url.pathname === "/v1/checkout/sessions" && newest && url.searchParams.get("status") === "complete") return new Response(JSON.stringify({ object: "list", ...newest }));
     if (url.pathname === "/v1/checkout/sessions" && page && url.searchParams.get("status") === "complete") return new Response(JSON.stringify({ object: "list", ...page }));
     return new Response(JSON.stringify({ object: "list", data: [], has_more: false }));
   },
@@ -43,6 +44,10 @@ const OWNER = "sweep-place@example.com";
 const PLACE_ID = "cs_test_sweepplace0000001";
 /** What every page of checkouts answers instead of the empty end of the day. */
 let page: { data: unknown[]; has_more: boolean } | null = null;
+/** What the newest page of paid checkouts answers. */
+let newest: { data: unknown[]; has_more: boolean } | null = null;
+/** Whether the failure is of every page, not only the one after the place. */
+let everyPage = false;
 const INDEX = "nl:payreq:stores";
 const PENDING_DUE = "nl:aff:pend:due";
 const CURSOR = "nl:sweep:cursor";
@@ -105,16 +110,34 @@ async function main(): Promise<void> {
   for (const status of [400, 404]) is(`${status}`, await walkFrom(stripe(status, `No such checkout.session: '${PLACE_ID}'`)), null);
   is("said by its code, in other words", await walkFrom({ status: 404, body: { error: { type: "invalid_request_error", code: "resource_missing", message: `There is no checkout '${PLACE_ID}' here` } } }), null);
   is("a code about something else keeps it", await walkFrom({ status: 404, body: { error: { type: "invalid_request_error", code: "resource_missing", message: "There is no account" } } }), place);
+  is("named without quotes", await walkFrom({ status: 404, body: { error: { type: "invalid_request_error", code: "resource_missing", message: `There is no checkout.session ${PLACE_ID}.` } } }), null);
   part("Was RED (read before review): a page that says more follow, and not from where, is not the end of the day");
   for (const [label, data] of [["empty", []], ["its last with no id", [{}]], ["its last with an id of something else", [{ id: "pi_notasession00001" }]]] as const) {
     page = { data: [...data], has_more: true };
     kinds = [];
     const kept = await walkFrom(null);
     is(`${label}: the place is kept`, kept, place);
-    is(`${label}: the store's expired checkouts are read all the same`, kinds, ["complete", "expired"]);
+    is(`${label}: the store's expired checkouts are read all the same`, kinds, ["complete", "complete", "expired"]);
+    is(`${label}: the newest page is read in this run, and only once`, from, [PLACE_ID, null, null]);
     is(`${label}: and the run says that it failed`, failures, 1);
   }
   page = null;
+  part("Was RED (read before the conference): a page that keeps failing holds up neither today's orders nor the expired checkouts");
+  const today = { id: "cs_test_sweeptoday0000001", object: "checkout.session", status: "complete", payment_status: "paid", mode: "payment", created: Math.floor(Date.now() / 1000) - 600,
+    amount_total: 4900, currency: "usd", customer_details: { email: "today@example.com" }, metadata: { store: "sweepplace", product: course.product.id } };
+  for (const [label, failure] of [["a 500 each run", stripe(500, "synthetic outage", "api_error")], ["Stripe not reached for that page", "unreachable"]] as const) {
+    mail.clearCaptured();
+    await redis.pipeline([["DEL", `nl:confirm:sent:${today.id}`]]);
+    newest = { data: [{ ...today, id: `${today.id}${label.length}` }], has_more: false };
+    kinds = [];
+    is(`${label}: the place is kept`, await walkFrom(failure), place);
+    is(`${label}: today's buyer gets the confirmation in this run`, mail.ses.filter((sent) => sent.to.includes("today@example.com")).length, 1);
+    is(`${label}: the expired checkouts are read, and the run says that it failed`, [kinds.includes("expired"), failures], [true, 1]);
+  }
+  newest = null;
+  everyPage = true;
+  is("Stripe answering nothing at all: the place is kept, and the store's pass stops as before", [await walkFrom(stripe(500, "synthetic outage", "api_error")), from], [place, [PLACE_ID, null]]);
+  everyPage = false;
   part("The day's sessions read to the end: the place is let go, as before");
   is("no place left", await walkFrom(null), null);
 

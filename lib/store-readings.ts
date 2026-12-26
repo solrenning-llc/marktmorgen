@@ -356,8 +356,10 @@ export async function keptSales(store: Store, now = Date.now(), fresh = false): 
 export async function listForNaming(store: Store, now = Date.now()): Promise<string | null> {
   if (store.listId) return store.listId;
   if (!store.statsId || !store.catalog.id || !isRedisConfigured()) return null;
-  const [took] = await redisPipeline([["SET", listTryKey(store.statsId, utcDay(now)), "1", "NX", "EX", 2 * 86_400]]).catch(() => [null]);
-  if (took !== "OK") return null;
+  const took = await redisPipeline([["SET", listTryKey(store.statsId, utcDay(now)), "1", "NX", "EX", 2 * 86_400]]).then((replies) => repliesFor(replies, 1)?.[0], () => undefined);
+  // Only a plain "there already" says that the day's try was another's. An answer that was lost may be this try's own:
+  // left at that, nobody would make the store its list until tomorrow (a form's answers are refused meanwhile).
+  if (took === null) return null;
   return (await ensureListId(storeRef(store)).catch(() => null))?.listId ?? null;
 }
 

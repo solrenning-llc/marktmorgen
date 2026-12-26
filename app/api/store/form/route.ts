@@ -6,7 +6,7 @@ import { originFrom, linkOrigin } from "@/lib/request-origin";
 import { clientAddress, fromAnotherSite, limited, unknownLimit } from "@/lib/request-guard";
 import { normaliseHandle, storeForHandle } from "@/lib/store";
 import { readForm, addResponse, namedIn, UnconfirmedKeep } from "@/lib/form-store";
-import { membersFence } from "@/lib/erasure-fence";
+import { justDeleted, membersFence } from "@/lib/erasure-fence";
 import { enroll } from "@/lib/flows";
 import { FORM_ID, formOpen, outcomeOf, readAnswers, scoreOf, scoreQuery } from "@/lib/forms";
 import { askToJoin } from "@/lib/store-join";
@@ -95,13 +95,15 @@ export async function POST(request: NextRequest) {
     // The list, only when they checked the box: the email that asks them to confirm, never the list itself.
     let joined = false;
     if (def.offerList && one("consent") === "yes" && read.email) {
+      // Deleted in the last minutes: the answers will not be kept, so no email goes out for them.
+      if (await justDeleted(fence)) return back("error");
       const lead = await leadAffiliate(store, "signup", visitCookies(request, store.handle), read.email);
       const asked = await askToJoin({ store, email: read.email, ip, origin: linkOrigin(request, store), fromForm: true, formId: def.id, formOutcome: outcome?.id, lead }).catch(() => "error" as const);
       joined = asked === "sent";
       sent = joined || asked === "error";
     }
     const kept = await addResponse(statsId, def.id, { id: randomBytes(16).toString("hex"), at: Math.floor(Date.now() / 1000), page: page?.id ?? "", answers: read.answers, outcome: outcome?.id ?? "", joined, ...(measured ? { score: measured.total, scores: measured.categories } : {}) }, store, fence);
-    // The form, or somebody the answers name, was deleted while this request ran: nothing was kept, and nothing follows.
+    // The form, or somebody the answers name, was deleted just before this or while it ran: nothing was kept, and nothing follows.
     if (kept !== "kept") return back(kept === "gone" || sent ? "closed" : "error");
     // A form is not a return: anybody can type an address into it (Revisor 2, #2287). The person comes back by
     // confirming the sign-up the form asked for (lib/store-join.ts, confirmJoin), by paying or by a copy they asked for.

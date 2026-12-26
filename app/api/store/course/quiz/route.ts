@@ -33,7 +33,7 @@ import { noteIfFinished } from "@/lib/course-finish";
  * only (lib/quiz.ts, QUIZ_TRY).
  */
 export async function POST(request: NextRequest) {
-  // When this request began: nothing of a student deleted from the store since is kept (lib/erasure-fence.ts).
+  // When this request began: nothing of a student deleted from the store in the last minutes or since is kept (lib/erasure-fence.ts).
   const startedAt = Date.now();
   const origin = originFrom(request);
   if (fromAnotherSite(request)) return new Response("forbidden", { status: 403 });

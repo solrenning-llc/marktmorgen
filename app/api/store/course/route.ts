@@ -1,4 +1,4 @@
-import { membersFence } from "@/lib/erasure-fence";
+import { NoDeletedList, membersFence, type MembersFence } from "@/lib/erasure-fence";
 import { originFrom } from "@/lib/request-origin";
 import { noteRemovedCourse } from "@/lib/removed-courses";
 import { addComment, deleteComment, dropComments, dropLessonComments, readComment, setCommentsOn, setHidden } from "@/lib/lesson-comments";
@@ -121,7 +121,7 @@ export async function GET(request: NextRequest) {
  * creator's own store, so nothing here can reach anyone else's course.
  */
 export async function POST(request: NextRequest) {
-  // When this request began: nothing of a student deleted from the store since is kept (lib/erasure-fence.ts).
+  // When this request began: nothing of a student deleted from the store in the last minutes or since is kept (lib/erasure-fence.ts).
   const startedAt = Date.now();
   // What takes a lesson, a module, a file, a quiz or handed-in work away for good is
   // named apart, for a session let in without its second step (lib/two-step.ts).
@@ -214,7 +214,18 @@ export async function POST(request: NextRequest) {
       // Asking for another try without saying what to change leaves the student with nothing to go on.
       if (verdict === "again" && !feedback.trim()) return Response.json({ ok: false, error: "feedback" }, { status: 400 });
       const to = await studentEmail(courseId, who);
-      const result = await review({ courseId, lessonId: found.lesson.id, who, email: to ?? "", verdict, feedback, data: store, fence: to ? await membersFence(store, [to], startedAt) : null });
+      // Only an approval marks something as the student's, against the store's list of deleted people. With no list to
+      // ask, the work still waits as it was, and it can be approved again (lib/erasure-fence.ts).
+      let fence: MembersFence | null = null;
+      if (to && verdict === "approved") {
+        try {
+          fence = await membersFence(store, [to], startedAt);
+        } catch (error) {
+          if (!(error instanceof NoDeletedList)) throw error;
+          return Response.json({ ok: false, error: "unavailable" }, { status: 503 });
+        }
+      }
+      const result = await review({ courseId, lessonId: found.lesson.id, who, email: to ?? "", verdict, feedback, data: store, fence });
       if (!result.ok) return Response.json({ ok: false, error: result.reason === "unknown" ? "gone" : "reviewed" }, { status: 409 });
       // Approved work may be the last lesson of the course (lib/course-finish.ts).
       if (verdict === "approved" && to) await noteIfFinished(store, product.id, courseId, to, startedAt);

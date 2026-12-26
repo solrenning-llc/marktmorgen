@@ -12572,25 +12572,37 @@ check("a run whose process cannot be waited for, or one of whose threads cannot 
       [held_open(os, "pidfd_open", OSError(24, "too many")), held_open(threading.Thread, "start", RuntimeError("no thread")), second_thread()],
       [("OSError", ENDED, 0), ("RuntimeError", ENDED, 0), ("RuntimeError", ENDED, 0)])
 def started_from():
-    """run_limited of commands named by a path, or looked for in PATH, from a folder that is not this process's: what each
-    ends as, and whether that error is said about the name it was given."""
+    """run_limited of commands named by a path, or looked for in PATH, from a folder that is not this process's, and of ones
+    that are not there or may not be run: what each ends as, and whether the run's output names it."""
     there, here, kept, path = tempfile.mkdtemp(dir=TMP), tempfile.mkdtemp(dir=TMP), os.getcwd(), os.environ["PATH"]
     for at, name, mode in ((there, "mine", 0o755), (there, "text", 0o644), (here, "other", 0o755)):
         with open(os.path.join(at, name), "w") as f: f.write("#!/bin/sh\nexit 7\n")
         os.chmod(os.path.join(at, name), mode)
     def run(name):
-        try: return review.run_limited([name], there, there, None, None, groups=SessionGroup)
-        except OSError as e: return type(e).__name__, e.filename == name
+        with tempfile.TemporaryFile(dir=TMP) as said:
+            ended = review.run_limited([name], there, there, said, said, groups=SessionGroup)
+            said.seek(0)
+            return ended, name.encode() in said.read()
     try:
         os.chdir(here); beside = run("./mine"); os.environ["PATH"] = f".:{path}"
-        return [beside] + [run(name) for name in ("./mine", "mine", os.path.join(there, "mine"), "true", "./text", "text", there, "./other", "other", "")]
+        return [beside] + [run(name) for name in ("mine", os.path.join(there, "mine"), "true", "./text", there, "./other", "other")]
     finally: os.chdir(kept); os.environ["PATH"] = path
-def slow_search():
-    """run_limited of a command whose search the system holds up: how it ends, and whether soon after its seconds."""
-    real, start = review.startable, time.monotonic()
-    review.startable = lambda *a: time.sleep(1.5)
-    try: return review.run_limited(["true"], TMP, TMP, None, None, 0.1, groups=SessionGroup), time.monotonic() - start < 1.2
-    finally: review.startable = real
+def late_thread():
+    """run_limited of a run whose thread that enters it starts only once the run is over: how it ends, and what is asked of
+    the group then, and after."""
+    real, begun, group = threading.Thread.start, [], SessionGroup()
+    group.join = lambda pid: group.calls.append("join")
+    def start(thread):
+        begun.append(1)
+        if len(begun) != 1: return real(thread)
+        run = thread.run
+        thread.run = lambda: (time.sleep(0.6), run())
+        real(thread)
+    threading.Thread.start, hurry, review.HURRY = start, review.HURRY, 1
+    try: ended = review.run_limited(["true"], TMP, TMP, None, None, 0.1, groups=lambda: group)
+    finally: threading.Thread.start, review.HURRY = real, hurry
+    for one in review.RUN_THREADS: one.join(5)
+    return ended, group.calls
 def stuck_runs():
     """What each of six runs of 0.1 seconds ends as, while the thread that enters each is held up for all of them, then one
     more once they are let go; and the threads of runs left alive at the most."""
@@ -12606,19 +12618,19 @@ def stuck_runs():
     finally: review.HURRY, SessionGroup.join = real; let.set()
     for one in review.RUN_THREADS: one.join(5)
     return held, max(most), run()[0] is not None
-check("a run whose command's search the system holds up ends at its seconds", slow_search(), ((-9, "time"), True))
+check("a run that is over before the thread that puts it into its groups gets to it is put into none", late_thread(), ((-9, "time"), ENDED))
 check("with four threads of the runs before held up by the system, no other run starts, until they are let go", stuck_runs(),
       ([(-9, "time")] * 4 + ["no test runs: 4 threads of the runs before are still held up by the system"] * 2, 4, True))
-check("a command is started from the run's own working directory, and one that is not there, or that may not be run, raises"
-      " the error the system gives it", started_from(),
-      [(7, None)] * 4 + [(0, None)] + [("PermissionError", True)] * 3 + [("FileNotFoundError", True)] * 3)
+check("a command is started from the run's own working directory, and one that is not there, or that may not be run, ends as"
+      " the shell says it, its name in the run's output", started_from(),
+      [((7, None), False)] * 3 + [((0, None), False)] + [((126, None), True)] * 2 + [((127, None), True)] * 2)
 missing, before = SessionGroup(), open_files()
 check("a run that cannot be put into its groups never starts its command, and ends with why it could not",
       [failing(join=OSError(5, "told")), failing(join=MemoryError("full"))],
       [("OSError", ["join", "end", "remove"], 0), ("MemoryError", ["join", "end", "remove"], 0)])
-check("a command that cannot be started raises its own error, its groups removed too; so are those whose processes could"
+check("a run whose working directory is not there raises its own error, its groups removed too; so are those whose processes could"
       " not be ended, and those that cannot be made leave nothing open",
-      [caught(lambda: review.run_limited([os.path.join(TMP, "no-command")], TMP, TMP, None, None, groups=lambda: missing))[:17],
+      [caught(lambda: review.run_limited(["true"], os.path.join(TMP, "no-folder"), TMP, None, None, groups=lambda: missing))[:17],
        missing.calls, open_files() - before, failing(end_processes=SystemExit("stuck")), failing(remove=SystemExit("kept")),
        failing(end_processes=SystemExit("stuck"), remove=SystemExit("kept")), failing(end_processes=OSError(5, "told"), remove=SystemExit("kept")),
        stopped_text(lambda: review.run_limited(["true"], TMP, TMP, None, None, groups=lambda: review.RunGroup(os.path.join(TMP, "cg-missing"))))[:14],

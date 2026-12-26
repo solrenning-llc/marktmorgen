@@ -5513,18 +5513,9 @@ def folder_bytes(path, most, stop=lambda: False, within=None):
 RUN_THREADS, STUCK_MOST = [], 4   # the threads of the runs here, and how many the system may still hold up for one more to start
 HURRY = 10   # the rounds a thread of a run is still waited for once it is to be left behind
 
-# What a run is started as: a shell that waits for a line, and becomes the run's command then, with nothing to read.
+# What a run is started as: a shell that waits for a line, and becomes the run's command then, with nothing to read. A
+# command that is not there, or that may not be run, ends as the shell says it: 127 or 126, and why in what the run wrote.
 GATE = ["/bin/sh", "-c", 'read -r go && exec "$@" </dev/null', "sh"]
-
-
-def startable(name, cwd):
-    """Raises the error with which the system would refuse to start the command name with cwd as its working directory
-    (GATE's shell would only write it in the run's output): one named by a path is found from cwd, and any other in the
-    folders of PATH; one that is there and may not be run is PermissionError, and one that is not, FileNotFoundError."""
-    tried = [os.path.join(cwd, at, name) for at in ([""] if "/" in name else os.get_exec_path())]
-    if any(os.path.isfile(path) and os.access(path, os.X_OK) for path in tried): return
-    why = errno.EACCES if name and any(map(os.path.exists, tried)) else errno.ENOENT
-    raise OSError(why, os.strerror(why), name)
 
 
 def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, groups=RunGroup):
@@ -5548,8 +5539,7 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
     later, as it is once an interruption has ended the run, with its own hold on the folder.
     Interruptions are held back (HeldBack) from before the groups are made until they are removed, and handed on between
     two looks, where one ends the run as any other end does, and while a count is waited for: none comes while the
-    command is being started, or leaves half of this undone. The command is looked for (startable) by the thread that puts
-    the run into its groups, before it does, so that search has the run's seconds too. That thread is waited for
+    command is being started, or leaves half of this undone. The thread that puts the run into its groups is waited for
     HURRY rounds before they are removed, so it is over, its files closed, unless the system itself holds it up.
     Returns (exit code, the limit passed: "disk", "time", "memory" or None)."""
     with HeldBack() as held:
@@ -5594,11 +5584,11 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
             try: held.now()
             except BaseException: rounds = HURRY; raise
         def enters(at):
-            """Puts the run in its groups and lets it go on, once its command is found: in a thread too, so its seconds end
-            it here as well."""
+            """Puts the run in its groups and lets it go on: in a thread too, so its seconds end it here as well."""
             try:
                 with proc.stdin as go:
-                    try: startable(command[0], cwd); group.join(proc.pid)
+                    if over.is_set(): return   # its number may be another process's by now
+                    try: group.join(proc.pid)
                     except BaseException as e:   # noted before its shell, told nothing, ends by itself
                         if not over.is_set(): past.append(e)   # once the run is over, it has no groups to be in
                         return

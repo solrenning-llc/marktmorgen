@@ -706,16 +706,17 @@ async function giveBack(statsId: string, c: Connection): Promise<boolean> {
  * Every indexed store is read, the caller's own included (Codex X4 on #4159, MEDIUM): a disconnect has already
  * forgotten its store and a replacement has already put the other login in its place, so neither is counted; but
  * a consent that ends before anything is written leaves the store's own connection, which may use this very login.
+ * Only a store that is closing is left out (`leaving`): its own connection goes with it.
  * Read exactly (CX-123 rule 24): an index or connection that cannot be read counts as still used, so the
  * grant is kept: one store's action never breaks another store's working connection, and a kept grant costs
  * nothing. One command reads at most META_FORGET_PASS stores; with more, the use cannot be confirmed ("unknown"),
  * and the grant is kept all the same.
  */
-async function grantStillUsed(user: string): Promise<GrantUse> {
+async function grantStillUsed(user: string, leaving = ""): Promise<GrantUse> {
   // A login Meta did not name cannot be looked up: another store may be using it.
   if (!user || !isRedisConfigured()) return "unknown";
   try {
-    const listed = stringList(repliesFor(await redisPipeline([["SMEMBERS", userKey(user)]]), 1)?.[0]);
+    const listed = stringList(repliesFor(await redisPipeline([["SMEMBERS", userKey(user)]]), 1)?.[0])?.filter((id) => id !== leaving);
     if (!listed) return "unread";
     if (!listed.length) return "free";
     if (listed.length > META_FORGET_PASS) return "unknown";
@@ -801,7 +802,8 @@ export async function giveMetaBackForClosing(statsId: string, hold: ClosingHold)
     return;
   }
   await hold.apply([["SREM", userKey(c.user), statsId]]);
-  const use = await grantStillUsed(c.user);
+  // Itself apart, whatever the index answered: still listed there, its own connection would pass for another's use.
+  const use = await grantStillUsed(c.user, statsId);
   // Not known now, and nothing could end the permission once the walk deletes its token: the store waits for a later run.
   if (use === "unread") throw new UnknownReplyError("who else uses a closing store's Meta login");
   if (use !== "free") return;

@@ -18,6 +18,7 @@
  * The deletion is made to land just before the write that carries a key reaches Redis, whatever
  * command carries it, so the test reads the same on the old code (two commands) and on one where they are one step.
  */
+import { meetNotKeptWords } from "@/lib/call-setup";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { finishConsent, forgetUser } from "@/lib/meet-connect";
@@ -301,10 +302,11 @@ async function main(): Promise<void> {
   // disconnect keeps with providerAccessRemoved).
   part("The studio's words for 'removed' never say an unconfirmed give-back was done");
   const page = readFileSync("app/studio/meetings/page.tsx", "utf8");
-  const removedWords = page.match(/case "removed":\s*return \{[^}]*text: `([^`]*)`/)?.[1] ?? "";
-  is("the words are there", removedWords.length > 0, true);
+  is("the page says the shared words", /case "removed":\s*return \{[^}]*meetNotKeptWords\(provider, "removed"\)/.test(page), true);
+  const removedWords = meetNotKeptWords("zoom", "removed");
   is("they do not say the permission was given back", /gave (the|its) (permission|access) back|gave back/i.test(removedWords), false);
-  is("they say Zoom was asked to cancel the access", /asked \$\{name\} to cancel/.test(removedWords), true);
+  is("nor that Zoom was asked, which it is not while another store uses the account", /asked/.test(removedWords), false);
+  is("they say the access may still be on", removedWords.includes("our access may still be on at Zoom"), true);
 
   Date.now = realNow;
   done();

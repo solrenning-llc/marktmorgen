@@ -1,6 +1,8 @@
 import { type Store, ensureListId, storeForIdExact, storeRef } from "@/lib/store";
 import { listForNaming } from "@/lib/store-readings";
-import type { MembersFence } from "@/lib/suppression";
+import { redisPipeline } from "@/lib/redis";
+import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
+import { DELETION_RUN_SECONDS, type MembersFence, erasedWithinCommand } from "@/lib/suppression";
 
 /** Times a store whose list another request may be making is read again. */
 const LIST_LOOKS = 3;
@@ -18,7 +20,7 @@ const LIST_LOOK_WAIT_MS = 250;
  * shared with the sales readings and the calendar feed and priced once a day in the store-readings line), so that
  * erasure is always the one asked (Codex L on #5495). When the day's try is another request's, which may be making the
  * list right now, the store's record is read again, LIST_LOOKS times at the most, two commands a look. With no list to
- * ask even then, it throws before anything is written: the route answers 503, never an ordinary write that could put a
+ * ask even then, it throws before anything is written: the route says it could not be done (503, or the form's own words), never an ordinary write that could put a
  * deleted person's words back; a try that failed is made again the next UTC day.
  * null only when it names nobody (the creator has no print).
  */
@@ -34,4 +36,17 @@ export async function membersFence(store: Store, emails: string[], startedAt: nu
   }
   if (!listId) throw new Error("what somebody wrote has no list of deleted people to be written against");
   return { listId, emails: named, ranSeconds: (Date.now() - startedAt) / 1000 };
+}
+
+/**
+ * Whether somebody of the fence was deleted from the store as recently as the write against it refuses: asked before
+ * something is sent that the write alone would be too late for (a form's email, app/api/store/form/route.ts). Two
+ * commands an address. An answer that does not read is not "no": it throws.
+ */
+export async function justDeleted(fence: MembersFence | null): Promise<boolean> {
+  if (!fence) return false;
+  const seconds = DELETION_RUN_SECONDS + Math.max(0, Math.ceil(fence.ranSeconds));
+  const gone = repliesFor(await redisPipeline(fence.emails.map((email) => erasedWithinCommand(fence.listId, email, seconds))), fence.emails.length);
+  if (!gone || gone.some((reply) => reply !== 0 && reply !== 1)) throw new UnknownReplyError("whether somebody was just deleted from a store");
+  return gone.includes(1);
 }

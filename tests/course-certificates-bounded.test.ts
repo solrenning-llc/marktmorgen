@@ -24,7 +24,8 @@ import { done, is, part } from "./check";
 
 process.env.UPSTASH_REDIS_REST_URL ??= "http://stub";
 const ISSUED = 2_000;
-const OLDER = 60;
+/** More than two of the walk's steps, so it takes three draws. */
+const OLDER = 2 * CERT_BACKFILL_PER_DRAW + 10;
 const STUDIO_COMMANDS = STUDIO_PAGE_UNITS * 20;
 const T0 = 1_700_000_000;
 
@@ -90,6 +91,8 @@ async function main(): Promise<void> {
   const OLD = "d".repeat(12);
   seedOlder(OLD, 10_000, OLDER);
   redis.run(["SET", certKey(idOf(10_000)), record(idOf(10_000), OLD, T0, "old@example.com")]);
+  // Their slot names it, which is how a deletion finds it in a course of this size.
+  redis.run(["HSET", `nl:course:${OLD}:certs`, emailKey("old@example.com"), idOf(10_000)]);
   is("a draw without the store's room adds none, and says how many wait", (await certificatesFor(OLD))?.unlisted ?? null, OLDER);
   const before0 = await used(ROOM);
   const [walk, walkCommands] = await counted(() => certificatesFor(OLD, { room: ROOM }));
@@ -99,14 +102,22 @@ async function main(): Promise<void> {
   is("each added one's entry took room first, and the walk's place its own", afterFirst - before0 > CERT_BACKFILL_PER_DRAW * ENTRY_BYTES, true);
   await certificatesFor(OLD, { room: ROOM });
   const third = await certificatesFor(OLD, { room: ROOM });
-  is("three draws add them all, 25 a step through one SSCAN page larger than a step", [third?.unlisted, third?.total], [0, OLDER]);
+  is("three draws add them all, a step each through one SSCAN page larger than a step", [third?.unlisted, third?.total], [0, OLDER]);
   is("the later two took one entry each for the rest", (await used(ROOM)) - afterFirst, (OLDER - CERT_BACKFILL_PER_DRAW) * ENTRY_BYTES);
   const settled = await used(ROOM);
   const [steady, steadyCommands] = await counted(() => certificatesFor(OLD, { room: ROOM }));
   is("a further draw adds nothing, takes nothing and is a steady draw again", [steady?.unlisted, (await used(ROOM)) - settled, steadyCommands], [0, 0, 6]);
   const listed: number[] = [];
-  for (let page = 0; page < 3; page += 1) listed.push(...((await certificatesFor(OLD, { page }))?.list.map((c) => c.issuedAt) ?? []));
+  for (let page = 0; page < Math.ceil(OLDER / MAX_LISTED_CERTS); page += 1) listed.push(...((await certificatesFor(OLD, { page }))?.list.map((c) => c.issuedAt) ?? []));
   is("every one is listed, newest first", listed, Array.from({ length: OLDER }, (_, i) => T0 + OLDER - 1 - i));
+
+  part("A course of an ordinary size is added whole on its first draw, so its newest are the ones shown");
+  const SMALL = "0".repeat(12);
+  // The set gives them oldest first, as a small one does: a draw that added only the first of them showed the oldest.
+  seedOlder(SMALL, 15_000, 60);
+  const [whole, wholeCommands] = await counted(() => certificatesFor(SMALL, { room: ROOM }));
+  is("the newest page, and none missing", [whole?.list.map((c) => c.issuedAt), whole?.unlisted], [Array.from({ length: MAX_LISTED_CERTS }, (_, i) => T0 + 59 - i), 0]);
+  is(`in as many commands as a step of any size (${wholeCommands})`, wholeCommands, walkCommands);
 
   part("Erasing a student gives back the entry their certificate took on the by-time list, and only that");
   const oldest = idOf(10_000);
@@ -175,9 +186,9 @@ async function main(): Promise<void> {
   is("two draws: all 30 said as waiting, none added, the walk said as stopped on both, never the room", [unread1?.unlisted, unread2?.unlisted, redis.run(["ZCARD", atKey(UNREAD)]), unread1?.walkProblem, unread2?.walkProblem, unread2?.roomFull], [30, 30, 0, "place", "place", false]);
   is("and the place is left as it was, never started again on a guess", redis.run(["GET", cursorKey(UNREAD)]), "not-a-walk");
   const MID = "3".repeat(12);
-  seedOlder(MID, 60_000, 30);
+  seedOlder(MID, 60_000, CERT_BACKFILL_PER_DRAW + 5);
   const mid1 = await certificatesFor(MID, { room: ROOM });
-  is("control: a walk mid-way with room is said as going, its place valid and not done", [mid1?.walkProblem, mid1?.unlisted, mid1?.roomFull, !String(redis.run(["GET", cursorKey(MID)])).startsWith("done")], [null, 30 - CERT_BACKFILL_PER_DRAW, false, true]);
+  is("control: a walk mid-way with room is said as going, its place valid and not done", [mid1?.walkProblem, mid1?.unlisted, mid1?.roomFull, !String(redis.run(["GET", cursorKey(MID)])).startsWith("done")], [null, 5, false, true]);
   is("and a full room is said as the room, never as a stopped walk", [full?.walkProblem, noPlace?.walkProblem], [null, null]);
   const AFTER = "2".repeat(12);
   seedOlder(AFTER, 70_000, 3);

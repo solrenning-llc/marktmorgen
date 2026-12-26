@@ -30,7 +30,7 @@ is("it reads the page asked for and builds every page link through lib/certifica
 is("the newer link only past the first page, the older one only when more follow", [/\{certsPage > 0 \? \(\s*<Link href=\{certsHrefTo\(certsPage - 1\)\}/.test(page), /\{certificates\.more \? \(\s*<Link href=\{certsHrefTo\(certsPage \+ 1\)\}/.test(page), page.includes("{certsPage > 0 || certificates.more ? (")], [true, true, true]);
 is("an empty later page says so, never the course's empty state", /certsPage > 0\s*\?\s*"No certificates on this page\. Go back to the newer ones\."/.test(page), true);
 is("the heading counts the standing certificates, never the rows of one page", [page.includes("const standing = certificates ? certificates.standing : null;"), /Completions \\u00b7 \$\{standing\}/.test(page), page.includes("certificates.list.length} certificates issued")], [true, true, false]);
-is("a first page that lists none with some waiting lets the note speak once, without \"older\"", [page.includes("certsPage === 0 && certificates.unlisted > 0 ? null"), page.includes('certificates.list.length === 0 && certsPage === 0 ? "" : " older"')], [true, true]);
+is("a first page that lists none with some waiting lets the note speak once, and it never says \"older\" of what is missing", [page.includes("certsPage === 0 && certificates.unlisted > 0 ? null"), /" older"|older \$\{certificates\.unlisted/.test(page)], [true, false]);
 is("the sentence for records that cannot be shown is plain and agrees in number", [page.includes("None of this course's certificates can be shown here. Their records are missing or can't be read."), page.includes("No certificate of this course can be shown here")], [true, false]);
 
 done();

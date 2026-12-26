@@ -121,8 +121,7 @@ export default async function StudioCoursePage({
   const certsPage = certsPageOf(query.certs);
   // A page of the certificates, keeping the page's other choices (lib/certificate-pages.ts).
   const certsHrefTo = (to: number) => certsHref(store, product.id, query, to);
-  // The empty state only when none was ever issued (certificates.total === 0); a page that lists none of many says so
-  // (Claude 3 wSUb3's and Claude 5 iYnra's MEDIUM on #5481).
+  // The empty state only when none was ever issued (certificates.total === 0); a page that lists none of many says so.
   const certificates = await certificatesFor(course.id, { room: store, page: certsPage }).catch(() => null);
   const standing = certificates ? certificates.standing : null;
   // The newest comments under the lessons, marked new since this page last showed them. Null when they could not be
@@ -353,8 +352,7 @@ export default async function StudioCoursePage({
           ) : (
             <>
             {certificates.list.length === 0 ? (
-              // On the first page with none listed and some waiting, only the note below speaks, once (Claude 5 ic5y3's
-              // LEVE 4 on #5481).
+              // On the first page with none listed and some waiting, only the note below speaks, once.
               certsPage === 0 && certificates.unlisted > 0 ? null : (
                 <p className="mt-3 text-sm text-ink-soft" role="status">
                   {certsPage > 0
@@ -408,14 +406,14 @@ export default async function StudioCoursePage({
               // Said as it is (#5481): stopped (its place does not read), failed on this visit and tried again on the next,
               // held by a full room, or added a few each visit.
               <p className="mt-3 text-sm text-ink-soft" role="status">
-                {/* "older" only beside newer ones shown, or on a later page. */}
-                {`${certificates.unlisted}${certificates.list.length === 0 && certsPage === 0 ? "" : " older"} ${certificates.unlisted === 1 ? "certificate is" : "certificates are"} not in this list yet. `}
+                {/* Never said as "older": which ones are missing is not known until they are added. */}
+                {`${certificates.unlisted} ${certificates.unlisted === 1 ? "certificate is" : "certificates are"} not in this list yet. `}
                 {certificates.walkProblem === "place"
                   ? "They can't be added for now. Your students' certificates stay valid."
                   : certificates.walkProblem === "step"
                   ? "They could not be added on this visit. Opening this page again tries again."
                   : certificates.roomFull
-                    ? "Your store's data room is full, so none could be added now. Free some room and open this page again."
+                    ? "Your store's data room has no space for them, so none could be added now. Free some room and open this page again."
                     : `Up to ${CERT_BACKFILL_PER_DRAW} more are added each time this page opens.`}
               </p>
             ) : null}

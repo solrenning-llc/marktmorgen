@@ -42,8 +42,8 @@ export const MIN_CERT_NAME = 2;
 export const MAX_CERT_NAME = 80;
 /** The most certificates the studio lists for one course on one page (#4304): one draw reads this many, never the whole course. */
 export const MAX_LISTED_CERTS = 25;
-/** The most certificates issued before the by-time list was kept (#4304) that one studio draw adds to it. */
-export const CERT_BACKFILL_PER_DRAW = 25;
+/** The most older certificates (issued before the by-time list, #4304) one draw adds: nearly every course is whole at once, as a page of some would show the wrong ones as newest. */
+export const CERT_BACKFILL_PER_DRAW = 500;
 /**
  * The store's public requests the picture a certificate's shared link unfolds
  * into takes (app/[handle]/certificate/[id]/opengraph-image.tsx): one before
@@ -470,9 +470,10 @@ async function listByTime(courseId: string, certificate: Certificate, room: Data
  */
 async function dropIfErased(courseId: string, ids: string[], room: DataStore): Promise<void> {
   if (!ids.length) return;
-  const exists = plainList(await redisPipeline(ids.map((id) => ["EXISTS", certKey(id)])).catch(() => null));
-  if (!exists || exists.length !== ids.length) return;
-  const gone = ids.filter((_, i) => exists[i] === 0);
+  const read = plainList(await redisPipeline([["MGET", ...ids.map(certKey)]]).catch(() => null));
+  const records = read?.length === 1 ? plainList(read[0]) : null;
+  if (!records || records.length !== ids.length) return;
+  const gone = ids.filter((_, i) => records[i] === null);
   if (!gone.length) return;
   const removed = plainList(await redisPipeline(gone.map((id) => ["ZREM", atKey(courseId), id])).catch(() => null));
   const freed = removed ? removed.filter((n) => n === 1).length : 0;

@@ -1329,7 +1329,7 @@ export const FAMILIES: Record<string, Family> = {
       src("lib/video-admission-rules.ts", "paidVideoSeconds"),
     )],
   },
-  "nl:watch:anon:@lib/watch.ts": { what: "Seconds held for anonymous previews in the window", parts: [capped(2 * KEY, "One a window, 40 days: at most two windows alive.")] },
+  "nl:watch:anon:@lib/watch.ts": { what: "Seconds watched counted against anonymous previews in the window", parts: [capped(2 * KEY, "One a window, 40 days: at most two windows alive.")] },
   "nl:watch:opened:@lib/watch.ts": { what: "When a lesson video's token was last signed", parts: [capped(KEY, "One a store, seven days.")] },
   "nl:watch:sec:@lib/watch.ts": { what: "Seconds watched in the window", parts: [capped(14 * KEY, "One a window, 400 days.")] },
   "nl:hooks:anchor:@lib/webhooks.ts": { what: "The last Stripe event read", parts: [capped(KEY, "One a store.")] },

@@ -58,7 +58,7 @@ async function fresh(left: number): Promise<void> {
     ["SET", `nl:watch:sec:${FOLDER}:${WINDOW}`, String(LIMIT - left)],
   ]);
 }
-const hold = (wanted: number, keepBps = 0, now = Date.now()) => holdPlayback(FOLDER, WINDOW, LIMIT, wanted, now, keepBps);
+const hold = (wanted: number, previewOf: string | null = null, now = Date.now()) => holdPlayback(FOLDER, WINDOW, LIMIT, wanted, now, previewOf);
 
 /** Runs `work` with the answers to a step that `picks` one of its commands changed by `reply`. */
 async function answered<T>(picks: (command: (string | number)[]) => boolean, reply: (command: (string | number)[], was: unknown) => unknown, work: () => Promise<T>): Promise<T> {
@@ -100,8 +100,8 @@ async function main(): Promise<void> {
   {
     await fresh(1500);
     const now = Date.now();
-    await hold(1500, 0, now);
-    const full = await hold(1500, 0, now + 1000);
+    await hold(1500, null, now);
+    const full = await hold(1500, null, now + 1000);
     const until = full !== null && typeof full === "object" ? full.busy : 0;
     is("told when the earliest is read back at the latest", until, now + 1500 * 1000 + HOLD_SETTLE_MS + MEASURE_EVERY_MS + MEASURE_SOON_MS);
     is("only the first one's units are held", await count(), 5);
@@ -113,42 +113,66 @@ async function main(): Promise<void> {
     let anonymous = 0;
     let last: unknown = null;
     for (let i = 0; i < 12; i += 1) {
-      last = await hold(1800, 5000);
+      last = await hold(1800, VIDEO);
       if (typeof last === "number") anonymous += last;
     }
     is("visitors hold half at the most", anonymous, LIMIT / 2);
     is("then they are told the rest is kept", last, "kept");
-    is("what was counted for them is what they hold", await one(["GET", ANON]), String(LIMIT / 2));
     is("a student still plays", await hold(1800), 1800);
-    // The units came back unwatched, but previews have had their half of the window.
-    await one(["DEL", HOLDS]);
-    is("over the window too, not only at once", await hold(1800, 5000), "kept");
-    is("and its count did not grow", await one(["GET", ANON]), String(LIMIT / 2));
+    await fresh(LIMIT);
+    await one(["SET", ANON, String(LIMIT / 2 - 90)]);
+    is("over the window too, by what was watched, not only at once", [await hold(1800, VIDEO), await hold(1800, VIDEO)], [90, "kept"]);
     // Two of the four hours measured: visitors hold half of the two left, though their half of the window is untouched.
     await fresh(LIMIT / 2);
-    is("half of what is left, not only of the window", [await hold(HOUR, 5000), await hold(300, 5000)], [HOUR, "kept"]);
+    is("half of what is left, not only of the window", [await hold(HOUR, VIDEO), await hold(300, VIDEO)], [HOUR, "kept"]);
+    is("a preview of no video is not held", await hold(300, "x"), null);
+
+    // Two minutes watched under each preview of twenty: what nobody watched goes back to the previews too.
+    await fresh(LIMIT);
+    const start = Date.now();
+    let played = 0;
+    for (let day = 0; day < 12; day += 1) {
+      const now = start + day * 24 * HOUR * 1000;
+      if ((await hold(1200, VIDEO, now)) === 1200) played += 1;
+      watchedAtService += 120;
+      await measure(FOLDER, now + 600_000);
+      await measure(FOLDER, now + 3 * HOUR * 1000);
+    }
+    is("a preview a day plays every day", [played, await one(["GET", ANON]), await count()], [12, String(12 * 120), 0]);
+    watchedAtService += 900;
+    await measure(FOLDER, start + 13 * 24 * HOUR * 1000);
+    is("what is watched with no preview held is the students' alone", await one(["GET", ANON]), String(12 * 120));
+    const later = start + 14 * 24 * HOUR * 1000;
+    await hold(300, VIDEO, later);
+    watchedAtService += 5000;
+    await measure(FOLDER, later + 3 * HOUR * 1000);
+    is("nor more than a preview held", await one(["GET", ANON]), String(12 * 120 + 300));
+    await hold(300, VIDEO.replace("0b7c1d2e", "1b7c1d2e"), later);
+    watchedAtService += 60;
+    await measure(FOLDER, later + 3 * HOUR * 1000);
+    is("nor for another video's preview", await one(["GET", ANON]), String(12 * 120 + 300));
   }
 
   part("an answer that cannot be read holds, and grants nothing");
   {
     const units = (c: (string | number)[]) => c[1] === HOLDS;
-    const cases: [string, (c: (string | number)[]) => boolean, (c: (string | number)[], was: unknown) => unknown, number][] = [
-      ["the count of units", (c) => c[0] === "ZCARD", () => "not a count", 0],
-      ["the units added", (c) => c[0] === "ZADD" && units(c) && c[2] !== "XX", () => null, 0],
-      ["the measured figure", (c) => c[0] === "GET", () => "12.5", 0],
-      ["the hold itself", (c) => c[0] === "ZADD" && units(c), lost, 0],
-      ["the units given back", (c) => c[0] === "ZREM" && units(c), () => "OK", 0],
-      ["the place in line", (c) => c[0] === "ZADD" && c[1] === DUE, lost, 0],
-      ["the units moved to the token's end", (c) => c[2] === "XX", () => null, 0],
-      ["the opened mark", (c) => c[0] === "SET", () => null, 0],
-      ["the visitors' count", (c) => c[0] === "INCRBY", () => "many", 5000],
-      ["the visitors' count, not a whole number", (c) => c[0] === "INCRBY", () => 1500.5, 5000],
-      ["the visitors' count given back", (c) => c[0] === "DECRBY", () => null, 5000],
+    const cases: [string, (c: (string | number)[]) => boolean, (c: (string | number)[], was: unknown) => unknown, (string | null)?][] = [
+      ["the count of units", (c) => c[0] === "ZCARD", () => "not a count"],
+      ["the units added", (c) => c[0] === "ZADD" && units(c) && c[2] !== "XX", () => null],
+      ["the measured figure", (c) => c[0] === "GET", () => "12.5"],
+      ["the hold itself", (c) => c[0] === "ZADD" && units(c), lost],
+      ["the units given back", (c) => c[0] === "ZREM" && units(c), () => "OK"],
+      ["the place in line", (c) => c[0] === "ZADD" && c[1] === DUE, lost],
+      ["the units moved to the token's end", (c) => c[2] === "XX", () => null],
+      ["the opened mark", (c) => c[0] === "SET", () => null],
+      ["the visitors' count", (c) => c[1] === ANON, () => "many", VIDEO],
+      ["the visitors' count, not a whole number", (c) => c[1] === ANON, () => 1500.5, VIDEO],
+      ["the units held, for a preview", (c) => c[0] === "ZRANGE", () => "many", VIDEO],
     ];
-    for (const [what, picks, reply, keep] of cases) {
+    for (const [what, picks, reply, previewOf] of cases) {
       await fresh(1000);
-      is(what, await answered(picks, reply, () => hold(1500, keep)), null);
-      is(`${what}: what may be held stays held`, Number(await count()) > 0, true);
+      is(what, await answered(picks, reply, () => hold(1500, previewOf)), null);
+      is(`${what}: what may be held stays held, and is read`, [Number(await count()) > 0, await inLine()], [true, true]);
     }
     is("a month that is not one", await holdPlayback(FOLDER, "11/2026", LIMIT, 60), null);
     is("a limit that is not a whole number", await holdPlayback(FOLDER, WINDOW, 0.5, 60), null);
@@ -158,7 +182,7 @@ async function main(): Promise<void> {
   {
     await fresh(HOUR);
     const now = Date.now();
-    await hold(1500, 0, now);
+    await hold(1500, null, now);
     is("ten minutes on, nothing goes back", [await measure(FOLDER, now + 600_000), await count()], [0, 5]);
     is("nor at its end, before the service has had an interval to count it", [await measure(FOLDER, now + 1800_000), await count()], [0, 5]);
     watchedAtService = 600;
@@ -166,15 +190,16 @@ async function main(): Promise<void> {
     await answered((c) => c[0] === "INCRBY" || c[0] === "ZREMRANGEBYSCORE", (c) => (sent.push(c[0]), lost()), () => measure(FOLDER, now + 3 * HOUR * 1000)).catch(() => null);
     is("what was watched is written before any unit goes", sent[0], "INCRBY");
     await fresh(HOUR);
-    await hold(1500, 0, now);
+    await hold(1500, null, now);
     watchedAtService = 600;
+    is("units that cannot be read: nothing is counted or given back", [await answered((c) => c[0] === "ZRANGE", () => null, () => measure(FOLDER, now + 3 * HOUR * 1000)), await count()], [null, 5]);
     is("an interval after its end, the ten minutes watched are added", await measure(FOLDER, now + 3 * HOUR * 1000), 600);
     is("and every unit went back", await count(), 0);
     is("the room is the hour less what was watched", await hold(2 * HOUR), HOUR - 600);
 
     // A part grant ends with its token, not with the time first asked for.
     await fresh(300);
-    await hold(4 * HOUR, 0, now);
+    await hold(4 * HOUR, null, now);
     await measure(FOLDER, now + (300 + HOUR) * 1000 + 1);
     is("a part grant goes back an interval after its own end", await count(), 0);
   }
@@ -183,7 +208,7 @@ async function main(): Promise<void> {
   {
     await fresh(HOUR);
     const now = Date.now();
-    await hold(1500, 0, now);
+    await hold(1500, null, now);
     const at = async (hours: number) => {
       await measureDue(Date.now() + 60_000, now + hours * HOUR * 1000);
       return [await inLine(), await count()];

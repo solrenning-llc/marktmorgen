@@ -3,8 +3,9 @@
  * its exact shape (CX-123 rule 24).
  *
  * Four places wrote a link's grant with one SET and never read its reply:
- * lib/buyer-library.ts requestLibraryLink, lib/buyer-orders.ts sendLink (run
- * after requestOrdersLink answers) and ordersLinkFor, and
+ * lib/buyer-library.ts emailLibraryLink (run after requestLibraryLink
+ * answers), lib/buyer-orders.ts sendLink (run after requestOrdersLink
+ * answers) and ordersLinkFor, and
  * lib/recovery-address.ts sendLostEmailLink. When the write did not land,
  * the person was sent (or handed) a link that does not open, and for three
  * of them a metered email was spent on it. lib/recovery-address.ts
@@ -16,8 +17,8 @@
  * itself missing or cut short, "QUEUED", a number, or Redis throwing. What
  * is checked: only exactly "OK" lets an email go out or a link be handed
  * out; otherwise no email goes, no store email allowance is taken, and the
- * caller answers as it should (the library form "error"; the orders form
- * "sent" with the failure in the log; ordersLinkFor null, so a purchase
+ * caller answers as it should (the library and orders forms "sent" with the
+ * failure in the log; ordersLinkFor null, so a purchase
  * email still goes with the generic orders link; the lost-inbox form "sent"
  * with neither the link nor the notice sent).
  */
@@ -129,7 +130,11 @@ async function main(): Promise<void> {
     const used = () => allowanceUsed(alpha, "transactional");
     const ask = async (email: string) => {
       await clearLimits();
-      return outcome(() => requestLibraryLink({ email, ip: "203.0.113.1", origin: ORIGIN }));
+      afterTasks.length = 0;
+      const answer = await requestLibraryLink({ email, ip: "203.0.113.1", origin: ORIGIN });
+      // What the route's after() runs once the answer is sent (lib/after-answer.ts).
+      for (const task of afterTasks.splice(0)) await (task as () => Promise<unknown>)();
+      return answer;
     };
     const viaRoute = async (email: string) => {
       await clearLimits();
@@ -145,13 +150,14 @@ async function main(): Promise<void> {
 
     for (const [i, [what, reply]] of SHAPES.entries()) {
       const email = buyers[i + 1];
-      const [m, q] = [mails.length, await used()];
+      const [m, q, l] = [mails.length, await used(), logged.length];
       odd = { prefix: "nl:lib:link:", reply };
       const answer = await ask(email);
       const page = await viaRoute(email);
       odd = null;
-      is(`${what}: fails closed, no email, no store email taken`, [answer, mails.length - m, (await used()) - q], [failed(reply), 0, 0]);
-      is(`${what}: the library form answers error`, page, `${ORIGIN}/library?status=error`);
+      const said = logged.slice(l).some((line) => line.includes("sending a library link failed"));
+      is(`${what}: still answers sent, no email, no store email taken, the failure logged`, [answer, mails.length - m, (await used()) - q, said], ["sent", 0, 0, true]);
+      is(`${what}: the library form answers sent too, telling nothing`, page, `${ORIGIN}/library?status=sent`);
     }
   }
 

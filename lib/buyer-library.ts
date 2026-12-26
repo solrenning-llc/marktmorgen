@@ -43,6 +43,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
+import { afterAnswer } from "@/lib/after-answer";
 import { orderWrite } from "@/lib/order-data";
 import { essentialLimitState } from "@/lib/request-guard";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
@@ -139,7 +140,10 @@ export type LibraryRequest = "sent" | "email" | "limited" | "error";
 
 /**
  * Emails a link that opens the library. "sent" whether or not the address
- * bought anything; nothing is sent to one that did not.
+ * bought anything; nothing is sent to one that did not. What the address has,
+ * its link and its email come only after the answer (lib/after-answer.ts), so
+ * neither the answer nor its time tells who bought here (#5949): the page
+ * promises no email, and says what to do when none comes.
  */
 export async function requestLibraryLink(input: { email: string; ip: string; origin: string }): Promise<LibraryRequest> {
   const raw = input.email.trim();
@@ -150,11 +154,17 @@ export async function requestLibraryLink(input: { email: string; ip: string; ori
   if (byIp !== "within") return byIp === "exceeded" ? "limited" : "error";
   const byAddress = await essentialLimitState("library-address", sha(email), 5, 3_600);
   if (byAddress !== "within") return byAddress === "exceeded" ? "limited" : "error";
+  afterAnswer("sending a library link", () => emailLibraryLink(email, input.origin));
+  return "sent";
+}
+
+/** Emails an address its library's link, when it bought from a store still open; throws what failed, for the log. */
+async function emailLibraryLink(email: string, origin: string): Promise<void> {
   // Only stores that are still open: one that has closed is gone, and is never shown.
   const stores: string[] = [];
   let charged: Store | null = null;
   // A store whose record could not be read, or answered out of shape, is not a closed one (CX-123 rule 24): when none
-  // read and one did not, nothing was sent, so the page never says a link is on its way (Claude 5 and Codex J on #2910).
+  // read and one did not, no email is sent and the log says why (Claude 5 and Codex J on #2910).
   let unread = 0;
   for (const sid of await storesBoughtFrom(email)) {
     const store = await storeForIdExactly(sid).catch(() => "unknown" as const);
@@ -163,14 +173,16 @@ export async function requestLibraryLink(input: { email: string; ip: string; ori
     stores.push(sid);
     charged ??= store;
   }
-  if (!stores.length) return unread ? "error" : "sent";
-  if (!charged) return "error";
+  if (!charged) {
+    if (unread) throw new Error(`none of its stores could be read (${unread} not read)`);
+    return;
+  }
   const token = randomBytes(32).toString("hex");
   // The grant is the link: only a SET answered exactly "OK" is one (CX-123 rule 24). Any other reply sends nothing and
-  // takes no store email, so nobody is emailed a link that does not open; the route answers "error".
+  // takes no store email, so nobody is emailed a link that does not open.
   const written = repliesFor(await redisPipeline([["SET", linkKey(token), email, "EX", LIBRARY_LINK_SECONDS]]), 1);
   if (!written || written[0] !== "OK") throw new UnknownReplyError("a library link's grant");
-  const link = `${input.origin}/library?token=${token}`;
+  const link = `${origin}/library?token=${token}`;
   // One of the access emails of the store the address bought from first in the list (lib/store-allowance-rules.ts).
   const sent = await sendEmail({ meter: { by: "store", store: charged, kind: "transactional" },
     from: NIMBUS_FROM,
@@ -186,7 +198,7 @@ export async function requestLibraryLink(input: { email: string; ip: string; ori
       "If you did not ask for this, you can ignore it: nobody can open your library without this email.",
     ].join("\n"),
   });
-  return sent ? "sent" : "error";
+  if (!sent) throw new Error("the email was not sent");
 }
 
 /**

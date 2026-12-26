@@ -5,7 +5,7 @@
  * later began with the first store's choice. Synthetic data, in-memory Redis.
  */
 import { heardOff, setHeardOff } from "@/lib/heard";
-import { leaveWeeklyTeam, setWeeklyTeam, weeklyTeam } from "@/lib/stats-report";
+import { carryWeeklyTeam, leaveWeeklyTeam, setWeeklyTeam, weeklyTeam, weeklyTeamShown } from "@/lib/stats-report";
 import { releaseAddress, renameAddress } from "@/lib/release-address";
 import { type Store, claimHandle, ensureStatsId, ensureStoreId, storeForEmail } from "@/lib/store";
 import { store as redis } from "./redis-stub";
@@ -94,9 +94,31 @@ async function main(): Promise<void> {
   const move = () => renameAddress(OWNER, "harbor-cafe");
   is("the list not known deleted: the address is not let go", await odd(go, "DEL", "nl:weekly:to:harbor-kitchen"), ["failed", "harbor-bakery", true]);
   is("nor when the mark is not", await odd(go, "SREM", "nl:heard:off"), ["failed", "harbor-bakery", true]);
-  is("the list now does not read: the store is not moved", await odd(move, "SMEMBERS", "nl:weekly:to:harbor-bakery"), ["failed", "harbor-bakery", true]);
+  is("the list now does not read: the store is not moved", await odd(move, "SUNIONSTORE", `nl:weekly:copies:${store.sid}`), ["failed", "harbor-bakery", true]);
   is("nor when the mark does not", await odd(move, "SISMEMBER", "nl:heard:off"), ["failed", "harbor-bakery", true]);
   is("and the address it asked for is free again", await redis.pipeline([["GET", "nl:store:handle:harbor-cafe"]]), [null]);
+  // Somebody stops their copy while the store moves, at each of the two requests the move makes of the list.
+  for (const at of ["SUNIONSTORE", "after"]) {
+    await redis.pipeline([["SADD", "nl:weekly:to:harbor-bakery", ANA, BEN]]);
+    let met = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (met || commands[0]?.[0] !== "SUNIONSTORE") return real.call(redis, commands);
+      met = true;
+      const first = at === "after" ? await real.call(redis, commands) : null;
+      await leaveWeeklyTeam(store, ANA);
+      return first ?? real.call(redis, commands);
+    }) as typeof redis.pipeline;
+    await carryWeeklyTeam(store, "harbor-bakery");
+    redis.pipeline = real;
+    is(`a copy stopped while the list moves (${at}) stays stopped`, [met, await weeklyTeam(store)], [true, [BEN]]);
+    await setWeeklyTeam(store, []);
+  }
+  const stops: unknown[] = [];
+  redis.pipeline = (async (commands: (string | number)[][]) => { stops.push(...commands.map((c) => c[1])); return real.call(redis, commands); }) as typeof redis.pipeline;
+  await leaveWeeklyTeam(store, ANA);
+  redis.pipeline = real;
+  is("and it leaves the store's own list last", stops[stops.length - 1], `nl:weekly:copies:${store.sid}`);
+  is("somebody chosen and off the team since is not shown, nor sent back with the next change", weeklyTeamShown([{ email: "Ben@Example.com", role: "admin" }, { email: "sue@example.com", role: "support" }], [ANA, BEN, "sue@example.com"]), { members: [BEN], chosen: [BEN] });
   await before();
   is("(control) let go", (await go()).ok, true);
   store = (await storeForEmail(OWNER))!;

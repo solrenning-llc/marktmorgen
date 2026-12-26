@@ -8,7 +8,7 @@ import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, replyList, repliesFor } from "@/lib/redis-reply";
 import { type Store } from "@/lib/store";
 import { storeLiveFence } from "@/lib/store-live-cache";
-import { suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { namedPrint, suppressedKey } from "@/lib/suppression";
 
 /**
  * KEEP_UNLESS_ERASED (lib/suppression.ts) behind the store fence, in one step (Codex L-20261119-2235): a copy naming
@@ -19,7 +19,7 @@ import { suppressedKey, suppressionPrint } from "@/lib/suppression";
  * a new one under the same key; X5 on #4942), ARGV[5] the store's ref, which a store with an id's id key must still
  * hold (v3, the rule of store-claim-live:v1, lib/live-fence.ts: moveAccount repoints the id key, and an erasure begun
  * after a move marks the new ref's field, so EXISTS alone let a copy built under the old ref land), ARGV[6..] the
- * prints of who it names (at least one), asked a thousand at a time (Lua passes a call no more than some eight
+ * prints of who it names (at least one), each alone or with the deletion it is named in spite of (namedPrint), asked a thousand at a time (Lua passes a call no more than some eight
  * thousand). The store gone, erasing, moved or no longer its owner's: the copy goes and
  * {0} is answered, never a place; an owner record that does not parse answers -1, nothing written. Otherwise as
  * KEEP_UNLESS_ERASED. Billed 2 more than it (GET, HGET), and 1 more for each
@@ -27,7 +27,7 @@ import { suppressedKey, suppressionPrint } from "@/lib/suppression";
  * READING_COPY_LIVE), the memberships' cache (lib/membership-numbers.ts) and the buyers' copy (lib/segments.ts). The members' health copy
  * (lib/member-health.ts) still uses the plain KEEP_UNLESS_ERASED, on purpose (commercial review C5-20261119-1330).
  */
-export const KEEP_UNLESS_ERASED_LIVE = `-- marktmorgen:reading-copy-live:v3
+export const KEEP_UNLESS_ERASED_LIVE = `-- marktmorgen:reading-copy-live:v4
 local live = redis.call("HGET", KEYS[2], ARGV[1]) == false
 if live then
   if ARGV[4] == "" then
@@ -49,9 +49,13 @@ if not live then
 end
 local gone = {}
 for first = 6, #ARGV, 1000 do
-  local found = redis.call("HMGET", KEYS[4], unpack(ARGV, first, math.min(first + 999, #ARGV)))
+  local prints, known = {}, {}
+  for i = first, math.min(first + 999, #ARGV) do
+    prints[i - first + 1], known[i - first + 1] = string.match(ARGV[i], "^([^=]*)=?(.*)$")
+  end
+  local found = redis.call("HMGET", KEYS[4], unpack(prints))
   for i = 1, #found do
-    if found[i] then gone[#gone + 1] = first + i - 6 end
+    if found[i] and found[i] ~= known[i] then gone[#gone + 1] = first + i - 6 end
   end
 end
 if #gone > 0 then
@@ -63,18 +67,18 @@ return gone`;
 
 /**
  * Keeps `text` at `key` for `seconds` while `store` is live and unless one of `emails` (at least one) was deleted
- * from it (KEEP_UNLESS_ERASED_LIVE): returns who cannot be kept, and then nothing is kept; every one of them when
+ * from it (KEEP_UNLESS_ERASED_LIVE), `known` holding the deletions some are named in spite of: returns who cannot be kept, and then nothing is kept; every one of them when
  * the store is gone or being erased. Throws when the step cannot run or its reply is not {0} or a list of places
  * among them: the caller keeps nothing.
  */
-export async function keepUnlessErasedWhileLive(store: Pick<Store, "email" | "sid" | "extra" | "statsId">, key: string, listId: string, text: string, seconds: number, emails: string[]): Promise<Set<string>> {
+export async function keepUnlessErasedWhileLive(store: Pick<Store, "email" | "sid" | "extra" | "statsId">, key: string, listId: string, text: string, seconds: number, emails: string[], known: ReadonlyMap<string, number> = new Map()): Promise<Set<string>> {
   const names = [...new Set(emails)];
   if (!names.length) throw new Error("nobody to look up");
   const fence = await storeLiveFence(store);
   // A store from before ids is told from its owner's next store only by its statsId: without one, nothing is known.
   if (fence.statsId === null) throw new UnknownReplyError("a store from before ids with no statsId, behind the store's fence");
   const replies = repliesFor(await redisPipeline([
-    ["EVAL", KEEP_UNLESS_ERASED_LIVE, 4, fence.live, fence.erasing, key, suppressedKey(listId), fence.field, text, seconds, fence.statsId, fence.ref, ...names.map((e) => suppressionPrint(listId, e))],
+    ["EVAL", KEEP_UNLESS_ERASED_LIVE, 4, fence.live, fence.erasing, key, suppressedKey(listId), fence.field, text, seconds, fence.statsId, fence.ref, ...names.map((e) => namedPrint(listId, e, known))],
   ]), 1);
   // Each place read from the list's own slots: a hole is not a place (Array#every would skip it).
   const places = replies ? replyList(replies[0]) : null;

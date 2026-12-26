@@ -16,7 +16,7 @@ const NOW = Math.floor(Date.now() / 1000);
 const ERASED = "ana@example.com";
 type Command = (string | number)[];
 const writesCopy = (c: Command, key: string) => (c[0] === "SET" && String(c[1]) === key) ||
-  (c[0] === "EVAL" && String(c[1]).includes("marktmorgen:reading-copy:v1") && String(c[3]) === key);
+  (c[0] === "EVAL" && String(c[1]).includes("marktmorgen:reading-copy:v2") && String(c[3]) === key);
 
 let subs: Record<string, unknown>[] = [];
 globalThis.fetch = (async (input: string | URL | Request) => {

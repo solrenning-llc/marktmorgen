@@ -310,22 +310,17 @@ export async function buyerLedger(store: Store, count?: (units: number) => Promi
     const rows: Row[] = [...out.buyers].map(([e, r]) => [e, r.cents, r.last, r.channel, r.orders]);
     const text = underText(store, { p: partial, r: rows, t: at, v: LEDGER_SHAPE });
     const names = rows.map(([e]) => e);
-    // Whoever bought again after their deletion has a print that the step would find: they are asked about after it.
-    const never = names.filter((email) => !deleted.has(email));
-    let said = false;
-    if (!store.listId || !never.length) said = (await setWhileStoreLive(store, key, text, LEDGER_SECONDS).catch(() => "unknown")) !== "unknown";
+    if (!store.listId || !names.length) await setWhileStoreLive(store, key, text, LEDGER_SECONDS).catch(() => "unknown");
     else {
-      const gone = await keepUnlessErasedWhileLive(store, key, store.listId, text, LEDGER_SECONDS, never).catch(() => null);
-      said = gone !== null;
-      for (const email of gone ?? []) out.buyers.delete(email);
-    }
-    // The step did not say, or somebody came back: looked at again, everybody or only them. Deleted since: they go, and the copy.
-    const ask = said ? names.filter((email) => deleted.has(email)) : names;
-    if (ask.length) {
-      const now = await deletionsAmong(store.listId, ask);
-      const again = ask.filter((email) => now.get(email) !== deleted.get(email));
-      for (const email of again) out.buyers.delete(email);
-      if (again.length) await redisPipeline([["DEL", key]]);
+      // Whoever bought again after their deletion is named in spite of that one, and of no other.
+      let gone = await keepUnlessErasedWhileLive(store, key, store.listId, text, LEDGER_SECONDS, names, deleted).catch(() => null);
+      if (!gone) {
+        // The step did not say: everybody is looked at again. Deleted since: they go, and the copy it may have kept.
+        const now = await deletionsAmong(store.listId, names);
+        gone = new Set(names.filter((email) => now.get(email) !== deleted.get(email)));
+        if (gone.size) await redisPipeline([["DEL", key]]);
+      }
+      for (const email of gone) out.buyers.delete(email);
     }
   }
   return out;

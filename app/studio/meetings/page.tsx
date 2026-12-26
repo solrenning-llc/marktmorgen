@@ -13,7 +13,7 @@ import { ToastOnLoad } from "@/components/toast";
 import { ACCOUNT_NAMES, meetSettingsView } from "@/lib/meet-connect";
 import { arrivedForZoom, cameForZoom, configuredProviders, offeredProviders } from "@/lib/meet-providers";
 import { readTests } from "@/lib/meet-test";
-import { MEET_NAMES, isMeetProvider } from "@/lib/call-setup";
+import { MEET_NAMES, isMeetProvider, meetNotKeptWords } from "@/lib/call-setup";
 
 export const metadata: Metadata = {
   title: "Video calls — Marktmorgen",
@@ -39,17 +39,20 @@ function outcome(word: string, provider: string): { tone: "ok" | "warn" | "error
             ? "Google Calendar was not connected: the box that lets us add events to your calendar was left unchecked. Connect again and check it."
             : "Zoom was not connected: it did not give permission to make meetings. Connect again and allow everything it asks for.",
       };
-    case "refused":
+    // Whose account it was is not known, so the access was left on (lib/meet-connect.ts giveUnkeptBack).
     case "account":
+      if (isMeetProvider(provider)) return { tone: "error", text: meetNotKeptWords(provider, "account") };
+    // falls through
+    case "refused":
       return { tone: "error", text: `${name} did not complete the connection. Nothing was changed; try again in a moment.` };
     case "seal":
       return { tone: "error", text: "Access cannot be stored safely on this deployment yet, so nothing was connected." };
     case "expired":
       return { tone: "warn", text: "That connection attempt had expired or was started in another session. Start it again from this page." };
     // While it was connecting, the provider told us this account removed our app (lib/meet-connect.ts KEEP_UNLESS_GONE).
-    // The give-back is asked for, never confirmed here (revoke(...).catch), so the words say "asked", not "gave back".
+    // Another store may still use the account, or the provider may not answer, so the words never say it is off.
     case "removed":
-      return { tone: "warn", text: `${name} was not connected. While it was connecting, ${name} told us this account removed our app, so we kept nothing and asked ${name} to cancel the access. Connect again if you still want it.` };
+      return { tone: "warn", text: isMeetProvider(provider) ? meetNotKeptWords(provider, "removed") : "The account was not connected. Connect again if you still want it." };
     case "limited":
       return { tone: "warn", text: "That is too many attempts in a few minutes. Wait a moment and try again." };
     // The paid period's resources could not be reserved (lib/contract-resource-window.ts): not a matter of tries.

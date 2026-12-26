@@ -10,6 +10,11 @@ export const erasingField=async()=>outside();
 export const ownerKey=async()=>outside();
 export const storeIdCommand=()=>outside();
 export const storeRef=()=>outside();
+// lib/store-exact.ts and lib/store-live-cache.ts read the store again after a slow provider's answer: not reached either.
+export const handleLeadsToStore=()=>outside();
+export const handleProblem=()=>outside();
+export const storeForEmail=async()=>outside();
+export const storeHandleKey=()=>outside();
 export const storeForIdExact=async()=>{throw new Error('Store lookup outside callback proof');};
 import { redisPipeline as normal, store } from './redis-stub';
 import type { Store } from '@/lib/store';

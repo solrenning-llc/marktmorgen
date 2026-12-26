@@ -11,7 +11,7 @@
 import { createHash } from "node:crypto";
 import { BATCH_KEY, GIVE_BACK_ROOM_MS, WALK_GAP_MS, eraseClosed, markDue, queueDeleted } from "@/lib/closed-store-data";
 import { withCutoff } from "@/lib/fetch-timeout";
-import { ERASING_KEY, claimHandle, createStore, deleteStore, ensureStatsId, ensureStoreId, erasingField, storeForEmail, storeRef } from "@/lib/store";
+import { ERASING_KEY, claimHandle, createStore, deleteStore, ensureStatsId, ensureStoreId, erasingField, moveAccount, storeForEmail, storeRef } from "@/lib/store";
 import { hostCalendarKeys } from "@/lib/host-calendar";
 import { hostId } from "@/lib/host-claims";
 import { NotConnected, accessFor } from "@/lib/meet-connect";
@@ -43,7 +43,7 @@ let asked: string[] = [];
 let answerMs = 0;
 let refuse = false;
 let unreachable = false;
-/** Done while Zoom renews a token, before it answers. */
+/** Done while Google or Zoom renews a token, before it answers. */
 let whileRenewing: () => unknown = () => {};
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const u = new URL(String(input));
@@ -55,6 +55,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return refuse ? new Response(JSON.stringify({ error: "server_error" }), { status: 503 }) : new Response(JSON.stringify(answer), { status: 200 });
   };
   if (u.pathname.endsWith("/revoke") && u.hostname.includes("zoom")) return said(`zoom revoke ${u.searchParams.get("token")}`, { status: "success" });
+  if (u.pathname.endsWith("/token") && !u.hostname.includes("zoom")) {
+    await whileRenewing();
+    return said(`google renew ${body.get("refresh_token")}`, { access_token: "google-new", expires_in: 3600, scope: "" });
+  }
   if (u.pathname.endsWith("/revoke")) return said(`google revoke ${body.get("token")}`, {});
   if (u.pathname.endsWith("/token") && u.hostname.includes("zoom")) {
     await whileRenewing();
@@ -259,6 +263,26 @@ async function main(): Promise<void> {
     is("not while another store uses the account", asked, ["zoom renew zoom-refresh"]);
   }
 
+  part("The owner moves to another address while a provider renews: the store only moved");
+  for (const provider of ["google", "zoom"] as const) {
+    redis.clear();
+    asked = [];
+    await claimHandle(X, "closinggrants", "Closing Grants", "");
+    await ensureStatsId(X);
+    await ensureStoreId(X);
+    const store = (await storeForEmail(X))!;
+    connect(store.statsId!);
+    let moved = false;
+    whileRenewing = async () => {
+      moved = (await moveAccount(X, "moved-grants@example.com")).ok;
+    };
+    const said = await accessFor(store.statsId!, provider, async () => {}, "", store).then(() => "let in", String);
+    whileRenewing = () => {};
+    is(`${provider}: it goes on, and nothing is given back`, [moved, said, asked], [true, "let in", [`${provider} renew ${provider}-refresh`]]);
+    const now = (await storeForEmail("moved-grants@example.com"))!;
+    is("the next use, at the new address, asks nobody", [await accessFor(now.statsId!, provider, async () => {}, "", now).then(() => "let in", String), asked.length], ["let in", 1]);
+  }
+
   part("A connection whose reply does not read");
   for (const key of ["nl:meet:conn:", "nl:metaads:conn:"]) {
     const { statsId, at } = await closing();
@@ -289,8 +313,7 @@ async function main(): Promise<void> {
     is("the same with Meta alone", [asked, await gone()], [[], false]);
   }
 
-  part("A store its owner deleted from the studio, before its walk");
-  {
+  const deleted = async () => {
     redis.clear();
     asked = [];
     await claimHandle(X, "closinggrants", "Closing Grants", "");
@@ -301,7 +324,11 @@ async function main(): Promise<void> {
     const statsId = (await storeForEmail(ref))?.statsId as string;
     connect(statsId);
     is("set-up: it is deleted", (await deleteStore(ref, queueDeleted)).ok, true);
-    const at = Date.now();
+    return { ref, statsId, at: Date.now() };
+  };
+  part("A store its owner deleted from the studio, before its walk");
+  {
+    const { ref, statsId, at } = await deleted();
     const waiting = () => JSON.parse(String(redis.run(["HGET", BATCH_KEY, ref]) ?? "{}")).queued === true;
     const tokens = () => typeof redis.run(["GET", `nl:meet:conn:${statsId}:google`]);
     await withCutoff(Date.now() + GIVE_BACK_ROOM_MS - 1_000, () => erase(at));
@@ -311,6 +338,13 @@ async function main(): Promise<void> {
     asked = [];
     await erase(at);
     is("then all three go back, and it is walked", [asked, waiting(), listed(statsId)], [ALL, false, [0, 0, 0]]);
+  }
+
+  part("Its place in an account's index that was not known to go: its own connection is nobody else's use");
+  for (const [name, key] of [["Google", meetUser("google")], ["Zoom", meetUser("zoom")], ["Meta", metaUser]]) {
+    const { at } = await deleted();
+    await answering((commands) => (commands[0][0] === "SREM" && commands[0][1] === key ? [{ unexpected: true }] : undefined), () => erase(at));
+    is(`${name}: all three go back`, asked, ALL);
   }
 
   // Issue #6026: a person's own Google Calendar connection is kept by the person, and nothing ended it when the last

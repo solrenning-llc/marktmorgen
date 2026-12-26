@@ -1,4 +1,5 @@
 import { serviceAllowanceWords } from "@/lib/store-allowance";
+import { meetNotKeptWords } from "@/lib/call-setup";
 import type { Metadata } from "next";
 import { INTEGRATION_PAUSED_WORDS } from "@/lib/integration-pause";
 import { cookies } from "next/headers";
@@ -31,8 +32,10 @@ function outcome(word: string): { tone: "ok" | "warn" | "error"; text: string } 
       return { tone: "warn", text: "Google Calendar was not connected: the permission was not given. Nothing was changed." };
     case "scope":
       return { tone: "warn", text: "Google Calendar was not connected: the box that lets us add events to your calendar was left unchecked. Connect again and check it." };
-    case "refused":
+    // Whose account it was is not known, so the access was left on (lib/meet-connect.ts giveUnkeptBack).
     case "account":
+      return { tone: "error", text: meetNotKeptWords("google", "account") };
+    case "refused":
       return { tone: "error", text: "Google did not complete the connection. Nothing was changed; try again in a moment." };
     case "seal":
       return { tone: "error", text: "Access cannot be stored safely on this deployment yet, so nothing was connected." };

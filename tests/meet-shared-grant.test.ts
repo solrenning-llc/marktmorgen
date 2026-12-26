@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { meetNotKeptWords } from "@/lib/call-setup";
 import { ProviderAccessNotice } from "@/components/meeting-connections";
 import { accountChangeWords } from "@/lib/account-notice";
 import { type MeetStore, NotConnected, accessFor, disconnectFor, finishConsent, forgetUser } from "@/lib/meet-connect";
@@ -81,16 +82,17 @@ async function works(store: MeetStore, provider: Provider, host = ""): Promise<b
     Date.now = now;
   }
 }
-async function world(): Promise<[MeetStore, MeetStore]> {
+type Kept = MeetStore & { handle: string };
+async function world(): Promise<[Kept, Kept]> {
   redis.clear();
   live.clear();
   revoked = [];
-  const stores: MeetStore[] = [];
+  const stores: Kept[] = [];
   for (const name of ["a", "b"]) {
     if (!(await claimHandle(`${name}@example.test`, `shared-${name}`, name, "")).ok) throw new Error("claim failed");
     stores.push((await ensureStatsId(`${name}@example.test`))!);
   }
-  return stores as [MeetStore, MeetStore];
+  return stores as [Kept, Kept];
 }
 const outcome = async (store: MeetStore, provider: Provider, host = "") => {
   const o = await disconnectFor(store.statsId!, provider, host);
@@ -215,6 +217,53 @@ async function main(): Promise<void> {
     is("and moves back: the second, used by nobody, is given back", [await connect(b, "google", "acct-1", HOST), revoked], ["connected", ["acct-2"]]);
   }
 
+  part("A host's calendar is listed before it is kept");
+  {
+    const [a, b] = await world();
+    await connect(a, "google", "acct-1");
+    const during = async (when: (c: (string | number)[]) => boolean, act: () => Promise<unknown>) => {
+      let met = false;
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        if (met || !commands.some(when)) return real(commands);
+        met = true;
+        const said = await act();
+        return said === undefined ? real(commands) : said;
+      }) as typeof redis.pipeline;
+      const said = await connect(b, "google", "acct-1", HOST);
+      redis.pipeline = real as typeof redis.pipeline;
+      return [met, said];
+    };
+    const listing = (c: (string | number)[]) => c[0] === "SADD" && c[2] === `h:${HOST}`;
+    for (const reply of [[], [null], ["1"]]) {
+      is(`listed or not is not known (${JSON.stringify(reply)}): not connected, and the store's access is kept`, [await during(listing, async () => reply), revoked, await works(b, "google", HOST), await works(a, "google")], [[true, "LockBusyError"], [], false, true]);
+    }
+    const writing = (c: (string | number)[]) => c[0] === "EVAL" && c.some((x) => String(x) === `nl:meet:conn:${HOST}:google` || String(x).includes(`${HOST}`) && String(x).startsWith("nl:meet:conn"));
+    let seen: string[] = [];
+    is("(control) connected, and listed by the time it is kept", [await during(writing, async () => { seen = await listed("google", "acct-1"); }), seen.includes(`h:${HOST}`)], [[true, "connected"], true]);
+    await outcome(b, "google", HOST);
+    const gone = await during(writing, async () => { await real([["DEL", `nl:store:id:${b.sid}`], ["DEL", `nl:store:handle:${b.handle}`]]); return [-1]; });
+    is("a store gone meanwhile leaves no place in the index", [gone, await listed("google", "acct-1"), revoked], [[true, "expired"], [a.statsId], []]);
+  }
+
+  part("A host connects the same account again, and the store goes meanwhile: the one they had stays");
+  for (const [what, gone, said] of [["gone", true, "expired"], ["where it is not known", false, "UnknownReplyError"]] as const) {
+    const [, b] = await world();
+    await connect(b, "google", "acct-1", HOST);
+    let met = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (!met && commands.some((c) => c[0] === "EVAL" && c.some((x) => String(x).startsWith("nl:meet:conn")))) {
+        met = true;
+        if (gone) await real([["DEL", `nl:store:id:${b.sid}`], ["DEL", `nl:store:handle:${b.handle}`]]);
+        return [-1];
+      }
+      if (met && !gone && commands.some((c) => c[0] === "GET" && c[1] === `nl:store:id:${b.sid}`)) throw new Error("the database did not answer (synthetic)");
+      return real(commands);
+    }) as typeof redis.pipeline;
+    const answer = await connect(b, "google", "acct-1", HOST);
+    redis.pipeline = real as typeof redis.pipeline;
+    is(what, [met, answer, await listed("google", "acct-1"), revoked], [true, said, [`h:${HOST}`], []]);
+  }
+
   part("A host's calendar connected before hosts were listed");
   {
     const [a, b] = await world();
@@ -329,6 +378,14 @@ async function main(): Promise<void> {
   is("not checked: that, and the way to remove it", [/could not check/.test(drawn("unchecked")), /marketplace/.test(drawn("unchecked")), /did not confirm/.test(drawn("unchecked"))], [true, true, false]);
   is("nothing connected any more: that, what removing it does, and how", [/is not connected here/.test(drawn("gone")), /every store/.test(drawn("gone")), /marketplace/.test(drawn("gone")), /did not confirm|left our access on/.test(drawn("gone"))], [true, true, true, false]);
   is("not confirmed by the provider: as before", [/did not confirm/.test(drawn(null)), /marketplace/.test(drawn(null))], [true, true]);
+  for (const [provider, company, users] of [["google", "Google", "every store and team calendar"], ["zoom", "Zoom", "every store on"]] as const) {
+    for (const why of ["account", "removed"] as const) {
+      const words = meetNotKeptWords(provider, why);
+      is(`${provider}, nothing connected (${why}): the access may still be on, how to remove it and what that does; never that nothing changed or that it was asked`,
+        [words.includes(`our access may still be on at ${company}`), words.includes("You can remove it yourself"), words.includes(users), /Nothing was changed|asked/.test(words), words.includes("removed our app")], [true, true, true, false, why === "removed"]);
+    }
+  }
+  is("the studio says those words", ["app/studio/meetings/page.tsx", "app/studio/calendar/page.tsx"].map((page) => (readFileSync(page, "utf8").match(/meetNotKeptWords\([^)]*\)/g) ?? []).join()), ['meetNotKeptWords(provider, "account"),meetNotKeptWords(provider, "removed")', 'meetNotKeptWords("google", "account")']);
   for (const route of ["app/api/integrations/meetings/route.ts", "app/api/store/host-calendar/route.ts"]) is(`${route} passes it on`, readFileSync(route, "utf8").includes("...(grantKept ? { grantKept } : {})"), true);
   done();
 }

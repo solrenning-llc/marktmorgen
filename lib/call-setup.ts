@@ -287,6 +287,21 @@ export function meetAccessRemoveWords(provider: MeetProvider): string {
   return `${w.before}${w.link ? w.link.text : ""}${w.after}`;
 }
 
+/**
+ * What is said when a consent ended with nothing connected and our access may still be on at the provider
+ * (lib/meet-connect.ts giveUnkeptBack): `account`, it did not say whose account it was, so whether another store or
+ * calendar uses it cannot be checked; `removed`, it told us meanwhile that the person had removed our app.
+ */
+export function meetNotKeptWords(provider: MeetProvider, why: "account" | "removed"): string {
+  const { company } = MEET_ACCESS_UNCONFIRMED[provider];
+  const name = provider === "google" ? "Google Calendar" : "Zoom";
+  const lead = why === "account"
+    ? `${name} was not connected: ${company} did not tell us which account it was. Try again in a moment.`
+    : `${name} was not connected. While it was connecting, ${company} told us this account removed our app, so we kept nothing. Connect again if you still want it.`;
+  const users = provider === "google" ? "every store and team calendar" : "every store";
+  return `${lead} If you don't connect again, our access may still be on at ${company}. ${meetAccessRemoveWords(provider)} That disconnects the account from ${users} on Marktmorgen.`;
+}
+
 /** The whole notice as plain text. */
 export function meetAccessUnconfirmedWords(provider: MeetProvider): string {
   return `${MEET_ACCESS_UNCONFIRMED[provider].lead} ${meetAccessRemoveWords(provider)}`;

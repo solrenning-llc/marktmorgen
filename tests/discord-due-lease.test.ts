@@ -11,7 +11,8 @@
 import { addProduct, claimHandle, ensureStatsId, ensureStoreId, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { emailKey, storeKey } from "@/lib/learn";
 import { CHECK_HOURS } from "@/lib/discord-rules";
-import { joinServer, memberLockKey, sweepDiscord } from "@/lib/discord-access";
+import * as access from "@/lib/discord-access";
+import { joinServer, sweepDiscord } from "@/lib/discord-access";
 import { DISCORD_DUE_PER_RUN, DUE_LEASE_SECONDS, checkSoon, dueMembers, forgetMember, readMember, setProductRoles } from "@/lib/discord-store";
 import { seedDiscordServer as saveServer } from "./discord-server-fixture";
 import { store as redis } from "./redis-stub";
@@ -186,15 +187,15 @@ async function main(): Promise<void> {
       const first = new Promise<void>((resolve) => (asked = resolve));
       redis.pipeline = (async (batch: (string | number)[][]) => {
         const out = await realLine(batch);
-        if (batch[0][0] === "SET" && batch[0][1] === memberLockKey(room, BEA) && turnedAway === "never asked") {
+        if (batch[0][0] === "SET" && batch[0][1] === access.memberLockKey?.(room, BEA) && turnedAway === "never asked") {
           turnedAway = out[0];
           asked();
         }
         return out;
       }) as typeof redis.pipeline;
       rejoining = joinServer({ store, email: BEA_MAIL, accessToken: "t", user: { id: BEA, name: "Bea" } }).finally(() => (joinedMeanwhile = true));
-      // The line is cleared only once her join has asked for the lock.
-      await first;
+      // The line is cleared only once her join has asked for the lock (or is done, where there is none).
+      await Promise.race([first, rejoining]);
       const out = await realLine(commands);
       is("her join was turned away while the check holds her account, and is not done", [turnedAway, joinedMeanwhile, await readMember(room, BEA)], [null, false, null]);
       return out;

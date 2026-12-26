@@ -132,8 +132,8 @@ export async function tell(
   const named = [...new Set(to)].filter((one) => one && one !== notice.by);
   if (!named.length) return;
   // Only the creator, or a member still in (lib/community-push.ts stillMembers): somebody taken out, never in or
-  // erased is told nothing, and a record that does not read tells nobody (CX-123 rule 24). Asked once: the push
-  // below takes this very answer.
+  // erased is told nothing, and a record that does not read tells nobody (CX-123 rule 24). The push below
+  // takes what the write says of each, or asks again.
   let who: StillIn;
   try {
     who = await stillMembers(id, named);
@@ -142,6 +142,7 @@ export async function tell(
     return;
   }
   if (!who.length) return;
+  let filedNow = false;
   const row = JSON.stringify({ ...notice, words: notice.words.slice(0, SNIP), at: now() } satisfies Notice);
   try {
     // Each list that is not yet full grows by the notice; a full one lets its
@@ -161,12 +162,22 @@ export async function tell(
       // Deleted or taken out since they were read: nothing is kept for them, and no phone of theirs is told.
       const unused = who.filter((_, i) => filed[i] === 0 && sizes[i]! < MAX_NOTICES).length;
       who = who.filter((_, i) => filed[i] === 1) as unknown as StillIn;
+      filedNow = true;
       if (unused) await giveData(room, [{ slot: NOTICES_SLOT, bytes: unused * NOTICE_BYTES }]);
     }
   } catch (error) {
     console.error("filing a community notification failed", error);
   }
   if (!phone) return;
+  // Not filed, for want of room or of an answer: the script told nobody apart, so who is still in is asked again.
+  if (!filedNow) {
+    try {
+      who = await stillMembers(id, who);
+    } catch (error) {
+      console.error("reading who a community notification reaches failed", error);
+      return;
+    }
+  }
   // The words are deliberately absent: a notification is read on a lock
   // screen, and this one says who did what and where, nothing more.
   // In the store's language, like the pages it opens.

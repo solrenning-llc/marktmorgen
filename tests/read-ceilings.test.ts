@@ -383,7 +383,7 @@ async function main(): Promise<void> {
     is("the next one makes none, and every call has the room it had", [second.count, (second.text.match(/^LOCATION:.*$/gm) ?? []).join() === (first.text.match(/^LOCATION:.*$/gm) ?? []).join(), (first.text.match(/^LOCATION:/gm) ?? []).length], [0, true, 21]);
     const source = read("lib/call-rooms.ts");
     is("a room outlives the last file that shows its call", [CALENDAR_PAST_MS < 60 * DAY, source.includes("const KEEP_AFTER_MS = 60 * 86_400_000;")], [true, true]);
-    is("rooms priced a month: every booking of the first making, and each call booked in it with its moves", calendarRoomsAMonth(200), CALENDAR_STRIPE_PAGES * 100 + 200 * 3);
+    is("rooms priced a month: every booking of the first making and each call booked in it, with their moves", calendarRoomsAMonth(200), (CALENDAR_STRIPE_PAGES * 100 + 200) * 3);
   }
 
   part("A store from before lists gets one the first time a reading would name someone, tried once a day: measured, within its shape, priced every day (reviews of fe4cb5e56 and 2c1af02e0)");

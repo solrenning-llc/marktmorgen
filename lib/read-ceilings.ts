@@ -117,18 +117,19 @@ export const LIST_TRY_COMMANDS = 1;
 /**
  * Commands a video room's making takes (SET NX and GET), once in its life: it is kept 60 days after its call,
  * also when the call moves (lib/call-rooms.ts, KEEP_AFTER_MS and keepMovedRoom), and the file asks only for calls at
- * most a week over (lib/calendar-sync.ts, CALENDAR_PAST_MS), so no making finds one gone. A booking's moves and its room's four keys are read in MGETs shared
+ * most a week over (lib/calendar-sync.ts, CALENDAR_PAST_MS), so a making finds one gone only when it could not be kept longer (a call moved before 26 December 2026, or whose move
+ * could not write it). A booking's moves and its room's four keys are read in MGETs shared
  * with other bookings (moveReads, roomReads), priced in calendarBuildCommands (calendar-feed room, 10 November 2026).
  * Until 26 December 2026 every making was priced as if it made the room of every booking again.
  */
 export const CALENDAR_ROOM_COMMANDS = 2;
 /**
- * The most rooms the file's makings make in a month's window: those of every booking read at its first making, and one
- * for each call booked in the window and each time it moves (MAX_MOVES). A booked call counts CALL_ORDER_UNITS orders,
+ * The most rooms the file's makings make in a month's window: those of every booking read at its first making and each
+ * time it moves (MAX_MOVES: a group's seat joins the room of its new time), and the same for each call booked in the window. A booked call counts CALL_ORDER_UNITS orders,
  * two, and a window can touch two calendar months of the plan's orders, so its calls are at most `orders`.
  */
 export function calendarRoomsAMonth(orders: number): number {
-  return CALENDAR_CALLS + Math.ceil((2 * orders) / CALL_ORDER_UNITS) * (1 + MAX_MOVES);
+  return (CALENDAR_CALLS + Math.ceil((2 * orders) / CALL_ORDER_UNITS)) * (1 + MAX_MOVES);
 }
 /** Commands of a making for a store of `listings` call listings and `calls` bookings (tests/read-ceilings.test.ts measures it). */
 export function calendarBuildCommands(listings: number, calls: number): number {

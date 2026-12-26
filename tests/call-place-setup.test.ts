@@ -117,7 +117,7 @@ async function main(): Promise<void> {
   const { readFileSync } = await import("node:fs");
   const reminders = readFileSync("lib/call-reminders.ts", "utf8");
   is("the buyer's says where, the creator's that it is in person", [reminders.includes("setup.place ? b.whereAt(placeLine(setup.place))"), reminders.includes("? `In person, at: ${placeLine(setup.place)}`")], [true, true]);
-  is("the calendar file a reminder links to names the address too", readFileSync("app/api/store/ics/route.ts", "utf8").includes("note: buyerNote(words, store, room, place)"), true);
+  is("the calendar file a reminder links to names the address too", readFileSync("app/api/store/ics/route.ts", "utf8").includes("note: buyerNote(words, store, room, place, callOver(order.call.end))"), true);
   is("no room kept from when it was online is used, in the emails, the reminders, the calendar file or the creator's calendar feed", [
     (readFileSync("lib/calls.ts", "utf8").match(/const room = place \? null : await roomOf/g) ?? []).length,
     (readFileSync("lib/call-reminders.ts", "utf8").match(/const room = setup\.place \? null : await roomOf/g) ?? []).length,

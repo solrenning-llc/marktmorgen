@@ -2058,7 +2058,7 @@ export function callInvite(input: {
     `DTSTART:${icsTime(input.start)}`,
     `DTEND:${icsTime(input.end)}`,
     `SUMMARY:${icsText(words.icsSummary(input.title, input.storeName))}`,
-    `DESCRIPTION:${icsText(input.note)}`,
+    ...(input.note ? [`DESCRIPTION:${icsText(input.note)}`] : []),
     ...(input.place ? placeIcsLines(input.place) : input.room ? [`LOCATION:${icsText(input.room)}`, `URL:${input.room}`] : []),
     "STATUS:CONFIRMED",
     "BEGIN:VALARM",
@@ -2072,12 +2072,16 @@ export function callInvite(input: {
   return `${lines.map(fold).join("\r\n")}\r\n`;
 }
 
+/** Whether a call has ended: nobody is told any more that a link to join it will come. */
+export const callOver = (end: number, now = Date.now()): boolean => end <= now;
+
 /**
  * What a buyer's calendar file says about joining, in the store's language:
- * the link, and the note on a video room made here, or that the link will come.
+ * the link, and the note on a video room made here, or that the link will come; nothing of it once the call is `over`.
  */
-export function buyerNote(words: BookingWords, store: Store, room: string | null, place: CallPlace | null = null): string {
+export function buyerNote(words: BookingWords, store: Store, room: string | null, place: CallPlace | null = null, over = false): string {
   if (place) return words.whereAt(placeLine(place));
+  if (!room && over) return "";
   return room ? `${words.icsJoin(room)}${isVideoRoom(room) ? `\n\n${words.videoRoomNote}` : ""}` : words.icsWillSend(store.name);
 }
 

@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { normaliseHandle, storeForHandle } from "@/lib/store";
 import { takePublicRequestExact } from "@/lib/traffic";
 import { readOrder } from "@/lib/store-checkout";
-import { buyerNote, callInvite } from "@/lib/calls";
+import { buyerNote, callInvite, callOver } from "@/lib/calls";
 import { roomOf } from "@/lib/call-rooms";
 import { bookingWords } from "@/lib/buyer-words/booking";
 import { linkUpdates } from "@/lib/meet-links";
@@ -53,7 +53,7 @@ export async function GET(request: NextRequest) {
     room,
     place,
     // A buyer's file, in the store's language (lib/buyer-words/booking.ts).
-    note: buyerNote(words, store, room, place),
+    note: buyerNote(words, store, room, place, callOver(order.call.end)),
     words,
   });
   return new Response(ics, {

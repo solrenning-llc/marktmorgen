@@ -228,9 +228,10 @@ export function readCeilingMarksCost(): number {
 export const RULED_REQUEST = 0.8 / 1_000_000;
 
 /**
- * The most of those requests one counted visit makes: a visitor's own (the count of each page, the photo and every
+ * The requests priced for one counted visit, the more of two: a visitor's own (the count of each page, the photo and every
  * picture), or a visit's worth of the live room, which asks far more often than a page does: its looks and the leave to
- * look, over what those ten minutes count as (lib/traffic-rules.ts, ROOM_LIVE_PARTS and ROOM_IDLE_PARTS).
+ * look, over what those ten minutes count as (lib/traffic-rules.ts, ROOM_LIVE_PARTS and ROOM_IDLE_PARTS). A later page is
+ * taken at PICTURES_ON_A_LATER_PAGE, as a visit's cost takes it (visitCost): a catalog page can show up to STORE_PAGE_SIZE.
  */
 export function ruledRequestsAVisit(): number {
   const pages = PAGES_PER_VISIT + 1 + STORE_PAGE_SIZE + (PAGES_PER_VISIT - 1) * PICTURES_ON_A_LATER_PAGE;
@@ -245,7 +246,7 @@ export const OWNER_ROOM_HOURS_A_DAY = 8;
 export function ruledOwnerRoomRequests(days: number): number {
   return (days * OWNER_ROOM_HOURS_A_DAY * 60 * (LIVE_LOOKS + 1)) / ROOM_GRANT_MINUTES;
 }
-/** The most one public request makes: itself, and the count and the pictures of the page it may be. */
+/** What one public request is priced at: itself, and the count and the pictures of the page it may be, taken as a later page. */
 export const RULED_A_PUBLIC_REQUEST = 1 + 1 + PICTURES_ON_A_LATER_PAGE;
 
 /** What one visit costs at the most this is worked out for, in dollars. */

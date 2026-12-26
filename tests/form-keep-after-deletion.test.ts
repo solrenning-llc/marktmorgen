@@ -227,7 +227,7 @@ async function main(): Promise<void> {
     print(crowd[7], String(seconds - 60));
     print(crowd[9], String(seconds - DELETION_RUN_SECONDS - 300));
     is("another a minute ago, between two older ones", (await ask())[0], true);
-    print(crowd[1], "soon");
+    print(crowd[11], "soon");
     is("one print that does not read: not known, never no", (await ask())[0], "UnknownReplyError");
   }
   done();

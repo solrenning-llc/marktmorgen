@@ -23,7 +23,7 @@
  *   day record h:<answer>     answers; hc:<answer> the money of their sales
  */
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { countOf, repliesFor } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { onAccount } from "@/lib/stripe-account";
 import { type Store, saleHandles } from "@/lib/store";
@@ -50,15 +50,17 @@ export async function heardOff(store: AskStore): Promise<boolean> {
   return true;
 }
 
-type AskStore = Pick<Store, "sid" | "handle">;
+type AskStore = Pick<Store, "sid" | "handle" | "previousHandles">;
+/** The names a mark was kept under before it was the store's own id: every address the store has or had. */
+const oldNames = (store: AskStore) => new Set([store.handle, ...store.previousHandles]);
 
 /**
  * The mark read exactly: true or false only on answers of 1 or 0, "unknown" on any other shape. It is kept under the
- * store's own id, so the choice goes along when the store changes its address; one kept under the address from before
- * is read with it, until the creator next changes it.
+ * store's own id, so the choice goes along when the store changes its address; one kept from before under an
+ * address the store has or had is read with it, until the creator next changes it.
  */
 async function readHeardOff(store: AskStore): Promise<boolean | "unknown"> {
-  const names = [...new Set([store.sid || store.handle, store.handle])];
+  const names = [...new Set([store.sid || store.handle, ...oldNames(store)])];
   const reply = repliesFor(await redisPipeline([["SMISMEMBER", OFF, ...names]]), 1)?.[0];
   const members = Array.isArray(reply) && reply.length === names.length ? reply.map(countOf) : null;
   if (!members || members.some((member) => member !== 0 && member !== 1)) return "unknown";
@@ -68,7 +70,15 @@ async function readHeardOff(store: AskStore): Promise<boolean | "unknown"> {
 export async function setHeardOff(store: AskStore, off: boolean): Promise<void> {
   if (!isRedisConfigured()) return;
   const name = store.sid || store.handle;
-  await redisPipeline([off ? ["SADD", OFF, name] : ["SREM", OFF, ...new Set([name, store.handle])]]);
+  await redisPipeline([off ? ["SADD", OFF, name] : ["SREM", OFF, ...new Set([name, ...oldNames(store)])]]);
+}
+
+/** Before an address is let go: a mark still kept under it goes to the store's own id, never to whoever takes the address next. */
+export async function carryHeardOff(store: Pick<Store, "sid">, handle: string): Promise<void> {
+  if (!isRedisConfigured() || !store.sid) return;
+  const kept = countOf(repliesFor(await redisPipeline([["SISMEMBER", OFF, handle]]), 1)?.[0]);
+  if (kept !== 0 && kept !== 1) throw new UnknownReplyError("whether the store asks where buyers heard about it");
+  if (kept === 1) await redisPipeline([["SADD", OFF, store.sid], ["SREM", OFF, handle]]); // An error in either throws.
 }
 
 export type HeardResult = "counted" | "already" | "invalid" | "off" | "unavailable";

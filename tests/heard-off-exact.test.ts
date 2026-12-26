@@ -64,7 +64,7 @@ async function logged<T>(run: () => Promise<T>): Promise<{ value: T; lines: stri
   try { return { value: await run(), lines }; } finally { console.error = original; }
 }
 
-const HARBOR = { sid: "a".repeat(32), handle: "harbor" };
+const HARBOR = { sid: "a".repeat(32), handle: "harbor", previousHandles: [] as string[] };
 
 for (const [label, reply] of MALFORMED) {
   test(`heardOff: ${label} is off (not asked) and is logged`, async () => {

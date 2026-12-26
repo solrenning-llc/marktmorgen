@@ -34,8 +34,14 @@
  * file — an affiliate whose sales were in a currency the store has since
  * changed away from is left out of the totals there, and so is left out here.
  */
-import { MAX_REFERENCE_LENGTH, type Affiliate, type Book, type Row, addPayout, payAddress } from "@/lib/affiliates";
+import { randomBytes } from "node:crypto";
+import { AFFILIATE_ID_PATTERN, type Affiliate, type Book, type Row, payAddress } from "@/lib/affiliates";
 import { csvCell } from "@/lib/csv";
+import { redisPipeline } from "@/lib/redis";
+import type { Held } from "@/lib/redis-lock";
+import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
+import { TAKE_DATA } from "@/lib/store-data";
+import { storeLiveFence } from "@/lib/store-live-cache";
 import { plainAmount } from "@/lib/money";
 import type { Store } from "@/lib/store";
 
@@ -165,71 +171,161 @@ export function worksheetCsv(lines: BatchLine[], currency: string, note: string)
   return [header, ...rows].map((row) => row.map(cell).join(",")).join("\r\n") + "\r\n";
 }
 
-/** The file for one provider, with the name it should be saved under. */
+/** The file for one provider, with the name it should be saved under: `tail` (payFileName) is how the studio names it. */
 export function batchFile(
   provider: BatchProvider,
   lines: BatchLine[],
   store: Store,
-  day: string,
+  tail: string,
 ): { body: string; filename: string } {
   const note = payoutNote(store);
   if (provider === "paypal") {
     return {
       body: paypalCsv(lines, store.currency, note),
-      filename: `paypal-payouts-${store.handle}-${day}.csv`,
+      filename: `paypal-payouts-${store.handle}-${tail}.csv`,
     };
   }
   return {
     body: worksheetCsv(lines, store.currency, note),
-    filename: `affiliate-payouts-${store.handle}-${day}.csv`,
+    filename: `affiliate-payouts-${store.handle}-${tail}.csv`,
   };
 }
 
-export type RecordedBatch = {
-  /** How many payouts were written down. */
-  written: number;
-  /** In the currency's smallest unit. */
-  cents: number;
-  /** Anyone the book no longer says is owed anything, so nothing was written. */
-  skipped: string[];
-};
+/**
+ * A payout file the creator downloaded, kept so that writing it down as paid writes exactly what it paid (#4479).
+ * One hash a store, a field a file under a random id. The same lines downloaded again, the PayPal file and the
+ * worksheet, take the place of the file before. At most MAX_PAY_FILES are kept, the oldest let go first, each for
+ * PAY_FILE_SECONDS from its own download. Every write is made while the request still holds the store's payout lock
+ * (lib/paypal-payouts.ts) and the store is live, checked in the same step: a late one leaves nothing behind.
+ */
+export const PAY_FILE_SECONDS = 30 * 86_400;
+export const MAX_PAY_FILES = 3;
+export const payFilesKey = (statsId: string) => `nl:affpay:${statsId}`;
+
+/** One kept file: hand-out and book-read start (ms), currency, how many payouts of its people its book had, and lines (affiliate id, amount in the smallest unit). */
+export type KeptPayFile = { at: number; readAt: number; currency: string; paid: number; lines: { a: string; c: number }[] };
+/** A file as it is kept: its text, and what it reads as (null: run out, or not a file). */
+export type StoredPayFile = { id: string; raw: string; file: KeptPayFile | null };
+/** A kept file as the studio lists it: never its addresses, only how its name ends, how many it pays and how much. */
+export type HeldPayFile = { id: string; name: string; currency: string; people: number; cents: number };
+
+const payFileCode = (id: string) => id.slice(0, 6).toUpperCase();
+/** How a file's own name ends, and how the studio lists it: the day it was made, and a code no other kept file has. */
+export const payFileName = (id: string, at: number) => `${new Date(at).toISOString().slice(0, 10)}-${payFileCode(id)}`;
+
+const positive = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
+
+/** A kept file read exactly; null when it does not read as one (then it is never confirmed). */
+export function parsePayFile(raw: string): KeptPayFile | null {
+  let value: Partial<KeptPayFile> | null;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const { at, readAt, currency, paid, lines } = value ?? {};
+  if (!positive(at) || !positive(readAt) || readAt > at || !(paid === 0 || positive(paid)) || typeof currency !== "string" || !/^[a-z]{3}$/.test(currency)) return null;
+  if (!Array.isArray(lines) || lines.length === 0 || lines.length > MAX_BATCH_ROWS) return null;
+  if (!lines.every((line) => typeof line?.a === "string" && AFFILIATE_ID_PATTERN.test(line.a) && positive(line.c))) return null;
+  return new Set(lines.map((line) => line.a)).size === lines.length ? { at, readAt, currency, paid, lines } : null;
+}
+
+/** Every kept file of a store, newest first; UnknownReplyError when the reply is not a hash's field and value pairs. */
+export async function readPayFiles(statsId: string, nowMs = Date.now()): Promise<StoredPayFile[]> {
+  const reply = repliesFor(await redisPipeline([["HGETALL", payFilesKey(statsId)]]), 1);
+  const flat = reply ? stringList(reply[0]) : null;
+  if (!flat || flat.length % 2 !== 0) throw new UnknownReplyError("the payout files kept");
+  const kept: StoredPayFile[] = [];
+  for (let i = 0; i < flat.length; i += 2) {
+    const file = /^[0-9a-f]{24}$/.test(flat[i]) ? parsePayFile(flat[i + 1]) : null;
+    kept.push({ id: flat[i], raw: flat[i + 1], file: file && nowMs - file.at < PAY_FILE_SECONDS * 1000 ? file : null });
+  }
+  return kept.sort((x, y) => (y.file?.at ?? 0) - (x.file?.at ?? 0));
+}
+
+// Checked by both scripts before they write. KEYS[1], KEYS[2]: the store's live key and the erasing hash; KEYS[3]: the
+// kept files; KEYS[4]: the payout lock. ARGV[1] to ARGV[3]: the store's fence (lib/live-fence.ts); ARGV[4]: the lock's
+// token. 0: the store is gone or being erased; -1: its record cannot be read; 2: the lock is not ours.
+const PAY_FILE_GUARD = `if redis.call("HGET", KEYS[2], ARGV[1]) then return 0 end
+local live = redis.call("GET", KEYS[1])
+if ARGV[2] == "" then
+  if live ~= ARGV[3] then return 0 end
+else
+  if not live then return 0 end
+  local ok, record = pcall(cjson.decode, live)
+  if not ok or type(record) ~= "table" then return -1 end
+  if record["statsId"] ~= ARGV[2] then return 0 end
+end
+if redis.call("GET", KEYS[4]) ~= ARGV[4] then return 2 end`;
+
+/** ARGV[5] to ARGV[7]: the file's id, its text and its seconds; then the ids let go. 1: kept. */
+export const KEEP_PAY_FILE = `-- marktmorgen:pay-file-keep:v1
+${PAY_FILE_GUARD}
+redis.call("HSET", KEYS[3], ARGV[5], ARGV[6])
+redis.call("EXPIRE", KEYS[3], ARGV[7])
+for i = 8, #ARGV do redis.call("HDEL", KEYS[3], ARGV[i]) end
+return 1`;
 
 /**
- * Writes down a batch the creator has just paid in their own provider.
- *
- * It is deliberately a second step, after the upload, and never automatic:
- * the file being downloaded proves nothing about money having moved, and a
- * book that says "paid" when nobody was paid is worse than one that says
- * nothing. Each line is checked against what the book says is owed at this
- * moment, so a sale refunded between the download and the confirmation is not
- * paid out on.
+ * Writes a file down, whole, and lets it go. KEYS[5] to KEYS[7]: the affiliates, the payouts and the store's data room.
+ * ARGV[5], ARGV[6]: the file's id and text; ARGV[7]: the book's payouts when checked; ARGV[8] to ARGV[11]: the room's
+ * limit, month, slot and what the lines take; ARGV[12]: how many files are let go, then their ids; then each line's
+ * affiliate, payout id and payout. The room's own answer: {1, total} written, {0, total} full. With nothing written: the
+ * guard's, 3: the file or the payouts changed, or 4: an affiliate's record is not there or does not read.
  */
-export async function recordBatch(
-  store: Store,
-  book: Book,
-  input: { date: string; reference: string },
-  /** Affiliates with a PayPal payment on its way (lib/paypal-payouts.ts): never written down twice. */
-  away: Set<string> = new Set(),
-): Promise<RecordedBatch> {
-  const lines = owedLines(book).filter((line) => !away.has(line.affiliate.id));
-  const reference = input.reference.replace(/\s+/g, " ").trim().slice(0, MAX_REFERENCE_LENGTH);
-  let written = 0;
-  let cents = 0;
-  const skipped: string[] = [];
-  for (const line of lines) {
-    const payout = await addPayout(store, {
-      aff: line.affiliate.id,
-      cents: line.cents,
-      currency: store.currency,
-      date: input.date,
-      reference,
-    });
-    if (payout) {
-      written += 1;
-      cents += line.cents;
-    } else {
-      skipped.push(line.affiliate.email);
-    }
-  }
-  return { written, cents, skipped };
+export const WRITE_PAY_FILE = `-- marktmorgen:pay-file-write:v1
+local function payFileRoom(limit, month, slot, size)
+  local KEYS = {KEYS[7]}
+  local ARGV = {limit, '0', month, 'a', slot, size}
+${TAKE_DATA}
+end
+${PAY_FILE_GUARD}
+if redis.call("HGET", KEYS[3], ARGV[5]) ~= ARGV[6] or redis.call("HLEN", KEYS[6]) ~= tonumber(ARGV[7]) then return 3 end
+local first = 13 + tonumber(ARGV[12])
+local ids, lines = {}, {}
+for i = first, #ARGV, 3 do ids[#ids + 1], lines[#lines + 1], lines[#lines + 2] = ARGV[i], ARGV[i + 1], ARGV[i + 2] end
+for from = 1, #ids, 1000 do
+  local there = redis.call("HMGET", KEYS[5], unpack(ids, from, math.min(from + 999, #ids)))
+  for i = 1, #there do
+    local ok, person = pcall(cjson.decode, there[i] or "")
+    if not ok or type(person) ~= "table" or person["id"] ~= ids[from + i - 1] or type(person["email"]) ~= "string" or type(person["code"]) ~= "string" then return 4 end
+  end
+end
+local taken = payFileRoom(ARGV[8], ARGV[9], ARGV[10], ARGV[11])
+if taken[1] ~= 1 then return taken end
+for from = 1, #lines, 1000 do redis.call("HSET", KEYS[6], unpack(lines, from, math.min(from + 999, #lines))) end
+redis.call("HDEL", KEYS[3], unpack(ARGV, 13, first - 1))
+return taken`;
+
+/** The keys and first arguments of both scripts, for a store and the payout lock held. */
+export async function payFileGuard(store: Store, held: Held): Promise<{ keys: string[]; args: string[] }> {
+  const { live, erasing, field, statsId, ref } = await storeLiveFence(store);
+  if (!store.statsId || statsId === null) throw new Error("a payout file needs a store that can be told from another");
+  return { keys: [live, erasing, payFilesKey(store.statsId), held.key], args: [field, statsId, ref, held.token] };
+}
+
+/** Keeps the lines of a file about to be handed out; null when the lock was lost, with nothing kept. Throws when Redis does not confirm it. */
+export async function keepPayFile(store: Store, held: Held, lines: BatchLine[], readAt: number, paid: number, nowMs = Date.now()): Promise<{ id: string; at: number } | null> {
+  if (!positive(readAt) || !positive(nowMs) || readAt > nowMs) throw new Error("a payout file needs a known book read time");
+  const { keys, args } = await payFileGuard(store, held);
+  const file: KeptPayFile = { at: nowMs, readAt, currency: store.currency, paid, lines: lines.map((line) => ({ a: line.affiliate.id, c: line.cents })) };
+  const paying = (one: KeptPayFile) => JSON.stringify([one.currency, one.lines]);
+  const kept = await readPayFiles(store.statsId as string, nowMs);
+  const stay = kept.filter((one) => one.file && paying(one.file) !== paying(file)).slice(0, MAX_PAY_FILES - 1);
+  const drop = kept.filter((one) => !stay.includes(one)).map((one) => one.id);
+  let id = "";
+  do id = randomBytes(12).toString("hex");
+  while (stay.some((one) => payFileCode(one.id) === payFileCode(id)));
+  const answer = repliesFor(await redisPipeline([["EVAL", KEEP_PAY_FILE, keys.length, ...keys, ...args, id, JSON.stringify(file), PAY_FILE_SECONDS, ...drop]]), 1)?.[0];
+  if (answer === 2) return null;
+  if (answer !== 1) throw new UnknownReplyError("a payout file kept");
+  return { id, at: nowMs };
+}
+
+/** The files a store downloaded and has not written down, newest first; null when they cannot be read. */
+export async function heldPayFiles(store: Store): Promise<HeldPayFile[] | null> {
+  if (!store.statsId) return [];
+  const kept = await readPayFiles(store.statsId).catch((error) => console.error("reading the payout files kept failed", error));
+  if (!kept) return null;
+  return kept.flatMap(({ id, file }) => (file ? [{ id, name: payFileName(id, file.at), currency: file.currency, people: file.lines.length, cents: file.lines.reduce((sum, line) => sum + line.c, 0) }] : []));
 }

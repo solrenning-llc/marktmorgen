@@ -5,7 +5,7 @@
  * renderToString never runs effects or click handlers. This runner calls one
  * function component directly with React's own hook dispatcher swapped for a
  * small one (useState, useEffect, useRef, useSyncExternalStore, useMemo,
- * useCallback, useId, useContext), re-renders it after every state change and runs its
+ * useCallback, useId, useContext, useTransition), re-renders it after every state change and runs its
  * effects, so the component's real code decides what the person is shown.
  * Child components are not rendered: the proof reads the host elements and
  * text the component itself returns. Test-only; no product file uses it.
@@ -96,6 +96,22 @@ export async function mount<P>(
       if (!(i in slots)) slots[i] = { value, cleanup: subscribe(() => { if (!Object.is(snapshot(), slots[i].value)) dirty = true; }) };
       slots[i].value = value;
       return value;
+    },
+    /** Pending until what `work` returned is done (a router's refresh, as the test's own router answers it). */
+    useTransition() {
+      const i = index++;
+      if (!(i in slots)) slots[i] = { value: false };
+      const set = (value: boolean) => {
+        slots[i].value = value;
+        dirty = true;
+      };
+      return [
+        slots[i].value,
+        (work: () => unknown) => {
+          set(true);
+          void Promise.resolve(work()).then(() => set(false));
+        },
+      ];
     },
     useEffect(effect: () => (() => void) | void, deps?: unknown[]) {
       const i = index++;

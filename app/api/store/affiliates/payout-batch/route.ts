@@ -3,15 +3,15 @@ import { creatorFrom } from "@/lib/studio-route";
 import { storeForEmail } from "@/lib/store";
 import { guardStoreWrite, text } from "@/lib/store-request";
 import { MAX_REFERENCE_LENGTH, readBook } from "@/lib/affiliates";
-import { type BatchProvider, batchFile, batchTotal, recordBatch } from "@/lib/affiliate-payouts";
-import { onTheirWay, payableLines, unsettledBook } from "@/lib/paypal-payouts";
+import { type BatchProvider, batchFile, payFileName } from "@/lib/affiliate-payouts";
+import { confirmPayFile, keepPayFileLocked, onTheirWay, payableLines, unsettledBook } from "@/lib/paypal-payouts";
+import { LockBusyError } from "@/lib/redis-lock";
+import { DataRoomError } from "@/lib/store-data";
 
+const PAY_FILE_UNITS = 2; // The studio requests writing a file down takes, by its commands (tests/affiliate-payout-file-one-step.test.ts).
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-/**
- * Why no file is made, in the words the studio gives the confirmation's same refusal (components/affiliate-studio.tsx,
- * MESSAGES): the download is a page the browser shows, not JSON.
- */
+/** Why no file is made: the download is a page the browser shows, not JSON. A file already paid is written down whatever the book says. */
 const UNSETTLED_TEXT: Record<NonNullable<ReturnType<typeof unsettledBook>>, string> = {
   refunds:
     "Stripe could not be asked about every refund just now, so what is owed is not settled and no batch file was made. Try again in a moment rather than pay against a guess.",
@@ -32,7 +32,8 @@ const UNSETTLED_TEXT: Record<NonNullable<ReturnType<typeof unsettledBook>>, stri
  * It carries every affiliate's address, so it is for the owner and an Admin
  * only, like the rest of the export (lib/team-roles.ts, "export"). Nothing is
  * written down by downloading it: a file on disk is not a payment, and the
- * book only says "paid" once the creator confirms they paid.
+ * book only says "paid" once the creator confirms they paid. What it pays is
+ * kept under an id (keepPayFile) for that; not kept, no file is handed out.
  */
 export async function GET(request: NextRequest) {
   const creator = await creatorFrom(request, "export");
@@ -40,19 +41,18 @@ export async function GET(request: NextRequest) {
   const { store } = creator;
   try {
     // The file names no product (batchFile), so nothing is read for the names.
+    const readAt = Date.now();
     const book = await readBook(store, undefined, { titles: false });
     // The file is paid from as it is: while refunds or chargebacks could not
     // be read from Stripe in full, what is owed is not known, so no file is
-    // handed out, as "Mark as paid" below and payWithPayPal refuse too.
+    // handed out, as payWithPayPal refuses too.
     if (!book.refundsChecked) {
       return new Response(
         "We could not check every refund and chargeback on your Stripe account just now, so what each affiliate is owed is not settled yet. Reload the affiliates page in a minute and download the file again.",
         { status: 409, headers: { "Cache-Control": "no-store" } },
       );
     }
-    // Never a file its confirmation (POST below) would refuse, on the same test, before any line is written: paid in
-    // the creator's own PayPal and then not recorded, the same lines would come back in the next file and be paid
-    // twice (review of #3378 by Claude 2, HIGH).
+    // Nor while a payment that earns was not read (review of #3378 by Claude 2, HIGH): the same test as the PayPal press.
     const unsettled = unsettledBook(book);
     if (unsettled) return new Response(UNSETTLED_TEXT[unsettled], { status: 409, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
     // Anyone with a PayPal payment on its way is left out, so nobody is paid twice.
@@ -62,13 +62,20 @@ export async function GET(request: NextRequest) {
     }
     const asked = new URL(request.url).searchParams.get("provider");
     const provider: BatchProvider = asked === "paypal" ? "paypal" : "worksheet";
-    const day = new Date().toISOString().slice(0, 10);
-    const { body, filename } = batchFile(provider, lines, store, day);
+    let file: { id: string; at: number };
+    try {
+      file = await keepPayFileLocked(store, lines, readAt, book.payouts);
+    } catch (error) {
+      if (!(error instanceof LockBusyError)) throw error;
+      return new Response("Payments to your affiliates are being written down right now. Download the file again in a minute.", { status: 409, headers: { "Cache-Control": "no-store" } });
+    }
+    const { body, filename } = batchFile(provider, lines, store, payFileName(file.id, file.at));
     return new Response(body, {
       headers: {
         "Content-Type": "text/csv; charset=utf-8",
         "Content-Disposition": `attachment; filename="${filename}"`,
         "Cache-Control": "no-store",
+        "X-Payout-File": file.id,
       },
     });
   } catch (error) {
@@ -78,14 +85,13 @@ export async function GET(request: NextRequest) {
 }
 
 /**
- * `{ date: "2026-09-30", reference: "PayPal batch 4821" }` — the creator
- * confirming they have just paid the batch in their own provider, which
- * writes one payout per affiliate against what the book says is owed at this
- * moment. A sale refunded between the download and this call is not paid out
- * on, because the book is read again here.
+ * `{ date: "2026-09-30", reference: "PayPal batch 4821", file: "<id>" }` — the
+ * creator confirming they have just paid a downloaded file in their own
+ * provider: exactly what it paid is written down (confirmPayFile), never what
+ * is owed now, and nothing is asked of Stripe: unwritten, it would be paid again.
  */
 export async function POST(request: NextRequest) {
-  const guarded = await guardStoreWrite(request, "settings", 8_000);
+  const guarded = await guardStoreWrite(request, "settings", 8_000, undefined, PAY_FILE_UNITS);
   if (!guarded.ok) return guarded.response;
   const body = guarded.body;
   const fail = (error: string, status = 400) => Response.json({ ok: false, error }, { status });
@@ -98,35 +104,14 @@ export async function POST(request: NextRequest) {
     const date = text(body.date, 10);
     if (!DATE.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`))) return fail("date");
 
-    const book = await readBook(store);
-    // Refunds are read from Stripe: when that failed, what is owed is not yet
-    // known, and writing payouts against a guess is how a book starts lying.
-    // Nor while the membership and plan payments were not all read (audit A1): a payment left out is owed and unpaid.
-    // The same test as the file (GET above), with the same reason.
-    const unsettled = unsettledBook(book);
-    if (unsettled) return fail(unsettled, 409);
-
-    const away = await onTheirWay(store);
-    const lines = payableLines(book, away);
-    if (!lines.length) return fail("nothing", 409);
-
-    const done = await recordBatch(
-      store,
-      book,
-      {
-        date,
-        reference: text(body.reference, MAX_REFERENCE_LENGTH * 2),
-      },
-      away,
-    );
-    return Response.json({
-      ok: true,
-      written: done.written,
-      cents: done.cents,
-      total: batchTotal(lines),
-      skipped: done.skipped,
+    const done = await confirmPayFile(store, text(body.file, 48), {
+      date,
+      reference: text(body.reference, MAX_REFERENCE_LENGTH * 2),
+      shown: Array.isArray(body.shown) ? body.shown.filter((id): id is string => typeof id === "string") : [],
     });
+    return done.ok ? Response.json(done) : fail(done.reason, 409);
   } catch (error) {
+    if (error instanceof DataRoomError) return fail("store_full", 409);
     console.error("writing down the affiliate payout batch failed", error);
     return fail("server_error", 500);
   }

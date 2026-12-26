@@ -87,9 +87,9 @@ import { NIMBUS_FROM, type SendOutcome, isSenderConfigured, sendEmail, sendEmail
 import { REFUSED_TRIES, countRefusal, refusedTooOften } from "@/lib/refused-tries";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
-import { giveData, needData } from "@/lib/store-data";
+import { dataKey, giveData, monthOf, needData } from "@/lib/store-data";
 import { orderWrite, orderWriteIfStoreLive } from "@/lib/order-data";
-import { dataBytes } from "@/lib/store-data-rules";
+import { contentRoomFor, dataBytes } from "@/lib/store-data-rules";
 import { affiliatePromotionFrom, readAffiliatePromotion, type AffiliatePromotion } from "@/lib/affiliate-promotion";
 import { StripeError, onAccount } from "@/lib/stripe-account";
 import { STRIPE_LIST_VERSION, hasOwnField, ownField, plainObject, readStripePage, StripeListUnreadable, type StripePage } from "@/lib/stripe-list";
@@ -2901,6 +2901,20 @@ export async function addPayoutOnce(store: Store, input: PayoutInput & { id: str
     return "held";
   }
   throw new UnknownReplyError("a payout written down once");
+}
+
+/** Every payout written in the store's book, read exactly as readBook reads it: UnknownReplyError when it does not read whole. */
+export async function readPayoutsExact(statsId: string): Promise<Payout[]> {
+  return hashPairsExact(await redisPipeline([["HGETALL", payoutsKey(statsId)]]), "the payouts written down").map(([, raw]) => exactPayout(raw));
+}
+
+/** What writes down a file's lines (WRITE_PAY_FILE, lib/affiliate-payouts.ts): its last keys, the room's arguments, and each line's own, under a new id. */
+export function filePayouts(store: Store, inputs: PayoutInput[], now = Date.now()): { keys: string[]; room: (string | number)[]; lines: string[] } {
+  const room = dataKey(store);
+  if (!store.statsId || !room) throw new Error("a payout file needs a store that can be told from another");
+  const made = inputs.map((input) => payoutOf(input, randomBytes(6).toString("hex"))).map((payout) => [payout.aff, payout.id, JSON.stringify(payout)]);
+  const bytes = made.reduce((sum, [, id, json]) => sum + dataBytes([id, json], 1), 0);
+  return { keys: [peopleKey(store.statsId), payoutsKey(store.statsId), room], room: [contentRoomFor(store, now / 1000), monthOf(now), PAYOUTS_SLOT, bytes], lines: made.flat() };
 }
 
 /**

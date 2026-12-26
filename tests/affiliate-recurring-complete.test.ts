@@ -32,7 +32,7 @@ import { autoPayEmail, paydayEmail, sendPaydayEmails } from "@/lib/affiliate-pay
 import { connectPayPal, payWithPayPal, setAutoPay } from "@/lib/paypal-payouts";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { addProduct, claimHandle, ensureStatsId, ensureStoreId, setAffiliateSetting, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
-import { POST as recordBatch } from "@/app/api/store/affiliates/payout-batch/route";
+import { GET as downloadBatch } from "@/app/api/store/affiliates/payout-batch/route";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
@@ -264,8 +264,8 @@ async function main(): Promise<void> {
   is("one press sends nothing and says why", await payWithPayPal(store), { ok: false, reason: "invoices" });
   is("no payout asked of PayPal", payouts.length, 0);
   const session = await openSession(OWNER);
-  const recorded = await recordBatch(new NextRequest("https://marktmorgen.com/api/store/affiliates/payout-batch", { method: "POST", headers: { "content-type": "application/json", cookie: `${SESSION_COOKIE}=${session}` }, body: JSON.stringify({ date: new Date().toISOString().slice(0, 10), reference: "PayPal batch 1" }) }));
-  is("a batch is not recorded against it", [recorded.status, ((await recorded.json()) as { error?: string }).error], [409, "invoices"]);
+  const handed = await downloadBatch(new NextRequest("https://marktmorgen.com/api/store/affiliates/payout-batch?provider=paypal", { headers: { cookie: `${SESSION_COOKIE}=${session}` } }));
+  is("no payout file is handed out against it", [handed.status, handed.headers.get("x-payout-file")], [409, null]);
   unreadable = false;
 
   part("What the creator is told");

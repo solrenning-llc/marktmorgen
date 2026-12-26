@@ -109,7 +109,7 @@ import { TEAM_LIMITS } from "@/lib/team-scheduling-rules";
 import { CLAIM_HOST_COMMANDS, CONFIRM_HOST_COMMANDS, CONFIRM_HOST_COMMANDS_MOST } from "@/lib/host-claims";
 import { HOST_LOCK_OWNER_COMMANDS, HOST_READING_FENCE_BYTES, HOST_READING_FENCE_COMMANDS, SYNC_SECONDS } from "@/lib/host-calendar";
 import { MAX_TEAM, MEMBER_STORES_READ, TEAM_LOG_FENCE_COMMANDS } from "@/lib/team";
-import { TEAM_WRITE_COMMANDS } from "@/lib/team-writes";
+import { TEAM_WRITE_COMMANDS, TEAM_WRITE_TRIPS } from "@/lib/team-writes";
 import { MAX_ANSWER_TEXT, MAX_FEEDBACK, MAX_TASK_FILE_BYTES, TASK_ROOM_BYTES, TRIAL_TASK_ROOM_BYTES } from "@/lib/assignment-rules";
 import { COMMUNITY_PICTURES, PICTURE_BYTES, TRIAL_COMMUNITY_PICTURES } from "@/lib/community-picture-rules";
 import { MAX_IMAGE_BYTES } from "@/lib/product-image";
@@ -1387,12 +1387,14 @@ export function teamLogFenceUsd(tier: Tier): number {
   return (STORE_ALLOWANCES[tier].studio + ESSENTIAL_PER_DAY * DAY_WINDOWS) * TEAM_LOG_LINES_PER_STUDIO_REQUEST * TEAM_LOG_FENCE_COMMANDS * COMMAND;
 }
 /**
- * A teammate's write notes itself and reads the team again (lib/team-writes.ts, #3985): TEAM_WRITE_COMMANDS, priced on
+ * A teammate's write notes itself and reads the team again (lib/team-writes.ts, #3985): TEAM_WRITE_COMMANDS, and the
+ * function held for TEAM_WRITE_TRIPS more at the ceiling of a trip with the studio shape's share of CPU, priced on
  * every studio and essential request of the month, as if a teammate sent each and each were a write. Taking somebody
  * off the team, which only the owner may, notes nothing and looks at the notes as many times at the most.
  */
 export function teamWriteUsd(tier: Tier): number {
-  return (STORE_ALLOWANCES[tier].studio + ESSENTIAL_PER_DAY * DAY_WINDOWS) * TEAM_WRITE_COMMANDS * COMMAND;
+  return (STORE_ALLOWANCES[tier].studio + ESSENTIAL_PER_DAY * DAY_WINDOWS)
+    * (TEAM_WRITE_COMMANDS * COMMAND + TEAM_WRITE_TRIPS * ROUND_TRIP_SECONDS * (MEMORY_SECOND + (SHAPES.studio.cpu / SHAPES.studio.seconds) * CPU_SECOND));
 }
 
 /**
@@ -3116,7 +3118,7 @@ export const COST_LINES: CostLine[] = [
       { file: "lib/team.ts", names: ["TEAM_LOG_COMMANDS", "TEAM_LOG_FENCE_COMMANDS", "KEEP_LOG_IF_LIVE"] },
       { file: "lib/studio-route.ts", names: ["logTeam(access.store.sid"] },
       // A teammate's write noted while it runs, priced on every studio request (teamWriteUsd).
-      { file: "lib/team-writes.ts", names: ["TEAM_WRITE_COMMANDS", "WRITES_ENDED_WAITS"] },
+      { file: "lib/team-writes.ts", names: ["TEAM_WRITE_COMMANDS", "TEAM_WRITE_TRIPS", "WRITES_ENDED_WAITS"] },
       // An after-payment thanks note kept only while its store is live, priced on every studio request (thanksNoteFenceUsd).
       { file: "lib/live-fence.ts", names: ["KEEP_IF_STORE_LIVE", "STORE_KEEP_LIVE_COMMANDS", "keepIfStoreLive"] },
       { file: "lib/thanks-note-store.ts", names: ["keepIfStoreLive(await storeLiveFence(room)"] },

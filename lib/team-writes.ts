@@ -24,6 +24,8 @@ import type { Role } from "@/lib/team-roles";
 export const TEAM_WRITE_SECONDS = 330;
 /** What one teammate's write runs: its note and the note's term, the team read again, and the note taken away. */
 export const TEAM_WRITE_COMMANDS = 4;
+/** Its trips to the database: the first three together, before anything is written, and the last once the request has answered. */
+export const TEAM_WRITE_TRIPS = 2;
 /** How long the owner's answer waits between looks, in milliseconds: 21 seconds at the most, in as many commands as a write runs. */
 export const WRITES_ENDED_WAITS: readonly number[] = [1_000, 5_000, 15_000];
 

@@ -9,6 +9,7 @@ import { paidPeriod } from "./billing-period-fixture";
 import { ROUND_TRIP_SECONDS, SHAPES } from "./plan-cost-registry";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { crmAnswer } from "@/lib/crm-response";
+import { TEAM_WRITE_TRIPS } from "@/lib/team-writes";
 import { CRM_VALUE_SAVE_BYTES, CRM_VALUE_SAVE_COMMANDS, CRM_VALUE_SAVE_TRIPS, CRM_VALUE_SAVE_UNITS, CRM_VALUE_SCRIPT_CALLS, CrmPersonGone, CrmValueWriteUnconfirmed, SET_CRM_VALUE, forgetCrmPerson, pageMark, readGeneration, setValue } from "@/lib/crm";
 import { dataUsed } from "@/lib/store-data";
 import { utf8Length } from "@/lib/store-data-rules";
@@ -94,8 +95,10 @@ async function main() {
       const saved=await post({action:"value",field:field.id,person,value:"\u20ac".repeat(200),mark:pageMark(sid,person,0)},cookie);
       redis.pipeline=original;
       const after=Number((await original.call(redis,[["GET",allowance()!]]))[0]);
+      // A teammate's write notes itself and takes the note away: those trips are priced apart (teamWriteUsd).
+      const noted=cookie===teammate?TEAM_WRITE_TRIPS:0;
       is(`${who}: saved, ${CRM_VALUE_SAVE_UNITS} studio requests taken`,[saved.status,after-before],[200,CRM_VALUE_SAVE_UNITS]);
-      is(`${who}: ${trips} trips (${trips*ROUND_TRIP_SECONDS} s at the ceiling of a trip), ${commands+inside} commands, ${bytes} bytes: within its bounds and the two requests`,[trips<=CRM_VALUE_SAVE_TRIPS,trips*ROUND_TRIP_SECONDS<=CRM_VALUE_SAVE_UNITS*SHAPES.studio.seconds,commands+inside<=CRM_VALUE_SAVE_COMMANDS,bytes<=CRM_VALUE_SAVE_BYTES],[true,true,true,true]);
+      is(`${who}: ${trips} trips (${trips*ROUND_TRIP_SECONDS} s at the ceiling of a trip), ${commands+inside} commands, ${bytes} bytes: within its bounds and the two requests`,[trips-noted<=CRM_VALUE_SAVE_TRIPS,(trips-noted)*ROUND_TRIP_SECONDS<=CRM_VALUE_SAVE_UNITS*SHAPES.studio.seconds,commands+inside<=CRM_VALUE_SAVE_COMMANDS,bytes<=CRM_VALUE_SAVE_BYTES],[true,true,true,true]);
     }
 
     part("While a person is deleted, no save writes about them, whatever it carries (C3-125)");

@@ -2,10 +2,10 @@ import { withinStore } from "@/lib/metered-limits";
 import { type NextRequest, after } from "next/server";
 import { originFrom } from "@/lib/request-origin";
 import { dropReviewQuote, refreshStoreQuotes } from "@/lib/store-quotes";
-import { ensureStatsId, normaliseHandle, setReviewed, storeForHandle, storeRef } from "@/lib/store";
+import { type Store, ensureStatsId, normaliseHandle, setReviewed, storeForHandle, storeRef } from "@/lib/store";
 import { clientAddress, fromAnotherSite, limited, withinLimit, unknownLimit } from "@/lib/request-guard";
 import { type Door, doorFields, openDoor, readDoor, reviewPagePath } from "@/lib/review-proof";
-import { MAX_REVIEW_PHOTO_BYTES, type ReviewPhoto, deleteReview, markOneRefunded, readRating, readReview, reviewId, saveReview, setReviewPhoto } from "@/lib/reviews";
+import { MAX_REVIEW_PHOTO_BYTES, type Review, type ReviewPhoto, deleteReview, markOneRefunded, readRating, readReview, reviewId, saveReview, setReviewPhoto } from "@/lib/reviews";
 import { checkReviewPhoto, dropReviewPhoto, putReviewPhoto, takeReviewPhoto } from "@/lib/review-photo";
 import { newCostCode } from "@/lib/plan-standing";
 import { forgetReviewWords, forgetVoicePerson } from "@/lib/customer-voice";
@@ -16,6 +16,19 @@ const MAX_BODY_BYTES = 6_000 + Math.ceil(MAX_REVIEW_PHOTO_BYTES * 1.6);
 const IP_LIMIT = 20;
 /** Changes to reviews of one order in an hour. */
 const ORDER_LIMIT = 10;
+
+/**
+ * What is left of a review whose deletion did not say whether it was done. Its words go from the studio's summary of
+ * what customers said unless the review is seen still there with them, and its photo from the file store only once the
+ * review is seen gone or with another.
+ */
+async function leftOfReview(store: Store, before: Review, photoGone: boolean): Promise<void> {
+  const statsId = store.statsId as string;
+  const now = await readReview(statsId, before.productId, before.id).catch(() => undefined);
+  await refreshStoreQuotes(store);
+  if (before.text && now?.text !== before.text) await forgetReviewWords(statsId, before.text);
+  if (before.photo && !photoGone && now !== undefined && now?.photo?.path !== before.photo.path) await dropReviewPhoto(before.photo);
+}
 
 /**
  * A buyer writes, changes or deletes their review of something they bought.
@@ -99,7 +112,14 @@ export async function POST(request: NextRequest) {
       if (before) await dropReviewQuote(store, before);
       // The photo on the review when it went, whatever fails after: no record names it any more.
       const photos: (ReviewPhoto | null)[] = [];
-      const done = await deleteReview(statsId, productId, id, store, false, (review) => photos.push(review.photo)).finally(() => Promise.all(photos.map(dropReviewPhoto)));
+      const done = await deleteReview(statsId, productId, id, store, false, (review) => photos.push(review.photo))
+        .catch((error: unknown) => {
+          // Told to try again, though the review may be gone, and the next press then finds no words and no photo to take
+          // away: read once more after the answer.
+          if (before) after(() => leftOfReview(store, before, photos.length > 0));
+          throw error;
+        })
+        .finally(() => Promise.all(photos.map(dropReviewPhoto)));
       if (done === "deleted") {
         after(() => refreshStoreQuotes(store));
         // Nor quoted in the studio's summary of what customers said (lib/customer-voice.ts) once deleted; a try that

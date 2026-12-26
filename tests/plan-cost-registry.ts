@@ -2317,13 +2317,15 @@ export const PLAY_READ = 1_000 * ORIGIN_PER_BYTE + Math.max(
 
 /**
  * The hourly reading's own hold commands (lib/watch.ts): the ZCARD measureDue sends with the opened mark's GET, and
- * measure's own: the ZRANGE of the units held (videoReadingHoldBytes at the most), the INCRBY and EXPIRE of what counts
- * against the previews, and the ZREMRANGEBYSCORE. A store is read at most once a reading's interval
+ * the one after a store leaves the line, with the ZADD of one that joins it again; and measure's own: the ZRANGE of the
+ * units held (videoReadingHoldBytes at the most), the INCRBY and EXPIRE of what counts against the previews, the ZADD and
+ * ZREM of the units counted, and the ZREMRANGEBYSCORE. A store is read at most once a reading's interval
  * (MEASURE_EVERY_MS) while it is in line, and once more MEASURE_SOON_MS after it joins it again: counted here as two
- * readings an hour every hour of a 31-day month, more than it can be read.
+ * readings an hour every hour of a 31-day month, more than it can be read. One the video service, or a reply, leaves
+ * unread is made again in 15 minutes (AGAIN_MS) and stops before all but the ZRANGE.
  */
-export const VIDEO_READING_HOLD_COMMANDS = 5;
-export const videoReadingHoldBytes = (tier: Tier) => ((PAID_VIDEO_HOURS[tier] * 3600) / HOLD_UNIT_SECONDS + HOLD_UNITS_MOST) * 64;
+export const VIDEO_READING_HOLD_COMMANDS = 9;
+export const videoReadingHoldBytes = (tier: Tier) => ((PAID_VIDEO_HOURS[tier] * 3600) / HOLD_UNIT_SECONDS + HOLD_UNITS_MOST) * 80;
 export const VIDEO_READINGS_PER_MONTH = 2 * 24 * 31;
 
 export type Source = { file: string; names: string[] };

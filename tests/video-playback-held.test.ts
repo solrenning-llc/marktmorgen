@@ -151,6 +151,42 @@ async function main(): Promise<void> {
     watchedAtService += 60;
     await measure(FOLDER, later + 3 * HOUR * 1000);
     is("nor for another video's preview", await one(["GET", ANON]), String(12 * 120 + 300));
+
+    // One preview, seen by every reading until its time is given back, while students watch the same video.
+    await fresh(LIMIT);
+    await hold(1800, VIDEO, start);
+    const seen: unknown[] = [];
+    for (const minutes of [10, 70, 130]) {
+      watchedAtService += 1000;
+      await measure(FOLDER, start + minutes * 60_000);
+      seen.push([await one(["GET", ANON]), await count()]);
+    }
+    is("one preview is counted once, and its time stays held till its end", seen, [["1000", 6], ["1900", 6], ["1900", 0]]);
+  }
+
+  part("a press while its store leaves the line");
+  {
+    await fresh(LIMIT);
+    await one(["DEL", `nl:watch:opened:${FOLDER}`]);
+    await one(["ZADD", DUE, 1, FOLDER]);
+    const real = redis.pipeline;
+    const run = real.bind(redis);
+    let pressed: unknown = null;
+    redis.pipeline = (async (list: (string | number)[][]) => {
+      if (pressed === null && list[0]?.[0] === "ZREM" && list[0][1] === DUE) {
+        pressed = 0;
+        pressed = await hold(1500);
+      }
+      return run(list);
+    }) as typeof real;
+    await measureDue(Date.now() + 10_000);
+    redis.pipeline = real;
+    is("its time is held, and the store is in line to give it back", [pressed, await count(), await inLine()], [1500, 5, true]);
+    await one(["ZREMRANGEBYSCORE", HOLDS, "-inf", "+inf"]);
+    await one(["DEL", `nl:watch:opened:${FOLDER}`]);
+    await one(["ZADD", DUE, 1, FOLDER]);
+    await measureDue(Date.now() + 10_000);
+    is("with nothing held it leaves", await inLine(), false);
   }
 
   part("an answer that cannot be read holds, and grants nothing");
@@ -208,6 +244,7 @@ async function main(): Promise<void> {
     await hold(1500, null, now);
     watchedAtService = 600;
     is("units that cannot be read: nothing is counted or given back", [await answered((c) => c[0] === "ZRANGE", () => null, () => measure(FOLDER, now + 3 * HOUR * 1000)), await count()], [null, 5]);
+    is("nor when one comes without its end", [await answered((c) => c[0] === "ZRANGE", (_, said) => (said as string[]).slice(0, -1), () => measure(FOLDER, now + 3 * HOUR * 1000)), await count()], [null, 5]);
     is("an interval after its end, the ten minutes watched are added", await measure(FOLDER, now + 3 * HOUR * 1000), 600);
     is("and every unit went back", await count(), 0);
     is("the room is the hour less what was watched", await hold(2 * HOUR), HOUR - 600);

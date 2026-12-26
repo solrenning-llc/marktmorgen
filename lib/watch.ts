@@ -116,14 +116,12 @@ export async function watchedForAdmission(folder: string, month = calendarWindow
 }
 
 /**
- * The plan's hours are a ceiling, not a figure read after the fact. The meter above is read by the hour, after the
- * watching, and a player token cannot be taken back once signed (lib/stream.ts): so before one is signed, the time
- * it lets anyone watch is held against the window's room, and the token is good for exactly that long.
+ * The plan's hours are a ceiling. The meter above is read after the watching, and a player token cannot be taken back
+ * once signed (lib/stream.ts): so before one is signed, the time it lets anyone watch is held against the window's room.
  *
  * Held in units of HOLD_UNIT_SECONDS, one sorted-set member a unit, scored with the moment its token runs out. The
  * room is the plan's seconds, less those measured, less every unit still held. The hourly reading (measure) lets a
- * unit go once it ran out HOLD_SETTLE_MS before it: what was watched is in the service's total by then, and the rest
- * goes back to the store.
+ * unit go HOLD_SETTLE_MS after it ran out: what was watched is in the service's total by then, the rest goes back.
  *
  * What a hold answers (holdPlayback): the seconds the token may be good for; "paused" when what was measured leaves
  * less than HOLD_MIN_SECONDS; `busy` when tokens still out hold the room, with the moment the time they do not use is
@@ -178,8 +176,7 @@ export async function holdPlayback(folder: string, month: string, limit: number,
   const measured = textCountOf(replies[replies.length - 1]);
   if (measured === null || held === null || anonBefore === null || added !== units || typeof count !== "number" || !Number.isSafeInteger(count) || count < units) return unread();
   const used = measured === "absent" ? 0 : measured;
-  // The seconds this window has left by what was measured, and those other tokens still out leave of them:
-  // their units counted whole, so this errs toward holding more, never less.
+  // What this window has left by what was measured, and what other tokens still out leave of it, their units whole.
   const left = limit - used;
   const free = left - (count - units) * HOLD_UNIT_SECONDS;
   // What this opening may take: an anonymous preview leaves its share to the store's students.
@@ -269,10 +266,10 @@ export async function measure(folder: string, now = Date.now()): Promise<number 
   // 24). A total read as 0 would count the whole video again, so a reply
   // that is not a list of text fields and values measures nothing this
   // round: null, read again soon, as when the service could not be read.
-  const read = repliesFor(await redisPipeline([["HGETALL", lastKey(folder)], ["ZRANGE", holdKey(folder), 0, -1]]), 2);
+  const read = repliesFor(await redisPipeline([["HGETALL", lastKey(folder)], ["ZRANGE", holdKey(folder), 0, -1, "WITHSCORES"]]), 2);
   const flat = stringList(read?.[0]);
   const held = stringList(read?.[1]);
-  if (flat === null || flat.length % 2 !== 0 || held === null) return null;
+  if (flat === null || flat.length % 2 !== 0 || held === null || held.length % 2 !== 0) return null;
   const last = new Map<string, number>();
   // A well-formed reply can still hold one entry that is not a whole number
   // ("12.5", an old format, a deleted video's). It is persisted and never
@@ -290,10 +287,11 @@ export async function measure(folder: string, now = Date.now()): Promise<number 
   if (resync.size) console.error(`a store's last watch totals held ${resync.size} malformed entr${resync.size === 1 ? "y" : "ies"}; resynced without counting them (watch ${folder})`);
 
   let added = 0;
-  // What a video grew by while an anonymous preview of it was held, at most what was held, counts against the
-  // previews' share of the window: the service does not say who watched, so a student's watching then is in it too.
+  // What a video grew by while a preview of it was held, at most what was held, counts against the previews' share: the
+  // service does not say who watched. A whole unit counted stops being a preview's, so it is counted once.
   let previewed = 0;
-  const heldOf = (video: string) => held.filter((unit) => unit.startsWith(previewUnit(video))).length * HOLD_UNIT_SECONDS;
+  const counted: string[][] = [];
+  const units = held.flatMap((unit, i) => (i % 2 ? [] : [[unit, held[i + 1]]]));
   const writes: (string | number)[][] = [];
   const there = new Set<string>();
   for (const video of videos) {
@@ -308,7 +306,10 @@ export async function measure(folder: string, now = Date.now()): Promise<number 
     if (video.seconds > (before ?? 0)) {
       const grew = video.seconds - (before ?? 0);
       added += grew;
-      previewed += Math.min(grew, heldOf(video.id));
+      const theirs = units.filter(([unit]) => unit.startsWith(previewUnit(video.id)));
+      const took = Math.min(grew, theirs.length * HOLD_UNIT_SECONDS);
+      previewed += took;
+      counted.push(...theirs.slice(0, Math.floor(took / HOLD_UNIT_SECONDS)));
     }
     if (before === undefined || video.seconds !== before) writes.push(["HSET", lastKey(folder), video.id, video.seconds]);
   }
@@ -331,10 +332,10 @@ export async function measure(folder: string, now = Date.now()): Promise<number 
       ["EXPIRE", foldersKey(month), KEEP_SECONDS],
     );
     if (previewed > 0) writes.push(["INCRBY", anonKey(folder, window), previewed], ["EXPIRE", anonKey(folder, window), ANON_KEEP_SECONDS]);
+    if (counted.length) writes.push(["ZADD", holdKey(folder), ...counted.flatMap(([unit, ends]) => [ends, unit.slice(2)])], ["ZREM", holdKey(folder), ...counted.map(([unit]) => unit)]);
   }
-  // Units held for tokens that ran out a reading's interval before this one are in the service's total now:
-  // given back to the store, in the same step as what was watched and after it (holdPlayback), so a hold that
-  // interleaves with this step never sees the units gone before the watching is added.
+  // Units of tokens that ran out a reading's interval ago are in the service's total now: given back after what was
+  // watched is added (holdPlayback), so a hold that interleaves never sees them gone before it.
   writes.push(["ZREMRANGEBYSCORE", holdKey(folder), "-inf", now - HOLD_SETTLE_MS]);
   if (writes.length) await redisPipeline(writes);
   return added;
@@ -365,16 +366,16 @@ export async function measureDue(deadline: number, now = Date.now()): Promise<{ 
     counts.seconds += added;
     // No key: no lesson of theirs opened for a week. A reply of any other
     // shape is unknown, and keeps the store in line rather than letting
-    // its watching go unread (audit SG2, CX-123 rule 24). It is
-    // also read while any time is held for a token (holdPlayback): only a
-    // reading gives that back.
+    // its watching go unread (audit SG2, CX-123 rule 24). Read too while time is held: only a reading gives it back.
     const [openedReply, heldReply] = repliesFor(await redisPipeline([["GET", openedKey(folder)], ["ZCARD", holdKey(folder)]]), 2) ?? [];
     const openedAt = textCountOf(openedReply);
     const held = textCountOf(heldReply);
     const still = openedAt === null || (openedAt !== "absent" && now - openedAt < WATCHING_FOR_MS) || held === null || (held !== "absent" && held > 0);
     // Read once more after the last token has run out, and then left alone
     // until a lesson is opened again.
-    await redisPipeline([still ? ["ZADD", DUE, now + MEASURE_EVERY_MS, folder] : ["ZREM", DUE, folder]]);
+    if (still) await redisPipeline([["ZADD", DUE, now + MEASURE_EVERY_MS, folder]]);
+    // A press that held time since, while the store was still in line, joined nothing: looked at once it is out.
+    else if ((await redisPipeline([["ZREM", DUE, folder], ["ZCARD", holdKey(folder)]]))[1] !== 0) await redisPipeline([["ZADD", DUE, "NX", now + MEASURE_SOON_MS, folder]]);
   }
   return counts;
 }

@@ -327,7 +327,7 @@ async function main(): Promise<void> {
   part("the reading's own hold commands are priced");
   {
     const registry = read("tests/plan-cost-registry.ts");
-    is("the registry prices the reading's five commands: measureDue's ZCARD and measure's four", /VIDEO_READING_HOLD_COMMANDS\s*=\s*5\b/.test(registry) && registry.includes("VIDEO_READING_HOLD_COMMANDS * COMMAND"), true);
+    is("the registry prices the reading's nine commands: measureDue's three and measure's six", /VIDEO_READING_HOLD_COMMANDS\s*=\s*9\b/.test(registry) && registry.includes("VIDEO_READING_HOLD_COMMANDS * COMMAND"), true);
   }
   done();
 }

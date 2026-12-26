@@ -15,7 +15,7 @@
  *                          Home and End go to its first and last
  *   Escape                 closes the menu and puts the focus back on its button
  *
- * Browser-safe: one pure function.
+ * Browser-safe: pure functions.
  */
 
 export type MenuKey = "next" | "previous" | "first" | "last";

@@ -2098,8 +2098,12 @@ export async function watchPayPal(
       try {
         held = await heldByOthers(statsId, others, gone);
         // And what a third holds of what the purchase had: only what no payment holds leaves it, and nothing when that
-        // cannot be told. Never more than a purchase's record is read with.
-        if (kept.b) keptItems = [...new Set([...kept.b, ...items.filter((id) => !held || held.has(id))])].slice(0, MAX_PURCHASE_ITEMS);
+        // cannot be told. Never more than a purchase's record is read with: what it has stays, and as much is added as fits.
+        if (kept.b) {
+          const stays = items.filter((id) => !held || held.has(id));
+          const added = kept.b.filter((id) => !stays.includes(id)).slice(0, MAX_PURCHASE_ITEMS - stays.length);
+          keptItems = [...new Set([...kept.b.filter((id) => stays.includes(id) || added.includes(id)), ...stays])];
+        }
         const { product } = kept;
         if (!(await dropUnheld((id) => dropStart(paid.email, id), items.filter((id) => id !== product && !keptItems.includes(id)), own, order, others))) {
           await watchAt(now + 60, order);

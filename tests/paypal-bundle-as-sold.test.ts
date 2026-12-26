@@ -424,6 +424,28 @@ async function main(): Promise<void> {
     put([...most, "onemore01"]);
     is("a longer list is no purchase's", await read("most@example.com").catch((error: Error) => error.name), "UnknownReplyError");
 
+    part("One of seven refunded, each of a whole bundle of its own: more than a purchase lists");
+    const first = await (async () => {
+      const paid: Paid[] = [];
+      for (let n = 0; n < 7; n += 1) {
+        const own = n === 6 ? [c] : [];
+        while (own.length < MAX_BUNDLE_ITEMS) own.push(await product(`Pack ${n} file ${own.length}`, false));
+        await hold(own);
+        paid.push(await buy("seven@example.com", pack, async () => undefined));
+      }
+      return paid[0];
+    })();
+    const all = (await granted("seven@example.com")) as string[];
+    is("(control) the last five are listed, as many as fit", [all.length, all.includes(c), (await has("seven@example.com"))[1]], [MAX_PURCHASE_ITEMS, true, [c]]);
+    await giveBack(first);
+    is("nothing that one of the others bought leaves for want of room, nor does its course", [await granted("seven@example.com"), (await has("seven@example.com"))[1]], [all, [c]]);
+
+    const [first2, second2] = await twice("shorter@example.com");
+    const shorter = (await granted("shorter@example.com")) as string[];
+    await redis.pipeline([["HSET", importedKey(statsId, "shorter@example.com"), pack, JSON.stringify({ at: first2.at, job: `paypal:${first2.order}`, items: first2.b })]]);
+    await giveBack(first2);
+    is("a purchase that never listed what the payment that stands bought lists it then", [shorter.length > (second2.b ?? []).length, await granted("shorter@example.com")], [true, second2.b]);
+
     part("Held by something other than a PayPal payment: left as it was given");
     await hold([a, b]);
     await redis.pipeline([["HSET", importedKey(statsId, "gifted@example.com"), pack, JSON.stringify({ at: 1, job: `gift:${"a".repeat(16)}`, items: [a, b] })]]);

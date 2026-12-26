@@ -970,8 +970,9 @@ export const FAMILIES: Record<string, Family> = {
   // it (PAYPAL_NEVER_REACHES leaves out only what a recurring product or license keys keep): the parts of no kind, those
   // membership parts and this one stay within ITEM_DATA_BYTES (tests/store-data-registry.test.ts, paypalItemBytes).
   // A field of "paypal:" and a capture id of up to 64 characters, a time of up to 12 digits, ORDER_ENTRY_BYTES and a
-  // quarter more, rounded up (lib/order-data.ts): 192 bytes; 256 with the key's own share.
-  "nl:ppsell:back:@lib/paypal-sales.ts": { what: "PayPal payments refunded, in full or in part, kept for good for the affiliate book's lines (9 November 2026)", parts: [item(256, "At most two fields per refunded PayPal order (a time, and how much went back in part), written through lib/order-data.ts.", "paypal")] },
+  // quarter more, rounded up (lib/order-data.ts): 192 bytes, twice when it was refunded in part ("part:" and an amount of
+  // up to 12 digits beside it); 448 with the key's own share.
+  "nl:ppsell:back:@lib/paypal-sales.ts": { what: "PayPal payments refunded, in full or in part, kept for good for the affiliate book's lines (9 November 2026)", parts: [item(448, "At most two fields per refunded PayPal order (a time, and how much went back in part), written through lib/order-data.ts.", "paypal")] },
   "nl:ppsell:reversed:@lib/paypal-sales.ts": short("Of those, the orders PayPal took back by another way than a refund (reversed, failed, declined)", "order", 400, MARK, KIND("paypal")),
   "nl:ppsell:sales:@lib/paypal-sales.ts": short("Every paid order", "order", 400, MARK, KIND("paypal")),
   "nl:ppsell:tell:@lib/paypal-sales.ts": short("When telling a refunded order's webhooks first failed, a month (REFUND_TELL_MARK_SECONDS)", "order", 30, MARK, KIND("paypal")),

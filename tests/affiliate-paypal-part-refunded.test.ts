@@ -125,6 +125,21 @@ async function main(): Promise<void> {
   await watch();
   is("and paid on what was kept once PayPal says it", await book(), { checked: true, affiliate: 1470 + 870, partner: 980 + 580, line: [2000, 870, false] });
 
+  part("What else that sale earns while its amount is not known");
+  await fresh();
+  const INVITER = "cccccccccccc";
+  redis.run(["HSET", `nl:aff:${SID}:people`, INVITER, person(INVITER, "inviter@example.com")]);
+  redis.run(["HSET", `nl:aff:${SID}:people`, AFF, JSON.stringify({ ...JSON.parse(person(AFF, "affiliate@example.com")), by: { id: INVITER, percent: 10 } })]);
+  Object.assign(store.affiliates, { bonuses: [{ sales: 1, cents: 10_000 }] });
+  const held = async () => (await readBook(store)).lines.filter((l) => l.unchecked).map((l) => (l.how === "bonus" ? "bonus" : `${l.how}:${l.aff[0]}`)).sort();
+  const all = (await readBook(store)).lines.map((l) => l.how).sort();
+  is("(control) two sales, a share and a second tier of each, and the month's bonus", all, ["bonus", "click", "click", "partner", "partner", "tier2", "tier2"]);
+  order = null;
+  await watch();
+  is("its commission, its share and its second tier wait; the month's bonus does not, since the sale still counts", await held(), ["click:a", "partner:b", "tier2:c"]);
+  is("so the affiliate is paid the bonus and the other sale", (await book()).affiliate, 1470 + 10_000);
+  Object.assign(store.affiliates, { bonuses: [] });
+
   await fresh();
   order = null;
   await watch();

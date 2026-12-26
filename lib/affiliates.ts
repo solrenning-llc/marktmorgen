@@ -5552,6 +5552,8 @@ export async function readBook(store: Store, only?: string, limits: { deadline?:
   // Lines on another account past the window, never read on their own (held: not payable), by ref; and what was kept
   // of those that were (their refund mark), by the line or lead.
   const unchecked = new Set<string>();
+  // Of those, the PayPal sales refunded in part, by how much not said yet.
+  const partUnread = new Set<string>();
   const kept = new Map<object, number>();
   if (everything.length || bookings.length) {
     const since = Math.min(...[...everything, ...bookings].map((r) => r.at));
@@ -5626,14 +5628,17 @@ export async function readBook(store: Store, only?: string, limits: { deadline?:
         else {
           for (const [i, pi] of pis.entries()) if (back[2 * i] !== null) refundedInFull(pi);
           for (const [i, order] of orders.entries()) if (seen[i] !== null) refundedInFull(paypalOrders.get(order) as string);
-          // In part: what went back comes off, once. While PayPal has not said how much, only the payment's own lines
-          // are held (PART_UNREAD), never payable and never read as a refund of nothing. If they were already paid out, as much
-          // of what the same affiliate earns next waits too: it may be owed back.
+          // In part: what went back comes off, once. While PayPal has not said how much, what the payment earns
+          // is held (PART_UNREAD): its own lines, and below the second tier on them, never payable and never read as a refund
+          // of nothing. If they were already paid out, as much of what the same people earn next waits: it may be owed back.
           for (const [i, pi] of pis.entries()) {
             const part = back[2 * i + 1] as string | null;
             if (part === null || paypalSeen.has(pi)) continue;
             if (/^[1-9]\d{0,11}$/.test(part)) refunds.set(pi, (refunds.get(pi) ?? 0) + Number(part));
-            else for (const r of everything) if (r.pi === pi) unchecked.add(r.ref);
+            else for (const r of everything) if (r.pi === pi) {
+              unchecked.add(r.ref);
+              partUnread.add(r.ref);
+            }
           }
         }
       }
@@ -5737,8 +5742,9 @@ export async function readBook(store: Store, only?: string, limits: { deadline?:
   // A goal reached in a month adds its bonus, and a sale by somebody an
   // affiliate brought adds their second tier, both worked out from the sales
   // as they stand after refunds. Then only the one affiliate's, when it is one.
-  // A second tier on a held sale is held with it, and so is a bonus of a month with a held sale among its sales.
-  const heldMonths = new Set(settled.filter((l) => l.unchecked).map((l) => `${l.aff}:${new Date(l.at * 1000).toISOString().slice(0, 7)}:`));
+  // A second tier on a held sale is held with it, and so is a bonus of a month with a held sale among its sales:
+  // that sale may have been given back whole, and then does not count. A PayPal sale known to have gone back only in part counts.
+  const heldMonths = new Set(settled.filter((l) => l.unchecked && !partUnread.has(l.ref)).map((l) => `${l.aff}:${new Date(l.at * 1000).toISOString().slice(0, 7)}:`));
   const derived = [...bonusLines(store, settled), ...tierLines(everyone, [...settled, ...otherShares], flagsOf)].map((l) =>
     (l.how === "tier2" && unchecked.has(l.ref.slice("tier2:".length))) || (l.how === "bonus" && [...heldMonths].some((m) => l.ref.startsWith(`bonus:${m}`)))
       ? { ...l, unchecked: true as const }

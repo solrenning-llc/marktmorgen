@@ -30,8 +30,6 @@ export async function listForNaming() { throw new Error('the synthetic store alr
 export async function ensureListId() { throw new Error('the synthetic store already has its list'); }
 export function storeRef() { return 'submit-owner@example.com'; }
 export async function storeForIdExact() { throw new Error('the synthetic store already has its list'); }
-export async function ensureListId() { throw new Error('the synthetic store already has its list'); }
-export const storeRef = (store: { email: string }) => store.email;
 export async function enroll() { effects.enroll++; }
 export async function askToJoin() { effects.joins++; return 'sent'; }
 export async function leadAffiliate() { return null; }

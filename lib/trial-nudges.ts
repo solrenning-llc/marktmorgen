@@ -33,6 +33,7 @@ import { SITE_URL } from "@/lib/site-url";
 import { SUPPORT_EMAIL } from "@/lib/creator-research";
 import { TRIAL_DAYS } from "@/lib/plan";
 import { productCount } from "@/lib/catalog";
+import { aiAvailableFor } from "@/lib/ai";
 import { nextChecks, storeChecks } from "@/lib/store-coach";
 import { studioPath } from "@/lib/studio-route";
 import { SUBSCRIPTION_PATTERN, type Store, storeForHandle } from "@/lib/store";
@@ -82,7 +83,7 @@ export function nextStep(store: Store): NudgeStep {
       url: studio("#stripe"),
     };
   }
-  const [check] = nextChecks(storeChecks(store, { path: (page) => studioPath(store, "", page) }), 1);
+  const [check] = nextChecks(storeChecks(store, { path: (page) => studioPath(store, "", page), ai: aiAvailableFor(store) }), 1);
   if (check) {
     return {
       title: check.label,

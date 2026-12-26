@@ -125,7 +125,7 @@ export const LEVER_TOGGLE_SPECS: Record<LeverKey, LeverSpec> = {
   next: {
     key: "next",
     title: "Next offer",
-    path: "#answers",
+    path: "#assistant",
     permission: "page",
     setting: { route: "/api/store/assistant-settings" },
     spend: "plan-capped",

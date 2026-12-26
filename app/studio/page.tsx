@@ -1604,7 +1604,7 @@ export default async function StudioPage({
             {ai.on ? <StudioHelp left={ai.known === false ? null : ai.left} /> : null}
             {/* Once there is something on the store: what else it does to sell, with a score (lib/store-coach.ts). */}
             {may("page") ? (
-              <StoreCoach checks={storeChecks(store, { path: (page) => studioPath(store, "", page) })} />
+              <StoreCoach checks={storeChecks(store, { path: (page) => studioPath(store, "", page), ai: aiAvailableFor(store) })} />
             ) : null}
             {/* 98 [D2-COMPLIANCE-REVIEW] unit 1: pictures with no description, and what every store gets (lib/store-access-check.ts). */}
             {may("products") ? <StoreAccessCheck check={accessCheck(store)} /> : null}

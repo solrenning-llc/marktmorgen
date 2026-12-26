@@ -6,6 +6,7 @@
  */
 import { addProduct, claimHandle, ensureStatsId, setAnswers, setJoin, setSocials, storeForEmail } from "@/lib/store";
 import { nextChecks, storeChecks, storeScore } from "@/lib/store-coach";
+import { nextStep } from "@/lib/trial-nudges";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -15,7 +16,7 @@ async function main(): Promise<void> {
   await claimHandle(owner, "coachshop", "Coach Shop", "");
   await ensureStatsId(owner);
   const path = (page: string) => `/studio/${page}`;
-  const checksFor = async () => storeChecks((await storeForEmail(owner))!, { path });
+  const checksFor = async () => storeChecks((await storeForEmail(owner))!, { path, ai: true });
 
   part("Nothing to coach before the first product");
   is("no checks", await checksFor(), []);
@@ -43,6 +44,13 @@ async function main(): Promise<void> {
   is("a bundle, from three products", (await checksFor()).some((c) => c.id === "bundle"), true);
   for (const n of [4, 5, 6]) await addProduct(owner, `Extra ${n}`, "More.", "5", null);
   is("sections, from six", (await checksFor()).some((c) => c.id === "sections"), true);
+
+  part("A store with no AI, as on a trial");
+  const store = (await storeForEmail(owner))!;
+  is("is not told to turn it on: the studio has no card for it", storeChecks(store, { path, ai: false }).filter((c) => /AI$|#answers/.test(c.label + c.href)), []);
+  const head = store.catalog.head.map((p) => ({ ...p, image: "https://pictures.test/a.png", summary: "One line.", page: true }));
+  const ready = { ...store, stripeChargesEnabled: true, answers: { ...store.answers, on: false }, catalog: { ...store.catalog, head } } as unknown as typeof store;
+  is("nor by the trial's emails", nextStep(ready).title, "Buyers asked for a review");
 
   done();
 }

@@ -28,4 +28,7 @@ test("every in-page lever link names a section the studio draws",async()=>{
  for(const lever of Object.values(LEVER_TOGGLE_SPECS)as {title:string;path:string}[])if(lever.path.startsWith("#"))assert.ok(ids.has(lever.path.slice(1)),`the switch for ${lever.title} leads to ${lever.path}, which no studio section has`);
  assert.equal(salesLeverSettings(store).find(lever=>lever.key==="recovery")?.path,"#checkout-reminders");
  assert.ok(readFileSync("components/recovery-editor.tsx","utf8").includes('<section id="checkout-reminders"'));
+ // "Next offer" is a setting of the store assistant's card, not of "Answers before buying", which is only drawn where AI is set up.
+ assert.equal(salesLeverSettings(store).find(lever=>lever.key==="next")?.path,"#assistant");
+ assert.ok(readFileSync("components/store-assistant-editor.tsx","utf8").includes('id="assistant"'));
 });

@@ -30,6 +30,8 @@ export type StoreCheck = {
 export type StoreCoachInput = {
   /** The studio's address for one of its pages, for this store (lib/studio-route.ts, studioPath). */
   path: (page: string) => string;
+  /** Whether AI answers for this store (aiAvailableFor, lib/ai.ts): not on a trial, whose studio has no such card. */
+  ai: boolean;
 };
 
 /** The checks for a store with something on it; none for an empty one, which has its first steps first. */
@@ -64,14 +66,16 @@ export function storeChecks(store: Store, input: StoreCoachInput): StoreCheck[] 
       weight: 3,
       href: input.path("pages"),
     },
-    {
-      id: "answers",
-      label: "Answers before buying, by AI",
-      why: "Visitors ask their question on the page and get an answer in seconds; with three products, they are helped to choose.",
-      done: store.answers.on,
-      weight: 2,
-      href: "#answers",
-    },
+    ...(input.ai
+      ? [{
+          id: "answers",
+          label: "Answers before buying, by AI",
+          why: "Visitors ask their question on the page and get an answer in seconds; with three products, they are helped to choose.",
+          done: store.answers.on,
+          weight: 2 as const,
+          href: "#answers",
+        }]
+      : []),
     {
       id: "reviews",
       label: "Buyers asked for a review",

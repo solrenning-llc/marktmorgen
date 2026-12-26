@@ -4,10 +4,13 @@
  */
 import { NextRequest } from "next/server";
 import { POST as productPost } from "@/app/api/store/product/route";
+import { POST as phonePost } from "@/app/api/store/phone/route";
 import { POST as teamPost } from "@/app/api/store/team/route";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { readListingsExact } from "@/lib/catalog";
-import { claimHandle, ensureStoreId, storeForEmail, type Store } from "@/lib/store";
+import { PLAN_PRICES } from "@/lib/plan";
+import { claimHandle, ensureStoreId, setSubscription, storeForEmail, type Store } from "@/lib/store";
+import { studioAccess } from "@/lib/studio-route";
 import { putMember, readTeam } from "@/lib/team";
 import type { TeamRole } from "@/lib/team-roles";
 import { TEAM_WRITE_COMMANDS, TEAM_WRITE_SECONDS, WRITES_ENDED_WAITS, holdWrite, writesEnded } from "@/lib/team-writes";
@@ -100,6 +103,19 @@ async function main(): Promise<void> {
   await world("support");
   restore = before(noting, () => team({ action: "role", email: EDITOR, role: "editor" }));
   is("control: a role that may not is refused before anything is noted", [(await add()).body.error, restore(), notes()], ["role", false, []]);
+  // A device added for its own person is a write too: it would go on being told of the store's sales.
+  await world();
+  const phone = () => send(phonePost, "/api/store/phone", helper, { action: "add" });
+  is("control: a request anyone on the team may send goes on to its own answer", (await phone()).body.error === "store_gone", false);
+  restore = before(noting, () => team({ action: "remove", email: EDITOR }));
+  is("taken off just before one of those: refused too", [(await phone()).body.error, restore()], ["store_gone", true]);
+  await world();
+  const own = redis.pipeline;
+  let noted = false;
+  redis.pipeline = (async (batch: Batch) => { noted ||= noting(batch); return own.call(redis, batch); }) as typeof redis.pipeline;
+  const leaving = await send(teamPost, "/api/store/team", helper, { action: "leave" });
+  redis.pipeline = own;
+  is("leaving the team notes nothing, and waits for nobody", [leaving.body.ok, noted, (await readTeam(store.sid)).members.length], [true, false, 0]);
   await world("admin");
   restore = before(noting, () => team({ action: "role", email: EDITOR, role: "editor" }));
   is("another role that may do it goes on", [(await add()).status, restore(), await products()], [200, true, 1]);
@@ -152,6 +168,29 @@ async function main(): Promise<void> {
     redis.pipeline = pipe as typeof redis.pipeline;
     is("notes that do not read are not 'ended'", ended, false);
   }
+
+  part("a store whose billing month is read again on the way in");
+  await world("admin");
+  await setSubscription(OWNER, { customerId: "cus_TeamWrites0001", subscriptionId: "sub_TeamWrites0001", active: true, tier: "creator", cycle: "month", trialEnds: null, period: null });
+  store = (await storeForEmail(OWNER))!;
+  process.env.STRIPE_SECRET_KEY = "sk_test_team_writes_only";
+  const begins = Math.floor(Date.now() / 1000) - 86_400;
+  let asked = 0;
+  globalThis.fetch = (async () => {
+    asked += 1;
+    return Response.json({
+      id: "sub_TeamWrites0001", object: "subscription", status: "active", customer: "cus_TeamWrites0001", metadata: { store: "kiln" },
+      trial_end: null, cancel_at: null, cancel_at_period_end: false, pending_update: null,
+      items: { object: "list", has_more: false, data: [{
+        id: "si_TeamWrites0001", quantity: 1, current_period_start: begins, current_period_end: begins + 30 * 86_400,
+        price: { id: "price_TeamWrites01", currency: "usd", unit_amount: PLAN_PRICES.creator.month, lookup_key: "nimbus_creator_month", recurring: { interval: "month", interval_count: 1 } },
+      }] },
+    });
+  }) as typeof fetch;
+  restore = before(noting, () => putMember(store, EDITOR, "editor"));
+  const entered = await studioAccess(new NextRequest(`${SITE}/api/store/product?store=${store.sid}`, { method: "POST", headers: { cookie: `${SESSION_COOKIE}=${helper}` } }), "products");
+  is("the role they have now is the one the route is told", [asked > 0, restore(), entered.ok && entered.access.role, entered.ok && Boolean(entered.access.store.period)], [true, true, "editor", true]);
+  delete process.env.STRIPE_SECRET_KEY;
 
   part("what it costs");
   await world();

@@ -229,8 +229,8 @@ export async function studioAccess(
   const reading = request.method === "GET" || request.method === "HEAD";
   // A teammate's write is noted, and the team read once more, before the route writes anything (lib/team-writes.ts):
   // taking them off waits for it. Leaving the team is their own, and waits for nobody.
-  if (!reading && need !== "member") {
-    const stopped = await stoppedMeanwhile(access, need);
+  if (!reading && !(need === "member" && action === "leave")) {
+    const stopped = await stoppedMeanwhile(result.access, need);
     if (stopped) return stopped;
   }
   // The team's own route writes its lines itself, in words of its own.

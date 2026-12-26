@@ -40,7 +40,7 @@ for (const mode of ["observable-window", "cleanup-zero", "cleanup-throws"] as co
     let raced = false; let committed = false; let observed: unknown = null;
     redis.pipeline = (async (commands: Command[]) => {
       const write = commands.some((c) => (c[0] === "SET" && c[1] === key) ||
-        (c[0] === "EVAL" && String(c[1]).includes("marktmorgen:reading-copy:v1") && c[3] === key));
+        (c[0] === "EVAL" && String(c[1]).includes("marktmorgen:reading-copy:v2") && c[3] === key));
       if (write && !raced) {
         raced = true;
         // The erasure writes its print, confirms DEL, and finishes before the refresh's cache commit.

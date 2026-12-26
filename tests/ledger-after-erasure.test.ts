@@ -75,6 +75,21 @@ async function before<T>(matches: (command: (string | number)[]) => boolean, dur
     redis.pipeline = real as typeof redis.pipeline;
   }
 }
+/** What the copy holds the moment the step that writes it ends, whatever is asked after it. */
+const atOnce: string[] = [];
+const watched = async (run: () => Promise<unknown>) => {
+  atOnce.length = 0;
+  redis.pipeline = (async (commands: Batch) => {
+    const replies = await real(commands);
+    if (commands.some(writesCopy)) atOnce.push(copy());
+    return replies;
+  }) as typeof redis.pipeline;
+  try {
+    return await run();
+  } finally {
+    redis.pipeline = real as typeof redis.pipeline;
+  }
+};
 /** An empty Redis with the store in it. */
 const fresh = async () => {
   redis.clear();
@@ -136,6 +151,18 @@ async function main(): Promise<void> {
   is("the hour's copy holds them, and Stripe is not asked again", [await names(), asked], [[ANA, BEN], before3]);
   redis.run(["DEL", COPY]);
   is("deleted once more while it is read: gone, with the copy", [await before(writesCopy, () => erase(ANA), names), copy()], [[BEN], "none"]);
+  // Deleted once more between the reading and the copy: another request that asks meanwhile must not be answered with them.
+  await real([suppressCommand(LIST, ANA, Math.floor(Date.now() / 1000) - 3_600)]);
+  redis.run(["DEL", COPY]);
+  let looks = 0;
+  const lateRead = redis.run.bind(redis);
+  redis.run = ((command: (string | number)[]) => {
+    const reply = lateRead(command);
+    if (command[0] === "HMGET" && command[1] === `nl:erased:${LIST}` && (looks += 1) === 1) lateRead(suppressCommand(LIST, ANA) as (string | number)[]);
+    return reply;
+  }) as typeof redis.run;
+  await watched(names).finally(() => { redis.run = lateRead as typeof redis.run; });
+  is("and there is no moment when the copy names them", atOnce, ["none"]);
   await fresh();
   await real([suppressCommand(LIST, ANA, Math.floor(Date.now() / 1000) - 3_600)]);
   buyers = [];

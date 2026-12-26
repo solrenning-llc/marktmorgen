@@ -1698,8 +1698,8 @@ export function benefitsRead(pages: number): number {
  * person looked up twice among the people the store has deleted
  * (ERASED_LOOK_BYTES; one HMGET, then the copy's script with one for each
  * thousand behind the store's fence, lib/store-live-copy.ts
- * KEEP_UNLESS_ERASED_LIVE; those who bought again after it, in one HMGET
- * after the script; and the DEL when one was deleted once more). Counted as
+ * KEEP_UNLESS_ERASED_LIVE; when that did not answer, one HMGET more and the
+ * DEL when somebody was deleted since). Counted as
  * BUYER_LEDGER_UNITS studio requests by a page that reads it, just before.
  */
 const BUYER_LEDGER_ROWS = 2 * ALL_TIME_PAGES * 100;

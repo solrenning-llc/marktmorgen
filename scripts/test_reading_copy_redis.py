@@ -48,6 +48,18 @@ class ReadingCopy(unittest.TestCase):
         self.assertEqual(self.keep(["ana", "ben", "cy", "dee"]), [2, 4])
         self.assertIsNone(self.kept())
 
+    def test_somebody_named_in_spite_of_one_deletion_is_not_kept_past_another(self):
+        self.redis.command("HSET", self.prints, "ben", 100)
+        self.assertEqual(self.keep(["ana", "ben=100"]), [])
+        self.assertEqual(self.kept(), "new")
+        for known in ("ben=99", "ben=1000", "ben=", "ben"):
+            self.redis.command("SET", self.copy, "old")
+            self.assertEqual(self.keep(["ana", known]), [2])
+            self.assertIsNone(self.kept())
+        self.redis.command("HDEL", self.prints, "ben")
+        self.assertEqual(self.keep(["ana", "ben=100"]), [])
+        self.assertEqual(self.kept(), "new")
+
     def test_a_store_gone_moved_or_being_erased_keeps_no_copy(self):
         for change in (("DEL", self.live), ("SET", self.live, "another@example.test"), ("HSET", self.erasing, "field", 1)):
             self.redis.command("SET", self.live, "owner@example.test")

@@ -145,7 +145,7 @@ check("a round in which neither ran a test is for a person at once, whatever it 
       [step(pr(), none()), step(pr(), none(verdict=CH)), step(pr(), [refused(T), run(T, tests=False, verdict=CH), run(G, ran=False)]),
        *[step(pr(B), none(verdict=CH) + rs, [answer(A, B)]) for rs in ([], [run(T, B, A), run(G, B, A)])],
        step(pr(B), one + none(B, A, verdict=CH), [answer(A, B)]), step(pr(C), two + none2, [answer(A, B), answer(B, C)])],
-      [("person", f"no {k} at {h} ran a test (RA (f))") for k, h in [("complete review", A)] * 5 + [("first conference", B), ("second conference", C)]])
+      [("person", f"no {k} at {h} ran a test, and whether one had to is read (RA (e) and (f))") for k, h in [("complete review", A)] * 5 + [("first conference", B), ("second conference", C)]])
 check("one without tests that none with them was refused before is for a person: of another reviewer, of another round, not refused, or refused without them too",
       [step(pr(), rs) for rs in ([run(T, tests=False), run(G)], [lost(T), run(T, tests=False), run(G)], [refused(G), run(T, tests=False), run(G, tests=False)],
        [refused(T, tests=False), run(T, tests=False), run(G)])]
@@ -155,7 +155,7 @@ check("one without tests that none with them was refused before is for a person:
 check("when no reviewer can run the tests any more, none is paid for a run without them",
       [step(pr(), rs) for rs in ([refused(T), refused(G)], bare + [refused(G)], [run(T, ran=False), refused(G)])]
       + [step(pr(B), one + [refused(T, B, A), refused(G, B, A)], [answer(A, B)])],
-      [("person", f"no {k} at {h} can run the tests, and one has to (RA (f))") for k, h in [("complete review", A)] * 3 + [("first conference", B)]])
+      [("person", f"no {k} at {h} can run the tests, and whether one has to is read (RA (e) and (f))") for k, h in [("complete review", A)] * 3 + [("first conference", B)]])
 check("a conference that does not count is asked for again with the same head reviewed",
       step(pr(B), one + [run(T, B, A), lost(G, head=B, reviewed=A)], [answer(A, B)]), ("run", [ask(G, B, A, more=True)]))
 check("a complete review that does not count, at a head since left, is asked for at the new one, and what came of it still counts",

@@ -4633,8 +4633,9 @@ export class MemoryRedis {
         if (xx && !this.data.has(key)) return null;
         this.data.set(key, args[0]);
         // An EXAT or PXAT already past: the key is written and gone at once, and the answer is still OK (review of #5993,
-        // item 2). KEEPTTL leaves the key's end as it was (it was taken away before, issue #5998).
-        if (ends !== undefined && ends <= this.clockMs()) this.data.delete(key);
+        // item 2). One that ends in this very millisecond is still there, as Redis keeps it to the end of it (review of
+        // #6045). KEEPTTL leaves the key's end as it was (it was taken away before, issue #5998).
+        if (ends !== undefined && ends < this.clockMs()) this.data.delete(key);
         else if (ends !== undefined) this.until.setExact(key, ends);
         else if (!keep) this.until.delete(key);
         return "OK";

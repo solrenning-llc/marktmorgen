@@ -266,6 +266,19 @@ test("stand-in: a key that ends at 2^53 + 1 is there when the clock is at 2^53",
   assert.equal(store.run(["GET", "s"]), "w");
 });
 
+// Was RED (GPT-6.1 Terra on #6045): a key that SET ends in this very millisecond is still there, as on Redis, which keeps
+// it to the end of it (the real server says so below, in one script); one that ended before is not. DEL counts it: it looks
+// only at its first key's time (issue #5998).
+test("stand-in: SET with an end at this very millisecond leaves the key there; one before does not", () => {
+  const now = 1_800_000_000_000;
+  for (const [unit, time, kept] of [["PXAT", now, 1], ["PXAT", now - 1, 0], ["EXAT", now / 1000, 1], ["EXAT", now / 1000 - 1, 0]] as const) {
+    const store = new MemoryRedis();
+    store.now = () => now;
+    assert.equal(store.run(["SET", "k", "v", unit, String(time)]), "OK");
+    assert.equal(store.run(["DEL", "other", "k"]), kept, `${unit} ${time}`);
+  }
+});
+
 // The fence of lib/contacts.ts CONTACT_FENCED_WRITE_IF read with PTTL past 2^53: the mirror's `lifetime - left` is
 // number arithmetic, as Lua's, so a mark is lifted and the row written. The mirror is matched by the script's first line.
 test(`stand-in: CONTACT_FENCED_WRITE_IF lifts a mark under a fence that ends at ${MAX}`, () => {
@@ -396,6 +409,10 @@ test("Redis 7 answers every compared case as written here", { skip: !process.env
       assert.ok(BigInt(end.slice(1)) >= low && BigInt(end.slice(1)) <= high, `${one.name}, then PEXPIRETIME k: ${end}, not in [${low}, ${high}]`);
       assert.equal(`${ttl}\r\n`, one.read?.[1], one.name);
     }
+    // The end at the server's own millisecond, read inside the script, whose clock does not move while it runs.
+    const AT_THE_END = "local t = redis.call('TIME') local at = string.format('%.0f', t[1] * 1000 + math.floor(t[2] / 1000) + ARGV[1]) redis.call('SET', KEYS[1], 'v', 'PXAT', at) return redis.call('EXISTS', KEYS[1])";
+    assert.equal(await send(["EVAL", AT_THE_END, "1", "k", "0"]), ":1\r\n", "SET k v PXAT now, then EXISTS k");
+    assert.equal(await send(["EVAL", AT_THE_END, "1", "k", "-1"]), ":0\r\n", "SET k v PXAT now - 1, then EXISTS k");
     for (const one of CASES.filter((each) => !TTL_ROUNDED.includes(each))) {
       await send(["FLUSHALL"]);
       if (one.set) await send(["SET", "k", "v"]);

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import uuid
+import test_affiliate_swap_redis
 from test_form_opportunity_redis import Redis
 
 def main():
@@ -68,3 +69,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # The affiliate book's scripts, on the same server: this file is one the CI already runs.
+    test_affiliate_swap_redis.main()

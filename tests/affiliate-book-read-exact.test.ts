@@ -27,11 +27,11 @@ const sale = JSON.stringify({ ref: "cs_bread1", pi: "pi_cs_bread1", aff: ANA, at
 
 const real = redis.pipeline.bind(redis);
 type Pipe = typeof real;
-/** Answers the book's read (readBook's seven hashes, idleSweep's four) with one hash's reply replaced; undefined: Redis itself. */
+/** Answers the book's read (readBook's seven hashes; idleSweep's four and its note) with one hash's reply replaced; undefined: Redis itself. */
 let garble: { key: RegExp; reply: unknown } | undefined;
 redis.pipeline = (async (commands: Parameters<Pipe>[0]) => {
   const replies = await real(commands);
-  if (!garble || commands.length < 4 || !commands.every((c) => c[0] === "HGETALL")) return replies;
+  if (!garble || commands.filter((c) => c[0] === "HGETALL").length < 4) return replies;
   const g = garble;
   return replies.map((r, i) => (g.key.test(String(commands[i][1])) ? g.reply : r));
 }) as Pipe;

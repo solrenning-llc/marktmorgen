@@ -166,7 +166,7 @@ async function main(): Promise<void> {
   is(`at most ${MAX_IDLE_STEPS} warnings and removals a run`, run.warned + run.removed <= MAX_IDLE_STEPS, true);
   is("and as many emails at most", sent.length <= MAX_IDLE_STEPS, true);
   sent.length = 0;
-  is("past its deadline, a store's run does nothing", await idleSweep(store, ms(700), Date.now() - 1), { warned: 0, removed: 0 });
+  is("past its deadline, a store's run does nothing", await idleSweep(store, ms(700), Date.now() - 1), { warned: 0, removed: 0, waiting: true });
   is("and sends nothing", sent.length, 0);
 
   part("Words and wiring");
@@ -181,7 +181,7 @@ async function main(): Promise<void> {
   is("every language says the rule before anyone applies", words.every(([, w]) => w.termIdle(90, 14, true).includes("90") && w.termIdle(90, 14, true).includes("14")), true);
   const cron = readFileSync(join(process.cwd(), "app/api/cron/affiliates/route.ts"), "utf8");
   is("the daily schedule runs it only after the payday finished", /counts\.complete \? await idleAll/.test(cron), true);
-  is("and gives each store the run's deadline", /idleSweep\(store, Date\.now\(\), deadline\)/.test(cron), true);
+  is("and gives each store the run's deadline", /idleSweep\(store, Date\.now\(\), Math\.min\(deadline, Date\.now\(\) \+ IDLE_STORE_MS\)\)/.test(cron), true);
   const route = readFileSync(join(process.cwd(), "app/api/store/affiliates/route.ts"), "utf8");
   is("the studio route refuses a number out of range", /idleProblem\(body\.idle\)/.test(route), true);
   is("keeps the choice when it is not sent", /body\.idle === undefined \? \(before\?\.idle \?\? 0\)/.test(route), true);

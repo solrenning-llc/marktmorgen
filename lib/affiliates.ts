@@ -112,7 +112,7 @@ import {
 } from "@/lib/affiliate-setting";
 import { type Card, productIds, readCardsFor, readListing, readListings } from "@/lib/catalog";
 import type { HeldOne, HeldWhy } from "@/lib/affiliate-bulk-words";
-import { type BookSizes, KEPT_INVOICES_STUDIO_UNITS, REFUND_MARKS_PER_READ } from "@/lib/api-read-rules";
+import { type BookSizes, IDLE_INVOICES_STUDIO_UNITS, KEPT_INVOICES_STUDIO_UNITS, REFUND_MARKS_PER_READ } from "@/lib/api-read-rules";
 import { takeAllowance } from "@/lib/store-allowance";
 import { affiliateForCodes, codeOwners, promoCodesOn } from "@/lib/affiliate-codes";
 import { MAX_COMMITTED_SHARE, type PartnerShare, type ShareProblem, parsePartnerShare, shareOn, shareProblem, shareReadsExactly } from "@/lib/partner-share";
@@ -1298,6 +1298,22 @@ export class UnknownWriteError extends UnknownReplyError {}
  * Modelled by lib/redis-memory.ts. 1 written, 0 not (changed or gone meanwhile).
  */
 export const AFFILIATE_SWAP = `-- marktmorgen:affiliate-swap:v1
+if redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[2] then
+  redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])
+  return 1
+end
+return 0`;
+
+/**
+ * AFFILIATE_SWAP, only while the program's sales, leads and payments are as many as when they were read (idleSweep):
+ * one written meanwhile may be this affiliate's, so nobody is removed on a book read before it. KEYS: the affiliates,
+ * the sales, the leads, the payments. ARGV: the affiliate, the text read, the text to write, and the three counts.
+ * Modelled by lib/redis-memory.ts. 1 written, 0 the record changed, 2 the book did.
+ */
+export const AFFILIATE_SWAP_BOOK = `-- marktmorgen:affiliate-swap-book:v1
+for i = 2, 4 do
+  if redis.call('HLEN', KEYS[i]) ~= tonumber(ARGV[i + 2]) then return 2 end
+end
 if redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[2] then
   redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])
   return 1
@@ -4885,8 +4901,9 @@ class UnknownStripeReplyError extends UnknownReplyError {
  * more, the last row's id to go on from (`next`, null when the list is whole). Anything else throws, so a page that
  * cannot be read is never "the whole list, and nothing on it", and the affiliate book says invoicesChecked false.
  */
-function stripePage(listed: { data?: unknown; has_more?: unknown }, what: string): { rows: Record<string, unknown>[]; next: string | null } {
-  if (!Array.isArray(listed.data) || typeof listed.has_more !== "boolean") throw new UnknownStripeReplyError(what);
+function stripePage(listed: { object?: unknown; data?: unknown; has_more?: unknown }, what: string): { rows: Record<string, unknown>[]; next: string | null } {
+  // A list says it is one (object "list"): a page without it is not "the whole list".
+  if (listed.object !== "list" || !Array.isArray(listed.data) || typeof listed.has_more !== "boolean") throw new UnknownStripeReplyError(what);
   const rows = listed.data as unknown[];
   if (!rows.every((row) => row !== null && typeof row === "object" && !Array.isArray(row))) throw new UnknownStripeReplyError(what);
   if (!listed.has_more) return { rows: rows as Record<string, unknown>[], next: null };
@@ -5856,7 +5873,7 @@ export function withinMonths(from: number, paidAt: number, months: number): bool
  * reloading will not help (review of #3378 by Claude 2, MEDIUM). A store
  * whose invoices fit in one reading keeps nothing and reads as it always did.
  */
-async function recurringReferrals(store: Store, everyone: Affiliate[], since: number, deadline?: number, named = true): Promise<{ lines: Referral[]; complete: boolean; unlinked: string[]; pastCeiling: boolean }> {
+async function recurringReferrals(store: Store, everyone: Affiliate[], since: number, deadline?: number, named = true): Promise<{ lines: Referral[]; complete: boolean; unlinked: string[]; pastCeiling: boolean; allSince: number }> {
   const statsId = store.statsId as string;
   const account = store.stripeAccountId as string;
   const handles = saleHandles(store);
@@ -5971,7 +5988,8 @@ async function recurringReferrals(store: Store, everyone: Affiliate[], since: nu
   // reading that fails, or answers in a shape not known, leaves the names empty and every line in, as it always did.
   const titles = new Map([...(named && ids.length ? await readCardsFor(store, ids).catch(() => new Map<string, Card>()) : new Map<string, Card>())].map(([id, card]) => [id, card.title]));
   const lines: Referral[] = kept.map((line) => referralOfKept(line, titles));
-  return { lines, complete, unlinked, pastCeiling: !complete && over !== null };
+  // When the last reading of every invoice began: an older one paid since is not known until the next (idleSweep).
+  return { lines, complete, unlinked, pastCeiling: !complete && over !== null, allSince: keep ? (keep.kept?.at ?? 0) : start };
 }
 
 /** One kept invoice line as the book's Referral, named from `titles` (recurringReferrals, approveRenewal). */
@@ -6951,49 +6969,22 @@ export function idleRemovalAllowed(setting: { recurring: number }): boolean {
   return !(setting.recurring > 0);
 }
 
-/**
- * Removing approved affiliates who bring nothing, where the creator asked for
- * it (630 [HN6](3), lib/affiliate-idle-rules.ts idleStep): run once a day by
- * the affiliates' schedule (app/api/cron/affiliates), until `deadline` (ms).
- *
- * What it reads, four commands for the whole store: the affiliates, the
- * sales, the leads and the payments the creator wrote down, already kept and
- * bounded by the store's data room. A sale counts from when it was credited,
- * unless it was the affiliate's own purchase, and counts for the affiliate who
- * invited its affiliate too (their second tier); a lead from when it was
- * confirmed, whatever was decided on it later, so a refund or a reversal never
- * brings an old warning back to life.
- *
- * Who is never warned or removed by it:
- *   - a partner holding a standing share (lib/partner-share.ts): their shares
- *     come from every sale of the product, not through a link;
- *   - anybody who may still be owed something: what their sales, second tier,
- *     leads and monthly goals could have earned, before refunds and so on the
- *     high side, is more than the creator wrote down as paid to them (a sale
- *     in another currency counts as owed). Removal takes them out of every
- *     later payment batch, so it waits until they are paid;
- *   - every affiliate of a program that credits memberships (idleRemovalAllowed).
- *
- * The count starts no earlier than when the creator switched this on, changed
- * it or switched the program back on (idleOn), so nobody is removed for a
- * stretch that came before the rule or during a pause.
- *
- * What it does, at most MAX_IDLE_STEPS a run: removals first, then warnings.
- * A warning is sent only after the affiliate's record is read again and still
- * matches, by email in the store's language from the store's own emails; the
- * first one refused (the store's emails spent, or the provider declining)
- * ends the store's run for the day. Only a warning that went out is written
- * down, on the affiliate's record read again just before, as every writer of
- * that record does. On the date it named, with still nothing, the same removal
- * as the creator's "Remove" (decide): their record stays, and the creator can
- * restore them, which starts the count again.
- */
-export async function idleSweep(store: Store, nowMs: number = Date.now(), deadline = Number.POSITIVE_INFINITY): Promise<{ warned: number; removed: number }> {
-  const done = { warned: 0, removed: 0 };
-  const days = readIdleDays(store.affiliates.idle);
-  if (days === 0 || !affiliatesOn(store) || !idleRemovalAllowed(store.affiliates)) return done;
-  const statsId = store.statsId as string;
-  const now = Math.floor(nowMs / 1000);
+/** How long the idle sweep takes somebody its last reading of the invoices held as still held, without reading them again. */
+export const IDLE_HELD_SECONDS = 7 * 24 * 60 * 60;
+/** Who that reading held, and how many payments the creator had written down then: one more, and it is read again. */
+const idleHeldKey = (statsId: string) => `nl:aff:${statsId}:held`;
+function idleHeld(raw: unknown, payouts: number): Set<string> {
+  try {
+    const note: unknown = typeof raw === "string" ? JSON.parse(raw) : null;
+    if (plainObject(note) && note.payouts === payouts && Array.isArray(note.ids)) return new Set(note.ids.filter(isText));
+  } catch {
+    // Not read as a note: the invoices are asked, as with none.
+  }
+  return new Set();
+}
+
+/** The four hashes the idle sweep judges by, and who its last reading held, read in one trip: the affiliates, the sales, the leads, the payments. */
+async function readIdleBook(statsId: string): Promise<unknown[]> {
   // Read exactly (rule 24), as readBook reads them: a sale, lead or payment not read would take somebody still owed
   // for somebody owed nothing, and warn them out. Throws UnknownReplyError, and the store waits for tomorrow.
   const replies = repliesFor(await redisPipeline([
@@ -7001,8 +6992,26 @@ export async function idleSweep(store: Store, nowMs: number = Date.now(), deadli
     ["HGETALL", salesKey(statsId)],
     ["HGETALL", leadsKey(statsId)],
     ["HGETALL", payoutsKey(statsId)],
-  ]), 4);
+    ["GET", idleHeldKey(statsId)],
+  ]), 5);
   if (!replies) throw new UnknownReplyError("the affiliate book");
+  return replies;
+}
+
+/** Whether the store holds as many sales, leads and payments as `counts` says. Read exactly: a count that is not one throws. */
+async function sameCounts(statsId: string, counts: { sales: number; leads: number; payouts: number }): Promise<boolean> {
+  const now = repliesFor(await redisPipeline([salesKey, leadsKey, payoutsKey].map((key) => ["HLEN", key(statsId)])), 3)?.map(countOf);
+  if (!now?.every((count) => count !== null)) throw new UnknownReplyError("the size of the affiliate book");
+  return now[0] === counts.sales && now[1] === counts.leads && now[2] === counts.payouts;
+}
+
+/**
+ * Who would be warned or removed (idleSweep), from the four hashes just read and, with `invoices`, what the paid
+ * invoices earned; with it, how many sales, leads and payments that was judged on (sameCounts, AFFILIATE_SWAP_BOOK).
+ * An invoice already written down as a sale (creditFirstPayment, approveUnconfirmed) is counted once, as the
+ * sale says it, as in readBook.
+ */
+function idleBook(store: Store, replies: unknown[], now: number, days: number, invoices?: { lines: Referral[]; unlinked: string[] }) {
   const [peopleReply, salesReply, leadsReply, payoutsReply] = replies;
   const everyone = bookRecords(peopleReply, parseAffiliate, "the affiliates in the book");
   const inviter = new Map(everyone.filter((a) => a.by).map((a) => [a.id, a.by as { id: string; percent: number }]));
@@ -7012,8 +7021,9 @@ export async function idleSweep(store: Store, nowMs: number = Date.now(), deadli
   const active = (id: string, at: number) => lastActive.set(id, Math.max(lastActive.get(id) ?? 0, at));
   const earn = (id: string, cents: number) => owedHigh.set(id, (owedHigh.get(id) ?? 0) + Math.max(0, Math.ceil(cents)));
   const salesByMonth = new Map<string, number>();
-  for (const sale of bookRecords(salesReply, parseReferral, "the sales in the book")) {
-    if (sale.self) continue;
+  /** One sale, or one payment read from an invoice: activity, and what it could have earned, by the rules readBook pays by. */
+  const count = (sale: Referral) => {
+    if (sale.self) return;
     active(sale.aff, sale.at);
     if (sale.currency !== store.currency) foreign.add(sale.aff);
     earn(sale.aff, (sale.base * sale.rate) / 100);
@@ -7024,26 +7034,32 @@ export async function idleSweep(store: Store, nowMs: number = Date.now(), deadli
       if (sale.currency !== store.currency) foreign.add(up.id);
       earn(up.id, (sale.base * up.percent) / 100);
     }
-    if (sale.rate > 0) {
-      const month = `${sale.aff}:${new Date(sale.at * 1000).toISOString().slice(0, 7)}`;
-      salesByMonth.set(month, (salesByMonth.get(month) ?? 0) + 1);
-    }
-  }
-  for (const [month, count] of salesByMonth) {
-    const aff = month.slice(0, month.indexOf(":"));
-    for (const goal of store.affiliates.bonuses) if (count >= goal.sales) earn(aff, goal.cents);
-  }
-  for (const lead of bookRecords(leadsReply, parseLead, "the leads in the book")) {
+    if (sale.rate <= 0) return;
+    // The month's goals (bonusLines), each once, at the sale that reaches it.
+    const month = `${sale.aff}:${new Date(sale.at * 1000).toISOString().slice(0, 7)}`;
+    const sold = (salesByMonth.get(month) ?? 0) + 1;
+    salesByMonth.set(month, sold);
+    for (const goal of store.affiliates.bonuses) if (sold === goal.sales) earn(sale.aff, goal.cents);
+  };
+  const sales = bookRecords(salesReply, parseReferral, "the sales in the book");
+  const leads = bookRecords(leadsReply, parseLead, "the leads in the book");
+  const payouts = bookRecords(payoutsReply, parsePayout, "the payouts in the book");
+  for (const sale of sales) count(sale);
+  const written = new Set(sales.map((sale) => sale.ref));
+  for (const line of invoices?.lines ?? []) if (!written.has(line.ref)) count(line);
+  // An invoice whose payment cannot be told is left out of the book, and the creator is told to check it by hand
+  // (unlinkedInvoices): what it earned may be owed, to the affiliate and to who invited them.
+  for (const aff of invoices?.unlinked ?? []) for (const id of [aff, inviter.get(aff)?.id]) if (id) foreign.add(id);
+  for (const lead of leads) {
     active(lead.aff, lead.at);
     if (lead.state !== "reversed") earn(lead.aff, lead.cents);
     if (lead.currency !== store.currency) foreign.add(lead.aff);
   }
   const paid = new Map<string, number>();
-  for (const payout of bookRecords(payoutsReply, parsePayout, "the payouts in the book")) {
+  for (const payout of payouts) {
     if (payout.currency === store.currency) paid.set(payout.aff, (paid.get(payout.aff) ?? 0) + payout.cents);
   }
   const mayBeOwed = (id: string) => foreign.has(id) || (owedHigh.get(id) ?? 0) > (paid.get(id) ?? 0);
-
   const steps = everyone
     .filter((a) => a.status === "approved" && a.share === null && !mayBeOwed(a.id))
     .map((affiliate) => ({
@@ -7063,7 +7079,139 @@ export async function idleSweep(store: Store, nowMs: number = Date.now(), deadli
         now,
       ),
     }))
-    .filter(({ step }) => step.do === "remove" || step.do === "warn")
+    .filter(({ step }) => step.do === "remove" || step.do === "warn");
+  return { everyone, steps, counts: { sales: sales.length, leads: leads.length, payouts: payouts.length } };
+}
+
+/**
+ * Removes an idle affiliate as the creator's "Remove" does (decide), over exactly the record read again and only while
+ * the book has as many sales, leads and payments as it was judged on: "book" when it has not. "kept" when their record
+ * is not the one judged any more (`same`), or they hold a dated share still running.
+ */
+async function removeIdle(
+  store: Store,
+  affiliate: Affiliate,
+  counts: { sales: number; leads: number; payouts: number },
+  now: number,
+  same: (fresh: Affiliate) => boolean,
+): Promise<"removed" | "kept" | "book"> {
+  const statsId = store.statsId as string;
+  const read = repliesFor(await redisPipeline([["HGET", peopleKey(statsId), affiliate.id]]), 1);
+  if (!read || (read[0] !== null && typeof read[0] !== "string")) throw new UnknownReplyError("an affiliate's record");
+  const fresh = read[0] === null ? null : parseAffiliate(read[0]);
+  if (read[0] === null || !fresh || !same(fresh) || heldByTerm(fresh, now)) return "kept";
+  const next = JSON.stringify(takenOut(fresh, "removed", now));
+  const swapped = repliesFor(
+    await redisPipeline([
+      ["EVAL", AFFILIATE_SWAP_BOOK, 4, peopleKey(statsId), salesKey(statsId), leadsKey(statsId), payoutsKey(statsId), affiliate.id, read[0], next, counts.sales, counts.leads, counts.payouts],
+    ]),
+    1,
+  );
+  if (swapped?.[0] === 2) return "book";
+  if (swapped?.[0] === 0) return "kept";
+  if (swapped?.[0] !== 1) throw new UnknownWriteError("an affiliate's record swap");
+  await rememberAffiliate(store.sid, fresh.email);
+  return "removed";
+}
+
+/**
+ * Removing approved affiliates who bring nothing, where the creator asked for
+ * it (630 [HN6](3), lib/affiliate-idle-rules.ts idleStep): run once a day by
+ * the affiliates' schedule (app/api/cron/affiliates), until `deadline` (ms).
+ *
+ * What it reads, five commands for the whole store: the affiliates, the
+ * sales, the leads and the payments the creator wrote down, already kept and
+ * bounded by the store's data room, with the note of who the invoices held the
+ * last time; and, only when somebody not in it would be warned or removed, the
+ * store's paid invoices (as readBook reads them), for IDLE_INVOICES_STUDIO_UNITS
+ * of its studio requests, taken first. Whom they hold is noted for
+ * IDLE_HELD_SECONDS, or until the creator writes a payment down, so somebody
+ * owed for months does not cost the store those requests every day. A sale counts
+ * from when it was credited, unless it was the affiliate's own purchase, and
+ * counts for the affiliate who
+ * invited its affiliate too (their second tier); a lead from when it was
+ * confirmed, whatever was decided on it later, so a refund or a reversal never
+ * brings an old warning back to life.
+ *
+ * Who is never warned or removed by it:
+ *   - a partner holding a standing share (lib/partner-share.ts): their shares
+ *     come from every sale of the product, not through a link;
+ *   - anybody who may still be owed something: what their sales, second tier,
+ *     leads, monthly goals and the instalments and membership payments read
+ *     from the creator's Stripe invoices could have earned, before refunds and
+ *     so on the high side, is more than the creator wrote down as paid to them
+ *     (a sale in another currency counts as owed, and so does an invoice whose
+ *     payment cannot be told). Removal takes them out of
+ *     every later payment batch, so it waits until they are paid; and while
+ *     those invoices were not all read, nobody is warned or removed. Nor while
+ *     the creator's Stripe account is disconnected: what is owed is not known (a
+ *     store that never had one has none to read). Removal waits, too, until every
+ *     invoice was read again since the warning, so an old one paid late counts;
+ *   - anybody, once a sale, a lead or a payment is added after the reading:
+ *     they are counted again once Stripe answered, before the first warning
+ *     (sameCounts), and in the same step as each removal (AFFILIATE_SWAP_BOOK),
+ *     and the store waits for the next run. Only their number is compared: one
+ *     already read and changed in those seconds, such as a reversed lead opened
+ *     again, is not seen, and the creator can restore them;
+ *   - every affiliate of a program that credits memberships (idleRemovalAllowed).
+ *
+ * The count starts no earlier than when the creator switched this on, changed
+ * it or switched the program back on (idleOn), so nobody is removed for a
+ * stretch that came before the rule or during a pause.
+ *
+ * What it does, at most MAX_IDLE_STEPS a run: removals first, then warnings.
+ * A warning is sent only after the affiliate's record is read again and still
+ * matches, by email in the store's language from the store's own emails; the
+ * first one refused (the store's emails spent, or the provider declining)
+ * ends the store's run for the day. Only a warning that went out is written
+ * down, on the affiliate's record read again just before, as every writer of
+ * that record does. On the date it named, with still nothing, the same removal
+ * as the creator's "Remove" (decide): their record stays, and the creator can
+ * restore them, which starts the count again.
+ *
+ * `waiting`, and only then present, when the store was not looked at to the end: the
+ * invoices were not all read (no time, no studio requests, or more of them than
+ * one reading takes: the next goes on from there), its time ran out, or the book
+ * changed. Not for those past MAX_IDLE_STEPS or a warning refused: that is a day's
+ * work done. A reading that fails throws: the store was not swept.
+ */
+export async function idleSweep(store: Store, nowMs: number = Date.now(), deadline = Number.POSITIVE_INFINITY): Promise<{ warned: number; removed: number; waiting?: true }> {
+  const done: { warned: number; removed: number; waiting?: true } = { warned: 0, removed: 0 };
+  const wait = () => ({ ...done, waiting: true as const });
+  const days = readIdleDays(store.affiliates.idle);
+  if (days === 0 || !affiliatesOn(store) || !idleRemovalAllowed(store.affiliates)) return done;
+  const statsId = store.statsId as string;
+  const now = Math.floor(nowMs / 1000);
+  const replies = await readIdleBook(statsId);
+  let book = idleBook(store, replies, now, days);
+  if (!book.steps.length) return done;
+  // The instalments of a payment plan, and a membership's payments, earn too. They are read from the creator's Stripe
+  // invoices, never written down as sales (recurringReferrals), and a plan sold while the program credited them goes on
+  // paying after the creator turned that off. So before anybody is warned or removed they are counted as the sales
+  // are: one paid is activity, and what it earned may still be owed. Read as readBook reads them, taking the store's
+  // studio requests first. Not all read, or no room for the reading: what is owed is not known, which is never "nothing
+  // owed", so nobody is warned or removed this run. A store that never had a Stripe account has none to read; one whose
+  // account is disconnected (clearStripeAccount leaves when it was last asked) has some that cannot be.
+  if (!store.stripeAccountId && store.stripeCheckedAt) return done;
+  let allSince = Number.POSITIVE_INFINITY;
+  if (store.stripeAccountId) {
+    const held = idleHeld(replies[4], book.counts.payouts);
+    const asked = book.steps.map(({ affiliate }) => affiliate.id);
+    if (asked.every((id) => held.has(id))) return done;
+    if (stripeWait(deadline) === null) return wait();
+    if (!(await takeAllowance(store, "studio", IDLE_INVOICES_STUDIO_UNITS)).ok) return wait();
+    const read = await recurringReferrals(store, book.everyone, Math.min(...book.everyone.map((a) => Math.floor(a.appliedAt / 1000))) - 86_400, deadline, false);
+    if (!read.complete) return wait();
+    // Stripe was waited on, for seconds. What was read before it still holds only while nothing was added to it.
+    if (!(await sameCounts(statsId, book.counts))) return wait();
+    book = idleBook(store, replies, now, days, read);
+    allSince = read.allSince;
+    const open = new Set(book.steps.map(({ affiliate }) => affiliate.id));
+    const ids = asked.filter((id) => !open.has(id));
+    // Only a saving: not written, the invoices are read again tomorrow.
+    if (ids.length || held.size) await setWhileStoreLive(store, idleHeldKey(statsId), JSON.stringify({ payouts: book.counts.payouts, ids }), IDLE_HELD_SECONDS).catch((error) => console.error("noting who the invoices hold failed", error));
+  }
+  const steps = book.steps
     // Removals first: they were warned longest ago.
     .sort((x, y) => (x.step.do === y.step.do ? 0 : x.step.do === "remove" ? -1 : 1))
     .slice(0, MAX_IDLE_STEPS);
@@ -7075,13 +7223,21 @@ export async function idleSweep(store: Store, nowMs: number = Date.now(), deadli
   const same = (fresh: Affiliate | null, seen: Affiliate): fresh is Affiliate =>
     fresh !== null && fresh.status === "approved" && fresh.share === null && fresh.decidedAt === seen.decidedAt && (fresh.warned ?? 0) === (seen.warned ?? 0);
   for (const { affiliate, step } of steps) {
-    if (Date.now() >= deadline) break;
-    const fresh = await readAffiliate(store, affiliate.id);
-    if (!same(fresh, affiliate)) continue;
+    if (Date.now() >= deadline) return wait();
     if (step.do === "remove") {
-      if (await decide(store, affiliate.id, "remove")) done.removed += 1;
+      // An invoice older than those last read whole may have been paid since the warning. Each day's reading goes on
+      // with the whole of them, and this waits for it.
+      if (allSince < (affiliate.warned ?? 0)) {
+        done.waiting = true;
+        continue;
+      }
+      const removed = await removeIdle(store, affiliate, book.counts, now, (fresh) => same(fresh, affiliate));
+      if (removed === "book") return wait();
+      if (removed === "removed") done.removed += 1;
       continue;
     }
+    const fresh = await readAffiliate(store, affiliate.id);
+    if (!same(fresh, affiliate)) continue;
     if (step.do !== "warn" || !isSenderConfigured()) continue;
     const date = new Date(step.removeOn * 1000).toLocaleDateString(locale, { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
     const sent = await sendEmail({

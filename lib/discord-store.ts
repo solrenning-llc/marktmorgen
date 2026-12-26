@@ -376,17 +376,20 @@ function memberWrites(room: string, sid: string, userId: string, member: Member,
   ];
 }
 
-/** Forgets a person: their access ended and their roles were taken back, or they left. */
-export async function forgetMember(room: string, sid: string, userId: string, email: string): Promise<void> {
+/**
+ * Forgets a person: their access ended and their roles were taken back, or they left. `linkOnly` when another buyer has
+ * joined with that Discord account since: only the link from this address goes, and the row and the line stay.
+ */
+export async function forgetMember(room: string, sid: string, userId: string, email: string, linkOnly = false): Promise<void> {
   // Read exactly: an unknown reply throws before anything is deleted, never leaving the address's link behind as "not this id's".
   // Only the exact null or a Discord id is a known link: any other present reply throws (Codex Z on #2932).
   const held = oneReply(await redisPipeline([["GET", addressKey(room, email)]]), "the Discord account an address brought in");
   if (held !== null && !(typeof held === "string" && SNOWFLAKE.test(held))) throw new UnknownReplyError("the Discord account an address brought in");
   const commands: (string | number)[][] = [
-    ["HDEL", membersKey(room), userId],
-    ["ZREM", DUE_KEY, `${sid}|${userId}`],
+    ...(linkOnly ? [] : [["HDEL", membersKey(room), userId], ["ZREM", DUE_KEY, `${sid}|${userId}`]]),
     ...(held === userId ? [["DEL", addressKey(room, email)]] : []),
   ];
+  if (!commands.length) return;
   // The deletes are read too: a missing, short or queued answer is not "forgotten", so the erasure is retried.
   // Each command targets exactly one field, member or key, so only 0 or 1 is known; any other count is unknown (Codex Z on #2932).
   const replies = repliesFor(await redisPipeline(commands), commands.length);
@@ -400,9 +403,12 @@ export async function dropDue(sid: string, userId: string): Promise<void> {
   await redisPipeline([["ZREM", DUE_KEY, `${sid}|${userId}`]]);
 }
 
-/** Puts a person first in line to be checked: a refund made in the studio, say. */
-export async function checkSoon(sid: string, userId: string): Promise<void> {
-  await redisPipeline([["ZADD", DUE_KEY, 0, `${sid}|${userId}`]]);
+/**
+ * Puts a person first in line to be checked: a refund made in the studio, say. `inLine` only moves somebody who is still
+ * in the line (XX), so one deleted since the run read it is never put back.
+ */
+export async function checkSoon(sid: string, userId: string, inLine = false): Promise<void> {
+  await redisPipeline([["ZADD", DUE_KEY, ...(inLine ? ["XX"] : []), 0, `${sid}|${userId}`]]);
 }
 
 /**

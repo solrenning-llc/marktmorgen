@@ -330,6 +330,50 @@ async function main(): Promise<void> {
   is("and with a role given: the row read once more", await billed(without, gone), ["gone", lost + each + 1, 2]);
   await original([["DEL", `nl:dc:prod:${room}`]]);
 
+  part("one Discord account, two buyers: what is the second one's stays theirs");
+  const SECOND = normaliseEmail("d2-second@example.test");
+  const secondLink = `nl:dc:addr:${room}:${emailKey(SECOND)}`;
+  const theirs = JSON.stringify({ e: SECOND, n: "second", p: [productId], r: [ROLE], at: 2, checked: 2 });
+  const shared = async () => {
+    await ready();
+    await original([["HSET", memberKey, USER, theirs], ["SET", secondLink, USER], ["DEL", "nl:dc:due"], ["ZADD", "nl:dc:due", 1, `${store.sid}|${USER}`]]);
+    roles.length = 0;
+  };
+  const second = async () => original([["HGET", memberKey, USER], ["GET", secondLink], ["ZSCORE", "nl:dc:due", `${store.sid}|${USER}`], ["GET", addressKey]]);
+  await shared();
+  is("the first is deleted: only their own link goes, and no role is taken", [(await forgetDiscordPerson(store, EMAIL, [])).rolesLeft, (await second()).map(String), roles], [false, [theirs, USER, "1", "null"], []]);
+  await shared();
+  const ANOTHER = "523456789012345678";
+  is("the first joins with another account of theirs", (await joinServer({ store, email: EMAIL, accessToken: "t", user: { id: ANOTHER, name: "first" } })).ok, true);
+  is("the second keeps the row, the link, the line and the role", [(await second()).map(String), roles], [[theirs, USER, "1", ANOTHER], [`PUT ${ROLE}`]]);
+  await original([["HDEL", memberKey, ANOTHER], ["ZREM", "nl:dc:due", `${store.sid}|${ANOTHER}`]]);
+  await shared();
+  await original([["HSET", memberKey, USER, holds], ["DEL", secondLink], ["SET", `nl:dc:ok:${room}:${emailKey(SECOND)}:${productId}`, JSON.stringify({ v: "1", ok: true })]]);
+  is("the second joins with the first one's account: the first one's link goes", [(await joinServer({ store, email: SECOND, accessToken: "t", user: { id: USER, name: "second" } })).ok, (JSON.parse(String((await second())[0])) as { e?: string } | null)?.e, (await second()).slice(1).filter((_, i) => i !== 1), await line()], [true, SECOND, [USER, null], 1]);
+  await original([["DEL", secondLink]]);
+
+  part("a run that puts back who it did not check: never somebody deleted since it read the line");
+  for (const [how, late] of [["it is out of time", true], ["the check fails", false]] as const) for (const deletedNow of [true, false]) {
+    await ready();
+    await original([["DEL", "nl:dc:due"], ["ZADD", "nl:dc:due", 1, `${store.sid}|${USER}`]]);
+    const said = console.error;
+    console.error = () => {};
+    let read = false;
+    redis.pipeline = (async (commands: Command[]) => {
+      if (read && !late && commands.some((c) => c[0] === "SET" && String(c[1]).startsWith("nl:dc:mlock:"))) throw new Error("synthetic: no answer");
+      const out = await original(commands);
+      if (!read && commands.some((c) => c[0] === "ZADD" && c.includes("XX"))) {
+        read = true;
+        if (deletedNow) await original([["HDEL", memberKey, USER], ["DEL", addressKey], ["ZREM", "nl:dc:due", `${store.sid}|${USER}`]]);
+      }
+      return out;
+    }) as typeof redis.pipeline;
+    await sweepDiscord(late ? Date.now() - 1 : Date.now() + 60_000);
+    redis.pipeline = original as typeof redis.pipeline;
+    console.error = said;
+    is(`${how}, ${deletedNow ? "deleted: not put back" : "still there: first in line again"}`, (await original([["ZSCORE", "nl:dc:due", `${store.sid}|${USER}`]])).map(String), [deletedNow ? "null" : "0"]);
+  }
+
   part("a role being given while the store disconnects the server, which waits for nobody");
   await ready();
   roles.length = 0;

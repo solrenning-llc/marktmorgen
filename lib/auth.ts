@@ -56,6 +56,7 @@ import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import { deriveKey } from "@/lib/secret-box";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
+import { takeOnce } from "@/lib/redis-take-once";
 import { deleteIfHeldOnly } from "@/lib/redis-lock";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { isHouseAddress } from "@/lib/house-store";
@@ -437,12 +438,17 @@ export async function isMoving(email: string): Promise<boolean> {
  */
 export async function sessionMark(id: string | undefined, email: string): Promise<string | null> {
   if (!id || !isRedisConfigured() || !/^[0-9a-f]{64}$/.test(id)) return null;
-  const [owner, mark] = await redisPipeline([
+  // Exactly the two replies asked, each a text or nothing (CX-123 rule 24; #4058): a mark read from an answer of any
+  // other shape (one reply more or less, a reply of another kind) is not a second step, nor "none", which would read
+  // as an emailed link's session: it throws, and every gate on it refuses (lib/second-step-gate.ts, lib/team.ts).
+  const replies = repliesFor(await redisPipeline([
     ["GET", await sessionKey(id)],
     ["GET", await secondKey(id)],
-  ]);
-  if (typeof owner !== "string" || !owner || owner !== normaliseEmail(email)) return null;
-  return typeof mark === "string" && mark ? mark : null;
+  ]), 2);
+  if (!replies || replies.some((reply) => reply !== null && typeof reply !== "string")) throw new UnknownReplyError("a session's second step");
+  const [owner, mark] = replies as (string | null)[];
+  if (!owner || owner !== normaliseEmail(email)) return null;
+  return mark ? mark : null;
 }
 
 /** The step a mark names: "passkey:<id>" is a passkey. */
@@ -476,8 +482,9 @@ export class SessionsUnknownError extends UnknownReplyError {
 export async function dropSecondStep(email: string, gone: (mark: string) => boolean, keep?: string): Promise<number> {
   if (!isRedisConfigured()) return 0;
   const owned = await sessionsKey(normaliseEmail(email));
-  const [members] = await redisPipeline([["SMEMBERS", owned]]);
-  const keys = stringList(members);
+  const members = repliesFor(await redisPipeline([["SMEMBERS", owned]]), 1)?.[0];
+  // Every member a session's key, as endAllSessions reads it (Claude 6 z5v4's LEVE on #5144): any other is never DELed.
+  const keys = sessionMembers(members);
   if (!keys) throw new SessionsUnknownError("an account's sessions");
   if (!keys.length) return 0;
   const marks = await Promise.all(keys.map((key) => secondKeyOf(key)));
@@ -504,6 +511,19 @@ export async function dropSecondStep(email: string, gone: (mark: string) => bool
 function removedEach(replies: unknown, commands: number): boolean {
   const answers = repliesFor(replies, commands);
   return answers !== null && answers.every((answer) => countOf(answer) === 0 || countOf(answer) === 1);
+}
+
+/** A session's key, as openSession names it (sessionKey): the only shape an account's sessions set holds. */
+const SESSION_KEY = /^nl:auth:session:[0-9a-f]{40}$/;
+
+/**
+ * An account's sessions set read exactly (rule 24; Codex G, #4287 item 4): every member a session's key, or null.
+ * A member in any other shape is never deleted as a key: the set is unknown, and nothing is closed. `reply` is the one
+ * reply of an exact one-command answer (repliesFor): the first of a longer answer is never read as the set (#4059).
+ */
+function sessionMembers(reply: unknown): string[] | null {
+  const keys = stringList(reply);
+  return keys && keys.every((key) => SESSION_KEY.test(key)) ? keys : null;
 }
 
 const sessionsKey = async (email: string) =>
@@ -610,15 +630,8 @@ export async function spendMoveLink(
   if (!isRedisConfigured()) return null;
   if (!/^[0-9a-f]{64}$/.test(token)) return null;
 
-  const key = await moveKey(token);
-  let raw: unknown;
-  try {
-    [raw] = await redisPipeline([["GETDEL", key]]);
-  } catch {
-    const [read] = await redisPipeline([["GET", key]]);
-    const [removed] = await redisPipeline([["DEL", key]]);
-    raw = countOf(removed) === 1 ? read : null;
-  }
+  // Read in its exact shape, once (lib/redis-take-once.ts; #4055): an answer of another shape moves nothing.
+  const raw = await takeOnce(await moveKey(token));
   if (typeof raw !== "string" || !raw) return null;
 
   try {
@@ -811,7 +824,9 @@ async function spendLinkKey(key: string): Promise<string | null | undefined> {
     const spent = repliesFor(await redisPipeline([["GETDEL", key]]), 1);
     if (!spent) return undefined;
     email = spent[0];
-  } catch {
+  } catch (error) {
+    // Answered, in a shape the client itself refuses: unknown as above, never "GETDEL is not served" (lib/redis-take-once.ts).
+    if (error instanceof UnknownReplyError) return undefined;
     const read = repliesFor(await redisPipeline([["GET", key]]), 1);
     const removed = repliesFor(await redisPipeline([["DEL", key]]), 1);
     if (!read || !removed || (removed[0] !== 0 && removed[0] !== 1)) return undefined;
@@ -916,15 +931,8 @@ export async function keepGoogleState(state: string, value: string): Promise<voi
 /** Spends it, once: two answers that arrive together cannot both read it. */
 export async function takeGoogleState(state: string): Promise<string | null> {
   if (!isRedisConfigured()) return null;
-  const key = await googleKey(state);
-  let value: unknown;
-  try {
-    [value] = await redisPipeline([["GETDEL", key]]);
-  } catch {
-    const [read] = await redisPipeline([["GET", key]]);
-    const [removed] = await redisPipeline([["DEL", key]]);
-    value = countOf(removed) === 1 ? read : null;
-  }
+  // Read in its exact shape, once (lib/redis-take-once.ts; #4055): an answer of another shape opens nothing.
+  const value = await takeOnce(await googleKey(state));
   return typeof value === "string" && value ? value : null;
 }
 
@@ -999,9 +1007,9 @@ export async function endAllSessions(email: string): Promise<number | null> {
   if (!isRedisConfigured()) return 0;
   const owned = await sessionsKey(normaliseEmail(email));
   try {
-    const [members] = await redisPipeline([["SMEMBERS", owned]]);
+    const members = repliesFor(await redisPipeline([["SMEMBERS", owned]]), 1)?.[0];
     // The set is the only way to the sessions (audit SG2, rule 30): unread, it is kept and nothing is deleted.
-    const keys = stringList(members);
+    const keys = sessionMembers(members);
     if (!keys) throw new SessionsUnknownError("an account's sessions");
     const marks = await Promise.all(keys.map((key) => secondKeyOf(key)));
     // Only the sessions read leave the set (#4263, as dropSecondStep does): a login landing between the read and these
@@ -1030,9 +1038,9 @@ export async function endOtherSessions(email: string, keep: string | undefined):
   const owned = await sessionsKey(normaliseEmail(email));
   try {
     const kept = await sessionKey(keep);
-    const [members] = await redisPipeline([["SMEMBERS", owned]]);
+    const members = repliesFor(await redisPipeline([["SMEMBERS", owned]]), 1)?.[0];
     // As endAllSessions: the set is the only way to the sessions, so an unread one closes nothing.
-    const keys = stringList(members);
+    const keys = sessionMembers(members);
     if (!keys) throw new SessionsUnknownError("an account's sessions");
     const others = keys.filter((key) => key !== kept);
     if (!others.length) return 0;

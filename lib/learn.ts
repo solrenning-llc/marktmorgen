@@ -842,12 +842,15 @@ export async function noteStudentStamp(
   if (stamp === "unknown") return;
   const next = stamp === null ? null : stampOf(stamp);
   // Only over the row read: Stripe was asked in between, and a student deleted meanwhile stays deleted. A row a visit to
-  // the course wrote meanwhile is read once more, so the end that was just paid for is not lost to it.
+  // the course wrote meanwhile is read once more, so the end that was just paid for is not lost to it; one that has
+  // another end by then was given it by a later answer than this one, and keeps it.
+  let before: number | null | undefined;
   for (let again = true; typeof raw === "string"; again = false) {
     const row = rowOf(raw);
     if (!row) return;
     const had = stampOf(row.x);
-    if (had === next) return;
+    if (had === next || (before !== undefined && had !== before)) return;
+    before = had;
     let took = 0;
     if (next === null) delete row.x;
     else {

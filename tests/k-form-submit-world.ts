@@ -27,6 +27,8 @@ export function normaliseHandle(value: string) { return value; }
 export async function storeForHandle(handle: string) { return handle === shop.handle ? shop : null; }
 /** The store has its list (lib/erasure-fence.ts), so none is ever asked for. */
 export async function listForNaming() { throw new Error('the synthetic store already has its list'); }
+export async function ensureListId() { throw new Error('the synthetic store already has its list'); }
+export function storeRef() { return 'submit-owner@example.com'; }
 export async function storeForIdExact() { throw new Error('the synthetic store already has its list'); }
 export async function ensureListId() { throw new Error('the synthetic store already has its list'); }
 export const storeRef = (store: { email: string }) => store.email;

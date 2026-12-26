@@ -182,7 +182,7 @@ async function main(): Promise<void> {
   for (const [verdict, status, state] of [["approved", 503, "waiting"], ["again", 200, "again"]] as const) {
     const w = await world();
     // The lesson asks for work that the creator reads, and Dana's row holds her address.
-    const tasked = { ...w.course, modules: w.course.modules.map((one) => ({ ...one, lessons: one.lessons.map((lesson) => ({ ...lesson, task: { prompt: "Send your kiln log.", review: true } })) })) } as Course;
+    const tasked = { ...w.course, modules: w.course.modules.map((one) => ({ ...one, lessons: one.lessons.map((lesson) => ({ ...lesson, task: { prompt: "Send your kiln log.", review: true, gate: false, file: false } })) })) } as Course;
     await saveCourse(tasked, w.store);
     await touchStudent(w.course.id, DANA, NOW() - 100, w.store);
     await handIn({ courseId: w.course.id, lessonId: w.lesson, who: emailKey(DANA), email: DANA, task: { review: true } as Parameters<typeof handIn>[0]["task"], text: "My kiln log", file: null, data: w.store, erasure: { listId: w.store.listId!, email: DANA } });

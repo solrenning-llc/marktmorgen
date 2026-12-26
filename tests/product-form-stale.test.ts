@@ -312,11 +312,30 @@ async function main() {
   await old.save();
   is("words typed over it are not saved before it is shown", [await words(), old.notice()?.rows.map((r) => [r.label, r.saved, r.mine]), (old.notice() as { unshown?: boolean } | undefined)?.unshown], ["Theirs.", [["The full description", "Theirs.", "Typed over it."]], true]);
   const said = find(old.view.tree(), (n) => (n.type as { name?: string } | undefined)?.name === "ChangedNotice")[0];
-  is("which is what the notice says", texts((said.type as unknown as (props: unknown) => never)(said.props)).join(" ").split("The full description")[0].replace(/\s+/g, " ").trim(), "A description you were not shown This product has a description that could not be shown when you opened this form, so nothing was saved. Your changes are still in the form. This is where the two differ:");
+  is("which is what the notice says", (said ? texts((said.type as unknown as (props: unknown) => never)(said.props)) : []).join(" ").split("The full description")[0].replace(/\s+/g, " ").trim(), "A description you were not shown This product has a description that could not be shown when you opened this form, so nothing was saved. Your changes are still in the form. This is where the two differ:");
   old.notice()?.onKeep();
   await old.settle();
   await old.save();
   is("then they are, once chosen", [await words(), old.form()], ["Typed over it.", undefined]);
+
+  // Told apart by the route: a field somebody changed is a change, whether or not the description was shown.
+  const opened = productFormMark(await listed());
+  await elsewhere({ title: "Theirs now", about: "Stored." });
+  const both = await post({ ...FORM, id, title: "Mine now", about: "Mine", was: { product: opened } });
+  is("with a field changed as well, it is a change", [both.status, both.body.unshown], [409, false]);
+  // A save that says nothing of the description reads nothing of it.
+  let looked = 0;
+  redis.pipeline = (async (list: (string | number)[][]) => {
+    looked += list.filter((c) => c[0] === "GET" && String(c[1]).startsWith("nl:product:about:")).length;
+    return send(list as never);
+  }) as never;
+  const quietly = await post({ ...FORM, id, title: "Mine now", was: { product: productFormMark(await listed()), about: "" } });
+  redis.pipeline = send;
+  is("a save without a description does not read it", [quietly.body.ok, looked, await words()], [true, 0, "Stored."]);
+  // The mark's fields are compared whole: another number of payments is another price.
+  await elsewhere({ title: "Mine now", payments: "6", about: "Stored." });
+  const plan = await post({ ...FORM, id, title: "Mine now", payments: "12", was: { product: productFormMark({ ...(await listed()), recurring: { ...(await listed()).recurring!, payments: 0 } }) } });
+  is("how it charges, part by part", [plan.status, plan.body.unshown], [409, false]);
 
   done();
 }

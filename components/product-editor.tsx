@@ -370,10 +370,7 @@ async function send(
       cleanupPending?: boolean;
     };
     if (data.ok) return { problem: null, quiet: Array.isArray(data.quiet) ? data.quiet : [], pending: data.cleanupPending === true };
-    if (data.error === "stale") {
-      const changed = data as unknown as Changed;
-      return { ...wrong(changed.unshown ? UNSHOWN_MESSAGE : CHANGED_MESSAGE), changed };
-    }
+    if (data.error === "stale") return { ...wrong(CHANGED_MESSAGE), changed: data as unknown as Changed };
     if (data.error === "link") {
       // The server says which way the link was wrong; the creator gets that
       // sentence rather than a generic failure they cannot act on.

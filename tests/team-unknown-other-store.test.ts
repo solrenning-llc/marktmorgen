@@ -7,9 +7,11 @@
  *   answer (and keeps it in the index), and resolveAccess treats the switcher's remembered store whose
  *   team cannot be read as "not this one", falling back to the person's own store. A store the request
  *   pins still throws: no role is ever granted on an unknown read.
- * - Deleting a store whose team record answers in an unknown shape still forgets the team and its log
- *   (dropTeam), so the store's deletion goes on; the teammates' index entries it could not read are left
- *   for memberStores, which drops them on the confirmed absence that follows.
+ * - Deleting a store whose team record answers in an unknown shape (dropTeam): the deletion that is tried
+ *   again deletes nothing of the team and throws, so the team, its log and the teammates' index entries are
+ *   there for the next try. The daily walk of a closed store (`apply`) still forgets the team and its log, so
+ *   it goes on; the index entries it could not read are left for memberStores, which drops them on the
+ *   confirmed absence that follows.
  *
  * Synthetic stores and Redis only (tests/redis-stub.ts); replies are made malformed on purpose.
  */

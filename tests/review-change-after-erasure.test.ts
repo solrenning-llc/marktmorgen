@@ -4,7 +4,8 @@
  * takes no product's lock, so when it deleted the review in between, the write put the buyer's name and words back,
  * with nothing left to delete them again.
  */
-import { markRefunded, readReview, saveReview, setHidden, setReply, setReviewPhoto } from "@/lib/reviews";
+import { deleteReview, markRefunded, readReview, saveReview, setHidden, setReply, setReviewPhoto } from "@/lib/reviews";
+import { dataUsed, noteData } from "@/lib/store-data";
 import { ROOM } from "./data-room";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -67,6 +68,35 @@ async function main(): Promise<void> {
     const id = await review();
     await erasedAfter((c) => c[0] === "HGETALL" && c[1] === ROW, () => setHidden(STATS, PRODUCT, id, true, "private"));
     is("nothing is left", left(), []);
+  }
+
+  part("deleted by its buyer while the store is erased: neither its hide nor the other reviews' numbers are kept");
+  {
+    const id = await review();
+    await setHidden(STATS, PRODUCT, id, true, "private");
+    await saveReview(STATS, { productId: PRODUCT, email: "second@example.com", reference: "cs_test_reviewchange0002", pi: "pi_other", rating: 4, text: "Good.", name: "Sam" }, ROOM);
+    await erasedAfter((c) => c[0] === "HGETALL" && c[1] === ROW, () => deleteReview(STATS, PRODUCT, id, ROOM));
+    is("nothing is left", left(), []);
+    const again = await review();
+    await setHidden(STATS, PRODUCT, again, true, "private");
+    const hidden = String(await one(["HGET", ROW, again]));
+    // Two reviews' worth, for the one deleted twice below.
+    await noteData(ROOM, [{ slot: `rv:${PRODUCT}`, bytes: 1_000 }]);
+    const full = (await dataUsed(ROOM))?.used ?? 0;
+    is("with nothing in the way its hide stays", [await deleteReview(STATS, PRODUCT, again, ROOM), await one(["HGET", `nl:rev:hid:${STATS}:${PRODUCT}`, again]), await one(["EXISTS", ROW])], ["deleted", "private", 0]);
+    is("and the review's room comes back", full - ((await dataUsed(ROOM))?.used ?? 0) > 100, true);
+    // Written again by the same buyer it is still hidden, and its hide is already kept when it is deleted again.
+    await redis.pipeline([["HSET", ROW, again, hidden]]);
+    const twice = (await dataUsed(ROOM))?.used ?? 0;
+    is("deleted again, its room comes back too", [await deleteReview(STATS, PRODUCT, again, ROOM), twice - ((await dataUsed(ROOM))?.used ?? 0) > 100], ["deleted", true]);
+  }
+
+  part("an answer not written gives back the room it took");
+  {
+    const id = await review();
+    const used = await dataUsed(ROOM);
+    await erasedAfter(readsRow, () => setReply(STATS, PRODUCT, id, "Thank you, and see you in spring.", ROOM));
+    is("as much as before", await dataUsed(ROOM), used);
   }
 
   part("a review changed meanwhile is not written over");

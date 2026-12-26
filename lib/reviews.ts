@@ -327,16 +327,19 @@ async function counting(statsId: string, productId: string, without = ""): Promi
   return { summary, keep: reviews.length ? ["HSET", summaryKey(statsId), productId, JSON.stringify(summary)] : ["HDEL", summaryKey(statsId), productId] };
 }
 
-/** Keeps a product's numbers only while it has reviews: never for a store erased since they were read. */
+/**
+ * Keeps one field about a product's reviews (its numbers, or a hide left by a review being deleted) only while the
+ * product has reviews: never for a store erased since they were read.
+ */
 export const SUMMARY_IF_REVIEWS = `-- marktmorgen:review-summary-if:v1
 if redis.call("EXISTS", KEYS[1]) == 0 then return 0 end
 return redis.call("HSET", KEYS[2], ARGV[1], ARGV[2])`;
+const ifReviews = (statsId: string, productId: string, [, key, field, value]: (string | number)[]) => ["EVAL", SUMMARY_IF_REVIEWS, 2, productKey(statsId, productId), key, field, value];
 
 /** Counts a product's numbers again from its reviews, and keeps them. */
 async function recount(statsId: string, productId: string): Promise<Summary> {
   const { summary, keep } = await counting(statsId, productId);
-  const hash = productKey(statsId, productId);
-  await redisPipeline([keep[0] === "HSET" ? ["EVAL", SUMMARY_IF_REVIEWS, 2, hash, summaryKey(statsId), productId, keep[3]] : keep]);
+  await redisPipeline([keep[0] === "HSET" ? ifReviews(statsId, productId, keep) : keep]);
   return summary;
 }
 
@@ -597,7 +600,7 @@ function exactWriteReplies(replies: unknown, commands: (string | number)[][]): u
     }
     const count = countOf(reply);
     const most =
-      name === "HDEL" || name === "ZREM" ? rest.length : name === "DEL" ? rest.length + 1 : name === "HSET" ? rest.length / 2 : name === "ZREMRANGEBYSCORE" ? Number.MAX_SAFE_INTEGER : -1;
+      name === "HDEL" || name === "ZREM" ? rest.length : name === "DEL" ? rest.length + 1 : name === "HSET" ? rest.length / 2 : name === "EVAL" ? 1 : name === "ZREMRANGEBYSCORE" ? Number.MAX_SAFE_INTEGER : -1;
     if (count === null || count > most) return null;
   }
   return list;
@@ -626,15 +629,16 @@ export async function deleteReview(statsId: string, productId: string, id: strin
     // page until another review changed: pressed again, the deletion finds no review and counts nothing.
     const { keep } = await counting(statsId, productId, id);
     const deletion: (string | number)[][] = [
+      // The hide first, while the review is there: for a store erased since it was read, neither is written.
+      ...(keepHide ? [ifReviews(statsId, productId, ["HSET", hiddenKey(statsId, productId), id, gone.hiddenReason ?? ""])] : []),
       ["HDEL", productKey(statsId, productId), id],
-      keep,
+      keep[0] === "HSET" ? ifReviews(statsId, productId, keep) : keep,
       ["ZREM", visibleKey(statsId, productId), id],
       ["ZREM", allKey(statsId), `${productId}|${id}`],
       ["ZREM", newKey(statsId), `${productId}|${id}`],
       // The AI summary that counted it goes in the same request: when it cannot, the deletion fails with it. One hidden or
       // refunded was never counted, and takes none away.
       ...(counted(gone) ? summaryGone(statsId, productId, gone.createdAt) : []),
-      ...(keepHide ? [["HSET", hiddenKey(statsId, productId), id, gone.hiddenReason ?? ""]] : []),
     ];
     // Every reply in its exact shape, or the deletion is unknown: no room given back, and the field is read again
     // (below) before it is said as deleted or thrown.
@@ -642,7 +646,7 @@ export async function deleteReview(statsId: string, productId: string, id: strin
     // Its room given back only once its own HDEL answered that it removed the review: never twice for two
     // deletions racing. A request that failed may still have run the HDEL (an error on another command); the room
     // then stays counted, more than is used, never less.
-    if (replies?.[0] === 1) await giveData(room, [{ slot: REVIEWS_SLOT(productId), bytes: reviewBytes(gone) }]);
+    if (replies?.[keepHide ? 1 : 0] === 1) await giveData(room, [{ slot: REVIEWS_SLOT(productId), bytes: reviewBytes(gone) }]);
     // Replies in an unknown shape, or none at all: the field is read again, exactly. Confirmed absent means its HDEL ran, so the review
     // is deleted (the caller drops or hands over its photo; its room stays counted, as above). Still there, or read
     // again in another shape, throws.
@@ -688,7 +692,10 @@ async function creatorChange(
     const read = String(replies[0]);
     if (photoOnly) return (await photoWritten(statsId, after, read)) ? after : ("busy" as const);
     const gone = counted(before) && ((after.hidden && !before.hidden) || (after.refunded && !before.refunded));
-    if (!(await writeOver(statsId, after, read, gone ? summaryGone(statsId, productId, before.createdAt) : []))) return "busy" as const;
+    if (!(await writeOver(statsId, after, read, gone ? summaryGone(statsId, productId, before.createdAt) : []))) {
+      if (room && grown > 0) await giveData(room, [{ slot: REVIEWS_SLOT(productId), bytes: grown }]);
+      return "busy" as const;
+    }
     // What a shorter answer frees is given back only once it is written.
     if (room && grown < 0) await giveData(room, [{ slot: REVIEWS_SLOT(productId), bytes: -grown }]);
     await recount(statsId, productId);

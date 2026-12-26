@@ -1554,7 +1554,9 @@ export const HIT_FIELDS_MAX_BYTES = (HIT_TEXT_FIELDS.length + 1) * HIT_FIELD_MAX
  * look for ("" for none) and HIT_FIELD_MAX_BYTES. As the whole record is read (parseStore):
  *   - a lone surrogate, which JSON.stringify writes as an escape (a text cut in an emoji's middle, as a name kept to
  *     60 characters can be) and Redis's cjson refuses, is read as U+FFFD first, so the record still decodes (Claude
- *     2's independent review: without it the store would not be counted at all);
+ *     2's independent review: without it the store would not be counted at all). One escape is taken at a time, a pair
+ *     of backslashes as one, so the time grows with the record and no more: nothing else in the database is answered
+ *     while this runs;
  *   - a link is known as parseStoreLinks keeps it (lib/store-link.ts, the first MAX_STORE_LINKS kept);
  *   - a product as productIdFor names it (lib/catalog.ts, parseCatalog: the items of a catalog with its own id, or the
  *     old products list of a record from before catalogs; the first of each id, MAX_PRODUCTS at most);
@@ -1568,8 +1570,8 @@ export const STORE_FOR_HIT = `-- marktmorgen:store-for-hit:v2
 local raw = redis.call('GET', KEYS[1])
 if not raw then return false end
 local bs = string.char(92)
-raw = (string.gsub(raw, '(' .. bs .. '+)u([dD][89a-fA-F]%x%x)', function(slashes, hex)
-  if #slashes % 2 == 1 then return string.sub(slashes, 1, -2) .. bs .. 'ufffd' end
+raw = (string.gsub(raw, bs .. '(.[dD]?[89a-fA-F]?%x?%x?)', function(e)
+  if #e == 5 and string.sub(e, 1, 1) == 'u' then return bs .. 'ufffd' end
   return nil
 end))
 local ok, r = pcall(cjson.decode, raw)

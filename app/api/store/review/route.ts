@@ -26,8 +26,10 @@ async function leftOfReview(store: Store, before: Review, photoGone: boolean): P
   const statsId = store.statsId as string;
   const now = await readReview(statsId, before.productId, before.id).catch(() => undefined);
   await refreshStoreQuotes(store);
-  if (before.text && now?.text !== before.text) await forgetReviewWords(statsId, before.text);
+  // The photo first: dropping it never throws, and nothing names it once the review is gone.
   if (before.photo && !photoGone && now !== undefined && now?.photo?.path !== before.photo.path) await dropReviewPhoto(before.photo);
+  const words = before.text;
+  if (words && now?.text !== words) await forgetReviewWords(statsId, words).catch(() => forgetReviewWords(statsId, words));
 }
 
 /**

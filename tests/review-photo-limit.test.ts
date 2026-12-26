@@ -338,6 +338,26 @@ async function main() {
   const both = await unsure(true, true);
   is("deleted, and neither that nor the look after it answered: once the buyer is told to try again, its photo and its quoted words go", both.left, ["error", false, false, false]);
   is("(pressed again, it is said as deleted)", await drop(both.buyer.session), "deleted");
+  // After the answer, the review is read as gone and the summaries do not answer, once or for good.
+  for (const times of [1, 9]) {
+    const buyer = await withPhoto();
+    await later();
+    quote(`Lost ${buyers}.`);
+    await losing(writes("HDEL"), true, () => drop(buyer.session), true);
+    let misses = 0;
+    const answering = redis.pipeline;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (misses < times && commands.some((c) => c[0] === "GET" && c[1] === month)) {
+        misses += 1;
+        throw new Error("no answer (test)");
+      }
+      return real(commands);
+    }) as typeof redis.pipeline;
+    await later().catch(() => {});
+    redis.pipeline = answering;
+    is(`the words not forgotten at first, ${times === 1 ? "once" : "nor again"}: the photo goes all the same${times === 1 ? ", and the words on the second try" : ""}`, [files.has(buyer.path), redis.keys().includes(month)], [false, times !== 1]);
+    redis.run(["DEL", month]);
+  }
   is("not deleted, and neither answered: the review keeps its photo, and its words stay quoted", (await unsure(false, true)).left, ["error", true, true, true]);
   is("nor the read after the answer: the photo is not touched on a guess, and the words go", (await unsure(false, false)).left, ["error", true, true, false]);
   const rewritten = await withPhoto();

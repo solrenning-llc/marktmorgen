@@ -219,6 +219,12 @@ async function main(): Promise<void> {
   await claimHandle(early, "earlystore", "Early Store", "");
   const old = { ...(await storeForEmail(early))!, listId: null, statsId: null } as typeof store;
   redis.run(["SET", await ownerKey(early), JSON.stringify({ ...JSON.parse(String(redis.run(["GET", await ownerKey(early)]))), listId: null, statsId: null })]);
+  // Another save holds the store just then: no list to ask, said the same way as above, never an error of its own.
+  const held = (await ownerKey(early)).replace("nl:store:owner:", "nl:store:lock:");
+  redis.run(["SET", held, "another-save", "EX", 60]);
+  const busy = await membersFence(old, [gus], Date.now()).then(() => "made", (error: Error) => error.message);
+  redis.run(["DEL", held]);
+  is("a store another save holds just then has no list to ask, and nothing is written", busy.includes("has no list of deleted people to be written against"), true);
   const given = (await membersFence(old, [gus], Date.now()))?.listId;
   is("a store from before those records is given its list", [Boolean(given), (await storeForEmail(early))?.listId], [true, given]);
   is("a message naming nobody needs no list", await membersFence(stale, [""], Date.now()), null);

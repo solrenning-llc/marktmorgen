@@ -3,9 +3,12 @@
  * (Claude 2's LOW on #3287). The switch takes a 60 s lock, then reads the
  * member, the grant and the price; if those reads take long enough for the
  * lock to run out and another switch takes it, the charging POST must not be
- * sent: the answer is "busy" and nothing reaches Stripe. A concurrent preview
- * at another second has its own idempotency key, so without this a second
- * charge could go out.
+ * sent: the answer is "busy" and no charge is sent. A concurrent preview at
+ * another second has its own idempotency key, so without this a second charge
+ * could go out. When the lock cannot be held and nobody else is known to have
+ * it, no charge is sent either, and the answer is "error", which says that
+ * nothing was changed, never that another change is under way (GPT-6.1 Terra
+ * on #6055).
  * Synthetic only: the Redis stub and a stand-in for Stripe.
  */
 // Fixture reused from tests/cx1-review-2764-transport.test.ts (CX1 proof 08f9d750d).
@@ -26,7 +29,14 @@ const now = Math.floor(Date.now() / 1000);
 const consent = { version: EU_WITHDRAWAL_CONSENT_VERSION, at: now };
 let product = "", mode = "exact", actualPrice = "price_CX1Monthly0001", actualConsent = "";
 let chargeRequests = 0;
-let stealLock = false;
+/** What becomes of the lock while the member's reads run: held, taken by another switch, run out, or a Redis that does not answer the hold. */
+let lockMeanwhile: "held" | "taken" | "run out" | "not answered" = "held";
+const LOCK = `nl:tier:${subscription}:lock`;
+const pipeline = redis.pipeline.bind(redis);
+redis.pipeline = (async (commands: Parameters<typeof pipeline>[0]) => {
+  if (lockMeanwhile === "not answered" && String(commands[0][1]).startsWith("-- marktmorgen:extend:")) throw new TypeError("Synthetic: Redis did not answer");
+  return pipeline(commands);
+}) as typeof redis.pipeline;
 const row = () => ({
   id: subscription, object: "subscription", status: "active", customer, created: now - 90 * 86400,
   start_date: now - 90 * 86400, trial_end: null, discount: null, discounts: [], pause_collection: null,
@@ -44,7 +54,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (method === "GET" && path === `/customers/${customer}`) return json({ id: customer, email: "member@example.test" });
   if (method === "GET" && path === "/subscriptions") {
     // The member's reads took past the lock's term, and another switch of the same membership took it.
-    if (stealLock) await redis.pipeline([["SET", `nl:tier:${subscription}:lock`, "another-switch-token", "EX", 60]]);
+    if (lockMeanwhile === "taken") await pipeline([["SET", LOCK, "another-switch-token", "EX", 60]]);
+    if (lockMeanwhile === "run out") await pipeline([["DEL", LOCK]]);
     return json({ object: "list", data: [row()], has_more: false });
   }
   if (method === "POST" && path === "/prices") return json({ id: "price_CX1Target0001" });
@@ -95,21 +106,22 @@ async function main() {
       if (!yearly.ok) throw new Error("Missing yearly offer");
       store = (await storeForEmail(owner))!;
     }
-    for (const steal of [false, true]) {
-      mode = "exact"; stealLock = steal;
+    for (const [meanwhile, answer, charges, lockAfter] of [
+      ["held", "applied", 1, null],
+      ["taken", "busy", 0, "another-switch-token"],
+      ["run out", "error", 0, null],
+      ["not answered", "error", 0, null],
+    ] as const) {
+      mode = "exact"; lockMeanwhile = meanwhile;
       emails.length = 0; calls.length = 0; chargeRequests = 0;
-      await redis.pipeline([["DEL", `nl:tier:${subscription}:lock`]]);
+      await pipeline([["DEL", LOCK]]);
       actualPrice = "price_CX1Monthly0001"; actualConsent = "";
       const result = flow === "tier"
         ? await switchTier(store, token, subscription, b.product.id, now, consent)
         : await switchYearly(store, token, subscription, now, consent);
-      const reason = result.ok ? "applied" : result.reason;
-      if (!steal) is(`${flow}: control, the lock held throughout: applied with one charge`, [reason, chargeRequests], ["applied", 1]);
-      else {
-        is(`${flow}: the lock ran out and was taken before the charge: busy, nothing sent to Stripe`, [reason, chargeRequests], ["busy", 0]);
-        const lock = (await redis.pipeline([["GET", `nl:tier:${subscription}:lock`]]))[0];
-        is(`${flow}: the other switch's lock is left as it is`, lock, "another-switch-token");
-      }
+      lockMeanwhile = "held";
+      is(`${flow}: the lock ${meanwhile} before the charge: ${answer}, ${charges === 1 ? "one charge" : "no charge sent"}`, [result.ok ? "applied" : result.reason, chargeRequests], [answer, charges]);
+      is(`${flow}: the lock ${meanwhile}: what it holds after`, (await pipeline([["GET", LOCK]]))[0], lockAfter);
     }
   }
   done();

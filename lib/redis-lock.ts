@@ -100,6 +100,12 @@ export async function holdLock(held: Held): Promise<boolean> {
   return (await script(EXTEND, [held.key], [held.token, held.ttlSeconds])) === 1;
 }
 
+/** Whether somebody else holds the lock now, read exactly: false when it is ours, when nobody has it, and when it could not be read. */
+export async function heldByAnother(held: Held): Promise<boolean> {
+  const read = await redisPipeline([["GET", held.key]]).then((replies) => repliesFor(replies, 1), () => null);
+  return typeof read?.[0] === "string" && read[0] !== held.token;
+}
+
 /**
  * Sets `key` to `value` only while the lock is still ours — and, with `absent`, only when nothing is there yet — in
  * one script. False, and nothing written, otherwise, or when the script cannot run (setIfHeldOnly).

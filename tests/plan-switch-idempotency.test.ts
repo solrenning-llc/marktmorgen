@@ -6,7 +6,8 @@
 import { addProduct, claimHandle, ensureStatsId, setProductLink, setProductYearly, setStoreTiers, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { requestManageLink } from "@/lib/membership-manage";
 import { membershipWords } from "@/lib/buyer-words/membership";
-import { PREVIEW_SECONDS, switchTier } from "@/lib/tier-switch";
+import { PREVIEW_SECONDS, SWITCH_COMMANDS, SWITCH_STRIPE_WAITS, switchTier } from "@/lib/tier-switch";
+import { withLock } from "@/lib/redis-lock";
 import { switchYearly } from "@/lib/yearly-switch";
 import { EU_WITHDRAWAL_CONSENT_VERSION } from "@/lib/digital-consent";
 import { store as redis } from "./redis-stub";
@@ -31,6 +32,22 @@ const keysSent: string[] = [];
 const kept = new Map<string, { body: string; running: boolean; status: number; reply: string }>();
 /** Redis time the next subscription read takes, and the next charging update before it is given up, in ms. */
 let slowRead = 0, slowCharge = 0;
+const LOCK = `nl:tier:${subscription}:lock`;
+/** How long the membership's lock had left when the declined switch's invoice was being voided, in ms. */
+let leftAtVoid: unknown = null;
+/** Calls to the creator's Stripe account; the store's commands, each script with every call it may make; tries at the lock. */
+let stripeCalls = 0, billed = 0, tries = 0;
+/** The try at the lock before which whoever holds it lets it go. */
+let freeAt = Infinity;
+const pipeline = redis.pipeline.bind(redis);
+redis.pipeline = (async (commands: Parameters<typeof pipeline>[0]) => {
+  for (const command of commands) {
+    billed += 1;
+    if (String(command[0]) === "EVAL") billed += (String(command[1]).match(/redis\.call\(/g) ?? []).length;
+    if (String(command[0]) === "SET" && command[1] === LOCK && command.includes("NX") && ++tries === freeAt) await pipeline([["DEL", LOCK]]);
+  }
+  return pipeline(commands);
+}) as typeof redis.pipeline;
 
 const row = () => ({
   id: subscription, object: "subscription", status: "active", customer, created: now - 90 * 86400,
@@ -57,6 +74,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
   if (url.hostname === "api.resend.com") { emails.push(JSON.parse(String(init?.body))); return json({ id: "synthetic_email" }); }
   if (url.hostname !== "api.stripe.com") throw new Error("Unexpected external request");
+  stripeCalls++;
   const path = url.pathname.replace(/^\/v1/, ""), body = new URLSearchParams(String(init?.body ?? ""));
   if (method === "GET" && path === "/customers") return json({ object: "list", data: [{ id: customer, created: 1 }], has_more: false });
   if (method === "GET" && path === `/customers/${customer}`) return json({ id: customer, email: "member@example.test" });
@@ -83,6 +101,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     return new Response(done.reply, { status: done.status });
   }
   if (method === "POST" && path.startsWith("/invoices/") && path.endsWith("/void")) {
+    [leftAtVoid] = await pipeline([["PTTL", LOCK]]);
     if (invoiceVoid) return json({ error: { type: "invalid_request_error", message: "Synthetic: this invoice is not open, so it cannot be voided" } }, 400);
     invoiceVoid = voidReply === "void" || voidReply === "landed" || voidReply === "unread";
     if (voidReply === "lost" || voidReply === "landed" || voidReply === "unread") throw new TypeError("Synthetic connection lost after the void was sent");
@@ -239,10 +258,9 @@ async function main() {
     mode = "applied";
     const fresh = await waitsSkipped(() => attempt(now + 30, now + 30));
     is(`${flow}: new preview right after an unconfirmed switch — busy, nothing sent`, [reasonOf(fresh), executions, keysSent.length], ["busy", 1, 1]);
-    // 5. Slow reads before the charge (Claude 2 on #3287): the kept lock's term starts again at the unconfirmed answer,
-    //    so it covers a full term after the client gave up however long the reads before it took.
-    const lockKey = `nl:tier:${subscription}:lock`;
-    for (const [reads, label] of [[30_000, "the lock had 10 s left"], [45_000, "the lock had already run out"]] as const) {
+    // 5. Slow reads before the charge (Claude 2 on #3287): the lock is held a full term again right before it, and again
+    //    at the unconfirmed answer, so it covers a full term after the client gave up however long either took.
+    for (const [reads, label] of [[30_000, "30 s of reads"], [55_000, "reads that left the lock 5 s"]] as const) {
       await reset("in flight");
       slowRead = reads;
       slowCharge = 20_000;
@@ -250,15 +268,71 @@ async function main() {
       slowRead = 0;
       slowCharge = 0;
       mode = "applied";
-      const [left] = await redis.pipeline([["PTTL", lockKey]]);
-      is(`${flow}: slow reads, ${label} — unconfirmed, and held a full term from that answer`, [reasonOf(slow), typeof left === "number" && left > 59_000], ["unconfirmed", true]);
+      const [left] = await redis.pipeline([["PTTL", LOCK]]);
+      is(`${flow}: ${label}, then a charge given up after 20 s — unconfirmed, and held a full term from that answer`, [reasonOf(slow), typeof left === "number" && left > 59_000], ["unconfirmed", true]);
       redis.advance(30_000);
       // Another preview of the same switch (its own second, so its own key).
       const later = await waitsSkipped(() => attempt(now - 1, now + 1));
-      is(`${flow}: slow reads, ${label} — a new preview 30 s on is busy, nothing sent again`, [reasonOf(later), executions], ["busy", 1]);
+      is(`${flow}: ${label} — a new preview 30 s on is busy, nothing sent again`, [reasonOf(later), executions], ["busy", 1]);
+    }
+    // 6. Was RED (GPT-6.1 Terra on #6055): voiding a declined switch's invoice, and reading it again when that fails, may take 20 s each
+    //    after a charge that took as long. The lock's term starts again before the void, so no other switch begins meanwhile.
+    await reset("declined");
+    slowCharge = 20_000;
+    const slowDecline = await attempt(now, now);
+    slowCharge = 0;
+    is(`${flow}: a decline after 20 s: the lock has a full term again when the invoice is voided`, [reasonOf(slowDecline), typeof leftAtVoid === "number" && leftAtVoid > 59_000], ["declined", true]);
+
+    // 7. What one press takes at the most (SWITCH_COMMANDS and SWITCH_STRIPE_WAITS, lib/tier-switch.ts; the route takes the store's requests for
+    //    it, SWITCH_REQUEST_UNITS): with every try at a lock that somebody else lets go only at the last, the price not made yet, and each end.
+    const random = Math.random;
+    Math.random = () => 0;
+    try {
+      const unpriced = async () => {
+        for (const key of redis.keys().filter((name) => name.startsWith("nl:tier:price:"))) await pipeline([["DEL", key]]);
+        await pipeline([["SET", LOCK, "another-switch-token", "EX", 60]]);
+        tries = 0; billed = 0; stripeCalls = 0;
+      };
+      await reset("applied");
+      await unpriced();
+      freeAt = Infinity;
+      const never = await waitsSkipped(() => attempt(now, now));
+      const last = tries;
+      const most = { commands: billed, calls: 0 };
+      is(`${flow}: a lock never let go: busy, after more than twenty tries`, [reasonOf(never), last > 20], ["busy", true]);
+      const ends: string[] = [];
+      for (const [end, reply] of [["applied", "void"], ["lost response", "void"], ["known rejection", "void"], ["declined", "void"], ["declined", "landed"], ["declined", "unread"]] as const) {
+        await reset(end);
+        voidReply = reply;
+        await unpriced();
+        freeAt = last;
+        ends.push(String(reasonOf(await waitsSkipped(() => attempt(now, now)))));
+        freeAt = Infinity;
+        is(`${flow}: ${end}, ${reply}: the lock was taken at the last try`, tries >= last, true);
+        most.commands = Math.max(most.commands, billed);
+        most.calls = Math.max(most.calls, stripeCalls);
+      }
+      voidReply = "void";
+      console.log(`${flow}: one press takes at most ${most.commands} commands and ${most.calls} calls to Stripe`);
+      is(`${flow}: every end reached`, ends, ["applied", "unconfirmed", "error", "declined", "declined", "unconfirmed"]);
+      is(`${flow}: within the commands and the calls to Stripe that the route's requests are counted for`, [most.commands <= SWITCH_COMMANDS, most.calls <= SWITCH_STRIPE_WAITS], [true, true]);
+    } finally {
+      Math.random = random;
     }
     is(`${flow}: busy is said honestly`, membershipWords("en").manageNotices.busy.body.includes("look at your membership"), true);
   }
+
+  // A lock kept for its result (withLock's keepHeld, lib/redis-lock.ts): what it finds when the work ends (Gemini 4 Neon on #6055).
+  const keptAfter = async (meanwhile: () => unknown) => {
+    await pipeline([["DEL", "nl:kept:lock"]]);
+    let ours = "";
+    await withLock("nl:kept:lock", 60, 0, async (held) => { ours = held.token; await meanwhile(); }, () => true);
+    const [value, left] = await pipeline([["GET", "nl:kept:lock"], ["PTTL", "nl:kept:lock"]]);
+    return [value === ours ? "ours" : value, typeof left === "number" && left > 59_000];
+  };
+  is("kept, still ours with 20 s left: a full term again", await keptAfter(() => redis.advance(40_000)), ["ours", true]);
+  is("kept, run out and free: taken again for a full term", await keptAfter(() => redis.advance(61_000)), ["ours", true]);
+  is("kept, run out and taken by another: theirs, as it is", await keptAfter(() => pipeline([["SET", "nl:kept:lock", "another", "EX", 30]])), ["another", false]);
   done();
 }
 main().catch((error) => { console.error(error); process.exit(1); });

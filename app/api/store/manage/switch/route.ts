@@ -1,10 +1,11 @@
+import { takeBuyerReadExact } from "@/lib/buyer-actions";
 import { withinStore } from "@/lib/metered-limits";
 import type { NextRequest } from "next/server";
 import { countLeave } from "@/lib/leave-flow";
 import { originFrom } from "@/lib/request-origin";
 import { normaliseHandle, storeForHandle } from "@/lib/store";
 import { MANAGE_TOKEN_PATTERN, linkIsLive } from "@/lib/membership-manage";
-import { switchTier } from "@/lib/tier-switch";
+import { SWITCH_REQUEST_UNITS, switchTier } from "@/lib/tier-switch";
 import { YEARLY_TARGET, switchYearly } from "@/lib/yearly-switch";
 import { clientAddress, fromAnotherSite, limited, unknownLimit } from "@/lib/request-guard";
 import { type DigitalConsent, consentFromForm } from "@/lib/digital-consent";
@@ -76,6 +77,10 @@ export async function POST(request: NextRequest) {
   const room = await withinStore("tier-switch", `${clientAddress(request)}|${store.handle}`, 10, 600, store, "buyer").catch(unknownLimit);
   if (room === "unknown") return back("error");
   if (!room) return back("limited");
+  // The rest of what the switch reads, writes and waits on, before any of it: with no room for it, nothing is asked of Stripe.
+  const rest = await takeBuyerReadExact(store, SWITCH_REQUEST_UNITS - 1).catch(unknownLimit);
+  if (rest === "unknown") return back("error");
+  if (!rest) return back("limited");
 
   // The same membership, paid yearly (lib/yearly-switch.ts). From the emailed
   // link, which opens nothing else, the member comes back to the page that

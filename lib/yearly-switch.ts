@@ -30,14 +30,14 @@ import { readListings } from "@/lib/catalog";
 import { canSellProduct } from "@/lib/store-checkout";
 import { type Grant, MANAGE_TOKEN_PATTERN, grantOf, ownedSub } from "@/lib/membership-manage";
 import { dueNow, productOfSub } from "@/lib/tier-rules";
-import { chargedOf, keepWhileUnconfirmed, previewBody, previewKnown, refusedUnapplied, switchBody, switchKey, switchReply, voidDeclined, PREVIEW_SECONDS, SWITCH_STRIPE_VERSION } from "@/lib/tier-switch";
+import { chargedOf, keepWhileUnconfirmed, lostBeforeCharge, previewBody, previewKnown, refusedUnapplied, switchBody, switchKey, switchReply, voidDeclined, PREVIEW_SECONDS, SWITCH_STRIPE_VERSION } from "@/lib/tier-switch";
 import { type YearlyChoice, type YearlySub, yearlyChoice } from "@/lib/yearly-switch-rules";
 import { formatMoney } from "@/lib/money";
 import { membershipLine } from "@/lib/buyer-words";
 import { membershipWords } from "@/lib/buyer-words/membership";
 import { DEFAULT_LANGUAGE, LANGUAGES, parseLanguage } from "@/lib/store-language";
 import { NIMBUS_FROM, sendEmail } from "@/lib/email";
-import { LockBusyError, holdLock, withLock } from "@/lib/redis-lock";
+import { LockBusyError, withLock } from "@/lib/redis-lock";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { forgetPaid } from "@/lib/learn";
 import type { Listing, Store } from "@/lib/store";
@@ -236,9 +236,8 @@ export async function switchYearly(store: Store, token: string, subscription: st
       const body = switchBody(found.itemId, price, at);
       const kept = digital && validConsent(consent) ? consentMetaValue(consent, consentKind(found.product)) : "";
       if (digital && validConsent(consent)) keepConsentOn(body, consent, consentKind(found.product));
-      // The reads above may have taken most of the lock's term: hold it again right before the charge, or send nothing.
-      // Another switch of this membership may hold it now, with its own key at another second (Claude 2 on #3287).
-      if (!(await holdLock(held))) return { ok: false, reason: "busy" };
+      const lost = await lostBeforeCharge(held);
+      if (lost) return { ok: false, reason: lost };
       let updated: Record<string, unknown>;
       try {
         // Under the switch's stable key, as a switch between tiers (lib/tier-switch.ts, switchKey).
@@ -258,7 +257,7 @@ export async function switchYearly(store: Store, token: string, subscription: st
         console.error("a move to yearly's reply was not one this code knows", subscription);
         return { ok: false, reason: "unconfirmed" };
       }
-      if (answered === "pending") return { ok: false, reason: await voidDeclined(account, updated, "move to yearly") };
+      if (answered === "pending") return { ok: false, reason: await voidDeclined(held, account, updated, "move to yearly") };
       // As a membership bought yearly says it (lib/store-checkout.ts).
       await onAccount(
         "POST",

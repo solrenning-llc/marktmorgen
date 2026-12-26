@@ -762,10 +762,12 @@ export async function putMember(store: Store, email: string, role: TeamRole): Pr
  * A teammate was taken off the team but what they could reach was not all
  * closed after (their API keys paused, the store taken out of their index,
  * their pipeline access forgotten): the removal is to be repeated.
+ * `keysOpen` is false when every sweep of their API keys finished and only the
+ * rest is left, so nobody is told that a key of theirs may still work.
  */
 export class KeysNotSwept extends Error {
-  constructor() {
-    super("The API keys of a teammate taken off the team could not all be paused; repeat the removal.");
+  constructor(readonly keysOpen = true) {
+    super(keysOpen ? "The API keys of a teammate taken off the team could not all be paused; repeat the removal." : "What a teammate taken off the team could open was not all removed; repeat the removal.");
     this.name = "KeysNotSwept";
   }
 }
@@ -835,7 +837,7 @@ export async function removeMember(store: Store, email: string, options: { repea
       }
     } catch (error) {
       console.error("closing a former teammate's index or pipeline access failed; the removal is to be repeated", error);
-      throw new KeysNotSwept();
+      throw new KeysNotSwept(false);
     }
   }
   return removed;
@@ -989,7 +991,7 @@ export async function dropTeam(store: Store, apply: (commands: (string | number)
  *     address has no role there any more, so it reads as nothing to take off (Claude 2's third review of #3326).
  *     `unswept` is filled as each store is done, so a later store that throws does not lose it.
  *
- *     `kept` is filled with the stores where they are on the team at the new address and only the record of what the old
+ *     `kept` is filled with the stores where they are on the team (or its owner) at the new address and only the record of what the old
  *     one could open may be left: never `unswept`, whose clean-up says they left the team and pauses API keys.
  */
 export async function moveMemberships(from: string, to: string, unswept: Map<string, Role> = new Map(), kept: Set<string> = new Set()): Promise<string[]> {
@@ -1070,7 +1072,10 @@ export async function moveMemberships(from: string, to: string, unswept: Map<str
       try {
         await removeMember(store, before);
       } catch (error) {
-        if (error instanceof KeysNotSwept) {
+        if (error instanceof KeysNotSwept && !error.keysOpen) {
+          // Their keys are all held; only the record of what the old address could open may be left.
+          kept.add(sid);
+        } else if (error instanceof KeysNotSwept) {
           // Off the team, its sweep to be repeated by the move's clean-up (dropMemberships), which is told the role it had.
           console.error("a moved address was taken off a team, but its API keys could not all be paused; the move's clean-up repeats it", error);
           unswept.set(sid, outcome.taken);
@@ -1180,7 +1185,8 @@ async function tellOwnerOfUnswept(store: Store, address: string): Promise<void> 
 
 /**
  * The clean-up of a move whose old address may still have its pipeline-access record on these stores (moveMemberships'
- * `kept`): deleted under the team's lock, asked twice, unless somebody is on the team at that address again. The
+ * `kept`): deleted under the team's lock, asked twice, unless somebody is on the team at that address again: they then
+ * start with the old record, and so can open less than they might, never more, until the owner changes it. The
  * membership is at the new address, so nothing else is taken off, paused or told. What is left after it is only logged.
  */
 export async function forgetMovedAccess(email: string, sids: Iterable<string>): Promise<void> {
@@ -1221,7 +1227,8 @@ async function takeOffSwept(store: Store, address: string, again: boolean): Prom
     await removeMember(store, address, { repeat: true });
     return { removed, swept: true };
   } catch (error) {
-    console.error("repeating the sweep of a moved address's API keys failed", error);
-    return { removed, swept: false };
+    console.error("repeating the removal of a moved address failed", error);
+    // Every key held, and only what they could open left: never told as keys that may still work.
+    return { removed, swept: error instanceof KeysNotSwept && !error.keysOpen };
   }
 }

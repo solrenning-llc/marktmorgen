@@ -56,10 +56,13 @@ export async function POST(request: NextRequest) {
   const session = request.cookies.get(SESSION_COOKIE)?.value;
   const action = text(body.action, 20);
   const fail = (error: string) => Response.json({ ok: false, error }, { status: ANSWERS[error] ?? 400 });
-  // Taken off, but their API keys could not all be paused after: said, so the removal is repeated (owner C3-100).
-  const repeat = () =>
+  // Taken off, but their API keys could not all be paused after, or something else of theirs is left: said, so the
+  // removal is repeated (owner C3-100).
+  const repeat = (keysOpen: boolean) =>
     Response.json(
-      { ok: false, error: "repeat", message: "They are off the team, but some of the API keys they made may still work. Press Remove again to finish." },
+      keysOpen
+        ? { ok: false, error: "repeat", message: "They are off the team, but some of the API keys they made may still work. Press Remove again to finish." }
+        : { ok: false, error: "repeat_rest", message: "They are off the team, but we could not remove everything we keep about their place there. Press Remove again to finish." },
       { status: 503 },
     );
   if (!store.sid) return fail("unknown");
@@ -100,11 +103,11 @@ export async function POST(request: NextRequest) {
       // swept, written or emailed, since a repeated removal and a mistyped address cannot be told apart.
       const log = await readLogWhole(store.sid).catch(() => null);
       const gone = log !== null && log.lines.some((line) => line.what === `Took ${who} off the team` || (line.who === who && line.what === "Left the team"));
-      const removed = await removeMember(store, who, { repeat: gone }).catch((error: unknown) => (error instanceof KeysNotSwept ? "repeat" : Promise.reject(error)));
-      if (removed === "repeat") {
+      const removed = await removeMember(store, who, { repeat: gone }).catch((error: unknown) => (error instanceof KeysNotSwept ? error : Promise.reject(error)));
+      if (removed instanceof KeysNotSwept) {
         // Off the team already: written in the log now, so pressing again is known for a repeat.
         await logTeam(store.sid, { who: email, role, what: `Took ${who} off the team` });
-        return repeat();
+        return repeat(removed.keysOpen);
       }
       if (!removed) return gone ? Response.json({ ok: true, already: true }) : log === null || log.skipped > 0 ? fail("unsure") : fail("not_found");
       await forgetDevices(store, who);

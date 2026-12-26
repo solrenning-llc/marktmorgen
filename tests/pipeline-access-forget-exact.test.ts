@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { claimHandle, ensureStatsId, ensureStoreId, storeForEmail, type Store } from "@/lib/store";
-import { KeysNotSwept, forgetMovedAccess, moveMemberships, putMember, readTeam, removeMember } from "@/lib/team";
+import { KeysNotSwept, dropMemberships, forgetMovedAccess, moveMemberships, putMember, readLog, readTeam, removeMember } from "@/lib/team";
 import { makeKey } from "@/lib/api-keys";
 import type { Role } from "@/lib/team-roles";
 import { writePipelineAccess } from "@/lib/pipeline-access";
@@ -98,7 +98,7 @@ test("moved with the old one's record twice not known gone: the clean-up deletes
   }
 });
 
-test("somebody on the team at that address again keeps their own record", async () => {
+test("somebody on the team at that address again: the record there is left, so they can open less, never more", async () => {
   const { store, asked, left } = await setup(2, false, () => []);
   const kept = new Set<string>();
   await moveMemberships(MATE, "forget-access-moved@example.test", new Map(), kept);
@@ -112,6 +112,46 @@ test("the move itself repeats that deletion, beside the clean-up of the places n
   const route = readFileSync("app/api/auth/move/route.ts", "utf8");
   assert.match(route, /moveMemberships\(from, to, unswept, kept\)/);
   assert.match(route, /await forgetMovedAccess\(from, kept\);/);
+});
+
+test("only the record left: never told as API keys that may still work", async () => {
+  process.env.NIMBUS_DATA_KEY ??= "tests-only-not-a-real-deployment-secret";
+  const screen = readFileSync("components/team-manager.tsx", "utf8");
+  const { store } = await setup(2, false, () => []);
+  const press = async () => {
+    const response = await teamRoute(new NextRequest(`https://marktmorgen.com/api/store/team?store=${store.sid}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", host: "marktmorgen.com", origin: "https://marktmorgen.com", cookie: `${SESSION_COOKIE}=${await openSession(OWNER)}` },
+      body: JSON.stringify({ action: "remove", email: MATE }),
+    }));
+    return { status: response.status, ...((await response.json()) as { ok: boolean; error?: string; message?: string }) };
+  };
+  const first = await press();
+  assert.deepEqual([first.status, first.error, /API keys/.test(first.message ?? "API keys")], [503, "repeat_rest", false]);
+  assert.ok(screen.includes(`repeat_rest: "${first.message}"`));
+  assert.equal((await press()).ok, true);
+  redis.pipeline = real;
+});
+
+test("a move to an address already on the team, with only the record left: cleaned up as one, and no key is said to work", async () => {
+  const AFTER = "forget-access-already@example.test";
+  for (const bad of [2, 99]) {
+    const { store, left } = await setup(bad, false, () => []);
+    assert.equal(await putMember(store, AFTER, "admin"), true);
+    const unswept = new Map<string, Role>();
+    const kept = new Set<string>();
+    assert.deepEqual(await moveMemberships(MATE, AFTER, unswept, kept), []);
+    assert.deepEqual([[...unswept], [...kept], left() !== null], [[], [store.sid], true]);
+    await forgetMovedAccess(MATE, kept);
+    assert.equal(left() === null, bad === 2);
+    redis.pipeline = real;
+  }
+  // The place itself could not be carried: the clean-up takes it off, and the same failure is not told as keys either.
+  const { store } = await setup(99, false, () => []);
+  const dropped = await dropMemberships(MATE);
+  assert.deepEqual([dropped.unswept, (await readTeam(store.sid!)).members.length], [[], 0]);
+  assert.equal(JSON.stringify(await readLog(store.sid!)).includes("may still work"), false);
+  redis.pipeline = real;
 });
 
 test("a teammate who leaves by themselves: what did not finish is tried once more, and they are off either way", async () => {

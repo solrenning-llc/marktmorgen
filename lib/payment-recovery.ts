@@ -376,6 +376,10 @@ const nextPaymentOf = (sub: RunningSub): number => {
  * payment, each member told once per card (lib/dunning-rules.ts). Read a few
  * pages a day, from where the last run stopped, so a store of any size is
  * read through within the days the notice is sent ahead.
+ *
+ * The place moves only past members who had their turn: when the time runs out first, the next run reads again from
+ * the page of the first one left. Nobody is told twice, by their own mark. One whose email failed waits for the next
+ * reading, so it never holds the others back.
  */
 async function noticeCards(store: Store, deadline: number): Promise<number> {
   const account = store.stripeAccountId as string;
@@ -383,10 +387,11 @@ async function noticeCards(store: Store, deadline: number): Promise<number> {
   const now = Date.now();
   const [saved] = await redisPipeline([["GET", cardCursorKey(account)]]);
   let after = typeof saved === "string" && SUB_PATTERN.test(saved) ? saved : "";
-  const due: { sub: RunningSub; card: Card; customer: string; email: string; payAt: number }[] = [];
+  const due: CardDue[] = [];
   let lookups = 0;
 
   for (let page = 0; page < CARD_PAGES && Date.now() < deadline; page += 1) {
+    const from = after;
     const query = new URLSearchParams({ status: "active", limit: "100" });
     query.append("expand[]", "data.default_payment_method");
     query.append("expand[]", "data.customer");
@@ -416,7 +421,7 @@ async function noticeCards(store: Store, deadline: number): Promise<number> {
           card = cardOf(await onAccount("GET", account, `/payment_methods/${id}`).catch(() => null));
         }
       }
-      if (card && cardNoticeDue(card, payAt, now)) due.push({ sub, card, customer: customerId, email, payAt });
+      if (card && cardNoticeDue(card, payAt, now)) due.push({ sub, card, customer: customerId, email, payAt, page: from });
     }
     const last = rows[rows.length - 1];
     if (listed.has_more !== true || !last || typeof last.id !== "string") {
@@ -425,9 +430,17 @@ async function noticeCards(store: Store, deadline: number): Promise<number> {
     }
     after = last.id;
   }
-  await redisPipeline([after ? ["SET", cardCursorKey(account), after, "EX", 30 * 86_400] : ["DEL", cardCursorKey(account)]]);
-  if (!due.length) return 0;
+  const sent = due.length ? await tellCards(store, due, deadline) : { sent: 0, left: null };
+  const place = sent.left ?? after;
+  await redisPipeline([place ? ["SET", cardCursorKey(account), place, "EX", 30 * 86_400] : ["DEL", cardCursorKey(account)]]);
+  return sent.sent;
+}
 
+type CardDue = { sub: RunningSub; card: Card; customer: string; email: string; payAt: number; page: string };
+
+/** Tells each member whose card is about to stop working. `left` is the page of the first one there was no time for. */
+async function tellCards(store: Store, due: CardDue[], deadline: number): Promise<{ sent: number; left: string | null }> {
+  const account = store.stripeAccountId as string;
   const ids = [...new Set(due.map((d) => d.sub.metadata?.product ?? "").filter(Boolean))];
   const titles = new Map((await readListings(store, ids).catch(() => [])).map((p) => [p.id, p.title]));
   const language = parseLanguage(store.language);
@@ -435,8 +448,8 @@ async function noticeCards(store: Store, deadline: number): Promise<number> {
   const m = membershipWords(language);
   let sent = 0;
 
-  for (const { sub, card, customer, email, payAt } of due) {
-    if (Date.now() >= deadline) break;
+  for (const { sub, card, customer, email, payAt, page } of due) {
+    if (Date.now() >= deadline) return { sent, left: page };
     const subId = typeof sub.id === "string" && SUB_PATTERN.test(sub.id) ? sub.id : "";
     if (!subId) continue;
     // A member who saved a new card and closed the tab before Stripe sent
@@ -484,7 +497,7 @@ async function noticeCards(store: Store, deadline: number): Promise<number> {
       console.error("writing about a card that stops working failed", store.handle, error);
     }
   }
-  return sent;
+  return { sent, left: null };
 }
 
 /** A store's failed payments, then its cards about to stop working. */
@@ -497,6 +510,9 @@ async function sweepStore(store: Store, deadline: number): Promise<number> {
 /**
  * Walks the stores that sell memberships until the deadline, remembering where
  * it stopped, exactly as the checkout sweep does (lib/checkout-sweep.ts).
+ *
+ * A store the time ran out on is the first of the next run, with the whole of its time. One that already was the
+ * first had it, and is passed, so a store that always takes all of it never keeps the others waiting.
  */
 export async function recoverFailedPayments(deadline: number): Promise<{ stores: number; sent: number }> {
   const counts = { stores: 0, sent: 0 };
@@ -517,12 +533,14 @@ export async function recoverFailedPayments(deadline: number): Promise<{ stores:
       }
       if (Date.now() >= deadline) break;
       if (worthAsking(store)) {
+        const first = counts.stores === 0;
         counts.stores += 1;
         try {
           counts.sent += await sweepStore(store, deadline);
         } catch (error) {
           console.error("reading a store's failed renewals failed", store.handle, error);
         }
+        if (!first && Date.now() >= deadline) break;
       }
       done += 1;
     }

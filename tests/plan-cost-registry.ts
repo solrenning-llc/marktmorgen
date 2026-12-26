@@ -2893,7 +2893,8 @@ export const COST_LINES: CostLine[] = [
       // course page makes on every visit. In the paying browser it only comes before the course page's, which then
       // finds it cached: GET, HGETALL and the SISMEMBERs more (and those two reads), no Stripe call more. On the
       // emailed-link branch the student row is read first (HGET), and a learner with no row adds that HGET alone; for a
-      // row that exists the reading, the row's HSET and, for a new end, its room are paid first as one more public
+      // row that exists the reading, the row's write (KEEP_STUDENT_ROW: EVAL, HGET and HSET; once more, with its read,
+      // when a visit wrote the row meanwhile) and, for a new end, its room are paid first as one more public
       // request (takePublicRequest), a later page of its own, refused past the store's window (C2's L-1 on #3445).
       { file: "app/api/store/course/start/route.ts", names: ["purchaseStamp(store, email, product.id)", "noteStudentStamp(", "takePublicRequest(store, \"buyer\")"] },
       // A license key's device activation or release (610 [WP9] unit 2): at most ACTIVATION_COMMANDS commands and the record's

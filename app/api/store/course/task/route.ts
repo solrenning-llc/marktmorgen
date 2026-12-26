@@ -48,7 +48,7 @@ const no = (error: string, status = 400) => Response.json({ ok: false, error }, 
  * Work the creator approved is closed: there is nothing left to hand in.
  */
 export async function POST(request: NextRequest) {
-  // When this request began: nothing of a student deleted from the store since is kept (lib/erasure-fence.ts).
+  // When this request began: nothing of a student deleted from the store in the last minutes or since is kept (lib/erasure-fence.ts).
   const startedAt = Date.now();
   if (fromAnotherSite(request)) return no("forbidden", 403);
   let body: Record<string, unknown>;

@@ -109,6 +109,9 @@ import { TEAM_LIMITS } from "@/lib/team-scheduling-rules";
 import { CLAIM_HOST_COMMANDS, CONFIRM_HOST_COMMANDS, CONFIRM_HOST_COMMANDS_MOST } from "@/lib/host-claims";
 import { HOST_LOCK_OWNER_COMMANDS, HOST_READING_FENCE_BYTES, HOST_READING_FENCE_COMMANDS, SYNC_SECONDS } from "@/lib/host-calendar";
 import { MAX_TEAM, MEMBER_STORES_READ, TEAM_LOG_FENCE_COMMANDS } from "@/lib/team";
+import { MANAGE_CUSTOMERS_MAX } from "@/lib/membership-manage";
+import { MAX_TIERS } from "@/lib/tier-rules";
+import { SWITCH_COMMANDS, SWITCH_STRIPE_WAITS } from "@/lib/tier-switch";
 import { MAX_ANSWER_TEXT, MAX_FEEDBACK, MAX_TASK_FILE_BYTES, TASK_ROOM_BYTES, TRIAL_TASK_ROOM_BYTES } from "@/lib/assignment-rules";
 import { COMMUNITY_PICTURES, PICTURE_BYTES, TRIAL_COMMUNITY_PICTURES } from "@/lib/community-picture-rules";
 import { MAX_IMAGE_BYTES } from "@/lib/product-image";
@@ -1076,6 +1079,15 @@ export const SITEMAP_SETTINGS_BYTES = MAX_SPACES * (1_024 + 50 * 48) + 200 * 48 
  * Taken as WINBACK_OPEN_REQUEST_UNITS public requests before it reads (tests/plan-cost-registry.test.ts).
  */
 export const WINBACK_OPEN_READ = TAKE_COMMANDS * COMMAND + WINBACK_OPEN_STRIPE_CALLS * stripePage();
+/**
+ * One press of "Switch now" on a membership (app/api/store/manage/switch), tiers or yearly, at the most: its commands
+ * with the two takings, the store's record, the tiers' listings and the link read, the call held while another switch
+ * holds the lock, and SWITCH_STRIPE_WAITS waits on the creator's Stripe account, each with a page's body. One of those
+ * waits is for the member's lists of memberships, one for each of the link's customers, side by side: at most
+ * MANAGE_CUSTOMERS_MAX lists of 20 rows, a fifth of a page each. Taken as SWITCH_REQUEST_UNITS public requests before
+ * it begins (tests/plan-cost-registry.test.ts). Its emails are their own line.
+ */
+export const SWITCH_READ = request("wait", SWITCH_COMMANDS + 2 * TAKE_COMMANDS, MAX_STORE_BYTES + MAX_TIERS * PUBLIC_LISTING_BYTES + 4_096) + SWITCH_STRIPE_WAITS * stripePage() + perMegabyte((MANAGE_CUSTOMERS_MAX / 5) * STRIPE_PAGE_BYTES);
 /**
  * What one drawing of a store's map costs at the most (lib/store-sitemap.ts):
  * the request, the store's counts and the listings it reads, every page of
@@ -2934,6 +2946,10 @@ export const COST_LINES: CostLine[] = [
       // at most MANAGE_CUSTOMERS_MAX, the link's record within MANAGE_GRANT_BYTES (inside LINK_BYTES of tests/store-data-registry.ts):
       // Stripe bills no API call and no store command or byte is added, so the request's own cost is unchanged (R43 F1 on #2985, 9 November 2026).
       { file: "lib/membership-manage.ts", names: ["MANAGE_CUSTOMERS_MAX = 20", "MANAGE_GRANT_BYTES = 700", "Promise.allSettled(customersOf(grant)"] },
+      // The press that switches a membership (tiers and yearly) takes SWITCH_REQUEST_UNITS public requests before it begins: its lock and
+      // the holding of it, and its waits on the creator's Stripe account, are more than one request's (SWITCH_READ).
+      { file: "app/api/store/manage/switch/route.ts", names: ["takePublicRequestRefusal(store, \"buyer\", Date.now(), SWITCH_REQUEST_UNITS - 1)"] },
+      { file: "lib/tier-switch.ts", names: ["SWITCH_COMMANDS = 60", "SWITCH_STRIPE_WAITS = 5", "SWITCH_REQUEST_UNITS = 9"] },
       // The member's checkout, which proves the claim again under that same count, makes one customer on the creator's account
       // with the proved address so the buyer cannot type another over it (Codex X4 on #2999): one more call inside those five.
       { file: "lib/fair-coupon.ts", names: ["MEMBER_CUSTOMER_STRIPE_CALLS = 1", "memberCustomer(account: string, email: string)"] },

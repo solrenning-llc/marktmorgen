@@ -35,7 +35,7 @@ import { membershipLine } from "@/lib/buyer-words";
 import { membershipWords } from "@/lib/buyer-words/membership";
 import { DEFAULT_LANGUAGE, LANGUAGES, parseLanguage } from "@/lib/store-language";
 import { NIMBUS_FROM, sendEmail } from "@/lib/email";
-import { LockBusyError, withLock } from "@/lib/redis-lock";
+import { type Held, LockBusyError, heldByAnother, holdLock, withLock } from "@/lib/redis-lock";
 import { forgetPaid } from "@/lib/learn";
 import { forgetTicket } from "@/lib/community-access";
 import type { Listing, Store } from "@/lib/store";
@@ -248,6 +248,65 @@ export function refusedUnapplied(error: unknown): error is StripeError {
   );
 }
 
+const isVoid = (invoice: Record<string, unknown> | null | undefined, id: string) => invoice?.id === id && invoice.status === "void";
+
+/**
+ * What one press of "Switch now" takes of the store's public requests, tiers and yearly alike (the route takes them
+ * before the switch): its commands, SWITCH_COMMANDS at the most with every try at a lock somebody else holds, the five
+ * seconds of those tries, and up to SWITCH_STRIPE_WAITS waits on the creator's Stripe account, one after another (the
+ * lists of the link's customers, twenty at the most, are read side by side: one wait, every list's bytes). Held above
+ * that cost in tests/plan-cost-registry.test.ts; the commands and the calls to Stripe are counted in
+ * tests/plan-switch-idempotency.test.ts.
+ */
+export const SWITCH_COMMANDS = 60;
+export const SWITCH_STRIPE_WAITS = 5;
+export const SWITCH_REQUEST_UNITS = 9;
+
+/**
+ * The membership's lock held a full term again right before the charge, or why nothing may be sent: the reads before it
+ * may have taken most of that term, and another switch of this membership may hold it now, with its own key at another
+ * second ("busy", Claude 2 on #3287). Not held for any other reason, a Redis that did not answer among them, is
+ * "error", which says that nothing was changed: no charge was sent, and no other switch is known to be under way.
+ */
+export async function lostBeforeCharge(held: Held): Promise<"busy" | "error" | null> {
+  if (await holdLock(held)) return null;
+  return (await heldByAnother(held)) ? "busy" : "error";
+}
+
+/**
+ * Voids the open invoice a declined change left (a pending update), and says what the member may be told:
+ * "declined" only once Stripe confirms that very invoice is void, or it already was. A void that fails is followed by
+ * one read of the invoice: Stripe refuses to void one already void, which is what a second press of the same switch
+ * meets, since its update answers again what it answered first ("open"); and a void whose answer was lost may have
+ * landed. Still open, about another invoice, not readable, or a first answer that names no invoice, is "unconfirmed":
+ * the update may still be paid, so the lock stays (keepWhileUnconfirmed) and nothing is sent again (#4739). One call,
+ * as before; two when the void fails. The lock's term starts again first, so it outlasts both (STRIPE_TIMEOUT_MS each)
+ * after a charge that took as long: no other switch begins while the invoice may be open.
+ * https://docs.stripe.com/billing/subscriptions/pending-updates#cancel-pending-update
+ */
+export async function voidDeclined(held: Held, account: string, updated: Record<string, unknown>, what: string): Promise<"declined" | "unconfirmed"> {
+  const invoice = updated.latest_invoice;
+  if (!invoice || typeof invoice !== "object") return "unconfirmed";
+  const { id, status } = invoice as { id?: unknown; status?: unknown };
+  if (typeof id !== "string" || !id) return "unconfirmed";
+  if (status === "void") return "declined";
+  if (status !== "open") return "unconfirmed";
+  // Lost or not, the invoice is this switch's own, so it is voided all the same.
+  await holdLock(held);
+  try {
+    const voided = await onAccount("POST", account, `/invoices/${encodeURIComponent(id)}/void`, new URLSearchParams());
+    return isVoid(voided, id) ? "declined" : "unconfirmed";
+  } catch (error) {
+    console.error(`voiding a declined ${what} had no answer that can be read`, error);
+  }
+  try {
+    return isVoid(await onAccount("GET", account, `/invoices/${encodeURIComponent(id)}`), id) ? "declined" : "unconfirmed";
+  } catch (error) {
+    console.error(`whether a declined ${what}'s invoice is void could not be read`, error);
+    return "unconfirmed";
+  }
+}
+
 /**
  * After an unconfirmed switch the membership's lock is held a full 60 seconds from that answer (withLock, keepFullTerm,
  * whatever the reads before the charge took) and left to run out rather than let go: a new preview, whose new second makes a new key, is "busy" while the first
@@ -378,7 +437,7 @@ export async function switchTier(store: Store, token: string, subscription: stri
   const now = Math.floor(Date.now() / 1000);
   if (!Number.isInteger(at) || at > now + 60 || now - at > PREVIEW_SECONDS) return { ok: false, reason: "stale" };
   try {
-    return await withLock(`nl:tier:${subscription}:lock`, 60, 5_000, async (): Promise<SwitchResult> => {
+    return await withLock(`nl:tier:${subscription}:lock`, 60, 5_000, async (held): Promise<SwitchResult> => {
       const found = await find(store, token, subscription, target);
       if ("reason" in found) return { ok: false, reason: found.reason };
       const digital = deliversDigitally(found.to);
@@ -388,6 +447,8 @@ export async function switchTier(store: Store, token: string, subscription: stri
       const body = switchBody(found.itemId, price, at);
       const kept = digital && validConsent(consent) ? consentMetaValue(consent, consentKind(found.to)) : "";
       if (digital && validConsent(consent)) keepConsentOn(body, consent, consentKind(found.to));
+      const lost = await lostBeforeCharge(held);
+      if (lost) return { ok: false, reason: lost };
       let updated: Record<string, unknown>;
       try {
         // Under the switch's stable key (switchKey): a retry of this preview is never a second charge.
@@ -411,13 +472,7 @@ export async function switchTier(store: Store, token: string, subscription: stri
       if (answered === "pending") {
         // Declined, or the bank asked for a step the member was not there to
         // take: nothing changed. The invoice left open is voided so nothing is owed.
-        const invoice = updated.latest_invoice as { id?: unknown; status?: unknown } | null;
-        if (invoice && typeof invoice.id === "string" && invoice.status === "open") {
-          await onAccount("POST", account, `/invoices/${encodeURIComponent(invoice.id)}/void`, new URLSearchParams()).catch((error) =>
-            console.error("voiding a declined tier switch failed", error),
-          );
-        }
-        return { ok: false, reason: "declined" };
+        return { ok: false, reason: await voidDeclined(held, account, updated, "tier switch") };
       }
       // The price already says the tier; the subscription's own record follows,
       // for Stripe's dashboard and for anything that reads it there.

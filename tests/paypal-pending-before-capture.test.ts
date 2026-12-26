@@ -141,6 +141,8 @@ async function returnFor(store: Store, order: string, fault: Fault): Promise<{ s
   redis.pipeline = (async (commands: Commands) => {
     if (pendingWrite(commands) && lifeAt(commands) >= 0) watchSent.push(commands);
     for (const command of commands) if (/^(SET|EXPIRE|EXPIREAT)$/.test(String(command[0])) && String(command[1]).startsWith("nl:ppsell:o:")) recordSent.push(command);
+    // Kept for the sweep once PayPal answered (PAYPAL_LATER_IF_LIVE): the record's SET, inside its step.
+    for (const command of commands) if (String(command[1]).startsWith("-- marktmorgen:paypal-later-if-live:")) recordSent.push(["SET", command[5], command[8], "EXAT", command[9]]);
     if (fault === "slow-settle" && pendingWrite(commands) && lifeAt(commands) >= 0) ahead += 2_000;
     if (struck || fault === "none") return pipeline(commands);
     if ((fault === "settle" || fault === "slow-settle") && settleWrite(commands)) {

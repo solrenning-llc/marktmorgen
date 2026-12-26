@@ -1775,9 +1775,25 @@ export class MemoryRedis {
           this.run(["HDEL", imported, field]);
           return 1;
         }
+        // lib/paypal-sales.ts PAYPAL_CANCEL_IF_LIVE: a canceled order's mark and notices, only while the store is live.
+        if (key.startsWith("-- marktmorgen:paypal-cancel-if-live:v1\n") && args[0] === "4" && args.length === 10) {
+          const [, live, erasing, mark, queue, field, text, life, due, order] = args;
+          if (this.run(["EXISTS", live]) === 0 || this.run(["HEXISTS", erasing, field]) === 1) return -1;
+          const first = this.run(["SET", mark, text, "NX", "EX", life]) === null ? 0 : 1;
+          return [first, this.run(["ZADD", queue, "NX", due, order, due, `c:${order}`])];
+        }
+        // lib/paypal-sales.ts PAYPAL_LATER_IF_LIVE: an order kept for the sweep, only while the store is live.
+        if (key.startsWith("-- marktmorgen:paypal-later-if-live:v1\n") && args[0] === "4" && args.length === 10) {
+          const [, live, erasing, record, pending, field, text, until, now, order] = args;
+          if (this.run(["EXISTS", live]) === 0 || this.run(["HEXISTS", erasing, field]) === 1) return -1;
+          this.run(["SET", record, text, "EXAT", until]);
+          this.run(["ZADD", pending, now, order]);
+          return 1;
+        }
         // lib/paypal-sales.ts PAYPAL_SETTLE: a completed payment written down, once, with every list it belongs in, in one step.
-        if (key.startsWith("-- marktmorgen:paypal-settle:v1\n") && args[0] === "6" && args.length === 14) {
-          const [, paid, handOver, watch, own, pending, sales, record, life, order, at, look, floor, salesLife] = args;
+        if (key.startsWith("-- marktmorgen:paypal-settle:v2\n") && args[0] === "8" && args.length === 17) {
+          const [, paid, handOver, watch, own, pending, sales, live, erasing, record, life, order, at, look, floor, salesLife, field] = args;
+          if (this.run(["EXISTS", live]) === 0 || this.run(["HEXISTS", erasing, field]) === 1) return -1;
           if (this.run(["SET", paid, record, "NX", "EX", life]) === null) return 0;
           this.run(["ZADD", handOver, at, order]);
           this.run(["ZADD", watch, look, order]);

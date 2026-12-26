@@ -102,15 +102,19 @@ return 1`;
  * no list, and every later try found the SET refused and wrote nothing; the buyer was never handed what they paid for.
  * KEYS: the paid record, the hand-over list, the refund watch, the buyer's payments for the product, pending, the
  * store's sales. ARGV: the record, its life, the order, the paid time, the watch's first look, the sales' floor, their
- * life. It is owed a hand-over from here, first and in the same step that takes it off pending, so a paid order is never
+ * life; and (#6079), while the store is live only, its id key and the erasing hash as KEYS[7] and KEYS[8] and its field
+ * there as ARGV[8], as PAYPAL_WATCH_IF_LIVE reads them: the payment is written after PayPal's answer was waited for, and
+ * a deletion that began and ended in that wait must not see the buyer's record and the lists made again. It is owed a
+ * hand-over from here, first and in the same step that takes it off pending, so a paid order is never
  * in neither list (Claude 5 on #2909): lib/paypal-delivery.ts takes it out once it is handed over, and the sweep hands
  * over what is still in it after the return's own hand-over has had its time; counted in the store's numbers like a
  * Stripe sale (lib/stats.ts readPaidSales). Answers 1 when written here, 0 when the record was there already (nothing
- * else is written then). Billed as the EVAL plus each redis.call (Upstash): one command more a sale than the SET and
- * the pipeline it replaces (10 against 9), inside the order's own work, which ORDER_COMPUTE prices (tests/
+ * else is written then), -1 when the store is gone or being deleted (nothing is written). Billed as the EVAL plus each redis.call (Upstash): three commands more a sale than the SET
+ * and the pipeline it replaced (12 against 9), inside the order's own work, which ORDER_COMPUTE prices (tests/
  * plan-cost-registry.ts, line "orders"); the hand-over list still gets one write a sale (PAYPAL_HAND_OVER_RETRY).
  */
-const PAYPAL_SETTLE = `-- marktmorgen:paypal-settle:v1
+const PAYPAL_SETTLE = `-- marktmorgen:paypal-settle:v2
+if redis.call('EXISTS', KEYS[7]) == 0 or redis.call('HEXISTS', KEYS[8], ARGV[8]) == 1 then return -1 end
 if not redis.call('SET', KEYS[1], ARGV[1], 'NX', 'EX', ARGV[2]) then return 0 end
 redis.call('ZADD', KEYS[2], ARGV[4], ARGV[3])
 redis.call('ZADD', KEYS[3], ARGV[5], ARGV[3])
@@ -198,6 +202,27 @@ if redis.call("EXISTS", KEYS[1]) == 0 or redis.call("HEXISTS", KEYS[2], ARGV[1])
 local added
 if ARGV[4] == "NX" then added = redis.call("ZADD", KEYS[3], "NX", ARGV[2], ARGV[3]) else added = redis.call("ZADD", KEYS[3], ARGV[2], ARGV[3]) end
 return {added, redis.call("EXPIRE", KEYS[3], ARGV[5])}`;
+/**
+ * An order kept for the sweep once PayPal was asked about it (watchLater), only while the store is live, with the same
+ * fence (#6079). KEYS: the store's id key, the erasing hash, the order's record, pending. ARGV: the store's erasing
+ * field, the record, when it ends, now, the order. Answers 1, or -1 when the store is gone (nothing written). Billed
+ * 1 + 4, three more than the plain SET and ZADD (tests/plan-cost-registry.ts, PAYPAL_LIVE_FENCES).
+ */
+const PAYPAL_LATER_IF_LIVE = `-- marktmorgen:paypal-later-if-live:v1
+if redis.call("EXISTS", KEYS[1]) == 0 or redis.call("HEXISTS", KEYS[2], ARGV[1]) == 1 then return -1 end
+redis.call("SET", KEYS[3], ARGV[2], "EXAT", ARGV[3])
+redis.call("ZADD", KEYS[4], ARGV[4], ARGV[5])
+return 1`;
+/**
+ * A canceled order's mark, with the buyer's address in it, and its places on the notice queue (cancelOrder), only while
+ * the store is live, with the same fence (#6079). KEYS: the store's id key, the erasing hash, the mark, the queue. ARGV:
+ * the store's erasing field, the mark's text, its life, when the notices are due, the order. Answers -1 when the store is
+ * gone (nothing written), otherwise { 1 or 0, ZADD's answer }: 0 is a mark there before. Billed 1 + 4.
+ */
+const PAYPAL_CANCEL_IF_LIVE = `-- marktmorgen:paypal-cancel-if-live:v1
+if redis.call("EXISTS", KEYS[1]) == 0 or redis.call("HEXISTS", KEYS[2], ARGV[1]) == 1 then return -1 end
+local first = redis.call("SET", KEYS[3], ARGV[2], "NX", "EX", ARGV[3])
+return {first and 1 or 0, redis.call("ZADD", KEYS[4], "NX", ARGV[4], ARGV[5], ARGV[4], "c:" .. ARGV[5])}`;
 /** Orders whose payment PayPal holds as pending, scored by when they were taken. */
 const pendingKey = (statsId: string) => `nl:ppsell:pending:${statsId}`;
 /** An order canceled because PayPal never confirmed its payment (cancelOrder): what its notices and its page say. */
@@ -1069,14 +1094,15 @@ function keptUntil(opened: Opened): number {
  * money review of #3411): an answer that comes back after that ceiling, which the day's room before asking
  * (CAPTURE_ROOM_SECONDS) leaves to a function held past a day, keeps the record KEPT_AFTER_LATE_ANSWER_SECONDS from the
  * answer instead, so the sweep can still write down a payment PayPal completes. Ending the record there could leave a
- * charged buyer with nothing written down; keeping it a few hours more holds no more than the order already held.
+ * charged buyer with nothing written down; keeping it a few hours more holds no more than the order already held. A store
+ * deleted while PayPal answered gets nothing back (PAYPAL_LATER_IF_LIVE).
  */
-async function watchLater(order: string, opened: Opened): Promise<void> {
+async function watchLater(store: Store, order: string, opened: Opened): Promise<void> {
   const now = Math.floor(Date.now() / 1000);
   const until = Math.max(keptUntil(opened), now + KEPT_AFTER_LATE_ANSWER_SECONDS);
+  const [live, erasing, field] = await liveKeys(store);
   await redisPipeline([
-    ["SET", orderKey(order), JSON.stringify(opened), "EXAT", String(until)],
-    ["ZADD", pendingKey(opened.s), String(now), order],
+    ["EVAL", PAYPAL_LATER_IF_LIVE, 4, live, erasing, orderKey(order), pendingKey(opened.s), field, JSON.stringify(opened), String(until), String(now), order],
   ]);
 }
 
@@ -1155,8 +1181,15 @@ async function standing(order: string, opened: Opened): Promise<CaptureResult> {
   return read[0] !== null ? { ok: false, reason: "pending" } : { ok: false, reason: "unknown" };
 }
 
-/** Writes a completed payment down, once. Returns it, and whether this call wrote it. */
-async function settle(order: string, opened: Opened, captureId: string, email: string): Promise<{ paid: Paid; fresh: boolean }> {
+/** What a write behind the store's fence reads: its id key, the erasing hash, its field there. */
+const liveKeys = async (store: Store): Promise<[string, string, string]> => [storeIdCommand(store.sid)[1], ERASING_KEY, await erasingField(storeRef(store))];
+
+/**
+ * Writes a completed payment down, once. Returns it, and whether this call wrote it; null when the store is gone or
+ * being deleted: the payment is PayPal's and the creator's, and nothing about it is kept here again (#6079).
+ */
+async function settle(store: Store, order: string, opened: Opened, captureId: string, email: string): Promise<{ paid: Paid; fresh: boolean } | null> {
+  const [live, erasing, field] = await liveKeys(store);
   const paid: Paid = {
     store: opened.s,
     order,
@@ -1175,19 +1208,23 @@ async function settle(order: string, opened: Opened, captureId: string, email: s
   };
   // The record and every list it belongs in, written in one step (PAYPAL_SETTLE): a paid order is never written down
   // and left in no list, whatever reaches Redis or comes back from it. The answer read exactly (rule 24): 1 written
-  // here, 0 written before; anything else is unknown and thrown, never taken for either, and the next try finds the
+  // here, 0 written before, -1 the store gone; anything else is unknown and thrown, never taken for either, and the next try finds the
   // payment either written with every list or not written at all (the capture itself is asked again under its own
   // request id).
   const wrote = repliesFor(
     await redisPipeline([[
-      "EVAL", PAYPAL_SETTLE, 6,
-      paidKey(order), handOverKey(opened.s), watchKey(opened.s), ownKey(opened.s, email, opened.p), pendingKey(opened.s), salesKey(opened.s),
+      "EVAL", PAYPAL_SETTLE, 8,
+      paidKey(order), handOverKey(opened.s), watchKey(opened.s), ownKey(opened.s, email, opened.p), pendingKey(opened.s), salesKey(opened.s), live, erasing,
       JSON.stringify(paid), PAID_KEPT_SECONDS, order, String(paid.at), String(nextLook(paid.at, paid.at) ?? paid.at),
-      String(paid.at - SALES_KEPT_SECONDS), SALES_KEPT_SECONDS,
+      String(paid.at - SALES_KEPT_SECONDS), SALES_KEPT_SECONDS, field,
     ]]),
     1,
   );
-  if (!wrote || (wrote[0] !== 0 && wrote[0] !== 1)) throw new UnknownReplyError("writing a PayPal payment down");
+  if (!wrote || (wrote[0] !== 0 && wrote[0] !== 1 && wrote[0] !== -1)) throw new UnknownReplyError("writing a PayPal payment down");
+  if (wrote[0] === -1) {
+    console.error("a PayPal payment came for a store that is deleted or being deleted; it was not written down", order);
+    return null;
+  }
   if (wrote[0] === 0) return { paid: (await readPaid(order)) ?? paid, fresh: false };
   return { paid, fresh: true };
 }
@@ -1268,7 +1305,7 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
       done = {};
     }
     if (!captureIn(done).capture) {
-      await watchLater(order, opened);
+      await watchLater(store, order, opened);
       return { ok: false, reason: "error" };
     }
   }
@@ -1276,13 +1313,13 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
   // pending for the sweep to ask PayPal again, nothing written down or handed over (#4444, rule 30).
   if (!ownAnswer(done, order)) {
     console.error("a PayPal answer named another order", order);
-    await watchLater(order, opened);
+    await watchLater(store, order, opened);
     return { ok: false, reason: "error" };
   }
   const { capture, payee, email } = captureIn(done);
   // Taken, but the answer does not say how: the buyer may have paid, so the sweep asks PayPal again (CX-123 rule 24).
   if (!capture) {
-    await watchLater(order, opened);
+    await watchLater(store, order, opened);
     return { ok: false, reason: "pending" };
   }
   if (!matches(opened, capture, payee)) {
@@ -1290,11 +1327,11 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
     return { ok: false, reason: "mismatch" };
   }
   if (!email || typeof capture.id !== "string") {
-    await watchLater(order, opened);
+    await watchLater(store, order, opened);
     return { ok: false, reason: "error" };
   }
   if (capture.status === "PENDING") {
-    await watchLater(order, opened);
+    await watchLater(store, order, opened);
     return { ok: false, reason: "pending" };
   }
   // Paid (completed, or since refunded in part, which keeps the purchase: CAPTURE_KEEPS) is written down. Declined,
@@ -1308,12 +1345,12 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
       return { ok: false, reason: "declined" };
     }
     console.error("a PayPal capture is in a status not known here; asked again by the sweep", order, capture.status);
-    await watchLater(order, opened);
+    await watchLater(store, order, opened);
     return { ok: false, reason: "pending" };
   }
   try {
-    const { paid, fresh } = await settle(order, opened, capture.id, email);
-    return { ok: true, paid, fresh };
+    const settled = await settle(store, order, opened, capture.id, email);
+    return settled ? { ok: true, ...settled } : { ok: false, reason: "error" };
   } catch (error) {
     // Taken, but whether it was written down here is unknown: nothing is handed over on it. PAYPAL_SETTLE takes the
     // order off pending only in the same step that writes it down with every list, and watchFirst put it on pending
@@ -1409,7 +1446,7 @@ export async function deliverPayPal(input: {
  * Cancels an order PayPal never confirmed (watchPayPal, PENDING_GIVE_UP_SECONDS), once:
  *
  *   1. its mark (canceledKey, SET NX, kept CANCELED_KEPT_SECONDS) and its two places on the notice queue, the
- *      buyer's and the creator's (ZADD NX, due CANCEL_NOTICE_EVERY_SECONDS later), in one round trip read exactly
+ *      buyer's and the creator's (ZADD NX, due CANCEL_NOTICE_EVERY_SECONDS later), in one step read exactly
  *      (CX-123 rule 24): anything unknown tells nobody and leaves the order for the next run;
  *   2. the order taken off the pending list and its record let go, so a buyer coming back from PayPal's page later
  *      cannot capture it (captureOrder finds no record) and the page says it was canceled (canceledFor);
@@ -1418,6 +1455,7 @@ export async function deliverPayPal(input: {
  *      buyer nor the creator is left without a word because a sender refused it once.
  */
 async function cancelOrder(
+  store: Store,
   statsId: string,
   order: string,
   opened: Opened,
@@ -1428,17 +1466,19 @@ async function cancelOrder(
   if (!tell) return;
   const at = Math.floor(Date.now() / 1000);
   const canceled: CanceledOrder = { order, store: statsId, handle: opened.h, product: opened.p, cents: opened.c, currency: opened.cur, email: email || null, charged, at };
-  const wrote = repliesFor(
+  const [live, erasing, field] = await liveKeys(store);
+  const answer = repliesFor(
     await redisPipeline([
-      ["SET", canceledKey(order), JSON.stringify(canceled), "NX", "EX", CANCELED_KEPT_SECONDS],
-      ["ZADD", CANCEL_NOTICE_QUEUE, "NX", String(at + CANCEL_NOTICE_EVERY_SECONDS), order, String(at + CANCEL_NOTICE_EVERY_SECONDS), `c:${order}`],
+      ["EVAL", PAYPAL_CANCEL_IF_LIVE, 4, live, erasing, canceledKey(order), CANCEL_NOTICE_QUEUE, field, JSON.stringify(canceled), CANCELED_KEPT_SECONDS, String(at + CANCEL_NOTICE_EVERY_SECONDS), order],
     ]),
-    2,
-  );
-  if (!wrote || (wrote[0] !== "OK" && wrote[0] !== null) || (wrote[1] !== 0 && wrote[1] !== 1 && wrote[1] !== 2)) return;
+    1,
+  )?.[0];
+  // -1, the store deleted while PayPal answered: nobody is told, and nothing of the order is kept again.
+  const wrote = repliesFor(answer, 2);
+  if (!wrote || (wrote[0] !== 0 && wrote[0] !== 1) || (wrote[1] !== 0 && wrote[1] !== 1 && wrote[1] !== 2)) return;
   await redisPipeline([["ZREM", pendingKey(statsId), order], ["DEL", orderKey(order)]]);
   // Already canceled by an earlier run, whose notices were sent then or wait on the queue.
-  if (wrote[0] === null) return;
+  if (wrote[0] === 0) return;
   const told: TellOutcomes = await tell(canceled, "both").catch((error) => {
     console.error("telling of a canceled PayPal order failed", error);
     return { buyer: "refused", creator: "refused" } as const;
@@ -1664,7 +1704,7 @@ export async function watchPayPal(
         // Overdue on PayPal's readable word that nothing was taken: canceled (cancelOrder takes it off the list once its
         // mark is written). Anything else, or a cancellation that did not write, goes to the back of the line (later,
         // XX: never put back an order the cancellation took off).
-        if (overdue && typeof done.status === "string" && NOT_CHARGED.has(done.status)) await cancelOrder(statsId, order, opened, email, "none", on.canceled);
+        if (overdue && typeof done.status === "string" && NOT_CHARGED.has(done.status)) await cancelOrder(store, statsId, order, opened, email, "none", on.canceled);
         await later();
       }
       continue;
@@ -1672,7 +1712,7 @@ export async function watchPayPal(
     if (capture.status === "PENDING") {
       // Still pending at PayPal: canceled once overdue (the buyer told the payment may still complete, into the
       // creator's account), otherwise asked again later. A paid capture never reaches this branch.
-      if (overdue) await cancelOrder(statsId, order, opened, email, "pending", on.canceled);
+      if (overdue) await cancelOrder(store, statsId, order, opened, email, "pending", on.canceled);
       await later();
       continue;
     }
@@ -1688,15 +1728,16 @@ export async function watchPayPal(
       continue;
     }
     if (paidStatus && matches(opened, capture, payee) && email && typeof capture.id === "string") {
-      let settled: { paid: Paid; fresh: boolean };
+      let settled: Awaited<ReturnType<typeof settle>>;
       try {
-        settled = await settle(order, opened, capture.id, email);
+        settled = await settle(store, order, opened, capture.id, email);
       } catch (error) {
         // Not known to be written down by this pass: nothing handed over, still pending, asked again (CX-123 rule 24).
         if (!(error instanceof UnknownReplyError)) throw error;
         console.error("a PayPal payment could not be written down", order, error);
         continue;
       }
+      if (!settled) continue;
       const { paid, fresh } = settled;
       if (fresh) {
         await on.handOver(paid);

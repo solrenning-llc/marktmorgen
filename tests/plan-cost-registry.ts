@@ -1799,6 +1799,14 @@ export const NUMBERS_SUMMARY_RETRY_COMMANDS = NUMBERS_SUMMARY_RETRY.triesPerPeri
  */
 export const PAYPAL_CAPTURE_WATCH = { countCommandsPerTry: 2, watchCommandsPerCaptureAsked: 2, commandsPerCaptureAsked: 4, capturesAskedPerOrderAtMost: 3, commandsPerRefusedReturnAtMost: 2 } as const;
 /**
+ * What the store's fence adds to a PayPal order once PayPal answered (lib/paypal-sales.ts; #6079), in Redis commands: an
+ * EXISTS and an HEXISTS inside the step that writes the payment down (settleCommands, once an order), and those and the
+ * EVAL itself where two plain commands were (laterCommands, for an order kept for the job's next look, at most
+ * capturesAskedPerOrderAtMost times; cancelCommands, once, for one never confirmed). Inside that order's own work (line
+ * orders, ORDER_COMPUTE): together under a tenth of it. Held in tests/paypal-settle-store-erasure.test.ts.
+ */
+export const PAYPAL_LIVE_FENCES = { settleCommands: 2, laterCommands: 3, cancelCommands: 3 } as const;
+/**
  * The daily plans job (lib/plans.ts, settlePlans, from app/api/cron/plans/route.ts), per run, at the most:
  * - readCommandsPerRun: one pipeline reads both lines (SRANDMEMBER of the new plans, ZRANGEBYSCORE ... LIMIT of
  *   the plans tried and due), each bounded by plansPerRun;

@@ -26,6 +26,7 @@ import { UnknownReplyError } from "@/lib/redis-reply";
 import { addressHash } from "@/lib/imported-purchases";
 import type { Store } from "@/lib/store";
 import { store as redis } from "./redis-stub";
+import { markLive } from "./live-store";
 
 const PARTNER = "PARTNERMERCH01";
 const CLIENT = "AZpartnerClientId0123456789";
@@ -40,6 +41,11 @@ delete process.env.PAYPAL_API_BASE;
 const sid = "synthetic-paypal-sales-exact";
 // A store as one is read: its id and owner, so the refund watch can fence its writes against the store's erasure.
 const shop = { sid, statsId: sid, email: "owner@example.com", handle: "exactshop", paypalSeller: { merchant: SELLER } } as unknown as Store;
+/** Nothing kept, and the store live: its payments are written only while its id key is there (PAYPAL_SETTLE, #6079). */
+const fresh = async () => {
+  redis.clear();
+  await markLive(shop);
+};
 const EMAIL = "buyer@example.com";
 let n = 0;
 const nextOrder = () => `5O1901EXACT${String(++n).padStart(4, "0")}`;
@@ -106,7 +112,7 @@ const openedReplies: [string, () => unknown[]][] = [
 ];
 for (const [label, reply] of openedReplies) {
   test(`the sweep keeps a pending order whose opened record answers ${label}, and asks PayPal nothing`, async () => {
-    redis.clear();
+    await fresh();
     calls.length = 0;
     const order = nextOrder();
     await putOpened(order);
@@ -121,7 +127,7 @@ for (const [label, reply] of openedReplies) {
 
 for (const [label, reply] of [["a missing envelope", () => []], ["text that is not JSON", () => ["{"]], ["a number", () => [7]]] as const) {
   test(`the sweep keeps a pending order whose paid record answers ${label}, and hands nothing over`, async () => {
-    redis.clear();
+    await fresh();
     calls.length = 0;
     const order = nextOrder();
     await putOpened(order);
@@ -133,16 +139,16 @@ for (const [label, reply] of [["a missing envelope", () => []], ["text that is n
   });
 }
 
-// PAYPAL_SETTLE answers 1 (written here) or 0 (written before), in one slot; anything else is unknown.
+// PAYPAL_SETTLE answers 1 (written here), 0 (written before) or -1 (the store gone), in one slot; anything else is unknown.
 const setReplies: [string, () => unknown[]][] = [
   ["a missing envelope", () => []],
   ["a word (the old SET's OK)", () => ["OK"]],
-  ["a number other than 0 or 1", () => [2]],
+  ["a number other than those", () => [2]],
   ["a slot too many", () => [1, "extra"]],
 ];
 for (const [label, reply] of setReplies) {
   test(`the sweep hands nothing over when writing the payment down answers ${label}`, async () => {
-    redis.clear();
+    await fresh();
     const order = nextOrder();
     await putOpened(order);
     await putPending(order);
@@ -152,7 +158,7 @@ for (const [label, reply] of setReplies) {
     assert.notEqual(await pendingScore(order), null, "still pending, asked again");
   });
   test(`the return hands nothing over when writing the payment down answers ${label}`, async () => {
-    redis.clear();
+    await fresh();
     const order = nextOrder();
     await putOpened(order);
     const result = await withReply(SETTLE_PAID, reply, () => captureOrder(shop, order));
@@ -162,7 +168,7 @@ for (const [label, reply] of setReplies) {
 }
 
 test("controls: the sweep drops an order whose opened record is gone, and settles a completed one once", async () => {
-  redis.clear();
+  await fresh();
   calls.length = 0;
   const gone = nextOrder();
   await putPending(gone);
@@ -183,7 +189,7 @@ test("controls: the sweep drops an order whose opened record is gone, and settle
 });
 
 test("controls: the return writes a payment down once, and the second time is not fresh", async () => {
-  redis.clear();
+  await fresh();
   const order = nextOrder();
   await putOpened(order);
   const first = await captureOrder(shop, order);
@@ -209,7 +215,7 @@ for (const [label, reply] of paidReplies("5O1901READ00001")) {
   });
 }
 test(`the return asks PayPal to take nothing when the paid record is unknown`, async () => {
-  redis.clear();
+  await fresh();
   calls.length = 0;
   const order = nextOrder();
   await putOpened(order);
@@ -225,7 +231,7 @@ for (const [label, reply] of [["a missing envelope", () => []], ["a number", () 
 }
 
 test("controls: a paid record reads exactly, a missing one is null, and pending reads as it is", async () => {
-  redis.clear();
+  await fresh();
   const order = nextOrder();
   const paid = paidOf(order);
   await putPaid(paid);
@@ -241,7 +247,7 @@ test("controls: a paid record reads exactly, a missing one is null, and pending 
 
 const salesKey = `nl:ppsell:sales:${sid}`;
 async function twoSales(): Promise<Paid[]> {
-  redis.clear();
+  await fresh();
   const a = paidOf(nextOrder(), now() - 200);
   const b = paidOf(nextOrder(), now() - 100);
   for (const p of [a, b]) {
@@ -315,14 +321,14 @@ for (const [label, reply] of smembersReplies) {
   });
 }
 test("a person's orders reject a paid record that does not read", async () => {
-  redis.clear();
+  await fresh();
   const order = nextOrder();
   await redis.pipeline([["SADD", ownKey, order]]);
   await putPaid(paidOf(order));
   await withReply(GET_PAID, () => ["{"], () => assert.rejects(() => paypalOrdersOf(sid, ["p1"], EMAIL)));
 });
 test("controls: a person's orders read exactly, and none is none", async () => {
-  redis.clear();
+  await fresh();
   const order = nextOrder();
   const paid = paidOf(order);
   await redis.pipeline([["SADD", ownKey, order]]);

@@ -99,10 +99,11 @@ export const IMPORT_ROW_BYTES = 2_000;
 // upload request may carry (IMPORT_LIMITS.products rows in BATCH_BYTES) is the dearest per row (Claude 1's MEDIUM on
 // #5259). Each answer is counted as the database may write it, every character at its widest (lib/list-download.ts
 // jsonBytes: &, < and > in six bytes; Claude 2 lpgvy's MEDIUM on #5259), while the upload is counted as this client
-// writes it, one byte each. Measured 131,723 bytes a counted row at the worst found (500 rows of ampersands or
-// less-than signs, titles and descriptions, in one request), with about 11% room; tests/import-products-bytes.test.ts
-// holds every shape under it.
-export const IMPORT_WORST_BYTES_PER_ROW = 146_000;
+// writes it, one byte each. Measured 131,734 bytes a counted row at the worst found (500 rows of ampersands or
+// less-than signs, titles and descriptions, in one request) into an empty store, and 148,299 into one that three such
+// files filled already, since each step reads the name of every product: 11% room over that one;
+// tests/import-products-bytes.test.ts holds both, and a member brought over, under it.
+export const IMPORT_WORST_BYTES_PER_ROW = 165_000;
 
 /**
  * How long rows not brought in yet are kept from their upload (lib/imports.ts

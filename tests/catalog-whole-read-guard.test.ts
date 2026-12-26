@@ -31,7 +31,6 @@ const KNOWN: Record<string, { reads: number; why: string }> = {
   "lib/plan-closing.ts": { reads: 1, why: "a closing plan reads every product once, from a daily job" },
   "lib/closed-store-data.ts": { reads: 1, why: "a closed store's data file holds every product" },
   "lib/data-recount.ts": { reads: 1, why: "the recount job weighs every product, store by store with a cursor" },
-  "lib/imports.ts": { reads: 1, why: "an import matches members to every product by id and title" },
   "lib/store-export.ts": { reads: 2, why: "the export holds every product, priced by measuring first" },
   "lib/person-erasure.ts": { reads: 1, why: "a person's erasure reads every course, to delete their progress in each" },
   "lib/store-copy.ts": { reads: 1, why: "a store copy copies every product" },

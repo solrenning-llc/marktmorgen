@@ -10,7 +10,7 @@
  * tests/ses-mail-fixture.ts for the control. Nothing is sent anywhere.
  */
 import { NextRequest } from "next/server";
-import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setProductLink, setStripeAccount, setSubscription } from "@/lib/store";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setMailSettings, setProductLink, setStripeAccount, setSubscription } from "@/lib/store";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { POST as importPost } from "@/app/api/store/import/route";
 import { installSesMailFixture } from "./ses-mail-fixture";
@@ -96,6 +96,28 @@ async function main(): Promise<void> {
   await real([["SET", `nl:mail:paused:${job.sid}`, paused]]);
   const over = await post(held.cookie, { action: "step", id: held.id });
   is("its buyers are counted as not emailed, as before", [over.import?.state, over.import?.counts.mailed, over.import?.counts.unmailed], ["done", 0, 60]);
+
+  part("no sender, and a members import whose store has no postal address: nobody could be emailed, so it does not wait");
+  redis.clear();
+  ses.disableSes();
+  const owner = "nopostal@example.com";
+  const cookie = await store(owner, "importmailpostal");
+  await setMailSettings(owner, { address: "1 Test Street, Testville", fromName: "Spoon" });
+  const club = await addProduct(owner, "Spoon Club", "", "10", { interval: "month" } as never);
+  if (club.ok) await setProductLink(owner, club.product.id, "https://example.com/club");
+  process.env.STRIPE_SECRET_KEY ??= "sk_test_synthetic_only";
+  const begun = await post(cookie, { action: "start", kind: "members", expected: 1, file: "members.csv", stopped: true });
+  const members = begun.import!.id;
+  await post(cookie, { action: "rows", id: members, rows: [["1", "member@example.org", "Spoon Club", new Date(Date.now() + 20 * 86_400_000).toISOString().slice(0, 10), ""]] });
+  await post(cookie, { action: "finish", id: members });
+  seen = [];
+  measuring = true;
+  const waits = await post(cookie, { action: "step", id: members });
+  measuring = false;
+  is("with an address it waits for a sender, the queue not even read", [waits.import?.state, await queued(members), seen.filter((c) => /^(SRANDMEMBER|SREM) nl:import:/.test(c))], ["mailing", 1, []]);
+  await setMailSettings(owner, { address: "", fromName: "Spoon" });
+  const none = await post(cookie, { action: "step", id: members });
+  is("without one the member is counted as not emailed, and it is done", [none.import?.state, none.import?.counts.mailed, none.import?.counts.unmailed], ["done", 0, 1]);
 
   part("a working sender: the same import still sends");
   redis.clear();

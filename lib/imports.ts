@@ -78,7 +78,7 @@ import {
   storeForId,
   storeRef,
 } from "@/lib/store";
-import { readAllListings, readListings, readTitles } from "@/lib/catalog";
+import { readListings, readTitles } from "@/lib/catalog";
 import { priceInRange, rangeWords, readMoney } from "@/lib/money";
 import { LINK_PROBLEMS, type LinkProblem, readLink } from "@/lib/product-link";
 import { MAX_ABOUT_LENGTH, cleanAbout } from "@/lib/product-about";
@@ -1244,7 +1244,7 @@ async function storeTitles(store: Store): Promise<Set<string>> {
 }
 
 /**
- * The listings a chunk of past buyers names, by id or by title, and what the
+ * The listings a chunk of past buyers or members names, by id or by title, and what the
  * bundles among them hold: one read of the names, then only those products,
  * rather than every product of the store for every chunk.
  */
@@ -1549,7 +1549,7 @@ export async function previewImport(store: Store, kind: ImportKind, input: Start
 async function membersStep(job: ImportJob, store: Store, rows: string[][], now = Date.now()): Promise<void> {
   const problems: Problem[] = [];
   const skipped: Problem[] = [];
-  const listings = await readAllListings(store);
+  const listings = await listingsNamed(store, rows);
   const byId = new Map(listings.map((p) => [p.id, p]));
   const byTitle = new Map<string, typeof listings>();
   for (const p of listings) {
@@ -1732,10 +1732,11 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   // While no sender can take mail at all (no Amazon SES, and no Resend key or no Resend fallback proof: a check with
   // no IO, lib/email.ts), sendBatch would answer "retry" with nothing sent. Asked before the portion is read, so a
   // step waits with the queue untouched instead of building every letter only to put them back (#5010 row 151). A
-  // paused store sends nothing either way: its addresses are still counted as not emailed below. The queue's own time
+  // paused store sends nothing either way, nor does a members import with no postal address to write under: their
+  // addresses are still counted as not emailed below. The queue's own time
   // is renewed, as putting the portion back did: saveJob renews the import's on every pass, and an import that
   // outlived its queue would read it as empty and say it was done, with nobody emailed and nobody counted.
-  if (!paused && serviceMailKnownUnavailable()) {
+  if (!paused && !(job.kind === "members" && !movePostal(store)) && serviceMailKnownUnavailable()) {
     await redisPipeline([["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
     return "retry";
   }

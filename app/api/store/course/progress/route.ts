@@ -16,7 +16,7 @@ import { restingAway, takeBuyerAction } from "@/lib/buyer-actions";
 
 /** "Mark as done", and on to the next lesson. A plain form, no script needed. */
 export async function POST(request: NextRequest) {
-  // When this request began: nothing of a student deleted from the store since is kept (lib/erasure-fence.ts).
+  // When this request began: nothing of a student deleted from the store in the last minutes or since is kept (lib/erasure-fence.ts).
   const startedAt = Date.now();
   const origin = originFrom(request);
   if (fromAnotherSite(request)) return new Response("forbidden", { status: 403 });
@@ -65,7 +65,10 @@ export async function POST(request: NextRequest) {
       return new Response(null, { status: 303, headers: { Location: `${base}/${lessonId}#quiz`, "Cache-Control": "no-store" } });
     }
     try {
-      await markLesson(product.course.id, access.learner.email, lessonId, done, store, false, done ? await membersFence(store, [access.learner.email], startedAt) : null);
+      const kept = await markLesson(product.course.id, access.learner.email, lessonId, done, store, false, done ? await membersFence(store, [access.learner.email], startedAt) : null);
+      // Deleted from the store in the last minutes or while this ran: nothing was marked, so nothing says it was. The
+      // course's front page says whether it is open to them.
+      if (kept === "erased") return new Response(null, { status: 303, headers: { Location: base, "Cache-Control": "no-store" } });
     } catch (error) {
       // No room in the store's data room: the lesson stays as it was (lib/store-data.ts).
       if (error instanceof DataRoomError) return new Response(DATA_FULL_BUYER_WORDS, { status: 409, headers: { "Cache-Control": "no-store" } });

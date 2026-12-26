@@ -833,32 +833,44 @@ export async function noteStudentStamp(
   room: DataStore,
 ): Promise<void> {
   if (!isRedisConfigured()) return;
-  const key = studentsKey(courseId);
-  const field = emailKey(email);
-  const [raw] = await redisPipeline([["HGET", key, field]]);
+  const read = async () => (await redisPipeline([["HGET", studentsKey(courseId), emailKey(email)]]))[0];
+  let raw = await read();
   if (typeof raw !== "string") return;
-  let row: StudentRow;
-  try {
-    row = JSON.parse(raw) as StudentRow;
-  } catch {
-    return;
-  }
+  // Before Stripe is asked: a row that does not read is left as it is.
+  if (!rowOf(raw)) return;
   const stamp = await readStamp();
   if (stamp === "unknown") return;
-  const had = stampOf(row.x);
   const next = stamp === null ? null : stampOf(stamp);
-  if (had === next) return;
-  let took = 0;
-  if (next === null) delete row.x;
-  else {
-    if (had === null) {
-      if (!(await takeData(room, [{ slot: DONE_SLOT(courseId), bytes: STAMP_BYTES }])).ok) return;
-      took = STAMP_BYTES;
+  // Only over the row read: Stripe was asked in between, and a student deleted meanwhile stays deleted. A row a visit to
+  // the course wrote meanwhile is read once more, so the end that was just paid for is not lost to it.
+  for (let again = true; typeof raw === "string"; again = false) {
+    const row = rowOf(raw);
+    if (!row) return;
+    const had = stampOf(row.x);
+    if (had === next) return;
+    let took = 0;
+    if (next === null) delete row.x;
+    else {
+      if (had === null) {
+        if (!(await takeData(room, [{ slot: DONE_SLOT(courseId), bytes: STAMP_BYTES }])).ok) return;
+        took = STAMP_BYTES;
+      }
+      row.x = next;
     }
-    row.x = next;
+    if ((await keepStudentRow(courseId, email, raw, JSON.stringify(row), null)) === true) return;
+    if (took) await giveData(room, [{ slot: DONE_SLOT(courseId), bytes: took }]);
+    if (!again) return;
+    raw = await read();
   }
-  // Only over the row read above: Stripe was asked in between, and a student deleted meanwhile stays deleted.
-  if ((await keepStudentRow(courseId, email, raw, JSON.stringify(row), null)) !== true && took) await giveData(room, [{ slot: DONE_SLOT(courseId), bytes: took }]);
+}
+
+/** A student's row as kept, or null when it does not read. */
+function rowOf(raw: string): StudentRow | null {
+  try {
+    return JSON.parse(raw) as StudentRow;
+  } catch {
+    return null;
+  }
 }
 
 /** A stamp as kept on a student row: a whole number of seconds after 1970, or null. */
@@ -1031,23 +1043,25 @@ const DONE_SLOT = (courseId: string) => `cd:${courseId}`;
  * first (DataRoomError when it does not fit), unless `always`: what follows a
  * quiz passed or work handed in, which was taken already. With a `fence`
  * (lib/erasure-fence.ts), nothing is marked done for a student deleted from
- * the store since the request began (#4435); what the mark took is given back,
- * as it is when another request marked the lesson first.
+ * the store in the last minutes or since the request began (#4435), and "erased"
+ * is answered; what the mark took is given back, as it is when another request
+ * marked the lesson first.
  */
-export async function markLesson(courseId: string, email: string, lessonId: string, done: boolean, room: DataStore, always = false, fence: MembersFence | null = null): Promise<void> {
+export async function markLesson(courseId: string, email: string, lessonId: string, done: boolean, room: DataStore, always = false, fence: MembersFence | null = null): Promise<"erased" | "done"> {
   const bytes = dataBytes([lessonId], 1);
   if (done) {
     const [held] = await redisPipeline([["SISMEMBER", doneKey(courseId, email), lessonId]]);
-    if (Number(held) === 1) return;
+    if (Number(held) === 1) return "done";
     if (always) await noteData(room, [{ slot: DONE_SLOT(courseId), bytes }]);
     else await needData(room, [{ slot: DONE_SLOT(courseId), bytes }]);
     const kept = await addUnlessErased(doneKey(courseId, email), lessonId, fence);
     if (kept !== "added") await giveData(room, [{ slot: DONE_SLOT(courseId), bytes }]);
     if (kept === "unread") throw new UnknownReplyError("when a student was deleted from the store");
-    return;
+    return kept === "erased" ? "erased" : "done";
   }
   const [removed] = await redisPipeline([["SREM", doneKey(courseId, email), lessonId]]);
   if (Number(removed) === 1) await giveData(room, [{ slot: DONE_SLOT(courseId), bytes }]);
+  return "done";
 }
 
 /**

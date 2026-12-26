@@ -130,6 +130,27 @@ async function main(): Promise<void> {
     is("said as gone", [taken, answer], [true, { ok: false, reason: "gone" }]);
     is("nothing is left named on the course's lists", redis.keys().filter((k) => k.includes(":certs")), []);
   }
+  for (const deleted of [true, false]) {
+    // The same, and the answer to that write is lost on its way back.
+    redis.clear();
+    const again = "lost@example.com";
+    const first = await press(again);
+    let lost = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (!lost && commands.some((c) => c[0] === "SADD" && String(c[1]).includes(":certs:by:"))) {
+        lost = true;
+        if (deleted) await forgetCertificatesPerson([course.id], again, ROOM);
+        await original(commands);
+        throw new Error("the answer was lost");
+      }
+      return original(commands);
+    }) as typeof redis.pipeline;
+    const said = await press(again).then(() => "answered", (error: Error) => error.message);
+    redis.pipeline = original;
+    const named = redis.keys().filter((k) => k.includes(":certs:"));
+    is(`its answer lost, the press says it is not known (${deleted ? "deleted meanwhile" : "control: nobody deleted"})`, [first.ok, lost, said], [true, true, "the answer was lost"]);
+    is(deleted ? "and leaves nothing named either" : "and what stands stays named", named.length, deleted ? 0 : 2);
+  }
 
   part("X5: an unconfirmed take-back keeps the references needed by erasure");
   for (const mode of ["not-applied", "applied-lost-ack"] as const) {

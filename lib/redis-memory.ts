@@ -3533,6 +3533,8 @@ export class MemoryRedis {
         }
         // lib/quiz.ts QUIZ_TRY: one try checked against the state the caller read, counted, charged to the store and written at once.
         if (key.startsWith("-- marktmorgen:quiz-try:v2\n") && ["3 8", "4 8", "4 10", "5 10"].includes(`${args[0]} ${args.length - 1 - Number(args[0])}`)) {
+          // Each command the script makes is billed besides the EVAL.
+          const call = (command: (string | number)[]) => { this.scriptCalls += 1; return this.run(command); };
           const keys = Number(args[0]);
           const [seenTries, seenLast, rawMost, json, lessonId, passed, rawAllowance, keepSeconds, print, seconds] = args.slice(1 + keys);
           const n = print === undefined ? keys : keys - 1;
@@ -3541,23 +3543,23 @@ export class MemoryRedis {
             const erased = this.erasedWithin(args[keys], print, seconds);
             if (erased) return [erased === "unread" ? "unavailable" : "erased", 0];
           }
-          const triesNow = this.run(["GET", tries]);
-          const lastNow = this.run(["GET", last]);
+          const triesNow = call(["GET", tries]);
+          const lastNow = call(["GET", last]);
           if ((triesNow ?? "") !== seenTries || (lastNow ?? "") !== seenLast) return ["stale", 0];
           const used = seenTries === "" ? 0 : Number(seenTries);
           const most = Number(rawMost);
           if (most > 0 && used >= most) return ["no_tries", used];
           if (n === 4) {
-            const spent = this.run(["GET", usage]);
+            const spent = call(["GET", usage]);
             const count = spent === null || spent === undefined ? 0 : Number(spent);
             if (!Number.isSafeInteger(count) || count < 0) return ["unavailable", 0];
             if (count >= Number(rawAllowance)) return ["usage_limit", used];
-            this.run(["INCR", usage]);
-            this.run(["EXPIRE", usage, keepSeconds]);
+            call(["INCR", usage]);
+            call(["EXPIRE", usage, keepSeconds]);
           }
-          const now = this.run(["INCR", tries]);
-          this.run(["SET", last, json]);
-          if (passed === "1") this.run(["SADD", passes, lessonId]);
+          const now = call(["INCR", tries]);
+          call(["SET", last, json]);
+          if (passed === "1") call(["SADD", passes, lessonId]);
           return ["ok", now];
         }
         // lib/mail.ts GIVE_BACK_FLOOR: a count given back by at most itself, never below zero; one that is not a whole number is an error, nothing changed.

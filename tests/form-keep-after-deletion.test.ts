@@ -13,7 +13,7 @@ import { parseForm, type FormResponse } from "@/lib/forms";
 import { KEEP_FORM_RESPONSE, addResponse, dropForm, forgetFormsPerson, namedIn, readResponses, writeForm } from "@/lib/form-store";
 import { membersFence } from "@/lib/erasure-fence";
 import { erasePerson } from "@/lib/person-erasure";
-import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, setSitePages, setSubscription, storeForEmail, type Store } from "@/lib/store";
+import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, ownerKey, setSitePages, setSubscription, storeForEmail, storeRef, type Store } from "@/lib/store";
 import { DELETION_RUN_SECONDS, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { dataKey } from "@/lib/store-data";
 import { POST } from "@/app/api/store/form/route";
@@ -141,10 +141,36 @@ async function main(): Promise<void> {
     const before = (await kept(store)).length;
     is("kept, and what follows fails: the thank-you all the same", [await status(async () => {}, false, true), (await kept(store)).length], [[[], null], before + 1]);
     is("the person deleted meanwhile: never that nothing was sent", await status(() => erasePerson(store, ANA, { kind: "person" })), [[ANA], "closed"]);
+    redis.run(["HDEL", suppressedKey(listId), suppressionPrint(listId, ANA)]);
     down = true;
     is("the email's own answer is unknown, and the person is deleted: nor then", await status(() => erasePerson(store, ANA, { kind: "person" })), [[ANA], "closed"]);
     down = false;
+    mailed.length = 0;
+    const box = async (email: string) => new URLSearchParams(await send(email, "", undefined, true)).get("status");
+    redis.run(["HSET", suppressedKey(listId), suppressionPrint(listId, BEN), String(Math.floor(Date.now() / 1000) - 60)]);
+    is("somebody deleted a minute ago checks the box: no email, and told that nothing was sent", [await box(BEN), mailed], ["error", []]);
+    redis.run(["HDEL", suppressedKey(listId), suppressionPrint(listId, BEN)]);
+    is("control: the same person, not deleted, gets it", [await box(BEN), mailed], [null, [BEN]]);
     delete process.env.RESEND_API_KEY;
+  }
+
+  part("A store from before lists: the day's one try to make its list landed, and its answer was lost");
+  {
+    const store = await shop();
+    const key = await ownerKey(storeRef(store)), record = JSON.parse(redis.run(["GET", key]) as string) as Record<string, unknown>;
+    delete record.listId;
+    redis.run(["SET", key, JSON.stringify(record)]);
+    const real = redis.pipeline;
+    let lost = 0;
+    redis.pipeline = (async (commands: Batch) => {
+      const answer = await real.call(redis, commands);
+      if (String(commands[0]?.[1]).startsWith("nl:list:try:") && !lost++) throw new Error("synthetic: the answer was lost");
+      return answer;
+    }) as typeof redis.pipeline;
+    const first = new URLSearchParams(await send(BEN)).get("status");
+    redis.pipeline = real;
+    is("the list is made all the same, and the answers are kept", [lost, first, await kept(store)], [1, null, [BEN]]);
+    is("and those sent after it", [new URLSearchParams(await send(ANA)).get("status"), (await kept(store)).length], [null, 2]);
   }
 
   part("Controls: nothing deleted, or deleted long ago");

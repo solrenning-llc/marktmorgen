@@ -119,8 +119,8 @@ export async function POST(request: NextRequest) {
     if (error instanceof NoDeletedList) return limitUnknownResponse();
     throw error;
   }
-  // Deleted while this request ran: what anyone the course is not open to is told, and nothing was written.
-  if (!result.ok && result.reason === "erased") return new Response(null, { status: 303, headers: { Location: base } });
+  // "erased", deleted in the last minutes or while this ran: nothing was written. The lesson says so to a student the
+  // course is open to again, and sends anybody else to the course's front page.
   if (!result.ok) return back(result.reason);
 
   await tellCreator(store, product, found.lesson.title, result.comment);

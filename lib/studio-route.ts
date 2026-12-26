@@ -248,7 +248,8 @@ export async function studioAccess(
     const detail = action || request.nextUrl.searchParams.get("what") || request.nextUrl.searchParams.get("who") || "";
     await logTeam(access.store.sid, {
       who: access.email,
-      role: access.role,
+      // The one they have now: it may have changed since they came in (stoppedMeanwhile).
+      role: result.access.role,
       what: `${need === "member" ? "Team" : PERMISSION_WORDS[need]}: ${route}${detail ? ` (${detail.slice(0, 40)})` : ""}`,
     }, access.ref);
   }

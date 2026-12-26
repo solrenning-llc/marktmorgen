@@ -12,7 +12,7 @@ import { PLAN_PRICES } from "@/lib/plan";
 import { claimHandle, ensureStatsId, ensureStoreId, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { withinLimit } from "@/lib/request-guard";
 import { studioAccess } from "@/lib/studio-route";
-import { putMember, readTeam } from "@/lib/team";
+import { putMember, readLog, readTeam } from "@/lib/team";
 import type { TeamRole } from "@/lib/team-roles";
 import { TEAM_WAITS_PER_DAY, TEAM_WRITE_COMMANDS, TEAM_WRITE_SECONDS, WRITES_ENDED_WAITS, holdWrite, writesEnded } from "@/lib/team-writes";
 import { STORE_ALLOWANCES } from "@/lib/store-allowance-rules";
@@ -221,6 +221,7 @@ async function main(): Promise<void> {
   restore = before(noting, () => putMember(store, EDITOR, "editor"));
   const entered = await studioAccess(new NextRequest(`${SITE}/api/store/product?store=${store.sid}`, { method: "POST", headers: { cookie: `${SESSION_COOKIE}=${helper}` } }), "products");
   is("the role they have now is the one the route is told", [asked > 0, restore(), entered.ok && entered.access.role, entered.ok && Boolean(entered.access.store.period)], [true, true, "editor", true]);
+  is("and the one the team's log says", (await readLog(store.sid!))?.at(-1)?.role, "editor");
   delete process.env.STRIPE_SECRET_KEY;
 
   part("what it costs");

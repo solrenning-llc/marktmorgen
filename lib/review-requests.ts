@@ -522,7 +522,9 @@ export async function sendReviewRequests(
     const left = prepared.filter((item) => !standing.includes(item));
     unheld += left.length;
     await unclaim(left, erased === null ? nowSeconds + RETRY_SECONDS.sender : null);
-    if (erased !== null) for (const item of left) await drop(item.member);
+    // One that does not leave the list now is dropped by the next run, which finds its person deleted: a throw here
+    // would stop the others' emails with their share of the month still counted.
+    if (erased !== null) for (const item of left) await drop(item.member).catch(() => undefined);
     // Each claim stretched to SENT_MARK_SECONDS, confirmed, just before its batch goes (Codex T on #4360): from here
     // on the email may have gone, and a claim found stretched is never sent again. One not stretched (another run's
     // by now, or a reply not read) goes back to waiting, its own claim let go, and is not sent on this run; its share

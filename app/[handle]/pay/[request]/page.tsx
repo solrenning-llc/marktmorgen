@@ -72,7 +72,8 @@ export default async function PaymentRequestPage({ params, searchParams }: Param
   // is then marked invalid and described by the notice, so a screen reader names the problem on reaching it (WCAG
   // 3.3.1, 3.3.3).
   const countryAnswer = query.notice === "abroad" || query.notice === "country";
-  const notice = typeof query.notice === "string" && (payable || !countryAnswer) ? w.notices[query.notice] : undefined;
+  // "Closes too soon to pay it now" is true only while it can be paid, too: never beside "Payment received" or once it ended.
+  const notice = typeof query.notice === "string" && (payable || !(countryAnswer || query.notice === "ending")) ? w.notices[query.notice] : undefined;
   const countryProblem = notice && countryAnswer ? "pay-request-notice" : undefined;
   const day = (d: string) => said.date(Date.parse(`${d}T12:00:00Z`));
   const total = said.money(request.total);

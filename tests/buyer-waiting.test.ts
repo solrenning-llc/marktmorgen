@@ -40,6 +40,13 @@ async function main(): Promise<void> {
   is("soonest due first, undated after, oldest first", open.map((r) => r.dueDate), ["2026-11-10", "2026-11-20", "", ""]);
   is("with only what the page needs, and the currency it was made in", Object.keys(open[0]).sort(), ["currency", "dueDate", "expiresAt", "id", "total"]);
   is("a request keeps its own currency whatever the store sells in now", openRequestsFor([request("g1", { currency: "usd" })], "ana@example.com", NOW)[0].currency, "usd");
+  const MINUTE = 60_000;
+  const near = [
+    request("h1", { expiresAt: NOW + 31 * MINUTE - 1 }),
+    request("h2", { expiresAt: NOW + 31 * MINUTE }),
+    request("h3", { expiresAt: NOW + 5 * MINUTE, session: "cs_test_opened", sessionAt: NOW - 60 * MINUTE }),
+  ];
+  is("one too near its end to open a payment page is not shown, unless one was opened", openRequestsFor(near, "ana@example.com", NOW).map((r) => r.id.slice(0, 2)), ["h2", "h3"]);
   is("all of them, for the count", openRequestsFor(Array.from({ length: WAITING_SHOWN + 5 }, (_, i) => request(`b${i}`)), "ana@example.com", NOW).length, WAITING_SHOWN + 5);
 
   part("Proposals and agreements to sign");

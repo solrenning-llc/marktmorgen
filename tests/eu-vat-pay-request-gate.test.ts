@@ -108,7 +108,8 @@ async function main(): Promise<void> {
   const other = await createRequest(store, { email: "other@example.com", name: "Alex", lines: [{ text: "Workshop seat", quantity: 1, cents: 9000 }], note: "", dueDate: "", autoReminders: 0, total: 9000 } as Parameters<typeof createRequest>[1]);
   if (!other.ok) throw new Error(`no second request: ${other.reason}`);
   if (typeof (await cancelRequest(store, other.request.id)) !== "object") throw new Error("not canceled");
-  for (const notice of ["abroad", "country"] as const) {
+  is("ending on a request still open: said", (await page({ notice: "ending" })).includes(REQUEST_WORDS.en.notices.ending.title.replace(/'/g, "&#x27;")), true);
+  for (const notice of ["abroad", "country", "ending"] as const) {
     const html = await markup(`https://marktmorgen.com/@${SHOP}/pay/${other.request.id}`, () =>
       PaymentRequestPage({ params: Promise.resolve({ handle: `@${SHOP}`, request: other.request.id }), searchParams: Promise.resolve({ notice }) } as Parameters<typeof PaymentRequestPage>[0]),
     );

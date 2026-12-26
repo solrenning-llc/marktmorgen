@@ -9,11 +9,12 @@ import { POST as teamPost } from "@/app/api/store/team/route";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { readListingsExact } from "@/lib/catalog";
 import { PLAN_PRICES } from "@/lib/plan";
-import { claimHandle, ensureStoreId, setSubscription, storeForEmail, type Store } from "@/lib/store";
+import { claimHandle, ensureStatsId, ensureStoreId, setSubscription, storeForEmail, type Store } from "@/lib/store";
+import { withinLimit } from "@/lib/request-guard";
 import { studioAccess } from "@/lib/studio-route";
 import { putMember, readTeam } from "@/lib/team";
 import type { TeamRole } from "@/lib/team-roles";
-import { TEAM_WRITE_COMMANDS, TEAM_WRITE_SECONDS, WRITES_ENDED_WAITS, holdWrite, writesEnded } from "@/lib/team-writes";
+import { TEAM_WAITS_PER_DAY, TEAM_WRITE_COMMANDS, TEAM_WRITE_SECONDS, WRITES_ENDED_WAITS, holdWrite, writesEnded } from "@/lib/team-writes";
 import { STORE_ALLOWANCES } from "@/lib/store-allowance-rules";
 import { afterTasks } from "./next-server-after-world";
 import { store as redis } from "./redis-stub";
@@ -135,6 +136,36 @@ async function main(): Promise<void> {
   await world();
   await holdWrite(store, EDITOR, "editor");
   is("a role changed waits as well", (await team({ action: "role", email: EDITOR, role: "support" })).body, { ok: true, writing: true });
+  is("pressed again while it may still finish: said again, not that they already have the role", (await team({ action: "role", email: EDITOR, role: "support" })).body, { ok: true, writing: true });
+  await answered();
+  is("and that they already have it once nothing is left", (await team({ action: "role", email: EDITOR, role: "support" })).body.error, "same");
+
+  part("a device they were adding when they were taken off");
+  await world();
+  const statsId = (await ensureStatsId(OWNER))!.statsId!;
+  const saved = `nl:phone:cfg:${statsId}`;
+  const adding = async () => {
+    const device = (id: string, who: string) => ({ id, endpoint: `https://fcm.googleapis.com/fcm/send/${id}`, p256dh: "k", auth: "k", kid: "", label: "Phone", events: ["sale"], lv: 1, addedAt: 1, who });
+    redis.run(["SET", saved, JSON.stringify({ handle: "kiln", devices: [device("pd_1111111111111111", EDITOR), device("pd_2222222222222222", "other@example.test")] })]);
+  };
+  const devices = () => (JSON.parse(redis.run(["GET", saved]) as string) as { devices: { who: string }[] }).devices.map((d) => d.who);
+  store = (await storeForEmail(OWNER))!;
+  await holdWrite(store, EDITOR, "editor");
+  noWaits(async () => { if (waited.length === 1) { await adding(); await answered(); } });
+  is("forgotten once their request ended, and nobody else's", [(await team({ action: "remove", email: EDITOR })).body, waited.length, devices()], [{ ok: true }, 1, ["other@example.test"]]);
+  await adding();
+  is("and by the removal pressed again", [(await team({ action: "remove", email: EDITOR })).body, devices()], [{ ok: true, already: true }, ["other@example.test"]]);
+
+  part("the waits of a day are counted");
+  await world();
+  for (let i = 0; i < TEAM_WAITS_PER_DAY; i += 1) await withinLimit("team-wait", store.sid, TEAM_WAITS_PER_DAY, 86_400);
+  await holdWrite(store, EDITOR, "editor");
+  noWaits();
+  is("past them the answer comes at once, and still says that something may finish", [(await team({ action: "remove", email: EDITOR })).body, waited.length], [{ ok: true, writing: true }, 0]);
+  await world();
+  await team({ action: "remove", email: EDITOR });
+  is("an answer with nothing to wait for counts none", redis.keys().some((key) => key.includes("team-wait")), false);
+
   await world();
   await putMember(store, "other@example.test", "editor");
   await holdWrite(store, "other@example.test", "editor");
@@ -204,6 +235,8 @@ async function main(): Promise<void> {
   is("a teammate's write runs what is priced, the owner's nothing", [teammate, commands - teammate], [TEAM_WRITE_COMMANDS, 0]);
   is("the owner's looks are no more than that", WRITES_ENDED_WAITS.length + 1 <= TEAM_WRITE_COMMANDS, true);
   is("priced on every studio request", (Object.keys(STORE_ALLOWANCES) as (keyof typeof STORE_ALLOWANCES)[]).every((tier) => teamWriteUsd(tier) >= STORE_ALLOWANCES[tier].studio * TEAM_WRITE_COMMANDS * COMMAND), true);
+  // Memory at US$0.0106 a GB-hour for 2 GB, the least a held second costs.
+  is("and the owner's waits of a month, held to the end, are in it", teamWriteUsd("creator") > (31 * TEAM_WAITS_PER_DAY * WRITES_ENDED_WAITS.reduce((a, b) => a + b, 0) / 1000) * (2 * 0.0106 / 3600), true);
 }
 
 const quiet = console.error;

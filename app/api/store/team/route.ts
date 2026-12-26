@@ -21,6 +21,13 @@ async function doneOnceEnded(store: Parameters<typeof writesEnded>[0], who: stri
   return Response.json({ ok: true, ...more, ...((await writesEnded(store, who)) ? {} : { writing: true }) });
 }
 
+/** doneOnceEnded for somebody off the team: a device they were adding when they were taken off is forgotten as well. */
+async function offOnceEnded(store: Parameters<typeof forgetPerson>[0], who: string, more: Record<string, unknown> = {}): Promise<Response> {
+  const answer = await doneOnceEnded(store, who, more);
+  await forgetDevices(store, who);
+  return answer;
+}
+
 const ANSWERS: Record<string, number> = {
   shape: 400,
   role: 400,
@@ -88,7 +95,8 @@ export async function POST(request: NextRequest) {
     if (action === "role") {
       const who = text(body.email, 300);
       const result = await setMemberRole(store, who, body.role);
-      if (!result.ok) return fail(result.reason);
+      // Pressed again after an answer that never came, or said something may still finish: said again while it may.
+      if (!result.ok) return result.reason === "same" && !(await writesEnded(store, who)) ? Response.json({ ok: true, writing: true }) : fail(result.reason);
       const from = ROLE_NAMES[result.before];
       const to = ROLE_NAMES[result.role];
       await logTeam(store.sid, { who: email, role, what: `Changed ${who.toLowerCase()} from ${from} to ${to}` });
@@ -112,10 +120,10 @@ export async function POST(request: NextRequest) {
         await logTeam(store.sid, { who: email, role, what: `Took ${who} off the team` });
         return repeat();
       }
-      if (!removed) return gone ? await doneOnceEnded(store, who, { already: true }) : log === null || log.skipped > 0 ? fail("unsure") : fail("not_found");
+      if (!removed) return gone ? await offOnceEnded(store, who, { already: true }) : log === null || log.skipped > 0 ? fail("unsure") : fail("not_found");
       await forgetDevices(store, who);
       await logTeam(store.sid, { who: email, role, what: `Took ${who.toLowerCase()} off the team` });
-      return await doneOnceEnded(store, who);
+      return await offOnceEnded(store, who);
     }
 
     // 612 [WP11], owner C3-100: the owner requires two-step sign-in of the

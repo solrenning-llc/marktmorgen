@@ -16,6 +16,7 @@ import { after } from "next/server";
 import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { normaliseEmail } from "@/lib/auth";
+import { withinLimit } from "@/lib/request-guard";
 import type { Store } from "@/lib/store";
 import { parseTeam } from "@/lib/team";
 import type { Role } from "@/lib/team-roles";
@@ -28,6 +29,8 @@ export const TEAM_WRITE_COMMANDS = 4;
 export const TEAM_WRITE_TRIPS = 2;
 /** How long the owner's answer waits between looks, in milliseconds: 21 seconds at the most, in as many commands as a write runs. */
 export const WRITES_ENDED_WAITS: readonly number[] = [1_000, 5_000, 15_000];
+/** Answers of a store's owner that wait at all, a day: the function is held meanwhile. Past them, one look and no wait. */
+export const TEAM_WAITS_PER_DAY = 10;
 
 const writesKey = (sid: string) => `nl:team:writes:${sid}`;
 /** A person's notes, under a code and never their address. */
@@ -72,6 +75,8 @@ export async function writesEnded(store: Pick<Store, "sid">, email: string, wait
       if (!notes) return false;
       if (!notes.some((note) => note.startsWith(`${mark(email)}:`))) return true;
       if (look >= waits.length) return false;
+      // Counted only when there is something to wait for. A count that does not read throws: no wait, and not "ended".
+      if (look === 0 && !(await withinLimit("team-wait", store.sid, TEAM_WAITS_PER_DAY, 86_400))) return false;
       await new Promise((resolve) => setTimeout(resolve, waits[look]));
     }
   } catch (error) {

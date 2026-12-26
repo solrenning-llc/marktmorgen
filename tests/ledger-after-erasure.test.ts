@@ -204,6 +204,27 @@ async function main(): Promise<void> {
   };
   is("control: nobody deleted meanwhile, everybody is answered", await lost(async () => {}), [[ANA, BEN], 2]);
   is("somebody deleted meanwhile is not among the buyers", [(await lost(() => erase(ANA)))[0], copy()], [[BEN], "none"]);
+  // The step ran and its answer was lost; the deletion has written its print and not yet let the copy go.
+  let step: Batch = [];
+  const ran = async () => { await real(step); };
+  const lostAfter = (during: () => Promise<unknown>) => {
+    const inner = lost(async () => { await ran(); await during(); });
+    const throws = redis.pipeline;
+    redis.pipeline = (async (commands: Batch) => {
+      if (commands.some(writesCopy)) step = commands;
+      return throws(commands);
+    }) as typeof redis.pipeline;
+    return inner;
+  };
+  await fresh();
+  is("control: a copy the step did keep stays when nobody was deleted", [(await lostAfter(async () => {}))[0], copy().includes(ANA)], [[ANA, BEN], true]);
+  redis.run(["DEL", COPY]);
+  is("a copy the step did keep goes with somebody deleted since", [(await lostAfter(() => real([suppressCommand(LIST, ANA)])))[0], copy()], [[BEN], "none"]);
+  await fresh();
+  await real([suppressCommand(LIST, ANA, Math.floor(Date.now() / 1000) - 3_600)]);
+  [buyers, more] = [[BEN], [[ANA, 600, 300]]];
+  is("somebody who came back, and was not deleted again, is still a buyer", [...((await lost(async () => {}))[0] as string[])].sort(), [ANA, BEN]);
+  [buyers, more] = [[ANA, BEN], []];
 
   part("More buyers than one call of a script can name");
   await fresh();

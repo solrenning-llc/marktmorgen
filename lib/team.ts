@@ -274,11 +274,9 @@ export async function teamTwoStepBlocks(store: Store, email: string, role: Role,
     },
   );
   if (!required) return false;
-  // A session's second step that could not be read is none: the door stays shut (#4058).
-  return (await liveSecondStep(email, session).catch((error: unknown) => {
-    if (error instanceof UnknownReplyError) return null;
-    throw error;
-  })) === null;
+  // A session's second step that could not be read throws (UnknownReplyError; #4058): the door stays shut, and nobody is
+  // told to log in again for a step they already did.
+  return (await liveSecondStep(email, session)) === null;
 }
 
 /**

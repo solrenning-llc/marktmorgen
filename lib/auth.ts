@@ -824,7 +824,9 @@ async function spendLinkKey(key: string): Promise<string | null | undefined> {
     const spent = repliesFor(await redisPipeline([["GETDEL", key]]), 1);
     if (!spent) return undefined;
     email = spent[0];
-  } catch {
+  } catch (error) {
+    // Answered, in a shape the client itself refuses: unknown as above, never "GETDEL is not served" (lib/redis-take-once.ts).
+    if (error instanceof UnknownReplyError) return undefined;
     const read = repliesFor(await redisPipeline([["GET", key]]), 1);
     const removed = repliesFor(await redisPipeline([["DEL", key]]), 1);
     if (!read || !removed || (removed[0] !== 0 && removed[0] !== 1)) return undefined;

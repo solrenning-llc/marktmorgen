@@ -4,7 +4,7 @@
  * session's second step is read by two GETs; each took its reply by destructuring, so an answer with one reply more
  * (a valid value and something after it) was taken as the value: a link spent, an invitation accepted, a passkey's
  * mark read as a live second step. Now an answer of any other shape proves nothing: no value is taken, and a mark
- * that does not read throws, so the team's door stays shut. Controls: the exact answers still work.
+ * that does not read throws, so the team's door does not open. Controls: the exact answers still work.
  * Synthetic store, passkey and Redis (tests/redis-stub.ts), replies bent on purpose; no email leaves.
  */
 import { readFileSync } from "node:fs";
@@ -130,7 +130,9 @@ async function main(): Promise<void> {
   is("one reply less: unknown", await bent((c, r) => marks(c, r, (x) => x.slice(0, 1)), () => thrown(() => sessionMark(session, MATE))), "unknown");
   is("a mark of another kind: unknown", await bent((c, r) => marks(c, r, (x) => [x[0], 7]), () => thrown(() => sessionMark(session, MATE))), "unknown");
   is("one reply more: no live second step", await bent((c, r) => marks(c, r, (x) => [...x, "extra"]), () => thrown(() => liveSecondStep(MATE, session))), "unknown");
-  is("one reply more: the team's door stays shut", await bent((c, r) => marks(c, r, (x) => [...x, "extra"]), () => teamTwoStepBlocks(shop, MATE, "editor", session)), true);
+  is("one reply more: the team's door does not open, and it is not said that the step is missing", await bent((c, r) => marks(c, r, (x) => [...x, "extra"]), () => thrown(() => teamTwoStepBlocks(shop, MATE, "editor", session))), "unknown");
+  const linked = await openSession(MATE);
+  is("control: a session with no second step is held at the door", await teamTwoStepBlocks(shop, MATE, "editor", linked), true);
   is("control: a session that is gone has no mark", await sessionMark("f".repeat(64), MATE), null);
 
   done();

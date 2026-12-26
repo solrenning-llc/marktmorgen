@@ -292,7 +292,17 @@ export function unreadContact(raw: unknown): boolean {
   return raw !== null && raw !== undefined && parseContact(raw) === null;
 }
 
-/** How lately a person's own yes was given to stand over a row that does not read: an older one may be from before they left. */
+/**
+ * The unsubscribe link's token still in the text of a row that does not read, or "": its own record holds the address
+ * (tokenKey), and nothing else leads to it, so it is kept when the row is written over and goes when the person is
+ * deleted.
+ */
+const tokenIn = (raw: unknown): string => (typeof raw === "string" ? /"t"\s*:\s*"([0-9a-f]{40})"/.exec(raw)?.[1] : undefined) ?? "";
+
+/**
+ * How lately a person's own yes was given to stand over a row that does not read: an older one may be from before they
+ * left. Its time is the order's or the request's, so one whose payment or email took longer than this counts as older.
+ */
 const FRESH_YES_MS = 60_000;
 
 /** What is known of the person behind a row that does not read when they leave: only that. It is written over the row, so they stay off. */
@@ -443,7 +453,7 @@ export async function upsertContact(
       unsubAt: resubscribe ? "" : before?.unsubAt ?? "",
       // Their own yes, given since, clears why they were taken off as well.
       ...(before?.gone && !resubscribe ? { gone: before.gone } : {}),
-      t: before?.t ?? "",
+      t: before?.t ?? tokenIn(raw),
       name: before?.name ?? "",
       tags: before?.tags ?? [],
       importedAt: before?.importedAt ?? "",
@@ -1649,7 +1659,7 @@ export async function stopWriting(listId: string, rawEmail: string, why: "bounce
     // sender's notice is not dropped while the address keeps being written to; thrown, it is heard again.
     if (!replies || (raw !== null && typeof raw !== "string")) throw new UnknownReplyError("a contact's row before it is taken off");
     // A row that does not read is taken off as well: they are not written to from it, nor once it is replaced.
-    const contact = unreadContact(raw) ? nothingKnown("") : parseContact(raw);
+    const contact = unreadContact(raw) ? nothingKnown(tokenIn(raw)) : parseContact(raw);
     if (!contact || contact.unsub || typeof raw !== "string") return false;
     const { clicks: _left, ...kept } = contact;
     void _left;
@@ -1842,18 +1852,19 @@ export async function forgetContactPerson(listId: string | null, rawEmail: strin
     const commands: (string | number)[][] = [
       ["EVAL", CONTACT_FORGET, 3, leadsKey(listId), agreedKey(listId), unsubKey(listId), email, raw, contact?.agreed ? "1" : "0", contact?.agreed && contact.unsub ? "1" : "0"],
     ];
-    if (contact?.t) commands.push(["DEL", tokenKey(contact.t)]);
+    const token = contact?.t || tokenIn(raw);
+    if (token) commands.push(["DEL", tokenKey(token)]);
     const replies = exactReplies(await redisPipeline(commands), commands.length, "a contact's deletion");
-    if (contact?.t) replyCount(replies[1], "a contact's token deletion");
+    if (token) replyCount(replies[1], "a contact's token deletion");
     const done = replies[0];
     if (done === 0) continue;
     if (done !== 1) throw new UnknownReply("a contact's deletion");
-    if (!contact) return 1;
+    if (!contact) return token ? 2 : 1;
     // Its room goes back where it was taken (Contact.r); one written before that
     // was recorded is not known to be in either place, and stays counted.
     if (room && contact.r === "c") await giveData(room, [{ slot: CONTACTS_SLOT, bytes: contactBytes(contact) }]);
     if (room && contact.r === "o") await releaseOrderData(room, fieldReleaseBytes(email, countedJson(contact)));
-    return contact.t ? 2 : 1;
+    return token ? 2 : 1;
   }
   throw new UnknownReply("a contact that kept changing while it was deleted");
 }

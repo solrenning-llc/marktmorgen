@@ -11,11 +11,12 @@
  */
 import { claimHandle, ensureListId, ensureStatsId, setSubscription, storeForEmail } from "@/lib/store";
 import { makeKey } from "@/lib/api-keys";
-import { agreedKey, importContactRows, importContacts, isMailable, leadsKey, parseContact, previewContactRows, readUnsubToken, stopWriting, tokenKey, unsubscribe, upsertContact } from "@/lib/contacts";
+import { agreedKey, forgetContactPerson, importContactRows, importContacts, isMailable, leadsKey, parseContact, previewContactRows, readUnsubToken, stopWriting, tokenKey, unsubscribe, upsertContact } from "@/lib/contacts";
 import { POST as postLead } from "@/app/api/v1/leads/route";
 import { POST as postLabels } from "@/app/api/v1/leads/labels/route";
 import { addRows, finishUpload, previewImport, runImport, startImport } from "@/lib/imports";
 import { allowanceUsed } from "@/lib/store-allowance";
+import { suppressedKey } from "@/lib/suppression";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
@@ -142,6 +143,28 @@ async function main(): Promise<void> {
   is("and an import never brings them back", [parseContact(await held())?.unsub, await isMailable(listId, address)], [true, false]);
   await damaged();
   is("an address that bounced is taken off as well", [await stopWriting(listId, address, "bounced"), parseContact(await held())?.unsub, parseContact(await held())?.gone], [false, true, "bounced"]);
+
+  part("The code of their unsubscribe link, still in the damaged text, is kept, and goes when the person is deleted");
+  const code = "ab12".repeat(10);
+  const cut = `{"agreed":true,"unsub":false,"t":"${code}","titles":["Bread b`;
+  const linked = async (row: string) => {
+    await redis.pipeline([["DEL", suppressedKey(listId)], ["HSET", leadsKey(listId), address, row], ["SET", tokenKey(code), `${listId}|${address}|unreadable-lead`]]);
+  };
+  const link = async () => (await redis.pipeline([["GET", tokenKey(code)]]))[0];
+  await linked(cut);
+  await stopWriting(listId, address, "bounced");
+  is("after a bounce their old link still finds them", (await readUnsubToken(code))?.contact.gone, "bounced");
+  is("and a deletion takes both", [await forgetContactPerson(listId, address), await held(), await link()], [2, null, null]);
+  await linked(cut);
+  is("deleted as it is, both too", [await forgetContactPerson(listId, address), await held(), await link()], [2, null, null]);
+  await linked(`{"agreed":true, "unsub":"true", "t": "${code}"}`);
+  is("a row whose leaving is neither yes nor no: both", [await forgetContactPerson(listId, address), await held(), await link()], [2, null, null]);
+  await redis.pipeline([["HSET", leadsKey(listId), address, unreadable]]);
+  is("(control) with no code left in the text, the row alone", [await forgetContactPerson(listId, address), await held()], [1, null]);
+  await redis.pipeline([["DEL", suppressedKey(listId)]]);
+  await linked(cut);
+  await upsertContact(listId, address, { agreed: true, explicit: true, source: "free" }, null);
+  is("their own yes, given now, keeps the code", [parseContact(await held())?.agreed, parseContact(await held())?.t], [true, code]);
 
   part("Control: a readable new address is still added");
   const fresh = await call(writer.key, { email: "dee@example.com", agreed: true });

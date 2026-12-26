@@ -17,7 +17,8 @@ import { grantImported, importedKey } from "@/lib/imported-purchases";
 import { listAsCsv } from "@/lib/free";
 import { fileContact } from "@/lib/inbox";
 import { confirmErasure, requestErasureLink } from "@/lib/erasure-request";
-import { erasePerson, filesKeyOf } from "@/lib/person-erasure";
+import { erasePerson, erasureScope, filesKeyOf } from "@/lib/person-erasure";
+import { ALSO_COPIERS } from "@/lib/person-copy";
 import { liftCommand, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { paidPeriod } from "./billing-period-fixture";
 import { afterEnded } from "./erasure-timing-after-world";
@@ -116,7 +117,7 @@ async function main(): Promise<void> {
   };
   const note = async (email: string) => (await notesOf(email)).length;
   const isNote: Which = (command) => command[0] === "HSET" && String(command[2]).startsWith("owed:");
-  const isNoteGone: Which = (command) => command[0] === "HDEL" && String(command[2]).startsWith("owed:");
+  const isNoteGone: Which = (command) => (command[0] === "HDEL" && String(command[2]).startsWith("owed:")) || (command[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:hdel-if-equal:") && String(command[4]).startsWith("owed:"));
 
   part("On the list, and the inbox could not be deleted");
   const dana = "dana@example.com";
@@ -263,6 +264,68 @@ async function main(): Promise<void> {
   const more = await ask(nia, HANDLE);
   is("the note that stayed has a link sent if she asks again, and goes with it", [Boolean(more), (await confirmErasure(more)).state, await note(nia), await ask(nia, HANDLE)], [true, "done", 0, ""]);
 
+  part("A deletion that ends lets go only of its own note, never of one begun since");
+  for (const [what, late, next, left] of [["a person's own, and another of theirs begun since", { kind: "person" }, { kind: "person" }, "owed:"], ["a person's own, and a team's begun since", { kind: "person" }, team, "owed:team:"], ["a team's, and another of the team's begun since", team, team, "owed:team:"]] as const) {
+    const ann = `ann-${late.kind}-${next.kind}@example.com`;
+    await importContacts(store.listId as string, [ann], store);
+    const goingOn = redis.pipeline;
+    let since: unknown = "";
+    redis.pipeline = async (commands: (string | number)[][]) => {
+      // All of theirs is deleted, and the first is about to let its note go: they write to the store, and a second deletion cannot finish.
+      if (since === "" && commands.some(isNoteGone)) {
+        since = "running";
+        await fileContact({ store, email: ann, name: "Ann", text: "Hi again" });
+        fails = inboxDelete;
+        since = (await erasePerson(store, ann, next)).ok;
+        fails = null;
+      }
+      return goingOn(commands);
+    };
+    const ended = (await erasePerson(store, ann, late)).ok;
+    redis.pipeline = goingOn;
+    is(`Was RED (Gemini 4 Neon on #6072): ${what}: what is still owed is noted`, [ended, since, await onList(store, ann), (await inbox(ann)) > 0, (await notesOf(ann)).map((field) => field.slice(0, -32))], [true, false, false, true, [left]]);
+    const link = await ask(ann, HANDLE);
+    is(`${what}: so a link is sent, and it finishes`, [Boolean(link), (await confirmErasure(link)).state, await inbox(ann), await note(ann)], [true, "done", 0, 0]);
+    await answer([["DEL", ...redis.keys().filter((key) => key.startsWith("nl:rl:") || key.startsWith("nl:allow:"))]]);
+  }
+
+  part("The notes there before do not read as a deletion begins");
+  const una = "una@example.com";
+  await joinList(store, una);
+  bends = (command) => command[0] === "HMGET" && String(command[2]).startsWith("owed:");
+  for (const [shape, reply] of [["a text", "1"], ["one for the two", [null]], ["a number", [null, 7]], ["a hole", new Array(2)]] as const) {
+    bentTo = reply;
+    const begun = await erasePerson(store, una, { kind: "person" });
+    is(`${shape}: nothing is begun, and it says so`, [begun.ok, !begun.ok && begun.reason, await onList(store, una)], [false, "unavailable", true]);
+  }
+  bentTo = "1";
+  bends = null;
+
+  part("The copy of their data says that a deletion is not finished");
+  const zoe = "zoe@example.com";
+  const said = async (email: string) => {
+    const scope = await erasureScope(store, email);
+    return (await ALSO_COPIERS["lib/suppression.ts"](scope!, Date.now())).records.map((record) => {
+      const { since, ...rest } = record as Record<string, unknown>;
+      return [...Object.entries(rest).flat(), /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.000Z$/.test(String(since))];
+    });
+  };
+  await joinList(store, zoe);
+  await fileContact({ store, email: zoe, name: "Zoe", text: "Hi" });
+  fails = inboxDelete;
+  await erasePerson(store, zoe, { kind: "person" });
+  await erasePerson(store, zoe, team);
+  fails = null;
+  is("Was RED (Gemini 4 Neon on #6072): both of the deletions that are owed, and that they asked for it themselves", await said(zoe), [
+    ["yourNo", "On the store's do-not-email list", true],
+    ["deletionOfYourData", "Asked for by you", true],
+    ["deletionOfYourData", "Asked for by you, not finished yet", true],
+    ["deletionOfYourData", "Begun by the store's team, not finished yet", true],
+  ]);
+  await erasePerson(store, zoe, { kind: "person" });
+  is("once one is finished, only what is kept for good", await said(zoe), [["yourNo", "On the store's do-not-email list", true], ["deletionOfYourData", "Asked for by you", true]]);
+  await answer([["DEL", ...redis.keys().filter((key) => key.startsWith("nl:rl:") || key.startsWith("nl:allow:"))]]);
+
   part("The team's deletion ends while the person's own is not finished");
   const oli = "oli@example.com";
   await importContacts(store.listId as string, [oli], store);
@@ -289,6 +352,29 @@ async function main(): Promise<void> {
   const renewed = await ask(oli, HANDLE);
   is("so asked again, a new link finishes it", [Boolean(renewed), (await confirmErasure(renewed)).state, await bought(), await note(oli)], [true, "done", 0, 0]);
 
+  part("The team's deletion finished, and what it leaves is still the person's to delete");
+  const quinn = "quinn@example.com";
+  await importContacts(store.listId as string, [quinn], store);
+  await grantImported(store.statsId as string, "0123456789abcdef", [{ email: quinn, productId: "p1", items: null }], undefined, store.sid as string);
+  const quinns = async () => (await answer([["EXISTS", importedKey(store.statsId as string, quinn)]]))[0];
+  is("it is done, its note gone; what they bought elsewhere stays, as designed", [(await erasePerson(store, quinn, team)).ok, await onList(store, quinn), await note(quinn), await quinns()], [true, false, 0, 1]);
+  const mine = await ask(quinn, HANDLE);
+  is("quinn asks, and is sent the link that takes it", [Boolean(mine), (await confirmErasure(mine)).state, await quinns()], [true, "done", 0]);
+  is("asked once more, nothing is left and nothing is sent", await ask(quinn, HANDLE), "");
+
+  part("A slow file store does not keep the person on the list");
+  const ivor = "ivor@example.com";
+  await importContacts(store.listId as string, [ivor], store);
+  const seenRow: unknown[] = [];
+  const through = redis.pipeline;
+  redis.pipeline = async (commands: (string | number)[][]) => {
+    if (commands.some((c) => c[0] === "SMEMBERS" && String(c[1]).startsWith("nl:erase:files:"))) seenRow.push((await through([["HEXISTS", leadsKey(store.listId as string), ivor]]))[0]);
+    return through(commands);
+  };
+  const quick = await erasePerson(store, ivor, { kind: "person" });
+  redis.pipeline = through;
+  is("their row is gone before the files are asked for", [quick.ok, seenRow], [true, [0]]);
+
   part("The team's deletion could not finish");
   const pam = "pam@example.com";
   await importContacts(store.listId as string, [pam], store);
@@ -302,8 +388,8 @@ async function main(): Promise<void> {
   part("Whether the store owes one");
   const mia = "mia@example.com";
   await importContacts(store.listId as string, [mia], store);
-  bends = (command) => command[0] === "HMGET" && String(command[2]).startsWith("owed:");
-  for (const [shape, reply] of [["a text", "1"], ["one answer for the two", [null]], ["three", [null, null, null]], ["a number for one", [7, null]]] as const) {
+  bends = (command) => command[0] === "HMGET" && command.length === 6 && String(command[3]).startsWith("own:");
+  for (const [shape, reply] of [["a text", "1"], ["three answers for the four", [null, null, null]], ["five", [null, null, null, null, null]], ["a number for one", [7, null, null, null]], ["a hole for one", Object.assign(new Array(4), { 1: null, 2: null, 3: null })]] as const) {
     bentTo = reply;
     is(`${shape}: it does not read, so no link, never taken for no`, await ask(mia, HANDLE), "");
     // The address may ask three times an hour.

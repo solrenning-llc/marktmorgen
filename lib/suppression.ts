@@ -28,10 +28,10 @@
  * hear from the creator when they buy (lib/contacts.ts upsertContact). A
  * creator's import never does.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { normaliseEmail } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, replyList, repliesFor } from "@/lib/redis-reply";
+import { HDEL_IF_EQUAL, UnknownReplyError, replyList, repliesFor } from "@/lib/redis-reply";
 
 type Command = (string | number)[];
 
@@ -109,19 +109,27 @@ const owedErasureField = (listId: string, email: string, by: OwedBy) => `owed:${
  * Notes that this address's deletion from this store is not finished (#4601), before anything is deleted: what a new
  * deletion link is sent by (lib/erasure-request.ts) once the row on the list and the store in the library are gone. No
  * expiry, as what is left has none; let go only by a deletion that finished (owedErasureDoneCommand), and not by the
- * person's own yes, given again meanwhile. HSET: answers 1, or 0 for one noted before.
+ * person's own yes, given again meanwhile. `mark` is that deletion's own (owedErasureMark), written over an earlier one's.
+ * HSET: answers 1, or 0 for one noted before.
  */
-export function owedErasureCommand(listId: string, email: string, by: OwedBy, nowSeconds = Math.floor(Date.now() / 1000)): Command {
-  return ["HSET", suppressedKey(listId), owedErasureField(listId, email, by), nowSeconds];
+export function owedErasureCommand(listId: string, email: string, by: OwedBy, mark: string): Command {
+  return ["HSET", suppressedKey(listId), owedErasureField(listId, email, by), mark];
 }
 
+/** What one deletion writes in its note: when it began (seconds), and 16 characters of its own, so no two are the same. */
+export const owedErasureMark = (nowSeconds = Math.floor(Date.now() / 1000)): string => `${nowSeconds}:${randomBytes(8).toString("hex")}`;
+
 /**
- * Lets the note go, once everything else is deleted: a person's own deletion took all that a team's takes, so it lets
- * both go; a team's leaves what the person bought elsewhere (lib/imported-purchases.ts), so it lets go its own only.
+ * Lets a note go, once everything else is deleted, only while it holds the mark given (HDEL_IF_EQUAL): a deletion begun
+ * since wrote its own over it, and may not finish (Gemini 4 Neon on #6072). Answers 1, or 0 when another's is there.
  */
-export function owedErasureDoneCommand(listId: string, email: string, by: OwedBy): Command {
-  const fields = by === "person" ? [owedErasureField(listId, email, "person")] : [];
-  return ["HDEL", suppressedKey(listId), ...fields, owedErasureField(listId, email, "team")];
+export function owedErasureDoneCommand(listId: string, email: string, by: OwedBy, mark: string): Command {
+  return ["EVAL", HDEL_IF_EQUAL, 1, suppressedKey(listId), owedErasureField(listId, email, by), mark];
+}
+
+/** All that is kept beside a deleted person's fingerprint: [it, that they asked for it themselves, their own deletion not finished, the team's]. */
+export function erasedMarksCommand(listId: string, email: string): Command {
+  return ["HMGET", suppressedKey(listId), suppressionPrint(listId, email), ownErasureField(listId, email), owedErasureField(listId, email, "person"), owedErasureField(listId, email, "team")];
 }
 
 /** Both notes: [the person's own, the team's], each null when there is none. */

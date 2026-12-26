@@ -39,7 +39,7 @@ import { storeForIdExactly } from "@/lib/store-exact";
 import { leadsKey } from "@/lib/contacts";
 import { storesKnownFor } from "@/lib/buyer-library";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
-import { owedErasureHeldCommand } from "@/lib/suppression";
+import { erasedMarksCommand } from "@/lib/suppression";
 import { erasePerson } from "@/lib/person-erasure";
 import { allowanceWindow } from "@/lib/allowance-window";
 import { allowancesUsedStrict } from "@/lib/store-allowance";
@@ -93,18 +93,21 @@ const sooner = (a: number, b: number) => (a && b ? Math.min(a, b) : a || b);
 
 /**
  * Whether this store holds the address: on its list, as a buyer or a joiner it noted, or with a deletion of it that is
- * not finished (#4601), whatever is left of the other two. Asked of the store itself, so a person known by more stores
+ * not finished (#4601), whatever is left of the other two; or deleted by the store's team and never by
+ * themselves, which leaves what only their own deletion takes (their reviews, and what they bought elsewhere and an
+ * import brought over). Asked of the store itself, so a person known by more stores
  * than a library lists is still found. A reply in any other shape throws, never "not known" (rule 24).
  */
 async function knows(store: Store, email: string, known: Set<string>): Promise<boolean> {
   if (store.sid && known.has(store.sid)) return true;
   if (!store.listId) return false;
-  const held = repliesFor(await redisPipeline([["HEXISTS", leadsKey(store.listId), email], owedErasureHeldCommand(store.listId, email)]), 2);
-  const owed = held?.[1];
-  if (!held || (held[0] !== 0 && held[0] !== 1) || !Array.isArray(owed) || owed.length !== 2 || !owed.every((when) => when === null || typeof when === "string")) {
+  const held = repliesFor(await redisPipeline([["HEXISTS", leadsKey(store.listId), email], erasedMarksCommand(store.listId, email)]), 2);
+  const marks = repliesFor(held?.[1], 4);
+  if (!held || (held[0] !== 0 && held[0] !== 1) || !marks?.every((when) => when === null || typeof when === "string")) {
     throw new UnknownReplyError("whether a store knows an address");
   }
-  return held[0] === 1 || owed.some((when) => when !== null);
+  const [deleted, own, ...owed] = marks;
+  return held[0] === 1 || owed.some((when) => when !== null) || (deleted !== null && own === null);
 }
 
 /** The same, as the status alone. */

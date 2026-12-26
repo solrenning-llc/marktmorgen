@@ -38,7 +38,7 @@ const DELETED = [
 
 /** What is kept, and why; the registry's "kept" and "suppression" lines (lib/person-data.ts). */
 const KEPT = [
-  "A one-way fingerprint of your address, so that store never emails you again and no import puts you back. It cannot be turned back into your address. Only you can lift it, by joining that store's list again yourself.",
+  "A one-way fingerprint of your address, so that store never emails you again and no import puts you back. It cannot be turned back into your address. Only you can lift it, by joining that store's list again yourself. While your deletion is not finished, the store also keeps a note beside it that it still owes you one. That is how it can send you a new link.",
   "Your payments, on the creator's own Stripe account. They are the creator's sales and tax records; Marktmorgen does not store them.",
   "The few order records a purchase still needs for a refund or for delivery, with only what they need: PayPal orders, license keys you bought, gifts and group places, pre-orders, packages of calls, your place on a booked group call's guest list until 60 days after it, and when a physical order shipped.",
 ];

@@ -210,7 +210,7 @@ async function main(): Promise<void> {
 
   part("An unknown answer fails the copy rather than leave their no out");
   const real = redis.pipeline.bind(redis);
-  redis.pipeline = (async (commands: Command[]) => (commands.some((c) => c[0] === "HGET" && String(c[1]).startsWith("nl:erased:")) ? commands.map(() => ({ unexpected: true })) : real(commands))) as typeof redis.pipeline;
+  redis.pipeline = (async (commands: Command[]) => (commands.some((c) => c[0] === "HMGET" && String(c[1]).startsWith("nl:erased:")) ? commands.map(() => ({ unexpected: true })) : real(commands))) as typeof redis.pipeline;
   const odd = await outcome(copyPerson((await erasureScope(store, PERSON))!, Date.now()));
   redis.pipeline = real;
   is("copyPerson throws UnknownReplyError", odd, { threw: "UnknownReplyError" });

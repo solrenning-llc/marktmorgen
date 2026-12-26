@@ -125,8 +125,9 @@ export const ERASE_SUBMISSIONS: readonly [number, number] = [301, 140_000];
  * EXPIRE, and an SREM, four more: 563; and (3rjdf's review) their review photos' paths kept before the reviews go (an
  * SADD and an EXPIRE) and the kept paths' time renewed on a repeat and when one is lost (two EXPIREs), four more: 567.
  * Since Codex L on #4871 the kept paths have no expiry, so their four EXPIREs are no longer sent; 567 stays the bound,
- * and two of the four are since #4601 the note that the deletion is not finished (lib/suppression.ts), an HSET as it
- * begins and an HDEL once all is done.
+ * and since #4601 the note that the deletion is not finished (lib/suppression.ts): the notes there before and its own as
+ * it begins (HMGET and HSET), and once all is done its own let go and, by a person's own deletion, the team's it found
+ * (two scripts of three commands each): eight, the four EXPIREs' and four more.
  * And (#4462, 16 November 2026) the count and the read of the store's waitlist marks (lib/waitlist.ts waitlistMarks: two
  * SCARD, two SMEMBERS), whose members are then counted with the rest (ERASE_PER.waitlists), four more: 571.
  * And (review of #3929) the read of the note of the carts the person was reminded of (lib/checkout-recovery.ts,
@@ -138,7 +139,8 @@ export const ERASE_SUBMISSIONS: readonly [number, number] = [301, 140_000];
 // ERASE_SUBMISSIONS: 575 before them.
 // And (review of #3929) the read of the note of the carts the person was reminded of (lib/checkout-recovery.ts,
 // forgetRecoveryPerson), one SMEMBERS, the note deleted inside the marks' one DEL: 576 before ERASE_SUBMISSIONS.
-export const ERASE_FIXED_COMMANDS = 576 + ERASE_SUBMISSIONS[0];
+// And (#4601) the four that the note of an unfinished deletion takes past the EXPIREs no longer sent: 576 before them.
+export const ERASE_FIXED_COMMANDS = 580 + ERASE_SUBMISSIONS[0];
 /**
  * Bytes every erasure moves whatever the store: keys, small records, a sync log's jobs, the store's own record read
  * again, and those commands; 310,000 before (Claude 3 on #3473) the memberships whose invitations wait to be deleted

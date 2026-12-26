@@ -756,7 +756,7 @@ export async function forgetPerson(store: Store, who: string): Promise<number> {
   // between the two, a reply that proves nothing is settled by reading the list back (our text: done; the text read:
   // nothing ran, try again; anything else: unknown, thrown with the devices still listed), and a device added while the
   // list was being read makes the write refuse and read again. A person who keeps adding devices during their own
-  // removal makes this throw with the newest still listed, and pressing Remove again finishes.
+  // removal makes this throw with the newest still listed, and the next try finishes (forgetFormerTeam, or Remove again).
   let removed = 0;
   for (let round = 0; round < FORGET_ROUNDS; round += 1) {
     const { config, raw } = await readConfigText(statsId);
@@ -764,7 +764,11 @@ export async function forgetPerson(store: Store, who: string): Promise<number> {
     if (!config || raw === null || going.length === 0) return removed;
     const next: Config = { ...config, devices: config.devices.filter((d) => ownerOf(store, d) !== person) };
     const text = JSON.stringify({ ...next, handle: store.handle });
-    const reply = repliesFor(await redisPipeline([["EVAL", PHONE_UNLIST_AND_FORGET, 2, cfgKey(statsId), stateKey(statsId), raw, text, ...going]]), 1)?.[0];
+    // A request that failed may have run all the same: read back like a reply that proves nothing.
+    const reply = await redisPipeline([["EVAL", PHONE_UNLIST_AND_FORGET, 2, cfgKey(statsId), stateKey(statsId), raw, text, ...going]]).then(
+      (replies) => repliesFor(replies, 1)?.[0],
+      () => undefined,
+    );
     if (reply === -1) continue;
     if (reply === -2) throw new UnknownReplyError("the phone device states");
     if (!(typeof reply === "number" && Number.isSafeInteger(reply) && reply >= 0 && reply <= going.length)) {
@@ -776,6 +780,28 @@ export async function forgetPerson(store: Store, who: string): Promise<number> {
     removed += going.length;
   }
   throw new Error("Their phone devices kept changing while being forgotten.");
+}
+
+/** Whether a device of this person, not the owner, is on the store's list. Throws when the list cannot be read. */
+export async function hasDevices(store: Store, who: string): Promise<boolean> {
+  if (!store.statsId || !isRedisConfigured()) return false;
+  const person = normaliseEmail(who);
+  return person !== normaliseEmail(store.email) && Boolean((await readConfig(store.statsId))?.devices.some((d) => ownerOf(store, d) === person));
+}
+
+/**
+ * Forgets the devices of people who are no longer on the team: what a removal, or somebody leaving, could not finish
+ * (forgetPerson threw). The owner's Team page does it as it opens, so nobody has to press anything. The devices are read
+ * first and `teamNow` after them, so whoever put a device there was on the team by then; one whose address is being
+ * moved is left alone (lib/auth.ts isMoving), as their devices follow them. One command when only the owner has devices.
+ */
+export async function forgetFormerTeam(store: Store, teamNow: () => Promise<string[]>, moving: (person: string) => Promise<boolean>): Promise<void> {
+  if (!store.statsId || !isRedisConfigured()) return;
+  const devices = (await readConfig(store.statsId))?.devices ?? [];
+  const people = [...new Set(devices.map((d) => ownerOf(store, d)))].filter((person) => person !== normaliseEmail(store.email));
+  if (!people.length) return;
+  const team = (await teamNow()).map(normaliseEmail);
+  for (const person of people) if (!team.includes(person) && !(await moving(person))) await forgetPerson(store, person);
 }
 
 /** How many read and unlist-and-forget tries forgetPerson takes before it says the devices are still to remove. */

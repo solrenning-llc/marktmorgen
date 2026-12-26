@@ -5,12 +5,14 @@
  */
 import { createECDH } from "node:crypto";
 import { NextRequest } from "next/server";
+import StudioTeamPage from "@/app/studio/team/page";
 import { POST as teamRoute } from "@/app/api/store/team/route";
-import { SESSION_COOKIE, openSession } from "@/lib/auth";
+import { SESSION_COOKIE, endMoving, markMoving, openSession } from "@/lib/auth";
+import { answering } from "./security/next-headers";
 import { makeKey, makerPrint } from "@/lib/api-keys";
 import { addDevice, forgetPerson } from "@/lib/phone-alerts";
 import { type Store, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setSubscription, storeForEmail } from "@/lib/store";
-import { putMember, readTeam } from "@/lib/team";
+import { putMember, readLog, readTeam, removeMember } from "@/lib/team";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -75,13 +77,48 @@ async function main(): Promise<void> {
   is("pressed again: done", await press(owner, { action: "remove", email: mia.email }), [200, true]);
   is("the phone is off the list", await mia.listed(), false);
 
-  part("Leaving, with the phones' answer lost: the one who left is told, and the owner's Remove finishes it");
+  part("Remove, with the phones' answer and the activity line both lost: pressing again still finishes it");
+  const ida = await mate("ida");
+  lost = (c) => phones(c) || String(c[1]).startsWith("nl:team:log:") || c.some((v) => String(v).includes(`Took ${ida.email} off`));
+  is("off the team, and the phones are still to remove", await press(owner, { action: "remove", email: ida.email }), [503, "devices"]);
+  lost = () => false;
+  const lines = (await readLog(store.sid!)) as { what: string }[] | { lines: { what: string }[] };
+  is("control: no line says they were taken off", JSON.stringify(lines).includes(ida.email), false);
+  is("pressed again: done", [await press(owner, { action: "remove", email: ida.email }), await ida.listed()], [[200, true], false]);
+  is("control: an address that was never here is not found", await press(owner, { action: "remove", email: "forget-route-nobody@example.com" }), [404, "not_found"]);
+  lost = (c) => c[0] === "GET" && c[1] === `nl:phone:cfg:${store.statsId}`;
+  is("with the phones not read, it is not said to be a mistyped address", await press(owner, { action: "remove", email: "forget-route-nobody@example.com" }), [503, "unsure"]);
+  lost = () => false;
+
+  part("Leaving, with the phones' answer lost: the one who left is told, and the owner's Team page finishes it");
   const leo = await mate("leo");
   lost = phones;
-  is("off the team, told whom to ask", await press(leo.cookie, { action: "leave" }), [503, "devices_self"]);
+  is("off the team, told when it is done", await press(leo.cookie, { action: "leave" }), [503, "devices_self"]);
   is("they are off the team; the phone is still listed", [await onTeam(leo.email), await leo.listed()], [false, true]);
   lost = () => false;
-  is("the owner's Remove for that address finishes it", [await press(owner, { action: "remove", email: leo.email }), await leo.listed()], [[200, true], false]);
+  const kay = await mate("kay");
+  const max = await mate("max");
+  const open = async () => {
+    answering(new NextRequest(`${ORIGIN}/studio/team`, { headers: { cookie: `${SESSION_COOKIE}=${owner}` } }));
+    try {
+      await StudioTeamPage({ searchParams: Promise.resolve({}) } as never);
+    } finally {
+      answering(null);
+    }
+  };
+  // Max's address is being moved: the team has the new one, and the phones have not followed yet.
+  const token = (await markMoving(max.email, "forget-route-max-new@example.com"))!;
+  await removeMember(store, max.email);
+  lost = phones;
+  await open();
+  is("an opening that cannot finish keeps the phone listed, and the page opens", await leo.listed(), true);
+  lost = () => false;
+  await open();
+  is("the owner opens the page: the phone is off the list", await leo.listed(), false);
+  is("a teammate's phone stays, and so does one whose address is being moved", [await kay.listed(), await max.listed()], [true, true]);
+  await endMoving(max.email, "forget-route-max-new@example.com", token);
+  await open();
+  is("control: once nothing is moving, it goes too", [await kay.listed(), await max.listed()], [true, false]);
 
   part("Remove, with their API keys not all paused: the phones are tried too, and the answer says which are left");
   for (const [name, both] of [["ana", true], ["bea", false]] as const) {
@@ -95,6 +132,23 @@ async function main(): Promise<void> {
     is(both ? "the phone is still listed" : "the phone is off the list", await one.listed(), both);
     lost = () => false;
     is("pressed again: done", [await press(owner, { action: "remove", email: one.email }), await one.listed()], [[200, true], false]);
+  }
+
+  part("A request that fails after the phones left the list: done, and the store's sales are no longer looked for");
+  {
+    const uma = await mate("uma");
+    // The only phones left that want sales are hers and Kay's; Kay's goes first.
+    is("control: Kay is taken off", await press(owner, { action: "remove", email: "forget-route-kay@example.com" }), [200, true]);
+    is("control: the store looks for sales", (await storeForEmail(OWNER))!.phoneSales, true);
+    redis.pipeline = (async (commands: Commands) => {
+      const replies = await real(commands);
+      if (commands.some(phones)) throw new Error("the answer was lost (synthetic)");
+      return replies;
+    }) as typeof redis.pipeline;
+    const said = await press(owner, { action: "remove", email: uma.email });
+    redis.pipeline = (async (commands: Commands) => (commands.some((c) => lost(c)) ? [] : real(commands))) as typeof redis.pipeline;
+    is("said done, and it is", [said, await uma.listed()], [[200, true], false]);
+    is("and the five-minute job no longer looks for this store's sales", (await storeForEmail(OWNER))!.phoneSales, false);
   }
 
   part("Phone records that are not what they should be: nothing is written, and it is never said done");

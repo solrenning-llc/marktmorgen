@@ -8,7 +8,7 @@ import { SESSION_COOKIE } from "@/lib/auth";
 import { hasSecondStep, liveSecondStep } from "@/lib/second-step-gate";
 import { ROLE_NAMES, parseTeamRole } from "@/lib/team-roles";
 import { UnknownReplyError } from "@/lib/redis-reply";
-import { forgetPerson } from "@/lib/phone-alerts";
+import { forgetPerson, hasDevices } from "@/lib/phone-alerts";
 
 /**
  * A person off the team keeps no device here (lib/phone-alerts.ts). False when that could not be confirmed (#4811,
@@ -119,7 +119,11 @@ export async function POST(request: NextRequest) {
       // off as ever, a repeat the readable lines show is a repeat, and any other address is "unsure", with nothing
       // swept, written or emailed, since a repeated removal and a mistyped address cannot be told apart.
       const log = await readLogWhole(store.sid).catch(() => null);
-      const gone = log !== null && log.lines.some((line) => line.what === `Took ${who} off the team` || (line.who === who && line.what === "Left the team"));
+      const logged = log !== null && log.lines.some((line) => line.what === `Took ${who} off the team` || (line.who === who && line.what === "Left the team"));
+      // The line is written after the removal and may be lost with it, or be older than the lines kept: a phone of theirs
+      // still on the store's list says the same. A list that could not be read says nothing, as the log.
+      const phones = logged ? false : await hasDevices(store, who).catch(() => null);
+      const gone = logged || phones === true;
       const removed = await removeMember(store, who, { repeat: gone }).catch((error: unknown) => (error instanceof KeysNotSwept ? "repeat" : Promise.reject(error)));
       if (removed === "repeat") {
         // Off the team already: written in the log now, so pressing again is known for a repeat, which forgets their
@@ -129,7 +133,7 @@ export async function POST(request: NextRequest) {
         return repeat(forgot);
       }
       if (!removed) {
-        if (!gone) return log === null || log.skipped > 0 ? fail("unsure") : fail("not_found");
+        if (!gone) return log === null || log.skipped > 0 || phones === null ? fail("unsure") : fail("not_found");
         // A repeat: their devices are forgotten again, and the removal is said done only once that is confirmed (#4811).
         return (await forgetDevices(store, who)) ? Response.json({ ok: true, already: true }) : fail("devices");
       }
@@ -205,7 +209,7 @@ export async function POST(request: NextRequest) {
       if (!left) return fail("unknown");
       const forgot = await forgetDevices(store, email);
       await logTeam(store.sid, { who: email, role, what: "Left the team" });
-      // The log says they left, so the owner's Remove for their address is a repeat that forgets their devices (#4811).
+      // Still listed, their devices go when the owner next opens the Team page (lib/phone-alerts.ts forgetFormerTeam).
       return forgot ? Response.json({ ok: true }) : fail("devices_self");
     }
 

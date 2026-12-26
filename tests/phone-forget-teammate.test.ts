@@ -151,8 +151,8 @@ async function main(): Promise<void> {
   is("a repeat whose devices are still to remove says so", /repeat_devices/.test(route) && /repeat_devices:/.test(readFileSync("components/team-manager.tsx", "utf8")), true);
   console.error = quiet;
   part("The removal script's billed commands are its own count (Claude 2 lpgvy's NIT on #5105)");
-  // Upstash bills a script 1 plus every redis.call written in it; the cost line for forgetPerson prices a round with
-  // PHONE_UNLIST_FORGET_COMMANDS, so a call added to the script without it fails here.
+  // Upstash bills a script 1 plus every redis.call written in it: a call added to the script without counting it in
+  // PHONE_UNLIST_FORGET_COMMANDS fails here.
   is("PHONE_UNLIST_FORGET_COMMANDS is 1 plus the redis.call in PHONE_UNLIST_AND_FORGET",
     PHONE_UNLIST_FORGET_COMMANDS, 1 + (PHONE_UNLIST_AND_FORGET.match(/redis\.call\(/g) ?? []).length);
 

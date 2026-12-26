@@ -12,7 +12,8 @@ import { StudioStorePin } from "@/components/studio-store-pin";
 import { TeamManager } from "@/components/team-manager";
 import { type OwnerStep, TeamTwoStepSwitch } from "@/components/team-two-step-switch";
 import { pausePreview } from "@/lib/api-key-pause";
-import { SESSION_COOKIE } from "@/lib/auth";
+import { SESSION_COOKIE, isMoving } from "@/lib/auth";
+import { forgetFormerTeam } from "@/lib/phone-alerts";
 import { hasSecondStep, liveSecondStep } from "@/lib/second-step-gate";
 import { studioPath, studioView } from "@/lib/studio-route";
 import { MAX_TEAM, readLog, readTeam } from "@/lib/team";
@@ -56,6 +57,8 @@ export default async function StudioTeamPage({
     // A pipelines record that cannot be read shows the notice, never the default pipeline in its place.
     readPipelinesExact(store.statsId).catch(() => null),
     readAllPipelineAccess(store.statsId).catch(() => null),
+    // Phones a removal could not take off the store's list go now, with nothing to press (#4811).
+    forgetFormerTeam(store, async () => (await readTeam(store.sid)).members.map((m) => m.email), isMoving).catch(() => console.error("forgetting the phones of former teammates failed; the next opening of this page tries again")),
   ]);
   // Only a role that opens Deals and is not Admin can be restricted (639 [GL7](7)): the owner and Admins always see and change every pipeline, and a role without Deals (Editor) sees none.
   // A pipeline-access line in the log names each pipeline as it is named now (accessLogNamer).

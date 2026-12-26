@@ -108,7 +108,12 @@ function placeBytes(email: string, entry: AlertEntry, leave: Grant): number {
   return dataBytes([email, JSON.stringify(entry)], 1) + dataBytes([tokenKey(entry.t), JSON.stringify(leave)], 1);
 }
 
-export type AlertAsk = { ok: true; confirm: string; leave: string; again: boolean } | { ok: false; reason: "email" | "closed" | "full" | "unknown" };
+export type AlertAsk = { ok: true; confirm: string; leave: string; again: boolean } | {
+      ok: false;
+      reason: "email" | "closed" | "full" | "unknown";
+      /** The links, when the place or they may have been written although it is not known: what a look afterwards takes back. */
+      maybe?: { confirm: string; leave: string; again: boolean };
+    };
 
 /**
  * An address asks to be emailed when a sold-out limited product is back.
@@ -150,7 +155,12 @@ export async function askStockAlert(input: { store: DataStore; productId: string
   // The place, written in one step only over what was read: a new address only while it is still absent and the list
   // has room, an address asking again only over its own entry as read (Codex G on #3616: two new addresses at once for
   // the last place). 1 written, 0 changed since it was read, -1 full.
-  const placed = repliesFor(await redisPipeline([["EVAL", ADD_PLACE, 1, key, email, read[0] === null ? "" : String(read[0]), JSON.stringify(entry), MAX_STOCK_ALERTS, WAIT_SECONDS]]), 1);
+  const unsure = (error: unknown) => {
+    console.error("whether a back-in-stock place was written is not known", error);
+    return null;
+  };
+  const maybe = { confirm, leave, again: Boolean(before) };
+  const placed = repliesFor(await redisPipeline([["EVAL", ADD_PLACE, 1, key, email, read[0] === null ? "" : String(read[0]), JSON.stringify(entry), MAX_STOCK_ALERTS, WAIT_SECONDS]]).catch(unsure), 1);
   const outcome = placed ? placed[0] : null;
   if (outcome === -1 || outcome === 0) {
     // Nothing written: the room taken for it comes back, and no link goes out.
@@ -158,26 +168,39 @@ export async function askStockAlert(input: { store: DataStore; productId: string
     return { ok: false, reason: outcome === -1 ? "full" : "unknown" };
   }
   // Not exactly written: no link goes out. The room stays taken, the safe way to be wrong.
-  if (outcome !== 1) return { ok: false, reason: "unknown" };
+  if (outcome !== 1) return { ok: false, reason: "unknown", maybe };
   const commands: (string | number)[][] = [
     ["SET", tokenKey(confirm), JSON.stringify(grant("confirm")), "EX", CONFIRM_SECONDS],
     ["SET", tokenKey(leave), JSON.stringify(grant("leave")), "EX", WAIT_SECONDS],
     ...noteForErasure(sid, email, tokenKey(confirm), now),
     ...noteForErasure(sid, email, tokenKey(leave), now),
   ];
-  const wrote = repliesFor(await redisPipeline(commands), commands.length);
-  if (!wrote || wrote[0] !== "OK" || wrote[1] !== "OK") return { ok: false, reason: "unknown" };
-  return { ok: true, confirm, leave, again: Boolean(before) };
+  const wrote = repliesFor(await redisPipeline(commands).catch(unsure), commands.length);
+  if (!wrote || wrote[0] !== "OK" || wrote[1] !== "OK") return { ok: false, reason: "unknown", maybe };
+  return { ok: true, ...maybe };
 }
 
 /**
  * Takes back what askStockAlert just wrote for an address: both links, the place, and the place's room. Each by its own
- * name: a deletion of the person may have taken the place and left the links, or the links and left the place.
+ * name: a deletion of the person may have taken the place and left the links, or the links and left the place. One that
+ * fails does not keep the other from going, and both are tried once more.
  */
 export async function takeBackStockAlert(store: DataStore, productId: string, email: string, asked: { confirm: string; leave: string }): Promise<void> {
-  const links = repliesFor(await redisPipeline([["DEL", tokenKey(asked.confirm), tokenKey(asked.leave)]]), 1);
+  const once = async () => {
+    const ends = await Promise.allSettled([dropLinks([asked.confirm, asked.leave]), clearStockAlerts(store, productId, [email])]);
+    for (const end of ends) if (end.status === "rejected") throw end.reason;
+  };
+  await once().catch(once);
+}
+
+/** Takes back only the link to confirm, of a place asked for before: the place itself, and its link to leave, are the person's. */
+export async function takeBackStockConfirm(asked: { confirm: string }): Promise<void> {
+  await dropLinks([asked.confirm]);
+}
+
+async function dropLinks(tokens: string[]): Promise<void> {
+  const links = repliesFor(await redisPipeline([["DEL", ...tokens.map(tokenKey)]]), 1);
   if (!links || countOf(links[0]) === null) throw new UnknownReplyError("taking back a back-in-stock place's links");
-  await clearStockAlerts(store, productId, [email]);
 }
 
 /**

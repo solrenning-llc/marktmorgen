@@ -58,9 +58,10 @@ import {
   stillWaiting,
   stockAlertAddresses,
   takeBackStockAlert,
+  takeBackStockConfirm,
 } from "@/lib/stock-alerts";
 import { type ExactStore, storeForIdExactly } from "@/lib/store-exact";
-import type { Listing, Store } from "@/lib/store";
+import { ensureListId, storeRef, type Listing, type Store } from "@/lib/store";
 import { erasedWithinCommand } from "@/lib/suppression";
 
 /** The most products one run of the email job looks at. */
@@ -133,13 +134,16 @@ const DELETION_RUN_SECONDS = 15 * 60;
 /**
  * Whether the address was deleted from the store since `began`, or so shortly before that the deletion may still run.
  * A deletion notes the address first and takes its places after: asked here once the place is written, either this
- * finds the note or the deletion finds the place. Judged on Redis's clock. Not read exactly: taken as deleted.
+ * finds the note or the deletion finds the place. Judged on Redis's clock. "unknown" when it does not read exactly.
  */
-async function deletedMeanwhile(store: Store, email: string, began: number): Promise<boolean> {
-  if (!store.listId) return false;
+async function deletedMeanwhile(store: Store, email: string, began: number): Promise<"yes" | "no" | "unknown"> {
+  // A store read before it had a list may have one now, made by its first deletion: read again, never taken as "nobody".
+  const listId = store.listId ?? (await ensureListId(storeRef(store)).catch(() => null))?.listId;
+  if (!listId) return "unknown";
   const seconds = DELETION_RUN_SECONDS + Math.max(0, Math.ceil((Date.now() - began) / 1000));
-  const replies = await redisPipeline([erasedWithinCommand(store.listId, email, seconds)]).catch(() => null);
-  return repliesFor(replies, 1)?.[0] !== 0;
+  const replies = await redisPipeline([erasedWithinCommand(listId, email, seconds)]).catch(() => null);
+  const said = repliesFor(replies, 1)?.[0];
+  return said === 1 ? "yes" : said === 0 ? "no" : "unknown";
 }
 
 export type StockAlertAsked = "sent" | "email" | "full" | "closed" | "unsent" | "error";
@@ -157,11 +161,18 @@ export async function askBackInStock(input: { store: Store; product: Listing; em
     console.error("keeping a back-in-stock address failed", error);
     return { ok: false as const, reason: "unknown" as const };
   });
-  if (!asked.ok) return asked.reason === "unknown" ? "error" : asked.reason;
-  if (await deletedMeanwhile(store, input.email, began)) {
-    await takeBackStockAlert(store, product.id, input.email.trim(), asked).catch((error) => console.error("taking back a deleted person's back-in-stock place failed", error));
-    return "error";
+  // Looked at even when it is not known whether the place was written: it may be there.
+  const wrote = asked.ok ? asked : "maybe" in asked ? asked.maybe : undefined;
+  if (wrote) {
+    const deleted = await deletedMeanwhile(store, input.email, began);
+    if (deleted !== "no") {
+      // Not known, and they had asked before: the place they had stays, and only the new link goes.
+      const back = deleted === "unknown" && wrote.again ? takeBackStockConfirm(wrote) : takeBackStockAlert(store, product.id, input.email.trim(), wrote);
+      await back.catch((error) => console.error("taking back what a back-in-stock request wrote failed", error));
+      return "error";
+    }
   }
+  if (!asked.ok) return asked.reason === "unknown" ? "error" : asked.reason;
   const mail = confirmEmail(store, product, asked, input.origin);
   const written = { maybe: false };
   const sent = await sendEmail(

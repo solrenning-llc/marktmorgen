@@ -88,6 +88,66 @@ async function main(): Promise<void> {
     if (at === placing) is("and its room comes back", room(), before);
   }
 
+  part("what the request wrote is looked for even when it does not know that it wrote");
+  /** The deletion runs just before `at`'s batch, whose answer is then lost. */
+  const lost = (at: (batch: Command[]) => boolean, act: () => Promise<unknown>) => {
+    between(at, act);
+    const inner = redis.pipeline;
+    let once = false;
+    redis.pipeline = (async (batch: Command[]) => {
+      const mine = !once && at(batch);
+      if (mine) once = true;
+      const said = await inner.call(redis, batch as never);
+      if (mine) throw new Error("Redis request timed out");
+      return said;
+    }) as typeof redis.pipeline;
+  };
+  for (const [name, at] of [["the answer about the place", placing], ["the answer about the links", linking]] as const) {
+    fresh();
+    lost(at, erase);
+    is(`${name} is lost`, [await ask(), emails, kept()], ["error", 0, [0, 0]]);
+    redis.pipeline = pipe as typeof redis.pipeline;
+  }
+  fresh();
+  redis.run(["DEL", listKey]);
+  lost(linking, async () => {});
+  is("control: nobody was deleted, and what was written stays for the next try", [await ask(), emails, kept()], ["error", 0, [1, 2]]);
+  redis.pipeline = pipe as typeof redis.pipeline;
+  redis.run(["DEL", listKey]);
+
+  part("a store read before it had a list of its people");
+  fresh();
+  const { listId: _made, ...older } = store;
+  between(linking, erase);
+  is("its deletion is found too", [await askBackInStock({ store: older as Store, product, email: EMAIL, left: 0, origin: "https://marktmorgen.com" }), emails, kept()], ["error", 0, [0, 0]]);
+  fresh();
+  between(() => false, async () => {});
+  is("control: nobody was deleted from it, and the request is kept", [await askBackInStock({ store: older as Store, product, email: EMAIL, left: 0, origin: "https://marktmorgen.com" }), emails, kept()], ["sent", 1, [1, 2]]);
+  redis.pipeline = pipe as typeof redis.pipeline;
+
+  part("taking it back is tried once more, and one part that fails does not keep the other");
+  for (const what of ["DEL", "HDEL"]) {
+    for (const times of [1, 9]) {
+      fresh();
+      redis.run(["DEL", listKey]);
+      between(linking, erase);
+      const inner = redis.pipeline;
+      let left = times;
+      redis.pipeline = (async (batch: Command[]) => {
+        if (links.size === 2 && batch[0][0] === what && left > 0) {
+          left -= 1;
+          throw new Error("Redis request timed out");
+        }
+        const said = await inner.call(redis, batch as never);
+        // The place is written again behind the deletion, as one asked for twice at once is.
+        if (linking(batch)) redis.run(["HSET", listKey, EMAIL.toLowerCase(), JSON.stringify({ at: 1, ok: 0, t: "a".repeat(48) })]);
+        return said;
+      }) as typeof redis.pipeline;
+      is(`${what} fails ${times === 1 ? "once" : "each time"}`, [await ask(), emails, kept()], ["error", 0, times === 1 ? [0, 0] : what === "DEL" ? [0, 2] : [1, 0]]);
+      redis.pipeline = pipe as typeof redis.pipeline;
+    }
+  }
+
   part("how long a deletion may still run");
   fresh();
   redis.run(suppressCommand(store.listId!, EMAIL, Math.floor(Date.now() / 1000) - 600));
@@ -104,6 +164,18 @@ async function main(): Promise<void> {
     links.clear();
     redis.pipeline = (async (batch: Command[]) => (await pipe(batch)).map((said, i) => (String(batch[i][1]).startsWith("-- marktmorgen:erased-within:") ? reply : said))) as typeof redis.pipeline;
     is(`read as ${JSON.stringify(reply)}`, [await ask(), emails, redis.run(["HLEN", listKey])], ["error", 0, 0]);
+    redis.pipeline = pipe as typeof redis.pipeline;
+  }
+  // Somebody who asked before, and may well not be deleted: the place they had is theirs, and so is its link to leave.
+  for (const [reply, stays] of [[null, [1, 1]], [1, [0, 0]]] as const) {
+    fresh();
+    redis.run(["DEL", listKey]);
+    between(() => false, async () => {});
+    is("control: asked before", [await ask(), kept()], ["sent", [1, 2]]);
+    emails = 0;
+    const inner = redis.pipeline;
+    redis.pipeline = (async (batch: Command[]) => ((await inner.call(redis, batch as never)) as unknown[]).map((said, i) => (String(batch[i][1]).startsWith("-- marktmorgen:erased-within:") ? reply : said))) as typeof redis.pipeline;
+    is(`asked again, read as ${JSON.stringify(reply)}`, [await ask(), emails, kept()], ["error", 0, stays]);
     redis.pipeline = pipe as typeof redis.pipeline;
   }
   done();

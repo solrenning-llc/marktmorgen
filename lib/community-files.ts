@@ -386,7 +386,8 @@ async function leaveToSweep(path: string): Promise<void> {
  * mark: only the call whose DEL took it away (1) gives it back, so a picture deleted by two callers at once is given
  * back once (Codex P on #3020), and one whose name went in an earlier try is still given back by the next. True when
  * the file, the name and the mark are all confirmed gone. When the file is gone and the rest is not confirmed, the
- * daily sweep has it too (leaveToSweep), so its place comes back even if nobody tries again. Never throws.
+ * daily sweep has it too (leaveToSweep), so its place comes back even if nobody tries again. A picture posted before
+ * marks were kept (9 November 2026) has none: its place stays counted, never fewer counted than kept. Never throws.
  */
 export async function removeCommunityImage(path: string, forget: () => Promise<boolean> = async () => true): Promise<boolean> {
   return (await removeImage(path, forget)) === "gone";

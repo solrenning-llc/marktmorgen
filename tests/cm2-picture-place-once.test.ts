@@ -2,10 +2,11 @@
  * Codex P on #3020 @a0329c01 (MEDIUM, storage accounting): a held picture's place was given back whenever its line's
  * HDEL answered any count, zero included. Two erasures of the same author (or an erasure while the creator's removal
  * is deleting the same picture) both deleted the file, both read their HDEL as done, and both gave the place back: the
- * folder's count fell below the pictures it still keeps. Only the HDEL that took the line away (1) gives the place
- * back; a zero means somebody else already did, and an unknown reply never does.
+ * folder's count fell below the pictures it still keeps. The place goes back with the picture's own mark, which only one
+ * of them takes away; an unknown reply never gives it back.
  */
 import { forgetHeldPerson, holdPost, removeHeld } from "@/lib/community-approval";
+import { noteCommunityUpload, takeCommunityUpload } from "@/lib/community-files";
 import { store as redis } from "./redis-stub";
 import { ROOM } from "./data-room";
 import { files } from "./buyer-actions-blob";
@@ -27,6 +28,8 @@ async function count(): Promise<number> {
 async function fresh(t0: number): Promise<string> {
   redis.clear();
   files.clear();
+  // Its door and its post's mark, as every picture in a post has: the mark is what gives the place back once.
+  if (!(await noteCommunityUpload(P, ada)) || !(await takeCommunityUpload(P, ada))) throw new Error("not in a post");
   files.add(P);
   files.add(Q);
   const held = await holdPost(id, withPicture, ROOM, t0);

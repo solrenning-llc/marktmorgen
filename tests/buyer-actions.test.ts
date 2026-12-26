@@ -96,6 +96,8 @@ test("each picture door takes one of the community's places; deleting gives it b
   assert.equal(await takePicturePlace(path(2), 2), true);
   assert.equal(await takePicturePlace(path(3), 2), false, "past the number, no door");
   assert.equal(await picturesKept(folder), 2);
+  // In a post, as every picture dropped from one is: its mark is what gives its place back.
+  assert.deepEqual([await noteCommunityUpload(path(1), "member-a"), await takeCommunityUpload(path(1), "member-a")], [true, true]);
   files.add(path(1));
   await dropCommunityImage(path(1));
   assert.deepEqual([await picturesKept(folder), files.has(path(1))], [1, false]);

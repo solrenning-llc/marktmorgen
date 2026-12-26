@@ -310,6 +310,13 @@ export class MemoryRedis {
     return 1;
   }
 
+  /** The sources of a Z*STORE with their weights, the smallest set first, as Redis takes them: where an infinity times 0 is not a number, the order tells. */
+  private bySize(sources: string[], weights: number[]): [source: string, weight: number][] {
+    for (const one of sources) this.live(one);
+    const sized = sources.map((one, i) => ({ one, weight: weights[i], size: this.zsetSeen(one).length }));
+    return sized.sort((a, b) => a.size - b.size).map(({ one, weight }) => [one, weight]);
+  }
+
   /** ZUNIONSTORE / ZINTERSTORE's WEIGHTS: one number a source, 1 each when not given; anything else is Redis's error. */
   private weights(flags: string[], args: string[], howMany: number): number[] {
     const at = flags.indexOf("WEIGHTS");
@@ -367,6 +374,12 @@ export class MemoryRedis {
       let firstPair = 0;
       while (["NX", "XX", "GT", "LT", "CH", "INCR"].includes(args[firstPair]?.toUpperCase())) firstPair += 1;
       if ((args.length - firstPair) === 0 || (args.length - firstPair) % 2 !== 0) throw new Error("ERR syntax error");
+    }
+    // A sorted set's two bounds (review of #5995, N4 of GPT-6.1 Terra): one left out was read as an empty one, 0, so
+    // ZREMRANGEBYSCORE k -inf removed members where Redis refuses it.
+    const twoBounds = name === "ZCOUNT" || name === "ZREMRANGEBYSCORE";
+    if (twoBounds ? command.length !== 4 : (name === "ZRANGEBYSCORE" || name === "ZREVRANGEBYSCORE") && command.length < 4) {
+      throw new Error(`ERR wrong number of arguments for '${name.toLowerCase()}' command`);
     }
     this.live(key);
 
@@ -670,7 +683,7 @@ export class MemoryRedis {
         if (key.startsWith("-- marktmorgen:flow-hold-layout-if-leased:v1\n") && args[0] === "5" && args.length === 17) {
           const [, lease, run, log, held, index, member, score, stamp, open, email, step, note, now, entry, heldMember, person] = args;
           const currentScore = this.run(["ZSCORE", lease, member]);
-          if (currentScore === null || Number(currentScore) !== Number(score) || String(this.run(["HGET", run, "updatedAt"]) ?? "") !== stamp) return 0;
+          if (currentScore === null || !sameNumber(currentScore, score) || String(this.run(["HGET", run, "updatedAt"]) ?? "") !== stamp) return 0;
           this.run(["HSET", run, "open", open, "email", email, "status", "held", "step", step, "note", note, "updatedAt", now]);
           this.run(["RPUSH", log, entry]);
           this.run(["ZADD", held, now, heldMember]);
@@ -688,7 +701,7 @@ export class MemoryRedis {
         if (key.startsWith("-- marktmorgen:person-run-note:v1\n") && args[0] === "3" && args.length === 10) {
           const [, notes, who, lease, id, json, seconds, member, score, person] = args;
           const held = this.run(["ZSCORE", lease, member]);
-          if (held === null || Number(held) !== Number(score)) return 3;
+          if (held === null || !sameNumber(held, score)) return 3;
           this.run(["HSET", notes, id, json]);
           this.run(["EXPIRE", notes, seconds]);
           this.run(["SADD", who, person]);
@@ -715,7 +728,7 @@ export class MemoryRedis {
           const [, runK, logK, listK, leaseK, member, score, open, attempted, gen, keep, person, now] = args;
           if (member !== "") {
             const held = this.run(["ZSCORE", leaseK, member]);
-            if (held === null || held === undefined || Number(held) !== Number(score)) return -1;
+            if (held === null || held === undefined || !sameNumber(held, score)) return -1;
           }
           if (this.run(["HEXISTS", runK, "email"]) !== 1 || !genOk(runK, gen)) return -1;
           if (this.run(["HSETNX", runK, "open", open]) !== 1) return 0;
@@ -1140,7 +1153,7 @@ export class MemoryRedis {
         if (key.startsWith("-- marktmorgen:submission-slot-take:v1\n") && args[0] === "1" && args.length === 4) {
           const [, list, member, score] = args;
           const held = this.run(["ZSCORE", list, member]);
-          if (held === null || held === undefined || Number(held) !== Number(score)) return 0;
+          if (held === null || held === undefined || !sameNumber(held, score)) return 0;
           this.run(["ZREM", list, member]);
           return 1;
         }
@@ -2297,7 +2310,7 @@ export class MemoryRedis {
               q.told !== now || typeof p.until !== "number" || p.until <= now ||
               fields.some(k => k !== "told" && p[k] !== q[k])) return 0;
           if (index !== undefined && (!Array.isArray(index) || (index.length > 0 && typeof index[0] !== "object"))) throw new Error("WRONGTYPE");
-          if (this.run(["ZSCORE", due, ref]) !== String(p.until)) return 0;
+          if (this.run(["ZSCORE", due, ref]) !== luaText(p.until)) return 0;
           // Match SET KEEPTTL: no expiry extension or removal.
           this.data.set(target, next);
           return 1;
@@ -2323,7 +2336,7 @@ export class MemoryRedis {
           try { p = JSON.parse(current as string); } catch { return 0; }
           if (!p || typeof p !== "object" || Object.hasOwn(p, "funding") || typeof p.until !== "number") return 0;
           if (index !== undefined && (!Array.isArray(index) || (index.length > 0 && typeof index[0] !== "object"))) throw new Error("WRONGTYPE");
-          if (this.run(["ZSCORE", due, ref]) !== String(p.until)) return 0;
+          if (this.run(["ZSCORE", due, ref]) !== luaText(p.until)) return 0;
           this.run(["DEL", target]); removeDue(); return 1;
         }
 
@@ -3096,7 +3109,7 @@ export class MemoryRedis {
         if (key.startsWith("-- marktmorgen:crm-deal-move:v4\n") && ((args[0] === "1" && args.length === 5) || (args[0] === "2" && args.length === 8))) {
           if (args[0] === "2") {
             const held = this.run(["ZSCORE", args[2], args[6]]);
-            if (held === null || Number(held) !== Number(args[7])) {
+            if (held === null || !sameNumber(held, args[7])) {
               const kept = this.run(["HGET", args[1], args[3]]);
               return typeof kept === "string" ? [3, new TextEncoder().encode(kept).length] : [3];
             }
@@ -3122,7 +3135,7 @@ export class MemoryRedis {
         if (key.startsWith("-- marktmorgen:flow-queue-if-leased:v2\n") && args[0] === "2" && args.length === 7) {
           const [, lease, queue, member, score, next, take] = args;
           const held = this.run(["ZSCORE", lease, member]);
-          if (held === null || Number(held) !== Number(take)) return 0;
+          if (held === null || !sameNumber(held, take)) return 0;
           this.run(["ZADD", queue, score, next]);
           return 1;
         }
@@ -3131,7 +3144,7 @@ export class MemoryRedis {
           const [, lease, take, ...members] = args;
           return members.map((member) => {
             const held = this.run(["ZSCORE", lease, member]);
-            if (held === null || Number(held) !== Number(take)) return 0;
+            if (held === null || !sameNumber(held, take)) return 0;
             this.run(["ZREM", lease, member]);
             return 1;
           });
@@ -3150,7 +3163,7 @@ export class MemoryRedis {
           const [, from, to, take, score, ...members] = args;
           return members.map((member) => {
             const held = this.run(["ZSCORE", from, member]);
-            if (held === null || Number(held) !== Number(take)) return 0;
+            if (held === null || !sameNumber(held, take)) return 0;
             this.run(["ZREM", from, member]);
             this.run(["ZADD", to, score, member]);
             return 1;
@@ -3255,7 +3268,7 @@ export class MemoryRedis {
         if (key.startsWith("-- marktmorgen:crm-deal-save:v5\n") && ((args[0] === "1" && args.length === 6) || (args[0] === "2" && args.length === 9))) {
           if (args[0] === "2") {
             const held = this.run(["ZSCORE", args[2], args[7]]);
-            if (held === null || Number(held) !== Number(args[8])) {
+            if (held === null || !sameNumber(held, args[8])) {
               const kept = this.run(["HGET", args[1], args[3]]);
               return typeof kept === "string" ? [3, new TextEncoder().encode(kept).length] : [3];
             }
@@ -3376,7 +3389,7 @@ export class MemoryRedis {
           const [, target, erased, generation] = args;
           const [person, value, carried, member, score] = args.slice(leased ? 5 : 4);
           if (Number(this.run(["EXISTS", erased])) === 1) return 2;
-          if (leased && Number(this.run(["ZSCORE", args[4], member]) ?? "-1") !== Number(score)) return 2;
+          if (leased && !sameNumber(this.run(["ZSCORE", args[4], member]) ?? "-1", score)) return 2;
           if (Number(this.run(["GET", generation]) ?? "0") !== Number(carried)) return 2;
           const before = this.run(["HGET", target, person]);
           this.run(value === "" ? ["HDEL", target, person] : ["HSET", target, person, value]);
@@ -3741,7 +3754,7 @@ export class MemoryRedis {
           const [, set, entry, readAt, next] = args;
           this.scriptCalls += 1;
           const score = this.run(["ZSCORE", set, entry]);
-          if (score === null || Number(score) !== Number(readAt)) return 0;
+          if (score === null || !sameNumber(score, readAt)) return 0;
           this.run(["ZADD", set, "XX", next, entry]);
           return 1;
         }
@@ -4722,7 +4735,7 @@ export class MemoryRedis {
       case "ZSCAN": {
         // ZSCAN key cursor [COUNT n]: everything at once, member and score, the cursor back at "0", as HSCAN does.
         const flat: string[] = [];
-        for (const e of this.zset(key)) flat.push(e.member, String(e.score));
+        for (const e of this.zset(key)) flat.push(e.member, scoreText(e.score));
         return ["0", flat];
       }
       case "LLEN":
@@ -4892,24 +4905,49 @@ export class MemoryRedis {
       }
 
       case "ZADD": {
-        const z = this.zset(key);
         // Flags before the first score, in any order, as Redis reads them. "NX": a member already there keeps the
         // score it has. "XX": only a member already there is moved. "GT" / "LT": a member already there is moved only to
-        // a greater / lesser score (a new member is still added). "CH": count the members changed too.
+        // a greater / lesser score (a new member is still added). "CH": count the members changed too. "INCR": add the
+        // one score given to the member's, and answer the new score, or nil when NX, XX, GT or LT kept it from being
+        // done (issue #5985: "INCR" was read as a score and its number as a member).
         let flags = 0;
-        while (flags < args.length && ["NX", "XX", "GT", "LT", "CH"].includes(String(args[flags]).toUpperCase())) flags += 1;
+        while (flags < args.length && ["NX", "XX", "GT", "LT", "CH", "INCR"].includes(String(args[flags]).toUpperCase())) flags += 1;
         const set = new Set(args.slice(0, flags).map((flag) => String(flag).toUpperCase()));
         const onlyNew = set.has("NX");
         const onlyOld = set.has("XX");
-        // Redis refuses GT or LT with NX, and GT with LT.
+        // Redis refuses its options in this order, all before it looks at the key (issue #5918, item 23: the key's kind
+        // was read first, so a string key answered WRONGTYPE): NX with XX, then GT or LT with NX and GT with LT, then INCR
+        // with more than one pair, then an INCR amount that is not a float.
+        if (onlyNew && onlyOld) throw new Error("ERR XX and NX options at the same time are not compatible");
         if ((onlyNew && (set.has("GT") || set.has("LT"))) || (set.has("GT") && set.has("LT"))) throw new Error("ERR GT, LT, and/or NX options at the same time are not compatible");
-        const moves = (from: number, to: number) => (set.has("GT") ? to > from : set.has("LT") ? to < from : to !== from);
+        if (set.has("INCR") && args.length - flags > 2) throw new Error("ERR INCR option supports a single increment-element pair");
+        // Every score is read before the key's kind is looked at and before any member is written, as Redis reads them
+        // (review of #5995: "ZADD k 1 a notfloat b" wrote a and b, the second at NaN).
         const pairs = args.slice(flags);
+        const scores = pairs.filter((_, i) => i % 2 === 0 && i + 1 < pairs.length).map(redisFloat);
+        const by = set.has("INCR") ? scores[0] : 0;
+        const z = this.zset(key);
+        if (set.has("INCR")) {
+          const member = args[flags + 1];
+          const at = z.findIndex((e) => e.member === member);
+          if (at >= 0 ? onlyNew : onlyOld) return null;
+          // A new member takes the amount as given, as Redis does (so -0 answers "-0").
+          const score = at >= 0 ? z[at].score + by : by;
+          // +inf and -inf added: Redis refuses, after NX and XX and before GT, LT and the write (review of #5995).
+          if (Number.isNaN(score)) throw new Error("ERR resulting score is not a number (NaN)");
+          if (at >= 0 && (set.has("GT") || set.has("LT")) && !(set.has("GT") ? score > z[at].score : score < z[at].score)) return null;
+          if (at >= 0) z[at].score = kept(score);
+          else z.push({ score: kept(score), member });
+          z.sort((a, b) => zsetOrder(a, b));
+          this.data.set(key, z);
+          return scoreText(score);
+        }
+        const moves = (from: number, to: number) => (set.has("GT") ? to > from : set.has("LT") ? to < from : to !== from);
         // Redis's answer: the members added, or with CH the members added or whose score changed.
         let added = 0;
         let changed = 0;
         for (let i = 0; i + 1 < pairs.length; i += 2) {
-          const score = Number(pairs[i]);
+          const score = kept(scores[i / 2]);
           const member = pairs[i + 1];
           const at = z.findIndex((e) => e.member === member);
           if (at >= 0) {
@@ -4940,9 +4978,9 @@ export class MemoryRedis {
         // Inclusive on both ends unless the bound starts with "(", as in Redis. A bound that is
         // not a float is refused before anything is touched, as Redis refuses it ("ERR min or
         // max is not a float"), so a script sending "undefined" fails here as it would there.
-        const z = this.zset(key);
         const low = scoreBound(args[0]);
         const high = scoreBound(args[1]);
+        const z = this.zset(key);
         let gone = 0;
         for (let i = z.length - 1; i >= 0; i -= 1) {
           const s = z[i].score;
@@ -4956,14 +4994,14 @@ export class MemoryRedis {
         return this.zset(key).length;
       case "ZSCORE": {
         const found = this.zset(key).find((e) => e.member === args[0]);
-        return found ? String(found.score) : null;
+        return found ? scoreText(found.score) : null;
       }
       case "ZMSCORE": {
         // Redis 6.2: one answer per member asked, its score as text or null, in the order asked.
         const z = this.zset(key);
         return args.map((member) => {
           const found = z.find((e) => e.member === member);
-          return found ? String(found.score) : null;
+          return found ? scoreText(found.score) : null;
         });
       }
       case "ZREMRANGEBYRANK": {
@@ -4976,29 +5014,19 @@ export class MemoryRedis {
         return gone.length;
       }
       case "ZCOUNT": {
-        const edge = (raw: string) => {
-          if (raw === "-inf") return { value: -Infinity, open: false };
-          if (raw === "+inf") return { value: Infinity, open: false };
-          if (raw.startsWith("(")) return { value: Number(raw.slice(1)), open: true };
-          return { value: Number(raw), open: false };
-        };
-        const from = edge(args[0]);
-        const to = edge(args[1]);
+        // Both bounds read as Redis reads them, before the key's kind (scoreBound).
+        const from = scoreBound(args[0]);
+        const to = scoreBound(args[1]);
         return this.zset(key).filter(
           (e) => (from.open ? e.score > from.value : e.score >= from.value) && (to.open ? e.score < to.value : e.score <= to.value),
         ).length;
       }
       case "ZRANGEBYSCORE": {
+        // "(5" means "after 5", which is how the room asks for what is new. Both bounds read as Redis reads them, before
+        // the key's kind (scoreBound).
+        const from = scoreBound(args[0]);
+        const to = scoreBound(args[1]);
         const z = this.zset(key);
-        // "(5" means "after 5", which is how the room asks for what is new.
-        const edge = (raw: string) => {
-          if (raw === "-inf") return { value: -Infinity, open: false };
-          if (raw === "+inf") return { value: Infinity, open: false };
-          if (raw.startsWith("(")) return { value: Number(raw.slice(1)), open: true };
-          return { value: Number(raw), open: false };
-        };
-        const from = edge(args[0]);
-        const to = edge(args[1]);
         const page = z.filter(
           (e) =>
             (from.open ? e.score > from.value : e.score >= from.value) &&
@@ -5007,7 +5035,7 @@ export class MemoryRedis {
         const flags = args.map((a) => a.toUpperCase());
         const at = flags.indexOf("LIMIT");
         const limited = at >= 0 ? page.slice(Number(args[at + 1]), Number(args[at + 1]) + Number(args[at + 2])) : page;
-        if (flags.includes("WITHSCORES")) return limited.flatMap((e) => [e.member, String(e.score)]);
+        if (flags.includes("WITHSCORES")) return limited.flatMap((e) => [e.member, scoreText(e.score)]);
         return limited.map((e) => e.member);
       }
       case "ZREVRANGEBYSCORE": {
@@ -5015,14 +5043,8 @@ export class MemoryRedis {
         // Getting that round the wrong way gives an empty answer rather than
         // an error, so a search would quietly find nothing and every check
         // about it would pass for the wrong reason.
-        const edge = (raw: string) => {
-          if (raw === "-inf") return { value: -Infinity, open: false };
-          if (raw === "+inf") return { value: Infinity, open: false };
-          if (raw.startsWith("(")) return { value: Number(raw.slice(1)), open: true };
-          return { value: Number(raw), open: false };
-        };
-        const to = edge(args[0]);
-        const from = edge(args[1]);
+        const to = scoreBound(args[0]);
+        const from = scoreBound(args[1]);
         const page = [...this.zset(key)]
           .reverse()
           .filter(
@@ -5033,7 +5055,7 @@ export class MemoryRedis {
         const flags = args.map((a) => a.toUpperCase());
         const at = flags.indexOf("LIMIT");
         const limited = at >= 0 ? page.slice(Number(args[at + 1]), Number(args[at + 1]) + Number(args[at + 2])) : page;
-        if (flags.includes("WITHSCORES")) return limited.flatMap((e) => [e.member, String(e.score)]);
+        if (flags.includes("WITHSCORES")) return limited.flatMap((e) => [e.member, scoreText(e.score)]);
         return limited.map((e) => e.member);
       }
       case "ZINTERSTORE": {
@@ -5044,13 +5066,12 @@ export class MemoryRedis {
         const flags = args.map((a) => a.toUpperCase());
         const how = flags.indexOf("AGGREGATE") >= 0 ? flags[flags.indexOf("AGGREGATE") + 1] : "SUM";
         const weights = this.weights(flags, args, howMany);
-        const [firstKey, ...restKeys] = sources;
-        for (const one of sources) this.live(one);
+        const [[firstKey, firstWeight] = ["", 1], ...rest] = this.bySize(sources, weights);
         const held = new Map<string, number>();
-        for (const entry of this.zsetSeen(firstKey ?? "")) held.set(entry.member, weighed(entry.score, weights[0]));
-        for (const [index, other] of restKeys.entries()) {
+        for (const entry of this.zsetSeen(firstKey)) held.set(entry.member, weighed(entry.score, firstWeight));
+        for (const [other, weight] of rest) {
           // A later set's score is weighed as it is (Redis turns NaN into 0 only in the sum, or keeps the target).
-          const theirs = new Map(this.zsetSeen(other).map((e) => [e.member, e.score * weights[index + 1]]));
+          const theirs = new Map(this.zsetSeen(other).map((e) => [e.member, e.score * weight]));
           for (const [member, score] of [...held]) {
             const found = theirs.get(member);
             if (found === undefined) {
@@ -5061,7 +5082,7 @@ export class MemoryRedis {
           }
         }
         // A result with no member deletes the destination, as Redis does.
-        const made = [...held].map(([member, score]) => ({ score, member }));
+        const made = [...held].map(([member, score]) => ({ score: kept(score), member }));
         made.sort((a, b) => zsetOrder(a, b));
         if (made.length) this.data.set(key, made);
         else this.data.delete(key);
@@ -5071,16 +5092,20 @@ export class MemoryRedis {
         return made.length;
       }
       case "ZINCRBY": {
+        // The amount is read first, as Redis reads it, and one it does not read as a float is refused before the key's
+        // kind is looked at (issue #5918, item 24: the kind came first, and the amount was never checked).
+        const by = redisFloat(args[0]);
         const z = this.zset(key);
-        const by = Number(args[0]);
         const member = args[1];
         const at = z.findIndex((e) => e.member === member);
-        const score = (at >= 0 ? z[at].score : 0) + by;
-        if (at >= 0) z[at].score = score;
-        else z.push({ score, member });
+        const score = at >= 0 ? z[at].score + by : by;
+        // +inf and -inf added: refused, and the score it had stays (review of #5995).
+        if (Number.isNaN(score)) throw new Error("ERR resulting score is not a number (NaN)");
+        if (at >= 0) z[at].score = kept(score);
+        else z.push({ score: kept(score), member });
         z.sort((a, b) => zsetOrder(a, b));
         this.data.set(key, z);
-        return String(score);
+        return scoreText(score);
       }
       case "ZUNIONSTORE": {
         // ZUNIONSTORE dest numkeys key... [WEIGHTS w...] [AGGREGATE SUM|MIN|MAX] — scores summed by default, as
@@ -5091,16 +5116,15 @@ export class MemoryRedis {
         const how = flags.indexOf("AGGREGATE") >= 0 ? flags[flags.indexOf("AGGREGATE") + 1] : "SUM";
         const weights = this.weights(flags, args, howMany);
         const held = new Map<string, number>();
-        for (const [index, one] of sources.entries()) {
-          this.live(one);
+        for (const [one, weight] of this.bySize(sources, weights)) {
           for (const entry of this.zsetSeen(one)) {
-            const score = weighed(entry.score, weights[index]);
+            const score = weighed(entry.score, weight);
             const before = held.get(entry.member);
             held.set(entry.member, before === undefined ? score : aggregate(how, before, score));
           }
         }
         // A result with no member deletes the destination, as Redis does.
-        const made = [...held].map(([member, score]) => ({ score, member }));
+        const made = [...held].map(([member, score]) => ({ score: kept(score), member }));
         made.sort((a, b) => zsetOrder(a, b));
         if (made.length) this.data.set(key, made);
         else this.data.delete(key);
@@ -5119,7 +5143,7 @@ export class MemoryRedis {
         const start = from < 0 ? Math.max(0, z.length + from) : from;
         const end = to < 0 ? z.length + to : to;
         const page = z.slice(start, end + 1);
-        if (args.slice(2).map((a) => a.toUpperCase()).includes("WITHSCORES")) return page.flatMap((e) => [e.member, String(e.score)]);
+        if (args.slice(2).map((a) => a.toUpperCase()).includes("WITHSCORES")) return page.flatMap((e) => [e.member, scoreText(e.score)]);
         return page.map((e) => e.member);
       }
       case "ZREVRANGE": {
@@ -5129,7 +5153,7 @@ export class MemoryRedis {
         const end = to < 0 ? z.length + to : to;
         const page = z.slice(start, end + 1);
         if (args.map((a) => a.toUpperCase()).includes("WITHSCORES")) {
-          return page.flatMap((e) => [e.member, String(e.score)]);
+          return page.flatMap((e) => [e.member, scoreText(e.score)]);
         }
         return page.map((e) => e.member);
       }
@@ -5854,15 +5878,166 @@ const ORDER_WRITE_ARITY: Record<string, number> = {
   LPUSH: -3, PEXPIRE: -3, PEXPIREAT: -3, RPUSH: -3, SADD: -3, SET: -3, SREM: -3, ZADD: -4, ZINCRBY: 4, ZREM: -3,
 };
 
-/** A ZREMRANGEBYSCORE bound read as Redis reads it: "-inf", "+inf" or "inf", or a float, each optionally after "(". */
+/**
+ * What C's strtod reads from the whole of `text`, with no space skipped: its value, and whether strtod would say ERANGE
+ * (a finite number past what a double holds, which comes out infinite, or one with a digit other than 0 that comes out as
+ * zero); or null when strtod would stop before the end. It reads a decimal number, a C99 hexadecimal one (an optional
+ * sign, "0x", hex digits with an optional fraction, an optional binary exponent "p") and "inf", "infinity" or "nan" with a
+ * sign or not, in any case; not the "0b10" or "0o10" that Number() takes. Each is rounded once to the nearest double, ties
+ * to even, subnormals included: a decimal by Number(), which V8 rounds so; a hexadecimal in BigInt (hexadecimalValue).
+ */
+function strtod(text: string): { value: number; range: boolean } | null {
+  if (/^[+-]?inf(inity)?$/i.test(text)) return { value: text.startsWith("-") ? -Infinity : Infinity, range: false };
+  if (/^[+-]?nan$/i.test(text)) return { value: NaN, range: false };
+  const hex = /^([+-]?)0x([0-9a-f]*)(?:\.([0-9a-f]*))?(?:p([+-]?\d+))?$/i.exec(text);
+  if (hex) {
+    const [, sign, whole, fraction = "", power = "0"] = hex;
+    if (whole === "" && fraction === "") return null;
+    const digits = BigInt(`0x${whole}${fraction}`);
+    // The exponent's digits past the ones that could still matter are never read as a number, which takes long for a very
+    // long one (review of #5995, N5 of GPT-6.1 Terra): 17 digits are far more than any mantissa could bring back in range.
+    const [, minus, size] = /^([+-]?)0*(\d*)$/.exec(power)!;
+    const exponent = size.length > 17 ? 10 ** 17 : Number(size);
+    const magnitude = hexadecimalValue(digits, BigInt(minus === "-" ? -exponent : exponent) - BigInt(4 * fraction.length));
+    const value = sign === "-" ? -magnitude : magnitude;
+    return { value, range: !Number.isFinite(value) || (value === 0 && digits !== BigInt(0)) };
+  }
+  const decimal = /^[+-]?(\d+(?:\.\d*)?|\.\d+)(e[+-]?\d+)?$/i.exec(text);
+  if (!decimal) return null;
+  const value = Number(text);
+  return { value, range: !Number.isFinite(value) || (value === 0 && /[1-9]/.test(decimal[1])) };
+}
+
+/**
+ * digits x 2^exponent rounded once to the nearest double, ties to even, as strtod rounds a hexadecimal number (review of
+ * #5995, A2: 2 ** exponent was worked out first, so it came out 0 below 2^-1074 ("0x2p-1075" is 5e-324), Infinity times
+ * a zero gave NaN ("0x0p1024" is 0), and more than 256 hex digits were Infinity before the exponent was applied). The bits
+ * kept are 53 from the top one, or fewer for a subnormal, none below 2^-1074; a value under half of 2^-1074 is 0 without
+ * shifting by its exponent. What is kept fits in 53 bits and its power of two is at least -1074, so one multiplication
+ * by an exact power of two gives the double, or Infinity past the largest.
+ */
+function hexadecimalValue(digits: bigint, exponent: bigint): number {
+  const zero = BigInt(0);
+  const one = BigInt(1);
+  if (digits === zero) return 0;
+  const bits = BigInt(digits.toString(2).length);
+  const top = exponent + bits - one;
+  const kept = top >= BigInt(-1022) ? BigInt(53) : BigInt(1075) + top;
+  if (kept < zero) return 0;
+  let shift = bits - kept;
+  let rounded = digits;
+  if (shift > zero) {
+    rounded = digits >> shift;
+    const rest = digits - (rounded << shift);
+    const half = one << (shift - one);
+    if (rest > half || (rest === half && (rounded & one) === one)) rounded += one;
+  } else shift = zero;
+  return Number(rounded) * 2 ** Number(exponent + shift);
+}
+
+/**
+ * A float read as Redis reads a score from a command (string2d: strtod on the whole word; review of #5995). Refused, as
+ * "ERR value is not a valid float": an empty word, a space before it, anything strtod does not read to the end, NaN,
+ * and a number strtod says is out of range (past what a double holds, or not zero and read as zero: 1e-400 and 1e-324,
+ * where 5e-324 and 0e-400 are taken). Held to Redis 7.4 in tests/redis-memory-zorder.test.ts.
+ */
+function redisFloat(raw: unknown): number {
+  const read = strtod(String(raw ?? ""));
+  if (read === null || Number.isNaN(read.value) || read.range) throw new Error("ERR value is not a valid float");
+  return read.value;
+}
+
+/**
+ * What a script's tonumber() reads from text (Lua 5.1's luaO_str2d): strtod up to the first NUL, with spaces before the
+ * number and after it taken, "inf" and "-inf" as ZSCORE answers them included. NaN, equal to nothing, where tonumber()
+ * gives nil: an empty word, and what strtod does not read, such as the "0b11" and "0o7" that Number() takes (review of
+ * #6020).
+ */
+function luaNumber(raw: unknown): number {
+  const [text] = String(raw ?? "").split("\0", 1);
+  return strtod(text.replace(/^[ \t\n\v\f\r]+/, "").replace(/(?<![ \t\n\v\f\r])[ \t\n\v\f\r]+$/, ""))?.value ?? NaN;
+}
+
+/** Whether a script that compares two numbers with tonumber() takes these as the same one (luaNumber). */
+const sameNumber = (held: unknown, asked: unknown): boolean => luaNumber(held) === luaNumber(asked);
+
+/**
+ * A number as a script's tostring() writes it (Lua 5.1, "%.14g"), which is neither JavaScript's text nor a score's: "inf",
+ * "1e+20", "1e-05", "-0", and 14 digits at the most, a tie going to the even one, as C's printf rounds.
+ */
+function luaText(value: number): string {
+  if (!Number.isFinite(value)) return Number.isNaN(value) ? "nan" : value > 0 ? "inf" : "-inf";
+  const sign = value < 0 || Object.is(value, -0) ? "-" : "";
+  if (value === 0) return `${sign}0`;
+  const [mantissa, power] = Math.abs(value).toExponential(100).split("e");
+  const all = mantissa.replace(".", "");
+  let digits = Number(all.slice(0, 14)), exponent = Number(power);
+  const rest = all.slice(14);
+  if (rest[0] > "5" || (rest[0] === "5" && (/[1-9]/.test(rest.slice(1)) || digits % 2 === 1))) digits += 1;
+  if (digits === 1e14) { digits = 1e13; exponent += 1; }
+  const text = String(digits).replace(/0+$/, "");
+  if (exponent < -4 || exponent >= 14) {
+    return `${sign}${text[0]}${text.length > 1 ? `.${text.slice(1)}` : ""}e${exponent < 0 ? "-" : "+"}${String(Math.abs(exponent)).padStart(2, "0")}`;
+  }
+  if (exponent < 0) return `${sign}0.${"0".repeat(-exponent - 1)}${text}`;
+  const whole = text.slice(0, exponent + 1).padEnd(exponent + 1, "0"), part = text.slice(exponent + 1);
+  return `${sign}${whole}${part ? `.${part}` : ""}`;
+}
+
+/**
+ * A score as a sorted set keeps it: -0 is kept as 0, as Redis 7.4 reads it back (ZADD k -0 m, then ZSCORE: "0") while the
+ * set is a small one (a listpack: at most 128 members, none over 64 bytes). A larger set of Redis's keeps "-0".
+ */
+const kept = (score: number): number => (score === 0 ? 0 : score);
+
+/**
+ * A score written as Redis 7.4 writes one in a reply (addReplyDouble, d2string): "inf" and "-inf" for the infinities,
+ * "0" for zero and "-0" for minus zero, a whole number up to 2^62 as an integer (double2ll), and otherwise the shortest
+ * digits that read back as the same double, laid out as a plain integer, a plain decimal or "d.ddde+N" by fpconv_dtoa's
+ * own rule. The digits are JavaScript's, which are the nearest: fpconv's Grisu2 gives the same ones but for a rare last
+ * digit, one off or one more for the same double (issue #6007). String() wrote "Infinity", and "0.00001234" where Redis
+ * writes "1.234e-5" (review of #5995).
+ */
+function scoreText(score: number): string {
+  if (score === Infinity) return "inf";
+  if (score === -Infinity) return "-inf";
+  // A new member's INCR answers its amount as given, so -0 there is "-0"; a score kept here is never -0 (see `kept`).
+  if (score === 0) return Object.is(score, -0) ? "-0" : "0";
+  // A whole number up to 2^62 is written as an integer (d2string's double2ll): 1700000000, never "1.7e+9".
+  if (Number.isInteger(score) && Math.abs(score) <= 2 ** 62) return BigInt(score).toString();
+  const negative = score < 0;
+  const [first, power] = Math.abs(score).toExponential().split("e");
+  const digits = first.replace(".", "");
+  const point = Number(power);
+  const K = point - digits.length + 1;
+  const exp = Math.abs(point);
+  let text: string;
+  if (K >= 0 && exp < digits.length + 7) text = digits + "0".repeat(K);
+  else if (K < 0 && (K > -7 || exp < 4)) {
+    const offset = digits.length + K;
+    text = offset <= 0 ? `0.${"0".repeat(-offset)}${digits}` : `${digits.slice(0, offset)}.${digits.slice(offset)}`;
+  } else {
+    const kept = digits.slice(0, Math.min(digits.length, 18 - (negative ? 1 : 0)));
+    text = `${kept[0]}${kept.length > 1 ? `.${kept.slice(1)}` : ""}e${point < 0 ? "-" : "+"}${exp}`;
+  }
+  return (negative ? "-" : "") + text;
+}
+
+/**
+ * A score range's bound, as Redis reads one for ZCOUNT, ZRANGEBYSCORE, ZREVRANGEBYSCORE and ZREMRANGEBYSCORE
+ * (zslParseRange): an optional "(" for an open end, then strtod on the rest, which skips spaces before the number and
+ * takes an empty rest as 0; only NaN and a rest strtod does not read to the end are refused, as "ERR min or max is not
+ * a float". That end is the first NUL, if there is one: what follows it is never read (review of #6020). Unlike a score, a bound out of range is taken as strtod gives it (1e400 is +inf, 1e-400 is 0). So "inf" and
+ * "-inf", which ZSCORE answers, are bounds too (review of #5995, N2 of GPT-6.1 Terra: ZCOUNT, ZRANGEBYSCORE and
+ * ZREVRANGEBYSCORE took only "-inf", "+inf" and what Number() read, so a bound read with ZSCORE matched nothing).
+ */
 function scoreBound(raw: unknown): { value: number; open: boolean } {
-  const text = String(raw ?? "");
+  const [text] = String(raw ?? "").split("\0", 1);
   const open = text.startsWith("(");
   const body = open ? text.slice(1) : text;
-  const lower = body.toLowerCase();
-  if (lower === "-inf") return { value: -Infinity, open };
-  if (lower === "+inf" || lower === "inf") return { value: Infinity, open };
-  const value = body.trim() === body && body !== "" ? Number(body) : NaN;
-  if (!Number.isFinite(value)) throw new Error("ERR min or max is not a float");
-  return { value, open };
+  if (body === "") return { value: 0, open };
+  const rest = body.replace(/^[ \t\n\v\f\r]+/, "");
+  const read = rest === "" ? null : strtod(rest);
+  if (read === null || Number.isNaN(read.value)) throw new Error("ERR min or max is not a float");
+  return { value: read.value, open };
 }

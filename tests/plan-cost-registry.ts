@@ -2329,6 +2329,14 @@ const AI_FILE_RENDER = protocolInfrastructureMicroUsd({
 if (!AI_FILE_RENDER) throw new Error("the AI file's work could not be priced");
 export const AI_FILE_JOB_USD = micro(AI_FILE_RENDER.totalMicroUsd) + (AI_FILE_REPLY_BYTES + AI_FILE_SAVE_BYTES) * ORIGIN_PER_BYTE;
 
+/** The bytes a store's email pictures hold at the most after a year (line mail-pictures), and its buyers' review photos (line review-photos). */
+function mailPictureBytes(tier: Tier): number {
+  return STORE_ALLOWANCES[tier].integration * 12 * MAX_MAIL_PICTURE_BYTES;
+}
+function reviewPhotoBytes(tier: Tier): number {
+  return ORDERS_INCLUDED[tier] * MAX_REVIEW_PHOTOS * REVIEW_PHOTO_WINDOWS_A_YEAR * MAX_REVIEW_PHOTO_BYTES;
+}
+
 export const COST_LINES: CostLine[] = [
   {
     id: "certificate-refund-pass",
@@ -3462,7 +3470,7 @@ export const COST_LINES: CostLine[] = [
     // Each takes one of the store's integration units ("mail-picture", lib/metered-limits.ts withinServiceWhy), so at
     // most the plan's integration figure a month, every one at its largest, kept for the first year: twelve months of
     // them in its dearest month. Not measured by the storage brake (images/<imageFolder>/, lib/storage-quota.ts).
-    monthlyUsd: (tier) => ((STORE_ALLOWANCES[tier].integration * 12 * MAX_MAIL_PICTURE_BYTES) / GB) * STORAGE_PER_GB,
+    monthlyUsd: (tier) => (mailPictureBytes(tier) / GB) * STORAGE_PER_GB,
     sources: [
       { file: "lib/mail-picture-rules.ts", names: ["MAX_MAIL_PICTURE_BYTES"] },
       { file: "lib/mail-pictures.ts", names: ["keepMailPicture", "allowOverwrite: false"] },
@@ -3478,10 +3486,7 @@ export const COST_LINES: CostLine[] = [
     // MAX_REVIEW_PHOTO_BYTES; one replaced or taken off is deleted after the write, and still counts. All of the first
     // year's windows kept, in its dearest month, with one window's puts at the SDK's most tries. Not measured by the
     // storage brake (images/<imageFolder>/, lib/storage-quota.ts).
-    monthlyUsd: (tier) => {
-      const photos = ORDERS_INCLUDED[tier] * MAX_REVIEW_PHOTOS;
-      return ((photos * REVIEW_PHOTO_WINDOWS_A_YEAR * MAX_REVIEW_PHOTO_BYTES) / GB) * STORAGE_PER_GB + photos * BLOB_PUT_TRIES * BLOB_ADVANCED_OP;
-    },
+    monthlyUsd: (tier) => (reviewPhotoBytes(tier) / GB) * STORAGE_PER_GB + ORDERS_INCLUDED[tier] * MAX_REVIEW_PHOTOS * BLOB_PUT_TRIES * BLOB_ADVANCED_OP,
     sources: [
       { file: "lib/review-summary.ts", names: ["MAX_REVIEW_PHOTOS", "MAX_REVIEW_PHOTO_BYTES", "REVIEW_PHOTO_WINDOWS_A_YEAR"] },
       { file: "lib/review-photo.ts", names: ["takeReviewPhoto", "withinEssentialLimit(\"review-photos\"", "putReviewPhoto", "dropReviewPhoto"] },
@@ -3540,12 +3545,12 @@ export const PER_PAYMENT_LINES: CostLine[] = [
   {
     id: "retained-files",
     feature: "Files a store keeps after its plan ends, until its closing day (18 October 2026: nothing past it)",
-    monthlyUsd: (tier) => ((paidStorageBytes(tier) + TASK_ROOM_BYTES[tier] + COMMUNITY_PICTURES[tier] * PICTURE_BYTES) / GB) * STORAGE_PER_GB * ((CLOSING_DAYS + WARN_WEEK_DAYS) / 30),
+    monthlyUsd: (tier) => ((paidStorageBytes(tier) + TASK_ROOM_BYTES[tier] + COMMUNITY_PICTURES[tier] * PICTURE_BYTES + mailPictureBytes(tier) + reviewPhotoBytes(tier)) / GB) * STORAGE_PER_GB * ((CLOSING_DAYS + WARN_WEEK_DAYS) / 30),
     sources: [
       { file: "lib/plan-closing-rules.ts", names: ["CLOSING_DAYS", "KEEP_NOTHING_FROM", "keptRoomFor"] },
       { file: "lib/plan-closing.ts", names: ["if (!closes && held <= keptRoomFor(endedAt))", "communityFolder(store.community.id)", "removeStored"] },
     ],
-    basis: "All a plan may keep, kept for its closing days and the week a late last notice adds, once after the payment that was the last. A plan that ended before 18 October 2026 keeps the old rule (a store with no plan's room, with no date): a legacy exposure of docs/funded-exposure-review.md, when no plan could yet be bought.",
+    basis: "All a plan may keep, its email pictures and review photos of a year with it (mail-pictures, review-photos), kept for its closing days and the week a late last notice adds, once after the payment that was the last. A plan that ended before 18 October 2026 keeps the old rule (a store with no plan's room, with no date): a legacy exposure of docs/funded-exposure-review.md, when no plan could yet be bought.",
   },
   {
     id: "retained-data",

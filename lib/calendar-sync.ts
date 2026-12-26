@@ -76,6 +76,8 @@ export const FEED_TIMEOUT_MS = 8_000;
  * week back) are left out of the file, then the furthest ahead.
  */
 export const CALENDAR_MAX_EVENTS = 1_000;
+/** How long a call stays in the subscription file after it ends. */
+export const CALENDAR_PAST_MS = 7 * 86_400_000;
 /** How long the last good copy of the subscription file is kept for the calendar app (bookedCalendarFeed). */
 export const CALENDAR_COPY_SECONDS = 40 * 86_400;
 /**
@@ -779,7 +781,7 @@ export function bookedCalendar(
   /** The room of each booked time (slotRooms), by "<product>|<start>". */
   rooms: Map<string, string | null> = new Map(),
 ): string {
-  const since = now - 7 * 86_400_000;
+  const since = now - CALENDAR_PAST_MS;
   const slots = new Map<string, { product: string; start: number; end: number; people: BookedCall[] }>();
   for (const call of calls) {
     if (call.end <= since) continue;
@@ -859,6 +861,10 @@ export function bookedCalendar(
 /**
  * The room of every booked time in a list of bookings, by "<product>|<start>",
  * for bookedCalendar: one question to Redis for all of them (lib/call-rooms.ts).
+ * A video room not made yet is made here, once: it is kept longer after its
+ * call than any page or file still asks for it, so `calls` is only those the
+ * caller shows. Asked for an older one, whose room is gone, it would make a
+ * new room for a call long over, every time.
  */
 export async function slotRooms(store: Store, calls: BookedCall[], listings: Listing[]): Promise<Map<string, string | null>> {
   const firsts = new Map<string, BookedCall>();

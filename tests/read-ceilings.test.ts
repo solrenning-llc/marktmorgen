@@ -26,15 +26,15 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   CALENDAR_BUILDS_PER_DAY, CALENDAR_CREDITS_PER_DAY, CALENDAR_RETRIES_PER_DAY, CALENDAR_FILE_MAX_BYTES, CALENDAR_MAX_EVENTS, CALENDAR_POLLS_PER_HOUR, CALENDAR_REFRESH_SECONDS, CALENDAR_REFUSED_PER_HOUR,
-  CALENDAR_CONFIG_SWAP, FeedGone, bookedCalendar, bookedCalendarFeed, calendarView, ensureFeedToken, forgetStoreCalendar, keptSlots, newFeedToken, storeIdForToken,
+  CALENDAR_CONFIG_SWAP, CALENDAR_PAST_MS, FeedGone, bookedCalendar, bookedCalendarFeed, calendarView, ensureFeedToken, forgetStoreCalendar, keptSlots, newFeedToken, storeIdForToken,
 } from "@/lib/calendar-sync";
 import { planReminders } from "@/lib/call-records";
 import { ROOM_KEYS_PER_MGET as ROOM_KEYS_READ, isVideoRoom, roomsFor } from "@/lib/call-rooms";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { GET as feedRoute } from "@/app/api/store/calendar/[token]/route";
 import {
-  CALENDAR_BUILD_PER_BOOKING, CALENDAR_BUILD_SHAPE, CALENDAR_POLL_SHAPE, CALENDAR_STRIPE_PAGES, LIFE_FILL_SHAPE, MEMBERS_READ_SHAPE, SALES_READ_SHAPE, STATS_READ_SHAPE,
-  CALENDAR_REFUSED_SHAPE, ERASED_LOOKUP_BYTES, KEPT_READINGS_SHAPE, MEMBER_WORDS_NAMES, LIST_MADE_HEAD_COMMANDS, LIST_MADE_HEAD_READS, LIST_MADE_SHAPE, STORE_LOCK_TRIES, READING_COUNT_COMMANDS, STORE_READING_SHAPES, calendarBuildCommands,
+  CALENDAR_ROOM_COMMANDS, CALENDAR_BUILD_SHAPE, CALENDAR_POLL_SHAPE, CALENDAR_STRIPE_PAGES, LIFE_FILL_SHAPE, MEMBERS_READ_SHAPE, SALES_READ_SHAPE, STATS_READ_SHAPE,
+  CALENDAR_REFUSED_SHAPE, ERASED_LOOKUP_BYTES, KEPT_READINGS_SHAPE, MEMBER_WORDS_NAMES, LIST_MADE_HEAD_COMMANDS, LIST_MADE_HEAD_READS, LIST_MADE_SHAPE, STORE_LOCK_TRIES, READING_COUNT_COMMANDS, STORE_READING_SHAPES, calendarBuildCommands, calendarRoomsAMonth,
 } from "@/lib/read-ceilings";
 import { TOP_BUYERS } from "@/lib/stats";
 import { COMMENT_ADDRESSES, SHOWN_COMMENTS } from "@/lib/membership-numbers";
@@ -47,7 +47,7 @@ import { GB, STORAGE_PER_GB, providerFeeUsd, worstCost } from "./plan-cost-model
 import { PRICES_WITHOUT_COMMISSION } from "@/lib/plan";
 import { paidStorageBytes } from "@/lib/storage-rules";
 import { CLOSING_DAYS, WARN_WEEK_DAYS } from "@/lib/plan-closing-rules";
-import { claimHandle, createStore, ensureListId, ensureStatsId, renameHandle, setStripeAccount, setSubscription, storeForEmail, storeForHandle, storeForId, type Store } from "@/lib/store";
+import { addProduct, claimHandle, createStore, ensureListId, ensureStatsId, renameHandle, setProductCall, setStripeAccount, setSubscription, storeForEmail, storeForHandle, storeForId, type Store } from "@/lib/store";
 import { NextRequest } from "next/server";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { POST as storesRoute } from "@/app/api/store/stores/route";
@@ -309,7 +309,7 @@ async function main(): Promise<void> {
     const forty = await measure(40);
     callSessions = [];
     const perBooking = (forty - ten) / 30;
-    is(`each booking adds what the count gives it (${perBooking.toFixed(2)} <= ${CALENDAR_BUILD_PER_BOOKING})`, perBooking <= CALENDAR_BUILD_PER_BOOKING, true);
+    is(`each booking adds only its share of the shared MGETs (${perBooking.toFixed(2)} <= 0.10)`, perBooking <= 0.1, true);
     is(`forty bookings, measured (${forty}), within the count for forty (${calendarBuildCommands(0, 40) + CALENDAR_POLL_SHAPE.commands})`, forty <= calendarBuildCommands(0, 40) + CALENDAR_POLL_SHAPE.commands, true);
     // Measured, not the shape's own expression again (review C4-33 (c)): the fixed part measured here, with every
     // listing (LISTINGS_PER_MGET at one MGET, measured in tests/catalog-listings-mget.test.ts) and every booking at the
@@ -333,7 +333,8 @@ async function main(): Promise<void> {
     const again = await counted(() => roomsFor(roomsCalls, asks));
     is(`read again: the same rooms in ${reads} MGETs, nothing made: measured ${again.commands}`, [again.value.join() === made.value.join(), again.commands <= reads], [true, true]);
     const perBooking = (calendarBuildCommands(0, 500) - calendarBuildCommands(0, 0)) / 500;
-    is(`a making prices each booking at its room's making and its share of the moves' and rooms' MGETs (${perBooking.toFixed(2)} <= ${(2 + 0.01 + 0.04).toFixed(2)})`, perBooking <= 2 + 1 / 100 + 4 / ROOM_KEYS_PER_MGET, true);
+    is(`a making prices each booking at its share of the moves' and rooms' MGETs (${perBooking.toFixed(2)} <= ${(0.01 + 0.04).toFixed(2)})`, perBooking <= 1 / 100 + 4 / ROOM_KEYS_PER_MGET + 1e-9, true);
+    is("a room's making is priced apart, once: what the rooms made took over the reads", made.commands - reads <= CALENDAR_ROOM_COMMANDS * n, true);
     // Rule 24: an MGET answered off its shape is unknown, never a booking without a room (nor one made in its place).
     const real = redis.pipeline;
     redis.pipeline = async (batch) => (batch.some((c) => c[0] === "MGET") ? batch.map(() => ["only one"]) : real(batch));
@@ -343,6 +344,46 @@ async function main(): Promise<void> {
     redis.pipeline = real;
     is("an MGET answered short, or with a value that is neither text nor nothing, is unknown and throws", [off, wrongType], ["unknown", "unknown"]);
     is("the lot measured here is roomsFor's own", ROOM_KEYS_READ, ROOM_KEYS_PER_MGET);
+  }
+
+  part("A video room is made once in its life, whatever the makings of the file");
+  {
+    // A real store with a call that makes video rooms, through the route: twenty calls to come, one over two days ago,
+    // and thirty over months ago, whose rooms are gone and which the file does not show.
+    const made = await addProduct(OWNER, "Video call", "", "50");
+    if (!made.ok) throw new Error("no call");
+    const setup = { kind: "weekly", minutes: 30, tz: "UTC", weekly: [[], [[540, 1_020]], [], [], [], [], []], noticeHours: 1, horizonDays: 30, bufferMinutes: 0, room: "", video: true, meet: null, inPerson: false, place: null, seats: 1, sessions: [] };
+    const set = await setProductCall(OWNER, made.product.id, setup as never);
+    if (!set.ok) throw new Error(`no call setup: ${JSON.stringify(set).slice(0, 200)}`);
+    const DAY = 86_400_000;
+    const at = [...Array.from({ length: 20 }, (_, i) => i + 1), -2, ...Array.from({ length: 30 }, (_, i) => -90 - i)];
+    callSessions = at.map((days, i) => ({
+      id: `cs_test_rooms${String(i).padStart(6, "0")}`, object: "checkout.session", status: "complete", payment_status: "paid", mode: "payment",
+      created: Math.floor(Date.now() / 1000) - 3_600, amount_total: 5000, currency: "usd", customer_details: { email: `r${i}@example.com`, name: `R ${i}` },
+      metadata: { store: store.handle, kind: "call", product: made.product.id, start: String(Date.now() + days * DAY), end: String(Date.now() + days * DAY + 1_800_000) },
+      payment_intent: { id: `pi_r${i}`, status: "succeeded", latest_charge: { refunded: false, amount_refunded: 0 } },
+    }));
+    const roomsMade = async () => {
+      redis.run(["DEL", `nl:cal:out:${owner.statsId}`, `nl:cal:pace:${owner.statsId}`]);
+      redis.run(["DEL", `nl:cal:builds:${owner.statsId}:${new Date().toISOString().slice(0, 10)}`]);
+      let count = 0;
+      const plain = redis.pipeline;
+      redis.pipeline = async (batch) => {
+        count += batch.filter((c) => c[0] === "SET" && String(c[1]).startsWith("nl:call:room:")).length;
+        return plain(batch);
+      };
+      const response = await ask();
+      redis.pipeline = plain;
+      return { count, text: await response.text() };
+    };
+    const first = await roomsMade();
+    const second = await roomsMade();
+    callSessions = [];
+    is("the first making makes a room for each call the file shows, and none for the thirty long over", [first.count, first.text.split("BEGIN:VEVENT").length - 1], [21, 21]);
+    is("the next one makes none, and every call has the room it had", [second.count, (second.text.match(/^LOCATION:.*$/gm) ?? []).join() === (first.text.match(/^LOCATION:.*$/gm) ?? []).join(), (first.text.match(/^LOCATION:/gm) ?? []).length], [0, true, 21]);
+    const source = read("lib/call-rooms.ts");
+    is("a room outlives the last file that shows its call", [CALENDAR_PAST_MS < 60 * DAY, source.includes("const KEEP_AFTER_MS = 60 * 86_400_000;")], [true, true]);
+    is("rooms priced a month: every booking of the first making, and each call booked in it with its moves", calendarRoomsAMonth(200), CALENDAR_STRIPE_PAGES * 100 + 200 * 3);
   }
 
   part("A store from before lists gets one the first time a reading would name someone, tried once a day: measured, within its shape, priced every day (reviews of fe4cb5e56 and 2c1af02e0)");

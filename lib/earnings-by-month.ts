@@ -29,7 +29,7 @@
  * whose id holds another provider's prefix ("stripe:paypal:…") is not its
  * source's own, and the same id in two sources makes each month it lands in
  * unknown for those sources. Kinds read only in part are said (PARTLY_READ:
- * PayPal's partial refunds are never recorded), and `netWords` says what a
+ * PayPal's partial refunds are marked, never with an amount), and `netWords` says what a
  * difference is after, never "after disputes" without them. Every net is worked out
  * exactly, never rounded. A month's total is given only when every source of
  * that month was read. A month read in full with nothing in it is a confirmed

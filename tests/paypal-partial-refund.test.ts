@@ -151,7 +151,8 @@ async function main(): Promise<void> {
   is("a reading of the days after it is complete", (await readPayPalRefundsWithCoverage(statsId, Math.floor(Date.now() / 1000) + 60)).partial, false);
   await redis.pipeline([["ZADD", refundedKey, "1000", `part:${sale.order}`]]);
   await look(sale.order);
-  is("seen again: its day stays the first one", [await marks(), await score(`part:${sale.order}`)], [[`part:${sale.order}`], 1000]);
+  is("seen again months later, when another part may have gone back: its day is the last look's", [await marks(), (await score(`part:${sale.order}`)) > Date.now() / 1000 - 60], [[`part:${sale.order}`], true]);
+  is("so the last 90 days are not said to be complete", (await readPayPalRefundsWithCoverage(statsId, Math.floor(Date.now() / 1000) - 90 * 86_400)).partial, true);
   await redis.pipeline([["ZADD", watchKey, "0", sale.order]]);
   const plain = redis.pipeline.bind(redis);
   let asked = 0;

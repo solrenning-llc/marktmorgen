@@ -188,7 +188,7 @@ return redis.call("ZADD", KEYS[3], ARGV[2], ARGV[3])`;
  * with the same fence as PAYPAL_WATCH_IF_LIVE (Codex G-20261120-1631): the watch writes it after waiting for PayPal's
  * answer about the capture, and a store erasure that began and ended in that wait must not see its erased families made
  * again. KEYS: the store's id key, the erasing hash, the set. ARGV: the store's erasing field, the score, the order,
- * "NX" or "" (the refund set keeps the day it was first seen), the set's expiry. Answers -1 when the store is gone or
+ * "NX" or "" (a full refund keeps the day it was first seen), the set's expiry. Answers -1 when the store is gone or
  * being erased (nothing written), otherwise { ZADD's answer, EXPIRE's answer }, read as markWritten reads the two
  * plain replies it replaces. Billed 1 + 4, three more than the plain ZADD and EXPIRE (tests/plan-cost-registry.ts,
  * PAYPAL_REFUND_KEPT.markCommandsPerRefundLookAtMost).
@@ -1777,11 +1777,12 @@ export async function watchPayPal(
       // Not known here: nothing taken back, and never let go on it either. Past PayPal's 180 days it is still looked at
       // once a day, until the paid record ends (PAID_KEPT_SECONDS), when the watch lets it go above.
       if (!known) console.error("a paid PayPal capture is in a status not known here; nothing taken back, still watched", order, status);
-      // Refunded in part: the purchase stays, and the numbers are told that some of it went back (PARTIAL_MARK). NX, as
-      // the full refund's mark below, so its day stays the first it was seen, and behind the same fence. Not written:
-      // looked at again in an hour.
+      // Refunded in part: the purchase stays, and the numbers are told that some of it went back (PARTIAL_MARK).
+      // Never NX, unlike the full refund's mark below: another part may go back months after the first, which PayPal's
+      // status does not tell, so its day is the last look that still said so. Behind the same fence. Not written: looked
+      // at again in an hour.
       if (status === "PARTIALLY_REFUNDED") {
-        const part = await markIfLive(refundedKey(statsId), true, `part:${order}`);
+        const part = await markIfLive(refundedKey(statsId), false, `part:${order}`);
         if (!markWritten(part)) {
           console.error("a PayPal partial refund could not be marked; looked at again in an hour", order);
           await watchAt(now + 3600, order);

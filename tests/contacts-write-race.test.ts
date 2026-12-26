@@ -379,7 +379,17 @@ async function main() {
     redis.run(["SREM", theSet, sid]);
     const second = [await losing(same, "SREM"), redis.run(["SISMEMBER", theSet, sid]), row(list, same) === held];
     const third = [await again(same), redis.run(["SISMEMBER", theSet, sid]), row(list, same) === held];
+    // Somebody deleted an hour before, their row still there (a deletion that stopped part way): the mark tells.
+    const marked = () => redis.run(["HEXISTS", suppressedKey(list), suppressionPrint(list, same)]);
+    const deleted = () => redis.run(suppressCommand(list, same, Math.floor(still / 1000) - 3_600));
+    deleted();
+    const fourth = [marked(), await losing(same, "none"), marked(), redis.run(["SISMEMBER", theSet, sid]), row(list, same) === held];
+    deleted();
+    redis.run(["SREM", theSet, sid]);
+    const fifth = [await losing(same, "SREM"), marked(), redis.run(["SISMEMBER", theSet, sid]), row(list, same) === held];
     globalThis.Date = Real;
+    is(`${what} that lifts a deleted mark is known by the mark, gone, its row the same`, fourth, [1, "written", 0, 1, true]);
+    is(`${what} that lifts a deleted mark, still there when the answer is lost, is unknown`, fifth, ["unknown", 1, 0, true]);
     is(`(control) ${what} whose answer is lost is known by its row, new`, first, ["written", 1]);
     is(`${what} whose row does not change is unknown when the answer is lost: its store may be in no set`, second, ["unknown", 0, true]);
     is(`(control) ${what} answered again, its row the same, is written, and its set names the store`, third, ["written", 1, true]);

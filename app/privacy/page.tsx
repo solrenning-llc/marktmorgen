@@ -32,7 +32,7 @@ export default function PrivacyPage() {
   // Named only while the files creators sell are kept there (lib/vault.ts).
   const cloudflare = isVaultConfigured();
   return (
-    <LegalPage title="Privacy Policy" lastUpdated="December 21, 2026">
+    <LegalPage title="Privacy Policy" lastUpdated="December 26, 2026">
       <p>
         Marktmorgen (“Marktmorgen,” “we,” “us,” or “our”) is operated by
         Solrenning, an independent software studio. This Privacy Policy
@@ -2403,6 +2403,9 @@ export default function PrivacyPage() {
             What is kept, and why: a one-way fingerprint of your address, under
             that store, so it never emails you again and no import brings you
             back, which only you can lift by joining its list again yourself;
+            while your deletion is not finished, a note beside it that the store
+            still owes you one, kept until one is finished, so it can send you
+            a new link;
             a one-way mark of you under that store, so none of its companies
             (the businesses the creator keeps notes on) takes you again, kept
             401 days or until you join its list again yourself;

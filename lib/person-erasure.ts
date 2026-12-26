@@ -46,7 +46,7 @@ import { readKindExact } from "@/lib/catalog";
 import { readCoursesExact } from "@/lib/course";
 import { emailKey, forgetLearnerPerson, learnerProbes, storeKey } from "@/lib/learn";
 import { personKey } from "@/lib/person-key";
-import { owedErasureCommand, owedErasureDoneCommand, ownErasureCommand, suppressCommand, suppressionPrint } from "@/lib/suppression";
+import { owedErasureCommand, owedErasureDoneCommand, owedErasureHeldCommand, owedErasureMark, ownErasureCommand, suppressCommand, suppressionPrint } from "@/lib/suppression";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { takeAllowance } from "@/lib/store-allowance";
 import { logTeam } from "@/lib/team";
@@ -124,13 +124,13 @@ export type ErasureNote = "discord-roles" | "email-platform";
 /**
  * Every eraser, in the order they run. The last two are what a person's
  * deletion link is sent by, their row on the store's list and the store in
- * their library (`knows` and storesKnownFor, lib/erasure-request.ts), and go
- * once the files are done too. The store in the library, a one-way hash of
- * the address that nothing writes to them by, waits for everything else, so
- * one asking for every store is sent a link again. The row does not: it would
- * go on being written to, exported and advertised to. It waits only for the
- * module that finds the key of their links by it. Once it is gone, a new link
- * from the store is sent by the note that the deletion is not finished
+ * their library (`knows` and storesKnownFor, lib/erasure-request.ts). The
+ * store in the library, a one-way hash of the address that nothing writes to
+ * them by, waits for everything else and for the files, so one asking for
+ * every store is sent a link again. The row does not: it would go on being
+ * written to, exported and advertised to. It waits only for the module that
+ * finds the key of their links by it. Once it is gone, a new link from the
+ * store is sent by the note that the deletion is not finished
  * (lib/suppression.ts owedErasureCommand), without which none begins (#4601).
  */
 export const ERASERS: Eraser[] = [
@@ -401,8 +401,12 @@ export async function erasePerson(
   // First, and on its own: whatever happens next, they are never written to again. Its second is Redis's (ERASED_PRINT).
   // With it, the note that this deletion is not finished (#4601): whatever stops it, the store still knows whom it owes
   // one. Its reply read exactly: not confirmed, nothing is deleted, so what a new link is sent by never goes without it.
-  const begun = repliesFor(await redisPipeline([suppressCommand(scope.listId as string, email), owedErasureCommand(scope.listId as string, email, by.kind)]), 2);
-  if (begun?.[1] !== 0 && begun?.[1] !== 1) return { ok: false, reason: "unavailable" };
+  // The notes there before are read first: a person's own deletion, once done, lets go of the team's that it found.
+  const mark = owedErasureMark();
+  const begun = repliesFor(await redisPipeline([suppressCommand(scope.listId as string, email), owedErasureHeldCommand(scope.listId as string, email), owedErasureCommand(scope.listId as string, email, by.kind, mark)]), 3);
+  const owedBefore = repliesFor(begun?.[1], 2);
+  const teams = owedBefore?.[1];
+  if ((begun?.[2] !== 0 && begun?.[2] !== 1) || (teams !== null && typeof teams !== "string")) return { ok: false, reason: "unavailable" };
   // A person's own deletion is noted as theirs too, before anything is deleted (lib/suppression.ts ownErasureCommand):
   // it takes their purchases and a team's does not, so a PayPal order still owed to them is then not handed over
   // (lib/paypal-delivery.ts). Its reply read exactly (CX-123 rule 24): not confirmed, the deletion still runs and
@@ -432,6 +436,8 @@ export async function erasePerson(
     }
   };
   for (const eraser of ERASERS) if (!eraser.waits) await erase(eraser);
+  // Before the files, whose store may take longer than this run has: nobody stays on the list for a slow one.
+  for (const eraser of ERASERS) if (eraser.waits && eraser.waits !== "all") await erase(eraser);
   // The person's files (#4808). The paths a step found are kept, under the person's deletion print (never the address),
   // until each is deleted or queued for the daily job: a repeat erasure finds nothing more through the records already
   // deleted, so it reads them from there first. Deleted now; if the file store does not answer, handed to the daily
@@ -468,12 +474,16 @@ export async function erasePerson(
       if ((count === null || count > unique.length) && !failed.includes(FILES_PART)) failed.push(FILES_PART);
     }
   }
-  for (const eraser of ERASERS) if (eraser.waits) await erase(eraser);
+  for (const eraser of ERASERS) if (eraser.waits === "all") await erase(eraser);
   // All of it done: the note that it is not goes last. The deletion is finished whether or not that is confirmed: nothing
-  // of theirs is left, and a note that stays only has a new link sent when they ask again, which lets it go. Two at once:
-  // the one that finished lets it go for both, but a team's never lets go of what a person's own still owes.
+  // of theirs is left, and a note that stays only has a new link sent when they ask again, which lets it go. Each lets go
+  // only what it wrote itself: one begun since has written its own, and may not finish. A person's own takes all that a
+  // team's takes, so it lets go of the team's too, the one it found as it began; a team's leaves what the person bought
+  // elsewhere (lib/imported-purchases.ts), so it never lets go of what a person's own still owes.
   if (!failed.length) {
-    await redisPipeline([owedErasureDoneCommand(scope.listId as string, email, by.kind)]).catch(() => console.error("the note of a finished deletion could not be let go"));
+    const done = [owedErasureDoneCommand(scope.listId as string, email, by.kind, mark)];
+    if (by.kind === "person" && teams !== null) done.push(owedErasureDoneCommand(scope.listId as string, email, "team", teams));
+    await redisPipeline(done).catch(() => console.error("the note of a finished deletion could not be let go"));
   }
   const records = parts.reduce((sum, p) => sum + p.records, 0);
   // The team's own deletions go in its activity log; a person's own is told to the owner by email (lib/erasure-request.ts).

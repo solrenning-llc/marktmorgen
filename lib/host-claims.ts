@@ -16,9 +16,9 @@
  *
  * `until` is 0 for a paid booking and the moment a hold runs out otherwise;
  * a hold that ran out, and anything that ended two days ago, is dropped by
- * the script as it reads. A claim keeps its id for life, so moving a booking
- * is the same script with the same id at the new time (it never conflicts
- * with itself), and letting it go deletes that one field.
+ * the script as it reads. A move takes the new time under an id of its own
+ * (moveClaimId), which the booking's claims at its other times never refuse,
+ * and those are let go only once the move is written (#3490, #5990, #5999).
  *
  * The host id is a hash of the sign-in address, the same on every store, so
  * the list is the person's and not a store's.
@@ -29,8 +29,9 @@ import { countOf, repliesFor, stringList, UnknownReplyError } from "@/lib/redis-
 
 /**
  * KEYS: one claims hash per host. ARGV: now, start, end, claim id, until
- * (0 = booked), ref; then four per key: gap ms, start and end of the host's
- * day, daily cap. Returns {1, 0} when every host's time was taken, {-1, i}
+ * (0 = booked), ref, the booking's own claims at its other times (ids with
+ * commas between, "" for none), which refuse nothing and count for nothing;
+ * then four per key: gap ms, start and end of the host's day, daily cap. Returns {1, 0} when every host's time was taken, {-1, i}
  * when host i has something within the gap, {-2, i} when host i's day is
  * full, {-3, i} for anything malformed, writing nothing in every refusal.
  * A claim of the same id already kept for good (until 0) stays kept for good:
@@ -38,14 +39,15 @@ import { countOf, repliesFor, stringList, UnknownReplyError } from "@/lib/redis-
  * while another seat's hold was being written keeps the owner's time (cloud
  * J's review of #3490, MEDIUM; team claims have ids of their own).
  */
-export const CLAIM_HOST_TIMES = `-- marktmorgen:host-claim:v2
+export const CLAIM_HOST_TIMES = `-- marktmorgen:host-claim:v3
 local now = tonumber(ARGV[1])
 local s = tonumber(ARGV[2])
 local e = tonumber(ARGV[3])
 local claim = ARGV[4]
 local hold = tonumber(ARGV[5])
 local ref = ARGV[6]
-if not now or not s or not e or e <= s or not hold or claim == "" or #ARGV ~= 6 + 4 * #KEYS or #KEYS == 0 then return {-3, 0} end
+local own = "," .. (ARGV[7] or "") .. ","
+if not now or not s or not e or e <= s or not hold or claim == "" or #ARGV ~= 7 + 4 * #KEYS or #KEYS == 0 then return {-3, 0} end
 for i = 1, #KEYS do
   local kind = redis.call("TYPE", KEYS[i]).ok
   if kind ~= "none" and kind ~= "hash" then return {-3, i} end
@@ -53,7 +55,7 @@ end
 local drop = {}
 local paid = {}
 for i = 1, #KEYS do
-  local base = 6 + (i - 1) * 4
+  local base = 7 + (i - 1) * 4
   local gap = tonumber(ARGV[base + 1])
   local d0 = tonumber(ARGV[base + 2])
   local d1 = tonumber(ARGV[base + 3])
@@ -72,7 +74,7 @@ for i = 1, #KEYS do
       stale[#stale + 1] = rows[j]
     elseif rows[j] == claim then
       if u == 0 then paid[i] = true end
-    else
+    elseif not string.find(own, "," .. rows[j] .. ",", 1, true) then
       if s < b + gap and e + gap > a then return {-1, i} end
       if a >= d0 and a < d1 then count = count + 1 end
     end
@@ -133,6 +135,19 @@ export function isClaimId(value: unknown): value is string {
   return typeof value === "string" && CLAIM_ID.test(value);
 }
 
+/**
+ * The claim that a booking's move takes at its new time: one id for this booking and this time, so the same move asked
+ * again finds the claim a first try kept and takes it as its own (Codex V's HIGH on #3490). Shaped as newClaimId's ids are.
+ */
+export function moveClaimId(callsId: string, session: string, start: number): string {
+  return `k${createHash("sha256").update(`move|${callsId}|${session}|${start}`).digest("hex").slice(0, 24)}`;
+}
+
+/** Which of a person's claims were taken by moves of this booking, at whatever time: its own, written or not. */
+export function movesOf(claims: HostClaim[], callsId: string, session: string): string[] {
+  return claims.filter((c) => c.claim === moveClaimId(callsId, session, c.start)).map((c) => c.claim);
+}
+
 export const claimsKey = (id: string) => `nl:host:claims:${id}`;
 
 export type HostClaim = { claim: string; start: number; end: number; until: number; ref: string };
@@ -176,7 +191,8 @@ export type ClaimResult = { ok: true } | { ok: false; reason: "taken" | "cap" | 
 
 /**
  * Takes [start, end) for every host given, in one step, or for none. `until`
- * is when a hold runs out, or 0 for a booking.
+ * is when a hold runs out, or 0 for a booking. `own` is the booking's claims
+ * at its other times, when it is being moved.
  */
 export async function claimHosts(input: {
   hosts: ClaimHost[];
@@ -185,11 +201,12 @@ export async function claimHosts(input: {
   claim: string;
   until: number;
   ref: string;
+  own?: string[];
   now?: number;
 }): Promise<ClaimResult> {
   const now = input.now ?? Date.now();
   if (!input.hosts.length || !isClaimId(input.claim) || !/^[A-Za-z0-9:_-]{1,120}$/.test(input.ref)) return { ok: false, reason: "invalid", host: 0 };
-  const args: (string | number)[] = [now, input.start, input.end, input.claim, input.until, input.ref];
+  const args: (string | number)[] = [now, input.start, input.end, input.claim, input.until, input.ref, (input.own ?? []).join(",")];
   for (const h of input.hosts) args.push(Math.max(0, Math.round(h.gapMs)), h.day[0], h.day[1], h.cap);
   const replies = repliesFor(await redisPipeline([["EVAL", CLAIM_HOST_TIMES, input.hosts.length, ...input.hosts.map((h) => claimsKey(h.id)), ...args]]), 1);
   // Only the script's exact pair of whole numbers is an answer; anything else is refused as invalid.
@@ -254,10 +271,10 @@ export async function confirmClaim(ids: string[], claim: string, start: number, 
   if (!confirmed) throw new UnknownReplyError("a paid booking's host claim");
 }
 
-/** Lets a claim go on every host it was taken for: a hold given back, or a booking refunded in full. */
-export async function releaseClaim(ids: string[], claim: string): Promise<void> {
-  if (!ids.length || !isClaimId(claim) || !isRedisConfigured()) return;
-  const commands = ids.map((id) => ["HDEL", claimsKey(id), claim]);
+/** Lets a booking's claims go on every host they were taken for: a hold given back, a time moved from, or a booking refunded in full. */
+export async function releaseClaim(ids: string[], ...claims: string[]): Promise<void> {
+  if (!ids.length || !claims.length || !claims.every(isClaimId) || !isRedisConfigured()) return;
+  const commands = ids.map((id) => ["HDEL", claimsKey(id), ...claims]);
   const replies = repliesFor(await redisPipeline(commands), commands.length);
   if (!replies || replies.some((r) => countOf(r) === null)) throw new UnknownReplyError("a host claim's release");
 }

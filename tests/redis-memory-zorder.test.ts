@@ -303,6 +303,34 @@ test("stand-in: a pause's time is the score it is listed at only when a script's
   assert.deepEqual(await pauses((command) => standIn(store, command)), PAUSES_READ);
 });
 
+/**
+ * A store of several sets takes the smallest first, whatever the order they are named in. It tells where a sum is not a
+ * number, which is 0: an infinity times 0, or one infinity and the other (found by comparing random commands with Redis 7.4).
+ */
+const STORES: [command: string[], score: string][] = [
+  [["ZINTERSTORE", "out", "2", "large", "small", "WEIGHTS", "0", "-1"], "0"],
+  [["ZINTERSTORE", "out", "2", "small", "large", "WEIGHTS", "-1", "0"], "0"],
+  [["ZINTERSTORE", "out", "2", "large", "small", "WEIGHTS", "-1", "0"], "inf"],
+  [["ZUNIONSTORE", "out", "2", "large", "small", "WEIGHTS", "0", "-1"], "inf"],
+  [["ZUNIONSTORE", "out", "3", "largest", "large", "small", "WEIGHTS", "1", "1", "-1"], "7"],
+  [["ZUNIONSTORE", "out", "3", "small", "large", "largest", "WEIGHTS", "-1", "1", "1"], "7"],
+];
+async function stores(run: (command: string[]) => Reply | Promise<Reply>): Promise<Reply[]> {
+  await run(["ZADD", "small", "-inf", "b"]);
+  await run(["ZADD", "large", "-inf", "b", "1", "c"]);
+  await run(["ZADD", "largest", "7", "b", "1", "c", "2", "d"]);
+  const seen: Reply[] = [];
+  for (const [command] of STORES) {
+    await run(command);
+    seen.push(await run(["ZSCORE", "out", "b"]));
+  }
+  return seen;
+}
+test("stand-in: a store of several sets takes the smallest first", async () => {
+  const store = new MemoryRedis();
+  assert.deepEqual(await stores((command) => standIn(store, command)), STORES.map(([, score]) => score));
+});
+
 for (const one of CASES) {
   const [start, command, reply, after] = one;
   test(`stand-in: ${label(one)}`, () => {
@@ -473,6 +501,7 @@ test("Redis 7 answers every case, and every reading after it, as written here", 
     console.log(`# the sample: ${SAMPLE.length} words; ${grisu.length} scores written with another last digit by Redis: ${grisu.slice(0, 5).join("; ")}`);
     await send(["FLUSHALL"]);
     assert.deepEqual(await pauses(send), PAUSES_READ, "a pause's time and the score it is listed at");
+    assert.deepEqual(await stores(send), STORES.map(([, score]) => score), "a store of several sets");
     for (const one of CASES) {
       const [start, command, reply, after] = one;
       await send(["FLUSHALL"]);

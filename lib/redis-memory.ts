@@ -310,6 +310,13 @@ export class MemoryRedis {
     return 1;
   }
 
+  /** The sources of a Z*STORE with their weights, the smallest set first, as Redis takes them: where an infinity times 0 is not a number, the order tells. */
+  private bySize(sources: string[], weights: number[]): [source: string, weight: number][] {
+    for (const one of sources) this.live(one);
+    const sized = sources.map((one, i) => ({ one, weight: weights[i], size: this.zsetSeen(one).length }));
+    return sized.sort((a, b) => a.size - b.size).map(({ one, weight }) => [one, weight]);
+  }
+
   /** ZUNIONSTORE / ZINTERSTORE's WEIGHTS: one number a source, 1 each when not given; anything else is Redis's error. */
   private weights(flags: string[], args: string[], howMany: number): number[] {
     const at = flags.indexOf("WEIGHTS");
@@ -5047,13 +5054,12 @@ export class MemoryRedis {
         const flags = args.map((a) => a.toUpperCase());
         const how = flags.indexOf("AGGREGATE") >= 0 ? flags[flags.indexOf("AGGREGATE") + 1] : "SUM";
         const weights = this.weights(flags, args, howMany);
-        const [firstKey, ...restKeys] = sources;
-        for (const one of sources) this.live(one);
+        const [[firstKey, firstWeight] = ["", 1], ...rest] = this.bySize(sources, weights);
         const held = new Map<string, number>();
-        for (const entry of this.zsetSeen(firstKey ?? "")) held.set(entry.member, weighed(entry.score, weights[0]));
-        for (const [index, other] of restKeys.entries()) {
+        for (const entry of this.zsetSeen(firstKey)) held.set(entry.member, weighed(entry.score, firstWeight));
+        for (const [other, weight] of rest) {
           // A later set's score is weighed as it is (Redis turns NaN into 0 only in the sum, or keeps the target).
-          const theirs = new Map(this.zsetSeen(other).map((e) => [e.member, e.score * weights[index + 1]]));
+          const theirs = new Map(this.zsetSeen(other).map((e) => [e.member, e.score * weight]));
           for (const [member, score] of [...held]) {
             const found = theirs.get(member);
             if (found === undefined) {
@@ -5098,10 +5104,9 @@ export class MemoryRedis {
         const how = flags.indexOf("AGGREGATE") >= 0 ? flags[flags.indexOf("AGGREGATE") + 1] : "SUM";
         const weights = this.weights(flags, args, howMany);
         const held = new Map<string, number>();
-        for (const [index, one] of sources.entries()) {
-          this.live(one);
+        for (const [one, weight] of this.bySize(sources, weights)) {
           for (const entry of this.zsetSeen(one)) {
-            const score = weighed(entry.score, weights[index]);
+            const score = weighed(entry.score, weight);
             const before = held.get(entry.member);
             held.set(entry.member, before === undefined ? score : aggregate(how, before, score));
           }
@@ -5968,7 +5973,10 @@ function luaText(value: number): string {
   return `${sign}${whole}${part ? `.${part}` : ""}`;
 }
 
-/** A score as a sorted set keeps it: -0 is kept as 0, as Redis 7.4 reads it back (ZADD k -0 m, then ZSCORE: "0"). */
+/**
+ * A score as a sorted set keeps it: -0 is kept as 0, as Redis 7.4 reads it back (ZADD k -0 m, then ZSCORE: "0") while the
+ * set is a small one (a listpack: at most 128 members, none over 64 bytes). A larger set of Redis's keeps "-0".
+ */
 const kept = (score: number): number => (score === 0 ? 0 : score);
 
 /**
@@ -5982,7 +5990,7 @@ const kept = (score: number): number => (score === 0 ? 0 : score);
 function scoreText(score: number): string {
   if (score === Infinity) return "inf";
   if (score === -Infinity) return "-inf";
-  // A new member's INCR answers its amount as given, so -0 there is "-0"; a score kept is never -0 (see `kept`).
+  // A new member's INCR answers its amount as given, so -0 there is "-0"; a score kept here is never -0 (see `kept`).
   if (score === 0) return Object.is(score, -0) ? "-0" : "0";
   // A whole number up to 2^62 is written as an integer (d2string's double2ll): 1700000000, never "1.7e+9".
   if (Number.isInteger(score) && Math.abs(score) <= 2 ** 62) return BigInt(score).toString();

@@ -5,7 +5,9 @@
  * no import, API call or list from another platform puts them back.
  *
  *   nl:erased:<listId>   hash  fingerprint -> when they were deleted (seconds), and, when the person asked for it
- *                              themselves, "own:" + fingerprint -> when (seconds; ownErasureCommand)
+ *                              themselves, "own:" + fingerprint -> when (seconds; ownErasureCommand); while a
+ *                              deletion has something left to finish, "owed:" (the person's own) or "owed:team:" (the
+ *                              team's) + fingerprint -> when (owedErasureCommand)
  *
  * Kept under the store's list id (lib/contacts.ts), which every path that
  * emails a store's people already reads; deleting somebody gives a store
@@ -96,6 +98,35 @@ export function ownErasureField(listId: string, email: string): string {
  */
 export function ownErasureCommand(listId: string, email: string, nowSeconds = Math.floor(Date.now() / 1000)): Command {
   return ["HSET", suppressedKey(listId), ownErasureField(listId, email), nowSeconds];
+}
+
+/** Who began a deletion: the person, or the store's team, whose deletion leaves what the person bought elsewhere. */
+type OwedBy = "person" | "team";
+/** The field beside a deleted person's fingerprint that says that their deletion is not finished, one for each. */
+const owedErasureField = (listId: string, email: string, by: OwedBy) => `owed:${by === "team" ? "team:" : ""}${suppressionPrint(listId, email)}`;
+
+/**
+ * Notes that this address's deletion from this store is not finished (#4601), before anything is deleted: what a new
+ * deletion link is sent by (lib/erasure-request.ts) once the row on the list and the store in the library are gone. No
+ * expiry, as what is left has none; let go only by a deletion that finished (owedErasureDoneCommand), and not by the
+ * person's own yes, given again meanwhile. HSET: answers 1, or 0 for one noted before.
+ */
+export function owedErasureCommand(listId: string, email: string, by: OwedBy, nowSeconds = Math.floor(Date.now() / 1000)): Command {
+  return ["HSET", suppressedKey(listId), owedErasureField(listId, email, by), nowSeconds];
+}
+
+/**
+ * Lets the note go, once everything else is deleted: a person's own deletion took all that a team's takes, so it lets
+ * both go; a team's leaves what the person bought elsewhere (lib/imported-purchases.ts), so it lets go its own only.
+ */
+export function owedErasureDoneCommand(listId: string, email: string, by: OwedBy): Command {
+  const fields = by === "person" ? [owedErasureField(listId, email, "person")] : [];
+  return ["HDEL", suppressedKey(listId), ...fields, owedErasureField(listId, email, "team")];
+}
+
+/** Both notes: [the person's own, the team's], each null when there is none. */
+export function owedErasureHeldCommand(listId: string, email: string): Command {
+  return ["HMGET", suppressedKey(listId), owedErasureField(listId, email, "person"), owedErasureField(listId, email, "team")];
 }
 
 /** Lifts it, and the note that it was their own: the person's own yes, given again. */

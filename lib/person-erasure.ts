@@ -46,7 +46,7 @@ import { readKindExact } from "@/lib/catalog";
 import { readCoursesExact } from "@/lib/course";
 import { emailKey, forgetLearnerPerson, learnerProbes, storeKey } from "@/lib/learn";
 import { personKey } from "@/lib/person-key";
-import { ownErasureCommand, suppressCommand, suppressionPrint } from "@/lib/suppression";
+import { owedErasureCommand, owedErasureDoneCommand, ownErasureCommand, suppressCommand, suppressionPrint } from "@/lib/suppression";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { takeAllowance } from "@/lib/store-allowance";
 import { logTeam } from "@/lib/team";
@@ -116,15 +116,22 @@ import { forgetOrderConfirmationMail } from "@/lib/order-confirmation-outbox";
  * (the FTC's rule on consumer reviews forbids suppressing them, lib/reviews.ts),
  * nor take away what an import gave a buyer for a purchase made elsewhere.
  */
-type Eraser = { module: string; only?: ErasureBy; after?: string[]; run: (scope: ErasureScope, files: string[], notes: Set<ErasureNote>) => Promise<number> };
+type Eraser = { module: string; only?: ErasureBy; waits?: string[] | "all"; run: (scope: ErasureScope, files: string[], notes: Set<ErasureNote>) => Promise<number> };
 
 /** Something the creator should know, said with the result. */
 export type ErasureNote = "discord-roles" | "email-platform";
 
 /**
- * Every eraser, in the order they run. The list's own row goes last, after
- * the modules that read it to find what they keep (the key of a person's
- * links, their place in a sequence).
+ * Every eraser, in the order they run. The last two are what a person's
+ * deletion link is sent by, their row on the store's list and the store in
+ * their library (`knows` and storesKnownFor, lib/erasure-request.ts), and go
+ * once the files are done too. The store in the library, a one-way hash of
+ * the address that nothing writes to them by, waits for everything else, so
+ * one asking for every store is sent a link again. The row does not: it would
+ * go on being written to, exported and advertised to. It waits only for the
+ * module that finds the key of their links by it. Once it is gone, a new link
+ * from the store is sent by the note that the deletion is not finished
+ * (lib/suppression.ts owedErasureCommand), without which none begins (#4601).
  */
 export const ERASERS: Eraser[] = [
   { module: "lib/order-confirmation-outbox.ts", run: (s) => forgetOrderConfirmationMail(s.statsId, s.email) },
@@ -234,15 +241,20 @@ export const ERASERS: Eraser[] = [
   },
   // The month's summary of what customers say quotes their reviews (rule 28): it goes after them, and a reading under way is not kept.
   { module: "lib/customer-voice.ts", run: (s) => forgetVoicePerson(s.statsId) },
-  { module: "lib/buyer-library.ts", run: (s) => forgetLibraryPerson(s.sid, s.email) },
   { module: "lib/erasure-index.ts", run: (s) => forgetNoted(s.statsId, s.email) },
-  { module: "lib/contacts.ts", after: ["lib/mail-clicks.ts"], run: (s) => forgetContactPerson(s.listId, s.email, s.store) },
+  {
+    module: "lib/contacts.ts",
+    waits: ["lib/mail-clicks.ts"],
+    run: (s) => forgetContactPerson(s.listId, s.email, s.store),
+  },
+  { module: "lib/buyer-library.ts", waits: "all", run: (s) => forgetLibraryPerson(s.sid, s.email) },
 ];
 
 export type ErasureResult =
   | { ok: true; parts: ErasedPart[]; records: number; notes: ErasureNote[] }
   | { ok: false; reason: "email" | "unavailable" | "limit"; message?: string }
-  | { ok: false; reason: "incomplete"; parts: ErasedPart[]; failed: string[] };
+  /** `failed` is what could not be deleted; `waiting`, what was left for the next try because of it (`waits`, ERASERS). */
+  | { ok: false; reason: "incomplete"; parts: ErasedPart[]; failed: string[]; waiting: string[] };
 
 /** Works out where one person may be found in one store. */
 /**
@@ -387,7 +399,10 @@ export async function erasePerson(
 
   scope.checkoutAsks = size.checkoutAsks;
   // First, and on its own: whatever happens next, they are never written to again. Its second is Redis's (ERASED_PRINT).
-  await redisPipeline([suppressCommand(scope.listId as string, email)]);
+  // With it, the note that this deletion is not finished (#4601): whatever stops it, the store still knows whom it owes
+  // one. Its reply read exactly: not confirmed, nothing is deleted, so what a new link is sent by never goes without it.
+  const begun = repliesFor(await redisPipeline([suppressCommand(scope.listId as string, email), owedErasureCommand(scope.listId as string, email, by.kind)]), 2);
+  if (begun?.[1] !== 0 && begun?.[1] !== 1) return { ok: false, reason: "unavailable" };
   // A person's own deletion is noted as theirs too, before anything is deleted (lib/suppression.ts ownErasureCommand):
   // it takes their purchases and a team's does not, so a PayPal order still owed to them is then not handed over
   // (lib/paypal-delivery.ts). Its reply read exactly (CX-123 rule 24): not confirmed, the deletion still runs and
@@ -400,13 +415,14 @@ export async function erasePerson(
 
   const parts: ErasedPart[] = [];
   const failed: string[] = ownNoted ? [] : ["lib/suppression.ts"];
+  const waiting: string[] = [];
   const files: string[] = [];
   const notes = new Set<ErasureNote>();
-  for (const eraser of ERASERS) {
-    if (eraser.only && eraser.only !== by.kind) continue;
-    if (eraser.after?.some((module) => failed.includes(module))) {
-      failed.push(eraser.module);
-      continue;
+  const erase = async (eraser: Eraser) => {
+    if (eraser.only && eraser.only !== by.kind) return;
+    if (eraser.waits === "all" ? failed.length : eraser.waits?.some((module) => failed.includes(module))) {
+      waiting.push(eraser.module);
+      return;
     }
     try {
       parts.push({ module: eraser.module, records: await eraser.run(scope, files, notes) });
@@ -414,7 +430,8 @@ export async function erasePerson(
       console.error(`deleting a person: ${eraser.module} could not finish`, error);
       failed.push(eraser.module);
     }
-  }
+  };
+  for (const eraser of ERASERS) if (!eraser.waits) await erase(eraser);
   // The person's files (#4808). The paths a step found are kept, under the person's deletion print (never the address),
   // until each is deleted or queued for the daily job: a repeat erasure finds nothing more through the records already
   // deleted, so it reads them from there first. Deleted now; if the file store does not answer, handed to the daily
@@ -451,6 +468,13 @@ export async function erasePerson(
       if ((count === null || count > unique.length) && !failed.includes(FILES_PART)) failed.push(FILES_PART);
     }
   }
+  for (const eraser of ERASERS) if (eraser.waits) await erase(eraser);
+  // All of it done: the note that it is not goes last. The deletion is finished whether or not that is confirmed: nothing
+  // of theirs is left, and a note that stays only has a new link sent when they ask again, which lets it go. Two at once:
+  // the one that finished lets it go for both, but a team's never lets go of what a person's own still owes.
+  if (!failed.length) {
+    await redisPipeline([owedErasureDoneCommand(scope.listId as string, email, by.kind)]).catch(() => console.error("the note of a finished deletion could not be let go"));
+  }
   const records = parts.reduce((sum, p) => sum + p.records, 0);
   // The team's own deletions go in its activity log; a person's own is told to the owner by email (lib/erasure-request.ts).
   // What really happened, never more (#4333): a deletion with a part that could not finish says it is not complete, how
@@ -459,12 +483,13 @@ export async function erasePerson(
   // the line also stays whole within the log's 200 characters. Never the address.
   if (scope.sid && by.kind === "team") {
     const counted = `${records} ${records === 1 ? "record" : "records"}`;
-    const left = `${failed.length} ${failed.length === 1 ? "part" : "parts"}`;
+    const owed = failed.length + waiting.length;
+    const left = `${owed} ${owed === 1 ? "part" : "parts"}`;
     const what = failed.length
       ? `People: deleting a person is not complete (${counted} deleted; ${left} could not be deleted yet). Delete the same person again to finish.`
       : `People: deleted a person and everything kept about them (${counted})`;
     await logTeam(scope.sid, { who: by.who, role: by.role, what });
   }
-  if (failed.length) return { ok: false, reason: "incomplete", parts, failed };
+  if (failed.length) return { ok: false, reason: "incomplete", parts, failed, waiting };
   return { ok: true, parts, records, notes: [...notes] };
 }

@@ -1,6 +1,6 @@
 /**
  * A person's erasure keeps the list's row while lib/mail-clicks.ts could not
- * finish (lib/person-erasure.ts, `after`): the row's token is the only way to
+ * finish (lib/person-erasure.ts, `waits`): the row's token is the only way to
  * the key their links carried (nl:mail:mk:<key>, kept 400 days), so deleting
  * the row first would leave that key behind for good. The retry deletes both.
  *
@@ -49,7 +49,8 @@ test("the list's row is erased after the module that reads its token, and waits 
   const at = (module: string) => ERASERS.findIndex((e) => e.module === module);
   assert.ok(at("lib/mail-clicks.ts") >= 0 && at("lib/contacts.ts") >= 0);
   assert.ok(at("lib/mail-clicks.ts") < at("lib/contacts.ts"), "a module can only wait for one that runs before it");
-  assert.deepEqual(ERASERS.find((e) => e.module === "lib/contacts.ts")?.after, ["lib/mail-clicks.ts"]);
+  assert.ok(ERASERS.find((e) => e.module === "lib/contacts.ts")?.waits?.includes("lib/mail-clicks.ts"));
+  assert.equal(ERASERS.find((e) => e.module === "lib/mail-clicks.ts")?.waits, undefined);
 });
 
 test("the erasure stays incomplete when the link use could not be erased, keeps the row, and a retry deletes the link key", async () => {
@@ -80,7 +81,7 @@ test("the erasure stays incomplete when the link use could not be erased, keeps 
     assert.equal(result.ok, false, "an erasure that may leave the link key is never said done");
     assert.ok(!result.ok && result.reason === "incomplete");
     assert.ok(result.failed.includes("lib/mail-clicks.ts"));
-    assert.ok(result.failed.includes("lib/contacts.ts"), "the list's row waits for the module that reads it");
+    assert.ok(result.waiting.includes("lib/contacts.ts"), "the list's row waits for the module that reads it");
     assert.equal(typeof (await redisPipeline([["HGET", leadsKey(listId), EMAIL]]))[0], "string", "the row, and so the token, is kept for the retry");
     assert.equal(await exists(linkKey), true);
     restore();

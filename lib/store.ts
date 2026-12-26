@@ -2757,7 +2757,11 @@ export async function renameHandle(
       const [taken] = await redisPipeline([
         ["SET", handleKey(handle), email.toLowerCase(), "NX"],
       ]);
-      if (taken === null) return { ok: false, reason: "taken" };
+      if (taken === null) {
+        // Held for this store already, by a move that failed and could not give it back (below): taken up again.
+        const [holder] = await redisPipeline([["GET", handleKey(handle)]]);
+        if (holder !== email.toLowerCase()) return { ok: false, reason: "taken" };
+      }
       claimed = true;
     }
 

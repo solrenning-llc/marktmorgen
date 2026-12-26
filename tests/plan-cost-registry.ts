@@ -3061,6 +3061,9 @@ export const COST_LINES: CostLine[] = [
       // check more where the HSETNX of a new place or the HASH_SWAP_IF of a place asked again was, inside the join's own
       // request (withinStore "waitlist-ip").
       { file: "lib/waitlist.ts", names: ["WAIT_JOIN", "WAIT_JOIN_CALLS", "withinStore(\"waitlist-ip\""] },
+      // A full waitlist or back-in-stock list lets go of at most PLACES_FREED places nobody confirmed, out of PLACES_READ
+      // read, for one more of the store's requests, taken before it reads (tests/unconfirmed-places.test.ts holds its cost).
+      { file: "lib/unconfirmed-places.ts", names: ["PLACES_READ", "PLACES_FREED", "HRANDFIELD", "HDEL_IF_EQUAL"] },
       // A link of a sent email that goes through its redirect (124 [F2-EDIT-SENT-LINKS], 6 November 2026): one request, counted before the change is read.
       { file: "app/go/[handle]/[id]/[link]/route.ts", names: ["takePublicRequest(store, \"public\", Date.now(), SENT_LINK_REQUEST_UNITS)", "readSentLinks(id)"] },
       { file: "lib/sent-link-rules.ts", names: ["SENT_LINK_REQUEST_UNITS = 1"] },

@@ -45,6 +45,7 @@ import { type Door, fromLine, mailDay, releaseDay, render, reserveDay } from "@/
 import { productSegment } from "@/lib/product-slug";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { isSesConfigured, notYetTaken } from "@/lib/ses";
+import { takePublicRequest } from "@/lib/traffic";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { SITE_URL } from "@/lib/site-url";
 import { stockLeft } from "@/lib/stock";
@@ -135,7 +136,7 @@ export type StockAlertAsked = "sent" | "email" | "full" | "closed" | "unsent" | 
 export async function askBackInStock(input: { store: Store; product: Listing; email: string; left: unknown; origin: string; now?: number }): Promise<StockAlertAsked> {
   const { store, product } = input;
   if (!stockAlertsOpen(store) || product.hidden) return "closed";
-  const asked = await askStockAlert({ store, productId: product.id, email: input.email, left: input.left, now: input.now }).catch((error) => {
+  const asked = await askStockAlert({ store, productId: product.id, email: input.email, left: input.left, now: input.now, pays: () => takePublicRequest(store) }).catch((error) => {
     console.error("keeping a back-in-stock address failed", error);
     return { ok: false as const, reason: "unknown" as const };
   });

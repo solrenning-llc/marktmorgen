@@ -4798,6 +4798,14 @@ export class MemoryRedis {
         for (const [field, value] of this.hash(key)) flat.push(field, value);
         return flat;
       }
+      case "HRANDFIELD": {
+        // With a positive count, as Redis answers it: that many distinct fields at most, each with its value when asked
+        // for (the order is Redis's own).
+        const count = Number(args[0]);
+        if (!Number.isSafeInteger(count) || count < 0) throw new Error("ERR value is not an integer or out of range");
+        const some = [...this.hash(key)].slice(0, count);
+        return args[1]?.toUpperCase() === "WITHVALUES" ? some.flat() : some.map(([field]) => field);
+      }
       case "HKEYS":
         return [...this.hash(key).keys()];
       case "HVALS":

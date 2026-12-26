@@ -31,6 +31,7 @@ import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-
 import { MAX_STOCK_ALERTS, stockAlertSignup } from "@/lib/stock-alert-rules";
 import { type DataChange, type DataStore, giveData, takeData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
+import { freeUnconfirmed } from "@/lib/unconfirmed-places";
 import { CONFIRM_SECONDS, WAIT_SECONDS } from "@/lib/waitlist-rules";
 
 /** A link's secret: 48 hex characters. */
@@ -114,9 +115,11 @@ export type AlertAsk = { ok: true; confirm: string; leave: string; again: boolea
  * An address asks to be emailed when a sold-out limited product is back.
  * `left` is the product's units left as lib/stock.ts reads them. The place
  * counts only once its confirm link is used; asking again keeps the same
- * place and leave link and makes a new confirm link.
+ * place and leave link and makes a new confirm link. `pays` takes the store's
+ * request for letting go of places nobody confirmed when the list is full
+ * (lib/unconfirmed-places.ts); without it a full list is only said as full.
  */
-export async function askStockAlert(input: { store: DataStore; productId: string; email: unknown; left: unknown; now?: number }): Promise<AlertAsk> {
+export async function askStockAlert(input: { store: DataStore; productId: string; email: unknown; left: unknown; now?: number; pays?: () => Promise<boolean> }): Promise<AlertAsk> {
   const { store, productId } = input;
   const now = input.now ?? Date.now();
   const raw = typeof input.email === "string" ? input.email.trim() : "";
@@ -134,17 +137,29 @@ export async function askStockAlert(input: { store: DataStore; productId: string
   if (!read || size === null) return { ok: false, reason: "unknown" };
   const before = read[0] === null ? null : parseEntry(read[0]);
   if (read[0] !== null && !before) return { ok: false, reason: "unknown" };
-  if (!before && stockAlertSignup(input.left, size) === "full") return { ok: false, reason: "full" };
+  let looked = false;
+  const letGo = async (): Promise<boolean> => {
+    if (looked || !input.pays) return false;
+    looked = true;
+    if (!(await input.pays())) return false;
+    return (await freeUnconfirmed(store, key, slotOf(productId), (who, kept) => {
+      const place = parseEntry(kept);
+      return place && { at: place.at, ok: place.ok, bytes: placeBytes(who, place, { s: sid, p: productId, e: who, k: "leave" }), links: [tokenKey(place.t)] };
+    }, now)) > 0;
+  };
+  if (!before && stockAlertSignup(input.left, size) === "full" && !(await letGo())) return { ok: false, reason: "full" };
 
   const leave = before?.t ?? newToken();
   // The confirm link is the leave link's, for the day (never guessable: the leave link is secret): asking again the
   // same day makes the same email under the same key, which the service answers once (Codex G on #3620).
   const confirm = confirmFor(leave, now);
-  const entry: AlertEntry = { at: before?.at ?? nowSeconds(now), ok: before?.ok ?? 0, t: leave };
+  // One not confirmed is as old as its latest link to confirm (lib/unconfirmed-places.ts).
+  const entry: AlertEntry = { at: before?.ok ? before.at : nowSeconds(now), ok: before?.ok ?? 0, t: leave };
   const grant = (k: Grant["k"]): Grant => ({ s: sid, p: productId, e: email, k });
   const changes: DataChange[] = [{ until: now + CONFIRM_SECONDS * 1000, bytes: dataBytes([tokenKey(confirm), JSON.stringify(grant("confirm"))], 1) }];
   if (!before) changes.push({ slot: slotOf(productId), bytes: placeBytes(email, entry, grant("leave")) });
-  const taken = await takeData(store, changes, now);
+  let taken = await takeData(store, changes, now);
+  if (!taken.ok && taken.reason === "full" && !before && (await letGo())) taken = await takeData(store, changes, now);
   if (!taken.ok) return { ok: false, reason: taken.reason === "full" ? "full" : "unknown" };
 
   // The place, written in one step only over what was read: a new address only while it is still absent and the list

@@ -52,6 +52,7 @@ import {
   parseJob,
 } from "@/lib/waitlist-rules";
 import { cleanText, cleanLine } from "@/lib/community-text";
+import { freeUnconfirmed } from "@/lib/unconfirmed-places";
 import { productSegment } from "@/lib/product-slug";
 import { noteForErasure } from "@/lib/erasure-index";
 import { blankInLists } from "@/lib/erasure-lists";
@@ -222,6 +223,18 @@ export async function joinWaitlist(input: {
   let leave = "";
   let mustExist = false;
   let lastLink = "";
+  // A list with no line or no room left lets go, once a request, of a few places whose link to confirm ended
+  // (lib/unconfirmed-places.ts), for one more of the store's requests.
+  let looked = false;
+  const letGo = async (): Promise<boolean> => {
+    if (looked) return false;
+    looked = true;
+    if (!(await takePublicRequest(store))) return false;
+    return (await freeUnconfirmed(store, listKey(sid, product.id), waitSlot(product.id), (who, kept) => {
+      const place = parseEntry(kept);
+      return place && { at: place.at, ok: place.ok, bytes: placeBytes(sid, product.id, who, kept), links: [tokenKey(place.t)] };
+    })) > 0;
+  };
   for (let tries = 0; tries < 3 && !leave; tries += 1) {
     // Read exactly (Claude 4 cloud R on #3707): a size that is not a whole count would be NaN, and NaN is never at
     // the ceiling, so the public list would grow past it; a place of another shape is not "absent". Either is unknown.
@@ -241,13 +254,15 @@ export async function joinWaitlist(input: {
         await redisPipeline([["DEL", tokenKey(confirm), ...(lastLink ? [tokenKey(lastLink)] : [])]]);
         return "error";
       }
-      if (size >= MAX_WAITLIST) return "full";
+      if (size >= MAX_WAITLIST && !(await letGo())) return "full";
       const t = newToken();
       const value = JSON.stringify({ at: now(), ok: 0, c: consent, ...(consent && input.clicks ? { k: true } : {}), t, w: 1 } satisfies WaitEntry);
       // A new address takes room in the store's data room, with its link to leave
       // (kept as long as the list); with no room the list is full for it.
       const taken = placeBytes(sid, product.id, email, value);
-      if (!(await takeData(store, [{ slot: waitSlot(product.id), bytes: taken }])).ok) return "full";
+      const takes = () => takeData(store, [{ slot: waitSlot(product.id), bytes: taken }]);
+      const first = await takes();
+      if (!first.ok && !(first.reason === "full" && (await letGo()) && (await takes()).ok)) return "full";
       if (!(await links(t))) {
         // Not proved: this request's two tokens go (best effort), and so does the room it took for the place.
         await redisPipeline([["DEL", tokenKey(confirm), tokenKey(t)]]).catch((error: unknown) => console.error("an unproved waitlist join's link tokens could not be deleted; they expire on their own", error));
@@ -294,7 +309,8 @@ export async function joinWaitlist(input: {
     const t = before.t;
     const asked = Boolean(before.c) || consent;
     // How its link was counted stays with the place (WaitEntry.w): an older place is never counted again as a new one.
-    const value = JSON.stringify({ at: before.at, ok: before.ok, c: asked, ...(asked && (before.k || (consent && input.clicks)) ? { k: true } : {}), t, ...(before.w ? { w: 1 } : {}) } satisfies WaitEntry);
+    // One not confirmed is as old as its latest link to confirm (lib/unconfirmed-places.ts).
+    const value = JSON.stringify({ at: before.ok ? before.at : now(), ok: before.ok, c: asked, ...(asked && (before.k || (consent && input.clicks)) ? { k: true } : {}), t, ...(before.w ? { w: 1 } : {}) } satisfies WaitEntry);
     // Its growth counted before it is written (countEntryGrowth): a count not confirmed writes nothing, and a link to
     // confirm this request already wrote goes, as for a place that does not read.
     const grown = await countEntryGrowth(store, sid, product.id, email, existing, value);

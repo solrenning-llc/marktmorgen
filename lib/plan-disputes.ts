@@ -23,9 +23,11 @@
  * subscription names no store) is counted as unmatched and logged.
  */
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
 import { isAddOn, isBillingConfigured, onPlatformAt } from "@/lib/billing";
 import { type PlanDisputeStatus, coveredUntil, disputeStatusOf, periodUnread } from "@/lib/plan-dispute-rules";
-import { recordPlanDispute, storeForHandle, storeForId, storeRef } from "@/lib/store";
+import { recordPlanDispute, storeForHandle, storeRef } from "@/lib/store";
+import { storeForIdExactly } from "@/lib/store-exact";
 import { type StripePage, readStripePage } from "@/lib/stripe-list";
 
 /** The version whose charge still names its invoice and whose invoice names its subscription. */
@@ -74,8 +76,12 @@ async function remember(id: string, what: string): Promise<void> {
  * invoice covered: asked only when the one kept is not known, since a known one is never changed (withPlanDispute).
  */
 async function writeStatus(sid: string, id: string, status: PlanDisputeStatus, at: number, period: number | (() => Promise<number>), nowSeconds: number): Promise<boolean> {
-  const store = await storeForId(sid);
-  if (!store) {
+  // Only the open ones are asked about again. So a dispute is let go of only when its store is known to be gone: one that
+  // could not be read just now (its owner may be changing its email) fails, stays open here, and is read on the next run,
+  // or a creator whose dispute was won would stay paused.
+  const store = await storeForIdExactly(sid);
+  if (store === "unknown") throw new UnknownReplyError("the store of a disputed plan");
+  if (store === "none") {
     await remember(id, `unmatched:${nowSeconds}`);
     return false;
   }
@@ -158,10 +164,12 @@ function sameCustomer(customerId: string | null | undefined, subscription: Recor
 export async function syncPlanDisputes(deadline: number, nowSeconds = Math.floor(Date.now() / 1000)): Promise<DisputeCounts> {
   const counts: DisputeCounts = { seen: 0, recorded: 0, unmatched: 0, reread: 0, failed: 0, complete: false };
   if (!isRedisConfigured() || !isBillingConfigured()) return counts;
-  const [raw] = await redisPipeline([["HGETALL", SEEN_KEY]]);
+  // Read exactly: taken as "none seen", the open ones the list no longer reaches would not be asked about, and the run
+  // would say it was complete. It throws instead, which the daily job logs, and the next run reads them.
+  const flat = stringList(repliesFor(await redisPipeline([["HGETALL", SEEN_KEY]]), 1)?.[0]);
+  if (!flat || flat.length % 2 !== 0) throw new UnknownReplyError("the plan disputes seen");
   const seen = new Map<string, string>();
-  if (Array.isArray(raw)) for (let i = 0; i + 1 < raw.length; i += 2) seen.set(String(raw[i]), String(raw[i + 1]));
-  else if (raw && typeof raw === "object") for (const [key, value] of Object.entries(raw)) seen.set(key, String(value));
+  for (let i = 0; i < flat.length; i += 2) seen.set(flat[i], flat[i + 1]);
   const listed = new Set<string>();
   const since = nowSeconds - LOOKBACK_DAYS * 24 * 60 * 60;
   let after = "";
@@ -238,6 +246,7 @@ export async function syncPlanDisputes(deadline: number, nowSeconds = Math.floor
     }
   }
   if (askedLast) await remember(LAST_ASKED, askedLast).catch((error: unknown) => console.error("keeping the last plan dispute asked failed", error));
-  counts.complete = inTime && listDone && readable && waiting.length <= MAX_REREADS;
+  // A dispute that failed is read again on the next run.
+  counts.complete = inTime && listDone && readable && counts.failed === 0 && waiting.length <= MAX_REREADS;
   return counts;
 }

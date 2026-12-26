@@ -32,7 +32,7 @@
 import { createHmac } from "node:crypto";
 import { types } from "node:util";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { canSeal, deriveKey, seal, unseal } from "@/lib/secret-box";
+import { canSeal, deriveKey, deriveLegacyKey, seal, unseal } from "@/lib/secret-box";
 import { type Affiliate, type Book, BOOK_STRIPE_PAGES, addPayoutOnce, bookSizes, payAddress, payoutIdForItem, payoutReference, payoutReferences, readBook } from "@/lib/affiliates";
 import { type BookSizes, bookWork } from "@/lib/api-read-rules";
 import { type BatchLine, batchTotal, owedLinesWhere, payoutNote } from "@/lib/affiliate-payouts";
@@ -485,8 +485,7 @@ const paypalCanReceive = (affiliate: Affiliate) => payAddress(affiliate).length 
  * privacy note). Empty when there is no secret: then the batch keeps none and a retry is left for a manual check.
  */
 const RECEIVER_PRINT_LABEL = "paypal-payout-receiver/v1";
-function receiverPrint(address: string): string {
-  const key = deriveKey(RECEIVER_PRINT_LABEL);
+function receiverPrint(address: string, key = deriveKey(RECEIVER_PRINT_LABEL)): string {
   return key ? createHmac("sha256", key).update(address).digest("hex") : "";
 }
 /**
@@ -496,12 +495,30 @@ function receiverPrint(address: string): string {
 const receiverKey = (address: string) => address.trim().toLowerCase();
 /**
  * Whether an address is the receiver a line kept the print of: printed as compared, or exactly as a batch sent before
- * this change printed it. Never true without a print or without a key to print with.
+ * this change printed it. Never true without a print or without a key to print with. A line printed before the server
+ * got its own data key (NIMBUS_DATA_KEY) is compared with that earlier key too, as the saved PayPal link still opens
+ * with it (lib/secret-box.ts): or an exact answer would be told as another receiver's.
  */
 function sameReceiver(address: string, print: string | undefined): boolean {
   if (!print) return false;
-  const compared = receiverPrint(receiverKey(address));
-  return Boolean(compared) && (compared === print || receiverPrint(address) === print);
+  return [deriveKey(RECEIVER_PRINT_LABEL), deriveLegacyKey(RECEIVER_PRINT_LABEL)].some(
+    (key) => key !== null && (receiverPrint(receiverKey(address), key) === print || receiverPrint(address, key) === print),
+  );
+}
+
+/**
+ * Whether the amount PayPal answers for an item is the one its line was sent with (#4417): the same currency and the
+ * same decimal number, compared as text, never as a floating number ("30", "30.0" and "30.00" are one amount).
+ * Missing, or in any other shape, it confirms nothing.
+ */
+function sameAmount(answered: unknown, cents: number, currency: string): boolean {
+  const { value, currency: code } = (answered && typeof answered === "object" ? answered : {}) as { value?: unknown; currency?: unknown };
+  if (typeof value !== "string" || !/^\d{1,15}(\.\d{1,6})?$/.test(value) || code !== currency.toUpperCase()) return false;
+  const plain = (text: string) => {
+    const [whole, part = ""] = text.split(".");
+    return `${whole.replace(/^0+(?=\d)/, "")}.${part.replace(/0+$/, "")}`;
+  };
+  return plain(value) === plain(plainAmount(cents, currency));
 }
 
 /** The body PayPal is sent for one batch (payments_payouts_batch_v1, create_payout_request). */
@@ -649,14 +666,21 @@ export async function payoutUnknownMonth(month: string): Promise<Record<UnknownC
   }
 }
 
-/** People in batches whose answer is not known: being asked again, or left for the creator's own check. */
-export async function paypalChecks(store: Store): Promise<{ checking: number; manual: number }> {
+/**
+ * People in batches whose answer is not known: being asked again (`checking`), or left for the creator's own check
+ * (`manual`), who may be paid by hand since nothing of ours reads that payment again. `differs`: those PayPal answered
+ * for with another amount or receiver than theirs. Their batch is known and still read (settlePayPal): an answer for
+ * their own amount and receiver books them or has them owed again, so the creator is never told to pay them by hand
+ * (GPT-6.1 Terra on #6038). An answer that stays as it is has no end here: the page says to write to us then.
+ */
+export async function paypalChecks(store: Store): Promise<{ checking: number; manual: number; differs: number }> {
   if (!store.statsId || !isRedisConfigured()) throw new Error("Pending payout records are unavailable");
-  const out = { checking: 0, manual: 0 };
+  const out = { checking: 0, manual: 0, differs: 0 };
   const open = await readOpen(store.statsId);
   // A "?" entry left beside the batch PayPal named for it is that known batch, not one being checked.
   const known = heldUnknowns(open);
   for (const [id, batch] of open) {
+    if (!id.startsWith(UNKNOWN_BATCH_PREFIX)) out.differs += batch.lines.filter((line) => line.d === 1).length;
     if (!id.startsWith(UNKNOWN_BATCH_PREFIX) || known.has(id)) continue;
     if (batch.m === 1) out.manual += batch.lines.length;
     else out.checking += batch.lines.length;
@@ -892,7 +916,7 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
       out.waiting += sent.lines.length;
       continue;
     }
-    const statusOf = new Map<string, { status: string; item: string; receiver: string }>();
+    const statusOf = new Map<string, { status: string; item: string; receiver: string; amount: unknown }>();
     // Every item id and every sender item id once across all the pages read (#4656): a read that repeats either is
     // ambiguous evidence, so the whole batch stays on its way and is read again next time, never booked on it.
     const itemIds = new Set<string>();
@@ -902,16 +926,20 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
         // A page that could not end inside the reading's time is not asked: the batch is read again next time.
         if (!inTime()) throw new ReadingOutOfTime();
         const data = await call("GET", `/v1/payments/payouts/${encodeURIComponent(batch)}?page=${page}&page_size=1000&total_required=true`, auth);
-        batchStatus = String((data.batch_header as { batch_status?: unknown } | undefined)?.batch_status ?? "");
+        // Only the batch asked for speaks for these lines (#4387): a page about another batch, or one that does not say
+        // which, proves nothing, so the whole batch stays on its way and is read again next time.
+        const header = (data.batch_header ?? {}) as { payout_batch_id?: unknown; batch_status?: unknown };
+        if (header.payout_batch_id !== batch) throw new Error("a PayPal batch read answers for another batch");
+        batchStatus = String(header.batch_status ?? "");
         const items = Array.isArray(data.items) ? (data.items as Record<string, unknown>[]) : [];
         for (const item of items) {
-          const detail = (item.payout_item ?? {}) as { sender_item_id?: unknown; receiver?: unknown };
+          const detail = (item.payout_item ?? {}) as { sender_item_id?: unknown; receiver?: unknown; amount?: unknown };
           const aff = typeof detail.sender_item_id === "string" ? detail.sender_item_id : "";
           const itemId = String(item.payout_item_id ?? "");
           if (aff && statusOf.has(aff)) throw new Error("a PayPal batch read repeats a sender item id");
           if (itemId && itemIds.has(itemId)) throw new Error("a PayPal batch read repeats a payout item id");
           if (itemId) itemIds.add(itemId);
-          if (aff) statusOf.set(aff, { status: String(item.transaction_status ?? ""), item: itemId, receiver: typeof detail.receiver === "string" ? detail.receiver : "" });
+          if (aff) statusOf.set(aff, { status: String(item.transaction_status ?? ""), item: itemId, receiver: typeof detail.receiver === "string" ? detail.receiver : "", amount: detail.amount });
         }
         const pages = Number(data.total_pages) || 1;
         if (page >= pages) break;
@@ -923,8 +951,13 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
     }
     const still: Sent[] = [];
     let references: Set<string> | undefined;
-    for (const line of sent.lines) {
-      const got = statusOf.get(line.a);
+    for (const before of sent.lines) {
+      const { a, c, r } = before;
+      const got = statusOf.get(a);
+      // Its doubt (`d`) ends only with an answer that names its own amount and receiver, never with one that names
+      // nothing, or still another (GPT-6.1 Terra on #6038).
+      const own = got && sameAmount(got.amount, c, sent.currency) && (!r || sameReceiver(got.receiver, r));
+      const line: Sent = own ? { a, c, ...(r ? { r } : {}) } : before;
       const status = batchStatus === "DENIED" || batchStatus === "CANCELED" ? "FAILED" : got?.status ?? "PENDING";
       // Paid to the receiver it was sent to (#4657): a line that kept the receiver's print is booked only when the
       // receiver PayPal answers has that same print. Another receiver, none, or no key to print with keeps it on
@@ -937,7 +970,14 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
         // Said where the operator reads it (Claude 5's LEVE): the line stays on its way, and the affiliate is left out
         // of the next payouts, until a read names the receiver it was sent to.
         console.error("a PayPal payout item names another receiver than the one its line was sent to; the line stays on its way", batch, line.a, status);
-        still.push(line);
+        still.push({ ...line, d: 1 });
+        continue;
+      }
+      // Booked, or released to be owed again, only for the amount it was sent with (#4417): the book writes our own
+      // figure, so an item that names another amount or currency proves neither the payment nor its failure.
+      if (itemLevel && got && ((status === PAID && got.item) || NOT_PAID.has(status)) && !sameAmount(got.amount, line.c, sent.currency)) {
+        console.error("a PayPal payout item names another amount than the one its line was sent with; the line stays on its way", batch, line.a, status);
+        still.push({ ...line, d: 1 });
         continue;
       }
       if (status === PAID && got?.item) {

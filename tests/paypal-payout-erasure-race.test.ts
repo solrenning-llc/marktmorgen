@@ -23,6 +23,13 @@ const STATS = "statsrace001";
 const CLIENT = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
 const SECRET = "EFGHijklMNOPqrstUVWXyz0123456789abcd";
 const posts: unknown[] = [];
+/** Reads of a batch refused before the write that the fence holds back: none may be, or that write goes untested. */
+const unread: unknown[] = [];
+const logged = console.error;
+console.error = (...words: unknown[]) => {
+  if (words[0] === "reading a PayPal batch failed") unread.push(words[1]);
+  logged(...words);
+};
 /** The money request's answer lost on the way back: the press keeps its "?" entry (Claude 6 on #4963). */
 let lostPost = false;
 /** Run once, inside the next PayPal call of this path: the moment the erasure "wins" a race. */
@@ -47,12 +54,13 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     return json({ batch_header: { payout_batch_id: `RACE${posts.length}BATCHAB`, batch_status: "PENDING" } }, 201);
   }
   if (url.pathname.startsWith("/v1/payments/payouts/") && (init?.method ?? "GET") === "GET") {
+    const batchAsked = url.pathname.split("/").pop();
     if (during?.path === "batch") {
       const run = during.run;
       during = null;
       await run();
     }
-    return json({ batch_header: { batch_status: "PENDING" }, items: [{ payout_item_id: "ITEMRACE0001", transaction_status: "PENDING", payout_item: { sender_item_id: "a00000000000", receiver: "p0@example.com" } }], total_pages: 1 });
+    return json({ batch_header: { payout_batch_id: batchAsked, batch_status: "PENDING" }, items: [{ payout_item_id: "ITEMRACE0001", transaction_status: "PENDING", payout_item: { sender_item_id: "a00000000000", receiver: "p0@example.com" } }], total_pages: 1 });
   }
   return json({ name: "RESOURCE_NOT_FOUND" }, 404);
 }) as typeof fetch;
@@ -263,6 +271,8 @@ async function main(): Promise<void> {
       is("the current ref keeps its pending batch", redis.run(["HLEN", key]), 1);
     }
   }
+
+  is("every batch read above was taken as PayPal's answer for that batch, so its write was reached (review of #6038)", unread, []);
 
   part("The erasure's mark waits for the press's own lock (lib/closed-store-data.ts)");
   const source = (await import("node:fs")).readFileSync("lib/closed-store-data.ts", "utf8");

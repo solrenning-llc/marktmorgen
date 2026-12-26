@@ -23,9 +23,9 @@
  *     resting page;
  *   - what a try sends to Redis, at its heaviest (a first try that passes the
  *     last lesson and finishes the course, a try out of tries, a try over the
- *     store's month), stays inside its units' later-page commands
+ *     store's month), what its scripts run inside included, stays inside its units' later-page commands
  *     (tests/traffic-cost.ts, COMMANDS.laterPage + COMMANDS.laterCount), the
- *     figure each public request is priced at (tests/plan-cost-registry.ts);
+ *     figure each public request is priced at, and the commands of the quizzes' own line (tests/plan-cost-registry.ts);
  *   - the promised 1,000 fit in a free trial's and a Store plan's requests.
  *
  * Synthetic data only; nothing real is reached.
@@ -45,6 +45,7 @@ import { allowanceWindow } from "@/lib/allowance-window";
 import { requestsIn } from "@/lib/traffic";
 import { REQUESTS_PER_VISIT, TRIAL_EXTRA_REQUESTS, TRIAL_VISITS, VISITS_INCLUDED, EXTRA_REQUESTS, requestLimitFor } from "@/lib/traffic-rules";
 import { COMMANDS } from "./traffic-cost";
+import { QUIZ_TRY_COMMANDS } from "./plan-cost-registry";
 import { answering } from "./security/next-headers";
 import { store as redis } from "./redis-stub";
 import { paidPeriod } from "./billing-period-fixture";
@@ -193,15 +194,15 @@ async function main(): Promise<void> {
     await redis.pipeline([["DEL", `nl:traffic:r:${w.folder}:${w.window}`]]);
   }
 
-  part("What a try sends stays inside its units' later-page commands");
+  part("What a try sends stays inside its units' later-page commands and its own line");
   redis.clear();
   {
     const w = await world("quizcommands");
     const cookie = await student(w, "heavy@example.com");
     const cost = async (run: () => Promise<unknown>) => {
-      const from = sent.length;
+      const from = sent.length, inside = redis.scriptCalls;
       await run();
-      return sent.length - from;
+      return sent.length - from + redis.scriptCalls - inside;
     };
     const heaviest: [string, number][] = [];
     // A first try that fails, then one that passes; the last lesson's pass finishes the course.
@@ -222,7 +223,7 @@ async function main(): Promise<void> {
     const third = await student(w, "late@example.com");
     await redis.pipeline([["SET", quizUsageKey(w.store.sid ?? "", Date.now(), w.window)!, String(QUIZ_MONTHLY_SUBMISSIONS)]]);
     heaviest.push(["a try over the store's month", await cost(() => attempt(w, third, w.lessons[0], false))]);
-    for (const [what, commands] of heaviest) is(`${what}: ${commands} commands, at most ${UNITS} × ${PER_UNIT}`, commands <= UNITS * PER_UNIT, true);
+    for (const [what, commands] of heaviest) is(`${what}: ${commands} commands, those of its scripts included, at most ${UNITS} × ${PER_UNIT} and the ${QUIZ_TRY_COMMANDS} of its own line`, commands <= UNITS * PER_UNIT + QUIZ_TRY_COMMANDS, true);
   }
 
   part("The promised 1,000 fit in the requests of a free trial and of the Store plan");

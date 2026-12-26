@@ -194,9 +194,9 @@ export async function holdPlayback(folder: string, month: string, limit: number,
   const movedAt = rescore ? write(["ZADD", holdKey(folder), "XX", ...slots.slice(0, keep).flatMap((slot) => [now + granted * 1000, slot])]) : -1;
   // A token about to be signed keeps the store in line for WATCHING_FOR_MS (measureDue), whatever its units.
   const openedAt = keep > 0 ? write(["SET", openedKey(folder), String(now), "EX", OPENED_KEEP_SECONDS]) : -1;
-  if (left >= HOLD_MIN_SECONDS) write(join);
   // Refused because other tokens hold the room: when the earliest of them is read back.
   const busy = keep === 0 && left >= HOLD_MIN_SECONDS && free < HOLD_MIN_SECONDS;
+  if (keep > 0 || busy) write(join);
   if (busy) write(["ZRANGEBYSCORE", holdKey(folder), "-inf", "+inf", "WITHSCORES", "LIMIT", 0, 1]);
   let done: unknown[] = [];
   if (writes.length) {

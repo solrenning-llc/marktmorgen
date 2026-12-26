@@ -126,6 +126,16 @@ async function main(): Promise<void> {
     await fresh(LIMIT / 2);
     is("half of what is left, not only of the window", [await hold(HOUR, VIDEO), await hold(300, VIDEO)], [HOUR, "kept"]);
     is("a preview of no video is not held", await hold(300, "x"), null);
+    // Nothing held and nothing granted: there is nothing to read, however often it is pressed.
+    await fresh(LIMIT);
+    await one(["SET", ANON, String(LIMIT / 2)]);
+    is("a press that holds nothing puts no store in line to be read", [await hold(1800, VIDEO), await count(), await inLine()], ["kept", 0, false]);
+    is("(control) one that holds does", [await hold(1800), await inLine()], [1800, true]);
+    // Others hold it all, and the store's place in line is gone: whoever is told to wait puts it back.
+    await fresh(300);
+    await hold(1800);
+    await one(["ZREM", DUE, FOLDER]);
+    is("a press told that others hold the time does too", [typeof (await hold(1800)), await inLine()], ["object", true]);
 
     // Two minutes watched under each preview of twenty: what nobody watched goes back to the previews too.
     await fresh(LIMIT);

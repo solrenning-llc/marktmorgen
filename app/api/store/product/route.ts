@@ -62,6 +62,8 @@ import { InvitesPendingFullError, InvitesUnpaidError, dropProductInvites, notePe
 import { studioRefusal } from "@/lib/person-tasks";
 import { deliveredFile, idsOfKind, readAllListings, readDelivery, readListing, readProducts } from "@/lib/catalog";
 import { fastMoneyOnPage, fastMoneyRefusal } from "@/lib/terms-check-rules";
+import { productFormMark } from "@/lib/product-form-mark";
+import { type ChangedSince, aboutMark, changedSince, readSeen } from "@/lib/product-form-seen";
 import { productPromptsLeft } from "@/lib/product-outline";
 import { pageWords } from "@/lib/page-translate";
 import { templateLeft } from "@/lib/template-text";
@@ -89,6 +91,16 @@ async function payPageReads(store: Parameters<typeof countStudio>[0], draft: { i
 const ACTIONS = new Set(["add", "edit", "remove", "move", "link", "unlink", "visibility"]);
 
 /** What one change came to: the product as saved, when there is one to show. */
+/** Nothing was saved: what is saved now, for the form to show beside the creator's own words, with its marks. */
+function changedAnswer({ product, about }: ChangedSince): Response {
+  const { title, summary, priceCents, recurring, intro, yearly, pwyw } = product;
+  const now = { title, summary, priceCents, recurring, intro, yearly, pwyw };
+  return Response.json(
+    { ok: false, error: "stale", now: { ...now, about }, was: { product: productFormMark(now), about: aboutMark(about) } },
+    { status: 409, headers: { "Cache-Control": "private, no-store" } },
+  );
+}
+
 type Outcome =
   | { ok: true; product: Product | null }
   | { ok: false; reason: string; limit?: number; pwyw?: string };
@@ -170,7 +182,7 @@ export async function GET(request: NextRequest) {
     const product = await readListing(store, id);
     if (!store || !product) return Response.json({ ok: false, error: "unknown" }, { status: 404 });
     const about = product.about ? await readAbout(store.statsId, product.id) : "";
-    return Response.json({ ok: true, about }, { headers: { "Cache-Control": "private, no-store" } });
+    return Response.json({ ok: true, about, mark: aboutMark(about) }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     console.error("reading a description failed", error);
     return Response.json({ ok: false, error: "server_error" }, { status: 500 });
@@ -218,7 +230,10 @@ export async function POST(request: NextRequest) {
   // Only written when it was sent, so an older screen never wipes it.
   const about = typeof body.about === "string" ? cleanAbout(body.about.slice(0, MAX_ABOUT_LENGTH * 2)) : null;
 
-  if (action !== "add" && !id) {
+  // What the form was opened with (lib/product-form-seen.ts), checked under the store's lock when it is saved.
+  const seen = action === "edit" ? readSeen(body.was) : null;
+
+  if ((action !== "add" && !id) || seen === "bad") {
     return Response.json({ ok: false, error: "invalid" }, { status: 400 });
   }
 
@@ -306,10 +321,15 @@ export async function POST(request: NextRequest) {
     // A removal whose campaign landings could not be confirmed gone (lib/sales-page-store.ts PageDropIncomplete).
     let cleanupPending = false;
     if (action === "add" || action === "edit") {
+      const found: { changed: ChangedSince | null } = { changed: null };
       const done =
         action === "add"
           ? await addProduct(ref, title, summary, price, recurring, suggested)
-          : await editProduct(ref, id, title, summary, price, recurring, suggested);
+          : await editProduct(ref, id, title, summary, price, recurring, suggested, async (store, now, next) => {
+              if (seen) found.changed = await changedSince(seen, store, now, next, { intro, yearly, about: about ?? undefined });
+              return found.changed !== null;
+            });
+      if (found.changed) return changedAnswer(found.changed);
       result = done.ok ? { ok: true, product: done.product } : done;
       // What is taken off goes first, so the one put on in its place is never refused for the other.
       const steps: (() => Promise<{ ok: true; product: Product } | { ok: false; reason: string }>)[] = [];

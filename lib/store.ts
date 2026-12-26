@@ -4114,7 +4114,7 @@ export type ProductResult =
   | { ok: true; store: Store; product: Product }
   | {
       ok: false;
-      reason: "none" | "title" | "price" | "free" | "too_many" | "unknown" | "call" | "course" | "pwyw" | "bundle" | "shipped";
+      reason: "none" | "title" | "price" | "free" | "too_many" | "unknown" | "call" | "course" | "pwyw" | "bundle" | "shipped" | "stale";
       limit?: number;
       /** When the choose-your-price setting was refused: why. */
       pwyw?: PwywProblem;
@@ -4244,7 +4244,10 @@ export async function addProduct(
   return result ?? { ok: false, reason: "none" };
 }
 
-/** Changes something already on the store, keeping its place in the list. */
+/**
+ * Changes something already on the store, keeping its place in the list. `stale` is asked last, still under the lock,
+ * with the product as it is and as this save leaves it: true refuses the save (lib/product-form-seen.ts).
+ */
 export async function editProduct(
   email: string,
   id: string,
@@ -4253,16 +4256,17 @@ export async function editProduct(
   rawPrice: string,
   recurring: Recurring | null = null,
   rawSuggested: string | null = null,
+  stale?: (store: Store, now: Product, next: Product) => Promise<boolean>,
 ): Promise<ProductResult> {
   let pwywWhy: PwywProblem | undefined;
   let refusal: "title" | "price" | null = null;
   // Written only when the product is changed, so the store's own list id is
   // what a free product gets (below) whatever the price turned out to be.
   let freeNow = false;
-  const result = await onProduct<"free" | "call" | "course" | "pwyw" | "title" | "price" | "bundle" | "shipped">(
+  const result = await onProduct<"free" | "call" | "course" | "pwyw" | "title" | "price" | "bundle" | "shipped" | "stale">(
     email,
     id,
-    (product, store) => {
+    async (product, store) => {
       // Read in the store's own currency, as the store is under the lock.
       const fields = readFields(rawTitle, rawPrice, store.currency);
       if (typeof fields === "string") {
@@ -4306,6 +4310,7 @@ export async function editProduct(
         }
         next.pwyw = { suggestedCents: pwywCents };
       }
+      if (stale && (await stale(store, product, next))) return { ok: false, reason: "stale" };
       return next;
     },
     (store) => ({ listId: store.listId ?? (freeNow ? newListId() : null) }),

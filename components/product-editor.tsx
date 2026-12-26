@@ -15,6 +15,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useLeaveGuard } from "@/components/leave-guard";
 import { UrlField } from "@/components/url-field";
 import { useRouter } from "next/navigation";
+import { flushSync } from "react-dom";
 import { TeamEventEditor } from "@/components/team-event-editor";
 import { CallEditor, type MeetAccount } from "@/components/call-editor";
 import { CourseToggle } from "@/components/course-toggle";
@@ -73,6 +74,7 @@ import {
 } from "@/lib/product-option";
 import { activePlan, planPausedByRestore } from "@/lib/product-extras";
 import { activeShipping } from "@/lib/shipping";
+import { type FormProduct, productFormMark } from "@/lib/product-form-mark";
 import type { Listing } from "@/lib/store";
 import { LINK_PROBLEMS, type LinkProblem, linkHost } from "@/lib/product-link";
 import {
@@ -253,6 +255,67 @@ export const EMPTY: Draft = {
   about: "",
 };
 
+/** The form as a product opens in it, with its long description once that is read. */
+function draftOf(product: FormProduct, currency: Currency, about = ""): Draft {
+  return {
+    title: product.title,
+    summary: product.summary,
+    price: moneyField(product.priceCents, currency),
+    every: product.recurring ? product.recurring.interval : "",
+    everyCount: String(product.recurring?.every ?? 1),
+    trial: product.recurring?.trialDays ? String(product.recurring.trialDays) : "",
+    payments: product.recurring?.payments ? String(product.recurring.payments) : "",
+    introPrice: product.intro ? moneyField(product.intro.cents, currency) : "",
+    introCount: String(product.intro?.count ?? 1),
+    yearlyPrice: product.yearly ? moneyField(product.yearly.cents, currency) : "",
+    pwyw: product.pwyw !== null,
+    suggested: product.pwyw ? moneyField(product.pwyw.suggestedCents, currency) : "",
+    about,
+  };
+}
+
+/** What the form was opened with, as the server checks it when it is saved (lib/product-form-seen.ts). */
+type Seen = { product: string; about?: string };
+
+/** What is saved now, answered with a save refused because the product changed after the form was opened. */
+type Changed = { now: FormProduct & { about: string }; was: Seen };
+
+const CHANGED_MESSAGE = "This product changed after you opened this form, so nothing was saved. Your changes are still in the form.";
+
+/** The fields of the form by the names it gives them, in its order. */
+const DRAFT_LABELS: [keyof Draft, string][] = [
+  ["title", "What you are selling"],
+  ["summary", "What the buyer gets, in short"],
+  ["about", "The full description"],
+  ["price", "Price"],
+  ["every", "How often it charges"],
+  ["everyCount", "Charge it every"],
+  ["trial", "Free trial, in days"],
+  ["payments", "Ends after, in payments"],
+  ["introPrice", "Introductory price"],
+  ["introCount", "Payments at the introductory price"],
+  ["yearlyPrice", "Or pay yearly"],
+  ["pwyw", "Let buyers pay what they want"],
+  ["suggested", "Suggested price"],
+];
+
+function draftWords(key: keyof Draft, value: Draft[keyof Draft]): string {
+  if (key === "pwyw") return value ? "Yes" : "No";
+  if (key === "every") return value ? intervalName(value as Interval) : "Once (not a membership)";
+  return String(value).trim() ? String(value) : "Empty";
+}
+
+/** Where what is saved now differs from the form. A field that means nothing in both is left out. */
+function changedRows(mine: Draft, saved: Draft, aboutUnread: boolean): { key: string; label: string; saved: string; mine: string }[] {
+  return DRAFT_LABELS.filter(([key]) =>
+    String(mine[key]) !== String(saved[key]) &&
+    !(key === "about" && aboutUnread && !mine.about) &&
+    !(key === "introCount" && !mine.introPrice.trim() && !saved.introPrice) &&
+    !(key === "suggested" && !mine.pwyw && !saved.pwyw) &&
+    !(key === "everyCount" && !mine.every && !saved.every),
+  ).map(([key, label]) => ({ key, label, saved: draftWords(key, saved[key]), mine: draftWords(key, mine[key]) }));
+}
+
 /** What the form sends for a draft, add or edit alike. */
 function payloadOf(draft: Draft): Record<string, unknown> {
   return {
@@ -289,7 +352,7 @@ function typedFree(price: string): boolean {
 async function send(
   payload: Record<string, unknown>,
   currency: Currency,
-): Promise<{ problem: string | null; quiet: string[]; pending?: boolean }> {
+): Promise<{ problem: string | null; quiet: string[]; pending?: boolean; changed?: Changed }> {
   const wrong = (message: string) => ({ problem: message, quiet: [] });
   try {
     const response = await fetch("/api/store/product", {
@@ -306,6 +369,7 @@ async function send(
       cleanupPending?: boolean;
     };
     if (data.ok) return { problem: null, quiet: Array.isArray(data.quiet) ? data.quiet : [], pending: data.cleanupPending === true };
+    if (data.error === "stale") return { ...wrong(CHANGED_MESSAGE), changed: data as unknown as Changed };
     if (data.error === "link") {
       // The server says which way the link was wrong; the creator gets that
       // sentence rather than a generic failure they cannot act on.
@@ -343,6 +407,31 @@ async function send(
   } catch {
     return wrong(MESSAGES.server_error);
   }
+}
+
+/** A save refused because the product changed after its form was opened: both versions, and the choice between them. */
+function ChangedNotice({ rows, busy, onKeep, onUse }: { rows: ReturnType<typeof changedRows>; busy: boolean; onKeep: () => void; onUse: () => void }) {
+  return (
+    <section aria-labelledby="product-changed-title" className="mt-3 rounded-[var(--r-md)] border-2 border-ink bg-sand p-4 text-sm text-ink">
+      <h3 id="product-changed-title" tabIndex={-1} className="font-semibold">Changed since you opened this form</h3>
+      <p role="alert" className="mt-1">{CHANGED_MESSAGE}</p>
+      <p className="mt-2">It may have been saved in another tab, on another device or by someone on your team. This is where the two differ:</p>
+      <dl className="mt-2 divide-y divide-line">
+        {rows.map((row) => (
+          <div key={row.key} className="py-2">
+            <dt className="font-semibold">{row.label}</dt>
+            <dd className="whitespace-pre-wrap break-words">{`Saved now: ${row.saved}`}</dd>
+            <dd className="whitespace-pre-wrap break-words">{`In your form: ${row.mine}`}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="mt-2">Keeping yours replaces what is saved now with what is in the form.</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={onKeep}>Keep mine and save</button>
+        <button type="button" className="btn btn-secondary" disabled={busy} onClick={onUse}>Use the saved version</button>
+      </div>
+    </section>
+  );
 }
 
 /** The form used both for adding something and for changing it (exported for tests/product-form-ai-holds.test.ts). */
@@ -2225,6 +2314,12 @@ export function ProductEditor({
   const [draft, setDraft] = useState<Draft>(EMPTY);
   // The form as it was opened: leaving with changes to it asks first (487 [IT4], item 6), an untouched one never.
   const [opened, setOpened] = useState<Draft>(EMPTY);
+  // What the open form was opened with, sent with its save, and what is saved now when that save was refused for it.
+  const [seen, setSeen] = useState<Seen>({ product: "" });
+  const [changed, setChanged] = useState<Changed | null>(null);
+  useEffect(() => {
+    if (changed) document.getElementById("product-changed-title")?.focus();
+  }, [changed]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useLeaveGuard((adding || editingId !== null) && JSON.stringify(draft) !== JSON.stringify(opened) && !busy);
@@ -2374,8 +2469,15 @@ export function ProductEditor({
   async function run(payload: Record<string, unknown>, done: () => void, confirmation?: string) {
     setBusy(true);
     setError(null);
-    const { problem, quiet, pending } = await send(payload, currency);
+    const { problem, quiet, pending, changed: now } = await send(payload, currency);
     setBusy(false);
+    if (now) {
+      // The form keeps the creator's words; what is saved now is shown under it, and the page behind catches up.
+      setChanged(now);
+      setPriceReview(null);
+      router.refresh();
+      return;
+    }
     if (problem) {
       setError(problem);
       return;
@@ -2402,21 +2504,9 @@ export function ProductEditor({
   }
 
   async function startEditing(product: Product) {
-    const form: Draft = {
-      title: product.title,
-      summary: product.summary,
-      price: moneyField(product.priceCents, currency),
-      every: product.recurring ? product.recurring.interval : "",
-      everyCount: String(product.recurring?.every ?? 1),
-      trial: product.recurring?.trialDays ? String(product.recurring.trialDays) : "",
-      payments: product.recurring?.payments ? String(product.recurring.payments) : "",
-      introPrice: product.intro ? moneyField(product.intro.cents, currency) : "",
-      introCount: String(product.intro?.count ?? 1),
-      yearlyPrice: product.yearly ? moneyField(product.yearly.cents, currency) : "",
-      pwyw: product.pwyw !== null,
-      suggested: product.pwyw ? moneyField(product.pwyw.suggestedCents, currency) : "",
-      about: "",
-    };
+    const form = draftOf(product, currency);
+    setSeen({ product: productFormMark(product), ...(product.about ? {} : { about: "" }) });
+    setChanged(null);
     setDraft(form);
     setOpened(form);
     setPriceReview(null);
@@ -2433,10 +2523,14 @@ export function ProductEditor({
     // answer that arrives after another product was opened is dropped.
     setLoadingAbout(true);
     let about: string | null = null;
+    let mark: string | undefined;
     try {
       const response = await fetch(`/api/store/product?about=${encodeURIComponent(product.id)}`);
-      const data = (await response.json().catch(() => ({}))) as { ok?: boolean; about?: string };
-      if (data.ok && typeof data.about === "string") about = data.about;
+      const data = (await response.json().catch(() => ({}))) as { ok?: boolean; about?: string; mark?: string };
+      if (data.ok && typeof data.about === "string") {
+        about = data.about;
+        mark = data.mark;
+      }
     } catch {
       about = null;
     }
@@ -2446,6 +2540,7 @@ export function ProductEditor({
       const read = about;
       setDraft((current) => ({ ...current, about: read }));
       setOpened((current) => ({ ...current, about: read }));
+      setSeen((current) => ({ ...current, about: mark }));
     } else {
       setAboutUnread(true);
       setError("Your description could not be read just now, so it is not shown. Anything else you change is saved and the description is kept as it is.");
@@ -2501,7 +2596,7 @@ export function ProductEditor({
         <button
           id="product-add"
           type="button"
-          disabled={full || !editorReady}
+          disabled={full || !editorReady || busy}
           onClick={startAdding}
           className="btn btn-primary mt-5"
         >
@@ -2602,7 +2697,7 @@ export function ProductEditor({
                 const payload = payloadOf(draft);
                 if (aboutUnread && !draft.about) delete payload.about;
                 run(
-                  { action: "edit", id: product.id, ...payload },
+                  { action: "edit", id: product.id, ...payload, was: seen },
                   () => {
                     setEditingId(null);
                     setPriceReview(null);
@@ -2628,6 +2723,7 @@ export function ProductEditor({
                 aboutUnread={aboutUnread}
                 onSubmit={() => {
                   if (loadingAbout) return;
+                  setChanged(null);
                   if (priceChanged && priceReview !== product.id) {
                     setPriceReview(product.id);
                     requestAnimationFrame(() => document.getElementById(`product-${product.id}-price-review-title`)?.focus());
@@ -2641,6 +2737,27 @@ export function ProductEditor({
                   setError(null);
                 }}
               />
+              {changed ? (
+                <ChangedNotice
+                  rows={changedRows(draft, draftOf(changed.now, currency, changed.now.about), aboutUnread)}
+                  busy={busy}
+                  onKeep={() => {
+                    // Chosen with both in view: the same form goes again, through its own checks, over what was shown.
+                    flushSync(() => setSeen(changed.was));
+                    (document.getElementById(`product-form-${product.id}`) as HTMLFormElement | null)?.requestSubmit();
+                  }}
+                  onUse={() => {
+                    const saved = draftOf(changed.now, currency, changed.now.about);
+                    setSeen(changed.was);
+                    setDraft(saved);
+                    setOpened(saved);
+                    setAboutUnread(false);
+                    setChanged(null);
+                    setError(null);
+                    requestAnimationFrame(() => document.getElementById(`product-title-${product.id}`)?.focus());
+                  }}
+                />
+              ) : null}
               {priceReview === product.id && review ? (
                 <div className="mt-3 rounded-[var(--r-md)] bg-sand p-4 text-sm text-ink">
                   <h3 id={`product-${product.id}-price-review-title`} tabIndex={-1} className="font-semibold">Check what buyers pay</h3>
@@ -2724,6 +2841,8 @@ export function ProductEditor({
                   <button
                     id={`product-edit-${product.id}`}
                     type="button"
+                    // Not while a save is on its way: its answer is about the form it left, and would close this one.
+                    disabled={busy}
                     onClick={() => startEditing(product)}
                     className={quiet}
                   >

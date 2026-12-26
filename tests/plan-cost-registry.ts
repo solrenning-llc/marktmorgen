@@ -139,6 +139,7 @@ import { MAX_LESSONS } from "@/lib/course";
 import { MAX_POSTS, POSTS_PER_PAGE } from "@/lib/store-blog";
 import { MAX_BUMPS } from "@/lib/product-extras";
 import { ABOUT_FENCE_EXTRA_COMMANDS } from "@/lib/product-about-live";
+import { SEEN_ABOUT_READS } from "@/lib/product-form-seen";
 import { AFFILIATE_ROW_CAP, PRODUCT_CARD_CPU_SECONDS, PRODUCT_CARD_HELD_SECONDS, PRODUCT_CARD_MAX_BYTES, type AffiliateLoadSize, type AffiliatePageSize, type SitemapSize } from "@/lib/public-read-rules";
 import { BOOK_STRIPE_READS } from "@/lib/book-page-rules";
 import { FEED_READING_CONFIG_BYTES, FEED_READING_FENCE_COMMANDS, FEED_TIMEOUT_MS, MAX_FEEDS, NEW_FEED_READING_FENCE_COMMANDS } from "@/lib/calendar-sync";
@@ -1354,10 +1355,12 @@ export function besideSaveUsd(tier: Tier): number {
  * writeStoreAboutIf, Codex L-20261120-1755): ABOUT_FENCE_EXTRA_COMMANDS more than the unfenced write, as Upstash bills a
  * script's inner commands. Priced on every studio and API request of the month as if each wrote two (an agent's
  * proposal confirmed, then put back), the most one request writes. An import's rows carry theirs in
- * IMPORT_WORST_COMMANDS_PER_ROW and a store copy's products in COPY_COMMANDS.product.
+ * IMPORT_WORST_COMMANDS_PER_ROW and a store copy's products in COPY_COMMANDS.product. And the read a save of the
+ * product form makes first (lib/product-form-seen.ts SEEN_ABOUT_READS), as if every studio request were one.
  */
 export function aboutFenceUsd(tier: Tier): number {
-  return (STORE_ALLOWANCES[tier].studio + STORE_ALLOWANCES[tier].api) * 2 * ABOUT_FENCE_EXTRA_COMMANDS * COMMAND;
+  const { studio, api } = STORE_ALLOWANCES[tier];
+  return ((studio + api) * 2 * ABOUT_FENCE_EXTRA_COMMANDS + studio * SEEN_ABOUT_READS) * COMMAND;
 }
 
 /**
@@ -3089,6 +3092,7 @@ export const COST_LINES: CostLine[] = [
     sources: [
       // A product's long description written fenced by the store's erasure (aboutFenceUsd).
       { file: "lib/product-about-live.ts", names: ["ABOUT_FENCE_EXTRA_COMMANDS", "ABOUT_WRITE_IF_STORE_LIVE"] },
+      { file: "lib/product-form-seen.ts", names: ["SEEN_ABOUT_READS"] },
       // Goal save/removal: EVAL plus EXISTS, HEXISTS and one SET or DEL; four billed commands inside the studio request.
       { file: "lib/sales-goal.ts", names: ["SALES_GOAL_WRITE_COMMANDS"] },
       { file: "lib/store-allowance-rules.ts", names: ["STORE_ALLOWANCES", "studio"] },

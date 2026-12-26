@@ -52,7 +52,7 @@ import { retryPayPalCancelNotices, sweepPayPal } from "@/lib/paypal-delivery";
 import { dropEnrollment } from "@/lib/learn";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
-import { onAccount, platformKey } from "@/lib/stripe-account";
+import { StripeError, onAccount, platformKey } from "@/lib/stripe-account";
 import { isSettled } from "@/lib/instant-pay";
 import { CONFIRM_WITHIN_SECONDS, type SessionRecord, canConfirm, confirmPurchase, confirmationKey } from "@/lib/purchase-email";
 import { REMIND_WITHIN_SECONDS, remindAbandoned } from "@/lib/checkout-recovery";
@@ -374,6 +374,9 @@ return #ARGV - 2`;
  * walk reaches it (an hour is twelve runs, at most 3,600 sessions of one kind, when the store is reached every run).
  */
 const WALK_LATE_SECONDS = 60 * 60;
+/** Whether Stripe refused a list because it has no session of this very id, named with or without quotes. */
+const saysMissing = (error: unknown, id: string): boolean =>
+  error instanceof StripeError && (error.status === 400 || error.status === 404) && (error.code === "resource_missing" || /^No such /.test(error.stripeMessage)) && error.stripeMessage.split(/[^A-Za-z0-9_]+/).includes(id);
 
 /**
  * Walks one store's checkouts of the last day of one `kind`, newest first, at most MAX_PAGES_PER_STORE pages a run,
@@ -384,7 +387,9 @@ const WALK_LATE_SECONDS = 60 * 60;
  * before the deadline: one cut short by the deadline is read again next run. An order that failed is read again on
  * the walk's next round, not the next run (it never holds the walk up). Throws, as before, when Stripe cannot be
  * asked or answers a page that is not a list; a place Stripe no longer knows is let go then, so the next run starts
- * from the newest instead of failing the same way.
+ * from the newest instead of failing the same way. When the page after the kept place fails for any other reason, the
+ * place stays and this run reads the newest page instead, so orders paid today and the expired checkouts never wait on
+ * one page that keeps failing; when that one fails as well, Stripe is not answering, and it throws.
  */
 async function walkDay(store: Store, kind: WalkKind, since: number, deadline: number, counts: SweepCounts, handle: (rows: SessionRecord[]) => Promise<void>): Promise<void> {
   const account = store.stripeAccountId as string;
@@ -417,29 +422,56 @@ async function walkDay(store: Store, kind: WalkKind, since: number, deadline: nu
   }
   let place = after;
   let ended = false;
+  /** Asks for the page after a session, or the newest with "", and handles it. */
+  const read = async (from: string) => {
+    // Each checkout with its payment's charge and the charge's balance transaction, whose time (the settlement) decides a
+    // partner's dated end (lib/affiliates.ts paidAtOf).
+    const query = `/checkout/sessions?limit=100&status=${kind}&created[gte]=${since}&expand[]=data.payment_intent.latest_charge.balance_transaction${from ? `&starting_after=${encodeURIComponent(from)}` : ""}`;
+    const listed = await onAccount("GET", account, query);
+    // A page that is not a list is not "no checkouts" (CX-123 rule 24, L6): it is said as failed.
+    if (!Array.isArray(listed.data) || (listed.has_more !== true && listed.has_more !== false)) throw new UnknownReplyError("a page of checkouts");
+    return { rows: listed.data as SessionRecord[], more: listed.has_more };
+  };
+  /** The place is kept, and nothing after it can be read this run: said as failed, and the newest page is read instead. */
+  const newestInstead = async (why: unknown) => {
+    counts.failed += 1;
+    console.error("the page after the checkout sweep's place could not be read; the place is kept, and this run reads the newest page", store.handle, kind, describe(why));
+    await handle((await read("")).rows);
+  };
   try {
     for (let page = 0; page < MAX_PAGES_PER_STORE && Date.now() < deadline; page += 1) {
-      // Each checkout with its payment's charge and the charge's balance transaction, whose time (the settlement) decides a
-      // partner's dated end (lib/affiliates.ts paidAtOf).
-      const query = `/checkout/sessions?limit=100&status=${kind}&created[gte]=${since}&expand[]=data.payment_intent.latest_charge.balance_transaction${after ? `&starting_after=${encodeURIComponent(after)}` : ""}`;
-      let listed: Record<string, unknown>;
+      let listed: Awaited<ReturnType<typeof read>>;
       try {
-        listed = await onAccount("GET", account, query);
+        listed = await read(after);
       } catch (error) {
-        // The place may be a session Stripe no longer lists: let it go, so the next run is not stuck on it.
-        if (page === 0 && resumed) place = "";
+        // A place Stripe says it does not have is let go, so the next run is not stuck on it. Any other failure (a 500,
+        // a 429, a timeout) says nothing about the place, and it is kept (#4733).
+        if (page === 0 && resumed && saysMissing(error, after)) place = "";
+        else if (page === 0 && resumed && Date.now() < deadline) {
+          await newestInstead(error);
+          break;
+        }
         throw error;
       }
-      // A page that is not a list is not "no checkouts" (CX-123 rule 24, L6): it stops this store's sweep, said as failed.
-      if (!Array.isArray(listed.data) || (listed.has_more !== true && listed.has_more !== false)) throw new UnknownReplyError("a page of checkouts");
-      const rows = listed.data as SessionRecord[];
+      const { rows } = listed;
       await handle(rows);
       // Each step of a page checks the deadline before its next order: a page that ends past it may not be whole,
       // so the walk does not go past it (time only moves on, so before the deadline here means no step stopped early).
       if (Date.now() >= deadline) break;
       const last = rows[rows.length - 1];
-      if (listed.has_more !== true || !last || typeof last.id !== "string" || !WALK_SESSION.test(last.id)) {
+      if (!listed.more) {
         ended = true;
+        break;
+      }
+      // More follow, and nothing here says from where: not the end of the day, so the place stays as it was. Said as
+      // failed and never thrown: the store's other checkouts, the expired ones, do not wait for it.
+      if (!last || typeof last.id !== "string" || !WALK_SESSION.test(last.id)) {
+        if (page === 0 && resumed) {
+          await newestInstead("it says that more follow, and not from where");
+          break;
+        }
+        counts.failed += 1;
+        console.error("a page of checkouts says that more follow, and not from where; this walk carries on from its place next run", store.handle, kind);
         break;
       }
       after = last.id;
@@ -874,14 +906,15 @@ export async function sweepCheckouts(deadline: number, taxPolicyValue: unknown =
   // The buyers' notices of canceled PayPal orders the sender refused, tried again once a run, for every store
   // (lib/paypal-sales.ts, retryCancelNotices): one ZRANGEBYSCORE, and a batch at most.
   await retryPayPalCancelNotices(deadline).catch((error) => console.error("trying canceled PayPal orders' notices again failed", error));
-  // The stores with open payment requests, read once a run.
-  const requesting = await storesWithRequests().catch(() => new Set<string>());
   // Pending affiliate links the stores' own listings no longer bring (past their checkout's day, a store this run does
   // not reach), first, inside the run's deadline (lib/affiliates.ts notePendingDue, owner's decision 6).
   counts.failed += await notePendingDue(Math.floor(Date.now() / 1000), deadline).catch((error: unknown) => {
     console.error("reading the pending affiliate links' list failed", describe(error));
     return 0;
   });
+  // The stores with open payment requests, read once a run, after what does not need them. Not read, the run stops before its first store with its
+  // place kept (#4729): read as "none", a store that only takes requests was passed over and the place moved on.
+  const requesting = await storesWithRequests();
   // Redis's SCAN may hand back the same key on more than one page (and a store
   // moving between addresses is seen under both), so each store is swept at
   // most once a run: the job's per-store figures (PAYPAL_WATCH_RANGES and

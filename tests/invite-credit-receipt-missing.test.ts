@@ -27,7 +27,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   const path = url.pathname.replace(/^\/v1/, "");
   const method = init?.method ?? "GET";
   const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
-  if (method === "GET" && path === "/invoices") return answer({ object: "list", data: invoices.get(url.searchParams.get("customer") ?? "") ?? [], has_more: false });
+  if (method === "GET" && path === "/invoices") return answer({ object: "list", data: (invoices.get(url.searchParams.get("customer") ?? "") ?? []).map((row) => ({ customer: url.searchParams.get("customer"), ...(row as object) })), has_more: false });
   if (method === "GET" && path === "/refunds") return answer({ object: "list", data: [], has_more: false });
   const txns = path.match(/^\/customers\/(cus_[A-Za-z0-9]+)\/balance_transactions$/);
   // The history never shows the credit: only the POST's own answer could confirm it.

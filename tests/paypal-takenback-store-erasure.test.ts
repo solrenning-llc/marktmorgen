@@ -9,7 +9,7 @@
  * back on the watch or told. Synthetic PayPal, clock and Redis only; fetch answers only the stand-ins here.
  */
 import { TEST_CONSENT } from "./digital-consent-fixture";
-import { claimHandle, ensureStatsId, addProduct, setProductLink, setSubscription, setPayPalSeller, storeForEmail, storeIdCommand, storeRef, ERASING_KEY, erasingField } from "@/lib/store";
+import { claimHandle, ensureStatsId, addProduct, setProductLink, setSubscription, setPayPalSeller, storeForEmail, ownerKey, storeIdCommand, storeRef, ERASING_KEY, erasingField } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
 import { backKey, captureOrder, openOrder, refundedKey, reversedKey, watchPayPal } from "@/lib/paypal-sales";
 import { handOverPayPal } from "@/lib/paypal-delivery";
@@ -169,6 +169,40 @@ async function main(): Promise<void> {
     is("the refund is marked", (await redis.pipeline([["ZSCORE", refundedKey(statsId), order]]))[0] !== null, true);
     is("and kept for good for the affiliate book", (await redis.pipeline([["HLEN", backKey(statsId)]]))[0], 1);
     is("and the order leaves the watch", (await redis.pipeline([["ZSCORE", watch, order]]))[0], null);
+  }
+
+  part("A live store without an id key: one from before ids, and one whose id key was lost as it was given its id");
+  for (const early of [true, false]) {
+    const { store: made, watch, order } = await seller(`owner-noid${early ? "early" : "lost"}@example.com`, `noid${early ? "early" : "lost"}`);
+    const statsId = made.statsId as string;
+    const record = await ownerKey(storeRef(made));
+    await redis.pipeline([["DEL", storeIdCommand(made.sid)[1]]]);
+    if (early) await redis.pipeline([["SET", record, JSON.stringify({ ...JSON.parse((await redis.pipeline([["GET", record]]))[0] as string), sid: undefined })]]);
+    const store = { ...made, sid: early ? "" : made.sid };
+    const what = early ? "from before ids" : "its id key lost";
+    captureStatus = "SOMETHING_NEW";
+    await watchPayPal(store, Date.now() + 10_000, on);
+    const due = (await redis.pipeline([["ZSCORE", watch, order]]))[0];
+    is(`${what}: an order asked about again is put back on the watch`, Number(due) > clock, true);
+    clock = Number(due);
+    captureStatus = "REFUNDED";
+    const before = told;
+    await watchPayPal(store, Date.now() + 10_000, on);
+    const marks = async () => [(await redis.pipeline([["ZSCORE", refundedKey(statsId), order]]))[0] !== null, (await redis.pipeline([["HLEN", backKey(statsId)]]))[0]];
+    is(`${what}: its refund is marked, kept for good and told`, [await marks(), told - before], [[true, 1], 1]);
+    // Deleted, and its owner's record gone or another store's: the refusal stands.
+    for (const next of ["none", "another", "unreadable", "erasing"]) {
+      await redis.pipeline([["DEL", refundedKey(statsId), backKey(statsId)], ["ZADD", watch, String(clock), order]]);
+      const kept = (await redis.pipeline([["GET", record]]))[0] as string;
+      if (next === "none") await redis.pipeline([["DEL", record]]);
+      if (next === "another") await redis.pipeline([["SET", record, JSON.stringify({ ...JSON.parse(kept), sid: "0123456789abcdef01234567", statsId: "0123456789abcdef01234567" })]]);
+      if (next === "unreadable") await redis.pipeline([["SET", record, "{"]]);
+      if (next === "erasing") await redis.pipeline([["HSET", ERASING_KEY, await erasingField(storeRef(store)), String(clock)]]);
+      const heard = told;
+      await watchPayPal(store, Date.now() + 10_000, on);
+      is(`${what}, then ${next}: nothing marked, nobody told`, [await marks(), told - heard], [[false, 0], 0]);
+      await redis.pipeline([["SET", record, kept], ["HDEL", ERASING_KEY, await erasingField(storeRef(store))]]);
+    }
   }
 
   part("Control: a reversed payment on a live store gets its own mark too");

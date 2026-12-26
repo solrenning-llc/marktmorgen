@@ -1802,7 +1802,8 @@ export const PAYPAL_CAPTURE_WATCH = { countCommandsPerTry: 2, watchCommandsPerCa
  * What the store's fence adds to a PayPal order once PayPal answered (lib/paypal-sales.ts; #6079), in Redis commands: an
  * EXISTS and an HEXISTS inside the step that writes the payment down (settleCommands, once an order), and those and the
  * EVAL itself where two plain commands were (laterCommands, for an order kept for the job's next look, at most
- * capturesAskedPerOrderAtMost times; cancelCommands, once, for one never confirmed). Inside that order's own work (line
+ * capturesAskedPerOrderAtMost times; cancelCommands, once, for one never confirmed). A live store with no id key is
+ * refused once first (3 commands) and has its record read (1) before each of them. Inside that order's own work (line
  * orders, ORDER_COMPUTE): together under a tenth of it. Held in tests/paypal-settle-store-erasure.test.ts.
  */
 export const PAYPAL_LIVE_FENCES = { settleCommands: 2, laterCommands: 3, cancelCommands: 3 } as const;
@@ -1895,7 +1896,9 @@ export const PAYPAL_REFUND_WATCH = {
  *   store is live (PAYPAL_WATCH_IF_LIVE: the EVAL and its EXISTS, HEXISTS and ZADD, 4 commands; Codex G-1144) and
  *   tells nothing, so its worst is the marks, one script and that fenced write an hour (looksPerDayAtMost, the watch's own hourly look),
  *   for as long as the watch keeps the order (daysAtMost, the paid record's 400 days): no count of tries, bounded by
- *   the watch itself and by its REFUND_WATCH_BATCH orders a run.
+ *   the watch itself and by its REFUND_WATCH_BATCH orders a run. A fence that refuses a store whose record is still there
+ *   (one with no id key: behindFence in lib/paypal-sales.ts) reads that record and runs that script once more: the few
+ *   stores from before ids, and one whose id key was lost, never the watch's ordinary look.
  * A company fixed cost of the five-minute job like PAYPAL_REFUND_WATCH (NOT_A_COST.REFUND_WATCH_BATCH), held by
  * tests/affiliate-refund-lifetime.test.ts.
  */

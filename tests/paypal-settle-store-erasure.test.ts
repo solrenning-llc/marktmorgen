@@ -6,7 +6,7 @@
  * (its id key still there, the store not being deleted). Synthetic PayPal, clock and Redis only.
  */
 import { TEST_CONSENT } from "./digital-consent-fixture";
-import { claimHandle, ensureStatsId, addProduct, setProductLink, setSubscription, setPayPalSeller, storeForEmail, storeIdCommand, storeRef, ERASING_KEY, erasingField } from "@/lib/store";
+import { claimHandle, ensureStatsId, addProduct, setProductLink, setSubscription, setPayPalSeller, storeForEmail, storeIdCommand, storeRef, ownerKey, ERASING_KEY, erasingField } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
 import { PENDING_GIVE_UP_SECONDS, captureOrder, openOrder, watchPayPal } from "@/lib/paypal-sales";
 import { store as redis } from "./redis-stub";
@@ -68,10 +68,10 @@ type Seller = Awaited<ReturnType<typeof seller>>;
 /** What a deletion takes of the store's PayPal sales, and the notice queue. */
 const ours = ({ store, order }: Seller) => redis.keys().filter((key) => key.startsWith("nl:ppsell:") && (key.includes(store.statsId as string) || key.endsWith(order))).filter((key) => key !== `nl:ppsell:try:${order}`);
 const queued = async (order: string) => ((await redis.pipeline([["ZSCORE", "nl:ppsell:tell", order]]))[0] ?? null) !== null;
-/** The deletion, whole or just begun, while PayPal answers: its mark, its families gone and, whole, its id key. */
+/** The deletion, whole or just begun, while PayPal answers: its mark, its families gone and, whole, its id key and record. */
 const erased = (one: Seller, whole: boolean) => async () => {
   const families = ours(one);
-  await redis.pipeline([["HSET", ERASING_KEY, await erasingField(storeRef(one.store)), String(clock)], ...(whole ? [["DEL", storeIdCommand(one.store.sid)[1]]] : []), ...families.map((key) => ["DEL", key])]);
+  await redis.pipeline([["HSET", ERASING_KEY, await erasingField(storeRef(one.store)), String(clock)], ...(whole ? [["DEL", storeIdCommand(one.store.sid)[1]], ["DEL", await ownerKey(storeRef(one.store))]] : []), ...families.map((key) => ["DEL", key])]);
 };
 
 let handed = 0;
@@ -146,8 +146,9 @@ async function main(): Promise<void> {
     clock += PENDING_GIVE_UP_SECONDS + 60;
     await sweep(two);
     is("never confirmed, it is canceled and told", [(await redis.pipeline([["EXISTS", `nl:ppsell:canceled:${two.order}`]]))[0], told], [1, 1]);
-    // The mark's answer in a shape that is not its own tells nobody, and the order is asked about again; a mark written
-    // by a run whose next step was lost was told by it, and only the order is let go.
+    // The mark's answer in a shape that is not its own tells nobody in this run, and the order is asked about again. The
+    // step did write the mark and the two notices in line, so the next run only lets the order go: the notices' own job
+    // tells them (retryCancelNotices).
     const three = await seller("livetwice");
     await captureOrder(three.store, three.order);
     clock += PENDING_GIVE_UP_SECONDS + 60;
@@ -159,10 +160,34 @@ async function main(): Promise<void> {
     await sweep(three);
     redis.pipeline = real;
     const waits = async () => ((await redis.pipeline([["ZSCORE", `nl:ppsell:pending:${three.store.statsId}`, three.order]]))[0] ?? null) !== null;
-    is("an answer that does not read: nobody told, and it waits", [told, await waits()], [1, true]);
+    is("an answer that does not read: nobody told in this run, the notice in line, and the order waits", [told, await queued(three.order), await waits()], [1, true, true]);
     clock += 3_600;
     await sweep(three);
-    is("its mark is there already: let go, and not told twice", [told, await waits()], [1, false]);
+    is("its mark is there already: the order is let go, and the notice stays in line for its own job", [told, await queued(three.order), await waits()], [1, true, false]);
+  }
+
+  part("Controls: a live store with no id key, from before ids or with its key lost, is not a deleted one");
+  for (const lost of [true, false]) {
+    const kind = lost ? "its id key lost" : "from before ids";
+    const [one, two, three] = [await seller(lost ? "lostone" : "oldone"), await seller(lost ? "losttwo" : "oldtwo"), await seller(lost ? "lostthree" : "oldthree")];
+    for (const each of [one, two, three]) {
+      await redis.pipeline([["DEL", storeIdCommand(each.store.sid)[1]]]);
+      if (lost) continue;
+      const record = await ownerKey(storeRef(each.store));
+      const { sid: _sid, ...kept } = JSON.parse((await redis.pipeline([["GET", record]]))[0] as string) as Record<string, unknown>;
+      await redis.pipeline([["SET", record, JSON.stringify(kept)]]);
+      each.store = { ...each.store, sid: "" };
+    }
+    const before = [handed, told];
+    status = "COMPLETED";
+    const bought = await captureOrder(one.store, one.order);
+    is(`${kind}: a completed payment is written down`, [bought.ok, (await redis.pipeline([["EXISTS", `nl:ppsell:paid:${one.order}`]]))[0]], [true, 1]);
+    status = "PENDING";
+    is(`${kind}: a pending one is kept for the job`, [await captureOrder(two.store, two.order), (await redis.pipeline([["ZCARD", `nl:ppsell:pending:${two.store.statsId}`], ["EXISTS", `nl:ppsell:o:${two.order}`]]))], [{ ok: false, reason: "pending" }, [1, 1]]);
+    await captureOrder(three.store, three.order);
+    clock += PENDING_GIVE_UP_SECONDS + 60;
+    await sweep(three);
+    is(`${kind}: one never confirmed is canceled and told`, [(await redis.pipeline([["EXISTS", `nl:ppsell:canceled:${three.order}`]]))[0], told - before[1]], [1, 1]);
   }
 
   part("What the fence costs, as tests/plan-cost-registry.ts prices it");

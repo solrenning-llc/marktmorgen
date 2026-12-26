@@ -61,7 +61,7 @@ import { plainAmount, formatMoney } from "@/lib/money";
 import { saleOff, salePrice } from "@/lib/store-sale";
 import { sendEmailPinned } from "@/lib/email";
 import { isPaidUp } from "@/lib/billing";
-import { ERASING_KEY, type Listing, type Store, erasingField, setPastBuyers, storeIdCommand, storeRef } from "@/lib/store";
+import { ERASING_KEY, type Listing, type Store, erasingField, ownerKey, setPastBuyers, storeIdCommand, storeRef } from "@/lib/store";
 import { speech } from "@/lib/buyer-words";
 import { givingWords } from "@/lib/buyer-words/giving";
 
@@ -223,6 +223,33 @@ const PAYPAL_CANCEL_IF_LIVE = `-- marktmorgen:paypal-cancel-if-live:v1
 if redis.call("EXISTS", KEYS[1]) == 0 or redis.call("HEXISTS", KEYS[2], ARGV[1]) == 1 then return -1 end
 local first = redis.call("SET", KEYS[3], ARGV[2], "NX", "EX", ARGV[3])
 return {first and 1 or 0, redis.call("ZADD", KEYS[4], "NX", ARGV[4], ARGV[5], ARGV[4], "c:" .. ARGV[5])}`;
+/**
+ * One write behind the store's fence. `write` is given the key that says the store is there, the erasing hash and the
+ * store's field in it; `refused` tells the fence's own answer from the others. That key is the store's id key. A live
+ * store can be without one: a store from before ids, or one whose id key was lost as it was given its id
+ * (ensureStoreId writes it after the record). So a refusal is believed only once the owner's record is gone too, or is
+ * another store's: while the record is still this very store's, the same step runs again behind it. A deletion removes
+ * the record in one step with the id key (closeStoreRecord), and one that has begun is refused there as before. One read
+ * and the script again, only after a refusal; an answer that does not read leaves the refusal as it is.
+ */
+async function behindFence<T>(store: Store, write: (live: string, erasing: string, field: string) => Promise<T>, refused: (answer: T) => boolean): Promise<T> {
+  const ref = storeRef(store);
+  const field = await erasingField(ref);
+  const answer = await write(storeIdCommand(store.sid)[1], ERASING_KEY, field);
+  if (!refused(answer)) return answer;
+  const recordKey = await ownerKey(ref);
+  const read = repliesFor(await redisPipeline([["GET", recordKey]]), 1)?.[0];
+  if (typeof read !== "string") return answer;
+  let kept: { sid?: unknown; statsId?: unknown } | null;
+  try {
+    kept = JSON.parse(read) as { sid?: unknown; statsId?: unknown } | null;
+  } catch {
+    return answer;
+  }
+  return kept && (kept.sid ?? "") === store.sid && kept.statsId === store.statsId ? write(recordKey, ERASING_KEY, field) : answer;
+}
+/** A fence's -1 as the one reply of its script. */
+const fenceRefused = (replies: unknown): boolean => Array.isArray(replies) && replies.length === 1 && replies[0] === -1;
 /** Orders whose payment PayPal holds as pending, scored by when they were taken. */
 const pendingKey = (statsId: string) => `nl:ppsell:pending:${statsId}`;
 /** An order canceled because PayPal never confirmed its payment (cancelOrder): what its notices and its page say. */
@@ -1100,10 +1127,11 @@ function keptUntil(opened: Opened): number {
 async function watchLater(store: Store, order: string, opened: Opened): Promise<void> {
   const now = Math.floor(Date.now() / 1000);
   const until = Math.max(keptUntil(opened), now + KEPT_AFTER_LATE_ANSWER_SECONDS);
-  const [live, erasing, field] = await liveKeys(store);
-  await redisPipeline([
-    ["EVAL", PAYPAL_LATER_IF_LIVE, 4, live, erasing, orderKey(order), pendingKey(opened.s), field, JSON.stringify(opened), String(until), String(now), order],
-  ]);
+  await behindFence(
+    store,
+    (live, erasing, field) => redisPipeline([["EVAL", PAYPAL_LATER_IF_LIVE, 4, live, erasing, orderKey(order), pendingKey(opened.s), field, JSON.stringify(opened), String(until), String(now), order]]),
+    fenceRefused,
+  );
 }
 
 /**
@@ -1181,15 +1209,11 @@ async function standing(order: string, opened: Opened): Promise<CaptureResult> {
   return read[0] !== null ? { ok: false, reason: "pending" } : { ok: false, reason: "unknown" };
 }
 
-/** What a write behind the store's fence reads: its id key, the erasing hash, its field there. */
-const liveKeys = async (store: Store): Promise<[string, string, string]> => [storeIdCommand(store.sid)[1], ERASING_KEY, await erasingField(storeRef(store))];
-
 /**
  * Writes a completed payment down, once. Returns it, and whether this call wrote it; null when the store is gone or
  * being deleted: the payment is PayPal's and the creator's, and nothing about it is kept here again (#6079).
  */
 async function settle(store: Store, order: string, opened: Opened, captureId: string, email: string): Promise<{ paid: Paid; fresh: boolean } | null> {
-  const [live, erasing, field] = await liveKeys(store);
   const paid: Paid = {
     store: opened.s,
     order,
@@ -1208,16 +1232,21 @@ async function settle(store: Store, order: string, opened: Opened, captureId: st
   };
   // The record and every list it belongs in, written in one step (PAYPAL_SETTLE): a paid order is never written down
   // and left in no list, whatever reaches Redis or comes back from it. The answer read exactly (rule 24): 1 written
-  // here, 0 written before, -1 the store gone; anything else is unknown and thrown, never taken for either, and the next try finds the
-  // payment either written with every list or not written at all (the capture itself is asked again under its own
+  // here, 0 written before, -1 the store gone (behindFence); anything else is unknown and thrown, never taken for either, and
+  // the next try finds the payment either written with every list or not written at all (the capture itself is asked again under its own
   // request id).
   const wrote = repliesFor(
-    await redisPipeline([[
-      "EVAL", PAYPAL_SETTLE, 8,
-      paidKey(order), handOverKey(opened.s), watchKey(opened.s), ownKey(opened.s, email, opened.p), pendingKey(opened.s), salesKey(opened.s), live, erasing,
-      JSON.stringify(paid), PAID_KEPT_SECONDS, order, String(paid.at), String(nextLook(paid.at, paid.at) ?? paid.at),
-      String(paid.at - SALES_KEPT_SECONDS), SALES_KEPT_SECONDS, field,
-    ]]),
+    await behindFence(
+      store,
+      (live, erasing, field) =>
+        redisPipeline([[
+          "EVAL", PAYPAL_SETTLE, 8,
+          paidKey(order), handOverKey(opened.s), watchKey(opened.s), ownKey(opened.s, email, opened.p), pendingKey(opened.s), salesKey(opened.s), live, erasing,
+          JSON.stringify(paid), PAID_KEPT_SECONDS, order, String(paid.at), String(nextLook(paid.at, paid.at) ?? paid.at),
+          String(paid.at - SALES_KEPT_SECONDS), SALES_KEPT_SECONDS, field,
+        ]]),
+      fenceRefused,
+    ),
     1,
   );
   if (!wrote || (wrote[0] !== 0 && wrote[0] !== 1 && wrote[0] !== -1)) throw new UnknownReplyError("writing a PayPal payment down");
@@ -1466,11 +1495,13 @@ async function cancelOrder(
   if (!tell) return;
   const at = Math.floor(Date.now() / 1000);
   const canceled: CanceledOrder = { order, store: statsId, handle: opened.h, product: opened.p, cents: opened.c, currency: opened.cur, email: email || null, charged, at };
-  const [live, erasing, field] = await liveKeys(store);
   const answer = repliesFor(
-    await redisPipeline([
-      ["EVAL", PAYPAL_CANCEL_IF_LIVE, 4, live, erasing, canceledKey(order), CANCEL_NOTICE_QUEUE, field, JSON.stringify(canceled), CANCELED_KEPT_SECONDS, String(at + CANCEL_NOTICE_EVERY_SECONDS), order],
-    ]),
+    await behindFence(
+      store,
+      (live, erasing, field) =>
+        redisPipeline([["EVAL", PAYPAL_CANCEL_IF_LIVE, 4, live, erasing, canceledKey(order), CANCEL_NOTICE_QUEUE, field, JSON.stringify(canceled), CANCELED_KEPT_SECONDS, String(at + CANCEL_NOTICE_EVERY_SECONDS), order]]),
+      fenceRefused,
+    ),
     1,
   )?.[0];
   // -1, the store deleted while PayPal answered: nobody is told, and nothing of the order is kept again.
@@ -1758,16 +1789,18 @@ export async function watchPayPal(
 
   const dropStart = on.dropStart;
   // Every write that puts an order back on the watch is fenced against the store's erasure (PAYPAL_WATCH_IF_LIVE).
-  const storeIdKey = storeIdCommand(store.sid)[1];
-  const erasing = await erasingField(storeRef(store));
   const watchAt = (score: number, order: string) =>
-    redisPipeline([["EVAL", PAYPAL_WATCH_IF_LIVE, 3, storeIdKey, ERASING_KEY, watchKey(statsId), erasing, String(score), order]]);
+    behindFence(store, (live, erasing, field) => redisPipeline([["EVAL", PAYPAL_WATCH_IF_LIVE, 3, live, erasing, watchKey(statsId), field, String(score), order]]), fenceRefused);
   // The take-back marks, fenced the same way (PAYPAL_MARK_IF_LIVE, Codex G-20261120-1631): both replies, read by
   // markWritten; null when the store is erased or being erased, or the answer is not one it gives. Not marked, the
   // order goes back on the watch, behind the same fence, so an erased store gets that back neither.
   const markIfLive = async (key: string, nx: boolean, order: string): Promise<unknown[] | null> => {
     const reply = repliesFor(
-      await redisPipeline([["EVAL", PAYPAL_MARK_IF_LIVE, 3, storeIdKey, ERASING_KEY, key, erasing, String(now), order, nx ? "NX" : "", SALES_KEPT_SECONDS]]),
+      await behindFence(
+        store,
+        (live, erasing, field) => redisPipeline([["EVAL", PAYPAL_MARK_IF_LIVE, 3, live, erasing, key, field, String(now), order, nx ? "NX" : "", SALES_KEPT_SECONDS]]),
+        fenceRefused,
+      ),
       1,
     )?.[0];
     return Array.isArray(reply) && reply.length === 2 ? reply : null;
@@ -1875,7 +1908,11 @@ export async function watchPayPal(
     // only while the store is live; null is the fence refusing, read below as not kept.
     let lasting: unknown[] | null = null;
     try {
-      lasting = await orderWriteIfStoreLive(store, [["HSETNX", backKey(statsId), paypalPaymentId(paid.capture), String(now)]], storeIdKey, ERASING_KEY, erasing);
+      lasting = await behindFence(
+        store,
+        (live, erasing, field) => orderWriteIfStoreLive(store, [["HSETNX", backKey(statsId), paypalPaymentId(paid.capture), String(now)]], live, erasing, field),
+        (answer) => answer === null,
+      );
     } catch (error) {
       console.error("a PayPal refund could not be kept for the affiliate book", error);
     }

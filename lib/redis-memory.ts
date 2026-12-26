@@ -5332,6 +5332,7 @@ export class MemoryRedis {
    */
   private storeForHit(args: string[]): unknown {
     const [recordKey, link, product, capText] = args;
+    this.scriptCalls += 1; // The GET the script makes, billed besides the EVAL.
     const stored = this.run(["GET", recordKey]);
     if (typeof stored !== "string") return null;
     // A lone surrogate's escape is read as U+FFFD first, as the script does; one left would be refused, as Redis's

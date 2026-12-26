@@ -33,7 +33,7 @@ import { readAbout } from "@/lib/product-about";
 import { withinLimit } from "@/lib/request-guard";
 import { summaries, summaryOf } from "@/lib/reviews";
 import { stockLeft } from "@/lib/stock";
-import { addProduct, claimHandle, setProductFields, setProductFile, setProductLegal, setProductShipping, setSubscription, storeFolder, storeForEmail, storeForHandle, storeForPage } from "@/lib/store";
+import { addProduct, claimHandle, setProductFields, setProductFile, setProductLegal, setProductShipping, setSubscription, storeFolder, storeForEmail, storeForHandle, storeForHit, storeForPage } from "@/lib/store";
 import { activeShipping, parseShipping } from "@/lib/shipping";
 import { MAX_PROP65 } from "@/lib/physical-legal";
 import { LEGAL_RECORD_MAX_BYTES } from "@/lib/physical-legal-record";
@@ -330,7 +330,7 @@ async function main(): Promise<void> {
   // And the request the page is, counted in the store's window: priced apart (tests/plan-cost-registry.ts, public-requests).
   is("a full page of a store that pays is drawn in a few reads", [listings.length, (await counted(drawFront)) <= COMMANDS.frontPage + REQUEST_COMMANDS], [24, true]);
   const countFront = async (ip: string) => {
-    const store = (await storeForHandle("joy"))!;
+    const { store } = (await storeForHit("joy"))!;
     await withinLimit("hit", `${ip}|${store.handle}`, 120, 600);
     await countHit(asking(ip), store, { kind: "view", source: "instagram", medium: "", campaign: "" });
     await countVisit(asking(ip), store);

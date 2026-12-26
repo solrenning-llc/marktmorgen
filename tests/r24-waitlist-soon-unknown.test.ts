@@ -23,8 +23,7 @@
  * Healthy and confirmed-empty readings read exactly as before.
  * Synthetic store; one reply injected at a time; no network.
  */
-import { readFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { readFileSync, readdirSync } from "node:fs";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, storeForEmail } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
 import { isSoon, joinWaitlist, setSoon, soonProducts, waitlistViews } from "@/lib/waitlist";
@@ -210,7 +209,9 @@ async function main(): Promise<void> {
   is("the package offer only while open", page.includes(") : open && product.callPackage ? ("), true);
 
   part("Every caller: no lenient default left in app, lib or components");
-  const callers = execFileSync("git", ["grep", "-n", "-E", "\\b(isSoon|soonProducts)\\(", "--", "app", "lib", "components"], { encoding: "utf8" }).trim().split("\n");
+  // Read from the files, not asked of git: a copy of them with no repository runs this too (#6071).
+  const files = ["app", "lib", "components"].flatMap((dir) => readdirSync(dir, { recursive: true, encoding: "utf8" }).map((name) => `${dir}/${name}`)).filter((path) => /\.tsx?$/.test(path));
+  const callers = files.flatMap((path) => readFileSync(path, "utf8").split("\n").flatMap((line, i) => (/\b(isSoon|soonProducts)\(/.test(line) ? [`${path}:${i + 1}:${line}`] : [])));
   is("the callers found (two readers, one join, one view, one page)", callers.length >= 5, true);
   const lenient = callers.filter((line) => /\.catch\(\(\) => (false|new Set|\[\]|\(\{\}\)|\{\})/.test(line));
   is("none defaults to false or an empty set", lenient, []);

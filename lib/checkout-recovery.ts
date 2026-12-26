@@ -41,7 +41,7 @@
  */
 import { fromPrice, listedLengths } from "@/lib/call-lengths";
 import { takeDataBytes } from "@/lib/store-data";
-import { ensureListId, saleHandles, storeRef } from "@/lib/store";
+import { ensureListId, saleHandles, storeRecordAt, storeRef } from "@/lib/store";
 import { activeIntro } from "@/lib/intro-price";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { normaliseEmail } from "@/lib/auth";
@@ -171,14 +171,19 @@ class StopLinkErased extends Error {}
 
 /**
  * Whether the store was deleted since the reminder read it: its id key goes in the same step as its record
- * (closeStoreRecord, lib/store.ts), before what the store kept is looked for. One that moved to another address still has it. Read exactly: anything but a text
- * or an exact null is unknown and throws, never "still there". A store from before ids has no such key and is not asked.
+ * (closeStoreRecord, lib/store.ts), before what the store kept is looked for. One that moved to another address still
+ * has it. A key that is not there is not enough: the write that made it can fail once the record names the id
+ * (ensureStoreId), so the store's own record is asked too, and only one that is gone, or is another store's, is a
+ * deletion. Both read exactly: an answer that is not known throws, never "still there" and never "deleted". A store
+ * from before ids has no such key and is not asked.
  */
 async function storeDeleted(store: Store): Promise<boolean> {
   if (!store.sid) return false;
   const ref = repliesFor(await redisPipeline([["GET", `nl:store:id:${store.sid}`]]), 1)?.[0];
   if (ref !== null && (typeof ref !== "string" || !ref)) throw new UnknownReplyError("whether a reminder's store is still there");
-  return ref === null;
+  if (ref !== null) return false;
+  const kept = await storeRecordAt(storeRef(store));
+  return kept.state === "gone" || kept.sid !== store.sid;
 }
 
 async function stopLink(store: Store, email: string): Promise<{ token: string; page: string; oneClick: string }> {
@@ -698,7 +703,8 @@ async function deliver(
       return "skip";
     }
   } catch (error) {
-    if (stop) await redisPipeline([["DEL", linkKey(stop.token)]]).catch(() => null);
+    // Its note goes after it, in the same call: a note stays only where the link may.
+    if (stop) await redisPipeline([["DEL", linkKey(stop.token)], ["ZREM", notesKey(statsId, email), linkKey(stop.token)]]).catch(() => null);
     await redisPipeline([["DEL", sentKey(id)], ["DEL", onceKey(statsId, email, onceFor)]]);
     // Deleted since the first check: nothing is kept and nothing is sent, as when the admission finds it.
     if (error instanceof StopLinkErased) return "skip";

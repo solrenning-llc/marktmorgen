@@ -19,7 +19,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { remindAbandoned, remindAssisted } from "@/lib/checkout-recovery";
-import { addProduct, claimHandle, ensureListId, ensureStatsId, setProductLink, setRecovery, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, ownerKey, setProductLink, setRecovery, setStripeAccount, setSubscription, storeForEmail, storeRef } from "@/lib/store";
 import { suppressCommand } from "@/lib/suppression";
 import { forgetNoted, noteForErasure, notesKey } from "@/lib/erasure-index";
 import { store as redis } from "./redis-stub";
@@ -255,7 +255,7 @@ test("control: a stop link written whole stays for the reminder it is sent in", 
     looked = 1 + (redis.scriptCalls - before) - 1;
     return replies;
   }, () => intercept((c) => key !== "" && isStoreLook(c), async (c, real) => { looked += c.length; return real(c); }, () => remindAbandoned(store, left(id, email))));
-  assert.equal(looked, STOP_LINK_FENCE_COMMANDS, "its looks at the store's deleted people and at the store cost what is priced");
+  assert.equal(looked, STOP_LINK_FENCE_COMMANDS - 1, "its looks cost what is priced, less the store's record, read only where its id key is not there");
   assert.ok(key, "the stop link was written");
   assert.notEqual((await redis.pipeline([["GET", key]]))[0], null, "the sent reminder's stop link is kept");
 });
@@ -373,6 +373,16 @@ test("a store read before it had a list: its deleted people are still found (#47
   assert.deepEqual(redis.keys().filter((key) => key.startsWith("nl:recover:link:") && String(redis.run(["GET", key])).includes(email)), []);
 });
 
+/** The store as a deletion leaves it, its id key and its record gone in one step (closeStoreRecord); run what it gives to have both back. */
+async function gone(store: Awaited<ReturnType<typeof shop>>) {
+  const keys = [`nl:store:id:${store.sid}`, await ownerKey(storeRef(store))];
+  const held = keys.map((key) => redis.run(["GET", key]) as string);
+  assert.ok(held.every(Boolean), "the store has its id key and its record");
+  return { drop: () => redis.run(["DEL", ...keys]), back: () => keys.forEach((key, i) => redis.run(["SET", key, held[i]])) };
+}
+/** The look at the store's own record, once its id key is not there. */
+const isRecordLook = (key: string) => (commands: Commands) => commands.length === 1 && commands[0][0] === "GET" && commands[0][1] === key;
+
 /** Every key a reminder leaves about its buyer. */
 const traces = () => redis.keys().filter((key) => /^nl:(?:recover:(?:link|sent|once|carts|off)|erase:ix):/.test(key));
 
@@ -383,12 +393,10 @@ test("a store deleted while its reminder waited on Stripe or was written: no ema
     const { id, email } = fresh();
     const before = sent.length;
     const kept = new Set(traces());
-    const idKey = `nl:store:id:${store.sid}`;
-    const ref = redis.run(["GET", idKey]) as string;
-    assert.ok(ref, "the store has its id key");
+    const deleted = await gone(store);
     let met = false;
-    const outcome = await intercept(when, async (commands, real) => { met = true; redis.run(["DEL", idKey]); return real(commands); }, () => remindAbandoned(store, left(id, email)));
-    redis.run(["SET", idKey, ref]);
+    const outcome = await intercept(when, async (commands, real) => { met = true; deleted.drop(); return real(commands); }, () => remindAbandoned(store, left(id, email)));
+    deleted.back();
     assert.deepEqual([met, outcome, sent.slice(before), traces().filter((key) => !kept.has(key))], [true, "skip", [], []], label);
   }
 });
@@ -398,10 +406,9 @@ test("the store deleted meanwhile: the notes that lead to the buyer's earlier li
   const { id, email } = fresh();
   const earlier = "nl:recover:link:an-earlier-one";
   await redis.pipeline(noteForErasure(store.statsId!, email, earlier));
-  const idKey = `nl:store:id:${store.sid}`;
-  const ref = redis.run(["GET", idKey]) as string;
-  const outcome = await intercept(isLink, async (commands, real) => { redis.run(["DEL", idKey]); return real(commands); }, () => remindAbandoned(store, left(id, email)));
-  redis.run(["SET", idKey, ref]);
+  const deleted = await gone(store);
+  const outcome = await intercept(isLink, async (commands, real) => { deleted.drop(); return real(commands); }, () => remindAbandoned(store, left(id, email)));
+  deleted.back();
   assert.deepEqual([outcome, redis.run(["ZRANGE", notesKey(store.statsId!, email), 0, -1])], ["skip", [earlier]]);
 });
 
@@ -415,11 +422,13 @@ test("a store that moved to another address meanwhile still sends", async () => 
   assert.equal(outcome, "sent");
 });
 
-test("whether the store is still there does not read: unknown, nothing sent, no link or claim left, and the next pass sends", async () => {
+test("whether the store is still there does not read: unknown, nothing sent, no link or claim left, the notes of earlier links kept, and the next pass sends", async () => {
   for (const answer of [async () => [], async () => [0], async () => [""], async () => [["x"]], async () => { throw new Error("Redis request timed out"); }] as (() => Promise<unknown[]>)[]) {
     const store = await shop();
     const { id, email } = fresh();
     const before = sent.length;
+    const earlier = "nl:recover:link:an-earlier-one";
+    await redis.pipeline(noteForErasure(store.statsId!, email, earlier));
     let key = "";
     let lost = false;
     await assert.rejects(intercept((c) => isLink(c) || (key !== "" && !lost && isStoreLook(c)), async (commands, real) => {
@@ -427,7 +436,63 @@ test("whether the store is still there does not read: unknown, nothing sent, no 
       lost = true;
       return answer();
     }, () => remindAbandoned(store, left(id, email))));
-    assert.deepEqual([lost, sent.slice(before), redis.run(["GET", key]), await markOf(id)], [true, [], null, null]);
+    assert.deepEqual([lost, sent.slice(before), redis.run(["GET", key]), await markOf(id), redis.run(["ZRANGE", notesKey(store.statsId!, email), 0, -1])], [true, [], null, null, [earlier]]);
+    assert.equal(await remindAbandoned(store, left(id, email)), "sent");
+  }
+});
+
+test("a store whose id key was never written still sends: its own record says it is there, at the cost that is priced", async () => {
+  const store = await shop();
+  const { id, email } = fresh();
+  const idKey = `nl:store:id:${store.sid}`;
+  const ref = redis.run(["GET", idKey]) as string;
+  const record = await ownerKey(storeRef(store));
+  redis.run(["DEL", idKey]);
+  let linked = false;
+  let looked = 0;
+  const outcome = await intercept((c) => isLink(c) || (linked && (isStoreLook(c) || isRecordLook(record)(c))), async (commands, real) => {
+    const before = redis.scriptCalls;
+    const replies = await real(commands);
+    // The EVAL and what it runs, less the link's own SET; then each look.
+    looked += isLink(commands) ? redis.scriptCalls - before : commands.length;
+    linked = true;
+    return replies;
+  }, () => remindAbandoned(store, left(id, email)));
+  redis.run(["SET", idKey, ref]);
+  assert.deepEqual([outcome, looked], ["sent", STOP_LINK_FENCE_COMMANDS]);
+});
+
+test("another store's record where this one's was: this one was deleted, so nothing is sent or kept", async () => {
+  const store = await shop();
+  const { id, email } = fresh();
+  const before = sent.length;
+  const kept = new Set(traces());
+  const deleted = await gone(store);
+  const record = await ownerKey(storeRef(store));
+  const other = JSON.stringify({ ...JSON.parse(redis.run(["GET", record]) as string), sid: "f".repeat(store.sid.length) });
+  const outcome = await intercept(isLink, async (commands, real) => { deleted.drop(); redis.run(["SET", record, other]); return real(commands); }, () => remindAbandoned(store, left(id, email)));
+  deleted.back();
+  assert.deepEqual([outcome, sent.slice(before), traces().filter((key) => !kept.has(key))], ["skip", [], []]);
+});
+
+test("the store's own record does not read: unknown, never deleted: nothing sent, no link, note or claim left, and the next pass sends", async () => {
+  for (const answer of [async () => [], async () => [0], async () => ["{cut"], async () => { throw new Error("Redis request timed out"); }] as (() => Promise<unknown[]>)[]) {
+    const store = await shop();
+    const { id, email } = fresh();
+    const before = sent.length;
+    const kept = new Set(traces());
+    const deleted = await gone(store);
+    const record = await ownerKey(storeRef(store));
+    let linked = false;
+    await assert.rejects(intercept((c) => isLink(c) || (linked && isRecordLook(record)(c)), async (commands, real) => {
+      if (!isLink(commands)) return answer();
+      linked = true;
+      redis.run(["DEL", `nl:store:id:${store.sid}`]);
+      return real(commands);
+    }, () => remindAbandoned(store, left(id, email))));
+    deleted.back();
+    // Its carts note stays with the claims let go: it only names marks that are not there.
+    assert.deepEqual([sent.slice(before), traces().filter((key) => !kept.has(key) && !key.startsWith("nl:recover:carts:")), await markOf(id)], [[], [], null]);
     assert.equal(await remindAbandoned(store, left(id, email)), "sent");
   }
 });

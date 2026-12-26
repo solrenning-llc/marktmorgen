@@ -406,6 +406,15 @@ async function main(): Promise<void> {
     is("and what stands after the second is refunded", await read("full@example.com"), [full.slice(0, MAX_BUNDLE_ITEMS)]);
     const [fewer, least] = await show();
     is("a longer list is paid for as a second bundle's answer", [fewer, Number(requests) - Number(least)], [MAX_BUNDLE_ITEMS, ORDERS_BUNDLE_UNITS]);
+    await hold(full.slice(0, MAX_BUNDLE_ITEMS));
+    const wide = await buy("wide@example.com", pack, async () => undefined);
+    await hold(full.slice(1));
+    await buy("wide@example.com", pack, async () => undefined);
+    await hold(full.slice(0, MAX_BUNDLE_ITEMS));
+    await buy("wide@example.com", pack, async () => undefined);
+    await giveBack(wide);
+    is("the first of three refunded: what the two that stand bought, more than one bundle holds", (await read("wide@example.com")).map((ids) => [...(ids ?? [])].sort()), [[...full].sort()]);
+    await hold(full.slice(1));
     const most = Array.from({ length: MAX_PURCHASE_ITEMS }, (_, i) => `earlier${String(i).padStart(4, "0")}`);
     const put = (items: string[]) => redis.run(["HSET", importedKey(statsId, "most@example.com"), pack, JSON.stringify({ at: 1, job: "paypal:5O190127TN3647399", items })]);
     put(most);

@@ -304,6 +304,8 @@ export async function send(
   const dropped = Number(length) >= MAX_MESSAGES && typeof oldest === "string" ? dataBytes([oldest], 1) : 0;
   const taken = dataBytes([JSON.stringify(message)], 1) + (already ? 0 : PAIR_BYTES) - dropped;
   await needData(room, [{ slot: PAIR_SLOT(pair), bytes: taken }]);
+  // Nothing was written after all: what was taken comes back, or, when the line let go was the longer, is counted again.
+  const untaken = () => (taken >= 0 ? giveData(room, [{ slot: PAIR_SLOT(pair), bytes: taken }]) : noteData(room, [{ slot: PAIR_SLOT(pair), bytes: -taken }]));
 
   // A full request list makes room before the new request goes in, and the
   // requests that leave it go whole (rule 30). Unknown: nothing new is written
@@ -312,7 +314,7 @@ export async function send(
     try {
       await dropOldestRequests(id, to, room, options.fence ?? null);
     } catch (error) {
-      await giveData(room, [{ slot: PAIR_SLOT(pair), bytes: taken }]);
+      await untaken();
       throw error;
     }
   }
@@ -329,7 +331,7 @@ export async function send(
     const erased = Array.isArray(reply) && reply.length === 2 && reply[0] === -1 && typeof reply[1] === "number" ? fence.emails[reply[1] - 1] : undefined;
     if (erased !== undefined || said === -2) {
       // Nothing was written: the room taken comes back. Deleted that recently is said as such; a print in another shape is unknown (rule 24).
-      await giveData(room, [{ slot: PAIR_SLOT(pair), bytes: taken }]);
+      await untaken();
       if (erased !== undefined) return { ok: false, reason: "erased", email: erased };
       throw new UnknownReplyError("a private message's deletion check");
     }

@@ -95,7 +95,7 @@ import { calendarBusy } from "@/lib/calendar-sync";
 import { fold, icsText, icsTime } from "@/lib/ics-write";
 import { emitEvent } from "@/lib/webhooks";
 import { recordLead } from "@/lib/affiliate-leads";
-import { VIDEO_ROOM_NOTE, isVideoRoom, roomOf } from "@/lib/call-rooms";
+import { VIDEO_ROOM_NOTE, isVideoRoom, keepMovedRoom, roomOf } from "@/lib/call-rooms";
 import { alertCreator } from "@/lib/phone-alerts";
 import { callMeeting, callMoved, keepMeetStore, linkUpdates } from "@/lib/meet-links";
 import type { MeetRecord } from "@/lib/meet-records";
@@ -1889,6 +1889,8 @@ export async function moveBooking(input: {
   // new time's. An old reminder left in the queue is not sent: the reminder job sends only for the booking's start now.
   await unplanReminders(callsId, store.handle, session, from.start).catch((error) => console.error("dropping a moved booking's old reminders failed", error));
   if (writesAboutBookings(store)) await planReminders(callsId, store.handle, session, start).catch((error) => console.error("planning reminders after a move failed", error));
+  // Its video room is kept until after the new time, before the emails below carry its link.
+  await keepMovedRoom(callsId, session, end).catch((error) => console.error("keeping a moved booking's room failed", error));
   // A Google Meet or Zoom meeting moves with the booking (lib/meet-links.ts),
   // before anybody is told, so the emails carry the link of the new time.
   await callMoved({ store, product, session, from, start, end, email: input.booked.email }).catch((error) =>

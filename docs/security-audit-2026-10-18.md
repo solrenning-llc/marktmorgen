@@ -329,8 +329,9 @@ Mode during an attack.
 
 **Done by the owner.** Three rate rules are published in Vercel, each on
 requests per connection address in a fixed window of 60 seconds, answered 429
-past the figure. The owner read the values on the Vercel screen and reported
-them; no session has access to that account.
+past the figure. The owner reported the values from the Vercel screen;
+those of the first two rules were also checked there on 28 October, with the
+owner signed in (docs/codex-queue.md).
 
 | Rule | Path | Requests in 60 seconds | Published |
 | --- | --- | --- | --- |

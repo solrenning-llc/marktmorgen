@@ -12,7 +12,7 @@ import { TIERS } from "@/lib/plan";
 import { STORE_ALLOWANCES } from "@/lib/store-allowance-rules";
 import { EXTRA_REQUESTS, VISITS_INCLUDED } from "@/lib/traffic-rules";
 import { COST_LINES, firewallRulesCost, nonPayingWorst } from "./plan-cost-registry";
-import { RULED_A_PUBLIC_REQUEST, RULED_REQUEST, ruledRequestsAVisit } from "./traffic-cost";
+import { RULED_A_PUBLIC_REQUEST, RULED_REQUEST, ruledOwnerRoomRequests, ruledRequestsAVisit } from "./traffic-cost";
 import { done, is, part } from "./check";
 
 const near = (a: number, b: number) => Math.abs(a - b) < 1e-9;
@@ -35,6 +35,8 @@ is("a visitor's own requests are fewer than a visit's worth of the live room", 3
 is("a visit is taken at the live room's", near(ruledRequestsAVisit(), 121 / 2.6), true);
 is("a public request: itself, the count and four pictures", RULED_A_PUBLIC_REQUEST, 6);
 
+is("the creator's own room, eight hours every day: 121 requests each ten minutes", ruledOwnerRoomRequests(32), 32 * 8 * 6 * 121);
+
 part("The month");
 for (const tier of TIERS) {
   const figures = STORE_ALLOWANCES[tier];
@@ -44,11 +46,11 @@ for (const tier of TIERS) {
   const still = firewallRulesCost(0, 0, none);
   const line = COST_LINES.find((entry) => entry.id === "firewall-rules")!.monthlyUsd(tier);
   // One request in eight of the three a visit may make is read once more, at the public pages' 95% (lib/page-read.ts).
-  is(`${tier}: every visit, with its readings`, firewallRulesCost(VISITS_INCLUDED[tier], 0, none) - still >= VISITS_INCLUDED[tier] * (121 / 2.6 + (3 / 8) * 0.9) * RATE, true);
+  is(`${tier}: every visit, with its readings`, firewallRulesCost(VISITS_INCLUDED[tier], 0, none) - still >= VISITS_INCLUDED[tier] * (121 / 2.6 + 3 * 6 + (3 / 8) * 0.9) * RATE, true);
   is(`${tier}: every public request past them`, firewallRulesCost(0, EXTRA_REQUESTS[tier], none) - still >= EXTRA_REQUESTS[tier] * 6 * RATE, true);
   is(`${tier}: every unit of every figure`, near(firewallRulesCost(0, 0, figures) - still, units * RATE), true);
-  // With no visit at all: four answers an hour of the calendar, and the studio's never-paused requests.
-  is(`${tier}: the calendar's answers and the never-paused requests`, still > 31 * 24 * 4 * RATE && still < 100_000 * RATE, true);
+  // With no visit at all: four answers an hour of the calendar, the studio's never-paused requests, and the creator's own room.
+  is(`${tier}: the calendar's answers, the never-paused requests and the creator's own room`, still > (31 * 24 * 4 + 32 * 8 * 6 * 121) * RATE && still < 300_000 * RATE, true);
   is(`${tier}: the line is all of them (US$${line.toFixed(3)} a month)`, near(line, firewallRulesCost(VISITS_INCLUDED[tier], EXTRA_REQUESTS[tier], figures)), true);
 }
 is("a store that pays nothing has them too, at the trial's figures", [nonPayingWorst() > 0, read("tests/plan-cost-registry.ts").includes("+ firewallRulesCost(TRIAL_VISITS, TRIAL_EXTRA_REQUESTS, allowances)")], [true, true]);

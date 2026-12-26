@@ -80,7 +80,7 @@ import { STORE_PAGE_SIZE } from "@/lib/catalog";
 import { TIERS } from "@/lib/plan";
 import { READ_SAMPLE } from "@/lib/page-read-sample";
 import { INVITE_BADGE_LINK_ON } from "@/lib/badge-link";
-import { IDLE_LOOKS, LIVE_LOOKS } from "@/lib/chat-pace";
+import { IDLE_LOOKS, LIVE_LOOKS, ROOM_GRANT_MINUTES } from "@/lib/chat-pace";
 import { ROOM_IDLE_PARTS, ROOM_LIVE_PARTS, EXTRA_REQUESTS, REQUESTS_PER_VISIT, SETUP_EXTRA_REQUESTS, SETUP_VISITS, TRIAL_EXTRA_REQUESTS, TRIAL_VISITS, publicVisitLimit, visitsIncluded } from "@/lib/traffic-rules";
 
 export const CDN_PER_REQUEST = 2.0 / 1_000_000;
@@ -237,6 +237,14 @@ export function ruledRequestsAVisit(): number {
   return Math.max(pages, (LIVE_LOOKS + 1) / (ROOM_LIVE_PARTS / 100), (IDLE_LOOKS + 1) / (ROOM_IDLE_PARTS / 100));
 }
 
+/**
+ * The creator's own room, open and talking, asks as often as a member's and is counted as no visit (lib/chat-grant.ts):
+ * a working day of it, eight hours, on every day of the month's window.
+ */
+export const OWNER_ROOM_HOURS_A_DAY = 8;
+export function ruledOwnerRoomRequests(days: number): number {
+  return (days * OWNER_ROOM_HOURS_A_DAY * 60 * (LIVE_LOOKS + 1)) / ROOM_GRANT_MINUTES;
+}
 /** The most one public request makes: itself, and the count and the pictures of the page it may be. */
 export const RULED_A_PUBLIC_REQUEST = 1 + 1 + PICTURES_ON_A_LATER_PAGE;
 

@@ -23,6 +23,7 @@ import type { Product, Store } from "@/lib/store";
 import { readListing, readProduct } from "@/lib/catalog";
 import { type CallListing, confirmBooking, confirmationOwed, confirmedKey, holdAndCheckout, moveBooking } from "@/lib/calls";
 import { type CallSetup, zonedToUtc } from "@/lib/call-setup";
+import { roomOf } from "@/lib/call-rooms";
 import { sendCallReminders } from "@/lib/call-reminders";
 import { CALL_ORDER_UNITS } from "@/lib/order-rules";
 import { storeOrdersThisMonth } from "@/lib/orders";
@@ -254,6 +255,32 @@ async function main(): Promise<void> {
       await job();
       is("the next run finishes it, the orders counted once", [await mark(four.session), (await orders()) - before], ["done", CALL_ORDER_UNITS]);
       is("only the move's emails went", [subjects(sent, "Booked: "), subjects(sent, "New booking: "), subjects(sent, "Moved: ").length], [[], [], 2]);
+    }
+
+    part("A call's own video room lasts until after its new time, and none is made for a call long over");
+    {
+      const setup: CallSetup = { ...call.call, video: true };
+      const five = await paid();
+      const own = `nl:call:room:${store.callsId}:b:${five.session}`;
+      const ask = (start: number) => roomOf(store.callsId, { product: call.id, setup, session: five.session, start, end: start + HOUR });
+      const room = await ask(five.at);
+      const [before] = (await run([["TTL", own]])) as number[];
+      is("the move went through", (await five.move()).ok, true);
+      const [after] = (await run([["TTL", own]])) as number[];
+      is("the room is kept as long after the new time as after the old one", [typeof room, after - before], ["string", (five.to - five.at) / 1000]);
+      is("and it is the same room", await ask(five.to), room);
+      const six = await paid();
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        if (commands[0]?.[0] === "EXPIRE" && String(commands[0][1]).startsWith("nl:call:room:")) throw new Error("Synthetic: Redis timed out");
+        return run(commands);
+      }) as typeof redis.pipeline;
+      console.error = () => {};
+      const moved = await six.move();
+      console.error = quiet;
+      redis.pipeline = run as typeof redis.pipeline;
+      is("a room that could not be kept longer never fails the move", moved.ok, true);
+      const long = clock - 61 * DAY;
+      is("a call over for longer than a room is kept: the creator's own link, and no room made", [await roomOf(store.callsId, { product: call.id, setup, session: "cs_long_over", start: long - HOUR, end: long }), (await run([["EXISTS", `nl:call:room:${store.callsId}:b:cs_long_over`]]))[0]], ["https://example.com/room", 0]);
     }
     done();
   } finally {

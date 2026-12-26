@@ -194,7 +194,8 @@ export async function roomsFor(callsId: string | null, asks: RoomAsk[]): Promise
   // Rooms still to make, one per key, so a group asked about twice gets one.
   const making = new Map<string, { at: number[]; ttl: number }>();
   asks.forEach((a, i) => {
-    if (found[i] || !a.setup.video) return;
+    // A call this long over has let its room go: nobody meets there again, so none is made for a late look at it.
+    if (found[i] || !a.setup.video || a.end + KEEP_AFTER_MS <= Date.now()) return;
     const key = isGroup(a.setup) ? timeKey(callsId, a.product, a.start) : bookingKey(callsId, a.session);
     const ttl = Math.max(3600, Math.ceil((a.end + KEEP_AFTER_MS - Date.now()) / 1000));
     const entry = making.get(key) ?? { at: [], ttl };
@@ -240,6 +241,15 @@ export function roomKind(room: string | null): "room" | "meet" | "zoom" | "other
  */
 export function roomLabel(room: string | null, language: unknown = "en"): string {
   return bookingWords(language).roomLabels[roomKind(room)];
+}
+
+/**
+ * Keeps a booking's own room for as long after its call as it was kept before the call moved to `end`: a room made for
+ * a call in two days ran out before one moved three months on, and the links already sent led to a room nobody else
+ * was given. A seat in a group moves into the room of its new time, and has none of its own to keep.
+ */
+export async function keepMovedRoom(callsId: string, session: string, end: number): Promise<void> {
+  await redisPipeline([["EXPIRE", bookingKey(callsId, session), Math.max(3600, Math.ceil((end + KEEP_AFTER_MS - Date.now()) / 1000)), "GT"]]);
 }
 
 /** The room of one booking (roomsFor, for one). */

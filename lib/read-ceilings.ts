@@ -115,9 +115,9 @@ export const CALENDAR_POLL_SHAPE: ReadShape = {
 /** A store with no list, before anyone is named: the day's try mark (SET NX), whether or not the try is its own (listForNaming). */
 export const LIST_TRY_COMMANDS = 1;
 /**
- * Commands a video room's making takes (SET NX and GET), once in its life: it is kept 60 days after its call
- * (lib/call-rooms.ts, KEEP_AFTER_MS), and the file asks only for calls at most a week over (lib/calendar-sync.ts,
- * CALENDAR_PAST_MS), so no making finds one gone. A booking's moves and its room's four keys are read in MGETs shared
+ * Commands a video room's making takes (SET NX and GET), once in its life: it is kept 60 days after its call,
+ * also when the call moves (lib/call-rooms.ts, KEEP_AFTER_MS and keepMovedRoom), and the file asks only for calls at
+ * most a week over (lib/calendar-sync.ts, CALENDAR_PAST_MS), so no making finds one gone. A booking's moves and its room's four keys are read in MGETs shared
  * with other bookings (moveReads, roomReads), priced in calendarBuildCommands (calendar-feed room, 10 November 2026).
  * Until 26 December 2026 every making was priced as if it made the room of every booking again.
  */

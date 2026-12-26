@@ -861,10 +861,9 @@ export function bookedCalendar(
 /**
  * The room of every booked time in a list of bookings, by "<product>|<start>",
  * for bookedCalendar: one question to Redis for all of them (lib/call-rooms.ts).
- * A video room not made yet is made here, once: it is kept longer after its
- * call than any page or file still asks for it, so `calls` is only those the
- * caller shows. Asked for an older one, whose room is gone, it would make a
- * new room for a call long over, every time.
+ * A video room not made yet is made here, once: it is kept 60 days after its
+ * call, longer than this file shows it, so `calls` is only those the caller
+ * shows. A call over for longer has none, and none is made for it.
  */
 export async function slotRooms(store: Store, calls: BookedCall[], listings: Listing[]): Promise<Map<string, string | null>> {
   const firsts = new Map<string, BookedCall>();

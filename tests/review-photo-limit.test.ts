@@ -21,7 +21,8 @@
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/store/review/route";
 import { addProduct, claimHandle, ensureStatsId, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
-import { CHANGE_REVIEW, dropReviews, forgetReviewsPerson, parseReview, readReview, reviewId, summaryOf } from "@/lib/reviews";
+import { CHANGE_REVIEW, dropReviews, forgetReviewsPerson, parseReview, readReview, reviewId, setHidden, summaryOf } from "@/lib/reviews";
+import { dataUsed } from "@/lib/store-data";
 import * as summaryRules from "@/lib/review-summary";
 import * as reviewPhoto from "@/lib/review-photo";
 import { sweepTaskUploads } from "@/lib/assignment";
@@ -266,6 +267,8 @@ async function main() {
   is("and its photo is deleted", [await kept(gone.id), files.has(gone.path)], [null, false]);
   const count = async () => (await summaryOf(statsId, productId)).count;
   const counts = (commands: (string | number)[][]) => commands.some((c) => c[0] === "HGETALL" && c[1] === reviewsKey);
+  /** The product's numbers written or taken away, by themselves or in the script that asks whether the store is there. */
+  const stars = (c: (string | number)[]) => (String(c[1]).startsWith("nl:rev") && c[2] === productId) || (c[0] === "EVAL" && c.map(String).includes(productId));
   const drop = async (session: string) => statusOf(await send(session, { action: "delete", confirm: "yes" }));
   const uncounted = await withPhoto();
   const others = await count();
@@ -288,10 +291,30 @@ async function main() {
   redis.pipeline = (async (commands: (string | number)[][]) => {
     if (!writes("HDEL")(commands)) return real(commands);
     redis.pipeline = real;
-    await real(commands.filter((c) => !(String(c[1]).startsWith("nl:rev") && c[2] === productId)));
+    await real(commands.filter((c) => !stars(c)));
     throw new Error("no answer (test)");
   }) as typeof redis.pipeline;
   is("deleted without its stars, which are counted again", [await drop(part2.session), await count()], ["deleted", others - 1]);
+  const twice = await withPhoto();
+  let gone1 = false;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (gone1 && counts(commands)) throw new Error("no answer (test)");
+    if (!writes("HDEL")(commands)) return real(commands);
+    gone1 = true;
+    await real(commands.filter((c) => !stars(c)));
+    throw new Error("no answer (test)");
+  }) as typeof redis.pipeline;
+  const lost = await drop(twice.session);
+  is("deleted without its stars, and not counted again: told to try again, its stars still there", [lost, await kept(twice.id), await count()], ["error", null, others]);
+  is("pressed again while they cannot be counted: still not said as deleted", await drop(twice.session), "error");
+  redis.pipeline = real;
+  is("pressed once more, its stars go before it is said as deleted", [await drop(twice.session), await count()], ["deleted", others - 1]);
+  const hid = await withPhoto();
+  await setHidden(statsId, productId, hid.id, true, "unrelated");
+  const roomUsed = async () => (await dataUsed((await storeForEmail(OWNER))!))?.used;
+  const room = await roomUsed();
+  if (!room) throw new Error("the room did not read");
+  is("a hidden one, the other reviews not read: nothing deleted, and no room taken", [await losing(counts, false, () => drop(hid.session)), (await kept(hid.id))?.hidden, (await roomUsed()) === room], ["error", true, true]);
   const still = await withPhoto();
   is("not deleted: the buyer is told to try again", await losing(writes("HDEL"), false, async () => statusOf(await send(still.session, { action: "delete", confirm: "yes" }))), "error");
   is("and the review keeps its photo", [(await kept(still.id))?.photo?.path, files.has(still.path)], [still.path, true]);

@@ -1728,7 +1728,8 @@ export const PAYPAL_LEDGER = request("heavy", 6, PAYPAL_LEDGER_BYTES);
  * - commandsPerReceiptTry: every Redis command one such try sends, from the paid record's GET to the list's ZADD, the
  *   note of the person's own deletion read before the hand-over (one HGET, erasedSincePaid with `own`; a person deleted
  *   at their own request at or after the payment ends the try there, after the take-back's read below, the affiliate's
- *   and partners' credit and the order's count; parts L and M), the hand-over's rerun (its writes already there), the
+ *   and partners' credit and the order's count; parts L and M), the hand-over's rerun (its writes already there,
+ *   and for a bundle one HGET of the purchase, holdInside), the
  *   first-try mark, the link's grant, the receipt kept as first made (two GETs each try; on the try that keeps it, one
  *   EVAL, KEEP_RECEIPT, whose six calls are the person's deletion mark read, its three erasure notes, SET NX and GET),
  *   the affiliate's credit, the same note read once more after every write that names the person (one HGET; it runs on

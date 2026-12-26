@@ -22,7 +22,9 @@
  *                                         brought, for the list's groups as history, never as a sale (lib/segments.ts)
  *
  * One entry per product and address, written only if there is none (HSETNX),
- * so importing the same file twice gives nobody anything twice.
+ * so importing the same file twice gives nobody anything twice. A bundle paid
+ * for again with PayPal adds what it holds to the entry its first payment
+ * wrote (lib/paypal-sales.ts, holdInside).
  *
  * The same record carries two kinds of purchase that did not go through the
  * creator's Stripe either, told apart by `job`: "gift:<id>", a gift paid for

@@ -1410,7 +1410,8 @@ async function holdInside(store: Store, statsId: string, paid: Paid, items: stri
  * the same idempotency key, through the same sender (sendEmailPinned) and
  * with the same bytes (keep); false too when mayEmail said no or keep gave
  * none, with no receipt sent.
- * Every other step is written once (HSETNX, SET NX).
+ * Every other step is written once (HSETNX, SET NX), and what is added to a purchase already there (holdInside) is
+ * added once.
  */
 export async function deliverPayPal(input: {
   store: Store;
@@ -1432,7 +1433,9 @@ export async function deliverPayPal(input: {
   if (!store.statsId) return false;
   const items = insideOrder(paid, product);
   const [written] = await grantImportedOutcomes(store.statsId, `paypal:${paid.order}`, [{ email: paid.email, productId: product.id, items }], paid.at, store.sid);
-  if (items && written !== "taken") await holdInside(store, store.statsId, paid, items);
+  // An order from before its products were kept has the bundle as it is now, which may change between two tries of the
+  // same hand-over: it adds nothing to a purchase already written.
+  if (items && Array.isArray(paid.b) && written !== "taken") await holdInside(store, store.statsId, paid, items);
   if (!store.pastBuyers) await setPastBuyers(storeRef(store));
   for (const id of [product.id, ...(items ?? [])]) await input.recordStart(paid.email, id, paid.at);
   const go = !input.mayEmail || (await input.mayEmail());
@@ -2105,7 +2108,10 @@ export async function watchPayPal(
           keptItems = [...new Set([...kept.b.filter((id) => stays.includes(id) || added.includes(id)), ...stays])];
         }
         const { product } = kept;
-        if (!(await dropUnheld((id) => dropStart(paid.email, id), items.filter((id) => id !== product && !keptItems.includes(id)), own, order, others))) {
+        // What this payment bought too, though a full list let it go (MAX_PURCHASE_ITEMS): its course is still open.
+        const bought = held ? (paid.b ?? []).filter((id) => !held?.has(id)) : [];
+        const leaving = [...new Set([...items, ...bought])].filter((id) => id !== product && !keptItems.includes(id));
+        if (!(await dropUnheld((id) => dropStart(paid.email, id), leaving, own, order, others))) {
           await watchAt(now + 60, order);
           continue;
         }

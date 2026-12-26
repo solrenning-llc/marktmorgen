@@ -421,8 +421,8 @@ async function creditAgain(store: Store, order: string): Promise<boolean> {
  * unknown throws before anything is handed over, and the order is kept for the sweep to hand over, never taken
  * for a product that is gone. Handed over but its receipt not accepted by the sender (refused, unknown or thrown):
  * the order stays on the list, due again at receiptDue, until RECEIPT_RETRY_SECONDS after its first try; the
- * hand-over runs again then, and every step but the receipt finds itself already written (HSETNX, SET NX). The
- * receipt is the same email each try (receiptLink), goes only through the sender of its first request
+ * hand-over runs again then, and every step but the receipt finds itself already done (HSETNX, SET NX, and holdInside
+ * with nothing to add). The receipt is the same email each try (receiptLink), goes only through the sender of its first request
  * (sendEmailPinned) and is never sent once its window is over (receiptMayGo).
  */
 export async function handOverPayPal(store: Store, paid: Paid): Promise<boolean> {

@@ -13,7 +13,7 @@ import { editCourse, emptyCourse, saveCourse } from "@/lib/course";
 import { allowanceWindow } from "@/lib/allowance-window";
 import { bundleFor, ordersLinkFor } from "@/lib/buyer-orders";
 import { ORDERS_BUNDLE_UNITS } from "@/lib/buyer-orders-rules";
-import { MAX_BUNDLE_ITEMS, MAX_PURCHASE_ITEMS } from "@/lib/bundle-rules";
+import * as bundles from "@/lib/bundle-rules";
 import { grantImported, importedFor, importedKey, importedReference } from "@/lib/imported-purchases";
 import { emailKey, paidCourses, recordOpenEnrollment, storeKey } from "@/lib/learn";
 import { handOverPayPal, sweepPayPal } from "@/lib/paypal-delivery";
@@ -26,6 +26,9 @@ import { ROOM } from "./data-room";
 import { done, is, part } from "./check";
 import { store as redis } from "./redis-stub";
 
+const { MAX_BUNDLE_ITEMS } = bundles;
+/** Read this way so that the file also runs on the code from before a purchase could list more than one bundle holds. */
+const MAX_PURCHASE_ITEMS = bundles.MAX_PURCHASE_ITEMS ?? 100;
 const SELLER = "7KNGBPH2U58GQ";
 const OWNER = "paypal-bundle@example.com";
 process.env.PAYPAL_PARTNER_CLIENT_ID = "AZpartnerClientId0123456789";
@@ -440,6 +443,29 @@ async function main(): Promise<void> {
     await giveBack(first);
     is("nothing that one of the others bought leaves for want of room, nor does its course", [await granted("seven@example.com"), (await has("seven@example.com"))[1]], [all, [c]]);
 
+    part("The first refunded, its products let go by the full list already");
+    const own = [...(first.b ?? [])];
+    const files = [...all.filter((id) => id !== c), own.pop()!];
+    const five = Array.from({ length: 5 }, (_, n) => files.slice(n * MAX_BUNDLE_ITEMS, (n + 1) * MAX_BUNDLE_ITEMS));
+    const later: [string, string[][], string[]][] = [
+      ["its course goes, once nobody else's payment holds it", five, []],
+      ["its course stays while the third one holds it too", [five[0], [c, ...five[1].slice(1)], ...five.slice(2)], [c]],
+      ["its course stays beside six others, which are not read", [...five, five[0]], [c]],
+    ];
+    for (const [n, [what, others, left]] of later.entries()) {
+      const email = `let-go-${n}@example.com`;
+      let gone: Paid | null = null;
+      for (const items of [[c, ...own], ...others]) {
+        await hold(items);
+        const paid = await buy(email, pack, async () => undefined);
+        gone ??= paid;
+      }
+      const listed = (await granted(email)) as string[];
+      is("(control) the list is full, without the course, which is still open", [listed.length, listed.includes(c), await courses(email)], [MAX_PURCHASE_ITEMS, false, [c]]);
+      await giveBack(gone!);
+      is(what, await courses(email), left);
+    }
+
     const [first2, second2] = await twice("shorter@example.com");
     const shorter = (await granted("shorter@example.com")) as string[];
     await redis.pipeline([["HSET", importedKey(statsId, "shorter@example.com"), pack, JSON.stringify({ at: first2.at, job: `paypal:${first2.order}`, items: first2.b })]]);
@@ -495,6 +521,9 @@ async function main(): Promise<void> {
     await hold([a, c]);
   });
   is("an order opened before they were kept has the bundle as it is now, as before", [await granted("old@example.com"), await told(old)], [[a, c], [a, c]]);
+  await hold([a, b]);
+  await handOverPayPal(await fresh(), old);
+  is("handed over again for its receipt after the bundle changed once more, the purchase stays as it was", await granted("old@example.com"), [a, c]);
   const single = await buy("single@example.com", a, async () => undefined);
   is("a product that is no bundle holds nothing inside", [await granted("single@example.com", a), await told(single), single.b], [null, null, []]);
   done();

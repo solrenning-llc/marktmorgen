@@ -3997,8 +3997,8 @@ export const MOVE_TAP_LOCKS: Record<string, { takes: number; waitMs: number; sou
  * and the exact read of every store of the account.
  */
 export const MOVE_TAP_COMMANDS_UNCONTENDED = 240;
-/** Pipelines a tap sends, each a trip to the database one after another: measured 101 (tests/move-cost.test.ts). */
-export const MOVE_TAP_PIPELINES = 105;
+/** Pipelines a tap sends, each a trip to the database one after another: measured 106 (tests/move-cost.test.ts), 101 before the browsers an account knows moved with their days. */
+export const MOVE_TAP_PIPELINES = 106;
 /**
  * Bytes a tap moves through the database both ways, as the REST API carries them, with every store at MAX_STORE_BYTES:
  * measured 26,374,335 since main's per-store pace reads the store once more (takeMove), 25,372,214 before it, 21,369,012

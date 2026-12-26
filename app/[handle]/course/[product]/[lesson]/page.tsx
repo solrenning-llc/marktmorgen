@@ -113,7 +113,8 @@ export default async function LessonPage({ params, searchParams }: Params) {
   // module has opened.
   // Not even a free preview while the store is switched off after a report (lib/takedown.ts), except to its
   // students: they keep every lesson they could open, a preview in a module not open yet included.
-  if (!open && (!found.lesson.preview || (store.suspended && access.state !== "open"))) redirect(base);
+  // Nor to somebody whose comment was not kept because they were deleted meanwhile: the front page, as any lesson does.
+  if (!open && ((await searchParams).c === "erased" || !found.lesson.preview || (store.suspended && access.state !== "open"))) redirect(base);
 
   const { lesson, unit } = found;
   const start = access.state === "open" ? access.start : null;

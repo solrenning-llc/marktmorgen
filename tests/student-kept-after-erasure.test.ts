@@ -119,6 +119,10 @@ async function main(): Promise<void> {
     const visit = async (to: number) => { const now = JSON.parse((await row(w, HAL))!); await real([["HSET", `nl:course:${w.course.id}:students`, emailKey(HAL), JSON.stringify({ ...now, l: to })]]); };
     await noteStudentStamp(w.course.id, HAL, async () => { await visit(1_800_000_000); return 1_999_999_000; }, w.store);
     is("an end is kept over the visit they made meanwhile, and the visit with it", (({ x, l }) => [x, l])(JSON.parse((await row(w, HAL))!)), [1_999_999_000, 1_800_000_000]);
+    // They bought again while Stripe was asked, and another request of theirs has already kept that later answer.
+    await noteStudentStamp(w.course.id, HAL, async () => { await noteStudentStamp(w.course.id, HAL, async () => null, w.store); return 1_888_888_888; }, w.store);
+    is("an end that a later answer took off meanwhile is not put back", JSON.parse((await row(w, HAL))!).x, undefined);
+    await noteStudentStamp(w.course.id, HAL, async () => 1_999_999_000, w.store);
     const took = (await room(w))[0];
     await noteStudentStamp(w.course.id, HAL, async () => { await deletionOf(w, HAL); return 1_999_999_500; }, w.store);
     is("control: deleted meanwhile, no row comes back, nor is more room taken", [await row(w, HAL), (await room(w))[0] <= took], [null, true]);

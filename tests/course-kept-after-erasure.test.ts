@@ -19,7 +19,7 @@ import { quizUsageKey } from "@/lib/quiz-usage-rules";
 import { allowanceWindow } from "@/lib/allowance-window";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setProductCourse, setSubscription, ownerKey, storeForEmail, storeRef, type Store } from "@/lib/store";
 import { dataKey } from "@/lib/store-data";
-import { DELETION_RUN_SECONDS, suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { ADD_UNLESS_ERASED, DELETION_RUN_SECONDS, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { answering } from "./security/next-headers";
 import { store as redis } from "./redis-stub";
 import { paidPeriod } from "./billing-period-fixture";
@@ -119,6 +119,10 @@ async function main(): Promise<void> {
     is("they are sent where anyone the course is not open to is sent", where, "303 /@keptschool/course/P");
     is("control: another student's try is marked", [await attempt(w, HAL, await pass(w, HAL)), await spent(w), [...await passedQuizzes(w.course.id, emailKey(HAL))]], ["303 /@keptschool/course/P/L?quiz=marked", 1, [w.lesson]]);
     is("control: and finishing the course is kept for them", keptOf(w, HAL).some((key) => key === "fin:who"), true);
+    // Counted first, and deleted before the lesson is marked done.
+    const later = await world();
+    const hers = await pass(later, DANA);
+    is("deleted once the try was counted: the same place, and nothing of theirs", [await between(ADD_UNLESS_ERASED, () => erasePerson(later.store, DANA, { kind: "person" }), () => attempt(later, DANA, hers)), keptOf(later, DANA)], ["303 /@keptschool/course/P", []]);
   }
 
   part("A store with no list of deleted people whose one try of the day is used");

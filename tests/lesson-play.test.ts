@@ -186,6 +186,8 @@ async function main(): Promise<void> {
     for (const [code, set] of Object.entries(COURSES_WORDS)) {
       const own = set as unknown as Record<string, unknown>;
       is(`${code}: every new sentence is there`, ["playLesson", "playWaitStrong", "playBusyRest", "playKeptRest", "playManyRest", "playPreviewsRest", "playAgainRest"].every((k) => own[k] !== undefined), true);
+      // What previews hold and nobody watches goes back within the month: the sentence never says that it is gone until the next.
+      is(`${code}: the time kept for students is kept for now, not for the month`, /this month|este mes|ce mois|diesem Monat|questo mese|deze maand|este mês/i.test(String(own.playKeptRest)), false);
     }
     is("the page draws the busy words, not videoNotLoaded, for a busy press", read("app/[handle]/course/[product]/[lesson]/page.tsx").includes("w.playBusyRest("), true);
   }

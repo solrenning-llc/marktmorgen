@@ -196,7 +196,7 @@ const en = {
   playWaitStrong: "The video cannot start right now.",
   playBusyRest: (hours: number) =>
     `Other viewers are using this store's video time right now. Time they do not use comes back within about ${hours} ${plural(hours, "hour", "hours")}; then press Play lesson again.`,
-  playKeptRest: "The video time this store has left this month is kept for its students.",
+  playKeptRest: "For now, the video time this store has left is kept for its students. Try again later.",
   playManyRest: "Lesson videos were started many times in the last hour. Try again within an hour.",
   playPlayingRest: (minutes: number) => `You started another lesson's video a short time ago. You can play this one in about ${minutes} ${plural(minutes, "minute", "minutes")}.`,
   playPreviewsRest: "Many people are watching this store's free previews right now. Try again within an hour.",
@@ -560,7 +560,7 @@ const es: CoursesWords = {
   playWaitStrong: "El video no puede empezar en este momento.",
   playBusyRest: (hours) =>
     `Otras personas están usando ahora el tiempo de video de esta tienda. El tiempo que no usen vuelve en ${plural(hours, "aproximadamente una hora", `unas ${hours} horas`)}; luego pulsa Reproducir lección de nuevo.`,
-  playKeptRest: "El tiempo de video que le queda a esta tienda este mes está reservado para sus estudiantes.",
+  playKeptRest: "Por ahora, el tiempo de video que le queda a esta tienda está reservado para sus estudiantes. Vuelve a intentarlo más tarde.",
   playManyRest: "Los videos de las lecciones se iniciaron muchas veces en la última hora. Vuelve a intentarlo dentro de una hora.",
   playPlayingRest: (minutes) => `Iniciaste hace poco el video de otra lección. Podrás reproducir este en ${plural(minutes, "aproximadamente un minuto", `unos ${minutes} minutos`)}.`,
   playPreviewsRest: "Muchas personas están viendo ahora las vistas previas gratuitas de esta tienda. Vuelve a intentarlo dentro de una hora.",
@@ -902,7 +902,7 @@ const fr: CoursesWords = {
   playWaitStrong: "La vidéo ne peut pas démarrer pour le moment.",
   playBusyRest: (hours) =>
     `D'autres personnes utilisent en ce moment le temps vidéo de cette boutique. Le temps qu'elles n'utilisent pas revient d'ici environ ${hours}${S}${frPlural(hours, "heure", "heures")}${S}; appuyez ensuite de nouveau sur Lire la leçon.`,
-  playKeptRest: "Le temps vidéo qu'il reste à cette boutique ce mois-ci est réservé à ses élèves.",
+  playKeptRest: "Pour l'instant, le temps vidéo qu'il reste à cette boutique est réservé à ses élèves. Réessayez plus tard.",
   playManyRest: "Des vidéos de leçons ont été lancées de nombreuses fois au cours de la dernière heure. Réessayez d'ici une heure.",
   playPlayingRest: (minutes) => `Vous avez lancé la vidéo d'une autre leçon il y a peu. Vous pourrez lire celle-ci dans environ ${minutes}${S}${frPlural(minutes, "minute", "minutes")}.`,
   playPreviewsRest: "Beaucoup de personnes regardent en ce moment les aperçus gratuits de cette boutique. Réessayez d'ici une heure.",
@@ -1238,7 +1238,7 @@ const de: CoursesWords = {
   playWaitStrong: "Das Video kann gerade nicht starten.",
   playBusyRest: (hours) =>
     `Andere Personen nutzen gerade die Videozeit dieses Shops. Zeit, die sie nicht nutzen, steht in etwa ${plural(hours, "einer Stunde", `${hours} Stunden`)} wieder zur Verfügung; drücken Sie dann erneut auf „Lektion abspielen“.`,
-  playKeptRest: "Die Videozeit, die diesem Shop in diesem Monat bleibt, ist für seine Teilnehmenden reserviert.",
+  playKeptRest: "Im Moment ist die Videozeit, die diesem Shop bleibt, für seine Teilnehmenden reserviert. Versuchen Sie es später erneut.",
   playManyRest: "Lektionsvideos wurden in der letzten Stunde sehr oft gestartet. Versuchen Sie es innerhalb einer Stunde erneut.",
   playPlayingRest: (minutes) => `Sie haben vor Kurzem das Video einer anderen Lektion gestartet. Dieses können Sie in etwa ${plural(minutes, "einer Minute", `${minutes} Minuten`)} abspielen.`,
   playPreviewsRest: "Gerade sehen sich viele Personen die kostenlosen Vorschauen dieses Shops an. Versuchen Sie es innerhalb einer Stunde erneut.",
@@ -1576,7 +1576,7 @@ const it: CoursesWords = {
   playWaitStrong: "Il video non può partire in questo momento.",
   playBusyRest: (hours) =>
     `Altre persone stanno usando ora il tempo video di questo negozio. Il tempo che non usano torna disponibile entro ${plural(hours, "circa un'ora", `circa ${hours} ore`)}; poi premi di nuovo Riproduci la lezione.`,
-  playKeptRest: "Il tempo video che resta a questo negozio questo mese è riservato ai suoi studenti.",
+  playKeptRest: "Per ora il tempo video che resta a questo negozio è riservato ai suoi studenti. Riprova più tardi.",
   playManyRest: "I video delle lezioni sono stati avviati molte volte nell'ultima ora. Riprova entro un'ora.",
   playPlayingRest: (minutes) => `Hai avviato da poco il video di un'altra lezione. Potrai riprodurre questo tra ${plural(minutes, "circa un minuto", `circa ${minutes} minuti`)}.`,
   playPreviewsRest: "Molte persone stanno guardando ora le anteprime gratuite di questo negozio. Riprova entro un'ora.",
@@ -1915,7 +1915,7 @@ const nl: CoursesWords = {
   playWaitStrong: "De video kan nu niet starten.",
   playBusyRest: (hours) =>
     `Andere kijkers gebruiken nu de videotijd van deze winkel. Tijd die zij niet gebruiken komt binnen ongeveer ${plural(hours, "een uur", `${hours} uur`)} terug; druk dan opnieuw op Les afspelen.`,
-  playKeptRest: "De videotijd die deze winkel deze maand nog heeft, is bewaard voor de cursisten.",
+  playKeptRest: "De videotijd die deze winkel nog heeft, is voorlopig bewaard voor de cursisten. Probeer het later opnieuw.",
   playManyRest: "Lesvideo's zijn het afgelopen uur heel vaak gestart. Probeer het binnen een uur opnieuw.",
   playPlayingRest: (minutes) => `Je hebt kort geleden de video van een andere les gestart. Deze kun je over ongeveer ${plural(minutes, "een minuut", `${minutes} minuten`)} afspelen.`,
   playPreviewsRest: "Veel mensen bekijken nu de gratis voorproefjes van deze winkel. Probeer het binnen een uur opnieuw.",
@@ -2254,7 +2254,7 @@ const pt: CoursesWords = {
   playWaitStrong: "O vídeo não pode começar neste momento.",
   playBusyRest: (hours) =>
     `Outras pessoas estão a usar agora o tempo de vídeo desta loja. O tempo que não usarem volta dentro de ${plural(hours, "cerca de uma hora", `cerca de ${hours} horas`)}; depois prima Reproduzir aula de novo.`,
-  playKeptRest: "O tempo de vídeo que resta a esta loja este mês está reservado para os seus alunos.",
+  playKeptRest: "Por agora, o tempo de vídeo que resta a esta loja está reservado para os seus alunos. Tente novamente mais tarde.",
   playManyRest: "Os vídeos das aulas foram iniciados muitas vezes na última hora. Tente novamente dentro de uma hora.",
   playPlayingRest: (minutes) => `Iniciou há pouco o vídeo de outra aula. Pode reproduzir este dentro de ${plural(minutes, "cerca de um minuto", `cerca de ${minutes} minutos`)}.`,
   playPreviewsRest: "Muitas pessoas estão a ver agora as pré-visualizações gratuitas desta loja. Tente novamente dentro de uma hora.",

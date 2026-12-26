@@ -585,13 +585,19 @@ export async function deleteReview(statsId: string, productId: string, id: strin
     const read = repliesFor(await redisPipeline([["HGET", productKey(statsId, productId), id]]), 1);
     if (!read) throw new UnknownReplyError(what);
     const gone = storedReview(read[0], what);
-    if (!gone) return "missing" as const;
+    if (!gone) {
+      // Perhaps deleted by a press before this one, whose answer was lost with nothing counted after it: its stars may
+      // still be there, so the product is counted again before the buyer is told it is gone.
+      await recount(statsId, productId);
+      return "missing" as const;
+    }
     const keepHide = gone.hidden && !forget;
+    // Its stars leave the average in the same request. Counted after it, a count that failed left them on the product's
+    // page until another review changed. Counted before the room below too: other reviews that cannot be read delete
+    // nothing, and take no room either.
+    const { keep } = await counting(statsId, productId, id);
     // Counted before it is written, never refused (a deletion always goes): more room counted than used, never less.
     if (keepHide) await noteData(room, [{ slot: REVIEWS_SLOT(productId), bytes: hideMarkBytes(id) }]);
-    // Its stars leave the average in the same request. Counted after it, a count that failed left them on the product's
-    // page until another review changed: pressed again, the deletion finds no review and counts nothing.
-    const { keep } = await counting(statsId, productId, id);
     const deletion: (string | number)[][] = [
       ["HDEL", productKey(statsId, productId), id],
       keep,

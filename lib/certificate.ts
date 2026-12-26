@@ -385,12 +385,22 @@ export async function issueCertificate(input: {
     const places = [allKey(input.course.id), byKey(input.course.id, input.who)];
     // Its record is asked for after them: a deletion of the student takes the record first and its places after, so one
     // still there has both taken by the deletion, and one already gone is not left named on either list.
-    const [all, mine, there] = exactReplies(
-      await redisPipeline([...places.map((key) => ["SADD", key, existing.id]), ["EXISTS", certKey(existing.id)]]),
-      3,
-      what,
-    ).map((n) => replyCount(n, what));
-    if (all > 1 || mine > 1 || there > 1) throw new UnknownReply(what);
+    let there: number;
+    try {
+      const [all, mine, still] = exactReplies(
+        await redisPipeline([...places.map((key) => ["SADD", key, existing.id]), ["EXISTS", certKey(existing.id)]]),
+        3,
+        what,
+      ).map((n) => replyCount(n, what));
+      if (all > 1 || mine > 1 || still > 1) throw new UnknownReply(what);
+      there = still;
+    } catch (error) {
+      // The answer was lost, and the two places may have been taken: asked once more, for a deletion that is over by now
+      // would never take them back. Not known, they stay, and the next press asks again.
+      const [still] = await redisPipeline([["EXISTS", certKey(existing.id)]]).catch(() => [null]);
+      if (still === 0) await redisPipeline(places.map((key) => ["SREM", key, existing.id])).catch(() => null);
+      throw error;
+    }
     if (there === 0) {
       exactReplies(await redisPipeline(places.map((key) => ["SREM", key, existing.id])), 2, what).forEach((n) => replyCount(n, what));
       return { ok: false, reason: "gone" };

@@ -12567,6 +12567,17 @@ def second_thread():
     try: review.run_limited(["sleep", "30"], TMP, TMP, subprocess.DEVNULL, subprocess.DEVNULL, groups=lambda: group)
     except RuntimeError as e: return type(e).__name__, group.calls, open_files() - before
     finally: threading.Thread.start = real
+def unnoted():
+    """run_limited where there is no memory to note a thread of it: how it ends, what was asked of the group, the files left
+    open, and whether that thread was started, its files its own by then."""
+    class Full(list):
+        def append(self, one): raise MemoryError("full")
+    group, before, kept, real, began = SessionGroup(), open_files(), review.RUN_THREADS, threading.Thread.start, []
+    review.RUN_THREADS, threading.Thread.start = Full(kept), lambda one: (began.append(1), real(one))
+    try: said = stopped_text(lambda: review.run_limited(["sleep", "30"], TMP, TMP, None, None, groups=lambda: group))
+    finally: review.RUN_THREADS, threading.Thread.start = kept, real
+    return said, group.calls, open_files() - before, began
+check("a thread of a run is noted before it is started, so what cannot be noted holds no file", unnoted(), ("MemoryError", ENDED, 0, []))
 check("a run whose process cannot be waited for, or one of whose threads cannot be started, leaves nothing open",
       [held_open(os, "pidfd_open", OSError(24, "too many")), held_open(threading.Thread, "start", RuntimeError("no thread")), second_thread()],
       [("OSError", ENDED, 0), ("RuntimeError", ENDED, 0), ("RuntimeError", ENDED, 0)])

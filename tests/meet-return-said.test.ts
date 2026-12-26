@@ -7,6 +7,7 @@ import { NextRequest } from "next/server";
 import CalendarPage from "@/app/studio/calendar/page";
 import MeetingsPage from "@/app/studio/meetings/page";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
+import { arrivedForZoom } from "@/lib/meet-providers";
 import { finishConnect } from "@/lib/meet-routes";
 import { claimHandle, ensureStatsId, ensureStoreId, setSubscription, storeForEmail } from "@/lib/store";
 import { putMember } from "@/lib/team";
@@ -21,10 +22,14 @@ const OWNER = "owner@example.com";
 const HELPER = "helper@example.com";
 process.env.GOOGLE_OAUTH_CLIENT_ID = "g-id";
 process.env.GOOGLE_OAUTH_CLIENT_SECRET = "g-secret";
+process.env.ZOOM_CLIENT_ID = "z-id";
+process.env.ZOOM_CLIENT_SECRET = "z-secret";
+process.env.ZOOM_WEBHOOK_SECRET_TOKEN = "z-word";
 
 let session = "";
+let lastQuery: Record<string, string> = {};
 const request = (url: string) => new NextRequest(url, { headers: { host: "marktmorgen.com", cookie: `${SESSION_COOKIE}=${session}`, "x-forwarded-for": "203.0.113.9" } });
-const backFrom = async () => (await finishConnect(request(`${HOST}/api/integrations/google/callback?state=gone&code=abc`), "google")).headers.get("location") ?? "";
+const backFrom = async (provider: "google" | "zoom" = "google") => (await finishConnect(request(`${HOST}/api/integrations/${provider}/callback?state=gone&code=abc`), provider)).headers.get("location") ?? "";
 
 /** Opens an address as a browser would: the page it draws, after any redirect. */
 async function opened(address: string, hops = 0): Promise<{ at: string; html: string }> {
@@ -33,6 +38,7 @@ async function opened(address: string, hops = 0): Promise<{ at: string; html: st
   if (!page || hops > 3) return { at: url.pathname, html: "" };
   try {
     answering(request(url.href));
+    lastQuery = Object.fromEntries(url.searchParams);
     const drawn = await page({ searchParams: Promise.resolve(Object.fromEntries(url.searchParams)) } as never);
     return { at: url.pathname, html: texts(drawn).join(" ") };
   } catch (error) {
@@ -62,6 +68,20 @@ async function main() {
     page = await opened(await backFrom());
     is("and that there were too many", [page.at, /too many attempts in a few minutes/.test(page.html)], [at, true]);
   }
+
+  part("From Zoom, which a member has no calendar of their own with, and which this store is not offered yet");
+  const refreshed = () => redis.run(["DEL", "nl:rl:none", ...[...redis.keys()].filter((key) => key.startsWith("nl:rl:"))]);
+  refreshed();
+  is("a member is told they may not open it", (await opened(await backFrom("zoom"))).at, "/studio");
+  session = await openSession(OWNER);
+  const expired = await opened(await backFrom("zoom"));
+  is("the owner is told that it expired, and Zoom is still there to try again", [expired.at, /connection attempt had expired/.test(expired.html), arrivedForZoom(lastQuery)], ["/studio/meetings", true, true]);
+  for (let i = 0; i < 80; i += 1) await backFrom("zoom");
+  is("or that there were too many, the same", [/too many attempts/.test((await opened(await backFrom("zoom"))).html), arrivedForZoom(lastQuery)], [true, true]);
+  is("(control) Google's return does not say Zoom", await backFrom().then((to) => /zoom/.test(to)), false);
+  session = await openSession(HELPER);
+  for (let i = 0; i < 80; i += 1) await backFrom("zoom");
+  is("a member after too many, from Zoom: the same as before", (await opened(await backFrom("zoom"))).at, "/studio");
 
   part("Anything else a member may not open");
   is("still says so", (await opened("/studio/meetings?meet=connected")).at, "/studio");

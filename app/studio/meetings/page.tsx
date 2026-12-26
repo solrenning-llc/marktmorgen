@@ -84,8 +84,8 @@ export default async function StudioMeetingsPage({ searchParams }: Params) {
   if (!found.ok) {
     if (found.reason === "signed_out") redirect("/signin");
     // Google or Zoom sent somebody back and no consent was read (lib/meet-routes.ts): a member who may not open this
-    // page was connecting a calendar of their own, so the calendar page says what happened.
-    const unread = query.meet === "limited" || query.meet === "expired" ? query.meet : null;
+    // page was connecting a calendar of their own, so the calendar page says what happened. Never Zoom: it has none.
+    const unread = query.p !== "zoom" && (query.meet === "limited" || query.meet === "expired") ? query.meet : null;
     if (found.store && unread) redirect(studioPath(found.store, `cal=${unread}`, "calendar"));
     redirect(found.store ? studioPath(found.store, "team=forbidden") : "/studio");
   }

@@ -144,8 +144,10 @@ async function finishHostConnect(
 export async function finishConnect(request: NextRequest, provider: MeetProvider): Promise<Response> {
   if (!isConfigured(provider)) return notFound();
   const origin = originFrom(request);
+  // Whose store it is is not read yet: the word that keeps Zoom's card there, for a store Zoom is not open to yet.
+  const unread = provider === "zoom" ? `&${ZOOM_REVIEW_QUERY}` : "";
   if (!(await withinLimit("meet-return", clientAddress(request), RETURNS_PER_TEN_MINUTES, 600))) {
-    return away(origin, "/studio/meetings?meet=limited");
+    return away(origin, `/studio/meetings?meet=limited&p=${provider}${unread}`);
   }
   const cookie = request.cookies.get(SESSION_COOKIE)?.value ?? "";
   const email = await emailForSession(cookie);
@@ -153,7 +155,7 @@ export async function finishConnect(request: NextRequest, provider: MeetProvider
 
   const params = request.nextUrl.searchParams;
   const taken = await takeConsent(provider, params.get("state") ?? "", { sessionCookie: cookie, email });
-  if (!taken) return away(origin, `/studio/meetings?meet=expired&p=${provider}`);
+  if (!taken) return away(origin, `/studio/meetings?meet=expired&p=${provider}${unread}`);
   // A team host connecting their own calendar: a page of its own, and checks of its own.
   if (taken.host) return finishHostConnect(request, origin, email, taken);
   // Still allowed on that very store, read now: a role taken away while the

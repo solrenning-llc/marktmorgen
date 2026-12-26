@@ -65,11 +65,18 @@ async function main(): Promise<void> {
   is("(control) and the old address let go", (await releaseHandle(OWNER, "harbor")).ok, true);
   is("the notice still finds it, under its new address", [await about(token), (await openReport(token))?.store?.handle], [OWNER, "harbor-kitchen"]);
 
+  const held = await filed("https://marktmorgen.com/@harbor");
+  is("one that arrives while nobody has it is for a person to check", [held.text.includes("Store: @harbor (no store had this address when the notice arrived; check it by hand)"), await about(held.token)], [true, null]);
+  const never = await filed("https://marktmorgen.com/@harbor-lights");
+
   part("Another creator takes the address");
   await redis.pipeline([["DEL", "nl:store:handle:harbor"]]);
   is("(control) taken", (await claimHandle(OTHER, "harbor", "Somebody else", "")).ok, true);
   await ensureStoreId(OTHER);
   is("the notice is never about them", await about(token), OWNER);
+  is("nor is the one that arrived while nobody had it", await about(held.token), null);
+  is("(control) and an address nobody ever had, taken now", (await renameHandle(OTHER, "harbor-lights")).ok, true);
+  is("is not theirs to answer for either", await about(never.token), null);
   const next = await filed("https://marktmorgen.com/@harbor");
   is("one that arrives now is", await about(next.token), OTHER);
 
@@ -81,7 +88,7 @@ async function main(): Promise<void> {
   }) as typeof redis.pipeline;
   const unread = await filed("https://marktmorgen.com/@harbor");
   redis.pipeline = real;
-  is("it is sent with the address it names, and opens later", [unread.text.includes("Store: @harbor"), await about(unread.token)], [true, OTHER]);
+  is("it is sent with the address it names, and opens later", [unread.text.includes("Store: @harbor"), unread.text.includes("no store had"), await about(unread.token)], [true, false, OTHER]);
   done();
 }
 

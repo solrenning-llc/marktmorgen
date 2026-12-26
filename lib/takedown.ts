@@ -24,7 +24,7 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { essentialLimitState, withinLimit } from "@/lib/request-guard";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { SUPPORT_EMAIL } from "@/lib/creator-research";
-import { type Store, dropHeldLink, holdStoreLink, markHeldLink, noteTakedown, removeStoreLink, restoreHeldLink, setKit, setProductHidden, storeForEmail, storeForHandle, storeForId, storeRecordKept, storeRef } from "@/lib/store";
+import { type Store, dropHeldLink, holdStoreLink, markHeldLink, noteTakedown, removeStoreLink, restoreHeldLink, setKit, setProductHidden, storeForEmail, storeForHandle, storeForHandleExact, storeForId, storeRecordKept, storeRef } from "@/lib/store";
 import { BlobNotFoundError } from "@vercel/blob";
 import { copy, del, head } from "@/lib/blob";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
@@ -47,7 +47,9 @@ const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 const reportKey = (id: string) => `nl:report:${id}`;
 const tokenKey = (token: string) => `nl:report:t:${sha(`nimbus-takedown:${token}`)}`;
 
-/** `sid`: the id of the store the address was when the notice arrived; "" or absent when none was found, or on a notice from before it was kept. */
+/** `sid` of a notice whose address was confirmed to be no store's when it arrived: no store has this id, so whoever takes the address later is not found by it. */
+const NO_STORE = "none";
+/** `sid`: the id of the store the address was when the notice arrived, or NO_STORE; "" or absent when that could not be read, or on a notice from before it was kept. */
 export type Report = ReportInput & { id: string; at: string; handle: string; sid?: string };
 
 /**
@@ -65,15 +67,16 @@ export type FileResult = "sent" | "limited" | "full" | "error";
 
 /**
  * The store a reported address is now: by the address it names, or by the creator's own domain. A read that fails never
- * holds the notice up: it is kept and sent as one that names no store, which a person checks by hand.
+ * holds the notice up ("unknown"): it is kept and sent with the address it names. Null only where the answer was read and
+ * the address is no store's.
  */
-async function reportedStore(url: string): Promise<Store | null> {
+async function reportedStore(url: string): Promise<Store | null | "unknown"> {
   try {
     const handle = handleIn(url) || (await handleForDomain(new URL(url).hostname.toLowerCase()));
-    return handle ? await storeForHandle(handle) : null;
+    return handle ? await storeForHandleExact(handle) : null;
   } catch (error) {
     console.error("the store a notice is about could not be read", error);
-    return null;
+    return "unknown";
   }
 }
 
@@ -87,8 +90,9 @@ export async function fileReport(input: ReportInput, ip: string, origin: string)
   if (room !== "within") return room === "exceeded" ? "full" : "error";
   const id = randomBytes(8).toString("hex");
   const token = randomBytes(24).toString("hex");
-  const about = await reportedStore(input.url);
-  const report: Report = { ...input, id, at: new Date().toISOString(), handle: handleIn(input.url) || (about?.handle ?? ""), sid: about?.sid ?? "" };
+  const found = await reportedStore(input.url);
+  const about = found === "unknown" ? null : found;
+  const report: Report = { ...input, id, at: new Date().toISOString(), handle: handleIn(input.url) || (about?.handle ?? ""), sid: found === null ? NO_STORE : (about?.sid ?? "") };
   await redisPipeline([
     ["SET", reportKey(id), JSON.stringify(report), "EX", REPORT_SECONDS],
     ["SET", tokenKey(token), id, "EX", TOKEN_SECONDS],
@@ -102,7 +106,7 @@ export async function fileReport(input: ReportInput, ip: string, origin: string)
       `A ${report.kind === "copyright" ? "copyright notice (DMCA, 17 U.S.C. § 512(c)(3))" : "notice of illegal content (EU Digital Services Act, Art. 16)"} was sent from ${origin}/report.`,
       "",
       `Where: ${report.url}`,
-      report.handle ? `Store: @${report.handle}` : "Store: not named in the address; check it by hand.",
+      report.handle ? `Store: @${report.handle}${found === null ? " (no store had this address when the notice arrived; check it by hand)" : ""}` : "Store: not named in the address; check it by hand.",
       "",
       report.kind === "copyright" ? "The work, as they describe it:" : "Why it is illegal, as they say:",
       report.work,
@@ -143,7 +147,9 @@ export async function reportedProduct(report: Report, store: Store): Promise<Lis
 
 /**
  * The notice a token opens, and its store: the one the address was when the notice arrived, by its own id. A creator who
- * has since changed address and let that one go is still found, and whoever took it is never the store acted on.
+ * has since changed address and let that one go is still found, and whoever took it is never the store acted on; nor is
+ * whoever took an address that was no store's then. Only a notice whose store could not be read when it arrived, or one
+ * from before the id was kept, is opened by its address as it is now.
  */
 export async function openReport(token: string): Promise<{ report: Report; store: Store | null } | null> {
   if (!TAKEDOWN_TOKEN.test(token) || !isRedisConfigured()) return null;

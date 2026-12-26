@@ -106,6 +106,57 @@ for (const [reader, at] of [["her own trace", TRACED_SINCE + 86_400], ["the whol
     });
   }
 
+  test(`read from ${reader}: a post and a comment that are gone are left out, and the copy is made`, async () => {
+    const { id, post } = await world(at);
+    const store = (await storeForEmail(OWNER))!;
+    const said = await addComment(id, post, { parent: "", author: ADA, text: "Mine" }, store);
+    const own = await createPost(id, { space: "", author: ADA, title: "Mine", text: "My post", img: null, kind: "post", poll: null }, store);
+    assert.ok(said.ok && own.ok);
+    assert.deepEqual((await memberTraces(id, ADA)).posts.length, 1);
+    const gone = redis.keys().filter((key) => key.endsWith(`:p:${own.post.id}`));
+    assert.equal(gone.length, 1);
+    redis.run(["DEL", gone[0]]);
+    for (const key of redis.keys()) if (key.endsWith(`:c:${post}`)) redis.run(["HDEL", key, said.comment.id]);
+    const copy = await memberTraces(id, ADA);
+    assert.deepEqual([copy.posts.length, copy.comments.length, copy.likedPosts], [0, 0, [post]]);
+  });
+
+  // The lists and the texts the copy starts from, each answered null or unreadable on its own, every other reply real.
+  const reads: [string, (command: (string | number)[]) => boolean, unknown][] = [
+    ["the oldest post's id", ([op]) => op === "ZRANGEBYSCORE", null],
+    ["the oldest post's id, in another shape", ([op]) => op === "ZRANGEBYSCORE", "x"],
+    ["a post, unreadable", ([op, key]) => op === "GET" && /:p:[^:]+$/.test(String(key)), "{unread"],
+    ["a post, no text", ([op, key]) => op === "GET" && /:p:[^:]+$/.test(String(key)), 7],
+    ...(reader === "her own trace"
+      ? ([["her trace", ([op]) => op === "SMEMBERS", null], ["her comment, unreadable", ([op]) => op === "HGET", "{unread"]] as [string, (command: (string | number)[]) => boolean, unknown][])
+      : ([["the posts' ids", ([op]) => op === "ZREVRANGE", null], ["a post's comments", ([op]) => op === "HGETALL", null], ["a post's comments, half of one", ([op]) => op === "HGETALL", ["one"]], ["a comment, unreadable", ([op]) => op === "HGETALL", ["one", "{unread"]]] as [string, (command: (string | number)[]) => boolean, unknown][])),
+  ];
+  for (const [what, picks, answer] of reads) {
+    test(`read from ${reader}: ${what}: the copy fails, never comes out empty as if whole`, async () => {
+      const { id, post } = await world(at);
+      const said = await addComment(id, post, { parent: "", author: ADA, text: "Mine" }, (await storeForEmail(OWNER))!);
+      assert.ok(said.ok);
+      const own = await createPost(id, { space: "", author: ADA, title: "Mine", text: "My post", img: null, kind: "post", poll: null }, (await storeForEmail(OWNER))!);
+      assert.ok(own.ok);
+      // The oldest post is Bob's: read alone first, and one that does not read there only sends the copy to every post.
+      let first = true;
+      const real = redis.pipeline.bind(redis);
+      let hit = 0;
+      redis.pipeline = (async (batch: Batch) => (await real(batch)).map((reply, i) => {
+        if (!picks(batch[i])) return reply;
+        if (batch[i][0] === "GET" && first) return (first = false), reply;
+        hit++;
+        return answer;
+      })) as typeof redis.pipeline;
+      try {
+        await assert.rejects(memberTraces(id, ADA), UnknownReplyError);
+      } finally {
+        redis.pipeline = real;
+      }
+      assert.ok(hit > 0, `the copy read ${what}`);
+    });
+  }
+
   test(`read from ${reader}: a confirmed 0 still leaves the like and the report out`, async () => {
     const { id } = await world(at);
     const copy = await withMarks((batch, replies) => replies.map((r, i) => (batch[i][0] === "SISMEMBER" ? 0 : r)), () => memberTraces(id, ADA));

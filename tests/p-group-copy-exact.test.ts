@@ -39,13 +39,17 @@ const failures: [string, () => unknown][] = [
  ["non-text record", () => [42]], ["invalid JSON", () => ["{unread"]], ["JSON null", () => ["null"]], ["JSON array", () => ["[]"]],
  ...([
   ["record identity", { id: "grp_" + "f".repeat(24) }], ["missing identity", { id: undefined }],
-  ["foreign store", { s: "f".repeat(32) }], ["missing store", { s: undefined }],
+  ["foreign store", { s: "f".repeat(32) }], ["missing store", { s: undefined }], ["store of another type", { s: 5 }],
   ["missing product", { p: undefined }], ["invalid product", { p: "invalid product" }],
   ["zero places", { people: 0 }], ["fractional places", { people: 2.5 }], ["too many places", { people: 201 }],
   ["missing creation time", { at: undefined }], ["text creation time", { at: "1790000000" }], ["negative creation time", { at: -1 }],
   ["unrenderable creation time", { at: 8_640_000_000_001 }], ["text payment time", { paid: "1790000010" }], ["negative payment time", { paid: -1 }],
  ] as [string, Record<string, unknown>][]).map(([name, extra]) => [name, () => [JSON.stringify(record(extra))]] as [string, () => unknown]),
 ];
+test("buyer: a whole group purchase of another store on the same Stripe account is left out, and the copy is made", async () => {
+ const s = await setup(true); answer([JSON.stringify(record({ s: "f".repeat(32) }))]);
+ try { assert.deepEqual(await copier(s), []); } finally { redis.pipeline = pipeline; }
+});
 for (const buyer of [false, true]) {
  test(`${buyer ? "buyer" : "member"}: an exact own record is copied without writes`, async () => {
   const s = await setup(buyer); let writes = 0;
@@ -68,7 +72,7 @@ for (const buyer of [false, true]) {
    assert.deepEqual(rows, [buyer ? { youBought: true, product: "course_1", places: people, at: "" } : { youTookAPlace: true, product: "course_1", at: "" }]);
   }
  });
- for (const [name, reply] of failures) test(`${buyer ? "buyer" : "member"}: ${name} is unknown, never absence or another store's data`, async () => {
+ for (const [name, reply] of failures.filter(([name]) => !(buyer && name === "foreign store"))) test(`${buyer ? "buyer" : "member"}: ${name} is unknown, never absence or another store's data`, async () => {
   const s = await setup(buyer); answer(reply());
   try { await assert.rejects(() => copier(s), UnknownReplyError); } finally { redis.pipeline = pipeline; }
  });

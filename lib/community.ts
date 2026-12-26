@@ -1886,8 +1886,7 @@ export async function memberTraces(id: string, who: string): Promise<MemberTrace
   if (!isRedisConfigured()) return { posts: [], comments: [], likedPosts: [], likedComments: [], reported: [], pollPosts: [] };
   // Read from the member's own trace when every post the community keeps is
   // from after the trace began; otherwise the whole community, as before it.
-  const [oldestIds] = await redisPipeline([["ZRANGEBYSCORE", feedKey(id), "-inf", "+inf", "LIMIT", 0, 1]]);
-  const oldestId = Array.isArray(oldestIds) && oldestIds.length ? String(oldestIds[0]) : "";
+  const [oldestId = ""] = await copyList(["ZRANGEBYSCORE", feedKey(id), "-inf", "+inf", "LIMIT", 0, 1], "a community's oldest post for a member's copy");
   const oldest = oldestId ? await readPost(id, oldestId) : null;
   if (oldestId && (!oldest || oldest.at < TRACED_SINCE)) return scanTraces(id, who);
   return tracedOf(id, who);
@@ -1911,15 +1910,46 @@ async function copyBatch(commands: (string | number)[][], what: string): Promise
   return replies;
 }
 
+/** A list the copy starts from, read exactly: one that did not come back is never "none". */
+async function copyList(command: (string | number)[], what: string): Promise<string[]> {
+  const list = stringList((await copyBatch([command], what))[0]);
+  if (!list) throw new UnknownReplyError(what);
+  return list;
+}
+
+/** A stored text of the copy: null when it is confirmed gone; one that does not read is never left out in silence. */
+function readForCopy<T>(raw: unknown, parse: (raw: unknown) => T | null, what: string): T | null {
+  if (raw === null) return null;
+  const value = parse(raw);
+  if (value === null) throw new UnknownReplyError(what);
+  return value;
+}
+
+/** What a hash holds, from HGETALL's own answer: a field and a text each, flat or by name; anything else is unknown. */
+function copyValues(reply: unknown, what: string): string[] {
+  const flat = stringList(reply);
+  if (flat && flat.length % 2 === 0) return flat.filter((_, n) => n % 2 === 1);
+  const named = reply && typeof reply === "object" && !Array.isArray(reply) ? stringList(Object.values(reply)) : null;
+  if (!named) throw new UnknownReplyError(what);
+  return named;
+}
+
+/** readPosts for the copy: a post is left out only when it is gone. */
+async function postsForCopy(id: string, posts: string[]): Promise<Post[]> {
+  const what = "a community post for a member's copy";
+  const ids = posts.filter((p) => ITEM_ID.test(p));
+  const rows = await copyBatch(ids.map((p) => ["GET", postKey(id, p)]), what);
+  return rows.map((raw) => readForCopy(raw, parsePost, what)).filter((p): p is Post => p !== null);
+}
+
 /** What the member's trace names (lib/community-trace.ts), each checked against what is kept now. */
 async function tracedOf(id: string, who: string): Promise<MemberTraces> {
   const out: MemberTraces = { posts: [], comments: [], likedPosts: [], likedComments: [], reported: [], pollPosts: [] };
-  const [raw] = await redisPipeline([["SMEMBERS", traceKey(id, who)]]);
-  const refs = (Array.isArray(raw) ? raw : []).map(String).sort();
+  const refs = (await copyList(["SMEMBERS", traceKey(id, who)], "a member's community trace")).sort();
   const parts = refs.map((ref) => ref.split(":"));
   const postIds = [...new Set(parts.filter((p) => p[0] === "p" && p.length === 2).map((p) => p[1]))];
   const posts: Post[] = [];
-  for (let i = 0; i < postIds.length; i += TRACE_BATCH) posts.push(...(await readPosts(id, postIds.slice(i, i + TRACE_BATCH))));
+  for (let i = 0; i < postIds.length; i += TRACE_BATCH) posts.push(...(await postsForCopy(id, postIds.slice(i, i + TRACE_BATCH))));
   for (const post of posts) {
     if (post.a === who) out.posts.push({ post: post.id, space: post.sp, title: post.title, text: post.text, at: post.at, edited: post.ed, hidden: post.hid });
   }
@@ -1937,7 +1967,7 @@ async function tracedOf(id: string, who: string): Promise<MemberTraces> {
   for (let i = 0; i < commands.length; i += TRACE_BATCH) replies.push(...(await copyBatch(commands.slice(i, i + TRACE_BATCH), "a member's community traces")));
   let at = 0;
   for (const [, post] of comments) {
-    const comment = parseComment(replies[at++]);
+    const comment = readForCopy(replies[at++], parseComment, "a member's comment for their copy");
     if (comment && comment.a === who) out.comments.push({ post, comment: comment.id, text: comment.text, at: comment.at, edited: comment.ed, hidden: comment.hid });
   }
   for (const [, post] of likes) if (markedIn(replies[at++], "a member's like of a post")) out.likedPosts.push(post);
@@ -1955,11 +1985,10 @@ async function tracedOf(id: string, who: string): Promise<MemberTraces> {
 async function scanTraces(id: string, who: string): Promise<MemberTraces> {
   const out: MemberTraces = { posts: [], comments: [], likedPosts: [], likedComments: [], reported: [], pollPosts: [] };
   if (!isRedisConfigured()) return out;
-  const [raw] = await redisPipeline([["ZREVRANGE", feedKey(id), 0, MAX_POSTS - 1]]);
-  const ids = (Array.isArray(raw) ? raw : []).map(String);
+  const ids = await copyList(["ZREVRANGE", feedKey(id), 0, MAX_POSTS - 1], "a community's posts for a member's copy");
   for (let i = 0; i < ids.length; i += TRACE_BATCH) {
     const batch = ids.slice(i, i + TRACE_BATCH);
-    const posts = await readPosts(id, batch);
+    const posts = await postsForCopy(id, batch);
     const replies = await copyBatch(
       posts.flatMap((p) => [
         ["HGETALL", commentsKey(id, p.id)],
@@ -1975,10 +2004,8 @@ async function scanTraces(id: string, who: string): Promise<MemberTraces> {
       if (p.poll) out.pollPosts.push(p.id);
       if (markedIn(replies[k * 3 + 1], "a member's like of a post")) out.likedPosts.push(p.id);
       if (markedIn(replies[k * 3 + 2], "a member's report")) out.reported.push(`post ${p.id}`);
-      const flat = replies[k * 3];
-      const values = Array.isArray(flat) ? flat.filter((_, n) => n % 2 === 1) : flat && typeof flat === "object" ? Object.values(flat as Record<string, string>) : [];
-      for (const value of values) {
-        const comment = parseComment(value);
+      for (const value of copyValues(replies[k * 3], "a post's comments for a member's copy")) {
+        const comment = readForCopy(value, parseComment, "a comment for a member's copy");
         if (!comment) continue;
         everyComment.push({ post: p.id, comment });
         if (comment.a === who) theirComments.push({ post: p.id, comment });

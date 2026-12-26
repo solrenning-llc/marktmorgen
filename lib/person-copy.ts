@@ -280,10 +280,13 @@ async function giftForCopy(statsId: string, id: string, recipient?: string): Pro
   // Bounded as groupForCopy's are, so iso() below never throws a RangeError on a far date (Claude 5 ibuF's LOW on #5198):
   // a time out of range is an unknown copy, like every other field out of shape.
   const seconds = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= 8_640_000_000_000;
-  if (gift.id !== id || gift.s !== statsId || typeof gift.p !== "string" || !gift.p ||
+  if (gift.id !== id || typeof gift.s !== "string" || !gift.s || (gift.s !== statsId && recipient !== undefined) || typeof gift.p !== "string" || !gift.p ||
       typeof gift.to !== "string" || !gift.to.trim() || typeof gift.from !== "string" || typeof gift.message !== "string" ||
       !seconds(gift.at) || (gift.given !== undefined && !seconds(gift.given)) || (gift.revoked !== undefined && !seconds(gift.revoked)) ||
       (recipient !== undefined && !same(gift.to, recipient))) throw new UnknownReplyError("a gift's ownership or contents for the copy");
+  // Bought, and whole, but of another store: its checkout is in this list because both stores are on one Stripe account
+  // and it was made under an address this one let go. A known answer: it is in that store's copy, never in this one.
+  if (gift.s !== statsId) return null;
   return gift as Gift;
 }
 
@@ -293,7 +296,7 @@ async function giftForCopy(statsId: string, id: string, recipient?: string): Pro
  * reference. It validates the fields it exports, with the same one GET as the general group reader, and leaves the
  * access, settlement and refund readers as they are.
  */
-async function groupForCopy(id: string, statsId: string): Promise<Group | null> {
+async function groupForCopy(id: string, statsId: string, bought = false): Promise<Group | null> {
   if (!GROUP_ID.test(id)) throw new UnknownReplyError("a group purchase's reference");
   const replies = repliesFor(await redisPipeline([["GET", groupKeys(id, "")[0]]]), 1);
   if (!replies) throw new UnknownReplyError("a group purchase for the person's copy");
@@ -305,9 +308,11 @@ async function groupForCopy(id: string, statsId: string): Promise<Group | null> 
   if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) throw new UnknownReplyError("a group purchase for the person's copy");
   const group = decoded as Record<string, unknown>;
   const seconds = (value: unknown): boolean => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 8_640_000_000_000;
-  if (group.id !== id || group.s !== statsId || typeof group.p !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(group.p) ||
+  if (group.id !== id || typeof group.s !== "string" || !group.s || (group.s !== statsId && !bought) || typeof group.p !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(group.p) ||
       typeof group.people !== "number" || readPeople(group.people) !== group.people || !seconds(group.at) ||
       (group.paid !== undefined && !seconds(group.paid))) throw new UnknownReplyError("a group purchase for the person's copy");
+  // Another store's, as in giftForCopy.
+  if (group.s !== statsId) return null;
   return group as Group;
 }
 
@@ -639,7 +644,7 @@ export const COPIERS: Readonly<Record<string, Copier>> = {
     const out: unknown[] = [];
     // Who took the places they bought are those people's addresses, not theirs: the number is given.
     for (const id of [...new Set(bought)]) {
-      const group = await groupForCopy(id, s.statsId);
+      const group = await groupForCopy(id, s.statsId, true);
       if (group) out.push({ youBought: true, product: group.p, places: group.people, at: iso(group.at), ...(group.paid ? { paid: iso(group.paid) } : {}) });
     }
     for (const id of [...new Set(taken)]) {

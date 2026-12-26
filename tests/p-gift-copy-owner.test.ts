@@ -26,10 +26,11 @@ async function world(bought = false) {
   return { scope, gift };
 }
 async function main() {
-  for (const kind of ["received foreign store", "received wrong recipient", "bought foreign store", "malformed JSON", "wrong ID", "lost reply", "extra reply", "non-text reply"] as const) {
+  for (const kind of ["received foreign store", "received wrong recipient", "bought from no store", "malformed JSON", "wrong ID", "lost reply", "extra reply", "non-text reply"] as const) {
     part(kind);
-    const w = await world(kind === "bought foreign store");
+    const w = await world(kind === "bought from no store");
     if (kind.includes("foreign store")) w.gift.s = "different_store";
+    if (kind === "bought from no store") w.gift.s = "";
     if (kind === "received wrong recipient") w.gift.to = OTHER;
     if (kind === "wrong ID") w.gift.id = "gft_" + "b".repeat(24);
     redis.run(["SET", `nl:gift:${ID}`, kind === "malformed JSON" ? "not-json" : JSON.stringify(w.gift)]);
@@ -59,6 +60,12 @@ async function main() {
     const w = await world(true);
     redis.run(["SET", `nl:gift:${ID}`, JSON.stringify({ ...w.gift, ...change })]);
     is("the copy is unknown", await COPIERS["lib/gifts.ts"](w.scope).then((out) => out as unknown, () => "unknown"), "unknown");
+  }
+  part("a whole gift they bought at another store on the same Stripe account");
+  {
+    const w = await world(true);
+    redis.run(["SET", `nl:gift:${ID}`, JSON.stringify({ ...w.gift, s: "different_store" })]);
+    is("is that store's to copy: left out here, and the rest of the copy is made", await COPIERS["lib/gifts.ts"](w.scope).then((out) => out as unknown, () => "unknown"), []);
   }
   part("an index that names something that is no gift");
   {

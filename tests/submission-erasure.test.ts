@@ -337,6 +337,38 @@ async function main(): Promise<void> {
     redis.pipeline = original;
     is("a list that cannot be read is unknown, never nothing due", unknown, "unknown");
   }
+  {
+    part("An upload given up, and a file swept, answered more than their commands can take out: unknown too");
+    const who = "9".repeat(32);
+    const { steps } = world();
+    const real = redis.pipeline.bind(redis);
+    /** `run` with the `at`th DEL or ZREM answering 2, whatever it did. */
+    const overstated = async (at: number, run: () => Promise<unknown>) => {
+      let seen = 0;
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        const replies = await real(commands);
+        return commands.map((c, i) => ((c[0] === "DEL" || c[0] === "ZREM") && seen++ === at ? 2 : replies[i]));
+      }) as typeof redis.pipeline;
+      try {
+        return [await threw(run), seen > at];
+      } finally {
+        redis.pipeline = real;
+      }
+    };
+    for (let at = 0; at < 3; at += 1) {
+      const { path } = await send(who, lesson(9), steps, true);
+      const give = () => abortSubmissionDoor({ store: SHOP, folder: FOLDER, courseId: COURSE, lessonId: lesson(9), who, data: SHOP }, path, steps, NOW);
+      is(`given up, its deletion ${at + 1}`, await overstated(at, give), ["unknown", true]);
+      await forgetSubmissionsPerson(FOLDER, who, [], steps, SHOP);
+    }
+    for (let at = 0; at < 2; at += 1) {
+      await redis.pipeline([["DEL", "nl:sub:due"]]);
+      await send(who, lesson(9), steps);
+      is(`swept, its deletion ${at + 1}`, await overstated(at, () => sweepSubmissions(NOW + 31 * DAY, steps)), ["unknown", true]);
+      await forgetSubmissionsPerson(FOLDER, who, [], steps, SHOP);
+    }
+    await redis.pipeline([["DEL", "nl:sub:due"]]);
+  }
   part("A file a close keeps without a known record still reaches the sweep (review of #3568, Codex C2)");
   {
     await redis.pipeline([["DEL", "nl:sub:due"]]);

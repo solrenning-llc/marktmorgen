@@ -433,15 +433,13 @@ async function takePlace(place: Place, until: number, nowSeconds: number): Promi
 /** Gives a place back: on the lesson, and the buyer's entry in the store, with or without its path. */
 async function givePlace(place: Place, pathname?: string): Promise<void> {
   const who = whoKey(place.folder, place.who);
-  const replies = repliesFor(
-    await redisPipeline([
-      ["ZREM", liveKey(place.folder, place.courseId, place.lessonId, place.who), place.id],
-      ["ZREM", who, entryOf(place.courseId, place.lessonId, place.id)],
-      ...(pathname ? [["ZREM", who, entryOf(place.courseId, place.lessonId, place.id, pathname)]] : []),
-    ]),
-    pathname ? 3 : 2,
-  );
-  if (!replies || replies.some((reply) => countOf(reply) === null)) throw new UnknownReplyError("a buyer's submission place given back");
+  const commands: (string | number)[][] = [
+    ["ZREM", liveKey(place.folder, place.courseId, place.lessonId, place.who), place.id],
+    ["ZREM", who, entryOf(place.courseId, place.lessonId, place.id)],
+    ...(pathname ? [["ZREM", who, entryOf(place.courseId, place.lessonId, place.id, pathname)]] : []),
+  ];
+  const replies = repliesFor(await redisPipeline(commands), commands.length);
+  if (!replies || replies.some((reply, i) => countWithin(reply, commands[i]) === null)) throw new UnknownReplyError("a buyer's submission place given back");
 }
 
 // -------------------------------------------------------------------- doors
@@ -1163,8 +1161,9 @@ export async function sweepSubmissions(nowSeconds: number, steps: Pick<DoorSteps
       result.retried += 1;
       continue;
     }
-    const done = repliesFor(await redisPipeline([["DEL", recordKey(parts.folder, id)], ["ZREM", DUE_KEY, member]]), 2);
-    if (!done || done.some((reply) => countOf(reply) === null)) throw new UnknownReplyError("a swept submission's record");
+    const swept: (string | number)[][] = [["DEL", recordKey(parts.folder, id)], ["ZREM", DUE_KEY, member]];
+    const done = repliesFor(await redisPipeline(swept), swept.length);
+    if (!done || done.some((reply, i) => countWithin(reply, swept[i]) === null)) throw new UnknownReplyError("a swept submission's record");
     result.deleted += 1;
   }
   return result;

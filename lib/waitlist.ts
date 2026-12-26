@@ -27,7 +27,7 @@ import { withinLimit } from "@/lib/request-guard";
 import { fromLine, mailDay, releaseDay, render, reserveDay } from "@/lib/mail";
 import { upsertContact } from "@/lib/contacts";
 import { SITE_URL } from "@/lib/site-url";
-import { handleLeadsToStore, storeHandleKey, type Listing, type Store } from "@/lib/store";
+import { ensureListId, handleLeadsToStore, storeHandleKey, storeRef, type Listing, type Store } from "@/lib/store";
 import { takePublicRequest } from "@/lib/traffic";
 import { allowanceUsedExact, giveAllowance, takeAllowance } from "@/lib/store-allowance";
 import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
@@ -340,19 +340,21 @@ export async function joinWaitlist(input: {
   // written now, under a fingerprint that recent, is taken back with its
   // links and room, and nothing is sent. ERASURE_SECONDS is how long a
   // deletion may still be running; an address deleted that recently is
-  // asked to try again later.
-  if (store.listId) {
-    // Judged on Redis's clock alone (Claude 1 cloud's LEVE on #2576): the mark is written in seconds of Redis's TIME,
-    // and read against TIME in the same step, over ERASURE_SECONDS and how long this request has run (a duration, so
-    // no instance's clock is ever compared with Redis's). Only an exact 0 is "not deleted that recently"; a mark that
-    // is not whole seconds (-1) or a missing or other reply is unknown and taken as a recent deletion (rule 24).
-    const ran = Math.max(0, Math.ceil(Date.now() / 1000) - startedAt);
-    const recent = repliesFor(await redisPipeline([erasedWithinCommand(store.listId, email, ERASURE_SECONDS + ran)]), 1)?.[0];
-    if (recent !== 0) {
-      const [taken] = await redisPipeline([["EVAL", HASH_TAKE_FIELD, 1, listKey(sid, product.id), email], ["DEL", tokenKey(confirm), tokenKey(leave)]]);
-      if (typeof taken === "string") await giveData(store, [{ slot: waitSlot(product.id), bytes: placeBytes(sid, product.id, email, taken) }]);
-      return "error";
-    }
+  // asked to try again later. The fingerprint is kept under the store's list
+  // id, and a store read before it had one may have one now, given by its
+  // first deletion: it is read again, never taken as "nobody was deleted",
+  // and one that does not read is taken as a recent deletion.
+  const listId = store.listId ?? (await ensureListId(storeRef(store)).catch(() => null))?.listId;
+  // Judged on Redis's clock alone (Claude 1 cloud's LEVE on #2576): the mark is written in seconds of Redis's TIME,
+  // and read against TIME in the same step, over ERASURE_SECONDS and how long this request has run (a duration, so
+  // no instance's clock is ever compared with Redis's). Only an exact 0 is "not deleted that recently"; a mark that
+  // is not whole seconds (-1) or a missing or other reply is unknown and taken as a recent deletion (rule 24).
+  const ran = Math.max(0, Math.ceil(Date.now() / 1000) - startedAt);
+  const recent = listId ? repliesFor(await redisPipeline([erasedWithinCommand(listId, email, ERASURE_SECONDS + ran)]), 1)?.[0] : undefined;
+  if (recent !== 0) {
+    const [taken] = await redisPipeline([["EVAL", HASH_TAKE_FIELD, 1, listKey(sid, product.id), email], ["DEL", tokenKey(confirm), tokenKey(leave)]]);
+    if (typeof taken === "string") await giveData(store, [{ slot: waitSlot(product.id), bytes: placeBytes(sid, product.id, email, taken) }]);
+    return "error";
   }
 
   const link = `${origin}/@${store.handle}/waitlist?token=${confirm}`;

@@ -6,7 +6,7 @@
  * "long ago": its place was written and its link sent. Now the mark is read against Redis's TIME in the same step.
  * Synthetic store (MemoryRedis, whose clock is moved apart from the instance's), simulated Resend.
  */
-import { addProduct, claimHandle, ensureListId, ensureStatsId, storeForEmail } from "@/lib/store";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, ownerKey, storeForEmail } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
 import { joinWaitlist, setSoon } from "@/lib/waitlist";
 import { suppressCommand } from "@/lib/suppression";
@@ -62,6 +62,43 @@ async function main(): Promise<void> {
   const later = await fixture(20 * MINUTE);
   await later.erase("hana@example.test", 3_600);
   is("signed up", await later.join("hana@example.test"), "sent");
+  part("The store had no list yet when it was read, and its first deletion gave it one meanwhile");
+  for (const [what, during] of [["deleted meanwhile", "deletion"], ["nobody deleted", "nothing"], ["the store does not read again", "unread"]] as const) {
+    redis.clear();
+    emails = 0;
+    const owner = "owner@example.test";
+    await claimHandle(owner, "harbor", "Harbor Kitchen", "");
+    await ensureStatsId(owner);
+    await ensureStoreId(owner);
+    const made = await addProduct(owner, "The Bread Book", "", "39", null);
+    if (!made.ok) throw new Error("no product");
+    // A store from before every store had a list.
+    const key = await ownerKey(owner);
+    const { listId: _none, ...older } = JSON.parse(String(redis.run(["GET", key]))) as Record<string, unknown>;
+    redis.run(["SET", key, JSON.stringify(older)]);
+    const read = (await storeForEmail(owner))!;
+    const product = (await readListing(read, made.product.id))!;
+    await setSoon(read, product.id, true);
+    is(`${what}: control: the store as read has no list`, read.listId ?? null, null);
+    const send = redis.pipeline;
+    let placedOnce = false;
+    redis.pipeline = async (commands: (string | number)[][]) => {
+      if (placedOnce && during === "unread" && commands.some(([name]) => name === "GET")) throw new Error("synthetic Redis timeout");
+      const replies = await send.call(redis, commands);
+      if (!placedOnce && commands.some(([name, script]) => name === "EVAL" && String(script).includes("waitlist-join"))) {
+        placedOnce = true;
+        if (during === "deletion") {
+          const listed = (await ensureListId(owner))!;
+          await send.call(redis, [suppressCommand(listed.listId!, "kay@example.test")]);
+        }
+      }
+      return replies;
+    };
+    const said = await joinWaitlist({ store: read, product, email: "kay@example.test", consent: false, ip: "1.1.1.1", origin: "https://marktmorgen.com" });
+    redis.pipeline = send;
+    const [held] = (await redis.pipeline([["HEXISTS", `nl:wl:${read.statsId}:${product.id}`, "kay@example.test"]])) as number[];
+    is(`${what}: ${during === "nothing" ? "signed up, with a link" : "asked to try again, no place and no link"}`, [placedOnce, said, held, emails], during === "nothing" ? [true, "sent", 1, 1] : [true, "error", 0, 0]);
+  }
   part("Control: nobody deleted");
   const plain = await fixture(20 * MINUTE);
   is("signed up", await plain.join("ivo@example.test"), "sent");

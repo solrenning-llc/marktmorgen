@@ -95,11 +95,15 @@ async function main(): Promise<void> {
   part("Unknown counts are not 'none'");
   const pipeline = redis.pipeline.bind(redis);
   redis.pipeline = (async (commands: Commands) => (commands.every((c) => c[0] === "ZCARD") ? commands.map(() => "x") : pipeline(commands))) as typeof redis.pipeline;
+  let said = "";
   try {
     await sweepPayPal(store, far);
+  } catch (error) {
+    said = (error as Error).name;
   } finally {
     redis.pipeline = pipeline;
   }
+  is("and the run is told that the store was not read (#6043)", said, "UnknownReplyError");
   is("the account is kept", (await storeForEmail("owner@example.com"))?.paypalPast?.merchant, SELLER);
 
   part("Nothing left, but an order opened before the disconnection can still be paid: kept (review of #3924, MEDIUM)");

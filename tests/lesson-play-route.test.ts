@@ -298,6 +298,10 @@ async function main(): Promise<void> {
     const refused = await press("stranger");
     is("a stranger is sent to the course, with nothing more held", [refused.location, await held()], [`${BASE}/@kilnworks/course/${id}`, before]);
     is("its student is not", (await press("second")).location.startsWith(`${BASE}/@kilnworks/course/${id}/lesson000001?play=`), true);
+    // Nor from a preview in a module not open to them yet, as on the page.
+    await saveCourse({ ...course, modules: course.modules.map((unit) => ({ ...unit, dripDays: 30 })) }, ROOM);
+    is("nor from a preview in a module that opens later", (await press("second")).location.startsWith(`${BASE}/@kilnworks/course/${id}/lesson000001?play=`), true);
+    await saveCourse(course, ROOM);
     await noteTakedown(OWNER, null, false);
   }
 

@@ -18,6 +18,8 @@ part("A whole snapshot reads as it was written");
 is("the same", parsePaths(whole), whole);
 is("no paths yet: empty", parsePaths({ at: 1, starts: {}, next: {} }), { at: 1, starts: {}, next: {} });
 
+is("one made from part of the sales says so still", parsePaths({ ...whole, partial: true }), { ...whole, partial: true });
+
 part("Any entry that does not read: no reading, never the rest of it");
 const broken: [string, unknown][] = [
   ["a count that is text", { ...whole, starts: { ...whole.starts, prodbbbbbbbb: "4" } }],
@@ -38,6 +40,7 @@ const broken: [string, unknown][] = [
   ["a step whose days are a fraction", { ...whole, next: { prodaaaaaaaa: [step("prodbbbbbbbb", MIN_NEXT, 1.5)] } }],
   ["no counts", { at: whole.at, next: whole.next }],
   ["no paths", { at: whole.at, starts: whole.starts }],
+  ["a part mark that is not one", { ...whole, partial: "yes" }],
 ];
 for (const [label, value] of broken) is(`${label}: null`, parsePaths(value), null);
 

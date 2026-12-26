@@ -279,7 +279,7 @@ export async function productsTool(store: Store, data: StatsData, w: Window, met
   const name = (id: string) => titles.get(id) ?? id;
   const boughtNext = paths
     ? {
-        note: "From all sales: what the same buyers bought on a later visit, from three buyers up, with the median days between.",
+        note: `${paths.partial ? "From the sales that were read, not all of them" : "From all sales"}: what the same buyers bought on a later visit, from three buyers up, with the median days between.`,
         bought_first_most: Object.entries(paths.starts)
           .sort((a, b) => b[1] - a[1])
           .slice(0, 5)

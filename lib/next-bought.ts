@@ -45,6 +45,8 @@ export type BuyerPaths = {
   starts: Record<string, number>;
   /** For each product, what its buyers bought later, the most buyers first. */
   next: Record<string, NextStep[]>;
+  /** Set when some of the store's sales were not read, so what is said never passes for all of them. */
+  partial?: true;
 };
 
 /** One paid sale, as lib/stats.ts reads it: when, what, and the row it came from. */
@@ -71,8 +73,8 @@ const median = (values: number[]) => {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 };
 
-/** The paths, from paid sales (`created` in ms). Pure. */
-export function pathsFrom(sales: SaleRow[], now = Date.now()): BuyerPaths {
+/** The paths, from paid sales (`created` in ms); `partial` when they are not all of the store's. Pure. */
+export function pathsFrom(sales: SaleRow[], now = Date.now(), partial = false): BuyerPaths {
   // When each buyer first bought each product, in seconds.
   const firsts = new Map<string, Map<string, number>>();
   for (const sale of sales) {
@@ -112,7 +114,7 @@ export function pathsFrom(sales: SaleRow[], now = Date.now()): BuyerPaths {
       .slice(0, NEXT_KEPT);
     if (kept.length) next.set(a, kept);
   }
-  return { at: now, starts: Object.fromEntries(starts), next: Object.fromEntries(next) };
+  return { at: now, starts: Object.fromEntries(starts), next: Object.fromEntries(next), ...(partial ? { partial: true as const } : {}) };
 }
 
 const nextKey = (statsId: string) => `nl:next:${statsId}`;
@@ -134,8 +136,8 @@ const isStep = (value: unknown): value is NextStep => {
  */
 export function parsePaths(raw: unknown): BuyerPaths | null {
   if (!isRecord(raw)) return null;
-  const { at, starts, next } = raw;
-  if (typeof at !== "number" || !isRecord(starts) || !isRecord(next)) return null;
+  const { at, starts, next, partial } = raw;
+  if (typeof at !== "number" || (partial !== undefined && partial !== true) || !isRecord(starts) || !isRecord(next)) return null;
   for (const n of Object.values(starts)) if (!(typeof n === "number" && Number.isInteger(n) && n > 0)) return null;
   for (const list of Object.values(next)) {
     if (!Array.isArray(list) || list.length === 0 || list.length > NEXT_KEPT || !list.every(isStep)) return null;
@@ -144,6 +146,7 @@ export function parsePaths(raw: unknown): BuyerPaths | null {
     at,
     starts: Object.fromEntries(Object.entries(starts) as [string, number][]),
     next: Object.fromEntries(Object.entries(next).map(([id, list]) => [id, (list as NextStep[]).map(({ id: step, buyers, days }) => ({ id: step, buyers, days }))])),
+    ...(partial ? { partial: true as const } : {}),
   };
 }
 

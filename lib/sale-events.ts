@@ -172,9 +172,12 @@ async function tell(store: Store, record: SaleRecord, session: string): Promise<
 export async function noteSales(store: Store, records: SaleRecord[]): Promise<number> {
   if (!listensToSales(store) || !isRedisConfigured()) return 0;
   const handles = saleHandles(store);
-  const paid = records.filter(
-    (r): r is SaleRecord & { id: string } => typeof r.id === "string" && isSettled(r) && handles.has(r.metadata?.store ?? ""),
-  );
+  // The oldest first, as they were made: Stripe lists the newest first, and the recent purchases keep the last ones
+  // written (lib/recent-sales.ts), so a long list caught up on at once would lose its newest (#4743).
+  const madeAt = (r: SaleRecord) => (typeof r.created === "number" ? r.created : 0);
+  const paid = records
+    .filter((r): r is SaleRecord & { id: string } => typeof r.id === "string" && isSettled(r) && handles.has(r.metadata?.store ?? ""))
+    .sort((a, b) => madeAt(a) - madeAt(b));
   if (!paid.length) return 0;
   // One round trip for which of them were told already.
   const marks = repliesFor(await redisPipeline(paid.map((r) => ["EXISTS", toldKey(r.id)])), paid.length);

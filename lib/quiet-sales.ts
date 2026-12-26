@@ -66,11 +66,11 @@ export function isQuiet(sales: number[], now: number): { quiet: boolean; days: n
 const CHECKOUT_ID = /^cs_[A-Za-z0-9_]+$/;
 
 /**
- * The paid checkouts of this store over the last QUIET_PACE_DAYS days, as times; at most three pages of a hundred.
+ * The paid Stripe checkouts of this store over the last QUIET_PACE_DAYS days, as times; at most three pages of a hundred.
  * Null unless the whole history was read exactly (CX-123 rule 24, #4744): a page in another shape, a row that is not
  * readable, a checkout whose status, payment state or store mark is not one of Stripe's known values, a date outside
  * the window, or an id seen twice (on one page or across pages) leaves it unknown, so the quiet alert is never sent
- * from a history that hides a recent sale or counts one sale many times.
+ * from a history of them that hides a recent one or counts one many times. Sales through PayPal are not read here.
  */
 export async function saleTimes(store: Store, now: number): Promise<number[] | null> {
   const handles = saleHandles(store);

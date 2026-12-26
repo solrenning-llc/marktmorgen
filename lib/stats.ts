@@ -2431,7 +2431,7 @@ export async function readAllTimeSales(store: Store): Promise<AllTimeSales | nul
   if (sales.length) out.since = dayKey(sales[sales.length - 1].created);
   out.together = togetherFrom(sales);
   // What each product's buyers bought later, and how long after (lib/next-bought.ts), kept a week for the studio.
-  await keepPaths(store.statsId, pathsFrom(sales)).catch(() => {});
+  await keepPaths(store.statsId, pathsFrom(sales, Date.now(), partial)).catch(() => {});
   if (store.statsId && isRedisConfigured()) {
     await redisPipeline([["SET", allSalesKey(store.statsId), JSON.stringify(out), "EX", ALL_SALES_SECONDS]]).catch(() => {});
   }

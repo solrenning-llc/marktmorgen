@@ -22,7 +22,7 @@ export type PathRow = {
  * and how long after, with the step that sells it sooner — one click after
  * paying, or both in one bundle.
  */
-export function BuyerPaths({ rows, starts, canEdit }: { rows: PathRow[]; starts: { title: string; buyers: number }[]; canEdit: boolean }) {
+export function BuyerPaths({ rows, starts, partial, canEdit }: { rows: PathRow[]; starts: { title: string; buyers: number }[]; partial: boolean; canEdit: boolean }) {
   const href = useStudioHref();
   const [busy, setBusy] = useState<string | null>(null);
   const [made, setMade] = useState<Set<string>>(new Set());
@@ -59,9 +59,12 @@ export function BuyerPaths({ rows, starts, canEdit }: { rows: PathRow[]; starts:
       </h2>
       <p className="mt-2 max-w-2xl text-sm text-ink-soft">
         For each product, what the same buyers went on to buy afterward, on a later visit, and how long after: counted from
-        every sale on your Stripe account, from three buyers up. Offer that product right after paying, or put both in one
+        {partial ? " the sales we could read" : " every sale on your Stripe account"}, from three buyers up. Offer that product right after paying, or put both in one
         bundle, and they get it without waiting.
       </p>
+      {partial ? (
+        <p className="mt-2 max-w-2xl text-sm text-ink">Some of your sales could not be read, so they are not counted here.</p>
+      ) : null}
       {starts.length ? (
         <p className="mt-3 text-sm text-ink">
           <span className="font-semibold">Most often bought first: </span>

@@ -9,6 +9,9 @@
  *   - kept from the all-time reading, read back safely, and read again only
  *     when stale, one request at a time.
  */
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { BuyerPaths } from "@/components/buyer-paths";
 import { MIN_NEXT, claimPathsRead, laterWords, parsePaths, pathsFrom, pathsStale, readPaths } from "@/lib/next-bought";
 import { readAllTimeSales } from "@/lib/stats";
 import { claimHandle, ensureStatsId, setStripeAccount, storeForEmail } from "@/lib/store";
@@ -87,7 +90,18 @@ async function main(): Promise<void> {
   await readAllTimeSales(store);
   const kept = await readPaths(store.statsId);
   is("kept for the studio", [kept?.next.guide, pathsStale(kept)], [[{ id: "course", buyers: 3, days: 10 }], false]);
+  is("every sale read: not said to be a part", kept?.partial, undefined);
+  sessions.push({ ...session("cs_test_undatedaaaaaaaaa", "d@example.com", 5, "guide"), created: "yesterday" });
+  // The kept totals gone, as they are after their own time, so the sales are read again.
+  redis.run(["DEL", `nl:stats:${store.statsId}:allsales`]);
+  await readAllTimeSales(store);
+  is("a sale whose date does not read: the rest is kept, and says it is not all", [(await readPaths(store.statsId))?.next.guide, (await readPaths(store.statsId))?.partial], [[{ id: "course", buyers: 3, days: 10 }], true]);
   is("read again one request at a time", [await claimPathsRead(store.statsId), await claimPathsRead(store.statsId)], [true, false]);
+
+  part("What the studio says");
+  const shown = (partial: boolean) => renderToStaticMarkup(createElement(BuyerPaths, { rows: [], starts: [], partial, canEdit: true })).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  is("all of the sales", [shown(false).includes("counted from every sale on your Stripe account, from three buyers up"), shown(false).includes("could not be read")], [true, false]);
+  is("a part of them", [shown(true).includes("counted from the sales we could read, from three buyers up"), shown(true).includes("Some of your sales could not be read, so they are not counted here.")], [true, true]);
 
   done();
 }

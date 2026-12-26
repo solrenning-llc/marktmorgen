@@ -111,6 +111,10 @@ async function main(): Promise<void> {
   const unnamed = { ...control.data, products: [] };
   const named = (await productsTool(far, unnamed, "d30")) as { bought_next: { bought_first_most: { product: string }[]; names_note?: string } | null };
   is("control: what buyers bought first is named by its title", [named.bought_next?.bought_first_most[0]?.product, named.bought_next?.names_note], ["Bread Guide", undefined]);
+  const noted = async () => ((await productsTool(far, unnamed, "d30")) as unknown as { bought_next: { note: string } }).bought_next.note.split(":")[0];
+  is("it says that every sale was read", await noted(), "From all sales");
+  await keepPaths(store.statsId, { at: Date.now(), starts: { [product]: 3 }, next: {}, partial: true });
+  is("or that not all of them were", await noted(), "From the sales that were read, not all of them");
   const byId = await twisted_("throw", listings, () => productsTool(far, unnamed, "d30") as Promise<{ bought_next: { bought_first_most: { product: string }[]; names_note?: string } | null }>);
   is("the names' read is really made to fail", byId.twisted > 0, true);
   is("named by its id when its name could not be read", byId.value?.bought_next?.bought_first_most[0]?.product, product);

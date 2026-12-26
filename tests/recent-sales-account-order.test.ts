@@ -8,6 +8,7 @@
  * Synthetic Redis and Stripe stand-in: each account lists its own refunds.
  */
 import { recentSales, rememberSale } from "@/lib/recent-sales";
+import { noteSales } from "@/lib/sale-events";
 import { addProduct, claimHandle, ensureStatsId, storeForEmail } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -77,6 +78,12 @@ async function main(): Promise<void> {
   const newest = [NOW - 3600, NOW - 2 * 3600, NOW - 3 * 3600];
   is("only the three newest purchases by their time are shown", (await recentSales(onA)).map((s) => s.at), newest);
   is("the cached cards keep the same order", (await recentSales(onA)).map((s) => s.at), newest);
+
+  part("#4743: more purchases caught up on at once than are kept, as Stripe lists them, the newest first");
+  await redis.pipeline([["DEL", feed, list]]);
+  const day = Array.from({ length: 24 }, (_, i) => ({ ...checkout(i + 1, bread.product.id), id: `cs_live_${String(i).padStart(24, "c")}`, status: "complete", payment_status: "paid", created: NOW - (i + 1) * 60 }));
+  is("(control) all are told", await noteSales(onA, day), 24);
+  is("the three newest are shown", (await recentSales(onA)).map((s) => s.at), [NOW - 60, NOW - 120, NOW - 180]);
   done();
 }
 main().catch((error) => {

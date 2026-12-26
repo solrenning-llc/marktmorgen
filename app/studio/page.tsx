@@ -1874,7 +1874,7 @@ export default async function StudioPage({
                       bundle: whyNotInBundle(a) === null && whyNotInBundle(b) === null,
                     }));
                   const starts = firstOnes.flatMap(([id, buyers]) => (listed.get(id) && buyers >= 3 ? [{ title: listed.get(id)!.title, buyers }] : []));
-                  return <BuyerPaths rows={rows} starts={starts} canEdit={may("products")} />;
+                  return <BuyerPaths rows={rows} starts={starts} partial={paths.partial === true} canEdit={may("products")} />;
                 })()}
                 {(async () => {
                   const operator = isOperator(email) ? searchConsoleStatus().catch(() => ({ connected: false, account: "" })) : null;

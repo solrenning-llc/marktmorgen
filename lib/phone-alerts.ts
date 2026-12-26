@@ -798,7 +798,8 @@ export async function hasDevices(store: Store, who: string): Promise<boolean> {
  * (forgetPerson threw). The owner's Team page does it as it opens, so nobody has to press anything. The devices are read
  * first and `teamNow` after them, so whoever put a device there was on the team by then; one whose address is being
  * moved is left alone (lib/auth.ts isMoving), as their devices follow them. Only the devices read then go: one added
- * since is of somebody who has joined again. One command when only the owner has devices.
+ * since is of somebody who has joined again. Alerts turned on again in the same browser keep the phone's id: done by
+ * somebody joining again between these reads and the write, the phone goes, and they turn alerts on once more. One command when only the owner has devices.
  */
 export async function forgetFormerTeam(store: Store, teamNow: () => Promise<string[]>, moving: (person: string) => Promise<boolean>): Promise<void> {
   if (!store.statsId || !isRedisConfigured()) return;

@@ -153,6 +153,22 @@ async function main(): Promise<void> {
     is("control: read, it is a removal to finish", [await press(owner, { action: "remove", email: old.email }), await old.listed()], [[200, true], false]);
   }
 
+  part("Remove on somebody who moved their sign-in and came back, with the phones' answer and the activity line both lost");
+  {
+    const nel = await mate("nel");
+    const away = "forget-route-nel-away@example.com";
+    for (const [from, to] of [[nel.email, away], [away, nel.email]]) {
+      const mark = (await markMoving(from, to))!;
+      await moveMemberships(from, to);
+      await endMoving(from, to, mark);
+    }
+    is("(control) back on the team, and the log still has the first move", [await onTeam(nel.email), JSON.stringify(await readLog(store.sid!)).includes(`Moved their sign-in from ${nel.email}`)], [true, true]);
+    lost = (c) => phones(c) || c.some((v) => String(v).includes(`Took ${nel.email} off`));
+    is("off the team, and the phones are still to remove", await press(owner, { action: "remove", email: nel.email }), [503, "devices"]);
+    lost = () => false;
+    is("pressed again: done", [await press(owner, { action: "remove", email: nel.email }), await nel.listed()], [[200, true], false]);
+  }
+
   part("Two changes to the list while it is read: the third try lands, and it is said done");
   {
     const pat = await mate("pat");

@@ -14,14 +14,17 @@ import { forgetPerson, hasDevices } from "@/lib/phone-alerts";
  * Whether a phone still listed under an address that is not on the team is one a removal left: false when its person
  * only moved their sign-in, as their phones follow the team later, or stay under the old address when that fails
  * (app/api/auth/move/route.ts), and they are still on the team. The log is read after the move's own mark, so a move
- * that ends between the two has written its line. Throws when that cannot be told.
+ * that ends between the two has written its line. A line of their own at this address newer than the move says that
+ * they came back to it, so that move no longer counts. Throws when that cannot be told.
  */
 async function gonePhones(sid: string, who: string): Promise<boolean> {
   if (await isMoving(who)) return false;
   const log = await readLogWhole(sid);
   if (!log || log.skipped > 0) throw new UnknownReplyError("the team's activity log");
   const moved = `Moved their sign-in from ${who}`;
-  return !log.lines.some((line) => line.what === moved || line.what.startsWith(`${moved},`));
+  // Newest first.
+  const last = log.lines.find((line) => line.who === who || line.what === moved || line.what.startsWith(`${moved},`));
+  return !last || last.who === who;
 }
 
 /**

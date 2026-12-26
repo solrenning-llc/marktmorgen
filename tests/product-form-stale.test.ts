@@ -231,6 +231,28 @@ async function main() {
   await old.save();
   is("a change to something the form does not show stops nothing", [(await listed()).title, old.notice()], ["Thrice", undefined]);
 
+  // The first try saves the name and stops before the yearly price: the answer is an error, with part of it done.
+  old = await tab();
+  await old.type({ title: "Half", yearlyPrice: "200" });
+  const whole = redis.pipeline.bind(redis);
+  redis.pipeline = (async (list: (string | number)[][]) => {
+    if (list.some((c) => c.some((value) => String(value).includes('"yearly":{"cents":20000')))) throw new Error("no answer");
+    return whole(list as never);
+  }) as never;
+  await old.save();
+  redis.pipeline = whole;
+  is("a save that stopped halfway says so", [(await listed()).title, (await listed()).yearly, old.notice(), Boolean(old.form()?.error)], ["Half", null, undefined, true]);
+  await old.save();
+  is("and the same save again finishes it", [old.notice(), old.form(), (await listed()).yearly], [undefined, undefined, { cents: 20000 }]);
+  await elsewhere({ title: "Thrice", yearly: null });
+
+  old = await tab();
+  await elsewhere({ summary: "Theirs.", title: "Thrice" });
+  await old.type({ title: "Again" });
+  await old.save();
+  is("one field as this save leaves it does not cover another that somebody changed", [(await listed()).summary, old.notice()?.rows.map((r) => r.label)], ["Theirs.", ["What you are selling", "What the buyer gets, in short"]]);
+  await elsewhere({ title: "Thrice" });
+
   part("While a save is on its way");
   await addProduct(OWNER, "Another", "", "5", null);
   old = await tab();
@@ -270,6 +292,31 @@ async function main() {
   const blind = await post({ ...FORM, id, title: "Blind", about: "Blind", was: { product: "other", about: "other" } });
   redis.pipeline = send;
   is("stops the save: nothing is written over what is not known", [blind.body.ok, (await listed()).title, await words()], [false, "Old screen", "Theirs."]);
+
+  redis.pipeline = (async (list: (string | number)[][]) => {
+    if (list.some((c) => c[0] === "GET" && String(c[1]).startsWith("nl:product:about:"))) throw new Error("no answer");
+    return send(list as never);
+  }) as never;
+  old = await tab();
+  redis.pipeline = send;
+  await old.type({ title: "Renamed" });
+  await old.save();
+  is("a form that could not show it saves the rest, and keeps it", [(await listed()).title, await words(), old.form()], ["Renamed", "Theirs.", undefined]);
+  redis.pipeline = (async (list: (string | number)[][]) => {
+    if (list.some((c) => c[0] === "GET" && String(c[1]).startsWith("nl:product:about:"))) throw new Error("no answer");
+    return send(list as never);
+  }) as never;
+  old = await tab();
+  redis.pipeline = send;
+  await old.type({ about: "Typed over it." });
+  await old.save();
+  is("words typed over it are not saved before it is shown", [await words(), old.notice()?.rows.map((r) => [r.label, r.saved, r.mine]), (old.notice() as { unshown?: boolean } | undefined)?.unshown], ["Theirs.", [["The full description", "Theirs.", "Typed over it."]], true]);
+  const said = find(old.view.tree(), (n) => (n.type as { name?: string } | undefined)?.name === "ChangedNotice")[0];
+  is("which is what the notice says", texts((said.type as unknown as (props: unknown) => never)(said.props)).join(" ").split("The full description")[0].replace(/\s+/g, " ").trim(), "A description you were not shown This product has a description that could not be shown when you opened this form, so nothing was saved. Your changes are still in the form. This is where the two differ:");
+  old.notice()?.onKeep();
+  await old.settle();
+  await old.save();
+  is("then they are, once chosen", [await words(), old.form()], ["Typed over it.", undefined]);
 
   done();
 }

@@ -3,9 +3,9 @@
  * device, by a team member, through the API. It used to be taken, and put back what the form had loaded: a yearly
  * price or a description saved in between was gone without a word.
  *
- * Asked under the store's lock, with the product as it is there (lib/store.ts editProduct). Each part, the fields and
- * the description, is refused only when it changed since the form was opened and this save would put something else
- * over it: the same save sent again after a reply that was lost is still taken.
+ * Asked under the store's lock, with the product as it is there (lib/store.ts editProduct). The save is refused only
+ * when a field, or the description, changed since the form was opened and this save would put something else over it:
+ * the same save sent again is still taken, whether its reply was lost or it stopped after some of its fields.
  */
 import { createHash } from "node:crypto";
 import type { Listing, Product } from "@/lib/catalog";
@@ -33,7 +33,18 @@ export function readSeen(raw: unknown): SeenForm | null | "bad" {
   return about === undefined ? { product } : { product, about };
 }
 
-export type ChangedSince = { product: Product; about: string };
+/** `unshown`: nothing changed, but the save would go over a description that could not be shown when the form was opened. */
+export type ChangedSince = { product: Product; about: string; unshown: boolean };
+
+/** A mark's fields, each as text; null when it is not one. */
+function fieldsOf(mark: string): string[] | null {
+  try {
+    const fields = JSON.parse(mark) as unknown;
+    return Array.isArray(fields) ? fields.map((field) => JSON.stringify(field)) : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * What is saved now when this save must not go over it, or null when it may. `writes` is what the save puts beside
@@ -47,10 +58,13 @@ export async function changedSince(
   writes: { intro?: Listing["intro"]; yearly?: Listing["yearly"]; about?: string },
 ): Promise<ChangedSince | null> {
   const { intro = now.intro, yearly = now.yearly } = writes;
-  const mark = productFormMark(now);
-  const fields = mark !== seen.product && mark !== productFormMark({ ...next, intro, yearly });
-  if (!fields && (seen.about === undefined || writes.about === undefined)) return null;
+  const opened = fieldsOf(seen.product);
+  const left = fieldsOf(productFormMark({ ...next, intro, yearly }));
+  const fields = fieldsOf(productFormMark(now))!.some((field, i) => field !== opened?.[i] && field !== left?.[i]);
+  if (!fields && writes.about === undefined) return null;
   const about = now.about ? await readAbout(store.statsId, now.id) : "";
-  const words = seen.about !== undefined && writes.about !== undefined && aboutMark(about) !== seen.about && about !== writes.about;
-  return fields || words ? { product: now, about } : null;
+  // A form that could not read the description says nothing of it: over one that is there, it was never shown.
+  const unshown = seen.about === undefined && about !== "";
+  const words = writes.about !== undefined && about !== writes.about && (unshown || (seen.about !== undefined && aboutMark(about) !== seen.about));
+  return fields || words ? { product: now, about, unshown: !fields && unshown } : null;
 }

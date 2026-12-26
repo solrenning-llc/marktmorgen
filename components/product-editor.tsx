@@ -278,9 +278,10 @@ function draftOf(product: FormProduct, currency: Currency, about = ""): Draft {
 type Seen = { product: string; about?: string };
 
 /** What is saved now, answered with a save refused because the product changed after the form was opened. */
-type Changed = { now: FormProduct & { about: string }; was: Seen };
+type Changed = { now: FormProduct & { about: string }; was: Seen; unshown?: boolean };
 
 const CHANGED_MESSAGE = "This product changed after you opened this form, so nothing was saved. Your changes are still in the form.";
+const UNSHOWN_MESSAGE = "This product has a description that could not be shown when you opened this form, so nothing was saved. Your changes are still in the form.";
 
 /** The fields of the form by the names it gives them, in its order. */
 const DRAFT_LABELS: [keyof Draft, string][] = [
@@ -369,7 +370,10 @@ async function send(
       cleanupPending?: boolean;
     };
     if (data.ok) return { problem: null, quiet: Array.isArray(data.quiet) ? data.quiet : [], pending: data.cleanupPending === true };
-    if (data.error === "stale") return { ...wrong(CHANGED_MESSAGE), changed: data as unknown as Changed };
+    if (data.error === "stale") {
+      const changed = data as unknown as Changed;
+      return { ...wrong(changed.unshown ? UNSHOWN_MESSAGE : CHANGED_MESSAGE), changed };
+    }
     if (data.error === "link") {
       // The server says which way the link was wrong; the creator gets that
       // sentence rather than a generic failure they cannot act on.
@@ -410,12 +414,12 @@ async function send(
 }
 
 /** A save refused because the product changed after its form was opened: both versions, and the choice between them. */
-function ChangedNotice({ rows, busy, onKeep, onUse }: { rows: ReturnType<typeof changedRows>; busy: boolean; onKeep: () => void; onUse: () => void }) {
+function ChangedNotice({ rows, unshown, busy, onKeep, onUse }: { rows: ReturnType<typeof changedRows>; unshown: boolean; busy: boolean; onKeep: () => void; onUse: () => void }) {
   return (
     <section aria-labelledby="product-changed-title" className="mt-3 rounded-[var(--r-md)] border-2 border-ink bg-sand p-4 text-sm text-ink">
-      <h3 id="product-changed-title" tabIndex={-1} className="font-semibold">Changed since you opened this form</h3>
-      <p role="alert" className="mt-1">{CHANGED_MESSAGE}</p>
-      <p className="mt-2">It may have been saved in another tab, on another device or by someone on your team. This is where the two differ:</p>
+      <h3 id="product-changed-title" tabIndex={-1} className="font-semibold">{unshown ? "A description you were not shown" : "Changed since you opened this form"}</h3>
+      <p role="alert" className="mt-1">{unshown ? UNSHOWN_MESSAGE : CHANGED_MESSAGE}</p>
+      <p className="mt-2">{unshown ? "" : "It may have been saved in another tab, on another device or by someone on your team. "}This is where the two differ:</p>
       <dl className="mt-2 divide-y divide-line">
         {rows.map((row) => (
           <div key={row.key} className="py-2">
@@ -2740,6 +2744,7 @@ export function ProductEditor({
               {changed ? (
                 <ChangedNotice
                   rows={changedRows(draft, draftOf(changed.now, currency, changed.now.about), aboutUnread)}
+                  unshown={changed.unshown === true}
                   busy={busy}
                   onKeep={() => {
                     // Chosen with both in view: the same form goes again, through its own checks, over what was shown.

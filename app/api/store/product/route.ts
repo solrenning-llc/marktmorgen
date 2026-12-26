@@ -90,17 +90,17 @@ async function payPageReads(store: Parameters<typeof countStudio>[0], draft: { i
 
 const ACTIONS = new Set(["add", "edit", "remove", "move", "link", "unlink", "visibility"]);
 
-/** What one change came to: the product as saved, when there is one to show. */
 /** Nothing was saved: what is saved now, for the form to show beside the creator's own words, with its marks. */
-function changedAnswer({ product, about }: ChangedSince): Response {
+function changedAnswer({ product, about, unshown }: ChangedSince): Response {
   const { title, summary, priceCents, recurring, intro, yearly, pwyw } = product;
   const now = { title, summary, priceCents, recurring, intro, yearly, pwyw };
   return Response.json(
-    { ok: false, error: "stale", now: { ...now, about }, was: { product: productFormMark(now), about: aboutMark(about) } },
+    { ok: false, error: "stale", now: { ...now, about }, was: { product: productFormMark(now), about: aboutMark(about) }, unshown },
     { status: 409, headers: { "Cache-Control": "private, no-store" } },
   );
 }
 
+/** What one change came to: the product as saved, when there is one to show. */
 type Outcome =
   | { ok: true; product: Product | null }
   | { ok: false; reason: string; limit?: number; pwyw?: string };

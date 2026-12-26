@@ -24,6 +24,9 @@ async function main(): Promise<void> {
     is(`${name}: halves sent alone are kept as the unknown sign, as Redis reads it`, clean("\udc96one \ud83dtwo\ud83d", 40), "\ufffdone \ufffdtwo\ufffd");
     is(`${name}: one that ends a text exactly at the limit too, since nothing was cut`, clean(`${"a".repeat(9)}\ud83d`, 10), `${"a".repeat(9)}\ufffd`);
     is(`${name}: emoji one after another stay as they are`, clean(HEART.repeat(5), 10), HEART.repeat(5));
+    // A line's own text is read at twice its limit.
+    const read = (name === "a line" ? 20 : 10) * 2 + 1_000;
+    is(`${name}: nor of one where a long text is cut before its empty lines are folded`, clean(`a${"\n".repeat(read - 2)}${HEART}b`, 10), "a");
     is(`${name}: cut at every length, no half is kept`, Array.from({ length: 24 }, (_, max) => escaped(clean(`x${HEART.repeat(12)}`, max))).includes(true), false);
   }
 

@@ -223,8 +223,7 @@ export function cleanText(raw: unknown, max: number): string {
   // Cut to a little over the limit first: nothing past it is kept, and every
   // step below then costs time in proportion to what can be kept, never to
   // whatever size a form was sent with.
-  const clean = raw
-    .slice(0, max * 2 + 1_000)
+  const clean = cutWhole(raw, max * 2 + 1_000)
     .replace(/\r\n?/g, "\n")
     // Control characters, zero-width characters and the ones that flip the
     // direction of text: none has a use in a post, and each can disguise one.
@@ -237,20 +236,21 @@ export function cleanText(raw: unknown, max: number): string {
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-  return cutWhole(clean, max);
+  // A half sent alone is kept as U+FFFD, "�".
+  return cutWhole(clean, max).toWellFormed().trimEnd();
 }
 
-/** Cut to `max`, never between the two halves an emoji is written in; a half sent alone is kept as U+FFFD, "�". */
+/** Cut to `max`, never between the two halves an emoji is written in. */
 function cutWhole(text: string, max: number): string {
   const inside = text.length > max && /[\ud800-\udbff]/.test(text.charAt(max - 1));
-  return text.slice(0, inside ? max - 1 : max).toWellFormed().trimEnd();
+  return text.slice(0, inside ? max - 1 : max);
 }
 
 const SPACES = new Set([" ", "\t"]);
 
 /** A one-line name: a display name, a space's name, a title. */
 export function cleanLine(raw: unknown, max: number): string {
-  return cutWhole(cleanText(raw, max * 2).replace(/\s+/g, " ").trim(), max);
+  return cutWhole(cleanText(raw, max * 2).replace(/\s+/g, " ").trim(), max).trimEnd();
 }
 
 /** "just now", "5 min ago", "3 h ago", "Sep 4", "Sep 4, 2025". */

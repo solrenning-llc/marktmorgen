@@ -988,8 +988,11 @@ export async function dropTeam(store: Store, apply: (commands: (string | number)
  *     role, for the move's clean-up to repeat that sweep (dropMemberships), which nothing else would do: the old
  *     address has no role there any more, so it reads as nothing to take off (Claude 2's third review of #3326).
  *     `unswept` is filled as each store is done, so a later store that throws does not lose it.
+ *
+ *     `kept` is filled with the stores where they are on the team at the new address and only the record of what the old
+ *     one could open may be left: never `unswept`, whose clean-up says they left the team and pauses API keys.
  */
-export async function moveMemberships(from: string, to: string, unswept: Map<string, Role> = new Map()): Promise<string[]> {
+export async function moveMemberships(from: string, to: string, unswept: Map<string, Role> = new Map(), kept: Set<string> = new Set()): Promise<string[]> {
   if (!isRedisConfigured()) return [];
   const before = normaliseEmail(from);
   const after = normaliseEmail(to);
@@ -1053,12 +1056,12 @@ export async function moveMemberships(from: string, to: string, unswept: Map<str
       // The old address's restrictions go only once the team names the new one, still under the lock, so
       // someone who joins on the old address at once and is restricted never has that restriction deleted.
       // Asked once more when it is not confirmed, as a removal does (#4799); the move is made whatever it answers, and
-      // still not confirmed, the move's clean-up repeats it and says so when it cannot (dropMemberships).
+      // still not confirmed, the move's clean-up repeats it (forgetMovedAccess).
       await forgetPipelineAccess(store, before)
         .catch(() => forgetPipelineAccess(store, before))
         .catch((error) => {
           console.error("forgetting the old address's pipeline access failed; the move's clean-up repeats it", error);
-          unswept.set(sid, mine.role);
+          kept.add(sid);
         });
       return { moved: mine.role };
     });
@@ -1173,6 +1176,28 @@ export async function dropMemberships(email: string, unswept: ReadonlyMap<string
 async function tellOwnerOfUnswept(store: Store, address: string): Promise<void> {
   const { tellOwnerOfUnswept: tell } = await import("@/lib/api-key-pause");
   await tell(store, address).catch((error: unknown) => console.error("telling the owner that a former teammate's API keys may still work failed", error));
+}
+
+/**
+ * The clean-up of a move whose old address may still have its pipeline-access record on these stores (moveMemberships'
+ * `kept`): deleted under the team's lock, asked twice, unless somebody is on the team at that address again. The
+ * membership is at the new address, so nothing else is taken off, paused or told. What is left after it is only logged.
+ */
+export async function forgetMovedAccess(email: string, sids: Iterable<string>): Promise<void> {
+  const address = normaliseEmail(email);
+  for (const sid of sids) {
+    try {
+      await withTeam(sid, async () => {
+        const store = await storeForIdExactly(sid);
+        if (store === "none") return;
+        if (store === "unknown") throw new UnknownReplyError("a teammate's store");
+        if ((await readTeam(sid)).members.some((m) => m.email === address)) return;
+        await forgetPipelineAccess(store, address).catch(() => forgetPipelineAccess(store, address));
+      });
+    } catch (error) {
+      console.error("a moved address's pipeline access may be left on a store", error);
+    }
+  }
 }
 
 /**

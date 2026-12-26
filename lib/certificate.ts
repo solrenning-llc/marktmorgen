@@ -32,7 +32,7 @@ import { requiredQuizLessons } from "@/lib/quiz";
 import { emailKey, studentsIndexKey } from "@/lib/learn";
 import type { CourseIndexes } from "@/lib/removed-courses";
 import { randomLetters } from "@/lib/random-letters";
-import { HDEL_IF_EQUAL } from "@/lib/redis-reply";
+import { HDEL_IF_EQUAL, countWithin } from "@/lib/redis-reply";
 import { suppressedAmong } from "@/lib/suppression";
 
 export const CERT_ID_PATTERN = /^[a-z0-9]{16}$/;
@@ -692,16 +692,13 @@ export async function forgetCertificatesPerson(courseIds: string[], email: strin
     if (room && freed > 0) await giveData(room, [{ slot: CERTS_SLOT(courseId), bytes: freed }]);
     // A certificate whose deletion is unknown keeps every reference to it, for the retry.
     if (unknown) throw new UnknownReply(what);
-    exactReplies(
-      await redisPipeline([
-        // With the student's list, a refund's walk of it (withdrawForRefund): its ids and its place.
-        ["DEL", byKey(courseId, who), walkKey(courseId, who), walkCursorKey(courseId, who)],
-        ["HDEL", indexKey(courseId), who],
-        ...(list.length ? [["SREM", allKey(courseId), ...list]] : []),
-      ]),
-      list.length ? 3 : 2,
-      what,
-    ).forEach((n) => replyCount(n, what));
+    const last: (string | number)[][] = [
+      // With the student's list, a refund's walk of it (withdrawForRefund): its ids and its place.
+      ["DEL", byKey(courseId, who), walkKey(courseId, who), walkCursorKey(courseId, who)],
+      ["HDEL", indexKey(courseId), who],
+      ...(list.length ? [["SREM", allKey(courseId), ...list]] : []),
+    ];
+    if (exactReplies(await redisPipeline(last), last.length, what).some((n, i) => countWithin(n, last[i]) === null)) throw new UnknownReply(what);
     gone += list.length;
   }
   return gone;

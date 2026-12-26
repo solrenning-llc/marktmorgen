@@ -36,7 +36,7 @@ import { stringList } from "@/lib/redis-reply";
 import { createHash, randomBytes } from "node:crypto";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, countWithin, repliesFor } from "@/lib/redis-reply";
 import { MAX_CONTACT_NAME, MAX_IMPORT, MAX_LEADS, leadsKey, readTags } from "@/lib/contact-rules";
 import { liftCommand, suppressCommand, suppressedAmongCommand, suppressedCommand, suppressedKey, suppressionPrint, wasSuppressed, wholeErasedReply } from "@/lib/suppression";
 import { NO_COMPANY_MARK, companyGoneKey } from "@/lib/crm-companies";
@@ -45,7 +45,7 @@ import { DataRoomError, type DataStore, countData, dataKey, giveData, needData }
 import { type DataOwner, fieldReleaseBytes, orderWriteIfSame, releaseOrderData } from "@/lib/order-data";
 import { CONTACT_IMPORT_WORK } from "@/lib/contact-import-rules";
 import { DATA_STEP_BYTES, dataBytes, utf8Length } from "@/lib/store-data-rules";
-import { UnknownReply, exactReplies, replyCount } from "@/lib/redis-exact";
+import { UnknownReply, exactReplies } from "@/lib/redis-exact";
 
 /** How many product names one address keeps. */
 const MAX_TITLES = 20;
@@ -1777,7 +1777,7 @@ export async function forgetContactPerson(listId: string | null, rawEmail: strin
     ];
     if (contact?.t) commands.push(["DEL", tokenKey(contact.t)]);
     const replies = exactReplies(await redisPipeline(commands), commands.length, "a contact's deletion");
-    if (contact?.t) replyCount(replies[1], "a contact's token deletion");
+    if (contact?.t && countWithin(replies[1], commands[1]) === null) throw new UnknownReply("a contact's token deletion");
     const done = replies[0];
     if (done === 0) continue;
     if (done !== 1) throw new UnknownReply("a contact's deletion");

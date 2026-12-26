@@ -14,6 +14,12 @@ import { forgetRsvpsPerson } from "@/lib/community-events";
 import { forgetPointsPerson } from "@/lib/community-points";
 import { forgetStockAlertPerson } from "@/lib/stock-alerts";
 import { forgetBenefitPerson } from "@/lib/tier-benefits";
+import { forgetCertificatesPerson } from "@/lib/certificate";
+import { unindexMember } from "@/lib/community-index";
+import { index } from "@/lib/community-search";
+import { leadsKey } from "@/lib/contact-rules";
+import { forgetContactPerson } from "@/lib/contacts";
+import { forgetLearnerPerson } from "@/lib/learn";
 import type { Store } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -117,6 +123,50 @@ async function main(): Promise<void> {
   const points = await outcome(answering(1, () => forgetPointsPerson(COMMUNITY, MEMBER)));
   is("points: each ZREM of one member and the DEL within their counts (the forget ran)", typeof points === "number" && points > 0, true);
   is("points: a ZREM of one member answering 2 is never taken", await outcome(answering(2, () => forgetPointsPerson(COMMUNITY, MEMBER))), "threw");
+
+  part("Each deletion of a person's course records, certificates and place in the community's search");
+  /** `run` with only the command `op` over a key holding `name` answered `count`. */
+  const only = async <T>(op: string, name: string, count: unknown, run: () => Promise<T>): Promise<T | "threw"> => {
+    let hit = 0;
+    redis.pipeline = (async (commands: Command[]) => {
+      const replies = await real(commands);
+      return commands.map((c, i) => (c[0] === op && String(c[1]).includes(name) ? ((hit += 1), count) : replies[i]));
+    }) as typeof redis.pipeline;
+    try {
+      const answer = await run().catch(() => "threw" as const);
+      if (!hit) throw new Error(`no ${op} over ${name}`);
+      return answer;
+    } finally {
+      redis.pipeline = real;
+    }
+  };
+  const BUYER = "erasure-counts@example.com";
+  const COURSE = "d".repeat(32);
+  const shop = { statsId: STATS, sid: "st_erasurecounts01", handle: "erasurecounts", email: "owner-erasure-counts@example.com", stripeAccountId: "acct_x", previousHandles: [] } as unknown as Store;
+  const learner = () => forgetLearnerPerson(shop, BUYER, [{ courseId: COURSE, moduleIds: [] }]);
+  is("course records: control", typeof (await only("HDEL", COURSE, 1, learner)), "number");
+  is("course records: an HDEL of one field answering 2", await only("HDEL", COURSE, 2, learner), "threw");
+  is("course records: an SREM of one member answering 2", await only("SREM", COURSE, 2, learner), "threw");
+  is("course records: a DEL answering 99", await only("DEL", "nl:", 99, learner), "threw");
+  const papers = () => forgetCertificatesPerson([COURSE], BUYER);
+  is("certificates: control", await only("HDEL", COURSE, 0, papers), 0);
+  is("certificates: an HDEL of one field answering 2", await only("HDEL", COURSE, 2, papers), "threw");
+  is("certificates: a DEL of three keys answering 4", await only("DEL", COURSE, 4, papers), "threw");
+  const LIST = "lst_erasurecounts01";
+  const lead = () => {
+    redis.run(["HSET", leadsKey(LIST), BUYER, JSON.stringify({ email: BUYER, at: 1, t: "e".repeat(40), source: "free", agreed: true, unsub: false })]);
+    return forgetContactPerson(LIST, BUYER);
+  };
+  is("a contact: control", typeof (await only("DEL", "nl:mail:unsub:", 1, lead)), "number");
+  is("a contact: the DEL of one token answering 2", await only("DEL", "nl:mail:unsub:", 2, lead), "threw");
+  const word = async () => {
+    await index(COMMUNITY, "member", MEMBER, 1, ["Harper"]);
+    await unindexMember(COMMUNITY, MEMBER);
+    return "done";
+  };
+  is("community search: control", await only("ZREM", "", 1, word), "done");
+  for (const bad of [2, null, "OK"]) is(`community search: taking one name out answered ${String(bad)}`, await only("ZREM", "", bad, word), "threw");
+  is("community search: the list of their words deleted, answered 2", await only("DEL", MEMBER, 2, word), "threw");
   done();
 }
 

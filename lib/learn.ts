@@ -34,7 +34,7 @@ import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, SESSION_COOKIE, emailForSession, norma
 import { NIMBUS_FROM, sendEmail, serviceMailKnownUnavailable } from "@/lib/email";
 import { coursesWords } from "@/lib/buyer-words/courses";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, countWithin, repliesFor, stringList } from "@/lib/redis-reply";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { type DataStore, giveData, needData, noteData, takeData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
@@ -1627,11 +1627,11 @@ export async function forgetLearnerPerson(
   const replies = repliesFor(await redisPipeline(commands), commands.length);
   // One whole count for each DEL and HDEL (CX-123 rule 24): never 0 removed on another shape; thrown, so the
   // erasure says this part did not finish (lib/person-erasure.ts).
-  const counts = replies?.map(countOf);
+  const counts = replies?.map((reply, i) => countWithin(reply, commands[i]));
   if (!counts || counts.some((n) => n === null)) throw new UnknownReplyError("the deletion of a person's course records");
   // Their place among the students who bought a course again (againKey), read exactly the same way.
   const again = courses.map((c) => ["SREM", againKey(c.courseId), emailKey(email)]);
-  const left = again.length ? repliesFor(await redisPipeline(again), again.length)?.map(countOf) : [];
+  const left = again.length ? repliesFor(await redisPipeline(again), again.length)?.map((reply, i) => countWithin(reply, again[i])) : [];
   if (!left || left.some((n) => n === null)) throw new UnknownReplyError("the deletion of a person's course records");
   return [...(counts as number[]), ...(left as number[])].reduce((sum, n) => sum + n, 0);
 }

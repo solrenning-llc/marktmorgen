@@ -72,7 +72,7 @@
  * something they did not pay for.
  */
 import { redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, countWithin, repliesFor, stringList } from "@/lib/redis-reply";
 import { MAX_COMMENTS_PER_POST } from "@/lib/community-text";
 
 const base = (id: string) => `nl:cm:${id}`;
@@ -266,9 +266,14 @@ export async function index(
   if (writes.length) await redisPipeline(writes);
 }
 
-/** Takes something that is gone out of the index entirely. */
+/**
+ * Takes something that is gone out of the index entirely. Throws unless each removal answered a count it can give: a
+ * person's erasure is not done while their name may still find them (lib/community-erasure.ts).
+ */
 export async function unindex(id: string, kind: SearchKind, thing: string): Promise<void> {
-  await redisPipeline(unindexWrites(id, kind, thing, await ownWords(id, kind, thing)));
+  const commands = unindexWrites(id, kind, thing, await ownWords(id, kind, thing));
+  const replies = repliesFor(await redisPipeline(commands), commands.length);
+  if (!replies || replies.some((reply, i) => countWithin(reply, commands[i]) === null)) throw new UnknownReplyError("a removal from the community's search");
 }
 
 /**

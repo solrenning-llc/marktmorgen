@@ -19,7 +19,7 @@ import {
 } from "@/lib/auth";
 import { accountStoresExact, moveAccount, storeForEmail } from "@/lib/store";
 import { costStandingOf } from "@/lib/plan-standing";
-import { dropMemberships, moveMemberships } from "@/lib/team";
+import { dropMemberships, forgetMovedAccess, moveMemberships } from "@/lib/team";
 import type { Role } from "@/lib/team-roles";
 import { MoveSplitError, discardPasskeys, movePasskeys, pendingRemoval } from "@/lib/passkeys";
 import { holdsSecondStep } from "@/lib/second-step-gate";
@@ -206,6 +206,8 @@ async function finishMove(from: string, to: string, op: string, link: string, aw
   // Stores where the old address's place was taken off but the sweep of its API keys was not finished (KeysNotSwept),
   // with the role it had: filled by moveMemberships as it goes, so a carry that throws later does not lose them.
   const unswept = new Map<string, Role>();
+  // Stores where only the record of what the old address could open may be left; they are on the team at the new one.
+  const kept = new Set<string>();
   try {
     const result = await moveAccount(from, to, (copy) => noteMoveCopy(from, to, copy, op));
     if (!result.ok) {
@@ -225,7 +227,7 @@ async function finishMove(from: string, to: string, op: string, link: string, aw
         () => true,
         () => (console.error("carrying the recovery address failed"), false),
       ),
-      moveMemberships(from, to, unswept).then(
+      moveMemberships(from, to, unswept, kept).then(
         (stayed) => stayed.length === 0,
         () => (console.error("carrying the places on other teams failed"), false),
       ),
@@ -236,6 +238,7 @@ async function finishMove(from: string, to: string, op: string, link: string, aw
     // failed before writing, or a value that could not be read): an account made at `from` later would otherwise
     // inherit it as its own way back in. Tried twice; still unanswered, it is logged, the person is told anyway.
     if (!carried && !(await forgetLeftRecovery(from))) console.error("a recovery address may be left under an address an account moved away from");
+    await forgetMovedAccess(from, kept);
     // Likewise a place on a team not carried: an account made at `from` later would otherwise be on that team. And a
     // place taken off whose sweep of the API keys was not finished has it repeated there, as `from` has no role left
     // on that team to be taken off for (Claude 2's third review of #3326). Unanswered, the keys are not known as held.

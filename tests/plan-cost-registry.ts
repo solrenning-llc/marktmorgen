@@ -1887,7 +1887,9 @@ export const PAYPAL_REFUND_WATCH = {
  *   store is live (PAYPAL_WATCH_IF_LIVE: the EVAL and its EXISTS, HEXISTS and ZADD, 4 commands; Codex G-1144) and
  *   tells nothing, so its worst is the marks, one script and that fenced write an hour (looksPerDayAtMost, the watch's own hourly look),
  *   for as long as the watch keeps the order (daysAtMost, the paid record's 400 days): no count of tries, bounded by
- *   the watch itself and by its REFUND_WATCH_BATCH orders a run.
+ *   the watch itself and by its REFUND_WATCH_BATCH orders a run. A fence that refuses a store whose record is still there
+ *   (one with no id key: behindFence in lib/paypal-sales.ts) reads that record and runs that script once more: the few
+ *   stores from before ids, and one whose id key was lost, never the watch's ordinary look.
  * A company fixed cost of the five-minute job like PAYPAL_REFUND_WATCH (NOT_A_COST.REFUND_WATCH_BATCH), held by
  * tests/affiliate-refund-lifetime.test.ts.
  */

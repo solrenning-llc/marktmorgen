@@ -183,7 +183,17 @@ async function main(): Promise<void> {
     const bought = await captureOrder(one.store, one.order);
     is(`${kind}: a completed payment is written down`, [bought.ok, (await redis.pipeline([["EXISTS", `nl:ppsell:paid:${one.order}`]]))[0]], [true, 1]);
     status = "PENDING";
+    // The step's own last answer: the order was in line already before PayPal was asked, so only that says it was kept again.
+    const answers: unknown[] = [];
+    const plain = redis.pipeline;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const replies = (await plain.call(redis, commands)) as unknown[];
+      if (String(commands[0]?.[1]).startsWith("-- marktmorgen:paypal-later-if-live:")) answers.push(replies[0]);
+      return replies;
+    }) as typeof redis.pipeline;
     is(`${kind}: a pending one is kept for the job`, [await captureOrder(two.store, two.order), (await redis.pipeline([["ZCARD", `nl:ppsell:pending:${two.store.statsId}`], ["EXISTS", `nl:ppsell:o:${two.order}`]]))], [{ ok: false, reason: "pending" }, [1, 1]]);
+    redis.pipeline = plain;
+    is(`${kind}: refused by the id key, and kept behind the record`, answers, [-1, 1]);
     await captureOrder(three.store, three.order);
     clock += PENDING_GIVE_UP_SECONDS + 60;
     await sweep(three);

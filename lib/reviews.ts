@@ -419,13 +419,15 @@ export type SaveInput = {
    * the review's MAX_REVIEW_PHOTOS slots, before any put is made.
    */
   photo?: boolean;
+  /** Asked once a slot is free on the review: whether the store may keep one more (takeReviewPhoto). A no uses no slot. */
+  mayKeep?: () => Promise<boolean>;
 };
 
 /**
  * `photoGranted`: a slot for the new photo was counted on the review by this very write, so the caller may now put
  * it, once; false when none was asked for or the review has had MAX_REVIEW_PHOTOS. Nothing else allows a put.
  */
-export type SaveResult = { state: "created" | "updated"; review: Review; photoGranted: boolean } | { state: "full" | "noroom" | "busy" | "invalid" };
+export type SaveResult = { state: "created" | "updated"; review: Review; photoGranted: boolean; photoHeld: boolean } | { state: "full" | "noroom" | "busy" | "invalid" };
 
 /**
  * Where a product's reviews are counted in the store's data room
@@ -498,7 +500,10 @@ export async function saveReview(statsId: string, input: SaveInput, room: DataSt
     const countRaw = countRead ? countRead[0] : undefined;
     const exactCount = countRaw === null || (typeof countRaw === "string" && keptPhotoCount(countRaw) === Number(countRaw));
     const used = Math.max(before?.photoPuts ?? 0, input.photo === true ? (countRead ? keptPhotoCount(countRaw) : MAX_REVIEW_PHOTOS) : 0);
-    const photoGranted = input.photo === true && used < MAX_REVIEW_PHOTOS;
+    const free = input.photo === true && used < MAX_REVIEW_PHOTOS;
+    // The store's own count last (#4180): a photo it cannot keep now takes no slot, so the buyer can send it later.
+    const photoHeld = free && input.mayKeep !== undefined && !(await input.mayKeep());
+    const photoGranted = free && !photoHeld;
     const nextPuts = used + (photoGranted ? 1 : 0);
     if (nextPuts > 0) review.photoPuts = nextPuts;
     // Written beside the review, in the same request as the review, when a photo was asked for, the kept count was read
@@ -545,7 +550,7 @@ export async function saveReview(statsId: string, input: SaveInput, room: DataSt
       await giveData(room, [{ slot: REVIEWS_SLOT(input.productId), bytes: hideMarkBytes(id) }], now);
     }
     await recount(statsId, input.productId);
-    return { state: before ? "updated" : "created", review, photoGranted };
+    return { state: before ? "updated" : "created", review, photoGranted, photoHeld };
   });
   return result === "busy" ? { state: "busy" } : result;
 }
@@ -910,20 +915,30 @@ export async function reviewsSince(statsId: string | null, since: number): Promi
 /** Forgets every review of a product that is gone. Returns their photos' paths, for the caller to delete. */
 export async function dropReviews(statsId: string | null, productId: string, tries = 1): Promise<string[]> {
   if (!statsId || !STATS_ID_PATTERN.test(statsId) || !isRedisConfigured()) return [];
-  // Read once: a deletion that ran but did not answer in time leaves nothing to read again, and its photos would be lost.
-  // Read exactly (rule 24): a reply cut short or of another shape throws before anything is deleted, so no review
-  // leaves the store's indexes behind and no buyer's photo is left with nothing pointing at it.
-  const read = repliesFor(await redisPipeline([["HKEYS", productKey(statsId, productId)], ["HVALS", productKey(statsId, productId)]]), 2);
-  const ids = stringList(read?.[0]);
-  const all = stringList(read?.[1]);
-  if (!ids || !all || ids.length !== all.length) throw new UnknownReplyError("a removed product's reviews");
-  const photos = all.map((one) => parseReview(one)?.photo?.path).filter((path): path is string => Boolean(path));
-  const members = ids.map((id) => `${productId}|${id}`);
-  // Only the deletion is tried again (it can run twice: every command in it is the same the second time).
+  // What each try read is kept: a deletion that ran but did not answer in time leaves nothing to read again, and its
+  // photos would be lost.
+  const photos = new Set<string>();
+  const members = new Set<string>();
+  // Every command can run twice: each is the same the second time.
   for (let attempt = 1; ; attempt += 1) {
     try {
-      await dropReviewRecords(statsId, productId, members);
-      return photos;
+      // Under the product's lock, so a photo another request puts on is read here or finds no review to go on.
+      const done = await locked(statsId, productId, async () => {
+        // Read exactly (rule 24): a reply cut short or of another shape throws before anything is deleted, so no review
+        // leaves the store's indexes behind and no buyer's photo is left with nothing pointing at it.
+        const read = repliesFor(await redisPipeline([["HKEYS", productKey(statsId, productId)], ["HVALS", productKey(statsId, productId)]]), 2);
+        const ids = stringList(read?.[0]);
+        const all = stringList(read?.[1]);
+        if (!ids || !all || ids.length !== all.length) throw new UnknownReplyError("a removed product's reviews");
+        for (const one of all) {
+          const path = parseReview(one)?.photo?.path;
+          if (path) photos.add(path);
+        }
+        for (const id of ids) members.add(`${productId}|${id}`);
+        await dropReviewRecords(statsId, productId, [...members]);
+      });
+      if (done === "busy") throw new Error("a removed product's reviews are being changed");
+      return [...photos];
     } catch (error) {
       if (attempt >= tries) throw error;
       await new Promise((resolve) => setTimeout(resolve, 100 * attempt));
@@ -1026,7 +1041,14 @@ export async function forgetReviewsPerson(
       photos.push(review.photo.path);
       files?.push(review.photo.path);
     }
-    if ((await deleteReview(statsId, wanted[i], ids[i], room, true)) !== "deleted") throw new Error("a review could not be deleted just now");
+    const read = review.photo?.path;
+    // And the one it held when it went, when another tab put a new one on meanwhile.
+    const went = ({ photo }: Review) => {
+      if (!photo || photo.path === read) return;
+      photos.push(photo.path);
+      files?.push(photo.path);
+    };
+    if ((await deleteReview(statsId, wanted[i], ids[i], room, true, went)) !== "deleted") throw new Error("a review could not be deleted just now");
     records += 1;
   }
   // A hide left by a review they deleted themselves goes with the person too (its room stays counted: more, never less).

@@ -110,6 +110,27 @@ async function main(): Promise<void> {
     is("no certificate is kept for the erased student", await certificateOf(course.id, emailKey(student)), null);
   }
 
+  part("A press again, whose standing certificate the deletion took as its places were being written once more");
+  {
+    redis.clear();
+    const again = "again@example.com";
+    const first = await press(again);
+    is("control: a certificate, and the same one on a second press", [first.ok, await press(again).then((r) => r.ok && !r.fresh)], [true, true]);
+    let taken = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (!taken && commands.some((c) => c[0] === "SADD" && String(c[1]).includes(":certs:by:"))) {
+        taken = true;
+        await original([suppressCommand(LIST, again)]);
+        is("control: the deletion takes it", await forgetCertificatesPerson([course.id], again, ROOM), 1);
+      }
+      return original(commands);
+    }) as typeof redis.pipeline;
+    const answer = await press(again);
+    redis.pipeline = original;
+    is("said as gone", [taken, answer], [true, { ok: false, reason: "gone" }]);
+    is("nothing is left named on the course's lists", redis.keys().filter((k) => k.includes(":certs")), []);
+  }
+
   part("X5: an unconfirmed take-back keeps the references needed by erasure");
   for (const mode of ["not-applied", "applied-lost-ack"] as const) {
     redis.clear();

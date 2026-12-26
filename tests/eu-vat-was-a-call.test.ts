@@ -9,7 +9,7 @@ import { consumerGate } from "@/lib/eu-vat-gate";
 import { euSupplyOf } from "@/lib/eu-vat-supply";
 import { readListing } from "@/lib/catalog";
 import type { CallSetup } from "@/lib/call-setup";
-import { addOption, addProduct, claimHandle, ensureStatsId, removeOption, setCallPackage, setProductBundle, setProductCall, setProductLink, setProductPublication, storeForEmail } from "@/lib/store";
+import { addOption, addProduct, claimHandle, editProduct, ensureStatsId, removeOption, removeProduct, setCallPackage, setProductBundle, setProductCall, setProductLink, setProductPublication, storeForEmail } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -83,6 +83,11 @@ async function main(): Promise<void> {
     (await setProductBundle(OWNER, other, parts)).ok, (await setProductPublication(OWNER, other, false)).ok, await said(),
     (await setProductBundle(OWNER, other, null)).ok, await said(),
   ], [true, true, false, true, undefined]);
+  is("nor once all it held were removed from the store", [
+    (await setProductBundle(OWNER, other, parts)).ok, (await setProductPublication(OWNER, other, false)).ok,
+    (await removeProduct(OWNER, parts[0])).ok, await said(), (await removeProduct(OWNER, parts[1])).ok, (await readListing((await storeForEmail(OWNER))!, other))!.bundle, await said(),
+  ], [true, true, true, false, true, null, undefined]);
+  is("a link to an e-book put there then: still not answered", [await link("https://example.com/book"), await said(), await link(null)], [true, undefined, true]);
   const option = await addOption(OWNER, other, "Printable", "12");
   const its = option.ok ? option.store.catalog.items.find((item) => item.id === other)!.options[0] : "";
   is("and what an option delivers counts: its link taken off", [
@@ -93,6 +98,20 @@ async function main(): Promise<void> {
     (await setProductLink(OWNER, its, "https://example.com/printable")).ok, (await setProductPublication(OWNER, other, false)).ok, await said(),
     (await removeOption(OWNER, its)).ok, await said(),
   ], [true, true, false, true, undefined]);
+  const club = await addProduct(OWNER, "Club", "", "20", { interval: "month" } as never);
+  if (!club.ok) throw new Error("no club");
+  const access = club.product.id;
+  const ofClub = async () => (await readListing((await storeForEmail(OWNER))!, access))!.publication;
+  const sold = async (recurring: unknown) => (await editProduct(OWNER, access, "Club", "", "20", recurring as never)).ok;
+  is("a subscription's answer is about its access: not kept once it is sold once, nor with a link then", [
+    (await setProductPublication(OWNER, access, false)).ok, await ofClub(), await sold(null), await ofClub(), (await setProductLink(OWNER, access, "https://example.com/book")).ok, await ofClub(),
+  ], [true, false, true, undefined, true, undefined]);
+  is("the same link sold once or by the month is the same thing: still answered", [
+    (await setProductPublication(OWNER, access, false)).ok, await sold({ interval: "month" }), await ofClub(), await sold(null), await ofClub(),
+  ], [true, true, false, true, false]);
+  is("and a link put on a subscription's access is another: not answered", [
+    (await setProductLink(OWNER, access, null)).ok, await sold({ interval: "month" }), (await setProductPublication(OWNER, access, false)).ok, await ofClub(), (await setProductLink(OWNER, access, "https://example.com/magazine")).ok, await ofClub(),
+  ], [true, true, true, false, true, undefined]);
   done();
 }
 

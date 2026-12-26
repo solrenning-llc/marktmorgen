@@ -3332,12 +3332,15 @@ function refused<R extends string>(value: unknown): value is Refusal<R> {
   return typeof value === "object" && value !== null && (value as { ok?: unknown }).ok === false;
 }
 
-/** The kinds of thing a product delivers, itself or by its options, in one text: which are set, not what is in each. */
+/**
+ * The kinds of thing a product delivers, itself or by its options, in one text: which are set, not what is in each. A
+ * subscription with none of them delivers its access, which is a kind too, as lib/eu-vat-supply.ts takes it.
+ */
 const deliveredKinds = (product: Product): string =>
   [
     ...(["file", "link"] as const).filter((field) => Boolean(product[field]) || product.options.some((option) => Boolean(option[field]))),
     ...(["keys", "course", "podcast", "call", "bundle", "shipping"] as const).filter((field) => Boolean(product[field])),
-  ].join(" ");
+  ].join(" ") || (product.recurring ? "recurring" : "");
 
 /**
  * `changed` without the creator's answer to whether it is a publication (lib/catalog.ts, Product.publication) when it
@@ -4439,7 +4442,7 @@ export async function removeProduct(
     const holders = (await readProducts(store, idsOfKind(store, "bundle"))).filter((p) => p.bundle?.includes(id));
     const put = holders.map((p) => {
       const left = (p.bundle ?? []).filter((item) => item !== id);
-      return { ...p, bundle: left.length ? left : null };
+      return answeredStill(p, { ...p, bundle: left.length ? left : null });
     });
     // A section that started at it starts at the next product now, and a line
     // of news that led to it leads nowhere (lib/store-sections.ts).

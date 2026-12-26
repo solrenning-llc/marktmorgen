@@ -85,7 +85,7 @@ export function PublicationChoiceView({ id, answer, bundle = false, busy, error,
         <legend className="field-label">Is this product an e-book, an e-magazine or an e-newspaper?</legend>
         <p id={`${name}-hint`} className="mt-1 text-sm text-ink-soft">
           We use your answer to work out the VAT for buyers in the EU and the UK. Answer again if you change what the
-          product delivers, such as a call instead of a file. Some countries tax these at a lower rate, so we never guess.{bundle ? " This is a bundle: each product in it needs its own answer too." : null}
+          product delivers, such as an e-book instead of a template. Some countries tax these at a lower rate, so we never guess.{bundle ? " This is a bundle: each product in it needs its own answer too." : null}
         </p>
         <div className="mt-2 grid gap-2">
           {CHOICES.map((choice) => (

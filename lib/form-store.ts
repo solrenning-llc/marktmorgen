@@ -248,6 +248,7 @@ function parseResponse(raw: unknown): FormResponse | null {
       answers: value.answers,
       outcome: typeof value.outcome === "string" ? value.outcome : "",
       joined: value.joined === true,
+      ...(typeof value.by === "string" ? { by: value.by } : {}),
       // A scored quiz's total and categories, kept with the answers and deleted with them (forgetFormsPerson).
       ...(score !== null ? { score, ...(scores ? { scores: scores as Record<string, number> } : {}) } : {}),
     };
@@ -282,32 +283,90 @@ export async function responseCounts(statsId: string | null, ids: string[]): Pro
   return Object.fromEntries(ids.map((id, i) => [id, confirmedCount(counts[i], what)]));
 }
 
+/** The email question a person gives their own address in: the first one they answer, the one the store replies to (lib/forms.ts, readAnswers). */
+export function responderQuestion(form: Pick<FormDef, "fields">, answers: Record<string, unknown>): string | undefined {
+  return form.fields.find((field) => field.type === "email" && plainAnswer(answers[field.id]))?.id;
+}
+
+const plainAnswer = (said: unknown): string => (typeof said === "string" ? said.trim().toLowerCase() : "");
+
 /**
- * Removes, from every list of responses given, each response one of whose
- * answers is this address (ARGV[1], lower case), on the Redis side so no
- * response travels. An answer cut in the middle of an emoji still reads
- * (lib/redis-whole-text.ts). Answers how many went.
+ * Whose response this is, by the address in the question kept with it (`by`), so a form changed since never gives it to
+ * somebody else; in one from before that was kept, by the form's questions as they are now. Null when neither says.
  */
-export const FORGET_FORM_PERSON = `-- marktmorgen:form-forget:v2
+export function responderOf(form: Pick<FormDef, "fields">, response: Pick<FormResponse, "answers" | "by">): string | null {
+  const answers = response.answers as Record<string, unknown>;
+  return plainAnswer(answers[response.by ?? ""]) || plainAnswer(answers[responderQuestion(form, answers) ?? ""]) || null;
+}
+
+/**
+ * Takes one person (ARGV[1], their address in lower case) out of every list of responses given, on the Redis side so no
+ * response travels. ARGV[2] on: each list's email questions, in the form's order, by their ids with a space between,
+ * asked for only by a response that does not say which one is its own (`by`). A
+ * response that is theirs goes whole (responderOf), and so does one that names them and says nobody's address as its
+ * own. In somebody else's, only the answers that are their address are emptied, and the rest stays that person's. The
+ * new text is read again before it is kept: one that does not come out as meant goes whole, so their address never
+ * stays. An answer cut in the middle of an emoji still reads (lib/redis-whole-text.ts). Answers, for each response
+ * changed, its form's place, its text and how many times it went, or the text kept in its place.
+ */
+export const FORGET_FORM_PERSON = `-- marktmorgen:form-forget:v3
 ${WHOLE_TEXT_LUA}
+local function plain(answer)
+  if type(answer) ~= "string" then return nil end
+  return string.lower(string.match(answer, "^%s*(.-)%s*$"))
+end
+local function answers(raw)
+  local ok, value = pcall(cjson.decode, whole(raw))
+  if ok and type(value) == "table" and type(value.answers) == "table" then return value.answers, value.by end
+  return nil
+end
 local out = {}
 for k = 1, #KEYS do
   local items = redis.call("LRANGE", KEYS[k], 0, -1)
-  for _, raw in ipairs(items) do
-    local ok, value = pcall(cjson.decode, whole(raw))
-    local hit = false
-    if ok and type(value) == "table" and type(value.answers) == "table" then
-      for _, answer in pairs(value.answers) do
-        if type(answer) == "string" and string.lower(string.match(answer, "^%s*(.-)%s*$")) == ARGV[1] then hit = true end
-      end
+  local gone = {}
+  for i, raw in ipairs(items) do
+    local said, by = answers(raw)
+    local named = {}
+    for id, answer in pairs(said or {}) do
+      if plain(answer) == ARGV[1] then table.insert(named, id) end
     end
-    if hit then
-      local n = redis.call("LREM", KEYS[k], 0, raw)
-      if n > 0 then
+    if #named > 0 then
+      local whose = type(by) == "string" and plain(said[by]) or ""
+      for id in string.gmatch(ARGV[k + 1] or "", "%S+") do
+        if whose == "" then whose = plain(said[id]) or "" end
+      end
+      local left = nil
+      if whose ~= "" and whose ~= ARGV[1] then
+        left = raw
+        for _, id in ipairs(named) do
+          local from, to = string.find(left, '"' .. id .. '":"', 1, true)
+          local stop = to and string.find(left, '"', to + 1, true)
+          if stop then left = string.sub(left, 1, to) .. string.sub(left, stop) end
+        end
+        local after = answers(left) or {}
+        for id, answer in pairs(said) do
+          local want = plain(answer) == ARGV[1] and "" or answer
+          if type(answer) ~= "table" and after[id] ~= want then left = nil end
+          if type(answer) == "table" and type(after[id]) ~= "table" then left = nil end
+          if left == nil then break end
+        end
+      end
+      if left then
+        redis.call("LSET", KEYS[k], i - 1, left)
         table.insert(out, k)
         table.insert(out, raw)
-        table.insert(out, n)
+        table.insert(out, left)
+      else
+        table.insert(gone, raw)
       end
+    end
+  end
+  for _, raw in ipairs(gone) do
+    local n = redis.call("LREM", KEYS[k], 0, raw)
+    if n > 0 then
+      table.insert(out, k)
+      table.insert(out, raw)
+      table.insert(out, n)
     end
   end
 end
@@ -315,10 +374,12 @@ return out`;
 
 /**
  * Deletes every response one person gave to any of the store's forms
- * (lib/person-erasure.ts), and gives back to `room` exactly what each one
- * took when it was kept (addResponse): the script answers each response it
- * removed, by form, with how many times it was there. A reply that is not
- * exactly that throws UnknownReply (lib/redis-exact.ts).
+ * (lib/person-erasure.ts), takes their address out of the ones other people
+ * gave (FORGET_FORM_PERSON), and gives back to `room` exactly what went of
+ * each one: the script answers each response it changed, by form, with how
+ * many times it was there or with what is left of it. A reply that is not
+ * exactly that throws UnknownReply (lib/redis-exact.ts). Answers how many
+ * responses were deleted or changed.
  */
 export async function forgetFormsPerson(statsId: string | null, email: string, room?: DataStore): Promise<number> {
   if (!statsId || !isRedisConfigured()) return 0;
@@ -345,8 +406,8 @@ export async function forgetFormsPerson(statsId: string | null, email: string, r
     forms.push(form);
   }
   if (!forms.length) return 0;
-  const [reply] = exactReplies(await redisPipeline([["EVAL", FORGET_FORM_PERSON, forms.length, ...forms.map((f) => responsesKey(statsId, f.id)), email.trim().toLowerCase()]]), 1, what);
-  // Exactly {form's place, response, times removed} for each: any other shape
+  const [reply] = exactReplies(await redisPipeline([["EVAL", FORGET_FORM_PERSON, forms.length, ...forms.map((f) => responsesKey(statsId, f.id)), email.trim().toLowerCase(), ...forms.map((f) => f.fields.filter((q) => q.type === "email").map((q) => q.id).join(" "))]]), 1, what);
+  // Exactly {form's place, response, times removed or what is left of it} for each: any other shape
   // leaves the deletion unknown (UnknownReply), and nothing is given back.
   const list = plainList(reply);
   if (!list || list.length % 3 !== 0) throw new UnknownReply(what);
@@ -355,9 +416,12 @@ export async function forgetFormsPerson(statsId: string | null, email: string, r
   for (let i = 0; i < list.length; i += 3) {
     const [at, raw, n] = [list[i], list[i + 1], list[i + 2]];
     const form = typeof at === "number" && Number.isInteger(at) ? forms[at - 1] : undefined;
-    if (!form || typeof raw !== "string" || typeof n !== "number" || !Number.isSafeInteger(n) || n < 1) throw new UnknownReply(what);
-    removed += n;
-    freed.set(form.id, (freed.get(form.id) ?? 0) + dataBytes([raw], 1) * n);
+    if (!form || typeof raw !== "string") throw new UnknownReply(what);
+    const left = typeof n === "string" && n.length < raw.length ? n : null;
+    if (left === null && (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1)) throw new UnknownReply(what);
+    removed += left === null ? (n as number) : 1;
+    const bytes = left === null ? dataBytes([raw], 1) * (n as number) : dataBytes([raw], 1) - dataBytes([left], 1);
+    freed.set(form.id, (freed.get(form.id) ?? 0) + bytes);
   }
   if (room && freed.size) await giveData(room, [...freed].map(([id, bytes]) => ({ slot: ANSWERS_SLOT(id), bytes })));
   return removed;

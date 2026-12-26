@@ -32,7 +32,7 @@ import { type ErasureScope } from "@/lib/erasure-rules";
 import { leadsKey, parseContact } from "@/lib/contacts";
 import { readDeals, readFields, readPersonTasks, readStages, readValues } from "@/lib/crm";
 import { readPersonNotes } from "@/lib/buyer-profile";
-import { readForms, readResponses } from "@/lib/form-store";
+import { readForms, readResponses, responderOf } from "@/lib/form-store";
 import { listRequests } from "@/lib/payment-request-store";
 import { VersionUnreadError, listAgreements, readVersionExact } from "@/lib/agreement-store";
 import { doneLessons, studentDates } from "@/lib/learn";
@@ -346,8 +346,15 @@ export const COPIERS: Readonly<Record<string, Copier>> = {
     for (const form of await readForms(s.statsId)) {
       const { responses } = await readResponses(s.statsId, form.id);
       for (const r of responses) {
-        // The same rule the erasure deletes by: an answer that is the address (lib/form-store.ts, FORGET_FORM_PERSON).
-        if (!Object.values(r.answers).some((a) => typeof a === "string" && same(a, s.email))) continue;
+        // The same rule the erasure deletes by (lib/form-store.ts, FORGET_FORM_PERSON): their own response whole; of
+        // somebody else's that names them, only the questions answered with their address.
+        const named = Object.entries(r.answers).filter(([, a]) => typeof a === "string" && same(a, s.email)).map(([id]) => id);
+        if (!named.length) continue;
+        const whose = responderOf(form, r);
+        if (whose !== null && !same(whose, s.email)) {
+          out.push({ form: form.name, sent: iso(r.at), yourAddressIn: named.map((id) => form.fields.find((f) => f.id === id)?.label ?? "a question the form no longer asks") });
+          continue;
+        }
         const answers = Object.fromEntries(form.fields.map((f) => [f.label, r.answers[f.id] ?? ""]));
         out.push({ form: form.name, sent: iso(r.at), answers, ...(r.outcome ? { result: r.outcome } : {}), ...(typeof r.score === "number" ? { score: r.score } : {}) });
       }

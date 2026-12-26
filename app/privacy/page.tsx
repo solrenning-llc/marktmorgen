@@ -32,7 +32,7 @@ export default function PrivacyPage() {
   // Named only while the files creators sell are kept there (lib/vault.ts).
   const cloudflare = isVaultConfigured();
   return (
-    <LegalPage title="Privacy Policy" lastUpdated="December 21, 2026">
+    <LegalPage title="Privacy Policy" lastUpdated="December 26, 2026">
       <p>
         Marktmorgen (“Marktmorgen,” “we,” “us,” or “our”) is operated by
         Solrenning, an independent software studio. This Privacy Policy
@@ -1307,7 +1307,9 @@ export default function PrivacyPage() {
           score, worked out from the points the creator gave each answer; nothing
           else goes into it. The newest 2,000 responses of each form are kept, for
           the creator, and are deleted with the form, or when the person is deleted
-          from the store, found by the email address in their answers. The result
+          from the store, found by the email address they gave as their own. When
+          somebody else&apos;s answers give that address, only the address is
+          deleted from them. The result
           page&apos;s web address names the result and the score, never the
           person&apos;s answers or email address. The creator is the controller of
           these answers.

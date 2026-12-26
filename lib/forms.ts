@@ -663,6 +663,8 @@ export type FormResponse = {
   /** In a scored quiz: the total, and each category's part, by category id. Absent otherwise. */
   score?: number;
   scores?: Record<string, number>;
+  /** The email question they gave their own address in, by its id, as the form was then. Absent when they answered none, and on older records. */
+  by?: string;
 };
 
 /** The responses as a spreadsheet: when, each question, the result, and whether they asked to hear from the creator. */

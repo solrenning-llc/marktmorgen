@@ -3761,24 +3761,48 @@ export class MemoryRedis {
           while (list.length > Number(args[3])) out.push(list.pop()!);
           return out;
         }
-        if (key.startsWith("-- marktmorgen:form-forget:v2\n")) {
+        // A person's own responses go whole; in somebody else's only the answers that are their address are emptied.
+        if (key.startsWith("-- marktmorgen:form-forget:v3\n")) {
           const count = Number(args[0]);
           const keys = args.slice(1, 1 + count);
           const address = args[1 + count];
+          const plain = (answer: unknown) => (typeof answer === "string" ? answer.trim().toLowerCase() : null);
+          const read = (raw: string): { said: Record<string, unknown>; by: string } => {
+            try {
+              const value = JSON.parse(cjsonText(raw)) as { answers?: unknown; by?: unknown } | null;
+              return { said: value && typeof value.answers === "object" ? ((value.answers ?? {}) as Record<string, unknown>) : {}, by: typeof value?.by === "string" ? value.by : "" };
+            } catch {
+              return { said: {}, by: "" };
+            }
+          };
           const out: (string | number)[] = [];
           keys.forEach((listKey, k) => {
             this.live(listKey);
             if (!this.data.has(listKey)) return;
+            const emails = String(args[2 + count + k] ?? "").split(" ").filter(Boolean);
             const counts = new Map<string, number>();
-            const kept = this.list(listKey).filter((raw) => {
-              try {
-                const value = JSON.parse(cjsonText(raw)) as { answers?: Record<string, unknown> };
-                const hit = value && typeof value.answers === "object" && value.answers !== null && Object.values(value.answers).some((a) => typeof a === "string" && a.trim().toLowerCase() === address);
-                if (hit) counts.set(raw, (counts.get(raw) ?? 0) + 1);
-                return !hit;
-              } catch {
-                return true;
+            const kept = this.list(listKey).flatMap((raw) => {
+              const { said, by } = read(raw);
+              const named = Object.keys(said).filter((id) => plain(said[id]) === address);
+              if (!named.length) return [raw];
+              const whose = [by, ...emails].map((id) => plain(said[id])).find(Boolean);
+              if (whose && whose !== address) {
+                let left = raw;
+                for (const id of named) {
+                  const at = left.indexOf(`"${id}":"`);
+                  const from = at + id.length + 4;
+                  const stop = at < 0 ? -1 : left.indexOf('"', from);
+                  if (stop >= 0) left = left.slice(0, from) + left.slice(stop);
+                }
+                const after = read(left).said;
+                const meant = Object.keys(said).every((id) => (typeof said[id] === "object" ? typeof after[id] === "object" : after[id] === (named.includes(id) ? "" : said[id])));
+                if (meant) {
+                  out.push(k + 1, raw, left);
+                  return [left];
+                }
               }
+              counts.set(raw, (counts.get(raw) ?? 0) + 1);
+              return [];
             });
             this.data.set(listKey, kept);
             for (const [raw, n] of counts) out.push(k + 1, raw, n);

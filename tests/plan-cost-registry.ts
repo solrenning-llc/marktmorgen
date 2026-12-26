@@ -92,7 +92,7 @@ import { AI_FILE_REDIS_BYTES, AI_FILE_REDIS_COMMANDS, AI_FILE_RENDER_SECONDS, AI
 import { protocolInfrastructureMicroUsd } from "@/lib/spend-cost-table";
 import { PAID_UPLOAD_OPENS, uploadWorstCostMicroUsd } from "@/lib/upload-budget-policy";
 import { BLOB_MEASURES_PER_DAY } from "@/lib/blob-tally";
-import { DAILY_RUNS_BY_TIER, FLOWS_READ_BYTES, MAX_RETRIES_BY_YOU, MAX_STEPS, SES_WAKE_JOB_COMMANDS, SES_WAKE_JOBS_PER_DAY, WORST_COMMANDS_PER_RUN } from "@/lib/flow-limits";
+import { DAILY_RUNS_BY_TIER, FLOWS_READ_BYTES, MAX_RETRIES_BY_YOU, MAX_STEPS, MAX_WAITS_PER_RUN, SES_WAITS_PER_RUN, SES_WAKE_JOB_COMMANDS, SES_WAKE_JOBS_PER_DAY, WORST_COMMANDS_PER_RUN } from "@/lib/flow-limits";
 import { IMPORT_ALLOWANCES, IMPORT_MIN_ROWS_PER_UPLOAD, IMPORT_WORST_BYTES_PER_ROW, IMPORT_WORST_COMMANDS_PER_ROW } from "@/lib/import-limits";
 import { BATCH_BYTES, HELD_UPLOAD_SWEEP_COMMANDS, IMPORT_END_EXTRA_COMMANDS, JOB_WRITE_IF_EXTRA_COMMANDS, MAX_REPORT_ROWS, MOVED_EMAIL_EXTRA_COMMANDS, MOVE_HELD_PASSES, MOVE_HELD_PASS_COMMANDS, PAUSED_IMPORT_CHECKS, PAUSED_IMPORT_CHECKS_MONTH, PAUSED_IMPORT_PASSES, PAUSED_IMPORT_PASSES_MONTH, PAUSED_IMPORT_PASS_BYTES, PAUSED_IMPORT_PASS_COMMANDS, PAUSED_IMPORT_SKIP_BYTES, PAUSED_IMPORT_SKIP_COMMANDS } from "@/lib/imports";
 import { INVITE_GONE_READ_COMMANDS } from "@/lib/move-members";
@@ -345,12 +345,15 @@ export const COME_BACK_RUNS_PER_MONTH = 31;
 export const DB_BYTE = micro(UPSTASH_MICRO_USD_PER_GB_TRANSFER) / 1e9;
 /**
  * What a day's workflow runs read of the store, in bytes (#3966): a step that gives a deal to somebody on the team, moves
- * or sets a next action reads every deal (lib/crm.ts, readDeals), and the job reads the store and its workflows once in
- * each of its runs a day that has a step of theirs due, as each start does.
+ * or sets a next action reads every deal (lib/crm.ts, readDeals), again when it had to wait, and one on a condition on a
+ * course reads the product and the course whole (lib/learn.ts, courseProgress); and the job reads the store and its
+ * workflows once in each of its runs a day that has a step of theirs due or waiting, as each start does.
  */
 export function workflowReadBytes(runsADay: number): number {
   const steps = runsADay * (MAX_STEPS + MAX_RETRIES_BY_YOU);
-  return steps * MAX_DEALS * MAX_DEAL_BYTES + (Math.min(steps, SES_WAKE_JOBS_PER_DAY) + runsADay) * (MAX_STORE_BYTES + FLOWS_READ_BYTES);
+  const again = runsADay * MAX_WAITS_PER_RUN;
+  const looks = steps + again + runsADay * SES_WAITS_PER_RUN;
+  return (steps + again) * (MAX_DEALS * MAX_DEAL_BYTES + LISTING_BYTES + COURSE_BYTES) + (Math.min(looks, SES_WAKE_JOBS_PER_DAY) + runsADay) * (MAX_STORE_BYTES + FLOWS_READ_BYTES);
 }
 export const DB_BYTE_MONTH = micro(UPSTASH_MICRO_USD_PER_GB_MONTH) / 1e9;
 const CALL = micro(VERCEL_CALL_MICRO_USD_PER_MILLION) / 1_000_000;

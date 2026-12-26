@@ -1,6 +1,6 @@
 /**
- * A pipeline's database commands as the cost lines price them: each command once and, for the two scripts priced with
- * what they send inside (lib/flow-limits.ts), every command the script can send inside its EVAL too: the wait counted
+ * A pipeline's database commands as the cost lines price them: each command once and, for a script, every
+ * command it can send inside its EVAL too (#3966). The first two priced so (lib/flow-limits.ts) were the wait counted
  * on a run (WAIT_IF_RUN; Claude 5 ibuF's LEVE on #5347: the inner HDEL, HGET and HSET of offAt were counted by no cost
  * line) and the park counted on a run (PARK_IF_RUN; Claude 5 icFoe's LEVE on #5347: SES_COUNTED_WAIT_COMMANDS_PER_TRY
  * prices its six inside). Counted from each script's own text, so a command added to it is priced at once.

@@ -7,7 +7,7 @@ import { MAX_FLOWS, MAX_RETRIES_BY_YOU, MAX_STEPS, MAX_WAIT_DAYS_PER_STEP, RUN_K
 import { FIRST_DELAY_SECONDS, type WaitReason, looksUsed, nextTry, stopWaiting } from "@/lib/flow-retry";
 import { allowanceWindow } from "@/lib/allowance-window";
 import { END, afterIndex, checkRoutes, elseIndex } from "@/lib/flow-paths";
-import { ANY_GEN, RUN_EVENT_BYTES, RUN_RECORD_CHARS, type Settled, admitRuns, claimAttempts, genOf, leaseAndGenCommand, countRetry, countWaits, firstStepNeverQueued, forgetHeldCommand, giveBackRuns, holdRuns, forgetIndexCommand, forgetPersonCommands, noteRuns, openRuns, personOf, readRun, refuseRuns, releaseHold, runPeople, runStampCommand, settleAttempts, settleLeftIfRun, countSesParks } from "@/lib/flow-runs";
+import { ANY_GEN, RUN_EVENT_BYTES, RUN_RECORD_CHARS, type Settled, admitRuns, claimAttempts, countRefused, genOf, leaseAndGenCommand, countRetry, countWaits, firstStepNeverQueued, forgetHeldCommand, giveBackRuns, holdRuns, forgetIndexCommand, forgetPersonCommands, noteRuns, openRuns, personOf, readRun, refuseRuns, releaseHold, runPeople, runStampCommand, settleAttempts, settleLeftIfRun, countSesParks } from "@/lib/flow-runs";
 import { readTeam } from "@/lib/team";
 import { can } from "@/lib/team-roles";
 /**
@@ -1013,31 +1013,49 @@ async function mailableExactly(listId: string, address: string): Promise<boolean
  * starts another, or a label given twice, never starts anybody a second time.
  * Says how many starts were new; throws UnknownReplyError, after the
  * definite starts, when a claim's reply was unknown.
+ *
+ * With several sequences, who is in each already is read first, in one
+ * command; and once the day or the store's data room has refused one, the
+ * others are counted as refused without being tried. A label given again and
+ * again so costs the same however many sequences it starts (#3966).
  */
 async function startFlows(store: Store, flows: Flow[], addresses: string[], listReadAt: number): Promise<number> {
   if (!store.listId || !addresses.length) return 0;
   const now = Math.floor(Date.now() / 1000);
   let started = 0;
   let unknown = false;
-  for (const flow of flows) {
-    if (!flow.steps.length) continue;
+  const ready = flows.filter((flow) => flow.steps.length);
+  const marks = ready.length > 1 ? repliesFor(await redisPipeline([["MGET", ...ready.flatMap((flow) => addresses.map((address) => enrolledKey(flow.id, address)))]]), 1)?.[0] : null;
+  const known = Array.isArray(marks) && marks.length === ready.length * addresses.length && marks.every((mark) => mark === null || typeof mark === "string") ? (marks as (string | null)[]) : null;
+  // A start on its way, or failed on its way, is neither made again nor said to be there: as below, for one sequence.
+  if (known?.some((mark) => mark !== null && mark !== "1")) unknown = true;
+  const starts = ready.map((flow, i) => ({ flow, waiting: known ? addresses.filter((_, j) => known[i * addresses.length + j] === null) : addresses }));
+  // Set once the day, or the store's data room, has refused somebody: it would refuse the next as well.
+  let full = false;
+  let untried = 0;
+  for (const { flow, waiting } of starts) {
+    if (!waiting.length) continue;
+    if (full) {
+      untried += waiting.length;
+      continue;
+    }
     // Claimed only on exactly "OK", not on exactly nil (they are in it already); any other reply is unknown: that
     // person is neither restarted nor sent anything, and the whole call says so once the definite starts are done
     // (CX-123 rule 24).
     // The claim is only "pending" for an hour: it becomes the 400-day mark in the same atomic step that puts the run
     // in the queue (FLOW_QUEUED), so a failure on the way (the run's record or its place in the queue not written)
     // never leaves a 400-day claim with no run behind it (Codex G and X5 on #4301).
-    const claims = repliesFor(await redisPipeline(addresses.map((address) => ["SET", enrolledKey(flow.id, address), PENDING_START, "NX", "EX", PENDING_START_SECONDS])), addresses.length);
+    const claims = repliesFor(await redisPipeline(waiting.map((address) => ["SET", enrolledKey(flow.id, address), PENDING_START, "NX", "EX", PENDING_START_SECONDS])), waiting.length);
     if (!claims) {
       unknown = true;
       continue;
     }
-    const claimed = addresses.filter((_, i) => claims[i] === "OK");
+    const claimed = waiting.filter((_, i) => claims[i] === "OK");
     if (claims.some((claim) => claim !== "OK" && claim !== null)) unknown = true;
     // Already claimed: only a confirmed start ("1") is "in it already". A pending claim is a start that is on its way
     // or failed on its way; it is not a start, so the call says it is unknown and a caller holding a once-only mark for
     // the moment lets it go (lib/course-finish.ts). It lapses within the hour, and the moment then starts it once.
-    const taken = addresses.filter((_, i) => claims[i] === null);
+    const taken = waiting.filter((_, i) => claims[i] === null);
     if (taken.length) {
       const held = repliesFor(await redisPipeline(taken.map((address) => ["GET", enrolledKey(flow.id, address)])), taken.length);
       if (!held || held.some((value) => value !== "1")) unknown = true;
@@ -1045,7 +1063,11 @@ async function startFlows(store: Store, flows: Flow[], addresses: string[], list
     if (!claimed.length) continue;
     // The store's runs a day (lib/flow-limits.ts): past it, nobody more is
     // started today, and their start is given back so a later moment can.
-    const admitted = await admitRuns(store.listId, dailyRunLimit(store), claimed.length, now);
+    // One whose place could not be read is given back too, and the call says it is unknown, not that the day is full.
+    const places = await admitRuns(store.listId, dailyRunLimit(store), claimed.length, now);
+    if (places === null) unknown = true;
+    const admitted = places ?? 0;
+    if (places !== null && places < claimed.length) full = true;
     const fresh = claimed.slice(0, admitted);
     const refused = claimed.slice(admitted);
     if (refused.length) await redisPipeline(refused.map((address) => ["DEL", enrolledKey(flow.id, address)])).catch(() => {});
@@ -1057,6 +1079,8 @@ async function startFlows(store: Store, flows: Flow[], addresses: string[], list
     if (!room.ok) {
       await redisPipeline(fresh.map((address) => ["DEL", enrolledKey(flow.id, address)])).catch(() => {});
       await refuseRuns(store.listId, fresh.length, now);
+      if (room.reason === "unknown") unknown = true;
+      else full = true;
       continue;
     }
     // The run's record first, so its first step always finds it.
@@ -1097,6 +1121,7 @@ async function startFlows(store: Store, flows: Flow[], addresses: string[], list
     }
     started += queued;
   }
+  await countRefused(store.listId, untried, now);
   if (unknown) throw new UnknownReplyError("a sequence's once-only start");
   return started;
 }

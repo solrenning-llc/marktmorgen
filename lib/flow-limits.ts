@@ -97,11 +97,11 @@ export const MAX_RETRIES_BY_YOU = 1;
 // Every figure below counts what Upstash bills: each command once, and for a script its EVAL and every command inside it
 // (#3966). Until 26 December 2026 most scripts were counted as one command, so a step was priced at 17 and costs up to 74.
 // A run's own start for one person (tests/flow-run-start-commands.test.ts): the store's workflows and the person read
-// (2), the claim that the person starts it once (1), the day's runs counted (2), the store's data room
+// (2), which of the workflows they are in already, when the same moment starts more than one (1), the claim that the person starts it once (1), the day's runs counted (2), the store's data room
 // (takeDataCommands of one slot: 10), the run's
 // record with its index (FLOW_RUN_OPEN: 12), and its first step queued with the start's 400-day mark (FLOW_QUEUED, its
 // EVAL and four inside: 5).
-export const RUN_START_COMMANDS = 32;
+export const RUN_START_COMMANDS = 33;
 /** One step's history: the attempt written down (CLAIM_IF_RUN, its EVAL and ten inside) and settled (SETTLE_IF_OPEN, its EVAL and eight inside). */
 export const HISTORY_COMMANDS_PER_STEP = 20;
 /**
@@ -116,7 +116,9 @@ export const QUEUE_COMMANDS_PER_STEP = 27;
  * What the step itself does, for the dearest action: a deal given to whoever on the team has the fewest (the lock taken,
  * extended and let go: 7, the pipelines and stages, the deals, the team and the deal read again: 5, the store's data
  * room: 10, and the deal's write: 5). An email's own sending is priced with the email, and a workflow that a step starts with that run's start.
- * tests/flow-step-commands.test.ts measures every kind of step against the three together.
+ * A label that starts other workflows costs no more however many they are: who is in them is read in one command, and
+ * once one is refused today the others are not tried (lib/flows.ts, startFlows).
+ * tests/flow-step-commands.test.ts measures every kind of step but the email against the three together.
  */
 export const ACTION_COMMANDS_PER_STEP = 27;
 /**

@@ -1,5 +1,6 @@
 /**
- * What one step of a workflow costs in database commands, for every kind of step a creator can choose (#3966).
+ * What one step of a workflow costs in database commands, for every kind of step a creator can choose but the email,
+ * whose sending is priced with the email (#3966).
  * Each is run as the scheduled job runs it, for one person (the dearest case), and counted as Upstash bills it: every
  * command once and, for a script, its EVAL and the commands inside it (tests/flow-wait-inside.ts). None may cost more
  * than HISTORY + QUEUE + ACTION_COMMANDS_PER_STEP (lib/flow-limits.ts), and the dearest costs exactly that, so the price
@@ -9,11 +10,15 @@ import { emptyCourse, saveCourse } from "@/lib/course";
 import { readStages, writeDeal, writeFields } from "@/lib/crm";
 import { MAX_DEAL_BYTES, parseDeal } from "@/lib/crm-rules";
 import { upsertContact } from "@/lib/contacts";
-import { ACTION_COMMANDS_PER_STEP, HISTORY_COMMANDS_PER_STEP, QUEUE_COMMANDS_PER_STEP, RUN_START_COMMANDS } from "@/lib/flow-limits";
-import { type FlowStep, enroll, saveFlow, sendDueSteps } from "@/lib/flows";
+import { ACTIVE_FLOWS_BY_TIER, DAILY_RUNS_BY_TIER, ACTION_COMMANDS_PER_STEP, HISTORY_COMMANDS_PER_STEP, QUEUE_COMMANDS_PER_STEP, RUN_START_COMMANDS } from "@/lib/flow-limits";
+import { runsToday } from "@/lib/flow-runs";
+import { type FlowStep, enroll, removeFlow, saveFlow, sendDueSteps } from "@/lib/flows";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, setMailSettings, setProductCourse, setStripeAccount, setSubscription, storeForEmail, storeForHandle } from "@/lib/store";
 import { leadsKey } from "@/lib/contact-rules";
+import { dataKey } from "@/lib/store-data";
 import { putMember } from "@/lib/team";
+import { MAX_ENDPOINTS } from "@/lib/webhook-limits";
+import { addEndpoint } from "@/lib/webhooks";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
 import { ROOM } from "./data-room";
@@ -26,6 +31,8 @@ const OWNER = "hazel@example.com";
 const COURSE = "c".repeat(32);
 const PRICE = HISTORY_COMMANDS_PER_STEP + QUEUE_COMMANDS_PER_STEP + ACTION_COMMANDS_PER_STEP;
 const seen: (string | number)[][] = [];
+/** The commands of the last step run. */
+let tried: (string | number)[][] = [];
 const pipeline = redis.pipeline.bind(redis);
 redis.pipeline = (async (list: (string | number)[][]) => {
   seen.push(...list);
@@ -57,7 +64,7 @@ async function main(): Promise<void> {
   const another = target.ok ? target.flows.find((flow) => flow.name === "Another")!.id : "";
 
   /** One person at the first of two steps of this kind, their only step due, `more` on it: what the job's run cost. */
-  const cost = async (name: string, step: Partial<FlowStep>, more: { moved?: boolean; start?: string } = {}): Promise<number> => {
+  const cost = async (name: string, step: Partial<FlowStep>, more: { moved?: boolean; start?: string; before?: (who: string) => void | Promise<void> } = {}): Promise<number> => {
     const store = await fresh();
     const [one, two] = ["a", "b"].map((id) => ({ id: `${id}${Buffer.from(name).toString("hex").slice(0, 15).padEnd(15, "0")}`, delayHours: 0, subject: "", body: "", ...step }));
     const made = await saveFlow(store, { name, trigger: "tagged", tag: `t ${name}`, active: true, steps: [one, { ...two, delayHours: 5 }] } as never, { activate: true });
@@ -72,12 +79,14 @@ async function main(): Promise<void> {
     await writeDeal(statsId!, { id: Buffer.from(name).toString("hex").slice(0, 10).padEnd(10, "0"), title: "A deal", email: who, cents: 0, stage: open[0].id, note: "", createdAt: 1, updatedAt: 1 }, ROOM);
     if (more.start) await enroll(await fresh(), who, { joined: false, tag: more.start });
     await enroll(await fresh(), who, { joined: false, tag: `t ${name}` });
+    await more.before?.(who);
     seen.length = 0;
     await sendDueSteps((handle) => storeForHandle(handle), Date.now() + 20_000);
     const spent = commandsOf(seen);
-    await saveFlow(await fresh(), { ...flow, active: false } as never);
+    tried = [...seen];
     const tally = redis.run(["HGETALL", `nl:mail:flowstats:${flow.id}`]) as string[];
     if (name !== "wait") is(`(control) ${name}: the step was done`, tally.includes("acted") || tally.includes("sent"), true);
+    await removeFlow(await fresh(), flow.id);
     return spent;
   };
 
@@ -98,6 +107,43 @@ async function main(): Promise<void> {
     rotate: await cost("rotate", { action: { do: "rotate" } }),
   };
   for (const [kind, spent] of Object.entries(costs)) is(`${kind}: ${spent}, within the ${PRICE} a step is priced at`, spent > 0 && spent <= PRICE, true);
+
+  part("A step that tells other tools");
+  for (let i = 0; i < MAX_ENDPOINTS; i += 1) {
+    const heard = await addEndpoint(await fresh(), `https://tools.example.com/${i}`, ["sequence.step"]);
+    if (!heard.ok) throw new Error(heard.message);
+  }
+  const all = await cost("webhook", { action: { do: "webhook" } });
+  // Each delivery is taken from its queue to be tried, inside that try's own allowance (UNIT_COST.webhook).
+  const tries = tried.filter((command) => command[0] === "EVAL" && command[3] === "nl:hooks:q");
+  is("(control) each endpoint's delivery was tried", tries.length, MAX_ENDPOINTS);
+  const told = all - commandsOf(tries);
+  is(`with ${MAX_ENDPOINTS} endpoints: ${told}, within the ${PRICE}`, told <= PRICE, true);
+
+  part("A label that starts as many workflows as the plan has");
+  const others = ACTIVE_FLOWS_BY_TIER.scale - 2;
+  for (let i = 0; i < others; i += 1) {
+    const made = await saveFlow(await fresh(), { name: `VIP ${i}`, trigger: "tagged", tag: "vip2", active: true, steps: [{ delayHours: 9, action: { do: "wait" } }] } as never, { activate: true });
+    if (!made.ok) throw new Error(made.reason);
+  }
+  const label: Partial<FlowStep> = { action: { do: "tag", tag: "vip2" } };
+  const day = `nl:wf:day:${listId}:${new Date().toISOString().slice(0, 10)}`;
+  const use = (n: number) => { redis.run(["DEL", day]); redis.run(["HSET", day, "started", n]); };
+  use(0);
+  const inside = await cost("in them", label, { before: async (who) => { await enroll(await fresh(), who, { joined: false, tag: "vip2" }); } });
+  is(`they are in all ${others} already: ${inside}`, [inside <= PRICE, (await runsToday(listId!))?.started], [true, others + 1]);
+  use(0);
+  const full = await cost("day used", label, { before: () => use(DAILY_RUNS_BY_TIER.scale) });
+  is(`the day's runs are used: ${full}`, [full <= PRICE, await runsToday(listId!)], [true, { started: DAILY_RUNS_BY_TIER.scale, refused: others }]);
+  use(0);
+  await cost("two left", label, { before: () => use(DAILY_RUNS_BY_TIER.scale - 2) });
+  is("with two left, two start and the rest are counted", await runsToday(listId!), { started: DAILY_RUNS_BY_TIER.scale, refused: others - 2 });
+  use(0);
+  const room = dataKey(await fresh())!;
+  const had = Number(redis.run(["HGET", room, "#"]));
+  const stuffed = await cost("no room", label, { before: () => { use(0); redis.run(["HSET", room, "#", 1e13]); } });
+  is(`the store's data room is full: ${stuffed}`, [stuffed <= PRICE, await runsToday(listId!)], [true, { started: 0, refused: others }]);
+  redis.run(["HSET", room, "#", had]);
 
   part("The dearest");
   const dearest = await cost("rotate late", { action: { do: "rotate" }, when: { if: "unstarted", productId: course }, otherwise: "end" }, { moved: true });

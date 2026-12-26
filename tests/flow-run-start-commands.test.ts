@@ -29,10 +29,16 @@ async function main(): Promise<void> {
   await setMailSettings(OWNER, { fromName: "Start Cost", address: "1 Main St, Portland, OR 97201" });
   let store = (await storeForEmail(OWNER))!;
   const made = await saveFlow(store, { name: "Welcome", trigger: "joined", steps: [{ delayHours: 0, subject: "Welcome", body: "Hello." }] });
+  // Another workflow the same moment starts, which they are in already: who is in each is read first, in one command.
+  const other = await saveFlow(store, { name: "Before", trigger: "joined", steps: [{ delayHours: 0, subject: "Welcome", body: "Hello." }] });
+  const otherId = other.ok ? other.flows.find((f) => f.name === "Before")!.id : "";
+  await setFlowActive(store, otherId, true);
   const flowId = made.ok ? made.flows.find((f) => f.name === "Welcome")!.id : "";
-  await setFlowActive(store, flowId, true);
   store = (await storeForEmail(OWNER))!;
   await upsertContact(store.listId!, "one@example.com", { agreed: true, explicit: true, source: "free" }, ROOM);
+  await enroll(store, "one@example.com", { joined: true });
+  await setFlowActive(store, flowId, true);
+  store = (await storeForEmail(OWNER))!;
 
   part("A one-person start, from its record to its first step queued");
   const original = redis.pipeline;
@@ -56,7 +62,7 @@ async function main(): Promise<void> {
   // workflows, DEL, HSET, EXPIRE of the run, RPUSH and EXPIRE of its log and ZADD of the index inside it, then
   // ZREMRANGEBYSCORE and EXPIRE of the index (12); FLOW_QUEUED: the EVAL, then GET, SET, ZADD and HINCRBY inside it (5).
   is("measured: 17 commands from the record on", start, 17);
-  // Before the record (#3966): the store's workflows and the person read (2), the claim that they start it once (1), the
+  // Before the record (#3966): the store's workflows and the person read (2), which workflows they are in already (1), the claim that they start it once (1), the
   // day's runs counted (2), and the store's data room, a script at its own ceiling (takeDataCommands).
   const room = billed.findIndex(({ batch }) => batch.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:store-data:")));
   is("(control) the data room is taken before the record, by one script alone", [room >= 0 && room < first, billed[room]?.batch.length], [true, 1]);

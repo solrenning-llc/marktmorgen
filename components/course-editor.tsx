@@ -111,7 +111,8 @@ type Answer = { ok?: boolean; error?: string; reason?: string; course?: Course; 
 // The store's look, for the lesson text's preview (487 [IT4], pattern 7).
 const Look = createContext<{ look: StoreLook; language: LanguageCode } | null>(null);
 
-const Streams = createContext<{
+/** Exported for tests/auto-captions-unanswered-panel.test.ts, as AutoCaptions is. */
+export const Streams = createContext<{
   states: Record<string, StreamState>;
   learned: (path: string, state: StreamState) => void;
   /** The languages each of those videos has captions in. */
@@ -1272,7 +1273,7 @@ function Captions({
         </p>
       ) : (streams.writing[pathname] ?? []).length ? (
         <p className="mt-2 text-sm text-ink" role="status" data-captions-writing>
-          {`Being written by AI: ${(streams.writing[pathname] ?? []).map((code) => CAPTION_LANGUAGES.find((l) => l.code === code)?.label ?? code).join(", ")}. Most lessons take a few minutes; they appear here when they are done.`}
+          {`Being written by AI: ${(streams.writing[pathname] ?? []).map((code) => CAPTION_LANGUAGES.find((l) => l.code === code)?.label ?? code).join(", ")}. Most lessons take a few minutes; they appear here when they are done. Any not here ${GIVE_UP_HOURS} hours after the charge are refunded on their own.`}
         </p>
       ) : streams.auto.can ? (
         <AutoCaptions lessonId={lessonId} pathname={pathname} have={tracks.map((t) => t.lang)} busy={busy || working} onError={onError} />
@@ -1310,7 +1311,7 @@ function Captions({
  * video, up to two more to translate into, and the price, read from the
  * video's length, before anything is charged.
  */
-function AutoCaptions({
+export function AutoCaptions({
   lessonId,
   pathname,
   have,
@@ -1360,7 +1361,14 @@ function AutoCaptions({
       streams.wrote(pathname, (data.writing as unknown[]).filter((code): code is string => typeof code === "string"));
       setOpen(false);
       toast(`Charged ${dollars(Number(data.cents) || 0)}. The captions are being written.`);
-    } else onError(MESSAGES[String(data.error ?? "")] ?? MESSAGES.server_error);
+      return;
+    }
+    // Charged and asked for, with no answer yet: the request stands, so this panel shows it as one, never the button again.
+    if (data.error === "auto_unanswered") {
+      streams.wrote(pathname, languages);
+      setOpen(false);
+    }
+    onError(MESSAGES[String(data.error ?? "")] ?? MESSAGES.server_error);
   }
 
   const languages = [spoken, ...also.filter((code) => code !== spoken)];

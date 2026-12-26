@@ -7,7 +7,8 @@
  * time, a few minutes for most lessons; it is asked again until every
  * language asked for is there (and told by its announcement too,
  * app/api/stream/hook), and each language is listed for the lesson as it
- * arrives. What has not arrived after GIVE_UP_HOURS is refunded.
+ * arrives. What has not arrived is refunded after GIVE_UP_HOURS, once the service says what it delivered
+ * (an answer that stays unknown is kept for a person, never refunded on it).
  *
  *   nl:stream:auto:<video>   what is being written, and the charge for it
  *   nl:stream:autoq          which videos to ask about, and when
@@ -34,7 +35,9 @@
  * What the service delivered is read only from its answer in its own shape
  * (inventory of money calls, finding 9, rule 24): any other answer is unknown,
  * never "nothing delivered", and nothing is refunded on it (deliveredIn,
- * unknownLook).
+ * unknownLook). The same holds for its answer to the request to write them:
+ * only a 4xx other than 408 and 409, or a 2xx saying `success: false`, is a refusal, refunded at once;
+ * any other answer keeps the request for the sweep.
  *
  * A request kept for a person (what was delivered still unknown after every
  * automatic look) is marked `kept`: never shown as being written, never a
@@ -205,7 +208,7 @@ function parsePending(raw: unknown): Pending | null {
 }
 
 export type AutoAnswer =
-  | { ok: true; writing: string[]; cents: number }
+  | { ok: true; writing: string[]; cents: number; unconfirmed?: true }
   | { ok: false; reason: "off" | "unknown" | "not_ready" | "language" | "long" | "busy" | "held" | "checking" | "owed" | "refund_pending" | "refunded" | "credited" | "plan" | "card" | "declined" | "unavailable" };
 
 /** What captions for this video cost, by how many languages: its length as charged. Null when it cannot have them yet. */
@@ -218,7 +221,10 @@ export async function autoQuote(pathname: string): Promise<{ minutes: number; se
 /**
  * Charges for captions in the languages asked, and asks the service to write
  * them. Nothing is charged unless all of it can be asked for; a request the
- * service refuses is refunded at once.
+ * service refuses (a 4xx other than 408 and 409, or a 2xx saying `success: false`) is refunded at
+ * once. Any other answer is unknown, never a refusal: the request is kept,
+ * charged and queued, and the sweep uses it or gives it back on a known
+ * answer.
  */
 export async function requestAutoCaptions(store: Store, pathname: string, spoken: unknown, also: unknown, now = Date.now()): Promise<AutoAnswer> {
   if (!streamConfig() || !isRedisConfigured() || !isBillingConfigured()) return { ok: false, reason: "off" };
@@ -303,7 +309,19 @@ export async function requestAutoCaptions(store: Store, pathname: string, spoken
     generateMoments: false,
   });
   const success = (answer.data as { success?: unknown } | null)?.success;
-  if (answer.status !== 200 || success === false) {
+  // Only a stated refusal gives the charge back here: a 4xx other than 408 and 409, or a 2xx saying `success: false`.
+  // Any other answer that is not a plain 200 (no answer, a request cut off, a 5xx whatever its body says) is unknown:
+  // the service may be writing them, so nothing is given back on it and the request stays as written above, charged and
+  // queued. The sweep settles it on an answer that says what was delivered: used, or given back once after
+  // GIVE_UP_HOURS; a retry meanwhile is told they were already ordered and charges nothing more.
+  // A 408 (the service timed the request out) and a 409 (a conflict: it may already be writing them) are not refusals:
+  // unknown, like a 5xx.
+  const unknownClientError = answer.status === 408 || answer.status === 409;
+  const refused = (answer.status >= 400 && answer.status < 500 && !unknownClientError) || (answer.status >= 200 && answer.status < 300 && success === false);
+  if (!refused && answer.status !== 200) {
+    console.error("the video service's answer to writing captions is unknown; the request is kept and looked at, nothing given back on it", record.id, answer.status);
+  }
+  if (refused) {
     console.error("the video service would not write captions", answer.status, answer.data);
     const refundKey = `nl-${sign}:refund`;
     if (await giveBack(pending, null, refundKey)) {
@@ -313,7 +331,9 @@ export async function requestAutoCaptions(store: Store, pathname: string, spoken
     await owe(record.id, pending, null, refundKey, now);
     return { ok: false, reason: "refund_pending" };
   }
-  return { ok: true, writing: asked.languages, cents };
+  // Charged and kept, but the service did not confirm it started them (no plain 200): said as such, never as being
+  // written, while the money is handled exactly as before.
+  return { ok: true, writing: asked.languages, cents, ...(answer.status !== 200 ? { unconfirmed: true as const } : {}) };
 }
 
 /**

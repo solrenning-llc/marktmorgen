@@ -16,6 +16,11 @@ for(const tail of [[],["key"],["key","field"],["key","field","value","orphan"]])
 for(const tail of [[],["key"],["key","field"],["key","field","value","extra"]])invalid.push([["HSETNX",...tail],arity("HSETNX")]);
 for(const tail of [[],["key"],["key",1],["key","NX"]])invalid.push([["ZADD",...tail],arity("ZADD")]);
 for(const tail of [["key",1,"member",2],["key","NX",1],["key","NX",1,"member",2]])invalid.push([["ZADD",...tail],"ERR syntax error"]);
+// Issue #5934: SET k answered OK, the expiries without their time the integer error, ZINCRBY k 1 "1", GETDEL and STRLEN
+// nil and 0; with a word more, GETDEL deleted the key and STRLEN answered its length (#5918, item 20).
+for(const name of ["SET","EXPIRE","PEXPIRE","EXPIREAT","PEXPIREAT"])for(const tail of [[],["key"]])invalid.push([[name,...tail],arity(name)]);
+for(const name of ["GETDEL","STRLEN"])for(const tail of [[],["key","extra"]])invalid.push([[name,...tail],arity(name)]);
+for(const tail of [[],["key"],["key",1],["key",1,"member","extra"]])invalid.push([["ZINCRBY",...tail],arity("ZINCRBY")]);
 
 for(const [command,message] of invalid)test(`Redis rejects incomplete ${JSON.stringify(command)} before touching data`,()=>{
  const store=new MemoryRedis();

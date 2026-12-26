@@ -45,7 +45,7 @@ import { normaliseEmail } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
 import { DataRoomError, giveData, needData, takeData } from "@/lib/store-data";
-import { dataBytes } from "@/lib/store-data-rules";
+import { contentRoomFor, dataBytes } from "@/lib/store-data-rules";
 import { isMailable, leadsKey, mailable, parseContact } from "@/lib/contacts";
 import { MAX_MAIL_BODY, MAX_SUBJECT, SENDER_WAIT_NOTE, giveBackToMonth, monthlyAllowance, sendTo, senderRoom, takeFromMonth } from "@/lib/mail";
 import { isSesConfigured, sesReady } from "@/lib/ses";
@@ -1007,6 +1007,9 @@ async function mailableExactly(listId: string, address: string): Promise<boolean
   return contact !== null && mailable(contact);
 }
 
+/** What the data room counts for a month's own field, beside the bytes asked for (TAKE_DATA, lib/store-data.ts). */
+const ROOM_FIELD_BYTES = 64;
+
 /**
  * Starts these sequences for these people, each person once per sequence:
  * the start is claimed before anything is lined up, so a sequence that
@@ -1015,9 +1018,10 @@ async function mailableExactly(listId: string, address: string): Promise<boolean
  * definite starts, when a claim's reply was unknown.
  *
  * With several sequences, who is in each already is read first, in one
- * command; and once the day or the store's data room has refused one, the
- * others are counted as refused without being tried. A label given again and
- * again so costs the same however many sequences it starts (#3966).
+ * command; and once the day has refused one, or the store's data room has no
+ * room for one, the others it would refuse are counted without being tried.
+ * What is refused so costs the same however many sequences a label starts
+ * (#3966); each run that starts has its own price (RUN_START_COMMANDS).
  */
 async function startFlows(store: Store, flows: Flow[], addresses: string[], listReadAt: number): Promise<number> {
   if (!store.listId || !addresses.length) return 0;
@@ -1030,12 +1034,14 @@ async function startFlows(store: Store, flows: Flow[], addresses: string[], list
   // A start on its way, or failed on its way, is neither made again nor said to be there: as below, for one sequence.
   if (known?.some((mark) => mark !== null && mark !== "1")) unknown = true;
   const starts = ready.map((flow, i) => ({ flow, waiting: known ? addresses.filter((_, j) => known[i * addresses.length + j] === null) : addresses }));
-  // Set once the day, or the store's data room, has refused somebody: it would refuse the next as well.
+  // Set once the day has refused somebody: it would refuse the next as well.
   let full = false;
+  // The bytes left in the store's data room, once it has refused a start: a shorter sequence may still fit in them.
+  let left: number | null = null;
   let untried = 0;
   for (const { flow, waiting } of starts) {
     if (!waiting.length) continue;
-    if (full) {
+    if (full || (left !== null && waiting.length * runBytes(flow) + ROOM_FIELD_BYTES > left)) {
       untried += waiting.length;
       continue;
     }
@@ -1076,11 +1082,15 @@ async function startFlows(store: Store, flows: Flow[], addresses: string[], list
     // most it can leave (runBytes), until it is gone by itself; with no room
     // it does not start, and its start and its place in the day go back.
     const room = await takeData(store, [{ until: runGoneBy(flow, now) * 1000, bytes: fresh.length * runBytes(flow) }]);
-    if (!room.ok) {
+    if (room.ok) {
+      if (left !== null) left = contentRoomFor(store, now) - room.used;
+    } else {
       await redisPipeline(fresh.map((address) => ["DEL", enrolledKey(flow.id, address)])).catch(() => {});
       await refuseRuns(store.listId, fresh.length, now);
       if (room.reason === "unknown") unknown = true;
-      else full = true;
+      // Refused though it was said to fit: another write took the room meanwhile, and nobody more is tried.
+      else if (left !== null) full = true;
+      else left = contentRoomFor(store, now) - room.used;
       continue;
     }
     // The run's record first, so its first step always finds it.

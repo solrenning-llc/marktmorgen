@@ -12,10 +12,11 @@ import { MAX_DEAL_BYTES, parseDeal } from "@/lib/crm-rules";
 import { upsertContact } from "@/lib/contacts";
 import { ACTIVE_FLOWS_BY_TIER, DAILY_RUNS_BY_TIER, ACTION_COMMANDS_PER_STEP, HISTORY_COMMANDS_PER_STEP, QUEUE_COMMANDS_PER_STEP, RUN_START_COMMANDS } from "@/lib/flow-limits";
 import { runsToday } from "@/lib/flow-runs";
-import { type FlowStep, enroll, removeFlow, saveFlow, sendDueSteps } from "@/lib/flows";
+import { type FlowStep, enroll, removeFlow, runBytes, saveFlow, sendDueSteps } from "@/lib/flows";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, setMailSettings, setProductCourse, setStripeAccount, setSubscription, storeForEmail, storeForHandle } from "@/lib/store";
 import { leadsKey } from "@/lib/contact-rules";
 import { dataKey } from "@/lib/store-data";
+import { contentRoomFor } from "@/lib/store-data-rules";
 import { putMember } from "@/lib/team";
 import { MAX_ENDPOINTS } from "@/lib/webhook-limits";
 import { addEndpoint } from "@/lib/webhooks";
@@ -122,9 +123,11 @@ async function main(): Promise<void> {
 
   part("A label that starts as many workflows as the plan has");
   const others = ACTIVE_FLOWS_BY_TIER.scale - 2;
+  const vips: string[] = [];
   for (let i = 0; i < others; i += 1) {
     const made = await saveFlow(await fresh(), { name: `VIP ${i}`, trigger: "tagged", tag: "vip2", active: true, steps: [{ delayHours: 9, action: { do: "wait" } }] } as never, { activate: true });
     if (!made.ok) throw new Error(made.reason);
+    vips.push(made.flows.find((flow) => flow.name === `VIP ${i}`)!.id);
   }
   const label: Partial<FlowStep> = { action: { do: "tag", tag: "vip2" } };
   const day = `nl:wf:day:${listId}:${new Date().toISOString().slice(0, 10)}`;
@@ -143,6 +146,46 @@ async function main(): Promise<void> {
   const had = Number(redis.run(["HGET", room, "#"]));
   const stuffed = await cost("no room", label, { before: () => { use(0); redis.run(["HSET", room, "#", 1e13]); } });
   is(`the store's data room is full: ${stuffed}`, [stuffed <= PRICE, await runsToday(listId!)], [true, { started: 0, refused: others }]);
+  redis.run(["HSET", room, "#", had]);
+
+  part("A label that starts a long workflow, two short ones and the longest again, with room for one short one");
+  for (const id of vips) await removeFlow(await fresh(), id);
+  const steps = (n: number) => Array.from({ length: n }, () => ({ delayHours: 9, action: { do: "wait" } }));
+  for (const [name, n] of [["Long", 20], ["Short", 1], ["Longer", 20], ["Shorter", 1]] as const) {
+    const made = await saveFlow(await fresh(), { name, trigger: "tagged", tag: "vip3", active: true, steps: steps(n) } as never, { activate: true });
+    if (!made.ok) throw new Error(made.reason);
+  }
+  const short = runBytes({ steps: steps(1) } as never);
+  const free = async (bytes: number) => { redis.run(["HSET", room, "#", contentRoomFor(await fresh()) - bytes]); };
+  const third: Partial<FlowStep> = { action: { do: "tag", tag: "vip3" } };
+  // Each start the room refused, and, when asked, somebody else's write that takes what was left right after the first.
+  const before = redis.pipeline;
+  const most = contentRoomFor(await fresh());
+  let refusals = 0;
+  let taken = false;
+  redis.pipeline = (async (list: (string | number)[][]) => {
+    const replies = await before(list);
+    const asked = list.length === 1 && String(list[0][1]).startsWith("-- marktmorgen:store-data:v1") && list[0][4] === most && list[0][5] === "0";
+    const answer = asked ? (replies as { result?: unknown }[])[0]?.result ?? (replies as unknown[])[0] : null;
+    if (Array.isArray(answer) && answer[0] === 0) {
+      refusals += 1;
+      if (taken) redis.run(["HSET", room, "#", most]);
+    }
+    return replies;
+  }) as typeof redis.pipeline;
+  const labeled = async (name: string, bytes: number) => {
+    redis.run(["HSET", room, "#", had]);
+    refusals = 0;
+    const spent = await cost(name, third, { before: async () => { use(0); refusals = 0; await free(bytes); } });
+    return [spent, refusals, await runsToday(listId!)] as const;
+  };
+  const [fits, ...one] = await labeled("room for one", short + 64);
+  is(`the short one starts, the others are counted, one refusal: ${fits}`, [fits <= PRICE + RUN_START_COMMANDS, ...one], [true, 1, { started: 1, refused: 3 }]);
+  const [none, ...less] = await labeled("one byte less", short + 63);
+  is(`one byte less, and none starts: ${none}`, [none <= PRICE, ...less], [true, 1, { started: 0, refused: 4 }]);
+  taken = true;
+  is("the room taken meanwhile: the second refusal is the last, and all are counted", (await labeled("taken meanwhile", short + 64)).slice(1), [2, { started: 0, refused: 4 }]);
+  redis.pipeline = before;
   redis.run(["HSET", room, "#", had]);
 
   part("The dearest");

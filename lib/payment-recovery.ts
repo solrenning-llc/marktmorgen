@@ -66,8 +66,6 @@ const CARD_SENT_SECONDS = 400 * 86_400;
 const cardCursorKey = (account: string) => `nl:dun:cards:${account}`;
 /** Pages of 100 running memberships read for cards per store per run. */
 const CARD_PAGES = 5;
-/** Cards looked up one by one, for memberships paid with the customer's card rather than their own. */
-const CARD_LOOKUPS = 20;
 const SENT_SECONDS = 90 * 86_400;
 /**
  * At most this many failed renewals written about per store per run (Claude 3 on #2714): each is a claim, a card
@@ -377,9 +375,9 @@ const nextPaymentOf = (sub: RunningSub): number => {
  * pages a day, from where the last run stopped, so a store of any size is
  * read through within the days the notice is sent ahead.
  *
- * The place moves only past members who had their turn: when the time runs out first, or the lookups do
- * (CARD_LOOKUPS), the next run goes on right after the last one before the first left. Nobody is told twice, by their
- * own mark. One whose email failed had its turn and waits for the next reading, so it never holds the others back.
+ * The place moves only past members who had their turn: when the time runs out first, the next run goes on right after
+ * the last of them. So that some of it is left to tell them, no other page is read once half of it is gone and somebody
+ * waits to be told. Nobody is told twice, by their own mark. One whose email failed had its turn and waits for the next reading, so it never holds the others back.
  */
 async function noticeCards(store: Store, deadline: number): Promise<number> {
   const account = store.stripeAccountId as string;
@@ -388,23 +386,21 @@ async function noticeCards(store: Store, deadline: number): Promise<number> {
   const [saved] = await redisPipeline([["GET", cardCursorKey(account)]]);
   let after = typeof saved === "string" && SUB_PATTERN.test(saved) ? saved : "";
   const due: CardDue[] = [];
-  let lookups = 0;
-  let left: Place | null = null;
-  let read = 0;
   let before = after;
+  const half = now + (deadline - now) / 2;
 
-  for (let page = 0; page < CARD_PAGES && Date.now() < deadline; page += 1) {
+  for (let page = 0; page < CARD_PAGES && Date.now() < (due.length ? half : deadline); page += 1) {
     const query = new URLSearchParams({ status: "active", limit: "100" });
     query.append("expand[]", "data.default_payment_method");
-    query.append("expand[]", "data.customer");
+    // The card of a member who pays with their customer's own, in the same reading: four levels, the most Stripe expands.
+    query.append("expand[]", "data.customer.invoice_settings.default_payment_method");
     if (after) query.set("starting_after", after);
     const listed = (await onAccount("GET", account, `/subscriptions?${query}`)) as { data?: unknown; has_more?: unknown };
     // A page that is not a list is not "no running memberships" (CX-123 rule 24, L6): the cursor is not moved.
     if (!Array.isArray(listed.data) || (listed.has_more !== true && listed.has_more !== false)) throw new UnknownReplyError("a page of running memberships");
     const rows = listed.data as RunningSub[];
     for (const sub of rows) {
-      const here = { at: read, after: before };
-      read += 1;
+      const here = before;
       if (typeof sub.id === "string" && SUB_PATTERN.test(sub.id)) before = sub.id;
       if (!handles.has(sub.metadata?.store ?? "")) continue;
       // Ending, or paused: no payment for a card to miss. Running is only what Stripe says exactly (CX-123 rule 24): not
@@ -419,16 +415,7 @@ async function noticeCards(store: Store, deadline: number): Promise<number> {
       let card = cardOf(sub.default_payment_method);
       if (!card && !sub.default_payment_method) {
         // Paid with the customer's own default card, not one of its own.
-        const settings = (customer as { invoice_settings?: { default_payment_method?: unknown } | null }).invoice_settings;
-        const id = typeof settings?.default_payment_method === "string" ? settings.default_payment_method : "";
-        if (/^pm_[A-Za-z0-9]{6,64}$/.test(id)) {
-          if (lookups >= CARD_LOOKUPS) {
-            left ??= here;
-            continue;
-          }
-          lookups += 1;
-          card = cardOf(await onAccount("GET", account, `/payment_methods/${id}`).catch(() => null));
-        }
+        card = cardOf((customer as { invoice_settings?: { default_payment_method?: unknown } | null }).invoice_settings?.default_payment_method);
       }
       if (card && cardNoticeDue(card, payAt, now)) due.push({ sub, card, customer: customerId, email, payAt, here });
     }
@@ -440,18 +427,16 @@ async function noticeCards(store: Store, deadline: number): Promise<number> {
     after = last.id;
   }
   const told = due.length ? await tellCards(store, due, deadline) : { sent: 0, left: null };
-  if (told.left && (!left || told.left.at < left.at)) left = told.left;
-  const place = left ? left.after : after;
+  const place = told.left ?? after;
   await redisPipeline([place ? ["SET", cardCursorKey(account), place, "EX", 30 * 86_400] : ["DEL", cardCursorKey(account)]]);
   return told.sent;
 }
 
-/** A membership's place in one reading, and the one right before it, which the next reading can go on after ("" for the top). */
-type Place = { at: number; after: string };
-type CardDue = { sub: RunningSub; card: Card; customer: string; email: string; payAt: number; here: Place };
+/** `here` is the membership right before this one, which the next reading can go on after ("" for the top). */
+type CardDue = { sub: RunningSub; card: Card; customer: string; email: string; payAt: number; here: string };
 
-/** Tells each member whose card is about to stop working. `left` is the place of the first one there was no time for. */
-async function tellCards(store: Store, due: CardDue[], deadline: number): Promise<{ sent: number; left: Place | null }> {
+/** Tells each member whose card is about to stop working. `left` is the place of the first one there was no time for, or null. */
+async function tellCards(store: Store, due: CardDue[], deadline: number): Promise<{ sent: number; left: string | null }> {
   const account = store.stripeAccountId as string;
   const ids = [...new Set(due.map((d) => d.sub.metadata?.product ?? "").filter(Boolean))];
   const titles = new Map((await readListings(store, ids).catch(() => [])).map((p) => [p.id, p.title]));

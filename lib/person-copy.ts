@@ -85,7 +85,7 @@ import { callScope, readRecords } from "@/lib/meet-records";
 import { heldPaymentsOf } from "@/lib/closing-holds";
 import { shipmentMailOf } from "@/lib/shipment-mail-outbox";
 import { orderConfirmationMailOf } from "@/lib/order-confirmation-outbox";
-import { suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { erasedMarksCommand } from "@/lib/suppression";
 import { filesKeyOf } from "@/lib/person-erasure";
 import { updatesStopMarkKey } from "@/lib/product-updates";
 import { reviewStopMarkKey } from "@/lib/review-requests";
@@ -668,15 +668,26 @@ export const ALSO_COPIERS: Readonly<Record<string, PartCopier>> = {
   "lib/suppression.ts": async (s) => {
     const statsId = s.store.statsId;
     const commands: (string | number)[][] = [
-      ...(s.listId ? [["HGET", suppressedKey(s.listId), suppressionPrint(s.listId, s.email)]] : []),
+      ...(s.listId ? [erasedMarksCommand(s.listId, s.email)] : []),
       ...(statsId ? [["GET", updatesStopMarkKey(statsId, s.email)], ["GET", reviewStopMarkKey(statsId, s.email)], ["GET", recoveryStopMarkKey(statsId, s.email)]] : []),
     ];
     if (!commands.length) return { records: [], unread: [] };
     const replies = repliesFor(await redisPipeline(commands), commands.length);
     if (!replies) throw new UnknownReplyError("your no");
-    const marks = replies.map((reply) => markOf(reply, "your no"));
+    const deletion = s.listId ? repliesFor(replies.shift(), 4) : [null, null, null, null];
+    if (!deletion) throw new UnknownReplyError("your no");
+    const [no, own, owed, owedByTeam] = deletion.map((reply) => markOf(reply, "your no"));
+    const marks = [...(s.listId ? [no] : []), ...replies.map((reply) => markOf(reply, "your no"))];
     const names = [...(s.listId ? ["On the store's do-not-email list"] : []), ...(statsId ? ["Stopped product update emails", "Stopped review requests", "Stopped checkout reminders"] : [])];
-    return { records: marks.flatMap((mark, i) => (mark === null ? [] : [{ yourNo: names[i], since: markTime(mark) }])), unread: [] };
+    const kept = [["Asked for by you", own], ["Asked for by you, not finished yet", owed], ["Begun by the store's team, not finished yet", owedByTeam]] as const;
+    return {
+      records: [
+        ...marks.flatMap((mark, i) => (mark === null ? [] : [{ yourNo: names[i], since: markTime(mark) }])),
+        // An unfinished one's mark is when it began, and characters of its own (lib/suppression.ts owedErasureMark).
+        ...kept.flatMap(([deletionOfYourData, mark]) => (mark === null ? [] : [{ deletionOfYourData, since: markTime(mark.split(":", 1)[0]) }])),
+      ],
+      unread: [],
+    };
   },
   "lib/imports.ts": async (s, now) => importTracesOf(s.store, s.email, now),
   "lib/webhooks.ts": async (s, now) => deliveriesAbout(s.store, s.email, now),

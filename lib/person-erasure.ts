@@ -46,7 +46,7 @@ import { readKindExact } from "@/lib/catalog";
 import { readCoursesExact } from "@/lib/course";
 import { emailKey, forgetLearnerPerson, learnerProbes, storeKey } from "@/lib/learn";
 import { personKey } from "@/lib/person-key";
-import { owedErasureCommand, owedErasureDoneCommand, ownErasureCommand, suppressCommand, suppressionPrint } from "@/lib/suppression";
+import { owedErasureCommand, owedErasureDoneCommand, owedErasureHeldCommand, owedErasureMark, ownErasureCommand, suppressCommand, suppressionPrint } from "@/lib/suppression";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { takeAllowance } from "@/lib/store-allowance";
 import { logTeam } from "@/lib/team";
@@ -401,8 +401,12 @@ export async function erasePerson(
   // First, and on its own: whatever happens next, they are never written to again. Its second is Redis's (ERASED_PRINT).
   // With it, the note that this deletion is not finished (#4601): whatever stops it, the store still knows whom it owes
   // one. Its reply read exactly: not confirmed, nothing is deleted, so what a new link is sent by never goes without it.
-  const begun = repliesFor(await redisPipeline([suppressCommand(scope.listId as string, email), owedErasureCommand(scope.listId as string, email, by.kind)]), 2);
-  if (begun?.[1] !== 0 && begun?.[1] !== 1) return { ok: false, reason: "unavailable" };
+  // The notes there before are read first: a person's own deletion, once done, lets go of the team's that it found.
+  const mark = owedErasureMark();
+  const begun = repliesFor(await redisPipeline([suppressCommand(scope.listId as string, email), owedErasureHeldCommand(scope.listId as string, email), owedErasureCommand(scope.listId as string, email, by.kind, mark)]), 3);
+  const owedBefore = repliesFor(begun?.[1], 2);
+  const teams = owedBefore?.[1];
+  if ((begun?.[2] !== 0 && begun?.[2] !== 1) || (teams !== null && typeof teams !== "string")) return { ok: false, reason: "unavailable" };
   // A person's own deletion is noted as theirs too, before anything is deleted (lib/suppression.ts ownErasureCommand):
   // it takes their purchases and a team's does not, so a PayPal order still owed to them is then not handed over
   // (lib/paypal-delivery.ts). Its reply read exactly (CX-123 rule 24): not confirmed, the deletion still runs and
@@ -470,10 +474,14 @@ export async function erasePerson(
   }
   for (const eraser of ERASERS) if (eraser.waits) await erase(eraser);
   // All of it done: the note that it is not goes last. The deletion is finished whether or not that is confirmed: nothing
-  // of theirs is left, and a note that stays only has a new link sent when they ask again, which lets it go. Two at once:
-  // the one that finished lets it go for both, but a team's never lets go of what a person's own still owes.
+  // of theirs is left, and a note that stays only has a new link sent when they ask again, which lets it go. Each lets go
+  // only what it wrote itself: one begun since has written its own, and may not finish. A person's own takes all that a
+  // team's takes, so it lets go of the team's too, the one it found as it began; a team's leaves what the person bought
+  // elsewhere (lib/imported-purchases.ts), so it never lets go of what a person's own still owes.
   if (!failed.length) {
-    await redisPipeline([owedErasureDoneCommand(scope.listId as string, email, by.kind)]).catch(() => console.error("the note of a finished deletion could not be let go"));
+    const done = [owedErasureDoneCommand(scope.listId as string, email, by.kind, mark)];
+    if (by.kind === "person" && teams !== null) done.push(owedErasureDoneCommand(scope.listId as string, email, "team", teams));
+    await redisPipeline(done).catch(() => console.error("the note of a finished deletion could not be let go"));
   }
   const records = parts.reduce((sum, p) => sum + p.records, 0);
   // The team's own deletions go in its activity log; a person's own is told to the owner by email (lib/erasure-request.ts).

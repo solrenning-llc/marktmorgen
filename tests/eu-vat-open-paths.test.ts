@@ -48,7 +48,7 @@ function main(): void {
 
   part("(E) A live call and a package of calls go on; a download beside a call does not");
   const call: EuSupplyFields = { ...blank, call: { minutes: 30 } };
-  const pack: EuSupplyFields = { ...blank, callPackage: { sessions: 4 } };
+  const pack: EuSupplyFields = { ...call, callPackage: { sessions: 4 } };
   const download: EuSupplyFields = { ...blank, file: { name: "guide.pdf" } };
   is("a call, from the EU: goes on", consumerGate({ product: call, ...eu() }).ok, true);
   is("a package of calls, from the EU: goes on", consumerGate({ product: pack, ...eu() }).ok, true);

@@ -57,6 +57,12 @@ test("on a bundle, the help says each product in it needs its own answer", () =>
   assert.equal(view("no").includes("This is a bundle"), false);
 });
 
+test("the help says to answer again with a change that leaves the question there: a call has none (review of #6036)", () => {
+  const html = view("no");
+  assert.match(html, /Answer again if you change what the product delivers, such as an e-book instead of a template\./);
+  assert.equal(html.includes("such as a call"), false);
+});
+
 test("the stored answer is the one checked", () => {
   for (const [answer, value] of [["yes", "yes"], ["no", "no"], ["unset", "unset"]] as const) {
     const html = view(answer);
@@ -79,5 +85,5 @@ test("it sends only true, false or null, and the editor mounts it where it belon
   assert.match(source, /const VALUE: Record<PublicationAnswer, boolean \| null> = \{ yes: true, no: false, unset: null \};/);
   assert.match(source, /body: JSON\.stringify\(\{ id: product\.id, publication: VALUE\[next\] \}\)/);
   const editor = readFileSync("components/product-editor.tsx", "utf8");
-  assert.match(editor, /\{product\.shipping \|\| product\.call \|\| product\.callPackage \? null : <PublicationChoice product=\{product\} \/>\}/);
+  assert.match(editor, /\{product\.shipping \|\| product\.call \? null : <PublicationChoice product=\{product\} \/>\}/);
 });

@@ -3,6 +3,7 @@
  * back-in-stock list count a place from the moment an address is typed. Its link to confirm ends after seven days,
  * and the place stayed for as long as the list, so a full list turned away people who would have confirmed.
  */
+import { readFileSync } from "node:fs";
 import { readListing } from "@/lib/catalog";
 import { askBackInStock } from "@/lib/stock-alert-send";
 import { askStockAlert } from "@/lib/stock-alerts";
@@ -184,6 +185,11 @@ async function main(): Promise<void> {
     const commands = 1 + 3 * PLACES_FREED + 1 + TAKE_COMMANDS;
     is("at its most", laterPageCost() >= request("light", commands, PLACES_READ * 400) - request("light", 0), true);
   }
+  part("The privacy policy says it, of both lists");
+  const policy = readFileSync("app/privacy/page.tsx", "utf8").replace(/\s+/g, " ");
+  const about = (id: string) => policy.slice(policy.indexOf(`<p id="${id}">`)).split("</p>")[0];
+  is("an unconfirmed place may go sooner on a full list", [/when the list is full, one whose button has ended may be deleted sooner/.test(about("waitlists")), /sooner when the list is full and their button has ended/.test(about("back-in-stock"))], [true, true]);
+
   done();
 }
 

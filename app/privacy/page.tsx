@@ -32,7 +32,7 @@ export default function PrivacyPage() {
   // Named only while the files creators sell are kept there (lib/vault.ts).
   const cloudflare = isVaultConfigured();
   return (
-    <LegalPage title="Privacy Policy" lastUpdated="December 21, 2026">
+    <LegalPage title="Privacy Policy" lastUpdated="December 26, 2026">
       <p>
         Marktmorgen (“Marktmorgen,” “we,” “us,” or “our”) is operated by
         Solrenning, an independent software studio. This Privacy Policy
@@ -683,15 +683,27 @@ export default function PrivacyPage() {
         <p id="waitlists">
           <strong className="text-black">Waitlists.</strong>{" "}
           When you join the waitlist for something a creator has not put on
-          sale yet, we keep your email address, when you joined and whether you
-          checked the box to hear from the creator otherwise, and we email you a
+          sale yet, we keep your email address, when you joined (until you
+          confirm, when you last asked) and whether you checked the box to hear from the creator otherwise, and we email you a
           button to confirm it. Once it is confirmed, you get one email when the
           product goes on sale; then the waitlist&apos;s addresses are deleted.
           Only if you checked the box is your address added to the
           creator&apos;s list, once confirmed. The creator sees how many people
           are waiting, not who. Unconfirmed sign-ups are kept until the product
-          goes on sale, and a link in every waitlist email removes your address
-          at any time.
+          goes on sale; when the list is full, one whose button has ended may be
+          deleted sooner to make room. A link in every waitlist email removes
+          your address at any time.
+        </p>
+        <p id="back-in-stock">
+          <strong className="text-black">Back in stock.</strong>{" "}
+          When you ask to hear that something sold out is back, we keep your
+          email address and when you asked and confirmed, and we email you a
+          button to confirm it. Once it is confirmed, you get one email when the
+          product is back; then your address leaves the list. Unconfirmed
+          requests are deleted once everybody who confirmed has been told, or
+          sooner when the list is full and their button has ended. A list that
+          does not change for a year is deleted whole. A link in every one of
+          these emails removes your address at any time.
         </p>
         <p>
           <strong className="text-black">Courses.</strong>{" "}

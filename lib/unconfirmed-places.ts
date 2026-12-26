@@ -19,7 +19,7 @@ export type KeptPlace = { at: number; ok: number; bytes: number; links: string[]
 
 /**
  * Lets go of up to PLACES_FREED places of the full list at `key` whose link to confirm ended, each only while it is
- * still as it was read, so one asked for again or confirmed meanwhile stays. Answers how many went. A reply that cannot
+ * still as it was read, so one asked for again or confirmed first stays. Answers how many went. A reply that cannot
  * be read lets nobody in: 0.
  */
 export async function freeUnconfirmed(store: DataStore, key: string, slot: string, place: (email: string, raw: string) => KeptPlace | null, now = Date.now()): Promise<number> {

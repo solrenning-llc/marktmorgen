@@ -1054,8 +1054,9 @@ function captureIn(done: Record<string, unknown>): { capture: CaptureRow | null;
  * their way, from the order itself (checkout_orders_v2, purchase_units[].payments.refunds: "An array of refunds for a
  * purchase unit"; the payment's own answer does not say how much). Null when it does not say so exactly: another
  * order's answer or payment, no refund, one in another currency, listed twice or in a state not known here, or a sum
- * that is not part of the price. 0 when it lists refunds and every one of them failed or was canceled: what an earlier
- * look counted, a refund still on its way then, did not go back.
+ * above the price. 0 when what an earlier look counted is known to be wrong and the right amount is not a part: every
+ * refund it lists failed or was canceled, so what was on its way then did not go back; or they add up to the whole
+ * price, the rest on its way back, though the payment does not say yet that all of it went.
  */
 export function partRefunded(done: Record<string, unknown>, paid: Pick<Paid, "order" | "capture" | "cents" | "currency">): number | null {
   if (!ownAnswer(done, paid.order) || captureIn(done).capture?.id !== paid.capture) return null;
@@ -1073,7 +1074,7 @@ export function partRefunded(done: Record<string, unknown>, paid: Pick<Paid, "or
     if (!Number.isSafeInteger(cents) || cents <= 0 || amount?.value !== plainAmount(cents, paid.currency) || String(amount?.currency_code ?? "").toLowerCase() !== paid.currency.toLowerCase()) return null;
     back += cents;
   }
-  if (seen.size && !back) return 0;
+  if (seen.size && (!back || back === paid.cents)) return 0;
   return back > 0 && back < paid.cents ? back : null;
 }
 
@@ -1896,8 +1897,8 @@ export async function watchPayPal(
         // And how much, for the affiliate book's lines, which are kept for good (backKey, partField). Not said by
         // PayPal, or not read: written as such only when nothing was kept, so an amount known is never lost, and asked
         // again at the next look, past the watch's days too (unknownLook), as while a refund is on its way. Every refund
-        // listed failed, though the payment says that some of it went back: the amount kept is known to be wrong, and
-        // the right one is not known. Behind the same fence and read as the full refund's record is below.
+        // listed failed, though the payment says that some of it went back, or the rest of it is on its way back too:
+        // the amount kept is known to be wrong, and the right one is not known. Behind the same fence and read as the full refund's record is below.
         const back = await call("GET", `/v2/checkout/orders/${encodeURIComponent(order)}`, { merchant })
           .then((done) => {
             const cents = partRefunded(done, paid);

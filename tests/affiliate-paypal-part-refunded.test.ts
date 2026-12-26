@@ -156,6 +156,20 @@ async function main(): Promise<void> {
   await watch();
   is("every refund failed and the payment still says part: the sale waits, never paid on an amount known to be wrong", [(await book()).line, keptOf()], [[0, 1470, true], "0"]);
 
+  await fresh();
+  order = answer([refund("R1", "20.00")]);
+  await watch();
+  is("(control) a part went back", [(await book()).line, keptOf()], [[2000, 870, false], "2000"]);
+  order = answer([refund("R1", "20.00"), refund("R2", "28.00", "PENDING")]);
+  await watch();
+  is("almost all the rest on its way comes off at once", [(await book()).line, keptOf()], [[4800, 30, false], "4800"]);
+  order = answer([refund("R1", "20.00"), refund("R2", "29.00", "PENDING")]);
+  await watch();
+  is("all the rest on its way: the sale waits, never paid on what the first part left", [await book(), keptOf()], [{ checked: true, affiliate: 1470, partner: 980, line: [0, 1470, true] }, "0"]);
+  order = answer([refund("R1", "20.00"), refund("R2", "29.00", "FAILED")]);
+  await watch();
+  is("that one failed: the first part again", [(await book()).line, keptOf()], [[2000, 870, false], "2000"]);
+
   const failing = async (which: (c: (string | number)[]) => boolean, reply: unknown, again = watch) => {
     await fresh();
     order = answer([refund("R1", "29.00", "PENDING")]);

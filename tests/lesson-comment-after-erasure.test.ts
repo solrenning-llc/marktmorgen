@@ -18,6 +18,8 @@ import { erasePerson } from "@/lib/person-erasure";
 import { addProduct, claimHandle, ensureStatsId, ensureStoreId, ownerKey, setProductCourse, storeForEmail, storeRef, type Store } from "@/lib/store";
 import { dataKey } from "@/lib/store-data";
 import { DELETION_RUN_SECONDS, suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { coursesWords } from "@/lib/buyer-words/courses";
+import { LANGUAGES } from "@/lib/store-language";
 import { POST } from "@/app/api/store/course/comment/route";
 import { ROOM } from "./data-room";
 import { store as redis } from "./redis-stub";
@@ -94,7 +96,8 @@ async function main(): Promise<void> {
     is("control: the deletion completed", erased, true);
     is("neither their name nor their comment is kept", [await commenterName(at.course, emailKey(DANA)), await said(at)], ["", []]);
     is("the room taken for them went back", await room(at), before);
-    is("they are sent where anyone the course is not open to is sent", where, "/@lessonshop/course/P");
+    is("they are sent back to the lesson, which says so if the course is open to them", where, "/@lessonshop/course/P/L?c=erased");
+    is("in each of the seven languages", Object.keys(LANGUAGES).map((language) => coursesWords(language).commentNotices.erased).filter((said, i, all) => /20/.test(said) && all.indexOf(said) === i).length, 7);
     is("control: another student still posts", [await post(at, HAL, { name: "Hal", text: "Hello." }), await said(at)], ["/@lessonshop/course/P/L?c=posted", ["Hal: Hello."]]);
   }
 

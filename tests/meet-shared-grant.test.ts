@@ -82,16 +82,17 @@ async function works(store: MeetStore, provider: Provider, host = ""): Promise<b
     Date.now = now;
   }
 }
-async function world(): Promise<[MeetStore, MeetStore]> {
+type Kept = MeetStore & { handle: string };
+async function world(): Promise<[Kept, Kept]> {
   redis.clear();
   live.clear();
   revoked = [];
-  const stores: MeetStore[] = [];
+  const stores: Kept[] = [];
   for (const name of ["a", "b"]) {
     if (!(await claimHandle(`${name}@example.test`, `shared-${name}`, name, "")).ok) throw new Error("claim failed");
     stores.push((await ensureStatsId(`${name}@example.test`))!);
   }
-  return stores as [MeetStore, MeetStore];
+  return stores as [Kept, Kept];
 }
 const outcome = async (store: MeetStore, provider: Provider, host = "") => {
   const o = await disconnectFor(store.statsId!, provider, host);

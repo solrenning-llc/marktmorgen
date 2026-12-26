@@ -105,12 +105,12 @@ return 1`;
 
 /**
  * The most commands that these send for one host, each script and every command inside it counted: to take a time, to
- * keep a paid one, and to keep it when answers are lost (confirmClaim: the script twice, and two reads). Told in the
+ * keep a paid one, and to keep it when answers are lost (confirmClaim: the script three times, and two reads). Told in the
  * cost registry (own-call-host-claims) and held by tests/host-claims-replies.test.ts.
  */
 export const CLAIM_HOST_COMMANDS = 7;
 export const CONFIRM_HOST_COMMANDS = 4;
-export const CONFIRM_HOST_COMMANDS_MOST = 2 * CONFIRM_HOST_COMMANDS + 2;
+export const CONFIRM_HOST_COMMANDS_MOST = 3 * CONFIRM_HOST_COMMANDS + 2;
 
 /** How long a held claim outlasts the checkout it was made for: the checkout's own half hour is counted by the caller. */
 export const CLAIM_MARGIN_MS = 10 * 60_000;
@@ -252,8 +252,8 @@ async function keptOn(ids: string[], claim: string, value: string, keep: number)
  * Only the script's exact 1 says that it is done. Any other answer is unknown:
  * the same step is sent once more, which changes nothing if the first one
  * landed, and if that is not answered either, the claim and its lifetime are
- * read back. Each of these is one pipeline for every host that needs it, so a
- * group booking makes at most three trips to Redis whatever its number of
+ * read back; one that is not there then is sent a last time. Each of these is one pipeline for every host that needs it, so a
+ * group booking makes at most four trips to Redis whatever its number of
  * hosts: the job that confirms has 60 seconds, and never runs again for the
  * same booking (#5285, row #3246). Every host is tried before anything
  * throws: a host that fails never leaves the others as holds that lapse. Only what is still not confirmed throws, once, after the last host,
@@ -275,7 +275,9 @@ export async function confirmClaim(ids: string[], claim: string, start: number, 
   left = await unanswered(left);
   if (!left.length) return;
   const kept = await keptOn(left, claim, value, keep);
-  if (left.some((id) => !kept.has(id))) throw new UnknownReplyError("a paid booking's host claim");
+  // Not there: the trips that failed did so for every host at once, so those still missing are asked for a last time.
+  left = left.filter((id) => !kept.has(id));
+  if (left.length && (await unanswered(left)).length) throw new UnknownReplyError("a paid booking's host claim");
 }
 
 /** Lets a booking's claims go on every host they were taken for: a hold given back, a time moved from, or a booking refunded in full. */

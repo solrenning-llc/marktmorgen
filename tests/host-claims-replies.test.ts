@@ -2,8 +2,8 @@
  * Rule 24 (CX-123): lib/host-claims.ts reads every Redis reply in its exact shape.
  *
  * - confirmClaim (a paid team booking): the claim and the list's lifetime are one step. Any answer but its exact 1 is
- *   unknown: the same step is sent once more, and then the lifetime and the claim are read back; only what is still not
- *   confirmed throws, so lib/calls.ts logs it. A paid booking's claim is never left a hold that lapses (and lets another
+ *   unknown: the same step is sent once more, and then the lifetime and the claim are read back, and one not there is
+ *   sent a last time; only what is still not confirmed throws, so lib/calls.ts logs it. A paid booking's claim is never left a hold that lapses (and lets another
  *   store book the same host at the same hour) on a lost reply alone. And it never cuts short how long the list lasts,
  *   whichever of two bookings confirmed at once writes last (#5974), nor is it taken for kept on a list that ended.
  * - claimHosts: only the script's exact {1, 0} takes the time; any other shape is a refusal ("invalid").
@@ -87,7 +87,7 @@ async function main(): Promise<void> {
     const sent = scripted(async (commands, run) => (named(commands[0]) === "KEEP" ? shape : run()));
     const logs = await logged(() => confirmClaim([HOST], claim, start, end, "callsA:p1"));
     is(`answered ${JSON.stringify(shape)}: confirmClaim throws UnknownReplyError`, logs.error instanceof UnknownReplyError, true);
-    is(`answered ${JSON.stringify(shape)}: sent twice, never a third time, and read back, the lifetime first`, sent.join(" "), "KEEP KEEP PTTL HGET");
+    is(`answered ${JSON.stringify(shape)}: sent twice, read back, the lifetime first, and sent a last time`, sent.join(" "), "KEEP KEEP PTTL HGET KEEP");
     is(`answered ${JSON.stringify(shape)}: it is logged`, logs.lines.some((l) => l.includes("host claim")), true);
   }
 
@@ -99,7 +99,8 @@ async function main(): Promise<void> {
       ["both landed and both answers were lost", ["lost", "lost"], "KEEP KEEP PTTL HGET", false],
       ["the 1st never ran, and the 2nd landed with its answer lost", ["never", "lost"], "KEEP KEEP PTTL HGET", false],
       ["the 1st landed, its answer lost, and the 2nd never ran", ["lost", "never"], "KEEP KEEP PTTL HGET", false],
-      ["neither ran", ["never", "never"], "KEEP KEEP PTTL HGET", true],
+      ["neither of the first two ran, and the last does", ["never", "never", "runs"], "KEEP KEEP PTTL HGET KEEP", false],
+      ["none ran", ["never", "never", "never"], "KEEP KEEP PTTL HGET KEEP", true],
     ] as [string, string[], string, boolean][]) {
       redis.clear();
       const claim = newClaimId();
@@ -183,7 +184,7 @@ async function main(): Promise<void> {
     // For a nearer call: with the same lifetime, the second would write it again whenever a millisecond passed between them.
     is("one on a list that lasts", await sent(() => book(1)), CONFIRM_HOST_COMMANDS - 1);
     is("the most that each script calls for a host, which is every call written in it", [1 + inside(CLAIM_HOST_TIMES), 1 + inside(CONFIRM_HOST_CLAIM)], [CLAIM_HOST_COMMANDS, CONFIRM_HOST_COMMANDS]);
-    is("with every answer lost: the step twice, and the two reads", CONFIRM_HOST_COMMANDS_MOST, 2 * CONFIRM_HOST_COMMANDS + 2);
+    is("with every answer lost: the step three times, and the two reads", CONFIRM_HOST_COMMANDS_MOST, 3 * CONFIRM_HOST_COMMANDS + 2);
     // The registry's own-call-host-claims: the hold, the confirmation and its diary entry, and every move, answers lost.
     const hold = 1 + CLAIM_HOST_COMMANDS, confirmed = 1 + CONFIRM_HOST_COMMANDS_MOST, move = hold + CONFIRM_HOST_COMMANDS_MOST + 1;
     is("a whole booking of the owner's time, with the moves it may make, is under a quarter of what its order is priced at", (hold + confirmed + MAX_MOVES * move) * COMMAND < (CALL_ORDER_UNITS * ORDER_COMPUTE) / 4, true);
@@ -330,7 +331,7 @@ async function main(): Promise<void> {
     });
     const logs = await logged(() => confirmClaim([HOST, HOST2], claim, start, end, "callsA:p1"));
     is("confirmClaim throws UnknownReplyError", logs.error instanceof UnknownReplyError, true);
-    is("both are sent once more, and only the 1st host is read back", sent.slice(2).join(" "), "KEEP KEEP PTTL HGET");
+    is("both are sent once more, and only the 1st host is read back and sent a last time", sent.slice(2).join(" "), "KEEP KEEP PTTL HGET KEEP");
     is("the 2nd host's paid claim is kept with until 0", ((await readClaims([HOST2], now + 41 * 60_000)).get(HOST2) ?? []).filter((c) => c.claim === claim).map((c) => c.until).join(), "0");
     is("store B is refused on the 2nd host after the hold's time", (await storeB2(now + 41 * 60_000)).ok, false);
     const [ttl] = await real([["PTTL", claimsKey(HOST2)]]);

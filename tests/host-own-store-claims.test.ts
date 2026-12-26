@@ -348,7 +348,7 @@ async function main(): Promise<void> {
     try {
       const result = await moveBooking({ store: lantern.store, product: lantern.product, session: booking.session, booked: { start: before, end: before + HOUR, email: "buyer@example.com", buyerTz: NY }, start: after, origin: "https://marktmorgen.com" });
       is("promotion failure reports error", result.ok ? "moved" : result.reason, "error");
-      is("both promotion attempts were exercised", blockedPromotions, 2);
+      is("every promotion attempt was exercised: the first, once more, and the last after the read back", blockedPromotions, 3);
       is("a move can be published only after its destination is permanent", !wroteMove || permanentAtWrite, true);
       redis.pipeline = pipeline;
       const savedNow = Date.now;

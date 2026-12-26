@@ -3,7 +3,8 @@
  * answered as asked one after another, its retry and its read-back each in a pipeline of its own: 1 + 2 × hosts
  * pipelines in a row (13 for six hosts), over a minute with Redis slow, while the mail job that confirms has 60 s and the booking's
  * once-only mark is already set. Every recovery step is now one pipeline for all the hosts that need it, so the number
- * of trips to Redis does not grow with the number of hosts. What it confirms, retries and throws is unchanged.
+ * of trips to Redis does not grow with the number of hosts. Shared trips fail for every host at once, so those that the
+ * read-back does not find are sent one last time.
  *
  * Synthetic host ids; Redis is lib/redis-memory.ts.
  */
@@ -61,7 +62,7 @@ async function main(): Promise<void> {
     const six = await trips(() => confirmClaim(HOSTS, newClaimId(), start, end, "callsA:p1"), failing);
     is("control: both throw, nothing confirmed", [one.threw, six.threw], [true, true]);
     is("six hosts send no more pipelines than one host", six.pipelines, one.pipelines);
-    is("three pipelines: the step, the same step once more, and one read-back for all", six.pipelines, 3);
+    is("four pipelines: the step, the same step once more, one read-back for all, and the step for those not there", six.pipelines, 4);
   }
 
   part("The steps land and are not answered: the hosts are confirmed in a few trips");
@@ -73,20 +74,34 @@ async function main(): Promise<void> {
     is(`${lost} unanswered: every host holds the paid claim`, HOSTS.every((id) => redis.run(["HGET", claimsKey(id), claim]) === `${start}|${end}|0|callsA:p1`), true);
   }
 
-  part("Read back, each host is its own: one whose claim is not the paid one, or whose list ends too soon, throws, whichever it is");
+  part("The first trips fail and the database comes back: every host is confirmed");
+  for (const lost of [1, 2, 3]) {
+    redis.clear();
+    const claim = newClaimId();
+    let sent = 0;
+    const six = await trips(() => confirmClaim(HOSTS, claim, start, end, "callsA:p1"), async (commands) => {
+      if ((sent += 1) <= lost) throw new Error("synthetic Redis timeout");
+      return real(commands);
+    });
+    is(`the first ${lost} fail: no throw, and all six are kept`, [six.threw, HOSTS.filter((id) => redis.run(["HGET", claimsKey(id), claim]) === `${start}|${end}|0|callsA:p1`).length], [false, 6]);
+  }
+
+  part("Read back, each host is its own: one whose claim is not the paid one, or whose list ends too soon, is sent once more, alone");
   for (const [missing, how] of [[0, "claim"], [5, "claim"], [0, "lifetime"], [5, "lifetime"]] as const) {
     redis.clear();
     const claim = newClaimId();
     const lose = unanswered(2);
+    let last = "";
     const six = await trips(
       () => confirmClaim(HOSTS, claim, start, end, "callsA:p1"),
       async (commands) => {
         const key = claimsKey(HOSTS[missing]);
         if (commands[0][0] === "PTTL") redis.run(how === "claim" ? ["HSET", key, claim, `${start}|${end}|5|callsA:p1`] : ["PEXPIRE", key, 60_000]);
+        last = commands.map((c) => `${c[0]} ${c[3]}`).join();
         return lose(commands);
       },
     );
-    is(`host ${missing + 1}'s ${how} is not as written`, [six.threw, six.pipelines], [true, 3]);
+    is(`host ${missing + 1}'s ${how} is not as written`, [six.threw, six.pipelines, last], [false, 4, `EVAL ${claimsKey(HOSTS[missing])}`]);
   }
 
   part("Healthy: one pipeline, as before");

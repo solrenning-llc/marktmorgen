@@ -203,9 +203,12 @@ return {added, redis.call("EXPIRE", KEYS[3], ARGV[5])}`;
  * store's field in it; `refused` tells the fence's own answer from the others. That key is the store's id key. A live
  * store can be without one: a store from before ids, or one whose id key was lost as it was given its id
  * (ensureStoreId writes it after the record). So a refusal is believed only once the owner's record is gone too, or is
- * another store's: while the record is still this very store's, the same step runs again behind it. A deletion removes
+ * another store's: while the record is still this very store's (told by its stats id when it had no id as it was read:
+ * it may have been given one since), the same step runs again behind it. A deletion removes
  * the record in one step with the id key (closeStoreRecord), and one that has begun is refused there as before. One read
- * and the script again, only after a refusal; an answer that does not read leaves the refusal as it is.
+ * and the script again, only after a refusal; an answer that does not read leaves the refusal as it is. The script asks
+ * only whether a record is there: a store deleted whole and opened again under the same owner between that read and the
+ * script, two calls one after the other, is not told apart.
  */
 async function behindFence<T>(store: Store, write: (live: string, erasing: string, field: string) => Promise<T>, refused: (answer: T) => boolean): Promise<T> {
   const ref = storeRef(store);
@@ -221,7 +224,7 @@ async function behindFence<T>(store: Store, write: (live: string, erasing: strin
   } catch {
     return answer;
   }
-  return kept && (kept.sid ?? "") === store.sid && kept.statsId === store.statsId ? write(recordKey, ERASING_KEY, field) : answer;
+  return kept && kept.statsId === store.statsId && (store.sid === "" || kept.sid === store.sid) ? write(recordKey, ERASING_KEY, field) : answer;
 }
 /** A fence's -1 as the one reply of its script. */
 const fenceRefused = (replies: unknown): boolean => Array.isArray(replies) && replies.length === 1 && replies[0] === -1;

@@ -151,7 +151,8 @@ const asText = (held: Entry | undefined): Entry | undefined => (held instanceof 
 
 /**
  * A kept JSON as the scripts that decode it read it: a lone surrogate's escape is U+FFFD first (STORE_FOR_HIT,
- * WHOLE_TEXT_LUA), since Redis's cjson refuses it (JSON.parse alone would take it, and a test would pass where Redis does not).
+ * WHOLE_TEXT_LUA), so what a script does with the text is the same here. JSON.parse takes such an escape where Redis's
+ * cjson refuses it: that a script asks for the text whole is held on a real Redis (scripts/test_half_emoji_redis.py).
  */
 const cjsonText = (kept: string): string =>
   kept.replace(/\\(u[dD][89a-fA-F][0-9a-fA-F]{2}|[^])/g, (whole, escape: string) => (escape.length === 5 ? "\\ufffd" : whole));

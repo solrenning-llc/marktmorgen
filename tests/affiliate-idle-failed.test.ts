@@ -96,6 +96,33 @@ async function main(): Promise<void> {
   await run();
   is("both swept again", [...swept].sort(), ["idlea", "idleb"]);
 
+  part("A store that the run's end left too little time: the next run's first, not passed over");
+  await redis.pipeline([["SET", "nl:aff:idle:cursor", at("0")]]);
+  swept.length = 0;
+  Object.assign(NO_TIME, { after: 1, by: 40_000 });
+  const late = await run();
+  Date.now = real;
+  is("two swept, the second waiting, not complete", [swept.length, late.json.idle], [2, { warned: 2, removed: 1, complete: false, failed: 0, waiting: 1 }]);
+  is("only the first is kept as swept", await place(), at("0", [await idOf(swept[0])]));
+  const [had, short] = swept;
+  swept.length = 0;
+  NO_TIME.after = 0;
+  const after = await run();
+  is("the next run sweeps the second, with its whole share", [swept, after.json.idle?.complete, had !== short], [[short], true, true]);
+
+  part("The first store of a run with little time left: its turn is taken, so the runs after it go on");
+  await redis.pipeline([["SET", "nl:aff:idle:cursor", at("0")]]);
+  swept.length = 0;
+  const whole = redis.pipeline.bind(redis);
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands[0]?.[0] === "GET" && commands[0][1] === "nl:aff:idle:cursor") Date.now = () => real() + 40_000;
+    return whole(commands);
+  }) as typeof redis.pipeline;
+  await run();
+  redis.pipeline = whole;
+  Date.now = real;
+  is("one of the two is kept as swept, the other is the next run's first", [swept.length, await place()], [2, at("0", [await idOf(swept[0])])]);
+
   part("Two pages of stores: going on in the first one skips nobody of the second");
   const plain = redis.pipeline.bind(redis);
   const [[, keys]] = (await plain([["SCAN", "0", "MATCH", "nl:store:owner:*", "COUNT", 200]])) as [string, string[]][];

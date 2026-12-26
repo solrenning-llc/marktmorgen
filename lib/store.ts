@@ -2998,7 +2998,8 @@ export async function clearStripeAccount(
       ...store,
       stripeAccountId: null,
       stripeChargesEnabled: false,
-      stripeCheckedAt: "",
+      // `stripeCheckedAt` stays: with no account it says that the store had one, whose invoices are not read now, so
+      // nobody is taken for owed nothing by them (lib/affiliates.ts, idleSweep).
     });
     return { store: next, was };
   });

@@ -94,7 +94,8 @@ async function runJob(request: NextRequest) {
 
 /**
  * Every store that asked for idle affiliates to be removed, from where the last run stopped until the deadline, each
- * for IDLE_STORE_MS at the most; the next run goes on from there, and starts again once the last store was reached. A
+ * for IDLE_STORE_MS at the most; the next run goes on from there, and starts again once the last store was reached. One
+ * that the end of the run left less than that, and with somebody to look at again, is the next run's first store. A
  * store whose sweep throws is counted in `failed`, one left with somebody to look at again in `waiting`, and the
  * others are still swept; the walk is complete only when it reached the last store with neither (#4092), never when
  * one was only logged.
@@ -110,6 +111,7 @@ async function idleAll(deadline: number): Promise<{ warned: number; removed: num
     const wrote = repliesFor(await redisPipeline([["SET", IDLE_CURSOR_KEY, JSON.stringify(place)]]), 1);
     if (!wrote || wrote[0] !== "OK") throw new UnknownReplyError("where the sweep of idle affiliates stopped");
   };
+  let turns = 0;
   for (let step = 0; step < 10_000; step += 1) {
     if (Date.now() >= deadline) return out;
     const { stores, next } = await storesAfter(place.cursor);
@@ -119,11 +121,20 @@ async function idleAll(deadline: number): Promise<{ warned: number; removed: num
       // Past this store before it is swept: one that never ends its turn is not the first of every run.
       place.swept.push(store.statsId);
       await keep();
+      const left = deadline - Date.now();
+      turns += 1;
       try {
         const done = await idleSweep(store, Date.now(), Math.min(deadline, Date.now() + IDLE_STORE_MS));
         out.warned += done.warned;
         out.removed += done.removed;
         if (done.waiting) out.waiting += 1;
+        // Cut by the run's end, not by its own share: its turn is not taken as had, or it would be passed over in every
+        // run that ends at the same store. The first store of a run keeps its place, so a run always goes on.
+        if (done.waiting && turns > 1 && left < IDLE_STORE_MS) {
+          place.swept.pop();
+          await keep();
+          return out;
+        }
       } catch (error) {
         out.failed += 1;
         console.error("sweeping idle affiliates failed", error);

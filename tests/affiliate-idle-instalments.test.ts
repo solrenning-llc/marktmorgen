@@ -27,7 +27,7 @@
 import { NO_AFFILIATES, parseAffiliateSetting } from "@/lib/affiliate-setting";
 import * as affiliates from "@/lib/affiliates";
 import { idleSweep, readAffiliate } from "@/lib/affiliates";
-import { claimHandle, ensureStatsId, setAffiliateSetting, setStripeAccount, storeForEmail } from "@/lib/store";
+import { claimHandle, clearStripeAccount, ensureStatsId, setAffiliateSetting, setStripeAccount, storeForEmail } from "@/lib/store";
 import * as rules from "@/lib/api-read-rules";
 import { takeAllowance } from "@/lib/store-allowance";
 import type { Store } from "@/lib/store";
@@ -102,6 +102,19 @@ const instalment = (handle: string, via: string, name: string, day: number, inte
   payments: { object: "list", has_more: false, data: intents.map((payment_intent) => ({ object: "invoice_payment", status: "paid", payment: { type: "payment_intent", payment_intent } })) },
 });
 
+/** What one more sweep answers, how often it asks for the invoices, and what it takes of the store's studio requests. */
+async function again(of: Store, at: number): Promise<unknown[]> {
+  const room = async () => {
+    const taken = await takeAllowance(of, "studio", 1);
+    if (!taken.ok || typeof taken.left !== "number") throw new Error("the studio figure could not be read");
+    return taken.left;
+  };
+  const had = await room();
+  invoicesAsked = 0;
+  const said = await idleSweep(of, at);
+  return [said, invoicesAsked, had - (await room()) - 1];
+}
+
 async function main(): Promise<void> {
   redis.clear();
   await claimHandle(OWNER, "planhouse", "Plan House", "");
@@ -119,6 +132,22 @@ async function main(): Promise<void> {
   part("Warned, past the date, but owed on an instalment: not removed");
   is("nobody removed", await idleSweep(store, ms(414)), { warned: 0, removed: 0 });
   is("still approved", await status(), "approved");
+  is("the days after: held by what was read, without asking Stripe or taking a request again", await again(store, ms(415)), [{ warned: 0, removed: 0 }, 0, 0]);
+  const heldKey = `nl:aff:${statsId}:held`;
+  const [ends] = (await redis.pipeline([["TTL", heldKey]])) as number[];
+  is("for a week at the most", ends > 6 * DAY && ends <= 7 * DAY, true);
+  for (const odd of ["", "null", "[]", '{"payouts":0}', '{"payouts":"0","ids":["a1b2c3d4e5f6"]}', '{"payouts":1,"ids":["a1b2c3d4e5f6"]}', '{"payouts":0,"ids":[]}']) {
+    await redis.pipeline([["SET", heldKey, odd]]);
+    is(`a note that says ${odd || "nothing"} holds nobody: the invoices are read`, (await again(store, ms(415))).slice(0, 2), [{ warned: 0, removed: 0 }, 1]);
+  }
+
+  part("Stripe disconnected while they are owed: not known, so nobody is removed, now or once it is connected again");
+  const off = (await clearStripeAccount(OWNER))!.store;
+  await redis.pipeline([["DEL", heldKey]]);
+  is("disconnected: nobody removed, and nothing waits for tomorrow", [off.stripeAccountId, await idleSweep(off, ms(416)), await status()], [null, { warned: 0, removed: 0 }, "approved"]);
+  await setStripeAccount(OWNER, "acct_1TestIdlePlan01", true);
+  is("connected again: still held by what is owed", [await idleSweep(store, ms(417)), await status()], [{ warned: 0, removed: 0 }, "approved"]);
+  await redis.pipeline([["DEL", heldKey]]);
 
   part("The invoices unreadable: not known, so nobody is removed");
   invoicesDown = true;
@@ -179,6 +208,7 @@ async function main(): Promise<void> {
   is("warned before the last instalment, swept four days after it: nobody removed", await idleSweep(still, ms(414)), { warned: 0, removed: 0 });
   is("still approved, so the next instalment is paid", (await readAffiliate(still, PAYING))?.status, "approved");
   await redis.pipeline([["HSET", `nl:aff:${still.statsId}:people`, PAYING, JSON.stringify({ id: PAYING, email: "paying.aff@example.com", code: "paying", status: "approved", appliedAt: ms(0), decidedAt: ms(0), note: "", warned: T0 + 560 * DAY })]]);
+  await redis.pipeline([["DEL", `nl:aff:${still.statsId}:held`]]);
   is("control: warned long after the last one, removed", await idleSweep(still, ms(599)), { warned: 0, removed: 1 });
 
   /** A store with a plan's invoices, one affiliate warned and past the date, `paid` written down as paid to them. */
@@ -245,6 +275,18 @@ async function main(): Promise<void> {
   const own = await quiet("ownhouse", OWN, 0);
   await redis.pipeline([["HSET", `nl:aff:${own.statsId}:sales`, "in_Own1", sale(OWN, "in_Own1", 380, { self: true })]]);
   is("written down as their own purchase: neither owed nor activity", await idleSweep(own, ms(414)), { warned: 0, removed: 1 });
+
+  part("Kept invoices last read whole before the warning: an older one may have been paid since, so removal waits");
+  const OLDER = "da1b2c3d4e01";
+  const older = await quiet("olderhouse", OLDER, 0);
+  const today = Math.floor(Date.now() / 1000);
+  const person = JSON.parse(String(redis.run(["HGET", `nl:aff:${older.statsId}:people`, OLDER]))) as Record<string, unknown>;
+  const keptAt = (at: number) => redis.pipeline([["SET", `nl:aff:${older.statsId}:invoices`, JSON.stringify({ v: 1, account: older.stripeAccountId, handles: "olderhouse", since: 1, kept: { lines: [], unlinked: [], whole: true, top: today - 60, at }, walk: null, over: null })]]);
+  await redis.pipeline([["HSET", `nl:aff:${older.statsId}:people`, OLDER, JSON.stringify({ ...person, warned: today - 600 })]]);
+  await keptAt(today - 1_200);
+  is("read whole before it: nobody removed, the store looked at again", [await idleSweep(older, (today + 30 * DAY) * 1000), await left(older, OLDER)], [{ warned: 0, removed: 0, waiting: true }, "approved"]);
+  await keptAt(today - 300);
+  is("read whole after it: removed", [await idleSweep(older, (today + 30 * DAY) * 1000), await left(older, OLDER)], [{ warned: 0, removed: 1 }, "removed"]);
 
   part("No studio requests left for the reading: not known, so nobody is removed, and Stripe is not asked");
   const SPENT = "7a7b7c7d7e7f";

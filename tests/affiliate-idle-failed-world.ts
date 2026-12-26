@@ -13,17 +13,18 @@ export const swept: string[] = [];
 /** How long each store was given, in milliseconds. */
 export const waits: number[] = [];
 
-/** With `after` stores swept, the clock is past the run's end. */
-export const NO_TIME = { after: 0 };
+/** With `after` stores swept, the clock goes on by `by`: past the run's end, unless a test says less. A store then given under twelve seconds is left waiting. */
+export const NO_TIME = { after: 0, by: 60_000 };
 
 export async function idleSweep(store: Store, nowMs: number, deadline: number): Promise<{ warned: number; removed: number; waiting?: true }> {
   swept.push(store.handle);
   waits.push(deadline - Date.now());
-  if (NO_TIME.after && swept.length >= NO_TIME.after) {
-    const over = nowMs + 60_000;
+  const short = waits[waits.length - 1] < 12_000;
+  if (NO_TIME.after && swept.length === NO_TIME.after) {
+    const over = nowMs + NO_TIME.by;
     Date.now = () => over;
   }
   if (store.handle === "idlefail") throw new Error("an unknown reply while sweeping");
-  if (store.handle === "idlewait") return { warned: 0, removed: 0, waiting: true };
+  if (short || store.handle === "idlewait") return { warned: 0, removed: 0, waiting: true };
   return { warned: 2, removed: 1 };
 }

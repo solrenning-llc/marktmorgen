@@ -416,7 +416,7 @@ function ChangedNotice({ rows, unshown, busy, onKeep, onUse }: { rows: ReturnTyp
     <section aria-labelledby="product-changed-title" className="mt-3 rounded-[var(--r-md)] border-2 border-ink bg-sand p-4 text-sm text-ink">
       <h3 id="product-changed-title" tabIndex={-1} className="font-semibold">{unshown ? "A description you were not shown" : "Changed since you opened this form"}</h3>
       <p role="alert" className="mt-1">{unshown ? UNSHOWN_MESSAGE : CHANGED_MESSAGE}</p>
-      <p className="mt-2">{unshown ? "" : "It may have been saved in another tab, on another device, by someone on your team, or by your own last try if its answer never came. "}This is where the two differ:</p>
+      <p className="mt-2">{unshown ? "" : "It may have been saved in another tab, on another device, by someone on your team, or by your own last try if it did not finish. "}This is where the two differ:</p>
       <dl className="mt-2 divide-y divide-line">
         {rows.map((row) => (
           <div key={row.key} className="py-2">
@@ -2745,7 +2745,8 @@ export function ProductEditor({
                   busy={busy}
                   onKeep={() => {
                     // Chosen with both in view: the same form goes again, through its own checks, over what was shown.
-                    flushSync(() => setSeen(changed.was));
+                    // A stored description the form could not show was not in the notice either: it stays one never shown.
+                    flushSync(() => setSeen(aboutUnread && !draft.about ? { product: changed.was.product } : changed.was));
                     (document.getElementById(`product-form-${product.id}`) as HTMLFormElement | null)?.requestSubmit();
                   }}
                   onUse={() => {

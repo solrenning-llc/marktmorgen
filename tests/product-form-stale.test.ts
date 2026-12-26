@@ -239,7 +239,7 @@ async function main() {
   await old.type({ title: "Three times" });
   await old.save();
   is("and a field changed again after it is asked about, saying that it may be their own last try", [(await listed()).title, old.notice()?.rows.map((r) => [r.saved, r.mine])], ["Again", [["Again", "Three times"]]]);
-  is("in the words of the notice", shown(old).includes("or by your own last try if its answer never came"), true);
+  is("in the words of the notice", shown(old).includes("or by your own last try if it did not finish"), true);
   old.notice()?.onKeep();
   await old.settle();
   await old.save();
@@ -337,6 +337,23 @@ async function main() {
   await old.settle();
   await old.save();
   is("then they are, once chosen", [await words(), old.form()], ["Typed over it.", undefined]);
+
+  // The form could not show it, and the notice about another field did not either: keeping that field is no yes to it.
+  redis.pipeline = (async (list: (string | number)[][]) => {
+    if (list.some((c) => c[0] === "GET" && String(c[1]).startsWith("nl:product:about:"))) throw new Error("no answer");
+    return send(list as never);
+  }) as never;
+  old = await tab();
+  redis.pipeline = send;
+  await elsewhere({ title: "Theirs", about: "A teammate's words." });
+  await old.type({ title: "Mine" });
+  await old.save();
+  is("the notice speaks of the title only", old.notice()?.rows.map((r) => r.label), ["What you are selling"]);
+  old.notice()?.onKeep();
+  await old.settle();
+  await old.type({ about: "Typed over it, unseen." });
+  await old.save();
+  is("words typed after it still ask before they are saved over the ones never shown", [await words(), old.notice()?.rows.some((r) => r.saved === "A teammate's words.")], ["A teammate's words.", true]);
 
   // Told apart by the route: a field somebody changed is a change, whether or not the description was shown.
   const opened = productFormMark(await listed());

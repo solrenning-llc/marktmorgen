@@ -10,6 +10,7 @@ import { ProductEditor } from "@/components/product-editor";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { readListing, readProducts } from "@/lib/catalog";
 import { readAbout } from "@/lib/product-about";
+import { type FormProduct, productFormMark } from "@/lib/product-form-mark";
 import { addProduct, claimHandle, ensureStatsId, ensureStoreId, setProductExtras, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
@@ -157,8 +158,40 @@ async function main() {
   await old.save();
   await elsewhere({ title: "Third" });
   old.notice()?.onKeep();
+  await old.settle();
   await old.save();
   is("is asked again, with the newest", [(await listed()).title, old.notice()?.rows.map((r) => r.saved)], ["Third", ["Third"]]);
+
+  await fresh("The first words.");
+  old = await tab();
+  await elsewhere({ about: "Second." });
+  await old.type({ about: "Mine." });
+  await old.save();
+  await elsewhere({ about: "Third." });
+  old.notice()?.onKeep();
+  await old.settle();
+  await old.save();
+  is("so is a description", [await words(), old.notice()?.rows.map((r) => r.saved)], ["Third.", ["Third."]]);
+
+  part("Every field of the form counts");
+  const plain = { title: "T", summary: "S", priceCents: 2000, recurring: null, intro: null, yearly: null, pwyw: null };
+  const month = { interval: "month" as const, trialDays: 0, payments: 0 };
+  const others: [string, FormProduct][] = [
+    ["its name", { ...plain, title: "t" }], ["what the buyer gets", { ...plain, summary: "s" }], ["its price", { ...plain, priceCents: 2001 }],
+    ["what the buyer may choose to pay", { ...plain, pwyw: { suggestedCents: 2000 } }], ["another suggestion", { ...plain, pwyw: { suggestedCents: 2100 } }],
+    ["a charge every month", { ...plain, recurring: month }], ["every 3 months", { ...plain, recurring: { ...month, every: 3 } }],
+    ["with days free", { ...plain, recurring: { ...month, trialDays: 7 } }], ["for some payments", { ...plain, recurring: { ...month, payments: 3 } }],
+    ["with a first price", { ...plain, recurring: month, intro: { cents: 500, count: 1 } }], ["for longer", { ...plain, recurring: month, intro: { cents: 500, count: 2 } }],
+    ["another first price", { ...plain, recurring: month, intro: { cents: 600, count: 1 } }],
+    ["or yearly", { ...plain, recurring: month, yearly: { cents: 9000 } }], ["another yearly price", { ...plain, recurring: month, yearly: { cents: 9100 } }],
+  ];
+  const marks = new Map<string, string>([[productFormMark(plain), "the product"]]);
+  for (const [what, product] of others) {
+    const mark = productFormMark(product);
+    is(`${what} is another reading of it`, marks.get(mark) ?? null, null);
+    marks.set(mark, what);
+  }
+  is("and once a month is what no number of months says", productFormMark({ ...plain, recurring: { ...month, every: 1 } }), productFormMark({ ...plain, recurring: month }));
 
   part("A price kept over another");
   await fresh();
@@ -229,13 +262,13 @@ async function main() {
   is("a refusal says it is one, for the reader alone", [refused.status, refused.body.error], [409, "stale"]);
 
   part("A description that cannot be read");
-  const plain = redis.pipeline.bind(redis);
+  const send = redis.pipeline.bind(redis);
   redis.pipeline = (async (list: (string | number)[][]) => {
     if (list.some((c) => c[0] === "GET" && String(c[1]).startsWith("nl:product:about:"))) throw new Error("no answer");
-    return plain(list as never);
+    return send(list as never);
   }) as never;
   const blind = await post({ ...FORM, id, title: "Blind", about: "Blind", was: { product: "other", about: "other" } });
-  redis.pipeline = plain;
+  redis.pipeline = send;
   is("stops the save: nothing is written over what is not known", [blind.body.ok, (await listed()).title, await words()], [false, "Old screen", "Theirs."]);
 
   done();

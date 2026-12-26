@@ -1,4 +1,5 @@
-import { NoDeletedList, membersFence, type MembersFence } from "@/lib/erasure-fence";
+import { NoDeletedList, membersFence } from "@/lib/erasure-fence";
+import { type MembersFence } from "@/lib/suppression";
 import { originFrom } from "@/lib/request-origin";
 import { noteRemovedCourse } from "@/lib/removed-courses";
 import { addComment, deleteComment, dropComments, dropLessonComments, readComment, setCommentsOn, setHidden } from "@/lib/lesson-comments";

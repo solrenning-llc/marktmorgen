@@ -26,7 +26,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { done, is, part } from "./check";
-import { runShare } from "./api-review-share";
+import { runShare, SHARES } from "./api-review-share";
 
 const program = readFileSync("tooling/api-review/review.py");
 const hash = createHash("sha256").update(program).digest("hex");
@@ -40,11 +40,12 @@ part("the program never reads a key");
 // such as PATH.)
 is("review.py's own code names no environment variable", /os\.environ|getenv/.test(program.toString()), false);
 
-part("the program's own tests, share 1 of 2");
-// Share 2 runs in tests/api-review-tool-2.test.ts (#5817). The two files sort next to each other, so CI's
-// TEST_SHARD, which deals the sorted files out in turn, puts them in two different jobs.
+part("the program's own tests, share 1 of 4");
+// Shares 2 to 4 run in tests/api-review-tool-2.test.ts to -4 (#5817, #6068). The four files sort next to each other, so
+// CI's TEST_SHARD, which deals the sorted files out in turn to four jobs, gives each job one of them.
 const files = readdirSync("tests").filter((f) => f.endsWith(".test.ts")).sort();
-is("the two shares' files sort next to each other", files.indexOf("api-review-tool.test.ts") - files.indexOf("api-review-tool-2.test.ts"), 1);
-runShare(1, 957);
+const first = files.indexOf("api-review-tool-2.test.ts");
+is("the four shares' files sort next to each other", files.slice(first, first + SHARES), ["api-review-tool-2.test.ts", "api-review-tool-3.test.ts", "api-review-tool-4.test.ts", "api-review-tool.test.ts"]);
+runShare(1, 936);
 
 done();

@@ -1,6 +1,7 @@
 /**
  * One share of tooling/api-review/test_review.py, as tests/api-review-tool.test.ts and tests/api-review-tool-2.test.ts
- * run it (#5817): the checks marked share() there go to the two shares in turn, and every other check runs in each.
+ * to -4 run it (#5817, #6068): the checks marked share() there go to the four shares in turn, and every other check runs
+ * in each.
  */
 import { spawnSync } from "node:child_process";
 import { is } from "./check";
@@ -31,37 +32,41 @@ export function madeAll(stdout: string): number | undefined {
 
 type Ran = { status: number | null; stdout: string | null; stderr?: string | null; error?: Error };
 
-/** The suite's share index of 2, run. */
-function runSuite(index: 1 | 2): Ran {
+/** How many shares the suite runs in, one test file each: two came near the runner's limit on a busy machine (#6068). */
+export const SHARES = 4;
+type Share = 1 | 2 | 3 | 4;
+
+/** The suite's share index of SHARES, run. */
+function runSuite(index: Share): Ran {
   // The limit ends a hung run, and a busy runner does not reach it: 300 seconds did, on a run whose checks all passed
   // (#5695), 540 seconds did in a merge group, and 580 seconds did for the whole suite (#5817). It stays under the
   // runner's 600 seconds for the whole file (TEST_FILE_TIMEOUT_MS), so the file still says what stopped.
   return spawnSync("python3", ["tooling/api-review/test_review.py"], {
     encoding: "utf8",
     timeout: 580_000,
-    env: { ...process.env, TEST_REVIEW_SHARE: `${index}/2` },
+    env: { ...process.env, TEST_REVIEW_SHARE: `${index}/${SHARES}` },
   });
 }
 
 /**
- * Runs share index of 2, which must pass with at least least checks and make its turn of the checks marked share(). The
+ * Runs share index of SHARES, which must pass with at least least checks and make its turn of the checks marked share(). The
  * run and what says each claim are for tests/api-review-share-made.test.ts alone.
  */
-export function runShare(index: 1 | 2, least: number, run: (index: 1 | 2) => Ran = runSuite, say: (name: string, got: unknown, wanted: unknown) => void = is): void {
+export function runShare(index: Share, least: number, run: (index: Share) => Ran = runSuite, say: (name: string, got: unknown, wanted: unknown) => void = is): void {
   const r = run(index);
   const total = madeAll(r.stdout ?? "");
-  say(`test_review.py share ${index} of 2 passes`, r.status === 0 && Boolean(total), true);
+  say(`test_review.py share ${index} of ${SHARES} passes`, r.status === 0 && Boolean(total), true);
   for (const what of (r.stdout ?? "").match(/^NOT RUN .*$/gm) ?? []) console.log(`      ${what}`);
   if (!(r.status === 0 && total)) console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.slice(-4000) + (r.error ? `\n${r.error.message}` : ""));
   say(`and runs at least ${least} checks`, (total ?? 0) >= least, true);
-  // The share makes the checks marked share() whose numbers (from 1) are index, index + 2, ...: their count and their sum
-  // tell that it made its own turn and not the other share's.
+  // The share makes the checks marked share() whose numbers (from 1) are index, index + SHARES, ...: their count and
+  // their sum tell that it made its own turn and not another share's.
   const marked = /(\d+) of the (\d+) checks marked share\(\) made in this run; their numbers add up to (\d+)\./.exec(r.stdout ?? "");
   const all = Number(marked?.[2] ?? 0);
-  const turn = Array.from({ length: all }, (_, k) => k + 1).filter((n) => n % 2 === index % 2);
+  const turn = Array.from({ length: all }, (_, k) => k + 1).filter((n) => n % SHARES === index % SHARES);
   say(
-    "and makes its turn of the checks marked share(), of at least 49",
-    [Number(marked?.[1] ?? -1), Number(marked?.[3] ?? -1), all >= 49],
+    "and makes its turn of the checks marked share(), of at least 60",
+    [Number(marked?.[1] ?? -1), Number(marked?.[3] ?? -1), all >= 60],
     [turn.length, turn.reduce((sum, n) => sum + n, 0), true],
   );
 }

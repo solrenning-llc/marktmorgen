@@ -1,8 +1,8 @@
 """Tests of review.py's read-only copies, diff, read tools, requests, the reading of the API's reply and the child that
 sends one call, on throwaway git repositories and folders, fake replies and local servers on the loopback: nothing real
 is touched and no network outside this machine is used.
-Run: python3 tooling/api-review/test_review.py; CI runs it in two shares (TEST_REVIEW_SHARE, share() below), in
-tests/api-review-tool.test.ts and tests/api-review-tool-2.test.ts."""
+Run: python3 tooling/api-review/test_review.py; CI runs it in four shares (TEST_REVIEW_SHARE, share() below), in
+tests/api-review-tool.test.ts and tests/api-review-tool-2.test.ts to -4."""
 import io, os, shutil, signal, stat, subprocess, sys, tempfile, threading, time, warnings
 
 
@@ -46,7 +46,8 @@ def share_of(spec):
 
 
 # Checks marked share(): with TEST_REVIEW_SHARE set, they go to the shares in turn, and every other check runs in each
-# share, so CI runs the suite as two test files in two jobs (#5817: one file passed its 600 seconds there). Unset, a run
+# share, so CI runs the suite as four test files in four jobs (#5817: one file passed its 600 seconds there; #6068: two
+# came near them on a busy machine). Unset, a run
 # makes every check. A check is marked only when the work that takes its time is inside its block, so the share that
 # skips it skips that work too. Most checks of a second or more are marked, not all, and some checks under a second are
 # marked too (#5870); which ones is this file itself. A check whose work later checks also read is never marked (that
@@ -11456,7 +11457,7 @@ check("only the passing lines of tests/check.ts (\"  ok    <name>\") and of TAP 
       fails_of(b"ok AssertionError: incorrect\nok 3 - a failing name\n  ok    a check named failing\nok FAIL\n"
                b"ok 12\n ok 4 failing\nok 1x failing\n"),
       (["ok AssertionError: incorrect", "ok FAIL", "ok 1x failing"], 3))
-check("a word is a word in any language: a letter that is not ASCII is a letter, also where a piece's end cuts it or"
+if share(): check("a word is a word in any language: a letter that is not ASCII is a letter, also where a piece's end cuts it or"
       " the bytes kept of a line start inside it, and other characters are not (#5914 A4 of GPT-6.1 Terra)",
       [fails_of("ConexãoError: conexão falhou\npréFAIL x\nFAIL—x\nfailingé\nüfailing\n".encode()),
        fails_of(b"a" * (PIECE - 1) + "éFAIL\n".encode())[1], fails_of(b" " * (PIECE - 1) + "—FAIL\n".encode())[1],
@@ -11483,7 +11484,7 @@ check("the characters of a word are exactly \\w and the marks (Unicode category 
        if bool(word_re.fullmatch(chr(c))) != (unicodedata.category(chr(c)).startswith("M")
                                              or bool(re.fullmatch(r"\w", chr(c))))],
       [])
-check("a passing line's number is read to its end, however long: one that goes on past a piece and is followed by a"
+if share(): check("a passing line's number is read to its end, however long: one that goes on past a piece and is followed by a"
       " character that is not a blank makes no passing line, and a failure after it counts (#5914 A3, conference of"
       " GPT-6.1 Terra, and N1 of Gemini 4 Neon), and one followed by a blank or the line's end is a passing line, whose"
       " name saying failing counts for nothing, so such lines never fill the list a real failure belongs in (#5914 N4"
@@ -11714,7 +11715,7 @@ def put_bounded(bound):
 check("a copied file of COPY_FILE_BYTES is copied, and one byte more is refused", (put_bounded(64), put_bounded(63)),
       ("done", "ValueError: big.bin is larger than 63 bytes, the most a run copies"))
 many = [w(f"p/{i}") for i in range(review.PUT_FILES_MOST)]
-check("at most PUT_FILES_MOST files, a path once, written content of WRITE_CHARS characters at most, as UTF-8 can hold"
+if share(): check("at most PUT_FILES_MOST files, a path once, written content of WRITE_CHARS characters at most, as UTF-8 can hold"
       " it, each file {path, content} and each path a checked_path",
       [tc_put(many), tc_put(many[:-1], ["tests/a.test.ts"]), tc_put(many, ["tests/a.test.ts"]),
        tc_put([w("lib/a.ts")], ["lib/a.ts"]), tc_put([w("x", "y" * review.WRITE_CHARS)]),
@@ -12303,7 +12304,7 @@ def first_slow(held=0):
         if len(calls) == 1: time.sleep(held)
         return slow_count(path, most, stop) if len(calls) == 1 else 0
     return count
-check("a run that ends by itself before it is looked at has its folder counted once more; one past its time is ended then,"
+if share(): check("a run that ends by itself before it is looked at has its folder counted once more; one past its time is ended then,"
       " however far apart the looks are; and a count that takes long, or that the disk holds up, keeps neither a run past"
       " its time, also one that would end before the count does, nor one that ended by itself within it, which is not"
       " said to have passed it",
@@ -12326,7 +12327,7 @@ def short_disk(looks, count=None, again=1 << 30):
     real, os.fstatvfs = os.fstatvfs, left_after(looks, again)
     try: return limited_run("echo hi; sleep 2; echo late; sleep 30", left=1000, count=count)
     finally: os.fstatvfs = real
-check("with less than TEST_DISK_LEFT left on its disk, no run starts and no group is made; and one that takes it, however"
+if share(): check("with less than TEST_DISK_LEFT left on its disk, no run starts and no group is made; and one that takes it, however"
       " the count of its folder misses it, is ended for its disk, also while a count that takes long, or that the disk"
       " holds up, is being made; and when the disk had less than that at one look alone",
       [short_disk(0), short_disk(2), short_disk(10, first_slow()), short_disk(5, first_slow(4)), short_disk(5, again=6)],
@@ -12341,14 +12342,14 @@ def one_late(first, after=0.3):
         if isinstance(first, Exception): raise first
         return first
     return count
-check("what a count finds ends its run then, not at the next look: a folder past its limit, also when the run's time would"
+if share(): check("what a count finds ends its run then, not at the next look: a folder past its limit, also when the run's time would"
       " end before that look, or when the command would end by itself; and a run that had passed its time by then is still"
       " said to have passed it",
       [limited_run("sleep 30", seconds=1.7, poll=1, count=one_late(1 << 40)), limited_run("sleep 1.7; exit 4", seconds=30, poll=1, count=one_late(1 << 40)),
        limited_run("sleep 30", seconds=0.3, count=one_late(1 << 40, 1))],
       [((-9, "disk"), b"", ENDED, True)] * 2 + [((-9, "time"), b"", ENDED, True)])
 def not_counted(): return RuntimeError("not counted")
-check("a count that fails ends its run with its own error, also when by then the run had passed its time, or had ended by itself",
+if share(): check("a count that fails ends its run with its own error, also when by then the run had passed its time, or had ended by itself",
       [limited_run("sleep 30", seconds=0.2, count=one_late(not_counted())), limited_run("sleep 0.2", count=one_late(not_counted())),
        limited_run("sleep 30", poll=1, seconds=1.7, count=one_late(not_counted()))],
       [("RuntimeError", b"", ENDED, True)] * 3)
@@ -12391,7 +12392,7 @@ def counting(kept=False):
     try: said = limited_run("sleep 30", seconds=0.5, count=count)
     finally: SessionGroup.remove = real
     return said, True in calls, threading.active_count() - threads
-check("no count goes on once its run has been answered for, also by an error", [counting(), counting(kept=True)],
+if share(): check("no count goes on once its run has been answered for, also by an error", [counting(), counting(kept=True)],
       [(((-9, "time"), b"", ENDED, True), True, 0), (("kept", b"", ENDED, True), True, 0)])
 def broken(path, most, stop, within=None): raise RuntimeError("not counted")
 check("a count that fails ends its run, and its own error is raised", limited_run("sleep 30", count=broken), ("RuntimeError", b"", ENDED, True))
@@ -12493,13 +12494,13 @@ def held_up(command, seconds=30, slow=0, block=0, at=1, interrupt=0, rounds=100,
         for n, v in zip(names, saved): setattr(review, n, v)
     return got[0] if got else said, took < 1.5, group.calls, len(calls), files_left(before)
 NOT_ANSWERED = "a test run's folder could not be counted: its disk does not answer"
-check("a run that is not in its groups yet when its seconds pass is ended then, and so is one at a Ctrl+C",
+if share(): check("a run that is not in its groups yet when its seconds pass is ended then, and so is one at a Ctrl+C",
       [held_up(f"touch {mark}-late", seconds=0.3, slow=3)[:3], held_up(f"touch {mark}-late", slow=3, interrupt=0.3)[:3], os.path.exists(mark + "-late")],
       [((-9, "time"), True, ENDED), ("KeyboardInterrupt", True, ENDED), False])
-check("what comes of putting a run into its groups once it is over is no error of the run: it has none to be in",
+if share(): check("what comes of putting a run into its groups once it is over is no error of the run: it has none to be in",
       [held_up("sleep 30", seconds=0.3, slow=0.5, block=1), held_up("sleep 30", seconds=0.3, slow=0.5, block=1, refuse=OSError(19, "gone"))],
       [((-9, "time"), True, ENDED, 1, 0)] * 2)
-check("a Ctrl+C while a count the disk holds up is waited for, during the run or after it, is raised then, and a count that"
+if share(): check("a Ctrl+C while a count the disk holds up is waited for, during the run or after it, is raised then, and a count that"
       " does not end is left behind, closing its own files when it does: an error, unless the run had passed a limit",
       [held_up("sleep 30", block=3, interrupt=0.5), held_up("sleep 0.3", block=3, interrupt=0.6), held_up("exit 3", block=3, interrupt=0.6),
        held_up("sleep 0.3", block=3, rounds=4), held_up("exit 3", block=3, last=0.3), held_up("sleep 30", seconds=0.3, block=3, rounds=4),

@@ -35,6 +35,7 @@ import { ORDERS_INCLUDED } from "@/lib/order-rules";
 import { store as redis } from "./redis-stub";
 import { blobControl } from "./review-photo-limit-blob";
 import { files } from "./failure-cleanup-world";
+import { afterTasks } from "./next-server-after-world";
 import { done, is, part } from "./check";
 
 process.env.STRIPE_SECRET_KEY = "sk_test_review_photo_limit_only";
@@ -318,6 +319,36 @@ async function main() {
   const still = await withPhoto();
   is("not deleted: the buyer is told to try again", await losing(writes("HDEL"), false, async () => statusOf(await send(still.session, { action: "delete", confirm: "yes" }))), "error");
   is("and the review keeps its photo", [(await kept(still.id))?.photo?.path, files.has(still.path)], [still.path, true]);
+
+  // What the route leaves for after its answer (tests/next-server-after-world.ts holds it), run now.
+  const month = `nl:voice:${statsId}:${new Date().toISOString().slice(0, 7)}`;
+  const quote = (text: string) =>
+    redis.run(["SET", month, JSON.stringify({ month: new Date().toISOString().slice(0, 7), at: Date.now(), days: 90, texts: 9, sources: ["review"], themes: [{ name: "Size", note: "", count: 1, examples: [{ source: "review", text }] }] })]);
+  const later = async () => { for (const task of afterTasks.splice(0)) if (typeof task === "function") await task(); };
+  const unsure = async (landed: boolean, readAfter: boolean) => {
+    const buyer = await withPhoto();
+    await later();
+    quote(`Lost ${buyers}.`);
+    const said = await losing(writes("HDEL"), landed, async () => {
+      const status = statusOf(await send(buyer.session, { action: "delete", confirm: "yes" }));
+      if (!readAfter) await later();
+      return status;
+    }, true);
+    await later();
+    return { buyer, left: [said, Boolean(await kept(buyer.id)), files.has(buyer.path), redis.keys().includes(month)] };
+  };
+  const both = await unsure(true, true);
+  is("deleted, and neither that nor the look after it answered: once the buyer is told to try again, its photo and its quoted words go", both.left, ["error", false, false, false]);
+  is("(pressed again, it is said as deleted)", await drop(both.buyer.session), "deleted");
+  is("not deleted, and neither answered: the review keeps its photo, and its words stay quoted", (await unsure(false, true)).left, ["error", true, true, true]);
+  is("nor the read after the answer: the photo is not touched on a guess, and the words go", (await unsure(false, false)).left, ["error", true, true, false]);
+  const rewritten = await withPhoto();
+  await later();
+  await losing(writes("HDEL"), true, () => drop(rewritten.session), true);
+  await send(rewritten.session, { photo: jpeg(1000, 800), text: "Written again." });
+  await later();
+  const written = (await kept(rewritten.id))?.photo?.path ?? "";
+  is("written again before it: only the old photo goes", [files.has(rewritten.path), files.has(written)], [false, true]);
 
   const tabs = await withPhoto();
   redis.pipeline = (async (commands: (string | number)[][]) => {

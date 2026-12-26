@@ -416,7 +416,7 @@ function ChangedNotice({ rows, unshown, busy, onKeep, onUse }: { rows: ReturnTyp
     <section aria-labelledby="product-changed-title" className="mt-3 rounded-[var(--r-md)] border-2 border-ink bg-sand p-4 text-sm text-ink">
       <h3 id="product-changed-title" tabIndex={-1} className="font-semibold">{unshown ? "A description you were not shown" : "Changed since you opened this form"}</h3>
       <p role="alert" className="mt-1">{unshown ? UNSHOWN_MESSAGE : CHANGED_MESSAGE}</p>
-      <p className="mt-2">{unshown ? "" : "It may have been saved in another tab, on another device or by someone on your team. "}This is where the two differ:</p>
+      <p className="mt-2">{unshown ? "" : "It may have been saved in another tab, on another device, by someone on your team, or by your own last try if its answer never came. "}This is where the two differ:</p>
       <dl className="mt-2 divide-y divide-line">
         {rows.map((row) => (
           <div key={row.key} className="py-2">

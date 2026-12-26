@@ -83,6 +83,12 @@ async function tab() {
   return { form, notice, save, type, settle, view };
 }
 
+/** The notice as it is read. */
+const shown = (page: Awaited<ReturnType<typeof tab>>) => {
+  const node = find(page.view.tree(), (n) => (n.type as { name?: string } | undefined)?.name === "ChangedNotice")[0];
+  return node ? texts((node.type as (props: unknown) => unknown)(node.props)).join(" ") : "";
+};
+
 async function fresh(about = "") {
   redis.clear();
   await claimHandle(OWNER, "two-tabs", "Synthetic store", "");
@@ -224,6 +230,20 @@ async function main() {
   is("a reply that is lost keeps the form open", [(await listed()).title, old.form()?.draft.title], ["Twice", "Twice"]);
   await old.save();
   is("and the same save again is taken", [old.notice(), old.form(), await words()], [undefined, undefined, "Mine too."]);
+
+  old = await tab();
+  await old.type({ title: "Again" });
+  lost = true;
+  await old.save();
+  lost = false;
+  await old.type({ title: "Three times" });
+  await old.save();
+  is("and a field changed again after it is asked about, saying that it may be their own last try", [(await listed()).title, old.notice()?.rows.map((r) => [r.saved, r.mine])], ["Again", [["Again", "Three times"]]]);
+  is("in the words of the notice", shown(old).includes("or by your own last try if its answer never came"), true);
+  old.notice()?.onKeep();
+  await old.settle();
+  await old.save();
+  is("and theirs is kept with one press", (await listed()).title, "Three times");
 
   old = await tab();
   await setProductExtras(OWNER, id, { stock: 4 });

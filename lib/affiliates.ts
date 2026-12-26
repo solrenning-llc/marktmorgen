@@ -4764,7 +4764,8 @@ export type Line = Referral & {
    * Its refunds could not be read: paid into another Stripe account than the store's (or while none is connected),
    * past OTHER_ACCOUNT_DAYS, and never read on its own account before (readBook's refund mark). What it earns is not
    * known, so it is never payable (Row.payable leaves it out), while the rest of the book still is. Or a PayPal sale
-   * refunded in part, while PayPal has not said how much (PART_UNREAD).
+   * refunded in part, while PayPal has not said how much (PART_UNREAD). Row.payable takes it off what is still due, so
+   * when it was already paid out as much of the same affiliate's next lines waits.
    */
   unchecked?: true;
   /**
@@ -5626,7 +5627,8 @@ export async function readBook(store: Store, only?: string, limits: { deadline?:
           for (const [i, pi] of pis.entries()) if (back[2 * i] !== null) refundedInFull(pi);
           for (const [i, order] of orders.entries()) if (seen[i] !== null) refundedInFull(paypalOrders.get(order) as string);
           // In part: what went back comes off, once. While PayPal has not said how much, only the payment's own lines
-          // are held (PART_UNREAD), never payable and never read as a refund of nothing; the rest of the book stays payable.
+          // are held (PART_UNREAD), never payable and never read as a refund of nothing. If they were already paid out, as much
+          // of what the same affiliate earns next waits too: it may be owed back.
           for (const [i, pi] of pis.entries()) {
             const part = back[2 * i + 1] as string | null;
             if (part === null || paypalSeen.has(pi)) continue;

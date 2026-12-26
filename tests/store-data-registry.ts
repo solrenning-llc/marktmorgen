@@ -42,6 +42,7 @@
  * keep at one time, for the closing days after a plan ends
  * (PER_PAYMENT_LINES).
  */
+import { DISCORD_DUE_PER_RUN } from "@/lib/discord-store";
 import { BOOK_SNAPSHOT_MAX_BYTES } from "@/lib/affiliate-book-snapshot";
 import { POLL_RESULTS_DAYS, POLL_VOTE_BYTES } from "@/lib/email-polls";
 import { MAX_POLL_DAYS } from "@/lib/email-poll-rules";
@@ -112,6 +113,8 @@ const KB = 1_024;
 const PENDING_MAX = 20;
 /** A key with its name and a small value: what most links and records of a few fields weigh, rounded up. */
 const KEY = 256;
+/** The lock of one Discord account (lib/discord-access.ts, memberLockKey): its key and its token, under 90 characters. */
+export const DISCORD_LOCK_BYTES = 128;
 /** A mark: a key of under 80 characters holding a word, a count or a time. */
 export const MARK = 160;
 
@@ -679,6 +682,12 @@ export const FAMILIES: Record<string, Family> = {
   "nl:dc:addr:@lib/discord-store.ts": { what: "The Discord account an address brought in", parts: [item(KEY, "One a buyer.", "membership")] },
   "nl:dc:due@lib/discord-store.ts": company("Discord members to check next", "One sorted set for every store, a member each: an order's."),
   "nl:dc:mem:@lib/discord-store.ts": { what: "Each person given roles", parts: [item(512, "One a buyer: their roles.", "membership")] },
+  // A lock whose letting go fails stays its six minutes. A join takes two when it brings in another account, and
+  // a run of checks, every thirty minutes, one for each of its people (review of #6010).
+  "nl:dc:mlock:@lib/discord-access.ts": {
+    what: "One Discord account's join, check or deletion at a time, six minutes at the most",
+    parts: [per("request", 1, 2 * DISCORD_LOCK_BYTES, "A join's: this account and the one brought in before."), capped(DISCORD_DUE_PER_RUN * DISCORD_LOCK_BYTES, "One run's checks, every one of this store's people. A deletion's stands in the room of the row and the link that it deletes.", src("lib/discord-store.ts", "DISCORD_DUE_PER_RUN"))],
+  },
   "nl:dc:prod:@lib/discord-store.ts": { what: "The roles a product gives: counted with its product (PRODUCT_SIDE_BYTES)", room: ["lib/store.ts"] },
   "nl:dc:srv:@lib/discord-store.ts": { what: "The creator's server", parts: [capped(2 * KB, "One a store.")] },
   "nl:dc:state:@lib/discord-store.ts": short("A trip to Discord and back, ten minutes", "integration", 1, 512),

@@ -178,7 +178,7 @@ async function main(): Promise<void> {
 
   part("The link read again while forgetting (lib/discord-store.ts forgetMember) is unknown");
   await seed();
-  rule = { match: on("GET", "nl:dc:addr:"), reply: [], nth: 2 };
+  rule = { match: on("GET", "nl:dc:addr:"), reply: [], nth: 3 };
   const forgetting = await outcome(() => forgetDiscordPerson(store, EMAIL, []));
   rule = null;
   is("the step does not finish: the link that holds the address would have been left behind", forgetting, "rejected: UnknownReplyError");

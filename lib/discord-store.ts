@@ -17,7 +17,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
-import { orderWrite } from "@/lib/order-data";
+import { orderWrite, orderWriteIfSame, orderWriteIfStoreLive } from "@/lib/order-data";
 import { emailKey, storeKey } from "@/lib/learn";
 import { normaliseEmail } from "@/lib/auth";
 import type { Store } from "@/lib/store";
@@ -190,8 +190,8 @@ export async function forgetServer(room: string, sid: string): Promise<number> {
   // Only the people read, with their address links and due entries, are deleted; then the list must be empty. Anybody
   // left (a reading that missed somebody, a person who joined meanwhile) keeps the server for the next try, which
   // forgets them with their address: no buyer's address is left linked to a Discord id with nobody to forget it by a
-  // person read or written before the server goes. A join whose write lands after the whole Disconnect is not fenced
-  // here: keepMember does not yet check the server (Claude 3 yUZf's LEVE on #5380; its own row of the #5010 board).
+  // person read or written before the server goes. A join whose write lands after the whole Disconnect looks at
+  // the server again and forgets its person, and so does their next check (lib/discord-access.ts, #4669).
   // Each person goes only while their row is still the one read, in one step (FORGET_PEOPLE; Codex G on #3017): a join
   // that rewrote them with another address meanwhile keeps its row, its new link and its due entry for the next try.
   if (people.length) {
@@ -299,14 +299,19 @@ export type Member = {
  * so nothing takes an unknown read as "nobody", whose roles would never be taken back (sweep A2 finding 4).
  */
 export async function readMember(room: string, userId: string): Promise<Member | null> {
+  return (await readMemberRow(room, userId))?.member ?? null;
+}
+
+/** readMember with the row's text as read, so a write decided from it is made only over that row (keepCheckedMember). */
+export async function readMemberRow(room: string, userId: string): Promise<{ member: Member; raw: string } | null> {
   if (!SNOWFLAKE.test(userId)) return null;
   const raw = oneReply(await redisPipeline([["HGET", membersKey(room), userId]]), "a Discord member record");
   if (raw === null) return null;
   const member = parse<Record<string, unknown>>(raw);
-  if (!member || typeof member !== "object" || Array.isArray(member) || typeof member.e !== "string" || !Array.isArray(member.r) || !member.r.every((r) => typeof r === "string")) {
+  if (typeof raw !== "string" || !member || typeof member !== "object" || Array.isArray(member) || typeof member.e !== "string" || !Array.isArray(member.r) || !member.r.every((r) => typeof r === "string")) {
     throw new UnknownReplyError("a Discord member record");
   }
-  return member as unknown as Member;
+  return { member: member as unknown as Member, raw };
 }
 
 /** Everyone given roles in this store's server, newest first, at most `limit`. */
@@ -336,24 +341,55 @@ export async function accountOf(room: string, email: string): Promise<string | n
 /** Keeps a person, and when they are checked next. */
 export async function keepMember(room: string, sid: string, userId: string, member: Member, now = Date.now()): Promise<void> {
   // A person given roles is kept for good: counted in the store's room at what it adds (lib/order-data.ts).
-  await orderWrite({ sid }, [
+  await orderWrite({ sid }, memberWrites(room, sid, userId, member, now));
+}
+
+/**
+ * keepMember for a buyer who joins (lib/discord-access.ts joinServer), made only while the store is live, in one step
+ * with the write: the join waits on Discord, and a store deleted meanwhile has had its people deleted, so a row written
+ * after that would stay for good. Answers whether it was written; an unknown reply throws (rule 24).
+ */
+export async function keepJoinedMember(room: string, store: Store, userId: string, member: Member, now = Date.now()): Promise<boolean> {
+  const fence = await storeLiveFence(store);
+  return (await orderWriteIfStoreLive(store, memberWrites(room, store.sid, userId, member, now), fence.live, fence.erasing, fence.field)) !== null;
+}
+
+/**
+ * keepMember for the scheduled check (lib/discord-access.ts checkMember), made only while the member's row still holds
+ * the text it was read with (`raw`, from readMemberRow), in one step with the write (ORDER_WRITE_IF_SAME): a person's
+ * erasure, a disconnect or a rejoin that lands between the check's read and this write is never written over, so an
+ * erased person's row, the link from their address and their place in the line stay deleted (#4660, Codex L).
+ * Answers whether it was written; an unknown reply throws (rule 24), so the sweep puts them back in line.
+ * One command more than keepMember: the script's HGET of the row (lib/order-data.ts ORDER_WRITE_IF_SAME).
+ */
+export async function keepCheckedMember(room: string, sid: string, userId: string, raw: string, member: Member, now = Date.now()): Promise<boolean> {
+  const was = createHash("sha1").update(raw).digest("hex");
+  return (await orderWriteIfSame({ sid }, [{ key: membersKey(room), field: userId, sha1: was }], memberWrites(room, sid, userId, member, now))) !== null;
+}
+
+/** What keeping a member writes: their row, the link from their address, and their next check. */
+function memberWrites(room: string, sid: string, userId: string, member: Member, now: number): (string | number)[][] {
+  return [
     ["HSET", membersKey(room), userId, JSON.stringify({ ...member, e: normaliseEmail(member.e) })],
     ["SET", addressKey(room, member.e), userId],
     ["ZADD", DUE_KEY, Math.floor(now / 1000) + CHECK_HOURS * 3_600, `${sid}|${userId}`],
-  ]);
+  ];
 }
 
-/** Forgets a person: their access ended and their roles were taken back, or they left. */
-export async function forgetMember(room: string, sid: string, userId: string, email: string): Promise<void> {
+/**
+ * Forgets a person: their access ended and their roles were taken back, or they left. `linkOnly` when another buyer has
+ * joined with that Discord account since: only the link from this address goes, and the row and the line stay.
+ */
+export async function forgetMember(room: string, sid: string, userId: string, email: string, linkOnly = false): Promise<void> {
   // Read exactly: an unknown reply throws before anything is deleted, never leaving the address's link behind as "not this id's".
   // Only the exact null or a Discord id is a known link: any other present reply throws (Codex Z on #2932).
   const held = oneReply(await redisPipeline([["GET", addressKey(room, email)]]), "the Discord account an address brought in");
   if (held !== null && !(typeof held === "string" && SNOWFLAKE.test(held))) throw new UnknownReplyError("the Discord account an address brought in");
   const commands: (string | number)[][] = [
-    ["HDEL", membersKey(room), userId],
-    ["ZREM", DUE_KEY, `${sid}|${userId}`],
+    ...(linkOnly ? [] : [["HDEL", membersKey(room), userId], ["ZREM", DUE_KEY, `${sid}|${userId}`]]),
     ...(held === userId ? [["DEL", addressKey(room, email)]] : []),
   ];
+  if (!commands.length) return;
   // The deletes are read too: a missing, short or queued answer is not "forgotten", so the erasure is retried.
   // Each command targets exactly one field, member or key, so only 0 or 1 is known; any other count is unknown (Codex Z on #2932).
   const replies = repliesFor(await redisPipeline(commands), commands.length);
@@ -367,9 +403,12 @@ export async function dropDue(sid: string, userId: string): Promise<void> {
   await redisPipeline([["ZREM", DUE_KEY, `${sid}|${userId}`]]);
 }
 
-/** Puts a person first in line to be checked: a refund made in the studio, say. */
-export async function checkSoon(sid: string, userId: string): Promise<void> {
-  await redisPipeline([["ZADD", DUE_KEY, 0, `${sid}|${userId}`]]);
+/**
+ * Puts a person first in line to be checked: a refund made in the studio, say. `inLine` only moves somebody who is still
+ * in the line (XX), so one deleted since the run read it is never put back.
+ */
+export async function checkSoon(sid: string, userId: string, inLine = false): Promise<void> {
+  await redisPipeline([["ZADD", DUE_KEY, ...(inLine ? ["XX"] : []), 0, `${sid}|${userId}`]]);
 }
 
 /**

@@ -220,6 +220,7 @@ async function main(): Promise<void> {
     redis.pipeline = (async (batch: Parameters<typeof real>[0]) => {
       const take = batch.find((command) => command[0] === "INCRBY" && String(command[1]).startsWith("nl:traffic:r:"));
       if (take) taken.push(Number(take[2]));
+      if (take && taken.length === 2 && second instanceof Error) throw second;
       const replies = await real(batch);
       return take && taken.length === 2 && second !== undefined ? [second, ...replies.slice(1)] : replies;
     }) as typeof redis.pipeline;
@@ -233,6 +234,7 @@ async function main(): Promise<void> {
     is("the units it is counted for (SWITCH_REQUEST_UNITS), before the switch", await press(), ["stale", SWITCH_REQUEST_UNITS, 0]);
     is("no room for the rest: told to wait, and nothing asked of Stripe", await press(10 ** 12), ["limited", SWITCH_REQUEST_UNITS, 0]);
     is("a count that does not read: told that nothing changed, never that it was too many", await press("unread"), ["error", SWITCH_REQUEST_UNITS, 0]);
+    is("nor when the database does not answer", await press(new Error("Redis request timed out")), ["error", SWITCH_REQUEST_UNITS, 0]);
     redis.pipeline = real;
   }
 

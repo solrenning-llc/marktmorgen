@@ -289,7 +289,7 @@ async function main() {
     Math.random = () => 0;
     try {
       const unpriced = async () => {
-        for (const key of redis.keys().filter((name) => name.startsWith("nl:tier:price:"))) await pipeline([["DEL", key]]);
+        for (const key of redis.keys().filter((name) => /^nl:(tier|yearly):price:/.test(name))) await pipeline([["DEL", key]]);
         await pipeline([["SET", LOCK, "another-switch-token", "EX", 60]]);
         tries = 0; billed = 0; stripeCalls = 0;
       };

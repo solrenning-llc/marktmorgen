@@ -2948,7 +2948,7 @@ export const COST_LINES: CostLine[] = [
       { file: "lib/membership-manage.ts", names: ["MANAGE_CUSTOMERS_MAX = 20", "MANAGE_GRANT_BYTES = 700", "Promise.allSettled(customersOf(grant)"] },
       // The press that switches a membership (tiers and yearly) takes SWITCH_REQUEST_UNITS public requests before it begins: its lock and
       // the holding of it, and its waits on the creator's Stripe account, are more than one request's (SWITCH_READ).
-      { file: "app/api/store/manage/switch/route.ts", names: ["takeBuyerReadExact(store, SWITCH_REQUEST_UNITS - 1)"] },
+      { file: "app/api/store/manage/switch/route.ts", names: ["takePublicRequestRefusal(store, \"buyer\", Date.now(), SWITCH_REQUEST_UNITS - 1)"] },
       { file: "lib/tier-switch.ts", names: ["SWITCH_COMMANDS = 60", "SWITCH_STRIPE_WAITS = 5", "SWITCH_REQUEST_UNITS = 9"] },
       // The member's checkout, which proves the claim again under that same count, makes one customer on the creator's account
       // with the proved address so the buyer cannot type another over it (Codex X4 on #2999): one more call inside those five.

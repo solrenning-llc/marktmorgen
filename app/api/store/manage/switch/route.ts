@@ -1,4 +1,3 @@
-import { takeBuyerReadExact } from "@/lib/buyer-actions";
 import { withinStore } from "@/lib/metered-limits";
 import type { NextRequest } from "next/server";
 import { countLeave } from "@/lib/leave-flow";
@@ -6,6 +5,7 @@ import { originFrom } from "@/lib/request-origin";
 import { normaliseHandle, storeForHandle } from "@/lib/store";
 import { MANAGE_TOKEN_PATTERN, linkIsLive } from "@/lib/membership-manage";
 import { SWITCH_REQUEST_UNITS, switchTier } from "@/lib/tier-switch";
+import { takePublicRequestRefusal } from "@/lib/traffic";
 import { YEARLY_TARGET, switchYearly } from "@/lib/yearly-switch";
 import { clientAddress, fromAnotherSite, limited, unknownLimit } from "@/lib/request-guard";
 import { type DigitalConsent, consentFromForm } from "@/lib/digital-consent";
@@ -78,9 +78,9 @@ export async function POST(request: NextRequest) {
   if (room === "unknown") return back("error");
   if (!room) return back("limited");
   // The rest of what the switch reads, writes and waits on, before any of it: with no room for it, nothing is asked of Stripe.
-  const rest = await takeBuyerReadExact(store, SWITCH_REQUEST_UNITS - 1).catch(unknownLimit);
-  if (rest === "unknown") return back("error");
-  if (!rest) return back("limited");
+  // A count that was not made, or did not read, is "error": never that there were too many.
+  const rest = await takePublicRequestRefusal(store, "buyer", Date.now(), SWITCH_REQUEST_UNITS - 1);
+  if (rest !== "ok") return back(rest === "unknown" ? "error" : "limited");
 
   // The same membership, paid yearly (lib/yearly-switch.ts). From the emailed
   // link, which opens nothing else, the member comes back to the page that

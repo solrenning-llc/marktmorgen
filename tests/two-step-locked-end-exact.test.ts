@@ -67,6 +67,8 @@ async function turnOnApp(email: string, session: string, backup: string): Promis
 
 /** Where lib/recovery-address.ts keeps the day of an account's recovery lock. */
 const untilKeyOf = (email: string) => `nl:auth:rec:until:${createHash("sha256").update(`nimbus-rec-until:${email}`).digest("hex").slice(0, 40)}`;
+/** Where lib/two-step.ts keeps an account's app. */
+const recordKeyOf = (email: string) => `nl:2fa:${createHash("sha256").update(`nimbus-2fa:${email}`).digest("hex").slice(0, 40)}`;
 
 async function main(): Promise<void> {
   redis.clear();
@@ -341,17 +343,73 @@ async function main(): Promise<void> {
       }
       return replies;
     }) as typeof redis.pipeline;
+    redis.run(["SET", untilKeyOf(OWNER), String(pastDay())]);
+    const mailsBefore = mails.length;
     let one: unknown;
     let two: unknown;
+    let told: unknown[] = [];
     try {
       one = await pressCancel(ownerBrowser);
+      told = [mails.length - mailsBefore, lastTo(OWNER).includes("We could not confirm that the request"), lastTo(OWNER).includes("stay locked for them"), redis.run(["GET", untilKeyOf(OWNER)])];
       two = await pressCancel(ownerBrowser);
     } finally {
       restore();
     }
     is("first an error, then never said to be logged out while one is in", [one, two], [[500, { ok: false, error: "server_error" }], [200, { ok: true, loggedOut: false }]]);
+    is("the owner is told at once, since the page may show no Cancel when it is opened again; the recovery address's old day is gone", told, [1, true, true, null]);
+    is("and the second press sends no notice of a request", mails.length - mailsBefore, 1);
     is("control: that one is still in, and the other is not", [await emailForSession(first), await emailForSession(second)].filter(Boolean), [OWNER]);
     is("once the database answers, it is logged out", [await pressCancel(ownerBrowser), await emailForSession(first), await emailForSession(second)], [[200, { ok: true, loggedOut: true }], null, null]);
+  }
+
+  part("The same outage when the recovery address is taken away: asked again, it still closes what was opened");
+  {
+    const { OWNER, a: first, b: second, keyA } = await twoLocked("d5");
+    let off = false;
+    redis.pipeline = (async (commands: Command[]) => {
+      if (commands[0]?.[0] === "DEL" && commands[0][1] === keyA) return commands.map(() => null);
+      if (isKeptSet(commands[0])) return commands.map(() => null);
+      if (off && commands.length === 1 && commands[0][0] === "GET" && !String(commands[0][1]).includes("lock")) {
+        off = false;
+        throw new Error("the read was lost (synthetic)");
+      }
+      const replies = await real(commands);
+      if (isCallOff(commands[0])) {
+        off = true;
+        throw new Error("the answer was lost (synthetic)");
+      }
+      return replies;
+    }) as typeof redis.pipeline;
+    const ask = () => cancelReset(OWNER, "recovery").then((answer) => String(answer), () => "threw");
+    const answers: string[] = [];
+    let said = "";
+    try {
+      answers.push(await ask());
+      said = lastTo(OWNER);
+      answers.push(await ask());
+    } finally {
+      restore();
+    }
+    is("an error both times, so the address is not taken away while one is still in", answers, ["threw", "threw"]);
+    is("told that it could not be confirmed that they are still locked", [said.includes("We could not confirm that the request"), said.includes("could not confirm that they are still locked"), said.includes("stay locked for them")], [true, true, false]);
+    is("control: one is still in", [await emailForSession(first), await emailForSession(second)].filter(Boolean), [OWNER]);
+    is("once the database answers, it is logged out and the address may go", [await ask(), await emailForSession(first)], ["false", null]);
+  }
+
+  part("Cancel in a page left open after two-step login was turned off elsewhere");
+  {
+    const { OWNER } = await twoLocked("d6");
+    const ownerBrowser = await openSession(OWNER, "app");
+    is("(control) its record goes", redis.run(["DEL", recordKeyOf(OWNER)]), 1);
+    const mailsBefore = mails.length;
+    intercept((commands) => (commands[0]?.[0] === "SMEMBERS" ? [null] : undefined));
+    let answer: unknown;
+    try {
+      answer = await pressCancel(ownerBrowser);
+    } finally {
+      restore();
+    }
+    is("nobody is told that it stays on", [answer, mails.length - mailsBefore], [[200, { ok: true, loggedOut: true }], 0]);
   }
 
   part("Somebody let in while the owner calls the day off is not left in");

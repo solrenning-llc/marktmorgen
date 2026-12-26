@@ -759,21 +759,42 @@ async function keepLocked(email: string, now: number): Promise<boolean> {
  * keeps them locked could not be confirmed: never said to stay locked (review
  * of #4491). false only when no request was pending. When the write that calls
  * it off is not confirmed, the record is read again: called off there, all of
- * the above is done; otherwise it throws. Cancel pressed again may then find
- * nothing pending, so it logs out and answers for any session still locked.
+ * the above is done; otherwise the sessions are logged out all the same and it
+ * throws, the owner emailed first when they could not be: called off or not,
+ * the page may show no request, and no Cancel, when it is opened again. Asked
+ * again from the studio it may then find nothing pending, so it logs out any
+ * session still locked, and answers for it with no notice of a request.
  */
 export async function cancelReset(email: string, why: "login" | "studio" | "recovery"): Promise<boolean | "kept-locked" | "not-kept"> {
   const called = await withTwoStep(email, async (held) => {
     const record = await read(email);
-    if (!record || record.reset === 0) return "none";
+    if (!record) return "off";
+    if (record.reset === 0) return "none";
     if (await writeHeld(held, email, { ...record, reset: 0 })) return "called";
     // Its answer may be all that was lost.
     return (await read(email).catch(() => null))?.reset === 0 ? "called" : "unknown";
   });
-  if (called === "none" && why !== "studio") return false;
+  // With no app on, nothing is locked. A login meets no request on most days, and closes nothing then.
+  if (called === "off" || (called === "none" && why === "login")) return false;
   const ended = await endLocked(email);
-  if (called === "none" && ended === "ended") return false;
-  if (called === "unknown") throw new UnknownReplyError("calling off a request to turn two-step login off");
+  const left = ended === "kept" ? STILL_LOCKED : NOT_KEPT;
+  if (called === "none") {
+    if (ended === "ended") return false;
+    if (why === "recovery") throw new UnknownReplyError("the sessions let in without a second step");
+    return ended === "kept" ? "kept-locked" : "not-kept";
+  }
+  if (called === "unknown") {
+    // A login ends the recovery lock itself, and tries again there (endRecoveryAccess).
+    if (why !== "login") await endRecoveryLock(email).catch(() => console.error("ending the recovery address's lock failed"));
+    if (ended !== "ended") {
+      await tell(
+        email,
+        "Log out of all devices on your Marktmorgen account",
+        `We could not confirm that the request to turn off two-step login was canceled, and the browsers let in without it could not be logged out just now. ${left}`,
+      ).catch(() => console.error("telling the owner of the browsers still let in failed"));
+    }
+    throw new UnknownReplyError("calling off a request to turn two-step login off");
+  }
   await endRecoveryLock(email);
   const canceled =
     why === "login"
@@ -786,7 +807,7 @@ export async function cancelReset(email: string, why: "login" | "studio" | "reco
     "Two-step login stays on for your Marktmorgen account",
     ended === "ended"
       ? `${canceled}, and the browsers let in without it were logged out.`
-      : `${canceled}, but the browsers let in without it could not be logged out just now. ${ended === "kept" ? STILL_LOCKED : NOT_KEPT}`,
+      : `${canceled}, but the browsers let in without it could not be logged out just now. ${left}`,
   );
   return ended === "ended" ? true : ended === "kept" ? "kept-locked" : "not-kept";
 }
@@ -1134,7 +1155,8 @@ export async function finishSignIn(token: string, typed: string, now = Date.now(
     const [removed] = await redisPipeline([["DEL", key]]);
     if (countOf(removed) !== 1) return { ok: false, reason: "expired" };
     // The owner has the second step after all: anything opened without it is called off.
-    // The code is spent, so a call-off that fails never costs the login: the day stays shown in the studio, with Cancel.
+    // The code is spent, so a call-off that fails never costs the login: a day still set stays shown in the studio, with
+    // Cancel, and the owner is told of any browser that could not be logged out (cancelReset).
     await cancelReset(hold.e, "login").catch(() => console.error("calling off a two-step reset failed"));
     await endRecoveryAccess(hold.e);
     return { ok: true, email: hold.e, how: checked, byGoogle: hold.g === 1, generation };

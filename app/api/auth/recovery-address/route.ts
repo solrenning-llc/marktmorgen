@@ -60,7 +60,8 @@ export async function POST(request: NextRequest) {
     if (body.action === "confirm") {
       const done = await confirmRecoveryAddress(email, session, typeof body.code === "string" ? body.code.slice(0, 20) : "");
       if (typeof done === "string") return Response.json({ ok: false, error: done }, { status: 400 });
-      // The address is replaced already; a day that could not be called off stays shown in the studio, with Cancel.
+      // The address is replaced already. A day still set stays shown in the studio, with Cancel, and the owner is told
+      // of any browser that could not be logged out when calling it off failed (cancelReset).
       await cancelReset(email, "recovery").catch(() => console.error("calling off a two-step reset after a new recovery address failed"));
       return Response.json({ ok: true, address: done.address });
     }

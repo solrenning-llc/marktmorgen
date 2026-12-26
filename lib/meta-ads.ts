@@ -827,7 +827,7 @@ async function exactConnection(statsId: string, whole = false): Promise<Connecti
  * Forgets every store a Meta user connected. Returns, for each, who to tell.
  *
  * Read exactly (CX-123 rule 24): the user's stores, each connection and each
- * deletion. An unknown reply throws before the user's index is deleted, so
+ * deletion. An unknown reply throws with the rest of the user's index kept, so
  * the callback answers 503 without a confirmation code
  * (app/api/integrations/meta/deauthorize) and Meta asks again; nothing the
  * user connected is left without a way to find it.
@@ -852,8 +852,9 @@ export async function forgetMetaUser(
   start?: number,
 ): Promise<{ statsId: string; owner: { email: string; handle: string } }[]> {
   if (!isRedisConfigured() || !user) return [];
-  // A store this user connected after the notice (cutoff, ms) is theirs again: kept, and kept in the index.
-  const kept: string[] = [];
+  // Listed with no connection of this user: only these are taken out of the index below. Each store forgotten took itself
+  // out (forget), and one connected again since put itself back, for the next notice to find.
+  const stale: string[] = [];
   const read = repliesFor(await redisPipeline([["SET", goneKey(user), String(Date.now()), "EX", GONE_SECONDS], ["SMEMBERS", userKey(user)]]), 2);
   if (!read || read[0] !== "OK") throw new UnknownReplyError("the mark of a Meta user's deletion");
   const stores = stringList(read[1]);
@@ -869,22 +870,17 @@ export async function forgetMetaUser(
   try {
     for (const statsId of pass) {
       const c = await exactConnection(statsId);
-      if (!c || c.user !== user) continue;
-      if (c.connectedAt > cutoff) {
-        kept.push(statsId);
+      if (!c || c.user !== user) {
+        stale.push(statsId);
         continue;
       }
+      // Connected after the notice (cutoff, ms), it is theirs again: kept, and kept in the index.
+      if (c.connectedAt > cutoff) continue;
       await forget(statsId, c);
       forgot.push({ statsId, owner: c.owner });
     }
-    const walked = pass.filter((statsId) => !kept.includes(statsId));
-    if (stores.length > pass.length) {
-      if (walked.length) await deleteConfirmed([["SREM", userKey(user), ...walked]], "a Meta user's walked stores");
-      throw new MetaIncompleteForget(forgot, "more stores than one pass walks; the next callback walks the rest");
-    }
-    if (kept.length) {
-      if (walked.length) await deleteConfirmed([["SREM", userKey(user), ...walked]], "a Meta user's walked stores");
-    } else await deleteConfirmed([["DEL", userKey(user)]], "a Meta user's index deletion");
+    if (stale.length) await deleteConfirmed([["SREM", userKey(user), ...stale]], "a Meta user's stores no longer connected");
+    if (stores.length > pass.length) throw new MetaIncompleteForget(forgot, "more stores than one pass walks; the next callback walks the rest");
   } catch (error) {
     throw error instanceof MetaIncompleteForget ? error : new MetaIncompleteForget(forgot, error);
   }

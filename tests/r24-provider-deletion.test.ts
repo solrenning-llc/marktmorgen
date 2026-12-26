@@ -174,7 +174,6 @@ const DELETIONS: [string, string, string, () => Promise<unknown>][] = [
       ["Meta's notice", op, key, () => forgetMetaUser(META)],
     ],
   ),
-  ["Meta's notice", "DEL", metaUserKey(META), () => forgetMetaUser(META)],
   ...([["DEL", zoomConnKey("cstats")], ["DEL", "nl:meet:test:cstats:zoom"], ["SREM", zoomUserKey(ZOOM)]] as [string, string][]).flatMap(
     ([op, key]): [string, string, string, () => Promise<unknown>][] => [
       ["Zoom disconnected", op, key, () => disconnect("cstats", "zoom")],
@@ -243,6 +242,19 @@ test("Meta: connected again while the answer was on its way: the new connection 
   assert.equal(redis.run(["GET", key]), again);
 });
 
+test("Meta's notice: a store listed with no connection leaves the user's index, on an answer that can be its own", async () => {
+  redis.clear();
+  seedMeta(META, "cstats");
+  redis.run(["DEL", metaConnKey("cstats")]);
+  bend("SREM", metaUserKey(META), 2);
+  try {
+    await assert.rejects(() => forgetMetaUser(META));
+  } finally { restore(); }
+  redis.run(["SADD", metaUserKey(META), "cstats"]);
+  assert.deepEqual(await forgetMetaUser(META), []);
+  assert.equal(redis.run(["EXISTS", metaUserKey(META)]), 0);
+});
+
 test("Meta: connected again once the first deletion is known to have landed: the new connection is not taken away", async () => {
   for (const run of [() => forgetMetaUser(META), () => disconnectMeta("cstats")]) {
     redis.clear();
@@ -271,6 +283,8 @@ test("Meta: connected again once the first deletion is known to have landed: the
     } finally { restore(); }
     assert.equal(back, true);
     assert.equal(redis.run(["GET", key]), again);
+    // Still listed, so their next notice finds it.
+    assert.equal(redis.run(["SISMEMBER", metaUserKey(META), "cstats"]), 1);
   }
 });
 

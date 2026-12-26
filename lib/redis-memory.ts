@@ -4411,9 +4411,9 @@ export class MemoryRedis {
         // inside it is counted as Upstash bills a script (scriptCalls).
         if (key.startsWith("-- marktmorgen:meta-finish:v3\n")) {
           const { keys, argv } = evalShape(args);
-          if (keys.length !== 8 || argv.length !== 6 || !/^[1-9][0-9]{0,15}$/.test(argv[1]) || argv[2] === "" || argv[3] === "" || argv[5] === "") return -1;
-          const [conn, read, stores, user, goneMark, live, erasing, generation] = keys;
-          const [connection, cutoff, statsId, field, fenceStatsId, ref] = argv;
+          if (keys.length !== 9 || argv.length !== 7 || (argv[6] !== "0" && argv[6] !== "1") || !/^[1-9][0-9]{0,15}$/.test(argv[1]) || argv[2] === "" || argv[3] === "" || argv[5] === "") return -1;
+          const [conn, read, stores, user, goneMark, live, erasing, generation, lines] = keys;
+          const [connection, cutoff, statsId, field, fenceStatsId, ref, otherAccount] = argv;
           const call = (command: (string | number)[]) => {
             this.scriptCalls += 1;
             return this.run(command);
@@ -4450,6 +4450,7 @@ export class MemoryRedis {
           call(["DEL", read]);
           call(["SADD", stores, statsId]);
           call(["SADD", user, statsId]);
+          if (otherAccount === "1") call(["DEL", lines]);
           return 1;
         }
         if (key.startsWith("-- marktmorgen:capped-count:v3\n")) return this.cappedCount(args);

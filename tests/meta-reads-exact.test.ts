@@ -301,12 +301,53 @@ for (const [label, runs, answer] of [["lost", true, "throw"], ["unreadable", tru
       assert.notEqual((await conn(statsId)).user, other);
       assert.deepEqual([givenBack, old, listed], [1, null, 0], "the other person's permission goes back, with the old account's lines and place");
     } else {
-      assert.ok(seen.error instanceof UnknownReplyError, "the creator is asked to try again");
+      assert.equal((seen.error as Error).message, "synthetic: the answer was lost", "the creator is asked to try again, and the log has the real cause");
       assert.equal((await conn(statsId)).user, other, "and the old connection stands whole");
       assert.deepEqual([givenBack, JSON.parse(String(old)), listed], [0, [OLD_LINE], 1]);
     }
   });
 }
+
+test("finishMeta: another account, and nothing sent after the write arrives: the old account's lines are gone with it", async () => {
+  const other = "10150000000000099";
+  const { statsId } = await fresh((record) => ({ ...record, user: other }));
+  const store = (await storeForEmail(OWNER))!;
+  let ran = false;
+  redis.pipeline = (async (commands: Command[]) => {
+    if (ran) throw new Error("synthetic: the connection to Redis was lost");
+    const answer = await real(commands);
+    ran = commands.some((command) => command[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:meta-finish:"));
+    return answer;
+  }) as typeof redis.pipeline;
+  await settle(() => finishMeta({ statsId, sid: store.sid, code: "good-code", redirect: "https://marktmorgen.com/api/integrations/meta/callback", by: OWNER, owner: { email: store.email, handle: store.handle }, currency: "usd", startedAt: Date.now() }));
+  redis.pipeline = real;
+  assert.notEqual((await conn(statsId)).user, other, "the new connection was kept");
+  assert.equal((await real([["GET", linesKey(statsId)]]))[0], null, "never read beside the new account's");
+});
+
+test("finishMeta: a refusal by the script asks nothing more, and Redis's own error is the one thrown", async () => {
+  const { statsId } = await fresh();
+  const store = (await storeForEmail(OWNER))!;
+  const finish = () => finishMeta({ statsId, sid: store.sid, code: "good-code", redirect: "https://marktmorgen.com/api/integrations/meta/callback", by: OWNER, owner: { email: store.email, handle: store.handle }, currency: "usd", startedAt: Date.now() });
+  const isFinish = (commands: Command[]) => commands.some((command) => command[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:meta-finish:"));
+  let after = -1;
+  redis.pipeline = (async (commands: Command[]) => {
+    if (after >= 0) after += 1;
+    if (!isFinish(commands)) return real(commands);
+    after = 0;
+    return [-1];
+  }) as typeof redis.pipeline;
+  const refused = await settle(finish);
+  assert.ok(refused.error instanceof UnknownReplyError);
+  assert.equal(after, 0, "nothing was written, so nothing is read back");
+  redis.pipeline = (async (commands: Command[]) => {
+    if (!isFinish(commands)) return real(commands);
+    throw new Error("synthetic: WRONGTYPE");
+  }) as typeof redis.pipeline;
+  const failed = await settle(finish);
+  redis.pipeline = real;
+  assert.equal((failed.error as Error).message, "synthetic: WRONGTYPE");
+});
 
 test("chooseAccount: choosing the account it already reads leaves the daily pass's generation as it is", async () => {
   const { statsId } = await fresh();

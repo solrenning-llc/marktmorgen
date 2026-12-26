@@ -405,10 +405,12 @@ const NEXT_GENERATION = CHOOSE_IF_CONNECTED.slice(CHOOSE_IF_CONNECTED.indexOf("l
  * Since v3 (#5883) the daily pass's generation, KEYS[8] (GEN_KEY), moves on in the write that keeps the connection,
  * one MSET as CHOOSE_IF_CONNECTED does it: a connection kept is always read by the next pass, with no second write
  * whose lost answer left it waiting for the next UTC day. A generation INCR would refuse, or an MSET Redis refuses,
- * is -1 with nothing written. As many calls as before, the separate INCR counted.
+ * is -1 with nothing written. The lines kept of an account no longer read, KEYS[9], go in the same step when ARGV[7]
+ * is "1": deleted after it, a deletion that failed was never tried again, since the next try finds the new account in
+ * the old one's place. As many calls as before, the separate INCR and that DEL counted.
  */
 const FINISH_UNLESS_GONE = `-- marktmorgen:meta-finish:v3
-if #KEYS ~= 8 or #ARGV ~= 6 or #ARGV[2] > 16 or not string.match(ARGV[2], "^[1-9]%d*$") or ARGV[3] == "" or ARGV[4] == "" or ARGV[6] == "" then return -1 end
+if #KEYS ~= 9 or #ARGV ~= 7 or (ARGV[7] ~= "0" and ARGV[7] ~= "1") or #ARGV[2] > 16 or not string.match(ARGV[2], "^[1-9]%d*$") or ARGV[3] == "" or ARGV[4] == "" or ARGV[6] == "" then return -1 end
 if redis.call("HGET", KEYS[7], ARGV[4]) then return 2 end
 if ARGV[5] == "" then
   if redis.call("GET", KEYS[6]) ~= ARGV[6] then return 2 end
@@ -432,6 +434,7 @@ if type(wrote) == "table" and wrote.err then return -1 end
 redis.call("DEL", KEYS[2])
 redis.call("SADD", KEYS[3], ARGV[3])
 redis.call("SADD", KEYS[4], ARGV[3])
+if ARGV[7] == "1" then redis.call("DEL", KEYS[9]) end
 return 1`;
 
 /**
@@ -641,21 +644,29 @@ export async function finishMeta(input: {
   if (!owner) return { ok: false, error: "closed" };
   const fence = await storeLiveFence(owner);
   if (fence.statsId === null) throw new UnknownReplyError("keeping a Meta connection only while its store is live");
-  const keys = [connKey(input.statsId), readKey(input.statsId), STORES_KEY, userKey(user), goneKey(user), fence.live, fence.erasing, GEN_KEY];
+  const keys = [connKey(input.statsId), readKey(input.statsId), STORES_KEY, userKey(user), goneKey(user), fence.live, fence.erasing, GEN_KEY, linesKey(input.statsId)];
   const wrote = JSON.stringify(connection);
-  const replies = repliesFor(await redisPipeline([["EVAL", FINISH_UNLESS_GONE, keys.length, ...keys, wrote, input.startedAt - GONE_MARGIN_MS, input.statsId, fence.field, fence.statsId, fence.ref]]).catch(() => null), 1);
+  const otherAccount = before && before.account !== connection.account ? "1" : "0";
+  let failure: unknown;
+  const replies = repliesFor(
+    await redisPipeline([["EVAL", FINISH_UNLESS_GONE, keys.length, ...keys, wrote, input.startedAt - GONE_MARGIN_MS, input.statsId, fence.field, fence.statsId, fence.ref, otherAccount]]).catch((error) => {
+      failure = error;
+      return null;
+    }),
+    1,
+  );
   let kept = replies ? countOf(replies[0]) : null;
-  // The answer lost: the step ran if the kept connection is this very one (its token's seal is never the same twice).
-  // Without this, a second try would find the new connection in the old one's place, and what is below, the old
-  // person's permission and the old account's lines, would never be done.
-  if (kept !== 0 && kept !== 1 && kept !== 2) {
+  // The answer lost, or of no shape the script has (its -1 and -2 are refusals: nothing was written): the step ran if
+  // the kept connection is this very one (its token's seal is never the same twice). Without this, a second try would
+  // find the new connection in the old one's place, and the old person's permission below would never be given back.
+  if (kept === null && typeof replies?.[0] !== "number") {
     const back = repliesFor(await redisPipeline([["GET", connKey(input.statsId)]]), 1);
     if (back?.[0] === wrote) kept = 1;
   }
   // The store's erasure began, or it is gone or moved, while Meta answered: nothing is kept. Its Meta permission is not
   // given back here: the same login may still serve another store (#4159 owns that), and nothing of it was kept.
   if (kept === 2) return { ok: false, error: "closed" };
-  if (kept !== 0 && kept !== 1) throw new UnknownReplyError("keeping a Meta connection only while its store is live and its user was not deleted since");
+  if (kept !== 0 && kept !== 1) throw failure ?? new UnknownReplyError("keeping a Meta connection only while its store is live and its user was not deleted since");
   if (kept === 0) {
     // Deleted since the flow began: nothing is kept, and the permission this flow was holding goes back to Meta.
     await call("DELETE", "/me/permissions", {}, token).catch(() => ({}));
@@ -667,8 +678,6 @@ export async function finishMeta(input: {
     await giveBack(input.statsId, before).catch(() => {});
     await redisPipeline([["SREM", userKey(before.user), input.statsId]]).catch(() => {});
   }
-  // Lines of an account no longer read go.
-  if (before && before.account !== connection.account) await deleteConfirmed([["DEL", linesKey(input.statsId)]], "the lines of an account no longer read");
   const view = (await metaView(input.statsId, input.currency)) as MetaAdsView;
   return { ok: true, view, account: view.account };
 }

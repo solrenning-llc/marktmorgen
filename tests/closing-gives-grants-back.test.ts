@@ -245,6 +245,22 @@ async function main(): Promise<void> {
     is("the renewed token is given back, since the one kept stopped working, and the store waits", [asked, await gone()], [ALL.slice(0, 3), false]);
   }
 
+  part("Another store connects the closing store's Zoom account while Zoom answers the renewal");
+  {
+    const { at } = await closing();
+    whileRenewing = () => {
+      redis.run(["SET", `nl:meet:conn:${OTHER}:zoom`, meetConnection(OTHER, "zoom")]);
+      redis.run(["SADD", meetUser("zoom"), OTHER]);
+    };
+    await erase(at);
+    whileRenewing = () => {};
+    is("its access is not ended, and the store goes", [asked, await gone()], [[ALL[0], ALL[1], ALL[3]], true]);
+    const unread = await closing();
+    let looks = 0;
+    await answering((commands) => (commands[0][0] === "SMEMBERS" && String(commands[0][1]) === meetUser("zoom") && (looks += 1) === 2 ? [{ unexpected: true }] : undefined), () => erase(unread.at));
+    is("nor when who uses the account does not read then: the store goes all the same", [looks, asked, await gone()], [2, [ALL[0], ALL[1], ALL[3]], true]);
+  }
+
   part("A renewal answered after the store began to go");
   {
     const { statsId } = await closing();

@@ -3718,11 +3718,11 @@ export const STALE_ID_WIRE_BYTES = (MAX_TEAM + 10) * 1024;
  * place in its account's index taken out in a fenced step (EVAL, GET, SREM), that index read (SMEMBERS), and the
  * store's lock made to last after the provider (holdLock: EVAL, GET, EXPIRE); the connections in the index read in
  * USE_READS commands for Google and for Zoom and in one for Meta; and the lock made to last once more after Zoom's
- * renewal.
+ * renewal, when the index and its connections are read again.
  */
-export const CLOSING_GIVE_BACK_COMMANDS = 3 * (1 + 3 + 1 + 3) + 2 * USE_READS + 1 + 3;
+export const CLOSING_GIVE_BACK_COMMANDS = 3 * (1 + 3 + 1 + 3) + 2 * USE_READS + 1 + 3 + (1 + USE_READS);
 /** The connections those reads bring back, each at its capped 4 KB (tests/store-data-registry.ts), and the store's own three. */
-export const CLOSING_GIVE_BACK_BYTES = (3 + 2 * USE_READ * USE_READS + META_FORGET_PASS) * 4 * 1024;
+export const CLOSING_GIVE_BACK_BYTES = (3 + 3 * USE_READ * USE_READS + META_FORGET_PASS) * 4 * 1024;
 export const PREPARE_COMMANDS = (1 + MAX_TEAM) * (2 * CLAIM_PAGES + SERVED_COMMANDS) + CLAIMS_LEFT_COMMANDS + 100 + CLOSE_RECORD_COMMANDS + WALK_START_READ_COMMANDS + PLAN_RUNS_READ_COMMANDS + DUE_READ_COMMANDS + ERASING_MARK_COMMANDS + FENCED_PREPARE_COMMANDS + MAX_TEAM * STALE_ID_COMMANDS + CLOSING_GIVE_BACK_COMMANDS + 1;
 
 /**

@@ -104,6 +104,48 @@ async function main(): Promise<void> {
   redis.pipeline = pipeline;
   is("the lock lasts a full term again after it", left > 15, true);
 
+  part("Another store connects the same account while Zoom answers the renewal");
+  const joined = "nl:meet:conn:another-store:zoom";
+  const index = () => redis.keys().find((key) => key.startsWith("nl:meet:user:zoom:")) ?? "";
+  const join = () => {
+    redis.run(["SET", joined, String(redis.run(["GET", `nl:meet:conn:${store.statsId}:zoom`]))]);
+    redis.run(["SADD", index(), "another-store"]);
+  };
+  store = await world();
+  await connect(store, "zoom", "acct-1");
+  wait(90);
+  duringRenewal = join;
+  const shared = await disconnectFor(store.statsId!, "zoom");
+  is("its access is not ended, and the answer says why", [shared.providerAccessRemoved, shared.grantKept, asked, kept(store, "zoom")], [false, "shared", ["renewal ok"], 0]);
+  store = await world();
+  await connect(store, "zoom", "acct-1");
+  wait(90);
+  duringRenewal = join;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands.some((c) => c[0] === "DEL" && c[1] === `nl:meet:conn:${store.statsId}:zoom`)) redis.run(["DEL", joined]);
+    return pipeline(commands);
+  }) as typeof redis.pipeline;
+  const later = await disconnectFor(store.statsId!, "zoom");
+  redis.pipeline = pipeline;
+  is("and gone by the second look: the renewed token gives it back, with no other renewal", [later.providerAccessRemoved, asked], [true, ["renewal ok", "revoked"]]);
+
+  part("The longest disconnection: many stores on the account, found, then gone, and a renewal");
+  store = await world();
+  await connect(store, "zoom", "acct-1");
+  wait(90);
+  for (let i = 0; i < 99; i += 1) redis.run(["SADD", index(), `a-store-long-gone-${i}`]);
+  join();
+  let sent = 0;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    // A script is billed with what it runs inside.
+    for (const c of commands) sent += c[0] === "EVAL" ? 1 + (String(c[1]).match(/redis\.call\(/g) ?? []).length : 1;
+    if (commands.some((c) => c[0] === "DEL" && c[1] === `nl:meet:conn:${store.statsId}:zoom`)) redis.run(["DEL", joined]);
+    return pipeline(commands);
+  }) as typeof redis.pipeline;
+  const longest = await disconnectFor(store.statsId!, "zoom");
+  redis.pipeline = pipeline;
+  is(`given back in ${sent} commands, one studio request's twenty at the most`, [longest.providerAccessRemoved, sent <= 20], [true, true]);
+
   part("The token is still good: used as it is");
   store = await world();
   await connect(store, "zoom", "acct-1");

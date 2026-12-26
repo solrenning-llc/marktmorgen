@@ -659,21 +659,22 @@ function renewalFirst(statsId: string, c: Connection, host = ""): string {
 }
 
 /**
- * Gives a connection's grant back: true only when the provider confirmed it (lib/meet-providers.ts revoke). A Zoom
- * token that ran out is renewed first; when that fails, the one kept is still tried. `keep` makes the caller's lock
- * last after the renewal.
+ * The token to give a connection's grant back with, and whether it was renewed for it: a Zoom token that ran out is
+ * (renewalFirst), and when that fails the one kept is still tried. The connection in hand takes the new tokens, since
+ * the ones it had stopped working with them. `keep` makes the caller's lock last after the renewal.
  */
-async function giveBack(statsId: string, c: Connection, host = "", keep?: () => Promise<unknown>): Promise<boolean> {
-  let token = grantToken(statsId, c.provider, c, host);
+async function liveGrant(statsId: string, c: Connection, host: string, keep?: () => Promise<unknown>): Promise<{ token: string; renewed: boolean }> {
   const refresh = renewalFirst(statsId, c, host);
   if (refresh) {
-    token = await refreshTokens(c.provider, refresh).then(
-      (tokens) => tokens.access,
-      (error) => (console.error("renewing a meeting connection to give its access back failed", error), token),
-    );
+    const tokens = await refreshTokens(c.provider, refresh).catch((error) => (console.error("renewing a meeting connection to give its access back failed", error), null));
+    if (tokens) {
+      c.access = seal(tokens.access, context(statsId, c.provider, "access", host));
+      c.refresh = seal(tokens.refresh, context(statsId, c.provider, "refresh", host));
+      c.expires = tokens.expires;
+    }
     await keep?.().catch(() => {});
   }
-  return token ? await revoke(c.provider, token) : false;
+  return { token: grantToken(statsId, c.provider, c, host), renewed: Boolean(refresh) };
 }
 
 /** How a team host's own calendar is listed in its account's index (userKey), beside the stores' stats ids. */
@@ -695,8 +696,8 @@ const hostMember = (host: string) => `${HOST_MEMBER}${host}`;
  * Read USE_READ at a time in one command, stopping at the first use, so an account many stores share is one read; at
  * most USE_READS of them, with nobody found by then, past which it is not known.
  */
-export const USE_READ = 20;
-export const USE_READS = 5;
+export const USE_READ = 50;
+export const USE_READS = 2;
 async function grantUse(provider: MeetProvider, accountId: string, leaving = ""): Promise<"used" | "free" | "unknown" | "unread"> {
   if (!accountId) return "unknown";
   try {
@@ -726,8 +727,13 @@ const keptFor = (use: "used" | "unknown" | "unread"): GrantKept => (use === "use
 
 /** Gives a connection's grant back unless its account is still used here: whether the provider confirmed it, or why it was kept. */
 async function giveBackUnlessUsed(statsId: string, c: Connection, host = "", leaving = "", keep?: () => Promise<unknown>): Promise<boolean | GrantKept> {
-  const use = await grantUse(c.provider, c.account.id, leaving);
-  return use === "free" ? await giveBack(statsId, c, host, keep) : keptFor(use);
+  let use = await grantUse(c.provider, c.account.id, leaving);
+  if (use !== "free") return keptFor(use);
+  const { token, renewed } = await liveGrant(statsId, c, host, keep);
+  // Zoom may take seconds to renew it, and another store may have connected the account meanwhile: asked again.
+  if (renewed) use = await grantUse(c.provider, c.account.id, leaving);
+  if (use !== "free") return keptFor(use);
+  return token ? await revoke(c.provider, token) : false;
 }
 
 /**
@@ -901,6 +907,13 @@ export async function giveBackForClosing(statsId: string, hold: ClosingHold): Pr
           await revoke(provider, token).catch(() => false);
           throw lost;
         });
+        // Another store may have connected the account while Zoom answered. A look that does not read keeps its access
+        // too: the token this store had is spent, so a later run could not end it either.
+        const now = await grantUse(provider, left.accountId, statsId);
+        if (now !== "free") {
+          if (now !== "used") console.error("whether a closed store's meeting account is still used was not known once its token was renewed; its access may stay open", provider, now);
+          continue;
+        }
       }
       given = await revoke(provider, token);
     } catch (error) {

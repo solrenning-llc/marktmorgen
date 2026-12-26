@@ -188,7 +188,10 @@ async function main(): Promise<void> {
   part("The privacy policy says it, of both lists");
   const policy = readFileSync("app/privacy/page.tsx", "utf8").replace(/\s+/g, " ");
   const about = (id: string) => policy.slice(policy.indexOf(`<p id="${id}">`)).split("</p>")[0];
-  is("an unconfirmed place may go sooner on a full list", [/when the list is full, one whose button has ended may be deleted sooner/.test(about("waitlists")), /sooner when the list is full and their button has ended/.test(about("back-in-stock"))], [true, true]);
+  is("an unconfirmed place may go sooner on a full list", [/when the list, or the store&apos;s storage, is full, one whose button has ended may be deleted sooner/.test(about("waitlists")), /sooner when the list, or the store&apos;s storage, is full and their button has ended/.test(about("back-in-stock"))], [true, true]);
+
+  is("how long the link that removes an address works, in both", ["waitlists", "back-in-stock"].map((id) => /removes your address; it works for a year\./.test(about(id))), [true, true]);
+  is("and what becomes of requests nobody confirmed", /If nobody confirmed, they stay until the list ends\./.test(about("back-in-stock")), true);
 
   done();
 }

@@ -690,9 +690,9 @@ export default function PrivacyPage() {
           Only if you checked the box is your address added to the
           creator&apos;s list, once confirmed. The creator sees how many people
           are waiting, not who. Unconfirmed sign-ups are kept until the product
-          goes on sale; when the list is full, one whose button has ended may be
-          deleted sooner to make room. A link in every waitlist email removes
-          your address at any time.
+          goes on sale; when the list, or the store&apos;s storage, is full, one
+          whose button has ended may be deleted sooner to make room. A link in
+          every waitlist email removes your address; it works for a year.
         </p>
         <p id="back-in-stock">
           <strong className="text-black">Back in stock.</strong>{" "}
@@ -701,9 +701,10 @@ export default function PrivacyPage() {
           button to confirm it. Once it is confirmed, you get one email when the
           product is back; then your address leaves the list. Unconfirmed
           requests are deleted once everybody who confirmed has been told, or
-          sooner when the list is full and their button has ended. A list that
-          does not change for a year is deleted whole. A link in every one of
-          these emails removes your address at any time.
+          sooner when the list, or the store&apos;s storage, is full and their
+          button has ended. If nobody confirmed, they stay until the list ends.
+          A list that does not change for a year is deleted whole. A link in
+          every one of these emails removes your address; it works for a year.
         </p>
         <p>
           <strong className="text-black">Courses.</strong>{" "}

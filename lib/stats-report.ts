@@ -372,11 +372,12 @@ const teamKeys = (store: TeamStore) => [copiesKey(store.sid), ...new Set([store.
 /**
  * Read exactly (CX-123 rule 24): an empty set is nobody; any other shape throws, never "nobody". The list is kept
  * under the store's own id, so it goes along when the store changes its address; one still kept from before
- * under an address it has or had is read with it, until the list is next changed.
+ * under the address it has now is read with it, until the list is next changed. One under an address it had is an older
+ * list, and is not read (lib/release-address.ts).
  */
 export async function weeklyTeam(store: TeamStore): Promise<string[]> {
   if (!isRedisConfigured() || !store.sid) return [];
-  const replies = repliesFor(await redisPipeline([["SUNION", ...teamKeys(store)]]), 1);
+  const replies = repliesFor(await redisPipeline([["SUNION", copiesKey(store.sid), teamKey(store.handle)]]), 1);
   const members = replies ? stringList(replies[0]) : null;
   if (!members) throw new UnknownReplyError("who gets the weekly email");
   return members.sort();
@@ -414,12 +415,17 @@ export async function setWeeklyTeam(store: TeamStore & Pick<Store, "email" | "ex
   throw new UnknownReplyError("who gets the weekly email");
 }
 
-/** Before an address is let go: a list still kept under it goes to the store's own id, never to whoever takes the address next. */
+/** Before a store leaves its address: a list still kept under it goes to the store's own id. */
 export async function carryWeeklyTeam(store: Pick<Store, "sid">, handle: string): Promise<void> {
   if (!isRedisConfigured() || !store.sid) return;
   const people = stringList(repliesFor(await redisPipeline([["SMEMBERS", teamKey(handle)]]), 1)?.[0]);
   if (!people) throw new UnknownReplyError("who gets the weekly email");
   if (people.length) confirmedWrite(await redisPipeline([["SADD", copiesKey(store.sid), ...people], ["DEL", teamKey(handle)]]), [people.length, 1], "who gets the weekly email");
+}
+
+/** Deletes a list still kept under an address this store holds and is not at. Throws when that is not confirmed. */
+export async function dropWeeklyTeam(handle: string): Promise<void> {
+  if (isRedisConfigured()) confirmedWrite(await redisPipeline([["DEL", teamKey(handle)]]), [1], "a weekly email list from before");
 }
 
 /**

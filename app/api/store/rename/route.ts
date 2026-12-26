@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { renameHandle } from "@/lib/store";
+import { renameAddress } from "@/lib/release-address";
 import { guardStoreWrite } from "@/lib/store-request";
 
 const MAX_BODY_BYTES = 2_000;
@@ -15,7 +15,7 @@ export async function POST(request: NextRequest) {
   const handle = typeof body.handle === "string" ? body.handle : "";
 
   try {
-    const result = await renameHandle(ref, handle);
+    const result = await renameAddress(ref, handle);
     if (!result.ok) {
       return Response.json(
         { ok: false, error: result.reason, limit: result.limit },

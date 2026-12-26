@@ -69,6 +69,9 @@ async function main() {
     calls = 0;
     is(`nor one told about under ${at} before the mark was the store's own`, [await checkQuiet(store, now + (at === "harbor" ? 2 : 3) * day), emails], ["fine", 1]);
   }
+  // The address let go of since keeps counting (Store.releasedHandles).
+  calls = 0;
+  is("nor once that address is let go", [await checkQuiet({ ...store, previousHandles: [], releasedHandles: ["harbor"] }, now + 5 * day), emails], ["fine", 1]);
   await redis.pipeline([["DEL", `nl:quiet:sent:harbor:${last}`]]);
   const real = redis.pipeline;
   redis.pipeline = (async (commands: (string | number)[][]) => (commands[0]?.[0] === "MGET" && String(commands[0][1]).startsWith("nl:quiet:sent:") ? ["?"] : real.call(redis, commands))) as typeof redis.pipeline;

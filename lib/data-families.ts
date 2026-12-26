@@ -180,7 +180,7 @@ export type Closing =
   | { how: "expires"; days: number }
   | { how: "lapses"; days: number }
   | { how: "detach"; via: string }
-  | { how: "index" }
+  | { how: "index"; by?: "handle" }
   | { how: "company"; rest?: number };
 
 const E: Closing = { how: "erase" };
@@ -302,7 +302,7 @@ export const CLOSING: Readonly<Record<string, Closing>> = {
   "nl:grp:": er(400), "nl:grp:pi:": X(400), "nl:grp:take:": X(30),
   "nl:gsc:conn": C, "nl:gsc:q:": E, "nl:gsc:state:": C,
   "nl:health:": E,
-  "nl:heard:done:": X(30), "nl:heard:off": I,
+  "nl:heard:done:": X(30), "nl:heard:off": { how: "index", by: "handle" },
   "nl:hooks:anchor:": E, "nl:hooks:cfg:": E, "nl:hooks:d:": T("prepare", 7), "nl:hooks:evt:": X(30), "nl:hooks:log:": E,
   "nl:hooks:pos": C, "nl:hooks:q": I, "nl:hooks:stores": I, "nl:hooks:wait:": E,
   // A kept event (lib/webhook-outbox.ts) lives a week at most; a closed store's is let go by the replay (its store gone).

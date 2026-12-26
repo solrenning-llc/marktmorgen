@@ -174,6 +174,21 @@ async function main(): Promise<void> {
       is(what, await answered(picks, reply, () => hold(1500, previewOf)), null);
       is(`${what}: what may be held stays held, and is read`, [Number(await count()) > 0, await inLine()], [true, true]);
     }
+    // A step that never reached the database, and an answer cut short: the store is still put in line.
+    for (const [what, step] of [["the first step cut short", 0], ["the give-back never sent", 1]] as const) {
+      await fresh(1000);
+      const pipeline = redis.pipeline.bind(redis);
+      let steps = 0;
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        const at = commands.some((c) => c[1] === HOLDS) ? steps++ : -1;
+        if (at === 1 && step === 1) return lost();
+        const replies = await pipeline(commands);
+        return at === 0 && step === 0 ? replies.slice(0, -1) : replies;
+      }) as typeof redis.pipeline;
+      const got = await hold(1500);
+      redis.pipeline = pipeline;
+      is(what, [got, Number(await count()) > 0, await inLine()], [null, true, true]);
+    }
     is("a month that is not one", await holdPlayback(FOLDER, "11/2026", LIMIT, 60), null);
     is("a limit that is not a whole number", await holdPlayback(FOLDER, WINDOW, 0.5, 60), null);
   }

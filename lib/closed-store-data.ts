@@ -1446,14 +1446,16 @@ export function followable(found: string, family: string): boolean {
 
 /**
  * Takes a closing store's members out of one of the company's lists: a member named by an id a live store may hold
- * goes only when none holds it (claimOf, reuse), read before anything of the list is taken.
+ * goes only when none holds it (claimOf, reuse), read before anything of the list is taken. `byHandle`: a list whose
+ * members may also be addresses, whole, from before they were ids (nl:heard:off).
  */
-async function pruneIndex(key: string, owners: Owners, reuse: Reuse, page: Map<string, boolean>): Promise<number> {
+async function pruneIndex(key: string, owners: Owners, reuse: Reuse, page: Map<string, boolean>, byHandle = false): Promise<number> {
   const type = await typeOf(key);
   const claimed: [string, Claim][] = [];
   const take = (members: string[]) => {
     for (const member of members) {
-      const claim = claimOf(member, owners, reuse, true);
+      const owner = byHandle ? owners.byHandle.get(member) : undefined;
+      const claim = claimOf(member, owners, reuse, true) ?? (owner ? { owner, held: reuse.held.get(member) ?? null } : null);
       if (claim) claimed.push([member, claim]);
     }
   };
@@ -1511,7 +1513,7 @@ export async function walkPage(keys: string[], batch: Map<string, Batched>, owne
     const rule = family ? CLOSING[family] : null;
     if (!rule) continue;
     if (rule.how === "index") {
-      pruned += await pruneIndex(key, owners, reuse, page);
+      pruned += await pruneIndex(key, owners, reuse, page, rule.by === "handle");
       continue;
     }
     if (rule.how !== "erase") continue;

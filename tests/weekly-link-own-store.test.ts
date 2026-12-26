@@ -108,13 +108,15 @@ async function main(): Promise<void> {
   await setWeeklyOff(first, false);
   await setWeeklyTeam(two, [MEMBER]);
   await setHeardOff(two, true);
+  // As both were kept before, under its address; and another store's mark from before.
+  await redis.pipeline([["SADD", "nl:heard:off", "harbor-two", second.handle]]);
   is("(control) both are stopped", await redis.pipeline([["SCARD", OFF]]), [2]);
   const link = weeklyStopUrl(two);
   const memberLink = weeklyMemberStopUrl(two, MEMBER);
   is("(control) it is deleted", (await deleteStore(storeRef(two), queueDeleted)).ok, true);
   await eraseClosed(Date.now() + 60_000, finishClosed, Date.now() + 2 * 3_600_000);
   is("the walk takes its stop out, and only its own", await redis.pipeline([["SMEMBERS", OFF]]), [[second.sid]]);
-  is("with who got its weekly email and what it asked buyers, and nobody else's", [await redis.pipeline([["EXISTS", `nl:weekly:copies:${two.sid}`], ["SCARD", "nl:heard:off"]]), await weeklyTeam(second)], [[0, 0], [MEMBER]]);
+  is("with who got its weekly email and what it asked buyers, and nobody else's", [await redis.pipeline([["EXISTS", `nl:weekly:copies:${two.sid}`], ["SMEMBERS", "nl:heard:off"]]), await weeklyTeam(second)], [[0, [second.handle]], [MEMBER]]);
   is("its links say there is nothing to stop", [title((await press(link)).page), title((await press(link, "on")).page), title((await press(memberLink)).page)], ["Nothing to stop", "Nothing to stop", "Nothing to stop"]);
   is("and nothing is written", await redis.pipeline([["SMEMBERS", OFF]]), [[second.sid]]);
 

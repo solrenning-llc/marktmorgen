@@ -75,7 +75,7 @@ function onThePage(store: Store): boolean {
 /**
  * Drops the kept rows when a listed store stops selling: its plan ended or was not paid, its Stripe account was let go
  * or stopped taking cards, or it was switched off after notices about its content. The next page is built without it,
- * and not up to ten minutes later (#5010 row 154). Any other save drops nothing. A failure is logged and the rows run
+ * and not up to ten minutes later (#5010 row 154). Any other change to a store that stays on the page, or was not on it, drops nothing. A failure is logged and the rows run
  * out by themselves, as before: the change to the store is never lost for it.
  */
 export async function dropWhenSalesStop(before: Store, after: Store): Promise<void> {

@@ -63,6 +63,25 @@ async function main(): Promise<void> {
     is("saying it again drops nothing", count(), before + 1);
   }
 
+  part("The write lands and its answer is lost: the rows go all the same");
+  {
+    await listedStore();
+    is("listed before", (await readDirectory()).length, 1);
+    const real = redis.pipeline.bind(redis);
+    let lost = 0;
+    redis.pipeline = (async (batch: (string | number)[][]) => {
+      const answered = await real(batch);
+      if (lost === 0 && batch.some(([op, script]) => op === "EVAL" && String(script).includes("SET")) && (await storeForEmail(OWNER))?.suspended) {
+        lost += 1;
+        throw new Error("the answer was lost (synthetic)");
+      }
+      return answered;
+    }) as typeof redis.pipeline;
+    const said = await noteTakedown(OWNER, null, true).then(() => "saved", () => "failed").finally(() => { redis.pipeline = real; });
+    is("the save is said as failed, and it landed", [said, lost, Boolean((await storeForEmail(OWNER))?.suspended)], ["failed", 1, true]);
+    is("the next visit lists no program", [kept(), (await readDirectory()).length], [null, 0]);
+  }
+
   part("Saves that stop no sale drop nothing");
   await listedStore();
   await readDirectory();

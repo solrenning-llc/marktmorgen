@@ -2208,7 +2208,13 @@ async function withStore<T>(email: string, work: (store: Store, save: Save, held
     let current = store;
     const save: Save = async (next, change = {}) => {
       const before = current;
-      current = await commit(owner, held, current, next, change);
+      try {
+        current = await commit(owner, held, current, next, change);
+      } catch (error) {
+        // The write may have landed with its answer lost: a retry would then find a store that already sells nothing.
+        await dropWhenSalesStop(before, next);
+        throw error;
+      }
       await dropWhenSalesStop(before, current);
       return current;
     };

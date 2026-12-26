@@ -11,6 +11,7 @@
  *   nl:health:<statsId>   JSON Health, ten minutes, never with a person the store deleted (keepCopy)
  */
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { keptUnder, underText } from "@/lib/read-under";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
 import { deletionsAmong, keepUnlessErased } from "@/lib/suppression";
 import { listForNaming } from "@/lib/store-readings";
@@ -237,10 +238,10 @@ export async function memberHealth(store: Store, fresh = false, now = Date.now()
     const [cached] = await redisPipeline([["GET", cacheKey(store)]]);
     if (typeof cached === "string") {
       try {
-        const health = JSON.parse(cached) as Health;
-        // Copies written before omitted rows were counted cannot certify that
-        // their zeroes are complete. Read the source again instead.
-        if (natural(health.unscored)) return health;
+        // Only a copy read under the account and the currency the store has now (lib/read-under.ts). One written before
+        // omitted rows were counted cannot certify that its zeroes are complete. Read the source again instead.
+        const health = keptUnder(store, cached) as Health | null;
+        if (health && natural(health.unscored)) return health;
       } catch {
         // Read again below.
       }
@@ -314,12 +315,12 @@ async function keepCopy(snapshot: Store, health: Health): Promise<Health | null>
   // past that, or on prints that do not read, no copy is kept and nothing is answered.
   for (let tries = 0; tries < 3; tries += 1) {
     if (!store.listId || !copy.members.length) {
-      await redisPipeline([["SET", cacheKey(store), JSON.stringify(copy), "EX", CACHE_SECONDS]]);
+      await redisPipeline([["SET", cacheKey(store), underText(store, copy), "EX", CACHE_SECONDS]]);
       return copy;
     }
     // The pre-read and a later deletion cannot protect the gap after SET. Check and write in one Redis step. Whoever
     // came back is named in spite of the deletion already read, and of no other.
-    const atCommit = await keepUnlessErased(cacheKey(store), store.listId, JSON.stringify(copy), CACHE_SECONDS, copy.members.map((m) => m.email), deleted);
+    const atCommit = await keepUnlessErased(cacheKey(store), store.listId, underText(store, copy), CACHE_SECONDS, copy.members.map((m) => m.email), deleted);
     if (atCommit.size) {
       copy = { ...copy, members: copy.members.filter((m) => !atCommit.has(m.email)) };
       continue;

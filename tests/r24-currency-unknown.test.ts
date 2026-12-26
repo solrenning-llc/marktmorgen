@@ -18,6 +18,7 @@
  * Healthy readings read exactly as before. Synthetic data and stand-ins for
  * Stripe and the sender only: no real account, payment, buyer or email.
  */
+import { underText } from "@/lib/read-under";
 import { readAllTimeSales, readRenewalPayments, readSales } from "@/lib/stats";
 import { addProduct, claimHandle, ensureStatsId, setProductFunnel, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { newUpsellKey, takeUpsell } from "@/lib/upsell";
@@ -148,11 +149,11 @@ async function numbers() {
   const fresh = (await storeForEmail(owner))!;
   const key = `nl:stats:${fresh.statsId}:allsales`;
   const legacy = { totals: { sales: 99, cents: 99900 }, byProduct: {}, since: "2026-01-01", partial: false };
-  await redis.pipeline([["SET", key, JSON.stringify(legacy)]]);
+  await redis.pipeline([["SET", key, underText(fresh, legacy)]]);
   is("a kept reading with no currency: read again", (await readAllTimeSales(fresh))!.totals, { sales: 3, cents: 12900 });
-  await redis.pipeline([["SET", key, JSON.stringify({ ...legacy, currency: "usd" })]]);
+  await redis.pipeline([["SET", key, underText(fresh, { ...legacy, currency: "usd" })]]);
   is("a kept reading in dollars that does not say how many sales it left out: read again", (await readAllTimeSales(fresh))!.totals, { sales: 3, cents: 12900 });
-  await redis.pipeline([["SET", key, JSON.stringify({ ...legacy, currency: "usd", elsewhere: 0 })]]);
+  await redis.pipeline([["SET", key, underText(fresh, { ...legacy, currency: "usd", elsewhere: 0 })]]);
   is("healthy: a kept reading in dollars is used", (await readAllTimeSales(fresh))!.totals, { sales: 99, cents: 99900 });
 }
 

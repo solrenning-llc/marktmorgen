@@ -2430,10 +2430,10 @@ export async function readAllTimeSales(store: Store): Promise<AllTimeSales | nul
     const [cached] = await redisPipeline([["GET", allSalesKey(store.statsId)]]);
     if (typeof cached === "string" && cached) {
       try {
-        const kept = JSON.parse(cached) as AllTimeSales;
-        // Read again when the store has changed its currency since, or when the kept reading does not say
+        const kept = keptUnder(store, cached) as AllTimeSales | null;
+        // Read again when the store has changed its account or its currency since (lib/read-under.ts), or when the kept reading does not say
         // what it is in or how many sales it left out (rule 24): never taken for dollars nor for none.
-        if (kept.currency === store.currency && Number.isSafeInteger(kept.elsewhere) && kept.elsewhere >= 0) return { ...kept, together: parseTogether(kept.together) };
+        if (kept && kept.currency === store.currency && Number.isSafeInteger(kept.elsewhere) && kept.elsewhere >= 0) return { ...kept, together: parseTogether(kept.together) };
       } catch {
         // Read again below.
       }
@@ -2458,7 +2458,7 @@ export async function readAllTimeSales(store: Store): Promise<AllTimeSales | nul
   // What each product's buyers bought later, and how long after (lib/next-bought.ts), kept a week for the studio.
   await keepPaths(store.statsId, pathsFrom(sales)).catch(() => {});
   if (store.statsId && isRedisConfigured()) {
-    await redisPipeline([["SET", allSalesKey(store.statsId), JSON.stringify(out), "EX", ALL_SALES_SECONDS]]).catch(() => {});
+    await redisPipeline([["SET", allSalesKey(store.statsId), underText(store, out), "EX", ALL_SALES_SECONDS]]).catch(() => {});
   }
   return out;
 }

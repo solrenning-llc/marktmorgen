@@ -14,7 +14,8 @@ import { recoveryReport } from "@/lib/payment-recovery-report";
 import { broadcastCampaigns } from "@/lib/mail-links";
 import { claimHandle, ensureStatsId, setCurrency, setStripeAccount, storeForEmail, type Store } from "@/lib/store";
 import { buyerLedger } from "@/lib/segments";
-import { readToday } from "@/lib/stats";
+import { memberHealth } from "@/lib/member-health";
+import { readAllTimeSales, readToday } from "@/lib/stats";
 import { STORE_READINGS_PER_DAY } from "@/lib/store-reading-rules";
 import { ReadingsUsed, keptMembers, keptMembersCopy, keptSales, keptStats } from "@/lib/store-readings";
 import { done, is, part } from "./check";
@@ -78,6 +79,14 @@ const figures: [string, (store: Store) => Promise<unknown>, [unknown, unknown, u
     const { sales } = await readToday(store, SALE_AT * 1000);
     return sales && [sales.sales, sales.cents];
   }, [[1, 7_200], [0, 0], [0, 0]]],
+  ["all-time sales", async (store) => {
+    const all = await readAllTimeSales(store);
+    return all && [all.currency, all.totals.cents, all.elsewhere];
+  }, [["usd", 7_200, 0], ["eur", 0, 1], ["usd", 0, 0]]],
+  ["the members' scores", async (store) => {
+    const health = await memberHealth(store);
+    return health && [health.currency, health.members.map((m) => `${m.email} ${m.monthly} ${m.own?.currency}`).join(), health.unscored];
+  }, [["usd", "member@example.com 7200 usd", 0], ["eur", "member@example.com 0 usd", 0], ["usd", "", 0]]],
   ["what each buyer spent", async (store) => {
     const { buyers } = await buyerLedger(store);
     return buyers.get("buyer@example.com")?.cents ?? "no buyer";
@@ -114,6 +123,10 @@ async function main(): Promise<void> {
     asked = [];
     await setStripeAccount(OWNER, B, true);
     is("account B connected: read again from B alone, nothing of A shown", [await read(await again()), asked.length > 0 && asked.every((account) => account === B)], [inB, true]);
+    if (what === "the members' scores") {
+      asked = [];
+      is("a store with no members: kept as well, nobody asked", [await read(await again()), asked], [inB, []]);
+    }
   }
 
   part("The day's readings used up: the old figure is not shown instead");

@@ -11,7 +11,7 @@
  */
 import { claimHandle, ensureListId, ensureStatsId, setSubscription, storeForEmail } from "@/lib/store";
 import { makeKey } from "@/lib/api-keys";
-import { agreedKey, importContactRows, importContacts, leadsKey, parseContact, previewContactRows, upsertContact } from "@/lib/contacts";
+import { agreedKey, importContactRows, importContacts, isMailable, leadsKey, parseContact, previewContactRows, readUnsubToken, stopWriting, tokenKey, unsubscribe, upsertContact } from "@/lib/contacts";
 import { POST as postLead } from "@/app/api/v1/leads/route";
 import { POST as postLabels } from "@/app/api/v1/leads/labels/route";
 import { addRows, finishUpload, previewImport, runImport, startImport } from "@/lib/imports";
@@ -105,13 +105,43 @@ async function main(): Promise<void> {
   is("one added, one left as it was", [pasted.added, pasted.already, (await read())[0]], [1, 1, unreadable]);
 
   part("Somebody buying, or checking the box themselves, on a page of the store");
+  const damaged = async (row: string = unreadable) => { await redis.pipeline([["HSET", leadsKey(listId), address, row]]); };
+  const held = async () => (await redis.pipeline([["HGET", leadsKey(listId), address]]))[0] as string;
   await upsertContact(listId, address, { agreed: true, explicit: false, source: "buyer", title: "Guide" }, null);
-  const [bought] = (await redis.pipeline([["HGET", leadsKey(listId), address]])) as unknown[];
-  is("a yes that is not their own checkmark is not taken over a row that may say they left", [parseContact(bought)?.agreed, parseContact(bought)?.titles], [false, ["Guide"]]);
-  await redis.pipeline([["HSET", leadsKey(listId), address, unreadable]]);
+  is("a yes that is not their own checkmark leaves the row as it was", await held(), unreadable);
+  await upsertContact(listId, address, { agreed: false, explicit: false, source: "free", title: "Guide" }, null);
+  is("so does a purchase or a free copy without the checkmark", await held(), unreadable);
+  await importContacts(listId, [address], store);
+  is("so an import after it still finds the row as it was", await held(), unreadable);
+  await upsertContact(listId, address, { agreed: true, explicit: true, source: "buyer", at: "2026-11-01T00:00:00.000Z" }, null);
+  is("an old checkmark, repeated by a page opened again, leaves it too", await held(), unreadable);
+  await upsertContact(listId, address, { agreed: true, explicit: true, source: "buyer", at: "" }, null);
+  is("and one whose time is not known", await held(), unreadable);
   await upsertContact(listId, address, { agreed: true, explicit: true, source: "free" }, null);
-  const [ticked] = (await redis.pipeline([["HGET", leadsKey(listId), address]])) as unknown[];
-  is("their own checkmark, given now, is", parseContact(ticked)?.agreed, true);
+  is("their own checkmark, given now, is a yes", [parseContact(await held())?.agreed, parseContact(await held())?.unsub], [true, false]);
+  await damaged();
+  await upsertContact(listId, address, { agreed: true, explicit: true, source: "free", at: new Date().toISOString() }, null);
+  is("also when it says the time, as a confirmed sign-up does", parseContact(await held())?.agreed, true);
+
+  part("A row that reads as something else is not a contact either");
+  for (const odd of ["5", "[]", "null", '""', '{"agreed":false,"unsub":"true"}']) {
+    await damaged(odd);
+    const again = await importContacts(listId, [address], store);
+    is(`left as it is by an import: ${odd}`, [again.added, await held()], [0, odd]);
+  }
+
+  part("Leaving works over a row that does not read");
+  const TOKEN = "ab".repeat(20);
+  await redis.pipeline([["SET", tokenKey(TOKEN), `${listId}|${address}|unreadable-lead`]]);
+  await damaged();
+  is("the page of their link knows them, not yet gone", [(await readUnsubToken(TOKEN))?.email, (await readUnsubToken(TOKEN))?.contact.unsub], [address, false]);
+  is("looking changes nothing", await held(), unreadable);
+  is("one press takes them off", [(await unsubscribe(TOKEN))?.email, parseContact(await held())?.unsub], [address, true]);
+  is("the page then says so", (await readUnsubToken(TOKEN))?.contact.unsub, true);
+  await importContacts(listId, [address], store);
+  is("and an import never brings them back", [parseContact(await held())?.unsub, await isMailable(listId, address)], [true, false]);
+  await damaged();
+  is("an address that bounced is taken off as well", [await stopWriting(listId, address, "bounced"), parseContact(await held())?.unsub, parseContact(await held())?.gone], [false, true, "bounced"]);
 
   part("Control: a readable new address is still added");
   const fresh = await call(writer.key, { email: "dee@example.com", agreed: true });

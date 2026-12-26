@@ -253,7 +253,10 @@ export const UNSUB_TOKEN = /^[0-9a-f]{40}$/;
 export function parseContact(raw: unknown): Contact | null {
   if (typeof raw !== "string" || !raw) return null;
   try {
-    const value = JSON.parse(raw) as Partial<Contact>;
+    const value = JSON.parse(raw) as Partial<Contact> | null;
+    // Another value, or a leaving that is neither yes nor no, is not a contact: read as one, it would be one who never left.
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    if (value.unsub !== undefined && typeof value.unsub !== "boolean") return null;
     const list = (v: unknown) => (Array.isArray(v) ? v.filter((t): t is string => typeof t === "string").slice(-MAX_TITLES) : []);
     return {
       agreed: value.agreed === true,
@@ -282,11 +285,18 @@ export function parseContact(raw: unknown): Contact | null {
 /**
  * Whether an address has a row on the list that does not read as a contact (#4205). It may hold an unsubscribe, a
  * complaint, a link's token or what they bought, so it is unknown: never "not on the list", and never written over with
- * a yes the person did not give here themselves. The row stays as it is, and nobody is emailed from it.
+ * a yes the person did not give here themselves, just now. Until then, or until they leave, the row stays as it is, and
+ * nobody is emailed from it.
  */
 export function unreadContact(raw: unknown): boolean {
   return raw !== null && raw !== undefined && parseContact(raw) === null;
 }
+
+/** How lately a person's own yes was given to stand over a row that does not read: an older one may be from before they left. */
+const FRESH_YES_MS = 60_000;
+
+/** What is known of the person behind a row that does not read when they leave: only that. It is written over the row, so they stay off. */
+const nothingKnown = (t: string): Contact => ({ agreed: false, agreedAt: "", firstAt: "", lastAt: "", titles: [], ids: [], source: "", unsub: false, unsubAt: "", t, name: "", tags: [], importedAt: "" });
 
 /** Whether the creator may email this person now. */
 export function mailable(contact: Contact): boolean {
@@ -396,8 +406,14 @@ export async function upsertContact(
     // clock, the mark's own: the app's `at` may run behind it, which would refuse a fresh yes. Its shape is still read here.
     const ownYes = input.agreed && input.explicit;
     if (deleted && !afterDeletion(mark, fence && ownYes ? undefined : input.at)) return refused;
-    // A row that does not read may be one who left (unreadContact): only their own yes, given now, is a yes.
-    const agreed = Boolean(before?.agreed) || (input.agreed && (!(deleted || unreadContact(raw)) || ownYes));
+    // A row that does not read may be one who left (unreadContact). Only their own yes, given now, is written over it:
+    // an older one (a thank-you page or a download link opened again) may be from before they left, and a row written
+    // with no yes would read as somebody who never left, whom an import then brings back.
+    if (unreadContact(raw)) {
+      const age = input.at === undefined ? 0 : Date.now() - Date.parse(input.at);
+      if (!ownYes || !(age <= FRESH_YES_MS)) return none;
+    }
+    const agreed = Boolean(before?.agreed) || (input.agreed && (!deleted || ownYes));
     // A yes only undoes an unsubscribe when it was given after it: a thank-you
     // page reloaded, or a download link opened again, repeats an old tick.
     // With no `at`, now; a time given as "" or that does not parse is not known to be after anything.
@@ -1532,7 +1548,9 @@ async function textOrNil(command: (string | number)[], what: string): Promise<st
 /**
  * Who an unsubscribe link belongs to, without acting on it. Null only when
  * Redis said so exactly: no such link, or its row gone or holding another
- * token. A reply in another shape throws UnknownReplyError.
+ * token. A reply in another shape throws UnknownReplyError. A row that does
+ * not read is the person the link names, with nothing else known of them: the
+ * link still takes them off.
  */
 export async function readUnsubToken(
   token: string,
@@ -1549,7 +1567,7 @@ export async function readUnsubToken(
   const handle = raw.slice(last + 1);
   if (!email) return null;
   const row = await textOrNil(["HGET", leadsKey(listId), email], "the contact behind an unsubscribe link");
-  const contact = parseContact(row);
+  const contact = unreadContact(row) ? nothingKnown(token) : parseContact(row);
   return contact && row !== null && contact.t === token ? { listId, email, handle, contact, raw: row } : null;
 }
 
@@ -1630,7 +1648,8 @@ export async function stopWriting(listId: string, rawEmail: string, why: "bounce
     // HGET answers text or nothing: any other shape is unknown (CX-123 rule 24), never "not on the list", so the
     // sender's notice is not dropped while the address keeps being written to; thrown, it is heard again.
     if (!replies || (raw !== null && typeof raw !== "string")) throw new UnknownReplyError("a contact's row before it is taken off");
-    const contact = parseContact(raw);
+    // A row that does not read is taken off as well: they are not written to from it, nor once it is replaced.
+    const contact = unreadContact(raw) ? nothingKnown("") : parseContact(raw);
     if (!contact || contact.unsub || typeof raw !== "string") return false;
     const { clicks: _left, ...kept } = contact;
     void _left;

@@ -76,7 +76,7 @@ import { metaView } from "@/lib/meta-ads";
 import { readRanges, recordSample } from "@/lib/benchmarks";
 import { compare, sampleFrom } from "@/lib/benchmark-rules";
 import { heardOff } from "@/lib/heard";
-import { weeklyTeam } from "@/lib/stats-report";
+import { weeklyTeam, weeklyTeamShown } from "@/lib/stats-report";
 import { SERVER_PLATFORMS, serverSetup } from "@/lib/ad-events";
 import { claimPathsRead, laterWords, pathsStale, readPaths } from "@/lib/next-bought";
 import { BuyerPaths } from "@/components/buyer-paths";
@@ -1829,10 +1829,7 @@ export default async function StudioPage({
                       weeklyAi={may("settings") && aiAvailableFor(store) && store ? store.weeklyAi : undefined}
                       weeklyTeam={
                         team && store
-                          ? {
-                              members: team.members.filter((m) => can(m.role, "stats")).map((m) => m.email.toLowerCase()),
-                              chosen: (await chosen) ?? [],
-                            }
+                          ? weeklyTeamShown(team.members, (await chosen) ?? [])
                           : null
                       }
                       goal={(await goal).cents}

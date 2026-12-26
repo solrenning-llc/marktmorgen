@@ -21,6 +21,7 @@ import type { Store } from "@/lib/store";
 import { type Ranked, type StatsData, readSales, readsSales, readStats, sourcesToday, studioStats, viewsBefore } from "@/lib/stats";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { standingOf } from "@/lib/plan-standing";
+import { type TeamRole, can } from "@/lib/team-roles";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { summaryAdmission, type SummaryClaim } from "@/lib/summary-live";
@@ -382,6 +383,12 @@ export async function weeklyTeam(store: TeamStore): Promise<string[]> {
   return members.sort();
 }
 
+/** What the studio's own list shows: who may be chosen, and who is. Somebody chosen and off the team since is left out, so the next change saves without them. */
+export function weeklyTeamShown(team: readonly { email: string; role: TeamRole }[], chosen: readonly string[]): { members: string[]; chosen: string[] } {
+  const members = team.filter((m) => can(m.role, "stats")).map((m) => m.email.toLowerCase());
+  return { members, chosen: chosen.filter((email) => members.includes(email)) };
+}
+
 export async function setWeeklyTeam(store: TeamStore, emails: string[]): Promise<void> {
   if (!isRedisConfigured()) return;
   if (!store.sid) throw new Error("a store with no id of its own has no team");
@@ -391,12 +398,14 @@ export async function setWeeklyTeam(store: TeamStore, emails: string[]): Promise
   confirmedWrite(replies, clean.length ? [keys.length, clean.length] : [keys.length], "who gets the weekly email");
 }
 
-/** Before a store leaves its address: a list still kept under it goes to the store's own id. */
+/**
+ * Before a store leaves its address: a list still kept under it goes to the store's own id. Never read here and written
+ * after: somebody who stopped their copy in between would be put back.
+ */
 export async function carryWeeklyTeam(store: Pick<Store, "sid">, handle: string): Promise<void> {
   if (!isRedisConfigured() || !store.sid) return;
-  const people = stringList(repliesFor(await redisPipeline([["SMEMBERS", teamKey(handle)]]), 1)?.[0]);
-  if (!people) throw new UnknownReplyError("who gets the weekly email");
-  if (people.length) confirmedWrite(await redisPipeline([["SADD", copiesKey(store.sid), ...people], ["DEL", teamKey(handle)]]), [people.length, 1], "who gets the weekly email");
+  const [copies, old] = [copiesKey(store.sid), teamKey(handle)];
+  confirmedWrite(await redisPipeline([["SUNIONSTORE", copies, copies, old], ["DEL", old]]), [2 * MAX_WEEKLY_TEAM, 1], "who gets the weekly email");
 }
 
 /** Deletes a list still kept under an address this store holds and is not at. Throws when that is not confirmed. */
@@ -406,11 +415,12 @@ export async function dropWeeklyTeam(handle: string): Promise<void> {
 
 /**
  * Takes a team member off the copies, and off every list kept under an address the store has or had: one left behind
- * would send again if the store went back to that address.
+ * would send again if the store went back to that address. The store's own list last: a rename copies onto it from the
+ * one under the address (carryWeeklyTeam), so by then nothing can put them back.
  */
 export async function leaveWeeklyTeam(store: TeamStore, email: string): Promise<void> {
   if (!isRedisConfigured()) return;
-  const keys = teamKeys(store);
+  const keys = teamKeys(store).reverse();
   confirmedWrite(await redisPipeline(keys.map((key) => ["SREM", key, email.trim().toLowerCase()])), keys.map(() => 1), "a team member's weekly email stop");
 }
 

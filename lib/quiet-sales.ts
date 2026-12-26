@@ -115,8 +115,8 @@ export async function checkQuiet(store: Store, now = Date.now()): Promise<QuietO
   if (times === null) return "skipped";
   const verdict = isQuiet(times, now);
   if (!verdict.quiet) return "fine";
-  // A mark from before it was kept by the store's id, under an address it has or had, still counts for its 90 days.
-  const older = [...new Set([store.handle, ...store.previousHandles])].map((handle) => sentKey(handle, verdict.last));
+  // A mark from before it was kept by the store's id, under any address it has, had or let go of, still counts for its 90 days.
+  const older = [...saleHandles(store)].map((handle) => sentKey(handle, verdict.last));
   const told = await redisPipeline([["MGET", ...older]]).then((replies) => repliesFor(replies, 1)?.[0], () => null);
   if (!Array.isArray(told) || told.length !== older.length || told.some((mark) => mark !== null && typeof mark !== "string")) return "skipped";
   if (told.some((mark) => mark !== null)) return "fine";

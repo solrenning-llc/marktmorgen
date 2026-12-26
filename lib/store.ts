@@ -2738,6 +2738,7 @@ export type RenameResult =
 export async function renameHandle(
   email: string,
   rawHandle: string,
+  before?: (store: Store, next: string) => Promise<void>,
 ): Promise<RenameResult> {
   const handle = normaliseHandle(rawHandle);
   const problem = newAddressProblem(handle);
@@ -2762,6 +2763,8 @@ export async function renameHandle(
 
     let next: Store;
     try {
+      // What is still kept under its address goes along first (lib/release-address.ts): when that fails, it is not moved.
+      await before?.(store, handle);
       next = await save({
         ...store,
         handle,

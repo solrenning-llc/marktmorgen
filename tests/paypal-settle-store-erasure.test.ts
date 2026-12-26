@@ -6,7 +6,7 @@
  * (its id key still there, the store not being deleted). Synthetic PayPal, clock and Redis only.
  */
 import { TEST_CONSENT } from "./digital-consent-fixture";
-import { claimHandle, ensureStatsId, addProduct, setProductLink, setSubscription, setPayPalSeller, storeForEmail, storeIdCommand, storeRef, ownerKey, ERASING_KEY, erasingField } from "@/lib/store";
+import { claimHandle, ensureStatsId, addProduct, setProductLink, setSubscription, setPayPalSeller, storeForEmail, storeIdCommand, storeRef, ensureStoreId, ownerKey, ERASING_KEY, erasingField } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
 import { PENDING_GIVE_UP_SECONDS, captureOrder, openOrder, watchPayPal } from "@/lib/paypal-sales";
 import { store as redis } from "./redis-stub";
@@ -178,10 +178,12 @@ async function main(): Promise<void> {
       await redis.pipeline([["SET", record, JSON.stringify(kept)]]);
       each.store = { ...each.store, sid: "" };
     }
-    const before = [handed, told];
+    const before = told;
+    // Read before the review: one from before ids may be given its id while PayPal answers, and is the same store.
+    if (!lost) whileAnswering = async () => { await ensureStoreId(storeRef(one.store)); };
     status = "COMPLETED";
     const bought = await captureOrder(one.store, one.order);
-    is(`${kind}: a completed payment is written down`, [bought.ok, (await redis.pipeline([["EXISTS", `nl:ppsell:paid:${one.order}`]]))[0]], [true, 1]);
+    is(`${kind}: a completed payment is written down${lost ? "" : ", though it is given an id meanwhile"}`, [bought.ok, (await redis.pipeline([["EXISTS", `nl:ppsell:paid:${one.order}`]]))[0]], [true, 1]);
     status = "PENDING";
     // The step's own last answer: the order was in line already before PayPal was asked, so only that says it was kept again.
     const answers: unknown[] = [];
@@ -197,7 +199,7 @@ async function main(): Promise<void> {
     await captureOrder(three.store, three.order);
     clock += PENDING_GIVE_UP_SECONDS + 60;
     await sweep(three);
-    is(`${kind}: one never confirmed is canceled and told`, [(await redis.pipeline([["EXISTS", `nl:ppsell:canceled:${three.order}`]]))[0], told - before[1]], [1, 1]);
+    is(`${kind}: one never confirmed is canceled and told`, [(await redis.pipeline([["EXISTS", `nl:ppsell:canceled:${three.order}`]]))[0], told - before], [1, 1]);
   }
 
   part("What the fence costs, as tests/plan-cost-registry.ts prices it");

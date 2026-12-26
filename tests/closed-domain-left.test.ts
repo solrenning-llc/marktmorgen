@@ -8,6 +8,8 @@ import { WALK_KEY, eraseClosed, markDue } from "@/lib/closed-store-data";
 import { DOMAINS_LEFT_PER_RUN, DOMAIN_LEFT_TRY_COMMANDS, connectDomain, domainKey, domainProved, handleForDomain, takeLeftDomainsOff } from "@/lib/domains";
 import { GET as closedData } from "@/app/api/cron/closed-data/route";
 import { claimHandle, ensureStatsId, ensureStoreId, setDomain, storeForEmail, storeRef, type Store } from "@/lib/store";
+import { storeHoldsDomain } from "@/lib/store-exact";
+import { proveDomain } from "@/lib/domain-proof";
 import type { NextRequest } from "next/server";
 import { store as redis } from "./redis-stub";
 import { closeForErasure } from "./closed-for-erasure";
@@ -25,16 +27,18 @@ const KEY = domainKey(NAME);
 const OWNER = "left-domain@example.test";
 const HOUR = 3_600_000;
 const far = () => Date.now() + 120_000;
+const takeOff = (until: number, now?: number) => takeLeftDomainsOff(until, storeHoldsDomain, now);
 
 let asked: string[] = [];
 let drop: () => number | Promise<number> = () => 200;
 let project = 200;
+let add = 200;
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
   const method = init?.method ?? "GET";
   if (url.hostname !== "api.vercel.com") return new Response("{}", { status: 500 });
   asked.push(`${method} ${url.pathname}`);
-  const status = method === "DELETE" ? await drop() : method === "GET" && url.pathname === "/v9/projects/prj_left" ? project : 200;
+  const status = method === "DELETE" ? await drop() : method === "POST" ? add : method === "GET" && url.pathname === "/v9/projects/prj_left" ? project : 200;
   return new Response("{}", { status });
 }) as typeof fetch;
 
@@ -45,6 +49,7 @@ const reset = (names: string[] = []) => {
   asked = [];
   drop = () => 200;
   project = 200;
+  add = 200;
   for (const name of names) redis.run(["ZADD", LEFT, 0, name]);
 };
 const off = (name: string) => `DELETE /v9/projects/prj_left/domains/${name}`;
@@ -93,29 +98,77 @@ async function main(): Promise<void> {
     drop = () => status;
     project = there;
     const now = Date.now();
-    is(name, await takeLeftDomainsOff(far(), now), gone ? { off: 1, failed: 0 } : { off: 0, failed: 1 });
+    is(name, await takeOff(far(), now), gone ? { off: 1, failed: 0 } : { off: 0, failed: 1 });
     is(`${name}: ${gone ? "out of the list" : "in the list, with when it was tried"}`, left(), gone ? [] : [NAME, String(Math.floor(now / 1000))]);
     is(`${name}: its key ${status === 500 ? "left to lapse, the ask may still land" : "free"}`, [redis.run(["EXISTS", KEY]), Number(redis.run(["TTL", KEY])) > 0], status === 500 ? [1, true] : [0, false]);
     if (gone) continue;
     redis.run(["DEL", KEY]);
     asked = [];
     drop = () => 200;
-    is(`${name}: not again within the day`, [await takeLeftDomainsOff(far(), now + 19 * HOUR), asked], [{ off: 0, failed: 0 }, []]);
-    is(`${name}: and again after it`, [await takeLeftDomainsOff(far(), now + 21 * HOUR), left()], [{ off: 1, failed: 0 }, []]);
+    is(`${name}: not again within the day`, [await takeOff(far(), now + 19 * HOUR), asked], [{ off: 0, failed: 0 }, []]);
+    is(`${name}: and again after it`, [await takeOff(far(), now + 21 * HOUR), left()], [{ off: 1, failed: 0 }, []]);
   }
   reset([NAME]);
   drop = () => Promise.reject(new Error("fetch failed (synthetic)"));
-  is("no answer: tried again, the key left to lapse", [await takeLeftDomainsOff(far()), redis.run(["EXISTS", KEY])], [{ off: 0, failed: 1 }, 1]);
+  is("no answer: tried again, the key left to lapse", [await takeOff(far()), redis.run(["EXISTS", KEY])], [{ off: 0, failed: 1 }, 1]);
 
   part("A domain that a store holds by now is that store's");
   for (const held of ["newstore", "?newstore"]) {
     reset([NAME]);
+    await claimHandle(OWNER, "newstore", "The new one", "");
+    await setDomain(OWNER, { name: NAME, addedAt: "2026-12-01T12:00:00.000Z", liveAt: "" });
     redis.run(["SET", KEY, held]);
-    is(`${held}: Vercel is not asked, and it leaves the list`, [await takeLeftDomainsOff(far()), asked, left(), redis.run(["GET", KEY])], [{ off: 0, failed: 0 }, [], [], held]);
+    is(`${held}: Vercel is not asked, and it leaves the list`, [await takeOff(far()), asked, left(), redis.run(["GET", KEY])], [{ off: 0, failed: 0 }, [], [], held]);
   }
   reset([NAME]);
   redis.run(["SET", KEY, ".another-run"]);
-  is("another run on it: left to that one, still in the list", [await takeLeftDomainsOff(far()), asked, left().length], [{ off: 0, failed: 1 }, [], 2]);
+  is("another run on it: left to that one, still in the list", [await takeOff(far()), asked, left().length], [{ off: 0, failed: 1 }, [], 2]);
+
+  // A claim not proved yet whose store does not have the domain: a press that did not end left it.
+  for (const [name, set] of [["on no domain", async () => {}], ["on another domain", () => setDomain(OWNER, { name: "other.example.com", addedAt: "2026-12-01T12:00:00.000Z", liveAt: "" })]] as const) {
+    reset([NAME]);
+    await claimHandle(OWNER, "newstore", "The new one", "");
+    await set();
+    redis.run(["SET", KEY, "?newstore"]);
+    is(`a claim of a store ${name}: Vercel is not asked, and it stays in the list`, [await takeOff(far()), asked, left().length], [{ off: 0, failed: 1 }, [], 2]);
+    redis.run(["DEL", KEY]);
+    is("and it goes once the claim has ended", [await takeOff(far(), Date.now() + 21 * HOUR), left()], [{ off: 1, failed: 0 }, []]);
+  }
+  reset([NAME]);
+  await claimHandle(OWNER, "newstore", "The new one", "");
+  await setDomain(OWNER, { name: NAME, addedAt: "2026-12-01T12:00:00.000Z", liveAt: "" });
+  redis.run(["SET", KEY, "?newstore"]);
+  redis.pipeline = (async (commands: Command[]) => (commands[0]?.[0] === "GET" && String(commands[0][1]).startsWith("nl:store:handle:") ? [undefined] : original(commands))) as typeof redis.pipeline;
+  is("whether its store has it does not read: it stays in the list", [await takeOff(far()), asked], [{ off: 0, failed: 1 }, []]);
+  redis.pipeline = original;
+
+  part("A store whose connection Vercel refuses lets go of its claim, and the domain a closed store left is not forgotten");
+  for (const [status, again] of [[429, true], [403, true], [400, false], [409, false]] as const) {
+    reset([NAME]);
+    await claimHandle("next@example.test", "nextstore", "The next one", "");
+    await ensureStoreId("next@example.test");
+    await setDomain("next@example.test", { name: NAME, addedAt: "2026-12-01T12:00:00.000Z", liveAt: "" });
+    const refused = { ...(await storeForEmail("next@example.test"))!, domain: null, subscriptionActive: true, tier: "scale" } as Store;
+    add = status;
+    drop = () => 200;
+    let on = true;
+    const real = globalThis.fetch;
+    // The hourly job runs while Vercel is asked: the store has the domain on its record just then.
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === "POST") await takeOff(far());
+      if (init?.method !== "POST" && init?.method !== "DELETE" && String(input).includes(NAME)) return new Response("{}", { status: 404 });
+      return real(input, init);
+    }) as typeof fetch;
+    const said = await connectDomain(refused, NAME, { keep: async () => true as const, clear: async () => { on = false; return true; }, held: async () => on });
+    globalThis.fetch = real;
+    is(`refused with ${status}: ${again ? "listed again" : "not listed: it is not there"}`, [said.ok, redis.run(["GET", KEY]), left()], [false, null, again ? [NAME, "0"] : []]);
+  }
+  // One this store connected beside another's claim: the domain may be that store's by now, and is not listed for the job.
+  reset();
+  await claimHandle("next@example.test", "nextstore", "The next one", "");
+  redis.run(["SET", KEY, "?otherstore"]);
+  add = 429;
+  is("beside another store's claim: not listed", [(await connectDomain({ ...(await storeForEmail("next@example.test"))!, subscriptionActive: true, tier: "scale" } as Store, NAME, { keep: async () => true as const, clear: async () => true, held: async () => false })).ok, redis.run(["GET", KEY]), left()], [false, "?otherstore", []]);
 
   part("While Vercel is asked, the domain is nobody's and nobody can take it");
   reset([NAME]);
@@ -125,11 +178,11 @@ async function main(): Promise<void> {
   const pending = { keep: async () => true as const, clear: async () => true, held: async () => true };
   const during: unknown[] = [];
   drop = async () => {
-    during.push(await connectDomain(next, NAME, pending), await domainProved(NAME), await handleForDomain(NAME));
+    during.push(await connectDomain(next, NAME, pending), await domainProved(NAME), await handleForDomain(NAME), await proveDomain(next, NAME));
     return 200;
   };
-  await takeLeftDomainsOff(far());
-  is("a store that connects it then is told it is taken, and it opens no store", during, [{ ok: false, reason: "taken" }, false, null]);
+  await takeOff(far());
+  is("a store that connects it then is told it is taken, and it opens no store; one that has it already is told to wait", during, [{ ok: false, reason: "taken" }, false, null, "waiting"]);
   is("a moment later it connects", (await connectDomain(next, NAME, pending)).ok, true);
 
   part("One that fails never holds the others, and a run keeps to its count and its time");
@@ -137,16 +190,16 @@ async function main(): Promise<void> {
   reset(many);
   let n = 0;
   drop = () => ((n += 1) === 1 ? 403 : 200);
-  is("the first fails, the rest go", [await takeLeftDomainsOff(far()), left().length / 2], [{ off: DOMAINS_LEFT_PER_RUN - 1, failed: 1 }, 3]);
-  is("the next run takes the ones not reached", [await takeLeftDomainsOff(far()), left().filter((_, i) => i % 2 === 0)], [{ off: 2, failed: 0 }, [many[0]]]);
+  is("the first fails, the rest go", [await takeOff(far()), left().length / 2], [{ off: DOMAINS_LEFT_PER_RUN - 1, failed: 1 }, 3]);
+  is("the next run takes the ones not reached", [await takeOff(far()), left().filter((_, i) => i % 2 === 0)], [{ off: 2, failed: 0 }, [many[0]]]);
   reset([NAME]);
-  is("no time for another: nothing is asked", [await takeLeftDomainsOff(Date.now() + 20_000), asked, left().length], [{ off: 0, failed: 0 }, [], 2]);
+  is("no time for another: nothing is asked", [await takeOff(Date.now() + 20_000), asked, left().length], [{ off: 0, failed: 0 }, [], 2]);
 
   part("An answer of the database that says nothing");
   for (const [what, op] of [["its key taken", "SET"], ["out of the list", "ZREM"]] as const) {
     reset([NAME]);
     redis.pipeline = (async (commands: Command[]) => (commands[0]?.[0] === op ? [undefined] : original(commands))) as typeof redis.pipeline;
-    const said = await takeLeftDomainsOff(far());
+    const said = await takeOff(far());
     redis.pipeline = original;
     is(`${what}: said as not finished, and still in the list`, [said.failed, asked, left().length], [op === "SET" ? 1 : 0, op === "SET" ? [] : [off(NAME)], 2]);
   }
@@ -155,12 +208,23 @@ async function main(): Promise<void> {
   reset([NAME]);
   let commands = 0;
   redis.pipeline = (async (list: Command[]) => ((commands += list.length + list.filter((c) => c[0] === "EVAL").length * 2), original(list))) as typeof redis.pipeline;
-  await takeLeftDomainsOff(far());
+  await takeOff(far());
   redis.pipeline = original;
   is("within the counted most, beside the read of the list", commands - 1 <= DOMAIN_LEFT_TRY_COMMANDS, true);
+  for (const domain of [NAME, "other.example.com"]) {
+    reset([NAME]);
+    await claimHandle(OWNER, "newstore", "The new one", "");
+    await setDomain(OWNER, { name: domain, addedAt: "2026-12-01T12:00:00.000Z", liveAt: "" });
+    redis.run(["SET", KEY, "?newstore"]);
+    commands = 0;
+    redis.pipeline = (async (list: Command[]) => ((commands += list.length + list.filter((c) => c[0] === "EVAL").length * 2), original(list))) as typeof redis.pipeline;
+    await takeOff(far());
+    redis.pipeline = original;
+    is(`and so is the look at the store of a claim (${commands - 1})`, commands - 1 <= DOMAIN_LEFT_TRY_COMMANDS, true);
+  }
   reset([NAME]);
   delete process.env.VERCEL_API_TOKEN;
-  is("domains not set up: nothing is asked and nothing is lost", [await outcome(takeLeftDomainsOff(far())), left().length], [{ off: 0, failed: 0 }, 2]);
+  is("domains not set up: nothing is asked and nothing is lost", [await outcome(takeOff(far())), left().length], [{ off: 0, failed: 0 }, 2]);
 }
 
 main().then(done);

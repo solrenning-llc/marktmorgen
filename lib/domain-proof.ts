@@ -7,7 +7,7 @@ import { resolveTxt } from "node:dns/promises";
 import { redisPipeline } from "@/lib/redis";
 import { repliesFor } from "@/lib/redis-reply";
 import { claimMark } from "@/lib/claim-mark";
-import { UNPROVED, UNPROVED_SECONDS, domainHolder, domainKey, proofRecord } from "@/lib/domains";
+import { LEAVING, UNPROVED, UNPROVED_SECONDS, domainHolder, domainKey, proofRecord } from "@/lib/domains";
 import type { Store } from "@/lib/store";
 
 /** Sets the key to its new value only while it still holds the one expected. */
@@ -87,6 +87,8 @@ export async function proveDomain(store: Pick<Store, "sid" | "handle" | "previou
   // Read exactly (CX-123 rule 24): a holder that cannot be read throws, never "taken" about the store's own domain.
   let held = (await domainHolder(name)) ?? "";
   const holder = held.replace(/^\?/, "");
+  // Being taken off for a store that closed (takeLeftDomainsOff): nobody has it, and it is free again in a moment.
+  if (held.startsWith(LEAVING)) return "waiting";
   if (held && !ours.includes(holder)) {
     // Another store's claim. A proved one is theirs. One not proved serves nothing and keeps nobody out (#4108):
     // the store whose TXT record is there takes it, only while the key still holds that same claim.
@@ -108,7 +110,7 @@ export async function proveDomain(store: Pick<Store, "sid" | "handle" | "previou
     // Read exactly (CX-123 rule 24): this store's claim read back is ours; another's is taken; one that cannot be read
     // asks the DNS nothing now, and the creator's next check claims it again.
     const claimed = await claimMark(domainKey(name), UNPROVED_SECONDS, `${UNPROVED}${store.handle}`);
-    if (claimed === "taken") return "taken";
+    if (claimed === "taken") return (await domainHolder(name))?.startsWith(LEAVING) ? "waiting" : "taken";
     if (claimed === "unknown") return "waiting";
   }
   if ((await hasProof(store, name)) !== true) return "waiting";

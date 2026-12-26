@@ -43,6 +43,13 @@ export async function storeForHandleExactly(handle: string): Promise<ExactStore>
   return (await storeForEmail(ref)) ?? "unknown";
 }
 
+/** Whether the store at this address has this domain on its record. Throws when that does not read. */
+export async function storeHoldsDomain(handle: string, domain: string): Promise<boolean> {
+  const store = await storeForHandleExactly(handle);
+  if (store === "unknown") throw new UnknownReplyError("the store a domain is claimed for");
+  return store !== "none" && store.domain?.name === domain;
+}
+
 /** The store with this id, read exactly. */
 export async function storeForIdExactly(sid: string): Promise<ExactStore> {
   if (!STORE_ID_PATTERN.test(sid) || !isRedisConfigured()) return "none";

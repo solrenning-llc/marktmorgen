@@ -4,16 +4,21 @@
  * The order kept only the bundle's id. A creator who swapped a product while a buyer was on PayPal's page changed what
  * that buyer got: an order opened for A and B gave A and C. A card checkout writes the bundle's products on its
  * session; now a PayPal order keeps them too, and the purchase, the courses, the webhook event and a deleted person's
- * take-back all read them. Synthetic only: PayPal is a stand-in for fetch, Redis is lib/redis-memory.ts.
+ * take-back all read them. Bought again after it changed, the purchase holds what every payment that stands bought, and
+ * a refund takes away only what none of them did (#6035). Synthetic only: PayPal is a stand-in for fetch, Redis is lib/redis-memory.ts.
  */
 import { TEST_CONSENT } from "./digital-consent-fixture";
 import { readListing } from "@/lib/catalog";
 import { editCourse, emptyCourse, saveCourse } from "@/lib/course";
-import { importedKey } from "@/lib/imported-purchases";
-import { emailKey, storeKey } from "@/lib/learn";
+import { allowanceWindow } from "@/lib/allowance-window";
+import { bundleFor, ordersLinkFor } from "@/lib/buyer-orders";
+import { ORDERS_BUNDLE_UNITS } from "@/lib/buyer-orders-rules";
+import { MAX_BUNDLE_ITEMS, MAX_PURCHASE_ITEMS } from "@/lib/bundle-rules";
+import { grantImported, importedFor, importedKey, importedReference } from "@/lib/imported-purchases";
+import { emailKey, paidCourses, recordOpenEnrollment, storeKey } from "@/lib/learn";
 import { handOverPayPal, sweepPayPal } from "@/lib/paypal-delivery";
 import { type Paid, captureOrder, openOrder, ownKey } from "@/lib/paypal-sales";
-import { addProduct, claimHandle, ensureListId, ensureStatsId, setPayPalSeller, setProductBundle, setProductCourse, setProductLink, setSubscription, storeForEmail } from "@/lib/store";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, setPayPalSeller, setProductBundle, setProductCourse, setProductLink, setSubscription, storeFolder, storeForEmail } from "@/lib/store";
 import { ownErasureField, suppressedKey } from "@/lib/suppression";
 import { addEndpoint, recentMessages, setSendHooksForTests } from "@/lib/webhooks";
 import { paidPeriod } from "./billing-period-fixture";
@@ -145,6 +150,8 @@ async function main(): Promise<void> {
     await redis.pipeline([["ZADD", `nl:ppsell:watch:${statsId}`, "0", paid.order]]);
     await sweepPayPal(await fresh(), Date.now() + 10_000);
   };
+  /** The payment that the purchase names. */
+  const holder = async (email: string) => (JSON.parse(String((await redis.pipeline([["HGET", importedKey(statsId, email), pack]]))[0])) as { job: string }).job;
   const has = async (email: string) => [await granted(email), await courses(email)];
   const twice = async (email: string) => {
     await hold([a, b]);
@@ -153,7 +160,7 @@ async function main(): Promise<void> {
     return [first, await buy(email, pack, async () => undefined)];
   };
   const [first, second] = await twice("twice@example.com");
-  is("before the refund, the purchase is the first one's", await granted("twice@example.com"), [a, b]);
+  is("before the refund, the purchase holds what both bought (#6035)", await granted("twice@example.com"), [a, b, c]);
   const working = redis.pipeline.bind(redis);
   redis.pipeline = (async (commands: (string | number)[][]) => {
     if (commands.some((command) => command[0] === "HDEL" && command[2] === b)) throw new Error("synthetic");
@@ -161,14 +168,14 @@ async function main(): Promise<void> {
   }) as typeof redis.pipeline;
   await giveBack(first);
   redis.pipeline = working;
-  is("a course that could not be taken away changes nothing yet", await has("twice@example.com"), [[a, b], [b, c]]);
+  is("a course that could not be taken away changes nothing yet", await has("twice@example.com"), [[a, b, c], [b, c]]);
   await giveBack(first);
   is("the buyer has what the one that stands bought, and only its course", await has("twice@example.com"), [[a, c], [c]]);
   await giveBack(second);
   is("that one refunded too, they have none of it", await has("twice@example.com"), ["none", []]);
 
   part("Bought three times: nothing another payment may hold is taken away");
-  const [one] = await twice("thrice@example.com");
+  const [one, two] = await twice("thrice@example.com");
   await hold([a, b]);
   await buy("thrice@example.com", pack, async () => undefined);
   await giveBack(one);
@@ -255,23 +262,23 @@ async function main(): Promise<void> {
   const dueRaced = await during(raced, c, () => holding("raced@example.com", [a, c]));
   is("the purchase another one's: looked at again in a minute", [dueRaced, await courses("raced@example.com")], [60, [b]]);
   await giveBack(raced);
-  is("and the course it paid for is back", await courses("raced@example.com"), [b, c]);
+  is("and the course it paid for is back", await has("raced@example.com"), [[a, b, c], [b, c]]);
   const [own1] = await twice("raced2@example.com");
   const dueOwn = await during(own1, b, () => holding("raced2@example.com", [a, b]));
   is("the purchase its own: the same", [dueOwn, await courses("raced2@example.com")], [60, [c]]);
   await giveBack(own1);
   is("and both the purchase and the course have it", await has("raced2@example.com"), [[a, c, b], [b, c]]);
 
-  part("Bought twice, and the second one is refunded first");
+  part("Bought twice, and the second one is refunded first (#6035)");
   const [older, newer] = await twice("newer@example.com");
-  is("the purchase is the first one's, with both courses", await has("newer@example.com"), [[a, b], [b, c]]);
+  is("the purchase is the first one's, with both courses", await has("newer@example.com"), [[a, b, c], [b, c]]);
   redis.pipeline = (async (commands: (string | number)[][]) => {
     if (commands.some((command) => command[0] === "HDEL" && command[2] === c)) throw new Error("synthetic");
     return working(commands);
   }) as typeof redis.pipeline;
   await giveBack(newer);
   redis.pipeline = working;
-  is("a course that could not be taken away changes nothing yet", await has("newer@example.com"), [[a, b], [b, c]]);
+  is("a course that could not be taken away changes nothing yet", await has("newer@example.com"), [[a, b, c], [b, c]]);
   await giveBack(newer);
   is("the course only the second one bought is gone", await has("newer@example.com"), [[a, b], [b]]);
   await giveBack(older);
@@ -291,11 +298,11 @@ async function main(): Promise<void> {
   await hold([a, c]);
   const z = await buy("order@example.com", pack, async () => undefined);
   await giveBack(y);
-  is("one of two with C refunded: C stays", await courses("order@example.com"), [b, c]);
+  is("one of two with C refunded: C stays", await has("order@example.com"), [[a, b, c], [b, c]]);
   // As when the look at its refund stopped half way: refunded, and still among the buyer's payments.
   await redis.pipeline([["SADD", own("order@example.com"), y.order]]);
   await giveBack(z);
-  is("the other refunded too: C goes, a refunded payment holds nothing", await courses("order@example.com"), [b]);
+  is("the other refunded too: C goes, a refunded payment holds nothing", await has("order@example.com"), [[a, b], [b]]);
   await giveBack(x);
   is("and at the end nothing is left", await has("order@example.com"), ["none", []]);
 
@@ -311,7 +318,7 @@ async function main(): Promise<void> {
   const [record] = await redis.pipeline([["GET", early]]);
   await redis.pipeline([["SET", early, JSON.stringify({ ...(JSON.parse(String(record)) as object), b: undefined })]]);
   await giveBack(late);
-  is("a payment from before the products were kept may hold it: the course stays", await courses("unkept@example.com"), [b, c]);
+  is("a payment from before the products were kept may hold it: all of it stays", await has("unkept@example.com"), [[a, b, c], [b, c]]);
   is("and the refunded one is done with", await redis.run(["SISMEMBER", own("unkept@example.com"), late.order]), 0);
   const [whole] = await twice("part@example.com");
   await holding("part@example.com", [a, c]).then((paid) => redis.pipeline([["SET", `nl:ppsell:paid:${paid.order}`, JSON.stringify({ ...paid, b: undefined })]]));
@@ -326,7 +333,97 @@ async function main(): Promise<void> {
   }) as typeof redis.pipeline;
   await giveBack(many);
   redis.pipeline = working;
-  is("beside more than five others, none is read and the course stays", [asked, await courses("many@example.com")], [0, [b, c]]);
+  is("beside more than five others, none is read and all of it stays", [asked, await has("many@example.com")], [0, [[a, b, c], [b, c]]]);
+
+  // In a scope of its own: the names of the payments above are used again.
+  {
+    part("The payment that the purchase names is too old for its record to be kept");
+    const [aged, recent] = await twice("aged@example.com");
+    await redis.pipeline([["DEL", `nl:ppsell:paid:${aged.order}`]]);
+    await giveBack(recent);
+    is("the one refunded beside it takes nothing away", [await has("aged@example.com"), await holder("aged@example.com")], [[[a, b, c], [b, c]], `paypal:${aged.order}`]);
+    const [older, between] = await twice("older@example.com");
+    await buy("older@example.com", pack, async () => undefined);
+    await redis.pipeline([["DEL", `nl:ppsell:paid:${older.order}`]]);
+    await giveBack(between);
+    is("nor with a third that stands", [await has("older@example.com"), await holder("older@example.com")], [[[a, b, c], [b, c]], `paypal:${older.order}`]);
+
+    part("The purchase changes, or goes, while the second payment is added to it");
+    /** Buys A and B, then A and C, with `meanwhile` run between the reading of the purchase and its writing. */
+    const whileAdded = async (email: string, meanwhile: (key: string) => void) => {
+      await hold([a, b]);
+      await buy(email, pack, async () => undefined);
+      await hold([a, c]);
+      let left = 1;
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        const out = await working(commands);
+        if (left && commands.length === 1 && commands[0][0] === "HGET" && commands[0][1] === importedKey(statsId, email) && commands[0][2] === pack) {
+          left -= 1;
+          meanwhile(importedKey(statsId, email));
+        }
+        return out;
+      }) as typeof redis.pipeline;
+      await buy(email, pack, async () => undefined);
+      redis.pipeline = working;
+      return left;
+    };
+    is("(control) it was changed there", await whileAdded("changed@example.com", (key) => redis.run(["HSET", key, pack, JSON.stringify({ at: 1, job: "paypal:5O190127TN3647399", items: ["other00001"] })])), 0);
+    is("what was put there meanwhile stays, with what this one bought beside it", await granted("changed@example.com"), ["other00001", a, c]);
+    is("(control) it was deleted there", await whileAdded("gone@example.com", (key) => redis.run(["HDEL", key, pack])), 0);
+    is("a purchase deleted meanwhile is not made again", await granted("gone@example.com"), "none");
+
+    part("A course of the refunded payment that the buyer has a group place in too");
+    await hold([a, b]);
+    await buy("grouped@example.com", pack, async () => undefined);
+    await grantImported(statsId, `group:${"a".repeat(16)}`, [{ email: "grouped@example.com", productId: c, items: null }], 1_700_000_000, (await fresh()).sid!);
+    await recordOpenEnrollment(await fresh(), "grouped@example.com", c, 1_700_000_000);
+    await hold([a, c]);
+    await giveBack(await buy("grouped@example.com", pack, async () => undefined));
+    is("the purchase loses it", await granted("grouped@example.com"), [a, b]);
+    is("the place still opens it", [...(await paidCourses(await fresh(), "grouped@example.com")).keys()].sort(), [b, c].sort());
+
+    part("Two whole bundles, one product apart: more than one bundle holds, and still read");
+    const full: string[] = [];
+    for (let i = 0; i <= MAX_BUNDLE_ITEMS; i += 1) full.push(await product(`Guide ${i}`, false));
+    await hold(full.slice(0, MAX_BUNDLE_ITEMS));
+    await buy("full@example.com", pack, async () => undefined);
+    await hold(full.slice(1));
+    const over = await buy("full@example.com", pack, async () => undefined);
+    const read = async (email: string) => (await importedFor({ ...(await fresh()), pastBuyers: true }, email)).map((p) => p.items);
+    is("every product of both", await read("full@example.com"), [full]);
+    const shop = { ...(await fresh()), pastBuyers: true };
+    const link = (await ordersLinkFor(shop, "full@example.com", "https://marktmorgen.com"))!.split("token=")[1];
+    const counted = `nl:traffic:r:${await storeFolder(OWNER)}:${allowanceWindow(shop)!.id}`;
+    /** Shows the pack on the list of purchases: how many products, and the buyer requests it took. */
+    const show = async () => {
+      const before = Number(redis.run(["GET", counted]) ?? 0);
+      const shown = await bundleFor(shop, link, importedReference(statsId, "full@example.com", pack), "main");
+      return [shown?.items.lines.length, Number(redis.run(["GET", counted])) - before];
+    };
+    const [products, requests] = await show();
+    is("all of them are shown", products, full.length);
+    await giveBack(over);
+    is("and what stands after the second is refunded", await read("full@example.com"), [full.slice(0, MAX_BUNDLE_ITEMS)]);
+    const [fewer, least] = await show();
+    is("a longer list is paid for as a second bundle's answer", [fewer, Number(requests) - Number(least)], [MAX_BUNDLE_ITEMS, ORDERS_BUNDLE_UNITS]);
+    const most = Array.from({ length: MAX_PURCHASE_ITEMS }, (_, i) => `earlier${String(i).padStart(4, "0")}`);
+    const put = (items: string[]) => redis.run(["HSET", importedKey(statsId, "most@example.com"), pack, JSON.stringify({ at: 1, job: "paypal:5O190127TN3647399", items })]);
+    put(most);
+    is("the most a purchase lists is read", await read("most@example.com"), [most]);
+    await buy("most@example.com", pack, async () => undefined);
+    is("past it, the last ones bought are kept, and it is still read", await read("most@example.com"), [[...most, ...full.slice(1)].slice(-MAX_PURCHASE_ITEMS)]);
+    put([...most, "onemore01"]);
+    is("a longer list is no purchase's", await read("most@example.com").catch((error: Error) => error.name), "UnknownReplyError");
+
+    part("Held by something other than a PayPal payment: left as it was given");
+    await hold([a, b]);
+    await redis.pipeline([["HSET", importedKey(statsId, "gifted@example.com"), pack, JSON.stringify({ at: 1, job: `gift:${"a".repeat(16)}`, items: [a, b] })]]);
+    await hold([a, c]);
+    const beside = await buy("gifted@example.com", pack, async () => undefined);
+    is("the gift is what it was", await granted("gifted@example.com"), [a, b]);
+    await giveBack(beside);
+    is("and stays when the payment is refunded", await granted("gifted@example.com"), [a, b]);
+  }
 
   part("Bought twice, the one that stands from before the products were kept");
   await hold([a, b]);

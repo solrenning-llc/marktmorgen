@@ -42,20 +42,20 @@
  * affiliate book and the webhooks count it (lib/stats.ts readPaidSales,
  * lib/paypal-delivery.ts).
  */
-import { MAX_BUNDLE_ITEMS } from "@/lib/bundle-rules";
+import { MAX_PURCHASE_ITEMS } from "@/lib/bundle-rules";
 import { CONSENT_META, type DigitalConsent, consentMetaValue, deliversDigitally, validConsent } from "@/lib/digital-consent";
 import { consentEmailLines } from "@/lib/digital-consent-email";
 import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { fairOff } from "@/lib/fair-price";
 import { admitOrders } from "@/lib/order-admission";
 import { countOrder } from "@/lib/orders";
-import { randomBytes } from "node:crypto";
-import { orderWrite } from "@/lib/order-data";
+import { createHash, randomBytes } from "node:crypto";
+import { orderWrite, orderWriteIfSame } from "@/lib/order-data";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { releaseLock } from "@/lib/redis-lock";
 import { HSET_IF_EQUAL, UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { EMAIL_PATTERN } from "@/lib/auth";
-import { addressHash, grantImported, importedKey } from "@/lib/imported-purchases";
+import { addressHash, grantImportedOutcomes, importedKey } from "@/lib/imported-purchases";
 import { plainAmount, formatMoney } from "@/lib/money";
 import { saleOff, salePrice } from "@/lib/store-sale";
 import { sendEmailPinned } from "@/lib/email";
@@ -1363,6 +1363,44 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
  */
 export type PayPalReceipt = { from: string; to: string; subject: string; text: string; replyTo?: string; idempotencyKey: string };
 
+/** The products inside a purchase as its record lists them, and the record's own text; null when it does not read. */
+function heldIn(raw: unknown): { value: Record<string, unknown>; job: string; items: string[] } | null {
+  let value: unknown;
+  try {
+    value = typeof raw === "string" ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const { job, items } = value as { job?: unknown; items?: unknown };
+  if (typeof job !== "string") return null;
+  return { value: value as Record<string, unknown>, job, items: Array.isArray(items) ? items.filter((item): item is string => typeof item === "string") : [] };
+}
+
+/**
+ * A bundle paid for again with PayPal after the creator changed it: its purchase was written once, by the first
+ * payment, so what this one bought beside that is added to it (#6035). Only to a PayPal payment's own purchase, which
+ * the refund watch reads against every payment that stands (watchPayPal); one brought over or given stays as it was
+ * given. Written over the record as it was read, up to three times, so nothing another writer put there is lost and a
+ * record deleted meanwhile (the person's erasure) stays deleted. A record that does not read, or that changes each time,
+ * is unknown and throws: the order stays owed its hand-over, and the next sweep does it again.
+ */
+async function holdInside(store: Store, statsId: string, paid: Paid, items: string[]): Promise<void> {
+  const key = importedKey(statsId, paid.email);
+  for (let tries = 0; tries < 3; tries += 1) {
+    const read = repliesFor(await redisPipeline([["HGET", key, paid.product]]), 1);
+    if (!read) throw new UnknownReplyError("a purchase paid for again with PayPal");
+    if (read[0] === null) return;
+    const held = heldIn(read[0]);
+    if (!held) throw new UnknownReplyError("a purchase paid for again with PayPal");
+    const more = items.filter((id) => !held.items.includes(id));
+    if (!held.job.startsWith("paypal:") || more.length === 0) return;
+    const same = { key, field: paid.product, sha1: createHash("sha1").update(read[0] as string).digest("hex") };
+    if (await orderWriteIfSame({ sid: store.sid, statsId }, [same], [["HSET", key, paid.product, JSON.stringify({ ...held.value, items: [...held.items, ...more].slice(-MAX_PURCHASE_ITEMS) })]])) return;
+  }
+  throw new UnknownReplyError("a purchase paid for again with PayPal");
+}
+
 /**
  * Hands a paid PayPal purchase over, once: written down under the buyer's
  * PayPal address, a course dated from today, and the receipt emailed with
@@ -1393,7 +1431,8 @@ export async function deliverPayPal(input: {
   const { store, paid, product, base } = input;
   if (!store.statsId) return false;
   const items = insideOrder(paid, product);
-  await grantImported(store.statsId, `paypal:${paid.order}`, [{ email: paid.email, productId: product.id, items }], paid.at, store.sid);
+  const [written] = await grantImportedOutcomes(store.statsId, `paypal:${paid.order}`, [{ email: paid.email, productId: product.id, items }], paid.at, store.sid);
+  if (items && written !== "taken") await holdInside(store, store.statsId, paid, items);
   if (!store.pastBuyers) await setPastBuyers(storeRef(store));
   for (const id of [product.id, ...(items ?? [])]) await input.recordStart(paid.email, id, paid.at);
   const go = !input.mayEmail || (await input.mayEmail());
@@ -2060,7 +2099,7 @@ export async function watchPayPal(
         held = await heldByOthers(statsId, others, gone);
         // And what a third holds of what the purchase had: only what no payment holds leaves it, and nothing when that
         // cannot be told. Never more than a purchase's record is read with.
-        if (kept.b) keptItems = [...new Set([...kept.b, ...items.filter((id) => !held || held.has(id))])].slice(0, MAX_BUNDLE_ITEMS);
+        if (kept.b) keptItems = [...new Set([...kept.b, ...items.filter((id) => !held || held.has(id))])].slice(0, MAX_PURCHASE_ITEMS);
         const { product } = kept;
         if (!(await dropUnheld((id) => dropStart(paid.email, id), items.filter((id) => id !== product && !keptItems.includes(id)), own, order, others))) {
           await watchAt(now + 60, order);

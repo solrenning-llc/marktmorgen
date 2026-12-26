@@ -97,6 +97,19 @@ async function main(): Promise<void> {
   is("the list now does not read: the store is not moved", await odd(move, "SUNIONSTORE", `nl:weekly:copies:${store.sid}`), ["failed", "harbor-bakery", true]);
   is("nor when the mark does not", await odd(move, "SISMEMBER", "nl:heard:off"), ["failed", "harbor-bakery", true]);
   is("and the address it asked for is free again", await redis.pipeline([["GET", "nl:store:handle:harbor-cafe"]]), [null]);
+  {
+    // The list does not read, nor does the look before the address is given back.
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands.some((c) => c[0] === "SUNIONSTORE" || (c[0] === "GET" && c[1] === "nl:store:handle:harbor-lost"))) throw new Error("no answer (test)");
+      return real.call(redis, commands);
+    }) as typeof redis.pipeline;
+    const told = await renameAddress(OWNER, "harbor-lost").then((r) => r.ok, () => "failed");
+    redis.pipeline = real;
+    is("(control) not moved, and the address could not be given back", [told, (await storeForEmail(OWNER))!.handle, await redis.pipeline([["GET", "nl:store:handle:harbor-lost"]])], ["failed", "harbor-bakery", [OWNER]]);
+    is("asked for again, it is still this store's to take", (await renameAddress(OWNER, "harbor-lost")).ok, true);
+    is("one held by somebody else is not", [await redis.pipeline([["SET", "nl:store:handle:harbor-else", "else@example.com"]]), await renameAddress(OWNER, "harbor-else")], [["OK"], { ok: false, reason: "taken" }]);
+    store = await renamed("harbor-bakery");
+  }
   // Somebody stops their copy while the store moves, at each of the two requests the move makes of the list.
   for (const at of ["SUNIONSTORE", "after"]) {
     await redis.pipeline([["SADD", "nl:weekly:to:harbor-bakery", ANA, BEN]]);

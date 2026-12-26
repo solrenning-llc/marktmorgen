@@ -70,7 +70,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   }
   if (method === "GET" && path === "/refunds") {
     const pi = url.searchParams.get("payment_intent") ?? url.searchParams.get("charge") ?? "";
-    return answer({ object: "list", data: (refunds.get(pi) ?? []).map((refund, n) => ({ id: `re_${pi}_${n}`, payment_intent: pi, currency: "usd", ...refund })), has_more: false });
+    return answer({ object: "list", data: (refunds.get(pi) ?? []).map((refund, n) => ({ id: `re_${pi}_${n}`, object: "refund", payment_intent: pi, currency: "usd", ...refund })), has_more: false });
   }
   const txns = path.match(/^\/customers\/(cus_[A-Za-z0-9]+)\/balance_transactions$/);
   if (txns && method === "GET") {

@@ -11,7 +11,7 @@
 import { NextRequest } from "next/server";
 import { parseForm, type FormResponse } from "@/lib/forms";
 import { KEEP_FORM_RESPONSE, addResponse, dropForm, forgetFormsPerson, namedIn, readResponses, writeForm } from "@/lib/form-store";
-import { membersFence } from "@/lib/erasure-fence";
+import { justDeleted, membersFence } from "@/lib/erasure-fence";
 import { erasePerson } from "@/lib/person-erasure";
 import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, ownerKey, setSitePages, setSubscription, storeForEmail, storeRef, type Store } from "@/lib/store";
 import { DELETION_RUN_SECONDS, suppressedKey, suppressionPrint } from "@/lib/suppression";
@@ -201,6 +201,34 @@ async function main(): Promise<void> {
     is("the time this request already ran counts: a deletion that began with it is still found", [await addResponse(store.statsId!, "lateform01", answer({ email1: ANA }), store, { ...fence!, ranSeconds: 60 }), await slot(store)], ["erased", before]);
     is("without it, that deletion is over", await addResponse(store.statsId!, "lateform01", answer({ email1: ANA }), store, fence), "kept");
     is("a form that never was", [await addResponse(store.statsId!, "neverform1", answer({ email1: BEN }), store), redis.run(["EXISTS", `nl:form:r:${store.statsId}:neverform1`])], ["gone", 0]);
+  }
+
+  part("The question before the email: one for everybody named, and the newest deletion decides");
+  {
+    const store = await shop();
+    const crowd = Array.from({ length: 12 }, (_, i) => `friend${i}@example.com`);
+    const fence = await membersFence(store, crowd, Date.now());
+    const seconds = Math.floor(Date.now() / 1000);
+    const print = (email: string, at: string) => redis.run(["HSET", suppressedKey(store.listId!), suppressionPrint(store.listId!, email), at]);
+    const run = redis.run;
+    let ran = 0;
+    const ask = async () => {
+      ran = 0;
+      redis.run = ((command: (string | number)[]) => {
+        ran += 1;
+        return run.call(redis, command);
+      }) as typeof redis.run;
+      const said = await justDeleted(fence).catch((error: Error) => error.name).finally(() => { redis.run = run; });
+      return [said, ran];
+    };
+    is("twelve addresses, nobody ever deleted: one command", await ask(), [false, 1]);
+    print(crowd[2], String(seconds - DELETION_RUN_SECONDS - 600));
+    is("one deleted long ago", (await ask())[0], false);
+    print(crowd[7], String(seconds - 60));
+    print(crowd[9], String(seconds - DELETION_RUN_SECONDS - 300));
+    is("another a minute ago, between two older ones", (await ask())[0], true);
+    print(crowd[1], "soon");
+    is("one print that does not read: not known, never no", (await ask())[0], "UnknownReplyError");
   }
   done();
 }

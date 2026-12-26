@@ -94,3 +94,9 @@ test("a post's comments answered by name, as some Redis clients do, are read too
   const named = (reply: unknown) => Object.fromEntries((reply as string[]).flatMap((field, i, all) => (i % 2 ? [] : [[field, all[i + 1]]])));
   assert.deepEqual(words((await copied(await world(TRACED_SINCE - 86_400), "HGETALL", named)).copy), [["Ada's post"], ["Ada's comment"]]);
 });
+
+test("a post's comments answered as an odd list, each of them a comment, make the copy fail: a field is missing", async () => {
+  const texts = (reply: unknown) => (reply as string[]).filter((_, i) => i % 2 === 1).slice(0, 1);
+  const { copy, hit } = await copied(await world(TRACED_SINCE - 86_400), "HGETALL", texts);
+  assert.deepEqual([hit > 0, words(copy)], [true, null]);
+});

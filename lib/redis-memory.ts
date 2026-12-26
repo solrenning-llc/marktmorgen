@@ -2690,11 +2690,11 @@ export class MemoryRedis {
         }
         // lib/store-readings.ts, READING_COPY: a reading kept only when nobody it names was deleted from the store;
         // the places of those who were answered, and the copy gone.
-        if (key.startsWith("-- marktmorgen:reading-copy:v1\n") && args[0] === "2" && args.length >= 6) {
+        if (key.startsWith("-- marktmorgen:reading-copy:v2\n") && args[0] === "2" && args.length >= 6) {
           const [, copy, erased, value, seconds, ...prints] = args;
           this.scriptCalls += 1;
-          const found = this.run(["HMGET", erased, ...prints]) as unknown[];
-          const gone = found.flatMap((one, i) => (one !== null ? [i + 1] : []));
+          const found = this.run(["HMGET", erased, ...prints.map((print) => print.split("=")[0])]) as unknown[];
+          const gone = found.flatMap((one, i) => (one !== null && String(one) !== prints[i].slice(prints[i].split("=")[0].length + 1) ? [i + 1] : []));
           this.scriptCalls += 1;
           if (gone.length) this.run(["DEL", copy]);
           else this.run(["SET", copy, value, "EX", seconds]);
@@ -2702,7 +2702,7 @@ export class MemoryRedis {
         }
         // lib/store-live-copy.ts, KEEP_UNLESS_ERASED_LIVE: READING_COPY behind the store's fence in the same step:
         // the store's key gone, no longer holding its ref, or its erasing mark set, the copy goes and [0] is answered.
-        if (key.startsWith("-- marktmorgen:reading-copy-live:v3\n") && args[0] === "4" && args.length >= 11) {
+        if (key.startsWith("-- marktmorgen:reading-copy-live:v4\n") && args[0] === "4" && args.length >= 11) {
           const [, live, erasing, copy, erased, field, value, seconds, statsId, ref, ...prints] = args;
           // Each call billed right before it runs: no GET when the erasing mark is there (issue #5918, item 10).
           this.scriptCalls += 1;
@@ -2728,8 +2728,8 @@ export class MemoryRedis {
             return [0];
           }
           this.scriptCalls += Math.ceil(prints.length / 1_000);
-          const found = this.run(["HMGET", erased, ...prints]) as unknown[];
-          const gone = found.flatMap((one, i) => (one !== null ? [i + 1] : []));
+          const found = this.run(["HMGET", erased, ...prints.map((print) => print.split("=")[0])]) as unknown[];
+          const gone = found.flatMap((one, i) => (one !== null && String(one) !== prints[i].slice(prints[i].split("=")[0].length + 1) ? [i + 1] : []));
           this.scriptCalls += 1;
           if (gone.length) this.run(["DEL", copy]);
           else this.run(["SET", copy, value, "EX", seconds]);

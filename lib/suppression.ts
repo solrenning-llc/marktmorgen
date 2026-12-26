@@ -158,20 +158,35 @@ export function wholeErasedReply(reply: unknown, addresses: number): (string | n
 }
 
 /**
+ * What a copy's step is told of one person it names (KEEP_UNLESS_ERASED): their print, and, for somebody named for what
+ * they did since a deletion already seen (`known`, deletionsAmong), "=" and that deletion's second. A print is hex, so
+ * the sign is never part of it.
+ */
+export function namedPrint(listId: string, email: string, known: ReadonlyMap<string, number>): string {
+  const second = known.get(email);
+  return second === undefined ? suppressionPrint(listId, email) : `${suppressionPrint(listId, email)}=${second}`;
+}
+
+/**
  * A copy kept only when nobody it names was deleted from the store, in one
  * step with the write (review of #2111): KEYS[1] the copy, KEYS[2] the
  * store's prints; ARGV[1] the copy, ARGV[2] its seconds, ARGV[3..] the prints
- * of who it names (at least one). One HMGET; any found: the copy goes and
+ * of who it names (at least one), each alone or with the deletion it is named
+ * in spite of (namedPrint). One HMGET; any found that is not that very deletion: the copy goes and
  * their places (1 for ARGV[3]) are answered; otherwise SET, and an empty
  * list. Billed 1 + 2. Used for the readings (lib/store-readings.ts,
  * READING_COPY) and the memberships' cache (lib/membership-numbers.ts);
  * lib/redis-memory.ts runs it the same way.
  */
-export const KEEP_UNLESS_ERASED = `-- marktmorgen:reading-copy:v1
-local found = redis.call("HMGET", KEYS[2], unpack(ARGV, 3))
+export const KEEP_UNLESS_ERASED = `-- marktmorgen:reading-copy:v2
+local prints, known = {}, {}
+for i = 3, #ARGV do
+  prints[i - 2], known[i - 2] = string.match(ARGV[i], "^([^=]*)=?(.*)$")
+end
+local found = redis.call("HMGET", KEYS[2], unpack(prints))
 local gone = {}
 for i = 1, #found do
-  if found[i] then gone[#gone + 1] = i end
+  if found[i] and found[i] ~= known[i] then gone[#gone + 1] = i end
 end
 if #gone > 0 then
   redis.call("DEL", KEYS[1])
@@ -182,14 +197,15 @@ return gone`;
 
 /**
  * Keeps `text` at `key` for `seconds` unless one of `emails` (at least one)
- * was deleted from the store, in one step (KEEP_UNLESS_ERASED): returns who
+ * was deleted from the store, in one step (KEEP_UNLESS_ERASED), `known` holding
+ * the deletions some are named in spite of: returns who
  * was found, and then nothing is kept. Throws when the step cannot run or its
  * reply is not a list of places among them: the caller keeps nothing.
  */
-export async function keepUnlessErased(key: string, listId: string, text: string, seconds: number, emails: string[]): Promise<Set<string>> {
+export async function keepUnlessErased(key: string, listId: string, text: string, seconds: number, emails: string[], known: ReadonlyMap<string, number> = new Map()): Promise<Set<string>> {
   const names = [...new Set(emails)];
   if (!names.length) throw new Error("nobody to look up");
-  const replies = repliesFor(await redisPipeline([["EVAL", KEEP_UNLESS_ERASED, 2, key, suppressedKey(listId), text, seconds, ...names.map((e) => suppressionPrint(listId, e))]]), 1);
+  const replies = repliesFor(await redisPipeline([["EVAL", KEEP_UNLESS_ERASED, 2, key, suppressedKey(listId), text, seconds, ...names.map((e) => namedPrint(listId, e, known))]]), 1);
   // Each place read from the list's own slots: a hole is not a place (Array#every would skip it).
   const places = replies ? replyList(replies[0]) : null;
   if (!places || !places.every((i) => Number.isSafeInteger(i) && (i as number) >= 1 && (i as number) <= names.length)) {

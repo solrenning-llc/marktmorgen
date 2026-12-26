@@ -56,7 +56,7 @@ test("an erasure that lands just before the atomic commit: the fresh answer, the
   const real = redis.pipeline.bind(redis);
   let fired = false;
   redis.pipeline = (async (commands: Command[]) => {
-    if (!fired && commands.some((c) => c[0] === "EVAL" && String(c[1]).includes("marktmorgen:reading-copy:v1"))) {
+    if (!fired && commands.some((c) => c[0] === "EVAL" && String(c[1]).includes("marktmorgen:reading-copy:v2"))) {
       fired = true;
       await real([suppressCommand(store.listId!, ERASED)]);
     }

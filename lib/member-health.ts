@@ -318,12 +318,8 @@ async function keepCopy(snapshot: Store, health: Health): Promise<Health | null>
       return copy;
     }
     // The pre-read and a later deletion cannot protect the gap after SET. Check and write in one Redis step. Whoever
-    // came back has a print that the step would find: the read after the write asks about them.
-    const known: ReadonlyMap<string, number> = deleted;
-    const never = [...new Set(copy.members.map((m) => m.email))].filter((email) => !known.has(email));
-    let atCommit = new Set<string>();
-    if (never.length) atCommit = await keepUnlessErased(cacheKey(store), store.listId, JSON.stringify(copy), CACHE_SECONDS, never);
-    else await redisPipeline([["SET", cacheKey(store), JSON.stringify(copy), "EX", CACHE_SECONDS]]);
+    // came back is named in spite of the deletion already read, and of no other.
+    const atCommit = await keepUnlessErased(cacheKey(store), store.listId, JSON.stringify(copy), CACHE_SECONDS, copy.members.map((m) => m.email), deleted);
     if (atCommit.size) {
       copy = { ...copy, members: copy.members.filter((m) => !atCommit.has(m.email)) };
       continue;

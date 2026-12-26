@@ -44,7 +44,7 @@ import { carryTags } from "@/lib/pdf-preview-tags";
 import { readFileWhole } from "@/lib/file-store";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { MAX_STAMP_BYTES, type ProductFile, isPdf } from "@/lib/product-file";
-import { copyFolder, dropWrittenCopy, problemKey, roomNotedOut, writeWithinStorage } from "@/lib/pdf-stamp";
+import { PREVIEW_ONCE, copyFolder, dropWrittenCopy, previewMarkKey, problemKey, roomNotedOut, writeWithinStorage } from "@/lib/pdf-stamp";
 import { releaseMark } from "@/lib/claim-mark";
 import { type CopyMeter, PREVIEW_MARK_SECONDS } from "@/lib/stamp-cost-rules";
 import { type DataStore, dataUsed, keepFor } from "@/lib/store-data";
@@ -80,12 +80,10 @@ const MONTH_FIELD_BYTES = 64;
  * failure (Claude 3 on #5360), and the mark's time is its own, never a stamp note's last minutes (Claude 5 ygH4 on #5360).
  */
 export const PREVIEW_RETRY_SECONDS = 3_600;
-const ONCE = "unreadable-once:";
 
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 export const previewKey = (file: Pick<ProductFile, "pathname" | "addedAt">, pages: number) => `nl:preview:${sha(`${file.pathname}|${file.addedAt}|${pages}`).slice(0, 40)}`;
-/** The preview's own mark about a path that failed to parse: "unreadable-once:<ms>", then "unreadable" (above). */
-export const previewMarkKey = (pathname: string) => `nl:preview:bad:${sha(pathname).slice(0, 40)}`;
+export { previewMarkKey };
 
 /** Whether this file can have a preview at all. */
 export function previewable(file: ProductFile | null): file is ProductFile {
@@ -124,28 +122,23 @@ export async function previewCopy(file: ProductFile, pages: number, store: DataS
   let onceNote: string | null = null;
   try {
     if (isRedisConfigured()) {
-      const replies = repliesFor(await redisPipeline([["GET", key], ["GET", problemKey(file.pathname)]]), 2);
-      if (!replies) throw new UnknownReplyError("a preview's record and note");
-      const [kept, noted] = replies;
+      const replies = repliesFor(await redisPipeline([["GET", key], ["GET", previewMarkKey(file.pathname)]]), 2);
+      if (!replies) throw new UnknownReplyError("a preview's record and mark");
+      const [kept, mark] = replies;
       if (kept !== null && typeof kept !== "string") throw new UnknownReplyError("a preview's record");
-      if (noted !== null && typeof noted !== "string") throw new UnknownReplyError("a file's stamp note");
       if (typeof kept === "string") {
         try {
           return JSON.parse(kept) as ProductFile;
         } catch {}
       }
-      // A PDF pdf-lib could not open is refused again by the same bytes: it is
-      // not read and parsed again for every visitor. The note is per path, and
-      // a new file is a new path. Only "unreadable" is trusted: a size note is
-      // written for a failed read too, and the others are an EPUB's.
-      if (noted === "unreadable") return null;
-      // The preview's own mark, read only now, when a preview may be made: "unreadable" is refused; failed once, it is
-      // not parsed again until its hour is past; a mark in no known shape is unknown, refused the same way.
-      const mark = repliesFor(await redisPipeline([["GET", previewMarkKey(file.pathname)]]), 1)?.[0];
-      if (mark === undefined || (mark !== null && typeof mark !== "string")) throw new UnknownReplyError("a preview's mark");
-      if (mark === "unreadable") return null;
+      // The preview's own mark, looked at only when no preview is kept: "unreadable" is refused, so a PDF pdf-lib
+      // cannot open is not read and parsed again for every visitor (the mark is per path, and a new file is a new
+      // path); failed once, it is not parsed again until its hour is past; a mark in no known shape is unknown, refused
+      // the same way. The stamp's shared note decides nothing here: one failed stamp writes "unreadable" in it, and
+      // that failure may have been passing too.
+      if (mark !== null && typeof mark !== "string") throw new UnknownReplyError("a preview's mark");
       if (typeof mark === "string") {
-        const at = mark.startsWith(ONCE) ? Number(mark.slice(ONCE.length)) : NaN;
+        const at = mark.startsWith(PREVIEW_ONCE) ? Number(mark.slice(PREVIEW_ONCE.length)) : NaN;
         if (!Number.isSafeInteger(at) || Date.now() < at + PREVIEW_RETRY_SECONDS * 1000) return null;
         failedOnce = true;
         onceNote = mark;
@@ -172,7 +165,7 @@ export async function previewCopy(file: ProductFile, pages: number, store: DataS
         const mark = previewMarkKey(file.pathname);
         await redisPipeline(failedOnce
           ? [["SET", mark, "unreadable", "EX", PREVIEW_MARK_SECONDS], ["SET", problemKey(file.pathname), "unreadable", "EX", PREVIEW_MARK_SECONDS]]
-          : [["SET", mark, `${ONCE}${Date.now()}`, "NX", "EX", PREVIEW_MARK_SECONDS]]).catch(() => {});
+          : [["SET", mark, `${PREVIEW_ONCE}${Date.now()}`, "NX", "EX", PREVIEW_MARK_SECONDS]]).catch(() => {});
       }
       throw error;
     }

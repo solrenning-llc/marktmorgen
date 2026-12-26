@@ -70,6 +70,9 @@ const PROBLEM_SECONDS = PROBLEM_NOTE_SECONDS;
 
 export const copyKey = (reference: string, file: Pick<ProductFile, "pathname" | "addedAt">) => `nl:stamp:copy:${sha(`${reference}|${file.pathname}|${file.addedAt}`).slice(0, 40)}`;
 export const problemKey = (pathname: string) => `nl:stamp:problem:${sha(pathname).slice(0, 40)}`;
+/** The preview's own mark about a path that failed to parse (lib/pdf-preview.ts): PREVIEW_ONCE and the ms, then "unreadable". */
+export const previewMarkKey = (pathname: string) => `nl:preview:bad:${sha(pathname).slice(0, 40)}`;
+export const PREVIEW_ONCE = "unreadable-once:";
 /**
  * A store found without room for a new copy (writeWithinStorage), for NO_ROOM_NOTE_SECONDS: no copy and no preview
  * of any of its files measures its storage again until it runs out (lib/stamp-cost-rules.ts).
@@ -183,6 +186,17 @@ export function problemNoteCommands(pathname: string, value: string): (string | 
 export async function clearStorageNote(pathname: string): Promise<void> {
   if (!isRedisConfigured()) return;
   await releaseMark(problemKey(pathname), "storage");
+}
+
+/**
+ * A PDF just stamped was read, so an "unreadable" an earlier stamp left on it was a passing failure: the studio stops
+ * saying it. It stays while the preview refuses the file (its own mark says "unreadable"), since the studio then says
+ * why. Paid first, as a note is (PROBLEM_NOTE_UNITS: one read and the compare-and-delete). Never throws.
+ */
+async function clearUnreadableNote(pathname: string, meter: CopyMeter): Promise<void> {
+  if (!(await meter.take(PROBLEM_NOTE_UNITS).catch(() => false))) return;
+  const mark = await redisPipeline([["GET", previewMarkKey(pathname)]]).then((replies) => repliesFor(replies, 1)?.[0], () => undefined);
+  if (mark === null || (typeof mark === "string" && mark.startsWith(PREVIEW_ONCE))) await releaseMark(problemKey(pathname), "unreadable");
 }
 
 async function noteProblem(pathname: string, problem: StampProblem): Promise<void> {
@@ -437,6 +451,7 @@ export async function stampedDelivery(
   const key = copyKey(sale.reference, file);
   let stamped: { bytes: Uint8Array; contentType: string } | null = null;
   let storageNoted = false;
+  let unreadableNoted = false;
   try {
     const epub = isEpub(file);
     if (isRedisConfigured()) {
@@ -453,6 +468,7 @@ export async function stampedDelivery(
       // failed read is noted as one too.
       if (epub && (noted === "signed" || noted === "encrypted" || noted === "unreadable")) return ORIGINAL;
       storageNoted = noted === "storage";
+      unreadableNoted = noted === "unreadable";
     }
     // The copy's path is made from the sale and the file alone, so with no record (the data room had no space for it,
     // or it expired) a copy made before may still be there: it is asked about first, one HEAD, and handed over as it
@@ -482,12 +498,17 @@ export async function stampedDelivery(
         return ORIGINAL;
       }
       stamped = result;
+      if (unreadableNoted) await clearUnreadableNote(file.pathname, meter);
     }
   } catch (error) {
     console.error("stamping a file failed; handing over the original", error);
     return ORIGINAL;
   }
-  if (!stamped) return stampOnTheFly(file, sale, store, meter).catch(() => RETRY);
+  if (!stamped) {
+    const sent = await stampOnTheFly(file, sale, store, meter).catch(() => RETRY);
+    if (unreadableNoted && sent.kind === "fly") await clearUnreadableNote(file.pathname, meter);
+    return sent;
+  }
   // From here the copy is stamped: whatever happens, the buyer gets it or is asked to try again, never the original.
   try {
     // In the store that charges nothing to send, a path is plain characters

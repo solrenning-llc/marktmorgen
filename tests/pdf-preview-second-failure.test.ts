@@ -215,7 +215,7 @@ async function main(): Promise<void> {
       const odd = await product(`Odd-reply ebook ${label}`, await readablePdf());
       const pipeOdd = redis.pipeline.bind(redis);
       redis.pipeline = (async (commands: (string | number)[][]) =>
-        commands.length === 1 && commands[0][0] === "GET" && commands[0][1] === previewMarkKey(odd.file.pathname) ? [value] : pipeOdd(commands)) as typeof redis.pipeline;
+        commands.length === 2 && commands[1][0] === "GET" && commands[1][1] === previewMarkKey(odd.file.pathname) ? [null, value] : pipeOdd(commands)) as typeof redis.pipeline;
       const status = await ask(odd.id);
       redis.pipeline = pipeOdd;
       is(`the mark answered ${label}: no preview, the file not read`, [status, blobReads.get(odd.file.pathname) ?? 0], [404, 0]);

@@ -7,8 +7,10 @@
  * unkept is written only once that copy's flyUnits, which hold FLY_BASE and so this note, are paid. Synthetic files and addresses;
  * Redis is the repository's in-memory stand-in (tests/redis-stub.ts), the file stores tests/stamped-drop-retry-world.ts.
  */
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import * as stamp from "@/lib/pdf-stamp";
+import { PDFDocument } from "pdf-lib";
 import * as rules from "@/lib/stamp-cost-rules";
 import { MAX_STAMP_BYTES, type ProductFile } from "@/lib/product-file";
 import * as world from "./stamped-drop-retry-world";
@@ -105,6 +107,35 @@ async function main(): Promise<void> {
     const file = broken(2);
     const counted = await billed(() => stamp.stampedDelivery(file, sale, shop, meter(0).m));
     is("refused: no note script", [counted.evals, await note(file)], [0, null]);
+  }
+
+  part("A good stamp takes back an \"unreadable\" an earlier stamp left");
+  {
+    const doc = await PDFDocument.create();
+    doc.addPage([300, 400]);
+    const good = await doc.save({ useObjectStreams: false });
+    const markOf = (file: ProductFile) => `nl:preview:bad:${createHash("sha256").update(file.pathname).digest("hex").slice(0, 40)}`;
+    /** A stamp that failed once, then the file whole again: what the next buyer's download leaves in the note. */
+    const after = async (i: number, units: number, mark: string | null, room = true) => {
+      redis.clear();
+      const file = broken(i);
+      await stamp.stampedDelivery(file, sale, shop, meter(10).m);
+      const before = await note(file);
+      world.files.set(file.pathname, good);
+      if (mark) await redis.pipeline([["SET", markOf(file), mark, "EX", 3_600]]);
+      if (!room) await redis.pipeline([["SET", stamp.noRoomKey(FOLDER), "1", "EX", 3_600]]);
+      const paid = meter(units);
+      const answer = await stamp.stampedDelivery({ ...file, bytes: good.byteLength }, { ...sale, reference: `cs_test_n0tePa1d0000${i}` }, shop, paid.m);
+      return { before, kind: answer.kind, note: await note(file), paid: paid.log };
+    };
+    const plain = await after(3, 1_000, null);
+    is("the note is gone and the buyer has a copy", [plain.before, plain.kind, plain.note], ["unreadable", "kept", null]);
+    is("paid first, one public request", plain.paid[0], "take 1");
+    is("the same after a preview's first failure", (await after(4, 1_000, `unreadable-once:${Date.now()}`)).note, null);
+    is("it stays while the preview refuses the file", (await after(5, 1_000, "unreadable")).note, "unreadable");
+    is("refused, nothing is written", (await after(6, 0, null)).note, "unreadable");
+    const flown = await after(7, 1_000_000, null, false);
+    is("a copy stamped on the fly takes it back too", [flown.kind, flown.note], ["fly", null]);
   }
 
   part("Every note and clear outside a copy made on the fly goes through the paid write");

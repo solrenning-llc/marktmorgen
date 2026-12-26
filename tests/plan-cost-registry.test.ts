@@ -434,8 +434,8 @@ test("the units a figure is taken in cost at least what they stand for", () => {
   // time, and each byte read or sent; the hold before it reads covers the whole time limit and every byte it may send.
   assert.ok(FLY_BASE_UNITS * laterPageCost() >= FLY_BASE, `${FLY_BASE_UNITS} x ${laterPageCost()} < ${FLY_BASE}`);
   // A file's problem note written, or the storage note cleared, outside a copy made on the fly (lib/pdf-stamp.ts notePaid):
-  // the units taken first pay for the script and its two calls, or the clear's compare-and-delete, three (Claude 5 icEJ on #5360).
-  assert.ok(PROBLEM_NOTE_UNITS * laterPageCost() >= Math.max(PROBLEM_NOTE_WRITE_COMMANDS, 3) * COMMAND, `${PROBLEM_NOTE_UNITS} x ${laterPageCost()} < a note's commands`);
+  // the units taken first pay for the script and its two calls, or the clear's compare-and-delete, three (Claude 5 icEJ on #5360), with one read before it (clearUnreadableNote).
+  assert.ok(PROBLEM_NOTE_UNITS * laterPageCost() >= Math.max(PROBLEM_NOTE_WRITE_COMMANDS, 4) * COMMAND, `${PROBLEM_NOTE_UNITS} x ${laterPageCost()} < a note's commands`);
   assert.ok(laterPageCost() >= FLY_CPU_MS_PER_UNIT * FLY_CPU_MS, `${laterPageCost()} < ${FLY_CPU_MS_PER_UNIT} ms of CPU`);
   assert.ok(laterPageCost() >= FLY_BYTES_PER_UNIT * FLY_BYTE, `${laterPageCost()} < ${FLY_BYTES_PER_UNIT} bytes`);
   assert.ok(FLY_CPU_PER_WALL_MS >= 2, "two processors' CPU counted for each millisecond of wall time");

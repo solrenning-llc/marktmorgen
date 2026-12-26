@@ -39,9 +39,10 @@ export const PROBLEM_NOTE_LONGEST_DAYS = (PROBLEM_NOTE_SECONDS + PREVIEW_MARK_SE
  */
 export const PROBLEM_NOTE_WRITE_COMMANDS = 3;
 /**
- * Public requests a download pays before it writes a file's problem note, or clears the storage note, anywhere but on a
- * copy made on the fly (whose FLY_BASE prices its note): one, which covers the script and its two calls
- * (PROBLEM_NOTE_WRITE_COMMANDS), or the clear's compare-and-delete, three (Claude 5 icEJ on #5360: they were priced
+ * Public requests a download pays before it writes a file's problem note anywhere but on a copy made on the fly (whose
+ * FLY_BASE prices its note), or clears one: one, which covers the script and its two calls
+ * (PROBLEM_NOTE_WRITE_COMMANDS), or the clear's compare-and-delete, three, with the preview's mark read before an
+ * "unreadable" goes, four (Claude 5 icEJ on #5360: they were priced
  * nowhere). Refused, nothing is written. Held in tests/plan-cost-registry.test.ts.
  */
 export const PROBLEM_NOTE_UNITS = 1;

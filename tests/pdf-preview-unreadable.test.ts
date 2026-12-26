@@ -88,8 +88,8 @@ async function tampered<T>(which: (commands: (string | number)[][]) => boolean, 
   }
 }
 
-/** The pipeline previewCopy opens with: its record and the file's note, read together. */
-const isPreviewRead = (commands: (string | number)[][]) => commands.length === 2 && commands[0][0] === "GET" && String(commands[0][1]).startsWith("nl:preview:") && commands[1][0] === "GET" && String(commands[1][1]).startsWith("nl:stamp:problem:");
+/** The pipeline previewCopy opens with: its record and its own mark, read together. */
+const isPreviewRead = (commands: (string | number)[][]) => commands.length === 2 && commands[0][0] === "GET" && String(commands[0][1]).startsWith("nl:preview:") && commands[1][0] === "GET" && String(commands[1][1]).startsWith("nl:preview:bad:");
 
 async function main(): Promise<void> {
   redis.clear();
@@ -144,9 +144,9 @@ async function main(): Promise<void> {
     ["a hole", () => { const holed = new Array(2); holed[1] = null; return holed; }],
     ["a number for the record", (real) => [1, real[1]]],
     ["an object for the record", (real) => [{}, real[1]]],
-    ["a number for the note", (real) => [real[0], 0]],
-    ["a list for the note", (real) => [real[0], ["unreadable"]]],
-    ["true for the note", (real) => [real[0], true]],
+    ["a number for the mark", (real) => [real[0], 0]],
+    ["a list for the mark", (real) => [real[0], ["unreadable"]]],
+    ["true for the mark", (real) => [real[0], true]],
   ];
   for (const [name, reply] of shapes) {
     const { result, picked } = await tampered(isPreviewRead, reply, () => ask(fresh.id));
@@ -162,7 +162,8 @@ async function main(): Promise<void> {
   is("with no unknown reply, the same product is served (control)", await ask(fresh.id), 200);
   is("from the record, without reading the PDF again", [await ask(fresh.id), blobReads.get(fresh.file.pathname)], [200, 1]);
   const noted = await product("Noted ebook", await readablePdf());
-  for (const value of ["too_big", "signed", "encrypted"]) {
+  // "unreadable" too: one failed stamp writes it, and that failure may have been passing.
+  for (const value of ["too_big", "signed", "encrypted", "unreadable"]) {
     await redis.pipeline([["SET", problemKey(noted.file.pathname), value, "EX", 60]]);
     is(`a stamp note "${value}" does not hide a readable PDF's preview`, await ask(noted.id), 200);
     await redis.pipeline([["DEL", previewKey(noted.file, 3)]]);

@@ -9,7 +9,7 @@
  * back on the watch or told. Synthetic PayPal, clock and Redis only; fetch answers only the stand-ins here.
  */
 import { TEST_CONSENT } from "./digital-consent-fixture";
-import { claimHandle, ensureStatsId, addProduct, setProductLink, setSubscription, setPayPalSeller, storeForEmail, ownerKey, storeIdCommand, storeRef, ERASING_KEY, erasingField } from "@/lib/store";
+import { claimHandle, ensureStatsId, ensureStoreId, addProduct, setProductLink, setSubscription, setPayPalSeller, storeForEmail, ownerKey, storeIdCommand, storeRef, ERASING_KEY, erasingField } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
 import { backKey, captureOrder, openOrder, refundedKey, reversedKey, watchPayPal } from "@/lib/paypal-sales";
 import { handOverPayPal } from "@/lib/paypal-delivery";
@@ -203,6 +203,13 @@ async function main(): Promise<void> {
       is(`${what}, then ${next}: nothing marked, nobody told`, [await marks(), told - heard], [[false, 0], 0]);
       await redis.pipeline([["SET", record, kept], ["HDEL", ERASING_KEY, await erasingField(storeRef(store))]]);
     }
+    if (!early) continue;
+    // Was RED (read before the review): the same store is given its id while PayPal answers.
+    whileCaptureAnswers = async () => { await ensureStoreId(storeRef(store)); };
+    const heard = told;
+    await watchPayPal(store, Date.now() + 10_000, on);
+    const now = JSON.parse((await redis.pipeline([["GET", record]]))[0] as string) as { sid?: string };
+    is(`${what}, given one while PayPal answers: its refund is marked, kept for good and told in the same run`, [Boolean(now.sid), await marks(), told - heard], [true, [true, 1], 1]);
   }
 
   part("Control: a reversed payment on a live store gets its own mark too");

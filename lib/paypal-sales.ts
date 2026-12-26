@@ -314,7 +314,8 @@ async function refundObservedFirst(statsId: string, paid: Pick<Paid, "capture" |
 /**
  * A member of refundedKey that is a partial refund's mark rather than an order refunded in full: "part:" and the
  * order. The watch writes it when PayPal says a payment was refunded in part (#4706). PayPal's answer about the payment
- * does not say how much, so a reading of refunds that meets one is not complete, until the order is refunded in full.
+ * does not say how much, so a reading of refunds that meets one is not complete, until the order is refunded in full,
+ * or PayPal says that the payment is whole again (clearPart).
  */
 export const PARTIAL_MARK = /^part:[A-Z0-9]{10,36}$/;
 
@@ -1053,7 +1054,8 @@ function captureIn(done: Record<string, unknown>): { capture: CaptureRow | null;
  * their way, from the order itself (checkout_orders_v2, purchase_units[].payments.refunds: "An array of refunds for a
  * purchase unit"; the payment's own answer does not say how much). Null when it does not say so exactly: another
  * order's answer or payment, no refund, one in another currency, listed twice or in a state not known here, or a sum
- * that is not part of the price.
+ * that is not part of the price. 0 when it lists refunds and every one of them failed or was canceled: what an earlier
+ * look counted, a refund still on its way then, did not go back.
  */
 export function partRefunded(done: Record<string, unknown>, paid: Pick<Paid, "order" | "capture" | "cents" | "currency">): number | null {
   if (!ownAnswer(done, paid.order) || captureIn(done).capture?.id !== paid.capture) return null;
@@ -1071,7 +1073,14 @@ export function partRefunded(done: Record<string, unknown>, paid: Pick<Paid, "or
     if (!Number.isSafeInteger(cents) || cents <= 0 || amount?.value !== plainAmount(cents, paid.currency) || String(amount?.currency_code ?? "").toLowerCase() !== paid.currency.toLowerCase()) return null;
     back += cents;
   }
+  if (seen.size && !back) return 0;
   return back > 0 && back < paid.cents ? back : null;
+}
+
+/** Whether a refund an order lists is still on its way: it may yet fail, and what it took off would be owed again. */
+function refundOnItsWay(done: Record<string, unknown>): boolean {
+  const refunds = (done.purchase_units as { payments?: { refunds?: { status?: unknown }[] } }[])[0].payments?.refunds;
+  return Boolean(refunds?.some((refund) => refund.status === "PENDING"));
 }
 
 /** Whether a capture took exactly what the order asked, into the creator's account. */
@@ -1634,6 +1643,34 @@ function markWritten(replies: unknown[] | null): replies is unknown[] {
   return replies !== null && (replies[0] === 0 || replies[0] === 1) && replies[1] === 1;
 }
 
+/** Whether each order has a partial refund's mark (PARTIAL_MARK), in one read; null when it does not read. */
+async function partMarks(statsId: string, orders: string[]): Promise<boolean[] | null> {
+  const command = ["ZMSCORE", refundedKey(statsId), ...orders.map((order) => `part:${order}`)];
+  const scores = await redisPipeline([command])
+    .then((replies) => repliesFor(replies, 1)?.[0])
+    .catch(() => null);
+  if (!Array.isArray(scores) || scores.length !== orders.length || !scores.every((score) => score === null || typeof score === "string" || typeof score === "number")) return null;
+  return scores.map((score) => score !== null);
+}
+
+/**
+ * Takes a partial refund back off a payment that PayPal says is whole again: how much it was first, then its mark, so
+ * the mark stays until the amount is known gone. False when either is not known done. What an order's records take of
+ * the store's room is never given back (ORDER_WRITE), here as elsewhere.
+ */
+async function clearPart(statsId: string, order: string, capture: string): Promise<boolean> {
+  const taken = async (command: string[]) => {
+    const gone = repliesFor(await redisPipeline([command]), 1)?.[0];
+    return gone === 0 || gone === 1;
+  };
+  try {
+    return (await taken(["HDEL", backKey(statsId), partField(paypalPaymentId(capture))])) && (await taken(["ZREM", refundedKey(statsId), `part:${order}`]));
+  } catch (error) {
+    console.error("a PayPal partial refund that failed could not be taken back", order, error);
+    return false;
+  }
+}
+
 /**
  * What the sweep asks of PayPal for one store, a few orders at a time:
  *
@@ -1797,7 +1834,10 @@ export async function watchPayPal(
   };
   const [due] = await redisPipeline([["ZRANGEBYSCORE", watchKey(statsId), "0", String(now), "LIMIT", "0", String(REFUND_WATCH_BATCH)]]);
   let revoked = 0;
-  for (const order of Array.isArray(due) ? (due as string[]) : []) {
+  // Which of them an earlier look found refunded in part (PARTIAL_MARK): one read for them all, so a payment that says
+  // it was not, after all, has that taken off below. Null when it does not read.
+  const inPart = Array.isArray(due) && due.length ? await partMarks(statsId, due as string[]) : null;
+  for (const [i, order] of (Array.isArray(due) ? (due as string[]) : []).entries()) {
     if (Date.now() >= deadline) break;
     const paid = await readPaidExact(order);
     // Unknown is looked at again in an hour, never dropped from the watch (Codex G on #2791).
@@ -1845,6 +1885,7 @@ export async function watchPayPal(
       // Never NX, unlike the full refund's mark below: another part may go back months after the first, which PayPal's
       // status does not tell, so its day is the last look that still said so. Behind the same fence. Not written: looked
       // at again in an hour.
+      let waits = false;
       if (status === "PARTIALLY_REFUNDED") {
         const part = await markIfLive(refundedKey(statsId), false, `part:${order}`);
         if (!markWritten(part)) {
@@ -1854,17 +1895,24 @@ export async function watchPayPal(
         }
         // And how much, for the affiliate book's lines, which are kept for good (backKey, partField). Not said by
         // PayPal, or not read: written as such only when nothing was kept, so an amount known is never lost, and asked
-        // again at the next look. Behind the same fence and read as the full refund's record is below.
+        // again at the next look, past the watch's days too (unknownLook), as while a refund is on its way. Every refund
+        // listed failed, though the payment says that some of it went back: the amount kept is known to be wrong, and
+        // the right one is not known. Behind the same fence and read as the full refund's record is below.
         const back = await call("GET", `/v2/checkout/orders/${encodeURIComponent(order)}`, { merchant })
-          .then((done) => partRefunded(done, paid))
+          .then((done) => {
+            const cents = partRefunded(done, paid);
+            waits = !cents || refundOnItsWay(done);
+            return cents;
+          })
           .catch((error: unknown) => {
             console.error("reading how much of a PayPal payment was refunded failed", order, error);
+            waits = true;
             return null;
           });
         const field = partField(paypalPaymentId(paid.capture));
         const kept = await behindFence(
           store,
-          (live, erasing, name) => orderWriteIfStoreLive(store, [back === null ? ["HSETNX", backKey(statsId), field, PART_UNREAD] : ["HSET", backKey(statsId), field, String(back)]], live, erasing, name),
+          (live, erasing, name) => orderWriteIfStoreLive(store, [back === null ? ["HSETNX", backKey(statsId), field, PART_UNREAD] : ["HSET", backKey(statsId), field, back === 0 ? PART_UNREAD : String(back)]], live, erasing, name),
           (answer) => answer === null,
         ).catch((error: unknown) => {
           console.error("how much of a PayPal payment was refunded could not be kept", order, error);
@@ -1874,8 +1922,16 @@ export async function watchPayPal(
           await watchAt(now + 3600, order);
           continue;
         }
+      } else if (status === "COMPLETED" && inPart?.[i] !== false) {
+        // Refunded in part at an earlier look and not any more: that refund failed. What it took off the affiliate
+        // book's lines comes back, then the mark the numbers read goes, last, so that a step not known done is done
+        // again. Whether it was marked not known: looked at again in an hour, never let go on it.
+        if (!inPart || !(await clearPart(statsId, order, paid.capture))) {
+          await watchAt(now + 3600, order);
+          continue;
+        }
       }
-      const next = nextLook(paid.at, now) ?? (known ? null : now + UNKNOWN_STATUS_LOOK_SECONDS);
+      const next = nextLook(paid.at, now) ?? (waits ? unknownLook(paid.at, now) : known ? null : now + UNKNOWN_STATUS_LOOK_SECONDS);
       await (next === null ? redisPipeline([["ZREM", watchKey(statsId), order]]) : watchAt(next, order));
       continue;
     }

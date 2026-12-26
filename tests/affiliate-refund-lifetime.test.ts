@@ -358,7 +358,7 @@ async function main(): Promise<void> {
     // Claude 6 on #3464 (MEDIUM, cost): a failed look is looked at again an hour on, and each later look runs the whole
     // taken-back path again before the lasting write: the refund mark's ZADD and EXPIRE, and for a capture reversed,
     // failed or declined also its own mark's. The WHOLE command list of a failed look is held to the lines' sum, so
-    // no step in that path can go uncounted: the run's two list reads (the pending sweep's and the watch's), the watch
+    // no step in that path can go uncounted: the run's list reads (the pending sweep's, the watch's and its marks'), the watch
     // line's own two (the paid record's GET and the list write), the one script, and the marks (PAYPAL_REFUND_KEPT).
     // The sibling retry (rule 30): a buyer's record read whose reply is not exact also puts the order back an hour on,
     // after the marks and the script; its one HGET is the buyer's record of PAYPAL_REFUND_WATCH's open gap (main's).
@@ -376,6 +376,7 @@ async function main(): Promise<void> {
         (c: (string | number)[]) => failure.command === "HGET" && c[0] === "HGET" && String(c[1]).startsWith(failure.prefix),
         (c: (string | number)[]) => c[0] === "ZRANGEBYSCORE" && c[1] === `nl:ppsell:pending:${SID}`,
         (c: (string | number)[]) => c[0] === "ZRANGEBYSCORE" && c[1] === `nl:ppsell:watch:${SID}`,
+        (c: (string | number)[]) => c[0] === "ZMSCORE" && c[1] === `nl:ppsell:refunded:${SID}` && c[2] === `part:${ORDER}`,
         (c: (string | number)[]) => c[0] === "GET" && c[1] === `nl:ppsell:paid:${ORDER}`,
         (c: (string | number)[]) => fencedPutBack(c),
         (c: (string | number)[]) => look.kept.includes(c),

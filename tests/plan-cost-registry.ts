@@ -1844,7 +1844,8 @@ export const PLAN_SETTLE_RUN = { readCommandsPerRun: 2, plansPerRun: 200, ownCom
 /**
  * The PayPal refund watch (lib/paypal-sales.ts, watchPayPal; C4-13 and its pre-review), run by the five-minute job's
  * sweep of a store with PayPal, which until now had no line here:
- * - listReadsPerStoreRun: one ZRANGEBYSCORE of the store's watch list a run;
+ * - listReadsPerStoreRun: one ZRANGEBYSCORE of the store's watch list a run, and, with an order due, one ZMSCORE of
+ *   which of them had been refunded in part (partMarks);
  * - ordersPerStoreRun: at most REFUND_WATCH_BATCH due orders read from it a run;
  * - payPalReadsPerOrderLook: one GET of the order's capture at PayPal each time it is looked at, and one of the order
  *   itself when the payment was refunded in part, which says how much (inside the job's run deadline; no dated source
@@ -1857,13 +1858,14 @@ export const PLAN_SETTLE_RUN = { readCommandsPerRun: 2, plansPerRun: 200, ownCom
  * The take-back marks (ZADD and EXPIRE of the refund set, and of the reversed set for a capture reversed, failed or
  * declined) are counted on every refund look, retries included, in PAYPAL_REFUND_KEPT.markCommandsPerRefundLookAtMost
  * (Claude 6 on #3464). A capture refunded in part writes its own mark each time it is looked at (PARTIAL_MARK, #4706), one
- * such script, and how much went back (partField) with the same one ORDER_WRITE as PAYPAL_REFUND_KEPT's: a look at the
- * one is never a look at the other, so both are inside those same figures, held by tests/paypal-partial-refund.test.ts. The rest of taking a payment back (the buyer's record, a course start) happens once an order
+ * such script, and how much went back (partField) with the same one ORDER_WRITE as PAYPAL_REFUND_KEPT's; one that
+ * is whole again takes both off, with an HDEL and a ZREM (clearPart). A look at the
+ * one is never a look at the other, so all are inside those same figures, held by tests/paypal-partial-refund.test.ts. The rest of taking a payment back (the buyer's record, a course start) happens once an order
  * and is not priced apart here: an open gap, never zero. A scheduled job bounded by its schedule and the batch, a
  * company fixed cost like HAND_OVER_BATCH (NOT_A_COST.REFUND_WATCH_BATCH), held by tests/paypal-reversed-access.test.ts.
  */
 export const PAYPAL_REFUND_WATCH = {
-  listReadsPerStoreRun: 1,
+  listReadsPerStoreRun: 2,
   ordersPerStoreRun: 25,
   payPalReadsPerOrderLook: 2,
   ownCommandsPerOrderLook: 5,

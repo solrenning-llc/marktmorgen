@@ -133,6 +133,70 @@ async function main(): Promise<void> {
   is("nor does it wait any longer once all of it went back", (await book()).line, [4900, 0, false]);
   order = answer([refund("R1", "20.00")]);
 
+  part("A refund that fails after all");
+  const mark = () => redis.run(["ZSCORE", `nl:ppsell:refunded:${SID}`, `part:${ORDER}`]);
+  const whole = { checked: true, affiliate: 2940, partner: 1960, line: [0, 1470, false] };
+  await fresh();
+  order = answer([refund("R1", "29.00", "PENDING")]);
+  await watch();
+  is("while it is on its way it comes off", (await book()).line, [2900, 600, false]);
+  status = "COMPLETED";
+  await watch();
+  is("PayPal says the payment is whole again: so is what each earns, and no mark stays", [await book(), keptOf(), mark()], [whole, null, null]);
+  await fresh();
+  order = null;
+  await watch();
+  status = "COMPLETED";
+  await watch();
+  is("nor does a sale wait for an amount there is not", [await book(), keptOf(), mark()], [whole, null, null]);
+  await fresh();
+  order = answer([refund("R1", "29.00", "PENDING")]);
+  await watch();
+  order = answer([refund("R1", "29.00", "FAILED"), refund("R2", "5.00", "CANCELLED")]);
+  await watch();
+  is("every refund failed and the payment still says part: the sale waits, never paid on an amount known to be wrong", [(await book()).line, keptOf()], [[0, 1470, true], "0"]);
+
+  const failing = async (which: (c: (string | number)[]) => boolean, reply: unknown, again = watch) => {
+    await fresh();
+    order = answer([refund("R1", "29.00", "PENDING")]);
+    await watch();
+    status = "COMPLETED";
+    const plain = redis.pipeline.bind(redis);
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (reply === "throws" && commands.some(which)) throw new Error("no answer");
+      const hit = commands.map(which);
+      const replies = hit.includes(true) ? commands.map(() => reply) : await plain(commands);
+      return replies;
+    }) as typeof redis.pipeline;
+    await watch();
+    redis.pipeline = plain as typeof redis.pipeline;
+    const soon = queued() - Math.floor(Date.now() / 1000);
+    const left = [keptOf(), mark() !== null];
+    await again();
+    return [soon > 0 && soon <= 3600, left, (await book()).line, mark()];
+  };
+  const reads = (c: (string | number)[]) => c[0] === "ZMSCORE" && String(c[2]).startsWith("part:");
+  for (const [what, reply] of [["does not answer", "throws"], ["answers short", []], ["answers in another shape", [true]]] as const)
+    is(`the read of the marks ${what}: asked again in an hour, then put right`, await failing(reads, reply), [true, ["2900", true], [0, 1470, false], null]);
+  is("the amount could not be taken off: its mark stays, so it is asked again", await failing((c) => c[0] === "HDEL" && c[2] === FIELD, null), [true, ["2900", true], [0, 1470, false], null]);
+  is("nor could the mark", await failing((c) => c[0] === "ZREM" && String(c[2]).startsWith("part:"), null), [true, [null, true], [0, 1470, false], null]);
+
+  part("The last days of the watch");
+  const late = async (days: number, says: Record<string, unknown> | null, state = "PARTIALLY_REFUNDED") => {
+    await fresh();
+    redis.run(["SET", `nl:ppsell:paid:${ORDER}`, JSON.stringify({ ...paid, at: Math.floor(Date.now() / 1000) - days * 86_400 })]);
+    order = says;
+    status = state;
+    await watch();
+    return Math.round((queued() - Math.floor(Date.now() / 1000)) / 86_400);
+  };
+  is("the amount not read: asked again a month later, never let go", await late(181, null), 30);
+  is("a refund still on its way: the same", await late(181, answer([refund("R1", "20.00"), refund("R2", "5.00", "PENDING")])), 30);
+  is("every refund failed: the same", await late(181, answer([refund("R1", "20.00", "FAILED")])), 30);
+  is("the amount known: let go", [await late(181, answer([refund("R1", "20.00")])), redis.run(["ZSCORE", `nl:ppsell:watch:${SID}`, ORDER])], [Math.round(-Date.now() / 86_400_000), null]);
+  is("a payment never refunded: let go", [await late(181, null, "COMPLETED"), redis.run(["ZSCORE", `nl:ppsell:watch:${SID}`, ORDER])], [Math.round(-Date.now() / 86_400_000), null]);
+  is("and not before: every day until then", await late(100, null), 1);
+
   part("What could not be written down");
   await fresh();
   const real = redis.pipeline.bind(redis);

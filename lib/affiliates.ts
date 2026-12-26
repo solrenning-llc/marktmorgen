@@ -4763,7 +4763,8 @@ export type Line = Referral & {
   /**
    * Its refunds could not be read: paid into another Stripe account than the store's (or while none is connected),
    * past OTHER_ACCOUNT_DAYS, and never read on its own account before (readBook's refund mark). What it earns is not
-   * known, so it is never payable (Row.payable leaves it out), while the rest of the book still is.
+   * known, so it is never payable (Row.payable leaves it out), while the rest of the book still is. Or a PayPal sale
+   * refunded in part, while PayPal has not said how much (PART_UNREAD).
    */
   unchecked?: true;
   /**

@@ -23,8 +23,13 @@ const asked: string[] = [];
 const lists: Record<string, Record<string, unknown>[]> = {};
 /** What one email takes, and one reading of a store's failed payments. */
 let mailTakes = 0;
+/** What reading one page of running memberships takes. */
+let pageTakes = 0;
 let readTakes: Record<string, number> = {};
 let refused = new Set<string>();
+/** The cards Stripe has by id, for members paying with their customer's own, and how many memberships a page holds. */
+const cards = new Map<string, unknown>();
+let pageSize = 2;
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
@@ -43,11 +48,14 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     return answer({ object: "list", data: [], has_more: false });
   }
   if (url.pathname === "/v1/subscriptions") {
-    // Two on a page, whatever is asked for: a large store in a small one.
+    ahead += pageTakes;
+    // Two on a page unless a part says otherwise, whatever is asked for: a large store in a small one.
     const all = lists[account] ?? [];
     const from = all.findIndex((sub) => sub.id === url.searchParams.get("starting_after")) + 1;
-    return answer({ object: "list", data: all.slice(from, from + 2), has_more: from + 2 < all.length });
+    return answer({ object: "list", data: all.slice(from, from + pageSize), has_more: from + pageSize < all.length });
   }
+  const card = cards.get(url.pathname.replace("/v1/payment_methods/", ""));
+  if (card) return answer(card);
   return answer({ error: { message: "no stand-in" } }, 404);
 }) as typeof fetch;
 
@@ -78,6 +86,8 @@ async function shop(name: string, members: number): Promise<string> {
 const run = async (seconds: number) => {
   told.length = 0;
   asked.length = 0;
+  // Each run is another day, with the store's figure for emails not used up.
+  for (const key of [...redis.keys()].filter((name) => name.startsWith("nl:allow:"))) redis.run(["DEL", key]);
   await recoverFailedPayments(Date.now() + seconds * 1000);
   return told.slice();
 };
@@ -85,8 +95,10 @@ const place = (account: string) => redis.run(["GET", `nl:dun:cards:${account}`])
 const fresh = () => {
   redis.clear();
   mailTakes = 0;
+  pageTakes = 0;
   readTakes = {};
   refused = new Set();
+  pageSize = 2;
 };
 
 async function main() {
@@ -95,7 +107,7 @@ async function main() {
   let account = await shop("harbor", 7);
   mailTakes = 8_000;
   is("the first run tells those it has time for", await run(20), ["harbor0", "harbor1", "harbor2"]);
-  is("and keeps the page of the first one left", place(account), "sub_harborMember1");
+  is("and keeps the place right after them", place(account), "sub_harborMember2");
   is("the next run goes on from there, telling nobody twice", await run(20), ["harbor3", "harbor4", "harbor5"]);
   is("and the one after ends the list", [await run(20), place(account)], [["harbor6"], null]);
 
@@ -103,8 +115,16 @@ async function main() {
   fresh();
   account = await shop("quay", 12);
   mailTakes = 30_000;
-  is("the reading starts again from the top", [await run(20), place(account)], [["quay0"], null]);
+  is("the reading goes on inside it", [await run(20), place(account)], [["quay0"], "sub_quayMember0"]);
   is("and nobody is passed", [await run(20), await run(20)], [["quay1"], ["quay2"]]);
+
+  part("The reading takes all the time");
+  fresh();
+  account = await shop("inlet", 6);
+  pageTakes = 12_000;
+  is("nobody was told, so it starts from the same place", [await run(20), place(account)], [[], null]);
+  redis.run(["SET", `nl:dun:cards:${account}`, "sub_inletMember1"]);
+  is("wherever that is", [await run(20), place(account)], [[], "sub_inletMember1"]);
 
   part("An email that is refused");
   fresh();
@@ -113,6 +133,36 @@ async function main() {
   is("holds nobody else back", [await run(20), place(account)], [["jetty0", "jetty2", "jetty3", "jetty4"], null]);
   refused = new Set();
   is("and is tried again on the next reading", await run(20), ["jetty1"]);
+
+  fresh();
+  account = await shop("wharf", 9);
+  mailTakes = 8_000;
+  refused = new Set(["wharf0@example.com", "wharf1@example.com", "wharf2@example.com"]);
+  is("three refused take a whole run, and only that one", [await run(20), await run(20), await run(20)], [[], ["wharf3", "wharf4", "wharf5"], ["wharf6", "wharf7", "wharf8"]]);
+  is("and the list is read again from its top", place(account), null);
+
+  part("Members paying with their customer's own card");
+  fresh();
+  account = await shop("marina", 48);
+  // The first 45 have no card on the membership; the three last do.
+  for (const sub of lists[account].slice(0, 45)) {
+    const customer = sub.customer as { invoice_settings: { default_payment_method: string | null } };
+    const { id } = sub.default_payment_method as { id: string };
+    cards.set(id, sub.default_payment_method);
+    customer.invoice_settings.default_payment_method = id;
+    sub.default_payment_method = null;
+  }
+  pageSize = 48;
+  const names = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `marina${from + i}`);
+  is("twenty are looked up in a run, and those with their own card are told at once", [await run(20), place(account)], [[...names(0, 20), ...names(45, 48)], "sub_marinaMember19"]);
+  is("the next run looks up the next ones", [await run(20), place(account)], [names(20, 40), "sub_marinaMember39"]);
+  is("until nobody is left", [await run(20), place(account)], [names(40, 45), null]);
+  redis.run(["DEL", ...[...redis.keys()].filter((key) => key.startsWith("nl:dun:"))]);
+  mailTakes = 950;
+  is("the lookups over before the time, the lookups say where", [(await run(20)).length, place(account)], [22, "sub_marinaMember19"]);
+  mailTakes = 8_000;
+  redis.run(["DEL", ...[...redis.keys()].filter((key) => key.startsWith("nl:dun:"))]);
+  is("with the time over before the lookups, the time says where", [await run(20), place(account)], [names(0, 3), "sub_marinaMember2"]);
 
   part("The run ends on a store");
   fresh();

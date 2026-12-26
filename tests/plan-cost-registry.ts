@@ -68,6 +68,7 @@ import { CERTIFICATE_PDF_MAX_BYTES } from "@/lib/certificate-pdf";
 import { CERTIFICATE_PASS_EVERY_SECONDS, CERTIFICATE_REFUND_CHECKS_PER_MONTH, CERTIFICATE_REFUND_PAGES_PER_STORE, CERTIFICATE_REFUND_RETRY_CHECKS_PER_MONTH } from "@/lib/certificate-refunds";
 import { LOST_DISPUTE_PAGES } from "@/lib/refunds";
 import { RECEIPT_BATCH_SHAPE } from "@/lib/receipt-batch";
+import { ASKS_PER_STORE_DAY } from "@/lib/checkout-ask";
 import { REMINDER_RETRIES } from "@/lib/reminder-retry";
 import { monthlyEmails, type Tier } from "@/lib/plan";
 import { MAIL_CLICK_KEY_COMMANDS } from "@/lib/mail-clicks";
@@ -556,11 +557,14 @@ export const API_HOOK_ACCESS_EXTRA_COMMANDS = 41;
  * LOW on #4290, #5285): its take off the queue becomes ASK_TAKE (the EVAL, its ZREM and ZADD, two more than the ZREM
  * alone) and its finish ASK_DONE (the EVAL, the index's ZREM and DONE's, two more), as Upstash bills a script; and each time a
  * failed send puts it back (REMINDER_RETRIES at the most), it is taken again and its record cleared (ASK_AGAIN), three more. Priced
- * on every store email with the note's own (UNIT_COST.email), as if each were an asked reminder. A finish done again
+ * on every ask a store takes (ASKS_PER_STORE_DAY) and not on its emails, as one that ends with no email costs them too
+ * (askFlightUsd). A finish done again
  * by a later run (sweepAsked) is one more ASK_DONE only after a reply was lost, and the run's one ZRANGEBYSCORE of DONE
  * is the five-minute job's own, bounded by its schedule.
  */
 export const ASK_FLIGHT_COMMANDS = 4 + 3 * REMINDER_RETRIES;
+/** Every ask a store may take in a month, each put back as often as it can be: what their records in flight cost. */
+export const askFlightUsd = () => ASKS_PER_STORE_DAY * DAY_WINDOWS * ASK_FLIGHT_COMMANDS * COMMAND;
 /**
  * What reading back one delivery line adds at the most (lib/webhooks.ts, writeLines and countNotKept; Claude 7 on
  * #3446, 6889869993): a SET answered in a shape it cannot read, or a call that failed, is followed by one GET of the
@@ -1423,7 +1427,7 @@ export const UNIT_COST: Record<AllowanceKind, number> = {
   // A message written to the inbox, and its index.
   inbox: request("light", 12 + TAKE_COMMANDS + INBOX_OPEN_FENCE_COMMANDS, 4_000 + INBOX_LIVE_BYTES),
   // An email sent from inside a request or a job already counted, and its count.
-  email: PER_EMAIL + (TAKE_COMMANDS + CART_NOTE_COMMANDS + RECOVERY_ADMIT_EXTRA_COMMANDS + ASK_FLIGHT_COMMANDS) * COMMAND,
+  email: PER_EMAIL + (TAKE_COMMANDS + CART_NOTE_COMMANDS + RECOVERY_ADMIT_EXTRA_COMMANDS) * COMMAND,
   // An access email; and since 9 November 2026 (13 [D10], review 6748073377 of #3431, M2) the Path lead its link may
   // count when the address uses it (lib/path-lead.ts): a sign-up's and a waitlist's confirmation routes take no
   // public request, so their PATH_LEAD_COMMANDS are priced here, with the email that carried the link.
@@ -2616,7 +2620,7 @@ export const COST_LINES: CostLine[] = [
   {
     id: "store-email",
     feature: "The store's own emails outside the monthly ones: inbox notices and replies, a purchase sent again, contact-form and inbound-mail notices, checkout reminders, come-back, welcome and yearly offers, payment and pause notices to members, community events, affiliates, team invites (17 October 2026)",
-    monthlyUsd: (tier) => figureCost(STORE_ALLOWANCES[tier], "email"),
+    monthlyUsd: (tier) => figureCost(STORE_ALLOWANCES[tier], "email") + askFlightUsd(),
     sources: [
       { file: "lib/store-allowance-rules.ts", names: ["STORE_ALLOWANCES", "email"] },
       { file: "lib/email.ts", names: ["EmailMeter", "metered"] },
@@ -2638,7 +2642,7 @@ export const COST_LINES: CostLine[] = [
       { file: "lib/card-update.ts", names: ['redisPipeline([["DEL", key]])', "CARD_LINK_SECONDS"] },
       { file: "lib/payment-recovery.ts", names: ["const CARD_PAGES = 5", "releaseMark(key, value)"] },
     ],
-    basis: "The plan's store emails, each at the most an email costs and its count, with a cart reminder's two note commands (CART_NOTE_COMMANDS) and its admission's five more (RECOVERY_ADMIT_EXTRA_COMMANDS: the script that reads the deletion print again before the note and claims, Codex N1 on #3929) on every one; the daily and per-person limits only spread them. An email a sender refused for certain may already have been taken (a stop after the figure, a 4xx after the request): a caller that asks again counts the refusal first (lib/refused-tries.ts, REFUSED_TRY_COMMANDS commands, the count kept as tests/store-data-registry.ts says) and stops at REFUSED_TRIES, so one email takes the figure at most that many times; a refusal never sends, so the provider share of the email taken is not spent, and one that took nothing (the figure spent) is the job's or the request's own work. One sent in a plain batch by Amazon (community event notices, waitlist launches) takes at most three commands more for its possibly-taken mark (lib/ses.ts: a SET NX, a GET on a retry, a DEL when Amazon did not take it), inside what an email is priced at.",
+    basis: "The plan's store emails, each at the most an email costs and its count, with a cart reminder's two note commands (CART_NOTE_COMMANDS) and its admission's five more (RECOVERY_ADMIT_EXTRA_COMMANDS: the script that reads the deletion print again before the note and claims, Codex N1 on #3929) on every one; the daily and per-person limits only spread them. An email a sender refused for certain may already have been taken (a stop after the figure, a 4xx after the request): a caller that asks again counts the refusal first (lib/refused-tries.ts, REFUSED_TRY_COMMANDS commands, the count kept as tests/store-data-registry.ts says) and stops at REFUSED_TRIES, so one email takes the figure at most that many times; a refusal never sends, so the provider share of the email taken is not spent, and one that took nothing (the figure spent) is the job's or the request's own work. One sent in a plain batch by Amazon (community event notices, waitlist launches) takes at most three commands more for its possibly-taken mark (lib/ses.ts: a SET NX, a GET on a retry, a DEL when Amazon did not take it), inside what an email is priced at. The records in flight of the reminders buyers ask for at checkout are priced on every ask a store may take, at DAY_WINDOWS days of ASKS_PER_STORE_DAY (askFlightUsd), not on these emails: one that ends with no email costs them too.",
   },
   {
     id: "come-back-unwritten-links",

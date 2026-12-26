@@ -8,11 +8,13 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ASK_FLIGHT_COMMANDS, ASK_FLIGHT_SECONDS, askIndexKey, askReminder, forgetAskPerson, sendAsked } from "@/lib/checkout-ask";
+import { ASKS_PER_STORE_DAY, ASK_FLIGHT_COMMANDS, ASK_FLIGHT_SECONDS, askIndexKey, askReminder, forgetAskPerson, sendAsked } from "@/lib/checkout-ask";
 import { readListing } from "@/lib/catalog";
 import { REMINDER_RETRIES } from "@/lib/reminder-retry";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setProductLink, setRecovery, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
+import { STORE_ALLOWANCES } from "@/lib/store-allowance-rules";
 import { store as redis } from "./redis-stub";
+import { COMMAND, COST_LINES, askFlightUsd, figureCost } from "./plan-cost-registry";
 import { paidPeriod } from "./billing-period-fixture";
 
 const QUEUE = "nl:recover:asks";
@@ -170,4 +172,11 @@ test("control: a healthy finish clears the index and the in-flight record in one
   assert.equal(redis.run(["EXISTS", QUEUE]), 0);
   assert.equal(redis.run(["EXISTS", index]), 0);
   assert.equal(redis.run(["EXISTS", DONE]), 0);
+});
+
+test("the store plan pays for every ask it may take, also one that ends with no email", () => {
+  const line = COST_LINES.find((l) => l.id === "store-email")!;
+  const flights = ASKS_PER_STORE_DAY * 32 * ASK_FLIGHT_COMMANDS * COMMAND;
+  assert.ok(Math.abs(askFlightUsd() - flights) < 1e-12);
+  assert.ok(Math.abs(line.monthlyUsd("creator") - figureCost(STORE_ALLOWANCES.creator, "email") - flights) < 1e-9);
 });

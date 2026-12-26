@@ -20,7 +20,7 @@
  * report a failure (output_end and fail_lines); and the copy a test runs in, with the files the model writes and
  * copies (make_test_copy and put_files); and the limits of a test's run (RunGroup, folder_bytes and
  * run_limited); and the isolated command of one step, as a user with no privileges and nothing to write but its
- * own folder (isolated, launch and own_copy). The program's tests run them on throwaway git repositories and folders,
+ * own folder and an empty /dev/shm (isolated, launch and own_copy). The program's tests run them on throwaway git repositories and folders,
  * on fake replies and on local servers on the loopback, with no network outside this machine: nothing real is touched.
  */
 import { createHash } from "node:crypto";

@@ -36,8 +36,8 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { claimMark } from "@/lib/claim-mark";
 import { isBillingConfigured, onPlatformAt } from "@/lib/billing";
-import { type Store, storeForEmail } from "@/lib/store";
-import { storeForIdExactly } from "@/lib/store-exact";
+import { type Store } from "@/lib/store";
+import { storeForIdExactly, storeForRefExactly } from "@/lib/store-exact";
 import {
   ALL_KEY,
   type Credit,
@@ -107,12 +107,16 @@ function isPaidInvoice(row: unknown, customer: string): row is PaidInvoice {
 
 export type InviteCounts = { invited: number; earned: number; added: number; failed: number; complete: boolean };
 
-/** The customer a store's credit goes on: its own, or its account's first store's. */
+/**
+ * The customer a store's credit goes on: its own, or its account's first store's; null for a creator with none. A first
+ * store that does not read back is unknown and thrown, never "no customer" (rule 24): its creator may be paying.
+ */
 async function customerFor(store: Store): Promise<string | null> {
   if (store.stripeCustomerId && CUSTOMER_PATTERN.test(store.stripeCustomerId)) return store.stripeCustomerId;
   if (!store.extra) return null;
-  const first = await storeForEmail(store.email);
-  return first?.stripeCustomerId && CUSTOMER_PATTERN.test(first.stripeCustomerId) ? first.stripeCustomerId : null;
+  const first = await storeForRefExactly(store.email);
+  if (first === "unknown") throw new UnknownReplyError("an account's first store, for its invites' credit");
+  return first !== "none" && first.stripeCustomerId && CUSTOMER_PATTERN.test(first.stripeCustomerId) ? first.stripeCustomerId : null;
 }
 
 /**

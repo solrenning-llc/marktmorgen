@@ -376,8 +376,10 @@ const nextPaymentOf = (sub: RunningSub): number => {
  * read through within the days the notice is sent ahead.
  *
  * The place moves only past members who had their turn: when the time runs out first, the next run goes on right after
- * the last of them. So that some of it is left to tell them, no other page is read once half of it is gone and somebody
- * waits to be told. Nobody is told twice, by their own mark. One whose email failed had its turn and waits for the next reading, so it never holds the others back.
+ * the last of them. So that some of it is left to tell them, no other page is read once half of it is gone and a card that
+ * is ending was found, whether its member was told on an earlier day or not: their marks are read when they are told.
+ * Nobody is told twice, by their own mark. One whose email failed had its turn and waits for the next reading, so it
+ * never holds the others back.
  */
 async function noticeCards(store: Store, deadline: number): Promise<number> {
   const account = store.stripeAccountId as string;

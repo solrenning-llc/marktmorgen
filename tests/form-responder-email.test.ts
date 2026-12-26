@@ -97,6 +97,13 @@ async function main(): Promise<void> {
   await writeForm(STATS, parseForm({ ...refer, own: undefined, fields: [fields[0], fields[1]] })!);
   is("never said, and the friend's is gone: Bob's copy still says to look first", (await copy(BOB)).map((r) => [Boolean(r.answers), Boolean(r.checkFirst)]), [[true, true]]);
 
+  part("The person's own question was of another kind when they answered");
+  for (const [was, said] of [["a line of words", "@bobstone on Instagram"], ["a choice", "aaaaaa"], ["words with an address in them", `write to ${ANA}`], ["a name with a dot", "bob.stone"], ["a host with no dot", "bob@studio"], ["a dot at the end only", "bob@studio."]] as const) {
+    await world(answer({ name01: "Bob Stone", mine01: said, friend: BOB }, 1));
+    is(`${was}: Bob's copy has it whole, and says to look first`, (await copy(BOB)).map((r) => [r.answers?.["Your name"], r.yourAddressIn, Boolean(r.checkFirst)]), [["Bob Stone", undefined, true]]);
+    is("and his deletion takes it whole", [await forgetFormsPerson(STATS, BOB, ROOM), await kept(), room()], [1, [], 0]);
+  }
+
   part("A response from before each had an id goes whole: its deal finds it by these answers");
   await world(answer(anas, 1, null));
   is("Bob's deletion", [await forgetFormsPerson(STATS, BOB, ROOM), await kept()], [1, []]);

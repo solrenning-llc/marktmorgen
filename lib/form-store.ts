@@ -282,19 +282,20 @@ export async function responseCounts(statsId: string | null, ids: string[]): Pro
   return Object.fromEntries(ids.map((id, i) => [id, confirmedCount(counts[i], what)]));
 }
 
+/** The address shape the sign-in accepts (lib/auth.ts, EMAIL_PATTERN), kept here so that a form's page does not load the sign-in. */
+const ADDRESS = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 /**
  * Whose a response is, for a person whose address it gives: "theirs", or "another's" when the creator said which question
  * people give their own address in (FormDef.own) and somebody else's is there. "unsaid" when the form does not say (the
  * order of its questions cannot tell, since one may ask the friend's address first), or that question has no answer: it
- * was left blank, or came after this response. Their deletion takes those whole, so their copy has them whole too.
+ * was left blank, came after this response, or was another kind of question then ("@bob on Instagram" is nobody's
+ * address). Their deletion takes those whole, so their copy has them whole too.
  */
 export function whoseResponse(form: Pick<FormDef, "own">, response: Pick<FormResponse, "answers">, email: string): "theirs" | "another's" | "unsaid" {
   const own = form.own ? plainAnswer(response.answers[form.own]) : "";
-  return !own ? "unsaid" : own === plainAnswer(email) ? "theirs" : "another's";
+  return !ADDRESS.test(own) ? "unsaid" : own === plainAnswer(email) ? "theirs" : "another's";
 }
-
-/** The address shape the sign-in accepts (lib/auth.ts, EMAIL_PATTERN), kept here so that a form's page does not load the sign-in. */
-const ADDRESS = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** Whether an unsaid response may be somebody else's: it gives more than one address, in any of its answers, or left the person's own blank. */
 export function mayBeAnothers(form: Pick<FormDef, "own">, response: Pick<FormResponse, "answers">): boolean {
@@ -308,7 +309,7 @@ const plainAnswer = (said: unknown): string => (typeof said === "string" ? said.
  * response travels. ARGV[2] on: each list's question for a person's own address (FormDef.own), or "". Where that
  * question gives somebody else's address, the response is that person's: only the answers that are the deleted
  * person's address are emptied. Every other response that names them goes whole: theirs, one whose own question was
- * left blank, one of a form that does not say, since their answers must never stay, and one kept before responses had
+ * left blank or holds no address (it was another kind of question then), one of a form that does not say, since their answers must never stay, and one kept before responses had
  * an id, which its deal finds by these very answers (lib/form-opportunity.ts). The
  * new text is read again before it is kept: one that does not come out as meant goes whole, so their address never
  * stays. An answer cut in the middle of an emoji still reads (lib/redis-whole-text.ts). Answers, for each response
@@ -319,6 +320,11 @@ ${WHOLE_TEXT_LUA}
 local function plain(answer)
   if type(answer) ~= "string" then return nil end
   return string.lower(string.match(answer, "^%s*(.-)%s*$"))
+end
+-- ADDRESS, in steps that each read the words once: a visitor's words must not make Redis take longer than their length.
+local function address(said)
+  local host = not string.find(said, "%s") and string.match(said, "^[^@]+@([^@]+)$")
+  return host and string.find(string.sub(host, 2, -2), ".", 1, true) ~= nil
 end
 local function answers(raw)
   local ok, value = pcall(cjson.decode, whole(raw))
@@ -338,7 +344,7 @@ for k = 1, #KEYS do
     if #named > 0 then
       local whose = plain(said[ARGV[k + 1]]) or ""
       local left = nil
-      if type(id) == "string" and whose ~= "" and whose ~= ARGV[1] then
+      if type(id) == "string" and address(whose) and whose ~= ARGV[1] then
         left = raw
         for _, question in ipairs(named) do
           local from, to = string.find(left, '"' .. question .. '":"', 1, true)

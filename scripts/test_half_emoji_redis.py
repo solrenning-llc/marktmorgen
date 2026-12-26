@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BS = chr(92)
 # What JSON.stringify leaves of a text cut in an emoji's middle: its first half, or its second one; and three texts that are whole.
 HALVES = ("warm " + BS + "ud83d", BS + "ude00 warm", BS * 3 + "uD83D")
+NO_ADDRESS = ("@bostone on Instagram", "aaaaaa", "write to ana@example.com", "bo.stone", "bo@studio", "bo@studio.", "bo@.studio", "bo@a.b@c")
 WHOLE = ("warm", BS * 2 + "ud83d", "caf" + BS + "u00e9", BS + "nud83d")
 PARENT, REPLY, OTHER = "parent000001", "reply0000001", "other0000001"
 
@@ -78,9 +79,9 @@ class HalfEmoji(unittest.TestCase):
             self.assertEqual(got, [1, his, 1, 2, hers, left, 2, hers, left, 2, his, 1], text)
             self.assertEqual(self.redis.command("LRANGE", self.one, 0, -1), [left, left], text)
             self.assertEqual(self.redis.command("LRANGE", self.two, 0, -1), [], text)
-        # Whole when the form does not say, when the own question is blank, and when the response has no id.
+        # Whole when the form does not say, when the own question is blank or gives no address, and when the response has no id.
         hers = row("Ana", "ana@example.com", "bo@example.com")
-        for kept, own in ((hers, ""), (row("Ana", "", "bo@example.com"), "mine01"), (row("Ana", "ana@example.com", "bo@example.com", ""), "mine01")):
+        for kept, own in ((hers, ""), (row("Ana", "", "bo@example.com"), "mine01"), *((row("Bo", said, "bo@example.com"), "mine01") for said in NO_ADDRESS), (row("Ana", "ana@example.com", "bo@example.com", ""), "mine01")):
             self.redis.command("RPUSH", self.two, kept)
             self.assertEqual(self.redis.command("EVAL", forget, 1, self.two, "bo@example.com", own), [1, kept, 1])
         # Words that look like an answer stay; an address whose text cannot be taken out exactly takes the response with it.
@@ -88,6 +89,16 @@ class HalfEmoji(unittest.TestCase):
         self.redis.command("RPUSH", self.two, row("Ana", "ana@example.com", quoted))
         self.assertEqual(self.redis.command("EVAL", forget, 1, self.two, 'a"b@example.com', "mine01")[2], 1)
         self.assertEqual(self.redis.command("LRANGE", self.two, 0, -1), [])
+
+    def test_words_where_an_address_goes_take_no_longer_than_other_words(self):
+        for said in ("a@" + "." * 20_000 + "@", "a@" + "." * 20_000 + " b", "a" * 20_000):
+            rows = ['{"id":"r%d","answers":{"mail":"bo@example.com","mine":"%s"}}' % (at, said) for at in range(4)]
+            self.redis.command("DEL", self.one)
+            self.redis.command("RPUSH", self.one, *rows)
+            began = time.monotonic()
+            self.redis.command("EVAL", script("lib/form-store.ts", "FORGET_FORM_PERSON"), 1, self.one, "bo@example.com", "mine")
+            self.assertLess(time.monotonic() - began, 1.5)
+            self.assertEqual(self.redis.command("LLEN", self.one), 0)
 
     def test_a_long_run_of_backslashes_takes_no_longer_than_other_words(self):
         # Redis answers nobody while a script runs: its time must grow with the text and no more.

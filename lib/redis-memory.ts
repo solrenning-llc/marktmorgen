@@ -3785,7 +3785,7 @@ export class MemoryRedis {
               const named = Object.keys(said).filter((id) => plain(said[id]) === address);
               if (!named.length) return [raw];
               const whose = plain(said[String(args[2 + count + k] ?? "")]);
-              if (hasId && whose && whose !== address) {
+              if (hasId && whose && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(whose) && whose !== address) {
                 let left = raw;
                 for (const id of named) {
                   const at = left.indexOf(`"${id}":"`);

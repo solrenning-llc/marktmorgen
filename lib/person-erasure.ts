@@ -121,8 +121,6 @@ type Eraser = { module: string; only?: ErasureBy; waits?: string[] | "all"; run:
 /** Something the creator should know, said with the result. */
 export type ErasureNote = "discord-roles" | "email-platform";
 
-/** The part an erasure names when the note that it is not finished could not be written, or let go at the end (#4601). */
-const OWED_PART = "lib/suppression.ts#owed";
 /**
  * Every eraser, in the order they run. The last two are what a person's
  * deletion link is sent by, their row on the store's list and the store in
@@ -131,9 +129,9 @@ const OWED_PART = "lib/suppression.ts#owed";
  * the address that nothing writes to them by, waits for everything else, so
  * one asking for every store is sent a link again. The row does not: it would
  * go on being written to, exported and advertised to. It waits only for the
- * module that finds the key of their links by it, and for the note that the
- * deletion is not finished (lib/suppression.ts owedErasureCommand), which a
- * new link from the store is sent by once the row is gone (#4601).
+ * module that finds the key of their links by it. Once it is gone, a new link
+ * from the store is sent by the note that the deletion is not finished
+ * (lib/suppression.ts owedErasureCommand), without which none begins (#4601).
  */
 export const ERASERS: Eraser[] = [
   { module: "lib/order-confirmation-outbox.ts", run: (s) => forgetOrderConfirmationMail(s.statsId, s.email) },
@@ -246,7 +244,7 @@ export const ERASERS: Eraser[] = [
   { module: "lib/erasure-index.ts", run: (s) => forgetNoted(s.statsId, s.email) },
   {
     module: "lib/contacts.ts",
-    waits: [OWED_PART, "lib/mail-clicks.ts"],
+    waits: ["lib/mail-clicks.ts"],
     run: (s) => forgetContactPerson(s.listId, s.email, s.store),
   },
   { module: "lib/buyer-library.ts", waits: "all", run: (s) => forgetLibraryPerson(s.sid, s.email) },
@@ -402,9 +400,9 @@ export async function erasePerson(
   scope.checkoutAsks = size.checkoutAsks;
   // First, and on its own: whatever happens next, they are never written to again. Its second is Redis's (ERASED_PRINT).
   // With it, the note that this deletion is not finished (#4601): whatever stops it, the store still knows whom it owes
-  // one. Its reply read exactly: not confirmed, the row that a new link is sent by stays, and the answer is "incomplete".
-  const begun = repliesFor(await redisPipeline([suppressCommand(scope.listId as string, email), owedErasureCommand(scope.listId as string, email)]), 2);
-  const owedNoted = begun?.[1] === 0 || begun?.[1] === 1;
+  // one. Its reply read exactly: not confirmed, nothing is deleted, so what a new link is sent by never goes without it.
+  const begun = repliesFor(await redisPipeline([suppressCommand(scope.listId as string, email), owedErasureCommand(scope.listId as string, email, by.kind)]), 2);
+  if (begun?.[1] !== 0 && begun?.[1] !== 1) return { ok: false, reason: "unavailable" };
   // A person's own deletion is noted as theirs too, before anything is deleted (lib/suppression.ts ownErasureCommand):
   // it takes their purchases and a team's does not, so a PayPal order still owed to them is then not handed over
   // (lib/paypal-delivery.ts). Its reply read exactly (CX-123 rule 24): not confirmed, the deletion still runs and
@@ -416,7 +414,7 @@ export async function erasePerson(
   }
 
   const parts: ErasedPart[] = [];
-  const failed: string[] = [...(ownNoted ? [] : ["lib/suppression.ts"]), ...(owedNoted ? [] : [OWED_PART])];
+  const failed: string[] = ownNoted ? [] : ["lib/suppression.ts"];
   const waiting: string[] = [];
   const files: string[] = [];
   const notes = new Set<ErasureNote>();
@@ -471,11 +469,11 @@ export async function erasePerson(
     }
   }
   for (const eraser of ERASERS) if (eraser.waits) await erase(eraser);
-  // All of it done: the note that it is not goes last, its reply read exactly. Not confirmed, the deletion is said not
-  // finished and pressed again, which finds nothing but the note. Two at once: the one that finished lets it go for both.
+  // All of it done: the note that it is not goes last. The deletion is finished whether or not that is confirmed: nothing
+  // of theirs is left, and a note that stays only has a new link sent when they ask again, which lets it go. Two at once:
+  // the one that finished lets it go for both, but a team's never lets go of what a person's own still owes.
   if (!failed.length) {
-    const settled = await redisPipeline([owedErasureDoneCommand(scope.listId as string, email)]).then((replies) => repliesFor(replies, 1), () => null);
-    if (settled?.[0] !== 0 && settled?.[0] !== 1) failed.push(OWED_PART);
+    await redisPipeline([owedErasureDoneCommand(scope.listId as string, email, by.kind)]).catch(() => console.error("the note of a finished deletion could not be let go"));
   }
   const records = parts.reduce((sum, p) => sum + p.records, 0);
   // The team's own deletions go in its activity log; a person's own is told to the owner by email (lib/erasure-request.ts).

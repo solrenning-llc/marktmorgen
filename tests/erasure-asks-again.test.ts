@@ -13,11 +13,12 @@ import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, setJoin, setSt
 import { askToJoin, confirmJoin } from "@/lib/store-join";
 import { MAX_LIBRARY_STORES, rememberBuyers, storesKnownFor } from "@/lib/buyer-library";
 import { importContacts, leadsKey, tokensFor } from "@/lib/contacts";
+import { grantImported, importedKey } from "@/lib/imported-purchases";
 import { listAsCsv } from "@/lib/free";
 import { fileContact } from "@/lib/inbox";
 import { confirmErasure, requestErasureLink } from "@/lib/erasure-request";
 import { erasePerson, filesKeyOf } from "@/lib/person-erasure";
-import { liftCommand, owedErasureHeldCommand } from "@/lib/suppression";
+import { liftCommand, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { paidPeriod } from "./billing-period-fixture";
 import { afterEnded } from "./erasure-timing-after-world";
 import { advance, store as redis } from "./redis-stub";
@@ -42,14 +43,15 @@ type Which = (command: (string | number)[]) => boolean;
 let fails: Which | null = null;
 /** Every command sent. */
 const told: (string | number)[][] = [];
-/** The command whose answer comes back as text, while it is set. */
+/** The command whose answer comes back as another one, a text if none is said, while it is set. */
 let bends: Which | null = null;
+let bentTo: unknown = "1";
 const answer = redis.pipeline.bind(redis);
 redis.pipeline = async (commands: (string | number)[][]) => {
   if (fails && commands.some(fails)) throw new Error("synthetic Redis timeout");
   told.push(...commands);
   const replies = await answer(commands);
-  return bends ? replies.map((reply, i) => (bends?.(commands[i]) ? "1" : reply)) : replies;
+  return bends ? replies.map((reply, i) => (bends?.(commands[i]) ? bentTo : reply)) : replies;
 };
 const quiet = console.error;
 
@@ -106,7 +108,13 @@ async function main(): Promise<void> {
   const store = (await storeForEmail(owner))!;
   const inboxDelete = (command: (string | number)[]) => (command[0] === "DEL" || command[0] === "EVAL") && command.slice(1).some((word) => String(word).startsWith("nl:inbox:"));
 
-  const note = async (email: string) => (await answer([owedErasureHeldCommand(store.listId as string, email)]))[0];
+  // By their names in Redis, not by the code's own words, so that this file reads the code before it too.
+  const notesOf = async (email: string) => {
+    const [fields] = await answer([["HKEYS", suppressedKey(store.listId as string)]]);
+    const print = suppressionPrint(store.listId as string, email);
+    return (fields as string[]).filter((field) => field.startsWith("owed:") && field.endsWith(print));
+  };
+  const note = async (email: string) => (await notesOf(email)).length;
   const isNote: Which = (command) => command[0] === "HSET" && String(command[2]).startsWith("owed:");
   const isNoteGone: Which = (command) => command[0] === "HDEL" && String(command[2]).startsWith("owed:");
 
@@ -202,7 +210,7 @@ async function main(): Promise<void> {
     if (other === "started" && commands.some((c) => c[0] === "HGET" && c[1] === leadsKey(store.listId as string) && c[2] === kit)) {
       other = "running";
       const read = await sending(commands);
-      other = String((await erasePerson(store, kit, { kind: "team", who: owner, role: "owner" })).ok);
+      other = String((await erasePerson(store, kit, { kind: "person" })).ok);
       return read;
     }
     return sending(commands);
@@ -220,20 +228,88 @@ async function main(): Promise<void> {
   const before = told.findIndex(isNote);
   is("noted before anything of the person's is deleted", told.slice(0, before).filter(([name]) => ["DEL", "HDEL", "SREM", "ZREM"].includes(String(name))), []);
 
-  part("The note");
-  for (const [which, one] of [["written", isNote], ["let go", isNoteGone]] as [string, Which][]) {
-    const lea = `lea-${which.replace(" ", "-")}@example.com`;
+  part("The note is not confirmed as written");
+  const team = { kind: "team", who: owner, role: "owner" } as const;
+  for (const by of [{ kind: "person" }, team] as const) {
+    const lea = `lea-${by.kind}@example.com`;
     await joinList(store, lea);
-    bends = one;
-    const bent = await erasePerson(store, lea, { kind: "team", who: owner, role: "owner" });
+    await fileContact({ store, email: lea, name: "Lea", text: "Hi" });
+    told.length = 0;
+    bends = isNote;
+    fails = inboxDelete;
+    const bent = await erasePerson(store, lea, by);
     bends = null;
-    is(`its being ${which} not confirmed: not said finished`, !bent.ok && bent.reason === "incomplete" && [bent.failed, bent.waiting, await onList(store, lea)], which === "written" ? [["lib/suppression.ts#owed"], ["lib/contacts.ts", "lib/buyer-library.ts"], true] : [["lib/suppression.ts#owed"], [], false]);
-    is("tried again, all of theirs goes", [(await erasePerson(store, lea, { kind: "team", who: owner, role: "owner" })).ok, await onList(store, lea), await inLibrary(store, lea), await note(lea)], [true, false, false, 0]);
+    fails = null;
+    is(`${by.kind}: nothing is begun, and it says so`, [bent.ok, !bent.ok && bent.reason], [false, "unavailable"]);
+    is(`${by.kind}: nothing of theirs was deleted, so the store still knows them`, [told.filter(([name]) => ["DEL", "HDEL", "SREM", "ZREM"].includes(String(name))), await onList(store, lea), await inLibrary(store, lea), (await inbox(lea)) > 0], [[], true, true, true]);
+    is(`${by.kind}: tried again, all of theirs goes`, [(await erasePerson(store, lea, by)).ok, await onList(store, lea), await inLibrary(store, lea), await inbox(lea), await note(lea)], [true, false, false, 0, 0]);
   }
+
+  part("The note is not confirmed as let go");
+  const max = "max@example.com";
+  await joinList(store, max);
+  const last = await ask(max, HANDLE);
+  const mails = sent.length;
+  bends = isNoteGone;
+  is("Was RED (GPT-6.1 Terra on #6011): all of theirs is deleted, so it is done", [(await confirmErasure(last)).state, await onList(store, max), await inLibrary(store, max)], ["done", false, false]);
+  bends = null;
+  is("and the store's owner is told, to delete them from their own tools", sent.slice(mails).map((mail) => [mail.to, mail.text.includes(max)]), [[owner, true]]);
+  const nia = "nia@example.com";
+  await joinList(store, nia);
+  const lastOfNia = await ask(nia, HANDLE);
+  fails = isNoteGone;
+  is("the same when its request fails", [(await confirmErasure(lastOfNia)).state, await note(nia)], ["done", 1]);
+  fails = null;
+  const more = await ask(nia, HANDLE);
+  is("the note that stayed has a link sent if she asks again, and goes with it", [Boolean(more), (await confirmErasure(more)).state, await note(nia), await ask(nia, HANDLE)], [true, "done", 0, ""]);
+
+  part("The team's deletion ends while the person's own is not finished");
+  const oli = "oli@example.com";
+  await importContacts(store.listId as string, [oli], store);
+  is("oli bought elsewhere, and an import brought it over", await grantImported(store.statsId as string, "0123456789abcdef", [{ email: oli, productId: "p1", items: null }], undefined, store.sid as string), [true]);
+  const bought = async () => (await answer([["EXISTS", importedKey(store.statsId as string, oli)]]))[0];
+  const own = await ask(oli, HANDLE);
+  let beside = "";
+  fails = (command) => command.includes(importedKey(store.statsId as string, oli)) && command[0] === "EVAL";
+  const going = redis.pipeline;
+  redis.pipeline = async (commands: (string | number)[][]) => {
+    // The person's own could not take the purchase, and goes on to their row: the team's runs whole before that.
+    if (!beside && commands.some((c) => c[0] === "HGET" && c[1] === leadsKey(store.listId as string) && c[2] === oli)) {
+      beside = "running";
+      beside = String((await erasePerson(store, oli, team)).ok);
+    }
+    return going(commands);
+  };
+  const theirsOwn = (await confirmErasure(own)).state;
+  redis.pipeline = going;
+  fails = null;
+  is("the team's is done, the person's own is not, and what they bought is still there", [beside, theirsOwn, await bought()], ["true", "more", 1]);
+  is("Was RED (GPT-6.1 Terra on #6011): what the person is owed is still noted", await note(oli), 1);
+  advance(3_601_000);
+  const renewed = await ask(oli, HANDLE);
+  is("so asked again, a new link finishes it", [Boolean(renewed), (await confirmErasure(renewed)).state, await bought(), await note(oli)], [true, "done", 0, 0]);
+
+  part("The team's deletion could not finish");
+  const pam = "pam@example.com";
+  await importContacts(store.listId as string, [pam], store);
+  await fileContact({ store, email: pam, name: "Pam", text: "Hi" });
+  fails = inboxDelete;
+  is("it is not finished, and pam is off the list", [(await erasePerson(store, pam, team)).ok, await onList(store, pam), await note(pam)], [false, false, 1]);
+  fails = null;
+  const hers = await ask(pam, HANDLE);
+  is("pam asks for it herself: a link is sent, and her own deletion lets go of the team's note too", [Boolean(hers), (await confirmErasure(hers)).state, await inbox(pam), await note(pam)], [true, "done", 0, 0]);
+
+  part("Whether the store owes one");
   const mia = "mia@example.com";
   await importContacts(store.listId as string, [mia], store);
-  bends = (command) => command[0] === "HEXISTS" && String(command[2]).startsWith("owed:");
-  is("whether the store owes one does not read: no link, never taken for no", await ask(mia, HANDLE), "");
+  bends = (command) => command[0] === "HMGET" && String(command[2]).startsWith("owed:");
+  for (const [shape, reply] of [["a text", "1"], ["one answer for the two", [null]], ["three", [null, null, null]], ["a number for one", [7, null]]] as const) {
+    bentTo = reply;
+    is(`${shape}: it does not read, so no link, never taken for no`, await ask(mia, HANDLE), "");
+    // The address may ask three times an hour.
+    await answer([["DEL", ...redis.keys().filter((key) => key.startsWith("nl:rl:"))]]);
+  }
+  bentTo = "1";
   bends = null;
   is("read, the link comes", Boolean(await ask(mia, HANDLE)), true);
 
@@ -250,6 +326,8 @@ async function main(): Promise<void> {
   fails = null;
 
   part("What else can be left");
+  // More deletions than the store's plan takes in a month were asked by here: its count begins again.
+  await answer([["DEL", ...redis.keys().filter((key) => key.startsWith("nl:allow:"))]]);
   const cy = "cy@example.com";
   await joinList(store, cy);
   await tokensFor(store.listId as string, [cy], HANDLE);

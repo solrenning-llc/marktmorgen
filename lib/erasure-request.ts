@@ -100,8 +100,11 @@ async function knows(store: Store, email: string, known: Set<string>): Promise<b
   if (store.sid && known.has(store.sid)) return true;
   if (!store.listId) return false;
   const held = repliesFor(await redisPipeline([["HEXISTS", leadsKey(store.listId), email], owedErasureHeldCommand(store.listId, email)]), 2);
-  if (!held?.every((there) => there === 0 || there === 1)) throw new UnknownReplyError("whether a store knows an address");
-  return held.includes(1);
+  const owed = held?.[1];
+  if (!held || (held[0] !== 0 && held[0] !== 1) || !Array.isArray(owed) || owed.length !== 2 || !owed.every((when) => when === null || typeof when === "string")) {
+    throw new UnknownReplyError("whether a store knows an address");
+  }
+  return held[0] === 1 || owed.some((when) => when !== null);
 }
 
 /** The same, as the status alone. */

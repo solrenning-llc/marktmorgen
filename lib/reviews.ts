@@ -327,10 +327,16 @@ async function counting(statsId: string, productId: string, without = ""): Promi
   return { summary, keep: reviews.length ? ["HSET", summaryKey(statsId), productId, JSON.stringify(summary)] : ["HDEL", summaryKey(statsId), productId] };
 }
 
+/** Keeps a product's numbers only while it has reviews: never for a store erased since they were read. */
+export const SUMMARY_IF_REVIEWS = `-- marktmorgen:review-summary-if:v1
+if redis.call("EXISTS", KEYS[1]) == 0 then return 0 end
+return redis.call("HSET", KEYS[2], ARGV[1], ARGV[2])`;
+
 /** Counts a product's numbers again from its reviews, and keeps them. */
 async function recount(statsId: string, productId: string): Promise<Summary> {
   const { summary, keep } = await counting(statsId, productId);
-  await redisPipeline([keep]);
+  const hash = productKey(statsId, productId);
+  await redisPipeline([keep[0] === "HSET" ? ["EVAL", SUMMARY_IF_REVIEWS, 2, hash, summaryKey(statsId), productId, keep[3]] : keep]);
   return summary;
 }
 
@@ -339,10 +345,9 @@ async function recount(statsId: string, productId: string): Promise<Summary> {
  * that landed, so the review is read again: true when it holds the photo, false when it does not. Not read either, it
  * throws, and neither photo is deleted: a review may be showing it.
  */
-async function photoWritten(statsId: string, review: Review): Promise<boolean> {
+async function photoWritten(statsId: string, review: Review, over: string): Promise<boolean> {
   try {
-    await write(statsId, review);
-    return true;
+    return await writeOver(statsId, review, over);
   } catch (error) {
     console.error("writing a review's photo did not answer; the review is read again", error);
     const now = await readReview(statsId, review.productId, review.id);
@@ -361,6 +366,39 @@ async function write(statsId: string, review: Review, also: (string | number)[][
     ["ZADD", allKey(statsId), review.createdAt, member],
     ...also,
   ]);
+}
+
+/**
+ * A review changed only while its row is still the text read before the change. The lock keeps other changes away, but
+ * a store's erasure takes no product's lock: written blindly, a review it had just deleted came back, with its buyer's
+ * name and words, and nothing was left to delete it again. KEYS: the product's reviews, those shown, all of the
+ * store's, the AI summary's mark and its themes. ARGV: the id, the text read, the text to keep, "1" when hidden, when
+ * it was written, its place in the store's list, the new mark ("" when the summary stays) and its life, and the score
+ * the themes go from. 1 written, 0 nothing touched.
+ */
+export const CHANGE_REVIEW = `-- marktmorgen:review-change:v1
+if redis.call("HGET", KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
+redis.call("HSET", KEYS[1], ARGV[1], ARGV[3])
+if ARGV[4] == "1" then redis.call("ZREM", KEYS[2], ARGV[1]) else redis.call("ZADD", KEYS[2], ARGV[5], ARGV[1]) end
+redis.call("ZADD", KEYS[3], ARGV[5], ARGV[6])
+if ARGV[7] ~= "" then
+  redis.call("SET", KEYS[4], ARGV[7], "EX", ARGV[8])
+  redis.call("ZREMRANGEBYSCORE", KEYS[5], ARGV[9], "+inf")
+end
+return 1`;
+
+/** Writes a review over the text it was read as (CHANGE_REVIEW): false when it is no longer that. `gone` as summaryGone. */
+async function writeOver(statsId: string, review: Review, over: string, gone: (string | number)[][] = []): Promise<boolean> {
+  const { productId, id, createdAt } = review;
+  const [mark, themes] = gone.length ? gone : summaryGone(statsId, productId, createdAt);
+  const [replied] = repliesFor(
+    await redisPipeline([[
+      "EVAL", CHANGE_REVIEW, 5, productKey(statsId, productId), visibleKey(statsId, productId), allKey(statsId), mark[1], themes[1],
+      id, over, JSON.stringify(review), review.hidden ? "1" : "0", createdAt, `${productId}|${id}`,
+      gone.length ? mark[2] : "", mark[4], themes[2] ?? "-inf",
+    ]]), 1) ?? [];
+  if (replied !== 1 && replied !== 0) throw new UnknownReplyError("a review's change");
+  return replied === 1;
 }
 
 export type SaveInput = {
@@ -647,9 +685,10 @@ async function creatorChange(
     // A review hidden or refunded leaves the product's AI summary of its reviews (lib/review-ai-summary.ts) behind:
     // it goes in the same request as the change, so a failure fails the change too.
     // One already hidden or refunded was never counted, so hiding or refunding it takes none away.
-    if (photoOnly) return (await photoWritten(statsId, after)) ? after : ("busy" as const);
+    const read = String(replies[0]);
+    if (photoOnly) return (await photoWritten(statsId, after, read)) ? after : ("busy" as const);
     const gone = counted(before) && ((after.hidden && !before.hidden) || (after.refunded && !before.refunded));
-    await write(statsId, after, gone ? summaryGone(statsId, productId, before.createdAt) : []);
+    if (!(await writeOver(statsId, after, read, gone ? summaryGone(statsId, productId, before.createdAt) : []))) return "busy" as const;
     // What a shorter answer frees is given back only once it is written.
     if (room && grown < 0) await giveData(room, [{ slot: REVIEWS_SLOT(productId), bytes: -grown }]);
     await recount(statsId, productId);

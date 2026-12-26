@@ -97,6 +97,9 @@ def main():
     finally:
         redis.command("DEL", key)
         redis.close()
+    # Kept as its own small suite; run by the CI's list through this file.
+    from test_review_change_redis import main as review_change_main
+    review_change_main()
 
 
 if __name__ == "__main__":

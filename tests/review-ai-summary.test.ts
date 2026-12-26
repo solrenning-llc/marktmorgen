@@ -12,7 +12,7 @@ import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { SUMMARY_REFRESH_SECONDS, summaryInputs } from "@/lib/review-ai-summary-rules";
 import { markRefundedReviews } from "@/lib/review-proof";
 import { KEEP_REVIEW_SUMMARY, makeReviewSummary, readReviewSummaries, readReviewSummary, summaryPrompt, summaryReadKey } from "@/lib/review-ai-summary";
-import { deleteReview, dropReviews, forgetReviewsPerson, markOneRefunded, markRefunded, readReview, saveReview, setHidden, setReply, setReviewPhoto, visibleReviews } from "@/lib/reviews";
+import { CHANGE_REVIEW, deleteReview, dropReviews, forgetReviewsPerson, markOneRefunded, markRefunded, readReview, saveReview, setHidden, setReply, setReviewPhoto, visibleReviews } from "@/lib/reviews";
 import { dataUsed } from "@/lib/store-data";
 import { addProduct, claimHandle, ensureStatsId, ensureStoreId, imageFolder, setSubscription, storeForEmail } from "@/lib/store";
 import { store as redis } from "./redis-stub";
@@ -216,7 +216,7 @@ async function main(): Promise<void> {
   // The same summary put back before each change, so each is tested against one (no AI job for it); `newest` as if it had read up to then.
   const putBack = (newest = Number(keptScore)) => redis.pipeline([["SET", kilnKey, keptRaw, "EX", 8 * 86_400], ["DEL", kilnRead], ["ZADD", kilnRead, newest, keptEntry], ["EXPIRE", kilnRead, 8 * 86_400]]);
   const realPipeline = redis.pipeline.bind(redis);
-  const takesSummary = (c: (string | number)[]) => String(c[1] ?? "").startsWith("nl:rsum:ver:");
+  const takesSummary = (c: (string | number)[]) => String(c[1] ?? "").startsWith("nl:rsum:ver:") || (c[1] === CHANGE_REVIEW && c[14] !== "");
   const failing = async (change: () => Promise<unknown>, fails: (c: (string | number)[]) => boolean = takesSummary): Promise<boolean> => {
     // Redis fails for any request that takes the summary away (or that `fails` names).
     redis.pipeline = (async (commands: (string | number)[][]) => {
@@ -284,7 +284,7 @@ async function main(): Promise<void> {
   is("a deletion whose request fails gives no room back", [await failing(() => deleteReview(statsId, slipId, slipA.id, ROOM)), await used()], [true, roomBefore]);
   await setReply(statsId, slipId, slipA.id, "Thank you for the long and kind words about the recipes", ROOM);
   const withReply = await used();
-  is("a shorter answer whose write fails gives no room back", [await failing(() => setReply(statsId, slipId, slipA.id, "Thanks", ROOM), (c) => c[0] === "HSET" && String(c[1]).startsWith("nl:rev:")), await used()], [true, withReply]);
+  is("a shorter answer whose write fails gives no room back", [await failing(() => setReply(statsId, slipId, slipA.id, "Thanks", ROOM), (c) => c[1] === CHANGE_REVIEW), await used()], [true, withReply]);
   await setReply(statsId, slipId, slipA.id, "Thanks", ROOM);
   is("written, it gives back what it freed", (await used())! < withReply!, true);
 

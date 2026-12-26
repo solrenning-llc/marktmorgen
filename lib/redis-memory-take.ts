@@ -62,6 +62,20 @@ export const TAKE_SCRIPTS: Readonly<Record<string, TakeScript>> = {
     run(["SET", report, value, "EX", seconds]);
     return 1;
   },
+  // lib/reviews.ts CHANGE_REVIEW: a review, its places and the AI summary it leaves, only while its row is the text read.
+  "review-change:v1": (run, [hash, shown, all, mark, themes], [id, was, next, hidden, at, member, version, seconds, from]) => {
+    if (run(["HGET", hash, id]) !== was) return 0;
+    run(["HSET", hash, id, next]);
+    run(hidden === "1" ? ["ZREM", shown, id] : ["ZADD", shown, at, id]);
+    run(["ZADD", all, at, member]);
+    if (version !== "") {
+      run(["SET", mark, version, "EX", seconds]);
+      run(["ZREMRANGEBYSCORE", themes, from, "+inf"]);
+    }
+    return 1;
+  },
+  // lib/reviews.ts SUMMARY_IF_REVIEWS: a product's numbers kept only while it has reviews.
+  "review-summary-if:v1": (run, [hash, summaries], [productId, summary]) => (run(["EXISTS", hash]) === 1 ? run(["HSET", summaries, productId, summary]) : 0),
   "sales-goal-live:v1": (run, [live, erasing, key], [field, value]) => {
     if (run(["EXISTS", live]) !== 1 || run(["HEXISTS", erasing, field]) === 1) return -1;
     if (value === "") return run(["DEL", key]);

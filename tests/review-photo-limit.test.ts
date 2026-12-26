@@ -21,7 +21,7 @@
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/store/review/route";
 import { addProduct, claimHandle, ensureStatsId, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
-import { dropReviews, forgetReviewsPerson, parseReview, readReview, reviewId, summaryOf } from "@/lib/reviews";
+import { CHANGE_REVIEW, dropReviews, forgetReviewsPerson, parseReview, readReview, reviewId, summaryOf } from "@/lib/reviews";
 import * as summaryRules from "@/lib/review-summary";
 import * as reviewPhoto from "@/lib/review-photo";
 import { sweepTaskUploads } from "@/lib/assignment";
@@ -311,7 +311,7 @@ async function main() {
   is("with the review, and neither photo stays", [await kept(tabs.id), files.has(tabs.path), [...files.keys()].filter((path) => !held.has(path))], [null, false, []]);
 
   /** The write of the photo itself, not the one of the words before it. */
-  const photoWrite = (commands: (string | number)[][]) => commands.some((c) => c[0] === "HSET" && c[1] === reviewsKey && commands.length === 3 && [...files.keys()].some((path) => path.startsWith("images/") && !shown.has(path) && String(c[3]).includes(path)));
+  const photoWrite = (commands: (string | number)[][]) => commands.some((c) => c[1] === CHANGE_REVIEW && c[3] === reviewsKey && [...files.keys()].some((path) => path.startsWith("images/") && !shown.has(path) && String(c[10]).includes(path)));
   let shown = new Set<string>();
   const swap = async (landed: boolean, deaf = false) => {
     const buyer = await withPhoto();

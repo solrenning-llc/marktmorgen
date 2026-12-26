@@ -6,6 +6,8 @@
  * as before, and the copy says to look first: the order of the questions cannot tell. The real page, the real deletion
  * and the real copier, on the stand-in Redis. Synthetic data only.
  */
+import { readFileSync } from "node:fs";
+import { EMAIL_PATTERN } from "@/lib/auth";
 import { formDealDraft } from "@/lib/form-deal";
 import { parseForm, readAnswers, type FormResponse } from "@/lib/forms";
 import { FORGET_FORM_PERSON, addResponse, forgetFormsPerson, readForm, readResponses, writeForm } from "@/lib/form-store";
@@ -146,6 +148,9 @@ async function main(): Promise<void> {
     return read.ok ? read.bundle.forms[0].own : read.error;
   };
   is("kept, absent, and one that is no email question refused", [carried("mine01"), carried(undefined), carried("name01")], ["mine01", undefined, "forms"]);
+  part("An address here is what the sign-in takes for one");
+  is("the same shape, kept apart so that a form's page does not load the sign-in", readFileSync("lib/form-store.ts", "utf8").includes(`const ADDRESS = ${EMAIL_PATTERN};`), true);
+
   done();
 }
 

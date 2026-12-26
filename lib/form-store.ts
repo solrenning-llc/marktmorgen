@@ -15,7 +15,6 @@
  * kept (DataRoomError), and the oldest one let go past KEPT_RESPONSES gives
  * its room back. The forms themselves are few and bounded (MAX_FORMS).
  */
-import { EMAIL_PATTERN } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { WHOLE_TEXT_LUA } from "@/lib/redis-whole-text";
 import { type DataStore, giveData, needData, noteData } from "@/lib/store-data";
@@ -294,9 +293,12 @@ export function whoseResponse(form: Pick<FormDef, "own">, response: Pick<FormRes
   return !own ? "unsaid" : own === plainAnswer(email) ? "theirs" : "another's";
 }
 
+/** The address shape the sign-in accepts (lib/auth.ts, EMAIL_PATTERN), kept here so that a form's page does not load the sign-in. */
+const ADDRESS = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 /** Whether an unsaid response may be somebody else's: it gives more than one address, in any of its answers, or left the person's own blank. */
 export function mayBeAnothers(form: Pick<FormDef, "own">, response: Pick<FormResponse, "answers">): boolean {
-  return Boolean(form.own) || new Set(Object.values(response.answers).map(plainAnswer).filter((said) => EMAIL_PATTERN.test(said))).size > 1;
+  return Boolean(form.own) || new Set(Object.values(response.answers).map(plainAnswer).filter((said) => ADDRESS.test(said))).size > 1;
 }
 
 const plainAnswer = (said: unknown): string => (typeof said === "string" ? said.trim().toLowerCase() : "");

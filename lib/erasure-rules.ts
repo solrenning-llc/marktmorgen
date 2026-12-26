@@ -178,9 +178,9 @@ export const ERASE_PER: Record<keyof ErasureSize, [number, number]> = {
   checkoutAsks: [0, 0],
   // A waitlist mark read (#4462, Claude 7 MÉDIO 4 and 8): its member in the SMEMBERS reply (a product id, 64 bytes at
   // most), and for one not in the catalog the HDEL of the address (its key and the address, 254 bytes at most) and its
-  // launch list walked in BLANK_IN_LISTS (its key, then LRANGE and an LSET inside the script): 3 commands, counted at
-  // 1,000 bytes. A mark of a catalog product is counted the same, though its product's line already pays for it.
-  waitlists: [3, 1_000],
+  // launch list walked in BLANK_IN_LISTS (its key, then LRANGE and an LSET inside the script): 3 commands, and the HDEL
+  // of the address from its back-in-stock list (lib/stock-alerts.ts): 4, counted at 1,300 bytes. A mark of a catalog product is counted the same, though its product's line already pays for it.
+  waitlists: [4, 1_300],
 };
 /** The studio units that cover an erasure's own call, its CPU and memory, and waiting on Discord to take roles back. */
 export const ERASE_BASE_UNITS = 15;

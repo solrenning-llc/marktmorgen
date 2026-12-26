@@ -363,6 +363,22 @@ export async function clearStockAlerts(store: DataStore, productId: string, emai
 }
 
 /**
+ * A removed product's back-in-stock list goes with it, with its place on the restock job and the room it took. The job
+ * (lib/stock-alert-send.ts) deletes only a list somebody confirmed: one nobody did was kept for a year, in plain text,
+ * for a product that could never be back. Its links end by themselves and answer as expired. Asked by lib/waitlist.ts
+ * dropWaitlist, whose note leads a person's deletion to the list until this is confirmed; anything else throws.
+ */
+export async function dropStockAlerts(store: DataStore, productId: string): Promise<void> {
+  if (!store.statsId || !store.sid || !productId || !isRedisConfigured()) return;
+  const gone = repliesFor(await redisPipeline([
+    ["DEL", listKey(store.statsId, productId)],
+    ["ZREM", STOCK_ALERT_DUE, dueMember(store.sid, productId)],
+  ]), 2);
+  if (!gone || !gone.every((reply) => reply === 0 || reply === 1)) throw new UnknownReplyError("the removal of a product's back-in-stock list");
+  await giveData(store, [{ slot: slotOf(productId), bytes: 0, set: true }]);
+}
+
+/**
  * Takes one address off every back-in-stock list of the store
  * (lib/person-erasure.ts). Its links are noted for erasure when made
  * (lib/erasure-index.ts), and go with the person's other links.

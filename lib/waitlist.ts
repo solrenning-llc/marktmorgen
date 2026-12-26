@@ -50,6 +50,7 @@ import { cleanText, cleanLine } from "@/lib/community-text";
 import { productSegment } from "@/lib/product-slug";
 import { noteForErasure } from "@/lib/erasure-index";
 import { blankInLists } from "@/lib/erasure-lists";
+import { dropStockAlerts } from "@/lib/stock-alerts";
 import { personReturned } from "@/lib/crm";
 import { erasedWithinCommand } from "@/lib/suppression";
 
@@ -891,8 +892,11 @@ export async function waitlistMarks(sid: string | null): Promise<{ ids: string[]
  * tests/waitlist-removed-drop-pending.test.ts and named in tests/plan-cost-registry.ts.
  */
 export const WAITLIST_DROP_UNITS = 1;
-/** SADD (the hold) or SISMEMBER (asked again); SREM, DEL and SREM; the room given back (lib/store-data.ts run, at most 6); SREM. */
-export const WAITLIST_DROP_COMMANDS = 12;
+/**
+ * SADD (the hold) or SISMEMBER (asked again); SREM, DEL and SREM; the room given back (lib/store-data.ts run, at most 6);
+ * SREM; and the back-in-stock list (lib/stock-alerts.ts dropStockAlerts): DEL, ZREM and its room.
+ */
+export const WAITLIST_DROP_COMMANDS = 20;
 /** Its keys, the product's id, the replies and the room's script, at the most. */
 export const WAITLIST_DROP_BYTES = 20_000;
 
@@ -926,6 +930,8 @@ export async function dropWaitlist(sid: string | null | undefined, pid: string, 
     ["SREM", JOBS, `${sid}|${pid}`],
   ]), 3);
   if (!gone || !within(gone[0], 1) || !within(gone[1], 3) || !within(gone[2], 1)) throw new UnknownReplyError(what);
+  // Its back-in-stock list too: the note below stays until both are confirmed gone.
+  if (room) await dropStockAlerts(room, pid);
   // The room its addresses and their links took (joinWaitlist), given back as dropThanksNote gives back its own.
   if (room) await giveData(room, [{ slot: `wl:${pid}`, bytes: 0, set: true }]);
   const released = repliesFor(await redisPipeline([["SREM", droppingKey(sid), pid]]), 1);

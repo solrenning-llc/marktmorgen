@@ -93,7 +93,8 @@ export async function POST(request: NextRequest) {
   if (!result.ok && result.reason === "wait") return away(`${base}/${lessonId}#quiz`);
   if (!result.ok && result.reason === "stale") return away(`${base}/${lessonId}?quiz=stale#quiz`);
   if (result.ok && result.grade.passed) {
-    await markLesson(course.id, access.learner.email, lessonId, true, store, true, await membersFence(store, [access.learner.email], startedAt));
+    // Deleted since the quiz was counted: nothing more is written, and they are told what the course is to them now.
+    if ((await markLesson(course.id, access.learner.email, lessonId, true, store, true, await membersFence(store, [access.learner.email], startedAt))) === "erased") return away(base);
     await noteIfFinished(store, product.id, course.id, access.learner.email, startedAt);
   }
   return away(`${base}/${lessonId}?quiz=marked#quiz`);

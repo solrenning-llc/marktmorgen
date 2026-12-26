@@ -164,7 +164,6 @@ const promo = (over: Json = {}, coupon: Json = {}): Json => ({
   expires_at: null,
   max_redemptions: null,
   times_redeemed: 0,
-  customer: null,
   restrictions: { first_time_transaction: false, minimum_amount: null, minimum_amount_currency: null },
   promotion: { type: "coupon", coupon: { id: "co_1Spring", object: "coupon", percent_off: 33, amount_off: null, currency: null, duration: "once", applies_to: null, valid: true, redeem_by: null, max_redemptions: null, ...coupon } },
   ...over,

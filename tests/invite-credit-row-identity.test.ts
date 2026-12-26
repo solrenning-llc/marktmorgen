@@ -29,9 +29,11 @@ const INVOICE = "in_Identity001";
 type Row = Record<string, unknown>;
 let invoices: Row[] = [];
 let refunds: Row[] = [];
+/** What Stripe answers for one payment alone, when a case has more than one. */
+let refundsOf: Record<string, Row[]> = {};
 let history: Row[] = [];
 let posts = 0;
-let account: Row = {};
+let account: Row | null = {};
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
@@ -39,7 +41,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   const path = url.pathname.replace(/^\/v1/, "");
   const list = (data: Row[]) => Response.json({ object: "list", data, has_more: false });
   if (path === "/invoices") return list(url.searchParams.get("customer") === INVITED ? invoices : []);
-  if (path === "/refunds") return list(refunds);
+  if (path === "/refunds") return list(refundsOf[url.searchParams.get("payment_intent") ?? url.searchParams.get("charge") ?? ""] ?? refunds);
   if (path === `/customers/${INVITER}`) return Response.json(account);
   if (path === `/customers/${INVITER}/balance_transactions`) {
     if (init?.method !== "POST") return list(history);
@@ -68,6 +70,7 @@ let invited = "";
 async function world(): Promise<void> {
   redis.clear();
   [invoices, refunds, history, posts] = [[invoice()], [], [], 0];
+  refundsOf = {};
   for (const [who, customer] of [["inviter", INVITER], ["invited", INVITED]]) {
     await claimHandle(`${who}@example.com`, who, who, "");
     await setSubscription(`${who}@example.com`, { customerId: customer, subscriptionId: `sub_${who}000001`, active: true, period: paidPeriod() });
@@ -134,6 +137,21 @@ async function main(): Promise<void> {
       is(`${label}, beside the credit itself: still owed, nothing sent`, await run(), [false, "owed 5000", 1, 0]);
     }
   }
+  for (const [label, extra] of [["another customer's", { customer: OTHER }], ["not an adjustment", { object: "invoice" }]] as const) {
+    await owed();
+    history = [adjustment({ id: "cbtxn_Identity003", metadata: null, ...extra })];
+    is(`${label}, with no mark: not this customer's history, so still owed, nothing sent`, await run(), [false, "owed 5000", 1, 0]);
+  }
+  await owed();
+  history = [adjustment({ id: "cbtxn_Identity003", metadata: null })];
+  is("(control) an adjustment of theirs with no mark: the credit is sent", await run(), [true, "done 5000", 0, 1]);
+  await owed();
+  const kept = JSON.parse(String(redis.run(["GET", creditKey(INVOICE)]))) as Row;
+  redis.run(["SET", creditKey(INVOICE), JSON.stringify({ ...kept, id: "in_Identity002" })]);
+  is("Was RED (GPT-6.1 Terra on #6053): a record that names another credit: still owed, nothing sent", await run(), [false, "owed 5000", 1, 0]);
+  redis.run(["SREM", OWED_KEY, INVOICE]);
+  is("and neither credit is put on the list of those owed", [await run(), redis.run(["SMEMBERS", OWED_KEY])], [[false, "owed 5000", 0, 0], []]);
+  await owed();
   history = [];
   is("a whole history without it: sent once, and done", await run(), [true, "done 5000", 0, 1]);
 
@@ -153,6 +171,8 @@ async function main(): Promise<void> {
     ["one without an id", { id: undefined }],
     ["one with an empty id", { id: "" }],
     ["one whose id is a number", { id: 7 }],
+    ["the payment's charge, not a refund", { id: "ch_identity", object: "charge" }],
+    ["a row that does not say what it is", { object: undefined }],
   ] as const) is(`${label}: nothing earned`, await earned([refund(extra)]), [false, null]);
   is("one listed twice, with two amounts: nothing earned", await earned([refund(), refund({ amount: 500 })]), [false, null]);
   is("one listed twice, in two states: nothing earned", await earned([refund(), refund({ status: "failed" })]), [false, null]);
@@ -160,6 +180,18 @@ async function main(): Promise<void> {
   invoices = [invoice({ payments: { object: "list", data: [{ payment: { type: "charge", charge: "ch_identity" } }], has_more: false } })];
   refunds = [refund({ charge: "ch_identity" })];
   is("a payment that is a charge: its refund names the charge", (await run()).slice(0, 2), [true, "done 4500"]);
+  /** An invoice of two payments, each with its own list of refunds. */
+  const two = async (payments: Row[], of: Record<string, Row[]>) => {
+    await world();
+    invoices = [invoice({ payments: { object: "list", data: payments.map((payment) => ({ payment })), has_more: false } })];
+    refundsOf = of;
+    return (await run()).slice(0, 2);
+  };
+  const intents = ["pi_identity", "pi_second"].map((payment_intent) => ({ type: "payment_intent", payment_intent }));
+  is("(control) two payments, a refund on each: both come off", await two(intents, { pi_identity: [refund()], pi_second: [refund({ id: "re_second", payment_intent: "pi_second" })] }), [true, "done 4000"]);
+  is("Was RED (GPT-6.1 Terra on #6053): one id on the refunds of two payments: nothing earned", await two(intents, { pi_identity: [refund()], pi_second: [refund({ payment_intent: "pi_second" })] }), [false, null]);
+  const both = refund({ charge: "ch_identity" });
+  is("one refund met through its payment intent and through its charge: it comes off once", await two([intents[0], { type: "charge", charge: "ch_identity" }], { pi_identity: [both], ch_identity: [both] }), [true, "done 4500"]);
 
   part("The credit the studio shows is the balance of the customer asked about");
   const inviter = (await storeForEmail("inviter@example.com"))!;
@@ -170,6 +202,8 @@ async function main(): Promise<void> {
   is("(control) its own balance", await shown({}), { cents: 5_000, currency: "usd" });
   is("another customer's: nothing shown", await shown({ id: OTHER }), null);
   is("one without an id: nothing shown", await shown({ id: undefined }), null);
+  account = null;
+  is("an answer that is null: nothing shown", await creditOnPlan(inviter), null);
   is("a deleted customer's: no account there, and no amount", await shown({ deleted: true }), "none");
   done();
 }

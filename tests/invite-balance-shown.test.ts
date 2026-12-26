@@ -79,6 +79,9 @@ async function main(): Promise<void> {
   }
   reply = () => new Response("{}", { status: 500 });
   is("Stripe does not answer", await page(), [UNREAD]);
+  delete process.env.STRIPE_SECRET_KEY;
+  is("Stripe cannot be asked: never said to have no plan yet", [await creditOnPlan(store), await page()], [null, [UNREAD]]);
+  process.env.STRIPE_SECRET_KEY = "sk_test_invite_balance_only";
 
   part("A creator with no plan yet");
   await shop(false);

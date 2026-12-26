@@ -117,8 +117,8 @@ async function customerFor(store: Store): Promise<string | null> {
 
 /**
  * What was given back on one invoice's payments: refunds made or on their way, each counted once. A refund of another
- * payment, in another currency, or listed twice with two amounts or states says nothing sure about this invoice, so
- * the store fails this run and no credit is written (#4718).
+ * payment, in another currency, or listed twice with two amounts, states or payments says nothing sure about this
+ * invoice, so the store fails this run and no credit is written (#4718).
  */
 async function refundedOn(invoice: Invoice): Promise<number> {
   let total = 0;
@@ -148,15 +148,17 @@ async function refundedOn(invoice: Invoice): Promise<number> {
     if (!rows) throw new UnknownReplyError("invite credits: the refunds of a payment");
     for (const refund of rows as unknown[]) {
       if (!refund || typeof refund !== "object") throw new UnknownReplyError("invite credits: a refund");
-      const { id, amount, status, currency, [type as string]: of } = refund as Record<string, unknown>;
-      if (typeof id !== "string" || !id || of !== ref || currency !== invoice.currency) throw new UnknownReplyError("invite credits: a refund of this payment");
+      const { object, id, amount, status, currency, charge, payment_intent: intent, [type as string]: of } = refund as Record<string, unknown>;
+      if (object !== "refund" || typeof id !== "string" || !id || of !== ref || currency !== invoice.currency) throw new UnknownReplyError("invite credits: a refund of this payment");
       if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount < 0 || typeof status !== "string") {
         throw new UnknownReplyError("invite credits: a refund");
       }
+      // The same refund, met through its charge and through its payment intent, says the same of both.
+      const said = JSON.stringify([amount, status, charge, intent]);
       const before = counted.get(id);
-      if (before === `${amount} ${status}`) continue;
+      if (before === said) continue;
       if (before !== undefined) throw new UnknownReplyError("invite credits: a refund listed twice, not the same");
-      counted.set(id, `${amount} ${status}`);
+      counted.set(id, said);
       // Only Stripe's known refund states are read (issue #4424): succeeded, pending and requires_action took or are
       // taking the money back; failed and canceled did not. Any other status does not tell whether the money went
       // back, so it is unknown, not "no refund": the store fails this run and no credit is written.
@@ -207,7 +209,7 @@ async function relist(ids: string[], sid: string, bonusCents: number): Promise<n
       return;
     }
     const credit = parseCredit(raw);
-    if (!credit) throw new UnknownReplyError(`relisting invite credits: ${bonus ? "the bonus" : ids[i]} does not read back`);
+    if (credit?.id !== (bonus ? bonusId : ids[i])) throw new UnknownReplyError(`relisting invite credits: ${bonus ? "the bonus" : ids[i]} does not read back`);
     // The ids come oldest first, so the first share that earned is the first paid invoice's.
     if (!bonus && !firstPaid && credit.kind === "share" && credit.from === sid && credit.cents > 0) firstPaid = credit;
     if (credit.state === "owed" && credit.cents > 0) writes.push(["ZADD", mineKey(credit.to), credit.at, credit.id], ["SADD", OWED_KEY, credit.id]);
@@ -366,7 +368,7 @@ function isThisCredit(made: Record<string, unknown> | Adjustment, credit: Credit
 
 /**
  * The adjustments already on a customer's balance that carry a credit's mark, by that credit's id. Read exactly (Claude 5 on #2722): each
- * page Stripe's list, `has_more` true or false, at most the hundred asked for, each row with a string id and its
+ * page Stripe's list, `has_more` true or false, at most the hundred asked for, each row an adjustment of this customer with a string id and its
  * metadata an object (or null) whose credit mark, when there, is text. Anything else, a page that says there is more
  * but has no rows, or a history still going on after the last page read, is not "not sent": it throws
  * UnknownReplyError before any credit is sent, the credit stays owed, and the next run reads again.
@@ -385,8 +387,8 @@ async function creditedAt(customer: string): Promise<Map<string, Adjustment[]>> 
     let last = "";
     for (const row of rows) {
       if (!row || typeof row !== "object") throw new UnknownReplyError("invite credits: a balance history row");
-      const { id, metadata } = row as { id?: unknown; metadata?: unknown };
-      if (typeof id !== "string" || !id) throw new UnknownReplyError("invite credits: a balance history row");
+      const { object, customer: of, id, metadata } = row as Record<string, unknown>;
+      if (object !== "customer_balance_transaction" || of !== customer || typeof id !== "string" || !id) throw new UnknownReplyError("invite credits: a balance history row");
       if (metadata !== null && (typeof metadata !== "object" || Array.isArray(metadata))) throw new UnknownReplyError("invite credits: a balance history row");
       const credit = metadata ? (metadata as Record<string, unknown>).nimbus_invite_credit : undefined;
       if (credit !== undefined && typeof credit !== "string") throw new UnknownReplyError("invite credits: a balance history row");
@@ -407,7 +409,8 @@ async function putOnPlan(id: string, history: Map<string, Map<string, Adjustment
   const read = repliesFor(await redisPipeline([["GET", creditKey(id)]]), 1);
   if (!read) throw new UnknownReplyError(`invite credits: the read of ${id}`);
   const credit = read[0] === null ? null : parseCredit(read[0]);
-  if (read[0] !== null && !credit) throw new UnknownReplyError(`invite credits: ${id} does not read back`);
+  // A record of another credit is not this one: nothing is sent for it, and its own keeps its place.
+  if (read[0] !== null && credit?.id !== id) throw new UnknownReplyError(`invite credits: ${id} does not read back`);
   if (!credit || credit.state !== "owed") {
     await redisPipeline([["SREM", OWED_KEY, id]]);
     return false;
@@ -519,12 +522,13 @@ export async function settleInvites(deadline: number, now = Date.now()): Promise
 
 /** The credit on a store's account at Stripe right now, in cents; "none" when it has no account there; null when unknown. */
 export async function creditOnPlan(store: Store): Promise<{ cents: number; currency: string } | "none" | null> {
-  if (!isBillingConfigured()) return "none";
   const customer = await customerFor(store);
   if (!customer) return "none";
+  // An account there that cannot be asked about: not known, never "you have not started yet".
+  if (!isBillingConfigured()) return null;
   const found = await onPlatformAt(INVITE_STRIPE_VERSION, "GET", `/customers/${customer}`);
   // Another customer's balance is never shown as this one's (#4720).
-  if (found.object !== "customer" || found.id !== customer) return null;
+  if (found?.object !== "customer" || found.id !== customer) return null;
   if (found.deleted === true) return "none";
   // Read exactly, like the invoices above: a balance that is not a whole number, or a currency that is not three
   // lowercase letters, is unknown. Stripe's null currency is a customer with none yet: only a balance of 0 says the same

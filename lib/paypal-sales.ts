@@ -1710,7 +1710,6 @@ export async function watchPayPal(
   const watched = repliesFor(await redisPipeline([["ZRANGEBYSCORE", watchKey(statsId), "0", String(now), "LIMIT", "0", String(REFUND_WATCH_BATCH)]]), 1);
   const due = watched ? stringList(watched[0]) : null;
   if (!due) throw new UnknownReplyError("the PayPal orders watched for a refund");
-  let revoked = 0;
   for (const order of due) {
     if (Date.now() >= deadline) break;
     const paid = await readPaidExact(order);
@@ -2007,12 +2006,11 @@ export async function watchPayPal(
     const answer = taken?.[0];
     if (answer === 1 || answer === 2) {
       await leave();
-      if (answer === 1) revoked += 1;
+      if (answer === 1) result.revoked += 1;
     } else {
       await watchAt(now + (answer === 0 ? 60 : 3600), order).catch(() => undefined);
     }
   }
-  result.revoked = revoked;
   if (!waiting) throw new UnknownReplyError("the PayPal orders waiting for their payment");
   return result;
 }

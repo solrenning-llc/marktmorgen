@@ -16,6 +16,10 @@ let answer: "down" | "revoked" | "no list" | "well" = "down";
 let sessions: unknown[] = [];
 const asked = new Set<string>();
 const PAID_ORDER = "5O1901SWEEPLIST01";
+const LATER_ORDER = "5O1901SWEEPLIST02";
+const LAST_ORDER = "5O1901SWEEPLIST03";
+const CAPTURES: Record<string, string> = { [PAID_ORDER]: "8AB12345CD678901E", [LATER_ORDER]: "8AB12345CD678902E", [LAST_ORDER]: "8AB12345CD678903E" };
+let refunded = false;
 
 const mail = installSesMailFixture({
   fallback: (input, init) => {
@@ -28,10 +32,13 @@ const mail = installSesMailFixture({
       return new Response(JSON.stringify({ object: "list", data: account === READ ? sessions : [], has_more: false }));
     }
     if (new URL(String(input)).pathname === "/v1/oauth2/token") return new Response(JSON.stringify({ access_token: "synthetic-token", expires_in: 3600 }));
-    if (new URL(String(input)).pathname === `/v2/checkout/orders/${PAID_ORDER}`) {
+    const order = Object.keys(CAPTURES).find((id) => new URL(String(input)).pathname === `/v2/checkout/orders/${id}`);
+    const capture = Object.values(CAPTURES).find((id) => new URL(String(input)).pathname === `/v2/payments/captures/${id}`);
+    if (capture) return new Response(JSON.stringify({ id: capture, status: refunded ? "REFUNDED" : "COMPLETED", amount: { value: "49.00", currency_code: "USD" } }));
+    if (order) {
       return new Response(JSON.stringify({
-        id: PAID_ORDER, status: "COMPLETED", payer: { email_address: "cora@example.com" },
-        purchase_units: [{ payee: { merchant_id: "MERCHANTSWPF1" }, payments: { captures: [{ id: "8AB12345CD678901E", status: "COMPLETED", amount: { value: "49.00", currency_code: "USD" } }] } }],
+        id: order, status: "COMPLETED", payer: { email_address: `${order.toLowerCase()}@example.com` },
+        purchase_units: [{ payee: { merchant_id: "MERCHANTSWPF1" }, payments: { captures: [{ id: CAPTURES[order], status: "COMPLETED", amount: { value: "49.00", currency_code: "USD" } }] } }],
       }));
     }
     return new Response(JSON.stringify({ object: "list", data: [], has_more: false }));
@@ -64,7 +71,7 @@ async function main() {
     asked.clear();
     try {
       const counts = await sweepCheckouts(Date.now() + 20_000);
-      return { asked: [...asked].sort(), stores: counts.stores, failed: counts.failed, confirmed: counts.confirmed };
+      return { asked: [...asked].sort(), stores: counts.stores, failed: counts.failed, confirmed: counts.confirmed, ...(counts.revoked ? { revoked: counts.revoked } : {}) };
     } finally {
       console.error = errors;
     }
@@ -146,6 +153,29 @@ async function main() {
     redis.pipeline = pipeline;
     return [counts.confirmed, counts.failed];
   })(), [1, 1]);
+
+  part("An order whose refund is seen in a run that stops before the next one");
+  for (const order of [LATER_ORDER, LAST_ORDER]) {
+    redis.run(["SET", `nl:ppsell:o:${order}`, JSON.stringify({ s: second.statsId, h: second.handle, p: product, c: 4900, cur: "usd", m: "MERCHANTSWPF1", at })]);
+    redis.run(["ZADD", `nl:ppsell:pending:${second.statsId}`, at, order]);
+  }
+  is("(control) two more are handed over", (await run()).confirmed, 2);
+  refunded = true;
+  redis.run(["ZADD", `nl:ppsell:watch:${second.statsId}`, 1, PAID_ORDER, 2, LATER_ORDER, 3, LAST_ORDER]);
+  const watching = () => redis.run(["ZRANGE", `nl:ppsell:watch:${second.statsId}`, 0, -1]);
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands.some((command) => command[0] === "GET" && command[1] === `nl:ppsell:paid:${LATER_ORDER}`)) throw new Error("synthetic: no answer");
+    return pipeline(commands);
+  }) as typeof redis.pipeline;
+  is("the first is counted", await (async () => {
+    const counts = await run();
+    redis.pipeline = pipeline;
+    return [counts.revoked, counts.failed, watching()];
+  })(), [1, 1, [LATER_ORDER, LAST_ORDER]]);
+  is("and the next run counts the other two", await (async () => {
+    const counts = await run();
+    return [counts.revoked, counts.failed, watching()];
+  })(), [2, 0, []]);
 
   part("A store that disconnected PayPal, whose orders left cannot be counted");
   await disconnectPayPalSeller("second@example.com");

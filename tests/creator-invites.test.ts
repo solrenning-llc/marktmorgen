@@ -68,6 +68,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     const rows = (invoices.get(customer) ?? []).map((inv) => ({ customer, ...inv, ...(expanded ? {} : { payments: undefined }) }));
     return answer({ object: "list", data: rows, has_more: false });
   }
+  if (method === "GET" && path === "/disputes") return answer({ object: "list", data: [], has_more: false });
   if (method === "GET" && path === "/refunds") {
     const pi = url.searchParams.get("payment_intent") ?? url.searchParams.get("charge") ?? "";
     return answer({ object: "list", data: (refunds.get(pi) ?? []).map((refund, n) => ({ id: `re_${pi}_${n}`, object: "refund", payment_intent: pi, currency: "usd", ...refund })), has_more: false });

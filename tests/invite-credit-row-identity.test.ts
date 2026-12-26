@@ -41,6 +41,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   const path = url.pathname.replace(/^\/v1/, "");
   const list = (data: Row[]) => Response.json({ object: "list", data, has_more: false });
   if (path === "/invoices") return list(url.searchParams.get("customer") === INVITED ? invoices : []);
+  if (path === "/disputes") return list([]);
   if (path === "/refunds") return list(refundsOf[url.searchParams.get("payment_intent") ?? url.searchParams.get("charge") ?? ""] ?? refunds);
   if (path === `/customers/${INVITER}`) return Response.json(account);
   if (path === `/customers/${INVITER}/balance_transactions`) {

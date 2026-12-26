@@ -44,6 +44,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     const rows = Array.isArray(reply?.data) ? reply.data.map((row: unknown) => (row && typeof row === "object" ? { customer: url.searchParams.get("customer"), ...row } : row)) : null;
     return answer(rows ? { ...reply, data: rows } : reply);
   }
+  if (method === "GET" && path === "/disputes") return answer({ object: "list", data: [], has_more: false });
   if (method === "GET" && path === "/refunds") return answer({ object: "list", data: [], has_more: false });
   if (method === "GET" && /^\/customers\/cus_[A-Za-z0-9]+\/balance_transactions$/.test(path)) {
     return answer({ object: "list", data: [], has_more: false });

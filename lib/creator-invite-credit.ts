@@ -8,7 +8,8 @@
  *      pays us from are read. Each one paid at least INVITE_HOLD_DAYS ago —
  *      past the window in which our Refund Policy gives the money back — earns
  *      whoever invited it INVITE_SHARE_PERCENT of what was actually paid,
- *      less anything refunded or credited back. The first one that earns
+ *      less anything refunded, credited back or taken back by a dispute; one whose dispute is not decided
+ *      yet waits until it is. The first one that earns
  *      also earns the invited creator INVITE_BONUS_CENTS on their own plan.
  *      An account that had paid us before it was invited earns nothing: it
  *      was not brought to us.
@@ -49,6 +50,7 @@ import {
   parseCredit,
 } from "@/lib/creator-invites";
 import { INVITE_HOLD_DAYS, inviteShare, readInviteTerms } from "@/lib/creator-invite-rules";
+import { DISPUTE_SETTLED, disputeTakes } from "@/lib/retained-revenue";
 
 export const INVITE_STRIPE_VERSION = "2026-08-26.dahlia";
 
@@ -115,8 +117,41 @@ async function customerFor(store: Store): Promise<string | null> {
   return first?.stripeCustomerId && CUSTOMER_PATTERN.test(first.stripeCustomerId) ? first.stripeCustomerId : null;
 }
 
-/** What was given back on one invoice's payments: the whole, each refund that took money back, by its id, and the ids of those that took none (failed, canceled). */
-type Refunded = { total: number; by: Map<string, number>; unmade: Set<string> };
+/**
+ * What was given back on one invoice's payments: the refunds' whole, each refund that took money back, by its id, and
+ * the ids of those that took none (failed, canceled). `disputed` is what its disputes took for good, and `open` that
+ * one of them is not decided yet.
+ */
+type Refunded = { total: number; by: Map<string, number>; unmade: Set<string>; disputed: number; open: boolean };
+
+/**
+ * The disputes of one payment, added to what was given back on its invoice, each counted once. An invoice stays `paid`
+ * after its charge is disputed, so its refunds alone do not say what the platform kept (#4514). Read exactly, as the
+ * refunds are: a dispute of another payment or in another currency, one listed twice and not the same, a state not
+ * known here, or a prevented one whose own money does not read, is unknown, so nothing is written on this invoice.
+ */
+async function addDisputes(out: Refunded, type: string, ref: string, currency: unknown, counted: Map<string, string>): Promise<void> {
+  const list = await onPlatformAt(INVITE_STRIPE_VERSION, "GET", `/disputes?${new URLSearchParams({ limit: "100", [type]: ref })}`);
+  const rows = list && list.object === "list" && list.has_more === false && Array.isArray(list.data) && list.data.length <= 100 ? list.data : null;
+  if (!rows) throw new UnknownReplyError("invite credits: the disputes of a payment");
+  for (const row of rows as unknown[]) {
+    const dispute = row && typeof row === "object" && !Array.isArray(row) ? (row as Record<string, unknown>) : {};
+    const { object, id, amount, status, charge, payment_intent: intent } = dispute;
+    if (object !== "dispute" || typeof id !== "string" || !id || dispute[type] !== ref || dispute.currency !== currency || !whole(amount, 0)) {
+      throw new UnknownReplyError("invite credits: a dispute of this payment");
+    }
+    const takes = disputeTakes(dispute);
+    if (takes === null) throw new UnknownReplyError("invite credits: what a dispute took");
+    const said = JSON.stringify([amount, status, takes, charge, intent]);
+    const before = counted.get(id);
+    if (before === said) continue;
+    if (before !== undefined) throw new UnknownReplyError("invite credits: a dispute listed twice, not the same");
+    counted.set(id, said);
+    // Not decided: the bank may still give the money back, or an inquiry may still become a dispute.
+    if (!DISPUTE_SETTLED.has(status as string)) out.open = true;
+    else if (takes) out.disputed += amount;
+  }
+}
 
 /**
  * What was given back on one invoice's payments: refunds made or on their way, each counted once. A refund of another
@@ -124,8 +159,9 @@ type Refunded = { total: number; by: Map<string, number>; unmade: Set<string> };
  * invoice, so the store fails this run and no credit is written (#4718).
  */
 async function refundedOn(invoice: Invoice): Promise<Refunded> {
-  const out: Refunded = { total: 0, by: new Map(), unmade: new Set() };
+  const out: Refunded = { total: 0, by: new Map(), unmade: new Set(), disputed: 0, open: false };
   const counted = new Map<string, string>();
+  const disputes = new Map<string, string>();
   // The invoice's own payments read whole first (Revisor 1 and Codex C2 on #2722): Stripe's list with every row, each
   // a payment of a known shape. Missing, cut short or odd is not "no payment": the store fails this run.
   const payments = invoice.payments as unknown;
@@ -171,6 +207,7 @@ async function refundedOn(invoice: Invoice): Promise<Refunded> {
       } else if (status === "failed" || status === "canceled") out.unmade.add(id);
       else throw new UnknownReplyError("invite credits: a refund status");
     }
+    await addDisputes(out, type as string, ref, invoice.currency, disputes);
   }
   return out;
 }
@@ -401,7 +438,9 @@ async function earnFrom(sid: string, nowSeconds: number): Promise<number> {
     let paid = 0;
     try {
       const refunded = inv.amount_paid > 0 ? await refundedOn(inv) : null;
-      if (refunded) paid = paidOn(inv, refunded.total, await refundedByNotes(inv, refunded));
+      // A dispute not decided yet: nothing is written, so the invoice is read again on a later run.
+      if (refunded?.open) continue;
+      if (refunded) paid = paidOn(inv, refunded.total + refunded.disputed, await refundedByNotes(inv, refunded));
     } catch (error) {
       if (!(error instanceof UnknownReplyError)) throw error;
       console.error(`invite credits: what invoice ${id} kept is not known; the ones after it are still read`);

@@ -135,6 +135,12 @@ async function main(): Promise<void> {
   part("Back in stock: one email to each confirmed address, then the list is deleted");
   await setProductExtras(OWNER, pid, { stock: 2 });
   store = (await storeForEmail(OWNER)) as Store;
+  for (const [what, now] of [["switched off", { suspended: "2026-11-01T00:00:00.000Z" }], ["with no postal address", { mail: undefined }]] as const) {
+    makeDue();
+    const silent = sender("sent");
+    await runRestocks(Date.now() + 30_000, { ...real, load: async () => ({ ...store, ...now }) as Store, send: silent.send });
+    is(`a store ${what} writes to nobody, and its list waits`, [silent.calls.length, redis.run(["HLEN", listKey]), Number(due()) > Date.now()], [0, 3, true]);
+  }
   makeDue();
   is("two emails", await runRestocks(Date.now() + 30_000, real), 2);
   is("one batch", batches.length, 1);

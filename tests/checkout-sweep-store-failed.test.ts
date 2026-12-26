@@ -3,7 +3,7 @@
  * is right, and answered as if every store had been read. Real sweep and real store functions; Stripe is a stand-in.
  */
 import { sweepCheckouts } from "@/lib/checkout-sweep";
-import { addProduct, claimHandle, ensureListId, ensureStatsId, disconnectPayPalSeller, setMailSettings, setPayPalSeller, setProductLink, setStripeAccount, setSubscription } from "@/lib/store";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, disconnectPayPalSeller, setMailSettings, setPayPalSeller, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { store as redis } from "@/tests/redis-stub";
 import { paidPeriod } from "@/tests/billing-period-fixture";
 import { installSesMailFixture } from "@/tests/ses-mail-fixture";
@@ -15,6 +15,7 @@ const PAYPAL = { PAYPAL_PARTNER_CLIENT_ID: "AZpartnerClientId0123456789", PAYPAL
 let answer: "down" | "revoked" | "no list" | "well" = "down";
 let sessions: unknown[] = [];
 const asked = new Set<string>();
+const PAID_ORDER = "5O1901SWEEPLIST01";
 
 const mail = installSesMailFixture({
   fallback: (input, init) => {
@@ -25,6 +26,13 @@ const mail = installSesMailFixture({
       if (account === REFUSED && answer === "revoked") return new Response(JSON.stringify({ error: { type: "invalid_request_error", code: "account_invalid", message: "no access" } }), { status: 403 });
       if (account === REFUSED && answer === "no list") return new Response(JSON.stringify({ object: "list" }));
       return new Response(JSON.stringify({ object: "list", data: account === READ ? sessions : [], has_more: false }));
+    }
+    if (new URL(String(input)).pathname === "/v1/oauth2/token") return new Response(JSON.stringify({ access_token: "synthetic-token", expires_in: 3600 }));
+    if (new URL(String(input)).pathname === `/v2/checkout/orders/${PAID_ORDER}`) {
+      return new Response(JSON.stringify({
+        id: PAID_ORDER, status: "COMPLETED", payer: { email_address: "cora@example.com" },
+        purchase_units: [{ payee: { merchant_id: "MERCHANTSWPF1" }, payments: { captures: [{ id: "8AB12345CD678901E", status: "COMPLETED", amount: { value: "49.00", currency_code: "USD" } }] } }],
+      }));
     }
     return new Response(JSON.stringify({ object: "list", data: [], has_more: false }));
   },
@@ -116,6 +124,28 @@ async function main() {
   redis.pipeline = pipeline;
   is("and the store's other PayPal lists still have their turn", after.length > 2 && after.includes("watch"), true);
   after = [];
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    for (const command of commands) if (command[0] === "ZRANGEBYSCORE" && String(command[1]).startsWith("nl:ppsell:")) after.push(String(command[1]).split(":")[2]);
+    if (list("pending")(commands[0])) throw new Error("synthetic: no answer");
+    return pipeline(commands);
+  }) as typeof redis.pipeline;
+  is("also when their list does not answer at all", [(await run()).failed, after.includes("watch")], [1, true]);
+  redis.pipeline = pipeline;
+
+  part("An order handed over in a run in which another list does not read");
+  const second = (await storeForEmail("second@example.com"))!;
+  const at = Math.floor(Date.now() / 1000);
+  redis.run(["SET", `nl:ppsell:o:${PAID_ORDER}`, JSON.stringify({ s: second.statsId, h: second.handle, p: product, c: 4900, cur: "usd", m: "MERCHANTSWPF1", at })]);
+  redis.run(["ZADD", `nl:ppsell:pending:${second.statsId}`, at, PAID_ORDER]);
+  is("is counted, and so is the list", await (async () => {
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const replies = await pipeline(commands);
+      return commands.map((command, n) => (list("watch")(command) ? "odd" : replies[n]));
+    }) as typeof redis.pipeline;
+    const counts = await run();
+    redis.pipeline = pipeline;
+    return [counts.confirmed, counts.failed];
+  })(), [1, 1]);
 
   part("A store that disconnected PayPal, whose orders left cannot be counted");
   await disconnectPayPalSeller("second@example.com");

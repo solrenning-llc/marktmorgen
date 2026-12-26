@@ -523,14 +523,16 @@ async function sweepStore(store: Store, counts: SweepCounts, deadline: number, r
   // the purchase back. Also after the creator disconnected PayPal, while the
   // orders it took are still answered (paypalPast, lib/paypal-delivery.ts).
   if (store.paypalSeller || store.paypalPast) {
+    const paypal = { cleared: 0, revoked: 0 };
     try {
-      const paypal = await sweepPayPal(store, deadline);
-      counts.confirmed += paypal.cleared;
-      counts.revoked += paypal.revoked;
+      await sweepPayPal(store, deadline, paypal);
     } catch (error) {
       counts.failed += 1;
       console.error("asking PayPal about a store's orders failed", store.handle, error);
     }
+    // What was done before a list did not read is counted: it is in no list for another run to count.
+    counts.confirmed += paypal.cleared;
+    counts.revoked += paypal.revoked;
     // A PayPal order whose affiliate link could not be read at checkout, decided or told about as a Stripe one is
     // (owner's decision 6, lib/affiliates.ts): its own list, read only by a store with a program.
     try {

@@ -1575,8 +1575,9 @@ export async function watchPayPal(
      */
     canceled?: (order: CanceledOrder, who: TellWho) => Promise<TellOutcomes>;
   },
+  /** Counted here as each is done, so what was done stays counted when this throws. */
+  result = { cleared: 0, revoked: 0 },
 ): Promise<{ cleared: number; revoked: number }> {
-  const result = { cleared: 0, revoked: 0 };
   // The connected account, or the one disconnected within PAYPAL_PAST_SECONDS: what PayPal already holds is still
   // answered after the creator stops selling with PayPal (Claude 7, 12 November 2026).
   const merchant = paypalMerchant(store);
@@ -1587,7 +1588,7 @@ export async function watchPayPal(
 
   // Read exactly (rule 24): a list that does not read is not "none waiting". The refund watch below still has its turn,
   // and then this throws, so the run says that the store was not read.
-  const listed = repliesFor(await redisPipeline([["ZRANGEBYSCORE", pendingKey(statsId), "-inf", "+inf", "LIMIT", "0", String(PENDING_SWEEP_BATCH)]]), 1);
+  const listed = repliesFor(await redisPipeline([["ZRANGEBYSCORE", pendingKey(statsId), "-inf", "+inf", "LIMIT", "0", String(PENDING_SWEEP_BATCH)]]).catch(() => null), 1);
   const waiting = listed ? stringList(listed[0]) : null;
   for (const order of waiting ?? []) {
     if (Date.now() >= deadline) return result;

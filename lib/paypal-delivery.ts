@@ -615,7 +615,7 @@ const REFUND_NOT_SENT_WORDS = `We could not prepare the event for this PayPal re
  * The checkout sweep's PayPal part for one store: pending payments cleared, refunds taken back, and paid orders
  * whose product could not be read handed over (counted as cleared).
  */
-export async function sweepPayPal(store: Store, deadline: number): Promise<{ cleared: number; revoked: number }> {
+export async function sweepPayPal(store: Store, deadline: number, done = { cleared: 0, revoked: 0 }): Promise<{ cleared: number; revoked: number }> {
   // PayPal disconnected (lib/store.ts, paypalPast): its orders are still answered, but only while some are left on the
   // store's three lists and within PAYPAL_PAST_SECONDS of the disconnection (three ZCARD in one round trip first,
   // PAYPAL_PAST_WATCH in tests/plan-cost-registry.ts). With none left, or past the window, the account is forgotten
@@ -635,7 +635,7 @@ export async function sweepPayPal(store: Store, deadline: number): Promise<{ cle
   }
   // Trouble with those two lists does not keep the paid orders below from being handed over; the run is told of it after.
   let trouble: unknown = null;
-  const done = await watchPayPal(store, deadline, {
+  await watchPayPal(store, deadline, {
     // An order PayPal never confirmed: the buyer and the creator are told it is canceled (lib/paypal-cancel.ts).
     canceled: (order, who) => tellCanceled(store, order, who),
     handOver: async (paid) => (await handOver(store, paid)) !== "owed",
@@ -669,9 +669,8 @@ export async function sweepPayPal(store: Store, deadline: number): Promise<{ cle
     notTold: async (paid) => {
       await notSentLines(store, "refund.issued", `paypal:${paid.capture}`, REFUND_NOT_SENT_WORDS);
     },
-  }).catch((error: unknown) => {
+  }, done).catch((error: unknown) => {
     trouble = error ?? new Error("the store's PayPal orders were not read");
-    return { cleared: 0, revoked: 0 };
   });
   done.cleared += await handOverAgain(store, deadline);
   if (trouble) throw trouble;

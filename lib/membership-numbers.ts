@@ -35,7 +35,7 @@ import { repliesFor } from "@/lib/redis-reply";
 import { normaliseEmail } from "@/lib/auth";
 import { setWhileStoreLive } from "@/lib/store-live-cache";
 import { keepUnlessErasedWhileLive } from "@/lib/store-live-copy";
-import { suppressedAmong } from "@/lib/suppression";
+import { deletionsAmong } from "@/lib/suppression";
 import { onAccount } from "@/lib/stripe-account";
 import { type Store, saleHandles } from "@/lib/store";
 import { type Invoice, type Movements, movementsFrom, pricesFrom, UnreadInvoiceError } from "@/lib/mrr-movements";
@@ -628,10 +628,13 @@ export function withoutMemberWords(numbers: Numbers | null): Numbers | null {
  * store deleted (Codex E2 on #2111; rule: an erased person's data never comes
  * back): Stripe keeps the membership and its comment, so every reading would
  * show it again. One HMGET of their prints (lib/suppression.ts); a reply that
- * is not whole throws, and nothing is read. Returns who the words left in
- * may name, for the copies kept to be checked again where they are written.
+ * is not whole throws, and nothing is read. A member who was deleted and
+ * joined again since is theirs to be shown (`back`, when that deletion was):
+ * only somebody typed in the words, or a membership from before it, is not.
+ * Returns who the words left in may name, for the copies kept to be checked
+ * again where they are written.
  */
-async function withoutErasedWords(store: Store, subs: Sub[], now: number): Promise<string[]> {
+async function withoutErasedWords(store: Store, subs: Sub[], now: number): Promise<{ named: string[]; back: ReadonlyMap<string, number> }> {
   // Only the newest that can be shown are looked up (leavingFrom keeps MAX_COMMENTS and MAX_RECENT_COMMENTS of
   // them); every other's words are left out, so nothing unchecked is ever shown. One deleted among them leaves
   // fewer shown, never an older one unchecked.
@@ -649,10 +652,16 @@ async function withoutErasedWords(store: Store, subs: Sub[], now: number): Promi
     else names.set(sub, found);
   }
   const all = [...new Set([...names.values()].flat())];
-  if (!store.listId || !all.length) return all;
-  const gone = await suppressedAmong(store.listId, all);
-  for (const [sub, found] of names) if (found.some((e) => gone.has(e))) sub.comment = "";
-  return all.filter((e) => !gone.has(e));
+  if (!store.listId || !all.length) return { named: all, back: new Map() };
+  const gone = await deletionsAmong(store.listId, all);
+  const back = new Map<string, number>();
+  for (const [sub, found] of names) {
+    const [own] = found;
+    const mine = own !== undefined && own === normaliseEmail(sub.email ?? "") && gone.has(own) && sub.start > gone.get(own)!;
+    if (found.some((e) => gone.has(e) && !(mine && e === own))) sub.comment = "";
+    else if (mine) back.set(own, gone.get(own)!);
+  }
+  return { named: all.filter((e) => !gone.has(e) || back.has(e)), back };
 }
 
 /**
@@ -678,9 +687,9 @@ export async function membershipNumbers(store: Store, fresh = false, now = Date.
  * may name (lib/store-readings.ts, keptMembers checks them again where its
  * copy is written).
  */
-export async function membershipNumbersNamed(store: Store, now = Date.now()): Promise<{ numbers: Numbers; named: string[] } | null> {
+export async function membershipNumbersNamed(store: Store, now = Date.now()): Promise<{ numbers: Numbers; named: string[]; back: ReadonlyMap<string, number> } | null> {
   const read = await readMemberships(store, null, true, now);
-  return read === "refused" || read === null ? null : { numbers: read.numbers, named: read.named ?? [] };
+  return read === "refused" || read === null ? null : { numbers: read.numbers, named: read.named ?? [], back: read.back ?? new Map() };
 }
 
 /**
@@ -705,7 +714,7 @@ async function readMemberships(
   beforeStripe: (() => Promise<boolean>) | null,
   fresh: boolean,
   now: number,
-): Promise<{ numbers: Numbers; named: string[] | null } | null | "refused"> {
+): Promise<{ numbers: Numbers; named: string[] | null; back?: ReadonlyMap<string, number> } | null | "refused"> {
   if (!store.stripeAccountId || !store.statsId) return null;
   if (!fresh && isRedisConfigured()) {
     const [cached] = await redisPipeline([["GET", cacheKey(store)]]);
@@ -754,7 +763,7 @@ async function readMemberships(
     if (!last || typeof last.id !== "string") throw new Error("Stripe gave a page of memberships with no last one to go on from");
     after = last.id;
   }
-  const named = await withoutErasedWords(store, subs, Math.floor(now / 1000));
+  const { named, back } = await withoutErasedWords(store, subs, Math.floor(now / 1000));
   let numbers = numbersFrom(subs, store.currency, Math.floor(now / 1000), complete);
   // What moved recurring revenue each month: the invoices of the last thirteen
   // months say what each membership was charged at, and from when.
@@ -795,7 +804,7 @@ async function readMemberships(
       // Kept only when nobody the words may name was deleted since they were looked up, in one step with the write;
       // otherwise, or when the step cannot run, nothing is kept and the words are not shown (Codex E2 on #2111).
       // Behind the store's fence in the same step: a store gone or being erased keeps nothing (sibling of Codex L-20261119-2235).
-      const gone = await keepUnlessErasedWhileLive(store, cacheKey(store), store.listId, text, CACHE_SECONDS, named).catch(async () => {
+      const gone = await keepUnlessErasedWhileLive(store, cacheKey(store), store.listId, text, CACHE_SECONDS, named, back).catch(async () => {
         await redisPipeline([["DEL", cacheKey(store)]]).catch(() => {});
         return null;
       });
@@ -804,5 +813,5 @@ async function readMemberships(
       await setWhileStoreLive(store, cacheKey(store), text, CACHE_SECONDS);
     }
   }
-  return { numbers, named };
+  return { numbers, named, back };
 }

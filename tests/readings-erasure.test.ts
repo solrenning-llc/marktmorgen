@@ -15,7 +15,7 @@ import { type Store, storeForEmail } from "@/lib/store";
 import { erasePerson } from "@/lib/person-erasure";
 import { keptMembers, keptReading, keptSales } from "@/lib/store-readings";
 import { CALENDAR_BUILDS_PER_DAY, bookedCalendar, bookedCalendarFeed, ensureFeedToken, newFeedToken, withoutErasedBookers } from "@/lib/calendar-sync";
-import { suppressCommand, suppressedAmong } from "@/lib/suppression";
+import { suppressCommand, suppressedAmong, suppressionPrint } from "@/lib/suppression";
 import { setStripeAccount } from "@/lib/store";
 import { GET as feedRoute } from "@/app/api/store/calendar/[token]/route";
 import { createHash } from "node:crypto";
@@ -599,6 +599,30 @@ async function checks(): Promise<void> {
   const memberRace = await erasedDuring(memberStore, racerM, () => keptMembers(memberStore, Date.now()));
   is("the erasure ran between the look among the deleted people and the copies kept", memberRace.raced, true);
   is("nothing kept or cached names their words, nor is shown", [String(redis.run(["GET", membersKey2]) ?? "").includes(raceWords), String(redis.run(["GET", mnumKey]) ?? "").includes(raceWords), JSON.stringify(memberRace.value).includes(raceWords)], [false, false, false]);
+
+  part("Members: somebody deleted who joined again and then left is quoted again, and only for that (#6018)");
+  const backM = normaliseEmail("bea.back@example.com");
+  const [oldWords, newWords, aboutThem] = ["The first time it was not for me", "This time I finished the course", `I only came because ${backM} did`];
+  const joinedAgain = { ...sub("sub_test_m6", backM, newWords, true), start_date: sec - 20_000 };
+  const others = normaliseEmail("oda.other@example.com");
+  subscriptions = [sub("sub_test_m5", backM, oldWords, true), joinedAgain, { ...sub("sub_test_m7", others, aboutThem, true), start_date: sec - 20_000 }];
+  const deletedAt = (seconds: number | string) => redis.run(["HSET", `nl:erased:${memberStore.listId}`, suppressionPrint(memberStore.listId as string, backM), String(seconds)]);
+  const quoted = async () => {
+    freshMembers();
+    const said = JSON.stringify(await keptMembers(memberStore, Date.now()));
+    return [said, String(redis.run(["GET", membersKey2]) ?? ""), String(redis.run(["GET", mnumKey]) ?? "")].map((text) => [oldWords, newWords, "I only came"].map((words) => text.includes(words)));
+  };
+  is("control: never deleted, all three", await quoted(), [[true, true, true], [true, true, true], [true, true, true]]);
+  deletedAt(sec - 50_000);
+  is("deleted between the two: what they wrote since is shown and kept; what they wrote before, and another member's words with their address, are not", await quoted(), [[false, true, false], [false, true, false], [false, true, false]]);
+  deletedAt(sec - 20_000);
+  is("joined in the deletion's own second: not since", (await quoted())[0], [false, false, false]);
+  deletedAt("not a time");
+  is("a deletion whose time does not read: nothing is since it", (await quoted())[0], [false, false, false]);
+  deletedAt(sec - 50_000);
+  freshMembers();
+  const again = await erasedDuring(memberStore, backM, () => keptMembers(memberStore, Date.now()));
+  is("deleted again while it is read: neither shown nor kept", [again.raced, JSON.stringify(again.value).includes(newWords), String(redis.run(["GET", membersKey2]) ?? "").includes(newWords), String(redis.run(["GET", mnumKey]) ?? "").includes(newWords)], [true, false, false, false]);
   subscriptions = [];
   done();
 }

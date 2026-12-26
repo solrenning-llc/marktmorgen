@@ -117,9 +117,26 @@ async function main(): Promise<void> {
   is("behind ten who paid more, they are not among the biggest, and nobody unasked is named", (await top())?.map(([email]) => email), Array.from({ length: 9 }, (_, n) => `buyer${9 - n}@example.com`));
   bought = [[ANA, -3_600, 700], [BEN, -5 * 86_400, 1_900]];
   const writesSales = (c: (string | number)[]) => (c[0] === "SET" && c[1] === salesKey) || (c[0] === "EVAL" && c.includes(salesKey));
-  for (const when of ["before", "after"] as const) {
+  await erase(ANA, -86_400);
+  is("deleted again just before the copy is written: not shown, and no copy is kept", [await around("before", writesSales, () => erase(ANA), top), keptTop()], [[[BEN, 1_900, 1]], null]);
+  await erase(ANA, -86_400);
+  is("deleted again just after it, as anybody named in it: this answer was already made, and no copy is kept", [(await around("after", writesSales, () => erase(ANA), top))?.length, keptTop()], [2, null]);
+
+  part("Neither copy names somebody deleted again, not even between two steps");
+  // The deletion has written its print and not yet let the copies go: what each copy holds the moment its step ends.
+  const print = async () => { await real([["HSET", `nl:erased:${store.listId}`, await printOf(ANA), String(now())]]); };
+  for (const [name, writes, read, kept] of [["the scores", writesHealth, members, keptMembers], ["the buyers", writesSales, top, keptTop]] as const) {
     await erase(ANA, -86_400);
-    is(`deleted again just ${when} the copy is written: not shown, and no copy is kept`, [await around(when, writesSales, () => erase(ANA), top), keptTop()], [[[BEN, 1_900, 1]], null]);
+    const atOnce: string[] = [];
+    redis.pipeline = (async (batch: (string | number)[][]) => {
+      const written = batch.some(writes);
+      if (written && !atOnce.length) await print();
+      const replies = await real(batch);
+      if (written) atOnce.push(JSON.stringify(kept()));
+      return replies;
+    }) as typeof redis.pipeline;
+    await read().finally(() => { redis.pipeline = real; });
+    is(name, [atOnce.length > 0, atOnce.filter((text) => text.includes("AnaSince") || text.includes(ANA))], [true, []]);
   }
   await erase(ANA, -86_400);
   is("the other one deleted just before the copy is written: not shown, not kept", [await around("before", writesSales, () => erase(BEN), top), keptTop()], [[[ANA, 700, 1]], null]);

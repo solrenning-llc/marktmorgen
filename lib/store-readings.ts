@@ -34,7 +34,7 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { windowCountBy } from "@/lib/window-count";
 import { UnknownReplyError, countOf, replyList, repliesFor } from "@/lib/redis-reply";
 import { keyFor } from "@/lib/stripe-account";
-import { KEEP_UNLESS_ERASED, deletionsAmong, suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { KEEP_UNLESS_ERASED, deletionsAmong, namedPrint, suppressedKey } from "@/lib/suppression";
 import { type Store, ensureListId, storeRef } from "@/lib/store";
 import { setWhileStoreLive } from "@/lib/store-live-cache";
 import { KEEP_UNLESS_ERASED_LIVE, keepUnlessErasedWhileLive } from "@/lib/store-live-copy";
@@ -213,7 +213,7 @@ export type ReadingGuard<T> = {
   without: (value: T, gone: Set<string>) => T;
   /**
    * Of those named, who had been deleted when `read` looked, and when (seconds): named for what they did since. The
-   * step that keeps the copy would find their print, so they are asked about after it.
+   * step that keeps the copy names them in spite of that deletion, and of no other.
    */
   back?: () => ReadonlyMap<string, number>;
 };
@@ -299,32 +299,18 @@ export async function keptReading<T>(store: ReadingStore, kind: ReadingKind, rea
   // its reply is not whole (a list of places among the names, nothing else): it fails closed (Codex E on #2111):
   // whatever it may have kept goes, and the reading is shown naming nobody; the next reading is made again.
   const listId = guard.listId;
-  const back = guard.back?.() ?? new Map<string, number>();
-  const returned = names.filter((name) => back.has(name));
-  const never = returned.length ? names.filter((name) => !back.has(name)) : names;
+  const known = guard.back?.() ?? new Map<string, number>();
   const closed = async (): Promise<Kept<T>> => {
     await redisPipeline([["DEL", key]]).catch(() => {});
     return { value: guard.without(value, new Set(names)), at: now, stale: false };
   };
   try {
-    if (returned.length) {
-      // Somebody who came back is named only while their deletion is the one `read` saw: the copy is written, and then
-      // they are asked about again. Deleted since, or anybody else deleted meanwhile: nothing is kept.
-      if (!fenced(store)) return await closed();
-      const gone = never.length ? await keepUnlessErasedWhileLive(store, key, listId, text, READING_KEEP_SECONDS, never) : new Set<string>();
-      if (!never.length && (await setWhileStoreLive(store, key, text, READING_KEEP_SECONDS)) !== "kept") return await closed();
-      const now2 = await deletionsAmong(listId, returned);
-      const again = returned.filter((name) => now2.get(name) !== back.get(name));
-      if (!gone.size && !again.length) return { value, at: now, stale: false };
-      await redisPipeline([["DEL", key]]);
-      return { value: guard.without(value, new Set([...gone, ...again])), at: now, stale: false };
-    }
     if (fenced(store)) {
       // The store gone or erasing answers every name: shown naming nobody, nothing kept.
-      const gone = await keepUnlessErasedWhileLive(store, key, listId, text, READING_KEEP_SECONDS, names);
+      const gone = await keepUnlessErasedWhileLive(store, key, listId, text, READING_KEEP_SECONDS, names, known);
       return gone.size ? { value: guard.without(value, gone), at: now, stale: false } : { value, at: now, stale: false };
     }
-    const replies = repliesFor(await redisPipeline([["EVAL", READING_COPY, 2, key, suppressedKey(listId), text, READING_KEEP_SECONDS, ...names.map((e) => suppressionPrint(listId, e))]]), 1);
+    const replies = repliesFor(await redisPipeline([["EVAL", READING_COPY, 2, key, suppressedKey(listId), text, READING_KEEP_SECONDS, ...names.map((e) => namedPrint(listId, e, known))]]), 1);
     // Each place read from the list's own slots (lib/redis-reply.ts), as keepUnlessErased does: a hole or a getter is
     // not a place, where Array#every would skip a hole (review of #2865).
     const list = replies ? replyList(replies[0]) : null;
@@ -400,10 +386,12 @@ export async function listForNaming(store: Store, now = Date.now()): Promise<str
  */
 export async function keptMembers(store: Store, now = Date.now()): Promise<Numbers | null> {
   let named: string[] = [];
-  const guard: ReadingGuard<Numbers | null> = { listId: store.listId, names: () => named, without: (numbers) => withoutMemberWords(numbers) };
+  let back: ReadonlyMap<string, number> = new Map();
+  const guard: ReadingGuard<Numbers | null> = { listId: store.listId, names: () => named, without: (numbers) => withoutMemberWords(numbers), back: () => back };
   const read = async () => {
     const got = await membershipNumbersNamed(store, now);
     named = got?.named ?? [];
+    back = got?.back ?? back;
     // A store from before lists: tried once a day (listForNaming); with none, kept without the words.
     if (!guard.listId && named.length) guard.listId = await listForNaming(store, now);
     return got?.numbers ?? null;

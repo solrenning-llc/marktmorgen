@@ -410,6 +410,7 @@ export type Trip =
  * login: a trip somebody else began, sent as a link, would put this person's Discord account in under that buyer's
  * purchase. It is kept on the address the button was pressed on, and sent only to the way back. Each trip has a cookie
  * of its own, named by its state's first characters: a button pressed again, or in a second tab, does not end the first.
+ * On a store's own domain this holds while that domain points here: whoever runs it chooses what answers there.
  */
 export const joinCookieName = (token: string): string => `nl_dcj_${token.slice(0, 12)}`;
 export const DISCORD_RETURN_PATH = "/api/discord/callback";

@@ -2290,6 +2290,15 @@ export function hourCost(): number {
   return gigabytes * STREAM_DELIVERY_PER_GB;
 }
 
+/**
+ * The hourly reading's own hold commands (lib/watch.ts): the ZCARD measureDue sends with the opened mark's GET, and
+ * the ZREMRANGEBYSCORE measure sends with what was watched. A store is read at most once a reading's interval
+ * (MEASURE_EVERY_MS) while it is in line, and once more MEASURE_SOON_MS after it joins it again: counted here as two
+ * readings an hour every hour of a 31-day month, more than it can be read.
+ */
+export const VIDEO_READING_HOLD_COMMANDS = 2;
+export const VIDEO_READINGS_PER_MONTH = 2 * 24 * 31;
+
 export type Source = { file: string; names: string[] };
 export type CostLine = {
   id: string;
@@ -2433,12 +2442,14 @@ export const COST_LINES: CostLine[] = [
   {
     id: "video",
     feature: "Lesson video watched",
-    monthlyUsd: (tier) => PAID_VIDEO_HOURS[tier] * hourCost(),
+    monthlyUsd: (tier) => PAID_VIDEO_HOURS[tier] * hourCost() + VIDEO_READINGS_PER_MONTH * VIDEO_READING_HOLD_COMMANDS * COMMAND,
     sources: [
       { file: "lib/video-admission-rules.ts", names: ["PAID_VIDEO_HOURS"] },
-      { file: "lib/watch-rules.ts", names: ["VIDEO_HOURS_INCLUDED", "VIDEO_SECONDS_INCLUDED", "VIDEO_CENTS_PER_HOUR_OVER"] },
+      { file: "lib/watch-rules.ts", names: ["VIDEO_HOURS_INCLUDED", "VIDEO_SECONDS_INCLUDED", "VIDEO_CENTS_PER_HOUR_OVER", "HOLD_UNIT_SECONDS", "HOLD_MIN_SECONDS", "HOLD_SETTLE_MS"] },
+      { file: "lib/watch.ts", names: ["ZREMRANGEBYSCORE", "[\"ZCARD\", holdKey(folder)]"] },
+      { file: "lib/lesson-play-rules.ts", names: ["PLAY_REQUEST_UNITS", "PLAYS_PER_CONNECTION_WINDOW", "PLAYS_PER_LEARNER_WINDOW", "PREVIEW_PLAYS_PER_STORE_WINDOW", "PLAY_WINDOW_SECONDS", "PLAY_TICKET_SECONDS", "PLAY_REUSE_MIN_SECONDS", "PLAY_BLOCK_SECONDS", "PLAY_CLAIM_SECONDS", "PLAY_CLAIM_POLL_MS", "PLAY_CLAIM_WAIT_MS", "PLAY_CLAIM_READS"] },
     ],
-    basis: "Every admitted hour watched. The legacy invoice line past 400 hours is never reached: admission stops at the plan's hours (tests/plan-cost-registry.test.ts holds it below).",
+    basis: "Every admitted hour watched. The legacy invoice line past 400 hours is never reached: admission stops at the plan's hours (tests/plan-cost-registry.test.ts holds it below). The hourly reading's own hold commands, VIDEO_READING_HOLD_COMMANDS, are priced at VIDEO_READINGS_PER_MONTH readings, more than a store can be read in a month.",
   },
   {
     id: "visits",

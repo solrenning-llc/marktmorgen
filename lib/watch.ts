@@ -14,13 +14,15 @@
  *   nl:watch:sec:<folder>:<month>   seconds watched, added up, that month
  *   nl:watch:folders:<month>        the stores that had any, that month
  *   nl:watch:due                    which stores to read, and when
- *   nl:watch:opened:<folder>        when a lesson video of theirs last opened
+ *   nl:watch:opened:<folder>        when a lesson video of theirs last got a token
+ *   nl:watch:hold:<folder>          the time player tokens still out may be watched for
+ *   nl:watch:anon:<folder>:<month>  the seconds held that month for anonymous previews
  *
- * Read by the hour, and only where somebody is watching. A lesson page that
- * frames a video says so (opened), which puts the store in line to be read
- * ten minutes on and every hour after, until nothing of its has been opened
- * for longer than a player's token lasts. A store nobody watches is never
- * asked about.
+ * Read by the hour, and only where somebody is watching. A press of Play
+ * that gets a token says so (the opened mark, written with its hold), which
+ * puts the store in line to be read ten minutes on and every hour after,
+ * until no token of its was signed for longer than a player's token can last
+ * and an hour (WATCHING_FOR_MS). A store nobody watches is never asked about.
  *
  * What this errs toward. A video that is deleted takes with it whatever was
  * watched since its last reading, at most an hour's worth: never counted,
@@ -47,18 +49,29 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { textCountOf } from "@/lib/redis-count";
 import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
 import { PLAYER_SECONDS, isStreamConfigured, streamWatched } from "@/lib/stream";
-import { MEASURE_EVERY_MS, MEASURE_SOON_MS } from "@/lib/watch-rules";
+import { HOLD_MIN_SECONDS, HOLD_SETTLE_MS, HOLD_UNITS_MOST, HOLD_UNIT_SECONDS, MEASURE_EVERY_MS, MEASURE_SOON_MS } from "@/lib/watch-rules";
+import { randomBytes } from "node:crypto";
 
 const lastKey = (folder: string) => `nl:watch:last:${folder}`;
 const secondsKey = (folder: string, month: string) => `nl:watch:sec:${folder}:${month}`;
 const foldersKey = (month: string) => `nl:watch:folders:${month}`;
 const openedKey = (folder: string) => `nl:watch:opened:${folder}`;
+const holdKey = (folder: string) => `nl:watch:hold:${folder}`;
+const anonKey = (folder: string, month: string) => `nl:watch:anon:${folder}:${month}`;
 const DUE = "nl:watch:due";
 
 /** A month's figures are kept long enough to be billed, asked about and answered for. */
 const KEEP_SECONDS = 400 * 24 * 60 * 60;
-/** After a lesson was last opened, how long its store goes on being read: a token's life, and an hour over. */
+/**
+ * After a lesson's token was last signed, how long its store goes on being read: the longest a token is ever good
+ * for, and an hour over. Whether the service stops a video already playing when its token runs out is not known
+ * (tests/plan-cost-registry.ts, line "video"), so watching past a shorter token is read too.
+ */
 const WATCHING_FOR_MS = (PLAYER_SECONDS + 3600) * 1000;
+/** How long the opened mark is kept: past WATCHING_FOR_MS, so its absence means no token for that long. */
+const OPENED_KEEP_SECONDS = 7 * 24 * 60 * 60;
+/** How long a window's anonymous seconds are kept: past the longest window (31 days), refreshed by each press. */
+const ANON_KEEP_SECONDS = 40 * 24 * 60 * 60;
 /** A reading that failed is made again this soon. */
 const AGAIN_MS = 15 * 60 * 1000;
 
@@ -75,7 +88,7 @@ export async function opened(folder: string, now = Date.now()): Promise<void> {
   if (!isRedisConfigured() || !FOLDER_PATTERN.test(folder)) return;
   try {
     await redisPipeline([
-      ["SET", openedKey(folder), String(now), "EX", 7 * 24 * 60 * 60],
+      ["SET", openedKey(folder), String(now), "EX", OPENED_KEEP_SECONDS],
       // NX: a store already in line keeps its place.
       ["ZADD", DUE, "NX", now + MEASURE_SOON_MS, folder],
     ]);
@@ -118,6 +131,121 @@ export async function watchedForAdmission(folder: string, month = calendarWindow
     const seconds = Number(raw);
     return Number.isSafeInteger(seconds) && seconds >= 0 ? seconds : null;
   } catch { return null; }
+}
+
+/**
+ * The plan's hours are a ceiling, not a figure read after the fact. The meter above is read by the hour, after the
+ * watching, and a player token cannot be taken back once signed (lib/stream.ts): so before one is signed, the time
+ * it lets anyone watch is held against the window's room, and the token is good for exactly that long.
+ *
+ * Held in units of HOLD_UNIT_SECONDS, one sorted-set member a unit, scored with the moment its token runs out. The
+ * room is the plan's seconds, less those measured, less every unit still held. The hourly reading (measure) lets a
+ * unit go once it ran out HOLD_SETTLE_MS before it: what was watched is in the service's total by then, and the rest
+ * goes back to the store.
+ */
+/**
+ * What a hold answers (holdPlayback): the seconds the token may be good for; "paused" when what was measured leaves
+ * less than HOLD_MIN_SECONDS; `busy` when tokens still out hold the room, with the moment the time they do not use is
+ * back by; "kept" when an anonymous preview would take the window below PREVIEW_KEEP_BPS of what it has left; null
+ * when anything could not be read.
+ */
+export type HoldAnswer = number | "paused" | "kept" | { busy: number } | null;
+
+/**
+ * Holds up to `wanted` seconds of playback for a token about to be signed, in the store's window `month`, against
+ * `limit` seconds, and answers a HoldAnswer. `keepBps` above 0 is an anonymous preview: that share of what is left
+ * stays for the store's students, and over the window previews are held at most the rest of `limit`.
+ *
+ * The units are added and counted first and what does not fit is taken back, so two presses at once can only both
+ * fall short, never both get in. The measured figure is read after them, and the reading adds what was watched before
+ * it lets units go: however the two interleave, a unit's time is in the count, in the figure, or in both.
+ *
+ * Anything that could not be read or written for certain signs nothing, and what may have been written stays held
+ * until a reading. So the store is put in line to be read whenever a unit may stay held, and a grant writes the
+ * opened mark: a hold nobody reads would keep the room for good.
+ */
+export async function holdPlayback(folder: string, month: string, limit: number, wanted: number, now = Date.now(), keepBps = 0): Promise<HoldAnswer> {
+  if (!isRedisConfigured() || !FOLDER_PATTERN.test(folder) || !WINDOW_ID.test(month)) return null;
+  if (!Number.isSafeInteger(limit) || limit < 0 || !Number.isSafeInteger(wanted) || wanted < 1) return null;
+  if (!Number.isSafeInteger(keepBps) || keepBps < 0 || keepBps > 10_000) return null;
+  const units = Math.min(Math.ceil(wanted / HOLD_UNIT_SECONDS), Math.floor(PLAYER_SECONDS / HOLD_UNIT_SECONDS), HOLD_UNITS_MOST);
+  const asked = units * HOLD_UNIT_SECONDS;
+  const anonymous = keepBps > 0;
+  const runsOut = now + asked * 1000;
+  const mark = randomBytes(6).toString("hex");
+  const slots = Array.from({ length: units }, (_, i) => `${mark}:${i}`);
+  let replies: unknown[];
+  try {
+    // Added and counted first, the measured figure read last (see above).
+    replies = await redisPipeline([
+      ["ZADD", holdKey(folder), ...slots.flatMap((slot) => [runsOut, slot])],
+      ["ZCARD", holdKey(folder)],
+      ...(anonymous ? [["INCRBY", anonKey(folder, month), asked], ["EXPIRE", anonKey(folder, month), ANON_KEEP_SECONDS]] : []),
+      ["GET", secondsKey(folder, month)],
+    ]);
+  } catch (error) {
+    console.error("could not hold a lesson video's playback; no player", error);
+    return null;
+  }
+  if (!Array.isArray(replies) || replies.length !== (anonymous ? 5 : 3)) return null;
+  const added = replies[0];
+  const count = replies[1];
+  const anonAfter = anonymous ? replies[2] : asked;
+  const measured = textCountOf(replies[replies.length - 1]);
+  if (measured === null || added !== units || typeof count !== "number" || !Number.isSafeInteger(count) || count < units) return null;
+  if (typeof anonAfter !== "number" || !Number.isSafeInteger(anonAfter) || anonAfter < asked) return null;
+  const used = measured === "absent" ? 0 : measured;
+  // The seconds this window has left by what was measured, and those other tokens still out leave of them:
+  // their units counted whole, so this errs toward holding more, never less.
+  const left = limit - used;
+  const free = left - (count - units) * HOLD_UNIT_SECONDS;
+  // What this opening may take: an anonymous preview leaves its share to the store's students, in whole units.
+  const anonRoom = Math.floor((limit * (10_000 - keepBps)) / 10_000) - (anonAfter - asked);
+  const nowOpen = free - Math.ceil((Math.max(0, left) * keepBps) / 10_000);
+  const open = anonymous ? Math.min(nowOpen, Math.floor(Math.max(0, anonRoom) / HOLD_UNIT_SECONDS) * HOLD_UNIT_SECONDS) : nowOpen;
+  const granted = open >= HOLD_MIN_SECONDS ? Math.min(asked, open) : 0;
+  const keep = Math.ceil(granted / HOLD_UNIT_SECONDS);
+  const back = slots.slice(keep);
+  const writes: (string | number)[][] = [];
+  const write = (command: (string | number)[]) => writes.push(command) - 1;
+  const backAt = back.length ? write(["ZREM", holdKey(folder), ...back]) : -1;
+  // A part grant's units run out with its token, not with the time first asked for, so they go back on time.
+  const rescore = keep > 0 && granted < asked;
+  const movedAt = rescore ? write(["ZADD", holdKey(folder), "XX", ...slots.slice(0, keep).flatMap((slot) => [now + granted * 1000, slot])]) : -1;
+  // An anonymous press counts what it holds, whole units, and gives back the rest it added.
+  const anonBack = anonymous ? asked - keep * HOLD_UNIT_SECONDS : 0;
+  const anonAt = anonBack > 0 ? write(["DECRBY", anonKey(folder, month), anonBack]) : -1;
+  // A token about to be signed keeps the store in line for WATCHING_FOR_MS (measureDue), whatever its units.
+  const openedAt = keep > 0 ? write(["SET", openedKey(folder), String(now), "EX", OPENED_KEEP_SECONDS]) : -1;
+  // In line to be read whenever a unit may be held past this step. NX: a store already in line keeps its place.
+  if (left >= HOLD_MIN_SECONDS) write(["ZADD", DUE, "NX", now + MEASURE_SOON_MS, folder]);
+  // Refused because other tokens hold the room: when the earliest of them is read back.
+  const busy = keep === 0 && left >= HOLD_MIN_SECONDS && free < HOLD_MIN_SECONDS;
+  if (busy) write(["ZRANGEBYSCORE", holdKey(folder), "-inf", "+inf", "WITHSCORES", "LIMIT", 0, 1]);
+  let done: unknown[] = [];
+  if (writes.length) {
+    try {
+      done = await redisPipeline(writes);
+    } catch (error) {
+      console.error("could not give back a lesson video's held playback, or put its store in line; held until a reading", error);
+      return null;
+    }
+    // Units not taken back or moved for certain stay held, and no token is signed on them; nor on a line not joined
+    // for certain (the next opening joins it, and the reading gives them back); nor without the opened mark.
+    // An anonymous count not given back for certain stays counted: fewer previews, never more.
+    if (!Array.isArray(done) || done.length !== writes.length || (backAt >= 0 && done[backAt] !== back.length)) return null;
+    const whole = (at: number) => at < 0 || (typeof done[at] === "number" && Number.isSafeInteger(done[at]) && (done[at] as number) >= 0);
+    if (!whole(movedAt) || !whole(anonAt)) return null;
+    if (openedAt >= 0 && done[openedAt] !== "OK") return null;
+  }
+  if (keep > 0) return granted;
+  if (left < HOLD_MIN_SECONDS) return "paused";
+  if (!busy) return "kept";
+  // Nothing taken: tokens still out hold the rest for now. The earliest's end, read in its exact shape, or unknown.
+  const first = stringList(done[done.length - 1]);
+  const ends = first !== null && first.length === 2 ? textCountOf(first[1]) : null;
+  if (typeof ends !== "number") return null;
+  return { busy: ends + HOLD_SETTLE_MS + MEASURE_EVERY_MS + MEASURE_SOON_MS };
 }
 
 /** The stores whose video was watched at all in a month. */
@@ -218,6 +346,10 @@ export async function measure(folder: string, now = Date.now()): Promise<number 
       ["EXPIRE", foldersKey(month), KEEP_SECONDS],
     );
   }
+  // Units held for tokens that ran out a reading's interval before this one are in the service's total now:
+  // given back to the store, in the same step as what was watched and after it (holdPlayback), so a hold that
+  // interleaves with this step never sees the units gone before the watching is added.
+  writes.push(["ZREMRANGEBYSCORE", holdKey(folder), "-inf", now - HOLD_SETTLE_MS]);
   if (writes.length) await redisPipeline(writes);
   return added;
 }
@@ -247,9 +379,13 @@ export async function measureDue(deadline: number, now = Date.now()): Promise<{ 
     counts.seconds += added;
     // No key: no lesson of theirs opened for a week. A reply of any other
     // shape is unknown, and keeps the store in line rather than letting
-    // its watching go unread (audit SG2, CX-123 rule 24).
-    const openedAt = textCountOf(repliesFor(await redisPipeline([["GET", openedKey(folder)]]), 1)?.[0]);
-    const still = openedAt === null || (openedAt !== "absent" && now - openedAt < WATCHING_FOR_MS);
+    // its watching go unread (audit SG2, CX-123 rule 24). It is
+    // also read while any time is held for a token (holdPlayback): only a
+    // reading gives that back.
+    const [openedReply, heldReply] = repliesFor(await redisPipeline([["GET", openedKey(folder)], ["ZCARD", holdKey(folder)]]), 2) ?? [];
+    const openedAt = textCountOf(openedReply);
+    const held = textCountOf(heldReply);
+    const still = openedAt === null || (openedAt !== "absent" && now - openedAt < WATCHING_FOR_MS) || held === null || (held !== "absent" && held > 0);
     // Read once more after the last token has run out, and then left alone
     // until a lesson is opened again.
     await redisPipeline([still ? ["ZADD", DUE, now + MEASURE_EVERY_MS, folder] : ["ZREM", DUE, folder]]);

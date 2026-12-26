@@ -14,6 +14,17 @@
  *                                                 the tier, so a picture
  *                                                 costs a request and no
  *                                                 more whatever it weighs)
+ *   Vercel, rate rules         $0.80 / million   (a request one of the
+ *                                                 Firewall's rate rules
+ *                                                 counts and lets through;
+ *                                                 $0.50 to $0.80 by region,
+ *                                                 taken at the dearest; page
+ *                                                 of September 14, 2026,
+ *                                                 read on December 26, 2026;
+ *                                                 a line of its own in
+ *                                                 tests/plan-cost-registry.ts,
+ *                                                 never in what a visit or a
+ *                                                 request costs below)
  *   Vercel, function calls     $0.60 / million
  *   Vercel, function CPU       $0.128 / hour
  *   Vercel, function memory    $0.0106 / GB-hour (2 GB for as long as a
@@ -69,7 +80,8 @@ import { STORE_PAGE_SIZE } from "@/lib/catalog";
 import { TIERS } from "@/lib/plan";
 import { READ_SAMPLE } from "@/lib/page-read-sample";
 import { INVITE_BADGE_LINK_ON } from "@/lib/badge-link";
-import { EXTRA_REQUESTS, REQUESTS_PER_VISIT, SETUP_EXTRA_REQUESTS, SETUP_VISITS, TRIAL_EXTRA_REQUESTS, TRIAL_VISITS, publicVisitLimit, visitsIncluded } from "@/lib/traffic-rules";
+import { IDLE_LOOKS, LIVE_LOOKS } from "@/lib/chat-pace";
+import { ROOM_IDLE_PARTS, ROOM_LIVE_PARTS, EXTRA_REQUESTS, REQUESTS_PER_VISIT, SETUP_EXTRA_REQUESTS, SETUP_VISITS, TRIAL_EXTRA_REQUESTS, TRIAL_VISITS, publicVisitLimit, visitsIncluded } from "@/lib/traffic-rules";
 
 export const CDN_PER_REQUEST = 2.0 / 1_000_000;
 export const COMMAND = 2.0 / 1_000_000;
@@ -207,6 +219,26 @@ export const READ_CEILINGS = new Set([
 export function readCeilingMarksCost(): number {
   return READ_CEILINGS * COMMAND;
 }
+
+/**
+ * A request one of the Firewall's rate rules counts and lets through: those to /api/image, /api/photo and /api/store
+ * (docs/security-audit-2026-10-18.md, MM-SA-11). The host's pages do not say whether a request its own cache answers is
+ * charged, so every one is.
+ */
+export const RULED_REQUEST = 0.8 / 1_000_000;
+
+/**
+ * The most of those requests one counted visit makes: a visitor's own (the count of each page, the photo and every
+ * picture), or a visit's worth of the live room, which asks far more often than a page does: its looks and the leave to
+ * look, over what those ten minutes count as (lib/traffic-rules.ts, ROOM_LIVE_PARTS and ROOM_IDLE_PARTS).
+ */
+export function ruledRequestsAVisit(): number {
+  const pages = PAGES_PER_VISIT + 1 + STORE_PAGE_SIZE + (PAGES_PER_VISIT - 1) * PICTURES_ON_A_LATER_PAGE;
+  return Math.max(pages, (LIVE_LOOKS + 1) / (ROOM_LIVE_PARTS / 100), (IDLE_LOOKS + 1) / (ROOM_IDLE_PARTS / 100));
+}
+
+/** The most one public request makes: itself, and the count and the pictures of the page it may be. */
+export const RULED_A_PUBLIC_REQUEST = 1 + 1 + PICTURES_ON_A_LATER_PAGE;
 
 /** What one visit costs at the most this is worked out for, in dollars. */
 export function visitCost(): number {

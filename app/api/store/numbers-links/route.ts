@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { guardStoreWrite } from "@/lib/store-request";
 import { addNumbersLink, removeNumbersLink } from "@/lib/store";
 import { LINK_ID, indexLink, linkStore, makeLink, unindexLink } from "@/lib/numbers-links";
-import { readVerified, refreshVerified } from "@/lib/verified-numbers";
+import { needsNumbers, refreshVerified } from "@/lib/verified-numbers";
 import { SITE_URL } from "@/lib/site-url";
 
 /**
@@ -36,8 +36,8 @@ export async function POST(request: NextRequest) {
     const added = await addNumbersLink(ref, made.link, now);
     if (!added.ok) return Response.json({ ok: false, error: added.reason }, { status: 400 });
     await indexLink(store.sid, made.link, now);
-    // The numbers it shows: read now the first time, then once a day (lib/verified-numbers.ts).
-    if (!(await readVerified(added.store).catch(() => null))) await refreshVerified(added.store).catch((error) => console.error("reading the counted numbers failed", error));
+    // The numbers it shows: read now the first time, or while their sales are missing, then once a day (lib/verified-numbers.ts).
+    if (await needsNumbers(added.store)) await refreshVerified(added.store).catch((error) => console.error("reading the counted numbers failed", error));
     const { id, label, expires, money, made: created } = made.link;
     return Response.json({ ok: true, link: { id, label, expires, money, made: created, url: `${SITE_URL}/numbers/${id}` } });
   } catch (error) {

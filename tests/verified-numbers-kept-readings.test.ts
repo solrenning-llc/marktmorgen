@@ -21,7 +21,7 @@ import { POST as linksPost } from "@/app/api/store/numbers-links/route";
 import { makeLink } from "@/lib/numbers-links";
 import { addNumbersLink, addProduct, claimHandle, ensureStatsId, ensureStoreId, setStripeAccount, setSubscription, storeForEmail, storeIdCommand, type Store } from "@/lib/store";
 import { STORE_READINGS_PER_DAY, keptSales, keptStats, salesCopy, statsCopy } from "@/lib/store-readings";
-import { readVerified, recordNumbers, refreshVerified, sendVerified, verifiedFrom } from "@/lib/verified-numbers";
+import { needsNumbers, readVerified, recordNumbers, refreshVerified, sendVerified, verifiedFrom } from "@/lib/verified-numbers";
 import { paidPeriod } from "./billing-period-fixture";
 import { LOCKED_UNTIL_STAR_COMMANDS, TAKE_COMMANDS, VERIFIED_RECORD_EXTRA_COMMANDS } from "./plan-cost-registry";
 import { store as redis } from "./redis-stub";
@@ -97,7 +97,7 @@ async function main(): Promise<void> {
     const store = await liveStore();
     redis.run(["SET", `nl:reading:day:${store.statsId}:${DAY}`, String(STORE_READINGS_PER_DAY)]);
     const run = await billed(() => refreshVerified(store, NOW));
-    is("no record is kept (the numbers are 'not counted yet', never 0)", [run.result, recordKept(store)], [null, 0]);
+    is("no record is kept (the page says none are available yet, never 0)", [run.result, recordKept(store)], [null, 0]);
     is("and the store's counts were not read", run.counts, 0);
   }
 
@@ -134,6 +134,45 @@ async function main(): Promise<void> {
     }
   }
 
+  part("The daily pass never puts a copy cut short over a day whose sales were read whole");
+  {
+    await liveStore();
+    await setStripeAccount(OWNER, "acct_1TestVerKept1", true);
+    const store = (await storeForEmail(OWNER))!;
+    await keptStats(store, NOW);
+    await keptSales(store, NOW);
+    is("(control) the record has its sales", (await refreshVerified(store, NOW))?.salesRead, true);
+    const copyKey = `nl:reading:sales:${store.statsId}`;
+    const copy = JSON.parse(String(redis.run(["GET", copyKey])));
+    copy.value.partial = true;
+    redis.run(["SET", copyKey, JSON.stringify(copy)]);
+    const taken = readingsTaken(store);
+    await sendVerified(Date.now() + 60_000);
+    is("the pass reads the sales for itself, and the record keeps them", [(await readVerified(store))?.salesRead, readingsTaken(store) - taken], [true, 0]);
+  }
+
+  part("A record first kept without its sales is made again by the next save that can read them");
+  {
+    await liveStore();
+    await setStripeAccount(OWNER, "acct_1TestVerKept1", true);
+    const store = (await storeForEmail(OWNER))!;
+    is("no record: read", await needsNumbers(store), true);
+    await keptStats(store, NOW);
+    const today = `nl:reading:day:${store.statsId}:${DAY}`;
+    redis.run(["SET", today, String(STORE_READINGS_PER_DAY)]);
+    is("(control) the day's readings used and no copy of the sales: a record without them", (await refreshVerified(store, NOW))?.salesRead, false);
+    is("such a record is read again", await needsNumbers(store), true);
+    is("but not for a store with no sales to read", await needsNumbers({ ...store, stripeAccountId: undefined } as Store), false);
+    redis.run(["DEL", today]);
+    const cookie = `${SESSION_COOKIE}=${await openSession(OWNER)}`;
+    const saved = await linksPost(new NextRequest("https://marktmorgen.com/api/store/numbers-links", {
+      method: "POST", headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ action: "create", label: "Brand", password: "verified-2027", days: 7, money: false }),
+    }));
+    is("a link made later has the sales", [saved.status, (await readVerified(store))?.salesRead], [200, true]);
+    is("and a whole record is left to the daily job", await needsNumbers(store), false);
+  }
+
   part("A store erased while its numbers were read gets no record back (#5269)");
   {
     const store = await liveStore();
@@ -148,6 +187,8 @@ async function main(): Promise<void> {
     // Its worst: a store that sells, so both copies are read. The studio's home read its numbers today, as it does when
     // the creator opens the studio.
     await setStripeAccount(OWNER, "acct_1TestVerKept1", true);
+    // With a product, whose title is read for the record.
+    if (!(await addProduct(OWNER, "Fictional Field Guide", "A synthetic guide.", "50")).ok) throw new Error("no product");
     const store = (await storeForEmail(OWNER))!;
     await keptStats(store);
     await keptSales(store);
@@ -169,6 +210,8 @@ async function main(): Promise<void> {
   {
     await liveStore();
     await setStripeAccount(OWNER, "acct_1TestVerKept1", true);
+    // With a product, whose title is read for the record.
+    if (!(await addProduct(OWNER, "Fictional Field Guide", "A synthetic guide.", "50")).ok) throw new Error("no product");
     const store = (await storeForEmail(OWNER))!;
     await keptStats(store);
     await keptSales(store);

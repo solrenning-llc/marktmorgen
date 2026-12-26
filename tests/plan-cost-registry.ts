@@ -2061,8 +2061,8 @@ export const TEAM_COMMANDS_PER_VIEW = 2;
 
 /** Windows of a counter that a 31-day month can touch. */
 export const DAY_WINDOWS = 32;
-/** The commands a kit save or a numbers link that first builds the shared numbers' record from the kept copies bills past the studio request's figure (line verified-numbers; measured in tests/verified-numbers-kept-readings.test.ts). */
-export const VERIFIED_RECORD_EXTRA_COMMANDS = 6;
+/** The commands a kit save or a numbers link that builds the shared numbers' record from the kept copies, for a store with products, bills past the studio request's figure (line verified-numbers; measured in tests/verified-numbers-kept-readings.test.ts). */
+export const VERIFIED_RECORD_EXTRA_COMMANDS = 8;
 /** The read-only contact admission is after the existing rolling-day store cap, before mail or an inbox unit.
  * Price every possible admission (sent, failed or gone), at 32 daily windows, including its own light compute.
  * Two possible store-limit identities are covered: handle before statsId, then the immutable statsId.
@@ -3276,7 +3276,7 @@ export const COST_LINES: CostLine[] = [
       { file: "app/api/store/kit/route.ts", names: ["refreshVerified(saved)"] },
       { file: "app/api/store/numbers-links/route.ts", names: ["refreshVerified(added.store)"] },
     ],
-    basis: "Before row 139 the shared numbers read ninety days of counts and every page of sales on each refresh with no reading taken, about sixty studio requests' worth each time, unpriced (\$8.88 a month on Store at its worst). Now the studio builds the record from its kept readings (a fresh copy reused, otherwise one of the day's readings taken first, priced in store-readings), and the daily pass reuses a kept copy or reads for itself once a day, never from the creator's readings: one visits reading and one sales reading a day at their shapes, every day of the window, for a store that shows them. The record built from the copies costs VERIFIED_RECORD_EXTRA_COMMANDS past the studio request's figure (measured in tests/verified-numbers-kept-readings.test.ts, padded with the take and lockedUntil: a kit save 32 and a numbers link 33 against 27).",
+    basis: "Before row 139 the shared numbers read ninety days of counts and every page of sales on each refresh with no reading taken, about sixty studio requests' worth each time, unpriced (\$8.88 a month on Store at its worst). Now the studio builds the record from its kept readings (a fresh copy reused, otherwise one of the day's readings taken first, priced in store-readings), and the daily pass reuses a kept copy or reads for itself once a day, never from the creator's readings: one visits reading and one sales reading a day at their shapes, every day of the window, for a store that shows them. The record built from the copies costs VERIFIED_RECORD_EXTRA_COMMANDS past the studio request's figure (measured in tests/verified-numbers-kept-readings.test.ts, padded with the take and lockedUntil: for a store with a product, whose titles are read: a kit save 34 and a numbers link 35 against 27).",
   },
   {
     id: "calendar-feed",

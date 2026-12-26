@@ -144,7 +144,10 @@ async function numbersForRecord(store: Store, now: number, how: "take" | "pass")
   const stats = pass ? (await statsCopy(store)) ?? (await passReading(() => readStats(store, now), now)) : await keptStats(store, now).catch(() => null);
   if (!stats?.value) return null;
   if (!readsSales(store)) return { stats: stats.value, sales: null, state: "none", at: stats.at };
-  const sales = pass ? (await salesCopy(store)) ?? (await passReading(() => readSales(store, now), now)) : await keptSales(store, now).catch(() => null);
+  // A copy cut short certifies no sales: the pass reads for itself, never putting it over a day that was read whole.
+  const copied = pass ? await salesCopy(store) : null;
+  const sales = !pass ? await keptSales(store, now).catch(() => null)
+    : copied?.value && !copied.value.partial ? copied : await passReading(() => readSales(store, now), now);
   if (!sales?.value) return { stats: stats.value, sales: null, state: "error", at: stats.at };
   return { stats: stats.value, sales: sales.value, state: "ok", at: Math.min(stats.at, sales.at) };
 }
@@ -153,7 +156,7 @@ type NumbersRead = { stats: Stats; sales: SalesStats | null; state: StatsData["s
 
 /**
  * The studio's numbers for the record, with the products they name (productsInStats) listed by the titles already
- * read: no listing is read for them, and a product that sold is never left out of the record (review of #5270).
+ * read: no listing is read for them. A product the store no longer has is left out, as in the studio.
  */
 export function recordNumbers(store: Store, read: NumbersRead, titles: Map<string, string> | null): StatsData {
   // Titles that could not be read (null) list no product at all: a product that sold is never shown under a false
@@ -169,6 +172,15 @@ async function passReading<T>(read: () => Promise<T>, now: number): Promise<{ va
   } catch {
     return null;
   }
+}
+
+/**
+ * Whether a save reads the numbers now: the first time, or when a store with sales has a record kept without them (the
+ * day's readings were used, or the sales did not read). Any other waits for the daily job. An unknown record is read again.
+ */
+export async function needsNumbers(store: Store): Promise<boolean> {
+  const kept = await readVerified(store).catch(() => null);
+  return !kept || (!kept.salesRead && readsSales(store));
 }
 
 /** Reads the numbers again and keeps them: from the daily job ("pass"), and when the creator first turns one on ("take"). */

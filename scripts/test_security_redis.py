@@ -138,6 +138,8 @@ def main():
         if run.returncode != 0:
             sys.exit(run.returncode)
         print("PASS: the security checks against a real Redis")
+        from test_hit_escapes_redis import main as hit_escapes_checks
+        hit_escapes_checks()
     finally:
         try:
             client.command("FLUSHDB")

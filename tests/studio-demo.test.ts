@@ -16,7 +16,7 @@ import { shareAddress } from "@/lib/traffic-rules";
 import { DELETE, GET, POST } from "@/app/api/studio-demo/route";
 import {
   DEMO_DAY_KEEP_SECONDS, DEMO_TAKE_COMMANDS, STUDIO_DEMO_SEED, STUDIO_DEMO_SEED_BYTES, STUDIO_DEMO_SEED_VALUES,
-  answerStudioDemoOpen, openStudioDemo, studioDemoCookie, takeDemoAction, type StudioDemoSession,
+  answerStudioDemoOpen, demoAddressField, openStudioDemo, studioDemoCookie, takeDemoAction, type StudioDemoSession,
 } from "@/lib/studio-demo";
 import {
   DEMO_ACTIONS_PER_SESSION, DEMO_ACTION_MAX_BYTES, DEMO_BYTES_PER_SESSION, DEMO_COMMANDS_PER_ACTION, DEMO_COMMANDS_PER_DAY, DEMO_COOKIE,
@@ -146,6 +146,16 @@ async function run(): Promise<void> {
   fresh();
   store.run(["HSET", dayKey, "sessions", "abc"]);
   is("a day's count that is not a number refuses", await openStudioDemo(door(), at(clock)), { ok: false, reason: "unknown" });
+  // RED → GREEN (#5931): a count Redis's HINCRBY does not take ("01") let one address spend the day's own, since what the
+  // script wrote before that HINCRBY stayed and the address's count never grew.
+  fresh();
+  store.run(["HSET", dayKey, "sessions", "3", "commands", "0", "sent", "0"]);
+  store.run(["HSET", addrKey, "refused", "3", demoAddressField(door()), "01"]);
+  is("nor does an address's count of 01, whatever the times it is tried", [await openStudioDemo(door(), at(clock)), await openStudioDemo(door(), at(clock))], [{ ok: false, reason: "unknown" }, { ok: false, reason: "unknown" }]);
+  is("and the day's counts are as they were", [store.run(["HMGET", dayKey, "sessions", "commands", "sent"]), store.run(["HGET", addrKey, "refused"])], [["3", "0", "0"], "3"]);
+  store.run(["HSET", addrKey, demoAddressField(door()), "0", `${demoAddressField(door())}:refused`, "01"]);
+  const unread = await billed(() => openStudioDemo(door(), at(clock)));
+  is("an address's refusals of 01 are unknown at the gate, after its one command", [unread.result, unread.commands], [{ ok: false, reason: "unknown" }, 1]);
   fresh();
   const realPipeline = store.pipeline;
   store.pipeline = async (commands) => (String(commands[0][0]) === "EVAL" ? Promise.reject(new Error("down")) : realPipeline(commands));

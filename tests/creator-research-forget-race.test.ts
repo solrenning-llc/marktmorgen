@@ -3,8 +3,8 @@
  * outlives the deletion (Codex L-20261120-0837, #5010 row 41). forgetResearchPerson (lib/creator-research-store.ts)
  * sets a mark under a hash of the address before its first walk and lifts it only once a walk found none of theirs;
  * KEEP_RESEARCH_ANSWER (lib/creator-research-room.ts) reads the mark in the same step as the write, so the form keeps
- * nothing from the address while it stands (the route answers exactly as when the database is not reachable, 503
- * "unavailable", so nothing in the reply says the address asked to be erased).
+ * nothing from the address while it stands (the route answers exactly as when the database fails, 500 "server_error", so
+ * no word or code of the reply is the mark's own).
  * A deletion that did not end confirmed
  * leaves the mark to expire (FORGET_MARK_SECONDS), and the next walk sets it again.
  * Synthetic answers only; no external request.
@@ -18,7 +18,7 @@ import { POST } from "@/app/api/creators/route";
 import { KEEP_RESEARCH_ANSWER, RESEARCH_ANSWERS_PER_DAY, RESEARCH_DAY_SHARE, RESEARCH_MAX_ANSWERS, RESEARCH_RESERVED, researchAccountMark } from "@/lib/creator-research-room";
 import { FORGET_MARK_SECONDS, RESPONSES_KEY, ResearchForgetIncomplete, forgetMarkKey, forgetResearchPerson } from "@/lib/creator-research-store";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
-import { setRedisConfigured, store } from "./redis-stub";
+import { store } from "./redis-stub";
 
 const pipeline = store.pipeline.bind(store);
 globalThis.fetch = (async () => { throw new Error("Unexpected external request"); }) as typeof fetch;
@@ -79,6 +79,37 @@ test("an answer sent after the deletion's last walk found none, and before it re
   assert.equal(await keep("ana@example.com", answer("ana@example.com")), 2, "after it, the address may answer again");
 });
 
+test("two deletions of one address at once: the first to end does not open the form while the other still runs", async () => {
+  await fresh();
+  await pipeline([["LPUSH", RESPONSES_KEY, answer("ana@example.com")]]);
+  let walks = 0;
+  let second: Promise<number> | null = null;
+  let go = () => {};
+  const held = new Promise<void>((resolve) => { go = resolve; });
+  store.pipeline = async (batch) => {
+    const reply = await pipeline(batch);
+    if (batch[0][0] !== "LRANGE" || batch[0][1] !== RESPONSES_KEY) return reply;
+    walks += 1;
+    // While the first walks, the second begins; what its own walk read waits until the first has ended.
+    if (walks === 1) second = forgetResearchPerson("ana@example.com");
+    if (walks === 2) await held;
+    while (walks < 2) await new Promise((resolve) => setTimeout(resolve, 5));
+    return reply;
+  };
+  try {
+    assert.equal(await forgetResearchPerson("ana@example.com"), 1, "the first ends");
+    assert.equal(await marked("ana@example.com"), 1, "the second's mark still stands");
+    assert.equal(await keep("ana@example.com", answer("ana@example.com")), -1, "an answer sent now is refused");
+    go();
+    assert.equal(await second, 0, "the second ends");
+  } finally {
+    go();
+    store.pipeline = pipeline;
+  }
+  assert.deepEqual(await theirs("ana@example.com"), []);
+  assert.equal(await marked("ana@example.com"), 0, "lifted by the last to write it");
+});
+
 test("a signed-in account whose answers are being deleted keeps no new answer in its reserved place, whatever address it types", async () => {
   await fresh();
   // The account's answers are theirs by its reserve mark (lib/creator-research-store.ts isTheirs), so its deletion's
@@ -123,35 +154,35 @@ test("a deletion that did not end confirmed leaves the mark, so the form stays c
   assert.equal(await keep("ana@example.com", answer("ana@example.com")), -1, "and the form keeps nothing from the address meanwhile");
 });
 
-test("the route refuses while the mark stands with the very reply it gives when the database is not reachable, and keeps once it is gone", async () => {
+test("the route refuses while the mark stands with the very reply it gives when the database fails, and keeps once it is gone", async () => {
   await fresh();
   const payload = { name: "Synthetic Creator", email: "ana@example.com", platform: "Other", country: "Test country", problem: "A synthetic research answer for a regression test.", link: "", tools: "", cost: "", consentResearch: true, consentFollowUp: false, consentUpdates: false, website: "" };
   const ask = (ip: string, session = "") => POST(new NextRequest("https://marktmorgen.com/api/creators", { method: "POST", headers: { "Content-Type": "application/json", Origin: "https://marktmorgen.com", Host: "marktmorgen.com", "x-forwarded-for": ip, ...(session ? { Cookie: `${SESSION_COOKIE}=${session}` } : {}) }, body: JSON.stringify(payload) }));
-  // Another cause of the same reply: the database not reachable at all (Claude 1 f9afa7's LEVE on #5139: a code only the
+  // Another cause of the same reply: the database failing (Claude 1 f9afa7's LEVE on #5139: a code only the
   // mark gives would still tell a third party, for an hour, that the address asked to be erased).
-  setRedisConfigured(false);
+  store.pipeline = async () => { throw new Error("no answer (synthetic)"); };
   let other: Response;
   try {
     other = await ask("192.0.2.40");
   } finally {
-    setRedisConfigured(true);
+    store.pipeline = pipeline;
   }
   await pipeline([["SET", forgetMarkKey("ana@example.com"), "1", "EX", FORGET_MARK_SECONDS]]);
   const refused = await ask("192.0.2.41");
   assert.equal(refused.status, other.status);
-  assert.equal(await refused.text(), await other.text(), "the same status and the same body as the database not reachable");
-  assert.equal(refused.status, 503);
-  // The form has no words of its own for the mark: it shows what it shows for "unavailable".
+  assert.equal(await refused.text(), await other.text(), "the same status and the same body as the database failing");
+  assert.equal(refused.status, 500);
+  // The form has no words of its own for the mark: it shows what it shows for any failure.
   const form = readFileSync(join(process.cwd(), "components/creator-research-form.tsx"), "utf8");
   assert.doesNotMatch(form, /\n\s*later:/, "no message of the mark's own");
   assert.doesNotMatch(form, /delet|erase|forget|you asked/i, "the form's words say nothing about a deletion");
   assert.deepEqual(await theirs("ana@example.com"), [], "nothing kept");
   // Signed in as another account: the typed address's mark still refuses, and so does the account's alone.
   const session = await openSession("cy@example.com");
-  assert.equal((await ask("192.0.2.43", session)).status, 503, "the typed address's mark, from a signed-in account");
+  assert.equal((await ask("192.0.2.43", session)).status, 500, "the typed address's mark, from a signed-in account");
   await pipeline([["DEL", forgetMarkKey("ana@example.com")]]);
   await pipeline([["SET", forgetMarkKey("cy@example.com"), "1", "EX", FORGET_MARK_SECONDS]]);
-  assert.equal((await ask("192.0.2.44", session)).status, 503, "the signed-in account's mark, whatever address it types");
+  assert.equal((await ask("192.0.2.44", session)).status, 500, "the signed-in account's mark, whatever address it types");
   assert.deepEqual(await list(), [], "nothing kept either way");
   await pipeline([["DEL", forgetMarkKey("ana@example.com")]]);
   const kept = await ask("192.0.2.42");

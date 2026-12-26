@@ -7,7 +7,8 @@
  * your data are kept by forgetResearchPerson and researchCopyPerson, which
  * find a person's answers by the address they typed (r24 unit 1).
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { releaseMark } from "@/lib/claim-mark";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { researchAccountMark } from "@/lib/creator-research-room";
@@ -212,7 +213,10 @@ export async function forgetResearchPerson(email: string): Promise<number> {
   const person = await personOf(email);
   // The mark first, read exactly (rule 24): without it confirmed, nothing is deleted, since an answer sent meanwhile
   // could outlive the deletion.
-  const mark = repliesFor(await redisPipeline([["SET", forgetMarkKey(person.address), "1", "EX", FORGET_MARK_SECONDS]]), 1);
+  // This deletion's own value: a second one of the same address at the same moment writes its own over it, and only the
+  // last to write lifts the mark, so neither opens the form while the other still walks.
+  const own = randomUUID();
+  const mark = repliesFor(await redisPipeline([["SET", forgetMarkKey(person.address), own, "EX", FORGET_MARK_SECONDS]]), 1);
   if (!mark || mark[0] !== "OK") throw new UnknownReplyError("the research deletion's mark");
   let removed = 0;
   for (let walk = 0; walk < FORGET_WALKS; walk += 1) {
@@ -226,7 +230,7 @@ export async function forgetResearchPerson(email: string): Promise<number> {
     if (found.length === 0) {
       // Done: the mark lifts, and the address may answer again. A lift not confirmed only keeps the form closed to
       // the address until the mark expires.
-      await redisPipeline([["DEL", forgetMarkKey(person.address)]]).catch((error) => console.error("lifting a research deletion's mark failed", error));
+      await releaseMark(forgetMarkKey(person.address), own);
       return removed;
     }
     for (const entry of found) {

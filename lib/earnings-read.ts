@@ -54,7 +54,7 @@
  * (561 [NE1]).
  */
 import { type Earnings, type ListReading, type MoneyEvent, type MoneyKind, type ProviderReading, earningsByMonth, readingSince } from "@/lib/earnings-by-month";
-import { PAYPAL_REFUNDS_READ, paidKey, refundedKey, salesKey } from "@/lib/paypal-sales";
+import { PARTIAL_MARK, PAYPAL_REFUNDS_READ, paidKey, refundedKey, salesKey } from "@/lib/paypal-sales";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
 import { readsSales } from "@/lib/stats";
@@ -242,9 +242,12 @@ async function payPalList(statsId: string, key: string, kind: "sale" | "refund",
     listed.push({ order: flat[i], at });
   }
   const capped = listed.length > cap;
-  const read = listed.slice(0, cap);
+  const last = listed[Math.min(listed.length, cap) - 1];
+  // Not an order: the mark of one refunded in part (lib/paypal-sales.ts), which carries no amount. PARTLY_READ
+  // (lib/earnings-by-month.ts) says of every month PayPal is read that such refunds are not taken off.
+  const read = listed.slice(0, cap).filter((entry) => kind !== "refund" || !PARTIAL_MARK.test(entry.order));
   const events: MoneyEvent[] = [];
-  if (!read.length) return { kind, events, since, complete: true, reachedBack: null };
+  if (!read.length) return { kind, events, since, complete: !capped, reachedBack: capped ? last.at * 1000 : null };
   const got = repliesFor(await redisPipeline([["MGET", ...read.map((entry) => paidKey(entry.order))]]), 1);
   const records = got ? repliesFor(got[0], read.length) : null;
   if (!records) throw new UnknownReplyError("PayPal's records");
@@ -266,7 +269,7 @@ async function payPalList(statsId: string, key: string, kind: "sale" | "refund",
     if (!readable) return { kind, events, since, complete: false, reachedBack: at * 1000 };
     events.push({ id: `paypal:${kind}:${order}`, at: at * 1000, cents: cents as number, currency: (currency as string).toLowerCase() });
   }
-  return { kind, events, since, complete: !capped, reachedBack: capped ? read[read.length - 1].at * 1000 : null };
+  return { kind, events, since, complete: !capped, reachedBack: capped ? last.at * 1000 : null };
 }
 
 /** A list that failed, said as unread. */

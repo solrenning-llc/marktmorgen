@@ -10,6 +10,7 @@
  *   nl:ppsell:own:<stats>:<address hash>:<product>  the paid orders behind one address's product
  *   nl:ppsell:sales:<stats>     every paid order, scored by when it was paid (400 days): the store's numbers read it
  *   nl:ppsell:refunded:<stats>  paid orders PayPal says were refunded in full, scored by when that was seen
+ *                               ("part:<order>": refunded in part, PARTIAL_MARK)
  *   nl:ppsell:back:<stats>      the same refunds by payment, kept for good, for the affiliate book's lines
  *   nl:ppsell:reversed:<stats>  of those, the ones taken back by another way than a refund (reversed, failed, declined)
  *   nl:ppsell:tell:<order>    when telling the store's webhooks of an order's refund first failed (REFUND_TELL_MARK_SECONDS)
@@ -48,8 +49,9 @@ import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { fairOff } from "@/lib/fair-price";
 import { admitOrders } from "@/lib/order-admission";
 import { countOrder } from "@/lib/orders";
+import { personReturned } from "@/lib/crm";
 import { randomBytes } from "node:crypto";
-import { orderWrite } from "@/lib/order-data";
+import { orderWriteIfStoreLive } from "@/lib/order-data";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { releaseLock } from "@/lib/redis-lock";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
@@ -59,7 +61,7 @@ import { plainAmount, formatMoney } from "@/lib/money";
 import { saleOff, salePrice } from "@/lib/store-sale";
 import { sendEmailPinned } from "@/lib/email";
 import { isPaidUp } from "@/lib/billing";
-import { ERASING_KEY, type Listing, type Store, erasingField, setPastBuyers, storeIdCommand, storeRef } from "@/lib/store";
+import { ERASING_KEY, type Listing, type Store, erasingField, ownerKey, setPastBuyers, storeIdCommand, storeRef } from "@/lib/store";
 import { speech } from "@/lib/buyer-words";
 import { givingWords } from "@/lib/buyer-words/giving";
 
@@ -181,6 +183,51 @@ const watchKey = (statsId: string) => `nl:ppsell:watch:${statsId}`;
 const PAYPAL_WATCH_IF_LIVE = `-- marktmorgen:paypal-watch-if-live:v1
 if redis.call("EXISTS", KEYS[1]) == 0 or redis.call("HEXISTS", KEYS[2], ARGV[1]) == 1 then return -1 end
 return redis.call("ZADD", KEYS[3], ARGV[2], ARGV[3])`;
+/**
+ * A taken-back payment's mark (the refund set, or the reversed set) written only while the store is live, in one step
+ * with the same fence as PAYPAL_WATCH_IF_LIVE (Codex G-20261120-1631): the watch writes it after waiting for PayPal's
+ * answer about the capture, and a store erasure that began and ended in that wait must not see its erased families made
+ * again. KEYS: the store's id key, the erasing hash, the set. ARGV: the store's erasing field, the score, the order,
+ * "NX" or "" (a full refund keeps the day it was first seen), the set's expiry. Answers -1 when the store is gone or
+ * being erased (nothing written), otherwise { ZADD's answer, EXPIRE's answer }, read as markWritten reads the two
+ * plain replies it replaces. Billed 1 + 4, three more than the plain ZADD and EXPIRE (tests/plan-cost-registry.ts,
+ * PAYPAL_REFUND_KEPT.markCommandsPerRefundLookAtMost).
+ */
+const PAYPAL_MARK_IF_LIVE = `-- marktmorgen:paypal-mark-if-live:v1
+if redis.call("EXISTS", KEYS[1]) == 0 or redis.call("HEXISTS", KEYS[2], ARGV[1]) == 1 then return -1 end
+local added
+if ARGV[4] == "NX" then added = redis.call("ZADD", KEYS[3], "NX", ARGV[2], ARGV[3]) else added = redis.call("ZADD", KEYS[3], ARGV[2], ARGV[3]) end
+return {added, redis.call("EXPIRE", KEYS[3], ARGV[5])}`;
+/**
+ * One write behind the store's fence. `write` is given the key that says the store is there, the erasing hash and the
+ * store's field in it; `refused` tells the fence's own answer from the others. That key is the store's id key. A live
+ * store can be without one: a store from before ids, or one whose id key was lost as it was given its id
+ * (ensureStoreId writes it after the record). So a refusal is believed only once the owner's record is gone too, or is
+ * another store's: while the record is still this very store's (told by its stats id when it had no id as it was read:
+ * it may have been given one since), the same step runs again behind it. A deletion removes
+ * the record in one step with the id key (closeStoreRecord), and one that has begun is refused there as before. One read
+ * and the script again, only after a refusal; an answer that does not read leaves the refusal as it is. The script asks
+ * only whether a record is there: a store deleted whole and opened again under the same owner between that read and the
+ * script, two calls one after the other, is not told apart.
+ */
+async function behindFence<T>(store: Store, write: (live: string, erasing: string, field: string) => Promise<T>, refused: (answer: T) => boolean): Promise<T> {
+  const ref = storeRef(store);
+  const field = await erasingField(ref);
+  const answer = await write(storeIdCommand(store.sid)[1], ERASING_KEY, field);
+  if (!refused(answer)) return answer;
+  const recordKey = await ownerKey(ref);
+  const read = repliesFor(await redisPipeline([["GET", recordKey]]), 1)?.[0];
+  if (typeof read !== "string") return answer;
+  let kept: { sid?: unknown; statsId?: unknown } | null;
+  try {
+    kept = JSON.parse(read) as { sid?: unknown; statsId?: unknown } | null;
+  } catch {
+    return answer;
+  }
+  return kept && kept.statsId === store.statsId && (store.sid === "" || kept.sid === store.sid) ? write(recordKey, ERASING_KEY, field) : answer;
+}
+/** A fence's -1 as the one reply of its script. */
+const fenceRefused = (replies: unknown): boolean => Array.isArray(replies) && replies.length === 1 && replies[0] === -1;
 /** Orders whose payment PayPal holds as pending, scored by when they were taken. */
 const pendingKey = (statsId: string) => `nl:ppsell:pending:${statsId}`;
 /** An order canceled because PayPal never confirmed its payment (cancelOrder): what its notices and its page say. */
@@ -260,7 +307,8 @@ async function refundObservedFirst(statsId: string, paid: Pick<Paid, "capture" |
 
 /**
  * A member of refundedKey that is a partial refund's mark rather than an order refunded in full: "part:" and the
- * order (the partial refund's unit builds on this). Readers of refunds in full pass over it, never as a cut.
+ * order. The watch writes it when PayPal says a payment was refunded in part (#4706). PayPal's answer about the payment
+ * does not say how much, so a reading of refunds that meets one is not complete, until the order is refunded in full.
  */
 export const PARTIAL_MARK = /^part:[A-Z0-9]{10,36}$/;
 
@@ -789,6 +837,8 @@ export type Paid = {
    * refund watch reads the capture as that account, whatever account the store has connected since.
    */
   m?: string;
+  /** When the order was opened, in seconds (added 24 December 2026; absent on orders paid before): what says that a buyer deleted before it came back (deliverPayPal). */
+  opened?: number;
 };
 export type CaptureResult =
   | { ok: true; paid: Paid; fresh: boolean }
@@ -1146,6 +1196,7 @@ async function settle(order: string, opened: Opened, captureId: string, email: s
     cents: opened.c,
     currency: opened.cur,
     at: Math.floor(Date.now() / 1000),
+    opened: opened.at,
     handle: opened.h,
     ...(MERCHANT_ID.test(opened.m) ? { m: opened.m } : {}),
     ...(opened.meta ? { meta: opened.meta } : {}),
@@ -1342,6 +1393,9 @@ export async function deliverPayPal(input: {
   const items = product.bundle?.length ? product.bundle : null;
   await grantImported(store.statsId, `paypal:${paid.order}`, [{ email: paid.email, productId: product.id, items }], paid.at, store.sid);
   if (!store.pastBuyers) await setPastBuyers(storeRef(store));
+  // Somebody deleted from the store who opened this order after that came back: the creator's fields about them can be
+  // written again, as after a card order (#6024). One opened before the deletion, or at a time not kept, changes nothing.
+  await personReturned(store.statsId, paid.email, (paid.opened ?? 0) * 1000);
   for (const id of [product.id, ...(items ?? [])]) await input.recordStart(paid.email, id, paid.at);
   const go = !input.mayEmail || (await input.mayEmail());
   const link = go ? ((await input.ordersLink(paid.email)) ?? `${base}/orders`) : "";
@@ -1693,10 +1747,22 @@ export async function watchPayPal(
 
   const dropStart = on.dropStart;
   // Every write that puts an order back on the watch is fenced against the store's erasure (PAYPAL_WATCH_IF_LIVE).
-  const storeIdKey = storeIdCommand(store.sid)[1];
-  const erasing = await erasingField(storeRef(store));
   const watchAt = (score: number, order: string) =>
-    redisPipeline([["EVAL", PAYPAL_WATCH_IF_LIVE, 3, storeIdKey, ERASING_KEY, watchKey(statsId), erasing, String(score), order]]);
+    behindFence(store, (live, erasing, field) => redisPipeline([["EVAL", PAYPAL_WATCH_IF_LIVE, 3, live, erasing, watchKey(statsId), field, String(score), order]]), fenceRefused);
+  // The take-back marks, fenced the same way (PAYPAL_MARK_IF_LIVE, Codex G-20261120-1631): both replies, read by
+  // markWritten; null when the store is erased or being erased, or the answer is not one it gives. Not marked, the
+  // order goes back on the watch, behind the same fence, so an erased store gets that back neither.
+  const markIfLive = async (key: string, nx: boolean, order: string): Promise<unknown[] | null> => {
+    const reply = repliesFor(
+      await behindFence(
+        store,
+        (live, erasing, field) => redisPipeline([["EVAL", PAYPAL_MARK_IF_LIVE, 3, live, erasing, key, field, String(now), order, nx ? "NX" : "", SALES_KEPT_SECONDS]]),
+        fenceRefused,
+      ),
+      1,
+    )?.[0];
+    return Array.isArray(reply) && reply.length === 2 ? reply : null;
+  };
   const [due] = await redisPipeline([["ZRANGEBYSCORE", watchKey(statsId), "0", String(now), "LIMIT", "0", String(REFUND_WATCH_BATCH)]]);
   let revoked = 0;
   for (const order of Array.isArray(due) ? (due as string[]) : []) {
@@ -1743,6 +1809,18 @@ export async function watchPayPal(
       // Not known here: nothing taken back, and never let go on it either. Past PayPal's 180 days it is still looked at
       // once a day, until the paid record ends (PAID_KEPT_SECONDS), when the watch lets it go above.
       if (!known) console.error("a paid PayPal capture is in a status not known here; nothing taken back, still watched", order, status);
+      // Refunded in part: the purchase stays, and the numbers are told that some of it went back (PARTIAL_MARK).
+      // Never NX, unlike the full refund's mark below: another part may go back months after the first, which PayPal's
+      // status does not tell, so its day is the last look that still said so. Behind the same fence. Not written: looked
+      // at again in an hour.
+      if (status === "PARTIALLY_REFUNDED") {
+        const part = await markIfLive(refundedKey(statsId), false, `part:${order}`);
+        if (!markWritten(part)) {
+          console.error("a PayPal partial refund could not be marked; looked at again in an hour", order);
+          await watchAt(now + 3600, order);
+          continue;
+        }
+      }
       const next = nextLook(paid.at, now) ?? (known ? null : now + UNKNOWN_STATUS_LOOK_SECONDS);
       await (next === null ? redisPipeline([["ZREM", watchKey(statsId), order]]) : watchAt(next, order));
       continue;
@@ -1757,14 +1835,10 @@ export async function watchPayPal(
     // Not a refund (reversed, failed, declined): its own mark first, read exactly as the refund mark is, so the refund
     // mark is never there without it and the buyer is never told "refunded" of it (pre-review MEDIUM on C4-13). Not
     // written: nothing marked, nothing taken back; looked at again in an hour.
+    // Each of the writes below waits on PayPal's answer above: written only while the store is live (Codex
+    // G-20261120-1631). A store whose erasure began meanwhile has nothing marked, nothing put back and nobody told.
     if (status !== "REFUNDED") {
-      const reversed = repliesFor(
-        await redisPipeline([
-          ["ZADD", reversedKey(statsId), String(now), order],
-          ["EXPIRE", reversedKey(statsId), SALES_KEPT_SECONDS],
-        ]),
-        2,
-      );
+      const reversed = await markIfLive(reversedKey(statsId), false, order);
       if (!markWritten(reversed)) {
         console.error("a PayPal payment taken back could not be marked; looked at again in an hour", order);
         await watchAt(now + 3600, order);
@@ -1774,13 +1848,7 @@ export async function watchPayPal(
     // NX: the store's figures read this score as the day the refund was first seen (lib/stats.ts), so a retry of the
     // steps below (the affiliate book's lasting mark, the hand-back) never moves it to a later day; a mark already
     // there answers 0, read below as written (Codex X5, X5-20261118-0532).
-    const marked = repliesFor(
-      await redisPipeline([
-        ["ZADD", refundedKey(statsId), "NX", String(now), order],
-        ["EXPIRE", refundedKey(statsId), SALES_KEPT_SECONDS],
-      ]),
-      2,
-    );
+    const marked = await markIfLive(refundedKey(statsId), true, order);
     if (!markWritten(marked)) {
       console.error("a PayPal refund could not be marked; looked at again in an hour", order);
       await watchAt(now + 3600, order);
@@ -1794,9 +1862,15 @@ export async function watchPayPal(
     // before anything is told (rule 24). The set's mark above still takes the sale back in the meantime, and the
     // affiliate book asks the set about its own orders as well as this record. No count of tries: a refund never
     // kept for good is never let go, so a failure that lasts costs one look an hour, inside the run's 25 orders.
+    // Behind the same fence (orderWriteIfStoreLive, lib/order-data.ts): its record and the room's charge are written
+    // only while the store is live; null is the fence refusing, read below as not kept.
     let lasting: unknown[] | null = null;
     try {
-      lasting = await orderWrite(store, [["HSETNX", backKey(statsId), paypalPaymentId(paid.capture), String(now)]]);
+      lasting = await behindFence(
+        store,
+        (live, erasing, field) => orderWriteIfStoreLive(store, [["HSETNX", backKey(statsId), paypalPaymentId(paid.capture), String(now)]], live, erasing, field),
+        (answer) => answer === null,
+      );
     } catch (error) {
       console.error("a PayPal refund could not be kept for the affiliate book", error);
     }
@@ -2106,7 +2180,8 @@ export async function paypalKept(statsId: string | null, refunds: boolean): Prom
  * their records read in one MGET; `partial` when that did not cover every
  * one (more listed, one listed that is no order's, or one whose record is
  * gone). A member PARTIAL_MARK names (a partial refund's, "part:<order>")
- * is neither a refund in full nor a cut: it is left to its own reader.
+ * is no refund in full, and how much of it went back is not known: the
+ * reading is partial, unless the same order is listed in full too (#4706).
  * The affiliate book does not read this: it asks the set about its own
  * orders and reads backKey (lib/affiliates.ts, readBook).
  */
@@ -2122,12 +2197,15 @@ export async function readPayPalRefundsWithCoverage(statsId: string | null, sinc
   for (let i = 1; i < flat.length; i += 2) {
     if (!REDIS_SCORE.test(flat[i]) || Number(flat[i]) < from) throw new UnknownReplyError("a PayPal refund's date");
   }
-  // A partial refund's mark (PARTIAL_MARK) is neither a refund in full nor a cut: passed over, left to its own reader.
+  // A partial refund's mark (PARTIAL_MARK) is no refund in full: kept apart, and the reading said not complete below.
+  const inPart: string[] = [];
   for (let i = 0; i + 1 < Math.min(flat.length, 2 * PAYPAL_REFUNDS_READ); i += 2) {
-    if (!PARTIAL_MARK.test(flat[i])) listed.push({ order: flat[i], at: Number(flat[i + 1]) });
+    if (PARTIAL_MARK.test(flat[i])) inPart.push(flat[i].slice("part:".length));
+    else listed.push({ order: flat[i], at: Number(flat[i + 1]) });
   }
   const out: { order: string; capture: string; cents: number; currency: string; at: number }[] = [];
-  let missing = listed.some((entry) => !ORDER_ID.test(entry.order));
+  const inFull = new Set(listed.map((entry) => entry.order));
+  let missing = listed.some((entry) => !ORDER_ID.test(entry.order)) || inPart.some((order) => !inFull.has(order));
   const readable = listed.filter((entry) => ORDER_ID.test(entry.order));
   // The records, read exactly (Codex Z on #2964; CX-123 rule 24): one reply to the one MGET, holding exactly one
   // record per order asked. A record Redis answered as missing (null) leaves the reading partial; one in any other

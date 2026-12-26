@@ -2104,7 +2104,7 @@ export function PartnerOffers({ offers }: { offers: { id: string; words: string;
         // is still there, so it stays listed.
         // No studio requests left to check it (429), or an ended session (401): nothing changed, the offer stays, to
         // answer later.
-        if (response.status >= 500 || [401, 409, 429].includes(response.status)) {
+        if (response.status >= 500 || response.status === 401 || response.status === 409 || response.status === 429) {
           toast(MESSAGES[data.error ?? ""] ?? MESSAGES.server_error);
           return;
         }

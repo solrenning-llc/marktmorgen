@@ -8,7 +8,7 @@
  */
 import { recordHit } from "@/lib/stats";
 import { maybeBusyAlert } from "@/lib/stats-report";
-import { claimHandle, ensureStatsId, setSubscription, storeForEmail } from "@/lib/store";
+import { claimHandle, ensureStatsId, ensureStoreId, renameHandle, setSubscription, storeForEmail } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { done, is } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
@@ -41,9 +41,10 @@ async function main() {
   const OWNER = "busyunknown@example.com";
   await claimHandle(OWNER, "busyunknown", "Busy Unknown", "");
   await ensureStatsId(OWNER);
+  await ensureStoreId(OWNER);
   await setSubscription(OWNER, { customerId: "cus_BusyUnk001", subscriptionId: "sub_BusyUnk001", active: true, period: paidPeriod() });
   const store = (await storeForEmail(OWNER))!;
-  for (let i = 0; i < 64; i += 1) await recordHit(store, { kind: "view", source: "tiktok", ip: `198.51.100.${i}`, userAgent: PHONE }, TODAY);
+  for (let i = 0; i < 128; i += 1) await recordHit(store, { kind: "view", source: "tiktok", ip: `198.51.100.${i}`, userAgent: PHONE }, TODAY);
 
   oddChannels = true;
   const sent = await maybeBusyAlert(store, 64, TODAY);
@@ -51,6 +52,8 @@ async function main() {
   is("a busy day whose channels cannot be read is still written about", [sent, emails.length], [true, 1]);
   is("without naming any channel", /Most of them came from/.test(emails[0]?.text ?? ""), false);
   is("and only once that day", [await maybeBusyAlert(store, 128, TODAY), emails.length], [false, 1]);
+  await renameHandle(OWNER, "busy-elsewhere");
+  is("nor again under a new address the same day", [await maybeBusyAlert((await storeForEmail(OWNER))!, 128, TODAY), emails.length], [false, 1]);
   done();
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

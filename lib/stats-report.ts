@@ -370,12 +370,12 @@ const teamKeys = (store: TeamStore) => [copiesKey(store.sid), ...new Set([store.
 
 /**
  * Read exactly (CX-123 rule 24): an empty set is nobody; any other shape throws, never "nobody". The list is kept
- * under the store's own id, so it goes along when the store changes its address; one still kept under its address from
- * before is read with it, until the list is next changed.
+ * under the store's own id, so it goes along when the store changes its address; one still kept from before
+ * under an address it has or had is read with it, until the list is next changed.
  */
 export async function weeklyTeam(store: TeamStore): Promise<string[]> {
   if (!isRedisConfigured() || !store.sid) return [];
-  const replies = repliesFor(await redisPipeline([["SUNION", copiesKey(store.sid), teamKey(store.handle)]]), 1);
+  const replies = repliesFor(await redisPipeline([["SUNION", ...teamKeys(store)]]), 1);
   const members = replies ? stringList(replies[0]) : null;
   if (!members) throw new UnknownReplyError("who gets the weekly email");
   return members.sort();
@@ -388,6 +388,14 @@ export async function setWeeklyTeam(store: TeamStore, emails: string[]): Promise
   const keys = teamKeys(store);
   const replies = await redisPipeline([["DEL", ...keys], ...(clean.length ? [["SADD", copiesKey(store.sid), ...clean]] : [])]);
   confirmedWrite(replies, clean.length ? [keys.length, clean.length] : [keys.length], "who gets the weekly email");
+}
+
+/** Before an address is let go: a list still kept under it goes to the store's own id, never to whoever takes the address next. */
+export async function carryWeeklyTeam(store: Pick<Store, "sid">, handle: string): Promise<void> {
+  if (!isRedisConfigured() || !store.sid) return;
+  const people = stringList(repliesFor(await redisPipeline([["SMEMBERS", teamKey(handle)]]), 1)?.[0]);
+  if (!people) throw new UnknownReplyError("who gets the weekly email");
+  if (people.length) confirmedWrite(await redisPipeline([["SADD", copiesKey(store.sid), ...people], ["DEL", teamKey(handle)]]), [people.length, 1], "who gets the weekly email");
 }
 
 /**
@@ -850,7 +858,8 @@ export const BUSY_FLOOR = 64;
 /** How many times a usual day's views make a busy one. */
 export const BUSY_TIMES = 3;
 
-const busyKey = (handle: string, day: string) => `nl:busy:${day}:${handle}`;
+/** By the store's own id: an address changed during a busy day does not send its email again. */
+const busyKey = (sid: string, day: string) => `nl:busy:${day}:${sid}`;
 
 /**
  * Whether today's views make a busy day: at least BUSY_FLOOR, at least
@@ -884,7 +893,7 @@ export async function maybeBusyAlert(store: Store, today: number, now = Date.now
   const verdict = isBusy(today, await viewsBefore(store, 14, now));
   if (!verdict.busy) return false;
   const day = new Date(now).toISOString().slice(0, 10);
-  if (!(await ownClaim(busyKey(store.handle, day), 2 * 86400))) return false;
+  if (!(await ownClaim(busyKey(store.sid || store.handle, day), 2 * 86400))) return false;
 
   // Which channel brought most of them is one optional sentence. Read after the day's mark is taken, a reading that
   // cannot be trusted (it throws, rule 24) leaves that sentence out, never a channel made up, and the email still goes.

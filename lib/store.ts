@@ -3266,6 +3266,7 @@ export type ReleaseResult =
 export async function releaseHandle(
   email: string,
   rawHandle: string,
+  before?: (store: Store, handle: string) => Promise<void>,
 ): Promise<ReleaseResult> {
   const handle = normaliseHandle(rawHandle);
 
@@ -3275,6 +3276,8 @@ export async function releaseHandle(
       return { ok: false, reason: "unknown" };
     }
 
+    // What is still kept under this address leaves it first (lib/release-address.ts): when that fails, it is not let go.
+    await before?.(store, handle);
     await redisPipeline([
       [
         "SET",

@@ -29,7 +29,8 @@
  */
 import { type Store, saleHandles } from "@/lib/store";
 import { onAccount } from "@/lib/stripe-account";
-import { isRedisConfigured } from "@/lib/redis";
+import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { repliesFor } from "@/lib/redis-reply";
 import { claimMark } from "@/lib/claim-mark";
 import { claimWhileStoreLive } from "@/lib/store-live-cache";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
@@ -92,7 +93,7 @@ export async function saleTimes(store: Store, now: number): Promise<number[] | n
 
 const checkedKey = (day: string, handle: string) => `nl:quiet:seen:${day}:${handle}`;
 /** By the store's own id: an address changed in the middle of a quiet stretch does not send its email again. */
-const sentKey = (sid: string, last: number) => `nl:quiet:sent:${sid}:${last}`;
+const sentKey = (name: string, last: number) => `nl:quiet:sent:${name}:${last}`;
 
 export type QuietOutcome = "sent" | "fine" | "skipped" | "seen" | "failed";
 
@@ -114,6 +115,11 @@ export async function checkQuiet(store: Store, now = Date.now()): Promise<QuietO
   if (times === null) return "skipped";
   const verdict = isQuiet(times, now);
   if (!verdict.quiet) return "fine";
+  // A mark from before it was kept by the store's id, under an address it has or had, still counts for its 90 days.
+  const older = [...new Set([store.handle, ...store.previousHandles])].map((handle) => sentKey(handle, verdict.last));
+  const told = await redisPipeline([["MGET", ...older]]).then((replies) => repliesFor(replies, 1)?.[0], () => null);
+  if (!Array.isArray(told) || told.length !== older.length || told.some((mark) => mark !== null && typeof mark !== "string")) return "skipped";
+  if (told.some((mark) => mark !== null)) return "fine";
   // The sales were read on the Store as it was when this run began: the stretch's mark is taken only while that store
   // is still its own and not erasing, in one step, so an erased store gets no mark back and its old address no email
   // (Codex L-20261120-1852). Gone or unknown sends nothing.

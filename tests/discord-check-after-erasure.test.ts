@@ -9,15 +9,21 @@
  * Synthetic store, person and Discord ids; in-memory Redis; the pause stands for the request being in flight.
  */
 import { emailKey, storeKey } from "@/lib/learn";
-import { MEMBER_LOCK_SECONDS, checkMember, joinServer, sweepDiscord } from "@/lib/discord-access";
+import * as access from "@/lib/discord-access";
+import { checkMember, forgetDiscordPerson, joinServer, sweepDiscord } from "@/lib/discord-access";
 import { forgetServer } from "@/lib/discord-store";
+import { MAX_DISCORD_PRODUCTS } from "@/lib/discord-rules";
 import { erasePerson } from "@/lib/person-erasure";
+import { addProduct } from "@/lib/store";
 import { normaliseEmail } from "@/lib/auth";
 import { ownerKey, storeRef, type Store } from "@/lib/store";
 import { suppressCommand, suppressedKey } from "@/lib/suppression";
 import { store as redis } from "./redis-stub";
-import { makeWorld } from "./erasure-world";
+import { OWNER, makeWorld } from "./erasure-world";
+import { RELEASE } from "@/lib/redis-lock";
 import { done, is, part } from "./check";
+import { DISCORD_CHECK_COMMANDS } from "./plan-cost-registry";
+import { DISCORD_LOCK_BYTES } from "./store-data-registry";
 
 /** Every role given (PUT) or taken back (DELETE), and what happens while one is being given. */
 const roles: string[] = [];
@@ -38,6 +44,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   return new Response(JSON.stringify({ object: "list", data: [], has_more: false }), { status: 200 });
 }) as typeof fetch;
 
+// Read by name, so that this file also runs over the code before them.
+const { MEMBER_LOCK_SECONDS = 0, memberLockKey = () => "no lock" } = access as Partial<typeof access>;
 const USER = "123456789012345678";
 const SERVER = "223456789012345678";
 const ROLE = "323456789012345678";
@@ -51,6 +59,13 @@ async function main(): Promise<void> {
   redis.clear();
   const world = await makeWorld();
   const store = world.store;
+  // The store sells as many products as may give a role at the most; one does, unless a part says more.
+  const more: string[] = [];
+  while (more.length < MAX_DISCORD_PRODUCTS - 1) {
+    const made = await addProduct(OWNER, `Guide ${more.length + 1}`, "A file.", "9", null);
+    if (!made.ok) throw new Error("a product of the synthetic store was not made");
+    more.push(made.product.id);
+  }
   const EMAIL = normaliseEmail("d2-discord@example.test");
   const productId = world.courseProduct;
   const room = storeKey(store);
@@ -143,7 +158,7 @@ async function main(): Promise<void> {
   let meanwhile = "";
   whileGiven = async () => { whileGiven = null; meanwhile = await checkMember(store.sid, USER); };
   is("a check while they join: later, with nothing given or taken", [(await join()).ok, meanwhile, roles], [true, "later", [`PUT ${ROLE}`]]);
-  const [mark] = await original([["PTTL", `nl:dc:mlock:${room}:${USER}`]]);
+  const [mark] = await original([["PTTL", memberLockKey(room, USER)]]);
   is("the lock is let go", mark, -2);
   is("and outlasts any request here", MEMBER_LOCK_SECONDS > 300, true);
 
@@ -210,6 +225,110 @@ async function main(): Promise<void> {
   is("a deletion does not finish", await swapped(async () => (await erasePerson(store, EMAIL, { kind: "person" })).ok), [false, [], true]);
   is("a join does not finish", await swapped(async () => (await join()).ok), [false, [], true]);
   is("a join from another account holds the earlier one too", await swappedJoin(), [true, "later"]);
+
+  part("forgotten by a check while the deletion waits for it: the deletion ends, with nothing of theirs left");
+  // Their access is over: the check forgets them, and the answer kept about what they hold is the deletion's to delete.
+  const ended = async () => {
+    await ready();
+    await original([["HSET", memberKey, USER, JSON.stringify({ e: EMAIL, n: "buyer", p: [productId], r: [ROLE], at: 1, checked: 1 })], ["SET", heldKey, JSON.stringify({ v: "1", ok: false })]]);
+  };
+  const heldAnswer = async () => (await original([["EXISTS", heldKey]]))[0];
+  await ended();
+  /** The deletion asked for while the check takes the role back, which goes on only once the deletion found the lock taken. */
+  let refusals = 0;
+  whileTaken = async () => {
+    whileTaken = null;
+    let found!: () => void;
+    const waiting = new Promise<void>((r) => (found = r));
+    redis.pipeline = (async (commands: Command[]) => {
+      const out = await original(commands);
+      commands.forEach((c, i) => { if (c[0] === "SET" && String(c[1]).startsWith("nl:dc:mlock:") && out[i] === null) { refusals += 1; found(); } });
+      return out;
+    }) as typeof redis.pipeline;
+    after = erasePerson(store, EMAIL, { kind: "person" }).then((done) => done.ok);
+    await Promise.race([waiting, after]);
+  };
+  try {
+    is("the check ends, then the deletion", [await checkMember(store.sid, USER), await after], ["ended", true]);
+  } finally {
+    redis.pipeline = original as typeof redis.pipeline;
+  }
+  is("it had read their account, and found it held by the check", refusals, 1);
+  is("nothing kept of them, nor the answer about what they hold", [await kept(), await heldAnswer()], [{ member: false, link: null }, 0]);
+  // Between, somebody else comes in with that Discord account: their row is not the deleted person's.
+  const NEIGHBOR = JSON.stringify({ e: "neighbor@example.test", n: "neighbor", p: [productId], r: [ROLE], at: 2, checked: 2 });
+  const unlinked = async (row: string | null) => {
+    await ended();
+    roles.length = 0;
+    let once = false;
+    redis.pipeline = (async (commands: Command[]) => {
+      const out = await original(commands);
+      if (!once && commands.some((c) => c[0] === "GET" && c[1] === addressKey)) { once = true; await original([["DEL", addressKey], ...(row === null ? [] : [["HSET", memberKey, USER, row]])]); }
+      return out;
+    }) as typeof redis.pipeline;
+    try { return [(await forgetDiscordPerson(store, EMAIL, [productId])).rolesLeft, [...roles], (await original([["HGET", memberKey, USER]]))[0], await heldAnswer()]; } finally { redis.pipeline = original as typeof redis.pipeline; }
+  };
+  is("the account is somebody else's now: their row and their role stay", await unlinked(NEIGHBOR), [false, [], NEIGHBOR, 0]);
+  is("the link alone is gone: the row is still the deleted person's, and goes with its role", await unlinked(null), [false, [`DELETE ${ROLE}`], null, 0]);
+
+  part("a lock whose letting go fails names nobody, and is counted in the store's records");
+  const unreleased = async (work: () => Promise<unknown>) => {
+    const locks = new Map<string, number>();
+    redis.pipeline = (async (commands: Command[]) => {
+      if (commands[0][1] === RELEASE) throw new Error("synthetic: no answer");
+      const out = await original(commands);
+      commands.forEach((c, i) => { if (c[0] === "SET" && String(c[1]).startsWith("nl:dc:mlock:") && out[i] === "OK") locks.set(String(c[1]), String(c[1]).length + String(c[2]).length); });
+      return out;
+    }) as typeof redis.pipeline;
+    try { await work(); } finally { redis.pipeline = original as typeof redis.pipeline; }
+    const left = (await original([...locks.keys()].map((key) => ["EXISTS", key]))).filter((there) => there === 1).length;
+    await original([["DEL", ...locks.keys()]]);
+    return { left, named: [...locks.keys()].some((key) => key.includes(USER) || key.includes(OTHER)), fits: [...locks.values()].every((bytes) => bytes <= DISCORD_LOCK_BYTES) };
+  };
+  await ready();
+  is("a deletion's: one", await unreleased(async () => is("it says that it is done", (await erasePerson(store, EMAIL, { kind: "person" })).ok, true)), { left: 1, named: false, fits: true });
+  await ready();
+  is("a check's: one", await unreleased(() => checkMember(store.sid, USER)), { left: 1, named: false, fits: true });
+  await ready();
+  is("a join's that brings in another account: two", await unreleased(async () => is("it is done", (await joinServer({ store, email: EMAIL, accessToken: "t", user: { id: OTHER, name: "other" } })).ok, true)), { left: 2, named: false, fits: true });
+  await original([["HDEL", memberKey, OTHER]]);
+
+  part("what one check bills, as the cost registry says (DISCORD_DUE_PER_RUN)");
+  /** With `products` that give the role, each answer kept; `linked`, whether their address and their place in the line are there. */
+  const billed = async (row: string, meanwhile: (() => Promise<unknown>) | null, products = 1, linked = true) => {
+    await original([["DEL", addressKey, "nl:dc:due", `nl:dc:prod:${room}`]]);
+    await ready();
+    await original([
+      ["HSET", memberKey, USER, row], ["SET", heldKey, JSON.stringify({ v: "1", ok: true })],
+      ...more.slice(0, products - 1).flatMap((id): Command[] => [["HSET", `nl:dc:prod:${room}`, id, JSON.stringify([ROLE])], ["SET", `nl:dc:ok:${room}:${emailKey(EMAIL)}:${id}`, JSON.stringify({ v: "1", ok: true })]]),
+      ...(linked ? [["ZADD", "nl:dc:due", 1, `${store.sid}|${USER}`]] : [["DEL", addressKey, "nl:dc:due"]]),
+    ]);
+    const count = { all: 0, keep: 0 };
+    redis.pipeline = (async (commands: Command[]) => {
+      const keep = String(commands[0][1]).startsWith("-- marktmorgen:order-write-if-same:");
+      if (keep) await meanwhile?.();
+      const before = redis.scriptCalls;
+      const out = await original(commands);
+      // The stand-in counts a write's calls, held to a real Redis in tests/redis-memory-script-billing.test.ts, and not
+      // the two of the lock's release.
+      const made = commands.length + redis.scriptCalls - before + (commands[0][1] === RELEASE ? 2 : 0);
+      count.all += made;
+      if (keep) count.keep += made;
+      return out;
+    }) as typeof redis.pipeline;
+    try { return [await checkMember(store.sid, USER), count.all, count.keep]; } finally { redis.pipeline = original as typeof redis.pipeline; }
+  };
+  const holds = JSON.stringify({ e: EMAIL, n: "buyer", p: [productId], r: [ROLE], at: 1, checked: 1 });
+  const gone = () => original([["HDEL", memberKey, USER]]);
+  const { kept: most, product: each, keep, lost } = DISCORD_CHECK_COMMANDS;
+  const long = JSON.stringify({ e: EMAIL, n: "buyer", p: [productId, ...more], r: [ROLE], at: 1_700_000_000, checked: 1_700_000_000 });
+  is("a person still held, one record new: the most", await billed(holds, null, 1, false), ["kept", most + each, keep]);
+  is("the row only grows: one less", await billed(holds, null), ["kept", most + each - 1, keep - 1]);
+  is("nothing new, and nothing grows: four less", await billed(long, null), ["kept", most + each - 4, keep - 4]);
+  is("with as many products as give roles at the most: one more for each", await billed(holds, null, MAX_DISCORD_PRODUCTS, false), ["kept", most + each * MAX_DISCORD_PRODUCTS, keep]);
+  is("one whose row changed meanwhile", await billed(holds, gone), ["gone", lost + each, 2]);
+  is("and with a role given: the row read once more", await billed(without, gone), ["gone", lost + each + 1, 2]);
+  await original([["DEL", `nl:dc:prod:${room}`]]);
 
   part("a role being given while the store disconnects the server, which waits for nobody");
   await ready();

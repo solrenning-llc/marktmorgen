@@ -16,7 +16,7 @@ import { folderFromPathname } from "@/lib/delivery";
 import { videoLimitFor } from "@/lib/plan-standing";
 import { windowId } from "@/lib/allowance-window";
 import { type LivePlayer, claimPlaying, dropPlayingClaim, keepPlayTicket, keepPlaying } from "@/lib/lesson-play";
-import { PLAYS_PER_CONNECTION_WINDOW, PLAYS_PER_LEARNER_WINDOW, PLAY_REQUEST_UNITS, PLAY_WINDOW_SECONDS, PREVIEW_PLAYS_PER_STORE_WINDOW } from "@/lib/lesson-play-rules";
+import { PLAYS_PER_CONNECTION_WINDOW, PLAYS_PER_LEARNER_WINDOW, PLAY_REQUEST_UNITS, PLAY_REUSE_MIN_SECONDS, PLAY_WINDOW_SECONDS, PREVIEW_PLAYS_PER_STORE_WINDOW } from "@/lib/lesson-play-rules";
 
 /**
  * A press of Play on a lesson video. The lesson page holds nothing when it is drawn (lib/learn.ts, lessonPageVideo).
@@ -72,15 +72,16 @@ export async function POST(request: NextRequest) {
   const found = course ? findLesson(course, lessonId) : null;
   const video = found?.lesson.video ?? null;
   if (!course || !found || !video) return new Response(null, { status: 303, headers: { Location: base, "Cache-Control": "no-store" } });
+  const anonymous = access.state !== "open";
   const open = access.state === "open" && isOpen(course, found.unit, access.start);
-  if (!open && !found.lesson.preview) return new Response(null, { status: 303, headers: { Location: base, "Cache-Control": "no-store" } });
+  // Nor a preview of a store switched off after a report, except to its students (lib/takedown.ts), as on the page.
+  if (!open && (!found.lesson.preview || (store.suspended && anonymous))) return new Response(null, { status: 303, headers: { Location: base, "Cache-Control": "no-store" } });
   const student = access.state === "open" && !access.learner.owner ? access.learner : null;
   if (student && !found.lesson.preview) {
     const blocker = heldBack(course, await passedForGate(course.id, emailKey(student.email))).get(found.lesson.id);
     if (blocker) return new Response(null, { status: 303, headers: { Location: `${base}/${blocker}?held=1#${findLesson(course, blocker)?.lesson.task ? "task" : "quiz"}`, "Cache-Control": "no-store" } });
   }
 
-  const anonymous = access.state !== "open";
   const folder = folderFromPathname(video.pathname);
   const who = anonymous ? "" : `learner:${emailKey(access.learner.email)}`;
   const person = anonymous
@@ -99,8 +100,9 @@ export async function POST(request: NextRequest) {
     else claim = place.claim;
   }
   const same = live !== null && live.pathname === video.pathname;
-  // Another lesson while one of theirs is playing: nothing is signed (the owner's decision of 11 November 2026).
-  if (live && !same) return back("playing");
+  // Another lesson while one of theirs may be playing: nothing is signed (the owner's decision of 11 November 2026),
+  // and the page says in how many minutes that one's token leaves their place.
+  if (live && !same) return back(`playing-${Math.min(30, Math.max(1, Math.ceil((live.expires - PLAY_REUSE_MIN_SECONDS - Date.now() / 1000) / 60)))}`);
   const got = live
     ? { kind: "stream" as const, ...live.player }
     : await lessonVideo(video, videoLimitFor(store), windowId(store), store, { anonymous, free: anonymous });

@@ -148,11 +148,12 @@ export default async function LessonPage({ params, searchParams }: Params) {
   // What kept a press of Play from playing, said above the button (the route's own outcomes; anything else is none).
   const played = typeof query.play === "string" ? query.play : "";
   const busyHours = /^busy-([1-9]|1[0-9]|2[0-4])$/.exec(played);
+  const playingFor = /^playing-([1-9]|[12][0-9]|30)$/.exec(played);
   const playNotice = busyHours
     ? w.playBusyRest(Number(busyHours[1]))
     : played === "kept" ? w.playKeptRest
     : played === "many" ? w.playManyRest
-    : played === "playing" ? w.playPlayingRest
+    : playingFor ? w.playPlayingRest(Number(playingFor[1]))
     : played === "previews" ? w.playPreviewsRest
     : played === "error" ? w.playAgainRest
     : null;

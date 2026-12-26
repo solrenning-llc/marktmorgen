@@ -79,6 +79,7 @@ import { WINBACK_OFFER_COMMANDS } from "@/lib/winback";
 import { MAX_DOOR_BYTES } from "@/lib/upload-door";
 import { FREE_PAUSE_ABOVE_BYTES } from "@/lib/delivery";
 import { PAID_VIDEO_HOURS } from "@/lib/video-admission-rules";
+import { HOLD_UNITS_MOST, HOLD_UNIT_SECONDS } from "@/lib/watch-rules";
 import { TOP_HEIGHT, viewingBytes } from "@/lib/stream-rules";
 import { VISITS_INCLUDED } from "@/lib/traffic-rules";
 import { DELIVERY_WRITE_MAX_BYTES } from "@/lib/webhook-limits";
@@ -2299,24 +2300,30 @@ export function hourCost(): number {
  *
  * PLAY_READ, at the most: PLAY_COMMANDS commands (its paces, SET and INCR each; the store, the listing, the course,
  * the session, the learner's courses and a draft's team, as the page reads them; the gate; the public requests; the
- * video's record with its peek; the hold's three and its give-back's four; the token kept and the ticket; a
- * contract's funding), PLAY_BYTES read and an answer of a redirect. PLAY_EXTRA_COMMANDS more: a signed-in person's
- * claim and its PLAY_CLAIM_READS more reads, and the script that replaces it or lets it go (EVAL, GET, and SET or
- * DEL), or an anonymous press's count and give-back (INCRBY, EXPIRE, DECRBY), never both; and a grant's opened mark.
- * The wait for another press, PLAY_CLAIM_WAIT_MS at the most, is the function's memory held that long.
+ * video's record with its peek; the hold's three, its give-back's four and a grant's opened mark; the token kept and
+ * the ticket, neither sent when a lost answer has the line joined by itself; a contract's funding), PLAY_BYTES read and an answer of a
+ * redirect. Then the dearer of two, never both: a signed-in person's claim, its PLAY_CLAIM_READS more reads, the script
+ * that replaces it or lets it go (EVAL, GET, and SET or DEL) and its wait for another press, PLAY_CLAIM_WAIT_MS of the
+ * function's memory at the most; or an anonymous press's figure (GET) and every unit held, read with it (32 bytes a
+ * unit, at most the largest plan's hours and one press over them).
  */
-const PLAY_EXTRA_COMMANDS = Math.max(1 + 2 * PLAY_CLAIM_READS + 2, 3) + 1;
-const PLAY_COMMANDS = 44 + PLAY_EXTRA_COMMANDS;
+const PLAY_COMMANDS = 45;
 const PLAY_BYTES = 64 * 1024;
-export const PLAY_READ = request("light", PLAY_COMMANDS, PLAY_BYTES) + (PLAY_CLAIM_WAIT_MS / 1000) * MEMORY_SECOND + 1_000 * ORIGIN_PER_BYTE;
+const PLAY_UNITS_MOST = (PAID_VIDEO_HOURS.scale * 3600) / HOLD_UNIT_SECONDS + HOLD_UNITS_MOST;
+export const PLAY_READ = 1_000 * ORIGIN_PER_BYTE + Math.max(
+  request("light", PLAY_COMMANDS + 1 + 2 * PLAY_CLAIM_READS + 2, PLAY_BYTES) + (PLAY_CLAIM_WAIT_MS / 1000) * MEMORY_SECOND,
+  request("light", PLAY_COMMANDS + 1, PLAY_BYTES + PLAY_UNITS_MOST * 32),
+);
 
 /**
  * The hourly reading's own hold commands (lib/watch.ts): the ZCARD measureDue sends with the opened mark's GET, and
- * the ZREMRANGEBYSCORE measure sends with what was watched. A store is read at most once a reading's interval
+ * measure's own: the ZRANGE of the units held (videoReadingHoldBytes at the most), the INCRBY and EXPIRE of what counts
+ * against the previews, and the ZREMRANGEBYSCORE. A store is read at most once a reading's interval
  * (MEASURE_EVERY_MS) while it is in line, and once more MEASURE_SOON_MS after it joins it again: counted here as two
  * readings an hour every hour of a 31-day month, more than it can be read.
  */
-export const VIDEO_READING_HOLD_COMMANDS = 2;
+export const VIDEO_READING_HOLD_COMMANDS = 5;
+export const videoReadingHoldBytes = (tier: Tier) => ((PAID_VIDEO_HOURS[tier] * 3600) / HOLD_UNIT_SECONDS + HOLD_UNITS_MOST) * 64;
 export const VIDEO_READINGS_PER_MONTH = 2 * 24 * 31;
 
 export type Source = { file: string; names: string[] };
@@ -2462,18 +2469,18 @@ export const COST_LINES: CostLine[] = [
   {
     id: "video",
     feature: "Lesson video watched",
-    monthlyUsd: (tier) => PAID_VIDEO_HOURS[tier] * hourCost() + VIDEO_READINGS_PER_MONTH * VIDEO_READING_HOLD_COMMANDS * COMMAND,
+    monthlyUsd: (tier) => PAID_VIDEO_HOURS[tier] * hourCost() + VIDEO_READINGS_PER_MONTH * (VIDEO_READING_HOLD_COMMANDS * COMMAND + videoReadingHoldBytes(tier) * DB_BYTE),
     sources: [
       { file: "lib/video-admission-rules.ts", names: ["PAID_VIDEO_HOURS"] },
-      { file: "lib/watch-rules.ts", names: ["VIDEO_HOURS_INCLUDED", "VIDEO_SECONDS_INCLUDED", "VIDEO_CENTS_PER_HOUR_OVER", "HOLD_UNIT_SECONDS", "HOLD_MIN_SECONDS", "HOLD_SETTLE_MS"] },
-      { file: "lib/watch.ts", names: ["holdPlayback", "ZREMRANGEBYSCORE", "ZCARD", "[\"ZCARD\", holdKey(folder)]", "keepBps"] },
+      { file: "lib/watch-rules.ts", names: ["VIDEO_HOURS_INCLUDED", "VIDEO_SECONDS_INCLUDED", "VIDEO_CENTS_PER_HOUR_OVER", "HOLD_UNIT_SECONDS", "HOLD_UNITS_MOST", "HOLD_MIN_SECONDS", "HOLD_SETTLE_MS"] },
+      { file: "lib/watch.ts", names: ["holdPlayback", "ZREMRANGEBYSCORE", "ZCARD", "[\"ZCARD\", holdKey(folder)]", "previewOf", "previewUnit"] },
       { file: "lib/watch-rules.ts", names: ["PREVIEW_KEEP_BPS", "MEASURE_EVERY_MS", "MEASURE_SOON_MS"] },
       { file: "lib/learn.ts", names: ["holdPlayback(folder, window, limit, Math.min(lessonTokenSeconds(record.seconds), PLAY_BLOCK_SECONDS)", "lessonPageVideo"] },
       { file: "lib/lesson-play-rules.ts", names: ["PLAY_REQUEST_UNITS", "PLAYS_PER_CONNECTION_WINDOW", "PLAYS_PER_LEARNER_WINDOW", "PREVIEW_PLAYS_PER_STORE_WINDOW", "PLAY_WINDOW_SECONDS", "PLAY_TICKET_SECONDS", "PLAY_REUSE_MIN_SECONDS", "PLAY_BLOCK_SECONDS", "PLAY_CLAIM_SECONDS", "PLAY_CLAIM_POLL_MS", "PLAY_CLAIM_WAIT_MS", "PLAY_CLAIM_READS"] },
       { file: "app/api/store/course/play/route.ts", names: ["takePublicRequest(store, anonymous ? \"public\" : \"buyer\", Date.now(), PLAY_REQUEST_UNITS)"] },
       { file: "lib/stream.ts", names: ["life ? await life(record) : PLAYER_SECONDS"] },
     ],
-    basis: "Every hour of the plan watched, and no more: a lesson's player token, which nothing takes back, is signed only for the playback held for it against the window's room (the plan's seconds less those measured less every unit still held), and the hourly reading gives back what a token held once it ran out an interval before (lib/watch.ts, holdPlayback; tests/video-hours-ceiling.test.ts). So the legacy invoice line past 400 hours is never reached (tests/plan-cost-registry.test.ts holds it below). The hold is made by a press of Play, never by a page drawn; a press is PLAY_REQUEST_UNITS of the store's public requests, taken before its hold, which cost at least PLAY_READ, so it is inside the visits and public-requests lines. An anonymous press never takes the window below PREVIEW_KEEP_BPS of what it has left, nor anonymous previews past the rest of the plan's hours over the window. A signed-in person holds one block of PLAY_BLOCK_SECONDS at most at a time in a store. The hourly reading's own hold commands, VIDEO_READING_HOLD_COMMANDS, are priced at VIDEO_READINGS_PER_MONTH readings, more than a store can be read in a month. Not verified, unknown and never zero (this line is priced at the plan's hours exactly, which it does not certify until a dated official source or a measured test closes each): whether the service stops a video already playing when its token runs out, how late its watched count can be (a unit goes back an interval after its token ran out, HOLD_SETTLE_MS), and one token's link shared with others watching at once, which only the service could refuse. Meanwhile a grant keeps the store in line to be read for PLAYER_SECONDS and an hour after its token was signed (lib/watch.ts, WATCHING_FOR_MS), so watching past a block is measured and stops the next presses; a student's day is one visit however many lessons are opened (the visits line's convention).",
+    basis: "Every hour of the plan watched, and no more: a lesson's player token, which nothing takes back, is signed only for the playback held for it against the window's room (the plan's seconds less those measured less every unit still held), and the hourly reading gives back what a token held once it ran out an interval before (lib/watch.ts, holdPlayback; tests/video-hours-ceiling.test.ts). So the legacy invoice line past 400 hours is never reached (tests/plan-cost-registry.test.ts holds it below). The hold is made by a press of Play, never by a page drawn; a press is PLAY_REQUEST_UNITS of the store's public requests, taken before its hold, which cost at least PLAY_READ, so it is inside the visits and public-requests lines. An anonymous press never takes the window below PREVIEW_KEEP_BPS of what it has left, nor what previews hold, and what was watched while one was held, past the rest of the plan's hours over the window (measure). A signed-in person holds one block of PLAY_BLOCK_SECONDS at most at a time in a store. The hourly reading's own hold commands, VIDEO_READING_HOLD_COMMANDS, are priced at VIDEO_READINGS_PER_MONTH readings, more than a store can be read in a month. Not verified, unknown and never zero (this line is priced at the plan's hours exactly, which it does not certify until a dated official source or a measured test closes each): whether the service stops a video already playing when its token runs out, how late its watched count can be (a unit goes back an interval after its token ran out, HOLD_SETTLE_MS), one token's link shared with others watching at once, which only the service could refuse, and a video played faster than normal with the player's own speed control (lib/stream.ts, showSpeed): at twice the speed a token plays twice its seconds, and whether the service counts those or the clock's. Meanwhile a grant keeps the store in line to be read for PLAYER_SECONDS and an hour after its token was signed (lib/watch.ts, WATCHING_FOR_MS), so watching past a block is measured and stops the next presses; a student's day is one visit however many lessons are opened (the visits line's convention).",
   },
   {
     id: "visits",

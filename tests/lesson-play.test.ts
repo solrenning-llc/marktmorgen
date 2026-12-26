@@ -52,6 +52,7 @@ const shift = Date.UTC(2026, 10, 15) - clock();
 Date.now = () => clock() + shift;
 const HOLDS = `nl:watch:hold:${FOLDER}`;
 const SECONDS = `nl:watch:sec:${FOLDER}:${WINDOW}`;
+const ANON = `nl:watch:anon:${FOLDER}:${WINDOW}`;
 const file = { pathname: PATH, name: "a.mp4", bytes: 1, contentType: "video/mp4", addedAt: "2026-11-01T00:00:00.000Z" };
 const root = process.cwd();
 const read = (path: string) => readFileSync(join(root, path), "utf8");
@@ -292,7 +293,7 @@ async function main(): Promise<void> {
       }
       // Everything held was watched, measured and given back, as the hourly reading would.
       measured += (await held()) * rules.HOLD_UNIT_SECONDS;
-      await redis.pipeline([["DEL", HOLDS], ["SET", SECONDS, String(measured)]]);
+      await redis.pipeline([["DEL", HOLDS], ["SET", SECONDS, String(measured)], ["SET", ANON, String(measured)]]);
     }
     console.log(`anonymous seconds granted over eight cycles: ${granted}, measured ${measured} of ${STUDIO_LIMIT}`);
     is("over eight cycles of watching, anonymous previews hold at most half of Studio's 32 hours", measured <= STUDIO_LIMIT / 2, true);
@@ -326,7 +327,7 @@ async function main(): Promise<void> {
   part("the reading's own hold commands are priced");
   {
     const registry = read("tests/plan-cost-registry.ts");
-    is("the registry prices the reading's ZCARD (measureDue) and ZREMRANGEBYSCORE (measure)", /VIDEO_READING_HOLD_COMMANDS\s*=\s*2\b/.test(registry) && registry.includes("VIDEO_READING_HOLD_COMMANDS * COMMAND"), true);
+    is("the registry prices the reading's five commands: measureDue's ZCARD and measure's four", /VIDEO_READING_HOLD_COMMANDS\s*=\s*5\b/.test(registry) && registry.includes("VIDEO_READING_HOLD_COMMANDS * COMMAND"), true);
   }
   done();
 }

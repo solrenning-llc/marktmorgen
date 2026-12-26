@@ -17,7 +17,7 @@ import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { emailKey, storeKey } from "@/lib/learn";
 import { saveCourse, type Course } from "@/lib/course";
 import { coursesWords } from "@/lib/buyer-words/courses";
-import { addProduct, claimHandle, ensureStatsId, ensureStoreId, setProductCourse, setProductHidden, setSubscription, storeFolder, storeForEmail, type Store } from "@/lib/store";
+import { addProduct, claimHandle, ensureStatsId, ensureStoreId, noteTakedown, setProductCourse, setProductHidden, setSubscription, storeFolder, storeForEmail, type Store } from "@/lib/store";
 import { windowId } from "@/lib/allowance-window";
 import { streamPath } from "@/lib/stream-rules";
 import { PAID_VIDEO_HOURS } from "@/lib/video-admission-rules";
@@ -272,18 +272,33 @@ async function main(): Promise<void> {
     const live = await press("student", "lesson000002");
     const heldBefore = await held();
     const moved = await press("student", "lesson000001");
-    is("the student's press of another lesson is told a lesson of theirs is playing", moved.play, "playing");
+    is("the student's press of another lesson is told in how many minutes it can play", moved.play, "playing-28");
     is("and holds nothing more", await held(), heldBefore);
-    const told = await page("student", "lesson000001", { play: "playing" });
-    is("the page says so in plain words, and frames no player", [told.includes(inHtml(w.playPlayingRest)), framesPlayer(told)], [true, false]);
+    const told = await page("student", "lesson000001", { play: "playing-28" });
+    const wait = w.playPlayingRest as unknown;
+    const inMinutes = (minutes: number) => (typeof wait === "function" ? String(wait(minutes)) : "");
+    is("the page says so in plain words, and frames no player", [inMinutes(28).includes("in about 28 minutes"), told.includes(inHtml(inMinutes(28))), framesPlayer(told)], [true, true, false]);
+    is("one minute is said as one", inMinutes(1).includes("in about 1 minute."), true);
+    const longer = await page("student", "lesson000001", { play: "playing-31" });
+    is("never more than half an hour", longer.includes("another lesson&#x27;s video"), false);
     const again = await press("student", "lesson000002");
     is("the same lesson still plays, on the same token", [/^[0-9a-f]{24}$/.test(again.play), expires(await src("student", "lesson000002", again.play)) === expires(await src("student", "lesson000002", live.play))], [true, true]);
 
     // Presses at once, alternating lessons: still one block, so a person can never sum blocks by racing them.
     await redis.pipeline([["DEL", HOLDS]]);
     const many = await Promise.all(Array.from({ length: 8 }, (_, i) => press("second", i % 2 ? "lesson000001" : "lesson000002", `198.51.100.${200 + i}`)));
-    is("eight presses at once by one student: each plays one lesson or is told one is playing", many.every((p) => /^[0-9a-f]{24}$/.test(p.play) || p.play === "playing"), true);
+    is("eight presses at once by one student: each plays one lesson or is told one is playing", many.every((p) => /^[0-9a-f]{24}$/.test(p.play) || /^playing-/.test(p.play)), true);
     is("and hold one half-hour block, six units, not eight", await held(), 6);
+  }
+
+  part("A store switched off after a report plays its previews to its students only, as its page does");
+  {
+    await noteTakedown(OWNER, null, true);
+    const before = await held();
+    const refused = await press("stranger");
+    is("a stranger is sent to the course, with nothing more held", [refused.location, await held()], [`${BASE}/@kilnworks/course/${id}`, before]);
+    is("its student is not", (await press("second")).location.startsWith(`${BASE}/@kilnworks/course/${id}/lesson000001?play=`), true);
+    await noteTakedown(OWNER, null, false);
   }
 
   part("a connection past its pace reads nothing of the store");

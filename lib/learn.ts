@@ -49,7 +49,7 @@ import { folderFromPathname, freeDeliveryPause, recordDelivery } from "@/lib/del
 import { PLAYER_SECONDS, freshRecord, isStreamConfigured, playerFor } from "@/lib/stream";
 import { isStreamPath, shapeOf } from "@/lib/stream-rules";
 import { type HoldAnswer, holdPlayback, watchedForAdmission } from "@/lib/watch";
-import { HOLD_MIN_SECONDS, PREVIEW_KEEP_BPS } from "@/lib/watch-rules";
+import { HOLD_MIN_SECONDS } from "@/lib/watch-rules";
 import { PLAY_BLOCK_SECONDS } from "@/lib/lesson-play-rules";
 import { calendarWindow } from "@/lib/allowance-window";
 import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
@@ -1201,7 +1201,7 @@ export async function signedMedia(file: ProductFile, seconds: number): Promise<s
  *   busy       (a press of Play) other viewers' tokens hold the room; `until`
  *              is the moment the time they do not use is back by
  *   kept       (an anonymous press of Play) what is left is kept for the
- *              store's students (PREVIEW_KEEP_BPS)
+ *              store's students (PREVIEW_KEEP_BPS, lib/watch-rules.ts)
  */
 export type LessonVideo =
   | { kind: "file"; src: string }
@@ -1272,7 +1272,7 @@ export async function lessonVideo(file: ProductFile, limit: number | null = null
     // Held against the window's room before the token is signed (lib/watch.ts, holdPlayback), a block at most.
     let held: HoldAnswer = null;
     const player = await playerFor(file.pathname, Date.now(), async (record) => {
-      held = await holdPlayback(folder, window, limit, Math.min(lessonTokenSeconds(record.seconds), PLAY_BLOCK_SECONDS), Date.now(), how.anonymous === true ? PREVIEW_KEEP_BPS : 0);
+      held = await holdPlayback(folder, window, limit, Math.min(lessonTokenSeconds(record.seconds), PLAY_BLOCK_SECONDS), Date.now(), how.anonymous === true ? record.id : null);
       return typeof held === "number" ? held : null;
     });
     const answer = held as HoldAnswer;

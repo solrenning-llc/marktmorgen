@@ -615,6 +615,10 @@ async function checks(): Promise<void> {
   is("control: never deleted, all three", await quoted(), [[true, true, true], [true, true, true], [true, true, true]]);
   deletedAt(sec - 50_000);
   is("deleted between the two: what they wrote since is shown and kept; what they wrote before, and another member's words with their address, are not", await quoted(), [[false, true, false], [false, true, false], [false, true, false]]);
+  const everybody = subscriptions;
+  subscriptions = [{ ...sub("sub_test_m8", "", aboutThem, false), start_date: sec - 20_000 }];
+  is("words with their address from a member Stripe gives no address for are not taken for their own", (await quoted())[0], [false, false, false]);
+  subscriptions = everybody;
   deletedAt(sec - 20_000);
   is("joined in the deletion's own second: not since", (await quoted())[0], [false, false, false]);
   deletedAt("not a time");

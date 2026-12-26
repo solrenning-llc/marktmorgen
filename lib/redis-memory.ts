@@ -1043,7 +1043,9 @@ export class MemoryRedis {
         // lib/checkout-ask.ts ASK_AGAIN: a retried ask put back only while the entry it was taken with waits in its index.
         if (key.startsWith("-- marktmorgen:ask-again:v3\n") && args[0] === "3" && args.length === 8) {
           const [, queue, index, done, was, at, member, flight] = args;
+          this.scriptCalls += 1;
           if (this.run(["ZSCORE", index, was]) === null) return -1;
+          this.scriptCalls += 5;
           const added = this.run(["ZADD", queue, at, member]);
           this.run(["ZREM", index, was]);
           this.run(["ZADD", index, at, member]);
@@ -1054,6 +1056,7 @@ export class MemoryRedis {
         // lib/checkout-ask.ts ASK_DONE: an ask finished, out of its person's index and out of the in-flight records.
         if (key.startsWith("-- marktmorgen:ask-done:v1\n") && args[0] === "2" && args.length === 5) {
           const [, index, done, member, flight] = args;
+          this.scriptCalls += 2;
           this.run(["ZREM", index, member]);
           this.run(["ZREM", done, flight]);
           return 1;
@@ -1093,7 +1096,9 @@ export class MemoryRedis {
         // lib/checkout-ask.ts ASK_TAKE: an ask taken off the queue and, in the same step, recorded as in flight.
         if (key.startsWith("-- marktmorgen:ask-take:v1\n") && args[0] === "2" && args.length === 6) {
           const [, queue, done, member, now, flight] = args;
+          this.scriptCalls += 1;
           if (Number(this.run(["ZREM", queue, member])) !== 1) return 0;
+          this.scriptCalls += 1;
           this.run(["ZADD", done, now, flight]);
           return 1;
         }

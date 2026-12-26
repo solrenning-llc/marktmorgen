@@ -95,8 +95,11 @@ const DONE = "nl:recover:asks:done";
 export const ASK_FLIGHT_SECONDS = 60 * 60;
 /** The finishes a run retries at the most before it sends anything (sweepAsked). */
 const SWEEP_MOST = 200;
-/** Commands an asked reminder adds for its record of being in flight: ASK_TAKE's EVAL and ZADD, ASK_DONE's EVAL and ZREM. */
-export const ASK_FLIGHT_COMMANDS = 4;
+/**
+ * Commands an asked reminder adds, at the most, for its record of being in flight: ASK_TAKE's EVAL and ZADD, ASK_DONE's
+ * EVAL and ZREM; and for each time it is put back, ASK_TAKE's two again and ASK_AGAIN's last ZREM.
+ */
+export const ASK_FLIGHT_COMMANDS = 4 + 3 * REMINDER_RETRIES;
 /**
  * One person's asks at one store, the same members at the same times as in QUEUE, written and taken out with it: what
  * that person's erasure and copy read (Claude 2 nuvem B on #4290), so they never scan every store's asks, nor every

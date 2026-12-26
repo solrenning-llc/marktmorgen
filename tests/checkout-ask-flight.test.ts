@@ -8,8 +8,9 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ASK_FLIGHT_SECONDS, askIndexKey, askReminder, forgetAskPerson, sendAsked } from "@/lib/checkout-ask";
+import { ASK_FLIGHT_COMMANDS, ASK_FLIGHT_SECONDS, askIndexKey, askReminder, forgetAskPerson, sendAsked } from "@/lib/checkout-ask";
 import { readListing } from "@/lib/catalog";
+import { REMINDER_RETRIES } from "@/lib/reminder-retry";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setProductLink, setRecovery, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { paidPeriod } from "./billing-period-fixture";
@@ -132,6 +133,35 @@ test("a retried ask leaves no in-flight record behind", async () => {
   assert.equal(holds(QUEUE), true, "put back for a later try");
   assert.equal(holds(index), true);
   assert.equal(holds(DONE), false, "back in the queue, it is no longer in flight");
+});
+
+test("an ask put back every time it can be costs what is priced for its record", async () => {
+  await queued();
+  const [plain, error] = [redis.pipeline, console.error];
+  const counter = redis as unknown as { scriptCalls: number };
+  const billed: Record<string, number> = {};
+  redis.pipeline = (async (batch: (string | number)[][]) => {
+    const before = counter.scriptCalls;
+    const reply = await plain(batch);
+    const name = batch[0][0] === "EVAL" ? /^-- marktmorgen:(ask-[a-z]+):/.exec(String(batch[0][1]))?.[1] : undefined;
+    if (name) billed[name] = (billed[name] ?? 0) + batch.length + counter.scriptCalls - before;
+    return reply;
+  }) as typeof redis.pipeline;
+  console.error = () => {};
+  try {
+    for (let n = 0; n <= REMINDER_RETRIES; n += 1) {
+      const [member] = redis.run(["ZRANGEBYSCORE", QUEUE, "-inf", "+inf"]) as string[];
+      redis.run(["ZADD", QUEUE, 0, member]);
+      const put = await sendAsked(async () => { throw new Error("synthetic store read unavailable"); }, Date.now() + 10_000);
+      assert.equal(put.retried, n < REMINDER_RETRIES ? 1 : 0);
+    }
+  } finally {
+    redis.pipeline = plain;
+    console.error = error;
+  }
+  // Before the record: one ZREM to take it, ASK_AGAIN with one command fewer to put it back, one ZREM to finish it.
+  const without = (REMINDER_RETRIES + 1) + (billed["ask-again"] - REMINDER_RETRIES) + 1;
+  assert.equal(billed["ask-take"] + billed["ask-again"] + billed["ask-done"] - without, ASK_FLIGHT_COMMANDS);
 });
 
 test("control: a healthy finish clears the index and the in-flight record in one step", async () => {

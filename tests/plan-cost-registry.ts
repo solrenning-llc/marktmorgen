@@ -68,6 +68,7 @@ import { CERTIFICATE_PDF_MAX_BYTES } from "@/lib/certificate-pdf";
 import { CERTIFICATE_PASS_EVERY_SECONDS, CERTIFICATE_REFUND_CHECKS_PER_MONTH, CERTIFICATE_REFUND_PAGES_PER_STORE, CERTIFICATE_REFUND_RETRY_CHECKS_PER_MONTH } from "@/lib/certificate-refunds";
 import { LOST_DISPUTE_PAGES } from "@/lib/refunds";
 import { RECEIPT_BATCH_SHAPE } from "@/lib/receipt-batch";
+import { REMINDER_RETRIES } from "@/lib/reminder-retry";
 import { monthlyEmails, type Tier } from "@/lib/plan";
 import { MAIL_CLICK_KEY_COMMANDS } from "@/lib/mail-clicks";
 import { MAIL_GAP_COMMANDS_PER_CHECK, MAIL_GAP_TRIAL_CHECKS, mailGapCheckLimit } from "@/lib/mail-frequency";
@@ -553,12 +554,13 @@ export const API_HOOK_ACCESS_EXTRA_COMMANDS = 41;
 /**
  * What an asked-for checkout reminder adds for its record of being in flight (lib/checkout-ask.ts, DONE; Codex X6's
  * LOW on #4290, #5285): its take off the queue becomes ASK_TAKE (the EVAL, its ZREM and ZADD, two more than the ZREM
- * alone) and its finish ASK_DONE (the EVAL, the index's ZREM and DONE's, two more), as Upstash bills a script. Priced
+ * alone) and its finish ASK_DONE (the EVAL, the index's ZREM and DONE's, two more), as Upstash bills a script; and each time a
+ * failed send puts it back (REMINDER_RETRIES at the most), it is taken again and its record cleared (ASK_AGAIN), three more. Priced
  * on every store email with the note's own (UNIT_COST.email), as if each were an asked reminder. A finish done again
  * by a later run (sweepAsked) is one more ASK_DONE only after a reply was lost, and the run's one ZRANGEBYSCORE of DONE
  * is the five-minute job's own, bounded by its schedule.
  */
-export const ASK_FLIGHT_COMMANDS = 4;
+export const ASK_FLIGHT_COMMANDS = 4 + 3 * REMINDER_RETRIES;
 /**
  * What reading back one delivery line adds at the most (lib/webhooks.ts, writeLines and countNotKept; Claude 7 on
  * #3446, 6889869993): a SET answered in a shape it cannot read, or a call that failed, is followed by one GET of the
@@ -2620,7 +2622,7 @@ export const COST_LINES: CostLine[] = [
       { file: "lib/email.ts", names: ["EmailMeter", "metered"] },
       { file: "lib/store-contact.ts", names: ["MAX_PER_DAY"] },
       { file: "lib/ses.ts", names: ["markMaybe", "unmarkMaybe", "notMaybeTaken"] },
-      { file: "lib/checkout-ask.ts", names: ["ASKS_PER_STORE_DAY", "ASK_FLIGHT_COMMANDS = 4", "ASK_TAKE", "ASK_DONE", "sweepAsked"] },
+      { file: "lib/checkout-ask.ts", names: ["ASKS_PER_STORE_DAY", "ASK_FLIGHT_COMMANDS = 4 + 3 * REMINDER_RETRIES", "ASK_TAKE", "ASK_DONE", "sweepAsked"] },
       { file: "lib/assistant-reminder-rules.ts", names: ["ASSIST_REMINDERS_PER_STORE_DAY"] },
       { file: "lib/winback.ts", names: ["ONCE_PER_DAYS"] },
       { file: "lib/checkout-recovery.ts", names: ["RECOVERY_ADMIT", "redis.call('SADD', KEYS[4], ARGV[2])", "redis.call('EXPIRE', KEYS[4], ARGV[3])", "CARTS_NOTE_SECONDS"] },

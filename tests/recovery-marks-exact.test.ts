@@ -21,7 +21,7 @@ import { UnknownReplyError } from "@/lib/redis-reply";
 import { remindAbandoned, remindAssisted } from "@/lib/checkout-recovery";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, setProductLink, setRecovery, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { suppressCommand } from "@/lib/suppression";
-import { forgetNoted } from "@/lib/erasure-index";
+import { forgetNoted, noteForErasure, notesKey } from "@/lib/erasure-index";
 import { store as redis } from "./redis-stub";
 import { paidPeriod } from "./billing-period-fixture";
 import { STOP_LINK_FENCE_COMMANDS } from "./plan-cost-registry";
@@ -391,6 +391,18 @@ test("a store deleted while its reminder waited on Stripe or was written: no ema
     redis.run(["SET", idKey, ref]);
     assert.deepEqual([met, outcome, sent.slice(before), traces().filter((key) => !kept.has(key))], [true, "skip", [], []], label);
   }
+});
+
+test("the store deleted meanwhile: the notes that lead to the buyer's earlier links stay", async () => {
+  const store = await shop();
+  const { id, email } = fresh();
+  const earlier = "nl:recover:link:an-earlier-one";
+  await redis.pipeline(noteForErasure(store.statsId!, email, earlier));
+  const idKey = `nl:store:id:${store.sid}`;
+  const ref = redis.run(["GET", idKey]) as string;
+  const outcome = await intercept(isLink, async (commands, real) => { redis.run(["DEL", idKey]); return real(commands); }, () => remindAbandoned(store, left(id, email)));
+  redis.run(["SET", idKey, ref]);
+  assert.deepEqual([outcome, redis.run(["ZRANGE", notesKey(store.statsId!, email), 0, -1])], ["skip", [earlier]]);
 });
 
 test("a store that moved to another address meanwhile still sends", async () => {

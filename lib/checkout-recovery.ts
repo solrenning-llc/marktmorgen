@@ -170,8 +170,8 @@ export function productLink(store: Store, productId: string): string {
 class StopLinkErased extends Error {}
 
 /**
- * Whether the store was deleted since the reminder read it: its id key is deleted in the same step its deletion begins
- * (closeStoreRecord, lib/store.ts). One that moved to another address still has it. Read exactly: anything but a text
+ * Whether the store was deleted since the reminder read it: its id key goes in the same step as its record
+ * (closeStoreRecord, lib/store.ts), before what the store kept is looked for. One that moved to another address still has it. Read exactly: anything but a text
  * or an exact null is unknown and throws, never "still there". A store from before ids has no such key and is not asked.
  */
 async function storeDeleted(store: Store): Promise<boolean> {
@@ -691,9 +691,10 @@ async function deliver(
   try {
     stop = await stopLink(store, email);
     // Asked once the link is there, as late as can be: a deletion that began before leaves its records unread by this
-    // pass, so what the pass wrote about the buyer is taken away here; one that begins after finds the link's note.
+    // pass, so what the pass wrote about the buyer is taken away here (of the notes only this link's: the others still lead to
+    // the buyer's earlier links); one that begins after finds the link's note.
     if (await storeDeleted(store)) {
-      await redisPipeline([["DEL", linkKey(stop.token)], ["DEL", sentKey(id)], ["DEL", onceKey(statsId, email, onceFor)], ["DEL", cartsKey(statsId, email)], ["DEL", notesKey(statsId, email)]]);
+      await redisPipeline([["DEL", linkKey(stop.token)], ["DEL", sentKey(id)], ["DEL", onceKey(statsId, email, onceFor)], ["DEL", cartsKey(statsId, email)], ["ZREM", notesKey(statsId, email), linkKey(stop.token)]]);
       return "skip";
     }
   } catch (error) {

@@ -162,7 +162,7 @@ async function main(): Promise<void> {
     redis.run(["SET", today, String(STORE_READINGS_PER_DAY)]);
     is("(control) the day's readings used and no copy of the sales: a record without them", (await refreshVerified(store, NOW))?.salesRead, false);
     is("such a record is read again", await needsNumbers(store), true);
-    is("but not for a store with no sales to read", await needsNumbers({ ...store, stripeAccountId: undefined } as Store), false);
+    is("but not for a store with no sales to read", await needsNumbers({ ...store, stripeAccountId: undefined } as unknown as Store), false);
     redis.run(["DEL", today]);
     const cookie = `${SESSION_COOKIE}=${await openSession(OWNER)}`;
     const saved = await linksPost(new NextRequest("https://marktmorgen.com/api/store/numbers-links", {

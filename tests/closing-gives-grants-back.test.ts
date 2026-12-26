@@ -438,6 +438,46 @@ async function main(): Promise<void> {
     is("and nothing is left to decide", redis.run(["HGET", BATCH_KEY, ref]), null);
   }
 
+  part("A closing that stops after the team's step: its teammate is still known on the next run");
+  for (const [how, lost] of [["the step's own answer is lost", true], ["the next step fails", false]] as const) {
+    const { statsId, at } = await withPersonal();
+    const store = (await storeForEmail(X))!;
+    const MATE = "mate@example.com";
+    const mate = hostId(MATE);
+    const theirs = [`nl:meet:conn:hosts:google:h:${mate}`, hostCalendarKeys(mate)[0]!];
+    if (!(await putMember(store, MATE, "admin"))) throw new Error("setup: no teammate");
+    redis.run(["DEL", hostConn]);
+    redis.run(["SREM", meetUser("google"), `h:${HOST}`]);
+    redis.run(["SET", theirs[0], meetConnection("hosts", "google", 0, mate)]);
+    redis.run(["SET", theirs[1], "{}"]);
+    redis.run(["SADD", meetUser("google"), `h:${mate}`]);
+    let stopped = 0;
+    await answering((commands) => {
+      const team = commands.some((c) => c[0] === "EVAL" && c.some((v) => String(v).includes(`nl:team:log:${store.sid}`)));
+      if (lost ? team && !stopped : stopped === 1) {
+        if (team) for (const command of commands) redis.run(command);
+        stopped = 2;
+        return [null];
+      }
+      if (team && !stopped) stopped = 1;
+      return undefined;
+    }, () => walked(at, 1));
+    is(`${how}: set-up: it stopped, with the store still there`, [stopped, await gone(), theirs.map((key) => redis.run(["EXISTS", key]))], [2, false, [1, 1]]);
+    await markDue(X, at - 1000);
+    await walked(at + WALK_GAP_MS + 1, 4);
+    is("their connection and calendar go, the access goes back, and the team's record goes with the store", [await gone(), asked, theirs.map((key) => redis.run(["EXISTS", key])), redis.run(["EXISTS", `nl:team:${store.sid}`])], [true, ["google revoke google-refresh"], [0, 0], 0]);
+    is("nothing of it waits", [redis.run(["HGET", BATCH_KEY, X]), statsId === store.statsId], [null, true]);
+  }
+
+  part("Too little time, with somebody else on the account");
+  {
+    const { at } = await withPersonal();
+    redis.run(["SET", `nl:meet:conn:${OTHER}:google`, meetConnection(OTHER, "google")]);
+    redis.run(["SADD", meetUser("google"), OTHER]);
+    await withCutoff(Date.now() + GIVE_BACK_ROOM_MS - 1_000, () => walked(at));
+    is("theirs is kept, and still to decide", [asked, personal(), waitingFor()], [[], [1, 1, 1], [X]]);
+  }
+
   part("Another store of theirs is still open");
   {
     const { at } = await withPersonal();

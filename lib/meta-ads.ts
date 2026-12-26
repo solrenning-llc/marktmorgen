@@ -731,8 +731,9 @@ export async function disconnectMeta(statsId: string): Promise<MetaAccount | nul
 
 /**
  * Forgets one store's connection and what was read from it, each deletion confirmed. When the answer is lost or cannot
- * be this command's, it is asked for once more: left there, a connection already gone would be passed over by the next
- * notice or press, and its owner never told. Never over a connection made since.
+ * be this command's, what is left is read, and only when something is, it is asked for once more: a connection already
+ * gone would be passed over by the next notice or press, and its owner never told. Never when the read finds a
+ * connection made since, nor when it finds nothing left, as one made after the read would be all there is to delete.
  */
 async function forget(statsId: string, c: Connection): Promise<void> {
   const deletions = [
@@ -744,8 +745,12 @@ async function forget(statsId: string, c: Connection): Promise<void> {
   ];
   const what = "a Meta connection's deletion";
   await deleteConfirmed(deletions, what).catch(async (error: unknown) => {
-    const now = await exactConnection(statsId);
-    if (now && now.connectedAt !== c.connectedAt) throw error;
+    // In one request, so a connection made between two reads is not taken for what is left of the old one.
+    const left = repliesFor(await redisPipeline([["GET", connKey(statsId)], ["EXISTS", readKey(statsId)], ["EXISTS", linesKey(statsId)], ["SISMEMBER", STORES_KEY, statsId], ["SISMEMBER", userKey(c.user), statsId]]), 5);
+    if (!left) throw error;
+    const [now, ...rest] = left;
+    if (now === null && rest.every((reply) => reply === 0)) return;
+    if (now !== null && parseConnection(now, false)?.connectedAt !== c.connectedAt) throw error;
     await deleteConfirmed(deletions, what);
   });
 }

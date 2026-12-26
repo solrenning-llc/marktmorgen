@@ -188,6 +188,9 @@ for (const [who, op, key, run] of DELETIONS) {
     seedZoom(ZOOM, "cstats");
     seedMeta(META, "cstats");
     bend(op, key, 2);
+    // What is left of a Meta connection is read before it is asked again: gone, it is done, so here that does not read either.
+    const bent = redis.pipeline;
+    redis.pipeline = (async (commands: Command[]) => (commands[1]?.[0] === "EXISTS" && commands[1][1] === "nl:metaads:read:cstats" ? [] : bent.call(redis, commands))) as typeof redis.pipeline;
     try {
       await assert.rejects(run);
     } finally { restore(); }
@@ -220,7 +223,8 @@ for (const [label, told] of [["lost", () => { throw new Error("no answer (test)"
       once(conn, told);
       try {
         assert.equal(said(await run()), "cstats");
-        assert.equal(sent.filter((c) => c[0] === "DEL" && c[1] === conn).length, 2, "asked twice");
+        // Meta's are read first, and all were gone: nothing is deleted again (a meeting's are, under its lock).
+        assert.equal(sent.filter((c) => c[0] === "DEL" && c[1] === conn).length, conn.startsWith("nl:metaads:") ? 1 : 2);
       } finally { restore(); }
       assert.equal(redis.run(["EXISTS", conn]), 0);
     }
@@ -237,6 +241,49 @@ test("Meta: connected again while the answer was on its way: the new connection 
     await assert.rejects(() => forgetMetaUser(META));
   } finally { restore(); }
   assert.equal(redis.run(["GET", key]), again);
+});
+
+test("Meta: connected again once the first deletion is known to have landed: the new connection is not taken away", async () => {
+  for (const run of [() => forgetMetaUser(META), () => disconnectMeta("cstats")]) {
+    redis.clear();
+    seedMeta(META, "cstats");
+    const key = metaConnKey("cstats");
+    const again = JSON.stringify({ ...(JSON.parse(String(redis.run(["GET", key]))) as object), connectedAt: Date.now() });
+    let deleted = false;
+    let back = false;
+    redis.pipeline = (async (commands: Command[]) => {
+      const out = await real(commands);
+      if (!deleted && commands[0]?.[0] === "DEL" && commands[0][1] === key) {
+        deleted = true;
+        throw new Error("no answer (test)");
+      }
+      // Their new connection is kept just after the read that found the old one gone.
+      if (deleted && !back && commands[0]?.[0] === "GET" && commands[0][1] === key) {
+        back = true;
+        redis.run(["SET", key, again]);
+        redis.run(["SADD", META_STORES, "cstats"]);
+        redis.run(["SADD", metaUserKey(META), "cstats"]);
+      }
+      return out;
+    }) as typeof redis.pipeline;
+    try {
+      await run().catch(() => {});
+    } finally { restore(); }
+    assert.equal(back, true);
+    assert.equal(redis.run(["GET", key]), again);
+  }
+});
+
+test("Meta: a deletion that landed in part is asked for once more", async () => {
+  for (const kept of ["nl:metaads:read:cstats", "nl:stats:cstats:spend:meta"]) {
+    redis.clear();
+    seedMeta(META, "cstats");
+    once(metaConnKey("cstats"), () => { throw new Error("no answer (test)"); }, () => { redis.run(["SET", kept, "{}"]); });
+    try {
+      await disconnectMeta("cstats");
+    } finally { restore(); }
+    assert.equal(redis.run(["EXISTS", kept]), 0);
+  }
 });
 
 test("Meta callback: an unknown store list answers 503 with no confirmation code, so Meta asks again", async () => {

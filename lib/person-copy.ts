@@ -33,7 +33,7 @@ import { leadsKey, parseContact } from "@/lib/contacts";
 import { readDeals, readFields, readPersonTasks, readStages, readValues } from "@/lib/crm";
 import { readPersonNotes } from "@/lib/buyer-profile";
 import { readForms, readResponses, responderOf } from "@/lib/form-store";
-import { listRequests } from "@/lib/payment-request-store";
+import { requestsOfPerson } from "@/lib/payment-request-store";
 import { VersionUnreadError, listAgreements, readVersionExact } from "@/lib/agreement-store";
 import { doneLessons, studentDates } from "@/lib/learn";
 import { attemptOf, passedQuizzes } from "@/lib/quiz";
@@ -362,12 +362,14 @@ export const COPIERS: Readonly<Record<string, Copier>> = {
     return out;
   },
   "lib/payment-request-store.ts": async (s) => {
-    const list = await listRequests(s.store);
+    // From the person's own set, as their deletion takes them (forgetRequestsPerson): the store's list stops at what
+    // its plan keeps, so an older request still kept was left out.
+    const list = await requestsOfPerson(s.store, s.email);
     if (list === null) throw new Error("the payment requests could not be read");
     // The request's id is the secret in its pay link, a key, left out: they have it in the email that sent it. So are
     // the store's own id, the last checkout opened for it and the internal reason an email failed (as for agreements);
     // what was asked, paid and refunded stays.
-    return list.filter((r) => same(r.email, s.email)).map(({ id: _id, sid: _sid, session: _session, failed: _failed, ...kept }) => {
+    return list.map(({ id: _id, sid: _sid, session: _session, failed: _failed, ...kept }) => {
       void [_id, _sid, _session, _failed];
       return kept;
     });

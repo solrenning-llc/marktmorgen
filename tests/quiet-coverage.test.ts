@@ -62,6 +62,19 @@ async function main() {
   store = { ...store, handle: "harbor-kitchen", previousHandles: ["harbor"] };
   calls = 0;
   is("the same quiet stretch is not written about again under a new address", [await checkQuiet(store, now + day), emails], ["fine", 1]);
+  // A stretch told about before its mark was kept by the store's id: the mark is under the address of that day.
+  const last = Math.max(...times);
+  for (const at of ["harbor-kitchen", "harbor"]) {
+    await redis.pipeline([["DEL", `nl:quiet:sent:${store.sid}:${last}`, `nl:quiet:sent:harbor-kitchen:${last}`, `nl:quiet:sent:harbor:${last}`], ["SET", `nl:quiet:sent:${at}:${last}`, "1"]]);
+    calls = 0;
+    is(`nor one told about under ${at} before the mark was the store's own`, [await checkQuiet(store, now + (at === "harbor" ? 2 : 3) * day), emails], ["fine", 1]);
+  }
+  await redis.pipeline([["DEL", `nl:quiet:sent:harbor:${last}`]]);
+  const real = redis.pipeline;
+  redis.pipeline = (async (commands: (string | number)[][]) => (commands[0]?.[0] === "MGET" && String(commands[0][1]).startsWith("nl:quiet:sent:") ? ["?"] : real.call(redis, commands))) as typeof redis.pipeline;
+  calls = 0;
+  is("old marks that do not read: nothing is sent", [await checkQuiet(store, now + 4 * day), emails], ["skipped", 1]);
+  redis.pipeline = real;
   done();
 }
 main().catch(error => { console.error(error); process.exit(1); });

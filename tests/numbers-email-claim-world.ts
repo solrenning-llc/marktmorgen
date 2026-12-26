@@ -25,7 +25,7 @@ export async function visitedFolders(month?: string): Promise<string[]> {
   return [...control.folders];
 }
 export async function storeOf(folder: string) {
-  return { handle: folder, name: "Fixture Store", email: "owner@example.test", statsId: "b".repeat(32), sid: "f".repeat(32), currency: "usd", weeklyAi: false, subscriptionActive: true, trialEnds: 0 };
+  return { handle: folder, previousHandles: [], name: "Fixture Store", email: "owner@example.test", statsId: "b".repeat(32), sid: "f".repeat(32), currency: "usd", weeklyAi: false, subscriptionActive: true, trialEnds: 0 };
 }
 export async function weeklySummary(): Promise<string | null> { return null; }
 export function aiAvailableFor(): boolean { return false; }

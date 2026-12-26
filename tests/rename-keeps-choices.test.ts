@@ -6,7 +6,8 @@
  */
 import { heardOff, setHeardOff } from "@/lib/heard";
 import { leaveWeeklyTeam, setWeeklyTeam, weeklyTeam } from "@/lib/stats-report";
-import { type Store, claimHandle, ensureStatsId, ensureStoreId, releaseHandle, renameHandle, storeForEmail } from "@/lib/store";
+import { releaseAddress } from "@/lib/release-address";
+import { type Store, claimHandle, ensureStatsId, ensureStoreId, renameHandle, storeForEmail } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -41,7 +42,7 @@ async function main(): Promise<void> {
   is("the same two people, and still not asked", [await weeklyTeam(store), await heardOff(store)], [[ANA, BEN], true]);
 
   part("Another store that takes the old address starts with its own");
-  is("(control) the address is let go", (await releaseHandle(OWNER, "harbor")).ok, true);
+  is("(control) the address is let go", (await releaseAddress(OWNER, "harbor")).ok, true);
   await redis.pipeline([["DEL", "nl:store:handle:harbor"]]);
   const next = await storeAt(NEXT, "harbor");
   is("nobody chosen, and buyers are asked", [await weeklyTeam(next), await heardOff(next)], [[], false]);
@@ -62,6 +63,32 @@ async function main(): Promise<void> {
   await leaveWeeklyTeam(store, ANA);
   await leaveWeeklyTeam(store, BEN);
   is("somebody who stops their copy is off both", await weeklyTeam(store), []);
+  await setHeardOff(store, false);
+
+  part("A choice from before goes along with a rename, and stays with its store when the address is let go");
+  await before();
+  store = await renamed("harbor-bakery");
+  is("still read under the new address", [await weeklyTeam(store), await heardOff(store)], [[ANA], true]);
+  await setHeardOff(store, false);
+  store = await renamed("harbor-kitchen");
+  is("asked again, and back at the old address: still asked", await heardOff(store), false);
+  store = await renamed("harbor-bakery");
+  await redis.pipeline([["SADD", "nl:heard:off", "harbor-kitchen"]]);
+  const real = redis.pipeline;
+  const odd = async (command: string, key: string) => {
+    redis.pipeline = (async (commands: (string | number)[][]) => (commands[0]?.[0] === command && commands[0][1] === key ? ["?"] : real.call(redis, commands))) as typeof redis.pipeline;
+    const told = await releaseAddress(OWNER, "harbor-kitchen").then((r) => r.ok, () => "failed");
+    redis.pipeline = real;
+    return [told, (await storeForEmail(OWNER))!.previousHandles.includes("harbor-kitchen")];
+  };
+  is("the list does not read: the address is not let go", await odd("SMEMBERS", "nl:weekly:to:harbor-kitchen"), ["failed", true]);
+  is("nor when the mark does not", await odd("SISMEMBER", "nl:heard:off"), ["failed", true]);
+  is("(control) let go", (await releaseAddress(OWNER, "harbor-kitchen")).ok, true);
+  store = (await storeForEmail(OWNER))!;
+  is("its store keeps both", [await weeklyTeam(store), await heardOff(store)], [[ANA], true]);
+  await redis.pipeline([["DEL", "nl:store:handle:harbor-kitchen"]]);
+  const third = await storeAt("third@example.com", "harbor-kitchen");
+  is("whoever takes it next begins with neither", [await weeklyTeam(third), await heardOff(third)], [[], false]);
   done();
 }
 

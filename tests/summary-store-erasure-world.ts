@@ -3,7 +3,7 @@ import { readStats as baseReadStats } from "./numbers-email-claim-world";
 import { sendEmail as baseMail } from "./numbers-email-retry-world";
 import { postToChat as basePost } from "./numbers-email-retry-world";
 export const summary = {
-  store: { handle: "fixture-store", name: "Fixture Store", email: "owner@example.test", statsId: "b".repeat(32), sid: "a".repeat(32), extra: false, currency: "usd", weeklyAi: true, subscriptionActive: true, trialEnds: 0 },
+  store: { handle: "fixture-store", previousHandles: [] as string[], name: "Fixture Store", email: "owner@example.test", statsId: "b".repeat(32), sid: "a".repeat(32), extra: false, currency: "usd", weeklyAi: true, subscriptionActive: true, trialEnds: 0 },
   afterNumbers: undefined as undefined | (() => Promise<void>),
   afterPost: undefined as undefined | (() => Promise<void>),
   afterMail: undefined as undefined | (() => Promise<void>),

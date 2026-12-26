@@ -2,7 +2,7 @@ import { type Store, ensureListId, storeForIdExact, storeRef } from "@/lib/store
 import { listForNaming } from "@/lib/store-readings";
 import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
-import { DELETION_RUN_SECONDS, type MembersFence, erasedWithinCommand } from "@/lib/suppression";
+import { DELETION_RUN_SECONDS, type MembersFence, erasedWithinCommand, suppressedAmongCommand, wholeErasedReply } from "@/lib/suppression";
 
 /** Times a store whose list another request may be making is read again. */
 const LIST_LOOKS = 3;
@@ -41,13 +41,23 @@ export async function membersFence(store: Store, emails: string[], startedAt: nu
 
 /**
  * Whether somebody of the fence was deleted from the store as recently as the write against it refuses: asked before
- * something is sent that the write alone would be too late for (a form's email, app/api/store/form/route.ts). Two
- * commands an address. An answer that does not read is not "no": it throws.
+ * something is sent that the write alone would be too late for (a form's email, app/api/store/form/route.ts). One
+ * command for all of them, and three more when somebody has a print: only the newest is weighed, on Redis's own clock.
+ * An answer that does not read is not "no": it throws.
  */
 export async function justDeleted(fence: MembersFence | null): Promise<boolean> {
   if (!fence) return false;
   const seconds = DELETION_RUN_SECONDS + Math.max(0, Math.ceil(fence.ranSeconds));
-  const gone = repliesFor(await redisPipeline(fence.emails.map((email) => erasedWithinCommand(fence.listId, email, seconds))), fence.emails.length);
-  if (!gone || gone.some((reply) => reply !== 0 && reply !== 1)) throw new UnknownReplyError("whether somebody was just deleted from a store");
-  return gone.includes(1);
+  const unread = () => new UnknownReplyError("whether somebody was just deleted from a store");
+  const prints = wholeErasedReply(repliesFor(await redisPipeline([suppressedAmongCommand(fence.listId, fence.emails)]), 1)?.[0], fence.emails.length);
+  let newest = -1;
+  prints.forEach((at, i) => {
+    if (at === null) return;
+    if (!/^\d+$/.test(String(at))) throw unread();
+    if (newest < 0 || Number(at) > Number(prints[newest])) newest = i;
+  });
+  if (newest < 0) return false;
+  const gone = repliesFor(await redisPipeline([erasedWithinCommand(fence.listId, fence.emails[newest], seconds)]), 1)?.[0];
+  if (gone !== 0 && gone !== 1) throw unread();
+  return gone === 1;
 }

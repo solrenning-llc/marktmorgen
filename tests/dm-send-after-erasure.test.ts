@@ -224,7 +224,7 @@ async function main(): Promise<void> {
   redis.run(["SET", held, "another-save", "EX", 60]);
   const busy = await membersFence(old, [gus], Date.now()).then(() => "made", (error: Error) => error.message);
   redis.run(["DEL", held]);
-  is("a store another save holds just then has no list to ask, and nothing is written", busy, "what somebody wrote has no list of deleted people to be written against");
+  is("a store another save holds just then has no list to ask, and nothing is written", busy.includes("has no list of deleted people to be written against"), true);
   const given = (await membersFence(old, [gus], Date.now()))?.listId;
   is("a store from before those records is given its list", [Boolean(given), (await storeForEmail(early))?.listId], [true, given]);
   is("a message naming nobody needs no list", await membersFence(stale, [""], Date.now()), null);

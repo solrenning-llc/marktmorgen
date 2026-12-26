@@ -5566,7 +5566,7 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
                     for one in mine: os.close(one)
             try:
                 for one in (disk, found): mine.append(os.dup(one))
-                thread = threading.Thread(target=run, daemon=True); thread.start(); RUN_THREADS.append(thread)
+                thread = threading.Thread(target=run, daemon=True); RUN_THREADS.append(thread); thread.start()   # noted first: once started, its files are its own
             except BaseException:
                 for one in mine: os.close(one)
                 raise

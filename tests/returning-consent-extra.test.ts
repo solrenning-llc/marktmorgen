@@ -186,7 +186,7 @@ async function main(): Promise<void> {
   const gone = "0".repeat(64);
   is("a link that is not there: told, and not kept", await press(pastProduct, gone, "198.51.100.64"), `${pastProduct}?returning=link#returning`);
   is("none of them opened a checkout", opened.length - before, 0);
-  is("a member price asked with a box ticked: told, with the link kept", await press(shippedId, token, "198.51.100.66", [["member", "10"], ["bump", pastProduct]]), `${shippedId}?member=alone&rtoken=${token}#buy`);
+  is("a member price asked with a box checked: told, with the link kept", await press(shippedId, token, "198.51.100.66", [["member", "10"], ["bump", pastProduct]]), `${shippedId}?member=alone&rtoken=${token}#buy`);
   is("and the link still opens one", await press(pastProduct, alone, "198.51.100.65"), "https://checkout.stripe.com/c/pay/test");
   opened.pop();
 

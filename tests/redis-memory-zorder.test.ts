@@ -61,6 +61,20 @@ const CASES: Case[] = [
   ["inf", ["EVAL", SLOT_TAKE, "1", "k", "b", "1"], 0, [["b", "inf"]]],
   ["zset", ["EVAL", SLOT_TAKE, "1", "k", "b", "inf"], 0, [["b", "1"]]],
   ["zset", ["EVAL", SLOT_TAKE, "1", "k", "b", "1.0"], 1, []],
+  // Its conference, N3: a word that JavaScript reads and Lua does not is no number, however large it would be.
+  ["inf", ["EVAL", SLOT_TAKE, "1", "k", "b", `0b${"1".repeat(1100)}`], 0, [["b", "inf"]]],
+  ["zset", ["EVAL", SLOT_TAKE, "1", "k", "b", "0b1"], 0, [["b", "1"]]],
+  ["zset", ["EVAL", SLOT_TAKE, "1", "k", "b", "0o1"], 0, [["b", "1"]]],
+  ["zset", ["EVAL", SLOT_TAKE, "1", "k", "b", ""], 0, [["b", "1"]]],
+  ["zset", ["EVAL", SLOT_TAKE, "1", "k", "b", "1_0"], 0, [["b", "1"]]],
+  // And one that Lua reads and JavaScript does not is one.
+  ["zset", ["EVAL", SLOT_TAKE, "1", "k", "b", "0x1p0"], 1, []],
+  ["zset", ["EVAL", SLOT_TAKE, "1", "k", "b", " \t1 \n"], 1, []],
+  ["zset", ["EVAL", SLOT_TAKE, "1", "k", "b", "1\0x"], 1, []],
+  ["zset", ["EVAL", SLOT_TAKE, "1", "k", "b", "1 x"], 0, [["b", "1"]]],
+  ["inf", ["EVAL", SLOT_TAKE, "1", "k", "b", "INFINITY"], 1, []],
+  ["inf", ["EVAL", SLOT_TAKE, "1", "k", "b", " inf "], 1, []],
+  ["inf", ["EVAL", SLOT_TAKE, "1", "k", "b", "1e400"], 1, []],
   // Review of #6020, 3: a bound is read up to its first NUL, a score to its end.
   ["zset", ["ZCOUNT", "k", "(1\0garbage", "+inf"], 0],
   ["zset", ["ZCOUNT", "k", "1\0garbage", "+inf"], 1],
@@ -318,6 +332,7 @@ const SAMPLE: string[] = (() => {
     const digits = `${Math.floor(next() * 10)}.${Math.floor(next() * 1e15)}`;
     words.push(`${pick(["", "-", "+"])}${digits}e${pick(["", "+", "-"])}${pick([Math.floor(next() * 340), 300 + Math.floor(next() * 30), 320 + Math.floor(next() * 10)])}`);
   }
+  words.push("1 ", " 1 ", "1 x", "1\0", "1\0x", "1 \0x", "\0", "0b1", "0o1", "0x", "0x ", "1_0", " inf ", "infinit", "+1", "--1", "1e400", "-1e400", "1e-400");
   words.push(" 1", "\t2", " 0x1p0", "  ", "", "(", "inf", "-INF", "Infinity", "nan", "-nan", "0b10", "0o7", "1e", "0x1p", "0x.p1");
   return words;
 })();
@@ -396,6 +411,15 @@ test("Redis 7 answers every case, and every reading after it, as written here", 
       await send(["DEL", "s"]);
       const there = [await send(["ZADD", "s", word, "m"]), await send(["ZSCORE", "s", "m"]), await send(["ZCOUNT", "edges", word, "+inf"]), await send(["ZCOUNT", "edges", "-inf", `(${word}`])];
       const here = [standIn(store, ["ZADD", "s", word, "m"]), standIn(store, ["ZSCORE", "s", "m"]), standIn(bounds, ["ZCOUNT", "edges", word, "+inf"]), standIn(bounds, ["ZCOUNT", "edges", "-inf", `(${word}`])];
+      // And as a script's tonumber() reads it: the place taken back is one whose score is the same number.
+      for (const held of ["0", "1", "inf", "-inf", ...(typeof there[1] === "string" ? [there[1]] : [])]) {
+        const taken = async (run: (command: string[]) => Promise<Reply> | Reply) => {
+          await run(["ZADD", "t", held, "m"]);
+          return [await run(["EVAL", SLOT_TAKE, "1", "t", "m", word]), await run(["ZSCORE", "t", "m"])];
+        };
+        const [byStandIn, byRedis] = [await taken((command) => standIn(store, command)), await taken(send)];
+        assert.deepEqual([byStandIn[0], byStandIn[1] === null], [byRedis[0], byRedis[1] === null], `${JSON.stringify(word)} asked of a script, ${held} held`);
+      }
       // The score is compared as the double it reads back as: Redis's fpconv_dtoa (Grisu2) can end on a digit one off the
       // shortest nearest one that the stand-in writes, for the same double (issue #6007); every other answer as written.
       const same = typeof here[1] === "string" && typeof there[1] === "string" && here[1] !== there[1] && Number(here[1]) === Number(there[1]);

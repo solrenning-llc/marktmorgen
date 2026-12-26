@@ -5932,13 +5932,18 @@ function redisFloat(raw: unknown): number {
 }
 
 /**
- * Whether a script that compares two numbers with tonumber() takes these as the same one: a score as ZSCORE answers it,
- * "inf" and "-inf" included, which Number() reads as NaN, equal to nothing (review of #6020).
+ * What a script's tonumber() reads from text (Lua 5.1's luaO_str2d): strtod up to the first NUL, with spaces before the
+ * number and after it taken, "inf" and "-inf" as ZSCORE answers them included. NaN, equal to nothing, where tonumber()
+ * gives nil: an empty word, and what strtod does not read, such as the "0b11" and "0o7" that Number() takes (review of
+ * #6020).
  */
-function sameNumber(held: unknown, asked: unknown): boolean {
-  const read = (raw: unknown) => (/^[+-]?inf$/i.test(String(raw)) ? (String(raw).startsWith("-") ? -Infinity : Infinity) : Number(raw));
-  return read(held) === read(asked);
+function luaNumber(raw: unknown): number {
+  const [text] = String(raw ?? "").split("\0", 1);
+  return strtod(text.replace(/^[ \t\n\v\f\r]+/, "").replace(/(?<![ \t\n\v\f\r])[ \t\n\v\f\r]+$/, ""))?.value ?? NaN;
 }
+
+/** Whether a script that compares two numbers with tonumber() takes these as the same one (luaNumber). */
+const sameNumber = (held: unknown, asked: unknown): boolean => luaNumber(held) === luaNumber(asked);
 
 /** A score as a sorted set keeps it: -0 is kept as 0, as Redis 7.4 reads it back (ZADD k -0 m, then ZSCORE: "0"). */
 const kept = (score: number): number => (score === 0 ? 0 : score);

@@ -4,7 +4,7 @@ import { useState } from "react";
 import { UrlField } from "@/components/url-field";
 import { type LinkCheck, checkWith } from "@/lib/url-check";
 import { reportAnswer } from "@/lib/report-response";
-import { MAX_REPORT_CONTACT, MAX_REPORT_NAME, MAX_REPORT_TEXT, MAX_REPORT_URL, REPORT_PROBLEMS, type ReportKind } from "@/lib/takedown-rules";
+import { MAX_REPORT_CONTACT, MAX_REPORT_NAME, MAX_REPORT_TEXT, MAX_REPORT_URL, REPORT_PROBLEMS, REPORT_STATEMENTS, type ReportKind } from "@/lib/takedown-rules";
 
 // The page's address, checked when its field is left by the reading the notice is held to (lib/takedown-rules.ts), and required.
 const URL_SHAPE = checkWith((raw) => (/^https?:\/\/\S+$/i.test(raw) ? raw : null), REPORT_PROBLEMS.url, MAX_REPORT_URL);
@@ -24,6 +24,7 @@ export function ReportForm({ url: given }: { url: string }) {
   const [error, setError] = useState("");
   const set = (name: keyof typeof fields) => (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setFields({ ...fields, [name]: event.target.value });
   const copyright = kind === "copyright";
+  const statements = REPORT_STATEMENTS[kind];
 
   async function send(event: React.FormEvent) {
     event.preventDefault();
@@ -120,19 +121,11 @@ export function ReportForm({ url: given }: { url: string }) {
         <legend className="field-label">Your statements</legend>
         <label className="flex min-h-11 items-start gap-3 text-sm text-ink">
           <input type="checkbox" checked={goodFaith} onChange={(e) => setGoodFaith(e.target.checked)} className="mt-0.5 size-5 shrink-0 accent-violet-brand" />
-          <span>
-            {copyright
-              ? "I believe in good faith that the use described above is not authorized by the copyright owner, its agent or the law."
-              : "I believe in good faith that the content described above is illegal, for the reasons I gave."}
-          </span>
+          <span>{statements.goodFaith}</span>
         </label>
         <label className="flex min-h-11 items-start gap-3 text-sm text-ink">
           <input type="checkbox" checked={accurate} onChange={(e) => setAccurate(e.target.checked)} className="mt-0.5 size-5 shrink-0 accent-violet-brand" />
-          <span>
-            {copyright
-              ? "The information in this notice is accurate, and, under penalty of perjury, I am the owner of the copyright or authorized to act on the owner's behalf."
-              : "The information in this notice is accurate and complete to the best of my knowledge."}
-          </span>
+          <span>{statements.accurate}</span>
         </label>
       </fieldset>
       <div>

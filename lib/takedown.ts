@@ -35,7 +35,7 @@ import { noteTaskUpload } from "@/lib/assignment";
 import { withLock } from "@/lib/redis-lock";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { type Listing, productIdFromAddress, readListing } from "@/lib/catalog";
-import { type ReportInput, handleIn } from "@/lib/takedown-rules";
+import { REPORT_STATEMENTS, type ReportInput, handleIn } from "@/lib/takedown-rules";
 import { type PictureNames, withdrawProductPicture } from "@/lib/picture-withdraw";
 
 const REPORT_SECONDS = 400 * 86_400;
@@ -79,7 +79,7 @@ export async function fileReport(input: ReportInput, ip: string, origin: string)
       `From: ${report.name} <${report.email}>`,
       report.contact ? `Address or telephone: ${report.contact}` : "",
       `Signed: ${report.signature}`,
-      "They stated, in good faith, that the use is not authorized, and that the notice is accurate and, under penalty of perjury, that they are authorized to act.",
+      `They confirmed: "${REPORT_STATEMENTS[report.kind].goodFaith}" "${REPORT_STATEMENTS[report.kind].accurate}"`,
       "",
       "Open it to act on it (the link works for 60 days):",
       `${origin}/takedown/${token}`,

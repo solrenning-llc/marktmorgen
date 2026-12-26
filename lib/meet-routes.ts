@@ -145,7 +145,7 @@ export async function finishConnect(request: NextRequest, provider: MeetProvider
   if (!isConfigured(provider)) return notFound();
   const origin = originFrom(request);
   if (!(await withinLimit("meet-return", clientAddress(request), RETURNS_PER_TEN_MINUTES, 600))) {
-    return away(origin, "/studio?meet=limited");
+    return away(origin, "/studio/meetings?meet=limited");
   }
   const cookie = request.cookies.get(SESSION_COOKIE)?.value ?? "";
   const email = await emailForSession(cookie);
@@ -153,7 +153,7 @@ export async function finishConnect(request: NextRequest, provider: MeetProvider
 
   const params = request.nextUrl.searchParams;
   const taken = await takeConsent(provider, params.get("state") ?? "", { sessionCookie: cookie, email });
-  if (!taken) return away(origin, `/studio?meet=expired&p=${provider}`);
+  if (!taken) return away(origin, `/studio/meetings?meet=expired&p=${provider}`);
   // A team host connecting their own calendar: a page of its own, and checks of its own.
   if (taken.host) return finishHostConnect(request, origin, email, taken);
   // Still allowed on that very store, read now: a role taken away while the

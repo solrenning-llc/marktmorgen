@@ -5433,16 +5433,21 @@ class RunGroup:
         """Ends every process left in the run's groups: no process can start one more (pids.max 0), and each is sent
         SIGKILL, in rounds until none is left (END_ROUNDS at most, END_PAUSE apart), by the kernel itself where it can
         (cgroup.kill, with cgroup v2). A process that is still there after the last round is an error that says so: never
-        a run whose processes may still be going."""
+        a run whose processes may still be going. A round the system refuses is made again too: a count that is being
+        told to stop may hold, for a moment more, every file this process may open."""
         for _ in range(END_ROUNDS):
-            pids = self.left()
-            if not pids: return
-            self.write(self.groups[-1], "pids.max", 0)
-            if self.v2 and os.path.exists(os.path.join(self.groups[0], "cgroup.kill")):
-                self.write(self.groups[0], "cgroup.kill", 1)
-            else:
-                for pid in pids: self.kill(pid)
+            wrong = None
+            try:
+                pids = self.left()
+                if not pids: return
+                self.write(self.groups[-1], "pids.max", 0)
+                if self.v2 and os.path.exists(os.path.join(self.groups[0], "cgroup.kill")):
+                    self.write(self.groups[0], "cgroup.kill", 1)
+                else:
+                    for pid in pids: self.kill(pid)
+            except OSError as e: wrong = e
             time.sleep(END_PAUSE)
+        if wrong: raise wrong
         pids = self.left()
         if pids: raise SystemExit(f"processes of a test run could not be ended: {sorted(pids)[:20]}")
 

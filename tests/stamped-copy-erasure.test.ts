@@ -268,6 +268,23 @@ async function main(): Promise<void> {
   is("a note that is not paid for is not written, and the copy found is not handed over", [refused.kind === "kept" && (await run("GET", annRecord)) === null, Number(await run("SCARD", annWho))], [false, 1]);
   await redis.pipeline([["DEL", annWho], ["DEL", stamp.stampedFileKey(shop.sid, atlas)], ["DEL", annRecord]]);
 
+  part("A copy recorded before copies were noted is noted at the buyer's next download, so their deletion finds it");
+  const joy = { reference: "cs_test_j1O2y3A4b5C6", email: "joy@example.com", paidAt: Date.UTC(2026, 10, 24) / 1000 };
+  const joyWho = stamp.stampedCopiesKey(shop.sid, joy.email);
+  const joyRecord = stamp.copyKey(joy.reference, atlas);
+  const joyFirst = await stamp.stampedDelivery(atlas, joy, shop, meter, fence);
+  const joyPath = joyFirst.kind === "kept" ? joyFirst.copy.pathname : "";
+  is("control: a copy made now has a record that says it is noted, and the word stays out of the answer", [(JSON.parse(String(await run("GET", joyRecord))) as { noted?: unknown }).noted, "noted" in (joyFirst as { copy: object }).copy], [true, false]);
+  asked.length = 0;
+  const fromRecord = await stamp.stampedDelivery(atlas, joy, shop, counted, fence);
+  is("control: it is handed over from the record", [fromRecord, asked], [joyFirst, []]);
+  // As it was before: the copy and its record, with no note and nothing said of one.
+  await redis.pipeline([["DEL", joyWho], ["DEL", stamp.stampedFileKey(shop.sid, atlas)], ["SET", joyRecord, JSON.stringify((joyFirst as { copy: object }).copy)]]);
+  const old = await stamp.stampedDelivery(atlas, joy, shop, counted, fence);
+  is("the same copy is handed over, noted now, its note paid for", [old.kind === "kept" && old.copy.pathname === joyPath, await run("SCARD", joyWho), asked], [true, 1, [COPY_NOTE_UNITS]]);
+  is("so their deletion deletes the copy and its record", [(await erasePerson(shop, joy.email, { kind: "person" })).ok, world.files.has(joyPath), await run("GET", joyRecord)], [true, false, null]);
+  await redis.pipeline([["DEL", stamp.stampedFileKey(shop.sid, atlas)]]);
+
   part("A write whose answer was lost is checked against the note too");
   const ben = { reference: "cs_test_b1E2n3B4c5D6", email: "ben@example.com", paidAt: Date.UTC(2026, 10, 24) / 1000 };
   const benWho = stamp.stampedCopiesKey(shop.sid, ben.email);

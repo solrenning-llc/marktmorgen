@@ -424,11 +424,11 @@ export async function forgetStampedPerson(store: DataStore, email: string, found
 
 /**
  * Keeps a copy's record only while the store's data room has space for it (lib/store-data.ts): without it the buyer
- * still gets the copy, and each later download asks the file store for it (one HEAD) before stamping another.
+ * still gets the copy, and each later download asks the file store for it (one HEAD) first. It says the copy is noted.
  */
 async function keepRecord(store: DataStore, key: string, copy: ProductFile): Promise<void> {
   if (isRedisConfigured() && (await keepFor(store, COPY_RECORD_BYTES, COPY_RECORD_SECONDS))) {
-    await redisPipeline([["SET", key, JSON.stringify(copy), "EX", COPY_RECORD_SECONDS]]);
+    await redisPipeline([["SET", key, JSON.stringify({ ...copy, noted: true }), "EX", COPY_RECORD_SECONDS]]);
   }
 }
 
@@ -543,7 +543,9 @@ export async function stampedDelivery(
       const [cached, noted] = await redisPipeline([["GET", key], ["GET", problemKey(file.pathname)]]);
       if (typeof cached === "string") {
         try {
-          return { kind: "kept", copy: JSON.parse(cached) as ProductFile };
+          // One written before copies were noted does not say so: its copy is noted first, as one with no record, below.
+          const { noted: isNoted, ...copy } = JSON.parse(cached) as ProductFile & { noted?: unknown };
+          if (isNoted === true) return { kind: "kept", copy };
         } catch {}
       }
       // An EPUB refused for what it is (signed, encrypted, unreadable) is
@@ -670,14 +672,7 @@ async function deleteFolder(folder: string): Promise<void> {
 
 /** Puts a folder down to be tried again. False when that could not be confirmed (rule 24: SADD answers 0 or 1). */
 async function noteDrop(folder: string): Promise<boolean> {
-  if (!isRedisConfigured()) return false;
-  try {
-    const replies = repliesFor(await redisPipeline([["SADD", DROP_QUEUE, folder]]), 1);
-    const added = replies ? countOf(replies[0]) : null;
-    return added === 0 || added === 1;
-  } catch {
-    return false;
-  }
+  return putDown(DROP_QUEUE, folder);
 }
 
 /**
@@ -797,9 +792,7 @@ async function unnoteFile(sid: string, fileId: string, pages: number): Promise<b
 }
 
 /** A store named only by its id, for a give-back of its data room (giveData), which never reads the plan's fields. */
-function storeById(sid: string): DataStore {
-  return { sid, subscriptionActive: false, subscriptionId: null, trialEnds: 0, planEndedAt: "" };
-}
+const storeById = (sid: string): DataStore => ({ sid, subscriptionActive: false, subscriptionId: null, trialEnds: 0, planEndedAt: "" });
 
 /** Puts a file being removed on UNNOTE_QUEUE, unless its list is read empty. True only when it is known to be there. */
 async function listRemoved(sid: string, fileId: string): Promise<boolean> {
@@ -823,13 +816,8 @@ async function unnoteDropped(sid: string, fileId: string): Promise<void> {
 /** Puts an item down on a list to be tried again. False when that could not be confirmed. */
 async function putDown(queue: string, item: string): Promise<boolean> {
   if (!isRedisConfigured()) return false;
-  try {
-    const replies = repliesFor(await redisPipeline([["SADD", queue, item]]), 1);
-    const added = replies ? countOf(replies[0]) : null;
-    return added === 0 || added === 1;
-  } catch {
-    return false;
-  }
+  const added = await redisPipeline([["SADD", queue, item]]).then((r) => countOf(repliesFor(r, 1)?.[0]), () => null);
+  return added === 0 || added === 1;
 }
 
 /** Takes an item off a list once its work is confirmed done. Throws when the answer is not 0 or 1. */

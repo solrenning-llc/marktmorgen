@@ -2364,8 +2364,10 @@ def reasoning_block(rd, st):
     """A piece of a reasoning block (its text, its summary or the provider's opaque data), joined to the block its index
     began: the pieces of one block share its index, and the blocks are kept in the order they began. A piece whose
     fields are all null brings nothing and is skipped, with nothing counted. A piece is kept whole or not at all: it is
-    checked whole, and counted whole against the cap, before anything of it is kept. A piece with no index, with a type
-    or an id other than the one its block already has, with a field that is not of its kind, or with a type, an id or
+    checked whole, and counted whole against the cap, before anything of it is kept. A piece of a
+    type other than the one its block already has begins another block at that index, in the order it came: Gemini 4 Neon
+    sends its reasoning's text and then the provider's data of it, both at index 0 (27 December 2026). A piece with no
+    index, with an id other than the one its block already has, with a field that is not of its kind, or with a type, an id or
     another field (not the text, the summary or the data) that carries half of a character, is refused, never placed by
     a guess, and the refusal shuts the pieces (shut_pieces). The index is a whole number, counted by its digits as it is
     kept; the type and the id are text; text, summary and data arrive in pieces, whose halves of a character may come
@@ -2403,6 +2405,7 @@ def reasoning_piece(rd, st):
         if v is None: continue
         names[k] = whole(v, f"reasoning block's {k}")
         if slot is not None and slot.get(k, v) != v:
+            if k == "type": slot = None; continue
             raise Transient(f"a piece of the reasoning block at index {str(idx)[:40]} comes with {name} other than its block's")
     texts, fields = {}, {}
     for k, v in rd.items():

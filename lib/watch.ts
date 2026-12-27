@@ -18,11 +18,12 @@
  *   nl:watch:hold:<folder>          the time player tokens still out may be watched for
  *   nl:watch:anon:<folder>:<month>  the seconds watched that month counted against anonymous previews
  *
- * Read by the hour, and only where somebody is watching. A press of Play
- * that gets a token says so (the opened mark, written with its hold), which
- * puts the store in line to be read ten minutes on and every hour after,
- * until no token of its was signed for longer than a player's token can last
- * and an hour (WATCHING_FOR_MS). A store nobody watches is never asked about.
+ * Read by the hour, and only where somebody is watching. A lesson page that
+ * frames a video says so (opened), and so does a hold (holdPlayback, which no
+ * page asks for yet), in the step that makes it. Either puts the store in line
+ * to be read ten minutes on and every hour after, until no token of its was
+ * signed for longer than a player's token can last and an hour
+ * (WATCHING_FOR_MS). A store nobody watches is never asked about.
  *
  * What this errs toward. A video that is deleted takes with it whatever was
  * watched since its last reading, at most an hour's worth: never counted,
@@ -77,6 +78,7 @@ const ANON_KEEP_SECONDS = 40 * 24 * 60 * 60;
 const AGAIN_MS = 15 * 60 * 1000;
 
 const FOLDER_PATTERN = /^[0-9a-f]{32}$/;
+
 /**
  * A lesson video of this store was just framed for somebody. Puts the store
  * in line to be read, if it is not in line already.

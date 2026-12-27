@@ -12595,6 +12595,35 @@ def seen_late(lasts, seconds, late, noted=True):
     if not noted: os.waitid = cannot_tell
     try: return late_look(lambda pid: None, seconds=seconds, late=late, command=("sleep", str(lasts)))[0]
     finally: os.waitid = real
+def waited(joins, seconds, slow=0.0):
+    """How a run of true ends in a SessionGroup whose join is joins(pid), and how its own thread, slow to go on once told,
+    asks when it ended: by the process it holds or by its number, and what it is told; with the files left open then."""
+    group, real, before, asked = SessionGroup(), os.waitid, open_files(), []
+    group.join = joins
+    def waitid(kind, *a):
+        try: said = real(kind, *a) and "ended"
+        except ChildProcessError: said = "none"
+        asked.append(("held" if kind == os.P_PIDFD else "number", said)); time.sleep(slow)
+        if said == "none": raise ChildProcessError(errno.ECHILD, "none")
+    os.waitid = waitid
+    try:
+        got = review.run_limited(["true"], TMP, TMP, None, None, seconds, 0.05, lambda: group)
+        until = time.monotonic() + 10
+        while (not asked or open_files() != before) and time.monotonic() < until: time.sleep(0.02)
+        return got, asked, open_files() - before
+    finally: os.waitid = real
+check("the thread left behind as it puts a run into its groups asks when it ended of the process it holds, not of a number that"
+      " may be another's by then, and is over", waited(lambda pid: time.sleep(1.5), 0.2), ((-9, "time"), [("held", "none")], 0))
+check("a run seen over before its seconds is over in time, however late its own thread notes that",
+      waited(lambda pid: None, 0.25, 0.35), ((0, None), [("held", "ended")], 0))
+def number_kept(pid):
+    """Ends the run as it is put into its groups, and notes whether its number is still its own once that was seen."""
+    kills(pid)
+    try: KEPT_NUMBER.append(os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is not None)
+    except ChildProcessError: KEPT_NUMBER.append(False)
+KEPT_NUMBER = []
+check("a run that ends by itself as it is put into its groups keeps its number until it is in them, so no other process is",
+      (late_look(number_kept, late=0)[0], KEPT_NUMBER), ((-9, None), [True]))
 check("a run looked at late is over in time by when it ended, not by when it was seen: one that lasted more than its seconds"
       " has passed them, one that ended before has not; and where nothing tells when it ended, by when it was seen",
       [seen_late(0.8, 0.4, 1.5), seen_late(0.2, 1, 1.5), seen_late(0.8, 0.4, 1.5, noted=False), seen_late(0.2, 5, 0.6, noted=False)],
@@ -12746,9 +12775,12 @@ check("a run whose working directory is not there raises its own error, its grou
 REAL_CHECK = ("on the system's own control groups, a run that starts more processes than its limit is held to it,"
               " one past its memory is ended and said so, and none of their processes, nor their groups, is left")
 linked, given = os.path.join(TMP, "linked"), SessionGroup(); os.symlink(tempfile.mkdtemp(dir=TMP), linked)
-check("a folder given by a link is not taken: no group is made for the run, nothing of it starts, and nothing is left open",
-      [stopped_text(lambda: review.run_limited(["touch", mark + "-linked"], TMP, linked, None, None, groups=lambda: given)), given.calls,
-       os.path.exists(mark + "-linked"), open_files() - before], ["NotADirectoryError", [], False, 0])
+check("a folder given by a link is not taken, with a slash or a dot after it either: no group is made for the run, nothing of it"
+      " starts, and nothing is left open; one that is no link is, with a slash after it too",
+      [[stopped_text(lambda: review.run_limited(["touch", mark + "-linked"], TMP, linked + end, None, None, groups=lambda: given))
+        for end in ("", "/", "//", "/.")], given.calls, os.path.exists(mark + "-linked"), open_files() - before,
+       review.run_limited(["true"], TMP, TMP + "/", None, None, 30, 0.05, SessionGroup)],
+      [["NotADirectoryError"] * 4, [], False, 0, (0, None)])
 def real_run(command, **limits):
     """run_limited of command in a real RunGroup with limits: whether a signal ended it, the limit passed, the processes
     left in its groups, whether a group is left, and the most processes seen in them at once."""
@@ -12782,19 +12814,27 @@ HOG = ["python3", "-c", "import os, time\nos.fork()\nb = [bytearray(b'x') * (1 <
 def refused(e): return f"no test runs: the run's limits could not be set ({type(e).__name__}: {e})"
 OTHER_WHY = [refused(OSError(errno.ENOSPC, "No space left on device")), refused(FileExistsError(errno.EEXIST, "File exists")),
              refused(PermissionError(13, "Permission denied")) + f"; {LEFT}/sys/fs/cgroup/api-review-run-1", LEFT + "/sys/fs/cgroup/x",
-             "no test runs: /sys/fs/cgroup/cgroup.controllers could not be read (OSError: [Errno 5] Input/output error)", ""]
+             "no test runs: /sys/fs/cgroup/cgroup.controllers could not be read (OSError: [Errno 5] Input/output error)"]
+def on_real_groups(why, leaves_out=cannot_run, checks=check):
+    """Makes REAL_CHECK, or leaves it out: why, what real_groups() says."""
+    if why and not_given(why): leaves_out(REAL_CHECK, why)
+    elif why: checks(REAL_CHECK, why, None)
+    else:
+        checks(REAL_CHECK, [real_run(FORKS, TEST_PROCESSES=40), real_run(HOG, TEST_MEMORY_BYTES=64 << 20)[0]],
+               [([True, "time", set(), False], 40), [True, "memory", set(), False]])
+def decided(why):
+    """What on_real_groups does with why: leaves the check out, saying why, or makes it, and whether it passes."""
+    did = []
+    on_real_groups(why, lambda what, said: did.append(("left out", said == why)), lambda what, got, want: did.append(("made", got == want)))
+    return did
 check("the check on the system's own groups is left out only where the machine gives none, or lets this program make none; for any"
-      " other reason it fails",
-      [[not_given(w.replace("ROOT", "/sys/fs/cgroup")) for w in ws] for ws in (
+      " other reason it is made, and fails",
+      [[decided(w.replace("ROOT", "/sys/fs/cgroup")) for w in ws] for ws in (
           [no_groups(os.path.join(TMP, name)) for name in ("cg-nopids", "cg-none", "cg-v1bare")]
-          + [refused(OSError(n, "said", "/sys/fs/cgroup/memory/x")) for n in (errno.EPERM, errno.EACCES, errno.EROFS)], OTHER_WHY)],
-      [[True] * 6, [False] * 6])
-why = real_groups()
-if why and not_given(why): cannot_run(REAL_CHECK, why)
-elif why: check(REAL_CHECK, why, None)
-else:
-    check(REAL_CHECK, [real_run(FORKS, TEST_PROCESSES=40), real_run(HOG, TEST_MEMORY_BYTES=64 << 20)[0]],
-          [([True, "time", set(), False], 40), [True, "memory", set(), False]])
+          + [refused(OSError(n, "said", "/sys/fs/cgroup/memory/x")) for n in (errno.EPERM, errno.EACCES, errno.EROFS)],
+          OTHER_WHY)],
+      [[[("left out", True)]] * 6, [[("made", False)]] * 5])
+on_real_groups(real_groups())
 
 # The isolated command of one step (RA (e)): its form, the order and the checks of launch with fake operations, and the
 # real no_new_privs and file size limit in a child; the namespaces and the change of user are checked at the end, where

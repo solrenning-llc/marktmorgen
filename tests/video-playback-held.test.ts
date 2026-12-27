@@ -232,6 +232,7 @@ async function main(): Promise<void> {
       ["the hold itself", (c) => c[0] === "ZADD" && units(c), lost],
       ["the units given back", (c) => c[0] === "ZREM" && units(c), () => "OK"],
       ["the place in line", (c) => c[0] === "ZADD" && c[1] === DUE, lost],
+      ["the place in line, not confirmed", (c) => c[0] === "ZADD" && c[1] === DUE, () => null],
       ["the units moved to the token's end", (c) => c[2] === "XX", () => null],
       ["the opened mark", (c) => c[0] === "SET", () => null],
       ["the visitors' count", (c) => c[1] === ANON, () => "many", VIDEO],
@@ -258,6 +259,8 @@ async function main(): Promise<void> {
       redis.pipeline = pipeline;
       is(what, [got, Number(await count()) > 0, await inLine()], [null, true, true]);
     }
+    await fresh(1000);
+    is("a player for less than the shortest, and one for the shortest", [await hold(59), await count(), await hold(60)], [null, 0, 60]);
     is("a month that is not one", await holdPlayback(FOLDER, "11/2026", LIMIT, 60), null);
     is("a limit that is not a whole number", await holdPlayback(FOLDER, WINDOW, 0.5, 60), null);
   }

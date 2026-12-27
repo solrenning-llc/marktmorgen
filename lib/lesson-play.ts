@@ -8,8 +8,8 @@
  *                              one: the same lesson is given that token again, and another lesson is told one of
  *                              theirs is playing (the owner's decision of 11 November 2026)
  *
- * The token is the video service's, good until its own end whatever is kept here. A reply in any other shape is
- * nothing kept, and the press holds as usual.
+ * The token is the video service's, good until its own end whatever is kept here. A ticket in any other shape is
+ * nothing kept; a person's place in any other shape is taken, and gives the press neither a token nor a claim.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";

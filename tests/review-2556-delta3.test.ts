@@ -10,6 +10,7 @@
  */
 import { createHash } from "node:crypto";
 import { openSession } from "@/lib/auth";
+import { MAX_TEAM, putMember } from "@/lib/team";
 import { FORGET_TRY_COMMANDS, queueStoreForget, retryStoreForgets } from "@/lib/store-forget-retry";
 import { LOG_SIZE } from "@/lib/webhooks";
 import { MAX_ENDPOINTS } from "@/lib/webhook-limits";
@@ -54,6 +55,8 @@ async function main(): Promise<void> {
   for (let n = 0; n < LOG_SIZE; n += 1) writes.push(["LPUSH", `nl:hooks:log:${STATS}`, `dlv_${hex(n, 24)}`]);
   await real(writes);
   for (let n = 0; n < MAX_KEYS; n += 1) await makeKey(SID, `Key ${n}`);
+  // A full team, forgotten in the same try since #4665.
+  for (let n = 0; n < MAX_TEAM; n += 1) await putMember({ sid: SID, email: "gone@example.com" } as Parameters<typeof putMember>[0], `mate-${n}@example.com`, "support");
   await queueStoreForget(STATS, SID);
   let counted = 0;
   redis.pipeline = async (commands: Command[]) => {

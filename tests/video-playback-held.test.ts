@@ -7,7 +7,7 @@
  *   - what a press leaves for the page it sends the browser back to, and for the same person's next press
  *     (lib/lesson-play.ts).
  */
-import { nonPayingWorst } from "./plan-cost-registry";
+import { nonPayingWorst, videoReadingsCost } from "./plan-cost-registry";
 import * as play from "@/lib/lesson-play";
 import { PLAY_REUSE_MIN_SECONDS, PLAY_TICKET_SECONDS } from "@/lib/lesson-play-rules";
 import { playerFor } from "@/lib/stream";
@@ -36,10 +36,13 @@ const shift = Date.UTC(2026, 10, 15) - clock();
 Date.now = () => clock() + shift;
 
 let watchedAtService = 0;
+/** Another video whose id begins with the same eight characters, and what was watched of it. */
+const TWIN = "0b7c1d2e-9f40-4a5b-8c6d-7e8f9a0b1c2d";
+let twinAtService = 0;
 globalThis.fetch = (async (input: string | URL | Request) => {
   const url = new URL(String(input));
   if (url.origin !== STREAM_API_ORIGIN || url.pathname !== `/library/${LIBRARY}/videos`) return new Response("{}", { status: 404 });
-  const items = url.searchParams.get("collection") === COLLECTION ? [{ guid: VIDEO, collectionId: COLLECTION, totalWatchTime: watchedAtService }] : [];
+  const items = url.searchParams.get("collection") === COLLECTION ? [{ guid: VIDEO, collectionId: COLLECTION, totalWatchTime: watchedAtService }, { guid: TWIN, collectionId: COLLECTION, totalWatchTime: twinAtService }] : [];
   return new Response(JSON.stringify({ totalItems: items.length, currentPage: Number(url.searchParams.get("page") ?? "1"), itemsPerPage: 1000, items }));
 }) as typeof fetch;
 
@@ -101,12 +104,13 @@ async function main(): Promise<void> {
   }
 
   part("what the readings of a store in its trial cost is counted");
-  is("in the worst month of a store that pays nothing", nonPayingWorst.toString().includes("videoReadingsCost("), true);
+  const readings = videoReadingsCost("creator");
+  is("whole, in the worst month of a store that pays nothing", [readings > 0, Math.abs(nonPayingWorst() - nonPayingWorst(0) - readings) < 1e-9], [true, true]);
 
   part("full for now is not used up");
   {
     await fresh(1500);
-    const now = Date.now();
+    const now = Math.ceil(Date.now() / 1000) * 1000;
     await hold(1500, null, now);
     const full = await hold(1500, null, now + 1000);
     const until = full !== null && typeof full === "object" ? full.busy : 0;
@@ -195,6 +199,43 @@ async function main(): Promise<void> {
     watchedAtService += 100;
     await measure(FOLDER, start + 60_000);
     is("and holds only what is left of it against the next preview", await hold(1800, VIDEO, start), 300);
+    // Two videos of the same first eight characters share the units: neither counts a second of one the other did.
+    await fresh(LIMIT);
+    await hold(300, VIDEO, start);
+    twinAtService = 150;
+    watchedAtService += 100;
+    await measure(FOLDER, start + 60_000);
+    is("two videos alike fill one unit, and it stays one", [await one(["GET", ANON]), await count()], ["250", 1]);
+    twinAtService += 100;
+    watchedAtService += 100;
+    await measure(FOLDER, start + 120_000);
+    is("to the unit's end at the most", [await one(["GET", ANON]), await count()], ["300", 1]);
+    twinAtService = 0;
+    // The hold gives its units back after the reading saw them: the reading does not put them there again.
+    await fresh(LIMIT);
+    await hold(300, VIDEO, start);
+    watchedAtService += 100;
+    await answered((c) => c[0] === "ZRANGE", (_, said) => (void one(["DEL", HOLDS]), said), () => measure(FOLDER, start + 60_000));
+    is("a unit given back while a reading runs stays given back", [await one(["GET", ANON]), await count()], ["100", 0]);
+    // A reading between the two steps of a hold that is refused, or that takes less than it asked for.
+    for (const [counted, answer, left] of [[LIMIT / 2, "kept", 0], [LIMIT / 2 - 400, 400, 2]] as const) {
+      await fresh(LIMIT);
+      await one(["SET", ANON, String(counted)]);
+      const pipeline = redis.pipeline.bind(redis);
+      let read = false;
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        const replies = await pipeline(commands);
+        if (!read && commands[0][0] === "ZADD" && commands[0][1] === HOLDS) {
+          read = true;
+          watchedAtService += 100;
+          await measure(FOLDER, start + 1000);
+        }
+        return replies;
+      }) as typeof redis.pipeline;
+      const got = await hold(1200, VIDEO, start);
+      redis.pipeline = pipeline;
+      is(`a reading in the middle of a hold answered ${answer}`, [read, got, await count()], [true, answer, left]);
+    }
   }
 
   part("a press while its store leaves the line");
@@ -288,7 +329,9 @@ async function main(): Promise<void> {
     // A part grant ends with its token, not with the time first asked for.
     await fresh(300);
     await hold(4 * HOUR, null, now);
-    await measure(FOLDER, now + (300 + HOUR) * 1000 + 1);
+    await measure(FOLDER, now + (300 + HOUR) * 1000 - 1);
+    is("a part grant is held for an interval after its own end", await count(), 1);
+    await measure(FOLDER, now + (301 + HOUR) * 1000);
     is("a part grant goes back an interval after its own end", await count(), 0);
   }
 

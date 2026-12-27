@@ -6,14 +6,17 @@ installed; installed again, it goes on from the same one. Nothing here is secret
 import json, os, pwd, sys, urllib.request
 
 BRANCHES = ["claude/"]
-DAILY = 20.0            # dollars a day, all the runs, never passed: the next pair starts only when its whole limit still fits
-OF = {                  # each reviewer: its provider, the most dollars of a run, and the user its tests run as
-    # of the 733 runs of 15 to 23 December 2026, the one that needed most room, its cost plus the most its last call could
-    # cost, needed 2.97 dollars with the first and 3.99 with the second
+DAILY = 20.0            # dollars a day, all the runs: the next pair starts only when what it usually costs still fits. The
+                        # limit of the key itself, at OpenRouter, is what a day never passes
+OF = {                  # each reviewer: its provider, the most dollars of a run, what a dear run costs, and its tests' user
+    # The most is a bound, not a cost: review.py ends a run when its cost and the most that two more calls could cost do not
+    # fit in it (the next call, and the one that would tell the model to finish). Of the 733 runs of 15 to 23 December 2026,
+    # the one that needed most room for its cost and one call needed 2.97 dollars with the first and 3.99 with the second,
+    # so twice that and some room. With 4 dollars a run that had cost 15 cents was cut on 27 December 2026
     # the flex endpoint alone: it costs half, served 98% of the calls measured on 22 December 2026, and review.py waits
     # and asks again when it is busy; the provider's other endpoint has the same name, so review.py takes only one
-    "openai/gpt-6.1-terra": (["openai/flex"], 4.0, "review-terra"),
-    "google/gemini-4-neon": (["google-ai-studio/flex"], 5.0, "review-neon"),
+    "openai/gpt-6.1-terra": (["openai/flex"], 10.0, 1.5, "review-terra"),
+    "google/gemini-4-neon": (["google-ai-studio/flex"], 10.0, 2.5, "review-neon"),
 }
 
 
@@ -23,9 +26,9 @@ def ask(path, api="https://api.github.com"):
 
 
 def configuration(root, app, key, repo, first, author, user=pwd.getpwnam):
-    def reviewer(order, budget, name):
+    def reviewer(order, budget, usual, name):
         return {"provider": {"order": order, "allow_fallbacks": False, "data_collection": "deny"}, "effort": "high",
-                "max_tokens": 64000, "budget": budget, "max_turns": 45,
+                "max_tokens": 64000, "budget": budget, "usual": usual, "max_turns": 45,
                 "tests": {"most": 40, "uid": user(name).pw_uid, "gid": user(name).pw_gid,
                           "packages": os.path.join(root, "packages", "node_modules"), "browsers": os.path.join(root, "packages", "browsers")}}
     return {"repo": repo, "author": author, "branches": BRANCHES, "first": first, "state": os.path.join(root, "state"),

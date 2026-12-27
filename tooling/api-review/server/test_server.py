@@ -37,7 +37,8 @@ check("each reviewer's tests run as a user of their own", {m: (r["tests"]["uid"]
 check("one provider for each, which answers nobody who keeps what is sent, and no other in its place",
       [r["provider"] for r in c["reviewers"].values()],
       [{"order": [p], "allow_fallbacks": False, "data_collection": "deny"} for p in ("openai/flex", "google-ai-studio/flex")])
-check("both reviews of a PR fit in the day's limit, asked for again with twice their own too", runs.MORE * sum(r["budget"] for r in c["reviewers"].values()) <= c["daily"], True)
+check("what both reviews of a PR usually cost fits in the day's limit, asked for again with twice their own too", runs.MORE * sum(r["usual"] for r in c["reviewers"].values()) <= c["daily"], True)
+check("a run has room for its cost and the most that two more calls could cost, as measured", [r["budget"] >= 2 * most for r, most in zip(c["reviewers"].values(), (2.97, 3.99))], [True, True])
 
 def kept():
     with open(path) as f: return json.load(f)

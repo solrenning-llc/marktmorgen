@@ -70,7 +70,7 @@ def pull(number=7, head=HEAD, **kw):
             "head": {"sha": head, "ref": kw.get("ref", "claude/x"), "repo": {"full_name": kw.get("repo")} if kw.get("repo", "O/R") else None}}
 def settings(**kw):
     state = tempfile.mkdtemp(dir=ROOT)
-    limits = lambda uid: {"provider": {"order": ["p"]}, "effort": "high", "max_tokens": 64, "budget": 10, "max_turns": 45,
+    limits = lambda uid: {"provider": {"order": ["p"]}, "effort": "high", "max_tokens": 64, "budget": 10, "usual": 4, "max_turns": 45,
                           "tests": {"most": 40, "uid": uid, "gid": uid, "packages": "/p", "browsers": None}}
     return {"repo": "o/r", "author": "author", "branches": ["claude/"], "first": 1, "state": state, "work": ROOT,
             "git": os.path.join(ROOT, "mirror"), "app": "1", "key": "/k", "by": "the app", "daily": 100.0,

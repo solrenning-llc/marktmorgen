@@ -16,7 +16,7 @@ from steps import REVIEWERS
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 KEYS = {"repo", "author", "branches", "first", "state", "work", "git", "app", "key", "by", "daily", "reviewers"}
-LIMITS = {"provider", "effort", "max_tokens", "budget", "max_turns", "tests"}
+LIMITS = {"provider", "effort", "max_tokens", "budget", "usual", "max_turns", "tests"}   # usual: what a dear run of it costs
 MORE = 2                    # how many times the limits of a run that did not count its next one has (RA (c))
 RUN_SECONDS = 4 * 3600      # the longest a run may take before it is stopped
 REDIS_TESTS = "scripts/test_*_redis.py"   # the tests of the scripts of Redis, on a real one (RA (f))
@@ -161,7 +161,7 @@ def plan(c, pull, step, base, day, given):
     """A run to be made, as it is kept, with what GitHub said of its PR."""
     limits = c["reviewers"][step["who"]]; times = MORE if step["more"] else 1
     return {**{k: step[k] for k in ("who", "round", "head", "reviewed", "tests")}, "base": base, "day": day,
-            "budget": limits["budget"] * times, "max_turns": limits["max_turns"] * times, "given": given, "pull": pull}
+            "budget": limits["budget"] * times, "usual": limits["usual"] * times, "max_turns": limits["max_turns"] * times, "given": given, "pull": pull}
 
 
 def command(c, pr, p, at):

@@ -209,13 +209,13 @@ check("there a run the provider refused is not made again without tests: a perso
 git("push", "-qf", "origin", f"{BASE}:main")
 
 # The day's limit.
-g, c = GitHub(pull(7), pull(8), pull(9)), settings(daily=21.0)
+g, c = GitHub(pull(7), pull(8), pull(9)), settings(daily=9.0)
 go(g, c); lines, seen = go(g, c)
-check("no run that could pass the day's limit is made: what the day's runs cost, and the most the next ones may",
-      (lines, seen), (["#7: done: " + HEAD] + [f"#{n}: wait: the day's limit: 19.00 dollars left" for n in (8, 9)], []))
+check("no run that would pass the day's limit is made: what the day's runs cost, and what the next ones usually do",
+      (lines, seen), (["#7: done: " + HEAD] + [f"#{n}: wait: the day's limit: 7.00 dollars left" for n in (8, 9)], []))
 check("and the next day has its own", go(g, c, day="2027-01-02")[0][-1], f"#8: made 2 runs at {HEAD}")
-c = settings(daily=30.0); g = GitHub(pull(7), pull(8)); go(g, c, neon={"dies": True}); g.comment(7, "Run 2 does not count")
-check("a run that left nothing costs its whole limit", go(g, c)[0][0], f"#7: wait: the day's limit: 19.00 dollars left")
+c = settings(daily=14.0); g = GitHub(pull(7), pull(8)); go(g, c, neon={"dies": True}); g.comment(7, "Run 2 does not count")
+check("a run that left nothing costs its whole limit", go(g, c)[0][0], f"#7: wait: the day's limit: 3.00 dollars left")
 
 # A pass that stops, anywhere.
 class Stop(Exception): pass

@@ -208,7 +208,7 @@ def one_pass(c, call, day, make=make):
                               {"reviewed": s["reviewed"], "reviews": earlier(mine, f, s["who"]), "answer": given[-1]["text"]})
                          for s in detail]
                 left = c["daily"] - spent([r for m in runs.values() for r in m], day)
-                if sum(p["budget"] for p in plans) > left: what, detail = "wait", f"the day's limit: {left:.2f} dollars left"
+                if sum(p["usual"] for p in plans) > left: what, detail = "wait", f"the day's limit: {left:.2f} dollars left"
                 else:
                     make(c, number, plans, len(mine) + 1)
                     publish_runs(c, call, {number: kept(c["state"])[number]}, again)

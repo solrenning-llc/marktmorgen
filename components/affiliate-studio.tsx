@@ -49,7 +49,6 @@ import { MAX_NOTICE_DAYS, MIN_NOTICE_DAYS, noticeLines } from "@/lib/affiliate-n
 import { IDLE_WARN_DAYS, MAX_IDLE_DAYS, MIN_IDLE_DAYS } from "@/lib/affiliate-idle-rules";
 import { type HeldOne, heldLines, readHeld, undoWords } from "@/lib/affiliate-bulk-words";
 
-
 const MESSAGES: Record<string, string> = {
   ...STUDIO_MESSAGES,
   // Checking the 90% cap reads your whole affiliate list, paid in studio requests before it is read (lib/affiliates.ts).

@@ -56,6 +56,8 @@ export const storeIdCommand = (sid: string) => ["GET", `nl:store:id:${sid}`];
 export const normaliseEmail = (email: string) => email.trim().toLowerCase();
 // lib/store-exact.ts
 export const storeForHandleExactly = async () => (state.events.push("read:store"), state.found === "store" ? state.store : state.found);
+/** The store by its id (lib/store-live-cache.ts imports it): no upload asks for it, so one that does fails here. */
+export const storeForIdExactly = async () => { throw new Error("an upload read the store by its id"); };
 // lib/buyer-actions.ts
 export const takeBuyerRead = async () => (state.events.push("hold"), state.hold);
 export const takeBuyerAction = async () => (state.events.push("action"), state.action);

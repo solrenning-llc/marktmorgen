@@ -16,6 +16,9 @@ export const STORE_ID_PATTERN=/^[0-9a-f]{32}$/;
 export const erasingField=async()=>'e'.repeat(40);
 export const ownerKey=async()=>'nl:store:owner:'+'o'.repeat(40);
 export const storeIdCommand=(sid:string):[string,string]=>['GET','nl:store:id:'+sid];
+/** What lib/store-exact.ts imports: no upload looks a store up by its handle, so one that does fails here. */
+const byHandle=()=>{throw new Error('an upload read a store by its handle');};
+export {byHandle as handleLeadsToStore,byHandle as handleProblem,byHandle as storeHandleKey};
 export const ownsDeliveryId=()=>state.owns;
 export const readKind=async()=>[{course:{id:'course-1'}}];
 /** No product here has a file yet (lib/catalog.ts readDelivery, deliveredFile), so the door's lock check (#3936) lets every open through. */

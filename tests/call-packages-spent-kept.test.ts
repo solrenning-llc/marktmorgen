@@ -187,6 +187,34 @@ async function main(): Promise<void> {
     }
   }
 
+  part("A mark whose session is not in the package's record yet is known only by an exact answer, one for each hold");
+  {
+    const { store, product } = await setUp();
+    const PAID = checkoutId("o");
+    await buy(store, product, PAID, 0);
+    for (let i = 0; i < 3; i += 1) {
+      await holdSession(store, PAID, sessionId("o", i), nowSeconds() - 3_600);
+      redis.run(["SET", `nl:call:confirmed:${sessionId("o", i)}`, "1", "EX", CONFIRMED_SECONDS]);
+    }
+    const pipeline = redis.pipeline.bind(redis);
+    for (const [label, garble] of [
+      ["marks that are not text", (marks: unknown[]) => marks.map(() => 7)],
+      ["marks that are empty", (marks: unknown[]) => marks.map(() => "")],
+      ["fewer marks than holds", (marks: unknown[]) => marks.slice(1).map(() => null)],
+      ["no list of marks", () => null],
+    ] as [string, (marks: unknown[]) => unknown][]) {
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        const answers = await pipeline(commands);
+        return answers.map((answer, i) => (commands[i][0] === "MGET" ? garble(answer as unknown[]) : answer));
+      }) as typeof redis.pipeline;
+      try {
+        is(`${label} leave nothing free`, (await packageState((await readBought(PAID))!)).left, 0);
+      } finally {
+        redis.pipeline = pipeline;
+      }
+    }
+  }
+
   part("A used-sessions record with a member outside its own shape is not known: an expired confirmed session stays spent (Codex G, MEDIUM on #3487)");
   for (const [label, members] of [["text in another shape", ["junk"]], ["a member of the right shape that is none of the package's sessions", [`u${"f".repeat(15)}`]]] as const) {
     const { store, product } = await setUp();

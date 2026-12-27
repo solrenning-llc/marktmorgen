@@ -2440,6 +2440,7 @@ export const COST_LINES: CostLine[] = [
       { file: "lib/video-admission-rules.ts", names: ["PAID_VIDEO_HOURS"] },
       { file: "lib/watch-rules.ts", names: ["VIDEO_HOURS_INCLUDED", "VIDEO_SECONDS_INCLUDED", "VIDEO_CENTS_PER_HOUR_OVER", "HOLD_MIN_SECONDS", "HOLD_SETTLE_MS"] },
       { file: "lib/watch.ts", names: ["WATCH_HOLD", "WATCH_LEAVE", "WATCH_READ"] },
+      { file: "lib/lesson-play-rules.ts", names: ["PLAY_REQUEST_UNITS", "PLAYS_PER_CONNECTION_WINDOW", "PLAYS_PER_LEARNER_WINDOW", "PREVIEW_PLAYS_PER_STORE_WINDOW", "PLAY_WINDOW_SECONDS", "PLAY_TICKET_SECONDS", "PLAY_REUSE_MIN_SECONDS", "PLAY_BLOCK_SECONDS", "PLAY_CLAIM_SECONDS", "PLAY_CLAIM_POLL_MS", "PLAY_CLAIM_WAIT_MS", "PLAY_CLAIM_READS"] },
     ],
     basis: "Every admitted hour watched. The legacy invoice line past 400 hours is never reached: admission stops at the plan's hours (tests/plan-cost-registry.test.ts holds it below). The hourly reading's two scripts are priced at VIDEO_READINGS_PER_MONTH readings, more than a store can be read in a month. No page holds playback yet: WATCH_HOLD is sent by nobody.",
   },

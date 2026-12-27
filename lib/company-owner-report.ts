@@ -22,7 +22,7 @@ export type CompanyOwnerReport = Readonly<{
 
 const TITLES: Record<SectionId, string> = {
   closedData: "Dados de lojas fechadas",
-  storeForget: "Apagamento de webhooks e chaves",
+  storeForget: "Apagamento dos dados de lojas excluídas",
   keptStar: "Sessões travadas mantidas",
   settlementEvidence: "Evidência da devolução de comissões",
   sesPause: "Estado observado da Amazon SES",
@@ -119,7 +119,7 @@ function section(id: SectionId, value: unknown, month: string, now: number): Own
     if (!exact(value, ["observedAtMs", "month", ...fields]) || value.month !== month || !n) return unknown(id);
     return observed(id, at, n, [
       `Em ${month}: ${n.queued} entradas para nova tentativa; ${n.done} concluídas; ${n.gaveUp} com tentativas esgotadas.`,
-      `Agora: ${n.waitingNow} aguardando; ${n.keptNow} com dados ainda guardados. A fila cobre webhooks e revogação de chaves; não mede cada serviço separadamente.`,
+      `Agora: ${n.waitingNow} aguardando; ${n.keptNow} com dados ainda guardados. A fila cobre equipe, webhooks, revogação de chaves, notas do assistente e arquivos; não mede cada grupo separadamente.`,
     ]);
   }
   if (id === "keptStar") {

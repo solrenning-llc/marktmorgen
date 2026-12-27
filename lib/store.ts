@@ -3397,7 +3397,11 @@ export async function setProductCall(
         if (product.course || product.podcast) return { ok: false, reason: "course" };
         if (product.pwyw) return { ok: false, reason: "pwyw" };
       }
-      return { ...product, call: setup };
+      const rest: Product = { ...product, call: setup };
+      // What it answered about being an e-publication (lib/catalog.ts) was not about this call, nor about what comes after
+      // it, and VAT is never collected on a guess: the question is asked again.
+      if (setup || product.call) delete rest.publication;
+      return rest;
     },
     (store) => ({ callsId: store.callsId ?? (setup ? newListId() : null) }),
   );

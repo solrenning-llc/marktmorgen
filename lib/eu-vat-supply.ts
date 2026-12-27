@@ -9,7 +9,7 @@
  * 1. What a product is for EU VAT (euSupplyOf). Art. 7(1) of the Regulation: an electronically supplied service is
  *    supplied over the internet, essentially automated, with minimal human intervention. So:
  *      "ess"     a file, a link, licence keys, a recorded course, a private podcast, a membership (access sold);
- *      "human"   a live call or a package of calls: the person's delivery is the service (art. 7(1); compare 7(3)(j));
+ *      "human"   a live call, alone or sold as a package of calls: the person's delivery is the service (art. 7(1); compare 7(3)(j));
  *      "goods"   anything that ships (Directive 2006/112/EC art. 14a, not art. 9a);
  *      "free"    a price of zero with no pay-what-you-want amount: no supply for consideration;
  *      "unknown" anything else (a paid product that delivers nothing the code knows, a price that is not a whole
@@ -64,6 +64,7 @@ export type EuSupplyFields = {
   podcast?: unknown;
   recurring: unknown;
   call: unknown;
+  /** How a call is sold several at a time. Never what makes the product a call: it can outlive the call itself. */
   callPackage?: unknown;
   bundle: readonly string[] | null;
   shipping?: unknown;
@@ -98,7 +99,9 @@ export function euSupplyOf(product: EuSupplyFields, members?: ReadonlyMap<string
     }
     return product.priceCents === 0 && !present(product.pwyw) ? "free" : worst;
   }
-  const human = present(product.call) || present(product.callPackage);
+  // Only while it is a call. A package's settings stay on a product whose call was turned off (lib/store.ts,
+  // setProductCall), and by themselves deliver nothing: what it hands over now decides.
+  const human = present(product.call);
   const electronic = [product.file, product.link, product.keys, product.course, product.podcast, product.recurring].some(present);
   let kind: EuSupply = human ? "human" : electronic ? "ess" : "unknown";
   if (kind === "unknown") return "unknown";

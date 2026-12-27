@@ -1279,10 +1279,11 @@ async function tellCreatorEmpty(store: Store, product: Listing, reference: strin
 }
 
 /**
- * A waiting buyer's address and when they joined the line (Infinity when that does not read), as keyForSale writes
+ * A waiting buyer's address and when they joined the line, as keyForSale writes
  * their record (`{ e, at }`; an order with no address writes ""), or
  * null when the record does not read: then they are given nothing, never a key on an empty address that would reach
- * neither their email nor their orders page, which finds keys by the address (#5285, rule 24).
+ * neither their email nor their orders page, which finds keys by the address (#5285, rule 24), nor one to somebody
+ * whose refund nobody looked for, since how far back to look is not known.
  */
 function waitingBuyer(raw: string): { email: string; at: number } | null {
   let value: unknown;
@@ -1293,7 +1294,7 @@ function waitingBuyer(raw: string): { email: string; at: number } | null {
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const { e: email, at } = value as Record<string, unknown>;
-  return typeof email === "string" ? { email, at: wholeSeconds(at, 1) ? (at as number) : Infinity } : null;
+  return typeof email === "string" && wholeSeconds(at, 1) ? { email, at: at as number } : null;
 }
 
 /** A sale paid at Stripe, by its checkout or its payment: only there can it be asked whether it was refunded. */

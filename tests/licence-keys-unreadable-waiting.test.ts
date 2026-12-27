@@ -102,7 +102,7 @@ async function main(): Promise<void> {
     const [still] = await real([["HEXISTS", waiting, first]]);
     is("and keeps their place in the line", still, 1);
     is("their key is still in the pool, for them", up.left, 1);
-    for (const kept of [{ e: 7, at: 1 }, null, 5, [], {}]) {
+    for (const kept of [{ e: 7, at: 1 }, { e: "first@example.test" }, { e: "first@example.test", at: "1" }, null, 5, [], {}]) {
       await real([["HSET", waiting, first, JSON.stringify(kept)]]);
       const again = await addKeys(store, product, ["QUEUE-7777-8888-9999"]);
       is(`kept as ${JSON.stringify(kept)}, it does not read either`, [again.unread, again.served], [1, 0]);

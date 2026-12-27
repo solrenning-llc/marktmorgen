@@ -82,6 +82,10 @@ import { HOLDINGS_RECORD_BYTES } from "@/lib/community-access";
 import { MAX_CHAT_KEPT, MAX_CHAT_TEXT } from "@/lib/community-chat-rules";
 import { MAX_REPORT_QUEUE, MAX_SPACES, MAX_QUESTIONS, MAX_WELCOME } from "@/lib/community-text";
 import { MAX_PHOTO_BYTES } from "@/lib/photo-limits";
+import { HOLD_UNITS_MOST, HOLD_UNIT_SECONDS } from "@/lib/watch-rules";
+import { paidVideoSeconds } from "@/lib/video-admission-rules";
+/** A held unit as Redis keeps it: its member (a 12-hex mark and its index, after a preview's video), its score (its end, and what was counted of a preview's) and the set's own overhead, rounded up. */
+const HOLD_MEMBER_BYTES = 64;
 import { MAX_TEAM, LOG_LINES, LOG_LINE_BYTES } from "@/lib/team";
 import { MAX_BENEFITS_KEPT, MAX_BENEFIT_TEXT } from "@/lib/tier-benefit-rules";
 import { DELIVERY_MAX_BYTES, GIVEN_UP_LINES_PER_DAY, MAX_ENDPOINTS, SKIPPED_LINES_PER_DAY, LOG_SIZE as HOOK_LOG } from "@/lib/webhooks";
@@ -1311,10 +1315,20 @@ export const FAMILIES: Record<string, Family> = {
   "nl:sa:t:@lib/stock-alerts.ts": room("A back-in-stock list's confirm link (a week) and leave link (as long as the list), taken from the room before they are written", "lib/stock-alerts.ts"),
   "nl:ls:due@lib/low-stock.ts": company("Products with a low-stock number, for the low-stock check run by the mail job (623 [SZ7])", "One sorted set for every store; a member leaves when its number is turned off, its product left the store or its store is gone."),
   "nl:ls:@lib/low-stock.ts": room("A limited product's low-stock number and the units last seen (623 [SZ7]): one field a product, the largest it can become taken from the room before it is written and given back when turned off", "lib/low-stock.ts"),
+  "nl:watch:anon:@lib/watch.ts": { what: "Seconds watched counted against anonymous previews in the window", parts: [capped(windowsOver(40) * KEY, "One a window, forty days from its last reading: at most three alive.", src("lib/watch.ts", "ANON_KEEP_SECONDS"))] },
   "nl:watch:due@lib/watch.ts": company("Stores whose video watching to read", "One sorted set for every store."),
   "nl:watch:folders:@lib/watch.ts": company("Stores that had any watching, a month", "One set a month for every store."),
+  "nl:watch:hold:@lib/watch.ts": {
+    what: "Playback held for lesson player tokens still out",
+    parts: [capped(
+      (tier) => (paidVideoSeconds(tier) / HOLD_UNIT_SECONDS + HOLD_UNITS_MOST) * HOLD_MEMBER_BYTES,
+      "One sorted set a store: a member a unit held, at most the plan's hours in units and one opening's units over them while it gives its excess back (more only while a give-back's answer is lost, until the next reading); units go at the first reading an interval after their token ran out, and the set with the store's other records at its closing.",
+      src("lib/watch-rules.ts", "HOLD_UNIT_SECONDS", "HOLD_UNITS_MOST", "HOLD_SETTLE_MS"),
+      src("lib/video-admission-rules.ts", "paidVideoSeconds"),
+    )],
+  },
   "nl:watch:last:@lib/watch.ts": { what: "Each video's total when last read", room: ["app/api/store/stream/route.ts"] },
-  "nl:watch:opened:@lib/watch.ts": { what: "When a lesson video last opened", parts: [capped(KEY, "One a store, seven days.")] },
+  "nl:watch:opened:@lib/watch.ts": { what: "When a lesson video's token was last signed", parts: [capped(KEY, "One a store, seven days.")] },
   "nl:watch:sec:@lib/watch.ts": { what: "Seconds watched in the window", parts: [capped(14 * KEY, "One a window, 400 days.")] },
   "nl:hooks:anchor:@lib/webhooks.ts": { what: "The last Stripe event read", parts: [capped(KEY, "One a store.")] },
   "nl:hooks:cfg:@lib/webhooks.ts": { what: "The store's endpoints", parts: [capped(MAX_ENDPOINTS * 2 * KB, "MAX_ENDPOINTS endpoints.", src("lib/webhooks.ts", "MAX_ENDPOINTS"))] },

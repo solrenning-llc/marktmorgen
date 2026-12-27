@@ -79,6 +79,7 @@ import { WINBACK_OFFER_COMMANDS } from "@/lib/winback";
 import { MAX_DOOR_BYTES } from "@/lib/upload-door";
 import { FREE_PAUSE_ABOVE_BYTES } from "@/lib/delivery";
 import { PAID_VIDEO_HOURS } from "@/lib/video-admission-rules";
+import { HOLD_UNITS_MOST, HOLD_UNIT_SECONDS } from "@/lib/watch-rules";
 import { TOP_HEIGHT, viewingBytes } from "@/lib/stream-rules";
 import { VISITS_INCLUDED } from "@/lib/traffic-rules";
 import { DELIVERY_WRITE_MAX_BYTES } from "@/lib/webhook-limits";
@@ -2290,6 +2291,20 @@ export function hourCost(): number {
   return gigabytes * STREAM_DELIVERY_PER_GB;
 }
 
+/**
+ * The hourly reading's own hold commands (lib/watch.ts): the ZCARD measureDue sends with the opened mark's GET, and
+ * the one after a store leaves the line, with the ZADD of one that joins it again; and measure's own: the ZRANGE of the
+ * units held (videoReadingHoldBytes at the most), the INCRBY and EXPIRE of what counts against the previews, the ZADD of
+ * the units counted, and the ZREMRANGEBYSCORE. A store is read at most once a reading's interval
+ * (MEASURE_EVERY_MS) while it is in line, and once more MEASURE_SOON_MS after it joins it again: counted here as two
+ * readings an hour every hour of a 31-day month, more than it can be read. One the video service, or a reply, leaves
+ * unread is made again in 15 minutes (AGAIN_MS) and stops before all but the ZRANGE.
+ */
+export const VIDEO_READING_HOLD_COMMANDS = 8;
+export const videoReadingHoldBytes = (tier: Tier) => ((PAID_VIDEO_HOURS[tier] * 3600) / HOLD_UNIT_SECONDS + HOLD_UNITS_MOST) * 80;
+export const VIDEO_READINGS_PER_MONTH = 2 * 24 * 31;
+export const videoReadingsCost = (tier: Tier) => VIDEO_READINGS_PER_MONTH * (VIDEO_READING_HOLD_COMMANDS * COMMAND + videoReadingHoldBytes(tier) * DB_BYTE);
+
 export type Source = { file: string; names: string[] };
 export type CostLine = {
   id: string;
@@ -2433,12 +2448,13 @@ export const COST_LINES: CostLine[] = [
   {
     id: "video",
     feature: "Lesson video watched",
-    monthlyUsd: (tier) => PAID_VIDEO_HOURS[tier] * hourCost(),
+    monthlyUsd: (tier) => PAID_VIDEO_HOURS[tier] * hourCost() + videoReadingsCost(tier),
     sources: [
       { file: "lib/video-admission-rules.ts", names: ["PAID_VIDEO_HOURS"] },
-      { file: "lib/watch-rules.ts", names: ["VIDEO_HOURS_INCLUDED", "VIDEO_SECONDS_INCLUDED", "VIDEO_CENTS_PER_HOUR_OVER"] },
+      { file: "lib/watch-rules.ts", names: ["VIDEO_HOURS_INCLUDED", "VIDEO_SECONDS_INCLUDED", "VIDEO_CENTS_PER_HOUR_OVER", "HOLD_UNIT_SECONDS", "HOLD_UNITS_MOST", "HOLD_MIN_SECONDS", "HOLD_SETTLE_MS"] },
+      { file: "lib/watch.ts", names: ["ZREMRANGEBYSCORE", "[\"ZCARD\", holdKey(folder)]"] },
     ],
-    basis: "Every admitted hour watched. The legacy invoice line past 400 hours is never reached: admission stops at the plan's hours (tests/plan-cost-registry.test.ts holds it below).",
+    basis: "Every admitted hour watched. The legacy invoice line past 400 hours is never reached: admission stops at the plan's hours (tests/plan-cost-registry.test.ts holds it below). The hourly reading's own hold commands, VIDEO_READING_HOLD_COMMANDS, are priced at VIDEO_READINGS_PER_MONTH readings, more than a store can be read in a month.",
   },
   {
     id: "visits",
@@ -3863,7 +3879,7 @@ export function readingsCost(requests: number): number {
  * lib/upload-budget-policy.ts). A store with no plan or an ended one has
  * smaller figures in every one of these (held below).
  */
-export function nonPayingWorst(): number {
+export function nonPayingWorst(videoReadings = videoReadingsCost("creator")): number {
   const creator = (id: string) => COST_LINES.find((line) => line.id === id)!.monthlyUsd("creator");
   const allowances = NON_PAYING_ALLOWANCES.trial;
   const requests = (REQUESTS_PER_VISIT * TRIAL_VISITS + TRIAL_EXTRA_REQUESTS) * (REQUEST_COMMANDS + 1) * COMMAND + TRIAL_EXTRA_REQUESTS * laterPageCost();
@@ -3878,6 +3894,8 @@ export function nonPayingWorst(): number {
     + 2 * MAIL_GAP_TRIAL_CHECKS * (MAIL_GAP_COMMANDS_PER_CHECK * COMMAND + 2 * MAIL_GAP_MARK_BYTES * DB_BYTE)
     + CONTACT_LIVE_MONTH
     + TRIAL_VIDEO_HOURS * hourCost()
+    // Its hourly readings hold commands too, at Store's figure, which is more than a trial's (line video).
+    + videoReadings
     + TRIAL_DAILY_RUNS * 15 * WORST_COMMANDS_PER_RUN * COMMAND
     + (Object.keys(allowances) as AllowanceKind[]).reduce((sum, kind) => sum + figureCost(allowances, kind), 0)
     // Each integration unit may be a vault open refused for storage, priced on top of its call (VAULT_REFUSED_PASS).

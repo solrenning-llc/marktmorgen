@@ -65,7 +65,7 @@ function world(overrides: Partial<DoorSteps> = {}) {
       calls.push("vault:open");
       n += 1;
       const pathname = `vault/${input.folder}/${input.ownerId}/${String(n).padStart(16, "0")}-${input.name}`;
-      return { ok: true, sessionId: "s", upload: { pathname, pieces: 1, pieceBytes: 16 * MiB, multipart: true } };
+      return { ok: true, session: { uploadId: "s", bucket: "0".repeat(16), reservation: "0".repeat(32) }, upload: { pathname, pieces: 1, pieceBytes: 16 * MiB, multipart: true } };
     },
     reserveUploadControl: async () => (calls.push("control"), true),
     signPieces: async (_p, numbers) => (calls.push("sign"), numbers.map((number) => ({ number, url: "https://vault.example.test/p", type: null }))),

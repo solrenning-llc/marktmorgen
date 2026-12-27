@@ -47,7 +47,7 @@ const steps: DoorSteps = {
   reserveStoreUpload: async () => true,
   openReservedVault: async (input) => {
     opened += 1;
-    return { ok: true, sessionId: "s", upload: { pathname: `vault/${input.folder}/${input.ownerId}/${String(opened).padStart(16, "0")}-${input.name}`, pieces: 1, pieceBytes: 16 * MiB, multipart: true } };
+    return { ok: true, session: { uploadId: "s", bucket: "0".repeat(16), reservation: "0".repeat(32) }, upload: { pathname: `vault/${input.folder}/${input.ownerId}/${String(opened).padStart(16, "0")}-${input.name}`, pieces: 1, pieceBytes: 16 * MiB, multipart: true } };
   },
   reserveUploadControl: async () => true,
   signPieces: async () => [],

@@ -40,7 +40,7 @@ import { reserveStoreUpload, reserveUploadControl, type UploadStore } from "@/li
 import { abortReservedVault, closeReservedVault, openReservedVault } from "@/lib/vault-storage";
 import { giveStorageBack } from "@/lib/storage-reservations";
 import type { StoreLiveFence } from "@/lib/live-fence";
-import { deleteVault, signPieces, vaultUploadRecordKey, type OpenedUpload } from "@/lib/vault";
+import { deleteVault, isVaultSession, signPieces, vaultUploadRecordKey, type OpenedUpload, type VaultSession } from "@/lib/vault";
 import { withLock } from "@/lib/redis-lock";
 import { isSuppressed } from "@/lib/suppression";
 import { STUDIO_UNIT_SENT_BYTES } from "@/lib/sent-bytes";
@@ -100,7 +100,7 @@ export const SUBMISSION_SWEEP_PER_RUN = 200;
 /** A file the sweep could not delete is tried again this much later, so it never holds back the files behind it. */
 export const SUBMISSION_SWEEP_RETRY_SECONDS = DAY;
 
-/** The most a door weighs as JSON: its names and address at their longest (a 120-character file name, a 254-character address, the path). */
+/** The most a door weighs as JSON: its names and address at their longest (a 120-character file name, a 254-character address, the path) and its session's id (1,024). */
 const MAX_DOOR_BYTES = 4_096;
 const ID = /^[0-9a-f]{32}$/;
 const PART = /^[A-Za-z0-9_-]{1,64}$/;
@@ -456,6 +456,8 @@ type Door = {
   who: string;
   email: string;
   pathname: string;
+  /** What the vault gives the upload up by (lib/vault.ts eraseVaultUpload); not on a door written before it was kept. */
+  session?: VaultSession;
   name: string;
   type: string;
   bytes: number;
@@ -487,6 +489,7 @@ async function readDoorById(folder: string, id: string, pathname?: string): Prom
     parts.folder !== folder ||
     ![door.courseId, door.lessonId, door.who].every((value) => typeof value === "string" && PART.test(value)) ||
     typeof door.email !== "string" ||
+    !(door.session === undefined || isVaultSession(door.session)) ||
     typeof door.name !== "string" ||
     typeof door.type !== "string" ||
     !Number.isSafeInteger(door.bytes) ||
@@ -631,6 +634,7 @@ export async function openSubmissionDoor(ask: DoorAsk, steps: DoorSteps = VAULT_
       who: ask.who,
       email: ask.email,
       pathname,
+      session: opened.session,
       name: ask.file.name,
       type: ask.file.type,
       bytes: ask.file.bytes,
@@ -1025,7 +1029,7 @@ export async function forgetSubmissionsPerson(
       const door = await readDoorById(folder, entry.id);
       // Only the vault's own true is a cancel (lib/vault.ts eraseVaultUpload): without it the erasure is not finished, and
       // pressing again asks the vault again.
-      if (door && (await steps.abortReservedVault(door.pathname, owed)) !== true) throw new Error("a submission upload could not be given up");
+      if (door && (await steps.abortReservedVault(door.pathname, owed, door.session)) !== true) throw new Error("a submission upload could not be given up");
       given.push({ entry, pathname: door?.pathname ?? entry.pathname, open: door?.pathname ?? null });
     } catch (error) {
       stopped = { error };
@@ -1033,7 +1037,7 @@ export async function forgetSubmissionsPerson(
     }
   }
   // What they reserved in the store goes back in one step (#5837, #5859), before any door is deleted: while it is not
-  // confirmed, the doors are what pressing again finds these uploads by, and the vault cancels each again, or repeats its answer.
+  // confirmed, the doors are what pressing again finds these uploads by, and the vault asks for each again.
   if (owed.length > 0 && !(await giveStorageBack(folder, owed))) throw new Error("the storage of a submission upload could not be given back");
   for (const { entry, pathname, open } of given) {
     if (pathname) files.push(pathname);
@@ -1041,7 +1045,7 @@ export async function forgetSubmissionsPerson(
       await redisPipeline([
         ["DEL", recordKey(folder, entry.id)],
         // The upload's own record goes with its door, in one command: the door is what pressing again finds the upload by,
-        // and the record is what the vault is asked again by, so neither is ever left without the other.
+        // and the record is what the vault is asked by for a door that keeps no session, so neither is left without the other.
         ["DEL", doorKey(folder, entry.id), ...(open ? [vaultUploadRecordKey(open)] : [])],
         ["ZREM", listKey(folder, entry.courseId), listMember(entry.lessonId, entry.id)],
         // The file stays on the sweep's list, due at once (Claude 6 on #3570): the caller deletes it at the end of the

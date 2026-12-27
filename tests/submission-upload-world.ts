@@ -82,11 +82,13 @@ export const reserveUploadControl = async () => (state.events.push("control"), s
 let opened = 0;
 /** The vault's name for the record of an open upload (lib/vault.ts), which the erasure deletes with its door. */
 export const vaultUploadRecordKey = (pathname: string): string => `nl:vault:up:${pathname}`;
+/** The proof of the shape is with the real vault (tests/submission-erasure-vault.test.ts). */
+export const isVaultSession = (value: unknown): boolean => typeof value === "object" && value !== null;
 export const openReservedVault = async (input: { folder: string; ownerId: string; name: string; fence?: unknown }) => {
   state.events.push("vault:open");
   state.vaultFence = input.fence;
   opened += 1;
-  return { ok: true as const, sessionId: "s", upload: { pathname: `vault/${input.folder}/${input.ownerId}/${String(opened).padStart(16, "0")}-${input.name}`, pieces: 1, pieceBytes: 16 * MiB, multipart: true as const } };
+  return { ok: true as const, session: { uploadId: "s", bucket: "0".repeat(16), reservation: "0".repeat(32) }, upload: { pathname: `vault/${input.folder}/${input.ownerId}/${String(opened).padStart(16, "0")}-${input.name}`, pieces: 1, pieceBytes: 16 * MiB, multipart: true as const } };
 };
 export const closeReservedVault = async (pathname: string) => (state.events.push("vault:close"), { ok: true as const, file: { pathname, bytes: 50 * MiB, contentType: state.measuredType } });
 export const abortReservedVault = async () => (state.events.push("vault:abort"), true);

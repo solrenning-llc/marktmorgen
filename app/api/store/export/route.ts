@@ -41,9 +41,9 @@ const EXPORTS_PER_WINDOW = 10;
 export async function GET(request: NextRequest) {
   const params = request.nextUrl.searchParams;
   const what = params.get("what") ?? "";
-  // Sales and the whole store carry buyers' addresses; visits and sources are only counts.
   const plain = (status: number, body: string) =>
     new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+  // Sales and the whole store carry buyers' addresses; visits and sources are only counts.
   // Once a plan has ended, the store's one whole file is the owner's (issue #4081): the terms and the studio promise it
   // to them before the closing day. A teammate with "export" is refused before anything is counted: neither the ten
   // minutes' files below nor the few requests a day that the owner leaves and pays with, which a download is counted

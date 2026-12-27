@@ -1926,18 +1926,27 @@ check("a reasoning block that is not an object, a text that is not text, an inde
 check("a piece with no type and no id joins the block of its index, which keeps the type and the id that come later",
       reasoning_of({"index": 0, "text": "hel"}, {"type": "reasoning.text", "index": 0, "id": "a", "text": "lo"}, {"index": 0, "text": "!"}),
       [{"index": 0, "text": "hello!", "type": "reasoning.text", "id": "a"}])
-# A piece is never placed by a guess: with no index, or with a type or an id other than its block's, it is refused (the
+# As Gemini 4 Neon sends its reasoning, read from the API on 27 December 2026: with every such reply refused, no review of
+# it could end.
+check("a piece of another type begins another block at its index, in the order it came, and the pieces after it join that one",
+      [reasoning_of(*rds) for rds in (
+          ({"type": "reasoning.text", "text": "a", "format": "f", "index": 0}, {"type": "reasoning.text", "text": "b", "format": "f", "index": 0},
+           {"type": "reasoning.encrypted", "data": "d", "format": "f", "index": 0}),
+          ({"type": "reasoning.text", "id": "1", "index": 0, "text": "a"}, {"type": "reasoning.encrypted", "id": "2", "index": 0, "data": "d"}, {"index": 0, "data": "e"},
+           {"type": "reasoning.text", "index": 0, "text": "b"}))],
+      [[{"index": 0, "type": "reasoning.text", "text": "ab", "format": "f"}, {"index": 0, "type": "reasoning.encrypted", "data": "d", "format": "f"}],
+       [{"index": 0, "type": "reasoning.text", "id": "1", "text": "a"}, {"index": 0, "type": "reasoning.encrypted", "id": "2", "data": "de"},
+        {"index": 0, "type": "reasoning.text", "text": "b"}]])
+# A piece is never placed by a guess: with no index, or with an id other than its block's, it is refused (the
 # design that replaces #5578's joining by type and by id: A1, A3, A6, A7 and A9 there).
-check("a piece with no index, or with a type or an id other than the one its block already has, is refused; an id that is not text is refused",
+check("a piece with no index, or with an id other than the one its block already has, is refused; an id that is not text is refused",
       [stream_error_named([ev(choices=[{"delta": {"reasoning_details": list(rds)}}]), DONE]) for rds in (
           ({"type": "reasoning.text", "text": "x"},),
           ({"type": "reasoning.text", "id": "a", "index": 0, "text": "x"}, {"id": "a", "text": "y"}),
-          ({"type": "reasoning.summary", "index": 0, "summary": "s"}, {"type": "reasoning.encrypted", "index": 0, "data": "d"}),
           ({"type": "t", "id": "a", "index": 0, "text": "x"}, {"id": "b", "index": 0, "text": "y"}),
           ({"type": "t", "id": 7, "index": 0, "text": "x"},))],
       ["Transient: a piece of a reasoning block has no index, or one that is not a whole number",
        "Transient: a piece of a reasoning block has no index, or one that is not a whole number",
-       "Transient: a piece of the reasoning block at index 0 comes with a type other than its block's",
        "Transient: a piece of the reasoning block at index 0 comes with an id other than its block's",
        "Transient: the reply's id is not a str"])
 # A piece whose fields are all null brings nothing and reserves nothing of the cap, also near it (#5578 A8, GPT-6.1
@@ -2553,10 +2562,10 @@ check("a refused piece keeps nothing of it, whatever field fails, and no later p
                          err402({"index": 1, "type": "t", "text": "b"}, {"index": 0, "type": "t", "text": " more"}))
        for bad in ({"index": 1, "type": "t", "id": "a", "text": "x", "bad": "\ud800"}, {"index": 1, "type": "t", "id": "a", "text": 5},
                    {"index": 1, "type": "t", "id": "a", "summary": "s", "data": ["d"]}, {"index": 1, "type": 1, "id": "a", "text": "x"},
-                   {"index": 1, "type": "t", "id": 7, "text": "x"}, {"index": 1, "type": "a\ud800", "text": "x"}, {"index": 0, "type": "u", "text": "x"},
+                   {"index": 1, "type": "t", "id": 7, "text": "x"}, {"index": 1, "type": "a\ud800", "text": "x"}, {"index": 0, "type": "u", "text": 5},
                    {"type": "t", "text": "x"})],
       [("Permanent", [{"index": 0, "type": "t", "text": "kept"}])] * 8)
-# A piece of another type or id is refused before anything of it is kept, also when the block took only one of the
+# A piece of another id is refused before anything of it is kept, also when the block took only one of the
 # two (#5580 A7: GPT-6.1 Terra N8 = Gemini 4 Neon N2).
 check("a piece of another id, with a type the block has not taken yet, leaves the block as it was",
       reasoning_partial(ev(id="g", choices=[{"delta": {"reasoning_details": [{"index": 0, "id": "a", "text": "from-a"}, {"index": 0, "type": "reasoning.encrypted", "id": "b", "data": "from-b"}]}}]),

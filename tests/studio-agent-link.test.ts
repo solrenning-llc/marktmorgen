@@ -22,7 +22,8 @@ async function main(): Promise<void> {
     const link = /<a[^>]*href="\/studio\/agent"[^>]*>([^<]*)<\/a>/.exec(html);
     is(`${keys === "unread" ? "keys unread" : "no keys yet"}: a link to /studio/agent`, link !== null, true);
     is("its text names the page (WCAG 2.4.9)", link?.[1].trim(), "What the AI proposes");
-    const pinned = renderToStaticMarkup(createElement(StudioStorePin, { sid: "a".repeat(32), children: createElement(ApiKeyEditor, { keys }) }));
+    const props = { sid: "a".repeat(32), children: createElement(ApiKeyEditor, { keys }) };
+    const pinned = renderToStaticMarkup(createElement(StudioStorePin, props));
     is("and it opens the proposals of the store the page is for", pinned.includes(`href="/studio/agent?store=${"a".repeat(32)}"`), true);
   }
 

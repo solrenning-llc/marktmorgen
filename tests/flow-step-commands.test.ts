@@ -131,20 +131,20 @@ async function main(): Promise<void> {
   }
   const label: Partial<FlowStep> = { action: { do: "tag", tag: "vip2" } };
   const day = `nl:wf:day:${listId}:${new Date().toISOString().slice(0, 10)}`;
-  const use = (n: number) => { redis.run(["DEL", day]); redis.run(["HSET", day, "started", n]); };
-  use(0);
+  const startedToday = (n: number) => { redis.run(["DEL", day]); redis.run(["HSET", day, "started", n]); };
+  startedToday(0);
   const inside = await cost("in them", label, { before: async (who) => { await enroll(await fresh(), who, { joined: false, tag: "vip2" }); } });
   is(`they are in all ${others} already: ${inside}`, [inside <= PRICE, (await runsToday(listId!))?.started], [true, others + 1]);
-  use(0);
-  const full = await cost("day used", label, { before: () => use(DAILY_RUNS_BY_TIER.scale) });
+  startedToday(0);
+  const full = await cost("day used", label, { before: () => startedToday(DAILY_RUNS_BY_TIER.scale) });
   is(`the day's runs are used: ${full}`, [full <= PRICE, await runsToday(listId!)], [true, { started: DAILY_RUNS_BY_TIER.scale, refused: others }]);
-  use(0);
-  await cost("two left", label, { before: () => use(DAILY_RUNS_BY_TIER.scale - 2) });
+  startedToday(0);
+  await cost("two left", label, { before: () => startedToday(DAILY_RUNS_BY_TIER.scale - 2) });
   is("with two left, two start and the rest are counted", await runsToday(listId!), { started: DAILY_RUNS_BY_TIER.scale, refused: others - 2 });
-  use(0);
+  startedToday(0);
   const room = dataKey(await fresh())!;
   const had = Number(redis.run(["HGET", room, "#"]));
-  const stuffed = await cost("no room", label, { before: () => { use(0); redis.run(["HSET", room, "#", 1e13]); } });
+  const stuffed = await cost("no room", label, { before: () => { startedToday(0); redis.run(["HSET", room, "#", 1e13]); } });
   is(`the store's data room is full: ${stuffed}`, [stuffed <= PRICE, await runsToday(listId!)], [true, { started: 0, refused: others }]);
   redis.run(["HSET", room, "#", had]);
 
@@ -176,7 +176,7 @@ async function main(): Promise<void> {
   const labeled = async (name: string, bytes: number) => {
     redis.run(["HSET", room, "#", had]);
     refusals = 0;
-    const spent = await cost(name, third, { before: async () => { use(0); refusals = 0; await free(bytes); } });
+    const spent = await cost(name, third, { before: async () => { startedToday(0); refusals = 0; await free(bytes); } });
     return [spent, refusals, await runsToday(listId!)] as const;
   };
   const [fits, ...one] = await labeled("room for one", short + 64);

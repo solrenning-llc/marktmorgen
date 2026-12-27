@@ -147,7 +147,7 @@ export type HoldAnswer = number | "paused" | "kept" | { busy: number } | null;
  */
 export async function holdPlayback(folder: string, month: string, limit: number, wanted: number, now = Date.now(), previewOf: string | null = null): Promise<HoldAnswer> {
   if (!isRedisConfigured() || !FOLDER_PATTERN.test(folder) || !WINDOW_ID.test(month)) return null;
-  if (!Number.isSafeInteger(limit) || limit < 0 || !Number.isSafeInteger(wanted) || wanted < 1) return null;
+  if (!Number.isSafeInteger(limit) || limit < 0 || !Number.isSafeInteger(wanted) || wanted < HOLD_MIN_SECONDS) return null;
   if (previewOf !== null && !/^[0-9a-f]{8}/.test(previewOf)) return null;
   const units = Math.min(Math.ceil(wanted / HOLD_UNIT_SECONDS), Math.floor(PLAYER_SECONDS / HOLD_UNIT_SECONDS), HOLD_UNITS_MOST);
   const asked = Math.min(wanted, units * HOLD_UNIT_SECONDS);
@@ -198,7 +198,7 @@ export async function holdPlayback(folder: string, month: string, limit: number,
   const openedAt = keep > 0 ? write(["SET", openedKey(folder), String(now), "EX", OPENED_KEEP_SECONDS]) : -1;
   // Refused because other tokens hold the room: when the earliest of them is read back.
   const busy = keep === 0 && left >= HOLD_MIN_SECONDS && free < HOLD_MIN_SECONDS;
-  if (keep > 0 || busy) write(join);
+  const joinAt = keep > 0 || busy ? write(join) : -1;
   if (busy) write(["ZRANGEBYSCORE", holdKey(folder), "-inf", "+inf", "WITHSCORES", "LIMIT", 0, 1]);
   let done: unknown[] = [];
   if (writes.length) {
@@ -208,9 +208,9 @@ export async function holdPlayback(folder: string, month: string, limit: number,
       console.error("could not give back a lesson video's held playback, or put its store in line; held until a reading", error);
       return unread();
     }
-    // Units not taken back or moved for certain stay held, and no token is signed on them, nor without the opened mark.
+    // Units not taken back or moved for certain stay held; no token without the opened mark and its store in line.
     if (!Array.isArray(done) || done.length !== writes.length || (backAt >= 0 && done[backAt] !== back.length)) return unread();
-    if ((movedAt >= 0 && !Number.isSafeInteger(done[movedAt])) || (openedAt >= 0 && done[openedAt] !== "OK")) return unread();
+    if ((movedAt >= 0 && !Number.isSafeInteger(done[movedAt])) || (openedAt >= 0 && done[openedAt] !== "OK") || (joinAt >= 0 && done[joinAt] !== 0 && done[joinAt] !== 1)) return unread();
   }
   if (keep > 0) return granted;
   if (left < HOLD_MIN_SECONDS) return "paused";

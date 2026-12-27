@@ -60,6 +60,14 @@ test("a claim replaced by another press after it was read is never deleted", asy
   assert.equal(left, OTHER, "the other press's claim survives");
 });
 
+test("a claim another press holds by then is never deleted", async () => {
+  const claim = await ownClaim();
+  await original([["SET", KEY, OTHER, "EX", 120]]);
+  await dropPlayingClaim(WHO, FOLDER, claim);
+  const [left] = await original([["GET", KEY]]);
+  assert.equal(left, OTHER, "the other press's claim survives");
+});
+
 test("a token is never written over another press's claim", async () => {
   const claim = await ownClaim();
   await original([["SET", KEY, OTHER, "EX", 120]]);

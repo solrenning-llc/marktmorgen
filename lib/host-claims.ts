@@ -16,11 +16,9 @@
  *
  * `until` is 0 for a paid booking and the moment a hold runs out otherwise;
  * a hold that ran out, and anything that ended two days ago, is dropped by
- * the script as it reads. A move of the owner's own time takes the new one
- * under an id of its own (moveClaimId), which the booking's claims at its
- * other times never refuse, and those are let go only once the move is
- * written (#3490). A team's booking keeps its id for life: its move is the
- * same script with the same id at the new time.
+ * the script as it reads. A move takes the new time under an id of its own
+ * (moveClaimId), which the booking's claims at its other times never refuse,
+ * and those are let go only once the move is written (#3490, #5990, #5999).
  *
  * The host id is a hash of the sign-in address, the same on every store, so
  * the list is the person's and not a store's.

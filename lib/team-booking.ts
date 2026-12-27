@@ -38,11 +38,11 @@ import {
   teamLimitsFor,
   teamSlots,
 } from "@/lib/team-scheduling-rules";
-import { type ClaimHost, CLAIM_MARGIN_MS, claimHosts, confirmClaim, hostId, readClaims, releaseClaim } from "@/lib/host-claims";
+import { type ClaimHost, CLAIM_MARGIN_MS, claimHosts, confirmClaim, hostId, movesOf, readClaims, releaseClaim } from "@/lib/host-claims";
 import { type HostPrefetch, type HostSync, hostSync, prefetchHosts } from "@/lib/host-calendar";
 import { readTeam } from "@/lib/team";
 import { ERASING_KEY, STORE_ID_PATTERN, erasingField, ownerKey, storeIdCommand, storeRef, type Listing, type Store } from "@/lib/store";
-import { repliesFor } from "@/lib/redis-reply";
+import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 
 const teamKey = (callsId: string) => `nl:callteam:${callsId}`;
 const rrKey = (callsId: string, product: string) => `nl:callteam:rr:${callsId}:${product}`;
@@ -163,12 +163,15 @@ export type TeamContext = {
   /** Bookings of this event each host has had, and team calls each has coming up. */
   assigned: Record<string, number>;
   upcoming: Record<string, number>;
+  /** The claims that the booking being moved has on these hosts, at whatever time: its own never refuse it. */
+  own: string[];
 };
 
 /**
  * What every host of a team is taken for right now. `busy` is everything this
  * store has booked or held (lib/calls.ts readBusy), `except` a booking being
- * moved, whose own time does not count against it. Throws when the hosts'
+ * moved, whose own times do not count against it: the claims it is known by,
+ * and any that a move of its own took (moveClaimId). Throws when the hosts'
  * claims cannot be read: then no time can be shown as free.
  */
 export async function teamContext(
@@ -177,7 +180,7 @@ export async function teamContext(
   team: TeamSetup,
   busy: TeamBusy[],
   now: number,
-  options: { refresh: boolean; except?: { session: string; claim: string } },
+  options: { refresh: boolean; except?: { session: string; claims: string[] } },
 ): Promise<TeamContext> {
   const owner = store.email.trim().toLowerCase();
   const ids = new Map(team.hosts.map((h) => [h.email, hostId(h.email)]));
@@ -199,17 +202,19 @@ export async function teamContext(
   const states = new Map<string, HostState>();
   const assigned: Record<string, number> = {};
   const upcoming: Record<string, number> = {};
-  const exceptClaim = options.except?.claim ?? "";
   const exceptSession = options.except?.session ?? "";
+  const own = new Set(options.except?.claims);
   for (const host of team.hosts) {
     const id = ids.get(host.email) as string;
-    const mine = (claims.get(id) ?? []).filter((c) => c.claim !== exceptClaim);
+    const all = claims.get(id) ?? [];
+    if (exceptSession) for (const c of movesOf(all, store.callsId ?? "", exceptSession)) own.add(c);
+    const mine = all.filter((c) => !own.has(c.claim));
     const seen = new Set(mine.map((c) => c.claim));
     const taken: Busy[] = mine.map((c) => ({ start: c.start, end: c.end }));
     const booked = mine.map((c) => c.start);
     for (const b of busy) {
       if (exceptSession && b.session === exceptSession) continue;
-      if (b.claim && b.claim === exceptClaim) continue;
+      if (b.claim && own.has(b.claim)) continue;
       if (b.hosts && b.hosts.length) {
         // This store's team bookings: the ledger's copy, for one whose claim ran out.
         if (!b.hosts.includes(id) || (b.claim && seen.has(b.claim))) continue;
@@ -227,7 +232,7 @@ export async function teamContext(
     assigned[host.email] = byId[id] ?? 0;
     upcoming[host.email] = booked.filter((s) => s > now).length;
   }
-  return { team, ids, states, syncs, assigned, upcoming };
+  return { team, ids, states, syncs, assigned, upcoming, own: [...own] };
 }
 
 /** The times on offer for a team event type. */
@@ -287,7 +292,11 @@ export async function holdTeam(input: {
   return { ok: false, reason: "taken" };
 }
 
-/** Moves a team booking's claim to its new time, on the same hosts, in one step. */
+/**
+ * Takes a team booking's new time, on the same hosts, in one step, held until `until` under a claim of its own
+ * (moveClaimId): its hosts keep the time it has until the move is written (lib/calls.ts moveBooking). False when a host
+ * is not free then.
+ */
 export async function moveTeamClaim(input: {
   store: Store;
   product: CallListing;
@@ -296,6 +305,7 @@ export async function moveTeamClaim(input: {
   claim: string;
   start: number;
   end: number;
+  until: number;
   now: number;
 }): Promise<boolean> {
   const { product, ctx, hosts, start, end, now } = input;
@@ -303,7 +313,8 @@ export async function moveTeamClaim(input: {
   const emails = ctx.team.hosts.filter((h) => hosts.includes(ctx.ids.get(h.email) as string)).map((h) => h.email);
   if (emails.length !== hosts.length || !emails.length) return false;
   if (!emails.every((e) => hostFree(setup, ctx.team.hosts.find((h) => h.email === e) as TeamSetup["hosts"][number], ctx.states.get(e), now, start))) return false;
-  const taken = await claimHosts({ hosts: emails.map((e) => claimFor(setup, ctx, e, start)), start, end, claim: input.claim, until: 0, ref: `${input.store.callsId}:${product.id}`, now });
+  const taken = await claimHosts({ hosts: emails.map((e) => claimFor(setup, ctx, e, start)), start, end, claim: input.claim, until: input.until, ref: `${input.store.callsId}:${product.id}`, own: ctx.own, now });
+  if (!taken.ok && taken.reason === "invalid") throw new UnknownReplyError("a team booking's new time");
   return taken.ok;
 }
 

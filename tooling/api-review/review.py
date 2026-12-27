@@ -5538,7 +5538,7 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
     it starts is in them; the seconds are counted from before that, and end a run that is not in them yet too. It is
     ended when folder takes more than TEST_DISK_BYTES (folder_bytes) or its disk has less than TEST_DISK_LEFT left
     ("disk"), or when it has lasted seconds ("time"). With less than that left before it starts, no test runs
-    (SystemExit), nor in a folder given by a link, which is not opened (OSError), nor with STUCK_MOST threads of runs that are done still held up by the system, each with files open: what
+    (SystemExit), nor in a folder given by a link, a slash after it or not, which is not opened (OSError), nor with STUCK_MOST threads of runs that are done still held up by the system, each with files open: what
     never answers is left behind a bounded number of times. The threads of runs still going do not count. The folder is
     counted in a thread of its own, every poll seconds too, so a count that takes long, or one held up by the disk, keeps
     neither the time nor what the disk has left from being looked at; and what a count finds ends the run then, not at
@@ -5555,11 +5555,11 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
     command is being started, or leaves half of this undone. The thread that puts the run into its groups is waited for
     HURRY rounds before they are removed, so it is over, its files closed, unless the system itself holds it up.
     A run is over in time when its process ended before its seconds did, which that thread, waiting for it, notes, as a
-    look may be held up; with nothing noted, when a look saw it over by then. And what its disk has left is looked at
+    look may be held up; or when a look saw it over by then, as the note may be late, or not there. And what its disk has left is looked at
     once more after it, so a short run that passed that between two looks is said to have.
     Returns (exit code, the limit passed: "disk", "time", "memory" or None)."""
     with HeldBack() as held:
-        disk = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        disk = os.open(os.path.normpath(folder), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)   # a slash after a link would follow it
         def short():
             has = os.fstatvfs(disk)
             return has.f_bavail * has.f_frsize < TEST_DISK_LEFT
@@ -5572,18 +5572,18 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
         lasted = []   # when its process ended
         looks, found, ends, counter, rounds = select.poll(), None, None, None, END_ROUNDS   # found: ready once past has something; ends: once the command is over
         def beside(work):
-            """The thread of work(at), which says whether the folder is past its limit. at, the folder held open, and found
-            are its own, closed as it ends, so one the disk holds up can be left behind."""
+            """The thread of work(at, ran), which says whether the folder is past its limit. at, the folder held open, ran, the
+            run's process (ends), and found are its own, closed as it ends, so one the disk holds up can be left behind."""
             mine = []
             def run():
                 try:
-                    if work(mine[0]): past.append(True)
+                    if work(*mine[:2]): past.append(True)
                 except BaseException as e: past.append(e)
                 finally:
-                    if past: os.eventfd_write(mine[1], 1)
+                    if past: os.eventfd_write(mine[2], 1)
                     for one in mine: os.close(one)
             try:
-                for one in (disk, found): mine.append(os.dup(one))
+                for one in (disk, ends, found): mine.append(os.dup(one))
                 thread = threading.Thread(target=run, daemon=True); thread.done = done
                 with RUN_LOCK: RUN_THREADS.append(thread)
                 thread.start()   # noted first: once started, its files are its own
@@ -5603,7 +5603,7 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
             nonlocal rounds
             try: held.now()
             except BaseException: rounds = HURRY; raise
-        def enters(at):
+        def enters(at, ran):
             """Puts the run in its groups and lets it go on: in a thread too, so its seconds end it here as well."""
             try:
                 with proc.stdin as go:
@@ -5616,10 +5616,11 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
             except BrokenPipeError: pass   # its shell is gone, so the run is over, which is seen by itself
             except OSError:
                 if not over.is_set(): raise
-            # WNOWAIT: its exit code is left to be read, so its number stays its own.
-            try: os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT); lasted.append(time.monotonic())
+            # WNOWAIT: its exit code is left to be read, so its number stays its own. And by ran, not by that number, which
+            # another process may have by now, when the thread was left behind: then there is nothing to wait for here.
+            try: os.waitid(os.P_PIDFD, ran, os.WEXITED | os.WNOWAIT); lasted.append(time.monotonic())
             except ChildProcessError: pass
-        def counts(at):
+        def counts(at, ran):
             while not over.wait(poll):
                 if full(at, over.is_set): return True
         try:
@@ -5648,7 +5649,11 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
             finally:
                 over.set()
                 try:
-                    if proc: proc.kill()   # it may not be in the groups yet
+                    # It may not be in the groups yet. Not by proc.kill(), which reads the exit code of one that has ended, and
+                    # so lets its number go to another process, put into the groups and ended in its place. One that is not
+                    # there any more had its exit code read by somebody else, which is an error: what it was is not known.
+                    if entering: signal.pidfd_send_signal(ends, signal.SIGKILL)
+                    elif proc: proc.kill()
                     if entering: entering.join(HURRY * END_PAUSE)   # while its number is still its own, and its groups are there
                     group.end_processes()
                     if proc: proc.wait()
@@ -5660,12 +5665,12 @@ def run_limited(command, cwd, folder, out, err, seconds=TEST_SECONDS, poll=1.0, 
                     except SystemExit as left:   # neither hides the other: what still runs, and the group left with it
                         if stuck is None: raise
                         raise SystemExit(f"{stuck if isinstance(stuck, SystemExit) else described(stuck)}; {left}") from None
-            if limit != "disk" and not past: limit = "time" if (lasted or [seen])[0] >= end else None
+            if limit != "disk" and not past: limit = "time" if min(lasted + [seen]) >= end else None
             # The last count waits for the one before it: the two at once could hold more files open than this process may.
             counted = ended(counter, END_ROUNDS * END_PAUSE)
             if not limit: limit = "disk" if True in past else "memory" if memory else "disk" if short() else None
             if counted and not past and not limit:
-                counter = beside(lambda at: full(at, answered.is_set))
+                counter = beside(lambda at, _: full(at, answered.is_set))
                 counted = ended(counter, TEST_SECONDS)
             for one in past:   # each thread may have added its own: an error is never hidden by what a count found
                 if one is not True: raise one

@@ -2366,9 +2366,10 @@ def reasoning_block(rd, st):
     fields are all null brings nothing and is skipped, with nothing counted. A piece is kept whole or not at all: it is
     checked whole, and counted whole against the cap, before anything of it is kept. A piece of a
     type other than the one its block already has begins another block at that index, in the order it came: Gemini 4 Neon
-    sends its reasoning's text and then the provider's data of it, both at index 0 (27 December 2026). A piece with no
-    index, with an id other than the one its block already has, with a field that is not of its kind, or with a type, an id or
-    another field (not the text, the summary or the data) that carries half of a character, is refused, never placed by
+    sends its reasoning's text and then the provider's data of it, both at index 0 (27 December 2026). A piece that goes
+    back to a type whose block another one followed at its index could be more of that block or a new one: it is refused
+    (#6084 A1 of GPT-6.1 Terra). So is a piece with no index, with an id other than the one its block already has, with a field that is not of its kind, or with a type, an id or
+    another field (not the text, the summary or the data) that carries half of a character: none is placed by
     a guess, and the refusal shuts the pieces (shut_pieces). The index is a whole number, counted by its digits as it is
     kept; the type and the id are text; text, summary and data arrive in pieces, whose halves of a character may come
     in two of them, so they are joined in order and checked at the end (whole_unicode); every other field replaces its
@@ -2405,7 +2406,8 @@ def reasoning_piece(rd, st):
         if v is None: continue
         names[k] = whole(v, f"reasoning block's {k}")
         if slot is not None and slot.get(k, v) != v:
-            if k == "type": slot = None; continue
+            if k == "type" and (idx, v) not in st["by_block"]: slot = None; continue
+            if k == "type": raise Transient(f"a piece of the reasoning at index {str(idx)[:40]} comes back to a type whose block another one followed")
             raise Transient(f"a piece of the reasoning block at index {str(idx)[:40]} comes with {name} other than its block's")
     texts, fields = {}, {}
     for k, v in rd.items():
@@ -2421,6 +2423,7 @@ def reasoning_piece(rd, st):
     if slot is None:
         slot = {"index": idx}; st["by_block"][idx] = slot; st["blocks"].append(slot)
     for k, v in names.items(): slot[k] = v; st["held"][(id(slot), k)] = sized(k, v)
+    if "type" in names: st["by_block"][(idx, names["type"])] = slot
     for k, v in texts.items(): slot.setdefault(k, []).append(v)
     for k, n in fields.items(): slot[k] = rd[k]; st["held"][(id(slot), k)] = n
 

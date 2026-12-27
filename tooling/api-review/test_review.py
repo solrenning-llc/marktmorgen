@@ -1931,10 +1931,15 @@ check("a piece of another type begins another block at its index, in the order i
           ({"type": "reasoning.text", "text": "a", "format": "f", "index": 0}, {"type": "reasoning.text", "text": "b", "format": "f", "index": 0},
            {"type": "reasoning.encrypted", "data": "d", "format": "f", "index": 0}),
           ({"type": "reasoning.text", "id": "1", "index": 0, "text": "a"}, {"type": "reasoning.encrypted", "id": "2", "index": 0, "data": "d"}, {"index": 0, "data": "e"},
-           {"type": "reasoning.text", "index": 0, "text": "b"}))],
+           {"type": "reasoning.text", "index": 1, "text": "b"}))],
       [[{"index": 0, "type": "reasoning.text", "text": "ab", "format": "f"}, {"index": 0, "type": "reasoning.encrypted", "data": "d", "format": "f"}],
        [{"index": 0, "type": "reasoning.text", "id": "1", "text": "a"}, {"index": 0, "type": "reasoning.encrypted", "id": "2", "data": "de"},
-        {"index": 0, "type": "reasoning.text", "text": "b"}]])
+        {"index": 1, "type": "reasoning.text", "text": "b"}]])
+check("a piece that goes back to a type whose block another one followed at its index is refused, with or without an id, and what was kept stays (#6084 A1)",
+      [stream_error_named([ev(choices=[{"delta": {"reasoning_details": [
+          {"type": "e", "index": 0, "data": "sig", **i}, {"type": "t", "index": 0, "text": "x"}, {"type": "e", "index": 0, "data": "nature", **j}]}}]), DONE])
+       for i, j in (({}, {}), ({"id": "a"}, {"id": "a"}), ({"id": "a"}, {"id": "b"}))],
+      ["Transient: a piece of the reasoning at index 0 comes back to a type whose block another one followed"] * 3)
 # A piece is never placed by a guess: with no index, or with an id other than its block's, it is refused (the
 # design that replaces #5578's joining by type and by id: A1, A3, A6, A7 and A9 there).
 check("a piece with no index, or with an id other than the one its block already has, is refused; an id that is not text is refused",

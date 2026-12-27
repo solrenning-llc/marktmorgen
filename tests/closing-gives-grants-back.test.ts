@@ -469,7 +469,7 @@ async function main(): Promise<void> {
     redis.run(["SADD", meetUser("google"), `h:${mate}`]);
     let stopped = 0;
     await answering((commands) => {
-      const team = commands.some((c) => c[0] === "EVAL" && c.some((v) => String(v).includes(`nl:team:log:${store.sid}`)));
+      const team = commands.some((c) => c[0] === "EVAL" && c.some((v) => String(v).includes("nl:team:of:")));
       if (lost ? team && !stopped : stopped === 1) {
         if (team) for (const command of commands) redis.run(command);
         stopped = 2;

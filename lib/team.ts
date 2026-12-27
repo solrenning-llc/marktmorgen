@@ -40,7 +40,7 @@ import { liveSecondStep } from "@/lib/second-step-gate";
 import { NIMBUS_FROM, headerText, sendEmail } from "@/lib/email";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { withLock } from "@/lib/redis-lock";
-import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, countWithin, repliesFor, stringList } from "@/lib/redis-reply";
 import { twoStepOn } from "@/lib/two-step";
 import { listPasskeys, pendingRemoval } from "@/lib/passkeys";
 import { type Store, STORE_ID_PATTERN, ERASING_KEY, erasingField, storeIdCommand, storeForId, storeForIdExact } from "@/lib/store";
@@ -49,6 +49,8 @@ import { type Role, type TeamRole, INVITE_DAYS, ROLE_NAMES, ROLE_SUMMARIES, pars
 
 /** People on one store's team, invitations still waiting included. */
 export const MAX_TEAM = 5;
+/** The most Redis commands forgetting a deleted store's team sends (dropTeam): its team read, each teammate's index entry, the team and its log. */
+export const TEAM_FORGET_COMMANDS = 1 + MAX_TEAM + 2;
 /**
  * The most stores memberStores reads for one person: memberStoresExact throws past it (each is three reads), and its
  * caller takes that as not known, never as "no other store" (lib/closed-store-data.ts, servesAnother, which keeps the
@@ -940,26 +942,37 @@ export async function spendInvite(token: string): Promise<JoinResult> {
 
 /**
  * Forgets a store's team, its invitations and its log, when the store itself goes. `apply` sends the deletes: the
- * closing walk's makes them only while it still holds the store's lock (lib/closed-store-data.ts, fencedBy). A team
- * that answers in an unknown shape (rule 24) is still forgotten, so the store's deletion goes on; only the
+ * closing walk's makes them only while it still holds the store's lock (lib/closed-store-data.ts, fencedBy). There, a
+ * team that answers in an unknown shape (rule 24) is still forgotten, so the store's deletion goes on; only the
  * teammates' index entries, which could not be read, are left, and memberStores drops each on the confirmed absence
- * that follows. `recordStays` leaves the team's own record: a closing that stops after this step reads who was on it
- * again on its next run, and the walk erases it by the store's id once the store is gone (lib/data-families.ts).
+ * that follows. With `keepRecord`, only the index goes: the closing walk reads the store's hosts from the team's record,
+ * which it deletes itself once the store's own record is gone (lib/data-families.ts, "nl:team:" and "nl:team:log:").
+ * Without `apply` nothing is taken for done that was not confirmed, and the store goes in the line that
+ * tries again (lib/store-forget-retry.ts, #4665): a team that could not be read throws with nothing deleted, and the
+ * team, the only list of whose index entries are to go, is deleted only once each of those was answered with its own
+ * count (GPT-6.1 Terra on #6037). At most TEAM_FORGET_COMMANDS.
  */
-export async function dropTeam(store: Store, apply: (commands: (string | number)[][]) => Promise<unknown> = redisPipeline, recordStays = false): Promise<void> {
+export async function dropTeam(store: Pick<Store, "sid">, apply?: (commands: (string | number)[][]) => Promise<unknown>, keepRecord = false): Promise<void> {
   if (!store.sid) return;
   const members = await readTeam(store.sid).then(
     (team) => team.members,
     (error: unknown) => {
-      if (error instanceof UnknownReplyError) return [];
+      if (apply && error instanceof UnknownReplyError) return [];
       throw error;
     },
   );
-  await apply([
-    ...members.map((m) => ["SREM", indexKey(m.email), store.sid]),
-    ...(recordStays ? [] : [["DEL", teamKey(store.sid)]]),
-    ["DEL", logKey(store.sid)],
-  ]);
+  const indexed = members.map((m) => ["SREM", indexKey(m.email), store.sid]);
+  const kept = keepRecord ? [] : [["DEL", teamKey(store.sid)], ["DEL", logKey(store.sid)]];
+  if (apply) {
+    const deletes = [...indexed, ...kept];
+    if (deletes.length) await apply(deletes);
+    return;
+  }
+  for (const deletes of [indexed, kept]) {
+    if (!deletes.length) continue;
+    const counts = repliesFor(await redisPipeline(deletes), deletes.length);
+    if (!counts || deletes.some((command, i) => countWithin(counts[i], command) === null)) throw new UnknownReplyError("forgetting a deleted store's team");
+  }
 }
 
 /**

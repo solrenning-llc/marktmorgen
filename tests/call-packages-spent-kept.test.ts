@@ -8,16 +8,18 @@
  *     with nothing read in between;
  *   - a session whose time ran out unpaid still comes back, while its mark could still be there, and for good after,
  *     since a confirmation writes its session down with the package before its mark (Claude 4 and Claude 6 on #3487);
- *   - an answer that is neither 1 nor 0 about a mark is not known, so the session stays spent (rule 24);
+ *   - a mark is known only when what it holds and how many are there agree: anything else leaves the session spent
+ *     for that reading, and writes nothing down (rule 24);
  *   - the record of spent sessions never expires before its package, and is among the package's keys a closing
  *     store deletes.
  */
 import { addProduct, claimHandle, ensureStatsId, setCallPackage, setProductCall, setStripeAccount, setSubscription, storeForEmail, type Listing, type Store } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
-import { boughtByToken, holdSession, packageKeys, PACKAGE_READ_COMMANDS, packageSessionUsed, packageState, prepareSession, readBought, recordPackage } from "@/lib/call-packages";
+import { boughtByToken, holdSession, packageKeys, PACKAGE_BYTES_A_COMMAND, PACKAGE_READ_COMMANDS, packageReadCommands, packageSessionUsed, packageState, prepareSession, readBought, recordPackage } from "@/lib/call-packages";
 import { readFileSync } from "node:fs";
 import { CONFIRMED_SECONDS } from "@/lib/calls";
 import type { CallSetup } from "@/lib/call-setup";
+import { COMMAND, DB_BYTE, ORDERS_METERED_COMMAND } from "./plan-cost-registry";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
@@ -50,6 +52,18 @@ const sessionId = (tag: string, i: number) => `cs_test_${tag}${i}${"x".repeat(20
 async function confirm(pkg: string, session: string): Promise<void> {
   await packageSessionUsed(pkg, session);
   redis.run(["SET", `nl:call:confirmed:${session}`, "1", "NX", "EX", CONFIRMED_SECONDS]);
+}
+/** MGET's answers changed by `garble`, and EXISTS's to `count` when given, until what this returns is called. */
+function garbled(garble: (marks: unknown[]) => unknown, count?: unknown): () => void {
+  const pipeline = redis.pipeline.bind(redis);
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    const answers = await pipeline(commands);
+    return answers.map((answer, i) => {
+      if (!String(commands[i][1]).startsWith("nl:call:confirmed:")) return answer;
+      return commands[i][0] === "MGET" ? garble(answer as unknown[]) : count === undefined ? answer : count;
+    });
+  }) as typeof redis.pipeline;
+  return () => { redis.pipeline = pipeline; };
 }
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
@@ -164,55 +178,65 @@ async function main(): Promise<void> {
     is("no key of the package is left without an expiry", redis.keys().filter((key) => key.startsWith("nl:pkg:") && !key.startsWith("nl:pkg:s:") && Number(redis.run(["TTL", key])) === -1), []);
   }
 
-  part("An answer about a mark that is neither 1 nor 0 is not known: the session stays spent");
-  {
-    const { store, product } = await setUp();
-    const PAID = checkoutId("d");
-    const bought = await buy(store, product, PAID, 0);
-    for (let i = 0; i < 3; i += 1) {
-      await holdSession(store, PAID, sessionId("d", i), nowSeconds() - 3_600);
-      await confirm(PAID, sessionId("d", i));
-    }
-    const pipeline = redis.pipeline.bind(redis);
-    redis.pipeline = (async (commands: (string | number)[][]) => {
-      const answers = await pipeline(commands);
-      return answers.map((answer, i) => (commands[i][0] === "MGET" && String(commands[i][1]).startsWith("nl:call:confirmed:") ? (answer as unknown[]).map(() => 7) : answer));
-    }) as typeof redis.pipeline;
-    try {
-      is("a garbled answer leaves nothing free", (await packageState((await readBought(PAID))!)).left, 0);
-      const again = await prepareSession(store, bought.token, "https://marktmorgen.com", product.id);
-      is("and books nothing free", again.ok ? "prepared" : again.reason, "used");
-    } finally {
-      redis.pipeline = pipeline;
-    }
-  }
-
-  part("A mark whose session is not in the package's record yet is known only by an exact answer, one for each hold");
+  part("A mark whose session is not in the package's record yet is known only when both answers about it agree");
   {
     const { store, product } = await setUp();
     const PAID = checkoutId("o");
-    await buy(store, product, PAID, 0);
-    for (let i = 0; i < 3; i += 1) {
-      await holdSession(store, PAID, sessionId("o", i), nowSeconds() - 3_600);
-      redis.run(["SET", `nl:call:confirmed:${sessionId("o", i)}`, "1", "EX", CONFIRMED_SECONDS]);
-    }
-    const pipeline = redis.pipeline.bind(redis);
-    for (const [label, garble] of [
+    const bought = await buy(store, product, PAID, 0);
+    for (let i = 0; i < 3; i += 1) await holdSession(store, PAID, sessionId("o", i), nowSeconds() - 3_600);
+    for (let i = 0; i < 3; i += 1) redis.run(["SET", `nl:call:confirmed:${sessionId("o", i)}`, "1", "EX", CONFIRMED_SECONDS]);
+    for (const [label, garble, count] of [
       ["marks that are not text", (marks: unknown[]) => marks.map(() => 7)],
-      ["marks that are empty", (marks: unknown[]) => marks.map(() => "")],
-      ["fewer marks than holds", (marks: unknown[]) => marks.slice(1).map(() => null)],
-      ["no list of marks", () => null],
-    ] as [string, (marks: unknown[]) => unknown][]) {
-      redis.pipeline = (async (commands: (string | number)[][]) => {
-        const answers = await pipeline(commands);
-        return answers.map((answer, i) => (commands[i][0] === "MGET" ? garble(answer as unknown[]) : answer));
-      }) as typeof redis.pipeline;
+      ["marks that are gone, three counted", (marks: unknown[]) => marks.map(() => null)],
+      ["fewer marks than holds", (marks: unknown[]) => marks.slice(1).map(() => null), 0],
+      ["no list of marks", () => null, 0],
+      ["a count that is not a number", (marks: unknown[]) => marks.map(() => null), null],
+    ] as [string, (marks: unknown[]) => unknown, unknown?][]) {
+      const back = garbled(garble, count);
       try {
         is(`${label} leave nothing free`, (await packageState((await readBought(PAID))!)).left, 0);
+        const again = await prepareSession(store, bought.token, "https://marktmorgen.com", product.id);
+        is("and book nothing free", again.ok ? "prepared" : again.reason, "used");
       } finally {
-        redis.pipeline = pipeline;
+        back();
       }
+      is("and write nothing down", redis.keys().filter((key) => key.endsWith(":used")), []);
     }
+  }
+
+  part("A garbled answer about sessions never paid for counts them spent that once, and never writes them down (Gemini 4 Neon on #6087)");
+  {
+    const { store, product } = await setUp();
+    const PAID = checkoutId("r");
+    await buy(store, product, PAID, 0);
+    for (let i = 0; i < 3; i += 1) await holdSession(store, PAID, sessionId("r", i), nowSeconds() - 3_600);
+    const back = garbled((marks) => marks.map(() => "garbled"));
+    try {
+      is("nothing is free while it is not known", (await packageState((await readBought(PAID))!)).left, 0);
+    } finally {
+      back();
+    }
+    is("all three are, once Redis answers", (await packageState((await readBought(PAID))!)).left, 3);
+  }
+
+  part("A mark there with nothing in it, or of another type, is a mark (GPT-6.1 Terra on #6087)");
+  {
+    const { store, product } = await setUp();
+    const PAID = checkoutId("w");
+    await buy(store, product, PAID, 0);
+    for (let i = 0; i < 3; i += 1) await holdSession(store, PAID, sessionId("w", i), nowSeconds() - 3_600);
+    redis.run(["SET", `nl:call:confirmed:${sessionId("w", 0)}`, "", "EX", CONFIRMED_SECONDS]);
+    is("an empty one counts as spent", (await packageState((await readBought(PAID))!)).left, 2);
+    moveBothClocks(431 * DAY);
+    is("and is written down, so it does when it is gone too", (await packageState((await readBought(PAID))!)).left, 2);
+  }
+  {
+    const { store, product } = await setUp();
+    const PAID = checkoutId("y");
+    await buy(store, product, PAID, 0);
+    for (let i = 0; i < 3; i += 1) await holdSession(store, PAID, sessionId("y", i), nowSeconds() - 3_600);
+    redis.run(["SADD", `nl:call:confirmed:${sessionId("y", 0)}`, "1"]);
+    is("one that MGET says nothing of leaves nothing free", (await packageState((await readBought(PAID))!)).left, 0);
   }
 
   part("A used-sessions record with a member outside its own shape is not known: an expired confirmed session stays spent (Codex G, MEDIUM on #3487)");
@@ -276,12 +300,12 @@ async function main(): Promise<void> {
     redis.pipeline = pipeline;
     is("every session counted spent", state.left, 0);
     is("packageState sends no more commands than PACKAGE_READ_COMMANDS", sent <= PACKAGE_READ_COMMANDS, true);
-    is("and the orders page meters PACKAGE_READ_COMMANDS for each package card",
-      readFileSync("lib/buyer-orders.ts", "utf8").includes("await meter?.take(PACKAGE_READ_COMMANDS);"), true);
+    is("and the orders page meters them, and its bytes, for each package card",
+      readFileSync("lib/buyer-orders.ts", "utf8").includes("await meter?.take(packageReadCommands(bought));"), true);
   }
 
   // A checkout left unpaid leaves its hold in the package for good, so what a reading costs cannot grow with them: the
-  // registry counts four commands for a package on the page of a call's times (BOOK_TIMES_COMMANDS).
+  // registry counts its token, its record and PACKAGE_READ_COMMANDS on the page of a call's times (BOOK_TIMES_COMMANDS).
   part("Reading a package costs the same however many of its checkouts were left unpaid");
   {
     const { store, product } = await setUp();
@@ -299,8 +323,35 @@ async function main(): Promise<void> {
     const state = await packageState(found!.bought);
     redis.pipeline = pipeline;
     is("none of the 40 counts as spent", state.left, state.total);
-    is("and the package is read in the four commands the registry counts", sent, 4);
+    is("and the package is read in five commands, within what the registry counts", [sent, sent <= 2 + PACKAGE_READ_COMMANDS], [5, true]);
   }
+
+  part("The orders page takes what the bytes of a package cost too, however many of its checkouts were left unpaid");
+  for (const [holds, id] of [[0, 24], [100, 66], [10_000, 66], [3_000, 208]]) {
+    const { store, product } = await setUp();
+    const PAID = checkoutId("z");
+    await buy(store, product, PAID, 0);
+    const record = (await readBought(PAID))!;
+    record.holds = Array.from({ length: holds }, (_, i) => ({ session: `cs_live_${String(i).padStart(id - 8, "z")}`, until: nowSeconds() - 3_600 }));
+    redis.run(["SET", `nl:pkg:${PAID}`, JSON.stringify(record)]);
+    if (holds) redis.run(["SET", `nl:call:confirmed:${record.holds[0].session}`, "1", "EX", CONFIRMED_SECONDS]);
+    const pipeline = redis.pipeline.bind(redis);
+    let sent = 0;
+    let moved = 0;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const answers = await pipeline(commands);
+      sent += commands.length;
+      moved += Buffer.byteLength(JSON.stringify(commands)) + Buffer.byteLength(JSON.stringify(answers));
+      return answers;
+    }) as typeof redis.pipeline;
+    const bought = (await readBought(PAID))!;
+    const state = await packageState(bought);
+    redis.pipeline = pipeline;
+    is(`${holds} unpaid checkouts: all but the paid one are free`, state.left, state.total - (holds ? 1 : 0));
+    // The page took one command for the record before this.
+    is("and what it takes pays for the commands and the bytes", (1 + packageReadCommands(bought)) * ORDERS_METERED_COMMAND >= sent * COMMAND + moved * DB_BYTE, true);
+  }
+  is("a command pays for the bytes counted as one", PACKAGE_BYTES_A_COMMAND * DB_BYTE <= COMMAND, true);
 
   Date.now = realNow;
   done();

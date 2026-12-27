@@ -67,6 +67,7 @@ import { PAID_STORES_PER_FREE_STORE } from "@/lib/free-pool-rules";
 import { CERTIFICATE_PDF_MAX_BYTES } from "@/lib/certificate-pdf";
 import { CERTIFICATE_PASS_EVERY_SECONDS, CERTIFICATE_REFUND_CHECKS_PER_MONTH, CERTIFICATE_REFUND_PAGES_PER_STORE, CERTIFICATE_REFUND_RETRY_CHECKS_PER_MONTH } from "@/lib/certificate-refunds";
 import { LOST_DISPUTE_PAGES } from "@/lib/refunds";
+import { PACKAGE_READ_COMMANDS } from "@/lib/call-packages";
 import { RECEIPT_BATCH_SHAPE } from "@/lib/receipt-batch";
 import { monthlyEmails, type Tier } from "@/lib/plan";
 import { MAIL_CLICK_KEY_COMMANDS } from "@/lib/mail-clicks";
@@ -888,14 +889,15 @@ export const BOOK_DIARY_ENTRY_BYTES = 512;
 export const BOOK_TIMES_SENT_BYTES = 100_000;
 /**
  * The commands of a reading besides its listings, counted from the code: coming soon (1); a package's token and what
- * is left of it (4); a draft's owner (2); the diary (HGETALL and the holds that ran out let go: 2); the creator's
+ * is left of it (2, and PACKAGE_READ_COMMANDS but its DEL, sent only when a closing store deleted the package while it was read:
+ * lib/closed-store-data.ts, and that store shows no page again); a draft's owner (2); the diary (HGETALL and the holds that ran out let go: 2); the creator's
  * calendars (their settings and home zone, 2; all feeds' cached state in one MGET, 1; each admitted feed:
  * at most SET + GET for its claim, three reading writes and GET + DEL for its own release. One EVAL + config GET
  * wraps all commits and releases: 1 + MAX_FEEDS x 7 + FEED_READING_FENCE_COMMANDS); the bookings' moves (CALENDAR_CALLS / 100
  * MGET); the refunded entries let go (1); the catch-up (20 EXISTS and 20 listings); the team asked whether it is one (2).
  */
 export const BOOK_CATCH_UP_COMMANDS = 20 + 20;
-export const BOOK_TIMES_COMMANDS = 1 + 4 + 2 + 2 + 2 + 1 + MAX_FEEDS * 7 + FEED_READING_FENCE_COMMANDS + CALENDAR_CALLS / 100 + 1 + BOOK_CATCH_UP_COMMANDS + 2;
+export const BOOK_TIMES_COMMANDS = 1 + 2 + (PACKAGE_READ_COMMANDS - 1) + 2 + 2 + 2 + 1 + MAX_FEEDS * 7 + FEED_READING_FENCE_COMMANDS + CALENDAR_CALLS / 100 + 1 + BOOK_CATCH_UP_COMMANDS + 2;
 export function bookTimesRead(listings: number): number {
   return readShapeCost({
     // The calendars are read beside Stripe (readBusy starts them before readCallSessions and waits on both): only what

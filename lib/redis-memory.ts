@@ -4619,7 +4619,11 @@ export class MemoryRedis {
         return gone;
       }
       case "EXISTS":
-        return this.data.has(key) && !MemoryRedis.empty(this.data.get(key)) ? 1 : 0;
+        // How many of the keys are there, one named twice counted twice, as Redis counts them.
+        return [key, ...args].filter((one) => {
+          this.live(one);
+          return this.data.has(one) && !MemoryRedis.empty(this.data.get(one));
+        }).length;
       case "DUMP": {
         // A stand-in for Redis's own serialized value (lib/backup-export.ts): the value and its type, never the key
         // name or its time to live, as DUMP's is; RESTORE below is the only reader of it. Null for a missing key.

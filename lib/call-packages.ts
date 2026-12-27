@@ -168,8 +168,13 @@ const MARK_SURE_SECONDS = CONFIRMED_SECONDS - 2 * 86_400;
  * or the package's record, read for sure, does not have it: a confirmation
  * writes it there before its mark (packageSessionUsed). Any other answer, or
  * none, counts it spent (rule 24). A mark seen whose session is not written
- * down yet is written down now. The marks are read in one command, however
- * many holds ended: a checkout left unpaid leaves its hold here for good.
+ * down yet is written down now.
+ *
+ * Two commands ask for the marks, however many holds ended (a checkout left
+ * unpaid leaves its hold here for good): MGET says which are there and EXISTS
+ * how many, each by itself. Only when both agree is a mark known, there or
+ * not: a value MGET cannot give (a key of another type is nothing to it), or
+ * one that only came back garbled, is no answer about any of them.
  */
 export async function spent(bought: Bought, at = now()): Promise<number> {
   const past = bought.holds.filter((hold) => hold.until + HOLD_GRACE_SECONDS <= at);
@@ -177,12 +182,14 @@ export async function spent(bought: Bought, at = now()): Promise<number> {
   if (!past.length) return n;
   let answers: unknown[] | null = null;
   try {
-    answers = await redisPipeline([["SMEMBERS", usedKey(bought.token)], ["MGET", ...past.map((hold) => confirmedKey(hold.session))]]);
+    const marks = past.map((hold) => confirmedKey(hold.session));
+    answers = await redisPipeline([["SMEMBERS", usedKey(bought.token)], ["EXISTS", ...marks], ["MGET", ...marks]]);
   } catch (error) {
     console.error("reading a package's spent sessions failed; counted as spent", error);
   }
-  if (!Array.isArray(answers) || answers.length !== 2 || !Array.isArray(answers[1]) || answers[1].length !== past.length) return bought.holds.length;
-  const [listed, marks] = answers as [unknown, unknown[]];
+  if (!Array.isArray(answers) || answers.length !== 3 || !Array.isArray(answers[2]) || answers[2].length !== past.length) return bought.holds.length;
+  const [listed, count, marks] = answers as [unknown, unknown, unknown[]];
+  const known = marks.every((mark) => mark === null || typeof mark === "string") && marks.filter((mark) => mark !== null).length === count;
   // Known only when every member is one usedAs makes for one of this package's own holds, and no more than it holds
   // (Codex G, MEDIUM on #3487): a member in another shape, or of none of its sessions, makes the record unknown, and
   // an expired confirmed session is then counted spent, never booked again for free.
@@ -193,7 +200,7 @@ export async function spent(bought: Bought, at = now()): Promise<number> {
       : null;
   const seen: string[] = [];
   past.forEach((hold, i) => {
-    const there = typeof marks[i] === "string" && marks[i] !== "", gone = marks[i] === null;
+    const there = known && marks[i] !== null, gone = known && marks[i] === null;
     const u = usedAs(hold.session);
     if (kept?.has(u) || there) {
       n += 1;
@@ -265,11 +272,25 @@ export async function packageSessionUsed(checkout: string, session: string): Pro
 export type PackageState = { left: number; total: number; expired: boolean; until: number };
 
 /**
- * The most Redis commands one packageState sends, and what the buyer's orders page takes from its meter before it reads
- * one package (lib/buyer-orders.ts; Claude 7 on #3487): spent()'s SMEMBERS of the package's record of paid sessions and
- * MGET of the marks (2), and writeUsed's SADD, EXPIRE, EXISTS and DEL (4) when it writes a seen session down.
+ * The most Redis commands one packageState sends (Claude 7 on #3487): spent()'s SMEMBERS of the package's record of paid
+ * sessions, EXISTS and MGET of the marks (3), and writeUsed's SADD, EXPIRE, EXISTS and DEL (4) when it writes a seen
+ * session down.
  */
-export const PACKAGE_READ_COMMANDS = 6;
+export const PACKAGE_READ_COMMANDS = 7;
+/** What a command costs in bytes moved to and from the database: its price over a byte's (tests/plan-cost-registry.ts). */
+export const PACKAGE_BYTES_A_COMMAND = 65_536;
+/** The bytes around a key or a value on the line to the database, and a mark's own. */
+const LINE_BYTES = 32;
+
+/**
+ * What the buyer's orders page takes from its meter to read one package (lib/buyer-orders.ts): the commands, and the
+ * bytes, which grow with every checkout left unpaid: the record as it came, and each hold's mark, named twice and
+ * answered once.
+ */
+export function packageReadCommands(bought: Bought): number {
+  const marks = bought.holds.reduce((n, hold) => n + 2 * (confirmedKey(hold.session).length + LINE_BYTES) + LINE_BYTES, 0);
+  return PACKAGE_READ_COMMANDS + Math.ceil((Buffer.byteLength(JSON.stringify(bought)) + marks) / PACKAGE_BYTES_A_COMMAND);
+}
 
 export async function packageState(bought: Bought, at = now()): Promise<PackageState> {
   const used = await spent(bought, at);

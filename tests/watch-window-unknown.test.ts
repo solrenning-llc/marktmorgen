@@ -94,7 +94,7 @@ async function main(): Promise<void> {
     failing = null;
     is("nothing added under the calendar month", await watchedIn(folder, calendar), 0);
     is("nothing added under the billing month either", await watchedIn(folder, billing), 600);
-    is("the seconds are not written", sentSince(from, "INCRBY", "nl:watch:sec:"), false);
+    is("the seconds are not written", sentSince(from, "EVAL", "-- marktmorgen:watch-read:"), false);
     is("the last totals are not moved on", sentSince(from, "HSET", "nl:watch:last:"), false);
     is("read again: the whole growth lands in the billing month, once", await measure(folder, now), 3600);
     is("the billing month holds all of it", [await watchedIn(folder, billing), await watchedIn(folder, calendar)], [4200, 0]);

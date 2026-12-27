@@ -14,13 +14,15 @@
  *   nl:watch:sec:<folder>:<month>   seconds watched, added up, that month
  *   nl:watch:folders:<month>        the stores that had any, that month
  *   nl:watch:due                    which stores to read, and when
- *   nl:watch:opened:<folder>        when a lesson video of theirs last opened
+ *   nl:watch:opened:<folder>        when a lesson video of theirs last got a token
+ *   nl:watch:hold:<folder>          the time player tokens still out may be watched for
+ *   nl:watch:anon:<folder>:<month>  the seconds watched that month counted against anonymous previews
  *
- * Read by the hour, and only where somebody is watching. A lesson page that
- * frames a video says so (opened), which puts the store in line to be read
- * ten minutes on and every hour after, until nothing of its has been opened
- * for longer than a player's token lasts. A store nobody watches is never
- * asked about.
+ * Read by the hour, and only where somebody is watching. A press of Play
+ * that gets a token says so (the opened mark, written with its hold), which
+ * puts the store in line to be read ten minutes on and every hour after,
+ * until no token of its was signed for longer than a player's token can last
+ * and an hour (WATCHING_FOR_MS). A store nobody watches is never asked about.
  *
  * What this errs toward. A video that is deleted takes with it whatever was
  * watched since its last reading, at most an hour's worth: never counted,
@@ -47,23 +49,34 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { textCountOf } from "@/lib/redis-count";
 import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
 import { PLAYER_SECONDS, isStreamConfigured, streamWatched } from "@/lib/stream";
-import { MEASURE_EVERY_MS, MEASURE_SOON_MS } from "@/lib/watch-rules";
+import { STREAM_ID_PATTERN } from "@/lib/stream-rules";
+import { HOLD_MIN_SECONDS, HOLD_SETTLE_MS, MEASURE_EVERY_MS, MEASURE_SOON_MS, PREVIEW_KEEP_BPS } from "@/lib/watch-rules";
+import { randomBytes } from "node:crypto";
 
 const lastKey = (folder: string) => `nl:watch:last:${folder}`;
 const secondsKey = (folder: string, month: string) => `nl:watch:sec:${folder}:${month}`;
 const foldersKey = (month: string) => `nl:watch:folders:${month}`;
 const openedKey = (folder: string) => `nl:watch:opened:${folder}`;
+const holdKey = (folder: string) => `nl:watch:hold:${folder}`;
+const anonKey = (folder: string, month: string) => `nl:watch:anon:${folder}:${month}`;
 const DUE = "nl:watch:due";
 
 /** A month's figures are kept long enough to be billed, asked about and answered for. */
 const KEEP_SECONDS = 400 * 24 * 60 * 60;
-/** After a lesson was last opened, how long its store goes on being read: a token's life, and an hour over. */
+/**
+ * After a lesson's token was last signed, how long its store goes on being read: the longest a token is ever good
+ * for, and an hour over. Whether the service stops a video already playing when its token runs out is not known
+ * (tests/plan-cost-registry.ts, line "video"), so watching past a shorter token is read too.
+ */
 const WATCHING_FOR_MS = (PLAYER_SECONDS + 3600) * 1000;
+/** How long the opened mark is kept: past WATCHING_FOR_MS, so its absence means no token for that long. */
+const OPENED_KEEP_SECONDS = 7 * 24 * 60 * 60;
+/** How long a window's anonymous seconds are kept: past the longest window (31 days), refreshed as they grow. */
+const ANON_KEEP_SECONDS = 40 * 24 * 60 * 60;
 /** A reading that failed is made again this soon. */
 const AGAIN_MS = 15 * 60 * 1000;
 
 const FOLDER_PATTERN = /^[0-9a-f]{32}$/;
-
 /**
  * A lesson video of this store was just framed for somebody. Puts the store
  * in line to be read, if it is not in line already.
@@ -75,7 +88,7 @@ export async function opened(folder: string, now = Date.now()): Promise<void> {
   if (!isRedisConfigured() || !FOLDER_PATTERN.test(folder)) return;
   try {
     await redisPipeline([
-      ["SET", openedKey(folder), String(now), "EX", 7 * 24 * 60 * 60],
+      ["SET", openedKey(folder), String(now), "EX", OPENED_KEEP_SECONDS],
       // NX: a store already in line keeps its place.
       ["ZADD", DUE, "NX", now + MEASURE_SOON_MS, folder],
     ]);
@@ -118,6 +131,175 @@ export async function watchedForAdmission(folder: string, month = calendarWindow
     const seconds = Number(raw);
     return Number.isSafeInteger(seconds) && seconds >= 0 ? seconds : null;
   } catch { return null; }
+}
+
+/**
+ * The time a player token may be used for is held against the window's room before it is signed: a token cannot be
+ * taken back (lib/stream.ts), and the meter above is read after the watching.
+ *
+ * What a hold bounds: the seconds of tokens out at once, with what was measured, never pass the plan's hours. What it
+ * does not (lib/free-course-video-rules.ts, freePlayerGrant, says the same of a free student's): one signed address
+ * opened on several devices, a player that goes on after its token ran out, and one that plays faster than the clock
+ * watch more than was held. The next reading counts it, and the window then has that much less.
+ *
+ * One sorted set a store, a member a token, scored with the moment it runs out: `s:<mark>:<seconds>`, or for an
+ * anonymous preview `p:<video>:<mark>:<seconds>:<of them, counted as watched>`. The hourly reading (measure) lets it
+ * go HOLD_SETTLE_MS after that: what was watched is in the service's total by then, and the rest goes back.
+ *
+ * WATCH_HOLD reads the room and holds in it in one step, so nothing is held that was not granted, and two presses at
+ * once are given one room between them. WATCH_READ adds what was watched, counts the previews' part of it and lets go
+ * of what ran out in one step, every figure read before the first is written: all of it, or none. WATCH_LEAVE takes a
+ * store out of the line only while nothing is held and no press came since its mark was read.
+ */
+export const WATCH_HOLD = `-- marktmorgen:watch-hold:v1
+local function whole(v)
+  if not v then return 0 end
+  if #v > 15 or not string.match(v, '^%d+$') then return nil end
+  return tonumber(v)
+end
+local limit, wanted, least, now = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4])
+local used = whole(redis.call('GET', KEYS[2]))
+if not used then return {'unread'} end
+local units = redis.call('ZRANGE', KEYS[1], 0, -1, 'WITHSCORES')
+local held, previews = 0, 0
+for i = 1, #units, 2 do
+  local seconds, counted = string.match(units[i], '^s:%x+:(%d+)$'), nil
+  if not seconds then
+    seconds, counted = string.match(units[i], '^p:[%x%-]+:%x+:(%d+):(%d+)$')
+    if not seconds then return {'unread'} end
+    previews = previews + tonumber(seconds) - tonumber(counted)
+  end
+  held = held + tonumber(seconds)
+end
+local left = limit - used
+local free = left - held
+local open = free
+local member = 's:' .. ARGV[8] .. ':'
+if ARGV[9] ~= '' then
+  local watched = whole(redis.call('GET', KEYS[5]))
+  if not watched then return {'unread'} end
+  local kept = math.ceil(math.max(0, left) * tonumber(ARGV[10]) / 10000)
+  local most = math.floor(limit * (10000 - tonumber(ARGV[10])) / 10000)
+  open = math.min(most - watched - previews, free - kept)
+  member = 'p:' .. ARGV[9] .. ':' .. ARGV[8] .. ':'
+end
+local granted = math.min(wanted, open)
+if granted >= least then
+  member = member .. string.format('%.0f', granted) .. (ARGV[9] ~= '' and ':0' or '')
+  redis.call('ZADD', KEYS[4], 'NX', ARGV[6], ARGV[7])
+  redis.call('ZADD', KEYS[1], string.format('%.0f', (math.ceil(now / 1000) + granted) * 1000), member)
+  redis.call('SET', KEYS[3], ARGV[4], 'EX', ARGV[5])
+  return {'play', granted}
+end
+if left < least then return {'paused'} end
+if free >= least then return {'kept'} end
+redis.call('ZADD', KEYS[4], 'NX', ARGV[6], ARGV[7])
+return {'busy', units[2]}`;
+
+export const WATCH_READ = `-- marktmorgen:watch-read:v1
+local function whole(v)
+  if not v then return 0 end
+  if #v > 15 or not string.match(v, '^%d+$') then return nil end
+  return tonumber(v)
+end
+local function each(command, key, list)
+  for i = 1, #list, 1000 do redis.call(command, key, unpack(list, i, math.min(i + 999, #list))) end
+end
+local count = tonumber(ARGV[5])
+local totals, grew, added = {}, {}, 0
+for from = 1, count, 1000 do
+  local ids = {}
+  for i = from, math.min(from + 999, count) do ids[#ids + 1] = ARGV[1 + i * 5] end
+  local now = redis.call('HMGET', KEYS[1], unpack(ids))
+  for i = 1, #ids do
+    local at = 1 + (from + i - 1) * 5
+    local was = nil
+    if ARGV[at + 1] == '1' then was = ARGV[at + 2] end
+    if (now[i] or nil) ~= was then return 0 end
+    totals[#totals + 1] = ids[i]
+    totals[#totals + 1] = ARGV[at + 3]
+    grew[ids[i]] = tonumber(ARGV[at + 4])
+    added = added + grew[ids[i]]
+  end
+end
+local gone = {}
+for i = 6 + count * 5, #ARGV do gone[#gone + 1] = ARGV[i] end
+if added > 0 then
+  if not whole(redis.call('GET', KEYS[3])) or not whole(redis.call('GET', KEYS[4])) then return -1 end
+  local units = redis.call('ZRANGE', KEYS[2], 0, -1, 'WITHSCORES')
+  local before, after, previewed = {}, {}, 0
+  for i = 1, #units, 2 do
+    local name, video, seconds, counted = string.match(units[i], '^(p:([%x%-]+):%x+:(%d+):)(%d+)$')
+    local took = video and math.min(grew[video] or 0, tonumber(seconds) - tonumber(counted)) or 0
+    if took > 0 then
+      grew[video] = grew[video] - took
+      previewed = previewed + took
+      before[#before + 1] = units[i]
+      after[#after + 1] = units[i + 1]
+      after[#after + 1] = name .. string.format('%.0f', tonumber(counted) + took)
+    end
+  end
+  redis.call('SADD', KEYS[5], ARGV[4])
+  redis.call('EXPIRE', KEYS[5], ARGV[2])
+  redis.call('INCRBY', KEYS[3], string.format('%.0f', added))
+  redis.call('EXPIRE', KEYS[3], ARGV[2])
+  if previewed > 0 then
+    redis.call('INCRBY', KEYS[4], string.format('%.0f', previewed))
+    redis.call('EXPIRE', KEYS[4], ARGV[3])
+    each('ZREM', KEYS[2], before)
+    each('ZADD', KEYS[2], after)
+  end
+end
+redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', ARGV[1])
+each('HSET', KEYS[1], totals)
+each('HDEL', KEYS[1], gone)
+return 1`;
+
+export const WATCH_LEAVE = `-- marktmorgen:watch-leave:v1
+if redis.call('ZCARD', KEYS[1]) > 0 or (redis.call('GET', KEYS[2]) or '') ~= ARGV[1] then
+  redis.call('ZADD', KEYS[3], ARGV[2], ARGV[3])
+  return 0
+end
+redis.call('ZREM', KEYS[3], ARGV[3])
+return 1`;
+
+/**
+ * What a hold answers: the seconds the token may be good for; "paused" when what was measured leaves less than
+ * HOLD_MIN_SECONDS; `busy` when tokens still out hold the room, with the moment the time they do not use is back by;
+ * "kept" when an anonymous preview would take what is kept for the store's students; null when it is not known.
+ */
+export type HoldAnswer = number | "paused" | "kept" | { busy: number } | null;
+
+/**
+ * Holds up to `wanted` seconds of playback for a token about to be signed, in the store's window `month`, against
+ * `limit` seconds. `previewOf` is the video of an anonymous preview: PREVIEW_KEEP_BPS of what is left stays for the
+ * store's students, and what previews hold and what was watched under earlier ones is at most the rest of `limit`
+ * over the window.
+ *
+ * Null signs nothing. When it is the answer that was lost, the time stays held until its token would have run out,
+ * and the store was put in line, in the same step, for the reading that gives it back.
+ */
+export async function holdPlayback(folder: string, month: string, limit: number, wanted: number, now = Date.now(), previewOf: string | null = null): Promise<HoldAnswer> {
+  if (!isRedisConfigured() || !FOLDER_PATTERN.test(folder) || !WINDOW_ID.test(month)) return null;
+  if (!Number.isSafeInteger(limit) || limit < 0 || !Number.isSafeInteger(wanted) || wanted < HOLD_MIN_SECONDS) return null;
+  if (previewOf !== null && !STREAM_ID_PATTERN.test(previewOf)) return null;
+  let answer: unknown;
+  try {
+    answer = repliesFor(await redisPipeline([[
+      "EVAL", WATCH_HOLD, 5, holdKey(folder), secondsKey(folder, month), openedKey(folder), DUE, anonKey(folder, month),
+      limit, Math.min(wanted, PLAYER_SECONDS), HOLD_MIN_SECONDS, now, OPENED_KEEP_SECONDS, now + MEASURE_SOON_MS, folder,
+      randomBytes(6).toString("hex"), previewOf ?? "", PREVIEW_KEEP_BPS,
+    ]]), 1)?.[0];
+  } catch (error) {
+    console.error("could not hold a lesson video's playback; no player", error);
+    return null;
+  }
+  const [what, figure] = repliesFor(answer, 2) ?? [repliesFor(answer, 1)?.[0], undefined];
+  if (figure === undefined) return what === "paused" || what === "kept" ? what : null;
+  const seconds = textCountOf(figure);
+  if (typeof seconds !== "number") return null;
+  if (what === "play") return seconds >= HOLD_MIN_SECONDS && seconds <= Math.min(wanted, PLAYER_SECONDS) ? seconds : null;
+  return what === "busy" ? { busy: seconds + HOLD_SETTLE_MS + MEASURE_EVERY_MS + MEASURE_SOON_MS } : null;
 }
 
 /** The stores whose video was watched at all in a month. */
@@ -177,7 +359,10 @@ export async function measure(folder: string, now = Date.now()): Promise<number 
   // from 0) and it is rewritten with the current total below, or let go with
   // the videos that are gone. At most one interval of one video goes uncounted.
   const resync = new Set<string>();
+  // As they are kept, to be written over only while they still are.
+  const kept = new Map<string, string>();
   for (let i = 0; i < flat.length; i += 2) {
+    kept.set(flat[i], flat[i + 1]);
     const seconds = textCountOf(flat[i + 1]);
     if (typeof seconds === "number") last.set(flat[i], seconds);
     else resync.add(flat[i]);
@@ -185,24 +370,22 @@ export async function measure(folder: string, now = Date.now()): Promise<number 
   if (resync.size) console.error(`a store's last watch totals held ${resync.size} malformed entr${resync.size === 1 ? "y" : "ies"}; resynced without counting them (watch ${folder})`);
 
   let added = 0;
-  const writes: (string | number)[][] = [];
+  // Each video whose total is written: its id, whether one was kept, that one as it was read, the new one and the growth.
+  const totals: (string | number)[] = [];
   const there = new Set<string>();
   for (const video of videos) {
     there.add(video.id);
-    if (resync.has(video.id)) {
-      writes.push(["HSET", lastKey(folder), video.id, video.seconds]);
-      continue;
-    }
-    const before = last.get(video.id);
+    const was = kept.get(video.id);
     // A video seen for the first time was put there since the reading before
-    // (or before any reading was made): all of its watching is new.
-    if (video.seconds > (before ?? 0)) added += video.seconds - (before ?? 0);
-    if (before === undefined || video.seconds !== before) writes.push(["HSET", lastKey(folder), video.id, video.seconds]);
+    // (or before any reading was made): all of its watching is new. One whose last total was malformed adds nothing.
+    const grew = resync.has(video.id) ? 0 : Math.max(0, video.seconds - (last.get(video.id) ?? 0));
+    added += grew;
+    if (was !== String(video.seconds)) totals.push(video.id, was === undefined ? 0 : 1, was ?? "", video.seconds, grew);
   }
   // A video that is gone is forgotten, so this does not grow for ever.
-  const gone = [...last.keys(), ...resync].filter((id) => !there.has(id));
-  if (gone.length) writes.push(["HDEL", lastKey(folder), ...gone]);
+  const gone = [...kept.keys()].filter((id) => !there.has(id));
 
+  let into: string[] = [];
   if (added > 0) {
     // Added to the store's window (lib/allowance-window.ts), where its video
     // stops; the line of stores is kept by the calendar month.
@@ -210,16 +393,12 @@ export async function measure(folder: string, now = Date.now()): Promise<number 
     // Unknown: nothing is written, the last totals included, so the next
     // reading adds this growth to the right window, once.
     if (window === null) return null;
-    const month = calendarWindow(now).id;
-    writes.push(
-      ["INCRBY", secondsKey(folder, window), added],
-      ["EXPIRE", secondsKey(folder, window), KEEP_SECONDS],
-      ["SADD", foldersKey(month), folder],
-      ["EXPIRE", foldersKey(month), KEEP_SECONDS],
-    );
+    into = [secondsKey(folder, window), anonKey(folder, window), foldersKey(calendarWindow(now).id)];
   }
-  if (writes.length) await redisPipeline(writes);
-  return added;
+  // In one step: all of it is written, or none (WATCH_READ). None when another reading moved a total meanwhile.
+  const keys = [lastKey(folder), holdKey(folder), ...into];
+  const done = repliesFor(await redisPipeline([["EVAL", WATCH_READ, keys.length, ...keys, now - HOLD_SETTLE_MS, KEEP_SECONDS, ANON_KEEP_SECONDS, folder, totals.length / 5, ...totals, ...gone]]), 1);
+  return done?.[0] === 1 ? added : null;
 }
 
 /**
@@ -251,8 +430,9 @@ export async function measureDue(deadline: number, now = Date.now()): Promise<{ 
     const openedAt = textCountOf(repliesFor(await redisPipeline([["GET", openedKey(folder)]]), 1)?.[0]);
     const still = openedAt === null || (openedAt !== "absent" && now - openedAt < WATCHING_FOR_MS);
     // Read once more after the last token has run out, and then left alone
-    // until a lesson is opened again.
-    await redisPipeline([still ? ["ZADD", DUE, now + MEASURE_EVERY_MS, folder] : ["ZREM", DUE, folder]]);
+    // until a lesson is opened again: in one step with a look for a press, or time held, since the mark was read.
+    const next = now + MEASURE_EVERY_MS;
+    await redisPipeline([still ? ["ZADD", DUE, next, folder] : ["EVAL", WATCH_LEAVE, 3, holdKey(folder), openedKey(folder), DUE, openedAt === "absent" ? "" : openedAt, next, folder]]);
   }
   return counts;
 }

@@ -75,3 +75,17 @@ export const SMALLEST_LINE_CENTS = 100;
 /** How often a store whose video is being watched is measured, and how soon after a lesson is opened. */
 export const MEASURE_EVERY_MS = 60 * 60 * 1000;
 export const MEASURE_SOON_MS = 10 * 60 * 1000;
+
+/**
+ * The playback held for a lesson's player token before it is signed (lib/watch.ts, holdPlayback): never a token under
+ * HOLD_MIN_SECONDS (less left than that, the video is paused); what it held goes back at the first reading made
+ * HOLD_SETTLE_MS or more after it ran out, one reading's interval.
+ */
+export const HOLD_MIN_SECONDS = 60;
+export const HOLD_SETTLE_MS = MEASURE_EVERY_MS;
+
+/**
+ * What an anonymous press of Play on a free preview leaves of the window's room, in basis points (lib/watch.ts,
+ * holdPlayback): visitors, however many, hold at most the other half, and the store's students always find the rest.
+ */
+export const PREVIEW_KEEP_BPS = 5_000;

@@ -9,6 +9,9 @@
  * the preparation's first fenced change, so at the team's delete it is already there and the plan is refused (a payment
  * for it is returned, tests/erasing-mark.test.ts). Before the walk the plan still starts; at either point the store's
  * team is kept, which is what this probe was written for.
+ *
+ * Since #5209 the preparation deletes only the teammates' index, and the walk deletes the team's record once the store
+ * is gone: the probe pauses at that first step of the team's delete, while the store is there.
  */
 import {eraseClosed,markDue,WALK_KEY}from'@/lib/closed-store-data';
 import {claimHandle,storeForEmail,storeRef}from'@/lib/store';
@@ -34,8 +37,9 @@ async function main(){
    if(commands.some(c=>c[0]==='EVAL'&&String(c[1]).startsWith('-- marktmorgen:extend:v1')&&String(c[3]).startsWith('nl:store:lock:'))){
     const reply=await original(commands);renewed=reply[0]===1;return reply;
    }
-   const team=commands.some(c=>(c[0]==='DEL'&&c.slice(1).includes(key))||
-    (c[0]==='EVAL'&&String(c[1]).startsWith('-- marktmorgen:closing-fenced:v1')&&c.slice(3,3+Number(c[2])).includes(key)));
+   const ofTeam=(k:unknown)=>k===key||String(k).startsWith('nl:team:of:');
+   const team=commands.some(c=>(c[0]==='DEL'&&c.slice(1).some(ofTeam))||
+    (c[0]==='EVAL'&&String(c[1]).startsWith('-- marktmorgen:closing-fenced:v1')&&c.slice(3,3+Number(c[2])).some(ofTeam)));
    if(team)reads++;
    if(!reached&&team){
     renewedBeforeDelete=renewed;reached=true;
@@ -50,6 +54,7 @@ async function main(){
   part(at);
   is('the actual plan reactivation was reached',reached,true);
   is(at==='before-walk'?'the real reactivated store remains active':'past the erasing mark the plan is refused, the store kept as it is',!!current&&current.subscriptionActive,at==='before-walk');
+  is('the store is still there',!!current,true);
   is('the active store keeps its existing team',team.members.map(m=>m.email),[member]);
  }
  done();

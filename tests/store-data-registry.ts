@@ -815,7 +815,7 @@ export const FAMILIES: Record<string, Family> = {
   "nl:learn:paid:@lib/learn.ts": short("A buyer's paid courses, ten minutes", "request", 1, 2 * KB, REQ("page")),
   "nl:learn:pass:@lib/learn.ts": short("A buyer's pass into the store, ninety days, from an emailed link", "store", 90, LINK_BYTES, MAIL("course link")),
   "nl:learn:play:@lib/lesson-play.ts": short("A press of Play's player for the page it sends back to, taken once, two minutes", "request", 1, 2 * KB, REQ("lesson play")),
-  "nl:learn:playing:@lib/lesson-play.ts": short("A signed-in viewer's live lesson token in one store, or their claim while a press holds: as long as the token is good for, four hours at most", "request", 1, 2 * KB, REQ("lesson play")),
+  "nl:learn:playing:@lib/lesson-play.ts": short("A signed-in viewer's live lesson token in one store, or their claim while a press holds: half an hour at most", "request", 1, 2 * KB, REQ("lesson play")),
   "nl:learn:rate:addr:@lib/learn.ts": short("Links asked per address", "request", 1, KEY, REQ("course link")),
   "nl:learn:rate:ip:@lib/learn.ts": short("Links asked per connection", "request", 1, KEY, REQ("course link")),
   "nl:leave:@lib/leave-flow.ts": short("Leavers counted a month", "day", 62, 128),

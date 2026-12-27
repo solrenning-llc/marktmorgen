@@ -14,7 +14,8 @@
  */
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { STREAM_API_ORIGIN } from "@/lib/stream-rules";
-import { measureDue, opened, watchedIn } from "@/lib/watch";
+import { measureDue, watchedIn } from "@/lib/watch";
+import { opened } from "./lesson-opened";
 import { calendarWindow } from "@/lib/allowance-window";
 import { MEASURE_SOON_MS } from "@/lib/watch-rules";
 import { store as redis } from "./redis-stub";

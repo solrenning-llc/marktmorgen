@@ -12,7 +12,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { VAULT_STEPS, type DoorSteps, closeSubmissionDoor, openSubmissionDoor } from "@/lib/submission-store";
+import { VAULT_STEPS, type DoorSteps, abortSubmissionDoor, closeSubmissionDoor, openSubmissionDoor } from "@/lib/submission-store";
 import { ERASERS } from "@/lib/person-erasure";
 import { storeFolder, storeRef } from "@/lib/store";
 import { storeLiveFence } from "@/lib/store-live-cache";
@@ -245,7 +245,7 @@ async function main(): Promise<void> {
     const claim = door.replace("nl:vault:up:", "nl:vault:ctl:") + ":abort";
     await send([["SET", claim, JSON.stringify(first)]]);
     asked = 0;
-    is(`${what}: the provider is asked, and the erasure finishes`, [await outcome(), asked, await theirs(), JSON.parse(String(redis.run(["GET", claim])))], ["done", 1, [], first]);
+    is(`${what}: the provider is asked, and the erasure finishes`, [await outcome(), asked, await theirs(), JSON.parse(String(redis.run(["GET", claim])))], ["done", 1, [], { state: "answered", answer: true }]);
   }
 
   const GIVEN_UP = "a submission upload could not be given up";
@@ -255,21 +255,49 @@ async function main(): Promise<void> {
     return { record, ...(JSON.parse(String(redis.run(["GET", record]))) as { pathname: string; uploadId: string }) };
   };
 
+  part("The buyer cancels an upload between two presses of the erasure (review of #6085)");
+  const where = { store: SHOP, data: SHOP, folder: FOLDER, courseId: COURSE, lessonId: "lesson0000ab", who: WHO } as Parameters<typeof abortSubmissionDoor>[0];
+  for (const door of ["a door of now", "a door from before"]) {
+    await open(0);
+    const { record, pathname, uploadId } = theOpen();
+    if (door === "a door from before") doorsAs();
+    await send([["SET", `${PENDING}:lock`, "somebody", "EX", 120]]);
+    is(`control: ${door}: its session is canceled, and its bytes are not given back yet`, [await outcome(), over.has(uploadId), await theirs()], [UNDONE, true, [pathname]]);
+    await send([["DEL", `${PENDING}:lock`]]);
+    is(`${door}: the buyer's cancel gives them back, and the erasure finishes`, [await abortSubmissionDoor(where, pathname), await theirs(), await outcome(), doors()], ["done", [], "done", 0]);
+    await send([["DEL", record]]); // It ends by itself within the day.
+  }
+
+  {
+    await open(0);
+    const { record } = theOpen();
+    doorsAs();
+    await send([["SET", `${PENDING}:lock`, "somebody", "EX", 120]]);
+    await outcome();
+    await send([["DEL", `${PENDING}:lock`], ["SET", record.replace("nl:vault:up:", "nl:vault:ctl:") + ":done", JSON.stringify({ state: "answered", answer: { ok: false, reason: "invalid" } })]]);
+    asked = 0;
+    is("a door from before whose cancel was confirmed: a finish tried since changes nothing, and R2 is not asked again", [await outcome(), asked, await theirs(), doors()], ["done", 0, [], 0]);
+  }
+
   part("A session that R2 has no more");
   for (const [what, control] of [["being finished", { state: "pending", at: Date.now() }], ["finished, and the answer lost", { state: "answered", answer: { ok: false, reason: "unavailable" } }]] as const) {
-    for (const door of ["a door of now", "a door from before"]) {
-      await open(0);
-      const { record, pathname, uploadId } = theOpen();
-      if (door === "a door from before") doorsAs();
-      over.add(uploadId);
-      stored.set(pathname, bytes);
-      await send([["SET", record.replace("nl:vault:up:", "nl:vault:ctl:") + ":done", JSON.stringify(control)]]);
-      const handed: string[] = [];
-      await forget(handed);
-      is(`${door}: ${what}: it is over, and the file it left is the erasure's to delete, now or with the day's sweep`,
-        [handed, (await send([["ZSCORE", "nl:sub:due", `${FOLDER}|${pathname}`]]))[0] !== null, doors(), await theirs()], [[pathname], true, 0, []]);
-      stored.clear();
-    }
+    await open(0);
+    const { record, pathname, uploadId } = theOpen();
+    const claim = record.replace("nl:vault:up:", "nl:vault:ctl:") + ":done";
+    over.add(uploadId);
+    stored.set(pathname, bytes);
+    await send([["SET", claim, JSON.stringify(control)]]);
+    // A door from before does not say in which bucket the session was opened: the one asked may be another, that is there
+    // and never had it, and the session still open in the first (GPT-6.1 Terra on #6085). A claimed finish is not a cancel.
+    const [now] = await send([["GET", doorKeys()[0]]]);
+    doorsAs();
+    is(`a door from before: ${what}: not finished, and its bytes stay held`, [await outcome(), doors(), await theirs()], [GIVEN_UP, 1, [pathname]]);
+    redis.run(["SET", doorKeys()[0], String(now), "KEEPTTL"]);
+    const handed: string[] = [];
+    await forget(handed);
+    is(`a door of now: ${what}: it is over, and the file it left is the erasure's to delete, now or with the day's sweep`,
+      [handed, (await send([["ZSCORE", "nl:sub:due", `${FOLDER}|${pathname}`]]))[0] !== null, doors(), await theirs()], [[pathname], true, 0, []]);
+    stored.clear();
   }
 
   part("An upload whose record is gone, and its door there (#5979)");

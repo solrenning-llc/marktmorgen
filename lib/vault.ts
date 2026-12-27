@@ -571,8 +571,9 @@ export const vaultUploadRecordKey = (pathname: string): string => uploadKey(path
 /**
  * Gives an upload up for a person's erasure, which may be pressed again after any step of it failed. True only once R2
  * confirmed that its session is over. R2 is asked every time, whatever other cancel is under way, was never answered or
- * was written down, and these are not counted among the requests one upload may make: a cancel is free at R2, and each
- * press of the erasure pays for its own commands.
+ * was written down (for a door from before, not again once a cancel was confirmed and written down), and these are not
+ * counted among the requests one upload may make: a cancel is free at R2, and each press of the erasure pays for its own
+ * commands.
  *
  * `session` is what the upload's door keeps of it (lib/submission-store.ts), so it is known for as long as there is a
  * door, whatever became of the upload's own record: a finish that finds a file of another size deletes the record and
@@ -583,6 +584,9 @@ export const vaultUploadRecordKey = (pathname: string): string => uploadKey(path
  * come in by it any more, and the file a finish may have left is the erasure's to delete, as every file of theirs is.
  * Any other 404 (a bucket that is not there) says nothing of the session, and neither does a bucket that is not the
  * session's own, after a change of settings: that one is not asked, and nothing is confirmed.
+ *
+ * A door from before does not say which bucket that is. For one, "no such session" is a cancel only with no finish
+ * claimed (a finish is claimed before R2 is asked: closeVaultUpload), as before doors kept a session. Doors last a day.
  */
 export async function eraseVaultUpload(pathname: string, session?: VaultSession): Promise<{ reservation?: string } | false> {
   const config = vaultConfig();
@@ -591,8 +595,18 @@ export async function eraseVaultUpload(pathname: string, session?: VaultSession)
   if (session && session.bucket !== bucketPrint(config)) return false;
   const held = session ?? (await readUpload(pathname));
   if (!held) return false;
+  const given = { reservation: held.reservation };
+  if (!session) {
+    const before = await readControl(pathname, "abort");
+    if (before?.state === "answered" && before.answer === true) return given;
+  }
   const answer = await askToCancel(config, { pathname, uploadId: held.uploadId });
-  return ([200, 204].includes(answer.status) || (held.uploadId !== "" && saysNoSession(answer))) && { reservation: held.reservation };
+  const over = held.uploadId !== "" && saysNoSession(answer);
+  const canceled = [200, 204].includes(answer.status) || (!session && over && (await readControl(pathname, "done")) === null);
+  // For the buyer's own cancel between this and the next press, which R2 would tell only that the session is not there.
+  // Not noted, that one goes without its answer; this erasure asks R2 again.
+  if (canceled) await answerControl(pathname, "abort", true).catch((error) => console.error("a vault upload's cancel was not written down", error));
+  return (canceled || (session !== undefined && over)) && given;
 }
 
 /** Whether R2 says by name that it has no such session: any other 404, as of a bucket that is not there, does not. */

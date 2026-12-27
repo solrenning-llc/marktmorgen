@@ -95,7 +95,8 @@ export type ErasureSize = {
  * forgetSubmissionsPerson) at MAX_SUBMISSIONS_PER_PERSON (20): their index
  * read, each entry's door read and its record, door (with the upload's own record at
  * the vault) and place on the studio's list deleted and its file left due at once on the sweep's list, each open upload given
- * up at the vault by the session its door keeps (its own record read, one command, for a door from before that), what they
+ * up at the vault by the session its door keeps (its cancel written down, one command; for a door from before that also
+ * its record, its first cancel and its finish read, four in all), what they
  * all reserved given back in one script, sent again while somebody else holds the
  * list's lock or its answer is lost (lib/storage-reservations.ts, giveStorageBack),
  * their places' keys deleted in one DEL and their doors again in another after them
@@ -103,7 +104,7 @@ export type ErasureSize = {
  * (Claude 6 on #3568). [commands, bytes], every command inside a script counted too and
  * every name, address and id at its longest, and each cancel asked of the file store too, once more for every press of
  * the erasure (it is free, but an answer that the upload is gone may be billed as a read, and one of those costs less
- * than a command): 177 and 102,000 measured by
+ * than a command): 237 and 109,000 measured by
  * tests/submission-erasure-vault.test.ts with the real cancel (#5837, #5859;
  * 70,000 bytes before it), and tests/submission-erasure.test.ts holds what else it sends.
  */

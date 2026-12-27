@@ -148,9 +148,10 @@ async function main(): Promise<void> {
     const before = globalThis.window;
     Object.assign(globalThis, { window: { location: address, history } });
     // The page draws it again in its place, as Next does when the same page is asked for with other words.
-    const drawing: { again: (n: number) => void } = { again: () => {} };
+    let again: (n: number) => void = () => {};
+    const keepAgain = (set: (n: number) => void) => void (again = set);
     const Page = () => {
-      drawing.again = useState(0)[1];
+      keepAgain(useState(0)[1]);
       return OnceInAddress({ name: "progress" });
     };
     const drawn = mount(Page as never, {} as never);
@@ -159,7 +160,7 @@ async function main(): Promise<void> {
     const first = wrote.splice(0);
     // Pressed again on the same page, as after a count that failed.
     address.href = "https://marktmorgen.com/studio/course/x?store=1&progress=count&students=1#students-title";
-    drawing.again(1);
+    again(1);
     await (await drawn).settle();
     Object.assign(globalThis, { window: before });
     const clean = "https://marktmorgen.com/studio/course/x?store=1&students=1#students-title";

@@ -12013,7 +12013,7 @@ def half_left(name, kind, stop):
         for g in {group, group.replace("/memory/", "/pids/")}: real(g, *a)   # a file in each group keeps it there
         raise stop
     review.RunGroup.write = staticmethod(fails)
-    def named(text): return re.sub(r"run-[0-9a-f]{16}", "run-ID", str(text)).replace(root, "ROOT")
+    def named(text): return re.sub(r"/api-review-run-[0-9a-f]{16}\b", "/api-review-run-ID", str(text).replace(root, "ROOT"))
     try: return few_rounds(lambda: review.RunGroup(root))
     except SystemExit as e: return named(e)
     except BaseException as e: return e is stop, named(e.__cause__)
@@ -12365,16 +12365,19 @@ def left_after(looks, again):
         calls.append(1); free = 999 if looks < len(calls) <= again else 1000
         return types.SimpleNamespace(f_bavail=free, f_bfree=1 << 40, f_frsize=1, f_bsize=4096)
     return fake
-def short_disk(looks, count=None, again=1 << 30):
-    """limited_run of a command that would last, on such a disk, TEST_DISK_LEFT being 1000 bytes."""
+def short_disk(looks, count=None, again=1 << 30, command="echo hi; sleep 2; echo late; sleep 30"):
+    """limited_run of command, by default one that would last, on such a disk, TEST_DISK_LEFT being 1000 bytes."""
     real, os.fstatvfs = os.fstatvfs, left_after(looks, again)
-    try: return limited_run("echo hi; sleep 2; echo late; sleep 30", left=1000, count=count)
+    try: return limited_run(command, left=1000, count=count)
     finally: os.fstatvfs = real
 check("with less than TEST_DISK_LEFT left on its disk, no run starts and no group is made; and one that takes it, however"
       " the count of its folder misses it, is ended for its disk, also while a count that takes long, or that the disk"
       " holds up, is being made; and when the disk had less than that at one look alone",
       [short_disk(0), short_disk(2), short_disk(10, first_slow()), short_disk(5, first_slow(4)), short_disk(5, again=6)],
       [("no test runs: its disk has less than 1000 bytes left", b"", [], True)] + [((-9, "disk"), b"hi\n", ENDED, True)] * 4)
+check("a run that ends by itself before it is looked at, with its disk left with less than that, is said to have taken it, and"
+      " one that leaves it with enough is not", [short_disk(1, command="echo hi; exit 3"), short_disk(9, command="echo hi; exit 3")],
+      [((3, "disk"), b"hi\n", ENDED, True), ((3, None), b"hi\n", ENDED, True)])
 def one_late(first, after=0.3):
     """A count of which the first takes after seconds and then says first (raised, when it is an error), and any other 0."""
     calls = []
@@ -12561,8 +12564,8 @@ def past_at_once():
 check("a run that passed no limit is counted once more after it, and one that passed a limit is not",
       [counts_of("exit 3"), counts_of("sleep 30", seconds=0.3), past_at_once(), counts_of("kill -9 $$", oom=True)],
       [((3, None), 1), ((-9, "time"), 0), ((-9, "disk"), 1), ((-9, "memory"), 0)])
-def late_look(join, count=None, seconds=30, late=0.5, **k):
-    """run_limited of a command that would last, in a SessionGroup whose join is join(pid) and where the run is looked at
+def late_look(join, count=None, seconds=30, late=0.5, command=("sleep", "30"), **k):
+    """run_limited of command, by default one that would last, in a SessionGroup whose join is join(pid) and where the run is looked at
     only late seconds after anything ends it: how it ends, and what was asked of the group, "joined" among it once join is over."""
     group, real, real_poll = SessionGroup(**k), review.folder_bytes, review.select.poll
     def joins(pid):
@@ -12573,15 +12576,29 @@ def late_look(join, count=None, seconds=30, late=0.5, **k):
         return types.SimpleNamespace(register=one.register, poll=lambda ms: (time.sleep(late), one.poll(ms))[1])
     group.join, review.select.poll, got = joins, poll, []
     if count: review.folder_bytes = count
-    try: said = stopped_text(lambda: got.append(review.run_limited(["sleep", "30"], TMP, TMP, None, None, seconds, 0.05, lambda: group)))
+    try: said = stopped_text(lambda: got.append(review.run_limited(list(command), TMP, TMP, None, None, seconds, 0.05, lambda: group)))
     finally: review.select.poll, review.folder_bytes = real_poll, real
     return got[0] if got else said, group.calls
 def refuses(pid): time.sleep(0.2); raise MemoryError("full")
 check("an error of the thread that puts a run into its groups is raised, also when a count had found its folder past its limit",
       late_look(refuses, count=lambda *a: 1 << 40), ("MemoryError", ["joined"] + ENDED))
+check("a run whose folder a count had found past its limit by when it was looked at, late, its time over too, is said to have passed that",
+      late_look(lambda pid: None, count=lambda *a: 1 << 40, seconds=0.3, late=1), ((-9, "disk"), ["joined"] + ENDED))
 def kills(pid): os.kill(pid, signal.SIGKILL); time.sleep(0.2)
 check("a run that the system ends as it is put into its groups is answered for as any other, not as an error of what tells it to go on",
       late_look(kills, oom=True), ((-9, "memory"), ["joined"] + ENDED))
+def seen_late(lasts, seconds, late, noted=True):
+    """How a run of a command that lasts so long, looked at only late seconds after, ends; noted: whether its own thread can
+    tell when it ended."""
+    real = os.waitid
+    def cannot_tell(*a): raise ChildProcessError(errno.ECHILD, "none")
+    if not noted: os.waitid = cannot_tell
+    try: return late_look(lambda pid: None, seconds=seconds, late=late, command=("sleep", str(lasts)))[0]
+    finally: os.waitid = real
+check("a run looked at late is over in time by when it ended, not by when it was seen: one that lasted more than its seconds"
+      " has passed them, one that ended before has not; and where nothing tells when it ended, by when it was seen",
+      [seen_late(0.8, 0.4, 1.5), seen_late(0.2, 1, 1.5), seen_late(0.8, 0.4, 1.5, noted=False), seen_late(0.2, 5, 0.6, noted=False)],
+      [(0, "time"), (0, None), (0, "time"), (0, None)])
 check("a run is put into its groups, if it still is, before they are removed, its time over",
       late_look(lambda pid: time.sleep(0.4), seconds=0.1, late=0), ((-9, "time"), ["joined"] + ENDED))
 check("a signal whose handler raises nothing does not cut short the count made after a run", told_late(), ((0, "disk"), [1, 1]))
@@ -12728,6 +12745,10 @@ check("a run whose working directory is not there raises its own error, its grou
 # On the system's own control groups, where this run may make them (root, in a system that gives them): the limits hold.
 REAL_CHECK = ("on the system's own control groups, a run that starts more processes than its limit is held to it,"
               " one past its memory is ended and said so, and none of their processes, nor their groups, is left")
+linked, given = os.path.join(TMP, "linked"), SessionGroup(); os.symlink(tempfile.mkdtemp(dir=TMP), linked)
+check("a folder given by a link is not taken: no group is made for the run, nothing of it starts, and nothing is left open",
+      [stopped_text(lambda: review.run_limited(["touch", mark + "-linked"], TMP, linked, None, None, groups=lambda: given)), given.calls,
+       os.path.exists(mark + "-linked"), open_files() - before], ["NotADirectoryError", [], False, 0])
 def real_run(command, **limits):
     """run_limited of command in a real RunGroup with limits: whether a signal ended it, the limit passed, the processes
     left in its groups, whether a group is left, and the most processes seen in them at once."""
@@ -12747,13 +12768,30 @@ def real_groups():
     """Why this run cannot make the system's control groups, or None."""
     try: review.RunGroup().remove()
     except SystemExit as e: return str(e)
+# What a machine may say that gives none to this program. Anything else, as a group that cannot be removed, is a failure.
+NOT_GIVEN = (r"no test runs: (no control groups with memory and pids under /\S+|/\S+ does not (give memory and pids to its groups"
+             r"|limit memory and swap together) \(\S+\)|the run's limits could not be set \((PermissionError|OSError): \[Errno "
+             + f"({errno.EPERM}|{errno.EACCES}|{errno.EROFS})" + r"\] [^\n]*\))")
+def not_given(why): return re.fullmatch(NOT_GIVEN, why) is not None
 # Both commands stop by themselves, at 200 processes and at 2 x 256 MiB, and within a minute: when a limit is broken, the
 # check fails and the machine does not.
 FORKS = ["python3", "-c", "import os, time\nend = time.time() + 40\nmade = 0\nwhile time.time() < end:\n"
          "    try:\n        if made < 200:\n            if os.fork() == 0: time.sleep(40); os._exit(0)\n            made += 1\n"
          "    except OSError: pass\n    time.sleep(0.001)"]
 HOG = ["python3", "-c", "import os, time\nos.fork()\nb = [bytearray(b'x') * (1 << 20) for _ in range(256)]\ntime.sleep(5)"]
-if real_groups(): cannot_run(REAL_CHECK, real_groups())
+def refused(e): return f"no test runs: the run's limits could not be set ({type(e).__name__}: {e})"
+OTHER_WHY = [refused(OSError(errno.ENOSPC, "No space left on device")), refused(FileExistsError(errno.EEXIST, "File exists")),
+             refused(PermissionError(13, "Permission denied")) + f"; {LEFT}/sys/fs/cgroup/api-review-run-1", LEFT + "/sys/fs/cgroup/x",
+             "no test runs: /sys/fs/cgroup/cgroup.controllers could not be read (OSError: [Errno 5] Input/output error)", ""]
+check("the check on the system's own groups is left out only where the machine gives none, or lets this program make none; for any"
+      " other reason it fails",
+      [[not_given(w.replace("ROOT", "/sys/fs/cgroup")) for w in ws] for ws in (
+          [no_groups(os.path.join(TMP, name)) for name in ("cg-nopids", "cg-none", "cg-v1bare")]
+          + [refused(OSError(n, "said", "/sys/fs/cgroup/memory/x")) for n in (errno.EPERM, errno.EACCES, errno.EROFS)], OTHER_WHY)],
+      [[True] * 6, [False] * 6])
+why = real_groups()
+if why and not_given(why): cannot_run(REAL_CHECK, why)
+elif why: check(REAL_CHECK, why, None)
 else:
     check(REAL_CHECK, [real_run(FORKS, TEST_PROCESSES=40), real_run(HOG, TEST_MEMORY_BYTES=64 << 20)[0]],
           [([True, "time", set(), False], 40), [True, "memory", set(), False]])
@@ -12914,7 +12952,7 @@ print([n for _, n in socket.if_nameindex()], tried(loopback))
 print(os.path.samefile(os.getcwd(), sys.argv[1]), tried(lambda: write("in-copy")), tried(lambda: write("../beside")), os.listdir("/dev/shm"), tried(lambda: write("/dev/shm/x")), os.listdir("/run"), tried(lambda: write("/run/x")))
 reads, others = sys.argv[2], sys.argv[3:]
 print(open(os.path.join(reads, "given")).read(), tried(lambda: write(os.path.join(reads, "x"))))
-print([tried(lambda: write(os.path.join(d, "api-review-probe"))) for d in others], os.listdir("/tmp") if sys.argv[1].startswith("/tmp/") else [])
+print([tried(lambda: write(os.path.join(d, "api-review-probe"))) for d in others], [os.listdir(d) for d in others[1:] if sys.argv[1].startswith(d + "/")])
 with socket.socket(socket.AF_UNIX) as s: print(tried(lambda: s.connect(os.path.join(others[0], "s"))))
 print(sorted(m[4] for m in map(str.split, open("/proc/self/mountinfo")) if "ro" not in m[5].split(",")) == sorted(["/dev/shm", os.path.dirname(sys.argv[1])]))
 print(tried(lambda: write("big", (1 << 20) + 1)), os.path.getsize("big"))
@@ -12950,7 +12988,8 @@ else:
           [STEP_RAN, isolated_step(["true"], copy, 30, [open_folder]),
            isolated_step(["sleep", "30"], copy, 1)[0], os.path.exists(os.path.join(copy, "in-copy")), sorted(os.listdir(open_folder))],
           [(0, ["(65534, 65534, 65534) (65534, 65534, 65534) [] EPERM", "['lo'] done", "True done done [] done [] EROFS",
-                "given EROFS", f"['ENOENT', 'EROFS', 'ENOENT'] {[TMP.split('/')[2]] if TMP.startswith('/tmp/') else []}", "ENOENT",
+                "given EROFS", f"['ENOENT', 'EROFS', '{'EROFS' if TMP.startswith('/var/tmp/') else 'ENOENT'}']"
+                               f" {[[TMP[len(d):].split('/')[1]] for d in ('/tmp', '/var/tmp') if TMP.startswith(d + '/')]}", "ENOENT",
                 "True", "EFBIG 1048576", "['HOME', 'LANG', 'PATH', 'TMPDIR'] True True"]),
            (1, f"no test runs: it would find sockets of the system's: {open_folder}/s, {open_folder}/t\n"), 124, True, ["s", "t"]])
     service.close(); linked.close()

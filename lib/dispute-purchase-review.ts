@@ -7,6 +7,7 @@ import { type Store, saleHandles } from "@/lib/store";
 import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { takeAllowance } from "@/lib/store-allowance";
 import { onAccount } from "@/lib/stripe-account";
+import { DISPUTE_ID } from "@/lib/dispute-statuses";
 import { bindStripeDisputePurchase, type StripePurchaseBinding } from "@/lib/dispute-purchase-binding";
 
 type Row = Record<string, unknown>;
@@ -32,7 +33,7 @@ export type DisputePurchaseReview =
 
 export async function readDisputePurchaseReview(store: Store, disputeId: string): Promise<DisputePurchaseReview> {
   const account = store.stripeAccountId;
-  if (!account || !objectId(account, "acct") || !objectId(disputeId, "du")) return { ok: false, reason: "invalid" };
+  if (!account || !objectId(account, "acct") || !DISPUTE_ID.test(disputeId)) return { ok: false, reason: "invalid" };
   try {
     if (!(await reservePaidResourceWindow({ ...store, statsId: store.statsId ?? null, tier: store.tier ?? "creator" }))) {
       return { ok: false, reason: "funding" };

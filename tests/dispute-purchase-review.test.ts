@@ -27,6 +27,12 @@ test("funding and each service allowance precede the two exact-account GETs", as
   assert.equal(query.get("expand[]"), "data.payment_intent.latest_charge");
   if (result.ok) { assert.equal(result.responseDeadline, 2000); assert.equal(result.submitted, false); assert.match(result.history, /have not been loaded/); }
 });
+test("a dispute whose id starts with dp_ is read by that id", async () => {
+  reset(); const f = fixture(); f.dispute.id = "dp_fixture"; state.replies.push(f.dispute, f.listed);
+  const result = await readDisputePurchaseReview(store, "dp_fixture");
+  assert.equal(result.ok && result.binding.dispute, "dp_fixture");
+  assert.equal(state.calls[0].path, "/disputes/dp_fixture");
+});
 test("missing funding or first allowance prevents every provider request", async () => {
   reset(); state.funded = false;
   assert.deepEqual(await readDisputePurchaseReview(store, "du_fixture"), { ok: false, reason: "funding" });

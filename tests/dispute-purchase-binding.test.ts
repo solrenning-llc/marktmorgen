@@ -25,6 +25,13 @@ test("binds partial dispute to original account, payment, buyer and recorded tit
   assert.equal("paidAt" in bound, false);
   assert.equal("submitted" in bound, false);
 });
+test("a dispute's id is taken in both forms Stripe gives, and in no other", () => {
+  for (const [id, bound] of [["du_fixture", true], ["dp_fixture", true], ["idp_fixture", false], ["dx_fixture", false], ["dp_", false]] as const) {
+    const input = fixture();
+    input.dispute.id = id;
+    assert.equal(bindStripeDisputePurchase(input)?.dispute ?? null, bound ? id : null, id);
+  }
+});
 test("renames work only through server-resolved sale handles", () => {
   const input = fixture();
   input.saleHandles = new Set(["unrelated"]);

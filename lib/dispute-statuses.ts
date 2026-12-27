@@ -52,6 +52,12 @@
  * DISPUTE_TAKES stays its own set: charge_refunded is left out there, its
  * refund already being counted.
  */
+/**
+ * A dispute's id as Stripe gives it: du_ in the API reference (docs.stripe.com/api/disputes/object), dp_ in Stripe's own
+ * recorded dispute (stripe/openapi, openapi/fixtures3.json) and in stripe-node's examples, all read 27 December 2026.
+ * Every reader takes both: one that knew only du_ took a real dispute for no dispute at all.
+ */
+export const DISPUTE_ID = /^d[pu]_[A-Za-z0-9]{1,200}$/;
 
 import { disputeMoneyGone } from "@/lib/retained-revenue";
 

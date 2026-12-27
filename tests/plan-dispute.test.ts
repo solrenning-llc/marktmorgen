@@ -120,6 +120,7 @@ async function main() {
   is("no dispute pauses nothing", planDisputed({}, NOW), false);
   const unknownEnd = parsePlanDisputes([{ id: "du_NoEnd", status: "lost", at: NOW - DAY }]);
   is("a period that could not be read is kept for a year", unknownEnd[0]?.coversUntil, NOW - DAY + 366 * DAY);
+  is("a kept dispute is read whichever of Stripe's two forms its id has", parsePlanDisputes([{ ...open, id: "dp_Open1" }, open]).map((kept) => kept.id), ["dp_Open1", "du_Open1"]);
   is("a broken entry is dropped", parsePlanDisputes([{ id: "x", status: "open", at: 1 }, { id: "du_A", status: "nope", at: 1 }, null]).length, 0);
   is("coveredUntil reads the latest line end", coveredUntil({ lines: { data: [{ period: { end: 5 } }, { period: { end: 9 } }] } }), 9);
   is("coveredUntil is 0 with no lines", coveredUntil(null), 0);
@@ -195,6 +196,11 @@ async function main() {
     await syncPlanDisputes(Date.now() + 10_000, NOW);
     is("disputes already read cost no subscription read", asked.filter((line) => line.startsWith("GET /v1/subscriptions/") && !line.includes(BROKEN) && !line.includes(OTHER) && !line.includes(ADDON)).length, 0);
     is("still one", (await storeForEmail(owner))!.planDisputes?.length, 1);
+    pages = [{ data: [dispute("dp_Plan2", "needs_response", SUB), dispute("du_Plan1", "needs_response", SUB)], has_more: false }];
+    is("a dispute whose id starts with dp_ is written too", (await syncPlanDisputes(Date.now() + 10_000, NOW)).recorded, 1);
+    is("beside the other", (await storeForEmail(owner))!.planDisputes?.map((kept) => kept.id).sort(), ["dp_Plan2", "du_Plan1"]);
+    pages = [{ data: [dispute("dp_Plan2", "won", SUB)], has_more: false }];
+    is("and lifted when it is won", (await syncPlanDisputes(Date.now() + 10_000, NOW)).recorded, 1);
     pages = [{ data: [dispute("du_Plan1", "won", SUB)], has_more: false }];
     const won = await syncPlanDisputes(Date.now() + 10_000, NOW);
     is("the bank's decision is written", won.recorded, 1);

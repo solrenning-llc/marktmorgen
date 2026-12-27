@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { guardStoreWrite } from "@/lib/store-request";
+import { DISPUTE_ID } from "@/lib/dispute-statuses";
 import { readDisputePurchaseReview } from "@/lib/dispute-purchase-review";
 import { readRetainedPreorderReview } from "@/lib/dispute-preorder-review";
 import { withCutoff } from "@/lib/fetch-timeout";
@@ -18,7 +19,7 @@ export async function POST(request: NextRequest) {
     const guarded = await guardStoreWrite(request, "export", 1_000);
     if (!guarded.ok) return privateResponse(guarded.response);
     const id = typeof guarded.body.dispute === "string" ? guarded.body.dispute.trim() : "";
-    if (guarded.body.action !== "review" || !/^du_[A-Za-z0-9]{1,128}$/.test(id)) {
+    if (guarded.body.action !== "review" || !DISPUTE_ID.test(id)) {
       return privateResponse(Response.json({ ok: false, reason: "invalid" }, { status: 400 }));
     }
     // Account and store come only from authenticated access, never the body.

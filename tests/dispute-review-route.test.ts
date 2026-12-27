@@ -14,6 +14,11 @@ test("review requires the existing export guard and uses only its selected store
   assert.equal(response.headers.get("cache-control"), "private, no-store");
   assert.match(response.headers.get("vary") ?? "", /Cookie/);
 });
+test("a dispute whose id starts with dp_, as Stripe's own recorded one does, is looked up too", async () => {
+  reset(); state.body = { action: "review", dispute: "dp_1Pgc71B7WZ01zgkWMevJiAUx" };
+  await POST(request);
+  assert.deepEqual(state.reads, [{ store: chosenStore, id: "dp_1Pgc71B7WZ01zgkWMevJiAUx" }]);
+});
 test("existing role table permits sensitive record review only to owners and admins", () => {
   assert.equal(can("owner", "export"), true); assert.equal(can("admin", "export"), true);
   assert.equal(can("editor", "export"), false); assert.equal(can("support", "export"), false);
@@ -30,7 +35,7 @@ test("guard refusal is private and prevents every provider lookup", async () => 
 test("invalid identifiers and any submission action cannot reach the read service", async () => {
   for (const body of [
     { action: "submit", dispute: "du_fixture" }, { action: "constructor", dispute: "du_fixture" },
-    { action: "review", dispute: "../other" }, { action: "review", dispute: "du_" + "x".repeat(129) },
+    { action: "review", dispute: "../other" }, { action: "review", dispute: "du_" + "x".repeat(201) },
     { action: "review", dispute: null },
   ]) {
     reset(); state.body = body;

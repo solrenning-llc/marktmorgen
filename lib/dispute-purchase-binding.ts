@@ -4,6 +4,8 @@
  * Server callers must supply the actual account used for all three Stripe reads,
  * and the store's saleHandles; none of those values may come from a buyer payload.
  */
+import { DISPUTE_ID } from "@/lib/dispute-statuses";
+
 type Row = Record<string, unknown>;
 function row(value: unknown): Row | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Row : null;
@@ -37,7 +39,7 @@ export function bindStripeDisputePurchase(input: {
   const session = row(input.session);
   if (!dispute || !session || !id(input.account, "acct") ||
       dispute.object !== "dispute" || session.object !== "checkout.session" ||
-      !id(dispute.id, "du") || typeof session.id !== "string" || !DISPUTED_CHECKOUT.test(session.id) ||
+      typeof dispute.id !== "string" || !DISPUTE_ID.test(dispute.id) || typeof session.id !== "string" || !DISPUTED_CHECKOUT.test(session.id) ||
       session.mode !== "payment" || session.status !== "complete" || session.payment_status !== "paid") return null;
   const metadata = row(session.metadata);
   if (!metadata || typeof metadata.store !== "string" || !input.saleHandles.has(metadata.store) ||

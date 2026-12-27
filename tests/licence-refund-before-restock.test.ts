@@ -18,7 +18,7 @@ type Command = (string | number)[];
 let refunds: Record<string, unknown>[] = [];
 let stripeDown = false;
 let asked = 0;
-let letters: string[] = [];
+const letters: string[] = [];
 const sessions: Record<string, Record<string, unknown>[]> = {};
 globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
   const url = new URL(String(input));

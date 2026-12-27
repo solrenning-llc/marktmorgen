@@ -37,7 +37,7 @@ const complete = JSON.stringify({
 
 test("the private presentation names both completed operational exception observations", () => {
   const text = companyMonthlyMarginPresentation(fixture(), NOW, null, complete)!.text;
-  assert.match(text, /Apagamento de webhooks e chaves de lojas excluídas em 2026-10: 2 entraram na fila/);
+  assert.match(text, /Apagamento dos dados de lojas excluídas \(equipe, webhooks, chaves, notas do assistente ou arquivos\) em 2026-10: 2 entraram na fila/);
   assert.match(text, /1 com dados ainda guardados depois de todas as tentativas/);
   assert.match(text, /Sessões travadas mantidas em 2026-10: em 3 leituras ilegíveis/);
   assert.doesNotMatch(text, /não foi possível ler a fila|não foi possível ler a contagem/);
@@ -56,7 +56,7 @@ test("missing, malformed, noncanonical or wrong-month observations stay explicit
   ];
   for (const observation of cases) {
     const text = companyMonthlyMarginPresentation(fixture(), NOW, null, observation as string | null)!.text;
-    assert.match(text, /Apagamento de webhooks e chaves de lojas excluídas: não foi possível ler a fila neste mês; o estado é desconhecido\./);
+    assert.match(text, /Apagamento dos dados de lojas excluídas \(equipe, webhooks, chaves, notas do assistente ou arquivos\): não foi possível ler a fila neste mês; o estado é desconhecido\./);
     assert.match(text, /Sessões travadas mantidas: não foi possível ler a contagem deste mês; o estado é desconhecido\./);
   }
 });
@@ -69,7 +69,7 @@ test("known zero is distinct from unknown and supplied text or executable values
     keptStarTimes: 0,
   });
   const clean = companyMonthlyMarginPresentation(fixture(), NOW, null, zero)!.text;
-  assert.doesNotMatch(clean, /não foi possível ler|Apagamento de webhooks|Sessões travadas mantidas/);
+  assert.doesNotMatch(clean, /não foi possível ler|Apagamento dos dados|Sessões travadas mantidas/);
 
   let reads = 0;
   const executable = new Proxy({ value: "synthetic-secret" }, {

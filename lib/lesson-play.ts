@@ -26,9 +26,7 @@ const playingKey = (who: string, folder: string) => `nl:learn:playing:${createHa
 const TICKET = /^[0-9a-f]{24}$/;
 
 /** Whether a ticket in a page's address has the shape of one. */
-export function isPlayTicket(value: unknown): value is string {
-  return typeof value === "string" && TICKET.test(value);
-}
+export const isPlayTicket = (value: unknown): value is string => typeof value === "string" && TICKET.test(value);
 
 /** The second a player's token stops being good, from its own address; null for anything else. */
 function expiresOf(src: string): number | null {
@@ -36,8 +34,7 @@ function expiresOf(src: string): number | null {
     const url = new URL(src);
     if (url.origin !== STREAM_PLAYER_ORIGIN || !url.pathname.startsWith("/embed/")) return null;
     const raw = url.searchParams.get("expires") ?? "";
-    if (!/^[1-9][0-9]{0,11}$/.test(raw)) return null;
-    return Number(raw);
+    return /^[1-9][0-9]{0,11}$/.test(raw) ? Number(raw) : null;
   } catch {
     return null;
   }

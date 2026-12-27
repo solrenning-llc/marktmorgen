@@ -78,6 +78,8 @@ const AGAIN_MS = 15 * 60 * 1000;
 const FOLDER_PATTERN = /^[0-9a-f]{32}$/;
 /** A unit held for an anonymous preview names its video by its id's first eight characters: two alike count both. */
 const previewUnit = (video: string) => `p:${video.slice(0, 8)}:`;
+/** What of a preview's unit was not counted yet: one counted in part (measure) ends in "/" and the seconds counted. */
+const previewLeft = (unit: string) => HOLD_UNIT_SECONDS - Number(/\/(\d+)$/.exec(unit)?.[1] ?? 0);
 
 /**
  * A lesson video of this store was just framed for somebody. Puts the store
@@ -168,7 +170,7 @@ export async function holdPlayback(folder: string, month: string, limit: number,
   if (!Number.isSafeInteger(limit) || limit < 0 || !Number.isSafeInteger(wanted) || wanted < 1) return null;
   if (previewOf !== null && !/^[0-9a-f]{8}/.test(previewOf)) return null;
   const units = Math.min(Math.ceil(wanted / HOLD_UNIT_SECONDS), Math.floor(PLAYER_SECONDS / HOLD_UNIT_SECONDS), HOLD_UNITS_MOST);
-  const asked = units * HOLD_UNIT_SECONDS;
+  const asked = Math.min(wanted, units * HOLD_UNIT_SECONDS);
   const anonymous = previewOf !== null;
   const runsOut = now + asked * 1000;
   const mark = randomBytes(6).toString("hex");
@@ -200,8 +202,8 @@ export async function holdPlayback(folder: string, month: string, limit: number,
   const left = limit - used;
   const free = left - (count - units) * HOLD_UNIT_SECONDS;
   // What this opening may take: an anonymous preview leaves its share to the store's students.
-  const otherPreviews = held.filter((unit) => unit.startsWith("p:")).length - units;
-  const anonRoom = Math.floor((limit * (10_000 - PREVIEW_KEEP_BPS)) / 10_000) - (anonBefore === "absent" ? 0 : anonBefore) - otherPreviews * HOLD_UNIT_SECONDS;
+  const previews = held.filter((unit) => unit.startsWith("p:")).reduce((sum, unit) => sum + previewLeft(unit), 0);
+  const anonRoom = Math.floor((limit * (10_000 - PREVIEW_KEEP_BPS)) / 10_000) - (anonBefore === "absent" ? 0 : anonBefore) - (previews - units * HOLD_UNIT_SECONDS);
   const open = anonymous ? Math.min(anonRoom, free - Math.ceil((Math.max(0, left) * PREVIEW_KEEP_BPS) / 10_000)) : free;
   const granted = open >= HOLD_MIN_SECONDS ? Math.min(asked, open) : 0;
   const keep = Math.ceil(granted / HOLD_UNIT_SECONDS);
@@ -308,9 +310,9 @@ export async function measure(folder: string, now = Date.now()): Promise<number 
 
   let added = 0;
   // What a video grew by while a preview of it was held, at most what was held, counts against the previews' share: the
-  // service does not say who watched. A whole unit counted stops being a preview's, so it is counted once.
+  // service does not say who watched. Each unit keeps what of it was counted.
   let previewed = 0;
-  const counted: string[][] = [];
+  const counted: [string, string, string][] = [];
   const units = held.flatMap((unit, i) => (i % 2 ? [] : [[unit, held[i + 1]]]));
   const writes: (string | number)[][] = [];
   const there = new Set<string>();
@@ -327,9 +329,13 @@ export async function measure(folder: string, now = Date.now()): Promise<number 
       const grew = video.seconds - (before ?? 0);
       added += grew;
       const theirs = units.filter(([unit]) => unit.startsWith(previewUnit(video.id)));
-      const took = Math.min(grew, theirs.length * HOLD_UNIT_SECONDS);
-      previewed += took;
-      counted.push(...theirs.slice(0, Math.floor(took / HOLD_UNIT_SECONDS)));
+      let rest = grew;
+      for (const [unit, ends] of theirs) {
+        const room = previewLeft(unit), took = Math.min(rest, room);
+        if (took > 0) counted.push([unit, ends, `${unit.split("/")[0]}/${HOLD_UNIT_SECONDS - room + took}`]);
+        previewed += took;
+        rest -= took;
+      }
     }
     if (before === undefined || video.seconds !== before) writes.push(["HSET", lastKey(folder), video.id, video.seconds]);
   }
@@ -352,7 +358,7 @@ export async function measure(folder: string, now = Date.now()): Promise<number 
       ["EXPIRE", foldersKey(month), KEEP_SECONDS],
     );
     if (previewed > 0) writes.push(["INCRBY", anonKey(folder, window), previewed], ["EXPIRE", anonKey(folder, window), ANON_KEEP_SECONDS]);
-    if (counted.length) writes.push(["ZADD", holdKey(folder), ...counted.flatMap(([unit, ends]) => [ends, unit.slice(2)])], ["ZREM", holdKey(folder), ...counted.map(([unit]) => unit)]);
+    if (counted.length) writes.push(["ZADD", holdKey(folder), ...counted.flatMap(([, ends, kept]) => [ends, kept])], ["ZREM", holdKey(folder), ...counted.map(([unit]) => unit)]);
   }
   // Units of tokens that ran out a reading's interval ago are in the service's total now: given back after what was
   // watched is added (holdPlayback), so a hold that interleaves never sees them gone before it.

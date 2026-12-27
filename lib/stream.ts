@@ -110,8 +110,7 @@ const API = STREAM_API_ORIGIN;
 export const UPLOAD_ENDPOINT = `${API}/tusupload`;
 /**
  * The longest a player's token is ever good for: a long lesson, watched with
- * breaks. A lesson page's token is good for no longer than the playback held
- * for it (lib/watch.ts, holdPlayback), which is shorter for a short lesson.
+ * breaks. No page holds playback for its token yet (lib/watch.ts, holdPlayback).
  */
 export const PLAYER_SECONDS = 4 * 60 * 60;
 

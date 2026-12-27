@@ -12,8 +12,7 @@ export const PLAYS_PER_LEARNER_WINDOW = 20;
 export const PREVIEW_PLAYS_PER_STORE_WINDOW = 30;
 /**
  * The store's public requests one press is counted as: its reads of the store, the listing, the course, the access
- * and the gate, its three paces, the video's record, the hold and its give-back, and a ticket kept and taken, priced
- * at most at this many later pages (tests/plan-cost-registry.test.ts holds it).
+ * and the gate, its three paces, the video's record, the hold and its give-back, and a ticket kept and taken.
  */
 export const PLAY_REQUEST_UNITS = 2;
 /** How long the ticket a press leaves for the page it sends the browser back to lasts; it is taken once. */
@@ -31,8 +30,7 @@ export const PLAY_CLAIM_WAIT_MS = 750;
 export const PLAY_CLAIM_READS = PLAY_CLAIM_WAIT_MS / PLAY_CLAIM_POLL_MS;
 /**
  * The most a press of Play holds and signs for (the owner's decision of 9 November 2026: a shorter time for each
- * lesson opened, with the worst month's cost and the visible hours unchanged). Asked for whole, one press of a
- * lesson of 3 h 45 min held the Store's month. At half an hour a lesson of up to 15 minutes, with its pauses, plays
- * whole on one press, and eight students can play at once in the Store's 4 hours.
+ * lesson opened, the worst month's cost and the visible hours unchanged). Asked for whole, one press of a long lesson
+ * held the Store's month; at half an hour, eight students can play at once in the Store's 4 hours.
  */
 export const PLAY_BLOCK_SECONDS = 30 * 60;

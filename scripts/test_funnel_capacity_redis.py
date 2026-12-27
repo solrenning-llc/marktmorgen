@@ -103,6 +103,9 @@ def main():
         assert all(key.startswith(prefix) for key in keys)
         redis.command("DEL", *keys)
         redis.close()
+    # Kept as its own small suite; run by the CI's list through this file.
+    from test_lesson_play_redis import main as lesson_play_main
+    lesson_play_main()
 
 
 if __name__ == "__main__":

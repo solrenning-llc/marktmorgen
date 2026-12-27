@@ -3888,6 +3888,14 @@ export class MemoryRedis {
           const taken = this.storeData([room, limit, "1", month, "a", NOTES_TOTAL_FIELD, String(-back)]);
           return [gone.length, Array.isArray(taken) ? taken[0] : -1];
         }
+        // lib/lesson-play.ts PLAYING_IF: a person's place let go or replaced only while it still holds the press's claim.
+        if (key.startsWith("-- marktmorgen:lesson-playing-if:v1\n") && args[0] === "1" && args.length === 5) {
+          const [, place, claim, next, seconds] = args;
+          if (this.run(["GET", place]) !== claim) return 0;
+          if (next === "") return this.run(["DEL", place]);
+          this.run(["SET", place, next, "EX", seconds]);
+          return 1;
+        }
         // lib/creator-card.ts v2: identity/erasure and the room/card mutation in the same step.
         if ((key.startsWith("-- marktmorgen:card-save:v2\n") || key.startsWith("-- marktmorgen:card-drop:v2\n")) && args[0] === "4" && args.length === 12) {
           const [, room, target, liveKey, erasing, limit, month, third, fourth, field, ref, legacyStatsId] = args;

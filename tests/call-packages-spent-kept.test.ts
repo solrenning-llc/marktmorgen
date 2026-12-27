@@ -14,7 +14,7 @@
  */
 import { addProduct, claimHandle, ensureStatsId, setCallPackage, setProductCall, setStripeAccount, setSubscription, storeForEmail, type Listing, type Store } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
-import { holdSession, packageKeys, packageReadCommands, packageSessionUsed, packageState, prepareSession, readBought, recordPackage } from "@/lib/call-packages";
+import { boughtByToken, holdSession, packageKeys, PACKAGE_READ_COMMANDS, packageSessionUsed, packageState, prepareSession, readBought, recordPackage } from "@/lib/call-packages";
 import { readFileSync } from "node:fs";
 import { CONFIRMED_SECONDS } from "@/lib/calls";
 import type { CallSetup } from "@/lib/call-setup";
@@ -176,7 +176,7 @@ async function main(): Promise<void> {
     const pipeline = redis.pipeline.bind(redis);
     redis.pipeline = (async (commands: (string | number)[][]) => {
       const answers = await pipeline(commands);
-      return answers.map((answer, i) => (commands[i][0] === "EXISTS" && String(commands[i][1]).startsWith("nl:call:confirmed:") ? "garbled" : answer));
+      return answers.map((answer, i) => (commands[i][0] === "MGET" && String(commands[i][1]).startsWith("nl:call:confirmed:") ? (answer as unknown[]).map(() => 7) : answer));
     }) as typeof redis.pipeline;
     try {
       is("a garbled answer leaves nothing free", (await packageState((await readBought(PAID))!)).left, 0);
@@ -227,7 +227,7 @@ async function main(): Promise<void> {
   }
 
   // Claude 7 on #3487 (MÉDIO, cost): spent() reads the package's record (SMEMBERS) and may write a seen session down
-  // (SADD, EXPIRE, EXISTS, DEL), so a card costs more than one EXISTS a hold; the orders page meters what it sends.
+  // (SADD, EXPIRE, EXISTS, DEL), so a card costs more than its two reads; the orders page meters what it sends.
   part("Reading a package sends no more commands than the orders page meters for it");
   {
     const { store, product } = await setUp();
@@ -247,9 +247,31 @@ async function main(): Promise<void> {
     const state = await packageState(bought);
     redis.pipeline = pipeline;
     is("every session counted spent", state.left, 0);
-    is("packageState sends no more commands than packageReadCommands", sent <= packageReadCommands(bought), true);
-    is("and the orders page meters packageReadCommands for each package card",
-      readFileSync("lib/buyer-orders.ts", "utf8").includes("await meter?.take(packageReadCommands(bought));"), true);
+    is("packageState sends no more commands than PACKAGE_READ_COMMANDS", sent <= PACKAGE_READ_COMMANDS, true);
+    is("and the orders page meters PACKAGE_READ_COMMANDS for each package card",
+      readFileSync("lib/buyer-orders.ts", "utf8").includes("await meter?.take(PACKAGE_READ_COMMANDS);"), true);
+  }
+
+  // A checkout left unpaid leaves its hold in the package for good, so what a reading costs cannot grow with them: the
+  // registry counts four commands for a package on the page of a call's times (BOOK_TIMES_COMMANDS).
+  part("Reading a package costs the same however many of its checkouts were left unpaid");
+  {
+    const { store, product } = await setUp();
+    const PAID = checkoutId("n");
+    await buy(store, product, PAID, 30);
+    for (let i = 0; i < 40; i += 1) await holdSession(store, PAID, `cs_test_unpaid${String(i).padStart(2, "0")}${"n".repeat(16)}`, nowSeconds() - 3_600);
+    const { token } = (await readBought(PAID))!;
+    const pipeline = redis.pipeline.bind(redis);
+    let sent = 0;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      sent += commands.length;
+      return pipeline(commands);
+    }) as typeof redis.pipeline;
+    const found = await boughtByToken(token);
+    const state = await packageState(found!.bought);
+    redis.pipeline = pipeline;
+    is("none of the 40 counts as spent", state.left, state.total);
+    is("and the package is read in the four commands the registry counts", sent, 4);
   }
 
   Date.now = realNow;

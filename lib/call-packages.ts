@@ -168,7 +168,8 @@ const MARK_SURE_SECONDS = CONFIRMED_SECONDS - 2 * 86_400;
  * or the package's record, read for sure, does not have it: a confirmation
  * writes it there before its mark (packageSessionUsed). Any other answer, or
  * none, counts it spent (rule 24). A mark seen whose session is not written
- * down yet is written down now.
+ * down yet is written down now. The marks are read in one command, however
+ * many holds ended: a checkout left unpaid leaves its hold here for good.
  */
 export async function spent(bought: Bought, at = now()): Promise<number> {
   const past = bought.holds.filter((hold) => hold.until + HOLD_GRACE_SECONDS <= at);
@@ -176,12 +177,12 @@ export async function spent(bought: Bought, at = now()): Promise<number> {
   if (!past.length) return n;
   let answers: unknown[] | null = null;
   try {
-    answers = await redisPipeline([["SMEMBERS", usedKey(bought.token)], ...past.map((hold) => ["EXISTS", confirmedKey(hold.session)])]);
+    answers = await redisPipeline([["SMEMBERS", usedKey(bought.token)], ["MGET", ...past.map((hold) => confirmedKey(hold.session))]]);
   } catch (error) {
     console.error("reading a package's spent sessions failed; counted as spent", error);
   }
-  if (!Array.isArray(answers) || answers.length !== past.length + 1) return bought.holds.length;
-  const listed = answers[0];
+  if (!Array.isArray(answers) || answers.length !== 2 || !Array.isArray(answers[1]) || answers[1].length !== past.length) return bought.holds.length;
+  const [listed, marks] = answers as [unknown, unknown[]];
   // Known only when every member is one usedAs makes for one of this package's own holds, and no more than it holds
   // (Codex G, MEDIUM on #3487): a member in another shape, or of none of its sessions, makes the record unknown, and
   // an expired confirmed session is then counted spent, never booked again for free.
@@ -192,12 +193,12 @@ export async function spent(bought: Bought, at = now()): Promise<number> {
       : null;
   const seen: string[] = [];
   past.forEach((hold, i) => {
-    const mark = answers[i + 1];
+    const there = typeof marks[i] === "string" && marks[i] !== "", gone = marks[i] === null;
     const u = usedAs(hold.session);
-    if (kept?.has(u) || mark === 1) {
+    if (kept?.has(u) || there) {
       n += 1;
-      if (mark === 1 && kept && !kept.has(u)) seen.push(u);
-    } else if (mark === 0 && (at < hold.until + MARK_SURE_SECONDS || kept !== null)) {
+      if (there && kept && !kept.has(u)) seen.push(u);
+    } else if (gone && (at < hold.until + MARK_SURE_SECONDS || kept !== null)) {
       return;
     } else n += 1;
   });
@@ -264,13 +265,11 @@ export async function packageSessionUsed(checkout: string, session: string): Pro
 export type PackageState = { left: number; total: number; expired: boolean; until: number };
 
 /**
- * The most Redis commands one packageState sends besides one EXISTS a hold: spent()'s SMEMBERS of the package's
- * record of paid sessions (1) and writeUsed's SADD, EXPIRE, EXISTS and DEL (4) when it writes a seen session down.
+ * The most Redis commands one packageState sends, and what the buyer's orders page takes from its meter before it reads
+ * one package (lib/buyer-orders.ts; Claude 7 on #3487): spent()'s SMEMBERS of the package's record of paid sessions and
+ * MGET of the marks (2), and writeUsed's SADD, EXPIRE, EXISTS and DEL (4) when it writes a seen session down.
  */
-export const PACKAGE_READ_EXTRA_COMMANDS = 5;
-
-/** What the buyer's orders page takes from its meter before it reads one package (lib/buyer-orders.ts; Claude 7 on #3487). */
-export const packageReadCommands = (bought: Bought): number => bought.holds.length + PACKAGE_READ_EXTRA_COMMANDS;
+export const PACKAGE_READ_COMMANDS = 6;
 
 export async function packageState(bought: Bought, at = now()): Promise<PackageState> {
   const used = await spent(bought, at);

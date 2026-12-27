@@ -2327,6 +2327,7 @@ export const PLAY_READ = 1_000 * ORIGIN_PER_BYTE + Math.max(
 export const VIDEO_READING_HOLD_COMMANDS = 9;
 export const videoReadingHoldBytes = (tier: Tier) => ((PAID_VIDEO_HOURS[tier] * 3600) / HOLD_UNIT_SECONDS + HOLD_UNITS_MOST) * 80;
 export const VIDEO_READINGS_PER_MONTH = 2 * 24 * 31;
+export const videoReadingsCost = (tier: Tier) => VIDEO_READINGS_PER_MONTH * (VIDEO_READING_HOLD_COMMANDS * COMMAND + videoReadingHoldBytes(tier) * DB_BYTE);
 
 export type Source = { file: string; names: string[] };
 export type CostLine = {
@@ -2471,7 +2472,7 @@ export const COST_LINES: CostLine[] = [
   {
     id: "video",
     feature: "Lesson video watched",
-    monthlyUsd: (tier) => PAID_VIDEO_HOURS[tier] * hourCost() + VIDEO_READINGS_PER_MONTH * (VIDEO_READING_HOLD_COMMANDS * COMMAND + videoReadingHoldBytes(tier) * DB_BYTE),
+    monthlyUsd: (tier) => PAID_VIDEO_HOURS[tier] * hourCost() + videoReadingsCost(tier),
     sources: [
       { file: "lib/video-admission-rules.ts", names: ["PAID_VIDEO_HOURS"] },
       { file: "lib/watch-rules.ts", names: ["VIDEO_HOURS_INCLUDED", "VIDEO_SECONDS_INCLUDED", "VIDEO_CENTS_PER_HOUR_OVER", "HOLD_UNIT_SECONDS", "HOLD_UNITS_MOST", "HOLD_MIN_SECONDS", "HOLD_SETTLE_MS"] },
@@ -3922,6 +3923,8 @@ export function nonPayingWorst(): number {
     + 2 * MAIL_GAP_TRIAL_CHECKS * (MAIL_GAP_COMMANDS_PER_CHECK * COMMAND + 2 * MAIL_GAP_MARK_BYTES * DB_BYTE)
     + CONTACT_LIVE_MONTH
     + TRIAL_VIDEO_HOURS * hourCost()
+    // Its hourly readings hold commands too, at Store's figure, which is more than a trial's (line video).
+    + videoReadingsCost("creator")
     + TRIAL_DAILY_RUNS * 15 * WORST_COMMANDS_PER_RUN * COMMAND
     + (Object.keys(allowances) as AllowanceKind[]).reduce((sum, kind) => sum + figureCost(allowances, kind), 0)
     // Each integration unit may be a vault open refused for storage, priced on top of its call (VAULT_REFUSED_PASS).

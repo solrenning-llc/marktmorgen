@@ -7,6 +7,7 @@
  *   - what a press leaves for the page it sends the browser back to, and for the same person's next press
  *     (lib/lesson-play.ts).
  */
+import { nonPayingWorst } from "./plan-cost-registry";
 import * as play from "@/lib/lesson-play";
 import { PLAY_REUSE_MIN_SECONDS, PLAY_TICKET_SECONDS } from "@/lib/lesson-play-rules";
 import { playerFor } from "@/lib/stream";
@@ -93,8 +94,14 @@ async function main(): Promise<void> {
     const together = await Promise.all(Array.from({ length: 30 }, () => hold(1500)));
     const granted = together.filter((a): a is number => typeof a === "number");
     is("thirty at once stay within the hour", granted.reduce((a, b) => a + b, 0) <= HOUR, true);
+    await fresh(LIMIT);
+    is("no more than what was asked for, also when it is no whole number of units", [await hold(301, null, 1_800_000_000_000), await one(["ZRANGE", HOLDS, 0, -1, "WITHSCORES"]).then((list) => (list as string[]).filter((_, i) => i % 2))],
+      [301, ["1800000301000", "1800000301000"]]);
     is("a hold never asks for more than a player's four hours", await fresh(LIMIT).then(() => hold(9 * HOUR)), LIMIT);
   }
+
+  part("what the readings of a store in its trial cost is counted");
+  is("in the worst month of a store that pays nothing", nonPayingWorst.toString().includes("videoReadingsCost("), true);
 
   part("full for now is not used up");
   {
@@ -171,7 +178,23 @@ async function main(): Promise<void> {
       await measure(FOLDER, start + minutes * 60_000);
       seen.push([await one(["GET", ANON]), await count()]);
     }
-    is("one preview is counted once, and its time stays held till its end", seen, [["1000", 6], ["1900", 6], ["1900", 0]]);
+    is("one preview is counted once, to the second, and its time stays held till its end", seen, [["1000", 6], ["1800", 6], ["1800", 0]]);
+    // What of a unit was counted is not counted again, by the next reading nor by the room of the next preview.
+    await fresh(LIMIT);
+    await hold(600, VIDEO, start);
+    const parts: unknown[] = [];
+    for (const grew of [100, 100, 150, 400]) {
+      watchedAtService += grew;
+      await measure(FOLDER, start + 60_000);
+      parts.push(await one(["GET", ANON]));
+    }
+    is("a unit counted in parts adds up to the unit", parts, ["100", "200", "350", "600"]);
+    await fresh(LIMIT);
+    await one(["SET", ANON, String(LIMIT / 2 - 600)]);
+    await hold(300, VIDEO, start);
+    watchedAtService += 100;
+    await measure(FOLDER, start + 60_000);
+    is("and holds only what is left of it against the next preview", await hold(1800, VIDEO, start), 300);
   }
 
   part("a press while its store leaves the line");

@@ -1,6 +1,6 @@
 import { reserveStorage, bindStorage, releaseStorage, retireStorage } from "@/lib/storage-reservations";
 import { storageUsedToday, type StorageUse } from "@/lib/storage-quota";
-import { openVaultUpload, closeVaultUpload, abortVaultUpload, vaultReservationId, retireVaultSession, retireExpiredVaultSession, forgetVaultUploadRecord, headVault } from "@/lib/vault";
+import { openVaultUpload, closeVaultUpload, abortVaultUpload, eraseVaultUpload, vaultReservationId, retireVaultSession, retireExpiredVaultSession, forgetVaultUploadRecord, headVault } from "@/lib/vault";
 import { readVaultPath, UPLOAD_SECONDS } from "@/lib/vault-rules";
 
 /**
@@ -73,7 +73,17 @@ export async function closeReservedVault(pathname: string, etags: string[]) {
   else if (id && result.reason === "invalid" && (await deadUpload(pathname))) await release(pathname, id);
   return result;
 }
-export async function abortReservedVault(pathname: string) {
+/**
+ * Gives an upload up, and gives back what it reserved. With `owed`, for a person's erasure (eraseVaultUpload), that is
+ * left to the caller: the id of what an upload whose cancel is confirmed reserved is added to it, for all of them to be
+ * given back at once (giveStorageBack).
+ */
+export async function abortReservedVault(pathname: string, owed?: string[]) {
+  if (owed) {
+    const canceled = await eraseVaultUpload(pathname);
+    if (canceled && canceled.reservation) owed.push(canceled.reservation);
+    return canceled !== false;
+  }
   const id = await vaultReservationId(pathname);
   const result = await abortVaultUpload(pathname);
   if (result === true) await release(pathname, id);

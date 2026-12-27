@@ -5,7 +5,8 @@
  * answer is never "not deleted": lib/suppression.ts wasSuppressed and
  * isSuppressed throw UnknownReplyError, so
  *
- *   - lib/contacts.ts upsertContact never puts a person deleted from the store
+ *   - lib/contacts.ts upsertContact, which reads the mark itself (text or
+ *     nothing), never puts a person deleted from the store
  *     back on its list as agreeing, from a purchase without their own yes;
  *   - lib/checkout-recovery.ts never sends the checkout reminder;
  *   - lib/product-updates.ts never sends the update email, and the job stays
@@ -73,6 +74,8 @@ const blankChecks = (value: unknown) => async (commands: Commands, real: Pipe) =
   const replies = await real(commands);
   return replies.map((reply, i) => (commands[i][0] === "HEXISTS" ? value : reply));
 };
+/** upsertContact reads when the address was deleted, the mark itself (HGET), in the batch of its row. */
+const hasMark = (commands: Commands) => commands.length === 3 && commands[2][0] === "HGET" && String(commands[2][1]).startsWith("nl:erased:");
 const contact = async (list: string, email: string) => parseContact((await redis.pipeline([["HGET", leadsKey(list), email]]))[0]);
 
 test("control: wasSuppressed reads HEXISTS's exact 1 and 0", () => {
@@ -112,16 +115,16 @@ test("control: upsertContact keeps a deleted person off as agreeing, and lets an
 
 test("upsertContact refuses, writing nothing, when the erasure check's reply is unknown", async () => {
   await redis.pipeline([suppressCommand("suppx-list2", "erased@example.com")]);
-  // The pipeline cut short: the third slot (HEXISTS) is missing.
+  // The pipeline cut short: the third slot (the mark) is missing.
   await assert.rejects(
-    intercept(hasCheck, async (commands, real) => (await real(commands)).slice(0, 2), () =>
+    intercept(hasMark, async (commands, real) => (await real(commands)).slice(0, 2), () =>
       upsertContact("suppx-list2", "erased@example.com", { agreed: true, explicit: false, source: "buyer" }, ROOM)),
     UnknownReplyError,
   );
   assert.equal(await contact("suppx-list2", "erased@example.com"), null, "an erased person was written back on the list");
   // The slot there but of another shape.
   await assert.rejects(
-    intercept(hasCheck, blankChecks("0"), () => upsertContact("suppx-list2", "erased@example.com", { agreed: true, explicit: false, source: "buyer" }, ROOM)),
+    intercept(hasMark, async (commands, real) => [...(await real(commands)).slice(0, 2), 0], () => upsertContact("suppx-list2", "erased@example.com", { agreed: true, explicit: false, source: "buyer" }, ROOM)),
     UnknownReplyError,
   );
   assert.equal(await contact("suppx-list2", "erased@example.com"), null, "an erased person was written back on the list");

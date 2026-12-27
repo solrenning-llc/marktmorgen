@@ -460,8 +460,8 @@ export async function confirmSpot(token: string, store: Store | null): Promise<{
   if (entry.c && store.listId) {
     const added = await upsertContact(store.listId, grant.e, { agreed: true, explicit: true, clicks: entry.k === true, source: "free", at: new Date().toISOString(), sid: store.sid, fence: { key: tokenKey(token), seconds: CONFIRM_SECONDS } }, store, () => takePublicRequest(store, "public")).catch((error) => {
       console.error("could not add a waitlist address to a list", error);
-      // An answer that is not known is not finished (CX-123 rule 24): the link is pressed again. A full list or room
-      // still confirms the spot.
+      // Refused by Redis, or an answer that is not known, is not finished (CX-123 rule 24): the link is pressed again.
+      // A full list or room still confirms the spot.
       return error instanceof UnknownReplyError ? ("again" as const) : null;
     });
     if (added === "again") return { ok: false, reason: "busy", first: !entry.ok };

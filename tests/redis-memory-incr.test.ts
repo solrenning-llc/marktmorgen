@@ -170,28 +170,29 @@ test("stand-in: a script's count that is refused is still billed as a call (revi
   // field, was (no row: the sha1 of nothing is ""), value, print (none), markWas, liftAsked, agreed, leftBy, lifetime
   const argv = ["row", "", "{}", "", "", "0", "1", "0", "100"];
   const before = store.scriptCalls;
-  assert.throws(() => store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v4\n", "6", ...keys, ...argv]), { message: NOT_INTEGER });
+  assert.throws(() => store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v5\n", "6", ...keys, ...argv]), { message: NOT_INTEGER });
   // PTTL, HGET, HSET and the INCR that failed.
   assert.equal(store.scriptCalls - before, 4);
 });
 
-test("stand-in: the fenced write's HGET of the marks and its SADD to the index are counted before they run, so a refused one is billed (review of #5916, A3)", () => {
+test("stand-in: the fenced write's HGET of the marks and its calls to the index are counted before they run, so a refused one is billed (review of #5916, A3)", () => {
   const store = stillStore();
   store.run(["SET", "fence", "1"]);
   // The marks are a string: HGET is refused after PTTL and the first HGET.
   store.run(["SET", "marks", "not a hash"]);
   const keys = ["list", "marks", "agreed", "left", "fence", "company"];
   let before = store.scriptCalls;
-  assert.throws(() => store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v4\n", "6", ...keys, "row", "", "{}", "print", "", "0", "0", "0", "100"]), { message: /^WRONGTYPE/ });
+  assert.throws(() => store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v5\n", "6", ...keys, "row", "", "{}", "print", "", "0", "0", "0", "100"]), { message: /^WRONGTYPE/ });
   // PTTL, HGET of the row, and the HGET of the marks that failed.
   assert.equal(store.scriptCalls - before, 3);
-  // The stores index is a string: SADD is refused after PTTL, HGET and HSET.
+  // The stores index is a string: the SREM that asks, before the row, is refused after PTTL and HGET.
   store.run(["DEL", "marks"]);
   store.run(["SET", "index", "not a set"]);
   before = store.scriptCalls;
-  assert.throws(() => store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v4\n", "7", ...keys, "index", "row2", "", "{}", "", "", "0", "0", "0", "100", "store", "1900000000"]), { message: /^WRONGTYPE/ });
-  // PTTL, HGET, HSET and the SADD that failed; the EXPIREAT after it never runs.
-  assert.equal(store.scriptCalls - before, 4);
+  assert.equal(store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v5\n", "7", ...keys, "index", "row2", "", "{}", "", "", "0", "0", "0", "100", "store", "1900000000"]), 3);
+  // PTTL, HGET and the SREM that failed; nothing after it runs, so the row is not written (#5911).
+  assert.equal(store.scriptCalls - before, 3);
+  assert.equal(store.run(["HGET", "list", "row2"]), null);
 });
 
 test("stand-in: a count keeps the key's expiry, as Redis does", () => {

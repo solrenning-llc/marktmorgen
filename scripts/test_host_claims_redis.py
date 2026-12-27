@@ -31,8 +31,8 @@ def main():
     now = 1_900_000_000_000
     day = (now, now + DAY)
 
-    def claim(client, hosts, start, end, claim_id, hold=0, gap=0, cap=10, at=now):
-        args = [at, start, end, claim_id, hold, "calls1:prod1"]
+    def claim(client, hosts, start, end, claim_id, hold=0, gap=0, cap=10, at=now, own=""):
+        args = [at, start, end, claim_id, hold, "calls1:prod1", own]
         for _ in hosts:
             args += [gap, day[0], day[1], cap]
         reply = client.command("EVAL", script, len(hosts), *hosts, *args)
@@ -83,6 +83,26 @@ def main():
         assert redis.command("HGET", keys[5], "k" + "6" * 24).startswith(str(start + 30 * 60_000) + "|")
         assert 0 < redis.command("PTTL", keys[5]) <= start + 90 * 60_000 - now - 120_000 + 2 * DAY
         print("PASS: an expired hold gives its time back; a booking moves onto its own time; the list expires")
+
+        # A move takes the new time under an id of its own, beside the claims that the booking has (lib/host-claims.ts moveClaimId).
+        first, moved, other = ("k" + letter * 24 for letter in "def")
+        redis.command("DEL", keys[5], keys[6])
+        both = [keys[5], keys[6]]
+        assert claim(redis, both, start, start + HOUR, first, cap=1) == 1
+        half = (start + HOUR // 2, start + HOUR + HOUR // 2)
+        assert claim(redis, both, *half, moved, hold=now + HOUR) == -1
+        assert claim(redis, both, *half, moved, hold=now + HOUR, own=other) == -1
+        assert claim(redis, both, start + 3 * HOUR, start + 4 * HOUR, moved, hold=now + HOUR, cap=1) == -2
+        assert [redis.command("HLEN", key) for key in both] == [1, 1]
+        assert claim(redis, both, *half, moved, hold=now + HOUR, gap=10 * 60_000, cap=1, own=other + "," + first) == 1
+        for key in both:
+            assert sorted(redis.command("HKEYS", key)) == [first, moved]
+            assert redis.command("HGET", key, first).split("|")[2] == "0"
+        assert claim(redis, [keys[6]], start + 3 * HOUR, start + 4 * HOUR, other) == 1
+        assert claim(redis, both, start + 3 * HOUR, start + 4 * HOUR, "k" + "1" * 24, own=first + "," + moved) == -1
+        assert redis.command("HLEN", keys[5]) == 2
+        redis.command("DEL", *both)
+        print("PASS: a booking's own claims never refuse its move nor count for the day, stay until let go, and another's still refuses it")
 
         assert claim(redis, [keys[3]], start + 4 * HOUR, start + 5 * HOUR, "k" + "a" * 24) == 1
         assert claim(redis, [keys[3]], start + 4 * HOUR, start + 5 * HOUR, "k" + "a" * 24, hold=now + 60_000) == 1

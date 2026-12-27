@@ -369,6 +369,60 @@ async function main(): Promise<void> {
       listed.length = 0;
     }
   }
+
+  part("A booking's own times never refuse its move, and none is left taken after it");
+  {
+    let close = await anotherCall(MAYA, weekly);
+    let store = (await storeForEmail(MAYA)) as Store;
+    const before = weekdayAt(12, 660);
+    const [next, after] = [before + HOUR / 2, before + 3.5 * HOUR];
+    const booking = await hold(store, close, before);
+    if (!booking.ok) throw new Error(`no hold for the close move: ${booking.reason}`);
+    await confirmBooking({ store, product: close, session: booking.session, start: before, end: before + HOUR, buyerEmail: "buyer@example.com", buyerTz: NY, due: null, cancel: null, origin: "https://marktmorgen.com" });
+    listed.push(paidRow(booking.session, store, close, before, false));
+    // Her hours begin half an hour later now, so a time on offer runs half into the one that the booking has.
+    await setProductCall(MAYA, close.id, { ...weekly, weekly: WEEKDAYS.map((day) => day.map(([, to]) => [570, to] as [number, number])) } as CallSetup);
+    store = (await storeForEmail(MAYA)) as Store;
+    close = (await readListing(store, close.id)) as CallListing;
+    const move = async (start: number) => {
+      const result = await moveBooking({ store, product: close, session: booking.session, booked: { start: before, end: before + HOUR, email: "buyer@example.com", buyerTz: NY }, start, origin: "https://marktmorgen.com" });
+      return result.ok ? "moved" : result.reason;
+    };
+    const mine = async () => (await mayaClaims()).filter((c) => c.start >= before && c.start <= after);
+    const pipeline = redis.pipeline;
+    const claimKey = claimsKey(hostId(MAYA));
+    try {
+      is("(control) the page offers a time half into its own", Boolean((await slotsForMove(store, close, booking.session, before, HOUR))?.days.some((d) => d.starts.includes(next))), true);
+      is("(control) another buyer is not sold that time", (await hold(store, close, next)).ok, false);
+      is("moved to the time half into its own", await move(next), "moved");
+      is("and it is the only one taken", await mine(), [{ start: next, held: false }]);
+
+      // Kept for good on Redis, and nobody told so: the move is not written, and its new time goes back.
+      redis.pipeline = async (commands) => {
+        const out = await pipeline.call(redis, commands);
+        return commands.some((c) => c[1] === CONFIRM_HOST_CLAIM || (c[0] === "HGET" && c[1] === claimKey)) ? commands.map(() => "unknown") : out;
+      };
+      is("a new time not known to be kept refuses the move", await move(after), "error");
+      redis.pipeline = pipeline;
+      is("and is given back, the booking's own time still taken", await mine(), [{ start: next, held: false }]);
+
+      // Nobody knows whether the move was written (it was not): both times stay taken, until its next move.
+      const moveKey = movedKey(booking.session);
+      let unread = false;
+      redis.pipeline = async (commands) => {
+        if (commands.some((c) => c[0] === "SET" && c[1] === moveKey)) unread = true;
+        return unread && commands.some((c) => c[1] === moveKey) ? commands.map(() => "unknown") : pipeline.call(redis, commands);
+      };
+      is("a move not known to be written says so", await move(after), "error");
+      redis.pipeline = pipeline;
+      is("and keeps both times", await mine(), [{ start: next, held: false }, { start: after, held: false }]);
+      is("moved to a third time instead", await move(before + 1.5 * HOUR), "moved");
+      is("neither of the two is left taken", await mine(), [{ start: before + 1.5 * HOUR, held: false }]);
+    } finally {
+      redis.pipeline = pipeline;
+      listed.length = 0;
+    }
+  }
   done();
 }
 

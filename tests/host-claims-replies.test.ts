@@ -396,6 +396,12 @@ async function main(): Promise<void> {
   await claimHosts({ hosts: [host], start, end, claim: held, until: now + 40 * 60_000, ref: "callsA:p1", now });
   await releaseClaim([HOST], held);
   is("store B takes the released hour", (await storeB(now)).ok, true);
+  const two = [newClaimId(), newClaimId()];
+  for (const claim of two) await redis.pipeline([["HSET", claimsKey(HOST), claim, `${Date.now()}|${Date.now() + 1}|0|r:p`]]);
+  await releaseClaim([HOST], two[0], "not a claim's id");
+  is("claims of which one has no id of a claim are not asked for, any of them", await redis.pipeline([["HEXISTS", claimsKey(HOST), two[0]], ["HEXISTS", claimsKey(HOST), two[1]]]), [1, 1]);
+  await releaseClaim([HOST], ...two);
+  is("several are let go together", await redis.pipeline([["HEXISTS", claimsKey(HOST), two[0]], ["HEXISTS", claimsKey(HOST), two[1]]]), [0, 0]);
   is("releasing a claim already gone resolves", await rejects(() => releaseClaim([HOST], newClaimId())), false);
   done();
 }

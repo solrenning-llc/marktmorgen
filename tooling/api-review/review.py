@@ -2368,7 +2368,8 @@ def reasoning_block(rd, st):
     type other than the one its block already has begins another block at that index, in the order it came: Gemini 4 Neon
     sends its reasoning's text and then the provider's data of it, both at index 0 (27 December 2026). A piece that goes
     back to a type whose block another one followed at its index could be more of that block or a new one: it is refused
-    (#6084 A1 of GPT-6.1 Terra). So is a piece with no index, with an id other than the one its block already has, with a field that is not of its kind, or with a type, an id or
+    (#6084 A1 of GPT-6.1 Terra), and so is a piece with no type once its index has more than one block, whatever its id
+    says (its N10 there). So is a piece with no index, with an id other than the one its block already has, with a field that is not of its kind, or with a type, an id or
     another field (not the text, the summary or the data) that carries half of a character: none is placed by
     a guess, and the refusal shuts the pieces (shut_pieces). The index is a whole number, counted by its digits as it is
     kept; the type and the id are text; text, summary and data arrive in pieces, whose halves of a character may come
@@ -2400,6 +2401,7 @@ def reasoning_piece(rd, st):
     idx = rd.get("index")
     if type(idx) is not int: raise Transient("a piece of a reasoning block has no index, or one that is not a whole number")
     slot = st["by_block"].get(idx)
+    if rd.get("type") is None and (idx, None) in st["by_block"]: raise Transient(f"a piece of the reasoning at index {str(idx)[:40]} has no type, and its index has more than one block")
     names = {}
     for k, name in (("type", "a type"), ("id", "an id")):
         v = piece(rd, k, str)
@@ -2421,6 +2423,8 @@ def reasoning_piece(rd, st):
     count(st, (NEW_PART + len(str(idx)) if slot is None else 0) + sum(sized(k, v) for k, v in names.items())
           + sum(len(v) for v in texts.values()) + sum(n - held(k) for k, n in fields.items()))
     if slot is None:
+        # Under None, that a block followed another at this index: a type is always text.
+        if idx in st["by_block"]: st["by_block"][(idx, None)] = True
         slot = {"index": idx}; st["by_block"][idx] = slot; st["blocks"].append(slot)
     for k, v in names.items(): slot[k] = v; st["held"][(id(slot), k)] = sized(k, v)
     if "type" in names: st["by_block"][(idx, names["type"])] = slot

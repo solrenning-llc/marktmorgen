@@ -1926,20 +1926,33 @@ check("a piece with no type and no id joins the block of its index, which keeps 
       [{"index": 0, "text": "hello!", "type": "reasoning.text", "id": "a"}])
 # As Gemini 4 Neon sends its reasoning, read from the API on 27 December 2026: with every such reply refused, no review of
 # it could end.
-check("a piece of another type begins another block at its index, in the order it came, and the pieces after it join that one",
+check("a piece of another type begins another block at its index, in the order it came, and the pieces of that type after it join it",
       [reasoning_of(*rds) for rds in (
           ({"type": "reasoning.text", "text": "a", "format": "f", "index": 0}, {"type": "reasoning.text", "text": "b", "format": "f", "index": 0},
            {"type": "reasoning.encrypted", "data": "d", "format": "f", "index": 0}),
-          ({"type": "reasoning.text", "id": "1", "index": 0, "text": "a"}, {"type": "reasoning.encrypted", "id": "2", "index": 0, "data": "d"}, {"index": 0, "data": "e"},
+          ({"type": "reasoning.text", "id": "1", "index": 0, "text": "a"}, {"type": "reasoning.encrypted", "id": "2", "index": 0, "data": "d"}, {"type": "reasoning.encrypted", "index": 0, "data": "e"},
            {"type": "reasoning.text", "index": 1, "text": "b"}))],
       [[{"index": 0, "type": "reasoning.text", "text": "ab", "format": "f"}, {"index": 0, "type": "reasoning.encrypted", "data": "d", "format": "f"}],
        [{"index": 0, "type": "reasoning.text", "id": "1", "text": "a"}, {"index": 0, "type": "reasoning.encrypted", "id": "2", "data": "de"},
         {"index": 1, "type": "reasoning.text", "text": "b"}]])
-check("a piece that goes back to a type whose block another one followed at its index is refused, with or without an id, and what was kept stays (#6084 A1)",
-      [stream_error_named([ev(choices=[{"delta": {"reasoning_details": [
-          {"type": "e", "index": 0, "data": "sig", **i}, {"type": "t", "index": 0, "text": "x"}, {"type": "e", "index": 0, "data": "nature", **j}]}}]), DONE])
-       for i, j in (({}, {}), ({"id": "a"}, {"id": "a"}), ({"id": "a"}, {"id": "b"}))],
-      ["Transient: a piece of the reasoning at index 0 comes back to a type whose block another one followed"] * 3)
+# What was kept before the refusal goes with it whole, and nothing after it is read, also in an event of its own (#6084
+# N9 of GPT-6.1 Terra = N1 of Gemini 4 Neon). A piece that does not say its type is placed by no guess either (N10).
+def third_piece(i, j, p):
+    e = error_with([ev(id="g", choices=[{"delta": {"reasoning_details": [{"type": "e", "index": 0, "data": "sig", **i}, {"type": "t", "index": 0, "text": "x", **j}, {"index": 0, "data": "nature", **p}]}}]),
+                    ev(id="g", choices=[{"delta": {"reasoning_details": [{"type": "t", "index": 0, "text": "y"}, {"type": "z", "index": 0, "text": "z"}, {"type": "t", "index": 1, "text": "b"}]}, "finish_reason": "stop"}], usage={"cost": 0}), DONE])
+    return (f"{type(e).__name__}: {e}", e.partial["reasoning"]) if e else "read"
+A_ID, B_ID = {"id": "a"}, {"id": "b"}
+kept_two = lambda i, j: [{"index": 0, "type": "e", **i, "data": "sig"}, {"index": 0, "type": "t", **j, "text": "x"}]
+check("a piece that goes back to a type whose block another one followed at its index is refused, with or without an id, and what was kept stays, with nothing after it (#6084 A1)",
+      [third_piece(i, j, {"type": "e", **k}) for i, j, k in (({}, {}, {}), (A_ID, {}, A_ID), (A_ID, {}, B_ID), (A_ID, B_ID, A_ID))],
+      [("Transient: a piece of the reasoning at index 0 comes back to a type whose block another one followed", kept_two(i, j)) for i, j in (({}, {}), (A_ID, {}), (A_ID, {}), (A_ID, B_ID))])
+check("a piece with no type at an index that has more than one block is refused, whatever its id says, and what was kept stays, with nothing after it",
+      [third_piece(i, j, k) for i, j, k in (({}, {}, {}), (A_ID, {}, A_ID), (A_ID, B_ID, A_ID), (A_ID, B_ID, B_ID), (A_ID, A_ID, A_ID), ({}, {}, {"type": None}))],
+      [("Transient: a piece of the reasoning at index 0 has no type, and its index has more than one block", kept_two(i, j))
+       for i, j in (({}, {}), (A_ID, {}), (A_ID, B_ID), (A_ID, B_ID), (A_ID, A_ID), ({}, {}))])
+check("another index, with one block, still takes a piece with no type",
+      reasoning_of({"type": "t", "index": 0, "text": "x"}, {"type": "e", "index": 0, "data": "d"}, {"type": "t", "index": 1, "text": "a"}, {"index": 1, "text": "b"}),
+      [{"index": 0, "type": "t", "text": "x"}, {"index": 0, "type": "e", "data": "d"}, {"index": 1, "type": "t", "text": "ab"}])
 # A piece is never placed by a guess: with no index, or with an id other than its block's, it is refused (the
 # design that replaces #5578's joining by type and by id: A1, A3, A6, A7 and A9 there).
 check("a piece with no index, or with an id other than the one its block already has, is refused; an id that is not text is refused",

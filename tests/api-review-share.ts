@@ -48,7 +48,7 @@ export function runShare(index: 1 | 2, least: number, run: (index: 1 | 2) => Ran
   const r = run(index);
   const total = madeAll(r.stdout ?? "");
   say(`test_review.py share ${index} of 2 passes`, r.status === 0 && Boolean(total), true);
-  for (const what of (r.stdout ?? "").match(/^NOT RUN .*$/gm) ?? []) console.log(`      ${what}`);
+  for (const what of (r.stdout ?? "").match(/^NOT RUN .*(?:\n {2}why: .*)?$/gm) ?? []) console.log(what.replace(/^/gm, "      "));
   if (!(r.status === 0 && total)) console.log(`${r.stdout ?? ""}${r.stderr ?? ""}`.slice(-4000) + (r.error ? `\n${r.error.message}` : ""));
   say(`and runs at least ${least} checks`, (total ?? 0) >= least, true);
   // The share makes the checks marked share() whose numbers (from 1) are index, index + 2, ...: their count and their sum

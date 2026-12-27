@@ -203,6 +203,8 @@ try{
    const purchases=await shelf.getByRole("link",{name:"Open your purchases",exact:true}).getAttribute("href");
    const orderLink=localLink(purchases??"");if(new URL(orderLink,origin).origin!==origin)throw Error("Orders escaped synthetic origin");
    phase="buyer-orders";await page.goto(new URL(orderLink,origin).href,{waitUntil:"networkidle"});await restoreDarkAfterNavigation();await audit("buyer-orders");
+   if(!/^\/@localshop\/orders\?token=[0-9a-f]{64}$/.test(new URL(page.url()).pathname+new URL(page.url()).search))throw Error("Library did not open that store's own purchases");
+   if(!await page.locator("h1",{hasText:"Your purchases"}).count())throw Error("The purchases page's heading is missing");
    if(!(await page.locator("main").innerText()).includes("Weeknight Dinners"))throw Error("Purchased product missing in buyer area");
    if(storeRouteReads!==0)throw Error("Store-home route was fetched before a buyer chose to visit it: "+JSON.stringify({count:storeRouteReads,pages:storeRouteReadPages}));
    const expected=libraryRequested?2:1;

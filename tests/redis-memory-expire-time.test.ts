@@ -267,9 +267,10 @@ test("stand-in: a key that ends at 2^53 + 1 is there when the clock is at 2^53",
   assert.equal(store.run(["GET", "s"]), "w");
 });
 
-// Was RED (GPT-6.1 Terra on #6045): SET leaves a key that ends in this very millisecond there, as Redis does, which keeps it
-// to the end of it (the real server says so below, in one script); one that ended before is not. DEL counts it here as
-// its second key, since it looks only at its first key's time (issue #5998). A read does not find it: the stand-in takes a key away at its end, not after it (#6022).
+// Was RED (GPT-6.1 Terra on #6045): SET leaves a key that ends in this very millisecond there, as Redis does, which
+// keeps it to the end of it (the real server says so below, in one script); one that ended before is not. DEL counts it
+// here as its second key, and no longer a millisecond on, once its end is past (issue #5998, item 2). A read does not
+// find it: the stand-in takes a key away at its end, not after it (#6022).
 test("stand-in: SET with an end at this very millisecond leaves the key there; one before does not", () => {
   const now = 1_800_000_000_000;
   for (const [unit, time, kept] of [["PXAT", now, 1], ["PXAT", now - 1, 0], ["EXAT", now / 1000, 1], ["EXAT", now / 1000 - 1, 0]] as const) {
@@ -277,6 +278,10 @@ test("stand-in: SET with an end at this very millisecond leaves the key there; o
     store.now = () => now;
     assert.equal(store.run(["SET", "k", "v", unit, String(time)]), "OK");
     assert.equal(store.run(["DEL", "other", "k"]), kept, `${unit} ${time}`);
+    store.run(["SET", "k", "v", unit, String(time)]);
+    store.now = () => now + 1;
+    assert.equal(store.run(["DEL", "other", "k"]), 0, `${unit} ${time}, a millisecond on`);
+    assert.equal(store.run(["EXISTS", "k"]), 0, `${unit} ${time}, after the DEL`);
   }
 });
 

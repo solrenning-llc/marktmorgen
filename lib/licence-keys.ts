@@ -1359,8 +1359,10 @@ async function serveWaiting(store: Store, product: Listing, origin: string): Pro
       try {
         const money = await moneyOfSale(account, reference);
         if (money === "back") await letGo(store, product, reference);
-        if (money === "leaving") line.leaving += 1;
-        if (money === "back" || money === "leaving") continue;
+        if (money === "back" || money === "leaving") {
+          line.leaving += 1;
+          continue;
+        }
         elsewhere = money === "elsewhere";
         kept = money === "kept";
       } catch (error) {
@@ -1397,7 +1399,10 @@ async function serveWaiting(store: Store, product: Listing, origin: string): Pro
       continue;
     }
     // A sale refunded while it waited is given nothing, and lets its place go: the next buyer is still served.
-    if (!given) continue;
+    if (!given) {
+      line.leaving += 1;
+      continue;
+    }
     if (given.state !== "issued") break;
     line.served += 1;
     if (elsewhere) line.elsewhere += 1;

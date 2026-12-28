@@ -158,10 +158,10 @@ export function LicenceKeyEditor({ product, handle }: { product: Product; handle
         elsewhereNote(Number(data.elsewhere) || 0),
         // Never a buyer left out without a word (#5285).
         leaving
-          ? `${count(leaving)} waiting ${leaving === 1 ? "buyer was refunded, or is" : "buyers were refunded, or are"} being refunded, so they have no key for now. If a refund does not go through, send the same list again.`
+          ? `${count(leaving)} waiting ${leaving === 1 ? "buyer" : "buyers"} got their money back, or a refund is on its way, so they have no key for now. If a refund does not go through, send the same list again. If this does not change, write to support@marktmorgen.com.`
           : null,
         unread
-          ? `${count(unread)} waiting ${unread === 1 ? "buyer's order" : "buyers' orders"} could not be read, so ${unread === 1 ? "that buyer has" : "those buyers have"} no key yet and ${unread === 1 ? "keeps their" : "keep their"} place in line. Write to support@marktmorgen.com.`
+          ? `${count(unread)} waiting ${unread === 1 ? "buyer's order" : "buyers' orders"} could not be read, so ${unread === 1 ? "that buyer has" : "those buyers have"} no key yet and ${unread === 1 ? "keeps their" : "keep their"} place in line. Send the same list again. If this does not change, write to support@marktmorgen.com.`
           : null,
         disconnected
           ? `${count(disconnected)} waiting ${disconnected === 1 ? "buyer" : "buyers"} paid through Stripe, which is not connected now, so we cannot tell who was refunded. Connect Stripe, then send the same list again.`

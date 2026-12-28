@@ -52,7 +52,7 @@ async function main() {
   is("beside one that could not be read, each said apart", [/1 waiting buyer's order could not be read/.test(several[0]), /2 waiting buyers paid through Stripe/.test(several[0])], [true, true]);
 
   const left = (await send({ ...kept, served: 2, unread: 0, leaving: 1, elsewhere: 1 })).note;
-  is("one being refunded, and one who paid through another Stripe account", [left.length, left[0].includes("1 waiting buyer was refunded, or is being refunded, so they have no key for now."), left[0].includes("1 of the buyers given a key paid through a Stripe account you used before")], [1, true, true]);
+  is("one being refunded, and one who paid through another Stripe account", [left.length, left[0].includes("1 waiting buyer got their money back, or a refund is on its way, so they have no key for now."), left[0].includes("1 of the buyers given a key paid through a Stripe account you used before")], [1, true, true]);
 
   part("The line itself could not be read");
   const partly = await send({ ok: false, error: "waiting_unread", elsewhere: 2 });

@@ -102,7 +102,7 @@ async function main(): Promise<void> {
   await keys(true);
   let { store, product } = await read();
   const up = await addKeys(store, product, ["STOCK-AAAA-0001", "STOCK-AAAA-0002"]);
-  is("only the buyer who was not refunded is given a key", [up.served, up.left, (await keyOfSale(store, product, first)) ?? null, (await keyOfSale(store, product, second))?.state], [1, 1, null, "issued"]);
+  is("only the buyer who was not refunded is given a key, and the other is counted", [up.served, up.leaving, up.left, (await keyOfSale(store, product, first)) ?? null, (await keyOfSale(store, product, second))?.state], [1, 1, 1, null, "issued"]);
   is("and written to", [letterTo("buyer1@example.test"), letterTo("buyer2@example.test")], [0, 1]);
 
   const session = (n: string, over: Record<string, unknown>) => ({ id: `cs_test_restock00000${n}`, object: "checkout.session", mode: "payment", metadata: {}, payment_intent: null, ...over });
@@ -166,7 +166,7 @@ async function main(): Promise<void> {
   const nothingPaid = await waits("56");
   instead[`/checkout/sessions/${nothingPaid}`] = session("56", {});
   const three = await addKeys(store, product, ["STOCK-JJJJ-0001", "STOCK-JJJJ-0002", "STOCK-JJJJ-0003", "STOCK-JJJJ-0004"]);
-  is("three are served, and the payment plan's is counted as being refunded", [three.served, three.unread, three.leaving, three.elsewhere], [3, 0, 1, 0]);
+  is("three are served, and the lost dispute's, the refunded offer's and the payment plan's are counted as given back or being so", [three.served, three.unread, three.leaving, three.elsewhere], [3, 0, 3, 0]);
   is("a dispute won, a part given back, and an order that cost nothing", [letterTo("buyer52@example.test"), letterTo("buyer53@example.test"), letterTo("buyer56@example.test")], [1, 1, 1]);
   is("a dispute lost is out of the line", [await inLine(lostOne), await saleOf(lostOne)], [0, REFUNDED_SALE]);
   is("so is an offer refunded", [await inLine(offer), await saleOf(offer)], [0, REFUNDED_SALE]);

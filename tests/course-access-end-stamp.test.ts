@@ -262,6 +262,9 @@ async function main(): Promise<void> {
   is("the page said no end, the course has one now: refused, no checkout opened", [stale.opened, /terms=changed/.test(stale.location)], [0, true]);
   const other = await pay({ access_end: String(end - DAY) });
   is("the page said another date: refused", [other.opened, /terms=changed/.test(other.location)], [0, true]);
+  const token = "a".repeat(64);
+  const linked = await pay({ access_end: "none", rtoken: token });
+  is("a buyer who came from the emailed link of a code is sent back with it (#4742), and it is not claimed", [linked.opened, new URL(linked.location).searchParams.get("rtoken"), new URL(linked.location).searchParams.get("terms")], [0, token, "changed"]);
   const same = await pay({ access_end: String(end) });
   is("the page said this date: the checkout opens, stamped with it", [same.opened, same.stamp], [1, String(end)]);
   const unsaid = await pay({});

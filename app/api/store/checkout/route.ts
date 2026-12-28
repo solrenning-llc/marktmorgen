@@ -196,6 +196,10 @@ export async function POST(request: NextRequest) {
   if (!coming) return away(`/@${store.handle}?status=error`);
   const preorder = coming.soon && wantsPreorder && preorderDay(store, product, coming.soon, coming.day) !== null;
   if (coming.soon && !preorder) return away(`/@${store.handle}/p/${product.id}#waitlist`);
+  // Every way back to the product's page to change something and try again keeps the link the buyer came with, so the
+  // next try still has its discount (#4742): the box to start access at once, the billing country, a bundle's choice,
+  // a course's new end date, and the code's own answers while the link may still work (backToField).
+  const linkBack = linkToken && !from ? `&rtoken=${encodeURIComponent(linkToken)}` : "";
   // Refused here rather than at Stripe, so a buyer never reaches a card form
   // for something that could not have been delivered anyway.
   if (!preorder && !canSellProduct(store, product)) return away(`/@${store.handle}`);
@@ -206,7 +210,7 @@ export async function POST(request: NextRequest) {
     // A bundle the buyer builds: exactly as many as it asks, from its list,
     // or back to its page to choose again.
     const pick = picks(product);
-    if (pick && !chosenItems(pool, picked, pick)) return away(`/@${store.handle}/p/${product.id}?pick=count#buy`);
+    if (pick && !chosenItems(pool, picked, pick)) return away(`/@${store.handle}/p/${product.id}?pick=count${linkBack}#buy`);
   }
   // A call is booked for a time on its own page, never bought without one.
   if (product.call) return away(`/@${store.handle}/book/${product.id}`);
@@ -218,7 +222,7 @@ export async function POST(request: NextRequest) {
   const gate = euSaleGate({ product, members, headers: request.headers, form: sent });
   if (!gate.ok) {
     const status = gate.reason === "refused" ? "abroad" : "country";
-    return away(from ? `/@${store.handle}/${from}/${product.id}?status=${status}` : `/@${store.handle}/p/${product.id}?status=${status}#buy`);
+    return away(from ? `/@${store.handle}/${from}/${product.id}?status=${status}` : `/@${store.handle}/p/${product.id}?status=${status}${linkBack}#buy`);
   }
   // Every license key in the pool is given: nobody is charged for one that
   // does not exist. The creator was emailed when the pool ran low. A count
@@ -235,7 +239,7 @@ export async function POST(request: NextRequest) {
   // (lib/member-price.ts): a claim with a payment plan, a box ticked, a gift,
   // places for others or a pre-order goes back to the page before anything
   // is written down or charged.
-  if (memberAsked && (plan || bumps.length > 0 || giftTo.trim() || people.trim() || wantsPreorder)) return away(`/@${store.handle}/p/${product.id}?member=alone#buy`);
+  if (memberAsked && (plan || bumps.length > 0 || giftTo.trim() || people.trim() || wantsPreorder)) return away(`/@${store.handle}/p/${product.id}?member=alone${linkBack}#buy`);
   // A code only for people who already bought here (554 [DS1], unit 2;
   // lib/returning-code.ts), handled before anything is written down or held.
   // A typed code and email only ask for a link, answered "sent" the same for
@@ -245,7 +249,12 @@ export async function POST(request: NextRequest) {
   // goes back to the field with its reason; nothing is charged, and the
   // buyer can still buy without it.
   let returning: { code: ReturningCode; email: string } | null = null;
-  const backToField = (status: string) => away(`/@${store.handle}/p/${product.id}?returning=${status}#returning`);
+  // The link stays with the buyer while it may still work: another use of it under way, too many tries, an answer that
+  // did not come, or something on the form to take off (`onForm`). One that is spent, or whose code ended, is not
+  // kept. Nor is one that loses to a discount the buyer cannot take off (a sale across the store, a fair price): with
+  // it still on the page, every next try would be sent back too, and nothing could be bought.
+  const backToField = (status: string, onForm = false) =>
+    away(`/@${store.handle}/p/${product.id}?returning=${status}${onForm || status === "busy" || status === "unknown" ? linkBack : ""}#returning`);
   if (linkToken || typedCode) {
     // Another discount wins this checkout (a sale across the store, a fair price here, an introductory price or a
     // price the buyer names): the code could never go on, so nothing is read, held or emailed for it.
@@ -254,27 +263,24 @@ export async function POST(request: NextRequest) {
     // opens for the proved address alone, so the pair is refused before the link is read, used or sent (Claude 1
     // cloud, money review on #2999). otherDiscountWins does not count the member price: this check is what keeps
     // the two apart here, and lib/store-checkout.ts refuses a code that did not go on as a second guard.
-    if (memberAsked) return backToField("other");
+    if (memberAsked) return backToField("other", true);
     // Each try may read the creator's Stripe account or use a link: a few per connection.
     if (!(await withinLimit("returning-code", `${clientAddress(request)}|${store.handle}`, RETURNING_TRIES, RETURNING_TRIES_SECONDS))) return backToField("busy");
     // For a purchase of the buyer's own, at the price set: never a gift, a group or a pre-order.
-    if (giftTo.trim() || people.trim() || wantsPreorder) return backToField("other");
+    if (giftTo.trim() || people.trim() || wantsPreorder) return backToField("other", true);
     if (!linkToken) return backToField(await requestReturningLink({ store, productId: product.id, productTitle: product.title, code: typedCode, email: typedEmail, origin: linkOrigin(request, store) }));
   }
 
   // Asked before a gift or a group is written down, so a refused yes leaves
   // nothing behind; the charge itself checks again, with what was added.
-  const consentBack = from
-    ? `/@${store.handle}/${from}/${product.id}?consent=needed`
-    : `/@${store.handle}/p/${product.id}?consent=needed${giftTo.trim() && !preorder ? "&gift=consent#gift" : people.trim() && !preorder ? "&group=consent#group" : preorder ? "#preorder" : "#buy"}`;
-  // Sent back for the box, a buyer who came from the emailed link keeps it, so the code still goes on.
-  if (!digitalConsent && deliversDigitally(product, optionId || null)) return away(linkToken && !from ? `/@${store.handle}/p/${product.id}?consent=needed&rtoken=${encodeURIComponent(linkToken)}#returning` : consentBack);
-
-  if (linkToken) {
-    const redeemed = await redeemReturningLink(store, product.id, linkToken);
-    if (!redeemed.ok) return backToField(redeemed.reason);
-    returning = redeemed;
-  }
+  // Sent back for the box, a buyer who came from the emailed link keeps it, so the code still goes on: at this first
+  // check and at the second, when a digital extra on a shipped product asks for the box (DigitalConsentMissing, #4742).
+  const consentBack = linkBack
+    ? `/@${store.handle}/p/${product.id}?consent=needed${linkBack}#returning`
+    : from
+      ? `/@${store.handle}/${from}/${product.id}?consent=needed`
+      : `/@${store.handle}/p/${product.id}?consent=needed${giftTo.trim() && !preorder ? "&gift=consent#gift" : people.trim() && !preorder ? "&group=consent#group" : preorder ? "#preorder" : "#buy"}`;
+  if (!digitalConsent && deliversDigitally(product, optionId || null)) return away(consentBack);
 
   // A course's end date (24 [E7]): only a buyer who was shown it is held to it. A form that drew the date sends the
   // end it showed; the course is read again, exactly, and a sale whose end is no longer the one shown is refused, back
@@ -288,8 +294,15 @@ export async function POST(request: NextRequest) {
     if (read.unread) return away(`/@${store.handle}?status=error`);
     accessEnd = read.course ? accessEndForSale(read.course) : null;
     if (accessEnd !== shownEnd) {
-      return away(from === "course" ? `/@${store.handle}/course/${product.id}?terms=changed` : `/@${store.handle}/p/${product.id}?terms=changed#buy`);
+      return away(from === "course" ? `/@${store.handle}/course/${product.id}?terms=changed` : `/@${store.handle}/p/${product.id}?terms=changed${linkBack}#buy`);
     }
+  }
+
+  // Claimed only once nothing is left on the form that sends the buyer back to change it and try again with the same link.
+  if (linkToken) {
+    const redeemed = await redeemReturningLink(store, product.id, linkToken);
+    if (!redeemed.ok) return backToField(redeemed.reason);
+    returning = redeemed;
   }
 
   // A gift: written down before its checkout opens, and its checkout is one
@@ -332,6 +345,8 @@ export async function POST(request: NextRequest) {
     charged = limitedStock(product) !== null && !handedBack;
     if (charged) {
       const admitted = await holdAdmission(store, clientAddress(request));
+      // No checkout opens: the link's claim is let go, so it can be used again.
+      if (returning && (admitted === "unknown" || admitted === "exceeded")) await releaseReturningLink(linkToken);
       if (admitted === "unknown") return away(`/@${store.handle}?status=error`);
       if (admitted === "exceeded") return away(`/@${store.handle}?status=slow`);
     }
@@ -506,9 +521,9 @@ export async function POST(request: NextRequest) {
     // A ticked box the EU VAT gate refuses for this order: back to the page, as for the product itself.
     if (error instanceof BoxesRefused) {
       const status = error.reason === "refused" ? "abroad" : "country";
-      return away(from ? `/@${store.handle}/${from}/${product.id}?status=${status}` : `/@${store.handle}/p/${product.id}?status=${status}#buy`);
+      return away(from ? `/@${store.handle}/${from}/${product.id}?status=${status}` : `/@${store.handle}/p/${product.id}?status=${status}${linkBack}#buy`);
     }
-    if (error instanceof ReturningCodeRefused) return away(`/@${store.handle}/p/${product.id}?returning=${error.reason}#returning`);
+    if (error instanceof ReturningCodeRefused) return backToField(error.reason);
     console.error("checkout failed", error);
     // A checkout Stripe would not open: counted, and the creator told (lib/checkout-trouble.ts).
     after(() => noteCheckoutTrouble(store, error).catch(() => {}));

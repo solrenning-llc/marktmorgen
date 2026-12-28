@@ -3976,7 +3976,10 @@ export async function setPhoneSales(email: string, on: boolean): Promise<Store |
 
 /**
  * Gives a store written before visits were counted the id they are counted
- * under. Called from the owner's own studio, so it never races a visitor.
+ * under. Called from the owner's own studio, and by a first tip to such a
+ * store (lib/store-tip-checkout.ts), which can come with a visitor counted at
+ * once: the store's record is written under its lock, and an id it already
+ * has is kept, so both end with the same one.
  */
 export async function ensureStatsId(email: string): Promise<Store | null> {
   const store = await storeForEmail(email);

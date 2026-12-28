@@ -22,7 +22,7 @@ import { currentResendFallbackProofIsMissing, guardedResendPost, type ResendTran
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { SUPPORT_EMAIL } from "@/lib/creator-research";
 import { atSiteAddress, creatorDomain, domainOf } from "@/lib/mail-from";
-import { countSesSent, isSesConfigured, notMaybeTaken, notYetTaken, sesBatch, sesBulkRoom, sesConfig, sesDown, sesReady, sesSend } from "@/lib/ses";
+import { countSesSent, didSeconds, isSesConfigured, notMaybeTaken, notYetTaken, sesBatch, sesBulkRoom, sesConfig, sesDown, sesReady, sesSend } from "@/lib/ses";
 import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { type AllowanceStore, giveAllowance, takeAllowance } from "@/lib/store-allowance";
 import { allowanceWindow } from "@/lib/allowance-window";
@@ -896,7 +896,7 @@ async function dispatchBatch(
     if (only === "amazon") return listOnly && throttledNoneTaken ? nothingSent("waiting") : nothingYet();
     if (!toResend) {
       try {
-        const reply: unknown = await redisPipeline([["SET", handed, "1", "EX", 2 * 86_400]]);
+        const reply: unknown = await redisPipeline([["SET", handed, "1", "EX", didSeconds(batchKey)]]);
         if (!Array.isArray(reply)) return nothingYet();
         const length = Object.getOwnPropertyDescriptor(reply, "length");
         if (!length || !("value" in length) || length.value !== 1) return nothingYet();

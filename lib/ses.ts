@@ -547,14 +547,15 @@ export async function sesSend(config: SesConfig, message: SesMessage): Promise<{
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const didKey = (batchKey: string, to: string) => `nl:ses:did:${createHash("sha256").update(`${batchKey}\n${to}`).digest("hex").slice(0, 40)}`;
 /**
- * The days a person's marks (`did` here, and `maybe` below) are kept, by what the batch's key begins with. An email to
+ * The days a person's marks (`did` here, and `maybe` below, which only a product's update and a waitlist's launch
+ * write among these) and the mark that a batch's rest went to Resend (lib/email.ts) are kept, by what the batch's key begins with. An email to
  * a creator's list (lib/broadcasts.ts), a community's announcement (lib/community-mail.ts), a product's update
  * (lib/product-updates.ts), an event's notice (lib/community-event-mail.ts) and a waitlist's launch (lib/waitlist.ts)
  * can each wait for the month to turn, or for the store to be back on, between an interrupted batch and its retry. So
  * their marks last at least as long as the list of who they go to: without the list there is no retry (#4282).
  */
 export const LIST_MARK_DAYS = new Map([["bc", 60], ["cm", 60], ["upd", 60], ["cmev", 60], ["waitlist", 120]]);
-const didSeconds = (batchKey: string) => (LIST_MARK_DAYS.get(batchKey.split(":", 1)[0]) ?? 2) * 86_400;
+export const didSeconds = (batchKey: string) => (LIST_MARK_DAYS.get(batchKey.split(":", 1)[0]) ?? 2) * 86_400;
 /**
  * A recipient whose acceptance was lost on the way back (sesSend's `uncertain`): Amazon may already have taken the
  * email. Kept apart from the `did` mark, which only a confirmed acceptance earns, and read by the sender before a

@@ -320,9 +320,9 @@ async function main(): Promise<void> {
     is("an order the service did not confirm has its own notice, with the 48 hours", /could not confirm that the video service started/.test(editor) && /\$\{GIVE_UP_HOURS\} hours/.test(editor), true);
     // A refund past GIVE_UP_HOURS is made only on an answer that says what
     // was delivered (lib/auto-captions.ts syncAutoCaptions); an unknown one is kept for a person, never refunded. So no
-    // line promises the charge back "within" the hours: each says it comes once the service confirms, no sooner.
+    // line promises the charge back "within" the hours: each says it comes once the service confirms, and about when (a video that is gone is settled sooner).
     is("no line promises a refund within the hours", /within \$\{GIVE_UP_HOURS\} hours/.test(editor), false);
-    is("each says it comes once the service confirms what it delivered, no sooner than the hours", (editor.match(/once the video service confirms it, \$\{GIVE_UP_HOURS\} hours after the order at the earliest/g) ?? []).length, 4);
+    is("each says it comes once the service confirms what it delivered, and about when", (editor.match(/once the video service confirms it, usually \$\{GIVE_UP_HOURS\} hours after the order/g) ?? []).length, 4);
   }
 
   part("Control: an answer that accepts is used as before");

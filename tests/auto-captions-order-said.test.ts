@@ -94,13 +94,13 @@ async function main(): Promise<void> {
   part("Not confirmed");
   const unknown = await order({ ok: true, writing: ["en"], cents: 3500, unconfirmed: true });
   is("said as not confirmed, with what was charged and when it is refunded", unknown.said, [
-    `Charged $35.00. We could not confirm that the video service started these captions. We keep checking. If any do not arrive, we refund them once the video service confirms it, ${GIVE_UP_HOURS} hours after the order at the earliest.`,
+    `Charged $35.00. We could not confirm that the video service started these captions. We keep checking. If any do not arrive, we refund them once the video service confirms it, usually ${GIVE_UP_HOURS} hours after the order.`,
   ]);
   is("and the lesson holds the order", unknown.wrote, [[PATH, ["en"]]]);
 
   part("Was RED (read before review): every page that promises the refund says when it comes");
   const LATE = "once the video service confirms it";
-  const least = `${GIVE_UP_HOURS} hours after the request at the earliest`;
+  const least = `usually ${GIVE_UP_HOURS} hours after the request`;
   const terms = renderToStaticMarkup(createElement(TermsPage)).split("<").map((piece, at) => (at === 0 ? piece : piece.slice(piece.indexOf(">") + 1))).join("").replace(/\s+/g, " ");
   // Read in its source: the page shows this card only while the video service takes lessons.
   const feature = readFileSync("lib/feature-pages.ts", "utf8").replaceAll("${GIVE_UP_HOURS}", String(GIVE_UP_HOURS));

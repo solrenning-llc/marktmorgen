@@ -10,6 +10,7 @@
  */
 import { createHash } from "node:crypto";
 import { openSession } from "@/lib/auth";
+import { MAX_TEAM, putMember } from "@/lib/team";
 import { FORGET_TRY_COMMANDS, queueStoreForget, retryStoreForgets } from "@/lib/store-forget-retry";
 import { LOG_SIZE } from "@/lib/webhooks";
 import { MAX_ENDPOINTS } from "@/lib/webhook-limits";
@@ -58,6 +59,8 @@ async function main(): Promise<void> {
   const keys = `nl:api:keys:${SID}`;
   const [first] = (await real([["HVALS", keys]]))[0] as string[];
   await real(Array.from({ length: 5 }, (_, n) => ["HSET", keys, `damaged${n}`, first.replace(/"hash":"[0-9a-f]{4}/, `"hash":"000${n}`)]));
+  // A full team, forgotten in the same try since #4665.
+  for (let n = 0; n < MAX_TEAM; n += 1) await putMember({ sid: SID, email: "gone@example.com" } as Parameters<typeof putMember>[0], `mate-${n}@example.com`, "support");
   await queueStoreForget(STATS, SID);
   let counted = 0;
   let keyed = 0;

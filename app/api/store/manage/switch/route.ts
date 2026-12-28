@@ -78,7 +78,7 @@ export async function POST(request: NextRequest) {
   if (room === "unknown") return back("error");
   if (!room) return back("limited");
   // The rest of what the switch reads, writes and waits on, before any of it: with no room for it, nothing is asked of Stripe
-  // and only the press itself stays counted, so a refused switch takes nobody else's room.
+  // and those requests are given back to the store's window: only the press itself is meant to stay counted.
   // A count that was not made, or did not read, is "error": never that there were too many.
   const rest = await takePublicRequestRefusal(store, "buyer", Date.now(), SWITCH_REQUEST_UNITS - 1, true);
   if (rest !== "ok") return back(rest === "unknown" ? "error" : "limited");

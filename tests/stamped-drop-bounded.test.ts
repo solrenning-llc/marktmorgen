@@ -138,6 +138,12 @@ async function main(): Promise<void> {
     is("it is still on the list", [once, left(late), await queued(late), await queued(otherFolder)], [true, 1, true, false]);
     is("not deleted by a new copy of the same file", [await stamp.retryStampDrops(5, [otherFolder]), left(late)], [0, 1]);
     is("and the next try deletes it", [await stamp.retryStampDrops(5), left(late), await queued(late)], [1, 0, false]);
+
+    part("A removal's own folders, still on the list, never take the place of those left before");
+    fill(thirdFolder, 1);
+    await redis.pipeline([["SADD", stamp.DROP_QUEUE, otherFolder, fourthFolder, thirdFolder]]);
+    is("the one left before is tried", [await stamp.retryStampDrops(1, [otherFolder, fourthFolder]), left(thirdFolder), await queued(thirdFolder)], [1, 0, false]);
+    is("and no more than were asked for", [await stamp.retryStampDrops(1, ["another folder"]), (await redis.pipeline([["SCARD", stamp.DROP_QUEUE]]))[0]], [1, 1]);
   } finally {
     Date.now = real;
     world.beforeDeletes(() => {});

@@ -563,9 +563,11 @@ async function takeOffDrop(folder: string): Promise<void> {
  */
 export async function retryStampDrops(limit: number, keep: readonly string[] = [], ms = STAMP_DROP_MS): Promise<number> {
   if (!isRedisConfigured()) return 0;
-  const replies = repliesFor(await redisPipeline([["SRANDMEMBER", DROP_QUEUE, limit]]), 1);
+  // As many more as are to be skipped, so those never take the place of all the others.
+  const asked = limit + keep.length;
+  const replies = repliesFor(await redisPipeline([["SRANDMEMBER", DROP_QUEUE, asked]]), 1);
   const folders = replies ? stringList(replies[0]) : null;
-  if (!folders || folders.length > limit) throw new UnknownReplyError("the stamped copies to delete");
+  if (!folders || folders.length > asked) throw new UnknownReplyError("the stamped copies to delete");
   const until = Date.now() + ms;
   let emptied = 0;
   let tried = 0;
@@ -573,7 +575,7 @@ export async function retryStampDrops(limit: number, keep: readonly string[] = [
     // `keep` is the folder of a copy being handed over right now: it, and a copy in it, stay on the list for a later
     // try, so a new copy is never deleted by its own call (Codex M on #3312). Or those a removal has just tried itself.
     if (!COPY_PLACE.test(folder) || keep.some((one) => folder.startsWith(one))) continue;
-    if (tried > 0 && Date.now() >= until) break;
+    if (tried >= limit || (tried > 0 && Date.now() >= until)) break;
     tried += 1;
     if (!(await deleteFolder(folder, until))) continue;
     await takeOffDrop(folder);
@@ -604,7 +606,7 @@ export async function dropWrittenCopy(file: Pick<ProductFile, "pathname" | "name
  * any is deleted, and taken off once it is empty, so what a try does not reach, or a request stopped midway leaves,
  * is tried again by the next removal or new copy; the log says so when one could not be put down. STAMP_DROP_MS is for
  * all of them, with DROP_STEP copies at least asked of each. The folders left from before are tried after these, in
- * what is left of that time: one of them at least.
+ * what is left of that time: one at least of those the list answers.
  */
 export async function dropStamped(...files: Pick<ProductFile, "pathname" | "name" | "contentType">[]): Promise<void> {
   const folders = [...new Set(files.filter((file) => isStampable(file)).map(copyFolder))];

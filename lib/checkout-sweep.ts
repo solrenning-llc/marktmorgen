@@ -53,6 +53,7 @@ import { dropEnrollment } from "@/lib/learn";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
 import { StripeError, onAccount, platformKey } from "@/lib/stripe-account";
+import { STRIPE_TIMEOUT_MS } from "@/lib/fetch-timeout";
 import { isSettled } from "@/lib/instant-pay";
 import { CONFIRM_WITHIN_SECONDS, type SessionRecord, canConfirm, confirmPurchase, confirmationKey } from "@/lib/purchase-email";
 import { REMIND_WITHIN_SECONDS, remindAbandoned } from "@/lib/checkout-recovery";
@@ -374,9 +375,16 @@ return #ARGV - 2`;
  * walk reaches it (an hour is twelve runs, at most 3,600 sessions of one kind, when the store is reached every run).
  */
 const WALK_LATE_SECONDS = 60 * 60;
-/** Whether Stripe refused a list because it has no session of this very id, named with or without quotes. */
-const saysMissing = (error: unknown, id: string): boolean =>
-  error instanceof StripeError && (error.status === 400 || error.status === 404) && (error.code === "resource_missing" || /^No such /.test(error.stripeMessage)) && error.stripeMessage.split(/[^A-Za-z0-9_]+/).includes(id);
+/**
+ * Whether Stripe refused a list because it has no session of this very id: the one it says there is no such one of, or,
+ * said in other words with its code, one of the words of its message. Quotes and punctuation around a word are not in it.
+ */
+const saysMissing = (error: unknown, id: string): boolean => {
+  if (!(error instanceof StripeError) || (error.status !== 400 && error.status !== 404)) return false;
+  const named = /^No such [^:]*:\s*(\S+)/.exec(error.stripeMessage);
+  if (!named && error.code !== "resource_missing") return false;
+  return (named ? [named[1]] : error.stripeMessage.split(/\s+/)).some((word) => word.replace(/^["'`(]+|["'`).,;:]+$/g, "") === id);
+};
 
 /**
  * Walks one store's checkouts of the last day of one `kind`, newest first, at most MAX_PAGES_PER_STORE pages a run,
@@ -389,7 +397,8 @@ const saysMissing = (error: unknown, id: string): boolean =>
  * asked or answers a page that is not a list; a place Stripe no longer knows is let go then, so the next run starts
  * from the newest instead of failing the same way. When the page after the kept place fails for any other reason, the
  * place stays and this run reads the newest page instead, so orders paid today and the expired checkouts never wait on
- * one page that keeps failing; when that one fails as well, Stripe is not answering, and it throws.
+ * one page that keeps failing; when that one fails as well, Stripe is not answering, and it throws. A page that did come,
+ * and says that more follow and not from where, does not make it throw, nor does the newest one failing after it.
  */
 async function walkDay(store: Store, kind: WalkKind, since: number, deadline: number, counts: SweepCounts, handle: (rows: SessionRecord[]) => Promise<void>): Promise<void> {
   const account = store.stripeAccountId as string;
@@ -422,21 +431,34 @@ async function walkDay(store: Store, kind: WalkKind, since: number, deadline: nu
   }
   let place = after;
   let ended = false;
-  /** Asks for the page after a session, or the newest with "", and handles it. */
-  const read = async (from: string) => {
+  /** Asks for the page after a session, or the newest with "", and says whether more follow it. `within`: the most time it may take. */
+  const read = async (from: string, within?: number) => {
     // Each checkout with its payment's charge and the charge's balance transaction, whose time (the settlement) decides a
     // partner's dated end (lib/affiliates.ts paidAtOf).
     const query = `/checkout/sessions?limit=100&status=${kind}&created[gte]=${since}&expand[]=data.payment_intent.latest_charge.balance_transaction${from ? `&starting_after=${encodeURIComponent(from)}` : ""}`;
-    const listed = await onAccount("GET", account, query);
+    const listed = await onAccount("GET", account, query, undefined, undefined, undefined, within);
     // A page that is not a list is not "no checkouts" (CX-123 rule 24, L6): it is said as failed.
     if (!Array.isArray(listed.data) || (listed.has_more !== true && listed.has_more !== false)) throw new UnknownReplyError("a page of checkouts");
     return { rows: listed.data as SessionRecord[], more: listed.has_more };
   };
-  /** The place is kept, and nothing after it can be read this run: said as failed, and the newest page is read instead. */
-  const newestInstead = async (why: unknown) => {
+  /**
+   * The place is kept, and nothing after it can be read this run: said as failed, with why, and the newest page is read
+   * instead. When that one cannot be read either: thrown when Stripe did not answer for the page after the place
+   * (`answered` false), and said in the log when it did, so the store's other checkouts, the expired ones, go on. It is
+   * one request more than the walk's own, so it is given up at the run's deadline: 50 ms is the least a request may take.
+   */
+  const newestInstead = async (why: string, answered: boolean) => {
     counts.failed += 1;
-    console.error("the page after the checkout sweep's place could not be read; the place is kept, and this run reads the newest page", store.handle, kind, describe(why));
-    await handle((await read("")).rows);
+    console.error("the page after the checkout sweep's place could not be read; the place is kept, and this run reads the newest page", store.handle, kind, why);
+    let newest: Awaited<ReturnType<typeof read>>;
+    try {
+      newest = await read("", Math.min(STRIPE_TIMEOUT_MS, Math.max(50, deadline - Date.now())));
+    } catch (error) {
+      if (!answered) throw error;
+      console.error("nor could the newest page of a store's checkouts be read; its other checkouts go on", store.handle, kind, describe(error));
+      return;
+    }
+    await handle(newest.rows);
   };
   try {
     for (let page = 0; page < MAX_PAGES_PER_STORE && Date.now() < deadline; page += 1) {
@@ -448,7 +470,7 @@ async function walkDay(store: Store, kind: WalkKind, since: number, deadline: nu
         // a 429, a timeout) says nothing about the place, and it is kept (#4733).
         if (page === 0 && resumed && saysMissing(error, after)) place = "";
         else if (page === 0 && resumed && Date.now() < deadline) {
-          await newestInstead(error);
+          await newestInstead(describe(error), false);
           break;
         }
         throw error;
@@ -467,7 +489,7 @@ async function walkDay(store: Store, kind: WalkKind, since: number, deadline: nu
       // failed and never thrown: the store's other checkouts, the expired ones, do not wait for it.
       if (!last || typeof last.id !== "string" || !WALK_SESSION.test(last.id)) {
         if (page === 0 && resumed) {
-          await newestInstead("it says that more follow, and not from where");
+          await newestInstead("it says that more follow, and not from where", true);
           break;
         }
         counts.failed += 1;

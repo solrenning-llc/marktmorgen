@@ -24,7 +24,7 @@ let from: (string | null)[] = [];
 /** The kinds of checkouts asked for, in order. */
 let kinds: (string | null)[] = [];
 const mail = installSesMailFixture({
-  fallback: (input) => {
+  fallback: (input, init) => {
     const url = new URL(String(input));
     if (url.pathname === "/v1/checkout/sessions") {
       const after = url.searchParams.get("starting_after");
@@ -35,6 +35,11 @@ const mail = installSesMailFixture({
         return new Response(JSON.stringify(failWith.body), { status: failWith.status });
       }
     }
+    // Never answered: only the caller giving up ends it.
+    if (url.pathname === "/v1/checkout/sessions" && newestHangs && !url.searchParams.get("starting_after") && url.searchParams.get("status") === "complete") {
+      return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(new DOMException("given up", "AbortError"))));
+    }
+    if (url.pathname === "/v1/checkout/sessions" && newestFails && !url.searchParams.get("starting_after") && url.searchParams.get("status") === "complete") return new Response(JSON.stringify({ error: { type: "api_error", message: "synthetic outage" } }), { status: 500 });
     if (url.pathname === "/v1/checkout/sessions" && newest && url.searchParams.get("status") === "complete") return new Response(JSON.stringify({ object: "list", ...newest }));
     if (url.pathname === "/v1/checkout/sessions" && page && url.searchParams.get("status") === "complete") return new Response(JSON.stringify({ object: "list", ...page }));
     return new Response(JSON.stringify({ object: "list", data: [], has_more: false }));
@@ -52,9 +57,17 @@ const INDEX = "nl:payreq:stores";
 const PENDING_DUE = "nl:aff:pend:due";
 const CURSOR = "nl:sweep:cursor";
 
+/** Whether the newest page of paid checkouts fails, while the one after the place answers `page`. */
+let newestFails = false;
+/** Whether the newest page of paid checkouts is never answered. */
+let newestHangs = false;
+/** What the last quiet run said in the log. */
+let logged: unknown[][] = [];
+
 async function quietly<T>(run: () => Promise<T>): Promise<T | "stopped"> {
   const log = console.error;
-  console.error = () => {};
+  logged = [];
+  console.error = (...said: unknown[]) => logged.push(said);
   try {
     return await run();
   } catch {
@@ -82,11 +95,11 @@ async function main(): Promise<void> {
   const key = `nl:sweep:walk:complete:${store.stripeAccountId}:${store.sid || store.handle}`;
   const place = `${Math.floor(Date.now() / 1000) - 300}|${PLACE_ID}`;
   let failures: number | null = null;
-  const walkFrom = async (failure: Failure | null) => {
+  const walkFrom = async (failure: Failure | null, budget = 20_000) => {
     await redis.pipeline([["SET", key, place], ["DEL", CURSOR]]);
     failWith = failure;
     from = [];
-    const counts = await quietly(() => sweepCheckouts(Date.now() + 20_000));
+    const counts = await quietly(() => sweepCheckouts(Date.now() + budget));
     failures = counts === "stopped" ? null : counts.failed;
     failWith = null;
     return (await redis.pipeline([["GET", key]]))[0];
@@ -101,6 +114,10 @@ async function main(): Promise<void> {
     ["Stripe not reached", "unreachable"],
     ["a 404 for another session", stripe(404, "No such checkout.session: 'cs_test_someotherone0001'")],
     ["a 404 for a session whose id starts with the place's", stripe(404, `No such checkout.session: '${PLACE_ID}9'`)],
+    ["a 404 for a session whose id is the place's and more, after a hyphen", stripe(404, `No such checkout.session: '${PLACE_ID}-other'`)],
+    ["the same, without quotes", stripe(404, `No such checkout.session: ${PLACE_ID}-other`)],
+    ["the same, said by its code in other words", { status: 404, body: { error: { type: "invalid_request_error", code: "resource_missing", message: `There is no checkout '${PLACE_ID}-other' here` } } }],
+    ["a 404 for another session, that names the place after it", stripe(404, `No such checkout.session: 'cs_test_someotherone0001'; the list was asked from '${PLACE_ID}'`)],
     ["a 400 about something else in the call", stripe(400, `Received unknown parameter beside '${PLACE_ID}'`)],
     ["a 500 that names the place", stripe(500, `No such checkout.session: '${PLACE_ID}'`, "api_error")],
   ] as const) {
@@ -111,6 +128,7 @@ async function main(): Promise<void> {
   is("said by its code, in other words", await walkFrom({ status: 404, body: { error: { type: "invalid_request_error", code: "resource_missing", message: `There is no checkout '${PLACE_ID}' here` } } }), null);
   is("a code about something else keeps it", await walkFrom({ status: 404, body: { error: { type: "invalid_request_error", code: "resource_missing", message: "There is no account" } } }), place);
   is("named without quotes", await walkFrom({ status: 404, body: { error: { type: "invalid_request_error", code: "resource_missing", message: `There is no checkout.session ${PLACE_ID}.` } } }), null);
+  is("and more said after it", await walkFrom(stripe(404, `No such checkout.session: '${PLACE_ID}'; a similar object exists in live mode, but a test mode key was used to make this request.`)), null);
   part("Was RED (read before review): a page that says more follow, and not from where, is not the end of the day");
   for (const [label, data] of [["empty", []], ["its last with no id", [{}]], ["its last with an id of something else", [{ id: "pi_notasession00001" }]]] as const) {
     page = { data: [...data], has_more: true };
@@ -120,6 +138,12 @@ async function main(): Promise<void> {
     is(`${label}: the store's expired checkouts are read all the same`, kinds, ["complete", "complete", "expired"]);
     is(`${label}: the newest page is read in this run, and only once`, from, [PLACE_ID, null, null]);
     is(`${label}: and the run says that it failed`, failures, 1);
+    is(`Was RED (Gemini on #6039): ${label}: with why in the log`, logged.some((said) => said.includes("it says that more follow, and not from where")), true);
+    newestFails = true;
+    kinds = [];
+    is(`Was RED (Terra on #6039): ${label}, and the newest page fails as well: the place is kept`, await walkFrom(null), place);
+    is(`${label}: the store's expired checkouts are still read, and the run says that it failed`, [kinds, failures], [["complete", "complete", "expired"], 1]);
+    newestFails = false;
   }
   page = null;
   part("Was RED (read before the conference): a page that keeps failing holds up neither today's orders nor the expired checkouts");
@@ -133,11 +157,23 @@ async function main(): Promise<void> {
     is(`${label}: the place is kept`, await walkFrom(failure), place);
     is(`${label}: today's buyer gets the confirmation in this run`, mail.ses.filter((sent) => sent.to.includes("today@example.com")).length, 1);
     is(`${label}: the expired checkouts are read, and the run says that it failed`, [kinds.includes("expired"), failures], [true, 1]);
+    is(`${label}: with the failure in the log`, logged.some((said) => said.some((text) => /^\w*Error: \S/.test(String(text)))), true);
   }
   newest = null;
   everyPage = true;
   is("Stripe answering nothing at all: the place is kept, and the store's pass stops as before", [await walkFrom(stripe(500, "synthetic outage", "api_error")), from], [place, [PLACE_ID, null]]);
   everyPage = false;
+  part("Was RED (Terra on #6039): the newest page read in place of one that failed is given up at the run's deadline");
+  newestHangs = true;
+  for (const [label, failure, data] of [["the page after the place failed", stripe(500, "synthetic outage", "api_error"), null], ["it came, and says more follow, not from where", null, { data: [], has_more: true }]] as const) {
+    page = data ? { ...data, data: [...data.data] } : null;
+    const began = Date.now();
+    const kept = await walkFrom(failure, 1_500);
+    is(`${label}: the place is kept, and both pages were asked for`, [kept, from.slice(0, 2)], [place, [PLACE_ID, null]]);
+    is(`${label}: the run ends near its 1.5 seconds, not at the 20 that a request may take`, Date.now() - began < 6_000, true);
+  }
+  newestHangs = false;
+  page = null;
   part("The day's sessions read to the end: the place is let go, as before");
   is("no place left", await walkFrom(null), null);
 

@@ -192,6 +192,10 @@ async function main() {
     world.payments.set("in_uncpart02", [paidPart("in_uncpart02", "pi_uncpart02", 3_000, S(day) + 120), { id: "inpay_uncrest02", object: "invoice_payment", invoice: "in_uncpart02", status: "open", is_default: true, amount_paid: null, amount_requested: 3_900, payment: { type: "payment_intent", payment_intent: "pi_uncrest02" }, status_transitions: { paid_at: null, canceled_at: null } }]);
     world.charges.set("pi_uncpart02", 3_000);
     is("Stripe's own default payment for the rest does not hold it: settled, the $30 given back", [await settleOne(rest.id), refundsOf("pi_uncpart02")], [true, [3_000]]);
+    const over = await inLine("paidpart01", [invoiceRow("in_paidpart01", "paid", 3_000, { amount_remaining: 3_900 })]);
+    world.payments.set("in_paidpart01", [paidPart("in_paidpart01", "pi_paidpart01", 3_000, S(day) + 120)]);
+    world.charges.set("pi_paidpart01", 3_000);
+    is("(control) one Stripe calls paid can take nothing more, whatever it says is left", [await settleOne(over.id), refundsOf("pi_paidpart01"), await marked(over.id)], [true, [3_000], null]);
   }
 
   part("Money on an open invoice (paid in part): Stripe does not void it");

@@ -38,10 +38,10 @@ async function setup() {
   await putMember(store, SAM, "support");
   await putMember(store, MIA, "support");
   const session = await openSession(OWNER);
-  const post = async (email = SAM) => {
+  const post = async (email = SAM, chosen = "view") => {
     const response = await POST(new NextRequest("https://marktmorgen.com/api/store/pipeline-access", {
       method: "POST", headers: { "content-type": "application/json", cookie: `${SESSION_COOKIE}=${session}` },
-      body: JSON.stringify({ email, pipeline: "sales0", access: "view" }),
+      body: JSON.stringify({ email, pipeline: "sales0", access: chosen }),
     }));
     return { status: response.status, body: await response.json() as { ok?: boolean; error?: string; message?: string } };
   };
@@ -168,4 +168,30 @@ async function main(): Promise<void> {
   }
 }
 
-main().then(done, (error) => { console.error(error); process.exitCode = 1; }).finally(() => { globalThis.fetch = realFetch; });
+async function other(): Promise<void> {
+  part("The write's own answer lost: not known, so the room stays taken");
+  const { store, post, key, lock } = await setup();
+  const real = redis.pipeline.bind(redis);
+  const room = async () => Number((await real([["HGET", dataKey(store)!, "crm:pacc"]]))[0] ?? 0);
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    const replies = await real(commands);
+    return commands.some((c) => commitFor(c, key)) ? ["QUEUED"] : replies;
+  }) as typeof redis.pipeline;
+  const lost = await post();
+  redis.pipeline = real;
+  is("the creator is told that it could not be confirmed", [lost.status, /could not confirm/.test(lost.body.message ?? "")], [503, true]);
+  is("the restriction it wrote is there, with its room", [(await real([["HGET", key, SAM]]))[0], (await room()) > 0], [JSON.stringify({ sales0: "view" }), true]);
+
+  part("The lease lost while a restriction is taken off: nothing to give back");
+  const before = await room();
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:closing-fenced:v1\n") && c[6] === "HDEL")) await real([["DEL", lock]]);
+    return real(commands);
+  }) as typeof redis.pipeline;
+  const off = await post(SAM, "edit");
+  redis.pipeline = real;
+  is("told that it was not saved", [off.status, /was not saved/.test(off.body.message ?? "")], [503, true]);
+  is("the restriction and its room are as they were", [(await real([["HGET", key, SAM]]))[0], await room()], [JSON.stringify({ sales0: "view" }), before]);
+}
+
+main().then(other).then(done, (error) => { console.error(error); process.exitCode = 1; }).finally(() => { globalThis.fetch = realFetch; });

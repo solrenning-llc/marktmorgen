@@ -136,14 +136,9 @@ export async function writePipelineAccess(statsId: string, email: string, map: A
     // A route read this teammate under the team's lease. Its old read authorizes
     // no write once that lease is gone: removal may already have erased the field.
     // Reuse the shared atomic lock-and-change script; no separate GET can fence HSET.
-    let held: boolean | null;
-    try {
-      held = await applyIfHeld(teamLease, [{
-        op: value ? "HSET" : "HDEL", key: accessKey(statsId), words: value ? [who, value] : [who],
-      }]);
-    } catch {
-      held = null;
-    }
+    const key = accessKey(statsId);
+    const change = value ? { op: "HSET" as const, key, words: [who, value] } : { op: "HDEL" as const, key, words: [who] };
+    const held = await applyIfHeld(teamLease, [change]).catch(() => null);
     // false: the lease was not the route's any more, so the script wrote nothing, for certain (applyIfHeld). The room
     // this write took goes back before it is refused (Claude 3's LEVE on #5111), and the creator is told it was not
     // saved, never "could not confirm" (Claude 5 ichw on #5111); only an unknown answer keeps the room, below.

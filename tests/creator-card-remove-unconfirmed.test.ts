@@ -3,7 +3,7 @@
  * used the save's sentence in the route's JSON message ("We could not confirm your business card was saved…").
  * The editor already shows its neutral CARD_UNCONFIRMED for either 503, not that JSON message. The deletion's JSON
  * message now says "deleted", matching the editor's "Delete the card" control; a save still says "saved".
- * The status and editor behavior stay the same. Real card code, in-memory Redis, synthetic data.
+ * An answer lost on the way back, to a save or a deletion, is as unknown, and answers 503 as well. Real card code, in-memory Redis, synthetic data.
  */
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/store/creator-card/route";
@@ -86,6 +86,19 @@ async function main(): Promise<void> {
     const error = await failure(() => saveCreatorCard(store.statsId!, card, store, null));
     is("the save is unconfirmed", error instanceof CardSaveUnconfirmed, true);
     is("and its words still say saved", /was saved/.test(error?.message ?? ""), true);
+    const real = redis.pipeline.bind(redis);
+    const quiet = console.error;
+    console.error = () => undefined;
+    const fence = await storeLiveFence(store);
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const replies = await real(commands);
+      if (commands[0]?.[0] === "EVAL") throw new Error("synthetic: the answer was lost");
+      return replies;
+    }) as typeof redis.pipeline;
+    const lost = await failure(() => saveCreatorCard(store.statsId!, card, store, fence));
+    redis.pipeline = real;
+    console.error = quiet;
+    is("nor is a save whose answer was lost, in the same words", [lost instanceof CardSaveUnconfirmed, /was saved/.test(lost?.message ?? "")], [true, true]);
   }
 
   done();

@@ -257,7 +257,11 @@ export async function saveCreatorCard(statsId: string, raw: Record<string, unkno
   const key = dataKey(room);
   if (!key || !isRedisConfigured()) throw new Error("the store's data room could not be counted");
   const now = Date.now();
-  const replies: unknown = await redisPipeline([["EVAL", SAVE_CARD, 4, key, cardKey(statsId), fence.live, fence.erasing, contentRoomFor(room, now / 1000), monthOf(now), dataBytes([json], 1), json, fence.field, fence.ref, fence.statsId]]);
+  const replies: unknown = await redisPipeline([["EVAL", SAVE_CARD, 4, key, cardKey(statsId), fence.live, fence.erasing, contentRoomFor(room, now / 1000), monthOf(now), dataBytes([json], 1), json, fence.field, fence.ref, fence.statsId]]).catch((error) => {
+    // Lost on the way back it is as unknown: the card may be saved.
+    console.error("saving the business card was not confirmed", error);
+    throw new CardSaveUnconfirmed();
+  });
   // The one script's answer, exactly: anything else does not show the card and its room were written, nor that they
   // were not; it is said as not confirmed, and what was counted stays (Codex G2, #1961).
   if (Array.isArray(replies) && replies.length === 1 && isStoreGone(replies[0])) throw new CardStoreGone();

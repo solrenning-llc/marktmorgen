@@ -179,7 +179,7 @@ export async function POST(request: NextRequest) {
     // so the refusal has no code or words of its own: it is the answer below, given when the database fails (Claude 4
     // Z's LEVE and Claude 1 f9afa7's LEVE on #5139). Not a secret kept whole: somebody who sends the form again and
     // again for this address and for another sees that only this one fails.
-    if (kept && (kept[0] === -1 || kept[0] === "-1")) return fail(500, "server_error");
+    if (kept?.[0] === -1) return fail(500, "server_error");
     if (kept && kept[0] === "already") return fail(409, "already");
     const share = kept && typeof kept[0] === "string" ? /^busy:(\d+)$/.exec(kept[0]) : null;
     if (share) {

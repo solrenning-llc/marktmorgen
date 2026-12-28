@@ -168,7 +168,17 @@ test("the route refuses while the mark stands with the very reply it gives when 
     store.pipeline = pipeline;
   }
   await pipeline([["SET", forgetMarkKey("ana@example.com"), "1", "EX", FORGET_MARK_SECONDS]]);
-  const refused = await ask("192.0.2.41");
+  // Expected while a deletion is under way: not written in the log as a failure, for the owner to look into.
+  const said: unknown[] = [];
+  const log = console.error;
+  console.error = (...words: unknown[]) => { said.push(words[0]); };
+  let refused: Response;
+  try {
+    refused = await ask("192.0.2.41");
+  } finally {
+    console.error = log;
+  }
+  assert.deepEqual(said, []);
   assert.equal(refused.status, other.status);
   assert.equal(await refused.text(), await other.text(), "the same status and the same body as the database failing");
   assert.equal(refused.status, 500);

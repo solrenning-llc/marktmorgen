@@ -77,7 +77,7 @@ export default async function ClosingRefundsPage({ searchParams }: Params) {
         ) : (
           <>
             <div className="mt-4 max-w-2xl space-y-3 text-ink-soft">
-              <p>{`Your store closes on ${dayWords(closing.day)}. These members paid for time after that day. Each refund is the unused part of their last payment: the payment times the share of its period that falls after that day. A member whose last invoice had a credit on it, as from a change of plan, can get more than that share, but never more than the payment. If the invoice had other items on it, and no credit, only the part of the payment for the membership counts, and only that part is shown.`}</p>
+              <p>{`Your store closes on ${dayWords(closing.day)}. These members paid for time after that day. Each refund is the unused part of their last payment: the payment times the share of its period that falls after that day. A member whose last invoice had a credit on it, as from a change of plan, can get more than that share, but never more than the payment. The last payment shown can be less than the whole payment, when the invoice had other items on it.`}</p>
               <p>The money comes from your own Stripe account. Marktmorgen never pays it and never takes any of it. If your balance does not cover a refund, that refund is not made, and you are told here.</p>
               <p>{`If you do nothing, we try to make the same refunds on ${dayWords(closing.day)}, from your Stripe balance. ${CAN_FAIL} ${UNLISTED}${closing.today ? "" : " Starting a plan again before then keeps your store, and then nothing is refunded."}`}</p>
             </div>

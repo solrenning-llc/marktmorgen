@@ -278,7 +278,11 @@ export async function dropCreatorCard(statsId: string | null, room: DataStore, f
   if (!fence || fence.statsId === null) throw new CardSaveUnconfirmed("deleted");
   const [held] = await redisPipeline([["GET", cardKey(statsId)]]);
   const now = Date.now();
-  const replies = await redisPipeline([["EVAL", DROP_CARD, 4, key, cardKey(statsId), fence.live, fence.erasing, contentRoomFor(room, now / 1000), monthOf(now), typeof held === "string" ? held : "", "", fence.field, fence.ref, fence.statsId]]);
+  // Its answer lost on the way back is the same unknown: the card may be gone.
+  const replies = await redisPipeline([["EVAL", DROP_CARD, 4, key, cardKey(statsId), fence.live, fence.erasing, contentRoomFor(room, now / 1000), monthOf(now), typeof held === "string" ? held : "", "", fence.field, fence.ref, fence.statsId]]).catch((error) => {
+    console.error("deleting the business card was not confirmed", error);
+    throw new CardSaveUnconfirmed("deleted");
+  });
   const reply = Array.isArray(replies) && replies.length === 1 ? replies[0] : null;
   if (isStoreGone(reply)) throw new CardStoreGone();
   if (Array.isArray(reply) && reply.length === 2 && reply[0] === 2 && reply[1] === 0) return;

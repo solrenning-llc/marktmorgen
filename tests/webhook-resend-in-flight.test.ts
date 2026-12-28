@@ -286,6 +286,25 @@ async function main(): Promise<void> {
     const said = await sendTest(one, (await webhooksView(one)).endpoints[0].id);
     is("a test of a live store is kept and listed, as before", [said.ok, (await webhooksView(one)).log[0]?.type], [true, "test"]);
   }
+  for (const how of ["is refused", "has no readable answer"]) {
+    redis.run(["DEL", `nl:rl:hooks:test:${one.statsId}`]);
+    const failed = await failAll(`cs_inflight_no_line_${how.length}`);
+    const quiet = console.error;
+    console.error = () => {};
+    const whole = redis.pipeline;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0]?.[0] !== "LPUSH" || commands.length !== 2) return whole(commands);
+      if (how === "is refused") throw new Error("synthetic: the line is not written");
+      return ["odd", "OK"];
+    }) as typeof redis.pipeline;
+    const said = await resendDelivery(one, failed.id);
+    redis.pipeline = whole;
+    console.error = quiet;
+    const kept = said.ok ? JSON.parse(String(redis.run(["GET", `nl:hooks:d:${said.delivery.id}`]))) as { state?: string; body?: string } : {};
+    is(`the line of a message that went out ${how}: its record keeps no name or email, where no closing would find it`, [kept.state, kept.body], ["delivered", ""]);
+    const again = await resendDelivery(one, failed.id);
+    is("and it still stops a second one", again.ok ? "sent" : again.reason, "resent");
+  }
 
   part("A press refused by the minute's limit leaves the original unmarked");
   {

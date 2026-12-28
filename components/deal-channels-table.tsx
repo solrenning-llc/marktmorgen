@@ -16,6 +16,8 @@ import type { Store } from "@/lib/store";
 export async function DealChannelsLoader({ store, deals, stages }: { store: Store; deals: readonly Deal[]; stages: readonly Stage[] }) {
   // Counted as studio requests before anything big is read, as every other reader of the ledger does (board #5285,
   // row #2270): when they cannot be counted, Stripe is not read and the table says why.
+  // Only for a deal that names somebody: with none, the table is the same whatever the ledger says.
+  if (!deals.some((deal) => deal.email.trim())) return <DealChannelsTable result={dealsByChannel(deals, stages, () => null)} currency={store.currency} />;
   const counting = countLedger(store);
   const ledger = await buyerLedger(store, counting.count).catch(() => null);
   const result = ledger ? dealsByChannel(deals, stages, (email) => ledger.buyers.get(email)?.channel ?? null, ledger.partial) : null;

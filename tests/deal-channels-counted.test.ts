@@ -43,7 +43,9 @@ async function main(): Promise<void> {
   const { countStudio } = await import("@/lib/studio-route");
   await countStudio(store, null, 1);
   const used = async () => Number((await redisPipeline([["GET", studioKey()!]]))[0]);
-  const draw = async () => renderToStaticMarkup(await DealChannelsLoader({ store, deals: [], stages: [] }));
+  const draw = async () => renderToStaticMarkup(await DealChannelsLoader({ store, deals, stages: [{ id: "new", name: "New", kind: "open" }] } as never));
+  const deal = (email: string) => ({ id: email || "none", title: "Synthetic", email, stage: "new", cents: 5000 });
+  let deals = [deal("lia@example.com")];
 
   part("With fewer studio requests left than reading Stripe needs");
   await redisPipeline([["SET", studioKey()!, String(allowanceFor(store, "studio") - 3)]]);
@@ -59,6 +61,14 @@ async function main(): Promise<void> {
   await draw();
   is("control: Stripe is read", stripeCalls > 0, true);
   is("and the reading is counted as studio requests", await used(), 1 + BUYER_LEDGER_UNITS);
+
+  part("With no deal, or none that names a person");
+  for (const [what, none, says] of [["no deal", [], "No deals yet"], ["a deal with no person", [deal("")], "$50"]] as const) {
+    deals = [...none];
+    stripeCalls = 0;
+    const drawn = await draw();
+    is(`${what}: the table is drawn, Stripe is not read and nothing is counted`, [drawn.includes(says), stripeCalls, await used()], [true, 0, 1 + BUYER_LEDGER_UNITS]);
+  }
   done();
 }
 

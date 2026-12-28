@@ -268,6 +268,10 @@ async function main(): Promise<void> {
   invoiceList = { object: "list", data: f.invoices, has_more: true };
   const partial = await finishPlan(ACCOUNT, f.session).catch(() => "threw");
   is("a list of invoices that is not whole refunds nothing and does not settle", [partial === "done", posts.length], [false, 0]);
+  for (const [what, answered] of [["a word", "none"], ["another object", { object: "invoice", data: [], has_more: false }], ["a list with no rows of its own", { object: "list", data: null, has_more: false }]] as const) {
+    invoiceList = answered;
+    is(`${what} in place of the list: the same`, [await finishPlan(ACCOUNT, f.session).catch(() => "threw"), posts.length], [partial, 0]);
+  }
   invoiceList = { object: "list", data: [{ id: f.invoices[2].id, object: "invoice" }], has_more: false };
   const shapeless = await finishPlan(ACCOUNT, f.session).catch(() => "threw");
   is("an invoice that does not read refunds nothing and does not settle", [shapeless === "done", posts.length], [false, 0]);

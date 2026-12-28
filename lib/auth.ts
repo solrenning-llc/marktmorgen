@@ -777,7 +777,7 @@ export async function sendSignInLink(
  * (lib/two-step.ts). The link is deleted first, so a link that leaks after the
  * fact is already worthless.
  */
-export async function takeSignInLink(token: string): Promise<string | null | undefined> {
+export async function takeSignInLink(token: string): Promise<string | null> {
   if (!isRedisConfigured()) return null;
   if (!/^[0-9a-f]{64}$/.test(token)) return null;
 
@@ -786,8 +786,8 @@ export async function takeSignInLink(token: string): Promise<string | null | und
   // open a session. GETDEL does it in a single command; where that command is
   // missing, the fallback keeps the guarantee by trusting the delete, not the
   // read — only the caller whose DEL actually removed the key gets in.
-  // Undefined when that is not known: the link opens nothing (spendLinkKey).
-  const email = await spendLinkKey(await linkKey(token));
+  // Unknown is no address: the link opens nothing (spendLinkKey).
+  const email = (await spendLinkKey(await linkKey(token))) ?? null;
   // The link spends its code too (652 [WG12]). Should this fail, the code still cannot open: the link it spends is gone.
   try {
     const [record] = await redisPipeline([["GETDEL", await linkCodeKey(token)]]);
@@ -814,9 +814,8 @@ async function spendLinkKey(key: string): Promise<string | null | undefined> {
   } catch {
     const read = repliesFor(await redisPipeline([["GET", key]]), 1);
     const removed = repliesFor(await redisPipeline([["DEL", key]]), 1);
-    // Gone: whether it was before, or the read whose answer was lost took it, is not known.
-    if (!read || !removed || removed[0] !== 1) return undefined;
-    email = read[0];
+    if (!read || !removed || (removed[0] !== 0 && removed[0] !== 1)) return undefined;
+    email = removed[0] === 1 ? read[0] : null;
   }
   if (email === null) return null;
   return typeof email === "string" && email ? email : undefined;

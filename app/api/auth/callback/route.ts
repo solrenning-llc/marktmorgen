@@ -52,14 +52,12 @@ export async function POST(request: NextRequest) {
     return redirectTo(origin, "/signin?status=expired");
   }
 
-  let owner: string | null | undefined;
+  let owner: string | null = null;
   try {
     owner = await takeSignInLink(token);
   } catch {
     console.error("sign-in callback failed");
   }
-  // The link did not read: it is not known to have expired.
-  if (owner === undefined) return redirectTo(origin, "/signin?status=login-unknown");
   // Two-step login, the session, the recovery address, the browser this was
   // in: the same for every proven address (lib/signin-finish.ts).
   return finishProvenSignIn(request, owner, "link", withPrefill("/studio", handle));

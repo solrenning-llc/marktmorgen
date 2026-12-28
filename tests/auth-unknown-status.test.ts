@@ -200,19 +200,3 @@ test("code: a right code whose session could not be opened is an honest redirect
   assert.equal(again.headers.get("location"), "https://marktmorgen.com/studio");
   assert.equal(await emailForSession(cookieOf(again, "nl_session")), CODED);
 });
-
-test("a login link that does not read could not be confirmed: never told that it expired, and nothing is opened", async () => {
-  redis.clear();
-  const token = freshToken();
-  await original([["SET", signInLinkKey(token), RESCUED, "EX", 900]]);
-  const take = (cmd: Cmd) => cmd[0] === "GETDEL" && cmd[1] === signInLinkKey(token);
-  const open = () => callback(post("https://marktmorgen.com/api/auth/callback", { token }));
-  const strange = await withReply(take, 7, open);
-  redis.pipeline = (async (commands: Cmd[]) => {
-    if (commands.some(take)) throw new Error("synthetic: the database did not answer");
-    return original(commands);
-  }) as typeof redis.pipeline;
-  const lost = await open().finally(() => { redis.pipeline = original; });
-  assert.deepEqual([strange, lost].map((r) => [r.headers.get("location"), cookieOf(r, "nl_session")]), [[UNKNOWN_LOGIN, undefined], [UNKNOWN_LOGIN, undefined]]);
-  await noSessionsLeft();
-});

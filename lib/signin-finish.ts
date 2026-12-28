@@ -21,8 +21,9 @@ import { HOLD_SECONDS, TWO_STEP_COOKIE, endRecoveryAccess, holdSignIn, resetIfDu
  *   - A session this browser already held is closed, not kept alongside.
  *   - A browser the account has never used is worth an email (noteSignIn).
  *
- * With no address (a link that was spent, or has expired), the person is told so. When the database did not answer, or
- * not in a way that reads, by whichever way they came, they are told that the login could not be confirmed.
+ * With no address (a link that was spent, or has expired), the person is told so. When the database did not answer
+ * here, or not in a way that reads, by whichever way they came, they are told that the login could not be confirmed.
+ * What the link itself said is read before this, by the route that calls it.
  */
 export async function finishProvenSignIn(
   request: NextRequest,

@@ -88,7 +88,7 @@ async function cutTexts(): Promise<void> {
   // Kept as a text cut in the middle of an emoji is, whatever cuts it today.
   const asKept = JSON.parse(String(redis.run(["HGET", `nl:lc:${COURSE}:c`, made.comment.id]))) as Record<string, unknown>;
   redis.run(["HSET", `nl:lc:${COURSE}:c`, made.comment.id, JSON.stringify({ ...asKept, text: long.slice(0, MAX_LESSON_COMMENT) })]);
-  is("the comment kept does end in half an emoji", (await lessonComments(COURSE, L1))[0]?.text.isWellFormed(), false);
+  is("the comment kept does end in half an emoji", (JSON.parse(String(redis.run(["HGET", `nl:lc:${COURSE}:c`, made.comment.id]))) as { text: string }).text.isWellFormed(), false);
   const answered = await addComment({ room: ROOM, courseId: COURSE, lessonId: L1, by: bo, text: "Yes", name: "Bo", parent: made.comment.id });
   is("it can be answered", answered.ok, true);
   is("her comment goes, with the answer under it", [await forgetLessonCommentsPerson(COURSE, [L1], ana, ROOM), (await lessonComments(COURSE, L1)).length], [2, 0]);

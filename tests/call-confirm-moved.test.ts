@@ -288,6 +288,7 @@ async function main(): Promise<void> {
         /DESCRIPTION:(.*)/.exec(callInvite({ uid: "u", start: end - HOUR, end, title: "Call", storeName: "Harbor", room, note: buyerNote(bookingWords("en"), { name: "Harbor" } as never, room, null, callOver(end)) }).split("BEGIN:VALARM")[0])?.[1]?.trim() ?? null;
       is("its calendar file no longer says that a link will come; one of a call to come does, and one with its room keeps it", [file(long, null), file(Date.now(), null), file(Date.now() + 1, null), file(long, link) === file(Date.now() + HOUR, link), file(long, link) !== file(long, null)], [null, null, "Harbor will send the link to join.", true, true]);
       is("nor does the page after paying (read in its source)", readFileSync("app/[handle]/thanks/page.tsx", "utf8").includes('callOver(booked.end) ? "" : t.willSendLink(store.name)'), true);
+      is("and with no email to name either, it draws no empty line", readFileSync("app/[handle]/thanks/page.tsx", "utf8").includes("!order.email && (booked.setup.place || (!booked.room && callOver(booked.end))) ? null"), true);
     }
     done();
   } finally {

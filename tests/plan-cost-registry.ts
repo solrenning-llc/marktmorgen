@@ -167,7 +167,7 @@ import {
   PROVIDER_CHARGES_BPS, R2_CLASS_A_MICRO_USD_PER_MILLION, R2_CLASS_B_MICRO_USD_PER_MILLION, UPSTASH_MICRO_USD_PER_GB_MONTH, UPSTASH_MICRO_USD_PER_GB_TRANSFER, UPSTASH_MICRO_USD_PER_MILLION_COMMANDS, VERCEL_CALL_MICRO_USD_PER_MILLION,
   VERCEL_CPU_MICRO_USD_PER_HOUR, VERCEL_FUNCTION_GB, VERCEL_MEMORY_MICRO_USD_PER_GB_HOUR, vaultRefusedPassMicroUsd,
 } from "@/lib/spend-cost-table";
-import { CDN_PER_REQUEST, PAGES_PER_VISIT, RULED_A_PUBLIC_REQUEST, RULED_REQUEST, laterPageCost, readBeaconCost, readCeilingMarksCost, ruledOwnerRoomRequests, ruledRequestsAVisit, visitCost } from "./traffic-cost";
+import { CDN_PER_REQUEST, PAGES_PER_VISIT, RULED_AN_EMAIL, RULED_A_PUBLIC_REQUEST, RULED_REQUEST, laterPageCost, readBeaconCost, readCeilingMarksCost, ruledOwnerRoomRequests, ruledRequestsAVisit, visitCost } from "./traffic-cost";
 import { SHORT_LINK_COUNT_COMMANDS, SHORT_LINK_KNOWN_UNPAID_PER_HOUR, SHORT_LINK_MISSES_PER_ADDRESS, SHORT_LINK_MISS_WINDOW_MS, SHORT_LINK_OFF_AFTER_MS, SHORT_LINK_READ_COMMANDS, SHORT_LINK_REFUND_COMMANDS, SHORT_LINK_REST_COMMANDS, SHORT_LINK_REST_UNPAID_PER_HOUR, SHORT_LINK_RESTING_OWNER_MS, SHORT_LINK_PAID_BURST_COMMANDS, SHORT_LINK_PAID_FLIGHT_PER_STORE, SHORT_LINK_PAID_REFUSALS_PER_HOUR, SHORT_LINK_STORE_COUNT_COMMANDS, SHORT_LINK_STORE_READS_PER_HOUR, SHORT_LINK_STORE_REFUND_COMMANDS, SHORT_LINK_TIRED_MAX_MS, SHORT_LINK_TIRED_MS, SHORT_LINK_UNKNOWN_PAUSE_MS, SHORT_LINK_UNPAID_PER_HOUR, SHORT_LINK_UNPAID_READ_UNITS, SHORT_LINK_USED_UP_PAUSE_MS } from "@/lib/short-link-open-rules";
 import { MAX_LINKS } from "@/lib/short-link-rules";
 import { FLY_HOLD_SECONDS, FLY_SHARE_COMMANDS, MEASURE_LIST_PAGES } from "@/lib/stamp-cost-rules";
@@ -3083,14 +3083,15 @@ export const COST_LINES: CostLine[] = [
   {
     id: "firewall-rules",
     feature: "The Firewall's three rate rules, charged for each request they count and let through (MM-SA-11, #4581; priced 26 December 2026)",
-    monthlyUsd: (tier) => firewallRulesCost(VISITS_INCLUDED[tier], EXTRA_REQUESTS[tier], STORE_ALLOWANCES[tier]),
+    monthlyUsd: (tier) => firewallRulesCost(VISITS_INCLUDED[tier], EXTRA_REQUESTS[tier], STORE_ALLOWANCES[tier], monthlyEmails(tier)),
     sources: [
       { file: "docs/security-audit-2026-10-18.md", names: ["| MM-SA-11 store API | `/api/store/` | 300 |", "| MM-SA-11 image API | `/api/image/` | 600 |", "| MM-SA-11 photo API | `/api/photo/` | 600 |"] },
       { file: "lib/traffic-rules.ts", names: ["VISITS_INCLUDED", "EXTRA_REQUESTS", "ROOM_LIVE_PARTS", "ROOM_IDLE_PARTS"] },
       { file: "lib/chat-pace.ts", names: ["LIVE_LOOKS", "IDLE_LOOKS"] },
+      { file: "lib/mail-picture-rules.ts", names: ["MAX_MAIL_PICTURES"] },
       { file: "lib/store-allowance-rules.ts", names: ["STORE_ALLOWANCES"] },
     ],
-    basis: "The requests of the month at the dearest region's US$0.80 a million (RULED_REQUEST), also one whose path has no rule and one the host's cache answers: each visit at a visitor's pages or the live room's looks, whichever is more (ruledRequestsAVisit), a later page taken at four pictures as in the visits line; each public request of the window with the count and the pictures of a page, those three a visit adds too, since visits spent in the room leave them to pages; the creator's own room, talking for a working day of eight hours, every day (one left open and used for longer is not in it); each page reading; each unit of every figure the store has; the never-paused studio requests of every day; and the calendar's answers and refusals. A line of its own, so that what a visit, a request and a unit are counted as stays as it was.",
+    basis: "The requests of the month at the dearest region's US$0.80 a million (RULED_REQUEST), also one whose path has no rule and one the host's cache answers: each visit at a visitor's pages or the live room's looks, whichever is more (ruledRequestsAVisit), a later page taken at four pictures as in the visits line; each public request of the window with the count and the pictures of a page, those three a visit adds too, since visits spent in the room leave them to pages; the creator's own room, talking for a working day of eight hours, every day (one left open and used for longer is not in it); each page reading; each unit of every figure the store has; the pictures of each monthly email, once an email (RULED_AN_EMAIL); the never-paused studio requests of every day; and the calendar's answers and refusals. A line of its own, so that what a visit, a request and a unit are counted as stays as it was.",
   },
   {
     id: "studio",
@@ -3866,11 +3867,11 @@ export function readingsCost(requests: number): number {
 }
 
 /** What the Firewall's rate rules charge for a month's requests at these figures (line firewall-rules). */
-export function firewallRulesCost(visits: number, extra: number, allowances: Record<AllowanceKind, number>): number {
+export function firewallRulesCost(visits: number, extra: number, allowances: Record<AllowanceKind, number>, emails: number): number {
   const units = Object.values(allowances).reduce((sum, figure) => sum + figure, 0);
   const calendar = (UTC_DAYS * 24 + 1) * (CALENDAR_POLLS_PER_HOUR + CALENDAR_REFUSED_PRICED_PER_HOUR);
   return RULED_REQUEST * (visits * ruledRequestsAVisit() + (REQUESTS_PER_VISIT * visits + extra) * RULED_A_PUBLIC_REQUEST + readingsAtCeiling(REQUESTS_PER_VISIT * visits + extra)
-    + units + (ESSENTIAL_PER_DAY + PAUSED_PER_DAY) * DAY_WINDOWS + calendar + ruledOwnerRoomRequests(DAY_WINDOWS));
+    + units + emails * RULED_AN_EMAIL + (ESSENTIAL_PER_DAY + PAUSED_PER_DAY) * DAY_WINDOWS + calendar + ruledOwnerRoomRequests(DAY_WINDOWS));
 }
 
 /**
@@ -3893,7 +3894,7 @@ export function nonPayingWorst(): number {
     // Every page reading the trial's window counts (line page-readings, 639 [GL7](25)).
     + readingsCost(REQUESTS_PER_VISIT * TRIAL_VISITS + TRIAL_EXTRA_REQUESTS)
     // The Firewall's rate rules, at the trial's figures (line firewall-rules).
-    + firewallRulesCost(TRIAL_VISITS, TRIAL_EXTRA_REQUESTS, allowances)
+    + firewallRulesCost(TRIAL_VISITS, TRIAL_EXTRA_REQUESTS, allowances, TRIAL_MONTHLY_EMAILS)
     + TRIAL_ORDERS * (ORDER_COST + ORDER_BOUGHT_AGAIN)
     + TRIAL_ORDERS * ORDER_CONTACT_WRITE
     + TRIAL_MONTHLY_EMAILS * PER_EMAIL

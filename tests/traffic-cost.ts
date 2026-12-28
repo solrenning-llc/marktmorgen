@@ -79,6 +79,7 @@
 import { STORE_PAGE_SIZE } from "@/lib/catalog";
 import { TIERS } from "@/lib/plan";
 import { READ_SAMPLE } from "@/lib/page-read-sample";
+import { MAX_MAIL_PICTURES } from "@/lib/mail-picture-rules";
 import { INVITE_BADGE_LINK_ON } from "@/lib/badge-link";
 import { IDLE_LOOKS, LIVE_LOOKS, ROOM_GRANT_MINUTES } from "@/lib/chat-pace";
 import { ROOM_IDLE_PARTS, ROOM_LIVE_PARTS, EXTRA_REQUESTS, REQUESTS_PER_VISIT, SETUP_EXTRA_REQUESTS, SETUP_VISITS, TRIAL_EXTRA_REQUESTS, TRIAL_VISITS, publicVisitLimit, visitsIncluded } from "@/lib/traffic-rules";
@@ -248,6 +249,13 @@ export function ruledOwnerRoomRequests(days: number): number {
 }
 /** What one public request is priced at: itself, and the count and the pictures of the page it may be, taken as a later page. */
 export const RULED_A_PUBLIC_REQUEST = 1 + 1 + PICTURES_ON_A_LATER_PAGE;
+
+/**
+ * What one of the month's list, sequence and workflow emails asks for when it is read: the most pictures its text may
+ * hold (lib/mail-picture-rules.ts) and the picture of its product block (lib/mail-product-block.ts), both at /api/image,
+ * each once, since a mail app keeps what it showed.
+ */
+export const RULED_AN_EMAIL = MAX_MAIL_PICTURES + 1;
 
 /** What one visit costs at the most this is worked out for, in dollars. */
 export function visitCost(): number {

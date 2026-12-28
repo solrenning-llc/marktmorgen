@@ -993,7 +993,7 @@ export default async function ThanksPage({ params, searchParams }: Params) {
                   {isHouseStore(store) && booked.room ? (
                     // The demo writes to nobody, so it promises no email (lib/house-store.ts).
                     <p className="st-muted mt-5 text-sm">{DEMO_BOOKED_NOTE}</p>
-                  ) : booked.setup.place && !order.email ? null : (
+                  ) : !order.email && (booked.setup.place || (!booked.room && callOver(booked.end))) ? null : (
                     <p className="st-muted mt-5 text-sm">
                       {booked.setup.place
                         ? ""

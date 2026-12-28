@@ -74,7 +74,7 @@ export function figuresBefore553(tier: Tier): Record<Printed, number[]> {
 export const PRICE_POINTS: Record<Tier, number[]> = {
   // 7_900 to 19_900 since 4 November 2026 (C4-4): with the private calendar feed's and the store readings' own cost lines, no point up to $69 reaches the share; looked at only, nothing proposed is in force.
   creator: [2_900, 3_500, 3_900, 4_900, 5_900, 6_900, 7_900, 8_900, 9_900, 12_900, 14_900, 16_900, 19_900],
-  // 54_900 up and 119_900 up since 24 December 2026: every cost line a correction adds (what a deletion or a claim now does) lowers the share at each point, and Studio's list was close to having none.
+  // 54_900 up and 119_900 up since 24 December 2026: every cost line a correction adds (what a deletion or a claim now does) lowers the share at each point, Studio's list was close to having none and Scale's was next, both with only today's price left on them.
   pro: [9_900, 12_900, 14_900, 19_900, 24_900, 29_900, 44_900, 54_900, 64_900, 79_900],
   scale: [19_900, 24_900, 29_900, 34_900, 39_900, 49_900, 99_900, 119_900, 149_900],
 };
@@ -306,6 +306,11 @@ export function renderPricingUsageProposal(): string {
   push("");
   push(`Today (PR #553) each plan is priced so that every allowance used in full keeps 60%: Store ${usd(PLAN_PRICES.creator.month)}, Studio ${usd(PLAN_PRICES.pro.month)}, Scale ${usd(PLAN_PRICES.scale.month)} a month, two to four and a half times the competitor plan a buyer sets it beside. The model proposed here, after HighLevel's (a base price, usage charged on top): each plan at an entry price, a smaller included amount of the eight resources that cost money per use (visits, orders, list emails, AI, storage, video hours, access emails, store emails), and every unit above it sold in prepaid packs, each of which keeps 60% on its own. Every limit that costs nothing per use (products, lessons, forms, team, pipelines, 0% of a sale) is kept. **The included amounts are cut, which the owner's rule of 18 October 2026 (\"não remover limites visíveis\") does not allow without his decision**: the limit is not removed (a pack raises it in the same window), but the figure printed as included is lower than #553's.`);
   push("");
+  const notLower = TIERS.filter((t) => recommended(t).monthCents >= PLAN_PRICES[t].month);
+  if (notLower.length) {
+    push(`**At today's costs this is no longer an entry price for ${notLower.map((t) => PLAN_TITLES[t]).join(", ")}.** The lowest price that keeps the floor and includes ${MIN_INCLUDED_SHARE * 100}% of the per-use figures is now at or above the price in force: ${notLower.map((t) => `${PLAN_TITLES[t]} ${usd(recommended(t).monthCents)} against ${usd(PLAN_PRICES[t].month)}`).join(", ")}. Where this page says "entry price", "lower price" or "recommended", read it with that.`);
+    push("");
+  }
   push("## The structure that decides every figure");
   push("");
   const r29 = unitUnder(2_900, 0, SIZING_READING, true);

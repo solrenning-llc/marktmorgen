@@ -98,7 +98,8 @@ export const MEMBERS_AT_ONCE = 5;
  * tests/plan-cost-registry.ts, ORDER_RENEWAL_STOP): its open and draft
  * invoices listed, its last paid invoice read, its hold, its release, and
  * its refund (the payment, the refunds made, the refund). One more is taken
- * for each invoice voided or kept as a draft. Taken from the closing's call
+ * for each invoice voided or kept as a draft, and for each paid one looked at
+ * whose lines Stripe did not give whole. Taken from the closing's call
  * budget before each call (lib/closing-holds.ts); past it a member is not
  * held and is counted for the creator, never silently.
  */

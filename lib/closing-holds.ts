@@ -325,7 +325,8 @@ function ownInvoices(reply: unknown, sub: string, customer: string, what: string
  * Holds one member for an ending: its open invoices voided and its drafts
  * kept as drafts (marked, so a release can let them go again), so nothing
  * issued before is collected; its last paid invoice that holds its
- * membership written down (up to ten looked back, in one call); then its
+ * membership written down (up to ten looked back, in one call, and one more
+ * for each looked at whose lines Stripe did not give whole); then its
  * collection paused. Every call is taken from the budget first, and its
  * refund's calls are set aside once it is held. Throws when Stripe could not
  * be asked, or listed an invoice that is not the member's own (before any

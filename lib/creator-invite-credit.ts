@@ -125,13 +125,13 @@ type Refunded = { total: number; by: Map<string, number>; unmade: Set<string> };
 /**
  * What was given back on one invoice's payments: refunds made or on their way, each counted once. A refund of another
  * payment, in another currency, or listed twice with two amounts, states or payments says nothing sure about this
- * invoice, so the store fails this run and no credit is written (#4718).
+ * invoice, so this invoice's credit is not written and the store's run counts as failed (#4718).
  */
 async function refundedOn(invoice: Invoice): Promise<Refunded> {
   const out: Refunded = { total: 0, by: new Map(), unmade: new Set() };
   const counted = new Map<string, string>();
   // The invoice's own payments read whole first (Revisor 1 and Codex C2 on #2722): Stripe's list with every row, each
-  // a payment of a known shape. Missing, cut short or odd is not "no payment": the store fails this run.
+  // a payment of a known shape. Missing, cut short or odd is not "no payment": it is not known.
   const payments = invoice.payments as unknown;
   const list = payments && typeof payments === "object" ? (payments as { object?: unknown; data?: unknown; has_more?: unknown }) : null;
   if (!list || list.object !== "list" || list.has_more !== false || !Array.isArray(list.data) || list.data.length > 100) {
@@ -140,7 +140,7 @@ async function refundedOn(invoice: Invoice): Promise<Refunded> {
   for (const row of list.data as { payment?: { type?: unknown; payment_intent?: unknown; charge?: unknown } | null }[]) {
     // Only a payment whose refunds can be read (Codex C2 on #2722): a payment intent or a charge, naming its own
     // reference. A payment record (paid outside Stripe's charges), a type not known here or a type without its own
-    // reference has no refund list to read, so its refunds are unknown, not none: the store fails this run.
+    // reference has no refund list to read, so its refunds are unknown, not none.
     const payment = row && typeof row === "object" && row.payment && typeof row.payment === "object" ? row.payment : null;
     const type = payment?.type;
     const ref = type === "payment_intent" ? payment?.payment_intent : type === "charge" ? payment?.charge : undefined;
@@ -149,8 +149,8 @@ async function refundedOn(invoice: Invoice): Promise<Refunded> {
     query.set(type as string, ref);
     const list = await onPlatformAt(INVITE_STRIPE_VERSION, "GET", `/refunds?${query}`);
     // Read exactly (Codex C2 on #2722): a whole list, at most the hundred asked for, each refund with a whole
-    // non-negative amount and a status in words. Anything else is not "no refund": the store fails this run and no
-    // credit is written (earnFrom lets the error through).
+    // non-negative amount and a status in words. Anything else is not "no refund": this invoice's
+    // credit is not written and the store's run counts as failed (earnFrom, which still earns the ones after it).
     const rows = list && list.object === "list" && list.has_more === false && Array.isArray(list.data) && list.data.length <= 100 ? list.data : null;
     if (!rows) throw new UnknownReplyError("invite credits: the refunds of a payment");
     for (const refund of rows as unknown[]) {
@@ -168,7 +168,7 @@ async function refundedOn(invoice: Invoice): Promise<Refunded> {
       counted.set(id, said);
       // Only Stripe's known refund states are read (issue #4424): succeeded, pending and requires_action took or are
       // taking the money back; failed and canceled did not. Any other status does not tell whether the money went
-      // back, so it is unknown, not "no refund": the store fails this run and no credit is written.
+      // back, so it is unknown, not "no refund".
       if (status === "succeeded" || status === "pending" || status === "requires_action") {
         out.total += amount;
         out.by.set(id, amount);
@@ -349,40 +349,39 @@ async function paidInvoices(customer: string): Promise<PaidInvoice[]> {
   throw new UnknownReplyError("invite credits: more paid invoices than read");
 }
 
-/** Step 1 for one invited store. Returns how many credits it wrote. */
-async function earnFrom(sid: string, nowSeconds: number): Promise<number> {
+/** Step 1 for one invited store. Each credit written is counted in `counts` as it is, so a store whose run then fails still says it. */
+async function earnFrom(sid: string, nowSeconds: number, counts: InviteCounts): Promise<void> {
   // Read exactly (CX-123 rule 24, audit round 7): only an exact null is "not invited"; another shape fails the store
   // this run, so the run is not complete.
   const byRead = repliesFor(await redisPipeline([["GET", byKey(sid)]]), 1);
   if (!byRead || (byRead[0] !== null && typeof byRead[0] !== "string")) throw new UnknownReplyError("invite credits: who invited a store");
   const by = parseBy(byRead[0]);
-  if (!by || by.back) return 0;
+  if (!by || by.back) return;
   const terms = readInviteTerms(by.terms);
-  if (!terms) return 0;
+  if (!terms) return;
   const found = await storeForIdExactly(sid);
   if (found === "unknown") throw new UnknownReplyError("invite credits: an invited store");
-  if (found === "none") return 0;
+  if (found === "none") return;
   const store = found;
   const customer = await customerFor(store);
-  if (!customer) return 0;
+  if (!customer) return;
 
   const invoices = await paidInvoices(customer);
 
   // Paid us before the invite: not brought to us by anyone. Decided only on every paid invoice, read whole above.
   if (invoices.some((inv) => inv.amount_paid > 0 && inv.created < by.at)) {
     await redisPipeline([["SET", byKey(sid), JSON.stringify({ ...by, back: true })]]);
-    return 0;
+    return;
   }
 
   const ripe = nowSeconds - INVITE_HOLD_DAYS * 86_400;
-  let wrote = 0;
   // Oldest first, so the first payment is the one that earns the new
   // creator's own credit.
   const ordered = invoices
     .filter((inv) => inv.parent?.type === "subscription_details")
     .filter((inv) => inv.status_transitions.paid_at <= ripe)
     .sort((a, b) => a.status_transitions.paid_at - b.status_transitions.paid_at);
-  if (!ordered.length) return 0;
+  if (!ordered.length) return;
 
   // Read exactly (CX-123 rule 24, L9): one reply per invoice, each 0 or 1; anything else fails the store this run.
   const seen = repliesFor(await redisPipeline(ordered.map((inv) => ["EXISTS", creditKey(inv.id)])), ordered.length);
@@ -390,10 +389,11 @@ async function earnFrom(sid: string, nowSeconds: number): Promise<number> {
   if (!seen || seen.some((reply) => countOf(reply) !== 0 && countOf(reply) !== 1)) throw new UnknownReplyError("invite credits: EXISTS");
   // Written before: a credit still owed is put back on the lists it is paid from (both idempotent), so one whose
   // listing failed after its record was written is never left unpaid (L9).
-  wrote += await relist(ordered.filter((_, i) => countOf(seen[i]) === 1).map((inv) => inv.id), sid, terms.bonusCents);
+  counts.earned += await relist(ordered.filter((_, i) => countOf(seen[i]) === 1).map((inv) => inv.id), sid, terms.bonusCents);
   // What the first invoice that could not be told apart said. It writes nothing, and the ones after it are still
   // earned: some answers never change (a note's refund that failed, beside another amount), and one such invoice must
-  // not hold every later one back. It is thrown at the end, so the store fails this run and the run is not complete.
+  // not hold every later one back. It is thrown at the end, so the store's run counts as failed and the
+  // run is not complete.
   let unread: unknown = null;
   for (let i = 0; i < ordered.length; i += 1) {
     const mark = countOf(seen[i]);
@@ -422,7 +422,7 @@ async function earnFrom(sid: string, nowSeconds: number): Promise<number> {
     if (claimed === "taken") continue;
     const writes: (string | number)[][] = [["ZADD", mineKey(by.r), paidAt, id]];
     if (cents > 0) writes.push(["SADD", OWED_KEY, id]);
-    wrote += 1;
+    counts.earned += 1;
 
     if (paid > 0 && terms.bonusCents > 0) {
       const bonusId = `bonus_${sid}`;
@@ -433,13 +433,12 @@ async function earnFrom(sid: string, nowSeconds: number): Promise<number> {
       if (gotBonus === "unknown") throw new UnknownReplyError("invite credits: the bonus claim");
       if (gotBonus === "ours") {
         writes.push(["ZADD", mineKey(sid), paidAt, bonusId], ["SADD", OWED_KEY, bonusId]);
-        wrote += 1;
+        counts.earned += 1;
       }
     }
     await redisPipeline(writes);
   }
   if (unread !== null) throw unread;
-  return wrote;
 }
 
 /** The most pages of a customer's balance history read; a history longer than that is not known whole. */
@@ -577,7 +576,7 @@ export async function settleInvites(deadline: number, now = Date.now()): Promise
       if (Date.now() > deadline) break;
       const sid = sids[(start + n) % sids.length];
       try {
-        counts.earned += await earnFrom(sid, nowSeconds);
+        await earnFrom(sid, nowSeconds, counts);
       } catch (error) {
         counts.failed += 1;
         console.error("reading an invited creator's payments failed", error);

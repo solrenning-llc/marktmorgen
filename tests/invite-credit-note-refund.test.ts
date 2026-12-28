@@ -33,6 +33,8 @@ let asked: string[] = [];
 /** A second invoice, a day later, paid by another payment and with nothing given back. */
 const LATER = "in_NoteOnce0002";
 let later = false;
+/** What the last run said it earned, and in how many stores it failed. */
+let said: number[] = [];
 /** Whether Stripe leaves the question about the notes without an answer. */
 let down = false;
 
@@ -94,6 +96,7 @@ async function again() {
   const quiet = console.error;
   console.error = () => {};
   const counts = await settleInvites(Date.now() + 60_000, NOW_MS).finally(() => { console.error = quiet; });
+  said = [counts.earned, counts.failed];
   const kept = JSON.parse(String(redis.run(["GET", creditKey(INVOICE)]))) as { cents: number } | null;
   return [counts.complete, kept && kept.cents, redis.run(["SISMEMBER", OWED_KEY, INVOICE])];
 }
@@ -174,7 +177,7 @@ async function main(): Promise<void> {
   part("An invoice that cannot be told apart does not hold the next one back");
   later = true;
   is("the first earns nothing yet, and the run is not complete", await run(4000, [refund("re_a", 4000, "failed"), refund("re_b", 1000)], [note("cn_a", 4000, [back("re_a", 4000)])]), PENDING);
-  is("the next one, with nothing given back, earns half of $100", laterCredit(), 5000);
+  is("the next one, with nothing given back, earns half of $100, and the run says it: one earned, one store failed", [laterCredit(), said], [5000, [1, 1]]);
   is("the same on the next run, with the next one's written once", [await again(), laterCredit()], [PENDING, 5000]);
   is("both read well: both earn", [await run(0, [], []), laterCredit()], [[true, 5000, 0], 5000]);
   later = false;

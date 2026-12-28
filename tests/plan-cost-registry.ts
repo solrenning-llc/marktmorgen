@@ -185,7 +185,7 @@ import { MAX_PER_PERSON as AGREEMENTS_PER_PERSON, MAX_BODY as AGREEMENT_BODY, MA
 import { MAX_EMAIL_LENGTH, MAX_OPEN_BROKEN_MOVES, MOVES_PER_MONTH } from "@/lib/auth";
 import { MAX_PER_PERSON as REQUESTS_PER_PERSON } from "@/lib/payment-request-rules";
 import { WAITING_SHOWN } from "@/lib/buyer-waiting";
-import { MAX_PRODUCT_BYTES } from "@/lib/catalog";
+import { MAX_PRODUCT_BYTES, STUDIO_PAGE_SIZE } from "@/lib/catalog";
 import { MAX_COMPANIES_BYTES, MAX_COMPANY_PEOPLE, MAX_COMPANY_RECORD_BYTES, STUDIO_UNIT_SENT_BYTES } from "@/lib/crm-companies-rules";
 import { type ReadShape, CALENDAR_BUILD_SHAPE, CALENDAR_FILE_BYTES, CALENDAR_POLL_SHAPE, CALENDAR_REFUSED_PRICED_PER_HOUR, CALENDAR_REFUSED_SHAPE, CALENDAR_ROOM_COMMANDS, KEPT_READINGS_SHAPE, LIFE_FILL_SHAPE, LIST_MADE_SHAPE, MEMBERS_READ_SHAPE, SALES_READ_SHAPE, STATS_READ_SHAPE, STORE_LOCK_TRIES } from "@/lib/read-ceilings";
 import { CALENDAR_BUILDS_PER_DAY, CALENDAR_COPY_SECONDS, CALENDAR_CREDITS_PER_DAY, CALENDAR_POLLS_PER_HOUR } from "@/lib/calendar-sync";
@@ -3090,8 +3090,9 @@ export const COST_LINES: CostLine[] = [
       { file: "lib/chat-pace.ts", names: ["LIVE_LOOKS", "IDLE_LOOKS"] },
       { file: "lib/mail-picture-rules.ts", names: ["MAX_MAIL_PICTURES"] },
       { file: "lib/store-allowance-rules.ts", names: ["STORE_ALLOWANCES"] },
+      { file: "lib/catalog.ts", names: ["STUDIO_PAGE_SIZE = 50"] },
     ],
-    basis: "The requests of the month at the dearest region's US$0.80 a million (RULED_REQUEST), also one whose path has no rule and one the host's cache answers: each visit at a visitor's pages or the live room's looks, whichever is more (ruledRequestsAVisit), a later page taken at four pictures as in the visits line; each public request of the window with the count and the pictures of a page, those three a visit adds too, since visits spent in the room leave them to pages; the creator's own room, talking for a working day of eight hours, every day (one left open and used for longer is not in it, nor are the pictures a page of the studio itself asks for); each page reading; each unit of every figure the store has; the pictures of each monthly email, once an email (RULED_AN_EMAIL); the never-paused studio requests of every day; and the calendar's answers and refusals. A line of its own, so that what a visit, a request and a unit are counted as stays as it was.",
+    basis: "The requests of the month at the dearest region's US$0.80 a million (RULED_REQUEST), also one whose path has no rule and one the host's cache answers: each visit at a visitor's pages or the live room's looks, whichever is more (ruledRequestsAVisit), a later page taken at four pictures as in the visits line; each public request of the window with the count and the pictures of a page, those three a visit adds too, since visits spent in the room leave them to pages; the creator's own room, talking for a working day of eight hours, every day (one left open and used for longer is not in it); the pictures of each page of the studio, taken at the most products its list shows on one (STUDIO_PAGE_SIZE), though a browser keeps a picture and asks for it once; each page reading; each unit of every figure the store has; the pictures of each monthly email, once an email (RULED_AN_EMAIL); the never-paused studio requests of every day; and the calendar's answers and refusals. A line of its own, so that what a visit, a request and a unit are counted as stays as it was.",
   },
   {
     id: "studio",
@@ -3871,7 +3872,7 @@ export function firewallRulesCost(visits: number, extra: number, allowances: Rec
   const units = Object.values(allowances).reduce((sum, figure) => sum + figure, 0);
   const calendar = (UTC_DAYS * 24 + 1) * (CALENDAR_POLLS_PER_HOUR + CALENDAR_REFUSED_PRICED_PER_HOUR);
   return RULED_REQUEST * (visits * ruledRequestsAVisit() + (REQUESTS_PER_VISIT * visits + extra) * RULED_A_PUBLIC_REQUEST + readingsAtCeiling(REQUESTS_PER_VISIT * visits + extra)
-    + units + emails * RULED_AN_EMAIL + (ESSENTIAL_PER_DAY + PAUSED_PER_DAY) * DAY_WINDOWS + calendar + ruledOwnerRoomRequests(DAY_WINDOWS));
+    + units + (allowances.studio / STUDIO_PAGE_UNITS) * STUDIO_PAGE_SIZE + emails * RULED_AN_EMAIL + (ESSENTIAL_PER_DAY + PAUSED_PER_DAY) * DAY_WINDOWS + calendar + ruledOwnerRoomRequests(DAY_WINDOWS));
 }
 
 /**

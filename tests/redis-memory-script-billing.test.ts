@@ -37,6 +37,7 @@ const REFUSE = script("lib/studio-demo.ts", "STUDIO_DEMO_REFUSE_SCRIPT");
 const SESSION_REFUSE = script("lib/studio-demo.ts", "STUDIO_DEMO_SESSION_REFUSE_SCRIPT");
 const TAKE = script("lib/studio-demo.ts", "STUDIO_DEMO_TAKE_SCRIPT");
 const GRANT = script("lib/imported-purchases.ts", "GRANT_UNLESS_ERASED");
+const WHOLE = script("lib/traffic.ts", "TAKE_WHOLE");
 
 /** Each script run as it is called: the keys set before, the EVAL, the calls Redis makes inside it, its reply or error, and a value it keeps (key, field, value). */
 type Run = { name: string; setup: string[][]; eval: string[]; calls: number; reply: unknown; error?: string; stored?: [string, string, string] };
@@ -52,7 +53,15 @@ const door = ["EVAL", DOOR, "2", "day", "addr", "5", "1000", "10", "1", "60", "5
 const refuse = ["EVAL", REFUSE, "1", "k", "f", "5", "5", "9999999999"];
 const sessionRefuse = ["EVAL", SESSION_REFUSE, "1", "k", "5"];
 const take = ["EVAL", TAKE, "1", "k", "1", "5", "10", "100"];
+const whole = (field = "f") => ["EVAL", WHOLE, "2", "window", "shares", "17", "100", "600", field, "50"];
 const RUNS: Run[] = [
+  { name: "TAKE_WHOLE, the first of a window and of a share", setup: [], eval: whole(), calls: 6, reply: 17 },
+  { name: "TAKE_WHOLE, a window already counted", setup: [["SET", "window", "83"]], eval: whole(), calls: 5, reply: 100 },
+  { name: "TAKE_WHOLE, no connection known", setup: [], eval: whole(""), calls: 3, reply: 17 },
+  { name: "TAKE_WHOLE, no room in the window", setup: [["SET", "window", "84"]], eval: whole(), calls: 1, reply: -1 },
+  { name: "TAKE_WHOLE, no room in the share", setup: [["HSET", "shares", "f", "34"]], eval: whole(), calls: 2, reply: -2, stored: ["shares", "f", "34"] },
+  { name: "TAKE_WHOLE, a window that is not a number", setup: [["SET", "window", "a text"]], eval: whole(), calls: 1, reply: null, error: "take-whole: count" },
+  { name: "TAKE_WHOLE, a share that is not a number", setup: [["HSET", "shares", "f", ""]], eval: whole(), calls: 2, reply: null, error: "take-whole: share", stored: ["shares", "f", ""] },
   { name: "ERASED_WITHIN, no print", setup: [], eval: within, calls: 1, reply: 0 },
   { name: "ERASED_WITHIN, prints of another kind", setup: [["SET", "list", "x"]], eval: within, calls: 1, reply: null, error: WRONGTYPE },
   { name: "ERASED_WITHIN, a print, then the clock", setup: [["HSET", "list", "p", "1"]], eval: within, calls: 2, reply: 0 },

@@ -24,6 +24,8 @@ let jPreviewPartial = false;
  */
 import { askFits, affiliateMonthsLeft, parseYearlyAsk, yearlyChoice } from "@/lib/yearly-switch-rules";
 import { YEARLY_TARGET, grantFor, mintYearlyLink, previewYearly, switchYearly, yearlyPriceBody } from "@/lib/yearly-switch";
+import { SWITCH_REQUEST_UNITS } from "@/lib/tier-switch";
+import { requestLimitFor } from "@/lib/traffic-rules";
 import { askStore, yearlyAskEmail, yearlyAsksThisMonth } from "@/lib/yearly-ask";
 import { membershipsFor, requestManageLink } from "@/lib/membership-manage";
 import { upsertContact } from "@/lib/contacts";
@@ -210,6 +212,37 @@ async function main(): Promise<void> {
   const where = new URL(sentBack.headers.get("location") ?? "https://x.invalid/");
   is("the button without the box: back to the same move, the box saying what is missing", [sentBack.status, where.pathname, where.searchParams.get("to"), where.searchParams.get("sub"), where.searchParams.get("consent")], [303, "/@harbor/manage/switch", YEARLY_TARGET, "sub_Dana00000001", "needed"]);
   is("and nothing sent to Stripe", calls.slice(unasked).filter((c) => c.method === "POST").length, 0);
+
+  part("What one press takes of the store's public requests (GPT-6.1 Terra on #6055)");
+  {
+    const real = redis.pipeline.bind(redis);
+    /** What the script that takes the rest answers in place of its count. */
+    let instead: unknown = undefined;
+    redis.pipeline = (async (batch: Parameters<typeof real>[0]) => {
+      if (!String(batch[0]?.[1]).startsWith("-- marktmorgen:take-whole:") || instead === undefined) return real(batch);
+      if (instead instanceof Error) throw instead;
+      return [instead];
+    }) as typeof redis.pipeline;
+    const counts = () => redis.keys().filter((key) => key.startsWith("nl:traffic:r:"));
+    const counted = async () => { let sum = 0; for (const key of counts()) sum += Number((await real([["GET", key]]))[0]); return sum; };
+    // Too old a figure, so a press that got room is answered "stale" and one that did not is told why before the link is read.
+    const press = async (answered?: unknown) => {
+      instead = answered;
+      const before = calls.length, held = await counted();
+      const answer = await post({ ...fields, at: String(preview.preview.at - 16 * 60) }, true);
+      return [new URL(answer.headers.get("location") ?? "https://x.invalid/").searchParams.get("status"), (await counted()) - held, calls.length - before];
+    };
+    is("the units it is counted for (SWITCH_REQUEST_UNITS), before the switch", await press(), ["stale", SWITCH_REQUEST_UNITS, 0]);
+    is("a count that does not read: told that nothing changed, never that it was too many", await press("unread"), ["error", 1, 0]);
+    is("nor when the database does not answer", await press(new Error("Redis request timed out")), ["error", 1, 0]);
+    // A window with room for the press and not for the rest.
+    const [key] = counts();
+    const [was] = await real([["GET", key]]);
+    await real([["SET", key, requestLimitFor(store) - SWITCH_REQUEST_UNITS + 1, "KEEPTTL"]]);
+    is("no room for the rest: told to wait, nothing asked of Stripe, and only the press counted", await press(), ["limited", 1, 0]);
+    await real([["SET", key, String(was), "KEEPTTL"]]);
+    redis.pipeline = real;
+  }
 
   part("The move");
   is("a figure more than 15 minutes old is not used", await switchYearly(store, token, "sub_Dana00000001", preview.preview.at - 16 * 60, TEST_CONSENT), { ok: false, reason: "stale" });

@@ -57,6 +57,11 @@ export const countKey = (folder: string, month: string) => `nl:traffic:n:${folde
 export const partsKey = (folder: string, month: string) => `nl:traffic:x:${folder}:${month}`;
 const requestsKey = (folder: string, window: string) => `nl:traffic:r:${folder}:${window}`;
 const shareKey = (folder: string, window: string) => `nl:traffic:c:${folder}:${window}`;
+/** One connection's field of a day in the shares: a print of it, never its address. */
+const shareField = (folder: string, client: string, now: number) => {
+  const day = new Date(now).toISOString().slice(0, 10);
+  return `${day}:${fingerprint(`${day}|${folder}|share|${client}`)}`;
+};
 const foldersKey = (month: string) => `nl:traffic:folders:${month}`;
 
 /** A day's set is kept until the day after it is over, and a little longer. */
@@ -467,6 +472,63 @@ export async function takePublicRequestRefusal(store: Store, who: "public" | "bu
 }
 
 /**
+ * `units` requests counted whole or not at all, in one step, against the store's window and the asking connection's
+ * share of the day: -1 when the window has no room for every one of them, -2 when the share has none, and then nothing
+ * is written; otherwise the window's count. A count that is not a whole number stops it before it writes. The window's
+ * count that begins here gets its expiry here, and the share gets its own again, as countRequest and overShare do.
+ * KEYS: the window's count; the shares. ARGV: the units; the window's figure and its expiry in seconds; the
+ * connection's field ("" when it is not known, and then no share is asked) and the share's figure.
+ */
+export const TAKE_WHOLE = `-- marktmorgen:take-whole:v1
+local units = tonumber(ARGV[1])
+local held = redis.call('GET', KEYS[1])
+if held and not string.match(held, '^%-?%d+$') then return redis.error_reply('take-whole: count') end
+if tonumber(held or '0') + units > tonumber(ARGV[2]) then return -1 end
+if ARGV[4] ~= '' then
+  local share = redis.call('HGET', KEYS[2], ARGV[4])
+  if share and not string.match(share, '^%-?%d+$') then return redis.error_reply('take-whole: share') end
+  if tonumber(share or '0') + units > tonumber(ARGV[5]) then return -2 end
+  redis.call('HINCRBY', KEYS[2], ARGV[4], units)
+  redis.call('EXPIRE', KEYS[2], ARGV[3])
+end
+local n = redis.call('INCRBY', KEYS[1], units)
+if not held then redis.call('EXPIRE', KEYS[1], ARGV[3]) end
+return n`;
+
+/**
+ * `units` public requests of work that is done whole or not begun (a membership switched, lib/tier-switch.ts), taken
+ * before it by one script (TAKE_WHOLE). takePublicRequest leaves a refused request counted, as a page resting is; many
+ * units refused so would shut out the next buyer, whose one request still fitted, and giving them back in a second
+ * command can fail, or land on a store erased in between. The answers are takePublicRequestRefusal's. The share is
+ * read as Redis holds it: what this server has not yet added to it (heldShare, fewer than SHARE_BATCH) is not in it.
+ */
+export async function takeWholePublicRequests(store: Store, who: "public" | "buyer", now: number, units: number): Promise<"ok" | PublicRequestRefusal> {
+  if (!isRedisConfigured() || !Number.isSafeInteger(units) || units < 1) return "unknown";
+  try {
+    const window = allowanceWindow(store, now);
+    if (!window) return "unknown";
+    if (store.period?.funded === true && !(await reservePaidResourceWindow(store))) return "store";
+    const whole = requestLimitFor(store, now / 1000);
+    const limit = who === "buyer" ? whole : publicVisitLimit(whole);
+    const folder = await storeFolder(storeRef(store));
+    if (!Number.isSafeInteger(limit) || limit <= 0 || !FOLDER_PATTERN.test(folder)) return "unknown";
+    const place = await poolPlace(store, now);
+    if (place !== "in") return place === "full" ? "store" : "unknown";
+    const client = await askingConnection();
+    const field = client ? shareField(folder, client, now) : "";
+    const count = oneWhole(await redisPipeline([["EVAL", TAKE_WHOLE, 2, requestsKey(folder, window.id), shareKey(folder, window.id), units, limit, keepSecondsFor(window, now), field, clientDayShare(whole)]]));
+    if (count === -1) return "store";
+    if (count === -2) return "connection";
+    if (count === null || count < units) return "unknown";
+    if (spikeMark(count, units, limit, window, now) !== null) afterAnswer(() => alertSpike(store, folder, window, count, units, limit, now));
+    return "ok";
+  } catch {
+    // The count was not made, or its answer was lost: never room, and never "too many".
+    return "unknown";
+  }
+}
+
+/**
  * `units` public requests set aside at a reading's worst, before it (lib/affiliates.ts, accepting a partnership by its
  * emailed link): taken as takePublicRequest takes them, from the asking connection's share too, except that a hold
  * refused over the window is not left counted, since nothing was read for it. What the reading did not need is given
@@ -704,8 +766,7 @@ const MAX_HELD = 20_000;
  * came back in another shape throws UnknownReplyError, as the window's count does.
  */
 async function overShare(folder: string, window: AllowanceWindow, whole: number, client: string, units: number, now: number): Promise<"within" | "over"> {
-  const day = new Date(now).toISOString().slice(0, 10);
-  const field = `${day}:${fingerprint(`${day}|${folder}|share|${client}`)}`;
+  const field = shareField(folder, client, now);
   const local = `${folder}|${window.id}|${field}`;
   if (refusedShare.has(local)) return "over";
   const held = (heldShare.get(local) ?? 0) + units;

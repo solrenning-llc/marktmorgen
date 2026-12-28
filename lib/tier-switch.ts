@@ -249,6 +249,18 @@ export function refusedUnapplied(error: unknown): error is StripeError {
 }
 
 /**
+ * What one press of "Switch now" takes of the store's public requests, tiers and yearly alike (the route takes them
+ * before the switch): its commands, SWITCH_COMMANDS at the most with every try at a lock somebody else holds, the five
+ * seconds of those tries, and up to SWITCH_STRIPE_WAITS waits on the creator's Stripe account, one after another (the
+ * lists of the link's customers, twenty at the most, are read side by side: one wait, every list's bytes), each as
+ * long as STRIPE_TIMEOUT_MS lets it be. Held above that cost in tests/plan-cost-registry.test.ts; the commands and the
+ * calls to Stripe are counted in tests/plan-switch-idempotency.test.ts.
+ */
+export const SWITCH_COMMANDS = 60;
+export const SWITCH_STRIPE_WAITS = 5;
+export const SWITCH_REQUEST_UNITS = 18;
+
+/**
  * After an unconfirmed switch the membership's lock is held a full 60 seconds from that answer (withLock, keepFullTerm,
  * whatever the reads before the charge took) and left to run out rather than let go: a new preview, whose new second makes a new key, is "busy" while the first
  * request may still be running at Stripe, and is read again afterwards.

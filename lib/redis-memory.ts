@@ -1704,6 +1704,32 @@ export class MemoryRedis {
           if (this.run(["HGET", hash, field]) !== value) return 0;
           return this.run(["HDEL", hash, field, mark]);
         }
+        // lib/traffic.ts TAKE_WHOLE: units counted in the window and in the connection's share only when both have room for all.
+        if (key.startsWith("-- marktmorgen:take-whole:v1\n") && args[0] === "2" && args.length === 8) {
+          const [, count, shares, units, limit, keep, field, most] = args;
+          const whole = (held: unknown, what: string) => {
+            if (held !== null && !/^-?\d+$/.test(String(held))) throw new Error(`take-whole: ${what}`);
+            return Number(held ?? 0);
+          };
+          this.scriptCalls += 1;
+          const held = this.run(["GET", count]);
+          if (whole(held, "count") + Number(units) > Number(limit)) return -1;
+          if (field !== "") {
+            this.scriptCalls += 1;
+            if (whole(this.run(["HGET", shares, field]), "share") + Number(units) > Number(most)) return -2;
+            this.scriptCalls += 1;
+            this.run(["HINCRBY", shares, field, units]);
+            this.scriptCalls += 1;
+            this.run(["EXPIRE", shares, keep]);
+          }
+          this.scriptCalls += 1;
+          const n = this.run(["INCRBY", count, units]);
+          if (held === null) {
+            this.scriptCalls += 1;
+            this.run(["EXPIRE", count, keep]);
+          }
+          return n;
+        }
         // lib/traffic.ts FLY_SHARE_HOLD: a hold added to a connection's share of copies only under a token not yet there.
         if (key.startsWith("-- marktmorgen:fly-share-hold:v1\n") && args[0] === "1" && args.length === 6) {
           const [, hash, field, token, units, keep] = args;

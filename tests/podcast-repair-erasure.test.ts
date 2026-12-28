@@ -12,7 +12,7 @@ import { createHash, randomBytes } from "node:crypto";
 import test from "node:test";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setSubscription, storeForEmail } from "@/lib/store";
 import { ORDER_WRITE_IF_HELD, orderWriteIfHeld } from "@/lib/order-data";
-import { feedToken, forgetPodcastPerson } from "@/lib/podcast-access";
+import { feedToken, forgetPodcastPerson, tokenKey } from "@/lib/podcast-access";
 import { ORDERS_FEED_COMMANDS } from "@/lib/buyer-orders-rules";
 import { store as redis } from "./redis-stub";
 import { paidPeriod } from "./billing-period-fixture";
@@ -110,17 +110,21 @@ test("one feed, new, handed out again or repaired, asks no more than the buyer's
   said.repaired = await asked(async () => assert.ok(await feedToken(first.store, first.id, EMAIL)));
   said.again = await asked(async () => assert.ok(await feedToken(first.store, first.id, EMAIL)));
   said.fresh = await asked(async () => assert.ok(await feedToken(first.store, first.id, "another@example.test")));
+  const second = await addProduct(OWNER, "A second show", "", "19", null);
+  assert.ok(second.ok);
+  const shop = (await storeForEmail(OWNER))!;
+  said.first = await asked(async () => assert.ok(await feedToken(shop, second.product.id, EMAIL)));
   // The repair that another call's write of the same grant comes just before: read once more to compare them.
   const raced = await world();
   redis.pipeline = (async (commands: Commands) => {
     if (isGrantWrite(commands)) {
       const token = String(redis.run(["GET", indexes()[0]]));
-      redis.run(["SET", `nl:pod:t:${token}`, JSON.stringify({ s: raced.store.statsId, h: raced.store.handle, p: raced.id, e: EMAIL })]);
+      redis.run(["SET", tokenKey(token), JSON.stringify({ s: raced.store.statsId, h: raced.store.handle, p: raced.id, e: EMAIL })]);
     }
     return original(commands);
   }) as Pipeline;
   try { said.raced = await asked(async () => assert.ok(await feedToken(raced.store, raced.id, EMAIL))); } finally { redis.pipeline = original; }
-  assert.ok(Math.max(...Object.values(said)) <= ORDERS_FEED_COMMANDS, JSON.stringify(said));
+  assert.equal(Math.max(...Object.values(said)), ORDERS_FEED_COMMANDS, JSON.stringify(said));
 });
 
 test("a held write needs its key and the value, and an answer nobody knows is never a write", async () => {

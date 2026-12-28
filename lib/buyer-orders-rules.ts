@@ -62,10 +62,11 @@ export const ORDERS_IMPORTED_ENTRY_COMMANDS = 2;
 export const ORDERS_ROOM_COMMANDS = 6;
 /**
  * Commands one private podcast feed makes at the most (lib/podcast-access.ts, feedToken), with the room its write is
- * counted in and every command inside its scripts: a feed made new (one handed out again makes 7, one repaired 23).
+ * counted in and every command inside its scripts: the first feed made for a product, which also
+ * notes the product (another one of it makes 24, one repaired 23, one handed out again 7).
  * Held in tests/podcast-repair-erasure.test.ts.
  */
-export const ORDERS_FEED_COMMANDS = 24;
+export const ORDERS_FEED_COMMANDS = 25;
 /**
  * Commands one course's progress on the list makes at the most (lib/purchase-cards.ts, extrasFor; 560 [AS1]): its
  * outline read whole at COURSE_BYTES (lib/api-read-rules.ts), and one SMISMEMBER of its lessons (MAX_LESSONS ids of 12

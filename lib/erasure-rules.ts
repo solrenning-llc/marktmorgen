@@ -174,7 +174,7 @@ export const ERASE_PER: Record<keyof ErasureSize, [number, number]> = {
   // index's and cached answer's names and the index's token; its member in the set read (an id of at most 80 bytes),
   // its index's name in a SCAN page (at most 204 bytes) and the index's reply (a 48-character token): counted at 1,000 bytes. A
   // product still in the catalog is counted here too, over what it costs.
-  podcastProducts: [3, 1_000],
+  podcastProducts: [4, 1_000],
   // Members stay inside Redis; only two counts return. Their commands are counted by batches below.
   checkoutAsks: [0, 0],
   // A waitlist mark read (#4462, Claude 7 MÉDIO 4 and 8): its member in the SMEMBERS reply (a product id, 64 bytes at

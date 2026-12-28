@@ -39,7 +39,12 @@ export async function POST(request: NextRequest) {
     if (action === "connect") {
       const before = (await syncView(store)).connected;
       const result = await connect(store, guarded.body.provider, text(guarded.body.key, MAX_KEY_LENGTH + 1));
-      if (!result.ok) return Response.json({ ok: false, error: "refused", message: result.message }, { status: 400 });
+      if (!result.ok) {
+        // The new key is in place, with the store's own record still to follow it: said as a finished one is.
+        const { kept } = result;
+        if (kept) after(() => noticeCreator(store, { kind: "email-platform-connected", name: PROVIDER_NAMES[kept] }));
+        return Response.json({ ok: false, error: "refused", message: result.message }, { status: 400 });
+      }
       const now = result.view.connected;
       // Buyers' details can leave through it, so a new connection is reported
       // to the creator's inbox (lib/account-notice.ts), as a webhook is.

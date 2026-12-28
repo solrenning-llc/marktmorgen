@@ -118,6 +118,7 @@ for (const [landed, again] of [[true, false], [false, false], [true, true]]) {
       if (again) {
         assert.equal(result.ok, false, "not known is never said to be saved, nor thrown at the creator");
         assert.match(result.ok ? "" : result.message, /could not confirm/, "nor said to be not saved");
+        assert.equal(result.ok ? "" : result.kept, undefined, "nor is the key known to be in place");
         return;
       }
       const now = (await storeForEmail(OWNER))!;
@@ -307,7 +308,7 @@ test("after an answer that does not read, only the key as it is now says whether
   }
 });
 
-test("the store's own record cannot be changed after the key was kept: said as not confirmed, never as nothing changed, and saving again puts both right", async () => {
+test("the store's own record cannot be changed after the key was kept: said as saved in part, never as nothing changed, and saving again puts both right", async () => {
   const store = await liveStore();
   answerWith([ACCOUNT, TWO_FORMS]);
   assert.equal((await connect(store, "kit", KEY)).ok, true);
@@ -325,7 +326,11 @@ test("the store's own record cannot be changed after the key was kept: said as n
   try {
     answerWith([TWO_FORMS]);
     const lost = await saveSettings(connected, settings);
-    assert.match(lost.ok ? "" : lost.message, /could not confirm/);
+    assert.match(lost.ok ? "" : lost.message, /Only part of this was saved/);
+    kept = false;
+    answerWith([ACCOUNT, FORMS]);
+    const cut = await connect(connected, "kit", KEY);
+    assert.deepEqual(cut.ok ? null : [/Only part/.test(cut.message), cut.kept], [true, "kit"], "a connect too, and the new key is known to be in place");
   } finally {
     redis.pipeline = plain;
     console.error = quiet;
@@ -364,9 +369,20 @@ test("what is wrong with the key that is kept stays said when a new key could no
   }
   assert.notEqual(redis.run(["GET", bad]), null, "the old key is still the one in use, and still refused");
   answerWith([ACCOUNT, FORMS]);
-  redis.run(["HSET", `nl:esync:tags:${store.statsId}`, "kit|course", "1"]);
+  const tags = `nl:esync:tags:${store.statsId}`;
+  redis.run(["HSET", tags, "kit|course", "1"]);
+  let atWrite: unknown = null;
+  redis.pipeline = (async (batch: (string | number)[][]) => {
+    if (String(batch[0]?.[1]).startsWith("-- marktmorgen:store-keep-live:v1")) {
+      atWrite = redis.run(["EXISTS", tags]);
+      // Someone is sent with the old key at this very moment, which learns the old account's tag again.
+      redis.run(["HSET", tags, "kit|course", "1"]);
+    }
+    return plain(batch);
+  }) as typeof redis.pipeline;
   const again = await connect((await storeForEmail(OWNER))!, "kit", `${KEY}2`);
-  assert.deepEqual([again.ok, redis.run(["GET", bad]), redis.run(["EXISTS", `nl:esync:tags:${store.statsId}`])], [true, null, 0], "nor is a tag of the old account used");
+  redis.pipeline = plain;
+  assert.deepEqual([again.ok, redis.run(["GET", bad]), atWrite, redis.run(["EXISTS", tags])], [true, null, 0, 0], "nor is a tag of the old account used, before or after");
 });
 
 test("the whole email-platform route, at its worst, stays inside the studio and integration units it takes", async () => {
@@ -428,6 +444,22 @@ test("the whole email-platform route, at its worst, stays inside the studio and 
       // The creator's notice after a new connection is an inbox message, priced by UNIT_COST.inbox, not here.
       assert.ok(billed <= studio + integration, `${name} bills ${billed}, over the ${studio + integration} of its two units`);
     }
+    // A new key kept with the store's own record left behind it is told to the creator as a finished connect is.
+    unreadable = false;
+    const counted = redis.pipeline;
+    let kept = false;
+    redis.pipeline = (async (batch: (string | number)[][]) => {
+      if (kept) throw new Error("synthetic: nothing answers");
+      kept = String(batch[0]?.[1]).startsWith("-- marktmorgen:store-keep-live:v1");
+      return counted(batch);
+    }) as typeof redis.pipeline;
+    const quiet = console.error;
+    console.error = () => {};
+    afterTasks.length = 0;
+    answerWith([ACCOUNT, TWO_FORMS]);
+    const cut = await post({ action: "connect", provider: "kit", key: `${KEY}3` });
+    console.error = quiet;
+    assert.deepEqual([cut.status, kept, afterTasks.length], [400, true, 1]);
   } finally {
     (redis as { run: typeof plainRun }).run = plainRun;
     redis.pipeline = plainPipeline;

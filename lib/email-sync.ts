@@ -266,7 +266,7 @@ function refFor(config: Config | null): EmailSyncRef | null {
   return { buyers: config.buyers, products: config.buyers === "some" ? config.products : [] };
 }
 
-type NotSaved = "gone" | "unsaved" | "unknown";
+type NotSaved = "gone" | "unsaved" | "partly" | "unknown";
 
 /**
  * Keeps the platform's settings and sealed key, or forgets them (null). A key is written after a slow provider call
@@ -275,9 +275,10 @@ type NotSaved = "gone" | "unsaved" | "unknown";
  * else, so a save that is refused or never arrives changes nothing. The store's own reference follows it.
  *
  * "gone": the store was gone, being erased, moved or another by then, and nothing was written. "unsaved": the answer was
- * lost and, read back, the settings are not the new ones: nothing was changed. "unknown": nobody could read which are
- * kept, or the store's reference could not be changed after them; the save is not said to have worked, nor to have
- * failed, and saving again puts both right. Forgetting only deletes, which can never put an erased store's key back.
+ * lost and, read back, the settings are not the new ones: nothing was changed. "partly": the settings and the key are
+ * kept, and the store's reference could not be changed after them; saving again puts both right, which reloading does
+ * not show. "unknown": nobody could read which are kept, or the store was not there any more for its reference; the save
+ * is not said to have worked, nor to have failed. Forgetting only deletes, which can never put an erased store's key back.
  */
 async function writeConfig(store: Store, config: Config | null): Promise<"saved" | NotSaved> {
   const statsId = store.statsId as string;
@@ -295,11 +296,12 @@ async function writeConfig(store: Store, config: Config | null): Promise<"saved"
   const kept = answer === "unknown" ? await readBack(statsId, value) : answer;
   if (kept !== "kept") return kept;
   // Null: the store was removed or moved to another address after its settings were kept.
-  const next = await setEmailSyncRef(storeRef(store), refFor(config), store).catch((error: unknown) => {
+  try {
+    return (await setEmailSyncRef(storeRef(store), refFor(config), store)) ? "saved" : "unknown";
+  } catch (error) {
     console.error("changing a store's email platform reference failed", error);
-    return null;
-  });
-  return next ? "saved" : "unknown";
+    return "partly";
+  }
 }
 
 /**
@@ -318,6 +320,7 @@ async function readBack(statsId: string, value: string): Promise<"kept" | "unsav
 const NOT_SAVED: Record<NotSaved, string> = {
   gone: "The store changed while this was being saved, so nothing was saved. Open the studio and try again.",
   unsaved: "This could not be saved just now, and your settings are as they were. Try again in a moment.",
+  partly: "Only part of this was saved. Press the same button again to finish.",
   unknown: "We could not confirm whether this was saved. Reload the page to see your settings before you try again.",
 };
 
@@ -928,7 +931,8 @@ async function viewAfterWrite(
   }
 }
 
-export type ConnectResult = { ok: true; view: SyncView; targets: Target[] } | { ok: false; message: string };
+/** `kept`: the new key is in place although the save did not finish, so the creator is still told of it (the route). */
+export type ConnectResult = { ok: true; view: SyncView; targets: Target[] } | { ok: false; message: string; kept?: EmailProvider };
 
 function words(error: unknown, provider: EmailProvider): string {
   return error instanceof PlatformError ? error.message : `${PROVIDER_NAMES[provider]} could not be reached. Try again in a moment.`;
@@ -975,12 +979,13 @@ export async function connect(store: Store, rawProvider: unknown, rawKey: unknow
     since: same && existing ? existing.since : now,
     connectedAt: now,
   };
-  // The ids of tags belong to the account of the key before, and are only learned again; what was wrong with that key
-  // goes once the new one is kept, never while the old one stays.
+  // The ids of tags belong to the account of the key before, and are only learned again. They go before the new key is
+  // kept, or it could be used with them, and once more after, with what was wrong with the key before (never while that
+  // one stays): a person sent meanwhile with the key before learns its ids again.
   await redisPipeline([["DEL", tagsKey(store.statsId)]]);
   const wrote = await writeConfig(store, config);
-  if (wrote !== "saved") return { ok: false, message: NOT_SAVED[wrote] };
-  await redisPipeline([["DEL", badKey(store.statsId)]]).catch((error: unknown) => console.error("clearing an email platform's old problem failed", error));
+  if (wrote !== "saved") return { ok: false, message: NOT_SAVED[wrote], ...(wrote === "partly" ? { kept: provider } : {}) };
+  await redisPipeline([["DEL", badKey(store.statsId), tagsKey(store.statsId)]]).catch((error: unknown) => console.error("clearing an email platform's old problem failed", error));
   return { ok: true, view: await viewAfterWrite(store, config, null), targets };
 }
 

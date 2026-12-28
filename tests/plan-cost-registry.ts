@@ -3360,7 +3360,7 @@ export const COST_LINES: CostLine[] = [
       { file: "lib/affiliate-payday.ts", names: ["claimMonth", "if (!(await keepMonth(store.statsId, month))) throw", "payWithPayPal(store)"] },
       // An email platform's sealed key kept through the store's fence (Codex L-20261121-0237), priced in UNIT_COST.integration.
       { file: "lib/live-fence.ts", names: ["STORE_KEEP_LIVE_COMMANDS", "keepIfStoreLive"] },
-      { file: "lib/email-sync.ts", names: ["keepIfStoreLive(await storeLiveFence(live), cfgKey(statsId)"] },
+      { file: "lib/email-sync.ts", names: ["keepIfStoreLive(await storeLiveFence(store), cfgKey(statsId)"] },
     ],
     basis: "Every call of the window, held at 2 GB for ten seconds while the other service answers; what the service charges is nothing to us, and AI captions are bought apart. A press of \"Pay with PayPal\" costs more than a call (its own commands with both lock EVALs, its whole book read with no product read for its title, up to sixty seconds), so it takes PAYPAL_PRESS_BASE_UNITS and one more for each PAYPAL_PRESS_UNIT_COMMANDS of its book read at the program's size, counted first, which cover it at every size; payday's auto-pay, one a month, takes no unit and is added once at its most (PAYPAL_PRESS). The bytes the press's book read moves are the open question every reader of the whole book shares, not priced here and never zero.",
   },

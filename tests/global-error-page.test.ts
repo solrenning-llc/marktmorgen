@@ -10,6 +10,7 @@
  * - 2.5.5: both targets at least 44 x 44 px, in the page's own styles;
  * - 1.4.6: text and both controls at 7:1 or more, in the light and in the dark scheme;
  * - 2.4.7 / 2.4.13: a 3 px focus ring of its own;
+ * - a skip link first in the body (AX274 Part A 4): hidden until it takes the focus, then 44 x 44 px, in the link color on the page's own background;
  * - nothing of the error on the screen: neither its message nor its digest.
  */
 import { existsSync } from "node:fs";

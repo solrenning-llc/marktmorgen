@@ -221,7 +221,8 @@ async function run(): Promise<void> {
   store.run(["HSET", sandbox[0], "bytes", "lots"]);
   is("a record that does not read as written, null", await drawPage(withCookie(cookieHeader), at(clock)), null);
   store.run(["HSET", sandbox[0], "bytes", String(STUDIO_DEMO_SEED_BYTES)]);
-  clock = session.expiresAt;
+  // Redis still answers a key in the millisecond it ends, and drops it in the next.
+  clock = session.expiresAt + 1;
   is("expired in Redis too: the record is gone", [store.run(["EXISTS", sandbox[0]]), await drawPage(withCookie(cookieHeader), at(clock))], [0, null]);
   clock = T0;
 

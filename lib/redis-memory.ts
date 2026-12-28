@@ -186,7 +186,7 @@ export class MemoryRedis {
   /** Drops a key whose time is up, before anything reads it. */
   private live(key: string): void {
     const ends = this.until.get(key);
-    if (ends !== undefined && this.clock() >= ends) {
+    if (ends !== undefined && this.clock() > ends) {
       this.data.delete(key);
       this.until.delete(key);
     }

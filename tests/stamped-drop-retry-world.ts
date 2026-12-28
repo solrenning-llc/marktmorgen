@@ -13,6 +13,11 @@ export function listInPagesOf(n: number): void {
   pageSize = n;
 }
 let failing = 0;
+/** What a deletion does first: the test's clock moving on, or a look at the list. */
+let before: () => void | Promise<void> = () => {};
+export function beforeDeletes(run: () => void | Promise<void>): void {
+  before = run;
+}
 /** The next `n` deletions fail as a Blob that could not be reached does. */
 export function failDeletes(n: number): void {
   failing = n;
@@ -33,6 +38,7 @@ export async function list(options: { prefix?: string; cursor?: string; limit?: 
 }
 
 export async function del(pathnames: string | string[]): Promise<void> {
+  await before();
   if (failing > 0) {
     failing -= 1;
     throw new Error("Vercel Blob: the request timed out");

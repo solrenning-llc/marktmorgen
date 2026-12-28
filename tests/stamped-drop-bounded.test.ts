@@ -6,7 +6,7 @@
  * from what is left, and the copies are all deleted in the end.
  *
  * Vercel Blob is stood in for in memory (tests/stamped-drop-retry-world.ts), listing a hundred names a page with a
- * cursor each; Redis is the repository's in-memory stand-in; every file is synthetic.
+ * cursor each, with a deletion that can take the test's own time; Redis is the repository's in-memory stand-in; every file is synthetic.
  */
 import * as stamp from "@/lib/pdf-stamp";
 import * as world from "./stamped-drop-retry-world";
@@ -55,6 +55,38 @@ async function main(): Promise<void> {
   is("what was left is put down for later", [left(otherFolder), await queued(otherFolder)], [10, true]);
   await stamp.retryStampDrops(1);
   is("and the next try finishes it", [left(otherFolder), await queued(otherFolder)], [0, false]);
+
+  part("A removal stopped midway leaves its folder on the list, which it wrote before its first deletion");
+  const third = { pathname: `stores/${FOLDER}/0000000003/Notes.pdf`, name: "Notes.pdf", contentType: "application/pdf" };
+  const thirdFolder = stamp.copyFolder(third);
+  const fill = (into: string, count: number) => { for (let i = 0; i < count; i += 1) world.files.set(`${into}${String(i).padStart(6, "0")}.pdf`, new Uint8Array(1)); };
+  fill(thirdFolder, 60);
+  const seen: boolean[] = [];
+  world.beforeDeletes(async () => { seen.push(await queued(thirdFolder)); });
+  await stamp.dropStamped(third);
+  is("on the list at each deletion, off it once the folder is empty", [seen, left(thirdFolder), await queued(thirdFolder)], [[true, true], 0, false]);
+
+  part("And a try stops when its time is up, with one step done at least");
+  const real = Date.now;
+  let clock = real();
+  Date.now = () => clock;
+  try {
+    fill(thirdFolder, 1_000);
+    world.beforeDeletes(() => { clock += 2_000; });
+    await stamp.dropStamped(third);
+    is("a removal: three steps of fifty in five seconds", [1_000 - left(thirdFolder), await queued(thirdFolder)], [150, true]);
+    await stamp.retryStampDrops(1, undefined, stamp.STAMP_DROP_AFTER_COPY_MS);
+    is("after a buyer's copy: one step", [1_000 - left(thirdFolder), await queued(thirdFolder)], [200, true]);
+    await stamp.retryStampDrops(1, undefined, 0);
+    is("with no time at all: one step still, so each try moves on", 1_000 - left(thirdFolder), 250);
+    fill(otherFolder, 1_000);
+    await redis.pipeline([["SADD", stamp.DROP_QUEUE, otherFolder]]);
+    await stamp.retryStampDrops(2, undefined, stamp.STAMP_DROP_AFTER_COPY_MS);
+    is("and one folder of the two", 2_000 - left(thirdFolder) - left(otherFolder), 300);
+  } finally {
+    Date.now = real;
+    world.beforeDeletes(() => {});
+  }
   done();
 }
 

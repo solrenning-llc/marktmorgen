@@ -485,7 +485,7 @@ export async function stampedDelivery(
     // Copies left over by a removal the file store failed are tried again here too, a few at a time; the buyer's
     // copy is already made, and a failure leaves them on the list for the next try. This file's own folder is kept
     // for a later try: emptying it now would delete the copy handed over below.
-    await retryStampDrops(RETRY_PER_CALL, copyFolder(file)).catch((error: unknown) => console.error("stamped copies left from before could not be deleted yet; they stay on the list", error));
+    await retryStampDrops(RETRY_PER_CALL, copyFolder(file), STAMP_DROP_AFTER_COPY_MS).catch((error: unknown) => console.error("stamped copies left from before could not be deleted yet; they stay on the list", error));
     return { kind: "kept", copy };
   } catch (error) {
     console.error("keeping a stamped copy failed; it is sent without being kept", error);
@@ -494,33 +494,42 @@ export async function stampedDelivery(
 }
 
 /**
- * Folders of stamped copies whose deletion failed, each tried again until its copies are gone: every copy carries
- * a buyer's email and counts in the store's paid storage, so a failed deletion is never counted as done.
+ * Folders of stamped copies not known to be empty yet: one being emptied, one whose deletion failed and one with more
+ * copies than a try deletes. Each is tried again until its copies are gone: every copy carries a buyer's email and
+ * counts in the store's paid storage, so a deletion that did not finish is never counted as done.
  */
 export const DROP_QUEUE = "nl:stamp:drop";
-/** How many such folders one removal or one new copy tries again: a few calls to the file store at most. */
+/** How many such folders one removal or one new copy tries again, within the time below. */
 const RETRY_PER_CALL = 2;
 /** What copyFolder makes, and so the only thing read from the list that is ever listed and deleted. */
 const COPY_FOLDER = new RegExp(`^(?:${VAULT_PREFIX}|stores)/[^/]+/stamped/[0-9a-f]{24}/$`);
 
-/**
- * The most pages (a thousand copies each) one try lists in one folder of stamped copies (issue #4137, Codex V): a
- * folder holding more is emptied that many pages at a time, over several tries, so no try asks the file store for
- * more listings, or holds more names in memory, than this. High enough that nearly every file's copies, which carry
- * their buyers' addresses, go at once.
- */
+/** The most pages (a thousand copies each) one try lists in one folder of stamped copies (issue #4137, Codex V). */
 export const STAMP_DROP_LIST_PAGES = 10;
+/** Copies deleted between two looks at the clock: the store that charges nothing to send deletes them one by one. */
+const DROP_STEP = 50;
+/** After how long a removal's try begins no other DROP_STEP: the creator waits for it. */
+export const STAMP_DROP_MS = 5_000;
+/** The same for the folders left from before, tried after a buyer's new copy: the buyer waits for it. */
+export const STAMP_DROP_AFTER_COPY_MS = 1_000;
 
 /**
- * Deletes the files of a folder of stamped copies, at most STAMP_DROP_LIST_PAGES pages of them: answers true when that
- * was the whole folder (it is empty now), false when more are left for a later try. Throws when a page cannot be read
- * in its exact shape or a file is not deleted; only files listed in a page read whole are deleted.
+ * Deletes the files of a folder of stamped copies, a page at a time, until `until` or STAMP_DROP_LIST_PAGES pages:
+ * answers true when the folder is empty, false when some may be left for a later try. The first DROP_STEP of a try is
+ * always deleted, so each try moves on. Throws when a page cannot be read in its exact shape or a file is not deleted;
+ * only files listed in a page read whole are deleted.
  */
-async function deleteFolder(folder: string): Promise<boolean> {
-  const { paths: copies, complete } = await listFilesUpTo(folder, STAMP_DROP_LIST_PAGES);
-  // The site's own copies: their backup records say so (lib/backup-deletions.ts).
-  for (let i = 0; i < copies.length; i += 1000) await deleteFile(copies.slice(i, i + 1000), "site_cleanup");
-  return complete;
+async function deleteFolder(folder: string, until: number): Promise<boolean> {
+  for (let page = 0; page < STAMP_DROP_LIST_PAGES; page += 1) {
+    const { paths, complete } = await listFilesUpTo(folder, 1);
+    for (let i = 0; i < paths.length; i += DROP_STEP) {
+      if (page + i > 0 && Date.now() >= until) return false;
+      // The site's own copies: their backup records say so (lib/backup-deletions.ts).
+      await deleteFile(paths.slice(i, i + DROP_STEP), "site_cleanup");
+    }
+    if (complete) return true;
+  }
+  return false;
 }
 
 /** Puts a folder down to be tried again. False when that could not be confirmed (rule 24: SADD answers 0 or 1). */
@@ -535,27 +544,35 @@ async function noteDrop(folder: string): Promise<boolean> {
   }
 }
 
+/** Takes a folder off the list, once every copy in it is confirmed deleted. */
+async function takeOffDrop(folder: string): Promise<void> {
+  const gone = repliesFor(await redisPipeline([["SREM", DROP_QUEUE, folder]]), 1);
+  const count = gone ? countOf(gone[0]) : null;
+  if (count === null || count > 1) throw new UnknownReplyError("a folder of deleted copies taken off the list");
+}
+
 /**
- * Tries again up to `limit` folders a deletion left behind, and answers how many were emptied. A folder leaves the
- * list only after every copy in it is confirmed deleted, emptied STAMP_DROP_LIST_PAGES pages a try (a folder with more
- * stays for the next try); the first that fails stops the try and stays. A list read
+ * Tries again up to `limit` folders a deletion left behind, `ms` for all of them, and answers how many were emptied. A
+ * folder leaves the list only after every copy in it is confirmed deleted (one with more than a try deletes stays for
+ * the next); the first that fails stops the try and stays. A list read
  * in any shape but an exact list of text throws (UnknownReplyError), and nothing is deleted on it.
  */
-export async function retryStampDrops(limit: number, keep?: string): Promise<number> {
+export async function retryStampDrops(limit: number, keep?: string, ms = STAMP_DROP_MS): Promise<number> {
   if (!isRedisConfigured()) return 0;
   const replies = repliesFor(await redisPipeline([["SRANDMEMBER", DROP_QUEUE, limit]]), 1);
   const folders = replies ? stringList(replies[0]) : null;
   if (!folders || folders.length > limit) throw new UnknownReplyError("the stamped copies to delete");
+  const until = Date.now() + ms;
   let emptied = 0;
+  let tried = 0;
   for (const folder of folders) {
     // `keep` is the folder of a copy being handed over right now: it stays on the list for a later try, so a new
     // copy is never deleted by its own call (Codex M on #3312).
     if (!COPY_FOLDER.test(folder) || folder === keep) continue;
-    // Emptied a part at a time: a folder with more than one try lists stays on the list for the next (issue #4137).
-    if (!(await deleteFolder(folder))) continue;
-    const gone = repliesFor(await redisPipeline([["SREM", DROP_QUEUE, folder]]), 1);
-    const count = gone ? countOf(gone[0]) : null;
-    if (count === null || count > 1) throw new UnknownReplyError("a folder of deleted copies taken off the list");
+    if (tried > 0 && Date.now() >= until) break;
+    tried += 1;
+    if (!(await deleteFolder(folder, until))) continue;
+    await takeOffDrop(folder);
     emptied += 1;
   }
   return emptied;
@@ -579,20 +596,21 @@ export async function dropWrittenCopy(file: Pick<ProductFile, "pathname" | "name
 
 /**
  * Deletes every stamped copy made from a file, once the file itself is gone. It never fails the removal that
- * called it (the file is already off the product): a folder the file store could not list whole or empty is put
- * down in DROP_QUEUE and tried again by the next removal or new copy, and the log says so when even that cannot be.
+ * called it (the file is already off the product). The folder is put down in DROP_QUEUE before its first copy is
+ * deleted and taken off once it is empty, so what a try does not reach, or a request stopped midway leaves, is tried
+ * again by the next removal or new copy; the log says so when it could not be put down.
  */
 export async function dropStamped(file: Pick<ProductFile, "pathname" | "name" | "contentType">): Promise<void> {
   if (!isStampable(file)) return;
   await retryStampDrops(RETRY_PER_CALL).catch((error: unknown) => console.error("stamped copies left from before could not be deleted yet; they stay on the list", error));
   const folder = copyFolder(file);
+  const noted = await noteDrop(folder);
+  const lost = `stamped copies may be left in ${folder}, and nothing will try again: the list could not be written`;
   try {
-    // A folder with more copies than one try lists is put down for the next tries, as a failed one is (issue #4137).
-    if (!(await deleteFolder(folder)) && !(await noteDrop(folder))) {
-      console.error(`stamped copies left in ${folder} after one try's pages, and nothing will try again: the list could not be written`);
-    }
+    if (!(await deleteFolder(folder, Date.now() + STAMP_DROP_MS))) {
+      if (!noted) console.error(lost);
+    } else if (noted) await takeOffDrop(folder);
   } catch (error) {
-    if (await noteDrop(folder)) console.error("could not delete stamped copies; put down to be tried again", error);
-    else console.error(`could not delete stamped copies in ${folder}, and nothing will try again: the list could not be written`, error);
+    console.error(noted ? "could not delete stamped copies whole; they stay on the list to be tried again" : lost, error);
   }
 }

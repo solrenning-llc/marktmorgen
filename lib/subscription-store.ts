@@ -12,7 +12,8 @@
  *
  * `orLetGo`: before failing, the store that let the address go and pays as this customer. It keeps another plan or none,
  * so the subscription may be of a later store at that address, removed since: only for a caller that asks about that
- * too (applyListed, lib/billing-sync.ts), never to pause a store for a dispute or to give it an assistant.
+ * too (applyListed, lib/billing-sync.ts), never to pause a store for a dispute or to give it an assistant. So a store
+ * that let its address go and then changed plans is not found for a dispute of the plan it had before.
  *
  * The address Stripe holds for a customer is the one the account had when it first paid. An account whose sign-in
  * address changed since is not found by it: then only the store the name leads to is, as before.

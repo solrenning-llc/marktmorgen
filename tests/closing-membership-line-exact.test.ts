@@ -16,7 +16,7 @@ import { done, is, part } from "./check";
 process.env.STRIPE_SECRET_KEY = "sk_test_closing_membership_line_exact_only";
 
 const PERIOD = { start: 1_700_000_000, end: 1_702_592_000 };
-const membership = (extra: Record<string, unknown> = {}) => ({ type: "subscription", amount: 2_000, period: PERIOD, discount_amounts: [{ amount: 1_000 }], ...extra });
+const membership = (extra: Record<string, unknown> = {}) => ({ type: "subscription", proration: false, amount: 2_000, period: PERIOD, discount_amounts: [{ amount: 1_000 }], ...extra });
 const other = (extra: Record<string, unknown> = {}) => ({ type: "invoiceitem", amount: 1_000, ...extra });
 
 /** The share, or "unknown" when the invoice's money could not be read (the closing tries the member again). */
@@ -28,7 +28,7 @@ function share(invoice: Parameters<typeof membershipLineOf>[0]): number | null |
   }
 }
 
-const invoice = (lines: Record<string, unknown>[], amount_paid: unknown = 2_000) => ({ lines: { data: lines as never[] }, amount_paid });
+const invoice = (lines: Record<string, unknown>[], amount_paid: unknown = 2_000) => ({ lines: { has_more: false, data: lines as never[] }, amount_paid });
 
 async function main() {
 part("An invoice whose money reads: the membership's share, as before");
@@ -82,6 +82,8 @@ const MEMBER = "sub_ClosingLineExa1";
 const CUSTOMER = "cus_ClosingLineExa";
 const HANDLE = "closing-line-exact";
 const writes: string[] = [];
+/** What the lines of an invoice, asked for on their own, answer. */
+let more: unknown = null;
 let lists: Record<string, Record<string, unknown>[]> = {};
 const sub = { id: MEMBER, status: "active", metadata: { store: HANDLE }, customer: { id: CUSTOMER, email: "member@example.com" } };
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -96,13 +98,14 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   }
   if (path === `/subscriptions/${MEMBER}`) return json(sub);
   if (path === "/invoices") return json({ object: "list", data: lists[url.searchParams.get("status") ?? ""] ?? [], has_more: false });
+  if (path === "/invoices/in_LineExactPaid1/lines" && more) return json(more);
   return json({ error: { message: `no stand-in for ${method} ${path}` } }, 404);
 }) as typeof fetch;
 
 const PE = Math.floor(ENDED_AT / 1000) + 20 * 86_400;
 const paidInvoice = (lineExtra: Record<string, unknown>, ownExtra: Record<string, unknown> = {}, n = 1, pe = PE) => ({
   id: `in_LineExactPaid${n}`, status: "paid", amount_paid: 2_000, currency: "usd", payment_intent: `pi_LineExactPaid${n}`, subscription: MEMBER, customer: CUSTOMER,
-  lines: { data: [{ type: "subscription", proration: false, amount: 2_000, discount_amounts: [], period: { start: pe - 30 * 86_400, end: pe }, ...ownExtra }, { type: "invoiceitem", amount: 500, ...lineExtra }] },
+  lines: { has_more: false, data: [{ type: "subscription", proration: false, amount: 2_000, discount_amounts: [], period: { start: pe - 30 * 86_400, end: pe }, ...ownExtra }, { type: "invoiceitem", amount: 500, ...lineExtra }] },
 });
 /** An older paid invoice whose period was already used up before the closing. */
 const OLDER_PE = PE - 60 * 86_400;
@@ -121,9 +124,10 @@ async function hold(lineExtra: Record<string, unknown>, paidList: Record<string,
   lists = { open: [ownOpen], draft: [ownDraft], paid: paidList };
   const counts = await retryHolds(store, ENDED_AT, Date.now() + 10_000);
   const paid = await redis.run(["HGETALL", paidKey(folder)]);
-  const row = Array.isArray(paid) && paid.length >= 2 ? JSON.parse(String(paid[1])) as { pe?: number } : null;
+  const row = Array.isArray(paid) && paid.length >= 2 ? JSON.parse(String(paid[1])) as { pe?: number; amt?: number } : null;
+  const calls = Number(await redis.run(["HGET", workKey(folder), "calls"]));
   const keys = await redis.run(["HKEYS", workKey(folder)]);
-  return { counts, writes: [...writes], paid: Array.isArray(paid) ? paid.length : -1, pe: row?.pe, retried: Array.isArray(keys) && keys.map(String).includes(`f:${MEMBER}`) };
+  return { counts, writes: [...writes], paid: Array.isArray(paid) ? paid.length : -1, pe: row?.pe, amt: row?.amt, calls, retried: Array.isArray(keys) && keys.map(String).includes(`f:${MEMBER}`) };
 }
 
 part("At a closing, a paid invoice whose money reads: the member is held as before");
@@ -176,13 +180,16 @@ part("Closing shares need the whole invoice line list (Claude 5, 7111601149)");
 const ownForPage = membership({ amount: 2_000, discount_amounts: [] });
 is("whole list: only the membership share, not the whole payment", share({ lines: { data: [ownForPage, other({ amount: 3_000 })], has_more: false }, amount_paid: 5_000 } as never), 2_000);
 is("cut list: the whole payment is never assigned to its visible membership", share({ lines: { data: [ownForPage], has_more: true }, amount_paid: 5_000 } as never), "unknown");
-for (const lines of [undefined, null, [], {}, { data: null }, { data: "not a list" }, { data: [], has_more: true }, { data: [ownForPage], has_more: "false" }]) {
+for (const lines of [undefined, null, [], {}, { data: null }, { data: "not a list" }, { data: [], has_more: true }, { data: [ownForPage], has_more: "false" }, { data: [ownForPage] }]) {
   is(`unreadable line page ${JSON.stringify(lines)} is unknown`, share({ lines, amount_paid: 5_000 } as never), "unknown");
 }
 part("What the invoice took decides");
 is("it took nothing: no paid membership", share(invoice([membership(), other()], 0)), null);
 is("nor when a credit takes its lines to nothing", share(invoice([membership(), other({ amount: -1_000 })], 0)), null);
 is("the lines come to nothing together, and it took money: not known", share(invoice([membership(), other({ amount: -1_000 })])), "unknown");
+is("a line that does not say what it is for: not known", [share(invoice([membership({ type: undefined })])), share(invoice([membership(), other({ type: undefined })]))], ["unknown", "unknown"]);
+is("unless its parent says so, or that nothing made it", [share(invoice([membership(), other({ type: undefined, parent: { type: "invoice_item_details" } })])), share(invoice([membership(), other({ type: undefined, parent: null })]))], [1_000, 1_000]);
+is("the membership's line that does not say whether it is a proration: not known", [share(invoice([membership({ proration: undefined })])), share(invoice([membership({ proration: "true" })]))], ["unknown", "unknown"]);
 is("a share under half a cent: none", share(invoice([membership({ amount: 1, discount_amounts: [] }), other({ amount: 1_000 })], 100)), null);
 {
   const once = paidInvoice({});
@@ -196,6 +203,21 @@ is("a share under half a cent: none", share(invoice([membership({ amount: 1, dis
   }
 }
 is("complete empty list: no membership", share({ lines: { data: [], has_more: false }, amount_paid: 0 } as never), null);
+part("An invoice with more lines than Stripe gives with it: the rest are asked for");
+{
+  const long = paidInvoice({});
+  const whole = { object: "list", has_more: false, data: [...long.lines.data, { type: "invoiceitem", proration: true, amount: 2_500 }] };
+  const cut = () => ({ ...long, lines: { ...long.lines, has_more: true } });
+  more = whole;
+  const got = await hold({}, [cut(), paidInvoice({}, {}, 2, OLDER_PE)]);
+  is("its own share of all of them is written down, and it is held", [got.paid, got.pe, got.amt, got.retried], [2, PE, 800, false]);
+  is("(one call more)", (await hold({})).calls - got.calls, 1);
+  for (const [what, answer] of [["more than a hundred", { ...whole, has_more: true }], ["an answer that is not a list", { ...whole, object: undefined }]] as const) {
+    more = answer;
+    const not = await hold({}, [cut()]);
+    is(`${what}: not known, and tried again`, [not.writes, not.paid, not.retried], [[], 0, true]);
+  }
+}
 for (const lines of [{ data: [ownForPage], has_more: true }, undefined]) {
   const newest = { ...paidInvoice({}), lines };
   const got = await hold({}, [newest, paidInvoice({}, {}, 2, OLDER_PE)]);

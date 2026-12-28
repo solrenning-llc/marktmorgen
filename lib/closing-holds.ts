@@ -350,7 +350,16 @@ async function holdOne(account: string, folder: string, sub: Row, endedAt: numbe
     // so nothing is voided, kept or held on it, and the member is tried again whole the next day (f:). The list asked
     // for paid invoices only, so one that does not say it is paid is unread as well, never passed over for an older one.
     if (paid.some((invoice) => invoice.status !== "paid")) throw new UnknownReplyError("a member's paid invoices");
-    lastPeriodOf(paid, memberEmail(sub));
+    for (const invoice of paid) {
+      // Stripe lists an invoice's first lines with it, and the rest on their own: those of the one this comes to.
+      if ((invoice.lines as { has_more?: unknown } | null | undefined)?.has_more === true) {
+        if (!(await takeCalls(folder, 1))) return "over";
+        const lines = (await onAccount("GET", account, `/invoices/${encodeURIComponent(invoice.id as string)}/lines?limit=100`)) as { object?: unknown } | null;
+        if (lines?.object !== "list") throw new StripeListUnreadable("an invoice's lines");
+        invoice.lines = lines;
+      }
+      if (paidPeriodOf(invoice, memberEmail(sub))) break;
+    }
   }
   // A void each; a draft kept now and let go again on a release.
   if (!(await takeCalls(folder, open.length + 2 * drafts.length))) return "over";

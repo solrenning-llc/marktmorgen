@@ -258,7 +258,7 @@ export function membershipLineOf(invoice: { lines?: { data?: InvoiceLine[]; has_
   const page = invoice.lines;
   // Sharing amount_paid over only one page can give the membership another item's money. A missing or cut list
   // is unknown, so the closing retries before any hold or refund; a complete empty list still has no membership.
-  if (!Array.isArray(page?.data) || (page.has_more !== undefined && page.has_more !== false)) {
+  if (!Array.isArray(page?.data) || page.has_more !== false) {
     throw new Error("a paid invoice's complete line list could not be read");
   }
   const lines = page.data;
@@ -269,8 +269,12 @@ export function membershipLineOf(invoice: { lines?: { data?: InvoiceLine[]; has_
   // discounts are off is the paid one, so an item of US$0, or one a coupon made free, listed first never hides it
   // (coordinator 7091257612); none is no paid membership.
   const owns = lines.filter((line) => {
-    const proration = line.proration === true || line.parent?.subscription_item_details?.proration === true;
+    // What the line is for: its type, or its parent's in newer API versions, where null is a line no subscription made.
+    if (typeof line.type !== "string" && line.parent !== null && typeof line.parent?.type !== "string") throw new Error("a paid invoice line does not say what it is for");
+    const prorated = line.proration ?? line.parent?.subscription_item_details?.proration;
+    const proration = prorated === true;
     const subscription = line.type === "subscription" || line.parent?.type === "subscription_item_details";
+    if (subscription && typeof prorated !== "boolean") throw new Error("a paid invoice line does not say whether it is a proration");
     return subscription && !proration;
   });
   for (const line of owns) {

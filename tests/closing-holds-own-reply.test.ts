@@ -149,7 +149,7 @@ async function main() {
   const PE = Math.floor(ENDED_AT / 1000) + 20 * 86_400;
   const paidInvoice = (id: string, extra: Record<string, unknown>) => ({
     id, status: "paid", amount_paid: 2_000, subtotal: 2_000, total: 2_000, currency: "usd", payment_intent: `pi_${id.slice(3)}`,
-    lines: { data: [{ type: "subscription", proration: false, amount: 2_000, discount_amounts: [], period: { start: PE - 30 * 86_400, end: PE } }] },
+    lines: { has_more: false, data: [{ type: "subscription", proration: false, amount: 2_000, discount_amounts: [], period: { start: PE - 30 * 86_400, end: PE } }] },
     ...extra,
   });
   const ownOpen = { id: "in_OwnOpen00001", status: "open", subscription: MEMBER, customer: CUSTOMER };
@@ -160,7 +160,7 @@ async function main() {
     is(`${what}: the member is not counted held, it is tried again`, [paused(), got.keys.includes(`f:${MEMBER}`), got.counts.failed], [false, true, 1]);
 
   // #5177: what is written down here is written once (HSETNX), and the refund at closing reads nothing else.
-  const line = (period: Record<string, unknown>) => ({ lines: { data: [{ type: "subscription", proration: false, amount: 2_000, discount_amounts: [], period: { start: PE - 30 * 86_400, end: PE, ...period } }] } });
+  const line = (period: Record<string, unknown>) => ({ lines: { has_more: false, data: [{ type: "subscription", proration: false, amount: 2_000, discount_amounts: [], period: { start: PE - 30 * 86_400, end: PE, ...period } }] } });
   const older = paidInvoice("in_OlderPaid001", { subscription: MEMBER, customer: CUSTOMER });
   for (const [what, extra] of [
     ["a fraction of a cent taken", { amount_paid: 1_999.5 }],

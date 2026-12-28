@@ -319,6 +319,50 @@ async function main() {
     is("and both go on when the store runs again", [(await run()).done, advancing()], [true, [true, true]]);
   }
 
+  part("Read before review: the hold itself failed after its draft was kept, and the plan runs again before it is tried again");
+  {
+    const { store, folder, lined, again } = await setup();
+    await redis.pipeline([["DEL", workKey(folder)], ["HSET", workKey(folder), "calls", 100, "of", ENDED_AT]]);
+    delete sub.metadata.store_hold;
+    sub.pause_collection = null;
+    Object.assign(sub, { customer: { id: "cus_ClosingDraft01", email: "member@example.com" } });
+    Object.assign(invoices.get(DRAFT)!, { auto_advance: true, subscription: SUB, customer: "cus_ClosingDraft01" });
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === "POST" && String(input).endsWith(`/subscriptions/${SUB}`)) throw new TypeError("fetch failed");
+      return real(input, init);
+    }) as typeof fetch;
+    is("the draft is kept, the member not held", [(await holdCharges(store, Number(ENDED_AT), Date.now() + 60_000)).failed, advancing(), sub.metadata.store_hold], [1, [false], undefined]);
+    globalThis.fetch = real;
+    await setSubscription(EMAIL, { customerId: "cus_closingdraftback1", subscriptionId: "sub_closingdraftback1", active: true, tier: "creator", cycle: "month", trialEnds: 0 });
+    const pipeline = redis.pipeline;
+    redis.pipeline = (async (commands: Parameters<typeof pipeline>[0]) => {
+      const replies = await pipeline(commands);
+      return commands[0][0] === "ZADD" && commands[0][1] === DRAFTS_LINE ? [null] : replies;
+    }) as typeof pipeline;
+    const unsaid = await releaseRestarted(Date.now() + 60_000, async () => true).catch(() => []);
+    redis.pipeline = pipeline;
+    is("a write that does not answer keeps the store in its line, with what is written of its drafts", [unsaid.map((r) => r.state), await redis.pipeline([["EXISTS", workKey(folder)]])], [["held"], [1]]);
+    is("the store is released, its draft in the line", [(await releaseRestarted(Date.now() + 60_000, async () => true)).map((r) => r.state), await redis.pipeline([["EXISTS", workKey(folder)]]), await lined()], [["released"], [0], [DRAFT]]);
+    is("and the draft goes on the next day", [await again(1), advancing(), await lined()], [{ on: 1, left: 0 }, [true], []]);
+  }
+
+  part("The calls a hold takes count what each draft still costs");
+  {
+    const spent = async (draft: Partial<Invoice> | null) => {
+      const { store, folder } = await setup(draft ? [DRAFT] : []);
+      await redis.pipeline([["DEL", workKey(folder)], ["HSET", workKey(folder), "calls", 100]]);
+      delete sub.metadata.store_hold;
+      sub.pause_collection = null;
+      Object.assign(sub, { customer: { id: "cus_ClosingDraft01", email: "member@example.com" } });
+      if (draft) Object.assign(invoices.get(DRAFT)!, { ...draft, subscription: SUB, customer: "cus_ClosingDraft01" });
+      await holdCharges(store, Number(ENDED_AT), Date.now() + 60_000);
+      return 100 - Number((await redis.pipeline([["HGET", workKey(folder), "calls"]]))[0]);
+    };
+    const none = await spent(null);
+    is("one to keep and let go: two; one an earlier closing kept: its letting go; one its creator keeps: none", [(await spent({ auto_advance: true })) - none, (await spent({ metadata: { closing_draft: "1" } })) - none, (await spent({})) - none], [2, 1, 0]);
+  }
+
   part("A draft its creator keeps is never let go by a closing");
   {
     const { store, folder, kept, run } = await setup([DRAFT, SECOND]);

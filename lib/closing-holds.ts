@@ -46,7 +46,8 @@
  * the cap allows), but for a draft tried again after its member was let go
  * (draftsBack): that write has no key, and it, the read of its member and the
  * read of a refused draft are three calls a day at the most for a draft that
- * waits, for DRAFT_TRY_DAYS and DRAFTS_PER_RUN of them a run. Nothing here is silent: what was not done is logged and
+ * waits, for DRAFT_TRY_DAYS and DRAFTS_PER_RUN of them a run. A draft Stripe
+ * refuses as its member is let go is read outside the budget as well, once. Nothing here is silent: what was not done is logged and
  * counted for the creator's notices.
  */
 import { StripeError, onAccount } from "@/lib/stripe-account";
@@ -380,8 +381,8 @@ async function holdOne(account: string, folder: string, sub: Row, endedAt: numbe
     query.append("expand[]", "data.payments");
     paid = ownInvoices(await onAccount("GET", account, `/invoices?${query}`), id, customer, "a paid invoice");
   }
-  // A void each; a draft kept now and let go again on a release.
-  if (!(await takeCalls(folder, open.length + 2 * going.length))) return "over";
+  // A void each; a draft kept now and let go again on a release, or only let go, one an earlier run kept.
+  if (!(await takeCalls(folder, open.length + kept.length + 2 * going.length))) return "over";
   for (const invoice of open) {
     await onAccount("POST", account, `/invoices/${encodeURIComponent(invoice.id as string)}/void`, undefined, undefined, `closing-void:${invoice.id}`);
   }
@@ -627,6 +628,8 @@ export async function releaseHolds(store: Store, until: number, nowSeconds = Mat
         }
         await onAccount("POST", account, `/subscriptions/${encodeURIComponent(id)}`, releaseBody(sub, nowSeconds), undefined, `closing-release:${id}:${hold}`);
         out.released += 1;
+        // Its drafts are in their line: what is still written here at the end is of members no hold reached.
+        if (drafts.length) await redisPipeline([["HDEL", workKey(folder), `d:${id}`]]).catch((error: unknown) => console.error("a released member's drafts stay written down; they are lined again", error));
         // The drafts its hold kept as drafts go on as they were (their calls were taken with the hold); voided invoices
         // do not come back. One that fails holds nothing else: it is tried again from its line (draftsBack).
         for (const { draft, member } of drafts) {
@@ -647,6 +650,17 @@ export async function releaseHolds(store: Store, until: number, nowSeconds = Mat
     return all && failed === 0;
   });
   out.done = reached && out.failed === 0;
+  // A member whose drafts were kept and whose own hold then failed carries no mark at Stripe, so nothing above saw it:
+  // its drafts go on from their line. Before the store is done, whose record of them is deleted next (forgetHeld).
+  if (out.done) {
+    const work = await stringsOf(["HGETALL", workKey(folder)], "the drafts a closing kept (HGETALL)", true);
+    const of = work[work.findIndex((field, at) => at % 2 === 0 && field === "of") + 1];
+    const left = work.flatMap((field, at) => (at % 2 === 0 && field.startsWith("d:") ? work[at + 1].split(",").map((draft) => `${account}|${field.slice(2)}|${of}|${draft}`) : []));
+    if (left.length) {
+      const [lined] = repliesFor(await redisPipeline([["ZADD", DRAFTS_LINE, ...left.flatMap((member) => [Date.now() + DRAFT_AGAIN_MS, member])]]), 1) ?? [];
+      if (countOf(lined) === null) throw new UnknownReplyError("the drafts of members not held, put in their line (ZADD)");
+    }
+  }
   return out;
 }
 

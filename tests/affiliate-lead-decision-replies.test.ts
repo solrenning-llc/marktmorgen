@@ -23,13 +23,16 @@ globalThis.fetch = (async () => new Response("{}", { status: 404 })) as typeof f
 
 const real = redis.pipeline.bind(redis);
 /** How the next lead write is answered: as Redis does, or in another shape with nothing written. */
-let answer: "real" | "missing" | "null" | "text" | "short" | "two" = "real";
+let answer: "real" | "missing" | "null" | "text" | "short" | "one" | "two" = "real";
 redis.pipeline = (async (commands: (string | number)[][]) => {
-  const writes = commands.length > 0 && commands.every((c) => c[0] === "HSET" && /^nl:aff:[^:]+:leads$/.test(String(c[1])));
+  // The database's REST service refuses a pipeline with nothing in it.
+  if (!commands.length) throw new Error("an empty pipeline");
+  const writes = commands.every((c) => c[0] === "HSET" && /^nl:aff:[^:]+:leads$/.test(String(c[1])));
   if (!writes || answer === "real") return real(commands);
   if (answer === "missing") return [];
   if (answer === "null") return commands.map(() => null);
   if (answer === "text") return commands.map(() => "OK");
+  if (answer === "one") return commands.map(() => 1);
   if (answer === "two") return commands.map(() => 2);
   return commands.slice(1).map(() => 1);
 }) as typeof redis.pipeline;
@@ -108,6 +111,11 @@ async function main(): Promise<void> {
   is("the route's answer is not ok", [response.status, body.ok === true], [503, false]);
 
   part("Controls: a healthy reverse and reopen");
+  await put([lead(9, { state: "approved", d: NOW - 60 })]);
+  is("an approved lead is not reopened", [await decideLeads(store, [id(9)], "reopen"), await stateOf(9)], [{ ok: false, reason: "not_ready" }, "approved"]);
+  answer = "one";
+  is("a write answered 1, the field made again, is a write", await decideLeads(store, [id(9)], "reverse", "fake"), { ok: true, changed: 1 });
+  answer = "real";
   await put([lead(4)]);
   is("reverse saved", await decideLeads(store, [id(4)], "reverse", "fake"), { ok: true, changed: 1 });
   is("its state is reversed", await stateOf(4), "reversed");
@@ -125,7 +133,9 @@ async function main(): Promise<void> {
     const landed = await kept(5);
     is(`${decision}: both, as asked`, [await decideLeads(store, [id(5), id(6)], decision, "fake"), await stateOf(5), await stateOf(6)], [{ ok: true, changed: 2 }, landed.state, landed.state]);
     is(`${decision}: the one that had landed is as it was`, await kept(5), landed);
-    is(`${decision}: asked once more, the same answer`, await decideLeads(store, [id(5), id(6)], decision, "fake"), { ok: true, changed: 2 });
+    answer = "null";
+    is(`${decision}: asked once more, the same answer, with nothing written`, await decideLeads(store, [id(5), id(6)], decision, "fake"), { ok: true, changed: 2 });
+    answer = "real";
   }
   await put([lead(7, { state: "reversed", d: NOW - 60, why: "fake" }), lead(8)]);
   is("(control) a reversal for another reason is not this decision: nothing is changed", [await decideLeads(store, [id(7), id(8)], "reverse", "duplicate"), (await kept(7)).why, await stateOf(8)], [{ ok: false, reason: "not_ready" }, "fake", "open"]);

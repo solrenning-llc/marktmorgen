@@ -510,7 +510,7 @@ export async function confirmSpot(token: string, store: Store | null): Promise<{
       // still confirms the spot.
       return error instanceof UnknownReplyError ? ("again" as const) : null;
     });
-    if (added === "again") return { ok: false, reason: "busy", first: !entry.ok };
+    if (added === "again") return { ok: false, reason: "busy", first: !tooLate && !entry.ok };
     if (added?.gone) return { ok: false };
     // Somebody deleted from the store is no lead until this puts them back on the list (lib/path-lead.ts), so a press
     // after the one that confirmed the spot asks too, and pays a request more for it, or does not ask.

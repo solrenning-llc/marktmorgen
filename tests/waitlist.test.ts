@@ -79,8 +79,10 @@ async function main(): Promise<void> {
   await confirmSpot(tokenIn(single[1].text), store);
   is("on the creator's list, as he asked", typeof redis.run(["HGET", leads, "hal@example.com"]), "string");
   is("Sam joins and never confirms", await join("sam@example.com", false, "3.3.3.3"), "sent");
+  is("Neil joins, asks to hear more, and has not confirmed", await join("neil@example.com", true, "5.5.5.5"), "sent");
+  const neil = tokenIn(single[3].text);
   is("Kim joins, confirms, then leaves", await join("kim@example.com", false, "4.4.4.4"), "sent");
-  await confirmSpot(tokenIn(single[3].text), store);
+  await confirmSpot(tokenIn(single[4].text), store);
 
   part("Too many at once");
   for (let i = 0; i < 5; i += 1) await join("flood@example.com", false, `9.9.9.${i}`);
@@ -97,6 +99,17 @@ async function main(): Promise<void> {
   is("on sale at once", await isSoon(store, product.id), false);
   is("Kim leaves before it goes out", await leaveWaitlist(kimLeave), true);
   is("a coming-soon sign-up is refused now", await join("late@example.com"), "closed");
+  // Neil said yes to hearing more and presses his link only now: no place, and no lead, also when the list's answer is lost.
+  const whole = redis.pipeline;
+  const quiet = console.error;
+  console.error = () => {};
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (String(commands[0]?.[1]).startsWith("-- marktmorgen:contact-fenced-write-if:")) throw new Error("synthetic: no answer");
+    return whole.call(redis, commands);
+  }) as typeof redis.pipeline;
+  is("pressed too late, and the list does not answer: to be pressed again, never as a place confirmed", await confirmSpot(neil, store), { ok: false, reason: "busy", first: false });
+  redis.pipeline = whole;
+  console.error = quiet;
 
   const sent = await runLaunches(async () => (await storeForEmail("owner@example.com"))!, readListing, Date.now() + 10_000);
   is("one batch, to the confirmed who stayed", [sent, batches.length, batches[0]?.map((m) => m.to[0])], [2, 1, ["dana@example.com", "hal@example.com"]]);

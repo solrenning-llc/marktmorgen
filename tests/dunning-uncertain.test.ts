@@ -152,11 +152,12 @@ async function main(): Promise<void> {
   for (const [n, outcome, later] of [["cc", "lost", 1], ["dd", "refused", 2]] as const) {
     state.active = [expiring(n)];
     mail.setSesOutcome([outcome]);
-    await run();
-    is(`${outcome}: SES was asked once`, asked(n), 1);
+    const cards = () => redis.keys().filter((key) => key.startsWith("nl:dun:count:")).reduce((sum, key) => sum + Number(redis.run(["HGET", key, "cards"]) ?? 0), 0);
+    const before = cards();
+    is(`${outcome}: SES was asked once, and none is counted as sent`, [(await run()).sent, asked(n), cards() - before], [0, 1, 0]);
     shift += 2 * DAY;
-    await run();
-    is(outcome === "lost" ? "two days on, it is not sent a second time" : "a known refusal goes on a later run", asked(n), later);
+    const { sent } = await run();
+    is(outcome === "lost" ? "two days on, it is not sent a second time" : "a known refusal goes on a later run, and is counted", [asked(n), sent, cards() - before], [later, later - 1, later - 1]);
     shift += 2 * DAY;
     await run();
     is("and nothing more after", asked(n), later);

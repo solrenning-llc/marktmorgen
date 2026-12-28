@@ -295,15 +295,17 @@ async function main(): Promise<void> {
       is("into the room of its new time with the others, its own let go", [typeof room7, (await run([["EXISTS", alone]]))[0], typeof together, (await seat(seven.session)) === together], ["string", 0, "string", true]);
 
       // Confirmed late, by a job that caught up once the call was over: no link will come any more.
-      const said = async (session: string, end: number) => {
-        await confirmBooking({ store, product: { ...call, call: { ...call.call, room: null } as CallSetup }, session, start: end - HOUR, end, buyerEmail: BUYER, buyerTz: NY, amountCents: 12000, currency: "usd", origin: ORIGIN });
+      const said = async (session: string, end: number, room: string | null = null, words = /will send (you )?the link/) => {
+        await confirmBooking({ store, product: { ...call, call: { ...call.call, room } as CallSetup }, session, start: end - HOUR, end, buyerEmail: BUYER, buyerTz: NY, amountCents: 12000, currency: "usd", origin: ORIGIN });
         const mail = posts.filter((p) => p.to === BUYER && p.subject.startsWith("Booked: ")).at(-1)!;
-        return [mail.text, ...mail.files].map((words) => words.replace(/\r\n /g, "").search(/will send (you )?the link/) >= 0);
+        return [mail.text, ...mail.files].map((part) => part.replace(/\r\n /g, "").search(words) >= 0);
       };
       const eight = await paid();
       const nine = await paid();
       is("the email and its calendar file say that a link will come, for a call to come", await said(eight.session, eight.at + HOUR), [true, true]);
       is("and not for one that is over", await said(nine.session, clock), [false, false]);
+      const ten = await paid();
+      is("one that is over and has its link still says it", await said(ten.session, clock, "https://example.com/kept", /https:\/\/example\.com\/kept/), [true, true]);
       const long = clock - 61 * DAY;
       is("a call over for longer than a room is kept: the creator's own link, and no room made", [await roomOf(store.callsId, { product: call.id, setup, session: "cs_long_over", start: long - HOUR, end: long }), (await run([["EXISTS", `nl:call:room:${store.callsId}:b:cs_long_over`]]))[0]], ["https://example.com/room", 0]);
       const link = "https://example.com/r";

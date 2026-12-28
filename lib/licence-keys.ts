@@ -1370,7 +1370,7 @@ async function serveWaiting(store: Store, product: Listing, origin: string): Pro
         // Stripe lets us into no such account: the creator took our access away, or our own key is another account's
         // (lib/stripe-silence.ts). No asking again now would tell: as with no account connected.
         if (stripeFailure(error) === "refused") {
-          account = undefined;
+          account = null;
           line.disconnected += 1;
           continue;
         }

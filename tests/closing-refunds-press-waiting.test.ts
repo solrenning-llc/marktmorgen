@@ -48,7 +48,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   }
   if (path.startsWith("/payment_intents/")) {
     const id = path.slice("/payment_intents/".length);
-    return Response.json({ id, object: "payment_intent", latest_charge: { id: `ch_${id.slice(3)}`, payment_intent: id, amount: amounts[id], currency: "usd", amount_refunded: back(id), disputed: id === B && disputed, balance_transaction: { amount: amounts[id], currency: "usd", exchange_rate: null } } });
+    return Response.json({ id, object: "payment_intent", latest_charge: { id: `ch_${id.slice(3)}`, payment_intent: id, amount: amounts[id], currency: "usd", amount_refunded: back(id), disputed: id === B && disputed, balance_transaction: { source: `ch_${id.slice(3)}`, amount: amounts[id], currency: "usd", exchange_rate: null } } });
   }
   if (path === "/disputes") return Response.json({ object: "list", has_more: false, data: [{ id: "dp_presswaiting1", object: "dispute", charge: url.searchParams.get("charge"), currency: "usd", amount: 9000, status: "won" }] });
   if (path === "/refunds" && init?.method === "POST") {

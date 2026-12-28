@@ -15,7 +15,7 @@
  */
 import { TEST_CONSENT } from "./digital-consent-fixture";
 import { NO_WELCOME_OFFER, endsAt, leftWords, parseWelcomeOffer, remindAt } from "@/lib/welcome-offer";
-import { forgetWelcomePerson, openWelcome, scheduleReminder, sendWelcomeReminders, welcomeFor } from "@/lib/welcome-offer-send";
+import { PUT_BACK_COMMANDS, forgetWelcomePerson, openWelcome, scheduleReminder, sendWelcomeReminders, welcomeFor } from "@/lib/welcome-offer-send";
 import { readClaimFull, recordLead, requestCopy } from "@/lib/free";
 import { readListing } from "@/lib/catalog";
 import { discountKindOf, entryOf } from "@/lib/discount-impact";
@@ -213,7 +213,18 @@ async function main(): Promise<void> {
     }
   };
   const retryAt = await scheduled("retry@example.com");
-  const failedRun = await claimDown(() => sendWelcomeReminders(Date.now() + 10_000, retryAt + 1));
+  // What the first try sends from its failed read to the next reminder taken off the queue: the put-back alone.
+  let putBack = 0;
+  let counting = false;
+  const runCommand = redis.run.bind(redis);
+  redis.run = ((command: (string | number)[]) => {
+    if (command[0] === "ZREM") counting = false;
+    if (counting) putBack += 1;
+    return runCommand(command);
+  }) as typeof redis.run;
+  const failedRun = await claimDown(() => sendWelcomeReminders(Date.now() + 10_000, retryAt + 1), async () => { counting = true; });
+  redis.run = runCommand;
+  is("putting it back asks PUT_BACK_COMMANDS of Redis", putBack, PUT_BACK_COMMANDS);
   const back = await waitingFor("retry@example.com");
   is("a read failed before the send: not sent, and back in the queue once, tried once", [failedRun.sent, to("retry@example.com"), back.length, back[0]?.a], [0, 0, 1, 1]);
   is("at its own hour, where an erasure looks for it", back[0]?.score, retryAt);

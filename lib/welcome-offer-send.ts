@@ -101,7 +101,7 @@ export async function scheduleReminder(store: Store, claim: Claim, token: string
   const when = remindAt(began, store.welcomeOffer.hours);
   if (when <= nowSeconds) return false;
   // One reminder per person and store, whatever else they ask for.
-  // Ours only on OK or our own value read back (CX-123 rule 24, L9): anything else schedules nothing.
+  // Ours only on the script's exact 1 (CX-123 rule 24, L9): 0 is somebody erased or already reminded; anything else is unknown, and thrown.
   // The mark keeps the reminder's hour, its score in the queue: forgetWelcomePerson reads the queue at that second only.
   const mark = `due:${when}:${claimValue()}`;
   const member = JSON.stringify({ s: store.sid, i: store.statsId, h: hash(claim.e), e: claim.e, t: token });
@@ -133,6 +133,9 @@ function moment(seconds: number, language: unknown): string {
   });
 }
 
+/** What putting a reminder back asks of Redis, each time (again; held in tests/welcome-offer.test.ts). */
+export const PUT_BACK_COMMANDS = 5;
+
 type DueReminder = { s?: string; i?: string; h?: string; e?: string; t?: string; a?: unknown };
 
 /**
@@ -150,7 +153,9 @@ async function again(v: DueReminder, score: string): Promise<boolean> {
   if (typeof v.i !== "string" || !v.i || typeof v.e !== "string" || !v.e) return false;
   const member = JSON.stringify({ ...v, a: tries + 1 });
   try {
-    // The store's list, whose prints say who was erased. Without it there is no asking, so it is not put back.
+    // The store's list, whose prints say who was erased, read again here: a store closed while its send was failing has
+    // none, and without it there is no asking, so the reminder is not put back. Two GETs, then the three commands below:
+    // PUT_BACK_COMMANDS each time, REMINDER_RETRIES times at the most.
     const listId = v.s ? (await storeForId(v.s))?.listId : null;
     if (!listId) return false;
     // Put back, then whether the person's mark is still there and whether they were erased, in that order. The

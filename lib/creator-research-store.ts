@@ -219,8 +219,9 @@ export async function forgetResearchPerson(email: string): Promise<number> {
   const lift = () => redisPipeline([["SREM", forgetMarkKey(person.address), own]]).catch((error) => console.error("lifting the research deletion's mark failed", error));
   const mark = await redisPipeline([["SADD", forgetMarkKey(person.address), own], ["EXPIRE", forgetMarkKey(person.address), FORGET_MARK_SECONDS]]).then((replies) => repliesFor(replies, 2)).catch((error: unknown) => error as Error);
   if (!Array.isArray(mark) || mark[0] !== 1 || mark[1] !== 1) {
-    // Its entry may be there with no end set: taken off, so it cannot keep the form closed for good.
-    await lift();
+    // Its entry may be there, and the mark with no end set: the entry is taken off and the end asked for again, so it
+    // cannot keep the form closed for good.
+    await redisPipeline([["SREM", forgetMarkKey(person.address), own], ["EXPIRE", forgetMarkKey(person.address), FORGET_MARK_SECONDS]]).catch((error) => console.error("lifting the research deletion's mark failed", error));
     throw mark instanceof Error ? mark : new UnknownReplyError("the research deletion's mark");
   }
   let removed = 0;
@@ -233,8 +234,8 @@ export async function forgetResearchPerson(email: string): Promise<number> {
       throw new ResearchForgetIncomplete(removed, "the list could not be read again", error);
     }
     if (found.length === 0) {
-      // Done: the mark lifts, and the address may answer again. A lift not confirmed only keeps the form closed to
-      // the address until the mark expires.
+      // Done: this deletion's entry goes, and the address may answer again once no other deletion's is left. A lift not
+      // confirmed only keeps the form closed to the address until the mark ends, an hour after the last one began.
       await lift();
       return removed;
     }

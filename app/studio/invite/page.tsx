@@ -119,7 +119,11 @@ export default async function StudioInvitePage({ searchParams }: Params) {
                       </div>
                     ))}
                   </dl>
-                  {onPlan ? (
+                  {onPlan === null ? (
+                    <p className="mt-4 text-sm text-ink-soft">
+                      We could not read the credit on your account at Stripe just now. Nothing was changed. Try again in a moment.
+                    </p>
+                  ) : onPlan !== "none" ? (
                     <p className="mt-4 text-sm text-ink-soft">
                       {`Credit on your account at Stripe right now, from invites and anything else: ${formatMoney(onPlan.cents, onPlan.currency)}. Stripe takes it off your next bills until it is used up.`}
                     </p>

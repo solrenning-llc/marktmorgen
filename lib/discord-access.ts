@@ -160,7 +160,7 @@ async function keepJoined(store: Store, room: string, serverId: string, userId: 
   if (await deletedMeanwhile(store, member.e, began)) {
     // Forgotten first: if that fails, the row still names every role, and nothing is taken that a check would give back.
     // An answer that did not come may be of a row already deleted: looked for, and its roles are then nobody else's to take.
-    // Asked twice: their deletion is over, so nothing later would forget them unless they join or are deleted again.
+    // Asked twice: their deletion is over, so nothing would forget them before their access ends, or they join or are deleted again.
     let row: Member | null | undefined;
     let why: unknown;
     for (let tries = 0; tries < 2 && row !== null; tries += 1) {
@@ -171,7 +171,7 @@ async function keepJoined(store: Store, room: string, serverId: string, userId: 
       if (row === undefined) break;
     }
     if (row === undefined) console.error(`Up to ${member.r.length} Discord role(s) given while their buyer was being deleted may have no record left: neither the deletion nor the read after it answered (store ${store.sid})`, why);
-    if (row) console.error(`The Discord record of a buyer deleted while they joined, or not known not to be, could not be taken away: it stays, with their address and ${member.r.length} role(s), until they join again or are deleted again (store ${store.sid})`, why);
+    if (row) console.error(`The Discord record of a buyer deleted while they joined, or not known not to be, could not be taken away: it stays, with their address and ${member.r.length} role(s), until their access ends, or they join or are deleted again (store ${store.sid})`, why);
     if (row !== null) return "failed";
     // The deletion that this looks for may already have said what was left, so a role that stays is said here, with nobody named.
     let left = Math.max(0, member.r.length - ERASE_ROLE_CALLS);

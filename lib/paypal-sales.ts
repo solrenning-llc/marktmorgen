@@ -2179,7 +2179,7 @@ export async function paypalKept(statsId: string | null, refunds: boolean): Prom
  * much, in what, and when the refund was seen. At most PAYPAL_REFUNDS_READ,
  * their records read in one MGET; `partial` when that did not cover every
  * one (more listed, one listed that is no order's, or one whose record is
- * gone). A member PARTIAL_MARK names (a partial refund's, "part:<order>")
+ * gone, whatever took it: how much of it went back is not known then). A member PARTIAL_MARK names (a partial refund's, "part:<order>")
  * is no refund in full, and how much of it went back is not known: the
  * reading is partial, unless the same order is listed in full too (#4706).
  * One seen longer ago than the sales are kept (SALES_KEPT_SECONDS) is of a sale

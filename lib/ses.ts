@@ -552,7 +552,8 @@ const didKey = (batchKey: string, to: string) => `nl:ses:did:${createHash("sha25
  * (lib/broadcasts.ts), a community's announcement (lib/community-mail.ts), a product's update
  * (lib/product-updates.ts), an event's notice (lib/community-event-mail.ts) and a waitlist's launch (lib/waitlist.ts)
  * can each wait for the month to turn, or for the store to be back on, between an interrupted batch and its retry. So
- * their marks last at least as long as the list of who they go to: without the list there is no retry (#4282).
+ * their marks last as long as the list of who they go to is first kept: without the list there is no retry (#4282). A
+ * waitlist's launch keeps its list for as many days again with each batch, so one held longer than that outlives them.
  */
 export const LIST_MARK_DAYS = new Map([["bc", 60], ["cm", 60], ["upd", 60], ["cmev", 30], ["waitlist", 120]]);
 const didSeconds = (batchKey: string) => (LIST_MARK_DAYS.get(batchKey.split(":", 1)[0]) ?? 2) * 86_400;

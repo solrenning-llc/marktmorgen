@@ -89,7 +89,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 
 let shops = 0;
 /** One closing store with one member, owed half of `tot`, and what its refunds came to. */
-async function closing(setup: { charges: [string, Charge][]; made?: Refund[]; tot?: number; proven?: string; final?: boolean; calls?: number; rcalls?: number }) {
+async function closing(setup: { charges: [string, Charge][]; made?: Refund[]; tot?: number; proven?: string; final?: boolean; calls?: number; rcalls?: number; beside?: boolean }) {
   redis.clear();
   charges = new Map(setup.charges);
   made = setup.made ?? [];
@@ -103,6 +103,8 @@ async function closing(setup: { charges: [string, Charge][]; made?: Refund[]; to
   const folder = await storeFolder(email);
   await redis.pipeline([
     ["HSET", paidKey(folder), SUB, JSON.stringify({ inv: INVOICE, ...(setup.proven ? { pi: setup.proven, one: 1 } : {}), amt: tot, tot, cur: "usd", ps: DAY_SECONDS - 15 * 86_400, pe: DAY_SECONDS + 15 * 86_400, e: "member@example.com" })],
+    // Another member, of the same invoice's figures, after the first.
+    ...(setup.beside ? [["HSET", paidKey(folder), `${SUB}b`, JSON.stringify({ inv: INVOICE, pi: setup.proven, one: 1, amt: tot, tot, cur: "usd", ps: DAY_SECONDS - 15 * 86_400, pe: DAY_SECONDS + 15 * 86_400, e: "beside@example.com" })]] : []),
     ["HSET", workKey(folder), "calls", setup.calls ?? 60, "rcalls", setup.rcalls ?? 60],
   ]);
   const out = await giveBackUnused(shop, DAY, { final: setup.final === true });
@@ -200,6 +202,23 @@ async function main() {
     console.error = quiet;
     redis.pipeline = real;
     is(`${word}: the creator is told of it, and the member stays to be reconciled`, [posts, run.saved.r ?? null, run.out.failed, run.out.done.length, run.out.pending, run.out.partly.map((p) => [p.amount, p.pending])], [[[A, 5000]], null, 1, 0, 0, amounts]);
+  }
+  for (const [what, setup, left] of [
+    ["with another member still to come", { proven: A, beside: true, charges: [[A, { amount: 10_000, share: 10_000 }]] }, 1],
+    ["with calls left to give back", { charges: [[A, { amount: 10_000, share: 5000 }], [B, { amount: 9000, share: 5000 }]] }, 0],
+  ] as [string, Parameters<typeof closing>[0], number][]) {
+    answered = "succeeded";
+    const real = redis.pipeline;
+    redis.pipeline = (async (commands: Parameters<typeof real>[0]) => {
+      if (posts.length && ["HSET", "HINCRBY"].includes(String(commands[0]?.[0]))) throw new Error("the database did not answer");
+      return real.call(redis, commands);
+    }) as typeof redis.pipeline;
+    const quiet = console.error;
+    console.error = () => {};
+    const said = await closing(setup).catch((error: unknown) => String(error));
+    console.error = quiet;
+    redis.pipeline = real;
+    is(`the database down for good, ${what}: what was sent is still said`, typeof said === "string" ? said : [posts, said.out.partly.map((p) => [p.amount, p.pending]), said.out.failed, said.out.left], [[[A, 5000]], [[5000, false]], 1, left]);
   }
   answered = "succeeded";
 

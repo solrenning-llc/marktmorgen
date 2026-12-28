@@ -667,6 +667,15 @@ export async function giveBackUnused(
       }
     };
 
+    // Whether anything was sent by now: then a failure that stops the run is not thrown over it, or the creator would read
+    // that the refunds could not be made; those not reached are counted, and the run is not finished.
+    const sentAny = () => out.done.length + out.partly.length + out.pending > 0;
+    const stopped = (row: UnusedRow, error: unknown) => {
+      console.error("a closing's refunds stopped with some made; the rest are tried again", error);
+      out.errors?.push(error);
+      out.left += rows.length - rows.indexOf(row);
+    };
+
     // One at a time: each refund is counted off the balance before the next is weighed.
     for (const row of rows) {
       if (Date.now() > until) {
@@ -723,7 +732,9 @@ export async function giveBackUnused(
         // A take whose reply was unknown (review 1 of SG2 L8): what was taken before it with an exact reply is given
         // back, never the unknown one, and the run stops as before.
         await giveCallsBack().catch((failed) => console.error("giving back a closing's calls failed; not tried again", failed));
-        throw error;
+        if (!sentAny()) throw error;
+        stopped(row, error);
+        return out;
       }
       // Past the call budget: on the closing day it is final, and its member is told honestly that it was not made
       // automatically (not that the balance did not cover it), with what is left to give and the creator's contact.
@@ -735,8 +746,14 @@ export async function giveBackUnused(
         } else out.over += 1;
       };
       if (!have) {
-        await giveCallsBack();
-        await notMade();
+        try {
+          await giveCallsBack();
+          await notMade();
+        } catch (error) {
+          if (!sentAny()) throw error;
+          stopped(row, error);
+          return out;
+        }
         continue;
       }
       try {
@@ -904,7 +921,7 @@ export async function giveBackUnused(
         out.failed += 1;
         out.errors?.push(error);
       } finally {
-        await giveCallsBack();
+        await giveCallsBack().catch((failed) => console.error("giving back a closing's calls failed; not tried again", failed));
       }
     }
     return out;

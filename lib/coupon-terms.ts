@@ -1,6 +1,7 @@
 /**
  * One coupon of ours read back from a creator's own Stripe account (#4712), after Stripe said its id is taken already:
- * lib/fair-coupon.ts and lib/intro-coupon.ts use it only when it is, word for word, the coupon they would have made.
+ * lib/fair-coupon.ts and lib/intro-coupon.ts use it only when it takes off exactly what theirs would, off any product and
+ * for as long. Its name is not compared: Stripe lets the creator change it, and it changes nothing of what is paid.
  */
 import { onAccount } from "@/lib/stripe-account";
 
@@ -15,9 +16,10 @@ export type CouponTerms = { percent_off: number } | { amount_off: number; curren
 
 /**
  * Whether the coupon kept under `id` can be used now and takes exactly `expected` off every product, for `months` monthly
- * payments (1 is once), with no last day and no number of uses. Stripe sends the products a coupon is only for when asked, and null when it is for all of
- * them (https://docs.stripe.com/api/coupons/object, read 25 December 2026: "nullable, includable"): left out, it was
- * not read, and the coupon is not used, as lib/deposit-code.ts takes it.
+ * payments (1 is once), with no last day and no number of uses. Stripe sends the products a coupon is only for when
+ * asked, as here (https://docs.stripe.com/api/coupons/object, read 25 December 2026: "nullable, includable"). For all
+ * of them it is null, or left out: Stripe's own specification (openapi/spec3.json, version 2026-09-30, read 28 December
+ * 2026) has the field optional and never null, and a request to expand what cannot be is refused, never ignored.
  */
 export async function couponKept(account: string, id: string, expected: CouponTerms, months: number): Promise<boolean> {
   const read: unknown = await onAccount("GET", account, `/coupons/${encodeURIComponent(id)}?expand[]=applies_to`);
@@ -33,7 +35,7 @@ export async function couponKept(account: string, id: string, expected: CouponTe
     found.valid === true &&
     found.duration === (months > 1 ? "repeating" : "once") &&
     (months === 1 || found.duration_in_months === months) &&
-    found.applies_to === null &&
+    (found.applies_to ?? null) === null &&
     // Ours end with nothing: one that stops at a number of uses or on a day would leave the offer refusing buyers then.
     (found.max_redemptions ?? null) === null &&
     (found.redeem_by ?? null) === null

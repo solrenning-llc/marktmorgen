@@ -63,13 +63,14 @@ async function main(): Promise<void> {
     part(name);
     existing = kept;
     is("the coupon it should be is used, and noted", await tried(ask), { id: kept.id, mark: true });
+    const { applies_to: _products, ...forAll } = kept;
+    existing = forAll;
+    is("so it is when Stripe, asked which products it is for, names none by leaving that out", (await tried(ask)).id, kept.id);
     const { valid: _valid, ...unsaid } = kept;
-    const { applies_to: _products, ...unread } = kept;
     for (const [what, found] of [
       ["not valid any more", { ...kept, valid: false }],
       ["not said to be valid", unsaid],
       ["only for another product", { ...kept, applies_to: { products: ["prod_other"] } }],
-      ["its products not read", unread],
       ["another coupon's", { ...kept, id: "mm_other" }],
       ["for a number of uses", { ...kept, max_redemptions: 5 }],
       ["until a day", { ...kept, redeem_by: 4_102_444_800 }],

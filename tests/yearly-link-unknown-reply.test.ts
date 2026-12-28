@@ -29,7 +29,7 @@ let product = "";
 const member = () => ({
   id: "sub_Ana000000001",
   status: "active",
-  customer: { id: "cus_Ana0000001", email: "ana@example.com" },
+  customer: { id: "cus_Ana0000001", email: "ana@example.com", discount: null },
   created: NOW - 90 * DAY,
   start_date: NOW - 90 * DAY,
   trial_end: null,
@@ -37,7 +37,7 @@ const member = () => ({
   discounts: [],
   pause_collection: null,
   metadata: { store: "harbor", product },
-  items: { data: [{ id: "si_Ana000000001", quantity: 1, current_period_end: NOW + 10 * DAY, price: { unit_amount: 2000, currency: "usd", metadata: {}, recurring: { interval: "month", interval_count: 1 } } }] },
+  items: { data: [{ id: "si_Ana000000001", quantity: 1, discounts: [], current_period_end: NOW + 10 * DAY, price: { unit_amount: 2000, currency: "usd", metadata: {}, recurring: { interval: "month", interval_count: 1 } } }] },
 });
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {

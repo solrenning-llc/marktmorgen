@@ -36,7 +36,7 @@ export type YearlySub = {
   pause_collection?: unknown;
   discount?: unknown;
   discounts?: unknown;
-  /** Its id, or the customer itself where the read expanded it. */
+  /** The customer itself: the read asks for it whole, for its own discount. */
   customer?: unknown;
   metadata?: Record<string, string> | null;
   items?: {
@@ -74,15 +74,16 @@ export function affiliateMonthsLeft(meta: Record<string, string> | null | undefi
 /**
  * Whether the membership carries a discount of any kind, or might: a discount list that is missing or does not read
  * as a list is never taken as none, so a saving a discount in force could undo is never offered (#4711). The legacy
- * `discount` field can only confirm one. One on its item, or on its customer where the read expanded it, counts too:
- * either lowers what the member pays now.
+ * `discount` field can only confirm one. One on its item or on its customer counts too, since either lowers what the
+ * member pays now: every read these rules are given asks for the customer whole, and one that did not come, or came
+ * without saying whether it has a discount, might have one.
  */
 export function discounted(sub: YearlySub): boolean {
   if (sub.discount && typeof sub.discount === "object") return true;
   if (!Array.isArray(sub.discounts) || sub.discounts.length > 0) return true;
   const customer = sub.customer && typeof sub.customer === "object" ? (sub.customer as { discount?: unknown }) : null;
-  if (customer?.discount !== undefined && customer?.discount !== null) return true;
-  return (sub.items?.data ?? []).some((item) => item.discounts !== undefined && item.discounts !== null && !(Array.isArray(item.discounts) && item.discounts.length === 0));
+  if (customer?.discount !== null) return true;
+  return (sub.items?.data ?? []).some((item) => !Array.isArray(item.discounts) || item.discounts.length > 0);
 }
 
 /**

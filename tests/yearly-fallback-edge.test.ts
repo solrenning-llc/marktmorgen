@@ -91,7 +91,7 @@ const subJson = () => ({
   object: "subscription",
   status: st.interval === "year" && st.year.status === "open" ? "past_due" : "active",
   collection_method: "charge_automatically",
-  customer: "cus_Dana000001",
+  customer: { id: "cus_Dana000001", discount: null },
   default_payment_method: { id: "pm_Dana00000001", type: st.method },
   discounts: [],
   pause_collection: null,
@@ -103,8 +103,8 @@ const subJson = () => ({
   items: {
     data: [
       st.interval === "year"
-        ? { id: "si_Year0000001", quantity: 1, price: { id: "price_Year0001", unit_amount: 20000, currency: "usd", metadata: { product }, recurring: { interval: "year", interval_count: 1 } } }
-        : { id: "si_Year0000001", quantity: 1, price: { id: "price_Month00001", unit_amount: 2000, currency: "usd", metadata: { product }, recurring: { interval: "month", interval_count: 1 } } },
+        ? { id: "si_Year0000001", quantity: 1, discounts: [], price: { id: "price_Year0001", unit_amount: 20000, currency: "usd", metadata: { product }, recurring: { interval: "year", interval_count: 1 } } }
+        : { id: "si_Year0000001", quantity: 1, discounts: [], price: { id: "price_Month00001", unit_amount: 2000, currency: "usd", metadata: { product }, recurring: { interval: "month", interval_count: 1 } } },
     ],
   },
 });

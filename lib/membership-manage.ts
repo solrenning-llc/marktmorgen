@@ -686,14 +686,15 @@ export function endsAtOf(sub: SubRow): number | null {
  * (its id, status or metadata), or more after this page throws, as a failed
  * request does. Every caller looks a membership up in this list, and a list
  * that is not whole cannot say one is not there: the page then shows Stripe's
- * own page to manage them, and an action ends in its error, never in "gone".
+ * own page to manage them, and an action ends in its error, never in "gone". With each comes its customer, whose own
+ * discount lowers what the member pays (lib/yearly-switch-rules.ts, discounted).
  */
 export async function subsOf(store: Store, grant: Grant): Promise<SubRow[]> {
   const handles = saleHandles(store);
   const listed: unknown = await onAccount(
     "GET",
     grant.a,
-    `/subscriptions?customer=${encodeURIComponent(grant.c)}&status=all&limit=20`,
+    `/subscriptions?customer=${encodeURIComponent(grant.c)}&status=all&limit=20&expand[]=data.customer`,
   );
   const page = readStripePage(
     listed,

@@ -56,7 +56,7 @@ let declined = false;
 const member = (id: string, customer: string, email: string, over: Record<string, unknown> = {}) => ({
   id,
   status: "active",
-  customer: { id: customer, email },
+  customer: { id: customer, email, discount: null },
   created: NOW - 90 * DAY,
   start_date: NOW - 90 * DAY,
   trial_end: null,
@@ -64,7 +64,7 @@ const member = (id: string, customer: string, email: string, over: Record<string
   discounts: [],
   pause_collection: null,
   metadata: { store: "harbor", product },
-  items: { data: [{ id: `si_${id.slice(4)}`, quantity: 1, current_period_end: NOW + 10 * DAY, price: { unit_amount: 2000, currency: "usd", metadata: {}, recurring: { interval: "month", interval_count: 1 } } }] },
+  items: { data: [{ id: `si_${id.slice(4)}`, quantity: 1, discounts: [], current_period_end: NOW + 10 * DAY, price: { unit_amount: 2000, currency: "usd", metadata: {}, recurring: { interval: "month", interval_count: 1 } } }] },
   ...over,
 });
 
@@ -84,9 +84,10 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (method === "GET" && path === "/customers/cus_Dana000001") return json({ id: "cus_Dana000001", email: "dana@example.com" });
   if (method === "GET" && path === "/subscriptions") {
     const customer = url.searchParams.get("customer");
-    // The member's page asks for one customer's, unexpanded; the daily run for all, with the customer.
-    const rows = customer ? subs.filter((s) => (s.customer as { id: string }).id === customer).map((s) => ({ ...s, customer: (s.customer as { id: string }).id })) : subs;
-    return json({ object: "list", data: rows, has_more: false });
+    // The member's page asks for one customer's and the daily run for all; each asks for the customer whole.
+    const whole = url.searchParams.get("expand[]") === "data.customer";
+    const rows = customer ? subs.filter((s) => (s.customer as { id: string }).id === customer) : subs;
+    return json({ object: "list", data: whole ? rows : rows.map((s) => ({ ...s, customer: (s.customer as { id: string }).id })), has_more: false });
   }
   if (method === "POST" && path === "/prices") return json({ id: "price_Yearly000001" });
   if (method === "POST" && path === "/invoices/create_preview") {
@@ -129,7 +130,7 @@ async function main(): Promise<void> {
   const club = { id: "club", priceCents: 2000, recurring: { interval: "month", trialDays: 0, payments: 0 }, options: [], pwyw: null, yearly: { cents: 20000 } };
   const sub = (over: Record<string, unknown> = {}) => member("sub_Test00000001", "cus_Test000001", "t@example.com", { metadata: { store: "harbor", product: "club" }, ...over });
   is("a monthly member: the year, and what it saves against their own payments", yearlyChoice(sub(), club, [], "usd", NOW), { cents: 20000, saving: 4000, monthly: 2000 });
-  const at = (cents: number) => ({ items: { data: [{ quantity: 1, price: { unit_amount: cents, currency: "usd", recurring: { interval: "month", interval_count: 1 } } }] } });
+  const at = (cents: number) => ({ items: { data: [{ quantity: 1, discounts: [], price: { unit_amount: cents, currency: "usd", recurring: { interval: "month", interval_count: 1 } } }] } });
   is("a member on an older, lower price, for whom a year saves nothing: not offered", yearlyChoice(sub(at(1500)), club, [], "usd", NOW), null);
   is("in a trial, yes", yearlyChoice(sub({ status: "trialing" }), club, [], "usd", NOW)?.cents, 20000);
   is(
@@ -138,9 +139,9 @@ async function main(): Promise<void> {
       yearlyChoice(sub({ status: "past_due" }), club, [], "usd", NOW),
       yearlyChoice(sub({ cancel_at_period_end: true }), club, [], "usd", NOW),
       yearlyChoice(sub({ pause_collection: { behavior: "void", resumes_at: NOW + DAY } }), club, [], "usd", NOW),
-      yearlyChoice(sub({ items: { data: [{ quantity: 2, price: { unit_amount: 2000, currency: "usd", recurring: { interval: "month", interval_count: 1 } } }] } }), club, [], "usd", NOW),
+      yearlyChoice(sub({ items: { data: [{ quantity: 2, discounts: [], price: { unit_amount: 2000, currency: "usd", recurring: { interval: "month", interval_count: 1 } } }] } }), club, [], "usd", NOW),
       yearlyChoice(sub(at(2000)), club, [], "eur", NOW),
-      yearlyChoice(sub({ items: { data: [{ quantity: 1, price: { unit_amount: 20000, currency: "usd", recurring: { interval: "year", interval_count: 1 } } }] } }), club, [], "usd", NOW),
+      yearlyChoice(sub({ items: { data: [{ quantity: 1, discounts: [], price: { unit_amount: 20000, currency: "usd", recurring: { interval: "year", interval_count: 1 } } }] } }), club, [], "usd", NOW),
     ],
     [null, null, null, null, null, null],
   );

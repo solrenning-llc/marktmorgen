@@ -29,10 +29,10 @@ const kept = new Map<string, { body: string; running: boolean; status: number; r
 let slowRead = 0, slowCharge = 0;
 
 const row = () => ({
-  id: subscription, object: "subscription", status: "active", customer, created: now - 90 * 86400,
-  start_date: now - 90 * 86400, trial_end: null, discount: null, discounts: [], pause_collection: null,
+  id: subscription, object: "subscription", status: "active", created: now - 90 * 86400,
+  start_date: now - 90 * 86400, trial_end: null, discount: null, discounts: [], customer: { id: customer, discount: null }, pause_collection: null,
   metadata: { store: "idemswitch", product, ...(actualConsent ? { dc: actualConsent } : {}) },
-  items: { data: [{ id: "si_IdemMember0001", quantity: 1, price: { id: actualPrice, unit_amount: 2000, currency: "usd", metadata: { product }, recurring: { interval: "month", interval_count: 1 } } }] },
+  items: { data: [{ id: "si_IdemMember0001", quantity: 1, discounts: [], price: { id: actualPrice, unit_amount: 2000, currency: "usd", metadata: { product }, recurring: { interval: "month", interval_count: 1 } } }] },
 });
 const invoice = { id: "in_IdemPaid0001", status: "paid", total: 1000, amount_paid: 1000, currency: "usd" };
 

@@ -932,7 +932,9 @@ async function viewAfterWrite(
 }
 
 /** `kept`: the new key is in place although the save did not finish, so the creator is still told of it (the route). */
-export type ConnectResult = { ok: true; view: SyncView; targets: Target[] } | { ok: false; message: string; kept?: EmailProvider };
+export type ConnectResult =
+  | { ok: true; view: SyncView; targets: Target[] }
+  | { ok: false; message: string; kept?: { provider: EmailProvider; last4: string } };
 
 function words(error: unknown, provider: EmailProvider): string {
   return error instanceof PlatformError ? error.message : `${PROVIDER_NAMES[provider]} could not be reached. Try again in a moment.`;
@@ -984,8 +986,10 @@ export async function connect(store: Store, rawProvider: unknown, rawKey: unknow
   // one stays): a person sent meanwhile with the key before learns its ids again.
   await redisPipeline([["DEL", tagsKey(store.statsId)]]);
   const wrote = await writeConfig(store, config);
-  if (wrote !== "saved") return { ok: false, message: NOT_SAVED[wrote], ...(wrote === "partly" ? { kept: provider } : {}) };
+  const partly = wrote === "partly";
+  if (wrote !== "saved" && !partly) return { ok: false, message: NOT_SAVED[wrote] };
   await redisPipeline([["DEL", badKey(store.statsId), tagsKey(store.statsId)]]).catch((error: unknown) => console.error("clearing an email platform's old problem failed", error));
+  if (partly) return { ok: false, message: NOT_SAVED.partly, kept: { provider, last4: config.last4 } };
   return { ok: true, view: await viewAfterWrite(store, config, null), targets };
 }
 

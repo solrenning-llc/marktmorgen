@@ -7,6 +7,7 @@
  * answers over a stand-in for fetch.
  */
 import { takeSignInLink } from "@/lib/auth";
+import { UnknownReplyError } from "@/lib/redis-reply";
 import { takeOnce } from "@/lib/redis-take-once";
 import { done, is, part } from "./check";
 
@@ -37,18 +38,20 @@ const FAILURES: [string, () => unknown][] = [
   ["no answer at all", () => { throw new TypeError("fetch failed"); }],
   ["another refusal of Redis", () => [{ error: "ERR max requests limit exceeded" }]],
 ];
+/** Unknown is told apart from a failure: both are thrown. */
+const said = (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : "thrown");
 const took = async (getdel: () => unknown) => {
   answering(getdel);
-  return [await takeOnce("nl:test:once").catch(() => "thrown"), asked];
+  return [await takeOnce("nl:test:once").catch(said), asked];
 };
 
 async function main(): Promise<void> {
   part("An answer in another shape");
-  is("one reply more: nothing taken, nothing more asked", await took(() => [{ result: "grant" }, { result: "extra" }]), [null, ["GETDEL"]]);
-  is("no reply", await took(() => []), [null, ["GETDEL"]]);
-  is("a reply with no result", await took(() => [{}]), [null, ["GETDEL"]]);
-  is("a result and an error at once", await took(() => [{ result: "grant", error: "no" }]), [null, ["GETDEL"]]);
-  is("not a list", await took(() => ({ result: "grant" })), [null, ["GETDEL"]]);
+  is("one reply more: not known, nothing more asked", await took(() => [{ result: "grant" }, { result: "extra" }]), ["unknown", ["GETDEL"]]);
+  is("no reply", await took(() => []), ["unknown", ["GETDEL"]]);
+  is("a reply with no result", await took(() => [{}]), ["unknown", ["GETDEL"]]);
+  is("a result and an error at once", await took(() => [{ result: "grant", error: "no" }]), ["unknown", ["GETDEL"]]);
+  is("not a list", await took(() => ({ result: "grant" })), ["unknown", ["GETDEL"]]);
 
   part("A failure in which the GETDEL may have run");
   for (const [label, answer] of FAILURES) is(label, await took(answer), ["thrown", ["GETDEL"]]);
@@ -56,10 +59,10 @@ async function main(): Promise<void> {
   part("An emailed login link");
   const link = async (getdel: () => unknown) => {
     answering(getdel);
-    return [await takeSignInLink("a".repeat(64)).catch(() => "thrown"), asked.filter((name) => name === "GET")];
+    return [await takeSignInLink("a".repeat(64)).catch(said), asked.filter((name) => name === "GET")];
   };
-  is("one reply more: nobody is logged in, and the link is not read again", await link(() => [{ result: "a@take-once.example" }, { result: "extra" }]), [null, []]);
-  is("a reply with no result", await link(() => [{}]), [null, []]);
+  is("one reply more: nobody is logged in, and the link is not read again", await link(() => [{ result: "a@take-once.example" }, { result: "extra" }]), ["unknown", []]);
+  is("a reply with no result", await link(() => [{}]), ["unknown", []]);
   for (const [label, answer] of FAILURES) is(label, await link(answer), ["thrown", []]);
   is("control: the exact answer is the address", await link(() => [{ result: "a@take-once.example" }]), ["a@take-once.example", []]);
   is("control: GETDEL not served", await link(() => [{ error: "ERR unknown command 'GETDEL'" }]), ["grant", ["GET"]]);

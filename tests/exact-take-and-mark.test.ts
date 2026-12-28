@@ -67,6 +67,9 @@ const fallback = (get?: (r: unknown[]) => unknown[], del?: (r: unknown[]) => unk
 const getdel = (answer: (r: unknown[]) => unknown[]) =>
   async (commands: Commands, replies: () => Promise<unknown[]>) => (commands[0][0] === "GETDEL" ? answer(await replies()) : undefined);
 
+/** What it gave, "unknown" when it threw as unknown, or the failure. */
+const thrown = async (work: () => Promise<unknown>) => work().then((value: unknown) => ({ value }), (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : String(error)));
+
 async function main(): Promise<void> {
   redis.clear();
 
@@ -74,22 +77,23 @@ async function main(): Promise<void> {
   const KEY = "nl:test:take-once";
   const take = async (bend?: Parameters<typeof bent>[0]) => {
     await original([["SET", KEY, "value"]]);
-    const got = bend ? await bent(bend, () => takeOnce(KEY)) : await takeOnce(KEY);
+    const got = await bent(bend ?? (async () => undefined), () => takeOnce(KEY)).catch((error: unknown) => (error instanceof UnknownReplyError ? "unknown" : String(error)));
     await original([["DEL", KEY]]);
     return got;
   };
   is("control: GETDEL, one reply", await take(), "value");
   is("control: GET then DEL, one reply each, 1 removed", await take(fallback()), "value");
-  is("GETDEL with one reply more is no value", await take(getdel((r) => [...r, "extra"])), null);
-  is("GETDEL with no reply is no value", await take(getdel(() => [])), null);
-  is("GET with one reply more is no value", await take(fallback((r) => [...r, "extra"])), null);
-  is("DEL with one reply more is no value", await take(fallback(undefined, (r) => [...r, 1])), null);
-  is("DEL answering the text \"1\" is no value", await take(fallback(undefined, () => ["1"])), null);
+  is("GETDEL with one reply more: unknown", await take(getdel((r) => [...r, "extra"])), "unknown");
+  is("GETDEL with no reply: unknown", await take(getdel(() => [])), "unknown");
+  is("GET with one reply more: unknown", await take(fallback((r) => [...r, "extra"])), "unknown");
+  is("DEL with one reply more: unknown", await take(fallback(undefined, (r) => [...r, 1])), "unknown");
+  is("DEL answering the text \"1\": unknown", await take(fallback(undefined, () => ["1"])), "unknown");
+  is("DEL answering 2, for one key: unknown", await take(fallback(undefined, () => [2])), "unknown");
   is("DEL answering 0 (another taker won) is no value", await take(fallback(undefined, () => [0])), null);
 
   part("Google's sign-in state (#4055)");
   await keepGoogleState("state-a", "verifier-a");
-  is("one reply more: nothing taken", await bent(getdel((r) => [...r, "extra"]), () => takeGoogleState("state-a")), null);
+  is("one reply more: unknown", await bent(getdel((r) => [...r, "extra"]), () => thrown(() => takeGoogleState("state-a"))), "unknown");
   await keepGoogleState("state-b", "verifier-b");
   is("control: the state is taken once", [await takeGoogleState("state-b"), await takeGoogleState("state-b")], ["verifier-b", null]);
   const source = readFileSync(join(process.cwd(), "lib/auth.ts"), "utf8");
@@ -108,7 +112,7 @@ async function main(): Promise<void> {
   const onTeam = async (email: string) => (await readTeam(shop.sid)).members.some((m) => m.email === email);
   const BENT = "bent@exact-take.example";
   if (!(await inviteMember(shop, BENT, "editor", "https://marktmorgen.com")).ok) throw new Error("no invitation");
-  is("one reply more: expired, and nobody added", [await bent(getdel((r) => [...r, "extra"]), () => spendInvite(tokenTo(BENT))), await onTeam(BENT)], [{ ok: false, reason: "expired" }, false]);
+  is("one reply more: unknown, never expired, and nobody added", [await bent(getdel((r) => [...r, "extra"]), () => thrown(() => spendInvite(tokenTo(BENT)))), await onTeam(BENT)], ["unknown", false]);
   const PLAIN = "plain@exact-take.example";
   if (!(await inviteMember(shop, PLAIN, "editor", "https://marktmorgen.com")).ok) throw new Error("no invitation");
   const plain = await spendInvite(tokenTo(PLAIN));
@@ -123,7 +127,6 @@ async function main(): Promise<void> {
   const session = await openSession(MATE, "passkey", "cred-exact-1");
   const marks = async (commands: Commands, replies: () => Promise<unknown[]>, answer: (r: unknown[]) => unknown[]) =>
     commands.length === 2 && commands.every((c) => c[0] === "GET") && String(commands[0][1]).startsWith("nl:auth:session:") ? answer(await replies()) : undefined;
-  const thrown = async (work: () => Promise<unknown>) => work().then((value) => ({ value }), (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : String(error)));
   is("control: the mark is read", await sessionMark(session, MATE), "passkey:cred-exact-1");
   is("control: a live second step, and the team's door is open", [await liveSecondStep(MATE, session), await teamTwoStepBlocks(shop, MATE, "editor", session)], ["passkey", false]);
   is("one reply more: unknown, never a mark", await bent((c, r) => marks(c, r, (x) => [...x, "extra"]), () => thrown(() => sessionMark(session, MATE))), "unknown");

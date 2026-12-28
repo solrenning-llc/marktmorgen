@@ -56,7 +56,7 @@ import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import { deriveKey } from "@/lib/secret-box";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
-import { notServed, takeOnce } from "@/lib/redis-take-once";
+import { takeOnce } from "@/lib/redis-take-once";
 import { deleteIfHeldOnly } from "@/lib/redis-lock";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { isHouseAddress } from "@/lib/house-store";
@@ -622,7 +622,8 @@ export async function sendMoveLink(
 /**
  * Spends a move link and says which address is moving where. A link whose
  * asking session has since been closed (logging out, or out of every device,
- * as the notice to the old address advises) moves nothing.
+ * as the notice to the old address advises) moves nothing. Throws when the database did not say: the link or the
+ * session is then not known, and the link may be spent.
  */
 export async function spendMoveLink(
   token: string,
@@ -634,17 +635,18 @@ export async function spendMoveLink(
   const raw = await takeOnce(await moveKey(token));
   if (typeof raw !== "string" || !raw) return null;
 
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object") return null;
-    const { from, to, session } = parsed as { from?: unknown; to?: unknown; session?: unknown };
-    if (typeof from !== "string" || typeof to !== "string") return null;
-    if (!from || !to) return null;
-    if (typeof session !== "string" || normaliseEmail((await emailForSession(session)) ?? "") !== from) return null;
-    return { from, to };
+    parsed = JSON.parse(raw);
   } catch {
     return null;
   }
+  if (!parsed || typeof parsed !== "object") return null;
+  const { from, to, session } = parsed as { from?: unknown; to?: unknown; session?: unknown };
+  if (typeof from !== "string" || typeof to !== "string") return null;
+  if (!from || !to) return null;
+  if (typeof session !== "string" || normaliseEmail((await sessionEmail(session)) ?? "") !== from) return null;
+  return { from, to };
 }
 
 /**
@@ -799,8 +801,7 @@ export async function takeSignInLink(token: string): Promise<string | null> {
   // open a session. GETDEL does it in a single command; where that command is
   // missing, the fallback keeps the guarantee by trusting the delete, not the
   // read — only the caller whose DEL actually removed the key gets in.
-  // Unknown is no address: the link opens nothing (spendLinkKey).
-  const email = (await spendLinkKey(await linkKey(token))) ?? null;
+  const email = await spendLinkKey(await linkKey(token));
   // The link spends its code too (652 [WG12]). Should this fail, the code still cannot open: the link it spends is gone.
   try {
     const [record] = await redisPipeline([["GETDEL", await linkCodeKey(token)]]);
@@ -808,6 +809,8 @@ export async function takeSignInLink(token: string): Promise<string | null> {
   } catch (error) {
     console.error("letting a login link's code go failed");
   }
+  // Unknown is no address, and it opens nothing: thrown, so that the page does not say that the link expired.
+  if (email === undefined) throw new UnknownReplyError("a login link");
   return email;
 }
 
@@ -821,18 +824,10 @@ export async function takeSignInLink(token: string): Promise<string | null> {
 async function spendLinkKey(key: string): Promise<string | null | undefined> {
   let email: unknown;
   try {
-    const spent = repliesFor(await redisPipeline([["GETDEL", key]]), 1);
-    if (!spent) return undefined;
-    email = spent[0];
+    email = await takeOnce(key);
   } catch (error) {
-    // Answered, in a shape the client itself refuses: unknown as above. Any other failure but "no such command" may have
-    // come after the link was spent: nothing more is asked (lib/redis-take-once.ts).
     if (error instanceof UnknownReplyError) return undefined;
-    if (!notServed(error)) throw error;
-    const read = repliesFor(await redisPipeline([["GET", key]]), 1);
-    const removed = repliesFor(await redisPipeline([["DEL", key]]), 1);
-    if (!read || !removed || (removed[0] !== 0 && removed[0] !== 1)) return undefined;
-    email = removed[0] === 1 ? read[0] : null;
+    throw error;
   }
   if (email === null) return null;
   return typeof email === "string" && email ? email : undefined;

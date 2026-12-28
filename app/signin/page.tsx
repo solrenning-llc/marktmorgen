@@ -49,7 +49,7 @@ const NOTICES: Record<string, { title: string; body: string; tone?: "success" }>
   },
   "login-unknown": {
     title: "We could not finish logging you in",
-    body: "Your account's login settings could not be read just now, so nothing was opened. Ask for a fresh link below and try again in a moment.",
+    body: "Your link or your account's login settings could not be read just now, so nothing was opened. Ask for a fresh link below and try again in a moment.",
   },
   expired: {
     title: "That link no longer works",

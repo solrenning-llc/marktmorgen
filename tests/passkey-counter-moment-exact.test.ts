@@ -7,7 +7,7 @@
  * otherwise it is unknown (UnknownReplyError), as a list in any other shape already is.
  *
  * Item 3: a removal record's moments (readDrop: each passkey's `atOf`, `told`, `telling.since`) took any finite
- * number, -1 and 1.5 included, though writeDrop only writes whole milliseconds from 0 up. Now any other moment is
+ * number, -1 and 1.5 included, though writeDrop only writes whole milliseconds above 0. Now any other moment is
  * unknown too.
  *
  * Synthetic records only; no network.

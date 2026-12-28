@@ -7,6 +7,7 @@
  * Controls: the exact answers still work, once. Synthetic passkey, links and Redis (tests/redis-stub.ts); no email
  * leaves (Resend is a stand-in, with a key literal of tests/resend-fixture-credentials.ts).
  */
+import { UnknownReplyError } from "@/lib/redis-reply";
 import { base32Decode, codeAt, STEP_SECONDS } from "@/lib/totp";
 import { finishSetup, holdSignIn, sendRescue, spendRescue, startSetup, twoStepOn } from "@/lib/two-step";
 import { signInOptions, signInWith } from "@/lib/passkeys";
@@ -32,13 +33,16 @@ type Commands = (string | number)[][];
 const original = redis.pipeline.bind(redis);
 
 /** Runs `work` with every GETDEL of a key starting with `prefix` answered by its real reply and one reply more. */
-async function extraOnGetdel<T>(prefix: string, work: () => Promise<T>): Promise<T> {
+async function extraOnGetdel<T>(prefix: string, work: () => Promise<T>): Promise<T | "unknown"> {
   redis.pipeline = (async (commands: Commands) => {
     const replies = await original(commands);
     return commands[0]?.[0] === "GETDEL" && String(commands[0][1]).startsWith(prefix) ? [...replies, "extra"] : replies;
   }) as typeof redis.pipeline;
   try {
     return await work();
+  } catch (error) {
+    if (error instanceof UnknownReplyError) return "unknown";
+    throw error;
   } finally {
     redis.pipeline = original;
   }
@@ -58,7 +62,7 @@ async function main(): Promise<void> {
   await key.keep();
   const bentStart = await signInOptions();
   const bent = await extraOnGetdel("nl:pk:auth:", () => signInWith(bentStart.nonce, key.answer(bentStart.options.challenge) as never));
-  is("one reply more: no sign-in", bent, null);
+  is("one reply more: unknown, and no sign-in", bent, "unknown");
   const start = await signInOptions();
   const plain = await signInWith(start.nonce, key.answer(start.options.challenge) as never);
   is("control: the exact answer signs in", plain?.email, PK);
@@ -75,7 +79,7 @@ async function main(): Promise<void> {
   };
   const RESCUE = "rescue@exact-links.example";
   const bentLink = await rescueLinkFor(RESCUE, "c".repeat(64));
-  is("one reply more: nothing turned off, nobody logged in", [await extraOnGetdel("nl:2fa:rescue:", () => spendRescue(bentLink)), await twoStepOn(RESCUE)], [null, true]);
+  is("one reply more: nothing turned off, nobody logged in", [await extraOnGetdel("nl:2fa:rescue:", () => spendRescue(bentLink)), await twoStepOn(RESCUE)], ["unknown", true]);
   const CALM = "calm@exact-links.example";
   const calmLink = await rescueLinkFor(CALM, "d".repeat(64));
   is("control: the exact answer turns it off, once", [await spendRescue(calmLink), await twoStepOn(CALM), await spendRescue(calmLink)], [CALM, false, null]);
@@ -88,7 +92,7 @@ async function main(): Promise<void> {
     await sendLostEmailLink(LOST, "192.0.2.80", "https://marktmorgen.com");
     return lastTo(LOST_BACKUP, /signin\/lost\/confirm\?token=([0-9a-f]{64})/);
   };
-  is("one reply more: no login", await extraOnGetdel("nl:auth:rec:link:", async () => spendLostEmailLink(await lostLink())), null);
+  is("one reply more: no login", await extraOnGetdel("nl:auth:rec:link:", async () => spendLostEmailLink(await lostLink())), "unknown");
   const token = await lostLink();
   is("control: the exact answer logs in, once", [await spendLostEmailLink(token), await spendLostEmailLink(token)], [LOST, null]);
 

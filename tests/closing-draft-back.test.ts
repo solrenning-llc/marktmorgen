@@ -240,6 +240,44 @@ async function main() {
     is("both go on with the next release, once each", [await run(), advancing(), await lined()], [GONE, [true], []]);
   }
 
+  part("Read before review: one member's release fails, day after day; the draft of another, whose own hold had failed, waits for nobody");
+  {
+    const OTHER = "sub_ClosingDraftOther01", THEIRS = "in_ClosingDraftOther01";
+    const { folder, run, lined, again, kept } = await setup();
+    invoices.set(THEIRS, { id: THEIRS, object: "invoice", status: "draft", auto_advance: false });
+    await redis.pipeline([["HSET", workKey(folder), "of", ENDED_AT, `d:${OTHER}`, THEIRS]]);
+    const real = globalThis.fetch;
+    let refusing = true;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (refusing && init?.method === "POST" && String(input).endsWith(`/subscriptions/${SUB}`)) return Response.json({ error: { message: "Synthetic refusal" } }, { status: 400 });
+      return String(input).endsWith(`/subscriptions/${OTHER}`) ? Response.json({ ...sub, id: OTHER, metadata: {}, pause_collection: null }) : real(input, init);
+    }) as typeof fetch;
+    is("not done, both drafts in the line", [await run(), (await lined()).sort()], [{ done: false, released: 0, failed: 1 }, [DRAFT, THEIRS].sort()]);
+    is("the held one's stays written down, the other's does not", [await kept(), await redis.pipeline([["HEXISTS", workKey(folder), `d:${OTHER}`]])], [DRAFT, [0]]);
+    // The release is tried again each day, just before the drafts: it must not push their day on.
+    Date.now = () => NOW + 0.8 * DAY;
+    await run();
+    is("the next day it goes on, and the held one's waits", [await again(1), invoices.get(THEIRS)!.auto_advance, invoices.get(DRAFT)!.auto_advance, await lined()], [{ on: 1, left: 1 }, true, false, [DRAFT]]);
+    await run();
+    is("a release tried again brings no settled draft back", await lined(), [DRAFT]);
+    refusing = false;
+    is("the held one's goes on with its release", [await run(), invoices.get(DRAFT)!.auto_advance, await lined()], [GONE, true, []]);
+    globalThis.fetch = real;
+  }
+
+  part("Read before review: the day the plan ended is not written down: its days are counted from now, never taken as over");
+  {
+    const { folder, run, lined, again } = await setup();
+    sub.metadata = { store: HANDLE };
+    sub.pause_collection = null;
+    await redis.pipeline([["HSET", workKey(folder), "calls", 100]]);
+    await run();
+    is("in the line", await lined(), [DRAFT]);
+    refusals.set(DRAFT, ["refused"]);
+    is("refused the next day, it still waits", [await again(1), await lined()], [{ on: 0, left: 1 }, [DRAFT]]);
+    is("and it goes on the day after", [await again(2), advancing()], [{ on: 1, left: 0 }, [true]]);
+  }
+
   part("The plan ends again while a draft waits: the new hold keeps it, and the next release lets it go");
   {
     const { store, folder, run, kept, lined } = await setup();

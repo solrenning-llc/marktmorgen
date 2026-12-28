@@ -599,12 +599,20 @@ async function draftBack(account: string, draft: string, key?: string): Promise<
   }
 }
 
+/** Puts drafts in their line, each due in DRAFT_AGAIN_MS; one there already keeps its day. An answer that is no count throws. */
+async function lineDrafts(members: string[]): Promise<void> {
+  if (!members.length) return;
+  const [lined] = repliesFor(await redisPipeline([["ZADD", DRAFTS_LINE, "NX", ...members.flatMap((member) => [Date.now() + DRAFT_AGAIN_MS, member])]]), 1) ?? [];
+  if (countOf(lined) === null) throw new UnknownReplyError("the drafts a closing's hold kept, put in their line (ZADD)");
+}
+
 /** Lets every held member of the store go again, as they were. `done` when every one was reached. */
 export async function releaseHolds(store: Store, until: number, nowSeconds = Math.floor(Date.now() / 1000)): Promise<{ done: boolean; released: number; failed: number }> {
   const out = { done: true, released: 0, failed: 0 };
   const account = store.stripeAccountId;
   if (!account) return out;
   const folder = await storeFolder(storeRef(store));
+  const stuck = new Set<string>();
   // Each held member's release was taken from the budget with its hold (STRIPE_CALLS_PER_MEMBER): it is never refused for want of it.
   const reached = await eachSold(store, folder, "rc", until, async (rows) => {
     const todo = rows.filter((sub) => typeof sub.id === "string" && SUB_ID.test(sub.id) && Boolean(sub.metadata?.store_hold) && chargeable(sub));
@@ -622,10 +630,7 @@ export async function releaseHolds(store: Store, until: number, nowSeconds = Mat
         const drafts = typeof kept === "string" ? kept.split(",").map((draft) => ({ draft, member: `${account}|${id}|${hold}|${draft}` })) : [];
         // Each draft is put in the drafts' own line before its member is let go (#4394): from then on nothing at Stripe
         // says that this member was held, and a draft whose write failed would stay a draft for good.
-        if (drafts.length) {
-          const [lined] = repliesFor(await redisPipeline([["ZADD", DRAFTS_LINE, ...drafts.flatMap(({ member }) => [Date.now() + DRAFT_AGAIN_MS, member])]]), 1) ?? [];
-          if (countOf(lined) === null) throw new UnknownReplyError("the drafts a closing's hold kept, put in their line (ZADD)");
-        }
+        await lineDrafts(drafts.map(({ member }) => member));
         await onAccount("POST", account, `/subscriptions/${encodeURIComponent(id)}`, releaseBody(sub, nowSeconds), undefined, `closing-release:${id}:${hold}`);
         out.released += 1;
         // Its drafts are in their line: what is still written here at the end is of members no hold reached.
@@ -642,6 +647,7 @@ export async function releaseHolds(store: Store, until: number, nowSeconds = Mat
         }
       } catch (error) {
         failed += 1;
+        stuck.add(id);
         console.error("letting a held member's charges go again failed; tried again tomorrow", error);
       }
     });
@@ -651,15 +657,17 @@ export async function releaseHolds(store: Store, until: number, nowSeconds = Mat
   });
   out.done = reached && out.failed === 0;
   // A member whose drafts were kept and whose own hold then failed carries no mark at Stripe, so nothing above saw it:
-  // its drafts go on from their line. Before the store is done, whose record of them is deleted next (forgetHeld).
-  if (out.done) {
+  // its drafts go on from their line. Before the store is done, whose record of them is deleted next (forgetHeld), and
+  // also while another member's release fails: these wait for nobody. One of a member not read yet waits in the line,
+  // held, until its release (draftsBack); one whose release failed keeps its record, read again with it.
+  if (out.done || stuck.size) {
     const work = await stringsOf(["HGETALL", workKey(folder)], "the drafts a closing kept (HGETALL)", true);
-    const of = work[work.findIndex((field, at) => at % 2 === 0 && field === "of") + 1];
-    const left = work.flatMap((field, at) => (at % 2 === 0 && field.startsWith("d:") ? work[at + 1].split(",").map((draft) => `${account}|${field.slice(2)}|${of}|${draft}`) : []));
-    if (left.length) {
-      const [lined] = repliesFor(await redisPipeline([["ZADD", DRAFTS_LINE, ...left.flatMap((member) => [Date.now() + DRAFT_AGAIN_MS, member])]]), 1) ?? [];
-      if (countOf(lined) === null) throw new UnknownReplyError("the drafts of members not held, put in their line (ZADD)");
-    }
+    const fields = new Map(work.flatMap((field, at) => (at % 2 === 0 ? [[field, work[at + 1]] as const] : [])));
+    // The days a draft is tried count from the plan's end; from now when that is not written down.
+    const of = fields.get("of") ?? String(Date.now());
+    const left = [...fields].filter(([field]) => field.startsWith("d:") && !stuck.has(field.slice(2)));
+    await lineDrafts(left.flatMap(([field, drafts]) => drafts.split(",").map((draft) => `${account}|${field.slice(2)}|${of}|${draft}`)));
+    if (left.length) await redisPipeline([["HDEL", workKey(folder), ...left.map(([field]) => field)]]).catch((error: unknown) => console.error("drafts in their line stay written down too; they are lined again", error));
   }
   return out;
 }

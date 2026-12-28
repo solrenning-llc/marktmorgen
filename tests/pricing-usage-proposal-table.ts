@@ -308,7 +308,7 @@ export function renderPricingUsageProposal(): string {
   push("");
   const notLower = TIERS.filter((t) => recommended(t).monthCents >= PLAN_PRICES[t].month);
   if (notLower.length) {
-    push(`**At today's costs this is no longer an entry price for ${notLower.map((t) => PLAN_TITLES[t]).join(", ")}.** The lowest price that keeps the floor and includes ${MIN_INCLUDED_SHARE * 100}% of the per-use figures is now at or above the price in force: ${notLower.map((t) => `${PLAN_TITLES[t]} ${usd(recommended(t).monthCents)} against ${usd(PLAN_PRICES[t].month)}`).join(", ")}. Where this page says "entry price", "lower price" or "recommended", read it with that.`);
+    push(`**At today's costs, no price tried here below the one in force works for ${notLower.map((t) => PLAN_TITLES[t]).join(", ")}.** Of the prices this page tries, the lowest that keeps the floor and includes ${MIN_INCLUDED_SHARE * 100}% of the per-use figures is now at or above the price in force: ${notLower.map((t) => `${PLAN_TITLES[t]} ${usd(recommended(t).monthCents)} against ${usd(PLAN_PRICES[t].month)}`).join(", ")}. A price between two of them was not tried, and may work. Where this page says "entry price", "lower price" or "recommended", read it with that.`);
     push("");
   }
   push("## The structure that decides every figure");
@@ -344,7 +344,7 @@ export function renderPricingUsageProposal(): string {
   push(`**The rule for the recommended point**: the lowest price on the list at which every per-use figure is at least ${MIN_INCLUDED_SHARE * 100}% of #553's (before rounding down) on both intervals. A lower price wins the comparison beside the competitor's card; below ${MIN_INCLUDED_SHARE * 100}% the plan includes too little to read as a plan; everything above the included amount is sold in packs at 60% or more, so a heavy user pays for what they use. This is a rule, not a measurement: the price that maximizes profit depends on how many creators buy at each price, which is unknown until sales open. The table above gives the owner the figure to judge it by (customers needed to equal one #553 customer).`);
   push("");
   const anchor: Record<Tier, number> = { creator: 3_500, pro: 9_900, scale: 24_900 };
-  push(`At the competitor's own price instead (Store ${usd(anchor.creator)}, the lowest that keeps 60% at all, Stan being $29; Studio ${usd(anchor.pro)}, Stan Creator Pro's; Scale ${usd(anchor.scale)}, Kajabi Growth's), each plan would include ${TIERS.map((t) => `${PLAN_TITLES[t]} ${((pointAt(t, anchor[t]).share ?? 0) * 100).toFixed(1)}%`).join(", ")} of #553's per-use figures: nearly everything would be bought in packs, which is HighLevel's own shape (its plans include no email at all).`);
+  push(`At the competitor's own price instead (Store ${usd(anchor.creator)}, Stan being $29; Studio ${usd(anchor.pro)}, Stan Creator Pro's; Scale ${usd(anchor.scale)}, Kajabi Growth's), each plan would include ${TIERS.map((t) => `${PLAN_TITLES[t]} ${((pointAt(t, anchor[t]).share ?? 0) * 100).toFixed(1)}%`).join(", ")} of #553's per-use figures: nearly everything would be bought in packs, which is HighLevel's own shape (its plans include no email at all).`);
   push("");
   push("## The proposed plans");
   push("");

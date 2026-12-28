@@ -75,10 +75,14 @@ test("every recommended plan keeps 60% at full included use on both intervals, w
 });
 
 test("a recommended price no lower than the one in force is said, plan by plan, and no other is", () => {
-  const said = /\*\*At today's costs this is no longer an entry price for ([^*]+)\.\*\* (.+)/.exec(doc());
+  const said = /\*\*At today's costs, no price tried here below the one in force works for ([^*]+)\.\*\* (.+)/.exec(doc());
   const notLower = TIERS.filter((tier) => recommended(tier).monthCents >= PLAN_PRICES[tier].month);
   assert.deepEqual(said?.[1].split(", ") ?? [], notLower.map((tier) => PLAN_TITLES[tier]));
   for (const tier of notLower) assert.ok(said?.[2].includes(`${PLAN_TITLES[tier]} $${(recommended(tier).monthCents / 100).toLocaleString("en-US")} against $${(PLAN_PRICES[tier].month / 100).toLocaleString("en-US")}`), tier);
+});
+
+test("each plan's list goes past the price in force, with a price there that includes the share", () => {
+  for (const tier of TIERS) assert.ok(grid(tier).some((one) => one.monthCents > PLAN_PRICES[tier].month && one.share !== null && one.share >= MIN_INCLUDED_SHARE), tier);
 });
 
 test("every pack keeps 60% on its own payment, used in full, with the add-on's room, and fails the most-tax gate", () => {

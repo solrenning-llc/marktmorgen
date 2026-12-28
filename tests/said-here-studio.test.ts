@@ -54,10 +54,12 @@ async function main(): Promise<void> {
     ["billing=canceling", "Canceled", "a plan canceled"],
     ["stripe=ready", "Stripe says your account can take payments", "Stripe ready"],
     ["paypal=ready#paypal", "PayPal says your account can take payments", "PayPal ready"],
+    ["paypal=allowance-unknown#paypal", "PayPal can't be connected just now", "PayPal not asked, for the store's calls to connected services"],
   ];
   for (const [query, title, what] of cases) {
     part(what);
-    is("the address alone: not said", (await shows(studioPath(store, query)))(title), false);
+    const alone = await shows(studioPath(store, query));
+    is("the address alone: not said, nor that they left the payment page", [alone(title), alone("You left the payment page")], [false, false]);
     is("sent by our route: said", (await shows(away("https://marktmorgen.com", studioPath(store, query)).headers.get("Location")!))(title), true);
   }
 

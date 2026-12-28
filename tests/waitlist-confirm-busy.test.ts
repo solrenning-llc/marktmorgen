@@ -91,6 +91,22 @@ async function main(): Promise<void> {
         return () => { for (const key of joinedKeys(email)) redis.run(["DEL", key]); };
       } },
       { name: "never answered, nothing written", email: "wait-lost@example.com", fail: () => listWrite(() => { throw new Error("synthetic network failure"); }) },
+      { name: "Was RED (#6101): its first reading never answered", email: "wait-unread@example.com", fail: (email: string) => {
+        const real = redis.pipeline.bind(redis);
+        redis.pipeline = (async (commands: (string | number)[][]) => {
+          if (commands[0]?.[0] === "HGET" && commands[0]?.[1] === leadsKey(store.listId!) && commands[0]?.[2] === email) throw new Error("synthetic network failure");
+          return real(commands);
+        }) as typeof redis.pipeline;
+        return () => { redis.pipeline = real; };
+      } },
+      { name: "Was RED (#6101): the store's room could not be counted", email: "wait-uncounted@example.com", fail: () => {
+        const real = redis.pipeline.bind(redis);
+        redis.pipeline = (async (commands: (string | number)[][]) => {
+          if (String(commands[0]?.[1]).startsWith("-- marktmorgen:store-data:") && commands[0].includes("ct")) throw new Error("synthetic network failure");
+          return real(commands);
+        }) as typeof redis.pipeline;
+        return () => { redis.pipeline = real; };
+      } },
       { name: "answered in another shape, nothing written", email: "wait-unknown@example.com", fail: () => listWrite((commands) => commands.map(() => "?")) },
     ];
     for (const { name, email, fail } of cases) {
@@ -122,6 +138,18 @@ async function main(): Promise<void> {
       is(`${name}: the press that puts them on the list makes them one lead`, [await press(theirs), mark(), listed(back), (await leads()) - then], ["confirmed", false, true, 1]);
       is(`${name}: and one more press makes no other`, [await press(theirs), (await leads()) - then], ["confirmed", 1]);
     }
+
+    // One more window: the store's emails of this one are spent.
+    Date.now = () => realNow() + 64 * 86_400_000;
+    // Full is an answer, not a failure: pressing again would not change it, so the spot is confirmed without the list.
+    is("(control) somebody joins, and the store's room is full when they confirm", await joinWaitlist({ store, product, email: "wait-full@example.com", consent: true, ip: "4.4.4.8", origin: "https://marktmorgen.com" }), "sent");
+    const fullLink = sent[sent.length - 1].match(/token=([0-9a-f]{48})/)?.[1] ?? "";
+    const room = redis.pipeline.bind(redis);
+    redis.pipeline = (async (commands: (string | number)[][]) =>
+      String(commands[0]?.[1]).startsWith("-- marktmorgen:store-data:") && commands[0].includes("ct") ? commands.map(() => [0, 1]) : room(commands)) as typeof redis.pipeline;
+    const whenFull = await press(fullLink);
+    redis.pipeline = room;
+    is("a full room confirms the spot, without the list", [whenFull, listed("wait-full@example.com")], ["confirmed", false]);
 
     // With no request left to pay for it, the press that puts them back does not ask for the lead.
     const poor = "back-poor@example.com";

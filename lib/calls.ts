@@ -2421,7 +2421,9 @@ export async function confirmBooking(input: {
         ? video
           ? `A private video room was made for ${setup.kind === "live" || setup.seats > 1 ? "this time" : "this booking"}, and they were given it: ${room}\n${VIDEO_ROOM_NOTE} Open it a few minutes early and sign in, so they are not left waiting.`
           : `They were given your meeting link: ${room}`
-        : `You have not set a meeting link, so send them one before the call${buyerEmail ? ` at ${buyerEmail}` : ""}.`,
+        : callOver(end)
+          ? "The call's time was over before this booking was confirmed, so there is no meeting link to send."
+          : `You have not set a meeting link, so send them one before the call${buyerEmail ? ` at ${buyerEmail}` : ""}.`,
       ...(meeting && !meeting.made && video ? [VIDEO_ROOM_NOTE] : []),
       // What is left to collect in person, whatever the booking is now, so the creator never misses it.
       ...(due ? [creatorDueLine(due, { paidCents: input.amountCents, currency: paidIn })] : []),

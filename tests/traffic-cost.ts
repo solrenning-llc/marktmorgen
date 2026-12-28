@@ -252,11 +252,10 @@ export const RULED_A_PUBLIC_REQUEST = 1 + 1 + PICTURES_ON_A_LATER_PAGE;
 
 /**
  * What one of the month's list, sequence and workflow emails asks for when it is read: the most pictures its text may
- * hold (lib/mail-picture-rules.ts), and one more kept for a product block's (lib/mail-product-block.ts), which no email
- * draws yet: counted already, so that the line does not fall short on the day that one does. All at /api/image,
- * each once, since a mail app keeps what it showed.
+ * hold (lib/mail-picture-rules.ts), at /api/image, each once, since a mail app keeps what it showed. No email draws a
+ * product block (lib/mail-product-block.ts) yet: whoever makes one draw it counts its pictures here.
  */
-export const RULED_AN_EMAIL = MAX_MAIL_PICTURES + 1;
+export const RULED_AN_EMAIL = MAX_MAIL_PICTURES;
 
 /** What one visit costs at the most this is worked out for, in dollars. */
 export function visitCost(): number {

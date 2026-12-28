@@ -197,6 +197,13 @@ async function main(): Promise<void> {
     is(`counts answered ${JSON.stringify(odd)} are not known, never an empty list`, threw, true);
   }
   is("confirmed and waiting, as the route answered", [views[product.id]?.confirmed, views[product.id]?.waiting], [MAX_WAITLIST / 2, MAX_WAITLIST / 2]);
+  part("A product with nothing to show has no view; one coming soon with nobody yet has one");
+  const bare = await addProduct(owner, "The Bare Book", "", "39", null);
+  if (!bare.ok) throw new Error("no product");
+  is("nothing to show", Object.keys(await waitlistViews(await fresh(), [bare.product.id])), []);
+  await setSoon(await fresh(), bare.product.id, true);
+  is("coming soon, nobody yet", (await waitlistViews(await fresh(), [bare.product.id]))[bare.product.id], { soon: true, confirmed: 0, waiting: 0, launch: null, switchedOff: false });
+
   part("Launch with nobody confirmed: a long list is not read a second time to delete it; the next run does");
   for (const [places, now] of [[LAUNCH_TAKE_NOW, true], [LAUNCH_TAKE_NOW + 1, false]] as const) {
     await real([["DEL", list, send, `${list}:job`], ["DEL", "nl:wl:jobs"]]);

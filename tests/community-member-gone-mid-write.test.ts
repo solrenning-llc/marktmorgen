@@ -12,7 +12,7 @@ import { createECDH, randomBytes } from "node:crypto";
 import { CREATOR, memberKey, pressLike, touchMember } from "@/lib/community";
 import { rememberDevice } from "@/lib/community-push";
 import { forgetCommunityPerson } from "@/lib/community-erasure";
-import { FILE_NOTICES, MAX_NOTICES, NOTICE_BYTES, noticesFor, tell } from "@/lib/community-notify";
+import { FILE_NOTICES, MAX_NOTICES, NOTICE_BYTES, markSeen, noticesFor, tell } from "@/lib/community-notify";
 import { pointsOf } from "@/lib/community-points";
 import { dataUsed } from "@/lib/store-data";
 import { ROOM } from "./data-room";
@@ -84,6 +84,17 @@ async function main(): Promise<void> {
   is("nothing is kept for them", [await rows(ana), keysOf(ana).length], [0, 0]);
   is("control: somebody still in and the creator get theirs", [await rows(ben), await rows(CREATOR)], [1, 1]);
   is("the room taken for it is given back", (await used())! - before!, -NOTICE_BYTES);
+
+  part("The page of notices, read as theirs before the deletion, marks them as looked at after it");
+  await world();
+  const looked = `nl:cm:${ID}:nt:s:${ana}`;
+  await markSeen(ID, ana, ROOM);
+  is("control: a member's look is kept", redis.run(["EXISTS", looked]), 1);
+  is("control: and the creator's", (await markSeen(ID, CREATOR, ROOM), redis.run(["EXISTS", `nl:cm:${ID}:nt:s:${CREATOR}`])), 1);
+  await erase();
+  is("the deletion takes it", redis.run(["EXISTS", looked]), 0);
+  await markSeen(ID, ana, ROOM);
+  is("one written after it is taken off again", redis.run(["EXISTS", looked]), 0);
 
   part("One taken out by the creator in between is told nothing either");
   await world();

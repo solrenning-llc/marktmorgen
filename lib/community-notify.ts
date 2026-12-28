@@ -220,9 +220,16 @@ export async function unreadCount(id: string, who: string): Promise<number> {
   return n;
 }
 
-/** Marks everything up to now as looked at: a member's mark, counted in the store's room once (lib/order-data.ts). */
+/**
+ * Marks everything up to now as looked at: a member's mark, counted in the store's room once (lib/order-data.ts).
+ * Whether they are still in is asked after the write: a page read as theirs before their deletion could write the mark
+ * once it was done, and it is then taken off again. A deletion that comes after the question takes the mark itself.
+ */
 export async function markSeen(id: string, who: string, owner: DataOwner): Promise<void> {
   await orderWrite(owner, [["SET", seenKey(id, who), String(now())]]).catch(() => {});
+  // Not read is not in: without its mark, only what is new is counted from the start again.
+  const still = await stillMembers(id, [who]).catch(() => []);
+  if (!still.length) await redisPipeline([["DEL", seenKey(id, who)]]).catch((error) => console.error("taking off a community member's last look failed", error));
 }
 
 /** What a member leaves behind when they are removed. */

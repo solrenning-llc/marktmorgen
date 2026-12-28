@@ -56,8 +56,8 @@ const exact = (value: unknown): value is number => typeof value === "number" && 
 
 /** What a product under a bump key was charged (`<key>_cents`, whole cents), or null when it does not read. */
 function keptPrice(meta: Record<string, string>, key: string): number | null {
-  const text = meta[`${key}_cents`];
-  return typeof text === "string" && /^\d{1,12}$/.test(text) ? Number(text) : null;
+  const text = meta[`${key}_cents`] ?? "";
+  return /^\d{1,12}$/.test(text) ? Number(text) : null;
 }
 
 /**

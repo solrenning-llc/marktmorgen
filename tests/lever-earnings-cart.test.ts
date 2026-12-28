@@ -49,6 +49,13 @@ test("#4737: the same cart holding a bundle gives it its own price in any positi
   assert.deepEqual(bundleOf(checkout(both, 5600)), [4600, 1, 0], "a cart with two bundles is one order, at both prices");
 });
 
+test("a cart of one product, a bundle, is counted as that bundle's own checkout", () => {
+  const alone = { product: "bndl0001", bundle: "item0001,item0002" };
+  const paid = [4400, 500, { amount_subtotal: 2400 }] as const;
+  assert.deepEqual(bundleOf(checkout({ ...alone, cart: "yes" }, ...paid)), bundleOf(checkout(alone, ...paid)));
+  assert.deepEqual(bundleOf(checkout({ ...alone, cart: "yes" }, ...paid)), [4400, 1, 0]);
+});
+
 test("#4737: an amount that is not in the record is left out, never guessed", () => {
   for (const [at, meta] of POSITIONS.entries()) {
     const key = Object.keys(meta).filter((name) => name.endsWith("_cents")).at(-1)!;

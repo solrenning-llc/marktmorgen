@@ -77,6 +77,20 @@ async function main(): Promise<void> {
     is("asked again, it deletes them", [(await erasePerson(store, email, { kind: "person" })).ok, listed(email), marked(email)], [true, 0, 1]);
   }
 
+  part("A yes given meanwhile took the first mark away: it is written anew as the row goes, and the deletion is done");
+  {
+    const email = "again@example.com";
+    await importContacts(listId, [email], store);
+    let marks = 0;
+    redis.pipeline = (async (commands: Command[]) => {
+      if (commands.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:erased-print:v1")) && (marks += 1) === 2) redis.run(["HDEL", suppressedKey(listId), suppressionPrint(listId, email)]);
+      return real(commands);
+    }) as typeof redis.pipeline;
+    const said = await erasePerson(store, email, { kind: "person" });
+    redis.pipeline = real;
+    is("done, with no row and with the mark", [said.ok, marks, listed(email), marked(email)], [true, 2, 0, 1]);
+  }
+
   part("A deleted store's webhooks: said gone only when every delete answered");
   const ids = ["a", "b"].map((letter) => `dlv_${letter.repeat(24)}`);
   const keys = [...ids.map((id) => `nl:hooks:d:${id}`), `nl:hooks:cfg:${STATS}`, `nl:hooks:log:${STATS}`];

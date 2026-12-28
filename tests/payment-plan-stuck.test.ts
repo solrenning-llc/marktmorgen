@@ -304,7 +304,7 @@ async function main(): Promise<void> {
   is("the email names the product, the account, the risk and the fix", [
     (told?.text ?? "").includes("Twelve-week coaching"),
     (told?.text ?? "").includes(STUCK),
-    /keep charging the buyer/.test(told?.text ?? ""),
+    /may charge the buyer after their last payment, if the subscription still runs/.test(told?.text ?? "") && /If it has ended already, check that no payment was taken/.test(told?.text ?? ""),
     /Stripe dashboard/.test(told?.text ?? ""),
   ], [true, true, true, true]);
   // Rule 23 (Claude 6 on #3367, VR 2): this asserted /reconnect/; the studio offers no way to reconnect an account

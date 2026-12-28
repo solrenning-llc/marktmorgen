@@ -87,7 +87,13 @@ type Lost = { invoice: string; intent: string; currency: string; amount: number;
  */
 export type Given = { invoice: string; email: string | null; amount: number; currency: string; paidAt: number };
 /** What one try did: see refundLatePayments. */
-export type LateOutcome = { state: "done" | "owed"; refunded: number; disputed: number; given: Given[]; short: string[] };
+export type LateOutcome = { state: "done" | "owed"; refunded: number; disputed: number; given: Given[]; short: string[]; last: number };
+
+/** When the newest refund of a list was made (seconds; 0 when none says so). */
+const newestOf = (list: unknown): number => {
+  const rows = objectOf(list)?.data;
+  return Array.isArray(rows) ? rows.reduce((at: number, row) => (whole(objectOf(row)?.created) ? Math.max(at, objectOf(row)!.created as number) : at), 0) : 0;
+};
 
 /**
  * Whether distinct succeeded refunds in this currency cover the whole payment: "done"; "pending" when a valid part
@@ -150,7 +156,8 @@ const OPEN_DISPUTE: ReadonlySet<string> = new Set(["warning_needs_response", "wa
  * reaches), so the plan is tried again. `given` lists the late payments refunded in full, whoever refunded them and
  * whenever, for the buyer's email; `short` names the invoices this try could not give back because the balance did
  * not cover them, Stripe refused the refund or it failed twice (what only the creator can put right), never those merely left for the
- * next try. Anything that does not read throws.
+ * next try. `last` is when the newest refund of the payments given back was made, as Stripe says it: one whose answer
+ * was lost is known by it on the next try. Anything that does not read throws.
  */
 export async function refundLatePayments(account: string, subscription: string, end: number): Promise<LateOutcome> {
   const query = new URLSearchParams({ subscription, status: "paid", "created[gte]": String(end), limit: "100" });
@@ -167,6 +174,7 @@ export async function refundLatePayments(account: string, subscription: string, 
   const given: Given[] = [];
   const short: string[] = [];
   let disputed = 0;
+  let last = 0;
   let left = false;
   for (const item of list.data) {
     const row = objectOf(item);
@@ -239,8 +247,10 @@ export async function refundLatePayments(account: string, subscription: string, 
     // Refunded in full: given back only once no refund of it is still pending. Its refunds expanded on the charge
     // decide here; when they are not (or not whole), they are read by its payment intent below.
     const settled = Object.hasOwn(charge, "refunds") ? refundsSettled(charge.refunds, intent, paid.amount, paid.currency) : "unknown";
-    if (settled === "done") given.push(paid);
-    else if (settled === "pending") left = true;
+    if (settled === "done") {
+      given.push(paid);
+      last = Math.max(last, newestOf(charge.refunds));
+    } else if (settled === "pending") left = true;
     else checks.push({ intent, paid });
   }
   // At most LATE_REFUNDS_PER_TRY payments a try, those still to give back first; a payment refunded in full whose
@@ -257,14 +267,17 @@ export async function refundLatePayments(account: string, subscription: string, 
       short.push(one.invoice);
     }
   }
-  if (!owed.length && !checks.length) return { state: left ? "owed" : "done", refunded: 0, disputed, given, short };
+  if (!owed.length && !checks.length) return { state: left ? "owed" : "done", refunded: 0, disputed, given, short, last };
   for (const one of checks.slice(0, Math.max(0, slots - owed.length - lost.length))) {
-    const read = refundsSettled(await onAccount("GET", account, `/refunds?${new URLSearchParams({ payment_intent: one.intent, limit: "100" })}`, undefined, AT), one.intent, one.paid.amount, one.paid.currency);
+    const list = await onAccount("GET", account, `/refunds?${new URLSearchParams({ payment_intent: one.intent, limit: "100" })}`, undefined, AT);
+    const read = refundsSettled(list, one.intent, one.paid.amount, one.paid.currency);
     if (read === "unknown") throw new Error("the refunds of a plan's late payment could not be read whole");
-    if (read === "done") given.push(one.paid);
-    else left = true;
+    if (read === "done") {
+      given.push(one.paid);
+      last = Math.max(last, newestOf(list));
+    } else left = true;
   }
-  if (!owed.length) return { state: left ? "owed" : "done", refunded: 0, disputed, given, short };
+  if (!owed.length) return { state: left ? "owed" : "done", refunded: 0, disputed, given, short, last };
   const funds = await available(account);
   let refunded = 0;
   for (const one of owed.slice(0, slots)) {
@@ -288,10 +301,12 @@ export async function refundLatePayments(account: string, subscription: string, 
       }
       if (prior.amount === one.paid.amount) {
         given.push(one.paid);
+        last = Math.max(last, newestOf(made));
         continue;
       }
       if (progress.amount === one.paid.amount) {
         given.push(one.paid);
+        last = Math.max(last, newestOf(made));
         continue;
       }
       completed = progress.amount;
@@ -365,5 +380,5 @@ export async function refundLatePayments(account: string, subscription: string, 
     if (state === "done") given.push(one.paid);
     else left = true;
   }
-  return { state: left ? "owed" : "done", refunded, disputed, given, short };
+  return { state: left ? "owed" : "done", refunded, disputed, given, short, last };
 }

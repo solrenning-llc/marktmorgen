@@ -591,6 +591,56 @@ async function main(): Promise<void> {
     Date.now = () => clock * 1000;
   }
 
+  part("Was RED (read before review): a debt known while the plan is watched is never let go because a look did not answer");
+  {
+    reset();
+    redis.clear();
+    const d = plan(2, 70, 3);
+    // Refunded once and that refund failed: watched since day 0, owed since day 28, the balance short.
+    refunds[d.invoices[2].charge.payment_intent] = [{ id: "re_debtknown0001", object: "refund", payment_intent: d.invoices[2].charge.payment_intent, amount: d.invoices[2].charge.amount, currency: "usd", status: "failed", metadata: { plan_late_refund: d.invoices[2].id } }];
+    balance = 0;
+    const at = (day: number) => clock + day * DAY;
+    for (const [what, refused] of [["Stripe down", false], ["its account refusing us", true]] as const) {
+      redis.clear();
+      await redis.pipeline([["ZADD", "nl:plans:retry", at(38), `${ACCOUNT}|${d.session}|${at(38)}||||${at(28)}|told|${clock}`]]);
+      Date.now = () => at(38) * 1000;
+      accountRefused = refused;
+      const plain = globalThis.fetch;
+      if (!refused) globalThis.fetch = (async () => new Response("{}", { status: 503 })) as typeof fetch;
+      const run = await settlePlans();
+      globalThis.fetch = plain;
+      accountRefused = false;
+      const [members] = (await redis.pipeline([["ZRANGE", "nl:plans:retry", 0, -1]])) as string[][];
+      is(`${what}, past its watch: kept, with the debt and since when`, [members.map((member) => member.split("|").slice(6)), run.failed], [[[String(at(28)), "told", String(clock)]], 1]);
+    }
+    balance = 1_000_000;
+    Date.now = () => at(39) * 1000;
+    await settlePlans();
+    is("and refunded once the balance covers it", madeFor(d.invoices[2]).map((one) => one.status), ["failed", "succeeded"]);
+    Date.now = () => clock * 1000;
+  }
+
+  part("Was RED (read before review): a refund made again whose answer was lost is watched from when Stripe made it");
+  for (const listed of [true, false]) {
+    reset();
+    redis.clear();
+    const l = plan(2, 70, 3);
+    const row = l.invoices[2];
+    const made = { object: "refund" as const, payment_intent: row.charge.payment_intent, amount: row.charge.amount, currency: "usd", metadata: { plan_late_refund: row.id } };
+    refunds[row.charge.payment_intent] = [
+      { ...made, id: "re_lostanswer001", status: "failed", created: clock } as Refund,
+      { ...made, id: "re_lostanswer002", status: "succeeded", created: clock + 28 * DAY } as Refund,
+    ];
+    row.charge.amount_refunded = row.charge.amount;
+    if (listed) (row.charge as unknown as { refunds: unknown }).refunds = { object: "list", data: [...refunds[row.charge.payment_intent]].reverse(), has_more: false };
+    await redis.pipeline([["ZADD", "nl:plans:retry", clock + 35 * DAY, `${ACCOUNT}|${l.session}|${clock + 35 * DAY}||||||${clock}`]]);
+    Date.now = () => (clock + 35 * DAY) * 1000;
+    await settlePlans();
+    const [members] = (await redis.pipeline([["ZRANGE", "nl:plans:retry", 0, -1]])) as string[][];
+    is(listed ? "its refunds on the charge" : "its refunds asked for", members.map((member) => member.split("|").slice(6)), [["", "", String(clock + 28 * DAY)]]);
+    Date.now = () => clock * 1000;
+  }
+
   part("A watched plan read as gone is not counted dropped: it was counted done (OWNER-20261124-0218, LEVE 2)");
   {
     reset();

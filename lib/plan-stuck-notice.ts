@@ -33,10 +33,11 @@ export type StuckPlan = { sid: string; product: string; account: string; session
 /**
  * The idempotency key of a plan's notice: one per plan and kind, so an email Resend accepted whose answer was lost is
  * not sent again on the next try (the review of #3367 at 9489992283, Claude 6 LEVE 2). A payment owed carries when it
- * was first owed: a plan refunded, then owed anew because that refund failed, is a notice of its own.
+ * was first owed, and the invoices it names: a plan refunded, then owed anew because that refund failed, is a notice of
+ * its own, and so is another payment found later.
  */
-export const noticeKey = (kind: "plan-stuck" | "plan-owed" | "plan-unlisted", account: string, session: string, owed = 0): string =>
-  `${kind}:${createHash("sha256").update(`${account}|${session}${owed ? `|${owed}` : ""}`).digest("hex").slice(0, 32)}`;
+export const noticeKey = (kind: "plan-stuck" | "plan-owed" | "plan-unlisted", account: string, session: string, owed = 0, invoices: string[] = []): string =>
+  `${kind}:${createHash("sha256").update(`${account}|${session}${owed ? `|${owed}` : ""}${invoices.map((invoice) => `|${invoice}`).join("")}`).digest("hex").slice(0, 32)}`;
 
 /**
  * The words of the email, for one store and one product (null: the product is no longer in the store). The plan is
@@ -50,12 +51,13 @@ export function stuckPlanWords(storeName: string, product: string | null, accoun
     text: [
       `A buyer is paying for ${what} on a payment plan. When a plan starts, we tell Stripe when it ends, so the buyer is never charged after their last payment.`,
       "",
-      `For ${days} days, the Stripe account ${account} has refused our access or not answered us clearly, so we could not tell Stripe when this plan ends. Until we can, Stripe may keep charging the buyer after their last payment.`,
+      `For ${days} days, the Stripe account ${account} has refused our access or not answered us clearly, so we could not tell Stripe when this plan ends. Until we can, Stripe may charge the buyer after their last payment, if the subscription still runs.`,
       "",
       `The plan started with this checkout: ${session}`,
       "",
       "What to do:",
-      `- In your Stripe dashboard for the account ${account}, search for the checkout above, open the subscription it started and set it to cancel after the buyer's last payment. Then Stripe never charges past it.`,
+      `- In your Stripe dashboard for the account ${account}, search for the checkout above, open the subscription it started. If it still runs, set it to cancel after the buyer's last payment: then Stripe never charges past it.`,
+      "- If it has ended already, check that no payment was taken after the buyer's last one. If one was and is not refunded yet, refund it in full.",
       "",
       "What we do by ourselves:",
       "- We try again once a week. As soon as Stripe gives us a clear answer for this account, we save the plan's end. If that end has already passed, we end the subscription at once and refund in full, from your Stripe balance, every payment Stripe took after it.",
@@ -112,7 +114,7 @@ export function owedPlanWords(storeName: string, product: string | null, session
       "What we do by ourselves:",
       "- We try again every day. When your balance covers it and Stripe accepts the refund, we refund it and email the buyer. We do not try again a refund that failed twice. A payment you refund yourself in Stripe is not refunded again.",
       "",
-      "We send this email once. We write again only if a refund fails later.",
+      "We send this email once. We write again only if there is another payment that we cannot refund, or if a refund fails later.",
     ].join("\n"),
   };
 }
@@ -139,7 +141,7 @@ export async function tellPlanOwed(plan: OwedPlan): Promise<"told" | "unsent" | 
   if (!isSenderConfigured()) return "unsent";
   const listing = plan.product ? await readListing(store, plan.product).catch(() => null) : null;
   const words = owedPlanWords(store.name, listing?.title ?? null, plan.session, plan.invoices, plan.days);
-  const outcome = await sendEmailOutcome({ meter: { by: "store", store, kind: "email" }, from: NIMBUS_FROM, to: store.email, subject: words.subject, text: words.text, idempotencyKey: noticeKey(plan.invoices.length ? "plan-owed" : "plan-unlisted", plan.account, plan.session, plan.owed) }).catch(() => "refused" as const);
+  const outcome = await sendEmailOutcome({ meter: { by: "store", store, kind: "email" }, from: NIMBUS_FROM, to: store.email, subject: words.subject, text: words.text, idempotencyKey: noticeKey(plan.invoices.length ? "plan-owed" : "plan-unlisted", plan.account, plan.session, plan.owed, plan.invoices) }).catch(() => "refused" as const);
   return toldBy(outcome, "plan-owed", plan.session);
 }
 

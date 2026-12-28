@@ -37,6 +37,7 @@
  * at the trial's end, and that is where Stripe anchors the subscription, so
  * the arithmetic below is the same for both.
  */
+import { createHash } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { StripeError, onAccount } from "@/lib/stripe-account";
 import { type Interval, isInterval } from "@/lib/product-recurring";
@@ -58,7 +59,8 @@ export { rememberPlan } from "@/lib/plan-remember";
  * A member is `account|session|since[|store|product[|told[|owed|owedTold[|watch]]]]` (Entry): `since` is when the checkout
  * opened, or, for a plan watched for an earlier end or one whose last try failed for a reason not its account's, when
  * that was, the moment its days of refusals by the account count from; `owed` is when a payment after its end was
- * first found owed (seconds, empty when none is), `owedTold` marks its creator told about it (`unlisted`: only that
+ * first found owed (seconds, empty when none is), `owedTold` marks its creator told about it (`told` and a mark for
+ * each invoice named, so one that comes to need them later is still told; `unlisted`: only that
  * its invoices could not be listed, so one found owed later is still told), and `watch` is when a
  * plan settled with late payments given back began to be watched for a refund Stripe fails later.
  */
@@ -89,9 +91,15 @@ export const LATE_REFUND_WATCH_DAYS = 30;
 export const LATE_REFUND_LAST_TRIES_DAYS = 7;
 /** Days between the reads of a plan watched for a late refund failed later. */
 export const LATE_REFUND_RECHECK_DAYS = 7;
-/** When a plan's watch began, after one more look: anew when that look made a refund, which is watched as long as the first. */
-const watchAfter = (watch: number, outcome: { fresh?: boolean } | null, now: number): number => (watch && outcome?.fresh ? now : watch);
+/**
+ * When a plan's watch began, after one more look: anew when that look made a refund, which is watched as long as the
+ * first, or found one made since (its answer, or the write after it, was lost).
+ */
+const watchAfter = (watch: number, outcome: { fresh?: boolean; last?: number } | null, now: number): number =>
+  watch && outcome?.fresh ? now : watch ? Math.min(now, Math.max(watch, outcome?.last ?? 0)) : watch;
 const DAY = 86_400;
+/** An invoice as its plan's line keeps it once the creator was told of it: six hex digits. */
+const markOf = (invoice: string): string => createHash("sha256").update(invoice).digest("hex").slice(0, 6);
 /**
  * "The next day" for a plan read again by the next daily run: an hour short of a day from this run's start, as a
  * daily cron starts some minutes either side of 24 hours later and a run reads only what is due when it starts. Due
@@ -119,10 +127,10 @@ export { addPeriods } from "@/lib/plan-periods";
 export type PlanState = "done" | "open" | "gone" | "early" | "unread" | "owed" | "untold";
 
 /**
- * What one try found (`fresh`: it made a refund), and for a plan ending sooner, when it is read again (seconds); for a plan owed a refund, the
+ * What one try found (`fresh`: it made a refund; `last`: when the newest one was made, as Stripe says), and for a plan ending sooner, when it is read again (seconds); for a plan owed a refund, the
  * invoices its creator alone can put right (`short`).
  */
-type Outcome = { state: PlanState; again?: number; short?: string[]; watch?: boolean; fresh?: boolean; unlisted?: boolean };
+type Outcome = { state: PlanState; again?: number; short?: string[]; watch?: boolean; fresh?: boolean; last?: number; unlisted?: boolean };
 
 /**
  * A Stripe reply decides only when it is the object asked for (rule 30): it
@@ -176,9 +184,9 @@ async function settleLate(account: string, subscription: string, end: number, ab
   }
   const told = about ? await tellLateRefunds(about, end, late.given) : { told: 0, untold: 0 };
   const fresh = late.refunded > 0;
-  if (late.state === "owed") return { state: "owed", short: late.short, fresh };
+  if (late.state === "owed") return { state: "owed", short: late.short, fresh, last: late.last };
   // Settled with payments given back: watched a while, for a refund Stripe fails later (LATE_REFUND_WATCH_DAYS).
-  return told.untold > 0 ? { state: "untold", fresh } : { state: "done", watch: late.given.length > 0, fresh };
+  return told.untold > 0 ? { state: "untold", fresh, last: late.last } : { state: "done", watch: late.given.length > 0, fresh, last: late.last };
 }
 
 async function tryPlan(account: string, session: string, about?: { sid: string; product: string }): Promise<Outcome> {
@@ -346,7 +354,7 @@ export async function settlePlans(
     // Stripe failed since made again by that read; let go once LATE_REFUND_WATCH_DAYS have passed from the first.
     if (state === "done" && outcome?.watch) {
       // A refund made by this look is watched as long as the first one.
-      const watch = (!outcome.fresh && entry.watch) || now;
+      const watch = watchAfter(entry.watch, outcome, now) || now;
       if (now - watch < LATE_REFUND_WATCH_DAYS * DAY) {
         if (entry.watch) counts.watched += 1;
         else counts.done += 1;
@@ -361,9 +369,10 @@ export async function settlePlans(
     // Read again at its next look while it is watched, and let go once its watch is over (OWNER-20261124-0218, MEDIO 1):
     // a refund may have failed since the last good look, so past the watch it is tried a few days more, and so is, the
     // next day, a look cut short by anything but its account.
-    // So is a list of its late invoices that does not read, unless one is known owed since (a refund Stripe failed).
-    const unknown = state === "owed" ? outcome?.unlisted === true && !entry.owed : state !== "done" && state !== "gone" && state !== "untold";
-    if (entry.watch && unknown) {
+    // So is a list of its late invoices that does not read. One known owed since (a refund Stripe failed) is a debt:
+    // never let go on an answer that is not good, and tried as any other plan owed.
+    const unknown = state === "owed" ? outcome?.unlisted === true : state !== "done" && state !== "gone" && state !== "untold";
+    if (entry.watch && !entry.owed && unknown) {
       const past = now - entry.watch - LATE_REFUND_WATCH_DAYS * DAY;
       if (past >= LATE_REFUND_LAST_TRIES_DAYS * DAY) {
         await leave(member);
@@ -402,19 +411,24 @@ export async function settlePlans(
       // A payment after its end still to give back (the balance did not cover it, Stripe refused it, or more were
       // left than one try gives back): its account answered, so no day of refusals counts; tried again the next day.
       counts.owed += 1;
-      const owed = entry.owed || now;
       const watch = watchAfter(entry.watch, outcome, now);
-      const next = memberOf({ ...entry, since: now + NEXT_RUN, owed, watch });
+      const short = outcome?.short ?? [];
+      // The invoices the creator was told of (all of them under a mark from before they were named). One no longer
+      // among those only they can put right has been refunded, or is being: should it come back, it is told anew.
+      const named = entry.owedTold === "told" ? short.map(markOf) : entry.owedTold.split(".").slice(1);
+      const still = short.map(markOf).filter((mark) => named.includes(mark));
+      const toldOf = outcome?.unlisted || entry.owedTold === "unlisted" ? entry.owedTold : still.length ? ["told", ...still].join(".") : "";
+      const owed = !outcome?.unlisted && still.length < named.length ? now : entry.owed || now;
+      const next = memberOf({ ...entry, since: now + NEXT_RUN, owed, owedTold: toldOf, watch });
       // Owed for PLAN_OWED_TELL_DAYS for a reason only the creator can end (their balance, Stripe refusing the
       // refund): the creator is told once, the mark written before the email and given back when it was not sent.
       // Invoices the creator alone can put right (`short`), or none named when they could not be listed whole.
-      const short = outcome?.short ?? [];
-      const known = entry.owedTold === "told" || (entry.owedTold === "unlisted" && !short.length);
+      const known = short.length ? still.length === short.length : toldOf !== "";
       if (known || (!short.length && !outcome?.unlisted) || now - owed < PLAN_OWED_TELL_DAYS * DAY) {
         await moveTo(member, now + NEXT_RUN, next);
         continue;
       }
-      const marked = memberOf({ ...entry, since: now + NEXT_RUN, owed, watch, owedTold: short.length ? "told" : "unlisted" });
+      const marked = memberOf({ ...entry, since: now + NEXT_RUN, owed, watch, owedTold: short.length ? ["told", ...short.map(markOf)].join(".") : "unlisted" });
       if (!(await moveTo(member, now + NEXT_RUN, marked))) continue;
       const said = await withCutoff(deadline, () => tellPlanOwed({ sid: entry.sid, product: entry.product, account, session, days: PLAN_OWED_TELL_DAYS, owed, invoices: short })).catch((error: unknown) => {
         console.error("telling a creator about a plan's payment owed back failed", error);

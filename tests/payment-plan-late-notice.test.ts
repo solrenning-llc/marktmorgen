@@ -420,6 +420,32 @@ async function main(): Promise<void> {
     await redis.pipeline([["DEL", "nl:plans:retry"]]);
   }
 
+  part("Was RED (read before review): told of a balance short, then the refund made fails twice while another payment waits: told again");
+  {
+    const both = plan(2, 100, 4, "late-buyer-both@example.com");
+    const [fails, waits] = [both.invoices[2], both.invoices[3]];
+    refusedFor.set(waits.charge.payment_intent, "charge_expired_for_refund");
+    await remember(ACCOUNT, both.session, about);
+    balance = 0;
+    const seen: [number, boolean][] = [];
+    for (let day = 0; day <= 30; day += 1) {
+      const before = to(OWNER).length;
+      if (day === 5) balance = 1_000_000;
+      await settlePlans();
+      if (to(OWNER).length > before) seen.push([day, (to(OWNER).at(-1)?.text ?? "").includes(fails.id)]);
+      // Made on day 5, failed by the bank on day 7; made again on day 8, failed on day 12.
+      const one = refunds[fails.charge.payment_intent]?.at(-1);
+      if (one && one.status === "succeeded" && (day === 7 || day === 12)) {
+        one.status = "failed";
+        fails.charge.amount_refunded = 0;
+      }
+      tick(1);
+    }
+    is("told of both on day 3, and of the one that failed twice once it is known, the other waiting all along", seen, [[3, true], [13, true]]);
+    refusedFor.clear();
+    await redis.pipeline([["DEL", "nl:plans:retry"]]);
+  }
+
   part("Refunded, then owed anew because that refund failed: a notice of its own");
   {
     const at = { sid: about.sid, product: about.product, account: ACCOUNT, session: "cs_test_owedAnew01", days: 3, invoices: ["in_owedAnew01"] };

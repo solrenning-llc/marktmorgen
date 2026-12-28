@@ -188,6 +188,7 @@ async function main() {
   is("(the member reads what is left of it, $20)", told, [2000]);
   is("$75 of the $100 taken from the member's credit", await gone("yencredit", { refunded: 0 }, { refunded: 0, currency: "jpy" }, true, 7_500), [0, "over", [0, 0, 0], 0]);
   is("(the member reads $25, all that was paid, never the $50 not used)", told, [2500]);
+  is("the same, and the $25 given back by hand: nothing is owed, and nobody is told that it is", [await gone("yencreditback", { refunded: 2500 }, { refunded: 0, currency: "jpy" }, true, 7_500), told], [[0, "none", [0, 1, 0], 0], []]);
   is("the dollars given back by hand up to all that is owed: nothing is left, whatever the yen", await gone("yenenough", { amount: 6000, refunded: 5000 }, { refunded: 0, currency: "jpy" }), [0, "none", [0, 1, 0], 0]);
   is("one that does not say its currency is unknown on that day too: still to do", await gone("nocurrency", { refunded: 0 }, { refunded: 0, currency: "" }, true), [0, null, [1, 0, 0], 1]);
   is("and when nothing is left to give, settled on that day as before", await gone("yenfinalback", { refunded: 4000 }, { refunded: 6000, currency: "jpy" }, true), [0, "none", [0, 1, 0], 0]);

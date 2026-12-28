@@ -94,7 +94,7 @@ import { creditKey, forgetCredit } from "@/lib/closing-credit";
 import { FINAL_INDEX, HELD_INDEX, forgetHeld, holdCharges, holdCounts, paidPeriods, retryHolds, savePaidPeriod, workKey } from "@/lib/closing-holds";
 import { buyerPagesCap, forgetTold, tellBuyers, tellRefundShort, toldKey } from "@/lib/closing-buyers";
 import { giveBackUnused, unusedRows, unusedSummary } from "@/lib/closing-refunds";
-import { stillToGive, unusedOf, type PaidPeriod } from "@/lib/closing-buyers-rules";
+import { owedStill, unusedOf, type PaidPeriod } from "@/lib/closing-buyers-rules";
 import { formatMoney } from "@/lib/money";
 import { normaliseEmail } from "@/lib/auth";
 import { CLOSING_CHECKOUT_SECONDS, expirePlanCheckouts, lastPlanMoment, markShut, refusePlanIfClosing, shutOf } from "@/lib/closing-plan-guard";
@@ -918,7 +918,7 @@ export async function removeStored(key: string, hands: Pick<Hands, "list" | "rem
 
 /** What a member whose refund could not be made is told it was: the unused part, less what was given back already. */
 function unusedOfRow(row: PaidPeriod, day: number): number {
-  return row.want ?? stillToGive(unusedOf(row, day), row.back ?? 0);
+  return row.want ?? owedStill(row, unusedOf(row, day), row.back ?? 0);
 }
 
 /**
@@ -1560,7 +1560,8 @@ async function closingSteps(store: Store, key: string, state: State, endedAt: nu
     });
     // Another run's lock, or a failure of ours, is never silence; only Stripe giving no answer lapses (DONO-3).
     if (settled === "busy" || (settled === null && !(await failureLapses(stripeFailure(thrown))))) return { key, state: "held", note: "its members' unused time is not settled yet", ...(settled === null ? { overdue: heldAs(stripeFailure(thrown)) } : {}) };
-    // Told for what happened: the balance did not cover it, or the closing's limit of calls did not reach it.
+    // Told for what happened: the balance did not cover it, or it could not be made
+    // automatically (the closing's limit of calls, or a payment in another currency).
     // The members' payments not read (rule 24, main) are never "nobody to tell": the day is held, its refunds not written
     // down as settled. Every read of them below goes through these two.
     const unread = { key, state: "held" as const, note: "its members' payments could not be read" };
@@ -1626,7 +1627,7 @@ async function closingSteps(store: Store, key: string, state: State, endedAt: nu
       if (!owedRows) return unread;
       const periodsNow = await readPeriods();
       if (!periodsNow) return unread;
-      const owed = owedRows.filter((row) => row.paid.r !== "pending").map((row) => ({ row, want: stillToGive(row.unused, row.paid.back ?? 0) }));
+      const owed = owedRows.filter((row) => row.paid.r !== "pending").map((row) => ({ row, want: owedStill(row.paid, row.unused, row.paid.back ?? 0) }));
       // One letter an address, whatever its subscriptions, and, closed also before the renewals were stopped, the
       // renewals said in that same letter (`n`): a member already told of the closing gets one follow-up, the one its
       // notice paid for; a letter past it takes a credit (Claude 1 cloud's review of #3463, MEDIUM).

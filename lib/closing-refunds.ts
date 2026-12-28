@@ -41,7 +41,7 @@ import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { signedOf } from "@/lib/redis-count";
 import { repliesFor } from "@/lib/redis-reply";
 import { type Store, storeFolder, storeRef } from "@/lib/store";
-import { type PaidPeriod, REFUNDS_PER_REQUEST, stillToGive, totalsOf, unusedOf } from "@/lib/closing-buyers-rules";
+import { type PaidPeriod, REFUNDS_PER_REQUEST, owedStill, stillToGive, totalsOf, unusedOf } from "@/lib/closing-buyers-rules";
 import { paidPeriods, savePaidPeriod, takeCalls, workKey } from "@/lib/closing-holds";
 import { disputeTakes } from "@/lib/retained-revenue";
 
@@ -471,7 +471,7 @@ export async function giveBackUnused(
           }
           if (!left) return lost ? "disputed" : "none";
           // Those alone gave back all that is owed: nothing is left, whatever the other one's amount is.
-          if (stillToGive(row.unused, gone) <= 0) return lost ? "disputed" : "none";
+          if (owedStill(row.paid, row.unused, gone) <= 0) return lost ? "disputed" : "none";
           if (ops.final && taken.some((c) => inAnother(c.charge, row.paid.cur))) return { gone };
         }
         const reads: Read[] = [];
@@ -661,9 +661,7 @@ export async function giveBackUnused(
       // to give and the creator's contact.
       const notMade = async (gone = 0) => {
         if (options.final) {
-          const back = Math.max(row.paid.back ?? 0, gone);
-          // Never more than was paid: a part of the line may have been taken from the member's credit.
-          const amount = Math.min(stillToGive(row.unused, back), Math.max(0, (row.paid.tot ?? row.paid.amt) - back));
+          const amount = owedStill(row.paid, row.unused, Math.max(row.paid.back ?? 0, gone));
           await settle("over", amount);
           out.unmade.push({ sub: row.sub, amount, cur: row.paid.cur, email: row.paid.e });
         } else out.over += 1;

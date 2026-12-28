@@ -237,6 +237,11 @@ export function stillToGive(unused: number, refunded: number): number {
   return Math.max(0, unused - Math.max(0, refunded));
 }
 
+/** The same, and never more than was paid: a part of the line may have been taken from the member's credit. */
+export function owedStill(paid: Pick<PaidPeriod, "amt" | "tot">, unused: number, refunded: number): number {
+  return Math.min(stillToGive(unused, refunded), Math.max(0, (paid.tot ?? paid.amt) - Math.max(0, refunded)));
+}
+
 /** A line of an invoice, as either API version gives it. */
 type InvoiceLine = {
   amount?: unknown;

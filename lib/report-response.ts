@@ -15,7 +15,7 @@ export function reportAnswer(httpOK: boolean, raw: unknown): ReportAnswer {
     return { ok: false, message: "Too many notices came from this connection. Try again later, or email support@marktmorgen.com." };
   }
   if (data.ok === false && data.error === "full" && data.problem === undefined) {
-    return { ok: false, message: "This form has taken all the notices it can today, so yours was not sent. Email it to support@marktmorgen.com instead: that address stays open. What you wrote is still in this form." };
+    return { ok: false, message: "This form has taken all the notices it can for now, so yours was not sent. Email it to support@marktmorgen.com instead: that address stays open. What you wrote is still in this form." };
   }
   return { ok: false, message: UNCONFIRMED };
 }

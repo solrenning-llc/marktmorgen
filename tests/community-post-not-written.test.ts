@@ -181,6 +181,7 @@ async function main(): Promise<void> {
   await setApproval(cid, config.spaces[0].id, { posts: { mode: "all", n: 0 }, comments: { mode: "off", n: 0 } }, config.spaces.map((space) => space.id));
   const pass = `${passCookieName(club)}=${await mintPass(club, EMAIL, "all")}`;
   is("a post that waits for the creator, with no room counted for it: theirs again", await failing("EVAL", "marktmorgen:store-data:", shown("3"), pass, key), "theirs");
+  is("and one whose own write was not answered keeps it: it may be waiting for the creator", await failing("SET", `nl:cm:${cid}:`, shown("4"), pass, key), "the post's");
   console.error = quiet;
 
   part("The route gives the picture back only on PostNotWritten");

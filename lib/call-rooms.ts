@@ -246,9 +246,14 @@ export function roomLabel(room: string | null, language: unknown = "en"): string
 /**
  * Keeps a booking's own room for as long after its call as it was kept before the call moved to `end`: a room made for
  * a call in two days ran out before one moved three months on, and the links already sent led to a room nobody else
- * was given. A seat in a group moves into the room of its new time, and has none of its own to keep.
+ * was given. A seat in a group moves into the room of its new time: one it was given of its own, before the call was a
+ * group's, is let go, or it would be sent there while the others meet in the room of that time.
  */
-export async function keepMovedRoom(callsId: string, session: string, end: number): Promise<void> {
+export async function keepMovedRoom(callsId: string, session: string, end: number, group: boolean): Promise<void> {
+  if (group) {
+    await redisPipeline([["DEL", bookingKey(callsId, session)]]);
+    return;
+  }
   await redisPipeline([["EXPIRE", bookingKey(callsId, session), Math.max(3600, Math.ceil((end + KEEP_AFTER_MS - Date.now()) / 1000)), "GT"]]);
 }
 

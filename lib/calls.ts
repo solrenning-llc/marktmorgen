@@ -79,6 +79,7 @@ import {
   KEEP_PAST_SESSION_DAYS,
   MAX_MOVES,
   isBookable,
+  isGroup,
   readCancelPromise,
   isTimeZone,
   lengthAt,
@@ -1890,7 +1891,7 @@ export async function moveBooking(input: {
   await unplanReminders(callsId, store.handle, session, from.start).catch((error) => console.error("dropping a moved booking's old reminders failed", error));
   if (writesAboutBookings(store)) await planReminders(callsId, store.handle, session, start).catch((error) => console.error("planning reminders after a move failed", error));
   // Its video room is kept until after the new time, before the emails below carry its link.
-  await keepMovedRoom(callsId, session, end).catch((error) => console.error("keeping a moved booking's room failed", error));
+  await keepMovedRoom(callsId, session, end, isGroup(setup)).catch((error) => console.error("keeping a moved booking's room failed", error));
   // A Google Meet or Zoom meeting moves with the booking (lib/meet-links.ts),
   // before anybody is told, so the emails carry the link of the new time.
   await callMoved({ store, product, session, from, start, end, email: input.booked.email }).catch((error) =>
@@ -2370,8 +2371,8 @@ export async function confirmBooking(input: {
         "",
         b.titleLength(product.title, minutes),
         `${readableTime(start, buyerTz, locale)} (${zoneName(start, buyerTz, locale)})`,
-        "",
-        place ? b.whereAt(placeLine(place)) : room ? b.joinAtThatTime(room) : b.willSendLink(store.name),
+        // Confirmed only once it was over (the job caught up late), and with no room: no link will come.
+        ...(!place && !room && callOver(end) ? [] : ["", place ? b.whereAt(placeLine(place)) : room ? b.joinAtThatTime(room) : b.willSendLink(store.name)]),
         // The same sentences Stripe's page showed before paying: the code, and what is left to pay in person.
         // Their amounts only in the currency Stripe charged; not known, they are left out rather than said in the store's.
         ...(paidIn ? dueLines(b, due, { currency: paidIn, locale, storeName: store.name }) : []),
@@ -2391,7 +2392,7 @@ export async function confirmBooking(input: {
       // Replies reach the creator, which the studio tells them before they
       // offer a single call.
       replyTo: store.email,
-      attachments: [{ filename: "call.ics", content: invite(buyerNote(b, store, room, place), b) }],
+      attachments: [{ filename: "call.ics", content: invite(buyerNote(b, store, room, place, callOver(end)), b) }],
     });
     if (!(await markConfirmed(session, stage, "buyer"))) return;
     stage = "buyer";

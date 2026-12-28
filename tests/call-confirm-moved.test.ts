@@ -45,17 +45,17 @@ let sessions = 0;
 const paidRows: Record<string, unknown>[] = [];
 const heldMeta = new Map<string, Record<string, string>>();
 /** Every POST Resend was sent, and what it kept: one email per Idempotency-Key. */
-const posts: { to: string; subject: string; key: string }[] = [];
+const posts: { to: string; subject: string; key: string; text: string; files: string[] }[] = [];
 const kept = new Map<string, string>();
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
   const method = init?.method ?? "GET";
   const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   if (url.hostname === "api.resend.com") {
-    const body = JSON.parse(String(init?.body ?? "{}")) as { to?: string | string[]; subject?: string };
+    const body = JSON.parse(String(init?.body ?? "{}")) as { to?: string | string[]; subject?: string; text?: string; attachments?: { content: string }[] };
     const to = String([body.to].flat()[0]);
     const key = new Headers(init?.headers).get("Idempotency-Key") ?? `none:${posts.length}`;
-    posts.push({ to, subject: String(body.subject ?? ""), key });
+    posts.push({ to, subject: String(body.subject ?? ""), key, text: String(body.text ?? ""), files: (body.attachments ?? []).map((a) => Buffer.from(a.content, "base64").toString()) });
     if (!kept.has(key)) kept.set(key, to);
     return answer({ id: `email_${kept.size}` });
   }
@@ -281,6 +281,29 @@ async function main(): Promise<void> {
       console.error = quiet;
       redis.pipeline = run as typeof redis.pipeline;
       is("a room that could not be kept longer never fails the move", moved.ok, true);
+      const seven = await paid();
+      const alone = `nl:call:room:${store.callsId}:b:${seven.session}`;
+      const group: CallSetup = { ...setup, seats: 4 };
+      const room7 = await roomOf(store.callsId, { product: call.id, setup, session: seven.session, start: seven.at, end: seven.at + HOUR });
+      await setProductCall(OWNER, call.id, group);
+      const grouped = (await readListing((await storeForEmail(OWNER)) as Store, call.id)) as CallListing;
+      const joined = await moveBooking({ store, product: grouped, session: seven.session, booked: { start: seven.at, end: seven.at + HOUR, email: BUYER, buyerTz: NY }, start: seven.to, origin: ORIGIN });
+      await setProductCall(OWNER, call.id, weekly);
+      is("a call for one that is a group's now: moved", joined.ok ? true : joined.reason, true);
+      const seat = (session: string) => roomOf(store.callsId, { product: call.id, setup: group, session, start: seven.to, end: seven.to + HOUR });
+      const together = await seat("cs_test_confirmmovedother");
+      is("into the room of its new time with the others, its own let go", [typeof room7, (await run([["EXISTS", alone]]))[0], typeof together, (await seat(seven.session)) === together], ["string", 0, "string", true]);
+
+      // Confirmed late, by a job that caught up once the call was over: no link will come any more.
+      const said = async (session: string, end: number) => {
+        await confirmBooking({ store, product: { ...call, call: { ...call.call, room: null } as CallSetup }, session, start: end - HOUR, end, buyerEmail: BUYER, buyerTz: NY, amountCents: 12000, currency: "usd", origin: ORIGIN });
+        const mail = posts.filter((p) => p.to === BUYER && p.subject.startsWith("Booked: ")).at(-1)!;
+        return [mail.text, ...mail.files].map((words) => words.replace(/\r\n /g, "").search(/will send (you )?the link/) >= 0);
+      };
+      const eight = await paid();
+      const nine = await paid();
+      is("the email and its calendar file say that a link will come, for a call to come", await said(eight.session, eight.at + HOUR), [true, true]);
+      is("and not for one that is over", await said(nine.session, clock), [false, false]);
       const long = clock - 61 * DAY;
       is("a call over for longer than a room is kept: the creator's own link, and no room made", [await roomOf(store.callsId, { product: call.id, setup, session: "cs_long_over", start: long - HOUR, end: long }), (await run([["EXISTS", `nl:call:room:${store.callsId}:b:cs_long_over`]]))[0]], ["https://example.com/room", 0]);
       const link = "https://example.com/r";

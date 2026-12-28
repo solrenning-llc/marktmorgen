@@ -33,7 +33,7 @@ export function CompaniesEditor({
   peopleBase: string;
   /** False when Stripe could not be read, so nobody's address is known just now. */
   addressesRead?: boolean;
-  /** True when Stripe holds more buyers than one reading takes, so the oldest were not read. */
+  /** True when the book of buyers is not complete: more than one reading takes, or a buyer or a refund that does not read. */
   addressesPartial?: boolean;
 }) {
   const peopleHref = (person: string) => `${peopleBase}${peopleBase.includes("?") ? "&" : "?"}who=${person}`;

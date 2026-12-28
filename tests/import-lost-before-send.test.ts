@@ -5,6 +5,7 @@
  * Synthetic only: the sender is a stand-in for fetch, Redis is lib/redis-memory.ts.
  */
 import { addRows, finishUpload, runImport, startImport } from "@/lib/imports";
+import { poolPlace } from "@/lib/free-pool";
 import { takeFromMonthExact } from "@/lib/mail";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
@@ -78,9 +79,10 @@ async function main(): Promise<void> {
     else is("both addresses wait again", await waiting(), 2);
     is("and what was taken of the day and the month went back", counted(), 0);
     if (tier !== "trial") continue;
-    const place = redis.keys().find((key) => key.startsWith("nl:free:in:"))!;
-    redis.run(["SET", place, "0"]);
-    is("a month with no place left is none left, and nothing is counted", [await takeFromMonthExact((await storeForEmail(OWNER))!, 2), counted()], [0, 0]);
+    const now = (await storeForEmail(OWNER))!;
+    is("this trial has a place when the pool is read again", await poolPlace(now), "in");
+    redis.run(["SET", redis.keys().find((key) => key.startsWith("nl:free:in:"))!, "0"]);
+    is("a month with no place left is none left, and nothing is counted", [await takeFromMonthExact(now, 2), counted()], [0, 0]);
   }
   done();
 }

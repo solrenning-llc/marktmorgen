@@ -664,8 +664,9 @@ type OwnBusy = TeamBusy & { own?: string };
  * A one-seat booking has its own claim for life, moved in place with the
  * booking and let go when its hold is given back or it is refunded in full.
  * The seats of a group call at one time share one claim, named after the
- * time itself (ownGroupClaim): it is never let go before the call is over,
- * since another seat may still hold it, so the owner may show as taken
+ * time itself (ownGroupClaim): it is not let go when one seat moves or is
+ * refunded, since another seat may still hold it (only one just made for a
+ * checkout or a move that did not happen is, or a hold that ran out), so the owner may show as taken
  * elsewhere a little longer, never be sold twice. The owner's own calls have
  * no daily cap of their own (OWN_CLAIM_CAP); a team's host cap counts them.
  * Dated sessions are not claimed here.

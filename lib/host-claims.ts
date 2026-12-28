@@ -21,8 +21,9 @@
  * conflicts with itself). A booking on the owner's own time takes another id
  * at its new time: one of its own when the call has one seat (moveClaimId,
  * lib/calls.ts), let go at the old time once the move is written, or the one
- * that every seat of a group call at that time shares (ownGroupClaim), never
- * let go before the call is over. `own` is where a claim may name the others
+ * that every seat of a group call at that time shares (ownGroupClaim), not
+ * let go when one seat moves or is refunded: only one just made for a checkout
+ * or a move that did not happen, or a hold that ran out. `own` is where a claim may name the others
  * of its own booking. Letting one go deletes that one field.
  *
  * The host id is a hash of the sign-in address, the same on every store, so

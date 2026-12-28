@@ -49,7 +49,7 @@ for (const tier of TIERS) {
   is(`${tier}: every visit, with its readings`, firewallRulesCost(VISITS_INCLUDED[tier], 0, none, 0) - still >= VISITS_INCLUDED[tier] * (121 / 2.6 + 3 * 6 + (3 / 8) * 0.9) * RATE, true);
   is(`${tier}: every public request past them`, firewallRulesCost(0, EXTRA_REQUESTS[tier], none, 0) - still >= EXTRA_REQUESTS[tier] * 6 * RATE, true);
   is(`${tier}: every unit of every figure`, near(firewallRulesCost(0, 0, figures, 0) - still, units * RATE), true);
-  is(`${tier}: seven pictures of each monthly email, six in its text and its product's`, near(firewallRulesCost(0, 0, none, monthlyEmails(tier)) - still, monthlyEmails(tier) * 7 * RATE), true);
+  is(`${tier}: seven pictures of each monthly email: the six its text may hold, and one kept for a product block, which none draws yet`, near(firewallRulesCost(0, 0, none, monthlyEmails(tier)) - still, monthlyEmails(tier) * 7 * RATE), true);
   // With no visit at all: four answers an hour of the calendar, the studio's never-paused requests, and the creator's own room.
   is(`${tier}: the calendar's answers, the never-paused requests and the creator's own room`, still > (31 * 24 * 4 + 32 * 8 * 6 * 121) * RATE && still < 300_000 * RATE, true);
   is(`${tier}: the line is all of them (US$${line.toFixed(3)} a month)`, near(line, firewallRulesCost(VISITS_INCLUDED[tier], EXTRA_REQUESTS[tier], figures, monthlyEmails(tier))), true);

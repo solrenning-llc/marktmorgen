@@ -252,7 +252,8 @@ export const RULED_A_PUBLIC_REQUEST = 1 + 1 + PICTURES_ON_A_LATER_PAGE;
 
 /**
  * What one of the month's list, sequence and workflow emails asks for when it is read: the most pictures its text may
- * hold (lib/mail-picture-rules.ts) and the picture of its product block (lib/mail-product-block.ts), both at /api/image,
+ * hold (lib/mail-picture-rules.ts), and one more kept for a product block's (lib/mail-product-block.ts), which no email
+ * draws yet: counted already, so that the line does not fall short on the day that one does. All at /api/image,
  * each once, since a mail app keeps what it showed.
  */
 export const RULED_AN_EMAIL = MAX_MAIL_PICTURES + 1;

@@ -108,7 +108,18 @@ async function main(): Promise<void> {
   const other = await createRequest(store, { email: "other@example.com", name: "Alex", lines: [{ text: "Workshop seat", quantity: 1, cents: 9000 }], note: "", dueDate: "", autoReminders: 0, total: 9000 } as Parameters<typeof createRequest>[1]);
   if (!other.ok) throw new Error(`no second request: ${other.reason}`);
   if (typeof (await cancelRequest(store, other.request.id)) !== "object") throw new Error("not canceled");
-  is("ending on a request still open: said", (await page({ notice: "ending" })).includes(REQUEST_WORDS.en.notices.ending.title.replace(/'/g, "&#x27;")), true);
+  const ending = async () => {
+    const html = await page({ notice: "ending" });
+    return [html.includes(REQUEST_WORDS.en.notices.ending.title.replace(/'/g, "&#x27;")), html.includes('action="/api/store/pay-request"')];
+  };
+  is("ending on a request with days left: not said, and it can be paid", await ending(), [false, true]);
+  // Both with ten minutes left: the one still open, and the one withdrawn.
+  for (const one of [id, other.request.id]) {
+    const key = redis.keys().find((name) => name.endsWith(one) && String(redis.run(["TYPE", name])) === "string")!;
+    redis.run(["SET", key, JSON.stringify({ ...JSON.parse(String(redis.run(["GET", key]))), expiresAt: Date.now() + 10 * 60_000 })]);
+  }
+  is("ending with ten minutes left: said, with no button that would only say it again", await ending(), [true, false]);
+  is("without the notice, the button is there: a page opened earlier may still take it", (await page({})).includes('action="/api/store/pay-request"'), true);
   for (const notice of ["abroad", "country", "ending"] as const) {
     const html = await markup(`https://marktmorgen.com/@${SHOP}/pay/${other.request.id}`, () =>
       PaymentRequestPage({ params: Promise.resolve({ handle: `@${SHOP}`, request: other.request.id }), searchParams: Promise.resolve({ notice }) } as Parameters<typeof PaymentRequestPage>[0]),

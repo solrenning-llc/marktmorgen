@@ -161,6 +161,8 @@ export const MIN_HOURS_BETWEEN_SENDS = 24;
  * email asks for a payment that can no longer be started (#4692).
  */
 export const MIN_OPEN_MS = 31 * 60_000;
+/** Stripe keeps a checkout open a day at most: one opened longer ago than this cannot be paid any more. */
+export const CHECKOUT_LIFE_MS = 25 * 3_600 * 1000;
 
 const DAY = 86_400_000;
 export const ID_PATTERN = /^[0-9a-f]{32}$/;

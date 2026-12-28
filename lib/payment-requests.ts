@@ -39,7 +39,7 @@ import { fromStore, storeBase } from "@/lib/purchase-email";
 import { speechFor } from "@/lib/buyer-words";
 import { requestWords } from "@/lib/buyer-words/requests";
 import { type Store, saleHandles, storeForId, storeIdGone } from "@/lib/store";
-import { type CheckedRequest, type OutsideMethod, type PaymentRequest, MIN_OPEN_MS, statusOf, nextReminderAt, canSendAgain } from "@/lib/payment-request-rules";
+import { type CheckedRequest, type OutsideMethod, type PaymentRequest, CHECKOUT_LIFE_MS, MIN_OPEN_MS, statusOf, nextReminderAt, canSendAgain } from "@/lib/payment-request-rules";
 import { changeRequest, delayReminder, dropReminder, dueReminders, holdForCheckout, letGo, markPaid, reminderRequestOf, requestOf, requestRecordKey } from "@/lib/payment-request-store";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { countOf, repliesFor } from "@/lib/redis-reply";
@@ -512,9 +512,6 @@ export async function refreshRefunds(store: Store, requests: PaymentRequest[], n
 
 /** Why a request could not be marked as paid outside Stripe. */
 export type OutsideRefusal = "gone" | "busy" | "paid_online" | "processing" | "error";
-
-/** Stripe keeps a checkout open a day at most: one opened longer ago than this cannot be paid any more. */
-const CHECKOUT_LIFE_MS = 25 * 3_600 * 1000;
 
 /** Why a request could not be withdrawn. */
 export type WithdrawRefusal = "gone" | "not_open" | "busy" | "paid_online" | "processing" | "error";

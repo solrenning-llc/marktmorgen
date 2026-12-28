@@ -10,12 +10,12 @@
  * whose email never went is the creator's to send again, not the buyer's to
  * find), and only what its own page would still act on: paid, withdrawn,
  * expired and signed ones are not shown, nor a payment request too near its
- * end to open a payment page (MIN_OPEN_MS) when none was opened. Each item's link is the page that
+ * end to open a payment page (MIN_OPEN_MS) when none opened in the last day (CHECKOUT_LIFE_MS) could still take it. Each item's link is the page that
  * was already emailed to them.
  */
 import { type Agreement, type AgreementKind, latestOf, statusOf as agreementStatus } from "@/lib/agreement-rules";
 import { agreementsOfPerson, readVersion, versionExists } from "@/lib/agreement-store";
-import { MIN_OPEN_MS, type PaymentRequest, statusOf as requestStatus } from "@/lib/payment-request-rules";
+import { CHECKOUT_LIFE_MS, MIN_OPEN_MS, type PaymentRequest, statusOf as requestStatus } from "@/lib/payment-request-rules";
 import { requestsOfPerson } from "@/lib/payment-request-store";
 import type { Store } from "@/lib/store";
 import type { Currency } from "@/lib/money";
@@ -38,7 +38,7 @@ const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLow
 /** The open payment requests emailed to this address, soonest due first (undated last), all of them. */
 export function openRequestsFor(requests: readonly PaymentRequest[], email: string, now: number): WaitingRequest[] {
   return requests
-    .filter((request) => same(request.email, email) && request.sent.length > 0 && requestStatus(request, now) === "open" && (Boolean(request.session) || request.expiresAt - now >= MIN_OPEN_MS))
+    .filter((request) => same(request.email, email) && request.sent.length > 0 && requestStatus(request, now) === "open" && ((Boolean(request.session) && now - request.sessionAt < CHECKOUT_LIFE_MS) || request.expiresAt - now >= MIN_OPEN_MS))
     .sort((a, b) => (a.dueDate || "9999-12-31").localeCompare(b.dueDate || "9999-12-31") || a.createdAt - b.createdAt)
     .map((request) => ({ id: request.id, total: request.total, currency: request.currency, dueDate: request.dueDate, expiresAt: request.expiresAt }));
 }

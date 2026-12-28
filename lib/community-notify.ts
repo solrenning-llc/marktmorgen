@@ -30,11 +30,12 @@
 import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { type DataOwner, orderWrite } from "@/lib/order-data";
-import { CREATOR } from "@/lib/community";
 import { type StillIn, membersKey, pushMembers, stillMembers } from "@/lib/community-push";
 import { communityWords } from "@/lib/buyer-words/community";
-import { type DataStore, giveData, takeData } from "@/lib/store-data";
+import { type DataStore, takeData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
+import { giveData } from "@/lib/store-data";
+import { CREATOR } from "@/lib/community";
 
 /** Where notices are counted in the store's data room (lib/store-data.ts): one slot for every member's lists. */
 const NOTICES_SLOT = "cm:nt";
@@ -134,6 +135,7 @@ export async function tell(
   // erased is told nothing, and a record that does not read tells nobody (CX-123 rule 24). The push below
   // takes what the write says of each, or asks again.
   let who: StillIn;
+  let filedNow = false;
   try {
     who = await stillMembers(id, named);
   } catch (error) {
@@ -141,7 +143,6 @@ export async function tell(
     return;
   }
   if (!who.length) return;
-  let filedNow = false;
   const row = JSON.stringify({ ...notice, words: notice.words.slice(0, SNIP), at: now() } satisfies Notice);
   try {
     // Each list that is not yet full grows by the notice; a full one lets its
@@ -168,6 +169,12 @@ export async function tell(
     console.error("filing a community notification failed", error);
   }
   if (!phone) return;
+  // The words are deliberately absent: a notification is read on a lock
+  // screen, and this one says who did what and where, nothing more.
+  // In the store's language, like the pages it opens.
+  const w = communityWords(phone.language);
+  const said =
+    notice.kind === "reply" ? w.whatReply(phone.who) : notice.kind === "answer" ? w.whatAnswer(phone.who) : w.whatMention(phone.who);
   // Not filed, for want of room or of an answer: the script told nobody apart, so who is still in is asked again.
   if (!filedNow) {
     try {
@@ -177,12 +184,6 @@ export async function tell(
       return;
     }
   }
-  // The words are deliberately absent: a notification is read on a lock
-  // screen, and this one says who did what and where, nothing more.
-  // In the store's language, like the pages it opens.
-  const w = communityWords(phone.language);
-  const said =
-    notice.kind === "reply" ? w.whatReply(phone.who) : notice.kind === "answer" ? w.whatAnswer(phone.who) : w.whatMention(phone.who);
   await pushMembers(id, who, {
     title: said,
     body: w.pushOpen,

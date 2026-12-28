@@ -352,8 +352,8 @@ async function main(): Promise<void> {
   }
 
   part("An unknown reply when the grant or the invitation is read again holds the step, never taken as somebody else's");
-  for (const kind of ["purchases", "members"] as const) {
-    const address = `unknown-${kind}@example.com`;
+  for (const [kind, reply] of [["purchases", [{ x: 1 }]], ["purchases", 7], ["members", [{ x: 1 }]]] as const) {
+    const address = `unknown-${kind}-${typeof reply}@example.com`;
     const before = emails.length;
     store = await fresh();
     const id = kind === "purchases" ? await purchases(store, OWNER, address) : await members(store, OWNER, address, renews);
@@ -367,7 +367,7 @@ async function main(): Promise<void> {
       }
       if (queued && !answered && commands.some(rereads)) {
         answered = true;
-        return commands.map(() => [{ x: 1 }]);
+        return commands.map(() => reply);
       }
       return original(commands);
     };
@@ -382,6 +382,24 @@ async function main(): Promise<void> {
     is(`${kind}: nothing counted or emailed, the import still running`, [held?.state, held?.done, held?.counts.added, held?.counts.already, sentTo(address, before)], ["running", 0, 0, 0, 0]);
     const after = await run(id);
     is(`${kind}: read again, added and emailed exactly once`, [after?.state, after?.counts.added, after?.counts.already, sentTo(address, before)], ["done", 1, 0, 1]);
+  }
+
+  part("The grant's own step fails, and not for want of room: the import does not end, and the buyer is given and emailed once");
+  {
+    const address = "grant-timeout@example.com";
+    const before = emails.length;
+    store = await fresh();
+    const id = await purchases(store, OWNER, address);
+    const failure = failOnce((c) => c[0] === "EVAL" && c.some((part) => String(part).startsWith("nl:imp:buy:")));
+    let held;
+    try {
+      held = await runImport(id, Date.now() + 30_000).catch(() => null);
+    } finally {
+      restore();
+    }
+    is("it failed once, and the import still runs", [failure.fired(), held?.state ?? "running", sentTo(address, before)], [true, "running", 0]);
+    const after = await run(id);
+    is("then given and emailed once", [after?.state, after?.counts.added, after?.counts.already, sentTo(address, before)], ["done", 1, 0, 1]);
   }
 
   for (const mode of ["missing claim reply", "odd claim reply", "expiry not confirmed", "unreadable row", "sparse invitation reply", "cut invitation reply"] as const) {

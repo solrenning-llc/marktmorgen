@@ -488,6 +488,18 @@ async function main(): Promise<void> {
     }) as typeof redis.pipeline;
     is("nor one whose launch began meanwhile", await confirmSpot(raced, await other.current()), { ok: false });
     redis.pipeline = pipeline;
+    // Pressed twice at once: the other press confirms between this one's look and its write.
+    const twice = joined(other, "twice@example.com", 4);
+    redis.run(["DEL", `${at}:job`]);
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (String(commands[0]?.[1]).startsWith("-- marktmorgen:waitlist-confirm")) {
+        redis.pipeline = pipeline;
+        redis.run(["HSET", at, "twice@example.com", place(4, 5)]);
+      }
+      return pipeline.call(redis, commands);
+    }) as typeof redis.pipeline;
+    is("the second of two presses at once is told that the spot is confirmed, and is not the first", await confirmSpot(twice, await other.current()), { ok: true, productId: other.pid, first: false });
+    redis.pipeline = pipeline;
   }
 
   part("Read before review: a launch that starts while the product is marked coming soon takes the mark back");

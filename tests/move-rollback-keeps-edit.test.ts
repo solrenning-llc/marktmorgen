@@ -106,6 +106,19 @@ async function main(): Promise<void> {
     };
     is("a store made there meanwhile: taken, and kept", [await move(from, to, made), await names(from, to)], ["taken", ["First", "Made meanwhile"]]);
   }
+  // One thing in common does not make it this store: made in the same instant, or neither with an id (an old record).
+  for (const same of ["createdAt", "sid"] as const) {
+    const { from, to } = await account();
+    const alike = async (batch: Batch) => {
+      if (isWrite(batch, ownerKey(to))) {
+        await claimHandle(to, `alikeshop${shops}`, "Made meanwhile", "");
+        const [mine, theirs] = (await real([["GET", ownerKey(from)], ["GET", ownerKey(to)]])).map((text) => JSON.parse(String(text)) as Record<string, unknown>);
+        await real([["SET", ownerKey(to), JSON.stringify({ ...theirs, createdAt: "2026-01-01T00:00:00.000Z", [same]: mine[same] })]]);
+      }
+      return undefined;
+    };
+    is(`another store there with the same ${same}: taken, and kept`, [await move(from, to, alike), await names(from, to)], ["taken", ["First", "Made meanwhile"]]);
+  }
   {
     const { from, to } = await account();
     let refused = false;
@@ -180,13 +193,15 @@ async function main(): Promise<void> {
     };
     is("one of two not taken back is enough to keep the copy", [await move(from, to, uneven), await names(from, to), new Set(order).size], ["StoreBusyError", ["First", "First"], 2]);
   }
-  for (const then of ["its record is read at the new address", "nor can it be read"]) {
+  for (const then of ["its record is read at the new address", "nor can it be read", "nor is it known what it holds"]) {
     const { from, to } = await account();
     const before = logged.length;
     let writes = 0;
     let otherKey = "";
     const stuck = async (batch: Batch) => {
-      if (otherKey && then === "nor can it be read" && batch.length === 1 && batch[0][0] === "GET" && batch[0][1] === otherKey) return [7];
+      const read = otherKey && batch.length === 1 && batch[0][0] === "GET" && batch[0][1] === otherKey;
+      if (read && then === "nor can it be read") return [7];
+      if (read && then === "nor is it known what it holds") return [];
       if (!writesOther(batch, from, to)) return undefined;
       otherKey = String(batch[0][4]);
       writes += 1;

@@ -3238,7 +3238,7 @@ export async function moveAccount(
         if (await takeCopyBack(copyKey, copy)) throw new StoreBusyError();
         const there = repliesFor(await redisPipeline([["GET", copyKey]]), 1);
         if (!there) throw new UnknownReplyError("the address moved to, after its record was not confirmed written");
-        if (there[0] === null || there[0] === copy) throw new StoreBusyError();
+        if (there[0] === null) throw new StoreBusyError();
         const other = parseStore(there[0]);
         if (!other) throw new UnknownReplyError("the record at the address moved to");
         if (other.sid === store.sid && other.createdAt === store.createdAt) throw new StoreBusyError();

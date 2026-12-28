@@ -53,6 +53,7 @@ import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf as replyCount, countWithin, repliesFor } from "@/lib/redis-reply";
 import { countOf, holdsAll } from "@/lib/community-search";
 import { CREATOR } from "@/lib/community";
+import { cutWhole } from "@/lib/community-text";
 import { stringList } from "@/lib/redis-reply";
 import { type DataStore, giveData, needData, noteData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
@@ -208,7 +209,7 @@ export async function send(
 ): Promise<SendResult> {
   const blocked = mayMessage(setting, from, to);
   if (blocked) return blocked;
-  const words = text.trim().slice(0, MAX_MESSAGE_TEXT);
+  const words = cutWhole(text.trim(), MAX_MESSAGE_TEXT);
   if (!words) return { ok: false, reason: "empty" };
   const pair = pairOf(from, to);
 

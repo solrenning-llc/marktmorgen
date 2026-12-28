@@ -38,6 +38,7 @@
 import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { CREATOR } from "@/lib/community";
+import { cutWhole } from "@/lib/community-text";
 import { type DataStore, giveData, takeData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
 import { HASH_TAKE_ALL, takenPairs } from "@/lib/redis-take";
@@ -287,8 +288,9 @@ export async function stillMembers(id: string, keys: readonly string[]): Promise
 
 export type MemberAlert = { title: string; body: string; url: string; tag?: string };
 
-function payloadFor(alert: MemberAlert): string {
-  const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text);
+/** What a phone is sent, each text cut whole to its limit. */
+export function payloadFor(alert: MemberAlert): string {
+  const clip = (text: string, max: number) => (text.length > max ? `${cutWhole(text, max - 1).trimEnd()}…` : text);
   return JSON.stringify({
     title: clip(alert.title, MAX_TITLE),
     body: clip(alert.body, MAX_BODY),

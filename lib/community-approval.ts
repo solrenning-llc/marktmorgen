@@ -70,7 +70,7 @@ import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, countWithin, repliesFor, stringList } from "@/lib/redis-reply";
 import { CREATOR, type Comment, type CommunityImage, type NewPost, type Post, addComment, createPost, newItemId, readComment, readPost } from "@/lib/community";
 import { type Poll, parsePoll } from "@/lib/community-polls";
-import { ITEM_ID, MAX_COMMENT_TEXT, MAX_POST_TEXT, MAX_POST_TITLE, cleanLine } from "@/lib/community-text";
+import { ITEM_ID, MAX_COMMENT_TEXT, MAX_POST_TEXT, MAX_POST_TITLE, cleanLine, cutWhole } from "@/lib/community-text";
 import { removeCommunityImage } from "@/lib/community-files";
 import { DataRoomError, type DataStore, needData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
@@ -444,7 +444,7 @@ function noteOf(held: Held, state: Exclude<HeldState, "held">, why: string, now:
   return {
     ...held,
     title: held.title.slice(0, NOTE_SNIP),
-    text: held.text.slice(0, NOTE_SNIP),
+    text: cutWhole(held.text, NOTE_SNIP),
     img: null,
     poll: null,
     state,

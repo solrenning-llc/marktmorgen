@@ -240,8 +240,11 @@ export function cleanText(raw: unknown, max: number): string {
   return cutWhole(clean, max).toWellFormed().trimEnd();
 }
 
-/** Cut to `max`, never between the two halves an emoji is written in. */
-function cutWhole(text: string, max: number): string {
+/**
+ * Cut to `max`, never between the two halves (code units) of one character. A sign made of several characters, as a
+ * flag, may still lose its last ones, and what is left of it reads.
+ */
+export function cutWhole(text: string, max: number): string {
   const inside = text.length > max && /[\ud800-\udbff]/.test(text.charAt(max - 1));
   return text.slice(0, inside ? max - 1 : max);
 }

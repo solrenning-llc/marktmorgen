@@ -32,6 +32,7 @@ import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-
 import { type DataOwner, orderWrite } from "@/lib/order-data";
 import { type StillIn, pushMembers, stillMembers } from "@/lib/community-push";
 import { communityWords } from "@/lib/buyer-words/community";
+import { cutWhole } from "@/lib/community-text";
 import { type DataStore, takeData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
 
@@ -114,7 +115,7 @@ export async function tell(
     return;
   }
   if (!who.length) return;
-  const row = JSON.stringify({ ...notice, words: notice.words.slice(0, SNIP), at: now() } satisfies Notice);
+  const row = JSON.stringify({ ...notice, words: cutWhole(notice.words, SNIP), at: now() } satisfies Notice);
   try {
     // Each list that is not yet full grows by the notice; a full one lets its
     // oldest go, and none of its own room changes hands for it (each is

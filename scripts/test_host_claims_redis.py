@@ -84,7 +84,7 @@ def main():
         assert 0 < redis.command("PTTL", keys[5]) <= start + 90 * 60_000 - now - 120_000 + 2 * DAY
         print("PASS: an expired hold gives its time back; a booking moves onto its own time; the list expires")
 
-        # A move takes the new time under an id of its own, beside the claims that the booking has (lib/host-claims.ts moveClaimId).
+        # A move takes the new time under an id of its own, beside the claims that the booking has (lib/calls.ts moveClaimId).
         first, moved, other = ("k" + letter * 24 for letter in "def")
         redis.command("DEL", keys[5], keys[6])
         both = [keys[5], keys[6]]

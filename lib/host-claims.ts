@@ -19,9 +19,11 @@
  * the script as it reads. A team booking's claim keeps its id for life, so
  * moving it is the same script with the same id at the new time (it never
  * conflicts with itself). A booking on the owner's own time takes another id
- * at its new time (moveClaimId, lib/calls.ts), and the one it had is let go
- * once the move is written; `own` is where a claim may name those others of
- * its own booking. Letting one go deletes that one field.
+ * at its new time: one of its own when the call has one seat (moveClaimId,
+ * lib/calls.ts), let go at the old time once the move is written, or the one
+ * that every seat of a group call at that time shares (ownGroupClaim), never
+ * let go before the call is over. `own` is where a claim may name the others
+ * of its own booking. Letting one go deletes that one field.
  *
  * The host id is a hash of the sign-in address, the same on every store, so
  * the list is the person's and not a store's.

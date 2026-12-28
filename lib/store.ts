@@ -2804,8 +2804,8 @@ export async function renameHandle(
         renamedAt: new Date().toISOString(),
       });
     } catch (error) {
-      // Taken for this store by this call, an address it has moved on from since is still its own: kept, not given back.
-      const landed = await landedAnyway(email, (kept) => kept.handle === handle || (claimed && kept.previousHandles.includes(handle)));
+      // An address the store has moved on from since is still its own: kept, not given back.
+      const landed = await landedAnyway(email, (kept) => kept.handle === handle || kept.previousHandles.includes(handle));
       if (landed && landed.handle !== handle) throw error;
       if (!landed) {
         // The store was not moved: give the address back, or it would stay

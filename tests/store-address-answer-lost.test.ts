@@ -114,6 +114,10 @@ async function main(): Promise<void> {
   fault = "before";
   is("an address it already had, and a move that was not written: said so, both still its own", [await said(renameHandle(third, "lostid")), await leads("lostid"), await leads("lostlater")], ["failed", "lostlater", "lostlater"]);
 
+  fault = "before";
+  then = () => void redis.run(["SET", "nl:store:handle:losttaken", "address-lost-other@example.com"]);
+  is("a move that was not written, its address another creator's by then: never taken from them", [await said(renameHandle(third, "losttaken")), key("losttaken")], ["failed", "address-lost-other@example.com"]);
+
   part("The record cannot be read after the failed write");
   fault = "after, then unread";
   is("said as a failure, and the address the store is on is kept", [await said(renameHandle(OWNER, "lostfar")), await leads("lostfar")], ["failed", "lostfar"]);

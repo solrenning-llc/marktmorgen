@@ -36,7 +36,8 @@ const MESSAGES: Record<string, string> = {
   signed_out: "Your session ended. Log in again.",
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   unconfirmed: "Stripe did not confirm whether the code was made. Load your discount codes again and look for it before you try again.",
-  unscheduled: "Stripe did not confirm the code, so it was not scheduled. If Stripe made it, it is switched off and buyers cannot use it. Schedule it again.",
+  unscheduled: "Stripe did not confirm the code, so it was not scheduled. Press “Refresh discount codes” and look for it: if it is live, switch it off. Then schedule it again.",
+  stop_unconfirmed: "Stripe did not confirm that the code is off. Press “Refresh discount codes”: if it is still live, switch it off again.",
   server_error: "Something went wrong on our side. Try again in a moment.",
 };
 
@@ -64,7 +65,7 @@ const canceledMessage = (code: string, canceled: Canceled | undefined) =>
 const FAILED_NOTE = "We could not switch this code on at its start. It is still off, so buyers cannot use it. Cancel it and make it again, or switch it on in your Stripe dashboard.";
 
 /** The codes are right and the checkout's code box may not be: the next look at the list writes it again. */
-const BOX_NOT_UPDATED = "Your codes are saved as shown here. We could not update the code box on your checkout just now. Press “Refresh discount codes” to try again.";
+const BOX_NOT_UPDATED = "Your codes are saved as shown here. We could not confirm that the code box on your checkout was updated. Press “Refresh discount codes” to try again.";
 const boxNotUpdated = (data: unknown) => (data as { box?: unknown } | null)?.box === "not_updated";
 
 const UNCONFIRMED = "We could not confirm the discount codes. Reload to check their status before trying again.";

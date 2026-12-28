@@ -5,7 +5,7 @@
  * of the same request then answered 409 taken.
  *
  * Now a code Stripe confirmed is always answered as made, with the code itself; when the code box could not be
- * switched on, the answer says so (`checkout_box: "not_switched_on"`), never that nothing was made. A synthetic
+ * switched on, the answer says so (`checkout_box: "not_confirmed"`), never that nothing was made. A synthetic
  * Stripe in memory and the in-memory Redis; nothing leaves this machine.
  */
 import { POST } from "@/app/api/v1/codes/route";
@@ -75,7 +75,7 @@ async function main(): Promise<void> {
   is("Stripe made it (set-up)", made, ["LAUNCH20"]);
   is("answered as made, never 'could not be made'", answer.status, 200);
   is("with the code itself", (answer.body.data as { code?: string } | undefined)?.code, "LAUNCH20");
-  is("and says the code box was not switched on", answer.body.checkout_box, "not_switched_on");
+  is("and says the code box was not switched on", answer.body.checkout_box, "not_confirmed");
 
   part("An unreadable store reply is not a confirmed code-box write");
   failNextStoreWrites = "unknown";
@@ -83,7 +83,7 @@ async function main(): Promise<void> {
   storeDown = false;
   failNextStoreWrites = false;
   is("unread store: Stripe made the code", [unread.status, (unread.body.data as { code?: string } | undefined)?.code], [200, "UNKNOWN20"]);
-  is("unread store: code-box write is unconfirmed", unread.body.checkout_box, "not_switched_on");
+  is("unread store: code-box write is unconfirmed", unread.body.checkout_box, "not_confirmed");
   is("unread store: the actual box stayed off", (await storeForEmail(OWNER))!.hasDiscounts, false);
 
   part("Control: when the code box is switched on, the answer says nothing more");

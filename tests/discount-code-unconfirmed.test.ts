@@ -23,7 +23,7 @@ const ACCOUNT = "acct_TestCodes01";
 type Promo = { id: string; code: string; active: boolean };
 const promos: Promo[] = [];
 let n = 0;
-type Fault = "none" | "lost" | "server-error" | "unreadable" | "refused" | "coupon-lost" | "taken";
+type Fault = "none" | "lost" | "server-error" | "unreadable" | "refused" | "coupon-lost" | "taken" | "stop-lost";
 let fault: Fault = "none";
 /** What the store does, and from which of Stripe's answers on. */
 let storeIs: "fine" | "down" | "unread" = "fine";
@@ -55,7 +55,10 @@ const stripe = (url: URL, init?: RequestInit): Response => {
     return Response.json({ object: "list", has_more: listing === "more", data: promos.map(row) });
   }
   const one = promos.find((p) => at === `/promotion_codes/${p.id}`);
-  if (one && init?.method === "POST") one.active = false;
+  if (one && init?.method === "POST") {
+    one.active = false;
+    if (fault === "stop-lost") throw new TypeError("synthetic: no answer");
+  }
   return one ? Response.json(row(one)) : refusal(404, "No such promotion code");
 };
 
@@ -129,7 +132,7 @@ async function main(): Promise<void> {
     fault = how;
     breakAt = { on: "made", as: "down" };
     const unboxed = await api({ code: "MAYBE20", percent: 20 });
-    is(`${how}, API: the code box could not be switched on either, and it says so`, [unboxed.status, unboxed.body.error, unboxed.body.checkout_box, await box()], [502, "unconfirmed", "not_switched_on", false]);
+    is(`${how}, API: the code box could not be switched on either, and it says so`, [unboxed.status, unboxed.body.error, unboxed.body.checkout_box, await box()], [502, "unconfirmed", "not_confirmed", false]);
     await fresh();
     fault = how;
     const viaStudio = await ask(add("MAYBE20"));
@@ -204,6 +207,22 @@ async function main(): Promise<void> {
   await told(await apiStop(new Request("https://marktmorgen.com/api/v1/codes?id=promo_Old6", { method: "DELETE", headers: { Authorization: `Bearer ${key.key}` } })));
   is("API: one off and another on, older codes not read: the box is on for the one that is", await box(), true);
 
+  part("Switching a code off with no answer from Stripe is said as not confirmed, never as not done");
+  for (const [as, run] of [
+    ["API", (id: string) => apiStop(new Request(`https://marktmorgen.com/api/v1/codes?id=${id}`, { method: "DELETE", headers: { Authorization: `Bearer ${key.key}` } })).then(told)],
+    ["the studio", (id: string) => ask({ action: "stop", id })],
+    ["the studio, canceling a start", (id: string) => ask({ action: "unschedule", id })],
+  ] as const) {
+    await fresh();
+    promos.push({ id: "promo_Old8", code: "OLD80", active: true });
+    fault = "stop-lost";
+    const lost = await run("promo_Old8");
+    is(`${as}: off at Stripe, and answered as not confirmed`, [promos[0].active, lost.status, lost.body.error], [false, 502, as === "API" ? "unconfirmed" : "stop_unconfirmed"]);
+    if (as === "API") is("with what is safe to do next", String(lost.body.message).includes("did not confirm") && String(lost.body.message).includes("GET /api/v1/codes"), true);
+    fault = "none";
+    is(`${as}: asked again, it is done`, (await run("promo_Old8")).status, 200);
+  }
+
   part("The studio's screen says each in words");
   await fresh();
   const screen = await mount(DiscountEditor, { selling: true });
@@ -218,7 +237,7 @@ async function main(): Promise<void> {
   is("the codes are read, nothing to say", alerts(), []);
   breakAt = { on: "listed", as: "unread" };
   await press(button(/Refresh discount codes/));
-  is("the box could not be written", alerts(), ["Your codes are saved as shown here. We could not update the code box on your checkout just now. Press “Refresh discount codes” to try again."]);
+  is("the box could not be written", alerts(), ["Your codes are saved as shown here. We could not confirm that the code box on your checkout was updated. Press “Refresh discount codes” to try again."]);
   promos.push({ id: "promo_Old3", code: "OLD30", active: true });
   breakAt = null;
   await press(button(/Refresh discount codes/));
@@ -227,6 +246,12 @@ async function main(): Promise<void> {
   await press(button(/Switch it off/));
   is("a code switched off, the box not written", [promos[0].active, alerts().length], [false, 1]);
   breakAt = null;
+  promos[0].active = true;
+  await press(button(/Refresh discount codes/));
+  fault = "stop-lost";
+  await press(button(/Switch it off/));
+  is("a code Stripe did not confirm off", alerts(), ["Stripe did not confirm that the code is off. Press “Refresh discount codes”: if it is still live, switch it off again."]);
+  fault = "none";
   promos.length = 0;
   await press(button(/Refresh discount codes/));
   await press(button(/^Make a code$/));
@@ -240,7 +265,7 @@ async function main(): Promise<void> {
   is("a code Stripe did not confirm", [promos.map((p) => p.code), alerts()], [["MAYBE20"], ["Stripe did not confirm whether the code was made. Load your discount codes again and look for it before you try again."]]);
   studio = async () => Response.json({ ok: false, error: "unscheduled" }, { status: 502 });
   await press(button(/Refresh discount codes/));
-  is("a scheduled code Stripe did not confirm: it was not scheduled, and what to do", alerts(), ["Stripe did not confirm the code, so it was not scheduled. If Stripe made it, it is switched off and buyers cannot use it. Schedule it again."]);
+  is("a scheduled code Stripe did not confirm: it was not scheduled, and what to do", alerts(), ["Stripe did not confirm the code, so it was not scheduled. Press “Refresh discount codes” and look for it: if it is live, switch it off. Then schedule it again."]);
   studio = route;
   fault = "none";
   await press(button(/Refresh discount codes/));

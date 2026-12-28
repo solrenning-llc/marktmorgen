@@ -6,7 +6,7 @@
  *
  * Now a code Stripe confirmed switched off is always answered as switched off: a list that cannot be read back is the
  * existing `listed: false` answer, and a code-box write that fails is said beside the codes as
- * `checkout_box: "not_updated"`, never 502. A synthetic Stripe in memory and the in-memory Redis.
+ * `checkout_box: "not_confirmed"`, never 502. A synthetic Stripe in memory and the in-memory Redis.
  */
 import { DELETE } from "@/app/api/v1/codes/route";
 import { makeKey } from "@/lib/api-keys";
@@ -90,7 +90,7 @@ async function main(): Promise<void> {
   is("Stripe switched it off (set-up)", stopped, ["promo_A1"]);
   is("answered as switched off, never 502", boxDown.status, 200);
   is("with the codes as Stripe says now", (boxDown.body.data as { id: string; active: boolean }[] | undefined)?.find((c) => c.id === "promo_A1")?.active, false);
-  is("and says the code box was not updated", boxDown.body.checkout_box, "not_updated");
+  is("and says the code box was not updated", boxDown.body.checkout_box, "not_confirmed");
 
   part("An unreadable store reply is not a confirmed code-box update");
   promos.set("promo_U4", promo("promo_U4", "UNKNOWN20"));
@@ -99,7 +99,7 @@ async function main(): Promise<void> {
   storeDown = false;
   after = "fine";
   is("unread store: Stripe switched the code off", [unread.status, (unread.body.data as { id: string; active: boolean }[] | undefined)?.find((c) => c.id === "promo_U4")?.active], [200, false]);
-  is("unread store: code-box update is unconfirmed", unread.body.checkout_box, "not_updated");
+  is("unread store: code-box update is unconfirmed", unread.body.checkout_box, "not_confirmed");
   is("unread store: the actual box stayed on", (await storeForEmail(OWNER))!.hasDiscounts, true);
 
   part("Stripe switched the code off, and the codes could not be read back");

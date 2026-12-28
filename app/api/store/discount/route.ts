@@ -108,7 +108,7 @@ export async function POST(request: NextRequest) {
       }
       // Either answer means Stripe confirmed the code off; anything else is never said to be off.
       if (canceled !== "done" && canceled !== "stopped") {
-        return Response.json({ ok: false, error: "stripe" }, { status: 502 });
+        return Response.json({ ok: false, error: canceled === "stripe" ? "stop_unconfirmed" : "stripe" }, { status: 502 });
       }
       cancelState = canceled;
     } else if (action === "stop") {
@@ -125,7 +125,7 @@ export async function POST(request: NextRequest) {
         return Response.json({ ok: false, error: "stripe" }, { status: 502 });
       }
       if (!(await stopCode(account, id))) {
-        return Response.json({ ok: false, error: "stripe" }, { status: 502 });
+        return Response.json({ ok: false, error: "stop_unconfirmed" }, { status: 502 });
       }
     }
 

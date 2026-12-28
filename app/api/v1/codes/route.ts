@@ -57,7 +57,7 @@ export async function POST(request: Request) {
       // It may be live (issue #3969): the checkout shows its code box, which takes nothing off by itself, and the
       // caller is sent to look, never to try again.
       const boxOn = await codeBoxSet(storeRef(store), true);
-      return apiError(502, "unconfirmed", "Stripe did not confirm whether the code was made. Read your codes with GET /api/v1/codes before you try again.", {}, boxOn ? {} : { checkout_box: "not_switched_on" });
+      return apiError(502, "unconfirmed", "Stripe did not confirm whether the code was made. Read your codes with GET /api/v1/codes before you try again.", {}, boxOn ? {} : { checkout_box: "not_confirmed" });
     }
     if (!made.ok) {
       return made.reason === "taken"
@@ -65,10 +65,10 @@ export async function POST(request: Request) {
         : apiError(502, "unavailable", "The code could not be made on Stripe just now. Try again in a moment.");
     }
     // Stripe made the code: from here it is answered as made, whatever happens to the second write (issue #4076). A
-    // checkout code box that could not be switched on is said so, never "could not be made" (a retry would only meet
+    // checkout code box not confirmed on is said so, never "could not be made" (a retry would only meet
     // 409 taken); the next code made, or one switched off, tries it again.
     const boxOn = await codeBoxSet(storeRef(store), true);
-    return apiOk({ data: codeOut(made.code), ...(boxOn ? {} : { checkout_box: "not_switched_on" }) });
+    return apiOk({ data: codeOut(made.code), ...(boxOn ? {} : { checkout_box: "not_confirmed" }) });
   } catch (error) {
     console.error("api: making a code failed", error);
     return apiError(502, "unavailable", "The code could not be made on Stripe just now. Try again in a moment.");
@@ -98,7 +98,7 @@ export async function DELETE(request: Request) {
     const dropped = await dropSchedule(store, id);
     if (dropped === "busy") return apiError(409, "busy", "The code's start is being handled right now. Try again in a moment.");
     if (dropped !== "done") return apiError(502, "unavailable", "The code's start date could not be read just now, so it was left as it is. Try again in a moment.");
-    if (!(await stopCode(account, id))) return apiError(502, "unavailable", "The code could not be switched off on Stripe just now. Try again in a moment.");
+    if (!(await stopCode(account, id))) return apiError(502, "unconfirmed", "Stripe did not confirm that the code is switched off. Read your codes with GET /api/v1/codes, or switch it off again: doing it twice changes nothing more.");
     // Listed again, so the answer is what Stripe says now; the checkout's box stays only while a code is live.
     const after = await listCodes(account);
     // Switched off on Stripe already: said as done, with the codes not read
@@ -106,10 +106,10 @@ export async function DELETE(request: Request) {
     if (after.state !== "ok") return apiOk({ stopped: id, listed: false, data: null, message: "The code was switched off. Your discount codes could not be read back from Stripe just now; read them again with GET /api/v1/codes." });
     // "No live code" only from a list read to its end; a page with more behind it leaves the box as it was.
     const live = after.codes.some((c) => c.active);
-    // Switched off on Stripe already (issue #4294): a code box that could not be written is said beside the codes,
+    // Switched off on Stripe already (issue #4294): a code box not confirmed written is said beside the codes,
     // never as 502 "could not be switched off"; the next code made, or one switched off, tries it again.
     const boxSet = !(live || after.complete) || (await codeBoxSet(storeRef(store), live));
-    return apiOk({ data: after.codes.map(codeOut), has_more: !after.complete, ...(boxSet ? {} : { checkout_box: "not_updated" }) });
+    return apiOk({ data: after.codes.map(codeOut), has_more: !after.complete, ...(boxSet ? {} : { checkout_box: "not_confirmed" }) });
   } catch (error) {
     console.error("api: switching a code off failed", error);
     return unreadable();

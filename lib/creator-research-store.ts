@@ -19,7 +19,8 @@ export const RESPONSES_KEY = "nl:creators:responses";
  * (lib/creator-research-room.ts KEEP_RESEARCH_ANSWER reads it in the same step as the write), so an answer sent while
  * the deletion runs, or after its last walk found none, can never outlive it (Codex L-20261120-0837). Under a hash of
  * the address, never the address itself; kept FORGET_MARK_SECONDS, so a walk that did not finish leaves the form
- * closed to the address until that long after the address's last deletion began, at the most. A set, with one entry for each
+ * closed to the address until that long after the address's last deletion began. Only when Redis took the mark and
+ * neither the end nor the second asking for it does it stay past that, which the log says, until the next one. A set, with one entry for each
  * deletion under way: Redis removes it with its last entry, so the form opens only once none is left.
  */
 export const FORGET_MARK_SECONDS = 60 * 60;
@@ -216,12 +217,15 @@ export async function forgetResearchPerson(email: string): Promise<number> {
   // This deletion's own entry: a second one of the same address at the same moment adds its own, and each takes off
   // only its own, so neither opens the form while the other still walks, whichever ends first.
   const own = randomUUID();
-  const lift = () => redisPipeline([["SREM", forgetMarkKey(person.address), own]]).catch((error) => console.error("lifting the research deletion's mark failed", error));
+  const unlifted = (error: unknown) => console.error("lifting the research deletion's mark failed", error);
+  const lift = () => redisPipeline([["SREM", forgetMarkKey(person.address), own]]).catch(unlifted);
   const mark = await redisPipeline([["SADD", forgetMarkKey(person.address), own], ["EXPIRE", forgetMarkKey(person.address), FORGET_MARK_SECONDS]]).then((replies) => repliesFor(replies, 2)).catch((error: unknown) => error as Error);
   if (!Array.isArray(mark) || mark[0] !== 1 || mark[1] !== 1) {
     // Its entry may be there, and the mark with no end set: the entry is taken off and the end asked for again. Only when
-    // neither is done does the form stay closed to the address, until its next deletion sets the end or takes it off.
-    await redisPipeline([["SREM", forgetMarkKey(person.address), own], ["EXPIRE", forgetMarkKey(person.address), FORGET_MARK_SECONDS]]).catch((error) => console.error("lifting the research deletion's mark failed", error));
+    // neither is done, which the log says, does the form stay closed to the address, until its next deletion sets the end.
+    await redisPipeline([["SREM", forgetMarkKey(person.address), own], ["EXPIRE", forgetMarkKey(person.address), FORGET_MARK_SECONDS]]).then((replies) => {
+      if (repliesFor(replies, 2)?.some((reply) => reply !== 0 && reply !== 1) !== false) unlifted(new UnknownReplyError("the research deletion's mark taken off"));
+    }, unlifted);
     throw mark instanceof Error ? mark : new UnknownReplyError("the research deletion's mark");
   }
   let removed = 0;

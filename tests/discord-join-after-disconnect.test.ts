@@ -5,7 +5,7 @@
  * Synthetic store, buyer and Discord ids, on the in-memory Redis.
  */
 import { normaliseEmail } from "@/lib/auth";
-import { checkMember, joinServer } from "@/lib/discord-access";
+import { MEMBER_LOCK_WAITS, checkMember, joinServer, memberLockKey } from "@/lib/discord-access";
 import { forgetServer } from "@/lib/discord-store";
 import { emailKey, storeKey } from "@/lib/learn";
 import { makeWorld } from "./erasure-world";
@@ -126,6 +126,29 @@ async function main(): Promise<void> {
   };
   is("another server meanwhile: it asks to try again, and nothing is left", [await again(), left()], [{ ok: false, reason: "failed" }, clean]);
   refuseTake = false;
+
+  part("The account is held by a check or a deletion that does not end: asked again, then nothing is done");
+  await forgetServer(room, store.sid);
+  connect(SERVER);
+  MEMBER_LOCK_WAITS.splice(0, MEMBER_LOCK_WAITS.length, 1, 1);
+  const lock = memberLockKey(room, USER);
+  let asked = 0;
+  redis.pipeline = (async (commands: Command[]) => {
+    if (commands.some((c) => c.includes(lock) && c.includes("NX"))) asked += 1;
+    return real(commands);
+  }) as typeof redis.pipeline;
+  redis.run(["SET", lock, "another's"]);
+  is("it asks to try again, after three asks", [await join(), asked, left()], [{ ok: false, reason: "failed" }, 3, clean]);
+  redis.run(["DEL", lock]);
+  asked = 0;
+  redis.pipeline = (async (commands: Command[]) => {
+    if (!commands.some((c) => c.includes(lock))) return real(commands);
+    asked += 1;
+    throw new Error("the database did not answer (synthetic)");
+  }) as typeof redis.pipeline;
+  const lost = await join().then(() => "answered", () => "failed");
+  redis.pipeline = real;
+  is("a database that does not answer is not asked again as if it were held", [lost, asked, left()], ["failed", 1, clean]);
 
   part("The store is deleted while Discord lets them in: nothing is written for it");
   connect(SERVER);

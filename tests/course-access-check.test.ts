@@ -68,6 +68,7 @@ function main(): void {
   is("the list says it is as of when the page opened", /when this page opened/.test(html), true);
   is("a title is never markup", draw({ ...check!, missing: [{ id: "aaaaaaaaaaaa", title: "<b>x</b>", module: 1, lesson: 1 }] }).includes("<b>x</b>"), false);
   is("what is being written, and what is kept elsewhere, said plainly", [html.includes("AI captions are ordered for 1 lesson video. They appear in its lesson when they arrive."), /cannot be added/.test(html)], [true, true]);
+  is("two of them are said as two", draw({ ...check!, writing: 2 }).includes("AI captions are ordered for 2 lesson videos. They appear in each lesson when they arrive."), true);
   is("no claim the course is accessible or compliant", /\b(accessible|compliant|WCAG|AAA)\b/i.test(html.replace("Can everyone follow your lessons?", "")), false);
   const doneHtml = draw(clean);
   is("done says so", doneHtml.includes("Every lesson video has captions"), true);

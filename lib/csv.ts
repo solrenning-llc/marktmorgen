@@ -163,10 +163,13 @@ export function parseCsv(input: string, maxRows = Number.POSITIVE_INFINITY): Par
           quoted = false;
           // A cell over several lines whose mark has more text after it, past any blank but a separator: it was another
           // cell's first, or stands inside the words. Either way the cell does not close where it ends. One followed by
-          // another separator does close there: it is the separator that was read wrong.
+          // another separator, in a cell that holds none of the one read, may close there: the one read may be wrong.
           let next = i + 1;
-          while (text[next] !== separator && (text[next] === " " || text[next] === "\t")) next += 1;
-          if (line > quoteLine && next < text.length && ![",", ";", "\t", "\n", "\r"].includes(text[next])) broken ??= quoteLine;
+          let other = false;
+          for (; text[next] !== separator && (text[next] === " " || text[next] === "\t"); next += 1) other ||= text[next] === "\t";
+          other ||= text[next] === "," || text[next] === ";";
+          const closes = next >= text.length || [separator, "\n", "\r"].includes(text[next]) || (other && !cell.includes(separator));
+          if (line > quoteLine && !closes) broken ??= quoteLine;
         }
       } else {
         if (c === "\n" || (c === "\r" && text[i + 1] !== "\n")) line += 1;

@@ -68,24 +68,38 @@ export function decodeCsvBytes(bytes: Uint8Array): string {
   }
 }
 
-/** How many of each separator the first `most` lines with anything in them have, outside quotes. */
+/**
+ * How many of each separator the first `most` lines with anything in them have, outside quotes. A quote opens only at
+ * a cell's start, as parseCsv reads it ("5\"" is an inch mark), and one that never closes still leaves its line counted.
+ */
 function separatorCounts(text: string, most: number): Record<Separator, number>[] {
   const lines: Record<Separator, number>[] = [];
   let counts: Record<Separator, number> = { ",": 0, ";": 0, "\t": 0 };
   let blank = true;
   let quoted = false;
-  for (const c of `${text}\n`) {
-    if (!quoted && (c === "\n" || c === "\r")) {
+  let start = true;
+  for (let i = 0; i < text.length && lines.length < most; i += 1) {
+    const c = text[i];
+    if (quoted) {
+      if (c !== '"') continue;
+      if (text[i + 1] === '"') i += 1;
+      else quoted = false;
+    } else if (c === "\n" || c === "\r") {
       if (!blank) lines.push(counts);
-      if (lines.length === most) break;
       counts = { ",": 0, ";": 0, "\t": 0 };
       blank = true;
-      continue;
+      start = true;
+    } else if (c === "," || c === ";" || c === "\t") {
+      counts[c] += 1;
+      blank = false;
+      start = true;
+    } else if (c.trim()) {
+      blank = false;
+      quoted = start && c === '"';
+      start = false;
     }
-    if (c.trim()) blank = false;
-    if (c === '"') quoted = !quoted;
-    else if (!quoted && (c === "," || c === ";" || c === "\t")) counts[c] += 1;
   }
+  if (!blank) lines.push(counts);
   return lines;
 }
 

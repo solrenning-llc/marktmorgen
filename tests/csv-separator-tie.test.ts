@@ -29,4 +29,14 @@ is("quotes on the rows are not counted", detectSeparator("Email;Name, as typed\n
 is("blank lines are not among the lines below", detectSeparator(`Email;Name, as typed\n${"\n".repeat(9)}a@x.com;Ann\n`), ";");
 is("a line break inside quotes does not end a line", detectSeparator('a;b,c\n1;"x\n";2\n'), ",");
 
+// A quotation mark that is not a cell's own, or never closes, must not hide the rest of the file from the count.
+is("an inch mark in the header is part of its name", (({ separator, header, rows }) => [separator, header, rows])(parseCsv('Email;Name;Size 5"\na@x.com;Ann;5\nb@x.com;Bo;6\n')), [";", ["Email", "Name", 'Size 5"'], [["a@x.com", "Ann", "5"], ["b@x.com", "Bo", "6"]]]);
+is("an inch mark on a row does not hide the rows below", detectSeparator('Size;Name, as typed\n5" TV;Ann\n6;Bo\n'), ";");
+is("a mark never closed in the header still names the separator, and its line", (({ separator, unclosedQuote }) => [separator, unclosedQuote])(parseCsv('Email;Name;"Note\na@x.com;Ann;hi\n')), [";", 1]);
+is("with tabs too", (({ separator, unclosedQuote }) => [separator, unclosedQuote])(parseCsv('Email\tName\t"Note\na@x.com\tAnn\thi\n')), ["\t", 1]);
+is("a doubled mark inside quotes does not close them", detectSeparator('"a ""b"";c;d;e",f\n1,2\n'), ",");
+is("spaces before a quote leave it a cell's start", detectSeparator('x, "a;b;c"\n1,2\n'), ",");
+is("a row of empty cells above the header names the separator", detectSeparator(";;\nEmail;Name, as typed\n"), ";");
+is("with tabs too", detectSeparator("\t\t\nEmail\tName, as typed\n"), "\t");
+
 done();

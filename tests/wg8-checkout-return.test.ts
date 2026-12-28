@@ -81,6 +81,7 @@ async function proofs(): Promise<void> {
     ["another payment's", { payment_intent: "pi_TestWgOther001" }],
     ["no payment named", { payment_intent: null }],
     ["paid", { paid: true }],
+    ["still pending", { status: "pending" }],
   ] as [string, Record<string, unknown>][]) {
     const charge = { ...failedCharge, ...change };
     is(`a failed charge, ${name}: checking, never "not charged" (#4700)`, [
@@ -88,7 +89,9 @@ async function proofs(): Promise<void> {
       unpaidProof(back({ payment_intent: intent("requires_payment_method", { last_payment_error: declinedError, latest_charge: charge }) })),
     ], ["checking", "checking"]);
   }
-  is("a PaymentIntent that names itself nowhere, nor its charge: checking", unpaidProof(back({ payment_intent: { ...intent("canceled"), id: undefined, latest_charge: { ...failedCharge, payment_intent: undefined } } })), "checking");
+  for (const [how, id] of [["nowhere", undefined], ["with an empty id", ""], ["with a number", 1]] as [string, unknown][]) {
+    is(`a PaymentIntent that names itself ${how}, and its charge the same: checking`, unpaidProof(back({ payment_intent: { ...intent("canceled"), id, latest_charge: { ...failedCharge, payment_intent: id } } })), "checking");
+  }
   is("its own failed charge with nothing captured, canceled: not charged", unpaidProof(back({ payment_intent: intent("canceled", { latest_charge: failedCharge }) })), "none");
   is("a charge in another shape: checking", unpaidProof(back({ payment_intent: intent("canceled", { latest_charge: "ch_TestWgOnlyAnId" }) })), "checking");
   is("a charge missing its own field: checking", unpaidProof(back({ payment_intent: { id: "pi_x", status: "canceled", last_payment_error: null } })), "checking");

@@ -3,8 +3,8 @@ import { type NextRequest, after } from "next/server";
 import { noticeCreator } from "@/lib/account-notice";
 import { ensureStatsId } from "@/lib/store";
 import { guardStoreWrite, text } from "@/lib/store-request";
-import { MAX_KEY_LENGTH, PROVIDER_NAMES } from "@/lib/email-platforms";
-import { type EmailProvider, connect, disconnect, refreshTargets, saveSettings, syncView, testConnection } from "@/lib/email-sync";
+import { type EmailProvider, MAX_KEY_LENGTH, PROVIDER_NAMES } from "@/lib/email-platforms";
+import { connect, disconnect, refreshTargets, saveSettings, syncView, testConnection } from "@/lib/email-sync";
 
 /** Settings with a few tags for every product fit well inside this. */
 const MAX_BODY_BYTES = 40_000;

@@ -17,7 +17,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   return Response.json({ error: { message: "unexpected" } }, { status: 404 });
 }) as typeof fetch;
 
-const store = { stripeAccountId: "acct_1SaveCouponExact" } as unknown as Store;
+const store = { stripeAccountId: "acct_savecoupon1" } as unknown as Store;
 const twoMonths = { id: "SAVE10X2", object: "coupon", percent_off: 10, amount_off: null, duration: "repeating", duration_in_months: 2, valid: true };
 const oneMonth = { id: "SAVE10X1", object: "coupon", percent_off: 10, amount_off: null, duration: "once", duration_in_months: null, valid: true };
 

@@ -32,7 +32,7 @@ const without = (of: Record<string, unknown>, field: string) => Object.fromEntri
 const booking = { priceCents: 10000, deposit: 2500, currency: "usd" as const, nowSeconds: NOW };
 async function outcome(data: Record<string, unknown>[], extra: Record<string, unknown> = {}): Promise<string> {
   page = { object: "list", has_more: false, data, ...extra };
-  const code = await readDepositCode("acct_1DepCodeUnread01", "SPRING");
+  const code = await readDepositCode("acct_depcode01", "SPRING");
   if (!code) return "refused: no code";
   const result = depositWithCode(code, booking);
   return result.ok ? `applied: charged ${result.figures.charged}, rest ${result.figures.rest}` : `refused: ${result.why}`;

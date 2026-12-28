@@ -294,7 +294,7 @@ export function canSendAgain(request: Pick<PaymentRequest, "state" | "expiresAt"
   if (request.sent.length >= MAX_SENDS) return { ok: false, why: `A request is emailed at most ${MAX_SENDS} times, reminders included.` };
   const last = request.sent[request.sent.length - 1] ?? 0;
   if (now - last < MIN_HOURS_BETWEEN_SENDS * 3_600_000) return { ok: false, why: `The last email about it went less than ${MIN_HOURS_BETWEEN_SENDS} hours ago.` };
-  if (request.expiresAt - now < MIN_OPEN_MS) return { ok: false, why: "It ends too soon to be paid now. Make a new request to ask again." };
+  if (request.expiresAt - now < MIN_OPEN_MS) return { ok: false, why: "It ends too soon for another email about it." };
   return { ok: true };
 }
 

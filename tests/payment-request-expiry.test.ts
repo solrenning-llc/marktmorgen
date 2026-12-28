@@ -120,7 +120,7 @@ async function main(): Promise<void> {
     const request = await made();
     const end = request.expiresAt;
     const again = (at: number) => canSendAgain(request, at);
-    is("by hand: 31 minutes left, it goes; a second less, it says why", [again(end - 31 * MINUTE), again(end - 31 * MINUTE + 1000)], [{ ok: true }, { ok: false, why: "It ends too soon to be paid now. Make a new request to ask again." }]);
+    is("by hand: 31 minutes left, it goes; a second less, it says why", [again(end - 31 * MINUTE), again(end - 31 * MINUTE + 1000)], [{ ok: true }, { ok: false, why: "It ends too soon for another email about it." }]);
     // Sent once, so long before that its first reminder falls due `left` before the end.
     const due = (left: number, now: number) => nextReminderAt({ ...request, sent: [end - left - REMIND_EVERY_DAYS * 24 * HOUR] }, now);
     is("by itself: due 31 minutes before the end", due(31 * MINUTE, end - 24 * HOUR), end - 31 * MINUTE);

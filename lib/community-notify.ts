@@ -27,12 +27,12 @@
  * waking their phone for, and nothing else is. What the phone is sent is
  * thinner still — who did what, and where to go, never the words.
  */
+import { cutWhole } from "@/lib/community-text";
 import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { type DataOwner, orderWrite } from "@/lib/order-data";
 import { type StillIn, pushMembers, stillMembers } from "@/lib/community-push";
 import { communityWords } from "@/lib/buyer-words/community";
-import { cutWhole } from "@/lib/community-text";
 import { type DataStore, takeData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
 

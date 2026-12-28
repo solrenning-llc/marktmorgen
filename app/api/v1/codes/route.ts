@@ -102,13 +102,14 @@ export async function DELETE(request: Request) {
     // Listed again, so the answer is what Stripe says now; the checkout's box stays only while a code is live.
     const after = await listCodes(account);
     // Switched off on Stripe already: said as done, with the codes not read
-    // back as data null (not known, never an empty list), and nothing written from them.
-    if (after.state !== "ok") return apiOk({ stopped: id, listed: false, data: null, message: "The code was switched off. Your discount codes could not be read back from Stripe just now; read them again with GET /api/v1/codes." });
-    // "No live code" only from a list read to its end; a page with more behind it leaves the box as it was.
+    // back as data null (not known, never an empty list), and nothing written from them: neither is the code box.
+    if (after.state !== "ok") return apiOk({ stopped: id, listed: false, data: null, checkout_box: "not_confirmed", message: "The code was switched off. Your discount codes could not be read back from Stripe just now; read them again with GET /api/v1/codes." });
+    // "No live code" only from a list read to its end; a page with more behind it leaves the box as it was,
+    // which is said as not confirmed too.
     const live = after.codes.some((c) => c.active);
     // Switched off on Stripe already (issue #4294): a code box not confirmed written is said beside the codes,
     // never as 502 "could not be switched off"; the next code made, or one switched off, tries it again.
-    const boxSet = !(live || after.complete) || (await codeBoxSet(storeRef(store), live));
+    const boxSet = (live || after.complete) && (await codeBoxSet(storeRef(store), live));
     return apiOk({ data: after.codes.map(codeOut), has_more: !after.complete, ...(boxSet ? {} : { checkout_box: "not_confirmed" }) });
   } catch (error) {
     console.error("api: switching a code off failed", error);

@@ -68,7 +68,8 @@ export async function POST(request: NextRequest) {
           { status: made.reason === "taken" ? 409 : 502 },
         );
       }
-      // Kept on even when the codes cannot be read back below; when they can, the box is written from them.
+      // Kept on even when the codes cannot be read back below; when they can, the box is written from them. Not written
+      // here either, the next look at the list writes it: the studio asks the creator to reload then.
       await codeBoxSet(ref, true);
     } else if (action === "schedule") {
       // A code with a start and an end set ahead (511 [CK3], lib/discount-schedule.ts).

@@ -186,7 +186,7 @@ async function main(): Promise<void> {
   promos.push({ id: "promo_Old2", code: "OLD20", active: true });
   listing = "more";
   const partly = await told(await apiStop(new Request("https://marktmorgen.com/api/v1/codes?id=promo_Old2", { method: "DELETE", headers: { Authorization: `Bearer ${key.key}` } })));
-  is("API: off, older codes not read: the box stays as it was and nothing is said of it", [partly.status, partly.body.has_more, "checkout_box" in partly.body, await box()], [200, true, false, true]);
+  is("API: off, older codes not read: the box stays as it was, and that is said", [partly.status, partly.body.has_more, partly.body.checkout_box, await box()], [200, true, "not_confirmed", true]);
 
   await fresh();
   await setHasDiscounts(OWNER, true);

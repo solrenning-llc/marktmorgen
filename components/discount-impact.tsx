@@ -55,7 +55,7 @@ export function DiscountImpact({ rows, refundsRead, currency, elsewhere = [], co
       <p className="mt-2 text-xs text-ink-soft">
         {`Discounts took ${money(given)} off ${count(discountedSales)} ${discountedSales === 1 ? "sale" : "sales"}, which brought in ${money(discountedMoney)}. `}
         Each checkout is grouped by the discount it had, as Stripe took it off: a code, your store sale, a fair price for the buyer&apos;s country, a
-        membership&apos;s introductory price or a come-back offer. Bought again counts any later purchase from the same address, except a tip; refunded counts
+        membership&apos;s introductory price or a come-back offer. Bought again counts a purchase from the same address more than an hour later, except a tip or a product taken with one click after paying; refunded counts
         refunds in part too. For how long members who joined with a discount stay, see Membership numbers.
       </p>
       {abroad ? (

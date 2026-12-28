@@ -65,7 +65,7 @@ const FAILED_NOTE = "We could not switch this code on at its start. It is still 
 
 /** The codes are right and the checkout's code box may not be: the next look at the list writes it again. */
 const BOX_NOT_UPDATED = "Your codes are saved as shown here. We could not update the code box on your checkout just now. Press “Refresh discount codes” to try again.";
-const boxNotUpdated = (data: unknown) => !!data && typeof data === "object" && Object.hasOwn(data, "box") && (data as { box?: unknown }).box === "not_updated";
+const boxNotUpdated = (data: unknown) => (data as { box?: unknown } | null)?.box === "not_updated";
 
 const UNCONFIRMED = "We could not confirm the discount codes. Reload to check their status before trying again.";
 

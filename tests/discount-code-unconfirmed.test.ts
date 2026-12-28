@@ -153,6 +153,8 @@ async function main(): Promise<void> {
     const viaStudio = await ask(add("NOPE20"));
     is(how, [viaApi.status, viaApi.body.error, viaStudio.status, viaStudio.body.error], [status, api502, status, studio502]);
     is(`${how}: nothing made, the code box as it was`, [promos.length, await box()], [0, false]);
+    const start = Math.floor(Date.now() / 1000) + 3600;
+    is(`${how}, scheduled: said as what it is`, await scheduleCode((await storeForEmail(OWNER))!, { code: "NOPE20", off: { kind: "percent", percent: 20 }, maxRedemptions: null, minimum: null }, { start, end: start + 3600 }, start - 3600), { ok: false, reason: studio502 });
   }
 
   part("The studio: a code Stripe made is answered as made although the code box could not be written then");
@@ -195,6 +197,12 @@ async function main(): Promise<void> {
   const some = await ask({ action: "list" });
   is("the studio: one on among those read is enough for the box", [some.status, some.body.complete, await box()], [200, false, true]);
   is("and nothing is said of a start that was not asked to stop", "canceled" in some.body, false);
+
+  await fresh();
+  promos.push({ id: "promo_Old6", code: "OLD60", active: true }, { id: "promo_Old7", code: "OLD70", active: true });
+  listing = "more";
+  await told(await apiStop(new Request("https://marktmorgen.com/api/v1/codes?id=promo_Old6", { method: "DELETE", headers: { Authorization: `Bearer ${key.key}` } })));
+  is("API: one off and another on, older codes not read: the box is on for the one that is", await box(), true);
 
   part("The studio's screen says each in words");
   await fresh();

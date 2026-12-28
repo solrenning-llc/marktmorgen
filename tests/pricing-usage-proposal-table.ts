@@ -355,7 +355,7 @@ export function renderPricingUsageProposal(): string {
   push(`**The rule for the recommended point**: the lowest price on the list at which every per-use figure is at least ${MIN_INCLUDED_SHARE * 100}% of #553's (before rounding down) on both intervals. A lower price wins the comparison beside the competitor's card; below ${MIN_INCLUDED_SHARE * 100}% the plan includes too little to read as a plan; everything above the included amount is sold in packs at 60% or more, so a heavy user pays for what they use. This is a rule, not a measurement: the price that maximizes profit depends on how many creators buy at each price, which is unknown until sales open. The table above gives the owner the figure to judge it by (customers needed to equal one #553 customer).`);
   push("");
   const anchor: Record<Tier, number> = { creator: 3_500, pro: 9_900, scale: 24_900 };
-  push(`At the competitor's own price instead (Store ${usd(anchor.creator)}, Stan being $29; Studio ${usd(anchor.pro)}, Stan Creator Pro's; Scale ${usd(anchor.scale)}, Kajabi Growth's), ${atAnchor(anchor)}.`);
+  push(`Beside the competitors' own prices instead (Store ${usd(anchor.creator)}, which is above Stan's $29; Studio ${usd(anchor.pro)}, Stan Creator Pro's; Scale ${usd(anchor.scale)}, Kajabi Growth's), ${atAnchor(anchor)}.`);
   push("");
   push("## The proposed plans");
   push("");

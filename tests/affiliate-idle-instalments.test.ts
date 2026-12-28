@@ -54,6 +54,8 @@ let meanwhile: (() => Promise<unknown>) | null = null;
 let invoicesMalformed: unknown = null;
 /** An invoice page that never answers: the call ends when its own time does. */
 let invoicesSlow = false;
+/** The first page is answered and says there is another, which is not. */
+let secondPageSlow = false;
 /** Invoices of other synthetic stores, answered with the first store's (each store reads only its own handle's). */
 const moreInvoices: unknown[] = [];
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -64,13 +66,13 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     const now = meanwhile;
     meanwhile = null;
     await now?.();
-    if (invoicesSlow) return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+    if (invoicesSlow || (secondPageSlow && url.searchParams.has("starting_after"))) return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
     if (invoicesDown) return answer({ error: { message: "down" } }, 500);
     if (invoicesMalformed !== null) return answer(invoicesMalformed);
     // One instalment of a plan sold through the affiliate's link: $100 paid, 30% of it theirs.
     return answer({
       object: "list",
-      has_more: false,
+      has_more: secondPageSlow,
       data: [
         {
           id: "in_PlanInstal0001",
@@ -304,6 +306,17 @@ async function main(): Promise<void> {
   const cutOff = await idleSweep(older, (today + 30 * DAY) * 1000, Date.now() + 1_300);
   invoicesSlow = false;
   is("the time up before Stripe answers: nobody removed, and the reading of them all is kept", [cutOff, redis.run(["GET", invoicesKey])], [{ warned: 0, removed: 0, waiting: true }, underWay]);
+  // Stopped partway through the newer ones: kept as well, but not for ever, or the newer ones would never be read to their end.
+  const reading = () => (JSON.parse(String(redis.run(["GET", invoicesKey]))) as { walk: { full: boolean; after: string; fails: number } }).walk;
+  const partway: unknown[] = [];
+  secondPageSlow = true;
+  for (let day = 0; day < 3; day += 1) {
+    const ran = await idleSweep(older, (today + 30 * DAY) * 1000, Date.now() + 1_300);
+    partway.push([ran.removed, reading().full, reading().fails]);
+  }
+  secondPageSlow = false;
+  is("the time up between two pages of the newer ones: the reading of them all is kept twice, then the newer ones go first", partway, [[0, true, 1], [0, true, 2], [0, false, 0]]);
+  await redis.pipeline([["SET", invoicesKey, underWay]]);
   is("so the next day ends it, and they are removed", [await idleSweep(older, (today + 30 * DAY) * 1000), await left(older, OLDER)], [{ warned: 0, removed: 1 }, "removed"]);
 
   part("A reading of them all begun in the run that warns: Stripe answers slowly, and the warning is dated after it");

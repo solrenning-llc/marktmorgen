@@ -5929,7 +5929,12 @@ async function recurringReferrals(store: Store, everyone: Affiliate[], since: nu
       // Not one of the newer invoices read (the time was up before Stripe answered): what is kept, and the reading of
       // them all under way, stay as they are for the next time, and the book is not whole now.
       if (!tail.done && tail.after === "") complete = false;
-      else if (!tail.done) {
+      // The time was up partway, with pages left: the reading of them all is not given up for it, but only so many times in
+      // a row, or newer invoices that never fit in the time would never be read to their end.
+      else if (!tail.done && budget.pages > 0 && keep.walk?.full && keep.walk.fails + 1 < INVOICE_WALK_TRIES) {
+        keep.walk.fails += 1;
+        changed = true;
+      } else if (!tail.done) {
         // More newer invoices than the pages: they become a catch-up walk, read on next time (a full walk is dropped).
         keep.walk = { ...live, from: kept.top, top: start, at: start, after: tail.after, full: false, fails: 0 };
         changed = true;
@@ -6034,7 +6039,7 @@ const KEPT_TEXT_MAX = 255;
 export const INVOICE_KEEP_SECONDS = 8 * 24 * 60 * 60;
 /** How often everything kept is read again whole, so an older invoice paid late is counted: a day. */
 export const INVOICE_REBUILD_SECONDS = 24 * 60 * 60;
-/** Readings in a row whose walk fails before the walk is dropped and begun again. */
+/** Readings in a row whose walk fails, or whose time the newer invoices took, before the walk is dropped and begun again. */
 const INVOICE_WALK_TRIES = 3;
 
 /**
@@ -7175,7 +7180,7 @@ async function removeIdle(
  * first one refused (the store's emails spent, or the provider declining)
  * ends the store's run for the day. Only a warning that went out is written
  * down, on the affiliate's record read again just before, as every writer of
- * that record does. On the date it named, with still nothing, the same removal
+ * that record does. On that date or after it, with still nothing, the same removal
  * as the creator's "Remove" (decide): their record stays, and the creator can
  * restore them, which starts the count again.
  *

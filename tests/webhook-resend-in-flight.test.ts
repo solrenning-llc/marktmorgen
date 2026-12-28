@@ -231,6 +231,25 @@ async function main(): Promise<void> {
     redis.pipeline = real;
     is("its id does not read: told that it went out", unread.ok && unread.delivery.state, "delivered");
     redis.run(["SET", `nl:store:id:${one.sid}`, to]);
+    // The endpoint has it, and then nothing answers: neither the list, nor the record's write, nor what the page shows.
+    for (const [what, from] of [["the list", 0], ["the record's write", 1], ["what the page shows", 2]] as const) {
+      redis.run(["DEL", `nl:rl:hooks:test:${one.statsId}`]);
+      const last = await failAll(`cs_inflight_outage_${from}`, now);
+      whileAnswering = async () => {
+        let asked = 0;
+        redis.pipeline = (async (commands: Parameters<typeof real>[0]) => {
+          asked += 1;
+          if (asked > from) throw new Error("the database did not answer");
+          return real(commands);
+        }) as typeof redis.pipeline;
+      };
+      console.error = () => {};
+      const dark = await resendDelivery(now, last.id).catch(() => null);
+      console.error = quiet;
+      redis.pipeline = real;
+      is(`${what} does not answer once it was sent: told that it went out`, dark?.ok && dark.delivery.state, "delivered");
+    }
+    redis.run(["SET", `nl:store:id:${one.sid}`, to]);
     is("and back", (await moveAccount(to, from)).ok, true);
   }
   for (const [how, during, kept] of [

@@ -1730,7 +1730,7 @@ if redis.call("PTTL", KEYS[1]) < 0 then redis.call("EXPIRE", KEYS[1], ARGV[3]) e
 return 1`;
 
 export type ResendResult =
-  | { ok: true; delivery: Delivery; view: WebhooksView }
+  | { ok: true; delivery: Delivery; view?: WebhooksView }
   | { ok: false; reason: "missing" | "not_failed" | "not_heard" | "resent" | "limited" | "unavailable" }
   | { ok: false; reason: "used" | "paused" | "too_large"; message: string };
 
@@ -1855,7 +1855,7 @@ export async function resendDelivery(store: Store, deliveryId: string, now = Dat
   // Tried once, by hand: a failure is shown, never put back on the schedule.
   const done: Delivery = tried.state === "retrying" ? { ...tried, state: "failed", next: 0 } : tried;
   if (!(await keepTried(store, statsId, done))) return { ok: false, reason: "missing" };
-  return { ok: true, delivery: done, view: await webhooksView(store) };
+  return { ok: true, delivery: done, view: await viewAfter(store) };
 }
 
 /**
@@ -1869,32 +1869,40 @@ export async function resendDelivery(store: Store, deliveryId: string, now = Dat
  * while that record is this very store's.
  */
 async function keepTried(store: Store, statsId: string, done: Delivery): Promise<boolean> {
+  // Whatever does not answer from here on, the message went out: it is said in the log, never told as a failure of ours.
+  const lost = (error: unknown) => {
+    console.error("keeping the record of a webhook sent by hand failed", statsId, done.id, error);
+    return "unknown" as const;
+  };
   await redisPipeline([
     ["LPUSH", logKey(statsId), done.id],
     ["LTRIM", logKey(statsId), 0, LOG_SIZE - 1],
-  ]);
+  ]).catch(lost);
   const kind = [deliveryKey(done.id), JSON.stringify(done), DELIVERY_SECONDS] as const;
-  const keepFor = (live: Store) => setWhileStoreLive(live, ...kind);
+  const keepFor = (live: Store) => setWhileStoreLive(live, ...kind).catch(lost);
   let kept = await keepFor(store);
   if (kept === "gone") {
     const now = await storeForIdExactly(store.sid).catch(() => "unknown" as const);
     if (now !== "none") kept = now === "unknown" ? now : await keepFor(now);
     else {
       const ref = storeRef(store);
-      kept = await setIfStoreLive({ live: await ownerKey(ref), erasing: ERASING_KEY, field: await erasingField(ref), statsId, ref }, ...kind);
+      kept = await setIfStoreLive({ live: await ownerKey(ref), erasing: ERASING_KEY, field: await erasingField(ref), statsId, ref }, ...kind).catch(lost);
     }
   }
   // Not known to be written: it went out, and is told so; the log leaves out a line whose record is not there.
   if (kept === "unknown") console.error("WEBHOOK SENT BY HAND: whether its record was kept is not known", statsId, done.id);
-  if (kept === "gone") await redisPipeline([["LREM", logKey(statsId), 0, done.id]]);
+  if (kept === "gone") await redisPipeline([["LREM", logKey(statsId), 0, done.id]]).catch(lost);
   return kept !== "gone";
 }
+
+/** What the studio shows once a message was sent by hand; undefined when it does not read, and the page keeps what it has. */
+const viewAfter = (store: Store) => webhooksView(store).catch((error) => void console.error("reading a store's webhooks after one was sent by hand failed", error));
 
 /**
  * Sends one test message to one endpoint, now, and says how it went. Tried
  * once, never retried, and listed with the rest.
  */
-export async function sendTest(store: Store, id: string, now = Date.now()): Promise<{ ok: true; delivery: Delivery; view: WebhooksView } | { ok: false; reason: "missing" | "limited" | "unavailable" } | { ok: false; reason: "used" | "held"; message: string }> {
+export async function sendTest(store: Store, id: string, now = Date.now()): Promise<{ ok: true; delivery: Delivery; view?: WebhooksView } | { ok: false; reason: "missing" | "limited" | "unavailable" } | { ok: false; reason: "used" | "held"; message: string }> {
   if (!store.statsId) return { ok: false, reason: "missing" };
   const statsId = store.statsId;
   const config = await readConfig(statsId);
@@ -1936,7 +1944,7 @@ export async function sendTest(store: Store, id: string, now = Date.now()): Prom
   };
   const done = await attempt(delivery, endpoint, "taken", now);
   if (!(await keepTried(store, statsId, done))) return { ok: false, reason: "missing" };
-  return { ok: true, delivery: done, view: await webhooksView(store) };
+  return { ok: true, delivery: done, view: await viewAfter(store) };
 }
 
 // ---- Reading Stripe for what happened there ---------------------------------

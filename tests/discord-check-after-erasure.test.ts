@@ -207,6 +207,30 @@ async function main(): Promise<void> {
   redis.pipeline = before;
   is("and their row still names the role, which is not taken: a later try finds both", [failedToForget[0], (await kept()).member, roles], [0, true, [`PUT ${ROLE}`]]);
   await nobody();
+  whileGiven = erasedMeanwhile;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    const replies = await before(commands);
+    if (commands.some((c) => c[0] === "HDEL" && c[1] === memberKey)) throw new Error("synthetic: deleted, and the answer lost");
+    return replies;
+  }) as typeof redis.pipeline;
+  const forgotten = await leftOver(async () => is("they are forgotten, and the answer to it is lost: asked to try again", (await join()).ok, false));
+  redis.pipeline = before;
+  is("the row is gone, so its role is taken back now", [forgotten, roles], [[0, "", false, { member: false, link: null }], [`PUT ${ROLE}`, `DELETE ${ROLE}`]]);
+  await nobody();
+  whileGiven = erasedMeanwhile;
+  let cut = false;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (cut && commands[0][1] === memberKey) throw new Error("synthetic: no answer");
+    const replies = await before(commands);
+    if (!commands.some((c) => c[0] === "HDEL" && c[1] === memberKey)) return replies;
+    cut = true;
+    throw new UnknownReplyError("synthetic: the deletion of a Discord member");
+  }) as typeof redis.pipeline;
+  const quiet = console.error, said: string[] = [];
+  console.error = (...words: unknown[]) => void said.push(words.map(String).join(" "));
+  const blind = await join().finally(() => { console.error = quiet; redis.pipeline = before; });
+  is("nor does the row read after it: that a role may be left is said, with nobody named", [blind.ok, said.filter((words) => words.includes("may have no record left") && words.includes("1 Discord role") && !words.includes(EMAIL) && !words.includes(USER)).length], [false, 1]);
+  await nobody();
   await original([suppressCommand(store.listId as string, EMAIL, Math.floor(Date.now() / 1000) - 600)]);
   is("a deletion that began ten minutes ago may still run: the same", [(await join()).ok, await kept()], [false, { member: false, link: null }]);
   await nobody();

@@ -159,7 +159,13 @@ async function keepJoined(store: Store, room: string, serverId: string, userId: 
   if (!(await keepJoinedMember(room, store, userId, member, at))) return "off";
   if (await deletedMeanwhile(store, member.e, began)) {
     // Forgotten first: if that fails, the row still names every role, and nothing is taken that a check would give back.
-    await forgetMember(room, store.sid, userId, member.e);
+    // An answer that did not come may be of a row already deleted: looked for, and its roles are then nobody else's to take.
+    await forgetMember(room, store.sid, userId, member.e).catch(async (error: unknown) => {
+      const row = await readMember(room, userId).catch(() => undefined);
+      if (row === null) return;
+      if (row === undefined) console.error(`Up to ${member.r.length} Discord role(s) given while their buyer was being deleted may have no record left: neither the deletion nor the read after it answered (store ${store.sid})`);
+      throw error;
+    });
     // The deletion that this looks for may already have said what was left, so a role that stays is said here, with nobody named.
     let left = Math.max(0, member.r.length - ERASE_ROLE_CALLS);
     for (const role of member.r.slice(0, ERASE_ROLE_CALLS)) {

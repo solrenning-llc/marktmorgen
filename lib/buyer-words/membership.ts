@@ -45,7 +45,7 @@ const en = {
     },
     "switch-limited": {
       title: "The switch was not made",
-      body: "Nothing was changed. This store cannot take more requests from you right now. Try again tomorrow. If it still does not go through, reply to your order confirmation email and it reaches the store.",
+      body: "Nothing was changed. This store cannot take this request right now. Try again later. If it still does not go through, reply to your order confirmation email and it reaches the store.",
     },
     unconfirmed: {
       title: "We could not confirm the switch",
@@ -438,7 +438,7 @@ const es: MembershipWords = {
     },
     "switch-limited": {
       title: "No se hizo el cambio",
-      body: "No se cambió nada. Esta tienda no puede aceptar más solicitudes tuyas en este momento. Vuelve a intentarlo mañana. Si sigue sin funcionar, responde al email de confirmación de tu pedido y le llegará a la tienda.",
+      body: "No se cambió nada. Esta tienda no puede aceptar esta solicitud en este momento. Vuelve a intentarlo más tarde. Si sigue sin funcionar, responde al email de confirmación de tu pedido y le llegará a la tienda.",
     },
     unconfirmed: {
       title: "No pudimos confirmar el cambio",
@@ -809,7 +809,7 @@ const fr: MembershipWords = {
     },
     "switch-limited": {
       title: "Le changement n'a pas été fait",
-      body: "Rien n'a été modifié. Cette boutique ne peut pas accepter d'autres demandes de votre part pour le moment. Réessayez demain. Si cela ne fonctionne toujours pas, répondez à l'e-mail de confirmation de votre commande et il parviendra à la boutique.",
+      body: "Rien n'a été modifié. Cette boutique ne peut pas accepter cette demande pour le moment. Réessayez plus tard. Si cela ne fonctionne toujours pas, répondez à l'e-mail de confirmation de votre commande et il parviendra à la boutique.",
     },
     unconfirmed: {
       title: "Nous n'avons pas pu confirmer le changement",
@@ -1190,7 +1190,7 @@ const de: MembershipWords = {
     },
     "switch-limited": {
       title: "Der Wechsel wurde nicht ausgeführt",
-      body: "Es wurde nichts geändert. Dieser Shop kann gerade keine weiteren Anfragen von Ihnen annehmen. Versuchen Sie es morgen noch einmal. Wenn es dann immer noch nicht klappt, antworten Sie auf die E-Mail mit Ihrer Bestellbestätigung, dann erreicht Ihre Nachricht den Shop.",
+      body: "Es wurde nichts geändert. Dieser Shop kann diese Anfrage gerade nicht annehmen. Versuchen Sie es später noch einmal. Wenn es dann immer noch nicht klappt, antworten Sie auf die E-Mail mit Ihrer Bestellbestätigung, dann erreicht Ihre Nachricht den Shop.",
     },
     unconfirmed: {
       title: "Wir konnten den Wechsel nicht bestätigen",
@@ -1582,7 +1582,7 @@ const it: MembershipWords = {
     },
     "switch-limited": {
       title: "Il cambio non è stato fatto",
-      body: "Non è stato modificato nulla. Questo negozio non può accettare altre tue richieste in questo momento. Riprova domani. Se ancora non funziona, rispondi all'email di conferma del tuo ordine e arriverà al negozio.",
+      body: "Non è stato modificato nulla. Questo negozio non può accettare questa richiesta in questo momento. Riprova più tardi. Se ancora non funziona, rispondi all'email di conferma del tuo ordine e arriverà al negozio.",
     },
     unconfirmed: {
       title: "Non abbiamo potuto confermare il cambio",
@@ -1959,7 +1959,7 @@ const nl: MembershipWords = {
     },
     "switch-limited": {
       title: "De overstap is niet gedaan",
-      body: "Er is niets gewijzigd. Deze winkel kan nu geen aanvragen meer van je aannemen. Probeer het morgen opnieuw. Lukt het dan nog niet, beantwoord dan de bevestigingsmail van je bestelling, dan komt je bericht bij de winkel aan.",
+      body: "Er is niets gewijzigd. Deze winkel kan deze aanvraag nu niet aannemen. Probeer het later opnieuw. Lukt het dan nog niet, beantwoord dan de bevestigingsmail van je bestelling, dan komt je bericht bij de winkel aan.",
     },
     unconfirmed: {
       title: "We konden de wissel niet bevestigen",
@@ -2333,7 +2333,7 @@ const pt: MembershipWords = {
     },
     "switch-limited": {
       title: "A mudança não foi feita",
-      body: "Nada foi alterado. Esta loja não pode aceitar mais pedidos seus neste momento. Tente novamente amanhã. Se ainda assim não funcionar, responda ao email de confirmação da sua encomenda e a mensagem chega à loja.",
+      body: "Nada foi alterado. Esta loja não pode aceitar este pedido neste momento. Tente novamente mais tarde. Se ainda assim não funcionar, responda ao email de confirmação da sua encomenda e a mensagem chega à loja.",
     },
     unconfirmed: {
       title: "Não conseguimos confirmar a mudança",

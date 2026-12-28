@@ -1,11 +1,10 @@
-import { withinStore } from "@/lib/metered-limits";
 import type { NextRequest } from "next/server";
 import { countLeave } from "@/lib/leave-flow";
 import { originFrom } from "@/lib/request-origin";
 import { normaliseHandle, storeForHandle } from "@/lib/store";
 import { MANAGE_TOKEN_PATTERN, linkIsLive } from "@/lib/membership-manage";
 import { SWITCH_REQUEST_UNITS, switchTier } from "@/lib/tier-switch";
-import { takeWholePublicRequests } from "@/lib/traffic";
+import { withinStoreWhole } from "@/lib/metered-limits";
 import { YEARLY_TARGET, switchYearly } from "@/lib/yearly-switch";
 import { clientAddress, fromAnotherSite, limited, unknownLimit } from "@/lib/request-guard";
 import { type DigitalConsent, consentFromForm } from "@/lib/digital-consent";
@@ -56,14 +55,17 @@ export async function POST(request: NextRequest) {
   const store = await storeForHandle(handle);
   if (!store) return new Response("No such store.", { status: 404 });
 
-  const back = (status: string) =>
+  const back = (status: string, withLink = true) =>
     new Response(null, {
       status: 303,
       headers: {
-        Location: `${origin}/@${store.handle}/manage?status=${status}${MANAGE_TOKEN_PATTERN.test(token) ? `&token=${token}` : ""}`,
+        Location: `${origin}/@${store.handle}/manage?status=${status}${withLink && MANAGE_TOKEN_PATTERN.test(token) ? `&token=${token}` : ""}`,
         "Cache-Control": "no-store",
       },
     });
+  // Refused before the link was used. The emailed link of the yearly switch opens no list of memberships, and the page
+  // it leads back to would call it expired in place of what happened: it goes on the address only when it opens one.
+  const refused = async (status: string) => back(status, target !== YEARLY_TARGET || (await linkIsLive(token).catch(() => false)));
 
   // The box was not checked: back to the same switch, whose box then says what is missing. Nothing was charged.
   const askAgain = () => {
@@ -74,13 +76,10 @@ export async function POST(request: NextRequest) {
   };
 
   if (!MANAGE_TOKEN_PATTERN.test(token)) return back("expired");
-  const room = await withinStore("tier-switch", `${clientAddress(request)}|${store.handle}`, 10, 600, store, "buyer").catch(unknownLimit);
-  if (room === "unknown") return back("error");
-  if (!room) return back("switch-limited");
-  // The rest of what the switch reads, writes and waits on, before any of it. With no room for all of it nothing is asked of Stripe
-  // and none of it is counted, only the press itself. A count that was not made, or did not read, is "error": never that there were too many.
-  const rest = await takeWholePublicRequests(store, "buyer", Date.now(), SWITCH_REQUEST_UNITS - 1);
-  if (rest !== "ok") return back(rest === "unknown" ? "error" : "switch-limited");
+  // The press with all that it reads, writes and waits on, before any of it. With no room for the whole of it nothing is asked of Stripe
+  // and nothing is counted. A count that was not made, or did not read, is "error": never that there were too many.
+  const room = await withinStoreWhole("tier-switch", `${clientAddress(request)}|${store.handle}`, 10, 600, store, SWITCH_REQUEST_UNITS, "buyer").catch(unknownLimit);
+  if (room !== "ok") return refused(room === "unknown" ? "error" : "switch-limited");
 
   // The same membership, paid yearly (lib/yearly-switch.ts). From the emailed
   // link, which opens nothing else, the member comes back to the page that
@@ -90,10 +89,7 @@ export async function POST(request: NextRequest) {
     if (!yearly.ok && yearly.reason === "consent") return askAgain();
     const status = yearly.ok ? "yearly" : yearly.reason === "gone" || yearly.reason === "yearly" ? "cannot-switch" : yearly.reason;
     if (await linkIsLive(token)) return back(status);
-    return new Response(null, {
-      status: 303,
-      headers: { Location: `${origin}/@${store.handle}/manage?status=${status === "expired" ? "offer-expired" : status}`, "Cache-Control": "no-store" },
-    });
+    return back(status === "expired" ? "offer-expired" : status, false);
   }
 
   const result = await switchTier(store, token, subscription, target, at, consent);

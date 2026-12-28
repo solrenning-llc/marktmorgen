@@ -1,7 +1,7 @@
 /**
  * Past buyers are emailed a portion at a time (lib/imports.ts): the addresses are taken off the queue, then the day's
  * emails and the month's, and only then is anything sent. An answer lost on the way sends nothing: the addresses wait
- * again, what is known to be taken goes back, and a putting back that fails keeps nothing else from going back.
+ * again, the day's go back, and a putting back that fails keeps nothing else from going back.
  * Synthetic only: the sender is a stand-in for fetch, Redis is lib/redis-memory.ts.
  */
 import { addRows, finishUpload, runImport, startImport } from "@/lib/imports";
@@ -30,10 +30,14 @@ async function main(): Promise<void> {
   process.env.RESEND_API_KEY = "re_test_move_only_a_stand_in";
   // The day is counted only under a daily limit.
   process.env.MARKETING_DAILY_CAP = "1000";
-  for (const [what, cut, sends] of [
-    ["the day's emails", (c: Commands) => c[0][0] === "INCRBY" && String(c[0][1]).startsWith("nl:mail:day:"), 0],
-    ["the month's emails", (c: Commands) => String(c[0][1]).startsWith("nl:imports:moved:"), 0],
-    ["the putting back after a send the service turned down", (c: Commands) => asked > 0 && c[0][0] === "SADD" && String(c[0][1]).endsWith(":mail"), 1],
+  const month = (c: Commands) => c[0][0] === "INCRBY" && /^nl:(?:imports:moved|mail:used):/.test(String(c[0][1]));
+  for (const [what, cut, sends, tier, reply] of [
+    ["the day's emails", (c: Commands) => c[0][0] === "INCRBY" && String(c[0][1]).startsWith("nl:mail:day:"), 0, "creator", null],
+    ["the month's emails", month, 0, "creator", null],
+    ["the month's emails that can be read", month, 0, "creator", ["odd"]],
+    ["the month's emails, on a plan with emails of its own", month, 0, "pro", null],
+    ["the month's emails that can be read, on such a plan", month, 0, "pro", ["odd"]],
+    ["the putting back after a send the service turned down", (c: Commands) => asked > 0 && c[0][0] === "SADD" && String(c[0][1]).endsWith(":mail"), 1, "creator", null],
   ] as const) {
     part(`No answer to ${what}`);
     redis.clear();
@@ -43,7 +47,7 @@ async function main(): Promise<void> {
     await ensureStatsId(OWNER);
     await ensureListId(OWNER);
     await setStripeAccount(OWNER, "acct_pastshop", true);
-    await setSubscription(OWNER, { customerId: "cus_pastshop", subscriptionId: "sub_pastshop", active: true, period: paidPeriod() });
+    await setSubscription(OWNER, { customerId: "cus_pastshop", subscriptionId: "sub_pastshop", active: true, tier, period: paidPeriod() });
     const guide = await addProduct(OWNER, "The Guide", "", "12", null);
     if (!guide.ok) throw new Error("no product");
     await setProductLink(OWNER, guide.product.id, "https://example.com/guide");
@@ -53,7 +57,7 @@ async function main(): Promise<void> {
     await addRows(store, begun.job.id, [["2", "ann@example.com", "The Guide", "Paid"], ["3", "ben@example.com", "The Guide", "Paid"]]);
     await finishUpload(store, begun.job.id);
     const waiting = async () => Number((await real([["SCARD", `nl:import:${begun.job.id}:mail`]]))[0]);
-    const counted = () => redis.keys().filter((key) => key.startsWith("nl:mail:day:") || key.startsWith("nl:imports:moved:")).map((key) => Number(redis.run(["GET", key]) ?? 0)).reduce((sum, n) => sum + n, 0);
+    const counted = () => redis.keys().filter((key) => key.startsWith("nl:mail:day:") || key.startsWith("nl:imports:moved:") || key.startsWith("nl:mail:used:")).map((key) => Number(redis.run(["GET", key]) ?? 0)).reduce((sum, n) => sum + n, 0);
     let lost = 0;
     const said: string[] = [];
     const loud = console.error;
@@ -61,6 +65,7 @@ async function main(): Promise<void> {
     redis.pipeline = (async (commands: Commands) => {
       if (lost || !cut(commands)) return real(commands);
       lost += 1;
+      if (reply) return [...reply];
       throw new Error("synthetic: no answer");
     }) as typeof redis.pipeline;
     for (let i = 0; i < 5 && !lost; i += 1) await runImport(begun.job.id, Date.now() + 30_000).catch(() => null);

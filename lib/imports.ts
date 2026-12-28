@@ -166,7 +166,7 @@ export async function reserveMoved(store: Store, n: number, now = Date.now()): P
 }
 
 /**
- * reserveMoved for a caller that refuses on an unknown answer (a members import's start): the same rules and the same
+ * reserveMoved for a caller that refuses on an unknown answer (an import's start or its emails): the same rules and the same
  * counter, but a count whose reply has another shape throws UnknownReplyError (CX-123 rule 24) instead of answering 0.
  * What that reply may have taken is not given back.
  */
@@ -1849,16 +1849,7 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   }
   // The company's day first: over it, the same buyers wait for tomorrow.
   const day = mailDay();
-  let today = false;
-  /** Nothing is sent when either of the two takings throws: the addresses wait again, and what is known to be taken goes back. */
-  const untaken = async (error: unknown): Promise<never> => {
-    await putBack();
-    if (today) await releaseDay(messages.length, day).catch(keptTaken);
-    await unsent(portion);
-    throw error;
-  };
-  today = await reserveDay(messages.length, day).catch(untaken);
-  if (!today) {
+  if (!(await reserveDay(messages.length, day))) {
     await putBack();
     await unsent(portion);
     return "retry";
@@ -1866,8 +1857,15 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   // Then the store's month (its plan's emails, or Store's own figure): past it, the rest are not emailed. A members
   // import sends from what it took for the whole file when it started (ImportJob.held), saved as taken before the
   // send, so an email that may have gone is never given back; one started before that takes from the month here.
+  // An answer not known is no "none left" (holdMoved): nothing is sent, the addresses wait again, and the day's and the
+  // list's go back. What the month may have counted by then stays counted.
   const held = job.held;
-  const room = held ? Math.min(messages.length, Math.max(0, held.n)) : await reserveMoved(store, messages.length).catch(untaken);
+  const room = held ? Math.min(messages.length, Math.max(0, held.n)) : await holdMoved(store, messages.length).catch(async (error: unknown): Promise<never> => {
+    await putBack();
+    await releaseDay(messages.length, day).catch(keptTaken);
+    await unsent(portion);
+    throw error;
+  });
   const sending = messages.slice(0, room);
   if (held && room > 0) {
     held.n -= room;

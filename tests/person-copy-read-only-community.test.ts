@@ -1,20 +1,16 @@
 import assert from "node:assert/strict";
 import { ALSO_COPIERS, COPIERS } from "@/lib/person-copy";
 import { heldOf } from "@/lib/community-approval";
-import { importTracesOf } from "@/lib/imports";
 import type { ErasureScope } from "@/lib/erasure-rules";
 import type { Store } from "@/lib/store";
-import { UnknownReplyError } from "@/lib/redis-reply";
 import { store as redis } from "./redis-stub";
 
 /**
  * A person's data copy only reads (lib/person-copy.ts: "every reader here is one that changes nothing the person or
- * the store would see"). Two more readers it shares with the studio wrote while the copy read through them (issue
- * #5125, item (2); coordinator a823, Claude 4 3Rj): the member's waiting list in a community (heldOf, a ZREM of ids
- * whose item is gone, lib/community-approval.ts) and an import's report past its keeping (importTracesOf, a DEL,
- * lib/imports.ts). The copy reads them with `prune: false`, the same option as the inbox, payment requests and
- * agreements (Claude 4 2Wb, tests/person-copy-read-only.test.ts), and the studio and the erasure keep tidying as
- * before.
+ * the store would see"). Two more of its readers wrote while it read (issue #5125, item (2)): the member's waiting list
+ * in a community (heldOf, a ZREM of ids whose item is gone, lib/community-approval.ts), which the member's own page
+ * shares and still tidies (`prune: false` for the copy, as in tests/person-copy-read-only.test.ts), and an import's
+ * report past its keeping (importTracesOf, a DEL, lib/imports.ts), which the copy alone reads and now only leaves out.
  */
 const statsId = "c".repeat(32);
 const sid = "d".repeat(32);
@@ -35,7 +31,7 @@ async function seed(now: number): Promise<void> {
     // The member's waiting list names an item whose record is gone: what heldOf drops when it prunes.
     ["ZADD", waiting, Math.floor(now / 1000) - 60, goneItem],
     // An import from long ago, its report of rows not brought in still kept (a report from before the fixed
-    // deadline): what importTracesOf deletes when it prunes.
+    // deadline): what importTracesOf deleted.
     ["RPUSH", importList, importId],
     ["SET", `nl:import:${importId}`, JSON.stringify({ id: importId, sid, at: 0, file: "old.csv" })],
     ["RPUSH", importReport, JSON.stringify([2, "email", "not an address", "ann@example.com"])],
@@ -83,27 +79,13 @@ async function main() {
     // Past its keeping, the report is not disclosed, as before.
     assert.equal(JSON.stringify(result).includes("not an address"), false);
   });
-  await check("a report whose state is not known stops the copy, never one made as if nothing were kept", async () => {
-    const pipeline = redis.pipeline.bind(redis);
-    redis.pipeline = (async (commands: (string | number)[][]) => {
-      const replies = await pipeline(commands);
-      return commands[0]?.[0] === "EXISTS" && String(commands[0][1]).includes("errors") ? [2, ...replies.slice(1)] : replies;
-    }) as typeof redis.pipeline;
-    try {
-      await assert.rejects(Promise.resolve(ALSO_COPIERS["lib/imports.ts"]!(scope, now)), UnknownReplyError);
-    } finally {
-      redis.pipeline = pipeline;
-    }
-  });
   await check("and both are still there after the copy", async () => {
     assert.deepEqual(await kept(), [1, 1]);
   });
 
-  await check("the member's own reading and a direct read still tidy as before", async () => {
+  await check("the member's own reading still tidies, as before", async () => {
     assert.deepEqual(await heldOf(communityId, learner), []);
-    const traces = await importTracesOf(store, "ann@example.com", now);
-    assert.equal(JSON.stringify(traces.records).includes("not an address"), false);
-    assert.deepEqual(await kept(), [0, 0]);
+    assert.deepEqual(await kept(), [0, 1]);
   });
 
   console.log(process.exitCode ? `${checks} checks passed; some failed.` : `${checks} checks, all passing.`);

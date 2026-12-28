@@ -679,7 +679,7 @@ export const ALSO_COPIERS: Readonly<Record<string, PartCopier>> = {
     const names = [...(s.listId ? ["On the store's do-not-email list"] : []), ...(statsId ? ["Stopped product update emails", "Stopped review requests", "Stopped checkout reminders"] : [])];
     return { records: marks.flatMap((mark, i) => (mark === null ? [] : [{ yourNo: names[i], since: markTime(mark) }])), unread: [] };
   },
-  "lib/imports.ts": async (s, now) => importTracesOf(s.store, s.email, now, { prune: false }),
+  "lib/imports.ts": async (s, now) => importTracesOf(s.store, s.email, now),
   "lib/webhooks.ts": async (s, now) => deliveriesAbout(s.store, s.email, now),
 };
 

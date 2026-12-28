@@ -89,10 +89,10 @@ export async function recordHeard(store: Store, sessionId: unknown, answer: unkn
   const paid = session.status === "complete" && (session.payment_status === "paid" || session.payment_status === "no_payment_required");
   if (!paid || !saleHandles(store).has(meta.store ?? "") || created < now / 1000 - ANSWER_WITHIN_SECONDS) return "invalid";
   // The sale's money is read before its mark is taken (#4389): a total that is not a whole number from zero up, or a
-  // currency that is not named, is unknown, never a confirmed zero, so nothing is counted and the buyer can try again.
+  // currency that is not three letters, is unknown, never a confirmed zero, so nothing is counted and the buyer can try again.
   const total = session.amount_total;
   const currency = typeof session.currency === "string" ? session.currency.toLowerCase() : "";
-  if (typeof total !== "number" || !Number.isSafeInteger(total) || total < 0 || !currency) {
+  if (typeof total !== "number" || !Number.isSafeInteger(total) || total < 0 || !/^[a-z]{3}$/.test(currency)) {
     console.error("heard: a paid sale's total or currency could not be read; the answer is not counted now", sessionId);
     return "unavailable";
   }

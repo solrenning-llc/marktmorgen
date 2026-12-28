@@ -51,6 +51,7 @@ async function main(): Promise<void> {
     ["amount_total negative", -5, "usd"],
     ["amount_total not whole", 12.5, "usd"],
     ["currency missing", 2500, undefined],
+    ["currency in no shape a currency has", 2500, "us dollars"],
   ] as const) {
     n += 1;
     const session = `cs_test_heardamount000000${n}0`;

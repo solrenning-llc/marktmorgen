@@ -1043,7 +1043,7 @@ export default async function ThanksPage({ params, searchParams }: Params) {
                   <form action="/api/store/course/start" method="post">
                     <input type="hidden" name="handle" value={store.handle} />
                     <input type="hidden" name="session_id" value={sessionId ?? ""} />
-                    <button type="submit" className="btn st-btn btn-lg mt-7">{t.startCourse}</button>
+                    <button type="submit" className="btn st-btn btn-lg mt-7">{t.startCourse}<span className="sr-only">: {order.product.title}</span></button>
                   </form>
                   <p className="st-muted mt-5 text-sm">
                     {t.courseDeviceNote(store.name, order.email ?? t.theAddressYouPaidWith)}
@@ -1149,7 +1149,7 @@ export default async function ThanksPage({ params, searchParams }: Params) {
               {order.bumps.map((added, at) => (
                 <div key={added.key} className="mt-6 rounded-2xl px-5 py-4" style={{ border: "1px solid var(--st-line)" }}>
                   <p className="st-label">{t.alsoYours}</p>
-                  <p id={`also-${added.key}`} className="mt-1 font-semibold">{added.product.title}</p>
+                  <p className="mt-1 font-semibold">{added.product.title}</p>
                   {added.items ? (
                     contents(added.items, added.key, downloadAt({ item: added.key }), t.insideIt)
                   ) : added.product.course ? (
@@ -1158,8 +1158,8 @@ export default async function ThanksPage({ params, searchParams }: Params) {
                       <input type="hidden" name="handle" value={store.handle} />
                       <input type="hidden" name="session_id" value={sessionId ?? ""} />
                       <input type="hidden" name="product" value={added.product.id} />
-                      {/* Several courses in one cart: each button is told apart by its course's title. */}
-                      <button type="submit" className="btn st-btn mt-3" aria-describedby={`also-${added.key}`}>{t.startCourse}</button>
+                      {/* Several courses in one cart: each button is told apart by its course's title, in its own name. */}
+                      <button type="submit" className="btn st-btn mt-3">{t.startCourse}<span className="sr-only">: {added.product.title}</span></button>
                       {/* How to open it on another device, said once, unless the product bought already said it. */}
                       {!order.product.course && order.bumps.find((other) => other.product.course && !other.items)?.key === added.key ? (
                         <p className="st-muted mt-3 text-sm">{t.courseDeviceNote(store.name, order.email ?? t.theAddressYouPaidWith)}</p>

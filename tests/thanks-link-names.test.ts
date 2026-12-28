@@ -34,14 +34,23 @@ globalThis.fetch = (async () => new Response(JSON.stringify({ id: "e" }), { stat
 
 type Link = { href: string; name: string; tag: string };
 
-/** Every link inside the page's main part that hands something over, with its text as a screen reader reads it. */
-async function links(): Promise<Link[]> {
+/** The page's main part, drawn. */
+async function drawnMain(): Promise<string> {
   answering(new Request(`${BASE}/@kiln/thanks?session_id=${SESSION}`, { headers: { "x-forwarded-for": "203.0.113.9" } }));
   const tree = (await ThanksPage({ params: Promise.resolve({ handle: "@kiln" }), searchParams: Promise.resolve({ session_id: SESSION }) })) as React.ReactElement;
   const stream = await renderToReadableStream(tree, { onError: () => {} });
   await stream.allReady;
   const html = await new Response(stream).text();
-  const main = html.slice(html.indexOf("<main"), html.indexOf("</main>"));
+  return html.slice(html.indexOf("<main"), html.indexOf("</main>"));
+}
+
+/** The buttons that start a course, with their text as a screen reader reads it. */
+const starts = async (): Promise<string[]> =>
+  [...(await drawnMain()).matchAll(/<form\b[^>]*action="\/api\/store\/course\/start"[^>]*>([\s\S]*?)<\/form>/g)].map(([, inner]) => words(/<button\b[^>]*>[\s\S]*?<\/button>/.exec(inner)?.[0] ?? ""));
+
+/** Every link inside the page's main part that hands something over, with its text as a screen reader reads it. */
+async function links(): Promise<Link[]> {
+  const main = await drawnMain();
   return [...main.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)]
     .map(([, tag, inner]) => ({ tag, href: /href="([^"]*)"/.exec(tag)?.[1] ?? "", name: words(inner) }))
     .filter((link) => link.href.includes("/api/store/download") || link.href.startsWith("https://files.example.com/"));
@@ -110,6 +119,19 @@ async function main(): Promise<void> {
     const { read, link } = await world("en");
     order(await read(0), { link: link("glaze") });
     is("the button keeps its words, and says the product after them", (await links()).map((l) => l.name.startsWith("Open what you bought: Glaze Book")), [true]);
+  }
+
+  part("Read before review: courses, each with a button that starts it");
+  for (const language of LANGUAGE_CODES) {
+    const { read } = await world(language);
+    const course = { course: { lessons: 1 } } as never;
+    order(await read(0, course), {
+      bumps: [
+        { key: "bump", product: await read(1, course), file: null, link: null, items: null },
+        { key: "bump3", product: await read(3), file: null, link: null, items: { items: [await read(4, course), await read(5, course)], missing: 0 } },
+      ],
+    });
+    is(`${language}: each button names its own course`, await starts(), [0, 1, 4, 5].map((at) => `${ordersWords(language).startCourse}: ${TITLES[at]}`));
   }
 
   part("What one price of a course includes besides it");

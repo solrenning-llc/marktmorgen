@@ -116,6 +116,7 @@ export function BundleDelivery({
                     ))}
                     <button type="submit" className="btn st-btn">
                       {words.startCourse}
+                      <span className="sr-only">: {product.title}</span>
                     </button>
                   </form>
                 )

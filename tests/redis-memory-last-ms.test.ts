@@ -31,3 +31,14 @@ test("an end already reached when it is set deletes at once", () => {
     assert.equal(redis.run(["EXISTS", "k"]), 0, String(command));
   }
 });
+
+test("a copy restored with an end already reached is not kept, and one a millisecond later is", () => {
+  const redis = world();
+  const copy = redis.run(["DUMP", "k"]) as string;
+  assert.equal(redis.run(["RESTORE", "c", AT, copy, "ABSTTL"]), "OK");
+  assert.equal(redis.run(["EXISTS", "c"]), 0);
+  assert.equal(redis.run(["RESTORE", "k", AT, copy, "REPLACE", "ABSTTL"]), "OK");
+  assert.equal(redis.run(["EXISTS", "k"]), 0, "what it replaced is gone too");
+  assert.equal(redis.run(["RESTORE", "c", AT + 1, copy, "ABSTTL"]), "OK");
+  assert.deepEqual([redis.run(["GET", "c"]), redis.run(["PTTL", "c"])], ["v", 1]);
+});

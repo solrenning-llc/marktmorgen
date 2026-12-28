@@ -4646,7 +4646,12 @@ export class MemoryRedis {
           : (v as Entry);
         this.data.set(key, entry);
         this.until.delete(key);
-        if (ttl > 0) this.until.set(key, options.includes("ABSTTL") ? ttl : this.clock() + ttl);
+        if (ttl > 0) {
+          const end = options.includes("ABSTTL") ? ttl : this.clock() + ttl;
+          // An end already reached keeps nothing, as Redis does (restoreCommand, checkAlreadyExpired: `when <= now`).
+          if (end <= this.clock()) this.data.delete(key);
+          else this.until.set(key, end);
+        }
         return "OK";
       }
       case "TYPE": {

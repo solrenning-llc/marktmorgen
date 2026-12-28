@@ -67,8 +67,11 @@ export async function POST(request: NextRequest) {
       }
       if (result.reason === "incomplete") return Response.json({ ok: false, error: "incomplete", failed: result.failed }, { status: 503 });
       if (result.reason === "limit") return Response.json({ ok: false, error: "limited", message: result.message }, { status: 429 });
-      // No place this month, or not counted: the store's own words, where the erasure gave them.
-      const said = "message" in result && typeof result.message === "string" ? { message: result.message } : {};
+      // No place this month, or not counted: the store's own words, where the erasure gave them. "unavailable" comes
+      // before the first step that deletes (lib/person-erasure.ts), so it says that nothing was.
+      const own = "message" in result && typeof result.message === "string" ? result.message : null;
+      const words = own ?? (result.reason === "unavailable" ? "This press deleted nothing: what your store holds about this person could not be read just now. Try again in a moment." : null);
+      const said = words ? { message: words } : {};
       return Response.json({ ok: false, error: result.reason, ...said }, { status: result.reason === "email" ? 400 : 503 });
     }
 

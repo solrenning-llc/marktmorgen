@@ -7,10 +7,14 @@ const ERRORS: Record<string, string> = {
   confirm: "Type DELETE in capital letters to confirm.",
   expired: "This page's search ran out. If you pressed Delete before, the person may already be deleted. Find them again to check, then delete what is left.",
   incomplete: "Part of it could not be deleted just now. They are already kept from your emails. Press Delete again in a moment to finish; nothing is deleted twice.",
-  limited: "Nothing was deleted: your store's studio requests are used until its allowance opens again.",
+  limited: "This press deleted nothing: your store's studio requests are used until its allowance opens again.",
   unavailable: "We could not tell just now whether anything was deleted. Press Delete again in a moment; nothing is deleted twice.",
   email: "This person's address could not be read. Nothing was deleted.",
 };
+
+/** Codes of an answer given before anything is deleted (lib/studio-route.ts), for the ones that bring no words of their own. */
+const TURNED_DOWN: ReadonlySet<string> = new Set(["role", "signed_out", "two_step_required", "store_gone", "none", "invalid"]);
+const NOT_BEGUN = "This press deleted nothing. Reload this page, then try again.";
 
 /**
  * "Delete this person" on a buyer's page (lib/person-erasure.ts), for the
@@ -38,9 +42,10 @@ export function PersonErase({ token, email }: { token: string; email: string }) 
         window.location.assign(answer.href);
         return;
       }
-      setError(((answer.error === "limited" || answer.error === "unavailable") && answer.message) || ERRORS[answer.error ?? ""] || ERRORS.unavailable);
+      const code = answer.error ?? "";
+      setError(answer.message || ERRORS[code] || (TURNED_DOWN.has(code) ? NOT_BEGUN : ERRORS.unavailable));
     } catch {
-      setError("That did not go through. They may already be deleted. Check your connection, then press Delete again; nothing is deleted twice.");
+      setError("We got no answer. They may already be deleted. Check your connection, then press Delete again; nothing is deleted twice.");
     } finally {
       setBusy(false);
     }

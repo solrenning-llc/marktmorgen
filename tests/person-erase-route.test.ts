@@ -4,11 +4,13 @@
  * whose write never went through erases again, and a search that ran out is said as expired. The erasure itself is a stand-in that counts its runs.
  */
 import { NextRequest } from "next/server";
+import { PersonErase } from "@/components/person-erase";
 import { POST } from "@/app/api/store/person/route";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { findToken } from "@/lib/buyer-profile";
 import { claimHandle, ensureStatsId, setSubscription, storeForEmail } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
+import { find, mount, texts } from "./client-hooks";
 import { done, is, part } from "./check";
 import { erasure } from "./person-erase-route-world";
 import { store as redis } from "./redis-stub";
@@ -68,6 +70,37 @@ async function main(): Promise<void> {
   is("said as not finished", await unanswered(false, () => press(third)), [503, "incomplete"]);
   is("pressed again: erased, never expired", await press(third), [200, 7, ["discord-roles"], "1"]);
   is("by a second run, since the token still held the address", erasure.runs, [BUYER, BUYER]);
+
+  part("What the page says when a press does not end well");
+  const page = async (reply: () => Response | Promise<Response>) => {
+    const outside = globalThis.fetch;
+    globalThis.fetch = (async () => reply()) as typeof fetch;
+    const screen = await mount(PersonErase, { token: "synthetic", email: BUYER });
+    await screen.settle();
+    (find(screen.tree(), (n) => n.type === "button")[0].props as { onClick: () => void }).onClick();
+    await screen.settle();
+    const press = find(screen.tree(), (n) => n.type === "button" && String((n.props as { className?: string }).className).includes("btn-danger"))[0].props as { onClick: () => void };
+    press.onClick();
+    await screen.settle();
+    const told = find(screen.tree(), (n) => n.props?.role === "alert").map((n) => texts(n).join(""));
+    screen.unmount();
+    globalThis.fetch = outside;
+    return told.join("");
+  };
+  const code = (error: string, message?: string) => () => Response.json({ ok: false, error, ...(message ? { message } : {}) }, { status: 403 });
+  erasure.refused = { ok: false, reason: "unavailable" } as typeof erasure.refused;
+  const unread = await POST(new NextRequest("https://marktmorgen.com/api/store/person", {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: "https://marktmorgen.com", host: "marktmorgen.com", cookie },
+    body: JSON.stringify({ action: "erase", token: await token(), confirm: "DELETE" }),
+  }));
+  const told = (await unread.clone().json()) as { message?: string };
+  is("stopped before the first step that deletes: the server says that nothing was deleted, and the page shows it", [unread.status, told.message?.startsWith("This press deleted nothing: "), (await page(() => unread)) === told.message], [503, true, true]);
+  erasure.refused = undefined;
+  is("turned down with words of its own: those are shown", await page(code("locked", "Synthetic words of the lock.")), "Synthetic words of the lock.");
+  for (const error of ["role", "signed_out", "two_step_required", "store_gone", "none", "invalid"]) is(`turned down before it began (${error}): this press deleted nothing`, await page(code(error)), "This press deleted nothing. Reload this page, then try again.");
+  for (const [what, reply] of [["a failure of the server", code("server_error")], ["an answer that cannot be read", () => new Response("<html>")]] as const) is(`${what}: never said that nothing was deleted`, await page(reply), "We could not tell just now whether anything was deleted. Press Delete again in a moment; nothing is deleted twice.");
+  is("no answer at all: they may already be deleted", (await page(() => Promise.reject(new TypeError("synthetic: offline")))).startsWith("We got no answer. They may already be deleted."), true);
   done();
 }
 

@@ -28,6 +28,9 @@ import { NIMBUS_FROM, isSenderConfigured, sendEmailOutcome } from "@/lib/email";
 import { storeForId } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
 
+/** What refundLatePayments (lib/plan-late-refunds.ts) never does by itself, said in every email that says what we do. */
+const NOT_AGAIN = "We do not try again a refund that failed twice, nor refund the rest of a payment that the buyer's bank took back in part.";
+
 /** `owed`: the plan has ended, and a payment Stripe took after its end may still have to be refunded: one was found, or the list of them could not be read. */
 export type StuckPlan = { sid: string; product: string; account: string; session: string; days: number; owed: boolean };
 
@@ -63,7 +66,7 @@ export function stuckPlanWords(storeName: string, product: string | null, accoun
         `- In your Stripe dashboard for the account ${account}, search for the checkout above and open the subscription it started. If a payment was taken after the buyer's last one and is not refunded yet, refund it in full.`,
         "",
         "What we do by ourselves:",
-        "- We try again once a week. When Stripe answers us for this account, we refund what is still to refund and email the buyer, but not the rest of a payment that the buyer's bank took back in part. A payment you refund yourself in Stripe is not refunded again.",
+        `- We try again once a week. When Stripe answers us for this account, we refund what is still to refund and email the buyer. ${NOT_AGAIN} A payment you refund yourself in Stripe is not refunded again.`,
         "",
         "We send this email once for this plan.",
       ].join("\n"),
@@ -83,7 +86,7 @@ export function stuckPlanWords(storeName: string, product: string | null, accoun
       "- If it has ended already, check that no payment was taken after the buyer's last one. If one was and is not refunded yet, refund it in full.",
       "",
       "What we do by ourselves:",
-      "- We try again once a week. As soon as Stripe gives us a clear answer for this account, we save the plan's end. If that end has already passed, we end the subscription at once and refund in full, from your Stripe balance, every payment Stripe took after it.",
+      `- We try again once a week. As soon as Stripe gives us a clear answer for this account, we save the plan's end. If that end has already passed, we end the subscription at once and refund in full, from your Stripe balance, every payment Stripe took after it. ${NOT_AGAIN}`,
       "",
       "We send this email once for this plan.",
     ].join("\n"),
@@ -113,7 +116,7 @@ export function owedPlanWords(storeName: string, product: string | null, session
         "- If Stripe says a payment can no longer be refunded (it is too old, or the buyer's card is closed), we cannot give it back from here either: contact the buyer and pay them back another way.",
         "",
         "What we do by ourselves:",
-        "- We try again every day. When Stripe gives us the whole list, we refund what is still to refund and email the buyer, but not the rest of a payment that the buyer's bank took back in part. A payment you refund yourself in Stripe is not refunded again.",
+        `- We try again every day. When Stripe gives us the whole list, we refund what is still to refund and email the buyer. ${NOT_AGAIN} A payment you refund yourself in Stripe is not refunded again.`,
         "",
         "We send this email once. We write again only if we find a payment that we cannot refund, or if a refund fails later.",
       ].join("\n"),
@@ -136,7 +139,7 @@ export function owedPlanWords(storeName: string, product: string | null, session
       "- If Stripe says a payment can no longer be refunded (it is too old, the buyer's card is closed, or their bank took part of it back, for example), we cannot give it back from here either: contact the buyer and pay them back another way.",
       "",
       "What we do by ourselves:",
-      "- We try again every day. When your balance covers it and Stripe accepts the refund, we refund it and email the buyer. We do not try again a refund that failed twice, nor refund the rest of a payment that the buyer's bank took back in part. A payment you refund yourself in Stripe is not refunded again.",
+      `- We try again every day. When your balance covers it and Stripe accepts the refund, we refund it and email the buyer. ${NOT_AGAIN} A payment you refund yourself in Stripe is not refunded again.`,
       "",
       "We send this email once. We write again only if there is another payment that we cannot refund, if a refund fails later, or if we can no longer read from Stripe which payments to refund.",
     ].join("\n"),

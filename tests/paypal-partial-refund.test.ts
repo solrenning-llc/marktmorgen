@@ -196,6 +196,15 @@ async function main(): Promise<void> {
   await redis.pipeline([["ZADD", refundedKey, String(day), sale.order]]);
   await redis.pipeline([["ZREM", refundedKey, ...Array.from({ length: PAYPAL_REFUNDS_READ }, (_, i) => `part:MANYMARKS${String(i).padStart(4, "0")}`)]]);
 
+  part("A name in the list that is neither an order nor a mark");
+  for (const name of ["part:short", "not an order"]) {
+    await redis.pipeline([["ZADD", refundedKey, String(now), name]]);
+    const odd = await readPayPalRefundsWithCoverage(statsId, 0);
+    is(`"${name}": the refund beside it is read, and the reading is not complete`, [odd.rows.map((row) => row.cents), odd.partial], [[4900], true]);
+    await redis.pipeline([["ZREM", refundedKey, name]]);
+  }
+  is("control: without it, complete", (await readPayPalRefundsWithCoverage(statsId, 0)).partial, false);
+
   part("The mark could not be written");
   const other = await sell("other@example.com");
   says(other.capture, "PARTIALLY_REFUNDED");
@@ -213,6 +222,7 @@ async function main(): Promise<void> {
   is("looked at again in an hour", next >= before + 3600 && next <= before + 3660, true);
   await look(other.order);
   is("and marked then", (await marks() as string[]).includes(`part:${other.order}`), true);
+  is("marked, it is looked at in a day, as before", Number((await redis.pipeline([["ZSCORE", watchKey, other.order]]))[0]) > before + 80_000, true);
   is("one sale refunded in part beside one refunded in full: not complete", (await readPayPalRefundsWithCoverage(statsId, 0)).partial, true);
 
   part("The store is erased while PayPal answers");

@@ -264,7 +264,7 @@ export function SiteNav({ opening }: { opening: NavOpening }) {
       const panel = event.currentTarget;
       const links = [...panel.querySelectorAll<HTMLElement>("a[href]")];
       const edge = tabOutOfMenu(event.shiftKey, links.indexOf(event.target as HTMLElement), links.length);
-      const button = edge ? headerRef.current?.querySelector<HTMLElement>(`button[aria-controls="${panel.id}"]`) : null;
+      const button = headerRef.current?.querySelector<HTMLElement>(`button[aria-controls="${panel.id}"]`);
       if (edge && button) {
         // What follows the button in the header, in the order Tab takes: never this panel, which is drawn after the row.
         const stops = [...(headerRef.current?.querySelectorAll<HTMLElement>("a[href], button:not([disabled])") ?? [])];

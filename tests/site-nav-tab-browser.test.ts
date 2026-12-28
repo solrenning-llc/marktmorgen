@@ -91,6 +91,31 @@ try {
  out.openAfterArrow=await page.evaluate(c=>Boolean(document.getElementById(c)),control);
  out.afterArrow=[];
  for(let i=0;i<60;i++){await page.keyboard.press('Tab');const at=await where();if(at==='body')break;out.afterArrow.push(at);if(at==='After')break;}
+ // Home on the first button, its menu open: nothing moves, so nothing closes.
+ const isOpen=()=>page.evaluate(c=>Boolean(document.getElementById(c)),control);
+ const reopen=async()=>{await first.focus();if(!(await isOpen())){await page.keyboard.press('Enter');await page.waitForSelector('#'+control+' a[href]');await first.focus();}};
+ await reopen();
+ await page.keyboard.press('Home');
+ out.home=[await where(),await isOpen()];
+ // With Ctrl, Alt or Cmd, Tab is the browser's: from the last link too, the menu does not take it.
+ await page.locator('#'+control+' a[href]').last().focus();
+ out.last=await where();
+ out.withKey=[];
+ for(const key of ['Control','Alt','Meta']){await page.keyboard.press(key+'+Tab');out.withKey.push([await where(),await isOpen()]);await page.locator('#'+control+' a[href]').last().focus();}
+ // Opened by the mouse, which then leaves: Tab in before the menu closes keeps it open under the focus.
+ await page.keyboard.press('Escape');
+ await page.waitForFunction(c=>!document.getElementById(c),control);
+ await first.focus();
+ await first.hover();
+ await page.waitForSelector('#'+control+' a[href]');
+ await page.mouse.move(5,890);
+ await page.keyboard.press('Tab');
+ await page.waitForTimeout(500);
+ out.hovered=[await where(),await isOpen()];
+ // And Enter on its button then closes it at once, as after opening it with a key.
+ await page.keyboard.press('Shift+Tab');
+ await page.keyboard.press('Enter');
+ out.entered=[await where(),await isOpen()];
  console.log(JSON.stringify(out));
 } finally {
  if(browser)await browser.close();
@@ -112,6 +137,11 @@ const result = JSON.parse(execFileSync(process.execPath, ["--input-type=module",
   arrowTo: string;
   openAfterArrow: boolean;
   afterArrow: string[];
+  home: [string, boolean];
+  last: string;
+  withKey: [string, boolean][];
+  hovered: [string, boolean];
+  entered: [string, boolean];
 };
 
 const button = result.row[0];
@@ -125,5 +155,9 @@ is("and the panel it left is closed", result.openAfterLast, false);
 is("Shift+Tab from the panel's first link: back on the menu's button", result.backFromFirst, button);
 is("an arrow from the open menu's button: the row's next item, the menu closed", [result.arrowTo, result.openAfterArrow], [nextInRow, false]);
 is("and Tab from there goes on through the header once, with no link of the menu", [result.afterArrow.some((w) => w.startsWith(`${result.control} > `)), new Set(result.afterArrow).size === result.afterArrow.length, result.afterArrow.includes(nextInRow)], [false, true, false]);
+is("Home on the first button of the row: the focus stays, and its menu", result.home, [button, true]);
+is("Tab with Ctrl, Alt or Cmd is not the menu's", result.withKey, [[result.last, true], [result.last, true], [result.last, true]]);
+is("a menu opened by the mouse, which left: Tab in keeps it open", [result.hovered[0].startsWith(`${result.control} > `), result.hovered[1]], [true, true]);
+is("and Enter on its button closes it at once", result.entered, [button, false]);
 is("no page error, nothing fetched from outside", [result.errors, result.outside], [[], 0]);
 done();

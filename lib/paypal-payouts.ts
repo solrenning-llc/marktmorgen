@@ -669,9 +669,9 @@ export async function payoutUnknownMonth(month: string): Promise<Record<UnknownC
 /**
  * People in batches whose answer is not known: being asked again (`checking`), or left for the creator's own check
  * (`manual`), who may be paid by hand since nothing of ours reads that payment again. `differs`: those PayPal answered
- * for with another amount or receiver than theirs, or without them. Their batch is known and still read (settlePayPal): an answer for
- * their own amount and receiver books them or has them owed again, so the creator is never told to pay them by hand
- * (GPT-6.1 Terra on #6038). An answer that stays as it is has no end here: the page says to write to us then.
+ * for with another amount or receiver than theirs, or with none. Their batch is known and still read (settlePayPal): an
+ * answer for their own amount and receiver books them or has them owed again, so the creator is never told to pay them
+ * by hand (GPT-6.1 Terra on #6038). An answer that stays as it is has no end here: the page says to write to us then.
  */
 export async function paypalChecks(store: Store): Promise<{ checking: number; manual: number; differs: number }> {
   if (!store.statsId || !isRedisConfigured()) throw new Error("Pending payout records are unavailable");

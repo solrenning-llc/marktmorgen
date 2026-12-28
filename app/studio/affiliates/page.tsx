@@ -229,7 +229,7 @@ export default async function StudioAffiliatesPage({ searchParams }: Params) {
           currency={store.currency}
           elsewhere={book?.elsewhere ?? 0}
           away={away ? [...away] : []}
-          pendingPayoutsChecked={away !== null}
+          pendingPayoutsChecked={away !== null && checks !== null}
           codes={codes}
           codeOwners={Object.fromEntries(owners)}
           payPanel={

@@ -654,7 +654,8 @@ export async function takePublicRequestWhy(store: Store, who: "public" | "buyer"
 export async function givePublicRequests(store: Store, units: number, now: number, from: { shared?: boolean } = {}): Promise<void> {
   const given = await movePublicRequests(store, -units, now);
   // A shared hold (holdPublicRequests) also gives back from the connection's share what it did not use. Not when the
-  // store's count was gone: the shares went with it, and one would be made anew for a store erased since.
+  // store's count was gone: the shares went with it, and one would be made anew for a store erased since. Nor when its
+  // own give-back was not answered, as nothing says then whether it is there: the share stays higher for the day.
   if (given && from.shared === true && Number.isSafeInteger(units) && units > 0) {
     const share = await connectionShare(store, now);
     if (share !== null && share !== "unknown") await moveShare(share, -units).catch(() => {});

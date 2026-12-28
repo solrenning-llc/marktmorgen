@@ -151,6 +151,49 @@ async function main(): Promise<void> {
   const late = await confirmJoin(token, store);
   redis.pipeline = line as typeof redis.pipeline;
   is("someone who left in between is not told they joined", [words(first), words(late)], ["joined", "expired"]);
+
+  part("Read before review: pressed while the person is being deleted, with their row still there");
+  redis.run(["HDEL", leads, PERSON]);
+  later(3_600_000);
+  await upsertContact(store.listId!, PERSON, { agreed: true, explicit: true, source: "free", sid: store.sid }, ROOM);
+  token = await ask();
+  // The erasure is caught between its mark and the row, which goes last.
+  let marked: unknown = null;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    const replies = await line(commands);
+    if (marked === null && isLink(commands)) {
+      marked = redis.run(["HSET", suppressedKey(store.listId!), suppressionPrint(store.listId!, PERSON), Math.floor(Date.now() / 1000)]);
+    }
+    return replies;
+  }) as typeof redis.pipeline;
+  const during = await confirmJoin(token, store);
+  redis.pipeline = line as typeof redis.pipeline;
+  is("(control) the mark was written, and the row is still there", [marked, typeof redis.run(["HGET", leads, PERSON])], [1, "string"]);
+  is("they are not told that they joined", words(during), "expired");
+
+  part("Read before review: a second press whose answer does not read");
+  const names = (commands: (string | number)[][]) => commands[0]?.[0] === "HGET" && commands[0]?.[1] === leads && commands.length < 3;
+  for (const [what, answer] of [["the row", [["odd"], 0]], ["the mark", [null, "odd"]], ["one answer missing", [null]]] as const) {
+    redis.run(["HDEL", leads, PERSON]);
+    redis.run(["HDEL", suppressedKey(store.listId!), suppressionPrint(store.listId!, PERSON)]);
+    later(3_600_000);
+    token = await ask();
+    first = null;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (first && names(commands)) return answer;
+      const replies = await line(commands);
+      if (!first && isLink(commands)) {
+        const own = redis.pipeline;
+        redis.pipeline = line as typeof redis.pipeline;
+        first = await confirmJoin(token, store);
+        redis.pipeline = own;
+      }
+      return replies;
+    }) as typeof redis.pipeline;
+    const odd = await confirmJoin(token, store).then(words, (error: Error) => error.name);
+    redis.pipeline = line as typeof redis.pipeline;
+    is(`${what}: thrown as unknown, never "expired"`, [words(first), odd], ["joined", "UnknownReplyError"]);
+  }
   Date.now = realNow;
   done();
 }

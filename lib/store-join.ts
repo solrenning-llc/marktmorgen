@@ -21,7 +21,8 @@ import { withinLimit } from "@/lib/request-guard";
 import { isPaidUp } from "@/lib/billing";
 import { type AddResult, leadsKey, mailable, parseContact, upsertContact } from "@/lib/contacts";
 import { ERASING_KEY, STORE_ID_PATTERN, erasingField, ownerKey, storeIdCommand, storeRef, type Store } from "@/lib/store";
-import { repliesFor } from "@/lib/redis-reply";
+import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
+import { suppressedCommand, wasSuppressed } from "@/lib/suppression";
 import { takePublicRequest } from "@/lib/traffic";
 import { isHouseStore } from "@/lib/house-store";
 import { joinWords } from "@/lib/buyer-words/join";
@@ -195,10 +196,12 @@ export async function confirmJoin(token: string, store: Store | null): Promise<C
   });
   if ("gone" in added && added.gone) {
     // Another press of the same button may have written the address and used the link up in between: the person is on
-    // the list, and is told so. A person deleted in between is not on it, and the link has expired.
-    const [raw] = await redisPipeline([["HGET", leadsKey(store.listId), grant.e]]);
-    const contact = parseContact(raw);
-    if (!contact || !mailable(contact)) return { ok: false, reason: "expired" };
+    // the list, and is told so. For a person being deleted, whose mark is written before their row goes, or deleted
+    // since, the link has expired. An answer that does not read is thrown, never taken for either.
+    const seen = repliesFor(await redisPipeline([["HGET", leadsKey(store.listId), grant.e], suppressedCommand(store.listId, grant.e)]), 2);
+    if (!seen || (seen[0] !== null && typeof seen[0] !== "string")) throw new UnknownReplyError("a sign-up's second press");
+    const contact = parseContact(seen[0]);
+    if (wasSuppressed(seen[1]) || !contact || !mailable(contact)) return { ok: false, reason: "expired" };
     return { ok: true, grant, added: { joined: false, gotProduct: false, full: false } };
   }
   if (added.full) return { ok: false, reason: "full" };

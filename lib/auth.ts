@@ -1224,14 +1224,15 @@ export async function moveDevices(from: string, to: string): Promise<void> {
   if (!list) return;
   if (list.length) {
     // Kept under the new address with their days before the old set goes, or not at all, as noteSignIn does (#4228): a
-    // set whose days are not confirmed twice is forgotten there and stays here until its own days end.
+    // set whose days are not confirmed twice is taken off there and stays here until its own days end.
     const kept = await devicesKey(to);
     const days = ["EXPIRE", kept, DEVICE_TTL_SECONDS];
     const lasting = (replies: unknown) => countOf(repliesFor(replies, 1)?.[0]) === 1;
     const replies = repliesFor(await redisPipeline([["SADD", kept, ...list], days]).catch(() => null), 2);
     const added = countOf(replies?.[0]) !== null;
     if (!added || (!lasting([replies?.[1]]) && !lasting(await redisPipeline([days]).catch(() => null)))) {
-      await redisPipeline([["DEL", kept]]);
+      // Only what this added: the new address may know browsers of its own.
+      await redisPipeline([["SREM", kept, ...list]]);
       return;
     }
   }

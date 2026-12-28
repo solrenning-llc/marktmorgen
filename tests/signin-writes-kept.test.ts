@@ -174,6 +174,11 @@ async function main(): Promise<void> {
     is(what, (await changed(which, how, () => moveDevices(LIA, NEW))).hits, hits);
     is("the old address keeps them with their days, and nothing without days is left", [under("nl:auth:devices:"), ttl(devices) > 0], [[devices], true]);
   }
+  await noteSignIn(NEW, "b".repeat(64), "link", "Safari");
+  const own = under("nl:auth:devices:").filter((key) => key !== devices);
+  await changed(daysOnly, lostDays, () => moveDevices(LIA, NEW));
+  is("a move that fails leaves the browsers the new address knew before", [own.length, redis.run(["SCARD", own[0]]), ttl(own[0]) > 0, redis.run(["SCARD", devices])], [1, 1, true, 1]);
+  redis.run(["DEL", ...own]);
   await changed(adding, lostDays, () => moveDevices(LIA, NEW));
   const [moved] = under("nl:auth:devices:");
   is("read whole, they move with their days", [under("nl:auth:devices:").length, moved !== devices, redis.run(["SCARD", moved]), ttl(moved) === DEVICE_TTL_SECONDS], [1, true, 1, true]);

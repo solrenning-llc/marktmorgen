@@ -25,7 +25,7 @@ is("a cell over two lines with spaces after its end is whole", parseCsv('Name,Em
 is("a tab after its end too, unless the tab is the separator", [parseCsv('Name,Email\n"Ann\nLee"\t,a@x.com\n').unclosedQuote, parseCsv('Name\tEmail\n"Ann\nLee"\ta@x.com\n').rows], [null, [["Ann\nLee", "a@x.com"]]]);
 const other = (rows: string) => parseCsv(rows).unclosedQuote;
 is("a cell over two lines before another separator than the one read is said too: the rows cannot be told apart", [other('Name, first;Email, work\n"Ann\nLee";a@x.com\n'), other('Name, first, middle\tEmail\n"Ann\nLee"\ta@x.com\n')], [2, 2]);
-is("so is one that swallowed rows, whatever the next quoted cell begins with", [other('Name,Email,Note\n"Bob,b@x.com,hi\nAnn,a@x.com,yo\nCid,c@x.com,"; see later"\n'), other('Name,Note\nBob,"hi\n"\tEve",x\nAnn,y\n'), other('Name,Note\nBob,"hi\n"; Eve",x\nAnn,y\n')], [2, 2, 2]);
+is("so is one that swallowed rows, also when the next quoted cell begins with another separator", [other('Name,Email,Note\n"Bob,b@x.com,hi\nAnn,a@x.com,yo\nCid,c@x.com,"; see later"\n'), other('Name,Note\nBob,"hi\n"\tEve",x\nAnn,y\n'), other('Name,Note\nBob,"hi\n"; Eve",x\nAnn,y\n')], [2, 2, 2]);
 is("a mark inside the words of a cell over two lines", parseCsv('Name,Email\n"Ann\n"hi" Lee",a@x.com\nBob,b@x.com\n').unclosedQuote, 2);
 is("text after a cell that ends on its own line is kept, as before", (({ rows, unclosedQuote }) => [rows, unclosedQuote])(parseCsv('Name,Email\n"Ann" Lee,a@x.com\n')), [[["Ann Lee", "a@x.com"]], null]);
 is("the import refuses such a file and names the line", /read\.unclosedQuote !== null[\s\S]{0,400}read\.unclosedQuote/.test(tool), true);

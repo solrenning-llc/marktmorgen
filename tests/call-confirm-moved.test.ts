@@ -283,9 +283,10 @@ async function main(): Promise<void> {
       is("a room that could not be kept longer never fails the move", moved.ok, true);
       const long = clock - 61 * DAY;
       is("a call over for longer than a room is kept: the creator's own link, and no room made", [await roomOf(store.callsId, { product: call.id, setup, session: "cs_long_over", start: long - HOUR, end: long }), (await run([["EXISTS", `nl:call:room:${store.callsId}:b:cs_long_over`]]))[0]], ["https://example.com/room", 0]);
+      const link = "https://example.com/r";
       const file = (end: number, room: string | null) =>
         /DESCRIPTION:(.*)/.exec(callInvite({ uid: "u", start: end - HOUR, end, title: "Call", storeName: "Harbor", room, note: buyerNote(bookingWords("en"), { name: "Harbor" } as never, room, null, callOver(end)) }).split("BEGIN:VALARM")[0])?.[1]?.trim() ?? null;
-      is("its calendar file no longer says that a link will come; one of a call to come does, and one with its room keeps it", [file(long, null), file(Date.now(), null), file(Date.now() + 1, null), (file(long, "https://example.com/r") ?? "").includes("https://example.com/r")], [null, null, "Harbor will send the link to join.", true]);
+      is("its calendar file no longer says that a link will come; one of a call to come does, and one with its room keeps it", [file(long, null), file(Date.now(), null), file(Date.now() + 1, null), file(long, link) === file(Date.now() + HOUR, link), file(long, link) !== file(long, null)], [null, null, "Harbor will send the link to join.", true, true]);
       is("nor does the page after paying (read in its source)", readFileSync("app/[handle]/thanks/page.tsx", "utf8").includes('callOver(booked.end) ? "" : t.willSendLink(store.name)'), true);
     }
     done();

@@ -6262,7 +6262,14 @@ async function walkPaid(
     query.append("expand[]", "data.payments");
     if (after) query.set("starting_after", after);
     budget.pages -= 1;
-    const listed = (await onAccount("GET", store.stripeAccountId as string, `/invoices?${query}`, undefined, AFF_SUB_STRIPE_VERSION, undefined, wait)) as { data?: unknown; has_more?: unknown };
+    let listed: { data?: unknown; has_more?: unknown };
+    try {
+      listed = await onAccount("GET", store.stripeAccountId as string, `/invoices?${query}`, undefined, AFF_SUB_STRIPE_VERSION, undefined, wait);
+    } catch (error) {
+      // No answer (lib/fetch-timeout.ts) because this reading's own time ran out: stopped there, as above, not failed.
+      if (error instanceof TypeError && stripeWait(deadline) === null) return { done: false, after };
+      throw error;
+    }
     const { rows, next } = stripePage(listed, "a page of paid invoices");
     for (const row of rows) {
       const got = await take(row);
@@ -7177,6 +7184,7 @@ async function removeIdle(
  */
 export async function idleSweep(store: Store, nowMs: number = Date.now(), deadline = Number.POSITIVE_INFINITY): Promise<{ warned: number; removed: number; waiting?: true }> {
   const done: { warned: number; removed: number; waiting?: true } = { warned: 0, removed: 0 };
+  const began = Date.now();
   const wait = () => ({ ...done, waiting: true as const });
   const days = readIdleDays(store.affiliates.idle);
   if (days === 0 || !affiliatesOn(store) || !idleRemovalAllowed(store.affiliates)) return done;
@@ -7191,7 +7199,9 @@ export async function idleSweep(store: Store, nowMs: number = Date.now(), deadli
   // are: one paid is activity, and what it earned may still be owed. Read as readBook reads them, taking the store's
   // studio requests first. Not all read, or no room for the reading: what is owed is not known, which is never "nothing
   // owed", so nobody is warned or removed this run. A store that never had a Stripe account has none to read; one whose
-  // account is disconnected (clearStripeAccount leaves when it was last asked) has some that cannot be.
+  // account is disconnected (clearStripeAccount leaves when it was last asked) has some that cannot be. After another
+  // account is connected, only that one's are read, here and in the book the creator pays from: what an instalment on
+  // the one before it earned is in neither, and holds nobody.
   if (!store.stripeAccountId && store.stripeCheckedAt) return done;
   let allSince = Number.POSITIVE_INFINITY;
   if (store.stripeAccountId) {
@@ -7226,8 +7236,8 @@ export async function idleSweep(store: Store, nowMs: number = Date.now(), deadli
     if (Date.now() >= deadline) return wait();
     if (step.do === "remove") {
       // An invoice older than those last read whole may have been paid since the warning. Each day's reading goes on
-      // with the whole of them, and this waits for it.
-      if (allSince < (affiliate.warned ?? 0)) {
+      // with the whole of them, and this waits for it. One that began in the second of the warning came before it.
+      if (allSince <= (affiliate.warned ?? 0)) {
         done.waiting = true;
         continue;
       }
@@ -7254,8 +7264,10 @@ export async function idleSweep(store: Store, nowMs: number = Date.now(), deadli
     // Refused past the store's emails, or not delivered: nobody is warned, so nobody is removed, and the store waits for tomorrow.
     if (sent !== true) break;
     // Only the warning is written, over exactly the record read, and only while it is still the affiliate the
-    // snapshot saw: a share, a rate or an address written meanwhile is kept.
-    const changed = await changeAffiliate(store, affiliate.id, (again) => (same(again, affiliate) ? { ...again, warned: now } : null));
+    // snapshot saw: a share, a rate or an address written meanwhile is kept. Dated when it is written, not when this
+    // run began: the invoices read in between were read before it (allSince).
+    const warned = Math.floor((nowMs + Date.now() - began) / 1000);
+    const changed = await changeAffiliate(store, affiliate.id, (again) => (same(again, affiliate) ? { ...again, warned } : null));
     if (changed?.next) done.warned += 1;
   }
   return done;

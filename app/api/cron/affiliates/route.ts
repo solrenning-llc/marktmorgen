@@ -95,7 +95,8 @@ async function runJob(request: NextRequest) {
 /**
  * Every store that asked for idle affiliates to be removed, from where the last run stopped until the deadline, each
  * for IDLE_STORE_MS at the most; the next run goes on from there, and starts again once the last store was reached. One
- * that the end of the run left less than that, and with somebody to look at again, is the next run's first store. A
+ * that the end of the run left less than that, and with somebody to look at again, is the next run's first store,
+ * unless it was this run's first. A
  * store whose sweep throws is counted in `failed`, one left with somebody to look at again in `waiting`, and the
  * others are still swept; the walk is complete only when it reached the last store with neither (#4092), never when
  * one was only logged.

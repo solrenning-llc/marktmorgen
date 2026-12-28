@@ -35,7 +35,7 @@ import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
 process.env.STRIPE_SECRET_KEY = "sk_test_affiliate_idle_instalments_only";
-process.env.RESEND_API_KEY = "re_test_affiliate_idle_instalments_only";
+process.env.RESEND_API_KEY = "re_test_affiliate_idle_only";
 
 // Read by name, so that this file also runs over the code before them.
 const AFFILIATE_SWAP_BOOK = (affiliates as Record<string, unknown>).AFFILIATE_SWAP_BOOK;
@@ -52,9 +52,11 @@ let invoicesAsked = 0;
 let meanwhile: (() => Promise<unknown>) | null = null;
 /** A 2xx invoice page in a shape not known: never "complete, no instalments". */
 let invoicesMalformed: unknown = null;
+/** An invoice page that never answers: the call ends when its own time does. */
+let invoicesSlow = false;
 /** Invoices of other synthetic stores, answered with the first store's (each store reads only its own handle's). */
 const moreInvoices: unknown[] = [];
-globalThis.fetch = (async (input: string | URL | Request) => {
+globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
   const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   if (url.pathname === "/v1/invoices") {
@@ -62,6 +64,7 @@ globalThis.fetch = (async (input: string | URL | Request) => {
     const now = meanwhile;
     meanwhile = null;
     await now?.();
+    if (invoicesSlow) return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
     if (invoicesDown) return answer({ error: { message: "down" } }, 500);
     if (invoicesMalformed !== null) return answer(invoicesMalformed);
     // One instalment of a plan sold through the affiliate's link: $100 paid, 30% of it theirs.
@@ -85,6 +88,7 @@ globalThis.fetch = (async (input: string | URL | Request) => {
       ],
     });
   }
+  if (url.hostname === "api.resend.com") return answer({ id: "email_idle_instalments" });
   return answer({ object: "list", data: [], has_more: false });
 }) as typeof fetch;
 
@@ -287,6 +291,35 @@ async function main(): Promise<void> {
   is("read whole before it: nobody removed, the store looked at again", [await idleSweep(older, (today + 30 * DAY) * 1000), await left(older, OLDER)], [{ warned: 0, removed: 0, waiting: true }, "approved"]);
   await keptAt(today - 300);
   is("read whole after it: removed", [await idleSweep(older, (today + 30 * DAY) * 1000), await left(older, OLDER)], [{ warned: 0, removed: 1 }, "removed"]);
+
+  await redis.pipeline([["HSET", `nl:aff:${older.statsId}:people`, OLDER, JSON.stringify({ ...person, warned: today - 300 })]]);
+  await keptAt(today - 300);
+  is("begun in the very second of the warning: before it", [await idleSweep(older, (today + 30 * DAY) * 1000), await left(older, OLDER)], [{ warned: 0, removed: 0, waiting: true }, "approved"]);
+
+  part("A reading of them all begun in the run that warns: Stripe answers slowly, and the warning is dated after it");
+  const SLOWLY = "da1b2c3d4e02";
+  const slowly = await quiet("slowlyhouse", SLOWLY, 0);
+  await redis.pipeline([["HSET", `nl:aff:${slowly.statsId}:people`, SLOWLY, JSON.stringify({ ...person, id: SLOWLY, email: "slowly@example.com", code: "slowly", warned: 0 })]]);
+  let asked = 0;
+  meanwhile = async () => {
+    asked = Math.floor(Date.now() / 1000);
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+  };
+  is("warned", await idleSweep(slowly, Date.now()), { warned: 1, removed: 0 });
+  const dated = (await readAffiliate(slowly, SLOWLY))?.warned ?? 0;
+  is("on the second it was written, after the reading began", dated > asked && dated <= Math.floor(Date.now() / 1000), true);
+
+  part("A page that takes longer than the store's own time: stopped there and looked at again, never a failed sweep");
+  const CUT = "da1b2c3d4e03";
+  const cut = await quiet("cuthouse", CUT, 0);
+  invoicesSlow = true;
+  is("nothing done, and said", [await idleSweep(cut, ms(414), Date.now() + 1_300), await left(cut, CUT)], [{ warned: 0, removed: 0, waiting: true }, "approved"]);
+  invoicesSlow = false;
+  invoicesDown = true;
+  is("control: refused with time left is a failed sweep", await idleSweep(cut, ms(414), Date.now() + 10_000).then(() => "done", () => "failed"), "failed");
+  invoicesDown = false;
+  meanwhile = async () => { throw new TypeError("fetch failed"); };
+  is("and so is one that does not reach Stripe", await idleSweep(cut, ms(414), Date.now() + 10_000).then(() => "done", () => "failed"), "failed");
 
   part("No studio requests left for the reading: not known, so nobody is removed, and Stripe is not asked");
   const SPENT = "7a7b7c7d7e7f";

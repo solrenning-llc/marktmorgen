@@ -50,7 +50,7 @@
  *
  *   nl:ses:state            what Amazon last said the account may do (JSON)
  *   nl:ses:h:<YYYY-MM-DDTHH> emails Amazon took in that hour
- *   nl:ses:did:<hash>       an email of a batch Amazon already took (two days; sixty for an email to a list)
+ *   nl:ses:did:<hash>       an email of a batch Amazon already took (two days; as long as its list for an email to one)
  */
 import { createHash } from "node:crypto";
 import { type AwsKey, signV4 } from "@/lib/aws-sign";
@@ -546,14 +546,15 @@ export async function sesSend(config: SesConfig, message: SesMessage): Promise<{
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const didKey = (batchKey: string, to: string) => `nl:ses:did:${createHash("sha256").update(`${batchKey}\n${to}`).digest("hex").slice(0, 40)}`;
-const DID_SECONDS = 2 * 86_400;
 /**
- * How long a `did` mark is kept. An email to a creator's list (lib/broadcasts.ts, "bc:<id>") and an announcement to a
- * community (lib/community-mail.ts, "cm:<id>:...") can wait for the month to turn between an interrupted batch and its
- * retry, so their marks last as long as the list of who they go to can (RECIPIENT_DAYS there, and the job's own sixty
- * days): without the list there is no retry (#4282).
+ * The days a person's marks (`did` here, and `maybe` below) are kept, by what the batch's key begins with. An email to
+ * a creator's list (lib/broadcasts.ts), a community's announcement (lib/community-mail.ts), a product's update
+ * (lib/product-updates.ts), an event's notice (lib/community-event-mail.ts) and a waitlist's launch (lib/waitlist.ts)
+ * can each wait for the month to turn, or for the store to be back on, between an interrupted batch and its retry. So
+ * their marks last at least as long as the list of who they go to: without the list there is no retry (#4282).
  */
-const didSeconds = (batchKey: string) => (/^(bc|cm):/.test(batchKey) ? 60 * 86_400 : DID_SECONDS);
+export const LIST_MARK_DAYS = new Map([["bc", 60], ["cm", 60], ["upd", 60], ["cmev", 60], ["waitlist", 120]]);
+const didSeconds = (batchKey: string) => (LIST_MARK_DAYS.get(batchKey.split(":", 1)[0]) ?? 2) * 86_400;
 /**
  * A recipient whose acceptance was lost on the way back (sesSend's `uncertain`): Amazon may already have taken the
  * email. Kept apart from the `did` mark, which only a confirmed acceptance earns, and read by the sender before a
@@ -625,7 +626,7 @@ async function markMaybe(batchKey: string, wave: { to: string }[], held: Set<str
   const keys = [...new Set(wave.map((m) => maybeKey(batchKey, m.to)))].filter((key) => !held.has(key));
   if (!keys.length) return true;
   try {
-    const replies = repliesFor(await redisPipeline(keys.map((key) => ["SET", key, "1", "NX", "EX", DID_SECONDS])), keys.length);
+    const replies = repliesFor(await redisPipeline(keys.map((key) => ["SET", key, "1", "NX", "EX", didSeconds(batchKey)])), keys.length);
     if (replies && replies.every((reply) => reply === "OK")) {
       for (const key of keys) held.add(key);
       return true;

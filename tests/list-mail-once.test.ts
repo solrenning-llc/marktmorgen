@@ -11,7 +11,8 @@
 import { advanceBroadcast } from "@/lib/broadcasts";
 import { upsertContact } from "@/lib/contacts";
 import { sendTo } from "@/lib/mail";
-import { sesBatch, sesConfig, sesReady } from "@/lib/ses";
+import { LIST_MARK_DAYS, sesBatch, sesConfig, sesReady } from "@/lib/ses";
+import { LAUNCH_HOLD_SECONDS } from "@/lib/waitlist-rules";
 import { claimHandle, ensureListId, ensureStatsId, setMailSettings, setSubscription, storeForEmail, storeForHandle } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
@@ -113,6 +114,20 @@ async function main(): Promise<void> {
   is("a community announcement's too, which can wait for the month as well", marks(), [60 * 86_400, 60 * 86_400]);
   await sesBatch(sesConfig()!, (await sesReady())!, [one("two@example.com")], "flow:kept");
   is("control: another batch's last two days", marks(), [2 * 86_400, 60 * 86_400, 60 * 86_400]);
+
+  part("Read before review: every email to a list, and whoever may have got it, keep their marks as long as the list");
+  is("a waitlist's launch is held as long as its marks are kept", LIST_MARK_DAYS.get("waitlist"), LAUNCH_HOLD_SECONDS / 86_400);
+  const id32 = "0123456789abcdef0123456789abcdef";
+  for (const [what, batch, days] of [["a product's update", `upd:${id32}:0:1`, 60], ["an event's notice", `cmev:${id32}:0:1`, 60], ["a waitlist's launch", "waitlist:s1:p1:1:0", 120], ["a list whose name only begins so", "bcc:1", 2]] as const) {
+    for (const [answer, ses, family] of [["taken", "ok", "nl:ses:did:"], ["its answer lost", "lost", "nl:ses:maybe:"]] as const) {
+      redis.clear();
+      await mail.setReady(true, { max24: 50_000, rate: 100 });
+      mail.setSesOutcome(ses);
+      await sesBatch(sesConfig()!, (await sesReady())!, [one("four@example.com")], batch);
+      is(`${what}, ${answer}: ${days} days`, redis.keys().filter((k) => k.startsWith(family)).map((k) => Number(redis.run(["TTL", k]))), [days * 86_400]);
+    }
+  }
+  mail.setSesOutcome("ok");
 
   part("Control: people not reached before the interruption are written to by the next run");
   const half = await shop();

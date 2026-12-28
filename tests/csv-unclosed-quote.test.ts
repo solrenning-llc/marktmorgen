@@ -19,6 +19,10 @@ is("a quote in the middle of a cell is text", parseCsv('Name,Email\nAnn "A" Lee,
 is("the line counts lines inside earlier quoted cells", parseCsv('Name,Email\n"Ann\nLee",a@x.com\n"Bob,b@x.com\n').unclosedQuote, 4);
 
 const tool = readFileSync(join(process.cwd(), "components/import-tool.tsx"), "utf8");
+is("one ended by the next quoted cell's own mark is said too, on its line", parseCsv('Name,Email\n"Bob,b@x.com\nAnn,a@x.com\n"Eve, Jr",e@x.com\nLee,l@x.com\n').unclosedQuote, 2);
+is("with two of them, the first is named", parseCsv('Name,Email\n"Bob,b@x.com\n"Eve, Jr",e@x.com\n"Lee,l@x.com\n"Kim, Jr",k@x.com\n').unclosedQuote, 2);
+is("a cell over two lines with spaces after its end is whole", parseCsv('Name,Email\n"Ann\nLee" ,a@x.com\nBob,"b\nx"  \n"c\nd"').unclosedQuote, null);
+is("text after a cell that ends on its own line is kept, as before", (({ rows, unclosedQuote }) => [rows, unclosedQuote])(parseCsv('Name,Email\n"Ann" Lee,a@x.com\n')), [[["Ann Lee", "a@x.com"]], null]);
 is("the import refuses such a file and names the line", /read\.unclosedQuote !== null[\s\S]{0,400}read\.unclosedQuote/.test(tool), true);
 
 const sequence = readSequenceCsv('subject,body\n"Welcome,Hello there\nSecond,More\n');

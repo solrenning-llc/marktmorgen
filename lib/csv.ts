@@ -44,7 +44,8 @@ export type ParsedCsv = {
   truncated: boolean;
   /**
    * The file's line where a quoted cell opened and never closed, or null. Such a
-   * cell holds the rest of the file, so its rows are not whole: a caller refuses it.
+   * cell holds the rest of the file, or every row to the next quoted cell, whose own
+   * opening mark ends it: rows are not whole, and a caller refuses the file.
    */
   unclosedQuote: number | null;
 };
@@ -105,20 +106,18 @@ function separatorCounts(text: string, most: number): Record<Separator, number>[
 
 /**
  * The separator a file uses: the one its first line has most of, outside
- * quotes. A tie between ";" and "," (a header such as "Email;Name, as typed")
+ * quotes. A tie (a header such as "Email;Name, as typed")
  * is settled by the lines below: the one that gives as many cells on them as
  * on the first line, and a comma when they cannot tell.
  */
 export function detectSeparator(text: string): Separator {
   const [first, ...below] = separatorCounts(text, 6);
   const counts = first ?? { ",": 0, ";": 0, "\t": 0 };
-  if (counts[";"] > 0 && counts[";"] === counts[","] && counts[";"] >= counts["\t"]) {
-    const steady = (sep: Separator) => below.filter((line) => line[sep] === counts[sep]).length;
-    if (steady(";") > steady(",")) return ";";
-  }
-  if (counts[";"] > counts[","] && counts[";"] >= counts["\t"]) return ";";
-  if (counts["\t"] > counts[","] && counts["\t"] > counts[";"]) return "\t";
-  return ",";
+  const most = Math.max(counts[","], counts[";"], counts["\t"]);
+  if (most === 0) return ",";
+  const steady = (sep: Separator) => below.filter((line) => line[sep] === counts[sep]).length;
+  const tied = ([",", ";", "\t"] as const).filter((sep) => counts[sep] === most);
+  return tied.reduce((best, sep) => (steady(sep) > steady(best) ? sep : best));
 }
 
 /**
@@ -141,6 +140,7 @@ export function parseCsv(input: string, maxRows = Number.POSITIVE_INFINITY): Par
   let rowLine = line;
   let truncated = false;
   let quoteLine = 0;
+  let broken: number | null = null;
   const endRow = () => {
     row.push(cell);
     cell = "";
@@ -159,7 +159,13 @@ export function parseCsv(input: string, maxRows = Number.POSITIVE_INFINITY): Par
         if (text[i + 1] === '"') {
           cell += '"';
           i += 1;
-        } else quoted = false;
+        } else {
+          quoted = false;
+          // A cell over several lines whose end has more text right after it: that mark was another cell's first.
+          let next = i + 1;
+          while (text[next] === " ") next += 1;
+          if (line > quoteLine && next < text.length && ![separator, "\n", "\r"].includes(text[next])) broken ??= quoteLine;
+        }
       } else {
         if (c === "\n" || (c === "\r" && text[i + 1] !== "\n")) line += 1;
         cell += c;
@@ -194,7 +200,7 @@ export function parseCsv(input: string, maxRows = Number.POSITIVE_INFINITY): Par
   const [header = [], ...rows] = all;
   const [, ...rowLines] = lines;
   // Still in quotes at the end of the text read: the rest of the file went into one cell.
-  const unclosedQuote = quoted ? quoteLine : null;
+  const unclosedQuote = broken ?? (quoted ? quoteLine : null);
   return { header: header.map((h) => h.trim()), rows, separator, lines: rowLines, truncated, unclosedQuote };
 }
 

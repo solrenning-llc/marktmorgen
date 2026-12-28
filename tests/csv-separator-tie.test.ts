@@ -21,6 +21,7 @@ is("a tie looks at the five lines below, and no further", detectSeparator(`Email
 is("so does it when lines end as on an old Mac", detectSeparator("Email;Note\ra@x.com;one, two, three\r"), ";");
 is("a blank first line is not the first line", parseCsv("\r\n \nEmail;Name\r\na@x.com;Ann\r\n").header, ["Email", "Name"]);
 is("a comma majority is kept, whatever the rows hold", detectSeparator("a,b,c;d\n1;2\n3;4\n"), ",");
+is("a tie between a tab and a comma is settled the same way", [detectSeparator("Email\tName, as typed\na@x.com\tAnn\n"), detectSeparator("Email,Name\tnick\na@x.com,Ann\n"), detectSeparator("Email\tName; as typed\na@x.com\tAnn\n"), detectSeparator("a\tb,c")], ["\t", ",", "\t", ","]);
 is("a tie under more tabs is a tab file", detectSeparator("a;b,c\td\te\n1;2\t3\t4\n"), "\t");
 is("a file of one column stays whole", parseCsv("Email\na@x.com\nb@x.com\n").rows, [["a@x.com"], ["b@x.com"]]);
 is("and its header names no separator", detectSeparator("Email\na@x.com, or b@x.com\n"), ",");

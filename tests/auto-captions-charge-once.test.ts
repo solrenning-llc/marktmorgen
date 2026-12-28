@@ -601,9 +601,10 @@ async function main(): Promise<void> {
   discount = 2_400;
   await ask(T);
   invoiceSaid = { post_payment_credit_notes_amount: 9_600 };
+  refunds.push({ id: "re_ByHand000001", object: "refund", amount: 9_600, currency: "usd", payment_intent: String(invoices[0].payment_intent), status: "succeeded" });
   advance(49 * 3_600_000);
   await looks(T + 49 * 3_600_000);
-  is("refunded by hand with a credit note since: settled too, as the balance paid nothing", [back(), credited(), gone()], [9_600, 0, true]);
+  is("refunded by hand with a credit note since: settled too, with nothing more to the card, and the balance paid nothing", [back(), refunds.length, credited(), gone()], [9_600, 1, 0, true]);
   reset();
   discount = 2_400;
   await ask(T);

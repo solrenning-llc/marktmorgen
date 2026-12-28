@@ -351,7 +351,7 @@ async function main(): Promise<void> {
     is("held: it says the day it stops if the store is still off", held.includes("March 1, 2027"), true);
     const stopped = panelText({ soon: false, confirmed: 1, waiting: 0, launch: { ...job, cursor: 1, sent: 1, finished: started + 121 * DAY, stopped: started + 121 * DAY }, switchedOff: false });
     is("stopped: it says it stopped, with what went out", /stopped/i.test(stopped) && /1 of 2/.test(stopped), true);
-    is("stopped: for either reason that ends one", stopped.includes("stayed switched off or changed its address"), true);
+    is("stopped: for either reason that ends one", stopped.includes("stayed switched off or let go of the address the launch began at"), true);
     is("stopped: never \"Launched\"", /Launched\./.test(stopped), false);
     is("stopped: it says how to send it again", /coming soon again/i.test(stopped), true);
     const sending = panelText({ soon: false, confirmed: 2, waiting: 0, launch: job, switchedOff: false });

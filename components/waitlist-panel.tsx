@@ -368,7 +368,7 @@ export function WaitlistPanel({
       {launch ? (
         <p className="mt-3 text-sm text-ink-soft" role="status">
           {launch.stopped
-            ? `The waitlist email stopped because your store stayed switched off or changed its address: ${launch.sent.toLocaleString("en-US")} of ${launch.total.toLocaleString("en-US")} went out. Whoever did not get it is still on the waitlist. To email them, mark it coming soon again, then put it on sale.`
+            ? `The waitlist email stopped because your store stayed switched off or let go of the address the launch began at: ${launch.sent.toLocaleString("en-US")} of ${launch.total.toLocaleString("en-US")} went out. Whoever did not get it is still on the waitlist. To email them, mark it coming soon again, then put it on sale.`
             : launch.finished
               ? launch.total === 0
                 ? "Launched. Nobody on the waitlist had confirmed, so no email went out."

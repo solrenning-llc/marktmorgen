@@ -6,7 +6,9 @@
  * The real routes and payout writer over the Redis stub; Stripe answered by a synthetic fetch.
  */
 import { NextRequest } from "next/server";
-import { heldPayFiles, parsePayFile, PAY_FILE_SECONDS } from "@/lib/affiliate-payouts";
+import { filePayouts } from "@/lib/affiliates";
+import { MAX_BATCH_ROWS, heldPayFiles, keepPayFile, parsePayFile, PAY_FILE_SECONDS } from "@/lib/affiliate-payouts";
+import { confirmPayFile, keepPayFileLocked } from "@/lib/paypal-payouts";
 import { NO_AFFILIATES } from "@/lib/affiliate-setting";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { claimHandle, ensureStatsId, ensureStoreId, setAffiliateSetting, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
@@ -132,6 +134,52 @@ async function main(): Promise<void> {
   await redis.pipeline([["HSET", sales, "cs_7", sale("cs_7", ANA, 10_000)]]);
   const fifth = await download();
   is("a fourth takes the place of the oldest", await waiting(), [fifth.file, fourth.file, third.file]);
+
+  part("A kept file in any other shape is no payout file");
+  const whole = { at: NOW * 1000, readAt: NOW * 1000 - 5, currency: "usd", paid: 0, lines: [{ a: ANA, c: 3_000 }] };
+  const many = (count: number) => Array.from({ length: count }, (_, i) => ({ a: i.toString(16).padStart(12, "0"), c: 1 }));
+  const reads = (change: Record<string, unknown>) => parsePayFile(JSON.stringify({ ...whole, ...change }));
+  is("(control) whole, it reads, with one line or as many as a file may have", [reads({}), reads({ lines: many(MAX_BATCH_ROWS) })?.lines.length], [whole, MAX_BATCH_ROWS]);
+  for (const change of [
+    { at: 0 }, { at: undefined }, { at: String(whole.at) }, { readAt: 0 }, { readAt: 1.5 }, { readAt: whole.at + 1 }, { paid: -1 }, { paid: "0" },
+    { currency: undefined }, { currency: ["usd"] }, { currency: "USD" }, { currency: "us" }, { currency: "usd " },
+    { lines: undefined }, { lines: [] }, { lines: { length: 1, 0: whole.lines[0] } }, { lines: [null] }, { lines: [{ a: [ANA], c: 1 }] }, { lines: [{ a: "ana", c: 1 }] },
+    { lines: [{ a: ANA, c: 0 }] }, { lines: [{ a: ANA, c: "3000" }] },
+  ]) is(JSON.stringify(change, (_, value: unknown) => (value === undefined ? "(none)" : value)), reads(change), null);
+  is("more lines than a file may have", reads({ lines: many(MAX_BATCH_ROWS + 1) }), null);
+  is("and a text that is not one", ["", "{", "null", "7"].map((raw) => parsePayFile(raw)), [null, null, null, null]);
+
+  part("Files that cannot be read are never taken for none");
+  const pipeline = redis.pipeline;
+  const id = "c".repeat(24);
+  for (const [what, reply, listed] of [
+    ["(control) one file", [[id, JSON.stringify(whole)]], [id]],
+    ["a field that is not a file's id", [["c".repeat(23), JSON.stringify(whole)]], []],
+    ["no reply", [], null], ["a reply that is not a list", ["OK"], null], ["a field with no value", [[id]], null],
+  ] as [string, unknown[], string[] | null][]) {
+    redis.pipeline = (async (commands) => (commands[0][0] === "HGETALL" && commands[0][1] === files ? reply : pipeline.call(redis, commands))) as typeof redis.pipeline;
+    const said = console.error;
+    console.error = () => {};
+    const got = await heldPayFiles(store);
+    console.error = said;
+    redis.pipeline = pipeline;
+    is(what, got && got.map((one) => one.id), listed);
+  }
+
+  part("A file is never kept with a time that is not known, nor for a store with no book of its own");
+  const refused = async (work: () => Promise<unknown>) => work().then(() => "kept", (error: unknown) => (error as Error).message);
+  const held = { key: "nl:pp:test:lock", token: "token" } as never;
+  for (const [readAt, now] of [[0, 5], [5, 0], [6, 5], [Number.NaN, 5], [5, Number.NaN]]) is(`read at ${readAt}, made at ${now}`, await refused(() => keepPayFile(store, held, [], readAt, 0, now)), "a payout file needs a known book read time");
+  const nobody = { ...store, statsId: "" } as unknown as typeof store;
+  is("not kept", await refused(() => keepPayFile(nobody, held, [], 1, 0, 2)), "a payout file needs a store that can be told from another");
+  is("nor listed, nor written down", [await heldPayFiles(nobody), await refused(() => keepPayFileLocked(nobody, [], 1, [])), await refused(() => confirmPayFile(nobody, id, { date: "2026-11-12", reference: "" }))], [[], "Payout records are unavailable", "Payout records are unavailable"]);
+  let threw = "";
+  try {
+    filePayouts(nobody, []);
+  } catch (error) {
+    threw = (error as Error).message;
+  }
+  is("nor given lines to write", threw, "a payout file needs a store that can be told from another");
   done();
 }
 

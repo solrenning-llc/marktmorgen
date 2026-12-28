@@ -8,6 +8,7 @@
 import { claimHandle, ensureStatsId } from "@/lib/store";
 import { forgetPath, readPath, startPath } from "@/lib/path";
 import { readAnswers } from "@/lib/path-rules";
+import { LockBusyError } from "@/lib/redis-lock";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -84,6 +85,15 @@ async function main(): Promise<void> {
   is("the forget control starts with a Path", (await readPath(store))?.answers.subject, "Guides");
   await forgetPath(store);
   is("the Path is gone", await readPath(store), null);
+
+  part("with a lock held, only while it is still its holder's");
+  await startPath(store, { ...answers }, at);
+  await redis.pipeline([["SET", "nl:test:path-lock", "another-holder"]]);
+  const lost = await forgetPath(store, { key: "nl:test:path-lock", token: "mine" }).then(() => "done", (error: unknown) => (error instanceof LockBusyError ? "busy" : "threw"));
+  is("another holds it now: busy, and nothing is forgotten", [lost, (await readPath(store))?.answers.subject], ["busy", "Guides"]);
+  await redis.pipeline([["SET", "nl:test:path-lock", "mine"]]);
+  await forgetPath(store, { key: "nl:test:path-lock", token: "mine" });
+  is("still its holder's: forgotten", await readPath(store), null);
 
   done();
 }

@@ -26,8 +26,10 @@ const sources = ["app", "components"].flatMap((folder) => readdirSync(folder, { 
 is("the sources are read", sources.length > 300, true);
 is("no placeholder color with an opacity, and no placeholder opacity", sources.flatMap((file) => (readFileSync(file, "utf8").match(/placeholder:(?:text-[\w[\]#.-]+\/[\w[\].]+|opacity-[\w[\].]+)/g) ?? []).map((found) => `${file}: ${found}`)), []);
 const css = readFileSync("app/globals.css", "utf8");
-const rules = [...css.matchAll(/([^{}]*)::placeholder\s*\{([^}]*)\}/g)].map(([, selector, body]) => ({ selector: selector.trim().split("\n").at(-1), opacity: /opacity:\s*([\d.]+)/.exec(body)?.[1] ?? "none said" }));
-is("the style sheet's own placeholders are read", rules.map((rule) => rule.selector).sort(), [".cm-search", ".field", ".st-field"]);
+const home = readFileSync("app/home.css", "utf8");
+is("no other style sheet of the site has one", readdirSync("app", { recursive: true, encoding: "utf8" }).filter((name) => name.endsWith(".css") && readFileSync(`app/${name}`, "utf8").includes("::placeholder")).sort(), ["globals.css", "home.css"]);
+const rules = [...(css + home).matchAll(/([^{}]*)::placeholder\s*\{([^}]*)\}/g)].map(([, selector, body]) => ({ selector: selector.trim().split("\n").at(-1), opacity: /opacity:\s*([\d.]+)/.exec(body)?.[1] ?? "none said" }));
+is("the style sheets' own placeholders are read", rules.map((rule) => rule.selector).sort(), [".cm-search", ".field", ".hm-claim-input", ".st-field"]);
 is("each at full opacity, said (a browser may fade it by itself)", rules.filter((rule) => rule.opacity !== "1"), []);
 
 part("The boxes that were faded use the color every studio field uses, at least 7:1 on the white card");

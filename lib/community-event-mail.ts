@@ -469,7 +469,7 @@ function escapeHtml(text: string): string {
 }
 
 /** A notice's email, which is not a list email: no way to stop it, just why it came. */
-/** The notice as a whole document, as every other email is (lib/email-document.ts): its language, its title, its character set and one named article (AX274; issue #4156). */
+/** The notice as a whole document, as the emails built with lib/email-document.ts are: its language, its title, its character set and one named article (AX274; issue #4156). */
 export function noticeHtml(subject: string, body: string, why: string, lang: string, sent: string): string {
   const title = escapeHtml(subject.replace(/[\r\n]+/g, " ").trim());
   return `<!doctype html><html lang="${escapeHtml(lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title></head><body style="margin:0;padding:0;background:#f7f5f0">

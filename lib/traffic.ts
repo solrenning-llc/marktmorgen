@@ -648,13 +648,14 @@ export async function takePublicRequestWhy(store: Store, who: "public" | "buyer"
 /**
  * Gives back `units` of the store's window that a public request took at `now` (takePublicRequest, the same moment,
  * so the same window) and did not need: a reading taken at its worst, then measured (lib/affiliates.ts, accepting a
- * partnership by its emailed link). One script on the window's count (giveBackCount); its connection's share of the day is not given
- * back. Best effort: a give-back that fails leaves the count higher, never lower.
+ * partnership by its emailed link). One script on the window's count (giveBackCount); its connection's share of the day
+ * is not given back, except for a shared hold. Best effort: a give-back that fails leaves a count higher, never lower.
  */
 export async function givePublicRequests(store: Store, units: number, now: number, from: { shared?: boolean } = {}): Promise<void> {
-  await movePublicRequests(store, -units, now);
-  // A shared hold (holdPublicRequests) also gives back from the connection's share what it did not use.
-  if (from.shared === true && Number.isSafeInteger(units) && units > 0) {
+  const given = await movePublicRequests(store, -units, now);
+  // A shared hold (holdPublicRequests) also gives back from the connection's share what it did not use. Not when the
+  // store's count was gone: the shares went with it, and one would be made anew for a store erased since.
+  if (given && from.shared === true && Number.isSafeInteger(units) && units > 0) {
     const share = await connectionShare(store, now);
     if (share !== null && share !== "unknown") await moveShare(share, -units).catch(() => {});
   }
@@ -672,28 +673,31 @@ export async function forcePublicRequests(store: Store, units: number, now: numb
 /**
  * Takes `units` off a window's count in one step (GIVE_ALLOWANCE_BACK, lib/store-allowance.ts): a count that is gone, its
  * store erased since or its window ended, is left gone, never made anew below zero with no expiry (#6106), whether or not
- * the answer reaches us. Throws when Redis does not answer; the count is then as it was, or lower by the units.
+ * the answer reaches us. Whether the count was there. Throws when Redis does not answer; the count is then as it was, or
+ * lower by the units.
  */
-async function giveBackCount(key: string, units: number): Promise<void> {
-  await redisPipeline([["EVAL", GIVE_ALLOWANCE_BACK, 1, key, units]]);
+async function giveBackCount(key: string, units: number): Promise<boolean> {
+  return countOf((await redisPipeline([["EVAL", GIVE_ALLOWANCE_BACK, 1, key, units]]))[0]) !== null;
 }
 
-/** One INCRBY on the store's window at `now`, or, below zero, the units given back (giveBackCount). */
-async function movePublicRequests(store: Store, by: number, now: number): Promise<void> {
+/** One INCRBY on the store's window at `now`, or, below zero, the units given back (giveBackCount). True only when it is known to be done. */
+async function movePublicRequests(store: Store, by: number, now: number): Promise<boolean> {
   const units = Math.abs(by);
-  if (!Number.isSafeInteger(units) || units < 1 || !isRedisConfigured()) return;
+  if (!Number.isSafeInteger(units) || units < 1 || !isRedisConfigured()) return false;
   try {
     const window = allowanceWindow(store, now);
-    if (!window) return;
+    if (!window) return false;
     const folder = await storeFolder(storeRef(store));
-    if (!FOLDER_PATTERN.test(folder)) return;
+    if (!FOLDER_PATTERN.test(folder)) return false;
     const key = requestsKey(folder, window.id);
     if (by < 0) return await giveBackCount(key, units);
     const [n] = await redisPipeline([["INCRBY", key, units]]);
     // A count made by this INCRBY (none was there) keeps the window's expiry, as countRequest's does.
     if (Number(n) === units) await redisPipeline([["EXPIRE", key, keepSecondsFor(window, now)]]);
+    return true;
   } catch {
     // Best effort: a give-back that fails leaves the count higher; a count that fails was already spent.
+    return false;
   }
 }
 

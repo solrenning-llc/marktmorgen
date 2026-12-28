@@ -10,6 +10,7 @@
 import { claimHandle, storeForHandle } from "@/lib/store";
 import { forcePublicRequests, givePublicRequests, holdPublicRequests, takePublicRequest } from "@/lib/traffic";
 import { store as redis } from "./redis-stub";
+import { answering } from "./security/next-headers";
 import { done, is, part } from "./check";
 
 const pipeline = redis.pipeline.bind(redis);
@@ -89,6 +90,24 @@ async function main(): Promise<void> {
   await start(9);
   before = "down";
   is("Redis not answering: refused all the same", await holdPublicRequests(store, TOO_MANY, now), false);
+
+  part("A shared hold, given back from its connection's share too");
+  /** What the connection's share of copies holds: its own field, beside one for each hold's token. */
+  const share = async () => {
+    const kept = redis.keys().filter((key) => key.startsWith("nl:traffic:c:"));
+    const all = await Promise.all(kept.map(async (key) => (await pipeline([["HGETALL", key]]))[0] as string[]));
+    const fields = all.flat();
+    return fields.flatMap((field, at) => (at % 2 === 0 && field.includes(":f:") ? [Number(fields[at + 1])] : []));
+  };
+  answering(new Request("https://store.example.test/", { headers: { "x-forwarded-for": "203.0.113.31" } }));
+  await start(1);
+  is("a hold of nine", [await holdPublicRequests(store, 9, now, "buyer", { shared: true }), await share()], [true, [9]]);
+  await givePublicRequests(store, 4, now, { shared: true });
+  is("control: four go back to both", [await count(), await share()], ["6", [5]]);
+  await pipeline(redis.keys().filter((key) => key.startsWith("nl:traffic:")).map((key) => ["DEL", key]));
+  await givePublicRequests(store, 4, now, { shared: true });
+  is("the store erased in between: neither the count nor the share is made again", redis.keys().filter((key) => key.startsWith("nl:traffic:")), []);
+  answering(null);
   done();
 }
 

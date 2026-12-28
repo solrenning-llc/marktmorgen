@@ -779,7 +779,7 @@ try {
     const guest=await browser.newContext({serviceWorkers:"block",viewport:{width,height:900}});
     try{
       const signin=await guest.newPage();
-      signin.on("pageerror",error=>errors.push(String(error)));
+      watch(signin);
       await signin.emulateMedia({reducedMotion:"reduce"});
       await signin.goto(LOCAL+"/signin",{waitUntil:"domcontentloaded",timeout:60_000});
       await signin.locator("#signin-email").waitFor();

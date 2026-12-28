@@ -278,10 +278,12 @@ return 1`;
  * Gives a picture this member's post took back to them, when the post could not use it (its file not there yet, or
  * not readable): theirs again, listed for the sweep, for when they send the form again, in one script
  * (UNTAKE_PICTURE), so the note is never written without its listing. Only the member whose post took it: any other
- * note or mark is left alone. Best effort.
+ * note or mark is left alone. Throws when it is not known to have run, so its caller says so in the log.
  */
 export async function untakeCommunityUpload(path: string, author: string, now = Date.now()): Promise<void> {
-  await redisPipeline([["EVAL", UNTAKE_PICTURE, 2, uploadKey(path), DOORS_KEY, markOf(author), author, UPLOAD_TTL_SECONDS, Math.floor(now / 1000), path]]);
+  const replies = repliesFor(await redisPipeline([["EVAL", UNTAKE_PICTURE, 2, uploadKey(path), DOORS_KEY, markOf(author), author, UPLOAD_TTL_SECONDS, Math.floor(now / 1000), path]]), 1);
+  const given = countOf(replies?.[0]);
+  if (given !== 0 && given !== 1) throw new UnknownReplyError("a community picture given back to its member");
 }
 
 /**

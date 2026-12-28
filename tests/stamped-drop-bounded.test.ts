@@ -92,7 +92,7 @@ async function main(): Promise<void> {
     is("no page is asked for once the time is up", world.listed.length, 1);
     await redis.pipeline([["DEL", stamp.DROP_QUEUE]]);
 
-    part("One copy that does not delete holds back only its own fifty");
+    part("One copy that does not delete holds back only its own fifty of the page");
     for (const path of [...world.files.keys()]) world.files.delete(path);
     fill(thirdFolder, 100);
     world.beforeDeletes(() => {});
@@ -110,6 +110,34 @@ async function main(): Promise<void> {
     await stamp.dropStamped(other, { ...fourth, contentType: "image/png", name: "cover.png" }, fourth);
     is("both on the list at the first deletion", down, [true, true]);
     is("and all of it gone in the end, what was left before too", [left(otherFolder), left(fourthFolder), left(thirdFolder), (await redis.pipeline([["SCARD", stamp.DROP_QUEUE]]))[0]], [0, 0, 0, 0]);
+
+    part("The five seconds are for all the files of a removal, with fifty copies at least asked of each");
+    fill(otherFolder, 100);
+    fill(fourthFolder, 100);
+    world.beforeDeletes(() => { clock += 5_100; });
+    await stamp.dropStamped(other, fourth);
+    is("each kept its last fifty", [left(otherFolder), left(fourthFolder), await queued(otherFolder), await queued(fourthFolder)], [50, 50, true, true]);
+    world.beforeDeletes(() => {});
+    await stamp.dropStamped(other, fourth);
+
+    part("A copy that could not be deleted, put down while a removal takes its folder off the list");
+    const late = `${otherFolder}${"a".repeat(24)}/${other.name}`;
+    const plain = redis.pipeline;
+    let once = false;
+    redis.pipeline = (async (commands: Parameters<typeof plain>[0]) => {
+      if (!once && commands[0]?.[0] === "SREM") {
+        once = true;
+        world.files.set(late, new Uint8Array(1));
+        world.failDeletes(1);
+        await stamp.dropWrittenCopy(other, late);
+      }
+      return plain.call(redis, commands);
+    }) as typeof redis.pipeline;
+    await stamp.dropStamped(other);
+    redis.pipeline = plain;
+    is("it is still on the list", [once, left(late), await queued(late), await queued(otherFolder)], [true, 1, true, false]);
+    is("not deleted by a new copy of the same file", [await stamp.retryStampDrops(5, [otherFolder]), left(late)], [0, 1]);
+    is("and the next try deletes it", [await stamp.retryStampDrops(5), left(late), await queued(late)], [1, 0, false]);
   } finally {
     Date.now = real;
     world.beforeDeletes(() => {});

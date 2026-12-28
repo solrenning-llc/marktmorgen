@@ -186,7 +186,7 @@ async function applyListed(subscription: Record<string, unknown>, counts: SyncCo
   const over = subscription.status === "canceled" || subscription.status === "incomplete_expired";
   // One that is over is asked about by step 2 when its store still counts as paid up, so only a plan that can still
   // charge is looked for past the address it was bought under (lib/subscription-store.ts).
-  const store = over ? await storeForHandle(handle) : await storeOfSubscription(subscription, handle, (one) => one.subscriptionId === id);
+  const store = over ? await storeForHandle(handle) : await storeOfSubscription(subscription, handle, (one) => one.subscriptionId === id, true);
   // A plan for a store already closing, or already removed, is never written
   // down: it is ended and its payment returned (queue item 307 [EC1],
   // lib/closing-plan-guard.ts). Only one that can still charge is looked at.

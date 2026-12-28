@@ -194,6 +194,14 @@ async function main(): Promise<void> {
     is(`one that can charge no more (${status}) is not put in line`, await inLine("sub_OverAlready01"), 0);
   }
 
+  // Read before review: what was paid for the store removed is never taken for the first store's.
+  await moved(false);
+  listed = [plan({ id: "sub_ForRemoved001" }), addOn({ id: "sub_RemovedAddOn1" })];
+  disputes = [{ ...disputed(), charge: { id: "ch_Released1", invoice: { id: "in_Released1", subscription: "sub_ForRemoved001", lines: { object: "list", data: [], has_more: false } } } }];
+  is("a disputed payment for it pauses nothing on the first store", [(await syncPlanDisputes(Date.now() + 30_000)).recorded, (await mine()).planDisputes ?? []], [0, []]);
+  await sync();
+  is("and its Store assistant is not given to the first store", [(await mine()).assistantPlan ?? null, stops], [null, []]);
+
   part("A plan paid for a store that was removed, by somebody with no store now");
   redis.clear();
   await markShut({ handle: OLD, previousHandles: [], releasedHandles: [] }, Date.now() - 1000, Date.now() - 1000);

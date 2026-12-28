@@ -147,8 +147,8 @@ export function pricesFrom(invoices: Invoice[], subs: Map<string, Sub>): Map<str
   const unpaid = new Map<string, Entry>();
   for (const invoice of invoices) {
     if (!invoice || typeof invoice !== "object") throw new UnreadInvoiceError("an invoice");
-    // Only a paid invoice proves what a member was charged: a draft, a void one or one never paid changes no month
-    // (#4695). A status Stripe does not document is unknown, never taken for unpaid.
+    // Only a paid invoice proves what a member was charged: a draft, a void one or one never paid changes no month from
+    // the first paid one on (#4695); before it, see `unpaid` above. A status Stripe does not document is unknown, never taken for unpaid.
     if (typeof invoice.status !== "string" || !INVOICE_STATUSES.has(invoice.status)) throw new UnreadInvoiceError("an invoice's status");
     const paid = invoice.status === "paid";
     // A period's own bill says the price the membership was at. One for a change (or by hand) says only what was asked.

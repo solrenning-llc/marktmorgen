@@ -103,7 +103,7 @@ export const IMPORT_ROW_BYTES = 2_000;
 // less-than signs, titles and descriptions, in one request) into an empty store, and 148,299 into one that three such
 // files filled already, since each step reads the name of every product: 11% room over that one;
 // tests/import-products-bytes.test.ts holds both, and a member brought over, under it. Past buyers and members that
-// name packages also read the listings inside them; that reading is not measured there.
+// name packages also read the listings inside them: the cost registry prices those apart, on every row.
 export const IMPORT_WORST_BYTES_PER_ROW = 165_000;
 
 /**

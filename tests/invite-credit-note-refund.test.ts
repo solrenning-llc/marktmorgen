@@ -164,6 +164,7 @@ async function main(): Promise<void> {
   is("(control) no answer at all stops the store's run there, the next invoice too", [await run(4000, [refund("re_a", 4000)], [good]), laterCredit()], [PENDING, null]);
   down = false;
   later = false;
+  is("a refund in a state not known, whatever the note says of it", await run(4000, [refund("re_a", 4000, "reversed")], [note("cn_a", 4000, [back("re_a", 4000)])]), PENDING);
   is("a refund claimed for more than it gave back", await run(5000, [refund("re_a", 4000)], [note("cn_a", 5000, [back("re_a", 5000)])]), PENDING);
   is("refunds claimed for more than their note", await run(1000, [refund("re_a", 4000)], [note("cn_a", 1000, [back("re_a", 4000)])]), PENDING);
   is("the same beside a note that hides it in the sum", await run(4000, [refund("re_a", 4000)], [note("cn_a", 1000, [back("re_a", 4000)]), note("cn_b", 3000)]), PENDING);

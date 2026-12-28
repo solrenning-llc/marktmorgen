@@ -29,12 +29,14 @@ const source = readFileSync("lib/meta-ads.ts", "utf8");
 /** A script as lib/meta-ads.ts defines it; "" when it does not, which its own test below fails on. */
 const script = (name: string): string => source.match(new RegExp(`const ${name} = \`([\\s\\S]*?)\`;`))?.[1] ?? "";
 const W = script("WRITE_IF_CONNECTED");
-const F = script("FINISH_UNLESS_GONE");
 const C = script("CHOOSE_IF_CONNECTED");
+// lib/meta-ads.ts NEXT_GENERATION: the lines of C that count the generation on, put into F as they are.
+const F = script("FINISH_UNLESS_GONE").replace("${NEXT_GENERATION}", C.slice(C.indexOf("local nextgen"), C.indexOf("local wrote")));
 
 test("lib/meta-ads.ts defines all three scripts", () => {
   assert.match(W, /^-- marktmorgen:meta-if-connected:v1\n/);
-  assert.match(F, /^-- marktmorgen:meta-finish:v2\n/);
+  assert.doesNotMatch(F, /\$\{/);
+  assert.match(F, /^-- marktmorgen:meta-finish:v3\n/);
   assert.match(C, /^-- marktmorgen:meta-choose:v1\n/);
 });
 
@@ -48,15 +50,18 @@ const untouched = ["S", "old", "old", -1];
 const ifCase = (name: string, run: Arg[], reply: number | "error", state: unknown[] = untouched): Case => ({ name, setup: IF_SETUP, run: ["EVAL", W, ...run], reply, after: IF_STATE, state });
 
 // The store's id key holds its ref (lib/live-fence.ts): the store is live (#5010 row 117).
-const FIN_SETUP: Arg[][] = [["SET", "read", "r"], ["SET", "live", "ref"]];
-// The connection, the read's record, the store in the connected stores, the store in the person's index.
-const FIN_STATE: Arg[][] = [["GET", "conn"], ["EXISTS", "read"], ["SISMEMBER", "stores", "s1"], ["SISMEMBER", "user", "s1"]];
-const FIN_KEYS = ["conn", "read", "stores", "user", "gone", "live", "erasing"];
-// The store's fence: its erasing field, "" for a store with an id (a store from before ids passes its statsId), its ref.
-const FENCE = ["fld", "", "ref"];
-const kept = [null, 1, 0, 0];
+const FIN_SETUP: Arg[][] = [["SET", "read", "r"], ["SET", "live", "ref"], ["SET", "pass", "7"]];
+// The connection, the read's record, the store in the connected stores, the store in the person's index, the generation.
+const FIN_STATE: Arg[][] = [["GET", "conn"], ["EXISTS", "read"], ["SISMEMBER", "stores", "s1"], ["SISMEMBER", "user", "s1"], ["GET", "pass"]];
+const FIN_KEYS = ["conn", "read", "stores", "user", "gone", "live", "erasing", "pass", "lines"];
+// The store's fence: its erasing field, "" for a store with an id (a store from before ids passes its statsId), its ref; then
+// "1" when the account read is another than before (the lines kept of it go), "0" when not.
+const FENCE = ["fld", "", "ref", "0"];
+const kept = [null, 1, 0, 0, "7"];
 // The same, with each set read by its kind (TYPE), for a key that holds another kind of value.
-const FIN_TYPED: Arg[][] = [["GET", "conn"], ["EXISTS", "read"], ["TYPE", "stores"], ["TYPE", "user"]];
+const FIN_TYPED: Arg[][] = [["GET", "conn"], ["EXISTS", "read"], ["TYPE", "stores"], ["TYPE", "user"], ["GET", "pass"]];
+// The same, with the lines kept of the account read before in the generation's place.
+const FIN_LINES: Arg[][] = [...FIN_STATE.slice(0, 4), ["GET", "lines"]];
 const finCase = (name: string, gone: string | null, run: Arg[], reply: number | "error", state: unknown[] = kept, more: Arg[][] = [], after: Arg[][] = FIN_STATE): Case => ({
   name,
   setup: [...(gone === null ? FIN_SETUP : [...FIN_SETUP, ["SET", "gone", gone]]), ...more],
@@ -120,37 +125,49 @@ const CASES: Case[] = [
   ifCase("a key count with a leading zero is Redis's own error", ["02", "c", "r", "S", "new", 60], "error"),
   ifCase("a key count of -0 is Redis's own error", ["-0", "c", "r", "S", "new", 60], "error"),
   ifCase("a key count with a plus sign is Redis's own error", ["+2", "c", "r", "S", "new", 60], "error"),
-  finCase("keeps the connection when no deletion was confirmed", null, [7, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 1, ["J", 0, 1, 1]),
-  finCase("keeps it when the deletion is older than the flow", "1000", [7, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 1, ["J", 0, 1, 1]),
-  finCase("keeps nothing when the deletion is at the flow's start", "1001", [7, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 0),
-  finCase("keeps nothing when the deletion is after the flow's start", "2000", [7, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 0),
-  finCase("keeps nothing when the mark does not read as a time", "soon", [7, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 0),
-  finCase("a start of 0 is refused", null, [7, ...FIN_KEYS, "J", 0, "s1", ...FENCE], -1),
-  finCase("a negative start is refused", null, [7, ...FIN_KEYS, "J", -5, "s1", ...FENCE], -1),
-  finCase("a start that is not a whole number is refused", null, [7, ...FIN_KEYS, "J", "1.5", "s1", ...FENCE], -1),
-  finCase("a start longer than sixteen digits is refused", null, [7, ...FIN_KEYS, "J", "12345678901234567", "s1", ...FENCE], -1),
-  finCase("an empty store is refused", null, [7, ...FIN_KEYS, "J", 1001, "", ...FENCE], -1),
-  finCase("a key too few is refused", null, [6, ...FIN_KEYS.slice(0, 6), "J", 1001, "s1", ...FENCE], -1),
-  finCase("an argument too many is refused", null, [7, ...FIN_KEYS, "J", 1001, "s1", ...FENCE, "extra"], -1),
-  finCase("an argument too few is refused", null, [7, ...FIN_KEYS, "J", 1001, "s1", "fld", ""], -1),
-  finCase("a key count with a leading zero is Redis's own error", null, ["07", ...FIN_KEYS, "J", 1001, "s1", ...FENCE], "error"),
-  finCase("keeps it when both sets already hold another store", null, [7, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 1, ["J", 0, 1, 1], [["SADD", "stores", "s0"], ["SADD", "user", "s0"]]),
+  finCase("keeps the connection when no deletion was confirmed", null, [9, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 1, ["J", 0, 1, 1, "8"]),
+  finCase("keeps it when the deletion is older than the flow", "1000", [9, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 1, ["J", 0, 1, 1, "8"]),
+  finCase("keeps nothing when the deletion is at the flow's start", "1001", [9, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 0),
+  finCase("keeps nothing when the deletion is after the flow's start", "2000", [9, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 0),
+  finCase("keeps nothing when the mark does not read as a time", "soon", [9, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 0),
+  finCase("a start of 0 is refused", null, [9, ...FIN_KEYS, "J", 0, "s1", ...FENCE], -1),
+  finCase("a negative start is refused", null, [9, ...FIN_KEYS, "J", -5, "s1", ...FENCE], -1),
+  finCase("a start that is not a whole number is refused", null, [9, ...FIN_KEYS, "J", "1.5", "s1", ...FENCE], -1),
+  finCase("a start longer than sixteen digits is refused", null, [9, ...FIN_KEYS, "J", "12345678901234567", "s1", ...FENCE], -1),
+  finCase("an empty store is refused", null, [9, ...FIN_KEYS, "J", 1001, "", ...FENCE], -1),
+  finCase("a key too few is refused", null, [8, ...FIN_KEYS.slice(0, 8), "J", 1001, "s1", ...FENCE], -1),
+  finCase("a key too many is refused", null, [10, ...FIN_KEYS, "more", "J", 1001, "s1", ...FENCE], -1),
+  finCase("an argument too many is refused", null, [9, ...FIN_KEYS, "J", 1001, "s1", ...FENCE, "extra"], -1),
+  finCase("an argument too few is refused", null, [9, ...FIN_KEYS, "J", 1001, "s1", "fld", "", "ref"], -1),
+  finCase("a key count with a leading zero is Redis's own error", null, ["09", ...FIN_KEYS, "J", 1001, "s1", ...FENCE], "error"),
+  finCase("keeps it when both sets already hold another store", null, [9, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 1, ["J", 0, 1, 1, "8"], [["SADD", "stores", "s0"], ["SADD", "user", "s0"]]),
   // The store's fence (#5010 row 117, Codex L-20261119-2124): an OAuth answer that comes back after the store's erasure
   // began, or after it is gone or moved, keeps nothing, before the Meta user's mark is even read.
-  finCase("keeps nothing when the store's erasure has begun", null, [7, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 2, [null, 1, 0, 0], [["HSET", "erasing", "fld", "1700000000000"]]),
-  finCase("keeps nothing when the store is gone", null, [7, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 2, [null, 1, 0, 0], [["DEL", "live"]]),
-  finCase("keeps nothing when the store's id key moved to another ref", null, [7, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 2, [null, 1, 0, 0], [["SET", "live", "other"]]),
-  finCase("the store's fence comes before the Meta user's mark", "2000", [7, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 2, [null, 1, 0, 0], [["DEL", "live"]]),
-  finCase("a store from before ids: kept while its record carries its statsId", null, [7, ...FIN_KEYS, "J", 1001, "s1", "fld", "st1", "owner@example.com"], 1, ["J", 0, 1, 1], [["SET", "live", JSON.stringify({ statsId: "st1" })]]),
-  finCase("a store from before ids: nothing when its record is another store's", null, [7, ...FIN_KEYS, "J", 1001, "s1", "fld", "st1", "owner@example.com"], 2, [null, 1, 0, 0], [["SET", "live", JSON.stringify({ statsId: "st2" })]]),
-  finCase("a store from before ids: a record that does not read is unknown", null, [7, ...FIN_KEYS, "J", 1001, "s1", "fld", "st1", "owner@example.com"], -2, [null, 1, 0, 0], [["SET", "live", "{not json"]]),
-  finCase("an empty erasing field is refused", null, [7, ...FIN_KEYS, "J", 1001, "s1", "", "", "ref"], -1),
-  finCase("an empty ref is refused", null, [7, ...FIN_KEYS, "J", 1001, "s1", "fld", "", ""], -1),
+  finCase("keeps nothing when the store's erasure has begun", null, [9, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 2, [null, 1, 0, 0, "7"], [["HSET", "erasing", "fld", "1700000000000"]]),
+  finCase("keeps nothing when the store is gone", null, [9, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 2, [null, 1, 0, 0, "7"], [["DEL", "live"]]),
+  finCase("keeps nothing when the store's id key moved to another ref", null, [9, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 2, [null, 1, 0, 0, "7"], [["SET", "live", "other"]]),
+  finCase("the store's fence comes before the Meta user's mark", "2000", [9, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 2, [null, 1, 0, 0, "7"], [["DEL", "live"]]),
+  finCase("a store from before ids: kept while its record carries its statsId", null, [9, ...FIN_KEYS, "J", 1001, "s1", "fld", "st1", "owner@example.com", "0"], 1, ["J", 0, 1, 1, "8"], [["SET", "live", JSON.stringify({ statsId: "st1" })]]),
+  finCase("a store from before ids: nothing when its record is another store's", null, [9, ...FIN_KEYS, "J", 1001, "s1", "fld", "st1", "owner@example.com", "0"], 2, [null, 1, 0, 0, "7"], [["SET", "live", JSON.stringify({ statsId: "st2" })]]),
+  finCase("a store from before ids: a record that does not read is unknown", null, [9, ...FIN_KEYS, "J", 1001, "s1", "fld", "st1", "owner@example.com", "0"], -2, [null, 1, 0, 0, "7"], [["SET", "live", "{not json"]]),
+  finCase("an empty erasing field is refused", null, [9, ...FIN_KEYS, "J", 1001, "s1", "", "", "ref", "0"], -1),
+  finCase("an empty ref is refused", null, [9, ...FIN_KEYS, "J", 1001, "s1", "fld", "", "", "0"], -1),
+  // The lines kept of an account no longer read go in the write that keeps the connection, and only then.
+  finCase("another account: the old one's lines go with the write", null, [9, ...FIN_KEYS, "J", 1001, "s1", "fld", "", "ref", "1"], 1, ["J", 0, 1, 1, null], [["SET", "lines", "old"]], FIN_LINES),
+  finCase("the same account: its lines stay", null, [9, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 1, ["J", 0, 1, 1, "old"], [["SET", "lines", "old"]], FIN_LINES),
+  finCase("another account, and nothing kept: its lines stay", "2000", [9, ...FIN_KEYS, "J", 1001, "s1", "fld", "", "ref", "1"], 0, [null, 1, 0, 0, "old"], [["SET", "lines", "old"]], FIN_LINES),
+  finCase("whether the account changed is \"0\" or \"1\", or refused", null, [9, ...FIN_KEYS, "J", 1001, "s1", "fld", "", "ref", ""], -1),
+  // The daily pass's generation moves on in the write that keeps the connection (#5883), counted as CHOOSE_IF_CONNECTED counts it.
+  finCase("keeps it with no generation yet: it starts at 1", null, [9, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 1, ["J", 0, 1, 1, "1"], [["DEL", "pass"]]),
+  finCase("a generation INCR would refuse is -1, nothing written", null, [9, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], -1, [null, 1, 0, 0, "x"], [["SET", "pass", "x"]]),
+  finCase("the 64-bit largest, where INCR would overflow, is -1, nothing written", null, [9, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], -1, [null, 1, 0, 0, "9223372036854775807"], [["SET", "pass", "9223372036854775807"]]),
+  finCase("a generation of another kind is -1, nothing written", null, [9, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], -1, [null, 1, "none", "none", "hash"], [["DEL", "pass"], ["HSET", "pass", "f", "1"]], [...FIN_TYPED.slice(0, 4), ["TYPE", "pass"]]),
+  finCase("a refused flow never moves the generation", "2000", [9, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], 0),
   // A set key holding another kind of value (Claude 2 on #3322): Redis does not undo a script that stops half-way, so
   // the connection must not be written before a SADD that would fail; nothing is written, and the error is Redis's.
   // Read with TYPE, since SISMEMBER on such a key is an error itself.
-  finCase("keeps nothing when the person's index holds another kind of value", null, [7, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], "error", [null, 1, "none", "string"], [["SET", "user", "x"]], FIN_TYPED),
-  finCase("keeps nothing when the connected stores hold another kind of value", null, [7, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], "error", [null, 1, "string", "none"], [["SET", "stores", "x"]], FIN_TYPED),
+  finCase("keeps nothing when the person's index holds another kind of value", null, [9, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], "error", [null, 1, "none", "string", "7"], [["SET", "user", "x"]], FIN_TYPED),
+  finCase("keeps nothing when the connected stores hold another kind of value", null, [9, ...FIN_KEYS, "J", 1001, "s1", ...FENCE], "error", [null, 1, "string", "none", "7"], [["SET", "stores", "x"]], FIN_TYPED),
 ];
 
 function onStandIn(c: Case): { reply: unknown; state: unknown[] } {
@@ -183,6 +200,20 @@ test("CHOOSE_IF_CONNECTED calls Redis no more than the write and the INCR it rep
   const before = store.scriptCalls;
   assert.equal(store.run(["EVAL", C, 4, "c", "g", "r", "l", "S", "S2"]), 1);
   assert.equal(store.scriptCalls - before, 5, "the stand-in bills five calls, as Redis makes them");
+});
+
+test("FINISH_UNLESS_GONE calls Redis as many times as the script and the separate INCR it replaced", () => {
+  const store = new MemoryRedis();
+  for (const command of FIN_SETUP) store.run(command);
+  const before = store.scriptCalls;
+  assert.equal(store.run(["EVAL", F, 9, ...FIN_KEYS, "J", 1001, "s1", ...FENCE]), 1);
+  // HGET, GET and GET, two TYPE, then GET and MSET in place of SET and the INCR after it, DEL and two SADD.
+  assert.equal(store.scriptCalls - before, 10);
+  assert.equal((F.match(/redis\.p?call\(/g) ?? []).length, 11, "eleven in the script: one GET is of the other branch, TYPE is in a loop of two, and the last DEL is for another account");
+  // Another account: the DEL of its lines, a command of its own after the script until now, is one more in it.
+  const again = store.scriptCalls;
+  assert.equal(store.run(["EVAL", F, 9, ...FIN_KEYS, "J2", 1001, "s1", "fld", "", "ref", "1"]), 1);
+  assert.equal(store.scriptCalls - again, 11);
 });
 
 for (const c of CASES) {
@@ -348,6 +379,36 @@ test("Redis 7 answers every case exactly as the stand-in does", { skip: !process
       const afterFull: unknown[] = [];
       for (const command of CH_STATE) afterFull.push(await send(command));
       assert.deepEqual(afterFull, chUntouched, "a full memory leaves the generation, the connection and the key dropped as they were");
+      // The same two refusals of the one write that keeps a new connection (#5883): -1, and nothing it touches changed.
+      const finish = ["EVAL", F, 9, ...FIN_KEYS, "J", 1001, "s1", ...FENCE];
+      const finUntouched = [null, 1, 0, 0, "7"];
+      for (const how of ["an MSET not allowed", "a full memory"]) {
+        assert.equal(await send(["FLUSHALL"]), "OK");
+        for (const command of FIN_SETUP) await send(command);
+        let refused: unknown;
+        if (how === "a full memory") {
+          assert.equal(await send(["CONFIG", "SET", "maxmemory", "1"]), "OK");
+          try {
+            refused = await send(finish);
+          } finally {
+            assert.equal(await send(["CONFIG", "SET", "maxmemory", "0"]), "OK");
+          }
+        } else {
+          const fourth = createConnection({ path });
+          await once(fourth, "connect");
+          try {
+            const asNoMset = client(fourth);
+            assert.equal(await asNoMset(["AUTH", "nomset", "any"]), "OK");
+            refused = await asNoMset(finish);
+          } finally {
+            fourth.end();
+          }
+        }
+        assert.equal(refused, -1, `${how} is -1 (${JSON.stringify(refused)})`);
+        const kept: unknown[] = [];
+        for (const command of FIN_STATE) kept.push(await send(command));
+        assert.deepEqual(kept, finUntouched, `${how} keeps no connection and leaves the last read and the generation`);
+      }
     } finally {
       socket.end();
     }

@@ -1220,8 +1220,13 @@ export async function noteSignIn(
 export async function moveDevices(from: string, to: string): Promise<void> {
   if (!isRedisConfigured()) return;
   // Not known which they are: they stay where they are until their days end, never deleted as if there were none.
-  const list = stringList(repliesFor(await redisPipeline([["SMEMBERS", await devicesKey(from)]]), 1)?.[0]);
-  if (!list) return;
+  // Nor when it is not known which the new address already has: taking back what this adds could take one of its own.
+  const read = repliesFor(await redisPipeline([["SMEMBERS", await devicesKey(from)], ["SMEMBERS", await devicesKey(to)]]), 2);
+  const list = stringList(read?.[0]), had = stringList(read?.[1]);
+  if (!list || !had) {
+    console.error("which browsers an account signs in from did not read: they were not moved to its new address");
+    return;
+  }
   if (list.length) {
     // Kept under the new address with their days before the old set goes, or not at all, as noteSignIn does (#4228): a
     // set whose days are not confirmed twice is taken off there and stays here until its own days end.
@@ -1229,10 +1234,11 @@ export async function moveDevices(from: string, to: string): Promise<void> {
     const days = ["EXPIRE", kept, DEVICE_TTL_SECONDS];
     const lasting = (replies: unknown) => countOf(repliesFor(replies, 1)?.[0]) === 1;
     const replies = repliesFor(await redisPipeline([["SADD", kept, ...list], days]).catch(() => null), 2);
-    const added = countOf(replies?.[0]) !== null;
-    if (!added || (!lasting([replies?.[1]]) && !lasting(await redisPipeline([days]).catch(() => null)))) {
-      // Only what this added: the new address may know browsers of its own.
-      await redisPipeline([["SREM", kept, ...list]]);
+    if (countOf(replies?.[0]) === null || (!lasting([replies?.[1]]) && !lasting(await redisPipeline([days]).catch(() => null)))) {
+      // Only what this added: the new address may know browsers of its own, the same ones included.
+      const added = list.filter((one) => !had.includes(one));
+      if (added.length) await redisPipeline([["SREM", kept, ...added]]);
+      console.error("the browsers an account signs in from could not be kept under its new address: they were not moved");
       return;
     }
   }

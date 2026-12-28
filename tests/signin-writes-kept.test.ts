@@ -160,8 +160,10 @@ async function main(): Promise<void> {
   await noteSignIn(LIA, "a".repeat(64), "link", "Firefox");
   const reads = (batch: Batch) => batch[0][0] === "SMEMBERS";
   for (const reply of [null, "none", [1]]) {
-    await changed(reads, async () => [reply], () => moveDevices(LIA, NEW));
-    is(`${JSON.stringify(reply)} for which they are: they stay`, [under("nl:auth:devices:"), redis.run(["SCARD", devices])], [[devices], 1]);
+    for (const [what, at] of [["which they are", 0], ["which the new address has", 1]] as const) {
+      const { hits } = await changed(reads, async (batch) => (await send(batch)).map((one, i) => (i === at ? reply : one)), () => moveDevices(LIA, NEW));
+      is(`${JSON.stringify(reply)} for ${what}: they stay`, [hits, under("nl:auth:devices:"), redis.run(["SCARD", devices])], [1, [devices], 1]);
+    }
   }
   const adding = (batch: Batch) => batch[0][0] === "SADD";
   const daysOnly = (batch: Batch) => adding(batch) || (batch.length === 1 && batch[0][0] === "EXPIRE");
@@ -178,6 +180,9 @@ async function main(): Promise<void> {
   const own = under("nl:auth:devices:").filter((key) => key !== devices);
   await changed(daysOnly, lostDays, () => moveDevices(LIA, NEW));
   is("a move that fails leaves the browsers the new address knew before", [own.length, redis.run(["SCARD", own[0]]), ttl(own[0]) > 0, redis.run(["SCARD", devices])], [1, 1, true, 1]);
+  await noteSignIn(NEW, "a".repeat(64), "link", "Firefox");
+  await changed(daysOnly, lostDays, () => moveDevices(LIA, NEW));
+  is("nor does it take one that both addresses knew", [redis.run(["SCARD", own[0]]), redis.run(["SCARD", devices])], [2, 1]);
   redis.run(["DEL", ...own]);
   await changed(adding, lostDays, () => moveDevices(LIA, NEW));
   const [moved] = under("nl:auth:devices:");

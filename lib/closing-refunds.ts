@@ -153,7 +153,7 @@ export function reviewMark(rows: UnusedRow[]): string {
 export type Settled = {
   done: { sub: string; amount: number; cur: string }[];
   short: { sub: string; amount: number; cur: string; email: string }[];
-  /** On the closing day, refunds the call budget could not cover: not made, and told so honestly. */
+  /** On the closing day, refunds not made automatically (past the call budget, paid in another currency, or refused by Stripe): told so honestly. */
   unmade: { sub: string; amount: number; cur: string; email: string }[];
   pending: number;
   disputed: number;
@@ -162,6 +162,8 @@ export type Settled = {
   over: number;
   /** Not reached: Stripe could not be asked, or the time ran out. Tried again. */
   failed: number;
+  /** Of `failed`: paid in another currency than their invoice. Trying again changes nothing: the creator refunds them. */
+  elsewhere: number;
   left: number;
   /**
    * What made those fail, as thrown (Claude 6's N1 on #3463): the closing reads it with lib/stripe-silence.ts, so the
@@ -343,13 +345,16 @@ async function readCharge(account: string, intent: string, count: () => void): P
 const inAnother = (charge: Record<string, unknown>, currency: string): boolean =>
   typeof charge.currency === "string" && CURRENCY.test(charge.currency) && charge.currency !== currency;
 
+class AnotherCurrency extends Error {}
+
 /**
  * What is owed is in the invoice's currency, and a refund is asked for in the charge's: in another one the same number
  * is another amount, so nothing is given back on it (#4715). The member is tried again until the closing day, when
  * they are told that it was not made automatically (notMade), so the closing can end.
  */
 function inCurrency(charge: Record<string, unknown>, currency: string): void {
-  if (charge.currency !== currency) throw new Error("this payment's charge is not in the currency of its invoice");
+  if (inAnother(charge, currency)) throw new AnotherCurrency("this payment's charge was made in another currency than its invoice");
+  if (charge.currency !== currency) throw new Error("this payment's charge does not say its currency");
 }
 
 /**
@@ -380,7 +385,7 @@ export async function giveBackUnused(
       rows = rows.filter((r) => wanted.has(r.sub));
     }
     if (options.mark !== undefined && options.mark !== reviewMark(rows)) return "changed";
-    const out: Settled = { done: [], short: [], unmade: [], pending: 0, disputed: 0, none: 0, over: 0, failed: 0, left: Math.max(0, rows.length - REFUNDS_PER_REQUEST), errors: [], answered: false };
+    const out: Settled = { done: [], short: [], unmade: [], pending: 0, disputed: 0, none: 0, over: 0, failed: 0, elsewhere: 0, left: Math.max(0, rows.length - REFUNDS_PER_REQUEST), errors: [], answered: false };
     rows = rows.slice(0, REFUNDS_PER_REQUEST);
     if (!rows.length) return out;
     let funds: Map<string, number>;
@@ -436,10 +441,10 @@ export async function giveBackUnused(
       row: UnusedRow,
       intents: string[],
       whole: boolean,
-      ops: { settle: (r: PaidPeriod["r"], amount?: number) => Promise<void>; short: (give: number) => Promise<void>; notMade: () => Promise<void>; count: () => void; final: boolean },
+      ops: { settle: (r: PaidPeriod["r"], amount?: number) => Promise<void>; short: (give: number) => Promise<void>; notMade: (gone: number) => Promise<void>; count: () => void; final: boolean },
     ) => {
       type Read = { intent: string; charge: Record<string, unknown>; refunded: number; away: number; prior: { state: "done" | "pending"; amount: number } | null; failures: number };
-      const readAll = async (): Promise<Read[] | "none" | "disputed" | "unmade"> => {
+      const readAll = async (): Promise<Read[] | "none" | "disputed" | { gone: number }> => {
         const taken: { intent: string; charge: Record<string, unknown> }[] = [];
         for (const intent of intents) taken.push({ intent, charge: await readCharge(account, intent, ops.count) });
         // One of them in another currency: the amounts cannot be added up, so nothing is given back on any. But when
@@ -448,13 +453,18 @@ export async function giveBackUnused(
         if (taken.some((c) => c.charge.currency !== row.paid.cur)) {
           let lost = false;
           let left = false;
+          // What the charges in the invoice's currency already gave back, by the creator's hand too.
+          let gone = 0;
           for (const { charge } of taken) {
             const away = await disputedAway(charge, ops.count);
             if (away > 0) lost = true;
+            if (charge.currency === row.paid.cur) gone += away + (charge.amount_refunded as number);
             if (away + (charge.amount_refunded as number) < (charge.amount as number)) left = true;
           }
           if (!left) return lost ? "disputed" : "none";
-          if (ops.final && taken.some((c) => inAnother(c.charge, row.paid.cur))) return "unmade";
+          // Those alone gave back all that is owed: nothing is left, whatever the other one's amount is.
+          if (stillToGive(row.unused, gone) <= 0) return lost ? "disputed" : "none";
+          if (ops.final && taken.some((c) => inAnother(c.charge, row.paid.cur))) return { gone };
         }
         const reads: Read[] = [];
         for (const { intent, charge } of taken) {
@@ -478,13 +488,13 @@ export async function giveBackUnused(
       let disputed = false;
       for (let round = 0; ; round += 1) {
         const charges = await readAll();
-        if (charges === "unmade") {
-          await ops.notMade();
-          return;
-        }
         if (typeof charges === "string") {
           await ops.settle(charges);
           out[charges] += 1;
+          return;
+        }
+        if (!Array.isArray(charges)) {
+          await ops.notMade(charges.gone);
           return;
         }
         given = charges.reduce((sum, c) => sum + (c.prior?.amount ?? 0), 0);
@@ -641,9 +651,9 @@ export async function giveBackUnused(
       // Past the call budget, or paid in another currency (inCurrency): on the closing day it is final, and its member
       // is told honestly that it was not made automatically (not that the balance did not cover it), with what is left
       // to give and the creator's contact.
-      const notMade = async () => {
+      const notMade = async (gone = 0) => {
         if (options.final) {
-          const amount = stillToGive(row.unused, row.paid.back ?? 0);
+          const amount = stillToGive(row.unused, Math.max(row.paid.back ?? 0, gone));
           await settle("over", amount);
           out.unmade.push({ sub: row.sub, amount, cur: row.paid.cur, email: row.paid.e });
         } else out.over += 1;
@@ -785,6 +795,7 @@ export async function giveBackUnused(
       } catch (error) {
         console.error("giving a member's unused time back failed; tried again", error);
         out.failed += 1;
+        if (error instanceof AnotherCurrency) out.elsewhere += 1;
         out.errors?.push(error);
       } finally {
         await giveCallsBack();

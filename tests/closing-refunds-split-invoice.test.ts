@@ -150,19 +150,21 @@ async function main() {
   is("the member stays listed", (await unusedRows(yen.shop, DAY)).length, 1);
 
   part("With one in another currency, and the creator gave back or lost every one of them: nothing is left to give, and the member is settled");
-  const gone = async (label: string, a: { refunded: number; currency?: string; disputed?: boolean }, b: { refunded: number; currency?: string; disputed?: boolean; took?: number; status?: string }, final = false) => {
+  let told: number[] = [];
+  const gone = async (label: string, a: { amount?: number; refunded: number; currency?: string; disputed?: boolean }, b: { refunded: number; currency?: string; disputed?: boolean; took?: number; status?: string }, final = false) => {
     redis.clear();
     charges.clear();
     disputes.clear();
     made.length = 0;
     posts = [];
-    charges.set(A, { amount: 4000, refunded: a.refunded, currency: a.currency });
+    charges.set(A, { amount: a.amount ?? 4000, refunded: a.refunded, currency: a.currency });
     charges.set(B, { amount: 6000, refunded: b.refunded, currency: b.currency });
     if (a.disputed) disputes.set(A, [{ amount: 4000, status: "lost" }]);
     if (b.disputed) disputes.set(B, [{ amount: b.took ?? 6000, status: b.status ?? "lost" }]);
     const shop = await seller(label);
     const done = await giveBackUnused(shop.shop, DAY, { final });
     disputes.clear();
+    told = typeof done === "object" ? done.unmade.map((u) => u.amount) : [];
     const { r } = await saved(shop.folder);
     return [posts.length, r ?? null, typeof done === "object" ? [done.failed, done.none, done.disputed] : done, (await unusedRows(shop.shop, DAY)).length];
   };
@@ -175,6 +177,10 @@ async function main() {
   is("the yen disputed in part and the rest given back: nothing left", await gone("partboth", { refunded: 4000 }, { refunded: 4000, currency: "jpy", disputed: true, took: 2000 }), [0, "disputed", [0, 0, 1], 0]);
   is("the yen's dispute won, its money back with the creator: still to do", await gone("yenwon", { refunded: 4000 }, { refunded: 0, currency: "jpy", disputed: true, status: "won" }), [0, null, [1, 0, 0], 1]);
   is("on the closing day: final, and told as not made automatically", await gone("yenfinal", { refunded: 0 }, { refunded: 0, currency: "jpy" }, true), [0, "over", [0, 0, 0], 0]);
+  is("(the member reads $50, all that is owed)", told, [5000]);
+  is("the dollars given back in part by hand", await gone("yenpartfinal", { refunded: 3000 }, { refunded: 0, currency: "jpy" }, true), [0, "over", [0, 0, 0], 0]);
+  is("(the member reads what is left of it, $20)", told, [2000]);
+  is("the dollars given back by hand up to all that is owed: nothing is left, whatever the yen", await gone("yenenough", { amount: 6000, refunded: 5000 }, { refunded: 0, currency: "jpy" }), [0, "none", [0, 1, 0], 0]);
   is("one that does not say its currency is unknown on that day too: still to do", await gone("nocurrency", { refunded: 0 }, { refunded: 0, currency: "" }, true), [0, null, [1, 0, 0], 1]);
   is("and when nothing is left to give, settled on that day as before", await gone("yenfinalback", { refunded: 4000 }, { refunded: 6000, currency: "jpy" }, true), [0, "none", [0, 1, 0], 0]);
   unreadRow = true;

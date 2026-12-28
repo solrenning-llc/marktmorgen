@@ -62,7 +62,9 @@ export function ClosingRefundsConfirm({ mark, label, back }: { mark: string; lab
       if (Number(data.pending) > 0) lines.push(`Waiting at Stripe: ${data.pending}. Stripe sends them as soon as it can.`);
       if (Number(data.disputed) > 0) lines.push(`Not refunded because the payment is disputed: ${data.disputed}.`);
       if (Number(data.over) > 0) lines.push(`Not refunded by us: ${data.over}, past this closing's limit. Refund them from Stripe.`);
-      const notYet = Number(data.failed) + Number(data.left);
+      const elsewhere = Number(data.elsewhere) || 0;
+      if (elsewhere > 0) lines.push(`Not refunded by us: ${elsewhere}, paid in a different currency than their invoice. Refund them from Stripe.`);
+      const notYet = Number(data.failed) + Number(data.left) - elsewhere;
       if (notYet > 0) lines.push(`Not done yet: ${notYet}. Reload the page and press the button again; nobody is refunded twice.`);
       setState({ kind: "done", lines });
     } catch {

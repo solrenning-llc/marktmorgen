@@ -196,8 +196,9 @@ export type PaidPeriod = {
   /**
    * What became of the refund: done, short (the balance did not cover it:
    * tried again, until the closing day makes it final, `f`), disputed,
-   * pending at Stripe, none (nothing left to give), over (past the closing's
-   * call budget: counted for the creator).
+   * pending at Stripe, none (nothing left to give), over (not made
+   * automatically: past the closing's call budget, paid in another currency
+   * than the invoice, or refused by Stripe on the closing day).
    */
   r?: "done" | "short" | "disputed" | "pending" | "none" | "over";
   f?: 1;

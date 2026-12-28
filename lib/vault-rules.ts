@@ -74,14 +74,16 @@ export function vaultPath(storeFolder: string, ownerId: string, token: string, n
   return `${vaultFolder(storeFolder, ownerId)}${token}-${keyName(name)}`;
 }
 
+/** Whether one piece of a path is a file's own name: its token, "-" and its name (vaultPath). */
+const fileShaped = (part: string): boolean => TOKEN_PATTERN.test(part.slice(0, 16)) && part[16] === "-" && KEY_NAME_PATTERN.test(part.slice(17));
+
 /** The store's folder, what the file hangs on and its name in such a path; null for any other path. */
 export function readVaultPath(pathname: unknown): { folder: string; ownerId: string; name: string } | null {
   if (typeof pathname !== "string") return null;
   const parts = pathname.split("/");
   if (parts.length !== 4 || parts[0] !== VAULT_PREFIX) return null;
   const [, folder, ownerId, last] = parts;
-  if (!FOLDER_PATTERN.test(folder) || !OWNER_PATTERN.test(ownerId)) return null;
-  if (!TOKEN_PATTERN.test(last.slice(0, 16)) || last[16] !== "-" || !KEY_NAME_PATTERN.test(last.slice(17))) return null;
+  if (!FOLDER_PATTERN.test(folder) || !OWNER_PATTERN.test(ownerId) || fileShaped(ownerId) || !fileShaped(last)) return null;
   return { folder, ownerId, name: last.slice(17) };
 }
 
@@ -92,7 +94,6 @@ export function isVaultPath(pathname: unknown): boolean {
   // Every piece after the folder is a plain name, and none before the last has a file's shape. The last may have it: its
   // 16-hex token, "-" and a name of up to 120 characters (vaultPath), so a name the store keeps never makes a path
   // this refuses (Codex X5 on #4356; board #5285, row #4356).
-  const fileShaped = (part: string) => TOKEN_PATTERN.test(part.slice(0, 16)) && part[16] === "-" && KEY_NAME_PATTERN.test(part.slice(17));
   const last = parts[parts.length - 1];
   return parts.length >= 4 && parts[0] === VAULT_PREFIX && FOLDER_PATTERN.test(parts[1]) &&
     parts.slice(2, -1).every((part) => KEY_NAME_PATTERN.test(part) && !fileShaped(part)) && (KEY_NAME_PATTERN.test(last) || fileShaped(last));

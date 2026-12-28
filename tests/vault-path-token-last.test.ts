@@ -7,7 +7,7 @@
  *
  * Pure function; no Redis, no network.
  */
-import { isVaultPath } from "@/lib/vault-rules";
+import { isVaultPath, readVaultPath } from "@/lib/vault-rules";
 import { done, is, part } from "./check";
 
 const FOLDER = "a".repeat(32);
@@ -20,10 +20,14 @@ is("a short one, which is a plain name too: refused as well", isVaultPath(`vault
 is("as the owner piece of a four-piece path: refused", isVaultPath(`vault/${FOLDER}/${TOKEN}-${LONG}/${TOKEN}-other.pdf`), false);
 is("in the middle of a copy's folder: refused", isVaultPath(`vault/${FOLDER}/stamped/${TOKEN}-${LONG}/${"b".repeat(24)}/My-Guide.pdf`), false);
 
+is("and names no product, whose place it stands in", readVaultPath(`vault/${FOLDER}/${TOKEN}-a/${TOKEN}-other.pdf`), null);
+
 part("Controls: what the store writes is still accepted");
 is("a file, as vaultPath writes it", isVaultPath(`vault/${FOLDER}/82f9fc6354/${TOKEN}-My-Guide.pdf`), true);
 is("a stamped copy, as lib/pdf-stamp.ts writes it", isVaultPath(`vault/${FOLDER}/stamped/${"a".repeat(24)}/${"b".repeat(24)}/My-Guide.pdf`), true);
 is("a file whose name is the longest kept (120)", isVaultPath(`vault/${FOLDER}/82f9fc6354/${TOKEN}-${"x".repeat(120)}`), true);
+
+is("which is read as the product's", readVaultPath(`vault/${FOLDER}/82f9fc6354/${TOKEN}-My-Guide.pdf`), { folder: FOLDER, ownerId: "82f9fc6354", name: "My-Guide.pdf" });
 
 part("Everything else a store's path must be");
 // A last piece longer than a plain name (120) is a file's own only with its whole token and the "-" after it.

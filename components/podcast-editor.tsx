@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
+import { askPatiently } from "@/lib/ask-patiently";
 import { uploadReason, uploadSoldFile, uploadWords } from "@/lib/sold-file-upload";
 import { toast } from "@/components/toast";
 import { STUDIO_MESSAGES } from "@/lib/studio-messages";
@@ -48,9 +49,11 @@ export function PodcastEditor({ productId, folder, initial }: { productId: strin
   const [editing, setEditing] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
 
-  async function run(payload: Record<string, unknown>, done: string): Promise<boolean> {
+  /** `patient` for a save after a file went up: it waits for another change to finish, so the file is not sent again. */
+  async function run(payload: Record<string, unknown>, done: string, patient = false): Promise<boolean> {
     setError(null);
-    const answer = await post({ id: productId, ...payload });
+    const ask = () => post({ id: productId, ...payload });
+    const answer = await (patient ? askPatiently(ask) : ask());
     if (answer.ok && answer.podcast) {
       setPodcast(answer.podcast);
       toast(done);
@@ -69,7 +72,7 @@ export function PodcastEditor({ productId, folder, initial }: { productId: strin
     setError(null);
     try {
       const pathname = await uploadSoldFile(file, { folder, ownerId: productId }, setPercent);
-      if (await run({ action: "add", pathname, title, notes }, "Episode out. It reaches every listener's app the next time it checks.")) {
+      if (await run({ action: "add", pathname, title, notes }, "Episode out. It reaches every listener's app the next time it checks.", true)) {
         setTitle("");
         setNotes("");
         setFile(null);

@@ -486,7 +486,8 @@ export async function POST(request: NextRequest) {
         removed = show ? await withLock(`nl:pod:${show}:lock`, 60, STUDIO_LOCK_WAIT_MS, async () => dropShow(await removal(), show)) : await removal();
       } catch (error) {
         if (!(error instanceof LockBusyError)) throw error;
-        // Nothing was begun, so the units held for the waitlist's and the invitations' work are given back, but for a
+        // Nothing was removed, and the note that its waitlist is dropping (above) only keeps the addresses in reach of a
+        // person's deletion, so the units held for the waitlist's and the invitations' work are given back, but for a
         // membership, whose invitations' first page was already read and noted above.
         const busy = Response.json({ ok: false, error: "podcast_busy" }, { status: 409 });
         return before?.recurring ? busy : early(busy);

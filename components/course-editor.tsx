@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { useLeaveGuard } from "@/components/leave-guard";
+import { askPatiently } from "@/lib/ask-patiently";
 import { UrlField } from "@/components/url-field";
 import { LessonText } from "@/components/lesson-text";
 import { type StoreLook, lookStyle } from "@/lib/store-look";
@@ -297,10 +298,11 @@ export function CourseEditor({
   const [writingNow, setWritingNow] = useState<Record<string, string[]>>(writing);
   const wrote = (path: string, langs: string[]) => setWritingNow((known) => ({ ...known, [path]: langs }));
 
-  async function run(payload: Record<string, unknown>): Promise<Answer> {
+  /** `patient` for a save after a file went up: it waits for another change to finish, so the file is not sent again. */
+  async function run(payload: Record<string, unknown>, patient = false): Promise<Answer> {
     setBusy(true);
     setError(null);
-    const answer = await post({ id: productId, ...payload });
+    const answer = await (patient ? postPatiently : post)({ id: productId, ...payload });
     setBusy(false);
     if (answer.ok && answer.course) setCourse(answer.course);
     if (!answer.ok) setError(problem(answer));
@@ -673,16 +675,8 @@ const SKIPPED_WORDS: Record<Skipped["reason"], string> = {
 /** An upload that went wrong this way stops the rest: the next one would go wrong the same way. */
 const STOPS_THE_REST = new Set(["renewal_unpaid", "plan_disputed", "uploads_pending", "upload_refresh", "slow_down", "video_unavailable", "storage_full", "signed_out", "unavailable", "not_course", "too_many", "unknown", "forbidden"]);
 
-const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
-
-/** Asks the course to change, once more after a moment while another change to it is still saving. */
-async function postPatiently(payload: Record<string, unknown>): Promise<Answer> {
-  for (let attempt = 0; ; attempt += 1) {
-    const answer = await post(payload);
-    if (answer.ok || answer.error !== "busy" || attempt >= 3) return answer;
-    await pause(1_200);
-  }
-}
+/** Asks the course to change, and again after a moment while another change to it is still saving. */
+const postPatiently = (payload: Record<string, unknown>): Promise<Answer> => askPatiently(() => post(payload));
 
 /**
  * A module's videos, chosen all at once, made into one lesson each
@@ -865,7 +859,7 @@ function LessonEditor({
   productId: string;
   folder: string;
   busy: boolean;
-  run: (payload: Record<string, unknown>) => Promise<Answer>;
+  run: (payload: Record<string, unknown>, patient?: boolean) => Promise<Answer>;
   onCourse: (course: Course) => void;
   onError: (message: string | null) => void;
   onRemoved: () => void;
@@ -918,7 +912,7 @@ function LessonEditor({
     try {
       const progress = (percent: number) => setUploading({ kind, percent });
       const pathname = kind === "video" ? await putVideo(lesson.id, chosen, folder, progress) : await uploadSoldFile(chosen, { folder, ownerId: lesson.id }, progress);
-      const answer = await run({ action: "media", lessonId: lesson.id, kind, pathname, name: chosen.name });
+      const answer = await run({ action: "media", lessonId: lesson.id, kind, pathname, name: chosen.name }, true);
       if (answer.ok && answer.course) {
         onCourse(answer.course);
         if (isStreamPath(pathname)) {

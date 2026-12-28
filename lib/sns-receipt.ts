@@ -16,7 +16,8 @@
  * finds a pending value younger than the lease is told to come back (503): a
  * run may still be acting on it. One that finds anything else there — a
  * pending value older than the lease, whose run ended without finishing (its
- * SET landed and the answer was lost, or it stopped before writing done), or
+ * SET landed and the answer was lost, or it stopped before writing done), one
+ * whose time is ahead of our clock by more than two servers' clocks differ, or
  * the bare "1" the route wrote before this protocol — takes it over, only
  * while it still holds what was read (one script), and acts on the notice
  * again. Acting twice is safe: recordSesEvent (lib/mail-report.ts) takes an

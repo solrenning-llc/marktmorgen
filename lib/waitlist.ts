@@ -144,17 +144,21 @@ export async function launchUnfinished(store: Store, productId: string): Promise
 
 /**
  * Marks a product coming soon, unless its launch is not finished yet (launchUnfinished): "busy", with nothing marked.
- * The launch is read again after the mark: one started since the first look takes the mark back.
+ * The launch is read again after the mark: one started since the first look takes the mark back. Only a mark this call
+ * made: one that was there is the product's own, and taking it off would put the product on sale with nobody told.
  */
 export async function openSoon(store: Store, productId: string): Promise<"soon" | "busy"> {
   if (!store.statsId) return "soon";
   if (await launchUnfinished(store, productId)) return "busy";
-  await setSoon(store, productId, true);
+  const [added] = exactReplies(await redisPipeline([["SADD", soonKey(store.statsId), productId]]), 1, "a product marked coming soon");
+  const takeBack = async () => {
+    if (added === 1) await setSoon(store, productId, false);
+  };
   const started = await launchUnfinished(store, productId).catch(async (error: unknown) => {
-    await setSoon(store, productId, false);
+    await takeBack();
     throw error;
   });
-  if (started) await setSoon(store, productId, false);
+  if (started) await takeBack();
   return started ? "busy" : "soon";
 }
 
@@ -452,6 +456,7 @@ export async function confirmSpot(token: string, store: Store | null): Promise<{
   /**
    * A place not confirmed when the product went on sale is on no list to email and goes with the waitlist: said
    * confirmed, its owner would wait for an email that never comes. Not known whether it did: the link is pressed again.
+   * The launch is read with the place, not at the write, so one that starts in the moments between is not seen here.
    */
   const late = (place: Awaited<ReturnType<typeof readPlace>>) => (place.read?.ok || place.launching === false ? null : place.launching ? { ok: false as const } : { ok: false as const, reason: "busy" as const });
   const first = await readPlace();
@@ -459,6 +464,9 @@ export async function confirmSpot(token: string, store: Store | null): Promise<{
   // Paid before it spends: a press that writes takes WAIT_CONFIRM_UNITS of the store's public requests, or is refused.
   // A press whose first read is already confirmed writes nothing back, and one that is not pays here for both writes.
   const joins = Boolean(first.read.c && store.listId);
+  // One who asked to hear more is still signed up to the list by a late press, as long as their place is there to say so.
+  const early = joins && first.launching ? null : late(first);
+  if (early) return early;
   // Refused for want of a request: the page says to press the link again later, never "expired".
   if ((!first.read.ok || joins) && !(await takePublicRequest(store, "public", Date.now(), WAIT_CONFIRM_UNITS))) return { ok: false, reason: "busy" };
   // Both writes are fenced by this link (#4268): the person's erasure deletes it (its erasure note, joinWaitlist), so
@@ -466,14 +474,16 @@ export async function confirmSpot(token: string, store: Store | null): Promise<{
   // the list again and lifts the erasure print. The entry is written only over the place as it was read (#2576), so a
   // place deleted or changed in between is not made again and two presses at once count its growth once.
   let entry: WaitEntry | null = null;
+  let tooLate = false;
   for (let tries = 0; tries < 3 && !entry; tries += 1) {
     const place = tries === 0 ? first : await readPlace();
     const { raw, read } = place;
     if (!read) return { ok: false };
     const refused = late(place);
-    if (refused) return refused;
-    if (read.ok) {
+    if (refused && !(joins && place.launching)) return refused;
+    if (refused || read.ok) {
       entry = read;
+      tooLate = refused !== null;
       break;
     }
     const next = JSON.stringify({ ...read, ok: now() });
@@ -506,6 +516,7 @@ export async function confirmSpot(token: string, store: Store | null): Promise<{
     // after the one that confirmed the spot asks too, and pays a request more for it, or does not ask.
     if (added?.lifted && entry.ok) return { ok: true, productId: grant.p, first: await takePublicRequest(store, "public").catch(() => false) };
   }
+  if (tooLate) return { ok: false };
   return { ok: true, productId: grant.p, first: !entry.ok };
 }
 
@@ -833,7 +844,9 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
     }
     const target = await launchTarget(job.handle, sid, pid, load, readProduct);
     if (target === "gone") {
-      await redisPipeline([["SREM", JOBS, member]]);
+      // Its product may still be there, under another address of the store: left unfinished, the record would refuse
+      // to mark it coming soon, and every press of a link of its list, for as long as it lives.
+      await stopLaunch(null, sid, pid, member, job);
       continue;
     }
     if (target === "unknown") {
@@ -1086,6 +1099,15 @@ async function holdLaunch(room: DataStore, sid: string, pid: string, member: str
       return;
     }
   }
+  await stopLaunch(room, sid, pid, member, job);
+}
+
+/**
+ * Ends a launch where it is (holdLaunch above, and one whose store or product is not there): its record says so, only
+ * while it still lives (a store's deletion takes it), and who was emailed leaves the waitlist. With no `room` to give
+ * their places back to, the store's room errs fuller.
+ */
+async function stopLaunch(room: DataStore | null, sid: string, pid: string, member: string, job: LaunchJob): Promise<void> {
   const handled = job.cursor > 0 ? stringList(repliesFor(await redisPipeline([["LRANGE", sendKey(sid, pid), 0, job.cursor - 1]]), 1)?.[0]) : [];
   // An exact list of the cursor's length, or an exact empty one when the list is gone; anything else waits.
   if (!handled || (handled.length !== job.cursor && handled.length !== 0)) {
@@ -1097,11 +1119,12 @@ async function holdLaunch(room: DataStore, sid: string, pid: string, member: str
   // the store's room once, and its link to leave, which the launch email carried, stays counted until it lapses, as
   // takeList does. A reply that does not read gives nothing back, the room erring fuller.
   const replies = await redisPipeline([
-    ["SET", jobKey(sid, pid), JSON.stringify({ ...job, finished: at, stopped: at }), "EX", 90 * 86_400],
+    ["SET", jobKey(sid, pid), JSON.stringify({ ...job, finished: at, stopped: job.cursor < job.total ? at : 0 }), "EX", 90 * 86_400, "XX"],
     ...handled.map((email) => ["EVAL", HASH_TAKE_FIELD, 1, listKey(sid, pid), email]),
     ["DEL", sendKey(sid, pid)],
     ["SREM", JOBS, member],
   ]);
+  if (!room) return;
   const taken = Array.isArray(replies) && replies.length === handled.length + 3 ? replies.slice(1, 1 + handled.length) : [];
   const places = handled.flatMap((email, i) => (typeof taken[i] === "string" ? [[email, taken[i] as string] as const] : []));
   const freed = places.reduce((sum, [email, raw]) => sum + placeBytes(sid, pid, email, raw), 0);

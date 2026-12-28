@@ -464,6 +464,12 @@ async function main(): Promise<void> {
     redis.run(["DEL", jobAt]);
     is("launched to the one confirmed", await launch(await s.current(), s.product, { note: "", address: ADDRESS }), { ok: true, total: 1 });
     is("the late press is refused, its place not confirmed", [await confirmSpot(lateToken, await s.current()), JSON.parse(String(redis.run(["HGET", `nl:wl:${s.sid}:${s.pid}`, "late@example.com"]))).ok], [{ ok: false }, 0]);
+    is("the news they asked for is not lost with it: they are on the creator's list", await leadsOf(s), ["late@example.com"]);
+    const plainToken = joined(s, "plain@example.com", 9);
+    redis.run(["HSET", `nl:wl:${s.sid}:${s.pid}`, "plain@example.com", place(9, 0)]);
+    const counted = () => redis.keys().filter((key) => key.startsWith("nl:traffic:r:")).map((key) => redis.run(["GET", key])).filter((n) => n !== null);
+    const visitsAt = counted();
+    is("one who asked for none is refused, on no list, and nothing of the store's requests is taken", [await confirmSpot(plainToken, await s.current()), await leadsOf(s), counted()], [{ ok: false }, ["late@example.com"], visitsAt]);
     is("somebody confirmed before it is still told so", (await confirmSpot(earlyToken, await s.current())).ok, true);
     redis.run(["SET", jobAt, JSON.stringify({ ...JSON.parse(String(redis.run(["GET", jobAt]))), finished: 9 })]);
     is("control: coming soon again after that launch, a press confirms", (await confirmSpot(lateToken, await s.current())).ok, true);
@@ -502,6 +508,18 @@ async function main(): Promise<void> {
       is(what, [said, redis.run(["SISMEMBER", soonAt, s.pid])], [what === "started" ? "busy" : "threw", 0]);
       redis.run(["DEL", jobAt]);
     }
+    // Marked before, and pressed again: the mark is the product's own, so what this press did not see takes nothing off.
+    await setSoon(await s.current(), s.pid, true);
+    const looking = redis.pipeline;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const answers = await looking.call(redis, commands);
+      if (commands[0]?.[0] === "SADD" && commands[0]?.[1] === soonAt) redis.run(["SET", jobAt, "{cut"]);
+      return answers;
+    }) as typeof redis.pipeline;
+    const again = await openSoon(await s.current(), s.pid).catch(() => "threw");
+    redis.pipeline = looking;
+    is("a product already coming soon stays so when the second look does not read", [again, redis.run(["SISMEMBER", soonAt, s.pid])], ["threw", 1]);
+    await setSoon(await s.current(), s.pid, false);
     redis.run(["SET", jobAt, JSON.stringify({ handle: s.handle, note: "", address: ADDRESS, total: 0, cursor: 0, sent: 0, started: 1, finished: 0, stopped: 0 })]);
     const pipeline = redis.pipeline;
     let marks = 0;
@@ -513,6 +531,37 @@ async function main(): Promise<void> {
     redis.pipeline = pipeline;
     redis.run(["DEL", jobAt]);
     is("control: with no launch it is marked", [await openSoon(await s.current(), s.pid), redis.run(["SISMEMBER", soonAt, s.pid])], ["soon", 1]);
+  }
+
+  part("Read before review: a launch whose store is no longer at the address it began at ends, and the product is not refused for it");
+  {
+    const s = await makeStore();
+    const at = `nl:wl:${s.sid}:${s.pid}`;
+    for (const [i, email] of [...people, "still@example.com"].entries()) redis.run(["HSET", at, email, place(i, i < 2 ? 5 : 0)]);
+    is("begun", await launch(await s.current(), s.product, { note: "", address: ADDRESS }), { ok: true, total: 2 });
+    const job = JSON.parse(String(redis.run(["GET", `${at}:job`])));
+    redis.run(["SET", `${at}:job`, JSON.stringify({ ...job, handle: "nobody-here", cursor: 1, sent: 1 })]);
+    is("nothing is sent", [await run(), inJobs(s.sid, s.pid)], [0, 0]);
+    const ended = JSON.parse(String(redis.run(["GET", `${at}:job`])));
+    is("it is stopped, and who was not emailed still waits", [ended.finished > 0, ended.stopped === ended.finished, redis.run(["HKEYS", at])], [true, true, ["hal@example.com", "still@example.com"]]);
+    is("the product can be marked coming soon again", await openSoon(await s.current(), s.pid), "soon");
+    // Only its list's deletion was left: finished, with nobody said to be left out.
+    redis.run(["SET", `${at}:job`, JSON.stringify({ ...job, handle: "nobody-here", total: 0 })]);
+    redis.run(["SADD", JOBS, `${s.sid}|${s.pid}`]);
+    await run();
+    const done0 = JSON.parse(String(redis.run(["GET", `${at}:job`])));
+    is("one with nobody to email is finished, not stopped", [done0.finished > 0, done0.stopped], [true, 0]);
+    // The store's deletion took the record between the read and the write: it is not made again.
+    redis.run(["SET", `${at}:job`, JSON.stringify({ ...job, handle: "nobody-here" })]);
+    redis.run(["SADD", JOBS, `${s.sid}|${s.pid}`]);
+    const pipeline = redis.pipeline;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0]?.[0] === "SET" && commands[0]?.[1] === `${at}:job`) redis.run(["DEL", `${at}:job`]);
+      return pipeline.call(redis, commands);
+    }) as typeof redis.pipeline;
+    await run();
+    redis.pipeline = pipeline;
+    is("a record deleted meanwhile stays deleted", redis.run(["GET", `${at}:job`]), null);
   }
 
   part("The held runs' commands are in the cost registry");

@@ -50,7 +50,7 @@ async function main() {
   part("Studio messages");
   const msgs = [read("components/import-tool.tsx"), read("components/clickfunnels-funnel.tsx"), read("app/api/store/import/route.ts"), read("components/person-erase.tsx"), read("components/deals-board.tsx")].join("\n");
   is("none says \"Your plan's … for this month\" or \"or on a larger plan\"", [/Your plan's [^"]*for this month/.test(msgs), /or on a larger plan/.test(msgs)], [false, false]);
-  is("a person's erasure refused for no place shows the store's words", [read("app/api/store/person/route.ts").includes('const said = "message" in result && typeof result.message === "string" ? { message: result.message } : {};'), read("components/person-erase.tsx").includes('(answer.error === "limited" || answer.error === "unavailable") && answer.message')], [true, true]);
+  is("a person's erasure refused for no place shows the store's words", [read("app/api/store/person/route.ts").includes('const own = "message" in result && typeof result.message === "string" ? result.message : null;'), read("app/api/store/person/route.ts").includes("const words = own ?? ("), read("components/person-erase.tsx").includes("setError(answer.message || ")], [true, true, true]);
   is("a deal's workflow not started is not blamed on the month", read("components/deals-board.tsx").includes("The workflow for this stage was not started for this person."), true);
 
   done();

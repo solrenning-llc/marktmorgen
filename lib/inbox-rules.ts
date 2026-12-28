@@ -175,14 +175,23 @@ const SPELLED_EMAIL = new RegExp(
   "giu",
 );
 
+/** Digits with the marks a phone number is written with: a plus, spaces, brackets, dots, slashes and any dash. */
+const DIGITS = /[+(]?\d[\d\s()./\u2010-\u2015-]{5,}\d/g;
+/** A date in digits, on its own: 2026-12-28, 28/12/2026, 12.28.26. French phone numbers go in more pairs than that. */
+const DATES = /(?<![\d./-]|\d )(?:(?:19|20)\d{2}([./-])\d{1,2}\1\d{1,2}|\d{1,2}([./-])\d{1,2}\2(?:(?:19|20)\d{2}|\d{2}))(?![./-]?\d)/g;
+/** Two years: 2024-2026. */
+const YEARS = /(?<!\d)(?:19|20)\d{2}\s?[\u2010-\u2015-]\s?(?:19|20)\d{2}(?!\d)/g;
+/** A run of digits is taken for a phone number from seven of them on, dates and spans of years apart. */
+const withoutPhones = (value: string): string =>
+  value.replace(DIGITS, (run) => (run.replace(DATES, " ").replace(YEARS, " ").replace(/\D/g, "").length < 7 ? run : "[number]"));
+
 /** A text as it may go to the writing help: addresses (an at sign of any width, or spelled out), phone numbers and links (a bare domain too, in any case) taken out. Pure. */
 export function forAi(value: string, max = MAX_MESSAGE): string {
-  return value
+  const text = value
     .replace(/[^\s@\uFF20\uFE6B]+[@\uFF20\uFE6B][^\s@\uFF20\uFE6B]+[.\uFF0E\u3002][^\s@\uFF20\uFE6B]+/g, "[email]")
     .replace(SPELLED_EMAIL, "[email]")
     .replace(/\b(?:https?:\/\/|www\.)\S+/gi, "[link]")
     // "great.It helps": a capitalized word after a dot, with no path, starts a sentence.
-    .replace(BARE_SITE, (site: string, tld: string, path: string | undefined) => (!path && /^[A-Z][a-z]+$/.test(tld) && SENTENCE_TLDS.has(tld.toLowerCase()) ? site : "[link]"))
-    .replace(/\+?\d[\d\s().-]{7,}\d/g, "[number]")
-    .slice(0, max);
+    .replace(BARE_SITE, (site: string, tld: string, path: string | undefined) => (!path && /^[A-Z][a-z]+$/.test(tld) && SENTENCE_TLDS.has(tld.toLowerCase()) ? site : "[link]"));
+  return withoutPhones(text).slice(0, max);
 }

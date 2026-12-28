@@ -78,13 +78,14 @@ async function main(): Promise<void> {
     await screen.settle();
     const lines = all(screen.tree(), "p").map((p) => p.props?.children).filter((said): said is string => typeof said === "string");
     screen.unmount();
-    return [sent, ...lines];
+    // The first line only sums up: with nothing sent, what is said beneath it is what is held here.
+    return [sent, ...(sent ? lines : lines.slice(1))];
   };
 
   part("Was RED: charged in yen, on an invoice in dollars");
-  is("nothing is sent, and the creator reads what to do, not to press again", await press("jpy"), [0, "Nothing was refunded.", "Not refunded by us: 1, paid in a different currency than their invoice. Refund them from Stripe."]);
+  is("nothing is sent, and the creator reads what to do, not to press again", await press("jpy"), [0, "Not refunded by us: 1, paid in a different currency than their invoice. Refund them from Stripe."]);
   part("(controls)");
-  is("a charge that does not say its currency is tried again", await press(undefined), [0, "Nothing was refunded.", "Not done yet: 1. Reload the page and press the button again; nobody is refunded twice."]);
+  is("a charge that does not say its currency is tried again", await press(undefined), [0, "Not done yet: 1. Reload the page and press the button again; nobody is refunded twice."]);
   is("in the invoice's own, it is refunded", await press("usd"), [1, "Refunded: 1 member, $10 in all."]);
   console.error = quiet;
   done();

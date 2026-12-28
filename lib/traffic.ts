@@ -48,6 +48,7 @@ import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { noteReadStore } from "@/lib/page-read";
 import { deriveKey } from "@/lib/secret-box";
 import { type Store, storeFolder, storeRef } from "@/lib/store";
+import { GIVE_ALLOWANCE_BACK } from "@/lib/store-allowance";
 import { storeLiveFence } from "@/lib/store-live-cache";
 import { PARTS_PER_VISIT, SHARE_BATCH, clientDayShare, publicVisitLimit, requestLimitFor, shareAddress, visitLimitFor, visitorAddress } from "@/lib/traffic-rules";
 
@@ -647,7 +648,7 @@ export async function takePublicRequestWhy(store: Store, who: "public" | "buyer"
 /**
  * Gives back `units` of the store's window that a public request took at `now` (takePublicRequest, the same moment,
  * so the same window) and did not need: a reading taken at its worst, then measured (lib/affiliates.ts, accepting a
- * partnership by its emailed link). One DECRBY on the window's count; its connection's share of the day is not given
+ * partnership by its emailed link). One script on the window's count (giveBackCount); its connection's share of the day is not given
  * back. Best effort: a give-back that fails leaves the count higher, never lower.
  */
 export async function givePublicRequests(store: Store, units: number, now: number, from: { shared?: boolean } = {}): Promise<void> {
@@ -669,16 +670,15 @@ export async function forcePublicRequests(store: Store, units: number, now: numb
 }
 
 /**
- * Takes `units` off a window's count. A count below zero is one that was gone and that this DECRBY made anew, with no
- * expiry: the store was erased since, or the window ended (#6106). It is taken away again, the one time it is one
- * command more. Throws when Redis does not answer; the count is then as it was, or lower by the units.
+ * Takes `units` off a window's count in one step (GIVE_ALLOWANCE_BACK, lib/store-allowance.ts): a count that is gone, its
+ * store erased since or its window ended, is left gone, never made anew below zero with no expiry (#6106), whether or not
+ * the answer reaches us. Throws when Redis does not answer; the count is then as it was, or lower by the units.
  */
 async function giveBackCount(key: string, units: number): Promise<void> {
-  const left = repliesFor(await redisPipeline([["DECRBY", key, units]]), 1)?.[0];
-  if (typeof left === "number" && left < 0) await redisPipeline([["DEL", key]]);
+  await redisPipeline([["EVAL", GIVE_ALLOWANCE_BACK, 1, key, units]]);
 }
 
-/** One INCRBY (or DECRBY, below zero) on the store's window at `now`. */
+/** One INCRBY on the store's window at `now`, or, below zero, the units given back (giveBackCount). */
 async function movePublicRequests(store: Store, by: number, now: number): Promise<void> {
   const units = Math.abs(by);
   if (!Number.isSafeInteger(units) || units < 1 || !isRedisConfigured()) return;

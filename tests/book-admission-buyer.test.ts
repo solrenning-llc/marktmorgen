@@ -72,9 +72,10 @@ async function watch(headers: Record<string, string>, run: () => Promise<unknown
   atStripe = [];
   redis.pipeline = async (cmds) => {
     for (const c of cmds) {
+      // Given back by a script on the same count (lib/traffic.ts, giveBackCount).
+      if (c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:allowance-give-back:") && String(c[3]).startsWith("nl:traffic:r:")) netNow -= Number(c[4]);
       if (!String(c[1]).startsWith("nl:traffic:r:")) continue;
       if (c[0] === "INCRBY") { unitsNow += Number(c[2]); netNow += Number(c[2]); incrsNow += 1; }
-      if (c[0] === "DECRBY") netNow -= Number(c[2]);
     }
     return original(cmds);
   };

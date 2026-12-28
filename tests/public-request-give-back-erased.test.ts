@@ -1,8 +1,9 @@
 /**
  * Units of a store's public requests given back after the count they were taken from is gone (issue #6106): the store
  * was erased in between, or its window ended. DECRBY makes the missing key again, below zero and with no expiry, so a
- * count of an erased store stayed for good. It is taken away at once now, on both ways back: a hold refused past the
- * window (countRequestsAt) and what a reading did not use (givePublicRequests).
+ * count of an erased store stayed for good. One script takes them off now (GIVE_ALLOWANCE_BACK), which leaves a count
+ * that is gone gone, on both ways back: a hold refused past the window (countRequestsAt) and what a reading did not use
+ * (givePublicRequests).
  *
  * Synthetic only: the in-memory Redis, with the count deleted at the moment of the give-back.
  */
@@ -15,16 +16,21 @@ const pipeline = redis.pipeline.bind(redis);
 let asked: string[] = [];
 /** The count's key, as the code named it. */
 let counted = "nl:traffic:r:none";
-/** What happens just before the give-back: the count's key deleted, as an erasing store's is, or Redis not answering. */
-let before: "" | "erased" | "down" = "";
+/** At the give-back: the count's key deleted just before, as an erasing store's is; Redis not answering; or the count gone and the answer lost. */
+let before: "" | "erased" | "down" | "lost" = "";
 redis.pipeline = (async (commands: (string | number)[][]) => {
-  const key = String(commands[0]?.[1] ?? "");
+  const back = String(commands[0]?.[1]).startsWith("-- marktmorgen:allowance-give-back:");
+  const key = String(commands[0]?.[back ? 3 : 1] ?? "");
   if (key.startsWith("nl:traffic:r:")) {
     counted = key;
     asked.push(...commands.map((command) => String(command[0])));
-    if (commands[0]?.[0] === "DECRBY") {
+    if (back || commands[0]?.[0] === "DECRBY") {
       if (before === "down") throw new Error("the database did not answer");
-      if (before === "erased") await pipeline([["DEL", key]]);
+      if (before === "erased" || before === "lost") await pipeline([["DEL", key]]);
+      if (before === "lost") {
+        await pipeline(commands);
+        throw new Error("the answer was lost");
+      }
     }
   }
   return pipeline(commands);
@@ -46,16 +52,20 @@ async function main(): Promise<void> {
   part("What a reading did not use, given back");
   await start(9);
   await givePublicRequests(store, 4, now);
-  is("control: the count is lower by the units, in one command", [await count(), asked], ["5", ["DECRBY"]]);
+  is("control: the count is lower by the units, in one step", [await count(), asked], ["5", ["EVAL"]]);
   await givePublicRequests(store, 5, now);
-  is("control: down to none, the count stays, with its expiry", [await count(), asked], ["0", ["DECRBY", "DECRBY"]]);
+  is("control: down to none, the count stays, with its expiry", [await count(), asked, Number((await pipeline([["TTL", counted]]))[0]) > 0], ["0", ["EVAL", "EVAL"], true]);
   await start(9);
   before = "erased";
   await givePublicRequests(store, 4, now);
-  is("Was RED: the store erased in between: no count is left behind", [await count(), asked], [null, ["DECRBY", "DEL"]]);
+  is("Was RED: the store erased in between: no count is left behind", [await count(), asked], [null, ["EVAL"]]);
+  await start(9);
+  before = "lost";
+  await givePublicRequests(store, 4, now);
+  is("Was RED: the same with the answer lost on its way back", [await count(), asked], [null, ["EVAL"]]);
   await start(9);
   before = "down";
-  is("Redis not answering: nothing thrown, the count as it was", [await givePublicRequests(store, 4, now), await count(), asked], [undefined, "9", ["DECRBY"]]);
+  is("Redis not answering: nothing thrown, the count as it was", [await givePublicRequests(store, 4, now), await count(), asked], [undefined, "9", ["EVAL"]]);
 
   part("Units counted as already used, as before");
   await start(9);
@@ -73,6 +83,9 @@ async function main(): Promise<void> {
   await start(9);
   before = "erased";
   is("Was RED: the store erased in between: refused, and no count is left behind", [await holdPublicRequests(store, TOO_MANY, now), await count()], [false, null]);
+  await start(9);
+  before = "lost";
+  is("Was RED: the same with the answer lost on its way back", [await holdPublicRequests(store, TOO_MANY, now), await count()], [false, null]);
   await start(9);
   before = "down";
   is("Redis not answering: refused all the same", await holdPublicRequests(store, TOO_MANY, now), false);

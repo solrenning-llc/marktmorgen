@@ -28,7 +28,7 @@ async function main(): Promise<void> {
   const page = async (query: Record<string, string | string[]>) => {
     const html = renderToStaticMarkup(await StudioRequestsPage({ searchParams: Promise.resolve(query) }));
     const typed = [...html.matchAll(/<input[^>]*\bvalue="([^"]*)"/g)].map((m) => m[1]);
-    return { filled: [deal.email, deal.title, "125"].map((value) => typed.includes(value)), typed, unread: html.includes(UNREAD), form: html.includes('id="pr-email"') };
+    return { byHand: html.includes(", or type it yourself"), filled: [deal.email, deal.title, "125"].map((value) => typed.includes(value)), typed, unread: html.includes(UNREAD), form: html.includes('id="pr-email"') };
   };
 
   part("Opened from a deal");
@@ -47,14 +47,22 @@ async function main(): Promise<void> {
   const real = redis.pipeline;
   const quiet = console.error;
   console.error = () => {};
+  let whole = false;
   redis.pipeline = (async (commands: (string | number)[][]) => {
-    if (commands.some((c) => String(c[1]).startsWith("nl:crm:"))) throw new Error("Redis request timed out");
+    if (commands.some((c) => String(c[1]).startsWith("nl:crm:") || (whole && /^nl:payreq/.test(String(c[1]))))) throw new Error("Redis request timed out");
     return real.call(redis, commands);
   }) as typeof redis.pipeline;
   const lost = await page({ deal: deal.id });
+  whole = true;
+  const nothing = await page({ deal: deal.id });
+  whole = false;
+  // Its Stripe account no longer takes payments: the form is there, and no request can be sent.
+  who.store = { ...(who.store as Store), stripeChargesEnabled: false } as Store;
+  const closed = await page({ deal: deal.id });
   redis.pipeline = real;
   console.error = quiet;
   is("the page says so, over an empty form", [lost.unread, lost.form, lost.filled], [true, true, [false, false, false]]);
+  is("to type it by hand is offered only with a form that can be sent", [lost, nothing, closed].map((one) => [one.unread, one.form, one.byHand]), [[true, true, true], [true, false, false], [true, true, false]]);
   done();
 }
 

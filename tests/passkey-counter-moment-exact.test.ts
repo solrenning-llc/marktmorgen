@@ -34,16 +34,18 @@ async function outcome<T>(work: () => Promise<T>): Promise<T | string> {
 }
 
 let n = 0;
-async function withCounter(counter: unknown): Promise<unknown> {
+/** A list whose one passkey is changed by `bend`, then read: its counters, or "unknown". */
+async function bentKey(bend: (passkey: Record<string, unknown>) => unknown): Promise<unknown> {
   const email = `counter-${++n}@example.com`;
   const key = makePasskey(email, `key-${n}`);
   await key.keep();
   const [raw] = (await redis.pipeline([["GET", listKey(email)]])) as [string];
   const list = JSON.parse(raw) as Record<string, unknown>[];
-  list[0]!.counter = counter;
-  await redis.pipeline([["SET", listKey(email), JSON.stringify(list)]]);
+  await redis.pipeline([["SET", listKey(email), JSON.stringify([bend(list[0]!)])]]);
   return outcome(async () => (await listPasskeys(email)).map((p) => p.counter));
 }
+
+const withCounter = (counter: unknown) => bentKey((passkey) => ({ ...passkey, counter }));
 
 async function withMoment(field: "atOf" | "told" | "since", moment: unknown): Promise<unknown> {
   const email = `moment-${++n}@example.com`;
@@ -69,6 +71,18 @@ async function main(): Promise<void> {
     is(`${label}: unknown`, await withCounter(counter), "unknown");
   }
 
+  part("A passkey that is not one, with a counter that reads, is unknown too");
+  is("control: the passkey as it was written", await bentKey((passkey) => passkey), [0]);
+  for (const [label, bend] of [
+    ["nothing in its place", () => null],
+    ["a text in its place", () => "passkey"],
+    ["a list in its place", (passkey: Record<string, unknown>) => [passkey]],
+    ["an id that is not a text", (passkey: Record<string, unknown>) => ({ ...passkey, id: 7 })],
+    ["a key that is not a text", (passkey: Record<string, unknown>) => ({ ...passkey, publicKey: 7 })],
+  ] as [string, (passkey: Record<string, unknown>) => unknown][]) {
+    is(`${label}: unknown`, await bentKey(bend), "unknown");
+  }
+
   part("Item 3: controls, moments as writeDrop writes them");
   is("a removal's moment", await withMoment("atOf", Date.now() + 3_600_000), "read");
   is("when the owner was told", await withMoment("told", Date.now() - 1000), "read");
@@ -76,7 +90,7 @@ async function main(): Promise<void> {
 
   part("Item 3: a moment in another shape is unknown");
   for (const field of ["atOf", "told", "since"] as const) {
-    for (const [label, moment] of [["negative", -1], ["a fraction", 1.5], ["past the safe range", 2 ** 60]] as const) {
+    for (const [label, moment] of [["text", "5"], ["negative", -1], ["a fraction", 1.5], ["past the safe range", 2 ** 60]] as const) {
       is(`${field} ${label}: unknown`, await withMoment(field, moment), "unknown");
     }
   }

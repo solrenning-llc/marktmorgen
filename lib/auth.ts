@@ -448,7 +448,7 @@ export async function sessionMark(id: string | undefined, email: string): Promis
   if (!replies || replies.some((reply) => reply !== null && typeof reply !== "string")) throw new UnknownReplyError("a session's second step");
   const [owner, mark] = replies as (string | null)[];
   if (!owner || owner !== normaliseEmail(email)) return null;
-  return mark ? mark : null;
+  return mark || null;
 }
 
 /** The step a mark names: "passkey:<id>" is a passkey. */

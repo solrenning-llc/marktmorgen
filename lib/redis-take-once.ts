@@ -22,7 +22,7 @@ export async function takeOnce(key: string): Promise<unknown> {
     if (!notServed(error)) throw error;
     const read = repliesFor(await redisPipeline([["GET", key]]), 1);
     const removed = repliesFor(await redisPipeline([["DEL", key]]), 1);
-    replies = read && removed && countOf(removed[0]) === 1 ? read : null;
+    replies = removed && countOf(removed[0]) === 1 ? read : null;
   }
   return replies ? replies[0] : null;
 }

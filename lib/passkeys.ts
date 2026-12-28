@@ -200,8 +200,8 @@ export async function listPasskeys(email: string): Promise<Passkey[]> {
   }
   // The signature counter too, as registration and sign-in write it: a whole number from 0 up (rule 24; Codex G, #4287
   // item 2). Any other shape is never handed to WebAuthn's verification as 0, the counter that guards against a clone.
-  const counted = (c: unknown) => typeof c === "number" && Number.isSafeInteger(c) && c >= 0;
-  const whole = (p: unknown) => Boolean(p) && typeof p === "object" && !Array.isArray(p) && typeof (p as Passkey).id === "string" && typeof (p as Passkey).publicKey === "string" && counted((p as Passkey).counter);
+  const counted = (c: unknown) => Number.isSafeInteger(c) && (c as number) >= 0;
+  const whole = (p: Partial<Passkey> | null) => typeof p?.id === "string" && typeof p.publicKey === "string" && counted(p.counter);
   if (!Array.isArray(value) || !value.every(whole)) throw new UnknownReplyError("a passkey list");
   // Never more than an account may hold, and each credential once (Codex G on #2723): a list past either is not one
   // this code wrote, and is never cut down to fit, since what is cut would be lost on the next write.
@@ -425,7 +425,7 @@ async function readDrop(email: string): Promise<DropRecord | null> {
   // A moment as writeDrop writes it: whole milliseconds after 0 and within what a JavaScript date holds (rule 24; Codex
   // G, #4287 item 3; Claude 3 yUZf's LEVE on #5144). A removal's moment of 0 would remove the passkey at once, and one
   // past 8.64e15 would put it off for good: neither is ever written (atOf is the ask's time plus the wait).
-  const moment = (x: unknown): x is number => typeof x === "number" && Number.isSafeInteger(x) && x > 0 && x <= 8.64e15;
+  const moment = (x: unknown): x is number => Number.isSafeInteger(x) && (x as number) > 0 && (x as number) <= 8.64e15;
   if (!plain(parsed)) throw unknown();
   const value = parsed;
   // Built as entries, never by assigning keys, so an id such as "__proto__" stays an id.

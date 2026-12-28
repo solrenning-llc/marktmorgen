@@ -133,6 +133,7 @@ async function main(): Promise<void> {
   is("one reply more: the team's door does not open, and it is not said that the step is missing", await bent((c, r) => marks(c, r, (x) => [...x, "extra"]), () => thrown(() => teamTwoStepBlocks(shop, MATE, "editor", session))), "unknown");
   const linked = await openSession(MATE);
   is("control: a session with no second step is held at the door", await teamTwoStepBlocks(shop, MATE, "editor", linked), true);
+  is("another account's session has no mark for this one, though its step was a passkey", await sessionMark(session, PLAIN), null);
   is("control: a session that is gone has no mark", await sessionMark("f".repeat(64), MATE), null);
 
   done();

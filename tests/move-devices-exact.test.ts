@@ -19,8 +19,14 @@ const TO = "devices-to@example.com";
 const KNOWN = ["a".repeat(40), "b".repeat(40)];
 
 const original = redis.pipeline.bind(redis);
+/** How many trips that delete the old set never reach Redis. */
+let refuse = 0;
 let reshape: ((commands: (string | number)[][], answer: unknown[]) => unknown[]) | null = null;
 redis.pipeline = (async (commands: (string | number)[][]) => {
+  if (refuse > 0 && commands[0]?.[0] === "DEL") {
+    refuse -= 1;
+    throw new Error("Redis did not answer");
+  }
   const answer = await original(commands);
   return reshape ? reshape(commands, answer) : answer;
 }) as typeof redis.pipeline;
@@ -57,6 +63,14 @@ async function main(): Promise<void> {
     is(`${label}: the new address knows no browser, and its set is not empty, so the next one is told of`, members(TO), ["0".repeat(40)]);
     is(`${label}: the old set is gone, so an account made there later starts with no known browser`, members(FROM), []);
   }
+
+  part("Read before review: the trip that deletes the old set does not reach Redis");
+  const failed = onSmembers(() => { throw new Error("Redis did not answer"); });
+  refuse = 1;
+  is("once: it is asked again, and done", [await attempt(failed), members(FROM), members(TO), refuse], ["kept", [], ["0".repeat(40)], 0]);
+  refuse = 3;
+  is("twice: it is not asked a third time", [await attempt(failed), members(FROM), refuse], ["kept", KNOWN, 1]);
+  refuse = 0;
 
   done();
 }

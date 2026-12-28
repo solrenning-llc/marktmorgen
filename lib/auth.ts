@@ -1212,9 +1212,11 @@ export async function moveDevices(from: string, to: string): Promise<void> {
     // whoever makes an account at that address later, with no "new sign-in" email for them. This overrides, on purpose,
     // the note that a read not known must not delete (Claude 5 ibqho on #5146): the cost now is a "new sign-in"
     // email to the account for each browser it knew, the safe way: BROWSERS_LOST keeps the new set from being empty, which
-    // noteSignIn takes for an account's very first browser and tells nobody of. On this path only; the move's own trip is
-    // as before.
-    await redisPipeline([["DEL", await devicesKey(from)], ["SADD", await devicesKey(to), BROWSERS_LOST], ["EXPIRE", await devicesKey(to), DEVICE_TTL_SECONDS]]).catch(() => undefined);
+    // noteSignIn takes for an account's very first browser and tells nobody of. It stays, as one of MAX_DEVICES. On this
+    // path only; the move's own trip is as before. Asked twice when the first is not confirmed: each step is the same
+    // done again, and what made the read fail may be over.
+    const lost: (string | number)[][] = [["DEL", await devicesKey(from)], ["SADD", await devicesKey(to), BROWSERS_LOST], ["EXPIRE", await devicesKey(to), DEVICE_TTL_SECONDS]];
+    await redisPipeline(lost).catch(() => redisPipeline(lost)).catch(() => undefined);
     throw new UnknownReplyError("the browsers an account signs in from");
   }
   // One trip, as before: the move's priced envelope counts its pipelines (tests/move-cost.test.ts).

@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import test from "node:test";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setSubscription, storeForEmail } from "@/lib/store";
-import { orderWriteIfHeld } from "@/lib/order-data";
+import { ORDER_WRITE_IF_HELD, orderWriteIfHeld } from "@/lib/order-data";
 import { feedToken, forgetPodcastPerson } from "@/lib/podcast-access";
 import { store as redis } from "./redis-stub";
 import { paidPeriod } from "./billing-period-fixture";
@@ -53,7 +53,7 @@ test("a deletion between the repair's read and its write leaves no grant behind"
   }) as Pipeline;
   let link: string | null;
   try {
-    link = await feedToken(store, id, EMAIL).catch(() => null);
+    link = await feedToken(store, id, EMAIL);
   } finally {
     redis.pipeline = original;
   }
@@ -78,7 +78,7 @@ test("a deletion and a new purchase in between: only the grant the new index nam
   }) as Pipeline;
   let link: string | null;
   try {
-    link = await feedToken(store, id, EMAIL).catch(() => null);
+    link = await feedToken(store, id, EMAIL);
   } finally {
     redis.pipeline = original;
   }
@@ -95,12 +95,26 @@ test("a held write needs its key and the value, and an answer nobody knows is ne
   const write = (key: string, value: string) => orderWriteIfHeld(store, [["SET", "nl:pod:t:x", "y", "NX"]], key, value);
   await assert.rejects(write("", "v"), /needs its key/);
   await assert.rejects(write("k", ""), /needs its key/);
-  redis.pipeline = (async () => [[-1]]) as Pipeline;
+  await assert.rejects(write("k".repeat(513), "v"), /needs its key/);
   try {
-    await assert.rejects(write("k", "v"));
+    for (const unknown of [[-1], [-3, 1], []]) {
+      redis.pipeline = (async () => [unknown]) as Pipeline;
+      await assert.rejects(write("k", "v"), JSON.stringify(unknown));
+    }
+    redis.pipeline = (async () => [[-3]]) as Pipeline;
+    assert.equal(await write("k", "v"), null, "the key no longer holds it");
   } finally {
     redis.pipeline = original;
   }
+});
+
+test("the in-memory Redis refuses the held write without its key, and counts each as one script", async () => {
+  await world();
+  const before = redis.scriptCalls;
+  for (const count of [1, "x"]) assert.deepEqual(await original([["EVAL", ORDER_WRITE_IF_HELD, count, "k", "v"]]), [[-1]]);
+  assert.equal(redis.scriptCalls, before);
+  assert.deepEqual(await original([["EVAL", ORDER_WRITE_IF_HELD, 2, "nl:data:x", "k", "v"]]), [[-3]]);
+  assert.equal(redis.scriptCalls, before + 1);
 });
 
 test("control: with no deletion, the repair writes the grant and hands out the indexed token", async () => {

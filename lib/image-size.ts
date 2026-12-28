@@ -1,4 +1,11 @@
 /**
+ * What may stand before a JPEG's frame and carries its own length: tables (C4, CC, DB), a line count (DC), a restart
+ * interval (DD), an application's block (E0-EF) and a comment (FE). Anything else is passed over by some readers and
+ * by its "length" by others, so a file could say one shape here and another to a browser: it says none.
+ */
+const JPEG_BLOCK = (marker: number) => [0xc4, 0xcc, 0xdb, 0xdc, 0xdd, 0xfe].includes(marker) || (marker >= 0xe0 && marker <= 0xef);
+
+/**
  * How wide and tall a WebP or a JPEG is, read from its own first bytes, or
  * null. A creator's browser measures the picture it uploads; here nothing
  * drew it, so the file is asked.
@@ -26,12 +33,17 @@ export function imageSize(bytes: Uint8Array): { width: number; height: number } 
     while (at + 9 < bytes.length) {
       if (bytes[at] !== 0xff) return null;
       const marker = bytes[at + 1];
+      // A marker may be led by any number of FF bytes: they are not one of their own.
+      if (marker === 0xff) {
+        at += 1;
+        continue;
+      }
       const length = (bytes[at + 2] << 8) | bytes[at + 3];
       // A start-of-frame marker: every C0–CF but the three that are tables.
       if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
         return { width: (bytes[at + 7] << 8) | bytes[at + 8], height: (bytes[at + 5] << 8) | bytes[at + 6] };
       }
-      if (length < 2) return null;
+      if (!JPEG_BLOCK(marker) || length < 2) return null;
       at += 2 + length;
     }
   }

@@ -158,6 +158,27 @@ test("a mark written with no end to it is taken off, never left to close the for
   }
 });
 
+test("a mark not known to be lifted, or to have an end, is said in the log, each in its own words", async () => {
+  for (const [what, cut, words] of [
+    ["the lift not answered in its shape", (batch: (string | number)[][]) => batch.length === 1 && batch[0][0] === "SREM", /^lifting the research deletion's mark failed/],
+    ["nor the end asked for twice", (batch: (string | number)[][]) => batch.length === 2 && batch[1][0] === "EXPIRE", /^the research deletion's mark may be left with no end/],
+  ] as const) {
+    const said: string[] = [];
+    const log = console.error;
+    console.error = (...given: unknown[]) => { said.push(String(given[0])); };
+    store.pipeline = (async (batch: (string | number)[][]) => (batch[0]?.[1] === forgetMarkKey("nora@example.com") && cut(batch) ? ["odd"] : pipeline(batch))) as typeof store.pipeline;
+    try {
+      await forgetResearchPerson("nora@example.com").catch(() => null);
+    } finally {
+      store.pipeline = pipeline;
+      console.error = log;
+    }
+    assert.equal(said.length, 1, what);
+    assert.match(said[0], words, what);
+  }
+  await pipeline([["DEL", forgetMarkKey("nora@example.com")]]);
+});
+
 test("a deletion that did not end confirmed leaves the mark, so the form stays closed to the address until it expires", async () => {
   await fresh();
   await pipeline([["LPUSH", RESPONSES_KEY, answer("ana@example.com")]]);

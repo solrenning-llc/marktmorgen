@@ -218,14 +218,18 @@ export async function forgetResearchPerson(email: string): Promise<number> {
   // only its own, so neither opens the form while the other still walks, whichever ends first.
   const own = randomUUID();
   const unlifted = (error: unknown) => console.error("lifting the research deletion's mark failed", error);
-  const lift = () => redisPipeline([["SREM", forgetMarkKey(person.address), own]]).catch(unlifted);
+  const lift = () => redisPipeline([["SREM", forgetMarkKey(person.address), own]]).then((replies) => {
+    const gone = repliesFor(replies, 1)?.[0];
+    if (gone !== 0 && gone !== 1) unlifted(new UnknownReplyError("the research deletion's mark lifted"));
+  }, unlifted);
   const mark = await redisPipeline([["SADD", forgetMarkKey(person.address), own], ["EXPIRE", forgetMarkKey(person.address), FORGET_MARK_SECONDS]]).then((replies) => repliesFor(replies, 2)).catch((error: unknown) => error as Error);
   if (!Array.isArray(mark) || mark[0] !== 1 || mark[1] !== 1) {
     // Its entry may be there, and the mark with no end set: the entry is taken off and the end asked for again. Only when
     // neither is done, which the log says, does the form stay closed to the address, until its next deletion sets the end.
+    const endless = (error: unknown) => console.error("the research deletion's mark may be left with no end: the form may stay closed to the address until its next deletion", error);
     await redisPipeline([["SREM", forgetMarkKey(person.address), own], ["EXPIRE", forgetMarkKey(person.address), FORGET_MARK_SECONDS]]).then((replies) => {
-      if (repliesFor(replies, 2)?.some((reply) => reply !== 0 && reply !== 1) !== false) unlifted(new UnknownReplyError("the research deletion's mark taken off"));
-    }, unlifted);
+      if (repliesFor(replies, 2)?.some((reply) => reply !== 0 && reply !== 1) !== false) endless(new UnknownReplyError("the research deletion's mark taken off"));
+    }, endless);
     throw mark instanceof Error ? mark : new UnknownReplyError("the research deletion's mark");
   }
   let removed = 0;

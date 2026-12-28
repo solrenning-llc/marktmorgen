@@ -28,6 +28,7 @@ import { done, is, part } from "./check";
 const clock = installVirtualClock({ maxMs: 1_500 });
 const actual = memory.pipeline.bind(memory);
 let failKeys = false;
+let failRows = false;
 /** The same short outage goes on after the key's write: nothing that gives a count back answers either. */
 let goesOn = false, failBack = false;
 (memory as unknown as { pipeline: typeof memory.pipeline }).pipeline = (async (commands: (string | number)[][]) => {
@@ -35,6 +36,7 @@ let goesOn = false, failBack = false;
     failBack = goesOn;
     throw new Error("redis: connection reset");
   }
+  if (failRows && commands.some((c) => c[0] === "HMGET" && String(c[1]).startsWith("nl:store:leads:"))) throw new Error("redis: connection reset");
   if (failBack && commands.some((c) => (c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:give-back-floor")) || String(c[1]).startsWith("nl:mail:ramp:"))) throw new Error("redis: connection reset");
   return actual(commands);
 }) as typeof memory.pipeline;
@@ -112,6 +114,22 @@ async function main(): Promise<void> {
   is("the reader is still to be sent, and nothing reached the provider", [outage, dispatch.calls], [{ stopped: "retry", rest: ["third@example.com"] }, 0]);
   const recovered = await sendTo(store, ["third@example.com"], "Synthetic", "Test only", "link-keys-outage", SEQUENCE);
   is("and is sent once Redis answers", [recovered.done, dispatch.calls], [["third@example.com"], 1]);
+
+  part("The readers cannot be read, or the email service took nothing: what was taken is given back as well");
+  await upsertContact(store.listId!, "fourth@example.com", { agreed: true, explicit: true, source: "free", sid: store.sid, clicks: true, title: "The Guide" }, ROOM);
+  for (const [name, stopped, calls] of [["the readers cannot be read", "retry", 0], ["the service took nothing", "sender", 1]] as const) {
+    memory.run(["DEL", ramp]);
+    await startRamp(healthId(store), RAMP_TRIGGER);
+    const was = [memory.run(["GET", ramp]), await usedThisMonth(store.listId, windowId(store))];
+    dispatch.calls = 0;
+    failRows = calls === 0;
+    dispatch.outcome = "waiting";
+    const held = await sendTo(store, ["fourth@example.com"], "Synthetic", "Test only", "link-keys-held", SEQUENCE).then((r) => ({ stopped: r.stopped, rest: r.rest }), (error: unknown) => ({ threw: String(error) }));
+    failRows = false;
+    dispatch.outcome = "sent";
+    is(`${name}: to be sent later`, [held, dispatch.calls], [{ stopped, rest: ["fourth@example.com"] }, calls]);
+    is(`${name}: the portion and the month as they were`, [memory.run(["GET", ramp]), await usedThisMonth(store.listId, windowId(store))], was);
+  }
   clock.restore();
   done();
 }

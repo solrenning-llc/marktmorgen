@@ -55,7 +55,7 @@ async function main() {
     }) as typeof redis.pipeline;
     let first: Response;
     try { first = await POST(request()); } finally { redis.pipeline = real; }
-    is("the upload asks for a retry, never final success", [first.status, await first.json()], [503, { ok: false, error: "waiting_unread" }]);
+    is("the upload asks for a retry, never final success", [first.status, await first.json()], [503, { ok: false, error: "waiting_unread", elsewhere: 0 }]);
     is("its key is kept once and the buyer still waits", await real([["LLEN", `${base}:pool`], ["HEXISTS", `${base}:waiting`, reference]]), [1, 1]);
     const again = await POST(request());
     const result = await again.json();

@@ -352,7 +352,7 @@ async function readSale(store: Store, product: Listing, reference: string): Prom
   return waiting === 1 && activeKeys(product) ? { state: "waiting" } : null;
 }
 
-/** Failures that came after a key left the pool: it may have been given or not, so it is never put back for somebody else. */
+/** Failures that came once a key had left the pool, or may have: it may have been given or not, so it is never put back for somebody else. */
 const tookAKey = new WeakSet<Error>();
 
 /**
@@ -382,7 +382,11 @@ export async function keyForSale(store: Store, product: Listing, reference: stri
     throw new Error("could not make a unique license key");
   }
 
-  const [popped] = await redisPipeline([["LPOP", poolKey(store, product)]]);
+  const mayHaveTaken = (error: unknown): never => {
+    if (error instanceof Error) tookAKey.add(error);
+    throw error;
+  };
+  const [popped] = await redisPipeline([["LPOP", poolKey(store, product)]]).catch(mayHaveTaken);
   if (typeof popped !== "string" || !popped) {
     const [added] = await redisPipeline([
       ["HSETNX", waitingKey(store, product), reference, JSON.stringify({ e: email, at: Math.floor(Date.now() / 1000) })],
@@ -390,10 +394,7 @@ export async function keyForSale(store: Store, product: Listing, reference: stri
     if (Number(added) === 1) await tellCreatorEmpty(store, product, reference, email);
     return { state: "waiting" };
   }
-  const result = await settle(store, product, reference, email, popped, true).catch((error: unknown) => {
-    if (error instanceof Error) tookAKey.add(error);
-    throw error;
-  });
+  const result = await settle(store, product, reference, email, popped, true).catch(mayHaveTaken);
   if (result?.state === "issued" && result.key === popped) await warnIfLow(store, product);
   return result;
 }
@@ -484,11 +485,16 @@ export type UploadResult = {
   unread: number;
   /** Waiting buyers who paid at Stripe while no Stripe account is connected to ask about refunds: they keep their place. */
   disconnected: number;
+  /** Waiting buyers whose refund is on its way, or a payment plan's whose first payment was given back: no key, and they keep their place. */
+  leaving: number;
+  /** Buyers served who paid at another Stripe account than the one connected now: nobody could ask about their refunds. */
+  elsewhere: number;
 };
 
 /** The upload may already have kept keys, but its waiting buyers were not read. Repeating the same list resumes it. */
 export class WaitingKeysUnreadableError extends UnknownReplyError {
-  constructor() {
+  /** `elsewhere`: as in UploadResult, of those served before it stopped, who are out of the line when the list is sent again. */
+  constructor(readonly elsewhere = 0) {
     super("the license keys' waiting buyers");
     this.name = "WaitingKeysUnreadableError";
   }
@@ -543,9 +549,9 @@ export async function addKeys(store: Store, product: Listing, keys: string[], or
   if (added > 0) await redisPipeline([["DEL", warnedKey(store, product)]]);
   // A retry may contain only keys this first upload already kept. The waiting obligation still needs its turn.
   const waiting = await serveWaiting(store, product, origin);
-  if (waiting.unknown) throw new WaitingKeysUnreadableError();
+  if (waiting.unknown) throw new WaitingKeysUnreadableError(waiting.elsewhere);
   const [after] = await redisPipeline([["LLEN", poolKey(store, product)]]);
-  return { added, known, overflow, left: Number(after) || 0, served: waiting.served, unread: waiting.unread, disconnected: waiting.disconnected };
+  return { added, known, overflow, left: Number(after) || 0, served: waiting.served, unread: waiting.unread, disconnected: waiting.disconnected, leaving: waiting.leaving, elsewhere: waiting.elsewhere };
 }
 
 /** Takes every key still in the pool out, so none of them is ever given. */
@@ -1282,12 +1288,19 @@ const SERVE_MS = 40_000;
  * Whether a waiting sale's money is still the creator's, asked of Stripe now: "kept"; "leaving" while a refund of all
  * of it is on its way, which may still fail, so the buyer keeps their place; "back" once it went through or was lost to
  * a dispute. A payment plan is asked by its first payment, as the refund job does, and is only ever "leaving": that job
- * settles it. Throws when Stripe does not say, never "kept" (rule 24).
+ * settles it. "elsewhere" when this account does not have the sale at all: it was paid at the one the store had before,
+ * which nobody can ask any more. Throws when Stripe does not say, never "kept" (rule 24).
  */
-async function moneyOfSale(account: string, reference: string): Promise<"kept" | "leaving" | "back"> {
+async function moneyOfSale(account: string, reference: string): Promise<"kept" | "leaving" | "back" | "elsewhere"> {
   const offer = reference.startsWith("pi_");
   const at = encodeURIComponent(reference);
-  const read: unknown = await onAccount("GET", account, offer ? `/payment_intents/${at}?expand[]=latest_charge` : `/checkout/sessions/${at}?expand[]=payment_intent.latest_charge`);
+  let read: unknown;
+  try {
+    read = await onAccount("GET", account, offer ? `/payment_intents/${at}?expand[]=latest_charge` : `/checkout/sessions/${at}?expand[]=payment_intent.latest_charge`);
+  } catch (error) {
+    if (error instanceof StripeError && error.status === 404 && error.code === "resource_missing") return "elsewhere";
+    throw error;
+  }
   if (!plainObject(read) || ownField(read, "id") !== reference) throw new StripeReplyUnreadable("a waiting sale");
   const payment = offer ? read : ownField(read, "payment_intent");
   const charge = plainObject(payment) ? ownField(payment, "latest_charge") : undefined;
@@ -1308,7 +1321,7 @@ async function letGo(store: Store, product: Listing, reference: string): Promise
   await refundedSale(store, product, reference, true);
 }
 
-type Served = { served: number; unread: number; disconnected: number; unknown: boolean };
+type Served = Pick<UploadResult, "served" | "unread" | "disconnected" | "leaving" | "elsewhere"> & { unknown: boolean };
 
 /**
  * Gives every waiting buyer a key from the uploaded pool, and emails it. A line that does not read is not "nobody waits"
@@ -1317,39 +1330,41 @@ type Served = { served: number; unread: number; disconnected: number; unknown: b
  * Stripe is asked about each sale paid there first: the five-minute job reads refunds only while some product hands out
  * keys (storeHasKeys), so with the only one switched off and on again, a buyer refunded in between was still in line,
  * unmarked. One it does not answer about is given nothing, and the next upload goes on (unknown). With no Stripe
- * account connected it cannot be asked: who paid there keeps their place (disconnected).
+ * account connected it cannot be asked: who paid there keeps their place (disconnected). With another one connected, no
+ * upload could ever ask: they paid, so they are given their key, as before, and the creator, who can revoke it, is told
+ * (elsewhere).
  */
 async function serveWaiting(store: Store, product: Listing, origin: string): Promise<Served> {
   const raw = repliesFor(await redisPipeline([["HGETALL", waitingKey(store, product)]]).catch(() => null), 1)?.[0];
   const flat = stringList(raw);
-  if (!flat || flat.length % 2 !== 0) return { served: 0, unread: 0, disconnected: 0, unknown: true };
+  const line: Served = { served: 0, unread: 0, disconnected: 0, leaving: 0, elsewhere: 0, unknown: false };
+  if (!flat || flat.length % 2 !== 0) return { ...line, unknown: true };
   const account = store.stripeAccountId;
   const until = Date.now() + SERVE_MS;
-  let disconnected = 0;
-  let unknown = false;
-  let served = 0;
-  let unread = 0;
   for (let at = 0; at < flat.length; at += 2) {
     const reference = flat[at];
     const email = waitingAddress(flat[at + 1]);
     if (email === null) {
-      unread += 1;
+      line.unread += 1;
       continue;
     }
-    if (Date.now() >= until) return { served, unread, disconnected, unknown: true };
+    if (Date.now() >= until) return { ...line, unknown: true };
+    let elsewhere = false;
     if (PAID_AT_STRIPE.test(reference)) {
       if (!account) {
-        disconnected += 1;
+        line.disconnected += 1;
         continue;
       }
       try {
         const money = await moneyOfSale(account, reference);
         if (money === "back") await letGo(store, product, reference);
-        if (money !== "kept") continue;
+        if (money === "leaving") line.leaving += 1;
+        if (money === "back" || money === "leaving") continue;
+        elsewhere = money === "elsewhere";
       } catch (error) {
         console.error("asking whether a waiting buyer was refunded failed", store.handle, error);
         // One buyer Stripe says nothing about holds nobody else up.
-        unknown = true;
+        line.unknown = true;
         continue;
       }
     }
@@ -1365,14 +1380,15 @@ async function serveWaiting(store: Store, product: Listing, origin: string): Pro
     } catch (error) {
       console.error("giving a waiting buyer their key failed", store.handle, error);
       // A key left the pool and is not known to have been given: the next buyer would take, and could lose, another one.
-      if (error instanceof Error && tookAKey.has(error)) return { served, unread, disconnected, unknown: true };
-      unread += 1;
+      if (error instanceof Error && tookAKey.has(error)) return { ...line, unknown: true };
+      line.unread += 1;
       continue;
     }
     // A sale refunded while it waited is given nothing, and lets its place go: the next buyer is still served.
     if (!given) continue;
     if (given.state !== "issued") break;
-    served += 1;
+    line.served += 1;
+    if (elsewhere) line.elsewhere += 1;
     if (!email) continue;
     const g = givingWords(store.language);
     await sendEmail({ meter: { by: "order", store },
@@ -1393,5 +1409,5 @@ async function serveWaiting(store: Store, product: Listing, origin: string): Pro
       idempotencyKey: `nimbus-key:${store.statsId}:${product.id}:${reference}`,
     }).catch((error) => console.error("emailing a waiting buyer their key failed", error));
   }
-  return { served, unread, disconnected, unknown };
+  return line;
 }

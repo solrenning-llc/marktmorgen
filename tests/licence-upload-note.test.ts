@@ -19,7 +19,7 @@ globalThis.fetch = (async (_input: unknown, init?: RequestInit) =>
 
 const product = { id: "prod01", title: "Synthetic app", keys: { ...DEFAULT_KEYS, source: "pool" }, price: "40", priceCents: 4_000, recurring: null, call: null, course: null, bundle: null, link: "https://example.test/app" } as unknown as Product;
 type Props = Record<string, (event?: unknown) => unknown>;
-const said = (tree: unknown, role: string) => find(tree, (n) => n.props?.role === role).map((n) => texts(n).join("")).filter((text) => /waiting|Skipped/.test(text));
+const said = (tree: unknown, role: string) => find(tree, (n) => n.props?.role === role).map((n) => texts(n).join("")).filter((text) => /waiting|Skipped|given a key/.test(text));
 
 /** Keys pasted and sent through the panel's own form, and what it then says. */
 async function send(given: Record<string, unknown>) {
@@ -51,7 +51,12 @@ async function main() {
   const several = (await send({ ...kept, served: 0, unread: 1, disconnected: 2 })).note;
   is("beside one that could not be read, each said apart", [/1 waiting buyer's order could not be read/.test(several[0]), /2 waiting buyers paid through Stripe/.test(several[0])], [true, true]);
 
+  const left = (await send({ ...kept, served: 2, unread: 0, leaving: 1, elsewhere: 1 })).note;
+  is("one being refunded, and one who paid through another Stripe account", [left.length, left[0].includes("1 waiting buyer is being refunded, so they have no key for now."), left[0].includes("1 of the buyers given a key paid through a Stripe account you used before")], [1, true, true]);
+
   part("The line itself could not be read");
+  const partly = await send({ ok: false, error: "waiting_unread", elsewhere: 2 });
+  is("some given before it stopped are said too", [partly.error.length, /^2 of the buyers given a key paid through a Stripe account you used before/.test(partly.note[0])], [1, true]);
   const unread = await send({ ok: false, error: "waiting_unread" });
   is("said as that, with what to do, and nothing said to be given", [unread.note, unread.error.length, /^We could not finish checking who is waiting for keys.*Send the same list again/.test(unread.error[0])], [[], 1, true]);
   done();

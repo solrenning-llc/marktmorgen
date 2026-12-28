@@ -180,6 +180,25 @@ async function main() {
   mailTakes = 8_000;
   is("and the time says where it goes on from, as for the others", [await run(20), place(account)], [names(0, 3), "sub_marinaMember2"]);
 
+  part("A membership paid some other way than by card");
+  fresh();
+  account = await shop("canal", 2);
+  {
+    const [debit, card] = lists[account];
+    cards.set("pm_canalCustomer0", debit.default_payment_method);
+    (debit.customer as { invoice_settings: { default_payment_method: string } }).invoice_settings.default_payment_method = "pm_canalCustomer0";
+    debit.default_payment_method = { id: "pm_canalDebit000", type: "sepa_debit", sepa_debit: { last4: "3000" } };
+    is("nobody is told about a card that does not pay it", [await run(20), card.id], [["canal1"], "sub_canalMember1"]);
+  }
+
+  part("A list longer than one run reads");
+  fresh();
+  account = await shop("fjord", 7);
+  pageSize = 1;
+  const read = await run(20);
+  is("it stops after its pages, and keeps the place", [read.length < 7, place(account)], [true, `sub_fjordMember${read.length - 1}`]);
+  is("and the next run goes on from there", (await run(20))[0], `fjord${read.length}`);
+
   part("The run ends on a store");
   fresh();
   for (const name of ["alpha", "bravo", "delta"]) await shop(name, 1);

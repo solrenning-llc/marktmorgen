@@ -603,7 +603,8 @@ export async function dropWrittenCopy(file: Pick<ProductFile, "pathname" | "name
  * that called it (they are already off the product). Every folder is put down in DROP_QUEUE before the first copy of
  * any is deleted, and taken off once it is empty, so what a try does not reach, or a request stopped midway leaves,
  * is tried again by the next removal or new copy; the log says so when one could not be put down. STAMP_DROP_MS is for
- * all of them, with DROP_STEP copies at least asked of each. The folders left from before are tried after these.
+ * all of them, with DROP_STEP copies at least asked of each. The folders left from before are tried after these, in
+ * what is left of that time: one of them at least.
  */
 export async function dropStamped(...files: Pick<ProductFile, "pathname" | "name" | "contentType">[]): Promise<void> {
   const folders = [...new Set(files.filter((file) => isStampable(file)).map(copyFolder))];
@@ -624,5 +625,5 @@ export async function dropStamped(...files: Pick<ProductFile, "pathname" | "name
     }
     if (noted.has(folder)) await takeOffDrop(folder).catch((error: unknown) => console.error("stamped copies were deleted, but their folder is not known to be off the list; it is tried again", error));
   }
-  await retryStampDrops(RETRY_PER_CALL, folders).catch((error: unknown) => console.error("stamped copies left from before could not be deleted yet; they stay on the list", error));
+  await retryStampDrops(RETRY_PER_CALL, folders, Math.max(0, until - Date.now())).catch((error: unknown) => console.error("stamped copies left from before could not be deleted yet; they stay on the list", error));
 }

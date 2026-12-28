@@ -1119,7 +1119,7 @@ export default async function ThanksPage({ params, searchParams }: Params) {
                   <p className="st-label">{t.alsoIn(order.option.label)}</p>
                   {order.link ? (
                     <>
-                      <a href={order.link} rel="noopener noreferrer nofollow" target="_blank" className="link mt-1 inline-flex min-h-11 items-center font-semibold">
+                      <a href={order.link} rel="noopener noreferrer nofollow" target="_blank" className="link mt-1 inline-flex min-h-11 items-center font-semibold [overflow-wrap:anywhere]">
                         {o.openTitle(order.option.label)}
                       <NewTab language={store.language} /></a>
                       <p className="st-muted mt-1 text-sm">
@@ -1131,7 +1131,7 @@ export default async function ThanksPage({ params, searchParams }: Params) {
                     <>
                       <a
                         href={`/api/store/download?handle=${encodeURIComponent(store.handle)}&session_id=${encodeURIComponent(sessionId ?? "")}`}
-                        className="link mt-1 inline-flex min-h-11 items-center font-semibold"
+                        className="link mt-1 inline-flex min-h-11 items-center font-semibold [overflow-wrap:anywhere]"
                       >
                         {o.downloadTitle(order.option.label)}
                       </a>

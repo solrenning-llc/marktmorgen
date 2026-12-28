@@ -123,7 +123,7 @@ async function main(): Promise<void> {
       redis.clear();
       await mail.setReady(true, { max24: 50_000, rate: 100 });
       mail.setSesOutcome(ses);
-      await sesBatch(sesConfig()!, (await sesReady())!, [one("four@example.com")], batch);
+      await sesBatch(sesConfig()!, (await sesReady())!, [one("four@example.com")], batch, { maybeMarks: true });
       is(`${what}, ${answer}: ${days} days`, redis.keys().filter((k) => k.startsWith(family)).map((k) => Number(redis.run(["TTL", k]))), [days * 86_400]);
     }
   }

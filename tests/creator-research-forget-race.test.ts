@@ -138,6 +138,26 @@ test("a mark whose write is not confirmed deletes nothing: the deletion throws, 
   }
 });
 
+test("a mark written with no end to it is taken off, never left to close the form for good", async () => {
+  for (const cut of ["thrown", "unread"] as const) {
+    await fresh();
+    await pipeline([["LPUSH", RESPONSES_KEY, answer("ana@example.com")]]);
+    store.pipeline = async (batch) => {
+      if (batch[0][0] !== "SADD" || batch[0][1] !== forgetMarkKey("ana@example.com")) return pipeline(batch);
+      const [added] = await pipeline([batch[0]]);
+      if (cut === "thrown") throw new Error("the connection was cut after the first command");
+      return [added, null];
+    };
+    try {
+      await assert.rejects(forgetResearchPerson("ana@example.com"), cut === "thrown" ? /cut after/ : /mark/);
+    } finally {
+      store.pipeline = pipeline;
+    }
+    assert.equal(await marked("ana@example.com"), 0, `${cut}: no mark is left`);
+    assert.equal((await theirs("ana@example.com")).length, 1, `${cut}: and nothing was deleted`);
+  }
+});
+
 test("a deletion that did not end confirmed leaves the mark, so the form stays closed to the address until it expires", async () => {
   await fresh();
   await pipeline([["LPUSH", RESPONSES_KEY, answer("ana@example.com")]]);

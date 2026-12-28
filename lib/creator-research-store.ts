@@ -19,7 +19,7 @@ export const RESPONSES_KEY = "nl:creators:responses";
  * (lib/creator-research-room.ts KEEP_RESEARCH_ANSWER reads it in the same step as the write), so an answer sent while
  * the deletion runs, or after its last walk found none, can never outlive it (Codex L-20261120-0837). Under a hash of
  * the address, never the address itself; kept FORGET_MARK_SECONDS, so a walk that did not finish leaves the form
- * closed to the address for that long at the most, and the next walk sets it again. A set, with one entry for each
+ * closed to the address until that long after the address's last deletion began, at the most. A set, with one entry for each
  * deletion under way: Redis removes it with its last entry, so the form opens only once none is left.
  */
 export const FORGET_MARK_SECONDS = 60 * 60;
@@ -216,8 +216,13 @@ export async function forgetResearchPerson(email: string): Promise<number> {
   // This deletion's own entry: a second one of the same address at the same moment adds its own, and each takes off
   // only its own, so neither opens the form while the other still walks, whichever ends first.
   const own = randomUUID();
-  const mark = repliesFor(await redisPipeline([["SADD", forgetMarkKey(person.address), own], ["EXPIRE", forgetMarkKey(person.address), FORGET_MARK_SECONDS]]), 2);
-  if (!mark || mark[0] !== 1 || mark[1] !== 1) throw new UnknownReplyError("the research deletion's mark");
+  const lift = () => redisPipeline([["SREM", forgetMarkKey(person.address), own]]).catch((error) => console.error("lifting the research deletion's mark failed", error));
+  const mark = await redisPipeline([["SADD", forgetMarkKey(person.address), own], ["EXPIRE", forgetMarkKey(person.address), FORGET_MARK_SECONDS]]).then((replies) => repliesFor(replies, 2)).catch((error: unknown) => error as Error);
+  if (!Array.isArray(mark) || mark[0] !== 1 || mark[1] !== 1) {
+    // Its entry may be there with no end set: taken off, so it cannot keep the form closed for good.
+    await lift();
+    throw mark instanceof Error ? mark : new UnknownReplyError("the research deletion's mark");
+  }
   let removed = 0;
   for (let walk = 0; walk < FORGET_WALKS; walk += 1) {
     let found: string[];
@@ -230,7 +235,7 @@ export async function forgetResearchPerson(email: string): Promise<number> {
     if (found.length === 0) {
       // Done: the mark lifts, and the address may answer again. A lift not confirmed only keeps the form closed to
       // the address until the mark expires.
-      await redisPipeline([["SREM", forgetMarkKey(person.address), own]]).catch((error) => console.error("lifting the research deletion's mark failed", error));
+      await lift();
       return removed;
     }
     for (const entry of found) {

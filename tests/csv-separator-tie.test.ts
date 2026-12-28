@@ -18,6 +18,12 @@ is("a clear majority is kept as before", detectSeparator("a;b;c,d\n1;2;3\n"), ";
 is("a comma file is a comma file", detectSeparator("email,name\na@x.com,Ann\n"), ",");
 is("the first line decides, whatever the rows hold more of", detectSeparator("Email;Note\na@x.com;one, two, three\nb@x.com;four, five, six\n"), ";");
 is("a tie looks at the five lines below, and no further", detectSeparator(`Email;Name, as typed\n${"a@x.com;Ann\n".repeat(5)}${"a note, then\n".repeat(9)}`), ";");
+is("so does it when lines end as on an old Mac", detectSeparator("Email;Note\ra@x.com;one, two, three\r"), ";");
+is("a blank first line is not the first line", parseCsv("\r\n \nEmail;Name\r\na@x.com;Ann\r\n").header, ["Email", "Name"]);
+is("a comma majority is kept, whatever the rows hold", detectSeparator("a,b,c;d\n1;2\n3;4\n"), ",");
+is("a tie under more tabs is a tab file", detectSeparator("a;b,c\td\te\n1;2\t3\t4\n"), "\t");
+is("a file of one column stays whole", parseCsv("Email\na@x.com\nb@x.com\n").rows, [["a@x.com"], ["b@x.com"]]);
+is("and its header names no separator", detectSeparator("Email\na@x.com, or b@x.com\n"), ",");
 is("one line only, a tie stays a comma", detectSeparator("a;b,c"), ",");
 is("quotes on the rows are not counted", detectSeparator("Email;Name, as typed\n\"x;y@z.com\";\"Ann, Lee\"\nb@x.com;Bo\n"), ";");
 

@@ -68,21 +68,24 @@ export function decodeCsvBytes(bytes: Uint8Array): string {
   }
 }
 
-/** How many of each separator each of a file's first `most` lines has, outside quotes. */
+/** How many of each separator the first `most` lines with anything in them have, outside quotes. */
 function separatorCounts(text: string, most: number): Record<Separator, number>[] {
   const lines: Record<Separator, number>[] = [];
   let counts: Record<Separator, number> = { ",": 0, ";": 0, "\t": 0 };
+  let blank = true;
   let quoted = false;
-  for (let i = 0; i < text.length && lines.length < most; i += 1) {
-    const c = text[i];
-    if (c === '"') quoted = !quoted;
-    else if (!quoted && (c === "\n" || c === "\r")) {
-      if (c === "\r" && text[i + 1] === "\n") i += 1;
-      if (counts[","] + counts[";"] + counts["\t"] > 0 || lines.length === 0) lines.push(counts);
+  for (const c of `${text}\n`) {
+    if (!quoted && (c === "\n" || c === "\r")) {
+      if (!blank) lines.push(counts);
+      if (lines.length === most) break;
       counts = { ",": 0, ";": 0, "\t": 0 };
-    } else if (!quoted && (c === "," || c === ";" || c === "\t")) counts[c] += 1;
+      blank = true;
+      continue;
+    }
+    if (c.trim()) blank = false;
+    if (c === '"') quoted = !quoted;
+    else if (!quoted && (c === "," || c === ";" || c === "\t")) counts[c] += 1;
   }
-  if (lines.length < most && (counts[","] + counts[";"] + counts["\t"] > 0 || lines.length === 0)) lines.push(counts);
   return lines;
 }
 
@@ -95,7 +98,7 @@ function separatorCounts(text: string, most: number): Record<Separator, number>[
 export function detectSeparator(text: string): Separator {
   const [first, ...below] = separatorCounts(text, 6);
   const counts = first ?? { ",": 0, ";": 0, "\t": 0 };
-  if (counts[";"] > 0 && counts[";"] === counts[","] && counts[";"] >= counts["\t"] && below.length) {
+  if (counts[";"] > 0 && counts[";"] === counts[","] && counts[";"] >= counts["\t"]) {
     const steady = (sep: Separator) => below.filter((line) => line[sep] === counts[sep]).length;
     if (steady(";") > steady(",")) return ";";
   }

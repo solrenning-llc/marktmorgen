@@ -205,6 +205,17 @@ async function main(): Promise<void> {
   }
   is("control: without it, complete", (await readPayPalRefundsWithCoverage(statsId, 0)).partial, false);
 
+  part("Seen longer ago than the sales are kept");
+  const DAYS = 86_400, today = Math.floor(Date.now() / 1000);
+  for (const [what, name] of [["a mark of a sale refunded in part", "part:OLDORDER00001"], ["a refund in full whose record is gone", "OLDORDER00002"]]) {
+    const at = async (days: number) => {
+      await redis.pipeline([["ZADD", refundedKey, today - days * DAYS, name]]);
+      return (await readPayPalRefundsWithCoverage(statsId, 0)).partial;
+    };
+    is(`${what}: 399 days ago, not complete; 401 days ago, its sale is not among them any more, and complete`, [await at(399), await at(401)], [true, false]);
+    await redis.pipeline([["ZREM", refundedKey, name]]);
+  }
+
   part("The mark could not be written");
   const other = await sell("other@example.com");
   says(other.capture, "PARTIALLY_REFUNDED");

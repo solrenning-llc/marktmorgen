@@ -2182,12 +2182,16 @@ export async function paypalKept(statsId: string | null, refunds: boolean): Prom
  * gone). A member PARTIAL_MARK names (a partial refund's, "part:<order>")
  * is no refund in full, and how much of it went back is not known: the
  * reading is partial, unless the same order is listed in full too (#4706).
+ * One seen longer ago than the sales are kept (SALES_KEPT_SECONDS) is of a sale
+ * no longer among them: such a mark, or a record gone by then, takes nothing
+ * from the reading.
  * The affiliate book does not read this: it asks the set about its own
  * orders and reads backKey (lib/affiliates.ts, readBook).
  */
 export async function readPayPalRefundsWithCoverage(statsId: string | null, since: number): Promise<{ rows: { order: string; capture: string; cents: number; currency: string; at: number }[]; partial: boolean }> {
   if (!statsId || !isRedisConfigured()) return { rows: [], partial: false };
   const from = Math.max(0, since);
+  const saleGone = Math.floor(Date.now() / 1000) - SALES_KEPT_SECONDS;
   // The refunds, member and score, as a list of text no longer than the LIMIT asked ([] is none); each score whole
   // seconds, as the sweep writes it (REDIS_SCORE), and within the range asked. Anything else is unknown and throws,
   // never "no refunds" nor a refund dated 0 (CX-123 rules 24 and 30).
@@ -2200,8 +2204,9 @@ export async function readPayPalRefundsWithCoverage(statsId: string | null, sinc
   // A partial refund's mark (PARTIAL_MARK) is no refund in full: kept apart, and the reading said not complete below.
   const inPart: string[] = [];
   for (let i = 0; i + 1 < Math.min(flat.length, 2 * PAYPAL_REFUNDS_READ); i += 2) {
-    if (PARTIAL_MARK.test(flat[i])) inPart.push(flat[i].slice("part:".length));
-    else listed.push({ order: flat[i], at: Number(flat[i + 1]) });
+    if (PARTIAL_MARK.test(flat[i])) {
+      if (Number(flat[i + 1]) >= saleGone) inPart.push(flat[i].slice("part:".length));
+    } else listed.push({ order: flat[i], at: Number(flat[i + 1]) });
   }
   const out: { order: string; capture: string; cents: number; currency: string; at: number }[] = [];
   const inFull = new Set(listed.map((entry) => entry.order));
@@ -2217,7 +2222,7 @@ export async function readPayPalRefundsWithCoverage(statsId: string | null, sinc
   readable.forEach((entry, i) => {
     const raw = records[i];
     if (raw === null) {
-      missing = true;
+      if (entry.at >= saleGone) missing = true;
       return;
     }
     if (typeof raw !== "string") throw new UnknownReplyError(what);

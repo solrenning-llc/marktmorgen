@@ -12,7 +12,8 @@ import { store as redis } from "./redis-stub";
 
 const STATS = "st_synthetic_refund_score";
 const ORDER = "SYNTHORDER0001";
-const AT = 1_760_356_800;
+// Inside the 400 days that a sale is kept for: an older one is no longer among the sales, and its missing record misses nothing.
+const AT = Math.floor(Date.now() / 1000) - 30 * 86_400;
 const SINCE = AT - 86_400;
 const record = JSON.stringify({ store: STATS, order: ORDER, capture: "SYNTHCAPTURE01", cents: 1200, currency: "USD" });
 

@@ -8,9 +8,10 @@
  * Now every lock an app/api/store route waits for waits STUDIO_LOCK_WAIT_MS (lib/redis-lock.ts), whose whole wait at
  * its worst, every sleep's jitter included, leaves at least a third of the shape for the route's work; past it the
  * route answers with its existing "busy" (409), and nothing is written: the podcast and the course are left exactly as
- * they were. The product's removal still removes the product: dropping its podcast's public feed settings was already
- * best effort there, and one not confirmed gone is erased with the store's closing (lib/plan-closing.ts, which runs from
- * a scheduled job and keeps its own wait). Measured on the real takeLock with a virtual clock; synthetic only.
+ * they were. The removal of a podcast's product takes the same lock before anything is removed, so past the wait the
+ * product stays and the creator is asked to press again. Settings whose deletion Redis did not confirm are erased with
+ * the store's closing (lib/plan-closing.ts, which runs from a scheduled job and keeps its own wait). Measured on the
+ * real takeLock with a virtual clock; synthetic only.
  */
 import { NextRequest } from "next/server";
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -19,6 +20,8 @@ import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import * as redisLock from "@/lib/redis-lock";
 import { addProduct, claimHandle, ensureStatsId, setProductPodcast, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
+import { WAITLIST_DROP_UNITS } from "@/lib/waitlist";
+import { allowanceUsedExact } from "@/lib/store-allowance";
 import { readPodcast, savePodcast } from "@/lib/podcast";
 import type { Podcast } from "@/lib/podcast-rules";
 import { POST as podcastRoute } from "@/app/api/store/podcast/route";
@@ -151,6 +154,42 @@ async function main(): Promise<void> {
   is("refused as busy (409), in words of its own", [removal.result.status, removal.result.error], [409, "podcast_busy"]);
   is("and the product is still there", Boolean(await readListing((await storeForEmail(OWNER)) as Store, show.product.id)), true);
   is(`within the studio shape's room (${removal.slept} ms)`, removal.slept <= room, true);
+
+  part("What the refusal costs of the month's studio requests");
+  const usedBy = async (work: () => Promise<unknown>): Promise<number> => {
+    const store = (await storeForEmail(OWNER)) as Store;
+    const at = await allowanceUsedExact(store, "studio");
+    await work();
+    return ((await allowanceUsedExact(store, "studio")) ?? Number.NaN) - (at ?? Number.NaN);
+  };
+  is("a product sold once: the request alone, what was held for the work given back", await usedBy(() => whileHeld(() => call(productRoute, "/api/store/product", { action: "remove", id: show.product.id }))), 1);
+  const club = await addProduct(OWNER, "A members' show", "", "9", { interval: "month", trialDays: 0, payments: 0 });
+  if (!club.ok) throw new Error("no membership");
+  if (!(await setProductPodcast(OWNER, club.product.id, { id: "e".repeat(32), episodes: 0 })).ok) throw new Error("no members' podcast");
+  is("a membership: its invitations' first page was read, so what was held stays spent", await usedBy(() => whileHeld(() => call(productRoute, "/api/store/product", { action: "remove", id: club.product.id }))), 1 + WAITLIST_DROP_UNITS + 1);
+
+  part("The removal's own failure is not the lock's");
+  {
+    const pipeline = redis.pipeline.bind(redis);
+    let locked = false;
+    redis.pipeline = (async (commands: Command[]) => {
+      if (commands[0][0] === "SET" && commands[0][1] === `nl:pod:${POD}:lock`) locked = true;
+      else if (locked && commands.some((command) => command[0] === "EVAL" && String(command[1]).includes("fenced-set"))) throw new Error("connection lost");
+      return pipeline(commands);
+    }) as typeof redis.pipeline;
+    const failed = await call(productRoute, "/api/store/product", { action: "remove", id: show.product.id });
+    redis.pipeline = pipeline;
+    is("said as such, never as a podcast being saved elsewhere", [locked, failed.status >= 500, failed.error === "podcast_busy"], [true, true, false]);
+    is("and the lock is free after it", redis.keys().includes(`nl:pod:${POD}:lock`), false);
+  }
+
+  part("A product with no podcast waits for no podcast's lock");
+  {
+    const plain = await addProduct(OWNER, "A plain file", "", "5", null);
+    if (!plain.ok) throw new Error("no plain product");
+    const held = await whileHeld(() => call(productRoute, "/api/store/product", { action: "remove", id: plain.product.id }));
+    is("removed at once", [held.result.status, held.tries], [200, 0]);
+  }
 
   part("Removing it once the lock is free: its public feed settings go with it, under the lock from before the removal");
   const turnedOn = await call(settingsRoute, "/api/store/podcast/public-settings", { action: "on", id: show.product.id, category: "Education", explicit: false, understood: true });

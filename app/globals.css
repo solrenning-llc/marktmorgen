@@ -5315,6 +5315,16 @@ html:has([data-product-editor]) {
 .words-measure :where(p.text-center, .text-center > p) {
   margin-inline: auto;
 }
+/*
+ * Firefox does not scroll to a question that Tab reached while a little of it shows at the foot of the window, so more
+ * than half of it can stay out of sight. As in the help center (app/help/focus-scroll.css), a room below asks it to.
+ */
+html:has(.words-measure) {
+  scroll-padding-bottom: 3rem;
+}
+.words-measure summary {
+  scroll-margin-block: 3rem;
+}
 
 /*
  * A line of text on the store's product page, its reviews page and a call's booking page is at most 80 characters

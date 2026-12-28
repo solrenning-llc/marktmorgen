@@ -42,6 +42,15 @@ test("the site's own pages hold their words at 46ch, outside the layers, so a wi
   }
 });
 
+test("a question that Tab reached is scrolled whole into sight on those pages, as in the help center", () => {
+  const css = read("app/globals.css");
+  const help = read("app/help/focus-scroll.css");
+  const room = (rule: string): string => /scroll-(?:padding-bottom|margin-block): ([^;]+);/.exec(rule)?.[1] ?? "";
+  assert.equal(room(ruleOf(css, "html:has(.words-measure)")), room(ruleOf(help, "html:has([data-help-section])")));
+  assert.equal(room(ruleOf(css, ".words-measure summary")), room(ruleOf(help, "[data-help-section] summary")));
+  assert.equal(room(ruleOf(css, ".words-measure summary")), "3rem");
+});
+
 test("the list items of the plan steps, which hold their words themselves, are at most 46ch", () => {
   const items = read("app/grow-without-switching/page.tsx").match(/<li\b[^>]*>/g) ?? [];
   const wide = items.filter((tag) => cap(tag) > 46);

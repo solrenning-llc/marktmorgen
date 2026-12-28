@@ -241,6 +241,16 @@ async function main(): Promise<void> {
   }
   is("still failing: tried again three times, then dropped, never sent", [triedAs, to("down@example.com")], [[1, 2, 3, null, null], 0]);
 
+  // A store whose answer cannot be read is not a store that closed: the reminder is not put back, and the log says so.
+  const darkAt = await scheduled("dark@example.com");
+  const [logged, console_] = [[] as string[], console.error];
+  console.error = (...words: unknown[]) => { logged.push(String(words[0])); };
+  const beneath = redis.run;
+  await claimDown(() => sendWelcomeReminders(Date.now() + 10_000, darkAt + 1), async () => {
+    redis.run = ((command: (string | number)[]) => (command[0] === "GET" ? 7 : beneath.call(redis, command))) as typeof redis.run;
+  }).finally(() => { redis.run = beneath; console.error = console_; });
+  is("a store that does not read: not put back, and said", [(await waitingFor("dark@example.com")).length, logged.filter((words) => words === "putting a welcome offer reminder back failed").length], [0, 1]);
+
   // Claude 2 on #3214: the email service's answer cannot tell a refusal (a 4xx, an address it will never take, an
   // uncertain SES answer) from a failure that may pass, and each ask takes the store's email room again. So a reminder
   // the email service was asked for is never tried again.

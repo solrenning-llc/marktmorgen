@@ -24,7 +24,7 @@ import { createHash } from "node:crypto";
 import { isSenderConfigured, sendEmail } from "@/lib/email";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
-import { type Store, storeForId } from "@/lib/store";
+import { type Store, storeForId, storeForIdExact } from "@/lib/store";
 import { type Listing, readListing, readProduct } from "@/lib/catalog";
 import { canSellProduct, createCheckout } from "@/lib/store-checkout";
 import { withStockHold } from "@/lib/stock";
@@ -155,8 +155,9 @@ async function again(v: DueReminder, score: string): Promise<boolean> {
   try {
     // The store's list, whose prints say who was erased, read again here: a store closed while its send was failing has
     // none, and without it there is no asking, so the reminder is not put back. Two GETs, then the three commands below:
-    // PUT_BACK_COMMANDS each time, REMINDER_RETRIES times at the most.
-    const listId = v.s ? (await storeForId(v.s))?.listId : null;
+    // PUT_BACK_COMMANDS each time, REMINDER_RETRIES times at the most, and one more the time it is taken out, the last.
+    // A store that does not read is not "closed": it is said below, and the reminder is not put back either.
+    const listId = v.s ? (await storeForIdExact(v.s))?.listId : null;
     if (!listId) return false;
     // Put back, then whether the person's mark is still there and whether they were erased, in that order. The
     // reminder is off the queue while its send is in flight. An erasure writes the person's print before anything of

@@ -9,6 +9,7 @@
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import StudioRefundPage, { generateMetadata } from "@/app/studio/refund/page";
+import { ENDING_KEY } from "@/lib/plan-refund-flow";
 import { REFUND_DONE } from "@/lib/plan-refund-words";
 import { PLAN_WITHDRAW_WORDS } from "@/lib/plan-withdrawal-words";
 import { SAID, SAID_SECONDS, saidHere, withSaid } from "@/lib/said-here";
@@ -16,7 +17,7 @@ import { away, studioPath } from "../lib/studio-route";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { who } from "./plan-refund-route-world";
-import { paidShop } from "./plan-refund-stripe-world";
+import { NOW, paidShop } from "./plan-refund-stripe-world";
 
 const queryOf = (location: string) => Object.fromEntries(new URL(location, "https://marktmorgen.com").searchParams);
 const page = async (query: Record<string, string>) => renderToStaticMarkup(await StudioRefundPage({ searchParams: Promise.resolve(query) }));
@@ -47,6 +48,28 @@ async function main(): Promise<void> {
   const gone = away("https://marktmorgen.com", `${studioPath(who.store, `withdraw=${withdrew}`, "refund")}#withdraw`).headers.get("Location")!;
   is("a withdrawal's too, with its place on the page kept", [gone.endsWith("#withdraw"), (await page(queryOf(gone))).includes(`data-withdraw-done="${withdrew}"`), (await page(queryOf(gone))).includes(renderToStaticMarkup(PLAN_WITHDRAW_WORDS.notices[withdrew].title as never))], [true, true, true]);
 
+  part("Each outcome with the look of what it says: done, or something to look at");
+  const drawn = (html: string, kind: string) => new RegExp(`notice (notice-\\w+)"[^>]*data-${kind}-done="([^"]*)"`).exec(html)?.slice(1);
+  const sent = async (query: string) => page(queryOf(withSaid(studioPath(who.store!, query, "refund"))));
+  const [ending, changed] = [await sent("done=ending"), await sent("done=changed")];
+  is("a refund on its way: done, and none offered again", [drawn(ending, "refund"), ending.includes("and end the plan")], [["notice-success", "ending"], false]);
+  is("an amount that changed: to look at, with the new one offered", [drawn(changed, "refund"), changed.includes("and end the plan")], [["notice-warn", "changed"], true]);
+  for (const [outcome, { tone }] of Object.entries(PLAN_WITHDRAW_WORDS.notices)) is(`a withdrawal, ${outcome}`, drawn(await sent(`withdraw=${outcome}`), "withdraw"), [tone === "success" ? "notice-success" : "notice-warn", outcome]);
+  who.role = "admin";
+  is("to somebody who is not the owner, that only the owner can, whatever was sent", drawn(await sent("done=refunded"), "refund"), ["notice-warn", "owner"]);
+  who.role = "owner";
+  await redis.pipeline([["HSET", ENDING_KEY, sid, JSON.stringify({ s: shop.subId, at: NOW, t: NOW, m: 1 })]]);
+  is("an earlier refund not settled yet: to look at", drawn(await page({ store: sid }), "refund"), ["notice-warn", "busy"]);
+  is("a tab opened with no store in its address, and one signed", [(await title(queryOf(withSaid("/studio/refund?done=refunded")))).includes(words), (await title({ done: "refunded" })).includes(words)], [true, false]);
+
+  part("With no key to sign with, nothing is signed and nothing is believed");
+  const signedNow = queryOf(withSaid(`/studio?store=${sid}&billing=on`));
+  const secrets = ["NIMBUS_DATA_KEY", "STRIPE_SECRET_KEY"].map((name) => [name, process.env[name]] as const);
+  for (const [name] of secrets) delete process.env[name];
+  is("the address goes out as it was, and a signature is not one", [withSaid(`/studio?store=${sid}&billing=on`), saidHere(signedNow, sid)], [`/studio?store=${sid}&billing=on`, {}]);
+  for (const [name, value] of secrets) if (value !== undefined) process.env[name] = value;
+  is("(control) with it again, believed", saidHere(signedNow, sid), { billing: "on" });
+
   part("What a signature holds for");
   const now = Date.UTC(2026, 11, 23, 12);
   const A = "a".repeat(32);
@@ -54,6 +77,7 @@ async function main(): Promise<void> {
   const on = withSaid(`/studio?store=${A}&billing=on#billing`, now);
   const q = queryOf(on);
   is("the outcome it was made for", saidHere(q, A, now), { billing: "on" });
+  is("its place on the page kept, and none made up", [on.endsWith("#billing"), withSaid(`/studio?store=${A}&billing=on`, now).includes("#")], [true, false]);
   is("until its time is over", [saidHere(q, A, now + SAID_SECONDS * 1000), saidHere(q, A, now + (SAID_SECONDS + 1) * 1000)], [{ billing: "on" }, {}]);
   is("never another outcome", saidHere({ ...q, billing: "canceling" }, A, now), {});
   is("never one more beside it", saidHere({ ...q, stripe: "ready" }, A, now), {});
@@ -71,6 +95,7 @@ async function main(): Promise<void> {
   part("The studio's own page reads the signed outcome, and never the address, for each of them");
   const studio = readFileSync("app/studio/page.tsx", "utf8");
   is("Stripe, PayPal, billing and the assistant", ["said.stripe", "said.paypal", "said.billing", "said.assistant"].map((read) => studio.includes(read)), [true, true, true, true]);
+  is("the assistant's, by the address alone, only that they left Stripe's page", studio.includes('notice={said.assistant ?? (params.assistant === "canceled" ? "canceled" : "")}'), true);
   is("never a notice picked by the address", /(?:STRIPE|PAYPAL|BILLING)_NOTICES\[[^\]]*params\./.test(studio), false);
   const canceled = /canceled: \{\s*title: "([^"]+)",\s*body: "([^"]+)"/.exec(studio.slice(studio.indexOf("const BILLING_NOTICES")));
   is("Stripe's own way back, which nothing signs, claims nothing about a charge", canceled?.slice(1), ["You left the payment page", "If you did not pay there, no card was charged and nothing changed. Your plan as it stands now is below."]);

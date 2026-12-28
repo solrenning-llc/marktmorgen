@@ -640,9 +640,11 @@ export async function sendTo(
   const tags = healthTags(store, true, tag?.campaign);
   // What was taken for a batch that is known not to have gone, given back. A give-back that fails in the same short
   // outage leaves the counts higher by this batch, and never turns a known no-send into an unknown one (issue #4112).
+  const emailsBack = (n: number, day: MailDay) => release(store, n, day).catch((error) => console.error("giving back a batch's emails failed", error));
+  const portionBack = (n: number) => rampBack(watched, n).catch((error) => console.error("giving back a batch's portion failed", error));
   const handBack = async (n: number, day: MailDay) => {
-    await release(store, n, day).catch((error) => console.error("giving back a batch's emails failed", error));
-    await rampBack(watched, n).catch((error) => console.error("giving back a batch's portion failed", error));
+    await emailsBack(n, day);
+    await portionBack(n);
   };
   for (let i = 0; i < emails.length; ) {
     const room = await dailyRoom();
@@ -655,7 +657,7 @@ export async function sendTo(
     const day = mailDay();
     const reserved = await reserve(store, chunk.length, true, day);
     if (reserved !== "ok") {
-      await rampBack(watched, chunk.length);
+      await portionBack(chunk.length);
       return told({ done, rest: emails.slice(i), stopped: reserved === "month" ? "allowance" : reserved === "unavailable" ? "retry" : reserved });
     }
     // In a sequence, those who allowed their link use to be seen get links that say so (lib/mail-clicks.ts).
@@ -725,7 +727,7 @@ export async function sendTo(
     const refusedTo = new Set(refusedHere.map((r) => r.email));
     const accepted = messages.filter((m) => !refusedTo.has(m.to));
     refused.push(...refusedHere);
-    if (messages.length < chunk.length) await release(store, chunk.length - messages.length, day);
+    if (messages.length < chunk.length) await emailsBack(chunk.length - messages.length, day);
     // What a bounce or a complaint is later measured against.
     await noteSent(watched, accepted.length);
     for (const m of accepted) done.push(m.to);

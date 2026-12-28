@@ -31,12 +31,28 @@ let failKeys = false;
 let failRows = false;
 /** The same short outage goes on after the key's write: nothing that gives a count back answers either. */
 let goesOn = false, failBack = false;
+/** The outage comes as the month is taken, after the portion was. */
+let failMonth = false;
+/** The outage comes once the readers were read. */
+let failLater = false;
 (memory as unknown as { pipeline: typeof memory.pipeline }).pipeline = (async (commands: (string | number)[][]) => {
   if (failKeys && commands.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:mail-click-key-live"))) {
     failBack = goesOn;
     throw new Error("redis: connection reset");
   }
-  if (failRows && commands.some((c) => c[0] === "HMGET" && String(c[1]).startsWith("nl:store:leads:"))) throw new Error("redis: connection reset");
+  if (failMonth && commands.some((c) => c[0] === "INCRBY")) {
+    failBack = goesOn;
+    throw new Error("redis: connection reset");
+  }
+  if (failRows && commands.some((c) => c[0] === "HMGET" && String(c[1]).startsWith("nl:store:leads:"))) {
+    failBack = goesOn;
+    throw new Error("redis: connection reset");
+  }
+  if (failLater && commands.some((c) => c[0] === "HMGET" && String(c[1]).startsWith("nl:store:leads:"))) {
+    const rows = await actual(commands);
+    failBack = true;
+    return rows;
+  }
   if (failBack && commands.some((c) => (c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:give-back-floor")) || String(c[1]).startsWith("nl:mail:ramp:"))) throw new Error("redis: connection reset");
   return actual(commands);
 }) as typeof memory.pipeline;
@@ -129,6 +145,28 @@ async function main(): Promise<void> {
     dispatch.outcome = "sent";
     is(`${name}: to be sent later`, [held, dispatch.calls], [{ stopped, rest: ["fourth@example.com"] }, calls]);
     is(`${name}: the portion and the month as they were`, [memory.run(["GET", ramp]), await usedThisMonth(store.listId, windowId(store))], was);
+  }
+
+  part("Read before review: the giving back fails wherever the batch stops, and it is still known not to have gone");
+  await upsertContact(store.listId!, "fifth@example.com", { agreed: true, explicit: true, source: "free", sid: store.sid, clicks: true, title: "The Guide" }, ROOM);
+  for (const [name, to, stopped, calls] of [
+    ["the month cannot be taken", "fifth@example.com", "retry", 0],
+    ["the readers cannot be read", "fifth@example.com", "retry", 0],
+    ["the service took nothing", "fifth@example.com", "sender", 1],
+    ["the only reader left the list", "left@example.com", null, 1],
+  ] as const) {
+    memory.run(["DEL", ramp]);
+    await startRamp(healthId(store), RAMP_TRIGGER);
+    dispatch.calls = 0;
+    goesOn = true;
+    failMonth = name === "the month cannot be taken";
+    failRows = name === "the readers cannot be read";
+    failLater = calls === 1;
+    dispatch.outcome = stopped === null ? "sent" : "waiting";
+    const held = await sendTo(store, [to], "Synthetic", "Test only", "link-keys-unreturned", SEQUENCE).then((r) => ({ stopped: r.stopped, rest: r.rest, uncertain: r.uncertain }), (error: unknown) => ({ threw: String(error) }));
+    failMonth = failRows = failLater = goesOn = failBack = false;
+    dispatch.outcome = "sent";
+    is(name, [held, dispatch.calls], [{ stopped, rest: stopped === null ? [] : [to], uncertain: undefined }, calls]);
   }
   clock.restore();
   done();

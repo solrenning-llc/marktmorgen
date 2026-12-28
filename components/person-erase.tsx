@@ -8,7 +8,7 @@ const ERRORS: Record<string, string> = {
   expired: "This page's search ran out. If you pressed Delete before, the person may already be deleted. Find them again to check, then delete what is left.",
   incomplete: "Part of it could not be deleted just now. They are already kept from your emails. Press Delete again in a moment to finish; nothing is deleted twice.",
   limited: "Nothing was deleted: your store's studio requests are used until its allowance opens again.",
-  unavailable: "That could not be done just now. Nothing was deleted. Try again in a moment.",
+  unavailable: "We could not tell just now whether anything was deleted. Press Delete again in a moment; nothing is deleted twice.",
   email: "This person's address could not be read. Nothing was deleted.",
 };
 
@@ -40,7 +40,7 @@ export function PersonErase({ token, email }: { token: string; email: string }) 
       }
       setError(((answer.error === "limited" || answer.error === "unavailable") && answer.message) || ERRORS[answer.error ?? ""] || ERRORS.unavailable);
     } catch {
-      setError("That did not go through. Check your connection and try again. Nothing was deleted.");
+      setError("That did not go through. They may already be deleted. Check your connection, then press Delete again; nothing is deleted twice.");
     } finally {
       setBusy(false);
     }

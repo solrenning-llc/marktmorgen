@@ -205,7 +205,7 @@ try{
    if((await context.cookies()).some(c=>c.name==="nl_session"))throw Error("Public proof retained creator session");
    await page.getByRole("heading",{name:storeName,exact:true}).waitFor();
    await audit("anonymous-first-store-after-reload");
-   const badge=page.locator('a.st-footer-link[href="/"]');
+   const badge=page.locator('a.st-footer-link[href="https://marktmorgen.com/"]');
    if(await badge.count()!==1)throw Error("New store must preserve its Marktmorgen badge link");
    const unsolicited=network.slice(anonymousNetworkStart).filter(entry=>entry.event==="request"&&entry.method==="GET"&&["/","/demo"].includes(entry.path));
    console.log("SIGNUP_STORE_BADGE_REQUESTS:"+JSON.stringify({engine,width,mode,unsolicited}));

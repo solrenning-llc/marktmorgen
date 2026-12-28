@@ -37,7 +37,7 @@ import { type Affiliate, type Book, BOOK_STRIPE_PAGES, addPayoutOnce, bookSizes,
 import { type BookSizes, bookWork } from "@/lib/api-read-rules";
 import { type BatchLine, batchTotal, owedLinesWhere, payoutNote } from "@/lib/affiliate-payouts";
 import { plainAmount } from "@/lib/money";
-import { takeAllowance } from "@/lib/store-allowance";
+import { giveAllowance, takeAllowance } from "@/lib/store-allowance";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { LockBusyError, holdLock, withLock } from "@/lib/redis-lock";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
@@ -101,9 +101,10 @@ export const PAYPAL_READING_BATCH_COMMANDS = 6;
 /**
  * A line PayPal says is paid, at the most (#6048): the older mark of its item read, its affiliate read, the book asked
  * whether it holds the payout, its room in the store's data taken (one script and the five commands it runs), and the
- * payout written.
+ * payout written: ten. When a view and a press write it at the same moment, the one that comes second gives that room
+ * back: six more. A line PayPal does not say is paid has none of this, and its part is given back once the reading ends.
  */
-export const PAYPAL_READING_LINE_COMMANDS = 10;
+export const PAYPAL_READING_LINE_COMMANDS = 16;
 export function paypalReadingUnits(batches: number, lines: number): number {
   return PAYPAL_READING_BASE_UNITS + Math.ceil((batches * PAYPAL_READING_BATCH_COMMANDS + lines * PAYPAL_READING_LINE_COMMANDS) / PAYPAL_READING_UNIT_COMMANDS);
 }
@@ -862,9 +863,16 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
   if (claimed === "taken") return onTheirWayNow();
   if (claimed !== "ours") return { ...onTheirWayNow(), unavailable: true, retryNow: false };
   // A view's or a press's reading is counted first, at its worst (PAYPAL_READING_BASE_UNITS): refused or not known,
-  // nothing is asked of PayPal and the mark is let go, as with no token below.
+  // nothing is asked of PayPal and the mark is let go, as with no token below. Counted for every line as if PayPal said
+  // it is paid; the part of those it did not say so of is given back below, or a batch that waits for weeks would take
+  // it at every look at the page.
+  const lines = [...open.values()].reduce((n, b) => n + b.lines.length, 0);
+  const countedAt = Date.now();
+  let paidLines = 0;
+  const giveBackUnits = async () => {
+    if (pace) await giveAllowance(store, "studio", paypalReadingUnits(open.size, lines) - paypalReadingUnits(open.size, paidLines), countedAt);
+  };
   if (pace) {
-    const lines = [...open.values()].reduce((n, b) => n + b.lines.length, 0);
     const taken = await takeAllowance(store, "studio", paypalReadingUnits(open.size, lines)).catch(() => null);
     if (!taken?.ok) {
       const released = await releaseMark(pace.key, mark);
@@ -880,6 +888,7 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
     // No token (credentials just replaced, PayPal down): nothing was read, so the mark is let go and the next view or
     // press asks again (review of #4212, LEVE).
     const released = pace ? await releaseMark(pace.key, mark) : true;
+    await giveBackUnits();
     return { ...onTheirWayNow(), unavailable: true, retryNow: released };
   }
   const { auth, sender } = token;
@@ -946,6 +955,7 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
         continue;
       }
       if (status === PAID && got?.item) {
+        paidLines += 1;
         // The line leaves the open batch only when the book is confirmed to hold its payout (Claude 2 on #3272,
         // finding 1): a line dropped with nothing in the book is owed again, and the next payday pays it twice.
         // Anything not known (a reply of another shape, an outage, a full data room) keeps it on its way: never sent
@@ -978,6 +988,7 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
       await redisPipeline([["HDEL", openKey(statsId), batch]]);
     }
   }
+  await giveBackUnits();
   if (!out.waiting) await redisPipeline([["SREM", STORES, store.sid]]);
   return out;
 }

@@ -51,6 +51,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (url.hostname === "api.stripe.com") return json({ object: "list", data: [], has_more: false });
   if (url.hostname !== "api-m.paypal.com") return json({ error: "unexpected" }, 404);
   if (url.pathname === "/v1/oauth2/token") {
+    if (noToken) return json({ error: "invalid_client" }, 401);
     if (slow) shift += 10_000;
     tokens += 1;
     return json({ access_token: "A21AAtoken", token_type: "Bearer", scope: "https://uri.paypal.com/payments/payouts", expires_in: 32400 });
@@ -76,9 +77,14 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 /** Every command sent and every byte through the stand-in while `counting`; a script is billed as six. */
 const pipeline = redis.pipeline.bind(redis);
 let counting = false;
+/** Whether another reading writes each payout between this one's look at the book and its own write. */
+let raced = false;
+/** Whether PayPal refuses the store's credentials. */
+let noToken = false;
 let commands = 0;
 let bytes = 0;
 redis.pipeline = (async (batch: (string | number)[][]) => {
+  if (raced && batch[0][0] === "HSETNX" && batch[0][1] === BOOK) await pipeline(batch);
   const answers = await pipeline(batch);
   if (counting) {
     for (const c of batch) commands += String(c[0]).toUpperCase() === "EVAL" ? 6 : 1;
@@ -182,6 +188,40 @@ async function main(): Promise<void> {
   is(`its bytes (${bytes}) inside what its cost counts`, bytes <= bytesAt(1, 50), true);
   is("its studio requests are worth at least its cost", unitsFor(1, 50) * UNIT_COST.studio >= readingCost(commands, bytes), true);
 
+  part("A view and a press write the same fifty at the same moment: the one that comes second");
+  await openBatches(1, 50, "SUCCESS");
+  raced = true;
+  counting = true;
+  commands = 0;
+  bytes = 0;
+  const second = await settlePayPal(store, { press: true });
+  counting = false;
+  raced = false;
+  is("all fifty in the book once, none counted as paid by it", [second.paid, redis.run(["HLEN", BOOK])], [0, 50]);
+  is(`its commands (${commands}) inside the units' own and its base's forty`, commands <= 40 + perBatch + 50 * perLine, true);
+  is("its studio requests are worth at least its cost", unitsFor(1, 50) * UNIT_COST.studio >= readingCost(commands, bytes), true);
+
+  part("What the lines not paid would have taken is given back when the reading ends");
+  for (const [say, paid] of [["UNCLAIMED", 0], ["PENDING", 0], ["FAILED", 0], ["SUCCESS", 100]] as const) {
+    await openBatches(2, 50, say);
+    const had = await left(store);
+    counting = true;
+    commands = 0;
+    bytes = 0;
+    await settlePayPal(store, { press: true });
+    counting = false;
+    const has = await left(store);
+    is(`a hundred lines ${say}`, had - has - 1, unitsFor(2, paid));
+    is(`${say}: what is kept is worth at least the reading's cost`, unitsFor(2, paid) * UNIT_COST.studio >= readingCost(commands, bytes), true);
+  }
+
+  await openBatches(2, 50, "SUCCESS");
+  noToken = true;
+  const b4 = await left(store);
+  const none = await settlePayPal(store, { press: true });
+  noToken = false;
+  is("PayPal gave no token, so no line was read", [none.unavailable, b4 - (await left(store)) - 1], [true, unitsFor(2, 0)]);
+
   part("A view takes them only when it reads");
   await openBatches(1, 1, "PENDING");
   const v0 = await left(store);
@@ -189,7 +229,7 @@ async function main(): Promise<void> {
   const v1 = await left(store);
   await settlePayPal(store, { paced: true });
   const v2 = await left(store);
-  is("the view that read took them; the next, inside the pace, took none", [v0 - v1 - 1, v1 - v2 - 1], [unitsFor(1, 1), 0]);
+  is("the view that read took them; the next, inside the pace, took none", [v0 - v1 - 1, v1 - v2 - 1], [unitsFor(1, 0), 0]);
 
   part("With no room, nothing is asked of PayPal");
   await openBatches(1, 1, "PENDING");

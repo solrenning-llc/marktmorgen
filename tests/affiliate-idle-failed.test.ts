@@ -155,6 +155,19 @@ async function main(): Promise<void> {
     is(`"${kept}": the run fails, no store swept, the place as it was`, [lost.status, swept.length, await place()], [500, 0, kept]);
   }
 
+  part("A place not known to be kept: the store is not swept, or a run that ends there would sweep it again");
+  await redis.pipeline([["DEL", "nl:aff:idle:cursor"]]);
+  const pipeline = redis.pipeline;
+  for (const [said, answer] of [["another word", ["QUEUED"]], ["nothing", [null]], ["no reply at all", []]] as const) {
+    swept.length = 0;
+    redis.pipeline = async (commands) => {
+      const out = await pipeline.call(redis, commands);
+      return commands.some((c) => c[0] === "SET" && c[1] === "nl:aff:idle:cursor") ? [...answer] : out;
+    };
+    const unsaid = await run().finally(() => { redis.pipeline = pipeline; });
+    is(`${said}: the run fails, no store swept`, [unsaid.status, swept.length], [500, 0]);
+  }
+
   done();
 }
 main().catch((error) => {

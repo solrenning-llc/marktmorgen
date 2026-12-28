@@ -563,7 +563,7 @@ async function takeOffDrop(folder: string): Promise<void> {
  */
 export async function retryStampDrops(limit: number, keep: readonly string[] = [], ms = STAMP_DROP_MS): Promise<number> {
   if (!isRedisConfigured()) return 0;
-  // As many more as are to be skipped, so those never take the place of all the others.
+  // As many more as there are folders to skip, so that one of those on the list does not take the place of another.
   const asked = limit + keep.length;
   const replies = repliesFor(await redisPipeline([["SRANDMEMBER", DROP_QUEUE, asked]]), 1);
   const folders = replies ? stringList(replies[0]) : null;

@@ -45,8 +45,8 @@ async function main(): Promise<void> {
     request("h1", { expiresAt: NOW + 31 * MINUTE - 1 }),
     request("h2", { expiresAt: NOW + 31 * MINUTE }),
     request("h3", { expiresAt: NOW + 5 * MINUTE, session: "cs_test_opened", sessionAt: NOW - 60 * MINUTE }),
-    request("h4", { expiresAt: NOW + 5 * MINUTE, session: "cs_test_opened", sessionAt: NOW - 25 * 60 * MINUTE }),
-    request("h5", { expiresAt: NOW + 5 * MINUTE, session: "cs_test_opened", sessionAt: NOW - 25 * 60 * MINUTE + 1 }),
+    request("h4", { expiresAt: NOW + 5 * MINUTE, session: "cs_test_opened", sessionAt: NOW - 24 * 60 * MINUTE }),
+    request("h5", { expiresAt: NOW + 5 * MINUTE, session: "cs_test_opened", sessionAt: NOW - 24 * 60 * MINUTE + 1 }),
   ];
   is("one too near its end to open a payment page is not shown, unless one that was opened could still take it", openRequestsFor(near, "ana@example.com", NOW).map((r) => r.id.slice(0, 2)).sort(), ["h2", "h3", "h5"]);
   is("all of them, for the count", openRequestsFor(Array.from({ length: WAITING_SHOWN + 5 }, (_, i) => request(`b${i}`)), "ana@example.com", NOW).length, WAITING_SHOWN + 5);

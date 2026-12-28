@@ -92,7 +92,7 @@ import { grantUnlessErased, importedFor, importedFrom, importedKey } from "@/lib
 import { deliverableItems } from "@/lib/bundle-rules";
 import { NIMBUS_FROM, isSenderConfigured, sendBatch } from "@/lib/email";
 import { GIVE_BACK_FLOOR, GIVE_BACK_FLOOR_EXTRA_COMMANDS, giveBackToMonth, mailDay, monthlyAllowance, releaseDay, reserveDay, takeFromMonth, takeFromMonthExact } from "@/lib/mail";
-import { IMPORT_MIN_ROWS_PER_UPLOAD, IMPORT_ROW_BYTES, IMPORT_WORST_BYTES_PER_ROW, importAllowanceFor, importRowsFor } from "@/lib/import-limits";
+import { IMPORT_MIN_ROWS_PER_UPLOAD, IMPORT_ROW_BYTES, importAllowanceFor, importRowsFor } from "@/lib/import-limits";
 import { newCostCode } from "@/lib/plan-standing";
 import { healthTags, moveTags, noteSent, pauseForSending, rampBack, rampRoom, startRamp } from "@/lib/mail-health";
 import { stopTags } from "@/lib/mail-health-rules";
@@ -141,11 +141,13 @@ export const IMPORT_STEP_ROWS: Readonly<Record<ImportKind, number>> = CHUNK;
  * What a step done again reads of what it may have written on the try that failed (issue #3957), priced on every
  * step, since any step can be one: a purchases step one HGET for each row it saw before that answered "already"
  * (grantedByThisImport, at most a step's rows), a members step one HMGET of the invitations found already written
- * (lib/move-members.ts ownInvites). Each record read is one this import wrote for one row, at most a row's
- * IMPORT_WORST_BYTES_PER_ROW (tests/import-mail-retry.test.ts measures both).
+ * (lib/move-members.ts ownInvites). Each record read is one this import wrote for one row, at most
+ * RETRY_OWN_ROW_BYTES (tests/import-mail-retry.test.ts measures both): a grant or an invitation alone, whatever else
+ * a row of an import moves.
  */
 export const RETRY_OWN_READ_COMMANDS = Math.max(CHUNK.purchases, INVITE_OWN_READ_COMMANDS);
-export const RETRY_OWN_READ_BYTES = Math.max(CHUNK.purchases, CHUNK.members) * IMPORT_WORST_BYTES_PER_ROW;
+export const RETRY_OWN_ROW_BYTES = 3_000;
+export const RETRY_OWN_READ_BYTES = Math.max(CHUNK.purchases, CHUNK.members) * RETRY_OWN_ROW_BYTES;
 /** Buyers emailed in one step. */
 const MAIL_CHUNK = 100;
 /**

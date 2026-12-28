@@ -11,8 +11,7 @@
  * answer alone: a buyer or member another import brought is still "already", and is not emailed.
  */
 import { addProduct, claimHandle, ensureListId, ensureStatsId, setMailSettings, setProductLink, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
-import { IMPORT_STEP_ROWS, RETRY_OWN_READ_BYTES, RETRY_OWN_READ_COMMANDS, addRows, finishUpload, runImport, startImport } from "@/lib/imports";
-import { IMPORT_WORST_BYTES_PER_ROW } from "@/lib/import-limits";
+import { IMPORT_STEP_ROWS, RETRY_OWN_READ_BYTES, RETRY_OWN_READ_COMMANDS, RETRY_OWN_ROW_BYTES, addRows, finishUpload, runImport, startImport } from "@/lib/imports";
 import { importedFor, importedKey } from "@/lib/imported-purchases";
 import { INVITE_OWN_READ_COMMANDS, inviteMembers, linkKey, readInvite, inviteField } from "@/lib/move-members";
 import { dataKey } from "@/lib/store-data";
@@ -564,7 +563,7 @@ async function main(): Promise<void> {
   }
 
   // The cost line these reads are priced on (tests/plan-cost-registry.ts "imports"): every step at RETRY_OWN_READ_COMMANDS
-  // and RETRY_OWN_READ_BYTES, each record at most a row's IMPORT_WORST_BYTES_PER_ROW. Measured on the two retries that
+  // and RETRY_OWN_READ_BYTES, each record at most RETRY_OWN_ROW_BYTES. Measured on the two retries that
   // reach them: a purchases step failing between the grant and the queue, and a members step whose reply is lost.
   part("Cost: a step done again reads within its priced commands and bytes");
   {
@@ -587,7 +586,7 @@ async function main(): Promise<void> {
     is("members: the retry was reached, and read its own invitation", [join.fired, join.job?.state, join.job?.counts.added, most2], [true, "done", 1, INVITE_OWN_READ_COMMANDS]);
     is("members: no pass reads more than priced", join.passes.every((p) => p.commands <= INVITE_OWN_READ_COMMANDS && p.bytes <= RETRY_OWN_READ_BYTES), true);
     is("every record read is within a row's bytes, and a full step's records within the priced bytes",
-      [buy.worstRecord > 0, join.worstRecord > 0, Math.max(buy.worstRecord, join.worstRecord) <= IMPORT_WORST_BYTES_PER_ROW, RETRY_OWN_READ_BYTES >= Math.max(IMPORT_STEP_ROWS.purchases, IMPORT_STEP_ROWS.members) * IMPORT_WORST_BYTES_PER_ROW],
+      [buy.worstRecord > 0, join.worstRecord > 0, Math.max(buy.worstRecord, join.worstRecord) <= RETRY_OWN_ROW_BYTES, RETRY_OWN_READ_BYTES >= Math.max(IMPORT_STEP_ROWS.purchases, IMPORT_STEP_ROWS.members) * RETRY_OWN_ROW_BYTES],
       [true, true, true, true]);
   }
 

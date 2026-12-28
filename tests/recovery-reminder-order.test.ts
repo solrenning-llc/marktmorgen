@@ -16,7 +16,7 @@ import { done, is, part } from "./check";
 const now = Date.UTC(2026, 10, 5, 1);
 const paidAt = now / 1000 - 60;
 const store = { sid: "f".repeat(32), email: "owner@example.com", handle: "recovery-order", previousHandles: [], releasedHandles: [], stripeAccountId: "acct_test_recovery_order", statsId: "e".repeat(32), currency: "usd" } as unknown as Store;
-const invoice = (attempts: number) => ({ id: "in_order", currency: "usd", amount_paid: 4200, attempt_count: attempts, paid_out_of_band: false, billing_reason: "subscription_cycle", status_transitions: { paid_at: paidAt }, parent: { subscription_details: { metadata: { store: store.handle } } } });
+const invoice = (attempts: number) => ({ object: "invoice", status: "paid", id: "in_order", currency: "usd", amount_paid: 4200, attempt_count: attempts, paid_out_of_band: false, billing_reason: "subscription_cycle", status_transitions: { paid_at: paidAt }, parent: { subscription_details: { metadata: { store: store.handle } } } });
 let invoices: unknown[] = [];
 globalThis.fetch = (async () => new Response(JSON.stringify({ object: "list", data: invoices, has_more: false }), { status: 200 })) as typeof fetch;
 

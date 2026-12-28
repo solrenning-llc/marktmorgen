@@ -37,7 +37,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     return Response.json({ object: "list", has_more: false, data: [{ id: "inpay_presscurrency1", object: "invoice_payment", invoice: INVOICE, status: "paid", amount_paid: 2000, payment: { type: "payment_intent", payment_intent: PAYMENT } }] });
   }
   if (path === `/payment_intents/${PAYMENT}`) {
-    return Response.json({ id: PAYMENT, object: "payment_intent", latest_charge: { id: "ch_presscurrency1", payment_intent: PAYMENT, amount: 2000, currency: made, amount_refunded: 0, disputed: false, balance_transaction: { amount: 2000, currency: "usd", exchange_rate: null } } });
+    return Response.json({ id: PAYMENT, object: "payment_intent", latest_charge: { id: "ch_presscurrency1", payment_intent: PAYMENT, amount: 2000, currency: made, amount_refunded: 0, disputed: false, balance_transaction: { source: "ch_presscurrency1", amount: 2000, currency: "usd", exchange_rate: null } } });
   }
   if (path === "/refunds" && init?.method === "POST") {
     sent += 1;

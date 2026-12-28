@@ -65,9 +65,9 @@ def next_step(pr, runs, answers):
     that head ("green" or "waiting"), and whether its whole diff, from the base, changes a script of Redis that a
     scripts/test_*_redis.py reads, itself or by a file it runs, such as a journey of tests/security/ (redis: True, when
     in doubt too, as RA (f) counts it; False when none of them reads it, and then a refused run is made again without
-    tests). runs: every
-    run made for it, in order, each with its reviewer (who), its round (0 for a complete review, n for the conference of
-    the author's answer n, counted in the whole PR), its head, the head reviewed (None in a complete review), whether it
+    tests where the other reviewer made or owes the same one with them). runs: every run made for it, in order, each with
+    its reviewer (who), its round (0 for a complete review, n for the conference of the author's answer n, counted in the
+    whole PR), its head, the head reviewed (None in a complete review), whether it
     could run tests, whether it ran any, whether it ran every scripts/test_*_redis.py that RA (f) asks of a PR with redis
     True, each as it asks (redis: False when one is missing, or that is not known; in another PR either will do, and
     neither is looked at), whether it counts (RA (c), and (f); None when a person has to say), its verdict, whether the
@@ -77,8 +77,9 @@ def next_step(pr, runs, answers):
 
     what is "run", with the runs to make now, each {who, round, head, reviewed, tests, more}, where more asks for higher
     limits than the run before; "wait", with what it waits for; "done", with the head, when no other run is owed;
-    "ended", when the second round of a stage did not end in READY, or a run was refused that cannot count without tests, so
-    the PR gets no other correction and its author does what DC (i) says; or "person", with why a person decides."""
+    "ended", when the second round of a stage did not end in READY, or, in a PR that changes no such script of Redis, a run
+    was refused that cannot count without tests, so the PR gets no other correction and its author does what DC (i) says; or
+    "person", with why a person decides."""
     for r in runs:
         if not well_made(r): raise ValueError(f"a run of another shape: {r}")
     for a in answers:
@@ -151,8 +152,10 @@ def next_step(pr, runs, answers):
             stuck = [f"{x[0]}: {why}" for x, (tests, why) in zip(due, plans) if tests is None]
             if stuck: return "person", f"the {name} at {head} does not count, and is not asked for again: " + "; ".join(stuck)
             if not twins and not plans[0][0]:
-                return "ended", (f"the provider refused the {name} of {due[0][0]} at {head}, which does not count without tests:"
-                                 " the other reviewer has not the same one with them (DC (m), item 4)")
+                if refused(*due[0]):
+                    return "ended", (f"the provider refused the {name} of {due[0][0]} at {head}, which does not count without tests:"
+                                     " the other reviewer has not the same one with them (DC (m), item 4)")
+                plans[0] = (True, None)   # a complete review refused at a head since left, before DC (m): not this one
             if not any(tests for tests, _ in plans) and not any(r and r["ran"] for r in done):
                 return "person", f"no review at {head} can run the tests, and whether one has to is read (RA (e) and (f))"
             return "run", [{"who": x[0], "round": x[1], "head": head, "reviewed": x[3], "tests": tests,

@@ -115,7 +115,7 @@ check("there, one owed at a head since left is for a person, not asked for again
        ("person", f"the head is {C}, with the first conference of {T} at {B} still due")])
 check("and whoever calls next_step reads there which scripts these are, and what is done with one that none of these tests reads",
       [words in " ".join(steps.next_step.__doc__.split()) for words in (f"changes {READ}, itself or by a file it runs, such as a journey of tests/security/ (redis: True, when in doubt too,",
-       "False when none of them reads it, and then a refused run is made again without tests)",
+       "False when none of them reads it, and then a refused run is made again without tests where the other reviewer made or owes the same one with them)",
        "whether it ran every scripts/test_*_redis.py that RA (f) asks of a PR with redis True, each as it asks (redis: False when one is missing, or that is not known;")], [True] * 3)
 def unsaid(p):
     """next_step of a PR of which nothing says whether it changes one of those scripts."""
@@ -251,6 +251,9 @@ check("another one refused is made without tests where the other reviewer made t
 check("and where the other one neither made it nor owes it, the PR ends there",
       [at(1, s0 + [no(T, 1, 0)]), at(1, s0 + [tc(1), refused(G, B)]), at(2, k0 + [tc(1, CH), no(T, 2, 1)]), at(2, k0 + [tc(1, CH), tc(2), no(G, 2, 0)])],
       [GONE(T, 1, "first conference"), GONE(G, 1, "complete review"), GONE(T, 2, "second conference"), GONE(G, 2, "second conference")])
+check("but not for one refused at a head since left, in a PR from before DC (m): it is asked for at the new one, with tests, and ends there only if refused there",
+      [at(1, [tc(0, CH), refused(G), tc(1)]), at(1, [tc(0, CH), refused(G), tc(1), refused(G, B)]), at(1, [tc(0, CH), refused(G), tc(1), run(G, B)])],
+      [("run", [ask(G, B)]), GONE(G, 1, "complete review"), ("done", B)])
 check("one made without tests all the same is for a person",
       [at(1, s0 + [tc(1), refused(G, B), run(G, B, tests=False)]), at(1, s0 + [no(T, 1, 0), tc(1, CH, tests=False)])],
       [("person", f"without tests, and the other reviewer has not the same one with them (RA (f)): {k} at {B}") for k in (f"complete review of {G}", f"first conference of {T}")])

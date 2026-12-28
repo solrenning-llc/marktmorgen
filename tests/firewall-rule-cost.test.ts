@@ -49,7 +49,7 @@ for (const tier of TIERS) {
   is(`${tier}: every visit, with its readings`, firewallRulesCost(VISITS_INCLUDED[tier], 0, none, 0) - still >= VISITS_INCLUDED[tier] * (121 / 2.6 + 3 * 6 + (3 / 8) * 0.9) * RATE, true);
   is(`${tier}: every public request past them`, firewallRulesCost(0, EXTRA_REQUESTS[tier], none, 0) - still >= EXTRA_REQUESTS[tier] * 6 * RATE, true);
   // A studio page counts four units and may show the pictures of fifty products.
-  is(`${tier}: every unit of every figure, and the pictures of the studio's pages`, near(firewallRulesCost(0, 0, figures, 0) - still, (units + (figures.studio / 4) * 50) * RATE), true);
+  is(`${tier}: every unit of every figure, and the pictures of the products on the studio's pages`, near(firewallRulesCost(0, 0, figures, 0) - still, (units + (figures.studio / 4) * 50) * RATE), true);
   is(`${tier}: the six pictures that the text of each monthly email may hold`, near(firewallRulesCost(0, 0, none, monthlyEmails(tier)) - still, monthlyEmails(tier) * 6 * RATE), true);
   // With no visit at all: four answers an hour of the calendar, the studio's never-paused requests, and the creator's own room.
   is(`${tier}: the calendar's answers, the never-paused requests and the creator's own room`, still > (31 * 24 * 4 + 32 * 8 * 6 * 121) * RATE && still < 300_000 * RATE, true);

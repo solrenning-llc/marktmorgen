@@ -229,8 +229,8 @@ export function readCeilingMarksCost(): number {
 export const RULED_REQUEST = 0.8 / 1_000_000;
 
 /**
- * The requests priced for one counted visit, the more of two: a visitor's own (the count of each page, the photo and every
- * picture), or a visit's worth of the live room, which asks far more often than a page does: its looks and the leave to
+ * The requests priced for one counted visit, the more of two: a visitor's own (the count of each page, the photo and the
+ * pictures of the products; those of the store's links are not in it, nor in a visit's cost: #6232), or a visit's worth of the live room, which asks far more often than a page does: its looks and the leave to
  * look, over what those ten minutes count as (lib/traffic-rules.ts, ROOM_LIVE_PARTS and ROOM_IDLE_PARTS). A later page is
  * taken at PICTURES_ON_A_LATER_PAGE, as a visit's cost takes it (visitCost): a catalog page can show up to STORE_PAGE_SIZE.
  */

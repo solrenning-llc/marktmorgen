@@ -8,6 +8,7 @@
  * Controls: no change in between still opens the session; an app already on still asks for its code.
  * Synthetic records; no email leaves (Resend is a stand-in, with a key literal of tests/resend-fixture-credentials.ts).
  */
+import { createHash } from "node:crypto";
 import { NextRequest } from "next/server";
 import { base32Decode, codeAt, STEP_SECONDS } from "@/lib/totp";
 import { hasAccount } from "@/lib/account-exists";
@@ -26,6 +27,7 @@ import { done, is, part } from "./check";
 
 process.env.NIMBUS_DATA_KEY ??= "tests-only-not-a-real-deployment-secret";
 process.env.RESEND_API_KEY = "re_test_invite_two_step_only_a_stand_in";
+const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 const mails: { to: string; text: string }[] = [];
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input);
@@ -138,6 +140,11 @@ async function main(): Promise<void> {
   is("no session cookie; the login waits for the app's code", [where(raced).pathname, cookieSet(raced, SESSION_COOKIE), cookieSet(raced, TWO_STEP_COOKIE)], ["/signin/code", false, true]);
   is("the session opened too late was taken back", sessionsOf(RACED), 0);
 
+  part("A link that proves no address: nothing is opened, and no code is waited for");
+  const before = redis.keys().length;
+  const nobody = await finishProvenSignIn(linkRequest(), null, "link", "/studio");
+  is("said as expired, with neither cookie, and nothing written", [where(nobody).searchParams.get("status"), cookieSet(nobody, SESSION_COOKIE), cookieSet(nobody, TWO_STEP_COOKIE), redis.keys().length - before], ["expired", false, false, 0]);
+
   part("The emailed link: control, an app already on asks for its code");
   const on = await finishProvenSignIn(linkRequest(), RACED, "google", "/studio");
   is("to the code, with no session", [where(on).pathname, cookieSet(on, SESSION_COOKIE), sessionsOf(RACED)], ["/signin/code", false, 0]);
@@ -189,6 +196,12 @@ async function main(): Promise<void> {
   const newcomer = await take(NEWCOMER);
   is("control: an address with no account is logged in by the tap", [where(newcomer).searchParams.get("team"), cookieSet(newcomer, SESSION_COOKIE), sessionsOf(NEWCOMER)], ["joined", true, 1]);
   is("the place just taken is no account of its own, and any other place is one", [await hasAccount(NEWCOMER, shop.sid), await hasAccount(NEWCOMER, "s_another")], [false, true]);
+
+  const KEYED = "keyed@race.example";
+  const listOfKeys = `nl:pk:${sha(`nimbus-passkeys:${KEYED}`).slice(0, 40)}`;
+  is("(control) an address with nothing is no account", await hasAccount(KEYED), false);
+  redis.run(["SET", listOfKeys, JSON.stringify([{ id: "synthetic-passkey", publicKey: "c3ludGhldGlj", counter: 0, transports: [], name: "Laptop", createdAt: "2026-11-03T12:00:00.000Z", lastUsedAt: "" }])]);
+  is("one with a passkey is", await hasAccount(KEYED), true);
 
   redis.run(["SET", `nl:team:${shop.sid}`, "{cut"]);
   is("a place whose team does not read just now is still a place", [await hasAccount(NEWCOMER), await hasAccount(NEWCOMER, shop.sid)], [true, false]);

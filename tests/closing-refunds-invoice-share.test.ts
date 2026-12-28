@@ -229,6 +229,10 @@ async function main() {
   part("Controls");
   run = await closing({ tot: 2000, charges: [[A, { amount: 2000, share: 2000 }]], made: [refund(A, 300, null)] });
   is("a charge that paid only this invoice: what the creator gave back is taken off, as before", [posts, run.saved.back], [[[A, 700]], 700]);
+  for (const [gave, final] of [[2000, false], [2000, true], [1000, false], [1000, true]] as const) {
+    run = await closing({ final, tot: 2000, charges: [[A, { amount: 2000, share: 2000 }]], made: [refund(A, gave, null)] });
+    is(`${final ? "on" : "before"} the closing day, the creator gave back $${gave / 100} already: nothing is owed, sent or told`, [posts, run.saved.r, run.out.none, run.out.failed, run.out.unmade.length, run.waiting], [[], "none", 1, 0, 0, 0]);
+  }
   for (const counted of [true, false]) {
     pendingCounted = counted;
     const how = `Stripe's own total ${counted ? "counts" : "does not count"} a pending refund`;

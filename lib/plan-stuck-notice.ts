@@ -28,7 +28,8 @@ import { NIMBUS_FROM, isSenderConfigured, sendEmailOutcome } from "@/lib/email";
 import { storeForId } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
 
-export type StuckPlan = { sid: string; product: string; account: string; session: string; days: number };
+/** `owed`: the plan has ended, and a payment Stripe took after its end was found, not refunded yet. */
+export type StuckPlan = { sid: string; product: string; account: string; session: string; days: number; owed: boolean };
 
 /**
  * The idempotency key of a plan's notice: one per plan and kind, so an email Resend accepted whose answer was lost is
@@ -44,8 +45,28 @@ export const noticeKey = (kind: "plan-stuck" | "plan-owed" | "plan-unlisted", ac
  * named by the checkout that started it, which the creator can search for in their Stripe dashboard to reach the
  * buyer's subscription; never by anything about the buyer (Claude 6 A1 on #3367).
  */
-export function stuckPlanWords(storeName: string, product: string | null, account: string, session: string, days: number): { subject: string; text: string } {
+export function stuckPlanWords(storeName: string, product: string | null, account: string, session: string, days: number, owed = false): { subject: string; text: string } {
   const what = product ? `"${product}"` : "one of your products";
+  if (owed) {
+    return {
+      subject: `${storeName}: a payment to refund to a buyer is waiting`.slice(0, 180),
+      text: [
+        `A buyer paying for ${what} on a payment plan was charged after their last payment. The plan's end was promised to the buyer, so we refund such a payment in full, from your Stripe balance.`,
+        "",
+        `We could not refund it yet, and for ${days} days the Stripe account ${account} has refused our access or not answered us clearly.`,
+        "",
+        `The plan started with this checkout: ${session}`,
+        "",
+        "What to do:",
+        `- In your Stripe dashboard for the account ${account}, search for the checkout above and open the subscription it started. If a payment was taken after the buyer's last one and is not refunded yet, refund it in full.`,
+        "",
+        "What we do by ourselves:",
+        "- We try again once a week. When Stripe answers us for this account, we refund what is still to refund and email the buyer. A payment you refund yourself in Stripe is not refunded again.",
+        "",
+        "We send this email once for this plan.",
+      ].join("\n"),
+    };
+  }
   return {
     subject: `${storeName}: a payment plan's end could not be saved`.slice(0, 180),
     text: [
@@ -67,6 +88,7 @@ export function stuckPlanWords(storeName: string, product: string | null, accoun
   };
 }
 
+/** `days`: how long all of it has been owed; 0 when its creator was told before, and how long is not known of this part. */
 export type OwedPlan = { sid: string; product: string; account: string; session: string; days: number; owed: number; invoices: string[] };
 
 /** The words of the email about a payment after a plan's end still to refund (null product: no longer in the store). */
@@ -80,7 +102,7 @@ export function owedPlanWords(storeName: string, product: string | null, session
       text: [
         `A buyer's payment plan for ${what} has ended. The plan's end was promised to the buyer, so we end the subscription and refund in full, from your Stripe balance, any payment Stripe took after the buyer's last one.`,
         "",
-        `We have been trying to settle this plan for ${days} days. Now we cannot read from Stripe the whole list of payments it took after its end (there are too many of them, or Stripe's answer could not be read), so we do not know whether one is still to refund, and we refund nothing more until we can. Payments we already refunded stay refunded.`,
+        `${days ? `We have been trying to settle this plan for ${days} days. ` : ""}Now we cannot read from Stripe the whole list of payments it took after its end (there are too many of them, or Stripe's answer could not be read), so we do not know whether one is still to refund, and we refund nothing more until we can. Payments we already refunded stay refunded.`,
         "",
         `The plan started with this checkout: ${session}`,
         "",
@@ -101,7 +123,7 @@ export function owedPlanWords(storeName: string, product: string | null, session
     text: [
       `A buyer paying for ${what} on a payment plan was charged after their last payment. The plan's end was promised to the buyer, so we end the subscription and refund such a payment in full, from your Stripe balance.`,
       "",
-      `For ${days} days we could not refund ${one ? "it" : "them"}: your Stripe balance does not cover ${one ? "it" : "them"}, Stripe refused the refund, or the refund failed twice after Stripe accepted it.`,
+      `${days ? `For ${days} days we could not refund ${one ? "it" : "them"}` : `We could not refund ${one ? "it" : "them"} yet`}: your Stripe balance does not cover ${one ? "it" : "them"}, Stripe refused the refund, or the refund failed twice after Stripe accepted it.`,
       "",
       `The plan started with this checkout: ${session}`,
       `${one ? "The payment" : "The payments"} to refund (Stripe invoice${one ? "" : "s"}):`,
@@ -158,7 +180,7 @@ export async function tellPlanStuck(plan: StuckPlan): Promise<"told" | "unsent" 
   if (!store) return "nobody";
   if (!isSenderConfigured()) return "unsent";
   const listing = plan.product ? await readListing(store, plan.product).catch(() => null) : null;
-  const words = stuckPlanWords(store.name, listing?.title ?? null, plan.account, plan.session, plan.days);
+  const words = stuckPlanWords(store.name, listing?.title ?? null, plan.account, plan.session, plan.days, plan.owed);
   const outcome = await sendEmailOutcome({ meter: { by: "store", store, kind: "email" }, from: NIMBUS_FROM, to: store.email, subject: words.subject, text: words.text, idempotencyKey: noticeKey("plan-stuck", plan.account, plan.session) }).catch(() => "refused" as const);
   return toldBy(outcome, "plan-stuck", plan.session);
 }

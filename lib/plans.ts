@@ -59,9 +59,8 @@ export { rememberPlan } from "@/lib/plan-remember";
  * A member is `account|session|since[|store|product[|told[|owed|owedTold[|watch]]]]` (Entry): `since` is when the checkout
  * opened, or, for a plan watched for an earlier end or one whose last try failed for a reason not its account's, when
  * that was, the moment its days of refusals by the account count from; `owed` is when a payment after its end was
- * first found owed (seconds, empty when none is), `owedTold` marks its creator told about it (`told` and a mark for
- * each invoice named, so one that comes to need them later is still told; `unlisted`: only that
- * its invoices could not be listed, so one found owed later is still told), and `watch` is when a
+ * first found owed (seconds, empty when none is; kept while any still is), `owedTold` marks what its creator was told of (`told` and a mark for each invoice named, so one that comes to need them later is still told;
+ * `unlisted` in place of `told` once they were told that its invoices could not be listed), and `watch` is when a
  * plan settled with late payments given back began to be watched for a refund Stripe fails later.
  */
 const RETRY = "nl:plans:retry";
@@ -415,22 +414,25 @@ export async function settlePlans(
       const short = outcome?.short ?? [];
       // The invoices the creator was told of (all of them under a mark from before they were named). One no longer
       // among those only they can put right has been refunded, or is being: should it come back, it is told anew.
+      const unlisted = outcome?.unlisted === true;
+      const told = entry.owedTold.startsWith("unlisted") ? "unlisted" : "told";
       const named = entry.owedTold === "told" ? short.map(markOf) : entry.owedTold.split(".").slice(1);
-      const still = short.map(markOf).filter((mark) => named.includes(mark));
-      const toldOf = outcome?.unlisted || entry.owedTold === "unlisted" ? entry.owedTold : still.length ? ["told", ...still].join(".") : "";
-      const owed = !outcome?.unlisted && still.length < named.length ? now : entry.owed || now;
+      const still = unlisted ? named : named.filter((mark) => short.some((invoice) => markOf(invoice) === mark));
+      const fresh = short.filter((invoice) => !still.includes(markOf(invoice)));
+      const toldOf = still.length || told === "unlisted" ? [told, ...still].join(".") : "";
+      const known = unlisted ? told === "unlisted" : fresh.length === 0;
+      const owed = entry.owed || now;
       const next = memberOf({ ...entry, since: now + NEXT_RUN, owed, owedTold: toldOf, watch });
       // Owed for PLAN_OWED_TELL_DAYS for a reason only the creator can end (their balance, Stripe refusing the
       // refund): the creator is told once, the mark written before the email and given back when it was not sent.
       // Invoices the creator alone can put right (`short`), or none named when they could not be listed whole.
-      const known = short.length ? still.length === short.length : toldOf !== "";
-      if (known || (!short.length && !outcome?.unlisted) || now - owed < PLAN_OWED_TELL_DAYS * DAY) {
+      if (known || now - owed < PLAN_OWED_TELL_DAYS * DAY) {
         await moveTo(member, now + NEXT_RUN, next);
         continue;
       }
-      const marked = memberOf({ ...entry, since: now + NEXT_RUN, owed, watch, owedTold: short.length ? ["told", ...short.map(markOf)].join(".") : "unlisted" });
+      const marked = memberOf({ ...entry, since: now + NEXT_RUN, owed, watch, owedTold: [unlisted ? "unlisted" : told, ...still, ...fresh.map(markOf)].join(".") });
       if (!(await moveTo(member, now + NEXT_RUN, marked))) continue;
-      const said = await withCutoff(deadline, () => tellPlanOwed({ sid: entry.sid, product: entry.product, account, session, days: PLAN_OWED_TELL_DAYS, owed, invoices: short })).catch((error: unknown) => {
+      const said = await withCutoff(deadline, () => tellPlanOwed({ sid: entry.sid, product: entry.product, account, session, days: entry.owedTold ? 0 : PLAN_OWED_TELL_DAYS, owed, invoices: fresh })).catch((error: unknown) => {
         console.error("telling a creator about a plan's payment owed back failed", error);
         return "unsent" as const;
       });
@@ -467,7 +469,8 @@ export async function settlePlans(
     // and its creator, who alone can let us back in, told once.
     counts.stuck += 1;
     const at = now + PLAN_STUCK_RETRY_DAYS * DAY;
-    if (entry.told) {
+    // One told of a payment to refund knows what to do, and this email would say less.
+    if (entry.told || entry.owedTold) {
       await moveTo(member, at, member);
       continue;
     }
@@ -476,7 +479,7 @@ export async function settlePlans(
     const told = memberOf({ ...entry, told: true });
     if (!(await moveTo(member, at, told))) continue;
     // Inside the run's deadline: an email cut off by it is "unsent", its mark given back.
-    const said = await withCutoff(deadline, () => tellPlanStuck({ sid: entry.sid, product: entry.product, account, session, days: PLAN_GIVE_UP_DAYS })).catch((error: unknown) => {
+    const said = await withCutoff(deadline, () => tellPlanStuck({ sid: entry.sid, product: entry.product, account, session, days: PLAN_GIVE_UP_DAYS, owed: entry.owed > 0 })).catch((error: unknown) => {
       console.error("telling a creator about a stuck payment plan failed", error);
       return "unsent" as const;
     });

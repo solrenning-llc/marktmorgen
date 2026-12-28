@@ -71,6 +71,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     return answer({ id: `email_${emails.length}` });
   }
   if (url.hostname !== "api.stripe.com") return answer({ object: "list", data: [], has_more: false });
+  if (shutOut) return answer({ error: { type: "invalid_request_error", code: "account_invalid", message: "No access to this account." } }, 403);
   stripeCalls += 1;
   const method = init?.method ?? "GET";
   const path = url.pathname.replace(/^\/v1/, "");
@@ -159,6 +160,8 @@ const settledWatched = async (session: string) => {
   const mine = rows.flatMap((m, i) => (i % 2 === 0 && m.startsWith(`${ACCOUNT}|${session}|`) ? [Number(rows[i + 1])] : []));
   return !(pending as string[]).some((m) => m.startsWith(`${ACCOUNT}|${session}|`)) && mine.length === 1 && mine[0] >= now + plans.LATE_REFUND_RECHECK_DAYS * 86_400;
 };
+/** Whether the creator's account refuses us. */
+let shutOut = false;
 const to = (address: string) => emails.filter((e) => e.to === address);
 
 async function main(): Promise<void> {
@@ -442,6 +445,61 @@ async function main(): Promise<void> {
       tick(1);
     }
     is("told of both on day 3, and of the one that failed twice once it is known, the other waiting all along", seen, [[3, true], [13, true]]);
+    refusedFor.clear();
+    await redis.pipeline([["DEL", "nl:plans:retry"]]);
+  }
+
+  part("Read before review: told of two, one refunded by hand, then a list that does not read, then a third: each told once, and what it says is so");
+  {
+    const three = plan(2, 160, 5, "late-buyer-three@example.com");
+    const [first, second, third] = three.invoices.slice(2);
+    for (const row of [first, second, third]) refusedFor.set(row.charge.payment_intent, "charge_expired_for_refund");
+    // Stripe takes the third payment only on day 15.
+    three.invoices.pop();
+    await remember(ACCOUNT, three.session, about);
+    const seen: [number, string[], string][] = [];
+    for (let day = 0; day <= 20; day += 1) {
+      const before = to(OWNER).length;
+      if (day === 6) {
+        refunds[first.charge.payment_intent] = [{ id: "re_byhand000002", object: "refund", payment_intent: first.charge.payment_intent, amount: 5_000, currency: "usd", status: "succeeded", metadata: {} }];
+        first.charge.amount_refunded = first.charge.amount;
+      }
+      if (day === 15) three.invoices.push(third);
+      if (day === 9) moreThanAPage.add(three.sub);
+      if (day === 12) moreThanAPage.delete(three.sub);
+      await settlePlans();
+      if (to(OWNER).length > before) {
+        const text = to(OWNER).at(-1)?.text ?? "";
+        seen.push([day, [first, second, third].filter((row) => text.includes(row.id)).map((row) => row.id), /for \d+ days/i.exec(text)?.[0] ?? "no days"]);
+      }
+      tick(1);
+    }
+    is("the two on day 3; the list; the third alone, never as owed for days", seen, [[3, [first.id, second.id], "For 3 days"], [9, [], "no days"], [15, [third.id], "no days"]]);
+    refusedFor.clear();
+    await redis.pipeline([["DEL", "nl:plans:retry"]]);
+  }
+
+  part("Read before review: a payment owed, then the account refuses us for 30 days: never said to be a plan whose end was not saved");
+  for (const told of [false, true]) {
+    const shut = plan(2, 80, 3, `late-buyer-shut${told ? 2 : 1}@example.com`);
+    const row = shut.invoices[2];
+    refusedFor.set(row.charge.payment_intent, "charge_expired_for_refund");
+    await remember(ACCOUNT, shut.session, about);
+    const seen: [number, string, boolean][] = [];
+    for (let day = 0; day <= 45; day += 1) {
+      const before = to(OWNER).length;
+      shutOut = day >= (told ? 5 : 1);
+      await settlePlans();
+      const mail = to(OWNER).at(-1)!;
+      if (to(OWNER).length > before) seen.push([day, mail.subject, mail.text.includes(row.id)]);
+      tick(1);
+    }
+    const WAITING = "Harbor Notes: a payment to refund to a buyer is waiting";
+    is(told ? "told of it before: not told again" : "told once, of the refund", seen.map(([day, subject, named]) => [told ? day : day >= 30, subject, named]), told ? [[3, WAITING, true]] : [[true, WAITING, false]]);
+    const text = to(OWNER).at(-1)?.text ?? "";
+    if (!told) is("what happened, what to do, and nothing of an end not saved", [text.includes("for 30 days the Stripe account"), text.includes(shut.session), text.includes("refund it in full"), text.includes("once a week"), /could not tell Stripe when/.test(text)], [true, true, true, true, false]);
+    is("it stays in its line", await inALine(shut.session), true);
+    shutOut = false;
     refusedFor.clear();
     await redis.pipeline([["DEL", "nl:plans:retry"]]);
   }

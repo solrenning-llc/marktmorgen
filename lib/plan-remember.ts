@@ -15,8 +15,8 @@ const PRODUCT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 /**
  * One plan in a line: whose it is, since when its account has refused us, whether its creator was told, since
- * when a payment after its end has been owed and whether its creator was told about that (`owedTold`: empty, `unlisted`,
- * or `told` and a mark for each invoice named, see lib/plans.ts), and, for a plan settled
+ * when a payment after its end has been owed and what its creator was told of (`owedTold`:
+ * empty, or `told` or `unlisted` and a mark for each invoice named, see lib/plans.ts), and, for a plan settled
  * with late payments given back, since when it is watched for a refund Stripe fails later (seconds, 0 when not).
  */
 export type Entry = { account: string; session: string; since: number; sid: string; product: string; told: boolean; owed: number; owedTold: string; watch: number };
@@ -32,7 +32,7 @@ export function entryOf(member: string): Entry {
     product: PRODUCT_ID.test(product) ? product : "",
     told: told === "told",
     owed: /^[0-9]{1,12}$/.test(owed) ? Number(owed) : 0,
-    owedTold: /^(unlisted|told(\.[0-9a-f]{6}){0,100})$/.test(owedTold) ? owedTold : "",
+    owedTold: /^(unlisted|told)(\.[0-9a-f]{6}){0,100}$/.test(owedTold) ? owedTold : "",
     watch: /^[0-9]{1,12}$/.test(watch) ? Number(watch) : 0,
   };
 }

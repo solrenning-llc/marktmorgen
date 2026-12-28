@@ -1,7 +1,7 @@
 /**
  * A feed's index found without its grant is repaired by writing the grant again (withGrant, lib/podcast-access.ts).
  * That repair reads the index first: when the person's deletion (forgetPodcastPerson takes the index and the grant in
- * one DEL) lands between the read and the write, the write must not put back a grant holding their address that no
+ * one script) lands between the read and the write, the write must not put back a grant holding their address that no
  * index leads to any more, which a later deletion could never find (#3968, Codex L). The grant is written again only
  * while its index still names its token (ORDER_WRITE_IF_HELD, lib/order-data.ts). Control: a live repair still works.
  *
@@ -13,6 +13,7 @@ import test from "node:test";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setSubscription, storeForEmail } from "@/lib/store";
 import { ORDER_WRITE_IF_HELD, orderWriteIfHeld } from "@/lib/order-data";
 import { feedToken, forgetPodcastPerson } from "@/lib/podcast-access";
+import { ORDERS_FEED_COMMANDS } from "@/lib/buyer-orders-rules";
 import { store as redis } from "./redis-stub";
 import { paidPeriod } from "./billing-period-fixture";
 
@@ -88,6 +89,38 @@ test("a deletion and a new purchase in between: only the grant the new index nam
   assert.equal(await feedToken(store, id, EMAIL), bought, "which the index leads to");
   await forgetPodcastPerson(store, [id], EMAIL);
   assert.deepEqual([...indexes(), ...grants()], [], "a later deletion takes all of it");
+});
+
+/** What `work` asks of Redis: every command sent, and every one inside its scripts. */
+async function asked(work: () => Promise<unknown>): Promise<number> {
+  const sending = redis.pipeline;
+  const inside = redis.scriptCalls;
+  let commands = 0;
+  redis.pipeline = (async (batch: Commands) => {
+    commands += batch.length;
+    return sending(batch);
+  }) as Pipeline;
+  try { await work(); } finally { redis.pipeline = sending; }
+  return commands + redis.scriptCalls - inside;
+}
+
+test("one feed, new, handed out again or repaired, asks no more than the buyer's page takes for it", async () => {
+  const first = await world();
+  const said: Record<string, number> = {};
+  said.repaired = await asked(async () => assert.ok(await feedToken(first.store, first.id, EMAIL)));
+  said.again = await asked(async () => assert.ok(await feedToken(first.store, first.id, EMAIL)));
+  said.fresh = await asked(async () => assert.ok(await feedToken(first.store, first.id, "another@example.test")));
+  // The repair that another call's write of the same grant comes just before: read once more to compare them.
+  const raced = await world();
+  redis.pipeline = (async (commands: Commands) => {
+    if (isGrantWrite(commands)) {
+      const token = String(redis.run(["GET", indexes()[0]]));
+      redis.run(["SET", `nl:pod:t:${token}`, JSON.stringify({ s: raced.store.statsId, h: raced.store.handle, p: raced.id, e: EMAIL })]);
+    }
+    return original(commands);
+  }) as Pipeline;
+  try { said.raced = await asked(async () => assert.ok(await feedToken(raced.store, raced.id, EMAIL))); } finally { redis.pipeline = original; }
+  assert.ok(Math.max(...Object.values(said)) <= ORDERS_FEED_COMMANDS, JSON.stringify(said));
 });
 
 test("a held write needs its key and the value, and an answer nobody knows is never a write", async () => {

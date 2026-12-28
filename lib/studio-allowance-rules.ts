@@ -21,7 +21,7 @@ export const STUDIO_PAGE_UNITS = 4;
  */
 export const STUDIO_SEARCH_UNITS = 2;
 /**
- * Studio requests choosing another Meta ad account is counted as, all taken with the first before anything is read
+ * Studio requests choosing a Meta ad account is counted as, all taken with the first before anything is read
  * (guardStoreWrite's `units`; issue #5894): the choice, the read of the new account it starts at once, and the view and
  * the spend lines answered after it: 41 commands, sent and run inside their scripts, with the take and lockedUntil a
  * studio request carries (50 pressed by someone on the team, with their line in the activity log,

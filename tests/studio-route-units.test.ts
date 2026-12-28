@@ -323,7 +323,7 @@ async function main(): Promise<void> {
     }
   }
 
-  part("Choosing another Meta ad account stays inside the units it takes (issue #5894)");
+  part("Choosing a Meta ad account stays inside the units it takes (issue #5894)");
   redis.clear();
   await claimHandle(OWNER, "studio-route-units", "Studio Route Units", "");
   await ensureStatsId(OWNER);
@@ -346,8 +346,8 @@ async function main(): Promise<void> {
   is(`pressed by someone on the team, it bills no more than is priced (${byMate.billed} of ${META_ACCOUNT_UNITS * MATE_COMMANDS})`, [byMate.status, byMate.billed <= META_ACCOUNT_UNITS * MATE_COMMANDS], [200, true]);
 
   part("Read before review: where the figures are explained, both are named with their counts");
-  is("in the help answer", helpAnswer("What else does my plan cover each month?").includes(`A file put on a product or taken off it counts as ${FILE_ATTACH_UNITS}, and choosing another Meta ad account as ${META_ACCOUNT_UNITS}.`), true);
-  is("and under the studio's own figures", readFileSync("app/studio/page.tsx", "utf8").includes("a file put on a product or taken off it as ${FILE_ATTACH_UNITS}, choosing another Meta ad account as ${META_ACCOUNT_UNITS},"), true);
+  is("in the help answer", helpAnswer("What else does my plan cover each month?").includes(`Putting an uploaded file on a product, or taking a file off, counts as ${FILE_ATTACH_UNITS} besides the upload itself, and choosing a Meta ad account as ${META_ACCOUNT_UNITS}.`), true);
+  is("and under the studio's own figures", readFileSync("app/studio/page.tsx", "utf8").includes("putting an uploaded file on a product, or taking a file off, as ${FILE_ATTACH_UNITS} besides the upload itself, choosing a Meta ad account as ${META_ACCOUNT_UNITS},"), true);
   done();
 }
 

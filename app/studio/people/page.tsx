@@ -178,7 +178,7 @@ export default async function StudioPeoplePage({ searchParams }: Params) {
                   {lookupFailed
                     ? lookupLedger.said.message || "Your sales records could not be read just now. Nothing was changed. Try again in a moment."
                     : token
-                      ? "That search has run out: it works for an hour. Look the address up again below."
+                      ? "That search has run out. Look the address up again below."
                       : who
                         ? "That person is not among your buyers as last read from your Stripe account, which can be up to an hour ago. Look their address up below."
                         : "That sale is not one of this store's, or it has no email address on it."}

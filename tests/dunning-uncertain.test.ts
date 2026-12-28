@@ -31,7 +31,7 @@ const realNow = Date.now;
 let shift = 0;
 Date.now = () => realNow() + shift;
 
-const state = { pastDue: [] as Record<string, unknown>[], active: [] as Record<string, unknown>[] };
+const state = { pastDue: [] as Record<string, unknown>[], active: [] as Record<string, unknown>[], busy: false };
 const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const mail = installSesMailFixture({
   fallback: async (input, init) => {
@@ -41,7 +41,7 @@ const mail = installSesMailFixture({
     if (path === "/subscriptions" && method === "GET") {
       return answer({ object: "list", data: url.searchParams.get("status") === "past_due" ? state.pastDue : url.searchParams.get("status") === "active" ? state.active : [], has_more: false });
     }
-    if (/^\/subscriptions\/sub_\w+$/.test(path) && method === "POST") return answer({ id: path.split("/").pop() });
+    if (/^\/subscriptions\/sub_\w+$/.test(path) && method === "POST") return state.busy ? answer({ error: { message: "try again" } }, 500) : answer({ id: path.split("/").pop() });
     if (path === "/invoices" && method === "GET") return answer({ object: "list", data: [], has_more: false });
     return answer({ error: { message: `no stand-in for ${method} ${path}` } }, 404);
   },
@@ -101,6 +101,26 @@ async function main(): Promise<void> {
   shift += 2 * DAY;
   await run();
   is("and never a third time", asked("bb"), 2);
+
+  part("Stripe failing before the sender is asked: nothing was sent, and the next run sends it");
+  state.pastDue = [failing("gg")];
+  state.busy = true;
+  is("none is counted, and SES is not asked", [(await run()).sent, asked("gg")], [0, 0]);
+  state.busy = false;
+  is("the next run sends it, and counts it", [(await run()).sent, asked("gg")], [1, 1]);
+
+  part("The database failing on what is read and counted before SES is asked: SES is not asked, and the next run sends it");
+  const whole = redis.pipeline;
+  for (const [n, start] of [["hh", "nl:allow:email:"], ["ii", "nl:ses:state"]] as const) {
+    state.pastDue = [failing(n)];
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands.some((c) => String(c[1]).startsWith(start))) throw new Error("Redis request timed out");
+      return whole.call(redis, commands);
+    }) as typeof redis.pipeline;
+    const now = [(await run()).sent, asked(n)];
+    redis.pipeline = whole;
+    is(`${start}: then, and at the next run`, [now, (await run()).sent, asked(n)], [[0, 0], 1, 1]);
+  }
 
   part("The database failing on a sender's own once mark does not stop an email nobody was asked to send");
   const pipeline = redis.pipeline;

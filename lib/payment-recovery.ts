@@ -274,8 +274,6 @@ async function remindFailed(store: Store, deadline: number): Promise<number> {
     const value = claimValue();
     if ((await claimMark(key, SENT_SECONDS, value)) !== "ours") continue;
     written += 1;
-    // Set once the sender is asked: from then on a failure may follow acceptance.
-    let asked = false;
 
     try {
       // First, so the card that pays becomes the one the next renewal uses.
@@ -309,7 +307,6 @@ async function remindFailed(store: Store, deadline: number): Promise<number> {
         language,
         reminder: step > 1,
       });
-      asked = true;
       const outcome = await sendEmailOutcome({ meter: { by: "store", store: store, kind: "email" },
         from: fromStore(store),
         to,
@@ -317,7 +314,7 @@ async function remindFailed(store: Store, deadline: number): Promise<number> {
         text: mail.text,
         // A member with a question about their payment reaches the creator.
         replyTo: store.email,
-      });
+      }).catch(() => "uncertain" as const);
       if (outcome === "sent") {
         sent += 1;
         await countSent(store.statsId, "failed");
@@ -329,9 +326,9 @@ async function remindFailed(store: Store, deadline: number): Promise<number> {
       else if (outcome === "refused") await releaseMark(key, value);
       else console.error("a failed-payment email to a member may have gone; kept as sent", store.handle, invoiceId);
     } catch (error) {
-      // Let go, so the next run tries this one again rather than never: only our own claim (Revisor 1 on #2719). Not
-      // once the sender was asked: a throw from there on may follow acceptance.
-      if (!asked) await releaseMark(key, value);
+      // The sender was not asked: what it answers, and what it throws, is read above. Let go, so the next run tries this
+      // one again rather than never: only our own claim (Revisor 1 on #2719).
+      await releaseMark(key, value);
       console.error("writing about a failed renewal failed", store.handle, error);
     }
   }
@@ -462,8 +459,6 @@ async function noticeCards(store: Store, deadline: number): Promise<number> {
     const key = cardKey(account, subId, card.id);
     const value = claimValue();
     if ((await claimMark(key, CARD_SENT_SECONDS, value)) !== "ours") continue;
-    // Set once the sender is asked: from then on a failure may follow acceptance.
-    let asked = false;
     try {
       const token = await cardLink(account, customer, subId);
       const mail = cardNoticeEmail({
@@ -476,14 +471,13 @@ async function noticeCards(store: Store, deadline: number): Promise<number> {
         isPlan: sub.metadata?.kind === "plan",
         language,
       });
-      asked = true;
       const outcome = await sendEmailOutcome({ meter: { by: "store", store: store, kind: "email" },
         from: fromStore(store),
         to: email,
         subject: mail.subject,
         text: mail.text,
         replyTo: store.email,
-      });
+      }).catch(() => "uncertain" as const);
       if (outcome === "sent") {
         sent += 1;
         await countSent(store.statsId, "cards");
@@ -492,7 +486,7 @@ async function noticeCards(store: Store, deadline: number): Promise<number> {
       else if (outcome === "refused") await releaseMark(key, value);
       else console.error("a card notice to a member may have gone; kept as sent", store.handle, subId);
     } catch (error) {
-      if (!asked) await releaseMark(key, value);
+      await releaseMark(key, value);
       console.error("writing about a card that stops working failed", store.handle, error);
     }
   }

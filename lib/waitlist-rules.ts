@@ -85,7 +85,7 @@ export type LaunchJob = {
   sent: number;
   started: number;
   finished: number;
-  /** When it stopped unfinished because its store stayed switched off (LAUNCH_HOLD_SECONDS); 0 otherwise. */
+  /** When it stopped unfinished: its store stayed switched off (LAUNCH_HOLD_SECONDS), or is no longer at `handle`; 0 otherwise. */
   stopped: number;
 };
 

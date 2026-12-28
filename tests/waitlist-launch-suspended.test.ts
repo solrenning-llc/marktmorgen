@@ -351,6 +351,7 @@ async function main(): Promise<void> {
     is("held: it says the day it stops if the store is still off", held.includes("March 1, 2027"), true);
     const stopped = panelText({ soon: false, confirmed: 1, waiting: 0, launch: { ...job, cursor: 1, sent: 1, finished: started + 121 * DAY, stopped: started + 121 * DAY }, switchedOff: false });
     is("stopped: it says it stopped, with what went out", /stopped/i.test(stopped) && /1 of 2/.test(stopped), true);
+    is("stopped: for either reason that ends one", stopped.includes("stayed switched off or changed its address"), true);
     is("stopped: never \"Launched\"", /Launched\./.test(stopped), false);
     is("stopped: it says how to send it again", /coming soon again/i.test(stopped), true);
     const sending = panelText({ soon: false, confirmed: 2, waiting: 0, launch: job, switchedOff: false });
@@ -562,7 +563,14 @@ async function main(): Promise<void> {
     redis.run(["SADD", JOBS, `${s.sid}|${s.pid}`]);
     await run();
     const done0 = JSON.parse(String(redis.run(["GET", `${at}:job`])));
-    is("one with nobody to email is finished, not stopped", [done0.finished > 0, done0.stopped], [true, 0]);
+    is("one with nobody to email is finished, not stopped, and its list is deleted, as the studio said", [done0.finished > 0, done0.stopped, redis.run(["EXISTS", at])], [true, 0, 0]);
+    // Every email went, and the list's own deletion was still to be tried again.
+    redis.run(["HSET", at, "hal@example.com", place(1, 5)]);
+    redis.run(["SET", `${at}:job`, JSON.stringify({ ...job, handle: "nobody-here", cursor: 2, sent: 2 })]);
+    redis.run(["SADD", JOBS, `${s.sid}|${s.pid}`]);
+    await run();
+    const all = JSON.parse(String(redis.run(["GET", `${at}:job`])));
+    is("and one whose emails all went", [all.finished > 0, all.stopped, redis.run(["EXISTS", at]), inJobs(s.sid, s.pid)], [true, 0, 0, 0]);
     // The store's deletion took the record between the read and the write: it is not made again.
     redis.run(["SET", `${at}:job`, JSON.stringify({ ...job, handle: "nobody-here" })]);
     redis.run(["SADD", JOBS, `${s.sid}|${s.pid}`]);

@@ -645,8 +645,8 @@ export async function waitlistViews(store: Store, productIds: string[]): Promise
  * {confirmed, waiting}, each place read as parseEntry reads it (lib/waitlist-rules.ts): a value that is not an
  * object with a text `t` is not a place and is counted in neither; `ok` is read as Number(ok) || 0, so above zero is
  * confirmed, zero (or not a number) is waiting and below zero is neither, as the view counted them (checked on a real
- * Redis against parseEntry; the one difference is an `ok` kept as a list, which no writer makes: waiting here, while
- * Number([5]) is 5). Billed as one EVAL and the WAITLIST_COUNT_CALLS call inside it, in place of the HGETALL whose
+ * Redis against parseEntry; the two part only on an `ok` that no writer makes: a list, waiting here, while Number([5])
+ * is 5, or a word that one of the two reads as a number, such as "inf"). Billed as one EVAL and the WAITLIST_COUNT_CALLS call inside it, in place of the HGETALL whose
  * whole reply the view used to read.
  */
 export const WAITLIST_COUNT = `-- marktmorgen:waitlist-count:v1
@@ -1104,11 +1104,13 @@ async function holdLaunch(room: DataStore, sid: string, pid: string, member: str
 
 /**
  * Ends a launch where it is (holdLaunch above, and one whose store or product is not there): its record says so, only
- * while it still lives (a store's deletion takes it), and who was emailed leaves the waitlist. With no `room` to give
+ * while it still lives (a store's deletion takes it), and who was emailed leaves the waitlist: with nobody left to email,
+ * the whole of it goes, as at the end of any launch. With no `room` to give
  * their places back to, the store's room errs fuller.
  */
 async function stopLaunch(room: DataStore | null, sid: string, pid: string, member: string, job: LaunchJob): Promise<void> {
-  const handled = job.cursor > 0 ? stringList(repliesFor(await redisPipeline([["LRANGE", sendKey(sid, pid), 0, job.cursor - 1]]), 1)?.[0]) : [];
+  const whole = job.cursor >= job.total;
+  const handled = !whole && job.cursor > 0 ? stringList(repliesFor(await redisPipeline([["LRANGE", sendKey(sid, pid), 0, job.cursor - 1]]), 1)?.[0]) : [];
   // An exact list of the cursor's length, or an exact empty one when the list is gone; anything else waits.
   if (!handled || (handled.length !== job.cursor && handled.length !== 0)) {
     console.error("stopping a waitlist launch: who it emailed was read in an unknown shape, so it waits", new UnknownReplyError("a stopped launch's handled addresses"));
@@ -1119,9 +1121,9 @@ async function stopLaunch(room: DataStore | null, sid: string, pid: string, memb
   // the store's room once, and its link to leave, which the launch email carried, stays counted until it lapses, as
   // takeList does. A reply that does not read gives nothing back, the room erring fuller.
   const replies = await redisPipeline([
-    ["SET", jobKey(sid, pid), JSON.stringify({ ...job, finished: at, stopped: job.cursor < job.total ? at : 0 }), "EX", 90 * 86_400, "XX"],
+    ["SET", jobKey(sid, pid), JSON.stringify({ ...job, finished: at, stopped: whole ? 0 : at }), "EX", 90 * 86_400, "XX"],
     ...handled.map((email) => ["EVAL", HASH_TAKE_FIELD, 1, listKey(sid, pid), email]),
-    ["DEL", sendKey(sid, pid)],
+    ["DEL", sendKey(sid, pid), ...(whole ? [listKey(sid, pid)] : [])],
     ["SREM", JOBS, member],
   ]);
   if (!room) return;

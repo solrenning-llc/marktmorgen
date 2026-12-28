@@ -43,7 +43,7 @@ async function main(): Promise<void> {
 
   part("The database did not answer");
   is("the sign-in link: it could not be finished, and nothing opens", signIn, ["/signin?status=login-unknown", false]);
-  is("the move link: the move could not be finished", moved, ["/signin?status=move-unread", false]);
+  is("the move link: the move could not be finished", moved, ["/signin?status=move-unsure", false]);
 
   part("It answered one reply more");
   redis.pipeline = (async (commands: Parameters<typeof real>[0]) => {
@@ -54,7 +54,7 @@ async function main(): Promise<void> {
   const bentIn = await press(callback, "callback", sha("another sign-in link")), bentMove = await press(move, "move", sha("another move link"));
   redis.pipeline = real;
   is("the sign-in link: not known, never expired", bentIn, ["/signin?status=login-unknown", false]);
-  is("the move link: the same", bentMove, ["/signin?status=move-unread", false]);
+  is("the move link: the same", bentMove, ["/signin?status=move-unsure", false]);
 
   part("The move link is read, and not the session that asked for it");
   const asked = await openSession("from@unread-link.example");
@@ -72,7 +72,7 @@ async function main(): Promise<void> {
   const unread = await press(move, "move", first);
   redis.pipeline = real;
   console.error = quiet;
-  is("the move could not be finished, never expired", unread, ["/signin?status=move-unread", false]);
+  is("the move could not be finished, never expired", unread, ["/signin?status=move-unsure", false]);
   await endSession(asked);
   is("control: the session closed, the link moves nothing and is over", await press(move, "move", late), ["/signin?status=expired", false]);
 

@@ -81,6 +81,11 @@ const NOTICES: Record<string, { title: string; body: string; tone?: "success" }>
     title: "That address has its own passkeys or two-step login",
     body: "An account cannot be moved onto an address that already has its own passkeys, authenticator app or recovery codes. Nothing was changed. Remove them from that address first, or move to another address.",
   },
+  // The link of a move could not be taken for certain (app/api/auth/move): an earlier press of it may have moved the account.
+  "move-unsure": {
+    title: "We could not confirm the move",
+    body: "Your account may still be at its old address, or already at the new one. Log in with the new address. If your studio is not there, log in with the old one and try the move again.",
+  },
   // A move refused because what the new address had open could not be read (app/api/auth/move; review of #2556).
   "move-unread": {
     title: "We could not finish the move just now",

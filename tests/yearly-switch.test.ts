@@ -40,7 +40,6 @@ import { consentMetaValue } from "@/lib/digital-consent";
 import { NextRequest } from "next/server";
 import { POST as switchRoute } from "@/app/api/store/manage/switch/route";
 import { skipWaits } from "./skip-waits";
-import { membershipWords } from "@/lib/buyer-words/membership";
 import { LANGUAGES, type LanguageCode } from "@/lib/store-language";
 // The pauses between a held lock's tries and between list batches pass at once, the clock moved on by each (tests/skip-waits.ts).
 skipWaits(["takeLock", "paced"]);

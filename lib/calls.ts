@@ -87,6 +87,7 @@ import {
   openSessions,
   openSlots,
   readableTime,
+  roomFor,
   seatsTaken,
   zoneName,
 } from "@/lib/call-setup";
@@ -1891,7 +1892,7 @@ export async function moveBooking(input: {
   await unplanReminders(callsId, store.handle, session, from.start).catch((error) => console.error("dropping a moved booking's old reminders failed", error));
   if (writesAboutBookings(store)) await planReminders(callsId, store.handle, session, start).catch((error) => console.error("planning reminders after a move failed", error));
   // Its video room is kept until after the new time, before the emails below carry its link.
-  await keepMovedRoom(callsId, session, end, isGroup(setup)).catch((error) => console.error("keeping a moved booking's room failed", error));
+  await keepMovedRoom(callsId, session, end, isGroup(setup) && Boolean(setup.video || setup.meet || roomFor(setup, start))).catch((error) => console.error("keeping a moved booking's room failed", error));
   // A Google Meet or Zoom meeting moves with the booking (lib/meet-links.ts),
   // before anybody is told, so the emails carry the link of the new time.
   await callMoved({ store, product, session, from, start, end, email: input.booked.email }).catch((error) =>

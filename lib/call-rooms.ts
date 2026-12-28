@@ -28,7 +28,8 @@
  * A room is made the first time anything asks for it — the booking email,
  * usually — with SET NX, so two buyers of the same group time at the same
  * instant still get the same room. Once made it stays the booking's room even
- * if the creator later switches back to their own link; a booking made
+ * if the creator later switches back to their own link, unless the call is a group's by then and the booking moves
+ * (keepMovedRoom); a booking made
  * before rooms were switched on keeps the link it was given.
  *
  * A call made on Google Meet or Zoom (lib/meet-links.ts) is read here too,
@@ -247,10 +248,11 @@ export function roomLabel(room: string | null, language: unknown = "en"): string
  * Keeps a booking's own room for as long after its call as it was kept before the call moved to `end`: a room made for
  * a call in two days ran out before one moved three months on, and the links already sent led to a room nobody else
  * was given. A seat in a group moves into the room of its new time: one it was given of its own, before the call was a
- * group's, is let go, or it would be sent there while the others meet in the room of that time.
+ * group's, is let go, or it would be sent there while the others meet in the room of that time. Not when the group has
+ * no room or link of its own (`shared` false): then it is the only one there is.
  */
-export async function keepMovedRoom(callsId: string, session: string, end: number, group: boolean): Promise<void> {
-  if (group) {
+export async function keepMovedRoom(callsId: string, session: string, end: number, shared: boolean): Promise<void> {
+  if (shared) {
     await redisPipeline([["DEL", bookingKey(callsId, session)]]);
     return;
   }

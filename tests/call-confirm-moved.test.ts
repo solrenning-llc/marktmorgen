@@ -294,6 +294,15 @@ async function main(): Promise<void> {
       const together = await seat("cs_test_confirmmovedother");
       is("into the room of its new time with the others, its own let go", [typeof room7, (await run([["EXISTS", alone]]))[0], typeof together, (await seat(seven.session)) === together], ["string", 0, "string", true]);
 
+      const lone = await paid();
+      const kept = await roomOf(store.callsId, { product: call.id, setup, session: lone.session, start: lone.at, end: lone.at + HOUR });
+      const bare: CallSetup = { ...group, video: false, room: null };
+      await setProductCall(OWNER, call.id, bare);
+      const roomless = (await readListing((await storeForEmail(OWNER)) as Store, call.id)) as CallListing;
+      const went = await moveBooking({ store, product: roomless, session: lone.session, booked: { start: lone.at, end: lone.at + HOUR, email: BUYER, buyerTz: NY }, start: lone.to, origin: ORIGIN });
+      await setProductCall(OWNER, call.id, weekly);
+      is("a group's with no room or link of its own: the booking keeps the one it had", [went.ok, typeof kept, await roomOf(store.callsId, { product: call.id, setup: bare, session: lone.session, start: lone.to, end: lone.to + HOUR })], [true, "string", kept]);
+
       // Confirmed late, by a job that caught up once the call was over: no link will come any more.
       let toCreator = "";
       const said = async (session: string, end: number, room: string | null = null, words = /will send (you )?the link/) => {

@@ -321,6 +321,31 @@ async function main(): Promise<void> {
   const ended = await settlePayPal(store);
   is("booked by its amount, as before, and nothing is left to say", [ended.paid, (await paypalChecks(store)).differs, await paidCents(store), await fields()], [1, 0, 4500, []]);
 
+  for (const [name, change] of [
+    ["still pending", (body: Told) => { (body.items[0] as unknown as Item).transaction_status = "PENDING"; }],
+    ["paid, with no id of its own", (body: Told) => { body.items[0].payout_item_id = ""; }],
+  ] as [string, NonNullable<typeof tamper>][]) {
+    for (const [what, other] of [["receiver", { receiver: "someone-else@example.com" }], ["amount", { amount: { value: "3.00", currency: "USD" } }]] as const) {
+      part(`An item ${name} that names another ${what} is on its way, with nothing said yet`);
+      await seed(store);
+      next = "make";
+      is("control: a batch is made", (await payWithPayPal(store)).ok, true);
+      tamper = (body) => { change(body); Object.assign(body.items[0].payout_item, other); };
+      const early = await settlePayPal(store);
+      tamper = null;
+      is("neither booked nor released, and not told as one that differs", [early.paid, early.waiting, early.released, await paypalChecks(store)], [1, 1, 0, { checking: 0, manual: 0, differs: 0 }]);
+    }
+  }
+
+  part("Items that name no line of ours do not hold the batch, however many");
+  await seed(store);
+  next = "make";
+  is("control: a batch is made", (await payWithPayPal(store)).ok, true);
+  tamper = (body) => { for (const id of ["ITEMOTHER1", "ITEMOTHER2"]) body.items.push({ payout_item_id: id, payout_item: {} as { sender_item_id: string } }); };
+  const beside = await settlePayPal(store);
+  tamper = null;
+  is("both lines booked, the batch closed", [beside.paid, await paidCents(store), await fields()], [2, 4500, []]);
+
   for (const value of ["30", "30.0", "30.000", "030.00"]) {
     part(`Control: the same amount written "${value}" is the same amount`);
     await seed(store);

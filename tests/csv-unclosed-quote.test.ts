@@ -23,6 +23,7 @@ is("one ended by the next quoted cell's own mark is said too, on its line", pars
 is("with two of them, the first is named", parseCsv('Name,Email\n"Bob,b@x.com\n"Eve, Jr",e@x.com\n"Lee,l@x.com\n"Kim, Jr",k@x.com\n').unclosedQuote, 2);
 is("a cell over two lines with spaces after its end is whole", parseCsv('Name,Email\n"Ann\nLee" ,a@x.com\nBob,"b\nx"  \n"c\nd"').unclosedQuote, null);
 is("a tab after its end too, unless the tab is the separator", [parseCsv('Name,Email\n"Ann\nLee"\t,a@x.com\n').unclosedQuote, parseCsv('Name\tEmail\n"Ann\nLee"\ta@x.com\n').rows], [null, [["Ann\nLee", "a@x.com"]]]);
+is("a cell over two lines closes before another separator, too: the one read was the wrong one", parseCsv('Name, first;Email, work\n"Ann\nLee";a@x.com\n').unclosedQuote, null);
 is("a mark inside the words of a cell over two lines", parseCsv('Name,Email\n"Ann\n"hi" Lee",a@x.com\nBob,b@x.com\n').unclosedQuote, 2);
 is("text after a cell that ends on its own line is kept, as before", (({ rows, unclosedQuote }) => [rows, unclosedQuote])(parseCsv('Name,Email\n"Ann" Lee,a@x.com\n')), [[["Ann Lee", "a@x.com"]], null]);
 is("the import refuses such a file and names the line", /read\.unclosedQuote !== null[\s\S]{0,400}read\.unclosedQuote/.test(tool), true);

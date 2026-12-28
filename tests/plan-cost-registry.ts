@@ -1082,12 +1082,12 @@ export const WINBACK_OPEN_READ = TAKE_COMMANDS * COMMAND + WINBACK_OPEN_STRIPE_C
 /**
  * One press of "Switch now" on a membership (app/api/store/manage/switch), tiers or yearly, at the most: its commands
  * with the two takings, the store's record, the tiers' listings and the link read, the call held while another switch
- * holds the lock, and SWITCH_STRIPE_WAITS waits on the creator's Stripe account, each with a page's body. One of those
+ * holds the lock, and SWITCH_STRIPE_WAITS waits on the creator's Stripe account, each STRIPE_TIMEOUT_MS long, the most one may be, with a page's body. One of those
  * waits is for the member's lists of memberships, one for each of the link's customers, side by side: at most
  * MANAGE_CUSTOMERS_MAX lists of 20 rows, a fifth of a page each. Taken as SWITCH_REQUEST_UNITS public requests before
  * it begins (tests/plan-cost-registry.test.ts). Its emails are their own line.
  */
-export const SWITCH_READ = request("wait", SWITCH_COMMANDS + 2 * TAKE_COMMANDS, MAX_STORE_BYTES + MAX_TIERS * PUBLIC_LISTING_BYTES + 4_096) + SWITCH_STRIPE_WAITS * stripePage() + perMegabyte((MANAGE_CUSTOMERS_MAX / 5) * STRIPE_PAGE_BYTES);
+export const SWITCH_READ = request("wait", SWITCH_COMMANDS + 2 * TAKE_COMMANDS, MAX_STORE_BYTES + MAX_TIERS * PUBLIC_LISTING_BYTES + 4_096) + SWITCH_STRIPE_WAITS * ((STRIPE_TIMEOUT_MS / 1000) * MEMORY_SECOND + perMegabyte(STRIPE_PAGE_BYTES)) + perMegabyte((MANAGE_CUSTOMERS_MAX / 5) * STRIPE_PAGE_BYTES);
 /**
  * What one drawing of a store's map costs at the most (lib/store-sitemap.ts):
  * the request, the store's counts and the listings it reads, every page of
@@ -2948,8 +2948,8 @@ export const COST_LINES: CostLine[] = [
       { file: "lib/membership-manage.ts", names: ["MANAGE_CUSTOMERS_MAX = 20", "MANAGE_GRANT_BYTES = 700", "Promise.allSettled(customersOf(grant)"] },
       // The press that switches a membership (tiers and yearly) takes SWITCH_REQUEST_UNITS public requests before it begins: its lock and
       // the holding of it, and its waits on the creator's Stripe account, are more than one request's (SWITCH_READ).
-      { file: "app/api/store/manage/switch/route.ts", names: ["takePublicRequestRefusal(store, \"buyer\", Date.now(), SWITCH_REQUEST_UNITS - 1)"] },
-      { file: "lib/tier-switch.ts", names: ["SWITCH_COMMANDS = 60", "SWITCH_STRIPE_WAITS = 5", "SWITCH_REQUEST_UNITS = 9"] },
+      { file: "app/api/store/manage/switch/route.ts", names: ["takePublicRequestRefusal(store, \"buyer\", Date.now(), SWITCH_REQUEST_UNITS - 1, true)"] },
+      { file: "lib/tier-switch.ts", names: ["SWITCH_COMMANDS = 60", "SWITCH_STRIPE_WAITS = 5", "SWITCH_REQUEST_UNITS = 18"] },
       // The member's checkout, which proves the claim again under that same count, makes one customer on the creator's account
       // with the proved address so the buyer cannot type another over it (Codex X4 on #2999): one more call inside those five.
       { file: "lib/fair-coupon.ts", names: ["MEMBER_CUSTOMER_STRIPE_CALLS = 1", "memberCustomer(account: string, email: string)"] },

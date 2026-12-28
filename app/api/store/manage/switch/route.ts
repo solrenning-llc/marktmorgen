@@ -77,9 +77,10 @@ export async function POST(request: NextRequest) {
   const room = await withinStore("tier-switch", `${clientAddress(request)}|${store.handle}`, 10, 600, store, "buyer").catch(unknownLimit);
   if (room === "unknown") return back("error");
   if (!room) return back("limited");
-  // The rest of what the switch reads, writes and waits on, before any of it: with no room for it, nothing is asked of Stripe.
+  // The rest of what the switch reads, writes and waits on, before any of it: with no room for it, nothing is asked of Stripe
+  // and only the press itself stays counted, so a refused switch takes nobody else's room.
   // A count that was not made, or did not read, is "error": never that there were too many.
-  const rest = await takePublicRequestRefusal(store, "buyer", Date.now(), SWITCH_REQUEST_UNITS - 1);
+  const rest = await takePublicRequestRefusal(store, "buyer", Date.now(), SWITCH_REQUEST_UNITS - 1, true);
   if (rest !== "ok") return back(rest === "unknown" ? "error" : "limited");
 
   // The same membership, paid yearly (lib/yearly-switch.ts). From the emailed

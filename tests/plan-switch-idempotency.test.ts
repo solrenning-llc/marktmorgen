@@ -37,6 +37,8 @@ const LOCK = `nl:tier:${subscription}:lock`;
 let leftAtVoid: unknown = null;
 /** Calls to the creator's Stripe account; the store's commands, each script with every call it may make; tries at the lock. */
 let stripeCalls = 0, billed = 0, tries = 0;
+/** Whether the lock is lost while the charge runs, and how many times a declined invoice was read. */
+let lostInCharge = false, invoiceReads = 0;
 /** The try at the lock before which whoever holds it lets it go. */
 let freeAt = Infinity;
 const pipeline = redis.pipeline.bind(redis);
@@ -94,6 +96,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
       return new Response(before.reply, { status: before.status });
     }
     if (slowCharge) { redis.advance(slowCharge); slowCharge = 0; }
+    if (lostInCharge) await pipeline([["DEL", LOCK]]);
     const done = run(body);
     if (key) kept.set(key, { body: sent, running: done.status === 0, status: done.status, reply: done.reply });
     // The update was sent; its answer never reaches onAccount (a timeout or a cut connection).
@@ -110,6 +113,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     return json({ id: "in_IdemDeclined0001", status: "void" });
   }
   if (method === "GET" && path === "/invoices/in_IdemDeclined0001") {
+    invoiceReads++;
     if (voidReply === "unread") throw new TypeError("Synthetic: the invoice could not be read either");
     return json({ id: "in_IdemDeclined0001", status: invoiceVoid ? "void" : "open" });
   }
@@ -282,6 +286,13 @@ async function main() {
     const slowDecline = await attempt(now, now);
     slowCharge = 0;
     is(`${flow}: a decline after 20 s: the lock has a full term again when the invoice is voided`, [reasonOf(slowDecline), typeof leftAtVoid === "number" && leftAtVoid > 59_000], ["declined", true]);
+    // Was RED (N1, N4 of GPT-6.1 Terra on #6055): with that new term not confirmed, the invoice is voided all the same, and not read when
+    // the void's answer is lost: another switch could begin during that read.
+    await reset("declined");
+    voidReply = "landed"; lostInCharge = true; invoiceReads = 0;
+    const lockLost = await attempt(now, now);
+    lostInCharge = false; voidReply = "void";
+    is(`${flow}: a decline whose lock was lost, and a void with no answer: voided, unconfirmed, and not read again`, [reasonOf(lockLost), invoiceVoid, invoiceReads], ["unconfirmed", true, 0]);
 
     // 7. What one press takes at the most (SWITCH_COMMANDS and SWITCH_STRIPE_WAITS, lib/tier-switch.ts; the route takes the store's requests for
     //    it, SWITCH_REQUEST_UNITS): with every try at a lock that somebody else lets go only at the last, the price not made yet, and each end.

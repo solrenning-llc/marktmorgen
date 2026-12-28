@@ -460,10 +460,11 @@ export async function takePublicRequest(store: Store, who: "public" | "buyer" = 
 /**
  * takePublicRequest, saying why a refusal was one (PublicRequestRefusal), for a caller that answers each differently
  * (lib/short-link-open.ts): the same counts, taken the same way. A throw, a window that cannot be told or a paid
- * window that cannot be reserved is "unknown", never the store's own refusal.
+ * window that cannot be reserved is "unknown", never the store's own refusal. With `giveBack`, units refused over the
+ * window are not left counted, as holdPublicRequests does: nothing was read for them.
  */
-export async function takePublicRequestRefusal(store: Store, who: "public" | "buyer" = "public", now = Date.now(), units = 1): Promise<"ok" | PublicRequestRefusal> {
-  return takePublicWhy(store, who, now, units, false, false);
+export async function takePublicRequestRefusal(store: Store, who: "public" | "buyer" = "public", now = Date.now(), units = 1, giveBack = false): Promise<"ok" | PublicRequestRefusal> {
+  return takePublicWhy(store, who, now, units, false, giveBack);
 }
 
 /**

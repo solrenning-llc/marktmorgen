@@ -218,6 +218,7 @@ async function main(): Promise<void> {
     /** What the press took of the store's window, one taking after another, and what the second is answered in place of the count. */
     let taken: number[] = [], second: unknown = undefined;
     redis.pipeline = (async (batch: Parameters<typeof real>[0]) => {
+      for (const command of batch) if (command[0] === "DECRBY" && String(command[1]).startsWith("nl:traffic:r:")) taken.push(-Number(command[2]));
       const take = batch.find((command) => command[0] === "INCRBY" && String(command[1]).startsWith("nl:traffic:r:"));
       if (take) taken.push(Number(take[2]));
       if (take && taken.length === 2 && second instanceof Error) throw second;
@@ -232,7 +233,7 @@ async function main(): Promise<void> {
       return [new URL(answer.headers.get("location") ?? "https://x.invalid/").searchParams.get("status"), taken.reduce((sum, units) => sum + units, 0), calls.length - before];
     };
     is("the units it is counted for (SWITCH_REQUEST_UNITS), before the switch", await press(), ["stale", SWITCH_REQUEST_UNITS, 0]);
-    is("no room for the rest: told to wait, and nothing asked of Stripe", await press(10 ** 12), ["limited", SWITCH_REQUEST_UNITS, 0]);
+    is("no room for the rest: told to wait, and nothing asked of Stripe, and only the press stays counted", await press(10 ** 12), ["limited", 1, 0]);
     is("a count that does not read: told that nothing changed, never that it was too many", await press("unread"), ["error", SWITCH_REQUEST_UNITS, 0]);
     is("nor when the database does not answer", await press(new Error("Redis request timed out")), ["error", SWITCH_REQUEST_UNITS, 0]);
     redis.pipeline = real;

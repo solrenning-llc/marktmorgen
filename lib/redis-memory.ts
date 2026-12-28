@@ -5581,11 +5581,10 @@ export class MemoryRedis {
       const [end, day, startedAt, expiresAt, bytes, ...values] = argv;
       if (values.length !== n - 1) throw new Error("ERR studio-demo: arguments");
       this.data.set(keys[0], new Map([["day", day], ["startedAt", startedAt], ["expiresAt", expiresAt], ["actions", "0"], ["bytes", bytes]]));
-      this.until.set(keys[0], Number(end) * 1000);
+      this.run(["EXPIREAT", keys[0], end]);
       this.scriptCalls += 2;
       keys.slice(1).forEach((k, i) => {
-        this.data.set(k, values[i]);
-        this.until.set(k, Number(end) * 1000);
+        this.run(["SET", k, values[i], "EXAT", end]);
         this.scriptCalls += 1;
       });
       return 1;

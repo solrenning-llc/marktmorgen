@@ -7,6 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MemoryRedis } from "@/lib/redis-memory";
+import { STUDIO_DEMO_SEED_SCRIPT } from "@/lib/studio-demo";
 
 const AT = 1_800_000_000_000;
 const world = () => {
@@ -41,4 +42,13 @@ test("a copy restored with an end already reached is not kept, and one a millise
   assert.equal(redis.run(["EXISTS", "k"]), 0, "what it replaced is gone too");
   assert.equal(redis.run(["RESTORE", "c", AT + 1, copy, "ABSTTL"]), "OK");
   assert.deepEqual([redis.run(["GET", "c"]), redis.run(["PTTL", "c"])], ["v", 1]);
+});
+
+// Measured on Redis 7.4.12: in one script, SET with PXAT now is still there after it, and PEXPIREAT now is not.
+test("the studio demo's own script ends its record by EXPIREAT and its values by SET with EXAT", () => {
+  for (const [end, record, value] of [[AT / 1000, 0, 1], [AT / 1000 - 1, 0, 0], [AT / 1000 + 1, 1, 1]]) {
+    const redis = world();
+    assert.equal(redis.run(["EVAL", STUDIO_DEMO_SEED_SCRIPT, 2, "s", "d", end, "2027-01-15", AT, AT + 1000, 5, "draft"]), 1);
+    assert.deepEqual([redis.run(["EXISTS", "s"]), redis.run(["EXISTS", "d"])], [record, value], String(end));
+  }
 });

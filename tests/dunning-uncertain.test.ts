@@ -47,7 +47,7 @@ const mail = installSesMailFixture({
   },
 });
 
-const ACCOUNT = "acct_1TestUnknown0001";
+const ACCOUNT = "acct_unknown0001";
 const run = () => recoverFailedPayments(Date.now() + 20_000);
 
 async function main(): Promise<void> {

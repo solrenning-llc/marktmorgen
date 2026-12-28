@@ -11,6 +11,7 @@ import { who } from "./plan-refund-route-world";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
+process.env.STRIPE_SECRET_KEY = "sk_test_synthetic_only";
 const OWNER = "requests-page@example.com";
 const deal = { id: "d000000001", title: "Synthetic coaching", email: "person@example.test", cents: 12500, stage: "lead00", note: "", createdAt: 100, updatedAt: 200 };
 const UNREAD = "This deal could not be read right now, so nothing below is filled in.";

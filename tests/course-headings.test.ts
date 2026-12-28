@@ -21,7 +21,9 @@ import { done, is, part } from "./check";
 
 const OWNER = "headings@example.com";
 
-const text = (html: string) => html.replace(/<!--.*?-->/g, "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+/** The words of a piece of a page: what stands after each tag, or React's empty comment, closes. */
+const text = (html: string) =>
+  html.split("<").map((piece, at) => (at === 0 ? piece : piece.slice(piece.indexOf(">") + 1))).join("").replace(/\s+/g, " ").trim();
 /** Every heading of a page in order: its level and its words. */
 const headings = (html: string) => [...html.matchAll(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/g)].map((h) => `${h[1]} ${text(h[2])}`);
 /** The name each navigation landmark takes from a heading of the page. */

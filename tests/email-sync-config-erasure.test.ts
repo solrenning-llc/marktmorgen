@@ -117,7 +117,7 @@ for (const [landed, again] of [[true, false], [false, false], [true, true]]) {
       down = false;
       if (again) {
         assert.equal(result.ok, false, "not known is never said to be saved, nor thrown at the creator");
-        assert.match(result.ok ? "" : result.message, /could not confirm/, "nor said to be not saved");
+        assert.match(result.ok ? "" : result.message, /could not confirm[\s\S]*save or connect again, even if/, "nor said to be not saved, and saving again is asked for, since the store's own record may not follow the settings that show");
         assert.equal(result.ok ? "" : result.kept, undefined, "nor is the key known to be in place");
         return;
       }

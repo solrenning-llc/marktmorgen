@@ -272,10 +272,12 @@ type NotSaved = "gone" | "unsaved" | "partly" | "unknown";
  * Keeps the platform's settings and sealed key, or forgets them (null). A key is written after a slow provider call
  * (connect, saveSettings), and the store's erasure can begin or end meanwhile (Codex L-20261121-0237): it is written
  * only while the store is live and is the one that asked, in one fenced step (keepIfStoreLive), and before anything
- * else, so a save that is refused or never arrives changes nothing. The store's own reference follows it.
+ * else, so a save that is refused or never arrives changes none of them (a connect has already dropped the tag
+ * ids it had learned, which are learned again). The store's own reference follows it.
  *
  * "gone": the store was gone, being erased, moved or another by then, and nothing was written. "unsaved": the answer was
- * lost and, read back, the settings are not the new ones: nothing was changed. "partly": the settings and the key are
+ * lost and, read back, the settings are not the new ones: nothing was changed by then (a write that lands later than
+ * that is not seen). "partly": the settings and the key are
  * kept, and the store's reference could not be changed after them; saving again puts both right, which reloading does
  * not show. "unknown": nobody could read which are kept, or the store was not there any more for its reference; the save
  * is not said to have worked, nor to have failed. Forgetting only deletes, which can never put an erased store's key back.
@@ -321,7 +323,7 @@ const NOT_SAVED: Record<NotSaved, string> = {
   gone: "The store changed while this was being saved, so nothing was saved. Open the studio and try again.",
   unsaved: "This could not be saved just now, and your settings are as they were. Try again in a moment.",
   partly: "Only part of this was saved. Press the same button again to finish.",
-  unknown: "We could not confirm whether this was saved. Reload the page to see your settings before you try again.",
+  unknown: "We could not confirm whether this was saved. Reload the page, then save or connect again, even if your settings look right.",
 };
 
 /** `legacy`: opened with the key from before NIMBUS_DATA_KEY (lib/secret-box.ts); sealed again on the next save. */

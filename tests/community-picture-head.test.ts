@@ -39,6 +39,9 @@ async function main(): Promise<void> {
   is("is refused, with no more read than the most", [late.said, late.read, late.stopped], ["type", COMMUNITY_HEAD_BYTES / 1_024, true]);
   is("nor when one big piece holds it past the most", (await check([...START, ...block(60_000), ...block(10_000), ...frame(900, 1600), ...rest], 300_000)).said, "type");
 
+  part("One that says a side of nothing");
+  is("is refused, whichever side it is", [(await check([...START, ...frame(0, 1600), ...rest], 1_000)).said, (await check([...START, ...frame(900, 0), ...rest], 1_000)).said], ["type", "type"]);
+
   part("A short file");
   is("that ends before saying it is refused", (await check([...START, ...block(18)], 1_000)).said, "type");
   done();

@@ -215,6 +215,11 @@ async function main(): Promise<void> {
     is(`${what}: 399 days ago, not complete; 401 days ago, its sale is not among them any more, and complete`, [await at(399), await at(401)], [true, false]);
     await redis.pipeline([["ZREM", refundedKey, name]]);
   }
+  const old = Array.from({ length: PAYPAL_REFUNDS_READ + 1 }, (_, i) => `part:OLDMARK${String(i).padStart(6, "0")}`);
+  await redis.pipeline([["ZADD", refundedKey, ...old.flatMap((name) => [today - 401 * DAYS, name])]]);
+  const beside = await readPayPalRefundsWithCoverage(statsId, 0);
+  is("more of them than one reading lists: the refund seen since is still read, and the reading is complete", [beside.rows.map((row) => row.cents), beside.partial], [[4900], false]);
+  await redis.pipeline([["ZREM", refundedKey, ...old]]);
 
   part("The mark could not be written");
   const other = await sell("other@example.com");

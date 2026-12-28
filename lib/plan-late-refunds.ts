@@ -263,10 +263,15 @@ export async function refundLatePayments(account: string, subscription: string, 
   // dispute of what a partial refund left, read before them.
   const slots = LATE_REFUNDS_PER_TRY;
   if (owed.length + checks.length + lost.length > slots) left = true;
-  owed.sort((a, b) => Number(asked(a.invoice)) - Number(asked(b.invoice)));
-  const lostRoom = Math.max(0, slots - owed.length), checkRoom = Math.max(0, slots - owed.length - lost.length);
-  const unread = [...owed.slice(slots), ...lost.slice(lostRoom)].map((one) => one.invoice).concat(checks.slice(checkRoom).map((one) => one.paid.invoice), contested);
-  for (const one of lost.slice(0, lostRoom)) {
+  // Those the creator was told of go after all the others, of whatever kind: each day the same ones would take every place.
+  const line = [
+    ...owed.map((one) => ({ invoice: one.invoice, rank: asked(one.invoice) ? 3 : 0 })),
+    ...lost.map((one) => ({ invoice: one.invoice, rank: asked(one.invoice) ? 4 : 1 })),
+    ...checks.map((one) => ({ invoice: one.paid.invoice, rank: 2 })),
+  ].sort((a, b) => a.rank - b.rank).map((one) => one.invoice);
+  const turn = new Set(line.slice(0, slots));
+  const unread = [...line.slice(slots), ...contested];
+  for (const one of lost.filter(({ invoice }) => turn.has(invoice))) {
     const progress = partialRefundProgress(await onAccount("GET", account, `/refunds?${new URLSearchParams({ payment_intent: one.intent, limit: "100" })}`, undefined, AT), one.intent, one.currency, one.amount);
     if (progress.amount + one.chargeback >= one.amount) disputed += 1;
     else if (progress.pending) left = true;
@@ -276,7 +281,7 @@ export async function refundLatePayments(account: string, subscription: string, 
     }
   }
   if (!owed.length && !checks.length) return { state: left ? "owed" : "done", refunded: 0, disputed, given, short, unread, last };
-  for (const one of checks.slice(0, checkRoom)) {
+  for (const one of checks.filter(({ paid }) => turn.has(paid.invoice))) {
     const list = await onAccount("GET", account, `/refunds?${new URLSearchParams({ payment_intent: one.intent, limit: "100" })}`, undefined, AT);
     const read = refundsSettled(list, one.intent, one.paid.amount, one.paid.currency);
     if (read === "unknown") throw new Error("the refunds of a plan's late payment could not be read whole");
@@ -285,10 +290,11 @@ export async function refundLatePayments(account: string, subscription: string, 
       last = Math.max(last, newestOf(list));
     } else left = true;
   }
-  if (!owed.length) return { state: left ? "owed" : "done", refunded: 0, disputed, given, short, unread, last };
+  const mine = owed.filter(({ invoice }) => turn.has(invoice)).sort((a, b) => line.indexOf(a.invoice) - line.indexOf(b.invoice));
+  if (!mine.length) return { state: left ? "owed" : "done", refunded: 0, disputed, given, short, unread, last };
   const funds = await available(account);
   let refunded = 0;
-  for (const one of owed.slice(0, slots)) {
+  for (const one of mine) {
     const made = await onAccount("GET", account, `/refunds?${new URLSearchParams({ payment_intent: one.intent, limit: "100" })}`, undefined, AT);
     const prior = priorRefund(made, one.intent, one.invoice, one.currency, LATE_MARK);
     if (prior === "unknown") throw new Error("the refunds already made for a plan's late payment could not be read whole");

@@ -36,7 +36,8 @@ export type StuckPlan = { sid: string; product: string; account: string; session
  * not sent again on the next try (the review of #3367 at 9489992283, Claude 6 LEVE 2). A payment owed carries when it
  * was first owed, the invoices it names and the day of the notice: a plan refunded, then owed anew because that refund
  * failed, is a notice of its own, also while another payment kept the plan owed all along, and so is another payment
- * found later.
+ * found later. So the next day's try is another key: an owed notice whose answer was lost is not sent again because it is
+ * taken for told (toldBy).
  */
 export const noticeKey = (kind: "plan-stuck" | "plan-owed" | "plan-unlisted", account: string, session: string, owed = 0, invoices: string[] = [], now = 0): string =>
   `${kind}:${createHash("sha256").update(`${account}|${session}${owed ? `|${owed}|${Math.floor(now / 86_400)}` : ""}${invoices.map((invoice) => `|${invoice}`).join("")}`).digest("hex").slice(0, 32)}`;

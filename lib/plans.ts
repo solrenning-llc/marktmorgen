@@ -423,8 +423,9 @@ export async function settlePlans(
       const named = entry.owedTold === "told" ? short.map(markOf) : entry.owedTold.split(".").slice(1);
       const still = unlisted ? named : named.filter((mark) => [...short, ...(outcome?.unread ?? [])].some((invoice) => markOf(invoice) === mark));
       const fresh = short.filter((invoice) => !still.includes(markOf(invoice)));
-      // A mark from before invoices were named, and no list to name them from: kept as it is, nothing more to tell.
-      const whole = unlisted && entry.owedTold === "told";
+      // A mark from before invoices were named, and none to name now (no list to name them from, or the ones left were
+      // not reached or are in an open dispute): kept as it is, nothing more to tell.
+      const whole = entry.owedTold === "told" && (unlisted || (!short.length && Boolean(outcome?.unread?.length)));
       const toldOf = still.length || told === "unlisted" || whole ? [told, ...still].join(".") : "";
       const known = unlisted ? told === "unlisted" || whole : fresh.length === 0;
       const owed = entry.owed || now;

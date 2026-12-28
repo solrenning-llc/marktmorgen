@@ -543,20 +543,22 @@ async function main(): Promise<void> {
     await redis.pipeline([["DEL", "nl:plans:retry"]]);
   }
 
-  part("Read before review: told before invoices were named, then a list that does not read, then one that does: told nothing twice");
-  {
-    const old = plan(2, 80, 3, "late-buyer-old@example.com");
+  part("Read before review: told before invoices were named, then a list that does not read, or a dispute open on it, then one that does: told nothing twice");
+  for (const how of ["list", "dispute"] as const) {
+    const old = plan(2, 80, 3, `late-buyer-old-${how}@example.com`);
+    const charge = old.invoices[2].charge as Record<string, unknown>;
     refusedFor.set(old.invoices[2].charge.payment_intent, "charge_expired_for_refund");
     const mark = clock - 4 * DAY;
     await redis.pipeline([["ZADD", "nl:plans:retry", clock, `${ACCOUNT}|${old.session}|${mark}|${about.sid}|${about.product}||${mark}|told`]]);
     const from = to(OWNER).length;
     for (let day = 0; day <= 6; day += 1) {
-      if (day < 3) moreThanAPage.add(old.sub);
+      if (day < 3 && how === "list") moreThanAPage.add(old.sub);
       else moreThanAPage.delete(old.sub);
+      if (how === "dispute") Object.assign(charge, day < 3 ? { disputed: true, dispute: { id: "dp_old", object: "dispute", charge: charge.id, status: "under_review" } } : { disputed: false, dispute: null });
       await settlePlans();
       tick(1);
     }
-    is("no email", to(OWNER).length - from, 0);
+    is(`${how}: no email`, to(OWNER).length - from, 0);
     refusedFor.clear();
     await redis.pipeline([["DEL", "nl:plans:retry"]]);
   }

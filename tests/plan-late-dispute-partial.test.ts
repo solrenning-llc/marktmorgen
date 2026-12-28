@@ -12,6 +12,7 @@ let dispute: Record<string, unknown>;
 let another = false;
 /** Late payments still to give back that fill the try, and one refunded in full whose refunds are not on its charge. */
 let crowd = false;
+let most = 4;
 let refunded = 0;
 let refundRows: Record<string, unknown>[] = [];
 let calls = 0;
@@ -33,7 +34,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   assert.equal(url.hostname, "api.stripe.com");
   calls += 1;
   const path = url.pathname.replace(/^\/v1/, "");
-  if (path === "/invoices") return Response.json({ object: "list", data: crowd ? [paid(), ...full] : another ? [paid(), paid(true)] : [paid()], has_more: false });
+  if (path === "/invoices") return Response.json({ object: "list", data: crowd ? [paid(), ...full.slice(0, most)] : another ? [paid(), paid(true)] : [paid()], has_more: false });
   if (path === "/balance") return Response.json({ object: "balance", available: [{ amount: 100_000, currency: "usd" }] });
   if (path === "/refunds" && init?.method !== "POST") return Response.json({ object: "list", data: url.searchParams.get("payment_intent") === intent ? refundRows : [], has_more: false });
   if (path === "/refunds") {
@@ -45,9 +46,9 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   }
   throw new Error("unexpected synthetic route");
 }) as typeof fetch;
-function seed(): void { dispute = fullDispute(); another = false; crowd = false; refunded = 0; refundRows = []; calls = 0; posts.length = 0; }
-async function run() {
-  const out = await refundLatePayments("acct_x5synthetic", subscription, 100);
+function seed(): void { dispute = fullDispute(); another = false; crowd = false; most = 4; refunded = 0; refundRows = []; calls = 0; posts.length = 0; }
+async function run(told?: (invoice: string) => boolean) {
+  const out = await refundLatePayments("acct_x5synthetic", subscription, 100, told);
   assert.ok(calls <= LATE_REFUND_CALLS);
   return out;
 }
@@ -66,6 +67,11 @@ test("those a try does not get to are named as not read, never as short", async 
   seed(); dispute.amount = 1_000; refunded = 4_000; crowd = true;
   const out = await run();
   assert.deepEqual([out.state, out.short, out.refunded, out.unread], ["owed", [], 3, [invoice, "in_x5crowd0004"]]);
+});
+test("a lost dispute the creator was not told of goes before those they were told of, and after the others", async () => {
+  seed(); dispute.amount = 1_000; refunded = 4_000; refundRows = [refundRow("re_x5partshort001", 3_000, "succeeded")]; crowd = true; most = 3;
+  const out = await run((one) => one !== invoice);
+  assert.deepEqual([out.short, out.refunded, out.unread?.length, out.unread?.includes(invoice)], [[invoice], 2, 1, false]);
 });
 // Claude 3's MEDIUM on #4893: a buyer refunded in part who then disputes the rest. The dispute covers only what was
 // left on the charge, so a lost dispute plus the refunds Stripe confirmed (never `amount_refunded`, which counts

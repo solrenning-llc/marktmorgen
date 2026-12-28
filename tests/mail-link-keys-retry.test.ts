@@ -14,7 +14,7 @@ import { dispatch } from "./mail-reservation-email";
 import { sesObservation } from "./mail-reservation-ses";
 import { claimHandle, ensureListId, ensureStatsId, setMailSettings, setSubscription, storeForEmail } from "@/lib/store";
 import { upsertContact } from "@/lib/contacts";
-import { sendTo, usedThisMonth } from "@/lib/mail";
+import { monthlyAllowance, reserve, sendTo, usedThisMonth } from "@/lib/mail";
 import { healthId, startRamp } from "@/lib/mail-health";
 import { RAMP_TRIGGER } from "@/lib/mail-health-rules";
 import { windowId } from "@/lib/allowance-window";
@@ -204,6 +204,20 @@ async function main(): Promise<void> {
     await sendTo(store, ["left@example.com"], "Synthetic", "Test only", "link-keys-odd", SEQUENCE);
     memory.pipeline = under;
     is(name, said, [words]);
+  }
+  {
+    // Over the month: what was just taken is given back in the same try.
+    said.length = 0;
+    const under = memory.pipeline;
+    memory.pipeline = (async (commands: (string | number)[][]) => {
+      const replies = await under(commands);
+      return commands[0][0] === "DECRBY" ? ["odd", 1] : replies;
+    }) as typeof memory.pipeline;
+    const over = await reserve(store, monthlyAllowance(store), true);
+    memory.pipeline = under;
+    is("a batch over the month: told so, and logged", [over, said], ["month", ["giving back a batch's place in the month's emails answered in an unknown shape; not tried again"]]);
+    said.length = 0;
+    is("nothing is said when it is given back", [await reserve(store, monthlyAllowance(store), true), said], ["month", []]);
   }
   console.error = quiet;
   clock.restore();

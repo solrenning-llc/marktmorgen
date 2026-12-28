@@ -18,7 +18,7 @@ import { emailTheme } from "@/lib/email-theme";
 import { NIMBUS_FROM, type BatchMessage, hasResend, sendListBatch, sendEmail, sentThisMonth } from "@/lib/email";
 import { isSesConfigured, sesBulkRoom, sesReady } from "@/lib/ses";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
 import { TRIAL_MONTHLY_EMAILS, canUse, monthlyEmails } from "@/lib/plan";
 import { stopWriting, tokensFor } from "@/lib/contacts";
 import { SITE_URL } from "@/lib/site-url";
@@ -309,6 +309,12 @@ export async function releaseDay(n: number, day: MailDay): Promise<void> {
   await redisPipeline([["DECRBY", day(), n]]);
 }
 
+/** Gives back what reserve() just took, confirmed: logged when it is not, and the counts may stay higher by it. */
+async function giveBackNow(month: string, day: string, n: number): Promise<void> {
+  const replies = repliesFor(await redisPipeline([["DECRBY", month, n], ["DECRBY", day, n]]), 2);
+  if (!replies || replies.some((reply) => countOf(reply) === null)) console.error("giving back a batch's place in the month's emails answered in an unknown shape; not tried again");
+}
+
 /** Takes `n` from the month (and the company's day), or nothing when that would pass either. */
 export async function reserve(store: Store, n: number, listOnly = false, day: MailDay = mailDay()): Promise<Reserved> {
   if (!Number.isSafeInteger(n) || n<0) return "month";
@@ -333,7 +339,7 @@ export async function reserve(store: Store, n: number, listOnly = false, day: Ma
       if(total===null || today===null)return "unavailable";
       const overMonth=total>allowance,overDay=cap>0 && today>cap;
       if(!overMonth && !overDay)return "ok";
-      await redisPipeline([["DECRBY",key,n],["DECRBY",reservedDay,n]]);
+      await giveBackNow(key,reservedDay,n);
       return overMonth?"month":"day";
     }
     // No SES setup is a known sender wait and needs no temporary ledger work.
@@ -352,12 +358,12 @@ export async function reserve(store: Store, n: number, listOnly = false, day: Ma
     if(total===null || today===null)return "unavailable";
     const overMonth=total>allowance,overDay=cap>0 && today>cap;
     if(overMonth || overDay) {
-      await redisPipeline([["DECRBY",key,n],["DECRBY",reservedDay,n]]);
+      await giveBackNow(key,reservedDay,n);
       return overMonth?"month":"day";
     }
     if(!(await senderTakes(n, true))) {
       // No provider was attempted, so the confirmed reservation returns.
-      await redisPipeline([["DECRBY",key,n],["DECRBY",reservedDay,n]]);
+      await giveBackNow(key,reservedDay,n);
       return "sender";
     }
     return "ok";

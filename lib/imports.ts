@@ -1732,6 +1732,11 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   // written to. A portion not yet open is waited for; nobody is dropped.
   const portion = paused ? MAIL_CHUNK : await rampRoom(job.sid, Math.min(MAIL_CHUNK, waiting));
   if (portion <= 0) return "retry";
+  /**
+   * What was taken from the portion and did not go is given back to it. Never thrown: what went by then is counted and
+   * saved whatever this answers, and one that fails leaves the portion smaller until the next one opens.
+   */
+  const unsent = (n: number) => rampBack(job.sid, n).catch((error) => console.error("giving back an import's portion failed", error));
   // The portion is read first and taken off by name after (independent review on #2881, L3): SPOP took addresses
   // on the server even when its reply came back unreadable, and nobody knew which, so they were neither emailed
   // nor counted. SRANDMEMBER changes nothing: an answer in any shape but a list of addresses gives the portion back
@@ -1740,7 +1745,7 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   const read = repliesFor(await redisPipeline([["SRANDMEMBER", mailKey(job.id), portion]]), 1);
   const emails = read ? stringList(read[0]) : null;
   if (emails === null || emails.length === 0) {
-    if (!paused) await rampBack(job.sid, portion);
+    if (!paused) await unsent(portion);
     if (emails === null) throw new UnknownReplyError("the addresses an import took to email");
     return "retry";
   }
@@ -1753,15 +1758,13 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   const taken = countOf(repliesFor(await redisPipeline([["SREM", mailKey(job.id), ...emails]]), 1)?.[0]);
   if (taken !== emails.length) {
     await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
-    if (!paused) await rampBack(job.sid, portion);
+    if (!paused) await unsent(portion);
     throw new UnknownReplyError("the addresses an import took to email");
   }
   if (paused) {
     job.counts.unmailed += emails.length;
     return "more";
   }
-  /** What was taken from the portion and did not go is given back to it. */
-  const unsent = (n: number) => rampBack(job.sid, n);
   const members = job.kind === "members";
   // A member's email carries its store's stats id as well (moveTags), so a bounce for good or a spam report keeps
   // their no as the stop mark of that store's reminders, which their reminder reads (review of #3476, MEDIUM 2).

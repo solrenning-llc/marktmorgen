@@ -60,7 +60,7 @@ async function main(): Promise<void> {
   file.type = "image/webp";
   for (const [kind, body] of kinds) {
     const said = async (w: number, h: number) => (await check(webp(kind, body(w, h)), 1_000, PATH.replace(".jpg", ".webp"))).said;
-    is(`${kind.trim()}: at the most it is kept, and past it, either way, refused`, [await said(1600, 900), await said(900, 1600), await said(16_000, 10), await said(10, 16_000)], ["ok", "ok", "type", "type"]);
+    is(`${kind.trim()}: at the most it is kept, and past it, either way, refused`, [await said(1600, 900), await said(900, 1600), await said(16_000, 10), await said(10, 16_000), await said(1601, 900), await said(900, 1601)], ["ok", "ok", "type", "type", "type", "type"]);
   }
   is("one of no kind known is refused", (await check(webp("ALPH", [0, 0, 0, 0]), 1_000, PATH.replace(".jpg", ".webp"))).said, "type");
   file.type = "image/jpeg";

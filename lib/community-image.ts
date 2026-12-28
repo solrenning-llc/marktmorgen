@@ -94,7 +94,7 @@ export async function checkCommunityImage(path: string, communityId: string, fil
   // hand can say it is 65,535 pixels a side in one megabyte, and every member's browser that shows the post would
   // try to open it at that size (a decompression bomb). One that does not say its shape is not kept either.
   const size = bytes ? imageSize(bytes) : null;
-  if (!size || size.width < 1 || size.height < 1 || Math.max(size.width, size.height) > IMAGE_LONG_SIDE + 1) {
+  if (!size || size.width < 1 || size.height < 1 || Math.max(size.width, size.height) > IMAGE_LONG_SIDE) {
     await files.del(path).catch(() => {});
     return "type";
   }

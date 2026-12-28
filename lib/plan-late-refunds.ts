@@ -263,7 +263,7 @@ export async function refundLatePayments(account: string, subscription: string, 
   // dispute of what a partial refund left, read before them.
   const slots = LATE_REFUNDS_PER_TRY;
   if (owed.length + checks.length + lost.length > slots) left = true;
-  // Those the creator was told of go after all the others, of whatever kind: each day the same ones would take every place.
+  // Those the creator was told of go after all the others still to give back, and after the reads: each day the same ones would take every place.
   const line = [
     ...owed.map((one) => ({ invoice: one.invoice, rank: asked(one.invoice) ? 3 : 0 })),
     ...lost.map((one) => ({ invoice: one.invoice, rank: asked(one.invoice) ? 4 : 1 })),

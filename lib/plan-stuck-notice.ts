@@ -79,7 +79,7 @@ export function stuckPlanWords(storeName: string, product: string | null, accoun
       `The plan started with this checkout: ${session}`,
       "",
       "What to do:",
-      `- In your Stripe dashboard for the account ${account}, search for the checkout above, open the subscription it started. If it still runs, set it to cancel after the buyer's last payment: then Stripe never charges past it.`,
+      `- In your Stripe dashboard for the account ${account}, search for the checkout above and open the subscription it started. If it still runs, set it to cancel after the buyer's last payment: then Stripe never charges past it.`,
       "- If it has ended already, check that no payment was taken after the buyer's last one. If one was and is not refunded yet, refund it in full.",
       "",
       "What we do by ourselves:",
@@ -90,7 +90,7 @@ export function stuckPlanWords(storeName: string, product: string | null, accoun
   };
 }
 
-/** `days`: how long all of it has been owed; 0 when its creator was told before, and how long is not known of this part. */
+/** `days`: how long all of it has been owed; 0 when its creator was told before, and how long is not known of this part. The days are the plan's, never one payment's: one can have come later. */
 export type OwedPlan = { sid: string; product: string; account: string; session: string; days: number; owed: number; now: number; invoices: string[] };
 
 /** The words of the email about a payment after a plan's end still to refund (null product: no longer in the store). */
@@ -125,14 +125,14 @@ export function owedPlanWords(storeName: string, product: string | null, session
     text: [
       `A buyer paying for ${what} on a payment plan was charged after their last payment. The plan's end was promised to the buyer, so we end the subscription and refund such a payment in full, from your Stripe balance.`,
       "",
-      `${days ? `For ${days} days we could not refund ${one ? "it" : "them"}` : `We could not refund ${one ? "it" : "them"} yet`}: your Stripe balance does not cover ${one ? "it" : "them"}, Stripe refused the refund, or the refund failed twice after Stripe accepted it.`,
+      `${days ? `We have been trying to settle this plan for ${days} days. ` : ""}We could not refund ${one ? "it" : "them"} yet: your Stripe balance does not cover ${one ? "it" : "them"}, Stripe refused the refund, the refund failed twice after Stripe accepted it, or the buyer's bank took back only part of the payment.`,
       "",
       `The plan started with this checkout: ${session}`,
       `${one ? "The payment" : "The payments"} to refund (Stripe invoice${one ? "" : "s"}):`,
       ...invoices.map((invoice) => `- ${invoice}`),
       "",
       "What to do:",
-      `- Refund ${one ? "it" : "them"} yourself now: in your Stripe dashboard, search for ${one ? "the invoice" : "each invoice"} above and refund ${one ? "its payment" : "the payment"} in full.`,
+      `- Refund ${one ? "it" : "them"} yourself now: in your Stripe dashboard, search for ${one ? "the invoice" : "each invoice"} above and refund all that is left of ${one ? "its payment" : "the payment"}.`,
       "- If Stripe says a payment can no longer be refunded (it is too old, or the buyer's card is closed), we cannot give it back from here either: contact the buyer and pay them back another way.",
       "",
       "What we do by ourselves:",

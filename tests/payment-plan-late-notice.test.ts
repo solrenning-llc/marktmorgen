@@ -474,7 +474,7 @@ async function main(): Promise<void> {
       }
       tick(1);
     }
-    is("the two on day 3; the list; the third alone, never as owed for days", seen, [[3, [first.id, second.id], "For 3 days"], [9, [], "no days"], [15, [third.id], "no days"]]);
+    is("the two on day 3; the list; the third alone, never as owed for days", seen, [[3, [first.id, second.id], "for 3 days"], [9, [], "no days"], [15, [third.id], "no days"]]);
     refusedFor.clear();
     await redis.pipeline([["DEL", "nl:plans:retry"]]);
   }

@@ -61,7 +61,7 @@ async function main(): Promise<void> {
   is("the read requests only checkouts created in the last 120 days", seenSince, String(Math.floor(clock / 1000) - 120 * 86400));
 
   part("The developer page says what the list may leave out");
-  const page = renderToStaticMarkup(DevelopersPage() as ReactElement).replace(/<[^>]*>/g, "").replace(/\s+/g, " ");
+  const page = renderToStaticMarkup(DevelopersPage() as ReactElement).split("<").map((piece, at) => (at === 0 ? piece : piece.slice(piece.indexOf(">") + 1))).join("").replace(/\s+/g, " ");
   is("it counts checkouts, never promising that many bookings", page.includes("it reads your newest 500 completed checkouts of the last 120 days, whatever they sold"), true);
   is("has_more: the list may not have every booking", page.includes("has_more is true when those days had more checkouts than that, so the list may not have every booking."), true);
   is("a booking paid for before those days is never in it", page.includes("A booking paid for more than 120 days ago is never in the list, whatever has_more says."), true);

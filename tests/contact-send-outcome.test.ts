@@ -23,10 +23,16 @@ import { done, is, part } from "./check";
 /** The status Resend answers with, and how many sends reached it. */
 let status = 200;
 let posts = 0;
-globalThis.fetch = (async (input: string | URL | Request) => {
+/** The sender never answers: the request is cut off after it was sent. */
+let silent = false;
+/** The once-only name each send carried. */
+const keys: string[] = [];
+globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
   if (url.hostname === "api.resend.com") {
     posts += 1;
+    keys.push(String(new Headers(init?.headers).get("idempotency-key")));
+    if (silent) throw new DOMException("The operation timed out.", "TimeoutError");
     return status === 200 ? new Response(JSON.stringify({ id: `email_${posts}` })) : new Response(JSON.stringify({ message: "stand-in" }), { status });
   }
   return new Response("{}", { status: 404 });
@@ -58,6 +64,35 @@ async function main(): Promise<void> {
   part("Refused for certain (4xx)");
   status = 422;
   is("error, as before", await send("2.2.2.3", "One more question about the bakery course and its dates, please."), "error");
+
+  part("Read before review: the same message pressed again");
+  const again = "Do you ship the sourdough starter kit to Portugal in the spring?";
+  silent = true;
+  status = 200;
+  is("an answer that never comes is not known either", await send("2.2.2.4", again), "uncertain");
+  silent = false;
+  let reached = posts;
+  is("the same day it is still not known, never a failure, and nothing is sent twice", [await send("2.2.2.5", again), posts - reached], ["uncertain", 0]);
+  is("another message goes", [await send("2.2.2.5", `${again} And to Spain?`), posts - reached], ["sent", 1]);
+  const claims = redis.keys().filter((one) => one.startsWith("nl:ses:once:"));
+  is("each is held for a day", claims.every((one) => { const left = Number(redis.run(["TTL", one])); return left > 86_000 && left <= 86_400; }), true);
+  // The day over, by its end alone: the sender's own test allowance is not good for a day.
+  redis.run(["DEL", ...claims]);
+  reached = posts;
+  is("a day later, sent again as the notice says, it goes", [await send("2.2.2.6", again), posts - reached], ["sent", 1]);
+  is("under a name of its own for the sender, which may keep the first one's for good", new Set(keys).size, keys.length);
+  status = 422;
+  const refused = "Is the bread workshop open to people who have never baked before?";
+  is("one that was refused", await send("2.2.2.7", refused), "error");
+  status = 200;
+  is("is not held: the next press sends it", await send("2.2.2.7", refused), "sent");
+  const pipeline = redis.pipeline;
+  reached = posts;
+  for (const [what, answer] of [["another word", ["odd"]], ["no answer at all", []]] as const) {
+    redis.pipeline = (async (commands: (string | number)[][]) => (String(commands[0]?.[1]).startsWith("nl:ses:once:") ? answer : pipeline.call(redis, commands))) as typeof redis.pipeline;
+    is(`a claim whose answer is ${what} sends nothing`, [await send("2.2.2.8", "Could you bake a wedding cake for sixty people in June?"), posts - reached], ["error", 0]);
+  }
+  redis.pipeline = pipeline;
 
   part("The notice for an answer that is not known, in every language");
   for (const code of LANGUAGE_CODES) {

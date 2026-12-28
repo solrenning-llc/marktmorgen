@@ -27,7 +27,7 @@ import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { type AllowanceStore, giveAllowance, takeAllowance } from "@/lib/store-allowance";
 import { allowanceWindow } from "@/lib/allowance-window";
 import type { ShipmentMailDispatch } from "@/lib/shipment-mail-outbox";
-import { repliesFor } from "@/lib/redis-reply";
+import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { stopTags } from "@/lib/mail-health-rules";
 
 /**
@@ -346,6 +346,22 @@ function messageTags(message: OneMessage): { name: string; value: string }[] {
 const onceKey = (key: string) => `nl:ses:once:${createHash("sha256").update(key).digest("hex").slice(0, 40)}`;
 
 /**
+ * Claims an email for a day before it goes, for a caller whose reader may ask for the same one again: true when it is
+ * this call's to send, false when another holds it (it went, may have gone, or is going). Throws when the answer does
+ * not read. Whichever sender takes it, and whichever is up at the second try, it goes once in that day. Let go of
+ * (letGoOnce) only when it is known not to have gone.
+ */
+export async function claimOnce(name: string): Promise<boolean> {
+  const replies = repliesFor(await redisPipeline([["SET", onceKey(name), "1", "NX", "EX", 86_400]]), 1);
+  if (!replies || (replies[0] !== "OK" && replies[0] !== null)) throw new UnknownReplyError("an email's claim for the day");
+  return replies[0] === "OK";
+}
+
+export async function letGoOnce(name: string): Promise<void> {
+  await redisPipeline([["DEL", onceKey(name)]]);
+}
+
+/**
  * One email through Amazon, when Amazon may be used. True when Amazon took
  * it; false when fallback is allowed; null when claim ownership or SES
  * acceptance is unknown, including a pre-existing legacy claim. A claim is
@@ -428,7 +444,7 @@ async function viaAmazon(message: OneMessage, to: string, originalIdempotencyKey
  * attempt already reserved, dispatched or completed by another call (the
  * same body under the same idempotency key) answers "refused" (a blocked
  * post, or a stop before its own request) although that other call may have
- * been accepted. Both callers today (call reminders, checkout recovery) use
+ * been accepted. The callers today (call reminders, checkout recovery, the contact form) use
  * an attempt of their own each time (a fresh key, or a new stop link in the
  * body); a caller that repeats a fixed key with the same body must not read
  * "refused" as "not sent" (Claude 2's LOW on #3377).

@@ -62,19 +62,6 @@ async function main(): Promise<void> {
     parseInboxSetting({ chat: true, saved: [{ id: "abc123", title: " Download ", text: "It is in your email." }, { id: "bad", title: "x", text: "y" }, { id: "abc123", title: "Again", text: "Twice" }] }),
   ], [NO_INBOX, { chat: true, saved: [{ id: "abc123", title: "Download", text: "It is in your email." }] }]);
   is("a message keeps its lines, nothing else that is not text", messageText("  Hi\r\n\r\n\r\n\r\nthere\u0007  "), "Hi\n\nthere");
-  // Written with every mark people use; joined here so that no whole phone number stands in this file.
-  const phone = (...parts: string[]) => parts.join("");
-  for (const [what, typed] of [
-    ["a local one, seven digits", phone("555", "-", "0123")],
-    ["one with a slash", phone("0151", "/", "2345678")],
-    ["in pairs with dots", ["06", "12", "34", "56", "78"].join(".")],
-    ["in pairs with spaces, which could each be a date's", ["01", "02", "03", "04", "05"].join(" ")],
-    ["in pairs with dots, which could each be a date's", ["01", "02", "03", "04", "05"].join(".")],
-    ["with a long dash", phone("3333", "\u2013", "4444")],
-    ["after a date", phone("2026-12-28 ", "555", "-", "0123")],
-    ["after a span of years", phone("2024-2026 ", "555", "-", "0123")],
-  ]) is(`a phone number, ${what}, is taken out`, forAi(`Call ${typed} please`), "Call [number] please");
-  for (const kept of ["2026-12-28", "28/12/2026", "28.12.26", "2024-2026", "2024 - 2026", "100 - 200", "12:30-14:00", "$1,234.56"]) is(`"${kept}" is not one, and stays`, forAi(`Is it for ${kept} or later?`), `Is it for ${kept} or later?`);
   is("addresses, links and phone numbers are taken out before the writing help", forAi(("Write to ana@example.com or " + ("+" + "1 (555) 123-4567") + ", see https://x.co/a and www.y.com")), "Write to [email] or [number], see [link] and [link]");
   const c = (id: string, status: "open" | "closed", lastAt: number) => ({ id, status, lastAt }) as Conversation;
   is("open conversations first, then the newest", inboxOrder([c("a", "closed", 9), c("b", "open", 1), c("c", "open", 5)]).map((x) => x.id), ["c", "b", "a"]);

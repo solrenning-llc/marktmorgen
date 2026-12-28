@@ -431,7 +431,7 @@ export async function backupFilesPage(
   }
   const entries: BackupFilesEntry[] = [];
   let bytes = PAGE_HEAD_BYTES;
-  // A key that cannot be signed as itself ("%" or "#" kept in a Blob name: Claude 5's MEDIUM on #3313) is left out,
+  // A key that cannot be signed as itself (one with a "." or ".." part: Claude 5's MEDIUM on #3313) is left out,
   // never handed out, and never takes the other entries down with it; the listing carries it in its cursor, so its
   // end is "unsignable", never complete, and the Worker alarms and applies no orphan end.
   let refused = state.refused === true;

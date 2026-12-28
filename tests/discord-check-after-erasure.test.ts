@@ -257,6 +257,47 @@ async function main(): Promise<void> {
   const unheard = await join().then((got) => got.ok, () => "threw");
   redis.pipeline = before;
   is("deleted meanwhile, and the answer to the write that kept them is lost: they are forgotten all the same", [lostOnce, unheard, await kept(), roles], [true, false, { member: false, link: null }, [`PUT ${ROLE}`, `DELETE ${ROLE}`]]);
+  // Known to be gone after the first try; the second does not answer at all.
+  const drowned = async (landed: boolean) => {
+    await nobody();
+    whileGiven = erasedMeanwhile;
+    let deaf = false;
+    const lines: string[] = [];
+    const loud = console.error;
+    console.error = (...said: unknown[]) => void lines.push(String(said[0]));
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (deaf && commands.some((c) => c.includes(memberKey))) throw new Error("synthetic: no answer");
+      if (!commands.some((c) => c[0] === "HDEL" && c[1] === memberKey)) {
+        const replies = await before(commands);
+        if (landed && commands.some((c) => c[0] === "HGET" && c[1] === memberKey) && gone) deaf = true;
+        return replies;
+      }
+      gone = true;
+      if (landed) await before([["HDEL", memberKey, USER]]);
+      throw new Error("synthetic: the answer lost");
+    }) as typeof redis.pipeline;
+    let gone = false;
+    const got = await join().then((said) => said.ok, () => "threw");
+    redis.pipeline = before;
+    console.error = loud;
+    return [got, [...roles], lines.filter((line) => line.includes("The Discord record of a buyer")).map((line) => (line.includes("is gone") ? "gone" : "stays"))];
+  };
+  is("read as gone at the first try, and nothing answers at the second: the role is taken back, and the log says that the link may be left", await drowned(true), [false, [`PUT ${ROLE}`, `DELETE ${ROLE}`], ["gone"]]);
+  is("the row still there each time: no role is taken that a check would give back, and the log says that it stays", await drowned(false), [false, [`PUT ${ROLE}`], ["stays"]]);
+  // Nobody was deleted: a join whose record is not known to be kept is never told as done.
+  await nobody();
+  let unheardOnce = false;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    const replies = await before(commands);
+    if (!unheardOnce && commands.some((c) => c[0] === "EVAL" && c.includes(memberKey) && c.includes("HSET"))) {
+      unheardOnce = true;
+      throw new Error("synthetic: the answer lost");
+    }
+    return replies;
+  }) as typeof redis.pipeline;
+  const unsure = await join().then((got) => got.ok, () => "threw");
+  redis.pipeline = before;
+  is("nobody deleted, and the answer to the write that kept them is lost: never told as joined", [unheardOnce, unsure === true], [true, false]);
   await nobody();
   whileGiven = erasedMeanwhile;
   let cut = false;

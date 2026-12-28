@@ -164,7 +164,7 @@ async function keepJoined(store: Store, room: string, serverId: string, userId: 
   });
   if (written === false) return "off";
   if (await deletedMeanwhile(store, member.e, began)) {
-    // Forgotten first: if that fails, the row still names every role, and nothing is taken that a check would give back.
+    // Forgotten first: if that fails and the row is still there, nothing is taken that a check of it would give back.
     // An answer that did not come may be of a row already deleted: looked for, and its roles are then nobody else's to take.
     // Asked again until it answers, twice at the most, since the row can go and the link from their address stay: their deletion is over, so nothing would forget them before their access ends, or they join or are deleted again.
     let row: Member | null | undefined;
@@ -176,12 +176,13 @@ async function keepJoined(store: Store, room: string, serverId: string, userId: 
         return null;
       }, (error: unknown) => {
         why = error;
-        return readMember(room, userId).catch(() => undefined);
+        // Once read as gone, it stays known.
+        return readMember(room, userId).catch(() => (row === null ? null : undefined));
       });
     }
-    if (row === null && !answered) console.error(`The Discord record of a buyer deleted while they joined is gone, but the link from their address may be left (store ${store.sid})`, why);
-    if (row === undefined) console.error(`Up to ${member.r.length} Discord role(s) given while their buyer was being deleted may have no record left: neither the deletion nor the read after it answered (store ${store.sid})`, why);
-    if (row) console.error(`The Discord record of a buyer deleted while they joined, or not known not to be, could not be taken away: it stays, with their address and ${member.r.length} role(s), until their access ends, or they join or are deleted again (store ${store.sid})`, why);
+    if (row === null && !answered) console.error(`The Discord record of a buyer deleted while they joined, or not known not to be, is gone, but the link from their address may be left (store ${store.sid})`, why);
+    if (row === undefined) console.error(`Up to ${member.r.length} Discord role(s) of a buyer deleted while they joined, or not known not to be, may have no record left: neither the deletion nor the read after it answered (store ${store.sid})`, why);
+    if (row) console.error(`The Discord record of a buyer deleted while they joined, or not known not to be, could not be taken away: it stays, with their address and ${row.r.length} role(s), until their access ends, or they join or are deleted again; a role given just now may not be in it (store ${store.sid})`, why);
     if (row !== null) return "failed";
     // The deletion that this looks for may already have said what was left, so a role that stays is said here, with nobody named.
     let left = Math.max(0, member.r.length - ERASE_ROLE_CALLS);

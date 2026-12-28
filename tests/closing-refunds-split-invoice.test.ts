@@ -175,6 +175,7 @@ async function main() {
   is("the yen disputed in part and the rest given back: nothing left", await gone("partboth", { refunded: 4000 }, { refunded: 4000, currency: "jpy", disputed: true, took: 2000 }), [0, "disputed", [0, 0, 1], 0]);
   is("the yen's dispute won, its money back with the creator: still to do", await gone("yenwon", { refunded: 4000 }, { refunded: 0, currency: "jpy", disputed: true, status: "won" }), [0, null, [1, 0, 0], 1]);
   is("on the closing day: final, and told as not made automatically", await gone("yenfinal", { refunded: 0 }, { refunded: 0, currency: "jpy" }, true), [0, "over", [0, 0, 0], 0]);
+  is("one that does not say its currency is unknown on that day too: still to do", await gone("nocurrency", { refunded: 0 }, { refunded: 0, currency: "" }, true), [0, null, [1, 0, 0], 1]);
   is("and when nothing is left to give, settled on that day as before", await gone("yenfinalback", { refunded: 4000 }, { refunded: 6000, currency: "jpy" }, true), [0, "none", [0, 1, 0], 0]);
   unreadRow = true;
   is("a payment that does not read beside it: still to do", await gone("unreadyen", { refunded: 4000, currency: "jpy" }, { refunded: 6000 }), [0, null, [1, 0, 0], 1]);

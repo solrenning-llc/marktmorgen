@@ -339,6 +339,10 @@ async function readCharge(account: string, intent: string, count: () => void): P
   return charge;
 }
 
+/** Whether a charge says it was made in another currency. One that does not say which is unknown, and is tried again. */
+const inAnother = (charge: Record<string, unknown>, currency: string): boolean =>
+  typeof charge.currency === "string" && CURRENCY.test(charge.currency) && charge.currency !== currency;
+
 /**
  * What is owed is in the invoice's currency, and a refund is asked for in the charge's: in another one the same number
  * is another amount, so nothing is given back on it (#4715). The member is tried again until the closing day, when
@@ -450,7 +454,7 @@ export async function giveBackUnused(
             if (away + (charge.amount_refunded as number) < (charge.amount as number)) left = true;
           }
           if (!left) return lost ? "disputed" : "none";
-          if (ops.final) return "unmade";
+          if (ops.final && taken.some((c) => inAnother(c.charge, row.paid.cur))) return "unmade";
         }
         const reads: Read[] = [];
         for (const { intent, charge } of taken) {
@@ -685,7 +689,7 @@ export async function giveBackUnused(
           out.none += 1;
           continue;
         }
-        if (charge.currency !== row.paid.cur && options.final) {
+        if (options.final && inAnother(charge, row.paid.cur)) {
           await notMade();
           continue;
         }

@@ -132,6 +132,26 @@ async function main(): Promise<void> {
   part("A new address with every reply in shape is still written");
   reset();
   is("a sign-up with the box checked joins", [await attempt(NEW, reload), JSON.parse(row(NEW) as string).agreed], ["written", true]);
+
+  part("A write that changes nothing, of a contact no store is joined with: its answer lost, the row says it is there");
+  const Real = Date, still = Date.now();
+  globalThis.Date = class extends Real {
+    constructor(...given: [] | [string | number]) { super(...((given.length ? given : [still]) as [number])); }
+    static now() { return still; }
+  } as DateConstructor;
+  reset();
+  const first = [await attempt(NEW, reload), row(NEW)];
+  const before = redis.pipeline;
+  let lost = 0;
+  redis.pipeline = (async (batch: Command[]) => {
+    const values = await real(batch);
+    if (batch[0][0] === "EVAL") { lost += 1; throw new Error("synthetic network failure"); }
+    return values;
+  }) as typeof redis.pipeline;
+  const again = [await attempt(NEW, reload), row(NEW)];
+  redis.pipeline = before;
+  globalThis.Date = Real;
+  is("written both times, the same row", [first[0], again, lost], ["written", ["written", first[1]], 1]);
   done();
 }
 

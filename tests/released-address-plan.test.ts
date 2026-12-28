@@ -182,6 +182,24 @@ async function main(): Promise<void> {
       [counts.adopted, (await mine()).subscriptionId, (await redis.pipeline([["HEXISTS", "nl:closing:undo", "sub_ForRemoved001"]]))[0]], [0, PLAN, 1]);
   }
 
+  const inLine = async (id: string) => (await redis.pipeline([["HEXISTS", "nl:closing:undo", id]]))[0];
+  await moved(false);
+  await markShut({ handle: OLD, previousHandles: [], releasedHandles: [] }, Date.now() - 1000, Date.now() - 1000);
+  listed = [plan()];
+  await sync();
+  is("the first store's own plan, bought under that address, is never ended", [await inLine(PLAN), (await mine()).subscriptionId, (await mine()).subscriptionActive], [0, PLAN, true]);
+  for (const status of ["canceled", "incomplete_expired"]) {
+    listed = [plan({ id: "sub_OverAlready01", status })];
+    await sync();
+    is(`one that can charge no more (${status}) is not put in line`, await inLine("sub_OverAlready01"), 0);
+  }
+
+  part("A plan paid for a store that was removed, by somebody with no store now");
+  redis.clear();
+  await markShut({ handle: OLD, previousHandles: [], releasedHandles: [] }, Date.now() - 1000, Date.now() - 1000);
+  listed = [plan({ id: "sub_NobodysNow001" })];
+  is("is put in line to be ended and returned", [(await sync()).adopted, await inLine("sub_NobodysNow001")], [0, 1]);
+
   part("The creator's second store had the address too, and let it go as well");
   await moved(false, false);
   await redis.pipeline([["DEL", `nl:store:handle:${OLD}`]]);
@@ -194,6 +212,9 @@ async function main(): Promise<void> {
   await setSubscription(OWNER, { customerId: CUSTOMER, subscriptionId: PLAN, active: false, tier: "pro", cycle: "month", trialEnds: 0, period });
   listed = [plan()];
   is("one that two stores wrote down is for a person to settle", [(await sync()).updated, (await mine()).subscriptionActive, (await storeForHandle("harbor-two"))?.subscriptionActive], [0, false, false]);
+
+  listed = [plan({ id: "sub_WhoseIsIt0001" })];
+  is("and so is one that neither wrote down, both having let the address go", [(await sync()).adopted, (await mine()).subscriptionId, (await storeForHandle("harbor-two"))?.subscriptionId], [0, PLAN, PLAN]);
 
   part("The store took the address back, and the mark of a store removed from it before is still there");
   for (const away of [false, true]) {

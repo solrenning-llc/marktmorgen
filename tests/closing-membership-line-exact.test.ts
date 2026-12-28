@@ -179,6 +179,22 @@ is("cut list: the whole payment is never assigned to its visible membership", sh
 for (const lines of [undefined, null, [], {}, { data: null }, { data: "not a list" }, { data: [], has_more: true }, { data: [ownForPage], has_more: "false" }]) {
   is(`unreadable line page ${JSON.stringify(lines)} is unknown`, share({ lines, amount_paid: 5_000 } as never), "unknown");
 }
+part("What the invoice took decides");
+is("it took nothing: no paid membership", share(invoice([membership(), other()], 0)), null);
+is("nor when a credit takes its lines to nothing", share(invoice([membership(), other({ amount: -1_000 })], 0)), null);
+is("the lines come to nothing together, and it took money: not known", share(invoice([membership(), other({ amount: -1_000 })])), "unknown");
+is("a share under half a cent: none", share(invoice([membership({ amount: 1, discount_amounts: [] }), other({ amount: 1_000 })], 100)), null);
+{
+  const once = paidInvoice({});
+  once.lines.data = once.lines.data.slice(1);
+  const free = { ...paidInvoice({}), amount_paid: 0 };
+  for (const [what, newest] of [["a one-off purchase", once], ["one that took nothing", free]] as const) {
+    const got = await hold({}, [newest, paidInvoice({}, {}, 2)]);
+    is(`the newest is ${what}: the membership's own paid invoice behind it is read`, [got.paid, got.pe, got.retried, got.counts.failed], [2, PE, false, 0]);
+    const none = await hold({}, [newest]);
+    is(`only ${what}: held, with no payment written down`, [none.writes.includes(`POST /subscriptions/${MEMBER}`), none.paid, none.retried, none.counts.failed], [true, 0, false, 0]);
+  }
+}
 is("complete empty list: no membership", share({ lines: { data: [], has_more: false }, amount_paid: 0 } as never), null);
 for (const lines of [{ data: [ownForPage], has_more: true }, undefined]) {
   const newest = { ...paidInvoice({}), lines };

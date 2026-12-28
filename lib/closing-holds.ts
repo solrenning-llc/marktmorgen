@@ -268,9 +268,8 @@ export function paidPeriodOf(invoice: Record<string, unknown>, email: string, in
   const line = membershipLineOf(invoice as Parameters<typeof membershipLineOf>[0]);
   if (!line) return null;
   const what = "a member's last paid invoice";
-  // A whole number of cents, or membershipLineOf threw.
+  // A whole number of cents above zero, or membershipLineOf gave no line.
   const tot = invoice.amount_paid as number;
-  if (tot === 0) return null;
   const cur = typeof invoice.currency === "string" ? invoice.currency.toLowerCase() : "";
   const direct = idOf(invoice.payment_intent);
   const named = INTENT_ID.test(direct) ? direct : INTENT_ID.test(intent) ? intent : "";

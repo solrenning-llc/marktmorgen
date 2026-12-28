@@ -28,7 +28,7 @@ import { NIMBUS_FROM, isSenderConfigured, sendEmailOutcome } from "@/lib/email";
 import { storeForId } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
 
-/** What refundLatePayments (lib/plan-late-refunds.ts) never does by itself, said in every email that says what we do. */
+/** Two things that refundLatePayments (lib/plan-late-refunds.ts) never does by itself, said in every email that says what we do. */
 const NOT_AGAIN = "We do not try again a refund that failed twice, nor refund the rest of a payment that the buyer's bank took back in part.";
 
 /** `owed`: the plan has ended, and a payment Stripe took after its end may still have to be refunded: one was found, or the list of them could not be read. */

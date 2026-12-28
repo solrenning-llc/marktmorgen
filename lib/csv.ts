@@ -162,14 +162,11 @@ export function parseCsv(input: string, maxRows = Number.POSITIVE_INFINITY): Par
         } else {
           quoted = false;
           // A cell over several lines whose mark has more text after it, past any blank but a separator: it was another
-          // cell's first, or stands inside the words. Either way the cell does not close where it ends. One followed by
-          // another separator, in a cell that holds none of the one read, may close there: the one read may be wrong.
+          // cell's first, or stands inside the words, or the file's separator is another one than the one read. Whichever
+          // it is, the rows cannot be told apart, and the page says so.
           let next = i + 1;
-          let other = false;
-          for (; text[next] !== separator && (text[next] === " " || text[next] === "\t"); next += 1) other ||= text[next] === "\t";
-          other ||= text[next] === "," || text[next] === ";";
-          const closes = next >= text.length || [separator, "\n", "\r"].includes(text[next]) || (other && !cell.includes(separator));
-          if (line > quoteLine && !closes) broken ??= quoteLine;
+          while (text[next] !== separator && (text[next] === " " || text[next] === "\t")) next += 1;
+          if (line > quoteLine && next < text.length && ![separator, "\n", "\r"].includes(text[next])) broken ??= quoteLine;
         }
       } else {
         if (c === "\n" || (c === "\r" && text[i + 1] !== "\n")) line += 1;

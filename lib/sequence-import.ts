@@ -301,7 +301,7 @@ export function readSequenceCsv(text: string, bytes: number = new TextEncoder().
   }
   const parsed = parseCsv(text, MAX_STEPS * 5);
   if (parsed.unclosedQuote !== null) {
-    return { ok: false, why: "quote", report: [{ line: parsed.unclosedQuote, column: "file", reason: `This line opens a quote (") that does not close where its cell ends, so the emails after it cannot be read. Fix the line and save the file again as CSV.` }] };
+    return { ok: false, why: "quote", report: [{ line: parsed.unclosedQuote, column: "file", reason: `This line opens a quote (") that, as we read it, does not close where its cell ends, so the emails after it cannot be read. Fix the line and save the file again as CSV with commas between the columns.` }] };
   }
   const columns = columnsOf(parsed.header);
   const missing = (["subject", "body"] as const).filter((column) => columns[column] === undefined);

@@ -75,10 +75,11 @@ function statsIdOf(store: FilterStore): string {
 /**
  * Writes one filter with the cap (new) or only while it is there (edit), only while the store is live: "ok", "full",
  * "gone" (an edited filter removed meanwhile, or a new id already there), "erased" (the store is erased, erasing or
- * moved: nothing written), else unknown. A store from before ids with no statsId cannot be told from another:
- * unknown, nothing written.
+ * moved: nothing written). When the answer is lost or does not read, the list is read back: "ok" when it holds the
+ * filter as written, else "unconfirmed". A store from before ids with no statsId cannot be told from another: throws,
+ * nothing written.
  */
-async function writeFilter(store: FilterStore, filter: SavedFilter, isNew: boolean): Promise<"ok" | "full" | "gone" | "erased"> {
+async function writeFilter(store: FilterStore, filter: SavedFilter, isNew: boolean): Promise<"ok" | "full" | "gone" | "erased" | "unconfirmed"> {
   const statsId = statsIdOf(store);
   const fence = await storeLiveFence(store);
   if (fence.statsId === null) throw new UnknownReplyError("a saved filter's store");
@@ -92,7 +93,8 @@ async function writeFilter(store: FilterStore, filter: SavedFilter, isNew: boole
   if (answer === 0) return "full";
   if (answer === -2) return "gone";
   if (answer === -4) return "erased";
-  throw new UnknownReplyError("a saved filter's write");
+  const kept = await readSavedFilters(statsId).catch(() => null);
+  return kept?.some((one) => JSON.stringify(one) === JSON.stringify(filter)) ? "ok" : "unconfirmed";
 }
 
 function sameName(filters: readonly SavedFilter[], name: string, except = ""): boolean {
@@ -120,7 +122,7 @@ export async function saveSalesFilter(store: FilterStore, rawName: unknown, give
   if (filters.length >= MAX_SAVED_FILTERS) return { ok: false, reason: "full" };
   const written = await writeFilter(store, saved, true);
   // The store erased, erasing or moved while the save waited: nothing was written, and there is no list to keep it in.
-  if (written === "erased") return { ok: false, reason: "erased" };
+  if (written === "erased" || written === "unconfirmed") return { ok: false, reason: written };
   // A new id already there ("gone" for a new one) is a twelve-hex-digit collision: unknown, never kept.
   if (written === "gone") throw new UnknownReplyError("a saved filter's new id");
   if (written === "full") return { ok: false, reason: "full" };
@@ -138,7 +140,7 @@ export async function renameSalesFilter(store: FilterStore, id: unknown, rawName
   if (sameName(filters, name, before.id)) return { ok: false, reason: "taken" };
   const renamed: SavedFilter = { ...before, name };
   const written = await writeFilter(store, renamed, false);
-  if (written !== "ok") return { ok: false, reason: written === "erased" ? "erased" : "gone" };
+  if (written !== "ok") return { ok: false, reason: written === "erased" || written === "unconfirmed" ? written : "gone" };
   return { ok: true, filter: renamed, filters: filters.map((f) => (f.id === renamed.id ? renamed : f)).sort(byName) };
 }
 

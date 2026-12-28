@@ -130,7 +130,7 @@ for (const [landed, again] of [[true, false], [false, false], [true, true]]) {
   });
 }
 
-test("the write never arrives and the first reading back fails too: the second one puts the store's reference back", async () => {
+test("the write never arrives and the first reading back fails too: the second one says nothing was saved, and nothing was", async () => {
   const store = await liveStore();
   answerWith([ACCOUNT, TWO_FORMS]);
   assert.equal((await connect(store, "kit", KEY)).ok, true);
@@ -249,8 +249,8 @@ test("a connect and a settings save stay inside a call out's priced commands, th
 });
 
 test("a fenced answer that does not read never leaves the store's reference on settings that were not kept", async () => {
-  // Claude 1 E's LEVE on #5185: the reference is changed before the key; when the key's answer does not read, it is read
-  // back, and the reference follows what is kept.
+  // Claude 1 E's LEVE on #5185: when the key's answer does not read, it is read back, and the reference follows what is
+  // kept.
   type Batch = (string | number)[][];
   const store = await liveStore();
   answerWith([ACCOUNT, TWO_FORMS]);
@@ -302,9 +302,71 @@ test("after an answer that does not read, only the key as it is now says whether
     } finally {
       redis.pipeline = plain;
     }
-    // Nothing is known of the key when it does not read, so the reference is left as the save made it.
-    assert.notEqual((await storeForEmail(OWNER))!.emailSync ?? null, null, `${name}: the reference stays`);
+    // The reference follows the settings only once they are known to be kept.
+    assert.equal(((await storeForEmail(OWNER))!.emailSync ?? null) !== null, ok, `${name}: the reference`);
   }
+});
+
+test("the store's own record cannot be changed after the key was kept: said as not confirmed, never as nothing changed, and saving again puts both right", async () => {
+  const store = await liveStore();
+  answerWith([ACCOUNT, TWO_FORMS]);
+  assert.equal((await connect(store, "kit", KEY)).ok, true);
+  const connected = (await storeForEmail(OWNER))!;
+  const settings = { target: "chosen", free: true, buyers: "all", products: [], tags: {} } as never;
+  const plain = redis.pipeline;
+  let kept = false;
+  redis.pipeline = (async (batch: (string | number)[][]) => {
+    if (kept) throw new Error("synthetic: nothing answers");
+    kept = String(batch[0]?.[1]).startsWith("-- marktmorgen:store-keep-live:v1");
+    return plain(batch);
+  }) as typeof redis.pipeline;
+  const quiet = console.error;
+  console.error = () => {};
+  try {
+    answerWith([TWO_FORMS]);
+    const lost = await saveSettings(connected, settings);
+    assert.match(lost.ok ? "" : lost.message, /could not confirm/);
+  } finally {
+    redis.pipeline = plain;
+    console.error = quiet;
+  }
+  assert.equal((await storeForEmail(OWNER))!.emailSync ?? null, null, "control: the reference was not changed");
+  assert.equal((await saveSettings((await storeForEmail(OWNER))!, settings)).ok, true);
+  assert.deepEqual((await storeForEmail(OWNER))!.emailSync, { buyers: "all", products: [] });
+});
+
+test("a store whose erasure began while the platform answered keeps its own reference as it was", async () => {
+  const store = await liveStore();
+  answerWith([ACCOUNT, TWO_FORMS]);
+  assert.equal((await connect(store, "kit", KEY)).ok, true);
+  answerWith([TWO_FORMS]);
+  assert.equal((await saveSettings((await storeForEmail(OWNER))!, { target: "chosen", free: true, buyers: "all", products: [], tags: {} } as never)).ok, true);
+  const connected = (await storeForEmail(OWNER))!;
+  answerWith([TWO_FORMS], 0, () => eraseBegins(connected));
+  const late = await saveSettings(connected, { target: "other", free: true, buyers: "none", products: [], tags: {} } as never);
+  assert.match(late.ok ? "" : late.message, /store changed/);
+  assert.deepEqual((await storeForEmail(OWNER))!.emailSync, { buyers: "all", products: [] });
+});
+
+test("what is wrong with the key that is kept stays said when a new key could not be saved, and goes once it is", async () => {
+  const store = await liveStore();
+  answerWith([ACCOUNT, FORMS]);
+  assert.equal((await connect(store, "kit", KEY)).ok, true);
+  const bad = `nl:esync:bad:${store.statsId}`;
+  redis.run(["SET", bad, JSON.stringify({ message: "The platform refused the key.", at: 1 })]);
+  const plain = redis.pipeline;
+  redis.pipeline = (async (batch: (string | number)[][]) => (String(batch[0]?.[1]).startsWith("-- marktmorgen:store-keep-live:v1") ? ["?"] : plain(batch))) as typeof redis.pipeline;
+  try {
+    answerWith([ACCOUNT, FORMS]);
+    assert.equal((await connect((await storeForEmail(OWNER))!, "kit", `${KEY}2`)).ok, false);
+  } finally {
+    redis.pipeline = plain;
+  }
+  assert.notEqual(redis.run(["GET", bad]), null, "the old key is still the one in use, and still refused");
+  answerWith([ACCOUNT, FORMS]);
+  redis.run(["HSET", `nl:esync:tags:${store.statsId}`, "kit|course", "1"]);
+  const again = await connect((await storeForEmail(OWNER))!, "kit", `${KEY}2`);
+  assert.deepEqual([again.ok, redis.run(["GET", bad]), redis.run(["EXISTS", `nl:esync:tags:${store.statsId}`])], [true, null, 0], "nor is a tag of the old account used");
 });
 
 test("the whole email-platform route, at its worst, stays inside the studio and integration units it takes", async () => {
@@ -339,9 +401,9 @@ test("the whole email-platform route, at its worst, stays inside the studio and 
   const plainPipeline = redis.pipeline;
   (redis as { run: typeof plainRun }).run = (command) => { billed += 1; return plainRun(command); };
   redis.pipeline = (async (batch: (string | number)[][]) => {
-    // The worst save: the fenced answer does not read, so the key is read back and the reference put back (#5185).
+    // The worst save: the fenced write is made and its answer is lost, so the key is read back before the reference (#5185).
     if (unreadable && batch.length === 1 && batch[0]?.[0] === "EVAL" && String(batch[0][1]).startsWith("-- marktmorgen:store-keep-live:v1")) {
-      billed += STORE_KEEP_LIVE_COMMANDS;
+      await plainPipeline(batch);
       return ["?"];
     }
     return plainPipeline(batch);
@@ -350,9 +412,9 @@ test("the whole email-platform route, at its worst, stays inside the studio and 
     for (const [name, body, replies, status] of [
       ["a connect", { action: "connect", provider: "kit", key: KEY }, [ACCOUNT, TWO_FORMS], 200],
       ["a settings save", { action: "save", target: "chosen", free: true, buyers: "all", products: [], tags: {} }, [TWO_FORMS], 200],
-      ["a save whose fenced answer does not read", { action: "save", target: "other", free: true, buyers: "all", products: [], tags: {} }, [TWO_FORMS], 400],
+      ["a save whose fenced answer does not read", { action: "save", target: "other", free: true, buyers: "all", products: [], tags: {} }, [TWO_FORMS], 200],
     ] as const) {
-      unreadable = status === 400;
+      unreadable = name.includes("does not read");
       afterTasks.length = 0;
       // Claude 1 coord's rule (e931): the two units count only when both are taken before the provider is called, so
       // they are read at the platform's first request (not billed here).

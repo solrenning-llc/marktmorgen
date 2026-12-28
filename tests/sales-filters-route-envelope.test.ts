@@ -34,6 +34,7 @@ async function main(): Promise<void> {
   const headers = { "content-type": "application/json", "x-nimbus-store": store.sid, cookie: `${SESSION_COOKIE}=${await openSession(OWNER)}` };
   const real = redis.pipeline.bind(redis);
   let before: () => Promise<void> = async () => {};
+  let lose: "made" | "unmade" | null = null;
   const measured = async (body: Record<string, unknown>) => {
     let commands = 0;
     let fenced = 0;
@@ -45,7 +46,11 @@ async function main(): Promise<void> {
           await before();
         }
       }
-      return real(batch);
+      const write = String(batch[0]?.[1]).startsWith("-- marktmorgen:saved-store-section:");
+      if (write && lose === "unmade") throw new Error("synthetic: it never arrived");
+      const replies = await real(batch);
+      if (write && lose === "made") throw new Error("synthetic: the answer was lost");
+      return replies;
     }) as typeof redis.pipeline;
     try {
       const response = await POST(new NextRequest("https://marktmorgen.com/api/store/sales-filters", { method: "POST", headers, body: JSON.stringify(body) }));
@@ -67,6 +72,16 @@ async function main(): Promise<void> {
   is("renamed", [renamed.status, renamed.data.ok], [200, true]);
   is("through the fenced write", renamed.fenced, 1);
   is(`its ${renamed.commands} billed commands stay within one studio unit's ${ENVELOPE}`, renamed.commands > 0 && renamed.commands <= ENVELOPE, true);
+
+  part("The write's answer is lost: the list is read back");
+  lose = "made";
+  const made = await measured({ action: "save", name: "Lost", query: "product=Guide&kind=products" });
+  is("made: saved, and shown", [made.status, (made.data.filters as { name: string }[]).map((one) => one.name)], [200, ["All courses", "Lost"]]);
+  is(`its ${made.commands} billed commands stay within one studio unit's ${ENVELOPE}`, made.commands <= ENVELOPE, true);
+  lose = "unmade";
+  const unmade = await measured({ action: "save", name: "Never", query: "product=Guide&kind=products" });
+  is("not made: said as not confirmed, never as a list that could not be read", [unmade.status, unmade.data.error, /could not confirm whether this was saved/.test(String(unmade.data.message))], [503, "unconfirmed", true]);
+  lose = null;
 
   part("The store's erasure begins just before the write");
   before = async () => {

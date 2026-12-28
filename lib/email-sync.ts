@@ -270,13 +270,14 @@ type NotSaved = "gone" | "unsaved" | "unknown";
 
 /**
  * Keeps the platform's settings and sealed key, or forgets them (null). A key is written after a slow provider call
- * (connect, saveSettings), and the store's erasure can begin or end meanwhile (Codex L-20261121-0237): the store's
- * reference is changed first, which answers null when the store is gone or another was made under the same address
- * since, and the key is then written only while the
- * store is live, in one fenced step (keepIfStoreLive). "gone": nothing of the key was written; "unsaved":
- * read back, the settings are not the new ones; "unknown": nobody could read which are kept, and the save is not said
- * to have worked, nor to have failed. Forgetting only deletes, which can
- * never put an erased store's key back.
+ * (connect, saveSettings), and the store's erasure can begin or end meanwhile (Codex L-20261121-0237): it is written
+ * only while the store is live and is the one that asked, in one fenced step (keepIfStoreLive), and before anything
+ * else, so a save that is refused or never arrives changes nothing. The store's own reference follows it.
+ *
+ * "gone": the store was gone, being erased, moved or another by then, and nothing was written. "unsaved": the answer was
+ * lost and, read back, the settings are not the new ones: nothing was changed. "unknown": nobody could read which are
+ * kept, or the store's reference could not be changed after them; the save is not said to have worked, nor to have
+ * failed, and saving again puts both right. Forgetting only deletes, which can never put an erased store's key back.
  */
 async function writeConfig(store: Store, config: Config | null): Promise<"saved" | NotSaved> {
   const statsId = store.statsId as string;
@@ -286,35 +287,31 @@ async function writeConfig(store: Store, config: Config | null): Promise<"saved"
     await setEmailSyncRef(storeRef(store), null, store);
     return "saved";
   }
-  const live = await setEmailSyncRef(storeRef(store), refFor(config), store);
-  if (!live) return "gone";
   const value = JSON.stringify({ ...config, handle: store.handle });
-  const kept = await keepIfStoreLive(await storeLiveFence(live), cfgKey(statsId), value).catch((error: unknown) => {
+  const answer = await keepIfStoreLive(await storeLiveFence(store), cfgKey(statsId), value).catch((error: unknown) => {
     console.error("keeping an email platform's settings failed", error);
     return "unknown" as const;
   });
-  if (kept === "kept") return "saved";
-  if (kept === "unknown") return settleUnknownConfig(store, value);
-  return kept;
+  const kept = answer === "unknown" ? await readBack(statsId, value) : answer;
+  if (kept !== "kept") return kept;
+  // Null: the store was removed or moved to another address after its settings were kept.
+  const next = await setEmailSyncRef(storeRef(store), refFor(config), store).catch((error: unknown) => {
+    console.error("changing a store's email platform reference failed", error);
+    return null;
+  });
+  return next ? "saved" : "unknown";
 }
 
 /**
- * After a fenced write whose answer did not read or never came (Claude 1 E's LEVE on #5185): the store's reference was already
- * changed to the new settings, and the key may or may not have been written. The key is read back. If it holds what was
- * written, the save worked; otherwise the reference is put back to the settings that are kept, so the two do
- * not disagree, and the save is said as not done. The read-back is asked twice: only when neither can be read are the
- * reference left as it is and the save said as not known.
+ * After a fenced write whose answer did not read or never came: the settings are read back, twice when the first
+ * reading fails. Exactly what was written is a save; anything else that reads, or none, is not; no reading, unknown.
  */
-async function settleUnknownConfig(store: Store, value: string): Promise<"saved" | "unsaved" | "unknown"> {
-  const statsId = store.statsId as string;
-  const readBack = async () => repliesFor(await redisPipeline([["GET", cfgKey(statsId)]]).catch(() => null), 1)?.[0];
-  const first = await readBack();
-  const read = first === undefined ? await readBack() : first;
-  if (read === value) return "saved";
-  const held = read === null ? null : parseConfig(read);
-  if (read !== null && !held) return "unknown";
-  await setEmailSyncRef(storeRef(store), refFor(held), store);
-  return "unsaved";
+async function readBack(statsId: string, value: string): Promise<"kept" | "unsaved" | "unknown"> {
+  const read = async () => repliesFor(await redisPipeline([["GET", cfgKey(statsId)]]).catch(() => null), 1)?.[0];
+  const first = await read();
+  const held = first === undefined ? await read() : first;
+  if (held === value) return "kept";
+  return held === null || (typeof held === "string" && parseConfig(held)) ? "unsaved" : "unknown";
 }
 
 /** What the creator is told of a save that did not work, or that nobody could confirm. */
@@ -978,9 +975,12 @@ export async function connect(store: Store, rawProvider: unknown, rawKey: unknow
     since: same && existing ? existing.since : now,
     connectedAt: now,
   };
-  await redisPipeline([["DEL", tagsKey(store.statsId), badKey(store.statsId)]]);
+  // The ids of tags belong to the account of the key before, and are only learned again; what was wrong with that key
+  // goes once the new one is kept, never while the old one stays.
+  await redisPipeline([["DEL", tagsKey(store.statsId)]]);
   const wrote = await writeConfig(store, config);
   if (wrote !== "saved") return { ok: false, message: NOT_SAVED[wrote] };
+  await redisPipeline([["DEL", badKey(store.statsId)]]).catch((error: unknown) => console.error("clearing an email platform's old problem failed", error));
   return { ok: true, view: await viewAfterWrite(store, config, null), targets };
 }
 

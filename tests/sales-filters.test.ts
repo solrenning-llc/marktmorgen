@@ -132,18 +132,37 @@ async function main(): Promise<void> {
   is("a kept value that is not text", await threw(() => answering([[42]], () => readSavedFilters(statsId))), "unknown reply");
   is("a kept value that is not a filter", await threw(() => answering([["{"]], () => readSavedFilters(statsId))), "unknown reply");
   is("a deletion answered in another shape", await threw(() => answering(["1"], () => removeSalesFilter(statsId, "0123456789ab"))), "unknown reply");
-  is("a write answered in another shape", await threw(() => answering(["1"], () => saveSalesFilter(store, "Calls", filterFromQuery("kind=calls")))), "unknown reply");
+  is("the list before a write answered in another shape", await threw(() => answering(["1"], () => saveSalesFilter(store, "Calls", filterFromQuery("kind=calls")))), "unknown reply");
   await redis.pipeline([["DEL", key]]);
-  is("a write answered with the list then not the script's number", await threw(async () => {
+  /** A save whose write is answered so: whether it was made, whether an answer comes, and whether the list reads after it. */
+  const lost = async (made: boolean, answer: unknown, reads = true, rename = "") => {
     const original = redis.pipeline;
-    let calls = 0;
-    redis.pipeline = (async (commands: (string | number)[][]) => (calls++ === 0 ? original.call(redis, commands) : ["OK"])) as typeof redis.pipeline;
+    let asked = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (asked && !reads) return ["OK"];
+      if (commands[0][0] !== "EVAL") return original.call(redis, commands);
+      asked = true;
+      if (made) await original.call(redis, commands);
+      if (answer === undefined) throw new Error("synthetic: the answer was lost");
+      return [answer];
+    }) as typeof redis.pipeline;
     try {
-      return await saveSalesFilter(store, "Calls", filterFromQuery("kind=calls"));
+      return rename ? await renameSalesFilter(store, rename, "New name") : await saveSalesFilter(store, "Calls", filterFromQuery("kind=calls"));
     } finally {
       redis.pipeline = original;
     }
-  }), "unknown reply");
+  };
+  const unconfirmed = { ok: false, reason: "unconfirmed" };
+  for (const answer of [undefined, "OK", "1", 1.5]) {
+    await redis.pipeline([["DEL", key]]);
+    is(`a write not made, answered ${JSON.stringify(answer)}: not confirmed`, await lost(false, answer), unconfirmed);
+    is("made, and read back in the list: saved", (await lost(true, answer)).ok, true);
+    const [filter] = await readSavedFilters(statsId);
+    is("a rename not made is not taken for made because the filter is there", await lost(false, answer, true, filter.id), unconfirmed);
+    is("made: renamed", [(await lost(true, answer, true, filter.id)).ok, (await readSavedFilters(statsId))[0].name], [true, "New name"]);
+  }
+  is("the list after it does not read either: not confirmed", await lost(true, undefined, false), unconfirmed);
+  await redis.pipeline([["DEL", key]]);
   // Upstash answers a command on a key of another kind with an error, which lib/redis.ts throws (the stand-in here
   // does not keep kinds apart, so the error is given as Upstash gives it).
   const failing = redis.pipeline;

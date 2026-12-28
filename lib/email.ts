@@ -22,7 +22,7 @@ import { currentResendFallbackProofIsMissing, guardedResendPost, type ResendTran
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { SUPPORT_EMAIL } from "@/lib/creator-research";
 import { atSiteAddress, creatorDomain, domainOf } from "@/lib/mail-from";
-import { countSesSent, didSeconds, isSesConfigured, notMaybeTaken, notYetTaken, sesBatch, sesBulkRoom, sesConfig, sesDown, sesReady, sesSend } from "@/lib/ses";
+import { countSesSent, isSesConfigured, notMaybeTaken, notYetTaken, sesBatch, sesBulkRoom, sesConfig, sesDown, sesReady, sesSend } from "@/lib/ses";
 import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { type AllowanceStore, giveAllowance, takeAllowance } from "@/lib/store-allowance";
 import { allowanceWindow } from "@/lib/allowance-window";
@@ -895,8 +895,10 @@ async function dispatchBatch(
     // figure given back (this PR); anything else is main's: held as "retry", given back only when Amazon took nobody.
     if (only === "amazon") return listOnly && throttledNoneTaken ? nothingSent("waiting") : nothingYet();
     if (!toResend) {
+      // Two days for every batch, never as long as a list's own marks (lib/ses.ts, didSeconds): it is written before
+      // Resend is asked, and while Resend takes nobody, a batch it names waits for it to end before Amazon is asked.
       try {
-        const reply: unknown = await redisPipeline([["SET", handed, "1", "EX", didSeconds(batchKey)]]);
+        const reply: unknown = await redisPipeline([["SET", handed, "1", "EX", 2 * 86_400]]);
         if (!Array.isArray(reply)) return nothingYet();
         const length = Object.getOwnPropertyDescriptor(reply, "length");
         if (!length || !("value" in length) || length.value !== 1) return nothingYet();

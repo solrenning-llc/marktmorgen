@@ -459,11 +459,11 @@ async function main(): Promise<void> {
       [amazon.length, resend.length], handedBefore ? [0, 1] : [1, 0]);
   }
 
-  for (const [batchKey, days] of [["upd:handed:0:1", 60], ["waitlist:s1:p1:handed:0", 120], ["nimbus-handed:1", 2]] as const) {
+  for (const batchKey of ["upd:handed:0:1", "waitlist:s1:p1:handed:0", "nimbus-handed:1"]) {
     account = approved({ ProductionAccessEnabled: false });
     askAgain(); clear();
     is(`${batchKey}: handed to Resend`, [await sendBatch([letter("handoff-days@example.com")], batchKey, { by: "company" }), amazon.length, resend.length], ["sent", 0, 1]);
-    is(`${batchKey}: and stays with it for ${days} days, as long as its other marks (#4282)`, redis.run(["TTL", `nl:ses:rest:${createHash("sha256").update(batchKey).digest("hex").slice(0, 40)}`]), days * 86_400);
+    is(`${batchKey}: and stays with it for two days, never as long as a list's own marks: Resend may take nobody`, redis.run(["TTL", `nl:ses:rest:${createHash("sha256").update(batchKey).digest("hex").slice(0, 40)}`]), 2 * 86_400);
   }
 
   part("A new provider handoff needs its own exact acknowledgement");

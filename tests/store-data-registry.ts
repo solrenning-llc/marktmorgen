@@ -699,7 +699,7 @@ export const FAMILIES: Record<string, Family> = {
   "nl:ses:once:@lib/email.ts": company("An email already handed over", "The company's, minutes."),
   "nl:mail:pin:@lib/email.ts": company("The sender an email tried again under one key went to", "The company's, a day."),
   "nl:mail:pin:@lib/paypal-delivery.ts": company("The sender a PayPal receipt's key went to, as lib/email.ts keeps it", "Read only (pinnedSenderKey): lib/email.ts writes it, the company's, a day."),
-  "nl:ses:rest:@lib/email.ts": company("A batch's rest already handed over", "The company's: as long as nl:ses:did:."),
+  "nl:ses:rest:@lib/email.ts": company("A batch's rest already handed over", "The company's, two days."),
   "nl:ses:told:@lib/email.ts": company("The owner told of the sender", "One key a day, the company's."),
   "nl:@lib/erasure-index.ts": company("Not a key: the start every key noted for a deletion must have", "Read only, to check what is deleted."),
   "nl:erase:ix:@lib/erasure-index.ts": {
@@ -1110,7 +1110,7 @@ export const FAMILIES: Record<string, Family> = {
   "nl:sales:filters:@lib/sales-filters.ts": { what: "Saved sales filters", parts: [capped(KEY + MAX_SAVED_FILTERS * (SAVED_FILTER_BYTES + ENTRY_BYTES), "MAX_SAVED_FILTERS filters of at most SAVED_FILTER_BYTES each, refused past either.", src("lib/sales-filter-rules.ts", "MAX_SAVED_FILTERS", "SAVED_FILTER_BYTES"))] },
   "nl:mail:segs:@lib/segments.ts": { what: "Saved groups", parts: [capped(MAX_SEGMENTS * 2 * KB, "MAX_SEGMENTS.", src("lib/segments-rules.ts", "MAX_SEGMENTS"))] },
   "nl:stats:@lib/segments.ts": { what: "Buyers' ledger, cached an hour", parts: [capped(ALL_TIME_PAGES * 100 * 4 * 512, "One row per buyer, at most one for each of ALL_TIME_PAGES pages of checkouts, offers after paying, PayPal sales and renewals (270 [GR1], unit 2).", src("lib/stats.ts", "ALL_TIME_PAGES"))] },
-  "nl:ses:did:@lib/ses.ts": company("A send already handed to Amazon", "The company's: two days, or as long as its list for an email to one (sixty days, a waitlist's launch a hundred and twenty), priced in list-email."),
+  "nl:ses:did:@lib/ses.ts": company("A send already handed to Amazon", "The company's: two days, or as long as its list for an email to one (sixty days, an event's notice thirty, a waitlist's launch a hundred and twenty), priced in list-email."),
   "nl:ses:maybe:@lib/ses.ts": company("A send Amazon may have taken, its answer lost", "The company's: as long as the mark above."),
   "nl:ses:h:@lib/ses.ts": company("Amazon's sends an hour", "The company's."),
   "nl:ses:state@lib/ses.ts": company("Amazon's state", "One key, the company's."),

@@ -118,7 +118,7 @@ async function main(): Promise<void> {
   part("Read before review: every email to a list, and whoever may have got it, keep their marks as long as the list");
   is("a waitlist's launch is held as long as its marks are kept", LIST_MARK_DAYS.get("waitlist"), LAUNCH_HOLD_SECONDS / 86_400);
   const id32 = "0123456789abcdef0123456789abcdef";
-  for (const [what, batch, days] of [["a product's update", `upd:${id32}:0:1`, 60], ["an event's notice", `cmev:${id32}:0:1`, 60], ["a waitlist's launch", "waitlist:s1:p1:1:0", 120], ["a list whose name only begins so", "bcc:1", 2]] as const) {
+  for (const [what, batch, days] of [["a product's update", `upd:${id32}:0:1`, 60], ["an event's notice", `cmev:${id32}:0:1`, 30], ["a waitlist's launch", "waitlist:s1:p1:1:0", 120], ["a list whose name only begins so", "bcc:1", 2]] as const) {
     for (const [answer, ses, family] of [["taken", "ok", "nl:ses:did:"], ["its answer lost", "lost", "nl:ses:maybe:"]] as const) {
       redis.clear();
       await mail.setReady(true, { max24: 50_000, rate: 100 });

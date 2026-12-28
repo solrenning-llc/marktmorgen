@@ -312,7 +312,7 @@ async function main(): Promise<void> {
   await linkSession(SAM);
   is("the owner's login with the sign-in inbox logs it out", await emailForSession(viaRecovery), null);
   is("but its removal stays: no login calls one off", [(await pendingRemoval(SAM))?.ids, (await listPasskeys(SAM)).length], [["cred-sam-1"], 1]);
-  is("the notice that what the recovery address opened was closed, and none that the passkey stays", [mails.some((m) => m.to === SAM && m.subject === "No login through your recovery address is open now"), mails.some((m) => m.to === SAM && m.subject.startsWith("Your passkey"))], [true, false]);
+  is("the notice that what the recovery address opened was closed, and none that the passkey stays", [mails.some((m) => m.to === SAM && m.subject === "Locked logins through your recovery address were logged out"), mails.some((m) => m.to === SAM && m.subject.startsWith("Your passkey"))], [true, false]);
   await cancelRemoval(SAM, "cred-sam-1", await openSession(SAM, "app"));
   const sam2 = makePasskey(SAM, "cred-sam-2");
   await sam2.keep();

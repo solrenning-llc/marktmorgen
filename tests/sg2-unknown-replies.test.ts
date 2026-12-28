@@ -228,7 +228,7 @@ async function main(): Promise<void> {
   is(
     "read in its shape: logged out, the set gone, and the email says so",
     [await emailForSession(locked), await exists(lockedSet), lastTo(LOST)?.subject, lastTo(LOST)?.text.includes("was logged out")],
-    [null, false, "No login through your recovery address is open now", true],
+    [null, false, "Locked logins through your recovery address were logged out", true],
   );
   const extra = await openLockedSession(LOST, Date.now() + 86_400_000);
   is("(a locked session opened directly is listed too)", await exists(lockedSet), true);

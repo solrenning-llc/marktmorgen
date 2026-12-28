@@ -40,6 +40,8 @@ import { consentMetaValue } from "@/lib/digital-consent";
 import { NextRequest } from "next/server";
 import { POST as switchRoute } from "@/app/api/store/manage/switch/route";
 import { skipWaits } from "./skip-waits";
+import { membershipWords } from "@/lib/buyer-words/membership";
+import { LANGUAGES, type LanguageCode } from "@/lib/store-language";
 // The pauses between a held lock's tries and between list batches pass at once, the clock moved on by each (tests/skip-waits.ts).
 skipWaits(["takeLock", "paced"]);
 
@@ -239,7 +241,15 @@ async function main(): Promise<void> {
     const [key] = counts();
     const [was] = await real([["GET", key]]);
     await real([["SET", key, requestLimitFor(store) - SWITCH_REQUEST_UNITS + 1, "KEEPTTL"]]);
-    is("no room for the rest: told to wait, nothing asked of Stripe, and only the press counted", await press(), ["limited", 1, 0]);
+    is("no room for the rest: told to wait, nothing asked of Stripe, and only the press counted", await press(), ["switch-limited", 1, 0]);
+    for (let n = 0; n < 12; n += 1) await press("unread");
+    is("the same words for one press after another past the ten a connection has", await press(), ["switch-limited", 0, 0]);
+    // The words of a request for a link by email speak of somebody's inbox, which this press has nothing to do with.
+    const codes = Object.keys(LANGUAGES) as LanguageCode[];
+    is("what it says, in every language: its own, never the email form's", codes.filter((code) => {
+      const { "switch-limited": own, limited } = membershipWords(code).manageNotices;
+      return !own?.title || !own.body || own.body === limited.body;
+    }), []);
     await real([["SET", key, String(was), "KEEPTTL"]]);
     redis.pipeline = real;
   }

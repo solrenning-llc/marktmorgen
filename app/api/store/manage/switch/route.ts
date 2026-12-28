@@ -76,11 +76,11 @@ export async function POST(request: NextRequest) {
   if (!MANAGE_TOKEN_PATTERN.test(token)) return back("expired");
   const room = await withinStore("tier-switch", `${clientAddress(request)}|${store.handle}`, 10, 600, store, "buyer").catch(unknownLimit);
   if (room === "unknown") return back("error");
-  if (!room) return back("limited");
+  if (!room) return back("switch-limited");
   // The rest of what the switch reads, writes and waits on, before any of it. With no room for all of it nothing is asked of Stripe
   // and none of it is counted, only the press itself. A count that was not made, or did not read, is "error": never that there were too many.
   const rest = await takeWholePublicRequests(store, "buyer", Date.now(), SWITCH_REQUEST_UNITS - 1);
-  if (rest !== "ok") return back(rest === "unknown" ? "error" : "limited");
+  if (rest !== "ok") return back(rest === "unknown" ? "error" : "switch-limited");
 
   // The same membership, paid yearly (lib/yearly-switch.ts). From the emailed
   // link, which opens nothing else, the member comes back to the page that

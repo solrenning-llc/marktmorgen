@@ -529,7 +529,7 @@ export const PAUSED_PER_DAY = 20;
 
 /** Commands a store figure costs to take (lib/store-allowance.ts): its count kept, and a store that pays nothing's place. */
 export const TAKE_COMMANDS = 4;
-/** The same taken whole by a script (lib/traffic.ts, TAKE_WHOLE): the EVAL, the six calls it makes at the most, and the place of a store that pays nothing, two. */
+/** The same taken whole by a script (lib/traffic.ts, TAKE_WHOLE): the EVAL, the six calls it makes at the most, and the place of a store that pays nothing, two. Not the setting aside of a paid store's month, which no taking counts (#6227). */
 export const WHOLE_TAKE_COMMANDS = 9;
 /**
  * The note of the carts an address was reminded of (lib/checkout-recovery.ts, cartsKey): a cart reminder writes its

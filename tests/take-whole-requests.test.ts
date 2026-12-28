@@ -68,7 +68,7 @@ async function main(): Promise<void> {
     is(what, [await takeWholePublicRequests(of, "buyer", now, 17), named("nl:traffic:r:"), named("nl:traffic:c:")], [said, [], []]);
   };
   await none("its paid period is not known", { ...store, period: null }, "unknown");
-  await none("its paid month was not set aside", { ...store, period: { ...store.period!, funded: true } }, "store");
+  await none("its paid month was not set aside", { ...store, period: { ...store.period!, funded: true } }, "unknown");
   const free = { ...store, subscriptionActive: false, subscriptionId: null, period: null };
   for (const [held, said] of [["0", "store"], ["?", "unknown"]] as const) {
     redis.pipeline = (async (batch: Parameters<typeof real>[0]) => {

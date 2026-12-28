@@ -501,15 +501,16 @@ return n`;
  * `units` public requests of work that is done whole or not begun (a membership switched, lib/tier-switch.ts), taken
  * before it by one script (TAKE_WHOLE). takePublicRequest leaves a refused request counted, as a page resting is; many
  * units refused so would shut out the next buyer, whose one request still fitted, and giving them back in a second
- * command can fail, or land on a store erased in between. The answers are takePublicRequestRefusal's. The share is
- * read as Redis holds it: what this server has not yet added to it (heldShare, fewer than SHARE_BATCH) is not in it.
+ * command can fail, or land on a store erased in between. The answers are takePublicRequestRefusal's, but for a paid
+ * month that could not be set aside, which is "unknown" here. The share is read as Redis holds it: what this server has not yet added to it (heldShare, fewer than SHARE_BATCH) is not in it.
  */
 export async function takeWholePublicRequests(store: Store, who: "public" | "buyer", now: number, units: number): Promise<"ok" | PublicRequestRefusal> {
   if (!isRedisConfigured() || !Number.isSafeInteger(units) || units < 1) return "unknown";
   try {
     const window = allowanceWindow(store, now);
     if (!window) return "unknown";
-    if (store.period?.funded === true && !(await reservePaidResourceWindow(store))) return "store";
+    // A no here is also what a paid month that could not be read answers, so it never says that there were too many.
+    if (store.period?.funded === true && !(await reservePaidResourceWindow(store))) return "unknown";
     const whole = requestLimitFor(store, now / 1000);
     const limit = who === "buyer" ? whole : publicVisitLimit(whole);
     const folder = await storeFolder(storeRef(store));

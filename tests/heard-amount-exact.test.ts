@@ -25,7 +25,7 @@ async function main(): Promise<void> {
   console.error = () => {};
   await claimHandle(OWNER, "heardamount", "Heard Shop", "");
   await ensureStatsId(OWNER);
-  await setStripeAccount(OWNER, "acct_1TestHeardAmount", true);
+  await setStripeAccount(OWNER, "acct_heardamount", true);
   const store = (await storeForEmail(OWNER))!;
 
   part("Control: a readable total is counted once");

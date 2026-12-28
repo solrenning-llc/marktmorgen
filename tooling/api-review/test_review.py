@@ -11936,12 +11936,13 @@ G = 4294967296
 v2 = review.RunGroup(cg_root("v2", "v2"))
 v1 = review.RunGroup(cg_root("v1", "v1"))
 check("a test run's control groups: with cgroup v2, one group with memory.max, memory.swap.max 0 and pids.max; with v1,"
-      " one in memory/, with memory.limit_in_bytes and memory.memsw.limit_in_bytes, and one in pids/, with pids.max"
-      " (RA (e))",
+      " one in memory/, with memory.limit_in_bytes and memory.memsw.limit_in_bytes, and one in pids/, with pids.max; in"
+      " memory/, the groups inside it are made to count in it before any limit is set (RA (e))",
       ([written(g) for g in v2.groups], [written(g) for g in v1.groups],
        [os.path.relpath(g, TMP).split("/")[:-1] for g in v2.groups + v1.groups], v2.v2, v1.v2),
       ([{"memory.max": str(G), "memory.swap.max": "0", "pids.max": "512"}],
-       [{"memory.limit_in_bytes": str(G), "memory.memsw.limit_in_bytes": str(G)}, {"pids.max": "512"}],
+       [{"memory.limit_in_bytes": str(G), "memory.memsw.limit_in_bytes": str(G), "memory.use_hierarchy": "1"},
+        {"pids.max": "512"}],
        [["cg-v2"], ["cg-v1", "memory"], ["cg-v1", "pids"]],
        True, False))
 def no_groups(root):
@@ -11959,6 +11960,26 @@ check("with no control groups that bound memory, swap and processes, or none tha
          "no test runs: ROOT/cgroup.controllers could not be read (IsADirectoryError: [Errno 21] Is a directory:"
          " 'ROOT/cgroup.controllers')"])
 OOM_N = itertools_.count()
+def unendable(kind, missing=None, kill_file=False):
+    """RunGroup on a system without the call named missing, whose groups have a cgroup.kill where so given: how it ends,
+    how many groups are left, and the files left open."""
+    root, before, real_mkdir = cg_root(f"unendable{next(OOM_N)}", kind), open_files(), os.mkdir
+    where = signal if missing == "pidfd_send_signal" else os; real = getattr(where, missing or "pidfd_open")
+    def refuses(*a): raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS))
+    def mkdir(path, *a):
+        real_mkdir(path, *a)
+        if kill_file: open(os.path.join(path, "cgroup.kill"), "w").close()
+    os.mkdir = mkdir
+    if missing: setattr(where, missing, refuses)
+    try: said = removing(lambda: stopped_text(lambda: review.RunGroup(root)))
+    finally: os.mkdir = real_mkdir; setattr(where, missing or "pidfd_open", real)
+    return said, len([d for d, _, _ in os.walk(root) if os.path.basename(d)[:3] == "api"]), open_files() - before
+CANNOT_END = "no test runs: its processes could not be ended here (OSError: [Errno 38] Function not implemented)"
+check("on a system with no way to end a run's processes, by cgroup.kill or by a signal by pidfd, no test runs, and nothing is"
+      " left; where the group has cgroup.kill, none of the others is needed",
+      [unendable("v1", "pidfd_open"), unendable("v1", "pidfd_send_signal"), unendable("v2", "pidfd_open"),
+       unendable("v2", "pidfd_open", kill_file=True), unendable("v1", "pidfd_open", kill_file=True), unendable("v1")],
+      [(CANNOT_END, 0, 0)] * 3 + [("done", 1, 0), (CANNOT_END, 0, 0), ("done", 2, 0)])
 def half_made(kind, name, stop, at, done=False):
     """RunGroup whose at-th call of os.mkdir or of write raises stop, once it is done where so given: how it ends and the
     groups left under its root."""
@@ -12064,13 +12085,15 @@ check("a group that the system does not let this process make is not one to remo
       " group made is removed", shut_made(), ((NOT_SET, 0), [[], []]))
 check("a group that can neither be removed nor looked at is tried again and named, and the others are removed",
       shut_removed(), (f"{LEFT}ROOT/memory/ID", 2, [1, 0]))
-def ended(group, how="signal", rounds=None):
-    """end_processes() and then remove() on fake groups that list a real sleeping process. With how "signal", its SIGKILL also takes it out of
+def ended(group, how="signal", rounds=None, inside=""):
+    """end_processes() and then remove() on fake groups that list a real sleeping process, in the group named inside, made
+    in each of them, where so given. With how "signal", its SIGKILL also takes it out of
     the list, as the kernel does; with "stuck", nothing does; with "kill file", writing 1 to cgroup.kill does both.
     What they say, whether the process is gone, whether the groups are, and the limit of processes set first."""
     child = subprocess.Popen(["sleep", "60"])
     def listed(text):
-        for g in group.groups: open(os.path.join(g, "cgroup.procs"), "w").write(text)
+        for g in group.groups: open(os.path.join(g, inside, "cgroup.procs"), "w").write(text)
+    for g in group.groups: os.makedirs(os.path.join(g, inside), exist_ok=True)
     listed(f"{child.pid}\n")
     if how == "kill file": open(os.path.join(group.groups[0], "cgroup.kill"), "w").close()
     real, real_write, limits = signal.pidfd_send_signal, review.RunGroup.write, []
@@ -12099,6 +12122,21 @@ check("end_processes() lets no process start one more and ends every process lef
        ended(review.RunGroup(cg_root("stuck", "v2")), "stuck", rounds=3)],
       [("done", True, [False], ["0"]), ("done", True, [False], ["0"]), ("done", True, [False, False], ["0"]),
        ("processes of a test run could not be ended", False, [True], ["0"] * 3)])
+check("so is a process in a group that the run made inside its own, at any depth, and that group is removed with them",
+      [ended(review.RunGroup(cg_root("in1", "v1")), inside="a/b"), ended(review.RunGroup(cg_root("in2", "v2")), inside="a"),
+       ended(review.RunGroup(cg_root("in2k", "v2")), "kill file", inside="a/b"),
+       ended(review.RunGroup(cg_root("instuck", "v1")), "stuck", rounds=3, inside="a")],
+      [("done", True, [False, False], ["0"]), ("done", True, [False], ["0"]), ("done", True, [False], ["0"]),
+       ("processes of a test run could not be ended", False, [True, True], ["0"] * 3)])
+def asked_unseen():
+    """What end_processes() writes, in order, in a group with cgroup.kill in which it sees no process."""
+    group, wrote, real = review.RunGroup(cg_root("unseen", "v2")), [], review.RunGroup.write
+    open(os.path.join(group.groups[0], "cgroup.kill"), "w").close()
+    review.RunGroup.write = staticmethod(lambda g, name, value: wrote.append((name, value)))
+    try: group.end_processes(); return wrote
+    finally: review.RunGroup.write = staticmethod(real)
+check("where the kernel ends a group's processes it is asked to once, though none is seen in it", asked_unseen(),
+      [("pids.max", 0), ("cgroup.kill", 1)])
 def refusing(times, how="signal"):
     """What ended() gives when the first `times` readings of the groups are refused, as they are while this process has
     no file more to open; and how many readings were made."""
@@ -12116,6 +12154,18 @@ check("a round of end_processes() that the system refuses is made again, so the 
       [("done", True, [False, False], 4), ("done", True, [False, False], 6),
        ("OSError: [Errno 24] Too many open files", False, [True, True], 4),
        ("processes of a test run could not be ended", False, [True, True], 8)])
+def unlisted(part, call):
+    """call of a run's groups, one of whose folders (memory or pids) the system will not list: how it ends."""
+    group, real = review.RunGroup(cg_root(f"unlisted{next(OOM_N)}", "v1")), os.scandir
+    def scandir(path):
+        if f"/{part}/api-" in str(path): raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+        return real(path)
+    os.scandir = scandir
+    try: return few_rounds(lambda: caught(lambda: call(group)))
+    finally: os.scandir = real
+check("a group that cannot be looked into is never taken for one with no process, no group inside it or no process ended for"
+      " its memory", [unlisted(p, review.RunGroup.end_processes) for p in ("memory", "pids")]
+      + [unlisted("memory", review.RunGroup.memory_killed)], ["OSError: [Errno 24] Too many open files"] * 3)
 def killed(pid, then):
     """The signals RunGroup.kill(pid) sends when the groups list then once the process is held, or the error it raises;
     and the files it left open."""
@@ -12140,16 +12190,19 @@ try: stuck_said = refused(stuck_rm.remove)
 finally: review.END_ROUNDS, review.END_PAUSE = saved
 check("a group that cannot be removed is an error that says so", stuck_said,
       "a test run's control group could not be removed")
-def oom_seen(kind, text):
-    group = review.RunGroup(cg_root(f"oom{next(OOM_N)}", kind))
-    open(os.path.join(group.groups[0], "memory.events" if kind == "v2" else "memory.oom_control"), "w").write(text)
+def oom_seen(kind, text, inside=None):
+    """memory_killed() of a group whose counts are text, or, where inside is given, those of a group made inside it."""
+    group = review.RunGroup(cg_root(f"oom{next(OOM_N)}", kind)); name = "memory.events" if kind == "v2" else "memory.oom_control"
+    open(os.path.join(group.groups[0], name), "w").write(text)
+    if inside: os.mkdir(os.path.join(group.groups[0], "a")); open(os.path.join(group.groups[0], "a", name), "w").write(inside)
     return group.memory_killed()
 check("a run is said to have reached its memory limit when the system ended one of its processes for it (oom_kill)",
       [oom_seen("v2", "low 0\nhigh 0\nmax 4\noom 1\noom_kill 1\n"), oom_seen("v2", "low 0\nmax 9\noom 0\noom_kill 0\n"),
        oom_seen("v1", "oom_kill_disable 0\nunder_oom 0\noom_kill 2\n"),
        oom_seen("v1", "oom_kill_disable 0\nunder_oom 0\noom_kill 0\n"),
-       review.RunGroup(cg_root("noevents", "v2")).memory_killed()],
-      [True, False, True, False, False])
+       review.RunGroup(cg_root("noevents", "v2")).memory_killed(), oom_seen("v1", "oom_kill 0\n", "oom_kill 1\n"),
+       oom_seen("v1", "oom_kill 1\n", "oom_kill 0\n"), oom_seen("v1", "oom_kill 0\n", "oom_kill 0\n")],
+      [True, False, True, False, False, True, True, False])
 def held_back(during, handlers=None, thread=False):
     """What a HeldBack block sees when during(held, note) runs in it, with handlers given to SIGUSR1 and SIGUSR2 (by
     default each notes its name): how the block ends, what was noted, and whether each signal has its handler again."""
@@ -12259,19 +12312,38 @@ check("run_limited runs a command in its group, with nothing to read, and return
        limited_run(["sleep", "30"], seconds=0.3, group=SessionGroup(oom=True))],
       [((5, None), b"hi\nno\n", ENDED, 0, True), ((-9, None), b"", ENDED, 0, True), ((-9, "time"), b"", ENDED, 0, True),
        ((7, "memory"), b"", ENDED, 0, True), ((-9, "time"), b"", ENDED, 0, True)])
-def looked_late(where, name):
-    """A run over within its second, with this process stopped past it at the function name of where: just after a look that
-    found it going (os.waitid), or between two looks (time.sleep)."""
+def looked_late(where, name, at="after", oom=False, lasts=0.3):
+    """A run of a second that lasts so long, with this process stopped past it, once, at the function name of where: just
+    before it or just after, in a look (os.waitid) or between two (time.sleep)."""
     real, stops = getattr(where, name), [1.2]
     def late(*a):
+        if at == "before" and stops: slept(stops.pop())
         got = real(*a)
         if stops: slept(stops.pop())
         return got
     slept = time.sleep; setattr(where, name, late)
-    try: return limited_run(["sh", "-c", "sleep 0.3; exit 4"], seconds=1)[0]
+    try: return limited_run(["sh", "-c", f"sleep {lasts}; exit 4"], seconds=1, group=SessionGroup(oom=oom))[0]
     finally: setattr(where, name, real)
-check("a run that ended by itself has passed no time, however late it was looked at",
-      [looked_late(os, "waitid"), looked_late(time, "sleep")], [(4, None)] * 2)
+check("a run seen over only once its seconds have passed is never said to be in time, wherever this process was stopped"
+      " meanwhile, whether it ended in them or not; one that passed its memory says that",
+      [looked_late(os, "waitid", "before"), looked_late(time, "sleep"), looked_late(time, "sleep", lasts=1.1),
+       looked_late(time, "sleep", oom=True), looked_late(os, "waitid")[1]],
+      [(4, "time")] * 3 + [(4, "memory"), "time"])
+def unsent(group, command):
+    """run_limited of command whose first process the system refuses a signal to: how it ends, what was asked of the group."""
+    real = subprocess.Popen
+    class Refused(real):
+        def send_signal(self, sig): raise PermissionError(1, "Operation not permitted")
+    subprocess.Popen = Refused
+    try: return few_rounds(lambda: limited_run(command, seconds=0.3, group=group))[0::2]
+    finally: subprocess.Popen = real
+class Keeps(SessionGroup):
+    """A group that ends nothing."""
+    def end_processes(self): self.calls.append("end")
+check("where the run's first process can be sent no signal, its group still ends it, with every other; one that is not ended"
+      " by it either is an error that says why, its groups removed too",
+      [unsent(SessionGroup(), ["sleep", "30"]), unsent(Keeps(), ["sleep", "2"])],
+      [((-9, "time"), ENDED, True), ("a test run's process could not be ended (PermissionError: [Errno 1] Operation not permitted)", ENDED, True)])
 check("every process that a run left in the background is ended when it ends by itself",
       (limited_run(["sh", "-c", f"(sleep 1; touch {mark}) & exit 0"]), time.sleep(1.5), os.path.exists(mark)),
       (((0, None), b"", ENDED, 0, True), None, False))
@@ -12361,7 +12433,8 @@ check("where something else reads how the processes of this one end, no test run
 
 # On the system's own control groups, where this run may make them (root, in a system that gives them): the limits hold.
 REAL_CHECK = ("on the system's own control groups, a run that starts more processes than its limit is held to it,"
-              " one past its memory is ended and said so, and none of their processes, nor their groups, is left")
+              " one past its memory is ended and said so, and none of their processes, nor their groups, is left, also when"
+              " the run made a group inside its own")
 def real_run(command, **limits):
     """run_limited of command in a real RunGroup with limits: whether a signal ended it, the limit passed, the processes
     left in its groups, whether a group is left, and the most processes seen in them at once."""
@@ -12394,6 +12467,9 @@ FORKS = ["python3", "-c", "import os, time\nend = time.time() + 40\nmade = 0\nwh
          "    try:\n        if made < 200:\n            if os.fork() == 0: time.sleep(40); os._exit(0)\n            made += 1\n"
          "    except OSError: pass\n    time.sleep(0.001)"]
 HOG = ["python3", "-c", "import os, time\nos.fork()\nb = [bytearray(b'x') * (1 << 20) for _ in range(256)]\ntime.sleep(5)"]
+# A command's first step: a group inside each of the run's own, which it enters before it becomes the command.
+INSIDE = ["sh", "-c", 'for g in /sys/fs/cgroup/api-review-run-* /sys/fs/cgroup/*/api-review-run-*; do if grep -qx $$ "$g/cgroup.procs";'
+          ' then mkdir "$g/inside" && echo $$ >"$g/inside/cgroup.procs" || exit 9; fi; done 2>/dev/null; exec "$@"', "sh"]
 def refused(e): return f"no test runs: the run's limits could not be set ({type(e).__name__}: {e})"
 OTHER_WHY = [refused(OSError(errno.ENOSPC, "No space left on device")), refused(FileExistsError(errno.EEXIST, "File exists")),
              refused(PermissionError(13, "Permission denied")) + f"; {LEFT}/sys/fs/cgroup/api-review-run-1", LEFT + "/sys/fs/cgroup/x",
@@ -12403,8 +12479,9 @@ def on_real_groups(why, leaves_out=cannot_run, checks=check):
     if why and not_given(why): leaves_out(REAL_CHECK, why)
     elif why: checks(REAL_CHECK, why, None)
     else:
-        checks(REAL_CHECK, [real_run(FORKS, TEST_PROCESSES=40), real_run(HOG, TEST_MEMORY_BYTES=64 << 20)[0]],
-               [([True, "time", set(), False], 40), [True, "memory", set(), False]])
+        checks(REAL_CHECK, [(real_run([*first, *FORKS], TEST_PROCESSES=40), real_run([*first, *HOG], TEST_MEMORY_BYTES=64 << 20)[0])
+                            for first in ([], INSIDE)],
+               [(([True, "time", set(), False], 40), [True, "memory", set(), False])] * 2)
 def decided(why):
     """What on_real_groups does with why: leaves the check out, saying why, or makes it, and whether it passes."""
     did = []

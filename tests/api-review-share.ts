@@ -10,20 +10,22 @@ import { is } from "./check";
  * the system's own, which takes root; the checks before it there hold the same limits on groups that are not real.
  */
 export const RUNNER_CANNOT = [
-  "on the system's own control groups, a run that starts more processes than its limit is held to it, one past its memory is ended and said so, and none of their processes, nor their groups, is left",
+  "on the system's own control groups, a run that starts more processes than its limit is held to it, one past its memory is ended and said so, and none of their processes, nor their groups, is left, also when the run made a group inside its own",
 ];
 
 /**
  * How many checks a run of the suite made, from the last line it printed, or undefined when it did not make every one: a
  * check that the machine could not make fails nothing there, and is said after the count ("1 not run here, said above."),
  * so a run that left one out is no pass here, whatever its count (#5941), save one that left out only checks that
- * RUNNER_CANNOT names. A line before the last says nothing of the run.
+ * RUNNER_CANNOT names. Those checks are read only where report() writes them, two lines each, right above the last line:
+ * whatever comes before says nothing of the run.
  */
 export function madeAll(stdout: string): number | undefined {
-  const last = /(?:^|\n)(\d+) checks, all passing\.(?: (\d+) not run here, said above\.)?\n?$/.exec(stdout);
-  const left = [...stdout.matchAll(/^NOT RUN (.*)$/gm)].map((said) => said[1]);
-  if (!last || left.length !== Number(last[2] ?? 0) || new Set(left).size !== left.length) return undefined;
-  return left.every((what) => RUNNER_CANNOT.includes(what)) ? Number(last[1]) : undefined;
+  const last = /(?:^|\n)((?:NOT RUN .*\n {2}why: .*\n)*)(\d+) checks, all passing\.(?: (\d+) not run here, said above\.)?\n?$/.exec(stdout);
+  if (!last) return undefined;
+  const left = [...last[1].matchAll(/^NOT RUN (.*)$/gm)].map((said) => said[1]);
+  if (left.length !== Number(last[3] ?? 0) || new Set(left).size !== left.length) return undefined;
+  return left.every((what) => RUNNER_CANNOT.includes(what)) ? Number(last[2]) : undefined;
 }
 
 type Ran = { status: number | null; stdout: string | null; stderr?: string | null; error?: Error };

@@ -29,14 +29,18 @@ is(
 );
 is("nor does one with a check failing, or one that did not end", [madeAll("FAIL x\n1 of 908 checks failing.\n"), madeAll("")], [undefined, undefined]);
 is(
-  "only the last line says it: one before it, of another program, is not read",
+  "only the last line and what is right above it say it: what came before, of another program, is not read",
   [
     madeAll("908 checks, all passing.\n907 checks, all passing. 1 not run here, said above.\n"),
     madeAll("908 checks, all passing.\nFAIL x\n1 of 908 checks failing.\n"),
     madeAll("10 checks, all passing.\n908 checks, all passing.\n"),
     madeAll("908 checks, all passing.\nsaid after\n"),
+    madeAll("NOT RUN x\n  why: y\nsaid between\n908 checks, all passing.\n"),
+    madeAll(`NOT RUN x\nsaid between\nNOT RUN ${named}\n  why: z\n908 checks, all passing. 1 not run here, said above.\n`),
+    madeAll(`NOT RUN ${named}\n  why: z\nsaid between\n908 checks, all passing. 1 not run here, said above.\n`),
+    madeAll(`NOT RUN ${named}\n908 checks, all passing. 1 not run here, said above.\n`),
   ],
-  [undefined, undefined, 908, undefined],
+  [undefined, undefined, 908, undefined, 908, 908, undefined, undefined],
 );
 
 part("and runShare refuses the run that left one out");
@@ -57,8 +61,8 @@ is("a run that made every check, at its floor, is taken", claims("900 checks, al
 is("one that left a check out is refused, though its count reaches the floor", claims("NOT RUN x\n  why: y\n900 checks, all passing. 1 not run here, said above.\n"), [false, false, true]);
 const words: string[] = [];
 is(
-  "a check no runner can make is left out with its reason in the log, the one line after it",
-  [claims(`NOT RUN ${named}\n  why: /sys/fs/cgroup only reads\n  why: no more\n900 checks, all passing. 1 not run here, said above.\n`, 0, words), words],
+  "a check no runner can make is left out with its reason in the log",
+  [claims(`NOT RUN ${named}\n  why: /sys/fs/cgroup only reads\n900 checks, all passing. 1 not run here, said above.\n`, 0, words), words],
   [[true, true, true], [`      NOT RUN ${named}\n        why: /sys/fs/cgroup only reads`]],
 );
 is("one below its floor is refused", claims("899 checks, all passing.\n"), [true, false, true]);

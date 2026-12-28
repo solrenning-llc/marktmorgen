@@ -5356,11 +5356,14 @@ class RunGroup:
     memory and pids in its cgroup.subtree_control), one group with memory.max, memory.swap.max 0 and pids.max; with
     cgroup v1, one group in root/memory, with memory.limit_in_bytes and memory.memsw.limit_in_bytes (memory and swap
     together: a system that does not give it could take a run's memory past its limit into swap, and is refused), and
-    one in root/pids, with pids.max. With neither, or when they cannot be read or a limit cannot be written, SystemExit,
-    after removing what was made: no test runs without its limits. Any other error is raised as it is, after that too, from
+    one in root/pids, with pids.max; a group that the run makes inside one of these is held to its limits too, and is
+    ended and removed with it. With neither, or when they cannot be read, a limit cannot be written or the system has no
+    way to end the processes (cgroup.kill, or a signal by pidfd), SystemExit, after removing what was made: no test runs
+    without its limits, nor one that could not be ended. Any other error is raised as it is, after that too, from
     the SystemExit that names what could not be removed, if any. groups are their folders, which the run's process enters
-    (JOINS), end_processes() ends every process left in them and remove() removes them. It is made and used with
-    interruptions held back (HeldBack, in run_limited)."""
+    (JOINS), end_processes() ends every process left in them and remove() removes them. They hold a command that has no
+    right to write in them: one with the rights of this program could take itself out of them, or their limits off. It is
+    made and used with interruptions held back (HeldBack, in run_limited)."""
 
     def __init__(self, root=CGROUP_ROOT):
         name, self.groups = "api-review-run-" + os.urandom(8).hex(), []
@@ -5382,7 +5385,8 @@ class RunGroup:
                 raise SystemExit(f"no test runs: {root} does not limit memory and swap together"
                                  " (memory.memsw.limit_in_bytes)")
             self.v2, groups = False, [os.path.join(root, "memory", name), os.path.join(root, "pids", name)]
-            limits = [(groups[0], "memory.limit_in_bytes", TEST_MEMORY_BYTES),
+            # First, and while the group has none inside: without it, an old kernel does not count theirs in its memory.
+            limits = [(groups[0], "memory.use_hierarchy", 1), (groups[0], "memory.limit_in_bytes", TEST_MEMORY_BYTES),
                       (groups[0], "memory.memsw.limit_in_bytes", TEST_MEMORY_BYTES),
                       (groups[1], "pids.max", TEST_PROCESSES)]
         else:
@@ -5395,6 +5399,13 @@ class RunGroup:
                 try: os.mkdir(group, 0o755)
                 except OSError: self.groups.pop(); raise   # not made: another's, if its name was taken, is never removed
             for group, limit, value in limits: self.write(group, limit, value)
+            if not self.kills():
+                try:
+                    held = os.pidfd_open(os.getpid())
+                    try: signal.pidfd_send_signal(held, 0)   # sends nothing: it asks whether it could
+                    finally: os.close(held)
+                except OSError as e:
+                    raise SystemExit(f"no test runs: its processes could not be ended here ({described(e)})") from None
         except BaseException as e:
             left = None   # no process is in a group yet, so they are only removed
             try: self.remove()
@@ -5410,10 +5421,21 @@ class RunGroup:
         """Writes value to the file name of group."""
         with open(os.path.join(group, name), "w") as f: f.write(str(value))
 
+    def kills(self):
+        """Whether the kernel ends every process of the run's group, and of the groups inside it, at once."""
+        return self.v2 and os.path.exists(os.path.join(self.groups[0], "cgroup.kill"))
+
+    @staticmethod
+    def inside(group):
+        """group and every group inside it, the innermost first; none when it is not there."""
+        def refused(e):
+            if not isinstance(e, FileNotFoundError): raise e   # one removed meanwhile is no error
+        return [folder for folder, _, _ in os.walk(group, topdown=False, onerror=refused)]
+
     def left(self):
-        """The processes still in the run's groups; a group already removed has none."""
+        """The processes still in the run's groups, and in the groups inside them; a group already removed has none."""
         pids = set()
-        for group in self.groups:
+        for group in (one for made in self.groups for one in self.inside(made)):
             try:
                 with open(os.path.join(group, "cgroup.procs")) as f: pids |= {int(x) for x in f.read().split()}
             except FileNotFoundError: pass
@@ -5421,27 +5443,30 @@ class RunGroup:
 
     def memory_killed(self):
         """Whether the system ended a process of the run for its memory limit (oom_kill, in memory.events with cgroup v2
-        and in memory.oom_control with cgroup v1)."""
-        path = os.path.join(self.groups[0], "memory.events" if self.v2 else "memory.oom_control")
-        try:
-            with open(path) as f: fields = dict(line.split() for line in f if len(line.split()) == 2)
-        except FileNotFoundError: return False
-        return int(fields.get("oom_kill", 0)) > 0
+        and in memory.oom_control with cgroup v1, where each group inside the run's own counts its processes alone)."""
+        for group in self.inside(self.groups[0]):
+            try:
+                with open(os.path.join(group, "memory.events" if self.v2 else "memory.oom_control")) as f:
+                    fields = dict(line.split() for line in f if len(line.split()) == 2)
+            except FileNotFoundError: continue
+            if int(fields.get("oom_kill", 0)) > 0: return True
+        return False
 
     def end_processes(self):
-        """Ends every process left in the run's groups: no process can start one more (pids.max 0), and each is sent
-        SIGKILL, in rounds until none is left (END_ROUNDS at most, END_PAUSE apart), by the kernel itself where it can
-        (cgroup.kill, with cgroup v2). A process that is still there after the last round is an error that says so: never
-        a run whose processes may still be going. A round the system refuses is made again too: this process may be
-        without a file to open, or the system without memory, for a moment only."""
+        """Ends every process left in the run's groups and in the groups inside them: no process can start one more
+        (pids.max 0), and each is sent SIGKILL, in rounds until none is left (END_ROUNDS at most, END_PAUSE apart), by
+        the kernel itself where it can (cgroup.kill, with cgroup v2): there it is asked to once even when none is seen,
+        as one that goes from group to group could be missed by a look. A process that is still there after the last
+        round is an error that says so: never a run whose processes may still be going. A round the system refuses is
+        made again too: this process may be without a file to open, or the system without memory, for a moment only."""
+        asked = False
         for _ in range(END_ROUNDS):
             wrong = None
             try:
-                pids = self.left()
-                if not pids: return
+                pids, kills = self.left(), self.kills()
+                if not pids and (asked or not kills): return
                 self.write(self.groups[-1], "pids.max", 0)
-                if self.v2 and os.path.exists(os.path.join(self.groups[0], "cgroup.kill")):
-                    self.write(self.groups[0], "cgroup.kill", 1)
+                if kills: self.write(self.groups[0], "cgroup.kill", 1); asked = True
                 else:
                     for pid in pids: self.kill(pid)
             except OSError as e: wrong = e
@@ -5464,18 +5489,15 @@ class RunGroup:
             if held is not None: os.close(held)
 
     def remove(self):
-        """Removes the run's groups, once no process is left in them, each one tried whatever becomes of another; what
-        cannot be removed is an error that names it."""
+        """Removes the run's groups, once no process is left in them, with the groups inside them, each one tried
+        whatever becomes of another; what cannot be removed is an error that names it."""
         left = []
         for group in self.groups:
             for _ in range(END_ROUNDS):
-                try: os.rmdir(group); break
-                except OSError:
-                    # A system that only reads refuses the removal before it looks whether the group is there.
-                    try: os.lstat(group)
-                    except FileNotFoundError: break
-                    except OSError: pass   # it cannot be looked at either: it is tried again, then named as left
-                    time.sleep(END_PAUSE)
+                try:
+                    for one in self.inside(group): os.rmdir(one)   # none when it is not there
+                    break
+                except OSError: time.sleep(END_PAUSE)
             else: left.append(group)
         if left: raise SystemExit(f"a test run's control group could not be removed: {', '.join(left)}")
 
@@ -5497,8 +5519,8 @@ def run_limited(command, cwd, out, err, seconds=TEST_SECONDS, groups=RunGroup):
     two looks, END_PAUSE apart, where one ends the run as any other end does.
     Its exit code is read by this process alone: where SIGCHLD is not as the system leaves it, the code could be gone
     before it is read, and no test runs; and one that something else read all the same is an error, never a 0.
-    Returns (exit code, the limit passed: "time", "memory" or None). A run that ended by itself has passed no time,
-    however late it was looked at."""
+    Returns (exit code, the limit passed: "time", "memory" or None). A run seen over only once its seconds have passed
+    has passed them, unless it passed its memory: when it ended cannot be known, so it is never said to be in time."""
     if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
         raise SystemExit("no test runs: something else reads how the processes of this one end (SIGCHLD)")
     with HeldBack() as held:
@@ -5511,14 +5533,23 @@ def run_limited(command, cwd, out, err, seconds=TEST_SECONDS, groups=RunGroup):
                 proc = subprocess.Popen([*JOINS, str(len(group.groups)), *group.groups, *command], cwd=cwd, stdin=says,
                                         stdout=out, stderr=err, start_new_session=True)
                 # WNOWAIT: its code is left to be read, so its number stays its own until nothing is sent to it any more.
-                late = False   # by the clock before each look, so one seen over at the last look ended by itself
-                while not (ended := os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)) and not late:
-                    held.now(); time.sleep(END_PAUSE); late = time.monotonic() >= end
+                while True:
+                    ended = os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                    late = time.monotonic() >= end   # by the clock after the look, whatever stopped this process in it
+                    if ended or late: break
+                    held.now(); time.sleep(END_PAUSE)
             finally:
                 try:
-                    if proc: proc.kill()   # it may not be in the groups yet
+                    unsent = None
+                    if proc:
+                        try: proc.kill()   # it may not be in the groups yet
+                        except OSError as e: unsent = e   # its groups end it all the same, if it is in them
                     group.end_processes()
-                    if proc: proc.wait(END_ROUNDS * END_PAUSE)
+                    if proc:
+                        try: proc.wait(END_ROUNDS * END_PAUSE)
+                        except subprocess.TimeoutExpired:
+                            raise SystemExit("a test run's process could not be ended"
+                                             + (f" ({described(unsent)})" if unsent else "")) from None
                     memory = group.memory_killed()
                 except (Exception, SystemExit) as e: stuck = e; raise
                 finally:
@@ -5532,7 +5563,7 @@ def run_limited(command, cwd, out, err, seconds=TEST_SECONDS, groups=RunGroup):
             except BlockingIOError: raise SystemExit("no test runs: its process could not enter its control groups") from None
         finally: os.close(said); os.close(says)
         code = ended.si_status if ended.si_code == os.CLD_EXITED else -ended.si_status
-        return code, "memory" if memory else None
+        return code, "memory" if memory else "time" if late else None
 
 
 PROGRAM_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the checkout of this program

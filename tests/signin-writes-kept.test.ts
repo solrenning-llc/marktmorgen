@@ -125,7 +125,9 @@ async function main(): Promise<void> {
   part("A browser is remembered with its days");
   redis.clear();
   mails.length = 0;
-  await noteSignIn(LIA, "a".repeat(64), "link", "Firefox");
+  const askedAgain = (batch: Batch) => batch.length === 1 && batch[0][0] === "EXPIRE" && String(batch[0][1]).startsWith("nl:auth:devices:");
+  const noted = await changed(askedAgain, send, () => noteSignIn(LIA, "a".repeat(64), "link", "Firefox"));
+  is("and not asked for a second time", noted.hits, 0);
   const [devices] = under("nl:auth:devices:");
   is("kept for its days", [redis.run(["SCARD", devices]), ttl(devices) === DEVICE_TTL_SECONDS], [1, true]);
 
@@ -146,6 +148,11 @@ async function main(): Promise<void> {
   await changed(never, async (batch) => { if (noting(batch)) await send(batch.slice(0, 1)); throw new Error("synthetic: no answer"); }, () => noteSignIn(LIA, "b".repeat(64), "link", "Safari"));
   is("the first is still remembered with its days, the second is not", [redis.run(["SCARD", devices]), ttl(devices) > 0], [1, true]);
   is("and the owner is told of the new one", [mails.length, mails[0]?.to, mails[0]?.text.includes("from a browser that had not been used with it before")], [1, LIA, true]);
+
+  part("Their days are asked for once when they are confirmed");
+  redis.clear();
+  await noteSignIn(LIA, "a".repeat(64), "link", "Firefox");
+  is("on a move", (await changed(askedAgain, send, () => moveDevices(LIA, "lia.new@example.com"))).hits, 0);
 
   part("An account that moves to a new address keeps the browsers it knows");
   redis.clear();

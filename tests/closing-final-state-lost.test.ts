@@ -44,7 +44,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     if (path === "/invoice_payments") {
       const invoice = url.searchParams.get("invoice") ?? "";
       const paidBy = invoicePaidBy.get(invoice);
-      return Response.json({ object: "list", has_more: false, data: paidBy ? [{ id: `inpay_${invoice.slice(3)}`, object: "invoice_payment", invoice, status: "paid", payment: { type: "payment_intent", payment_intent: paidBy } }] : [] });
+      return Response.json({ object: "list", has_more: false, data: paidBy ? [{ id: `inpay_${invoice.slice(3)}`, object: "invoice_payment", invoice, status: "paid", amount_paid: [...payments.values()].find((p) => p.intent === paidBy)?.amount ?? 1_000, payment: { type: "payment_intent", payment_intent: paidBy } }] : [] });
     }
     const paying = [...payments.values()].find((p) => path === `/payment_intents/${p.intent}`);
     if (paying) return Response.json({ id: paying.intent, object: "payment_intent", latest_charge: { id: `ch_${paying.intent.slice(3)}`, object: "charge", payment_intent: paying.intent, amount: paying.amount, currency: "usd", amount_refunded: paying.refunded, disputed: false, balance_transaction: null } });

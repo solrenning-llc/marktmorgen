@@ -255,6 +255,11 @@ async function main(): Promise<void> {
     const mark = (i: number) => `nl:call:confirmed:${sessionId("n", i)}`;
     const four = ["GET", "GET", "SMEMBERS", "EXISTS"];
 
+    await holdSession(store, PAID, sessionId("n", 60), nowSeconds() + 3_600);
+    is("one held just now: two left, and no mark or record is asked for", [await read(), sent], [2, ["GET", "GET"]]);
+    const held = JSON.parse(String(redis.run(["GET", `nl:pkg:${PAID}`]))) as { holds: unknown[] };
+    redis.run(["SET", `nl:pkg:${PAID}`, JSON.stringify({ ...held, holds: [] }), "KEEPTTL"]);
+
     await leave(0, 1);
     is("one left unpaid: three left", [await read(), sent], [3, four]);
     await leave(1, 39);
@@ -273,25 +278,49 @@ async function main(): Promise<void> {
     redis.run(["DEL", mark(21)]);
     is("and none once it is gone", [await read(), sent], [0, four]);
   }
+  {
+    const { store, product } = await setUp();
+    const PAID = checkoutId("w");
+    await buy(store, product, PAID, 0);
+    await holdSession(store, PAID, sessionId("w", 0), nowSeconds() - 3_600);
+    await confirm(PAID, sessionId("w", 0));
+    const record = (await readBought(PAID))!;
+    const pipeline = redis.pipeline.bind(redis);
+    const sent: string[] = [];
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      sent.push(...commands.map((command) => String(command[0])));
+      return pipeline(commands);
+    }) as typeof redis.pipeline;
+    try {
+      is("every one of them paid for and written down: no mark is asked for", [(await packageState(record)).left, sent], [2, ["SMEMBERS"]]);
+    } finally {
+      redis.pipeline = pipeline;
+    }
+  }
 
   part("What is not known of the marks frees nothing, and writes nothing down");
   const down = (): never => {
     throw new Error("no answer");
   };
-  for (const [label, wrong] of [
+  for (const [label, wrong, longer] of [
     ["the record of paid sessions not answered", (command: (string | number)[], reply: unknown) => (command[0] === "SMEMBERS" ? down() : reply)],
     ["the marks not answered", (command: (string | number)[], reply: unknown) => (command[0] === "EXISTS" && command.length > 2 ? down() : reply)],
     ["nothing said of the marks", (command: (string | number)[], reply: unknown) => (command[0] === "EXISTS" && command.length > 2 ? null : reply)],
     ["no count of the marks", (command: (string | number)[], reply: unknown) => (command[0] === "EXISTS" && command.length > 2 ? "0" : reply)],
     ["a count that is less than nothing", (command: (string | number)[], reply: unknown) => (command[0] === "EXISTS" && command.length > 2 ? -1 : reply)],
+    ["the record of paid sessions with one answer more", null, "SMEMBERS"],
+    ["the count of the marks with one answer more", null, "EXISTS"],
     ["some there, and no answer about which", (command: (string | number)[], reply: unknown) => (command[0] !== "EXISTS" ? reply : command.length > 2 ? 1 : null)],
-  ] as const) {
+  ] as [string, ((command: (string | number)[], reply: unknown) => unknown) | null, string?][]) {
     const { store, product } = await setUp();
     const PAID = checkoutId("p");
     const bought = await buy(store, product, PAID, 0);
     for (let i = 0; i < 3; i += 1) await holdSession(store, PAID, sessionId("p", i), nowSeconds() - 3_600);
     const pipeline = redis.pipeline.bind(redis);
-    redis.pipeline = (async (commands: (string | number)[][]) => (await pipeline(commands)).map((reply, i) => wrong(commands[i], reply))) as typeof redis.pipeline;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const replies = await pipeline(commands);
+      return wrong ? replies.map((reply, i) => wrong(commands[i], reply)) : commands[0][0] === longer ? [...replies, 0] : replies;
+    }) as typeof redis.pipeline;
     try {
       is(`${label}: none left`, (await packageState((await readBought(PAID))!)).left, 0);
       const again = await prepareSession(store, bought.token, "https://marktmorgen.com", product.id);

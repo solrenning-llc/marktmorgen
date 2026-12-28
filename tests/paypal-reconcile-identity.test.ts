@@ -324,7 +324,7 @@ async function main(): Promise<void> {
   for (const [name, change] of [
     ["still pending", (body: Told) => { (body.items[0] as unknown as Item).transaction_status = "PENDING"; }],
     ["paid, with no id of its own", (body: Told) => { body.items[0].payout_item_id = ""; }],
-  ] as [string, NonNullable<typeof tamper>][]) {
+  ] as [string, (body: Told) => void][]) {
     for (const [what, other] of [["receiver", { receiver: "someone-else@example.com" }], ["amount", { amount: { value: "3.00", currency: "USD" } }]] as const) {
       part(`An item ${name} that names another ${what} is on its way, with nothing said yet`);
       await seed(store);

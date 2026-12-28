@@ -392,7 +392,10 @@ export async function lostDisputesSince(
   // not only past this run's older ones (which would read the same newest pages again, run after run).
   // Nothing is written here (review of #2158, inbox C4-24): the job confirms the place with confirmLostRead() only once
   // it has handled every row read, so a row skipped for its lookups, its time or an error is read again next run.
-  const leave = (complete: boolean, stuck = false): LostRead => {
+  const leave = (complete: boolean, stopped = false): LostRead => {
+    // Stopped at a page that leads no further or does not read: the place this run came to is kept, and the one it
+    // started from is let go, so the next run starts from the newest and never stands at that page for good.
+    const stuck = stopped && after === kept.after;
     const place: (string | number)[] | null = !cursor ? null : complete || stuck || !after ? ["DEL", cursor] : ["SET", cursor, `${window}|${after}|${newest}`, "EX", CURSOR_SECONDS];
     return {
       rows: found,
@@ -411,12 +414,12 @@ export async function lostDisputesSince(
     const listed = await onAccount("GET", account, `/events?${query}`);
     // The page in its exact shape (Codex Q on #2724; CX-123 rule 24): a list, a has_more, and each event as
     // closingKnown() reads it, with every field that decides whether it was lost. Anything else is unknown, never
-    // an empty page or a dispute not lost that completes the read: the read stops here as incomplete, so the place
-    // stays before this page and the caller keeps its anchor.
-    if (!Array.isArray(listed.data) || typeof listed.has_more !== "boolean") return leave(false);
+    // an empty page or a dispute not lost that completes the read: the read stops here as incomplete, so
+    // nothing past this page is taken for read, and the caller keeps its anchor.
+    if (!Array.isArray(listed.data) || typeof listed.has_more !== "boolean") return leave(false, true);
     const page = listed.data as unknown[];
     const latest = Math.floor(Date.now() / 1000) + 300;
-    if (!page.every((event) => closingKnown(event) && (event as { created: number }).created <= latest)) return leave(false);
+    if (!page.every((event) => closingKnown(event) && (event as { created: number }).created <= latest)) return leave(false, true);
     const events = page as Record<string, unknown>[];
     for (const event of events) {
       const dispute = (event.data as { object: Record<string, unknown> }).object;
@@ -438,10 +441,9 @@ export async function lostDisputesSince(
     if (listed.has_more !== true) return leave(true);
     // More is promised: it is read on from this page's last event. An empty page, one with no usable id, or one that
     // ends where it began gives no place to go on from, so the end was not reached (#4740): the caller keeps its
-    // anchor, instead of a lost dispute behind it being passed over. The place this run came to is kept; the one it
-    // started from, which led no further, is let go, so the next run starts from the newest, never here for good.
+    // anchor, instead of a lost dispute behind it being passed over.
     const last = events[events.length - 1]?.id;
-    if (typeof last !== "string" || !EVENT_ID.test(last) || last === after) return leave(false, after === kept.after);
+    if (typeof last !== "string" || !EVENT_ID.test(last) || last === after) return leave(false, true);
     after = last;
   }
   return leave(false);

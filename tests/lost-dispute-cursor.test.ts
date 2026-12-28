@@ -262,6 +262,22 @@ async function main(): Promise<void> {
     pageAs = null;
     is("the next run starts from the newest, and keeps its place again", await readOdd(), [false, false, saved]);
   }
+  for (const [name, as] of [
+    ["with a row that does not read", { data: [{ ...events[100], data: null }], has_more: true }],
+    ["that does not say whether more follow", { data: [events[100]], has_more: "yes" }],
+    ["with no rows of its own", { data: null, has_more: false }],
+  ] as const) {
+    pageAs = as as unknown as typeof pageAs;
+    is(`a page ${name}: the same (read before review)`, await readOdd(), [false, true, null]);
+    pageAs = null;
+    is("the next run starts from the newest, and keeps its place again", await readOdd(), [false, false, saved]);
+  }
+  pageAfter = { data: null, has_more: true } as unknown as typeof pageAfter;
+  const cut = await lostDisputesSince(ACCOUNT, since, Number.POSITIVE_INFINITY, LOST_DISPUTE_PAGES, odd);
+  await cut.commit();
+  pageAfter = null;
+  is("one that does not read on a later page: the place this run came to is kept", [cut.complete, String((await redis.pipeline([["GET", odd]]))[0]).split("|")[1]], [false, events[199].id]);
+  await redis.pipeline([["SET", odd, saved as string]]);
   pageAs = { data: [events[99]], has_more: true };
   reads = 0;
   await lostDisputesSince(ACCOUNT, since, Number.POSITIVE_INFINITY, LOST_DISPUTE_PAGES, odd);

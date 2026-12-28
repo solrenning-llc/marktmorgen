@@ -1,7 +1,7 @@
 import { CHAT_ADDRESS_FENCE_EXTRA_COMMANDS, CHAT_ADDRESS_FENCE_EXTRA_BYTES } from "@/lib/chat-summary";
 import { CONTACT_LIVE_COMMANDS, INBOX_LIVE_BYTES, INBOX_OPEN_FENCE_COMMANDS } from "@/lib/inbox";
 import { INDEXNOW_BATCH, sitemapUrls } from "@/lib/indexnow";
-import { RELEASE } from "@/lib/redis-lock";
+import { CLOSING_FENCED, RELEASE } from "@/lib/redis-lock";
 import { MAX_PER_DAY as CONTACTS_PER_DAY } from "@/lib/store-contact";
 import { HELD_RECHECKS_PER_DAY, HELD_RETRY_COUNTER_SECONDS, HELD_MONTH_COUNT_SECONDS, heldRecheckMemoryUsd } from "@/lib/held-store-rules";
 import { CURRENT_MAIL_REPORT_ADMISSION } from "@/lib/mail-report";
@@ -1573,12 +1573,13 @@ export function figureCost(allowances: Record<AllowanceKind, number>, kind: Allo
   return allowances[kind] * UNIT_COST[kind];
 }
 /**
- * Every studio unit may be a teammate's pipeline-access write: its team-lease fence's inner commands, with wire headroom,
+ * Every studio unit may be a teammate's pipeline-access write: its team-lease fence's inner commands, with the script it
+ * sends and wire headroom,
  * and, when the lease refused it, the give-back of the room it took (Claude 5 iYzLs on #5111), both on every unit.
  */
 export function pipelineAccessFenceCost(allowances: Record<AllowanceKind, number>): number {
   return allowances.studio * ((PIPELINE_ACCESS_FENCE_COMMANDS + PIPELINE_ACCESS_GIVE_BACK_COMMANDS) * COMMAND
-    + (1_024 + PIPELINE_ACCESS_GIVE_BACK_BYTES) * DB_BYTE);
+    + (Buffer.byteLength(CLOSING_FENCED) + 1_024 + PIPELINE_ACCESS_GIVE_BACK_BYTES) * DB_BYTE);
 }
 /** Every studio unit may be a campaign mutation: two fence commands on each of three attempts, with wire headroom. */
 export function campaignLandingFenceCost(allowances: Record<AllowanceKind, number>): number {

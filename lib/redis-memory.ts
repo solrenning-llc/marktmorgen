@@ -150,7 +150,7 @@ class HyperLogLog {
 const asText = (held: Entry | undefined): Entry | undefined => (held instanceof HyperLogLog ? held.text() : held);
 
 /** A whole number as lib/watch.ts's scripts read one: 0 when there is none, null when it is in another shape. */
-const watchWhole = (value: unknown): number | null => (value === null ? 0 : typeof value === "string" && value.length <= 15 && /^[0-9]+$/.test(value) ? Number(value) : null);
+const watchWhole = (value: unknown): number | null => (value === null ? 0 : typeof value === "string" && value.length <= 15 && /^(0|[1-9][0-9]*)$/.test(value) ? Number(value) : null);
 
 export class MemoryRedis {
   /** When a key stops existing, in ms since the epoch. */
@@ -1485,6 +1485,18 @@ export class MemoryRedis {
           this.scriptCalls += 1;
           return 1;
         }
+        // lib/watch.ts WATCH_HOLD, WATCH_READ and WATCH_LEAVE: playback held, watching added, and a store out of line, each in one step.
+        if (key.startsWith("-- marktmorgen:watch-hold:v1\n") && args[0] === "5" && args.length === 16) return this.watchHold(args.slice(1));
+        if (key.startsWith("-- marktmorgen:watch-leave:v1\n") && args[0] === "3" && args.length === 7) {
+          const [, held, opened, due, was, next, folder] = args;
+          if (Number(this.run(["ZCARD", held])) > 0 || (this.run(["GET", opened]) ?? "") !== was) {
+            this.run(["ZADD", due, next, folder]);
+            return 0;
+          }
+          this.run(["ZREM", due, folder]);
+          return 1;
+        }
+        if (key.startsWith("-- marktmorgen:watch-read:v1\n") && (args[0] === "2" || args[0] === "5") && args.length >= 6 + Number(args[0])) return this.watchRead(args.slice(1, 1 + Number(args[0])), args.slice(1 + Number(args[0])));
         // lib/contacts.ts CAS_HSET: each contact set only while it still holds what was read (its SHA-1, "" for none), in one step.
         if (key.startsWith("-- marktmorgen:contact-cas-hset:v1\n") && args[0] === "1" && args.length >= 5 && (args.length - 2) % 3 === 0) {
           const target = args[1];
@@ -3891,18 +3903,6 @@ export class MemoryRedis {
           const taken = this.storeData([room, limit, "1", month, "a", NOTES_TOTAL_FIELD, String(-back)]);
           return [gone.length, Array.isArray(taken) ? taken[0] : -1];
         }
-        // lib/watch.ts WATCH_HOLD, WATCH_READ and WATCH_LEAVE: playback held, watching added, and a store out of line, each in one step.
-        if (key.startsWith("-- marktmorgen:watch-hold:v1\n") && args[0] === "5" && args.length === 16) return this.watchHold(args.slice(1));
-        if (key.startsWith("-- marktmorgen:watch-leave:v1\n") && args[0] === "3" && args.length === 7) {
-          const [, held, opened, due, was, next, folder] = args;
-          if (Number(this.run(["ZCARD", held])) > 0 || (this.run(["GET", opened]) ?? "") !== was) {
-            this.run(["ZADD", due, next, folder]);
-            return 0;
-          }
-          this.run(["ZREM", due, folder]);
-          return 1;
-        }
-        if (key.startsWith("-- marktmorgen:watch-read:v1\n") && (args[0] === "2" || args[0] === "5") && args.length >= 6 + Number(args[0])) return this.watchRead(args.slice(1, 1 + Number(args[0])), args.slice(1 + Number(args[0])));
         // lib/creator-card.ts v2: identity/erasure and the room/card mutation in the same step.
         if ((key.startsWith("-- marktmorgen:card-save:v2\n") || key.startsWith("-- marktmorgen:card-drop:v2\n")) && args[0] === "4" && args.length === 12) {
           const [, room, target, liveKey, erasing, limit, month, third, fourth, field, ref, legacyStatsId] = args;
@@ -5357,10 +5357,13 @@ export class MemoryRedis {
     const left = limit - used;
     const free = left - all;
     let open = free;
+    let spent = false;
     if (video !== "") {
       const watched = watchWhole(this.run(["GET", anon]));
       if (watched === null) return ["unread"];
-      open = Math.min(Math.floor((limit * (10_000 - bps)) / 10_000) - watched - previews, free - Math.ceil((Math.max(0, left) * bps) / 10_000));
+      const [most, kept] = [Math.floor((limit * (10_000 - bps)) / 10_000), Math.ceil((Math.max(0, left) * bps) / 10_000)];
+      open = Math.min(most - watched - previews, free - kept);
+      spent = Math.min(most - watched, left - kept) < least;
     }
     const granted = Math.min(wanted, open);
     if (granted >= least) {
@@ -5370,7 +5373,7 @@ export class MemoryRedis {
       return ["play", granted];
     }
     if (left < least) return ["paused"];
-    if (free >= least) return ["kept"];
+    if (spent || free >= least) return ["kept"];
     this.run(["ZADD", due, "NX", soon, folder]);
     return ["busy", units[1]];
   }

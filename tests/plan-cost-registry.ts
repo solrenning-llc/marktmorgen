@@ -79,9 +79,9 @@ import { WINBACK_OFFER_COMMANDS } from "@/lib/winback";
 import { MAX_DOOR_BYTES } from "@/lib/upload-door";
 import { FREE_PAUSE_ABOVE_BYTES } from "@/lib/delivery";
 import { PAID_VIDEO_HOURS } from "@/lib/video-admission-rules";
+import { WATCH_PAGES } from "@/lib/stream";
 import { WATCH_LEAVE, WATCH_READ } from "@/lib/watch";
-import { HOLD_MIN_SECONDS } from "@/lib/watch-rules";
-import { TOP_HEIGHT, viewingBytes } from "@/lib/stream-rules";
+import { TOP_HEIGHT, viewingBytes, VIDEO_RECORD_BYTES } from "@/lib/stream-rules";
 import { VISITS_INCLUDED } from "@/lib/traffic-rules";
 import { DELIVERY_WRITE_MAX_BYTES } from "@/lib/webhook-limits";
 import { ORDERS_INCLUDED } from "@/lib/order-rules";
@@ -2440,8 +2440,9 @@ export const COST_LINES: CostLine[] = [
       { file: "lib/video-admission-rules.ts", names: ["PAID_VIDEO_HOURS"] },
       { file: "lib/watch-rules.ts", names: ["VIDEO_HOURS_INCLUDED", "VIDEO_SECONDS_INCLUDED", "VIDEO_CENTS_PER_HOUR_OVER", "HOLD_MIN_SECONDS", "HOLD_SETTLE_MS"] },
       { file: "lib/watch.ts", names: ["WATCH_HOLD", "WATCH_LEAVE", "WATCH_READ"] },
+      { file: "lib/stream.ts", names: ["WATCH_PAGES = 20"] },
     ],
-    basis: "Every admitted hour watched. The legacy invoice line past 400 hours is never reached: admission stops at the plan's hours (tests/plan-cost-registry.test.ts holds it below). The hourly reading's two scripts are priced at VIDEO_READINGS_PER_MONTH readings, more than a store can be read in a month. No page holds playback yet: WATCH_HOLD is sent by nobody.",
+    basis: "Every admitted hour watched. The legacy invoice line past 400 hours is never reached: admission stops at the plan's hours (tests/plan-cost-registry.test.ts holds it below). The hourly readings are priced whole at VIDEO_READINGS_PER_MONTH, the most a store can be read in a month, with every video its data room can keep (videoReadingsCost). No page holds playback yet: WATCH_HOLD is sent by nobody.",
   },
   {
     id: "visits",
@@ -3856,23 +3857,35 @@ export function readingsCost(requests: number): number {
 }
 
 /**
- * What the hourly reading's two scripts (lib/watch.ts, WATCH_READ and WATCH_LEAVE) send past what a reading sent before
- * them, each inner call billed as a command: WATCH_READ's EVAL, HMGET, two GETs, ZRANGE and ZREMRANGEBYSCORE, the
- * previews' INCRBY and EXPIRE, and the ZREMs and ZADDs of the previews counted, a thousand arguments a call, of the most
- * a store can hold (half the plan's hours, a minute each); WATCH_LEAVE's EVAL, ZCARD and GET. The rest (SADD, INCRBY,
- * EXPIREs, HSET, HDEL, ZREM) it sent before, an HSET a video then. tests/security/watch-hold.redis-run.ts counts them on
- * a real Redis.
- *
- * A store is read at most once a reading's interval (MEASURE_EVERY_MS) while it is in line, and once more
- * MEASURE_SOON_MS after it joins it again: counted here as two readings an hour every hour of a 31-day month, more than
- * it can be read. One the video service, or a reply, leaves unread is made again in 15 minutes (AGAIN_MS).
+ * What one hourly reading of a store's video (lib/watch.ts, measure and measureDue) runs in the database, each call
+ * inside its scripts billed as a command: VIDEO_READING_COMMANDS when a call takes everything, then one more for every
+ * further thousand arguments. `written` videos have a new total, `gone` ones are forgotten and `previews` are counted.
+ * tests/security/watch-hold.redis-run.ts holds both figures to a real Redis, with a thousand videos and more.
  */
-export const videoReadingCommands = (tier: Tier) => {
-  const previews = (PAID_VIDEO_HOURS[tier] * 3600) / 2 / HOLD_MIN_SECONDS;
-  return 11 + Math.ceil(previews / 1000) + Math.ceil((2 * previews) / 1000);
+export const VIDEO_READING_COMMANDS = 25;
+export const videoReadingCommands = (written: number, gone = 0, previews = 0) =>
+  VIDEO_READING_COMMANDS + [written, 2 * written, gone, previews, 2 * previews].reduce((more, of) => more + Math.max(0, Math.ceil(of / 1000) - 1), 0);
+/** The bytes it moves: every video's last total read, each new total and each id gone sent, and the scripts and the rest of what is asked. */
+export const videoReadingBytes = (videos: number, written: number, gone = 0) => videos * 64 + written * 112 + gone * 40 + WATCH_READ.length + WATCH_LEAVE.length + 5_120;
+/**
+ * The most readings a month: one a MEASURE_EVERY_MS while the store is in line, and one more, MEASURE_SOON_MS after,
+ * each time it joins the line again, which takes a player's four hours and one more with no press. One the video
+ * service leaves unread is asked again in 15 minutes and has sent little by then.
+ */
+export const VIDEO_READINGS_PER_MONTH = 31 * 24 + Math.ceil((31 * 24) / 5);
+/**
+ * The month's readings, whole: each at one call's figure and with every video the store's data room can keep, its own
+ * record read with it. What further thousands add is bounded by the month and not by the reading: a video's total is
+ * new only when a second or more of it was watched, or once when it comes, and goes once; so the videos written are at
+ * most the plan's seconds and twice the videos kept, and the previews counted at most the plan's seconds.
+ */
+export const videoReadingsCost = (tier: Tier) => {
+  const videos = Math.min(WATCH_PAGES * 1000, Math.floor(DATA_ROOM_BYTES[tier] / VIDEO_RECORD_BYTES));
+  const watched = PAID_VIDEO_HOURS[tier] * 3600;
+  const [written, gone] = [watched + 2 * videos, 2 * videos];
+  const commands = VIDEO_READINGS_PER_MONTH * VIDEO_READING_COMMANDS + (3 * written + gone + 3 * watched) / 1000;
+  return commands * COMMAND + (VIDEO_READINGS_PER_MONTH * (videoReadingBytes(videos, 0) + MAX_STORE_BYTES) + videoReadingBytes(0, written, gone)) * DB_BYTE;
 };
-export const VIDEO_READINGS_PER_MONTH = 2 * 24 * 31;
-export const videoReadingsCost = (tier: Tier) => VIDEO_READINGS_PER_MONTH * (videoReadingCommands(tier) * COMMAND + (WATCH_READ.length + WATCH_LEAVE.length + 1024) * DB_BYTE);
 
 /**
  * The worst window a store that pays nothing can cost (17 October 2026): a

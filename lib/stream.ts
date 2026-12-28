@@ -329,7 +329,7 @@ export async function streamHeld(folder: string): Promise<number | null> {
 }
 
 /** How many pages of a store's videos are read: a thousand to a page. */
-const WATCH_PAGES = 20;
+export const WATCH_PAGES = 20;
 
 /**
  * How long each of a store's videos has been watched, in seconds, since it

@@ -45,7 +45,7 @@
 import { BOOK_SNAPSHOT_MAX_BYTES } from "@/lib/affiliate-book-snapshot";
 import { POLL_RESULTS_DAYS, POLL_VOTE_BYTES } from "@/lib/email-polls";
 import { MAX_POLL_DAYS } from "@/lib/email-poll-rules";
-import type { Tier } from "@/lib/plan";
+import { TIERS, type Tier } from "@/lib/plan";
 import { STORE_ALLOWANCES } from "@/lib/store-allowance-rules";
 import { ESSENTIAL_PER_DAY } from "@/lib/studio-allowance-rules";
 import { EXTRA_REQUESTS, REQUESTS_PER_VISIT, VISITS_INCLUDED } from "@/lib/traffic-rules";
@@ -104,6 +104,12 @@ import { TRIAL_DAILY_RUNS } from "@/lib/flow-limits";
 import { REFUND_MARK_MAX_BYTES } from "@/lib/affiliate-lead-rules";
 
 /**
+ * One token held (lib/watch.ts, WATCH_HOLD): a member of a sorted set, an anonymous preview's the longest (its video,
+ * a 12-hex mark and two figures), with its score. Redis 7.4 says 158 to 161 bytes a member by MEMORY USAGE at 240,
+ * 1,920 and 3,840 of them, the most a plan's hours can hold (102 to 106 for a student's): rounded up.
+ */
+const HOLD_MEMBER_BYTES = 176;
+/**
  * A mark named by a checkout id or a payment id, at the longest the code confirms (lib/purchase-email.ts: cs_test_ or
  * cs_live_, or pi_, and 200 characters), with its word and what Redis keeps beside a key (lib/order-data.ts,
  * ORDER_KEY_BYTES): 326 bytes at the most, rounded up (issue #5674; held by tests/confirm-marks-kept.test.ts).
@@ -112,12 +118,6 @@ export const ID_MARK = 352;
 const KB = 1_024;
 /** lib/move-members.ts PENDING_MAX, held there by the source check of its entry below. */
 const PENDING_MAX = 20;
-/**
- * One token held (lib/watch.ts, WATCH_HOLD): a member of a sorted set, an anonymous preview's the longest (its video,
- * a 12-hex mark and two figures), with its score. Redis 7.4 says 158 to 161 bytes a member by MEMORY USAGE at 240,
- * 1,920 and 3,840 of them, the most a plan's hours can hold (102 to 106 for a student's): rounded up.
- */
-const HOLD_MEMBER_BYTES = 176;
 /** A key with its name and a small value: what most links and records of a few fields weigh, rounded up. */
 const KEY = 256;
 /** A mark: a key of under 80 characters holding a word, a count or a time. */
@@ -1319,14 +1319,14 @@ export const FAMILIES: Record<string, Family> = {
   "nl:sa:t:@lib/stock-alerts.ts": room("A back-in-stock list's confirm link (a week) and leave link (as long as the list), taken from the room before they are written", "lib/stock-alerts.ts"),
   "nl:ls:due@lib/low-stock.ts": company("Products with a low-stock number, for the low-stock check run by the mail job (623 [SZ7])", "One sorted set for every store; a member leaves when its number is turned off, its product left the store or its store is gone."),
   "nl:ls:@lib/low-stock.ts": room("A limited product's low-stock number and the units last seen (623 [SZ7]): one field a product, the largest it can become taken from the room before it is written and given back when turned off", "lib/low-stock.ts"),
+  "nl:watch:anon:@lib/watch.ts": { what: "Seconds watched counted against anonymous previews in the window", parts: [capped(windowsOver(40) * KEY, "One a window, forty days from its last reading: at most three alive.", src("lib/watch.ts", "ANON_KEEP_SECONDS"))] },
   "nl:watch:due@lib/watch.ts": company("Stores whose video watching to read", "One sorted set for every store."),
   "nl:watch:folders:@lib/watch.ts": company("Stores that had any watching, a month", "One set a month for every store."),
-  "nl:watch:anon:@lib/watch.ts": { what: "Seconds watched counted against anonymous previews in the window", parts: [capped(windowsOver(40) * KEY, "One a window, forty days from its last reading: at most three alive.", src("lib/watch.ts", "ANON_KEEP_SECONDS"))] },
   "nl:watch:hold:@lib/watch.ts": {
     what: "Playback held for lesson player tokens still out",
     parts: [capped(
-      (tier) => (paidVideoSeconds(tier) / HOLD_MIN_SECONDS) * HOLD_MEMBER_BYTES,
-      "One sorted set a store: a member a token, of a minute at the least, and never more seconds held than the plan's hours, however many presses at once and whatever answer is lost (WATCH_HOLD reads and writes in one step); each goes at the first reading an interval after its token ran out, and the set with the store's other records at its closing.",
+      () => (Math.max(...TIERS.map(paidVideoSeconds)) / HOLD_MIN_SECONDS) * HOLD_MEMBER_BYTES,
+      "One sorted set a store: a member a token, of a minute at the least, and never more seconds held than the plan's hours when it was signed, however many presses at once and whatever answer is lost (WATCH_HOLD reads and writes in one step): the largest plan's hours are counted on every plan, since a store that goes to a smaller one keeps what it had held; each goes at the first reading an interval after its token ran out, and the set with the store's other records at its closing.",
       src("lib/watch-rules.ts", "HOLD_MIN_SECONDS", "HOLD_SETTLE_MS"),
       src("lib/watch.ts", "WATCH_HOLD"),
       src("lib/video-admission-rules.ts", "paidVideoSeconds"),

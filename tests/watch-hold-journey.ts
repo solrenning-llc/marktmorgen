@@ -145,6 +145,23 @@ export async function runWatchHold(world: World): Promise<void> {
   await start(LIMIT);
   await one(["SET", ANON, String(LIMIT / 2)]);
   is("a press that holds nothing puts no store in line to be read", [await hold(1800, VIDEO), await held(), await inLine()], ["kept", [], null]);
+  // GPT-6.1 Terra and Gemini 4 Neon on #6095: "busy" is for time that may come back, never for what is gone for the window.
+  await start(LIMIT / 2);
+  await one(["SET", ANON, String(LIMIT / 2)]);
+  await hold(LIMIT / 2 - 50);
+  await one(["ZREM", DUE, FOLDER]);
+  is("the previews' part used up, and students holding the rest: kept, not busy, and no store put in line", [await hold(600, VIDEO), await inLine()], ["kept", null]);
+  await start(100);
+  await hold(60);
+  await one(["ZREM", DUE, FOLDER]);
+  is("less than a minute past the students' part, whatever comes back: kept", [await hold(600, VIDEO), await inLine()], ["kept", null]);
+  await start(200);
+  await hold(150);
+  is("a minute past it once what is held comes back: busy", typeof await hold(600, VIDEO), "object");
+  await start(LIMIT);
+  await hold(LIMIT / 2, VIDEO);
+  await hold(LIMIT / 2 - 30);
+  is("the previews' part only held, not watched: busy, since it may come back", typeof await hold(600, VIDEO), "object");
   await start(30);
   is("nothing left at all: paused, for a visitor too", await hold(300, VIDEO), "paused");
 
@@ -170,6 +187,16 @@ export async function runWatchHold(world: World): Promise<void> {
   service.videos[VIDEO] += 350;
   await measure(FOLDER, at(60));
   is("two previews of one video share its watching, in the order they end; a student's token counts none", [await one(["GET", ANON]), await held()], ["350", ["p:" + VIDEO + ":200:200 201", "p:" + VIDEO + ":300:150 300", "s:300 300"]]);
+  // GPT-6.1 Terra on #6095: the service does not say who watched, so a student's minutes of a video count as its previews' first.
+  await start(LIMIT);
+  await hold(300, VIDEO);
+  await hold(1500);
+  service.videos[VIDEO] += 100;
+  await measure(FOLDER, at(60));
+  is("a student's watching of a video with a preview out is the preview's first", [await one(["GET", ANON]), await one(["GET", SECONDS])], ["100", "100"]);
+  service.videos[VIDEO] += 900;
+  await measure(FOLDER, at(120));
+  is("never past what the preview held; the rest is the students'", [await one(["GET", ANON]), await one(["GET", SECONDS])], ["300", "1000"]);
   await start(LIMIT);
   await one(["SET", ANON, String(LIMIT / 2 - 600)]);
   await hold(300, VIDEO);
@@ -205,7 +232,7 @@ export async function runWatchHold(world: World): Promise<void> {
 
   part("a reading writes all of it, or none");
   const state = async () => [await one(["GET", SECONDS]), await one(["GET", ANON]), await held(), await one(["HGET", LAST, VIDEO])];
-  for (const [what, key, value] of [["the window's figure", SECONDS, "12.5"], ["the previews' figure", ANON, "many"], ["a figure past counting", SECONDS, "9".repeat(16)]] as const) {
+  for (const [what, key, value] of [["the window's figure", SECONDS, "12.5"], ["the previews' figure", ANON, "many"], ["a figure past counting", SECONDS, "9".repeat(16)], ["the window's figure with a zero before it", SECONDS, "01"], ["the previews' figure with a zero before it", ANON, "00"]] as const) {
     await start(HOUR);
     await hold(300);
     await hold(300, VIDEO);
@@ -259,6 +286,8 @@ export async function runWatchHold(world: World): Promise<void> {
     ["the measured figure", ["SET", SECONDS, "12.5"], null],
     ["the measured figure, below nothing", ["SET", SECONDS, "-1"], null],
     ["the previews' figure", ["SET", ANON, "1500.5"], VIDEO],
+    ["the measured figure, a zero before it", ["SET", SECONDS, "01"], null],
+    ["the previews' figure, a zero before it", ["SET", ANON, "00"], VIDEO],
     ["a token held in another shape", ["ZADD", HOLDS, START, "x:0"], null],
     ["a preview's with no seconds counted", ["ZADD", HOLDS, START, `p:${VIDEO}:0a:300`], null],
     ["the figure of another kind", ["SADD", SECONDS, "x"], null],

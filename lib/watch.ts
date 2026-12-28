@@ -152,11 +152,15 @@ export async function watchedForAdmission(folder: string, month = calendarWindow
  * once are given one room between them. WATCH_READ adds what was watched, counts the previews' part of it and lets go
  * of what ran out in one step, every figure read before the first is written: all of it, or none. WATCH_LEAVE takes a
  * store out of the line only while nothing is held and no press came since its mark was read.
+ *
+ * The service says how long a video was watched, not by whom. So a video's growth is counted as its previews' first, as
+ * far as they held it, also when it was a student who watched that video meanwhile: the previews can come to their own
+ * figure early, and never pass it, and the students' part is never made less by it.
  */
 export const WATCH_HOLD = `-- marktmorgen:watch-hold:v1
 local function whole(v)
   if not v then return 0 end
-  if #v > 15 or not string.match(v, '^%d+$') then return nil end
+  if #v > 15 or v ~= '0' and not string.match(v, '^[1-9]%d*$') then return nil end
   return tonumber(v)
 end
 local limit, wanted, least, now = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4])
@@ -177,12 +181,14 @@ local left = limit - used
 local free = left - held
 local open = free
 local member = 's:' .. ARGV[8] .. ':'
+local spent = false
 if ARGV[9] ~= '' then
   local watched = whole(redis.call('GET', KEYS[5]))
   if not watched then return {'unread'} end
   local kept = math.ceil(math.max(0, left) * tonumber(ARGV[10]) / 10000)
   local most = math.floor(limit * (10000 - tonumber(ARGV[10])) / 10000)
   open = math.min(most - watched - previews, free - kept)
+  spent = math.min(most - watched, left - kept) < least
   member = 'p:' .. ARGV[9] .. ':' .. ARGV[8] .. ':'
 end
 local granted = math.min(wanted, open)
@@ -194,14 +200,14 @@ if granted >= least then
   return {'play', granted}
 end
 if left < least then return {'paused'} end
-if free >= least then return {'kept'} end
+if spent or free >= least then return {'kept'} end
 redis.call('ZADD', KEYS[4], 'NX', ARGV[6], ARGV[7])
 return {'busy', units[2]}`;
 
 export const WATCH_READ = `-- marktmorgen:watch-read:v1
 local function whole(v)
   if not v then return 0 end
-  if #v > 15 or not string.match(v, '^%d+$') then return nil end
+  if #v > 15 or v ~= '0' and not string.match(v, '^[1-9]%d*$') then return nil end
   return tonumber(v)
 end
 local function each(command, key, list)

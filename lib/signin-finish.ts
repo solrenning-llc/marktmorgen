@@ -21,14 +21,14 @@ import { HOLD_SECONDS, TWO_STEP_COOKIE, endRecoveryAccess, holdSignIn, resetIfDu
  *   - A session this browser already held is closed, not kept alongside.
  *   - A browser the account has never used is worth an email (noteSignIn).
  *
- * `failed` is where to send the person when nothing could be opened.
+ * With no address (a link that was spent, or has expired), the person is told so. When the database did not answer, or
+ * not in a way that reads, by whichever way they came, they are told that the login could not be confirmed.
  */
 export async function finishProvenSignIn(
   request: NextRequest,
   owner: string | null,
   way: "link" | "code" | "google",
   next: string,
-  failed = "/signin?status=expired",
 ): Promise<Response> {
   const origin = originFrom(request);
   const redirect = (path: string) => new Response(null, { status: 303, headers: { Location: `${origin}${path}`, "Cache-Control": "no-store" } });
@@ -64,7 +64,7 @@ export async function finishProvenSignIn(
     if (sessionId) await endSession(sessionId).catch(() => console.error("closing a login that could not be finished failed"));
     return redirect("/signin?status=login-unknown");
   }
-  if (!sessionId || !owner) return redirect(failed);
+  if (!sessionId || !owner) return redirect("/signin?status=expired");
 
   const previous = request.cookies.get(SESSION_COOKIE)?.value;
   if (previous && previous !== sessionId) await endSession(previous);

@@ -61,9 +61,10 @@ export async function POST(request: NextRequest) {
     return response;
   } catch {
     console.error("logging in after turning two-step login off failed");
-    // Two-step login is off and the link spent, but no session could be confirmed (CX-123 rule 24): nothing is
-    // handed out (one opened before the failure is closed), the waiting login's cookie goes, and a fresh emailed
-    // link logs in without the app (/signin login-unknown), never an error page.
+    // The link is spent and turned two-step login off, but no session could be confirmed, or not whether it was turned
+    // on again since (CX-123 rule 24): nothing is handed out (one opened before the failure is closed), the waiting
+    // login's cookie goes, and a fresh emailed link logs in, asking for a code only if it is on again (/signin
+    // login-unknown), never an error page.
     if (sessionId) await endSession(sessionId).catch(() => console.error("closing a login that could not be finished failed"));
     const response = away("/signin?status=login-unknown");
     response.headers.append("Set-Cookie", noWait);

@@ -149,12 +149,14 @@ async function main(): Promise<void> {
   const on = await finishProvenSignIn(linkRequest(), RACED, "google", "/studio");
   is("to the code, with no session", [where(on).pathname, cookieSet(on, SESSION_COOKIE), sessionsOf(RACED)], ["/signin/code", false, 0]);
 
-  part("The emailed link: the read after opening fails");
+  part("By link, code or Google: the read after opening fails");
   const UNREAD = "unread@race.example";
-  const restore = failReadAfterOpen();
-  const unread = await finishProvenSignIn(linkRequest(), UNREAD, "link", "/studio");
-  is("the read failed", restore(), true);
-  is("said as unknown, never as an expired link, no session cookie, and none left", [where(unread).searchParams.get("status"), cookieSet(unread, SESSION_COOKIE), sessionsOf(UNREAD)], ["login-unknown", false, 0]);
+  for (const way of ["link", "code", "google"] as const) {
+    const restore = failReadAfterOpen();
+    const unread = await finishProvenSignIn(linkRequest(), UNREAD, way, "/studio");
+    is(`the read failed (${way})`, restore(), true);
+    is("said as unknown, never as an expired link, no session cookie, and none left", [where(unread).searchParams.get("status"), cookieSet(unread, SESSION_COOKIE), sessionsOf(UNREAD)], ["login-unknown", false, 0]);
+  }
 
   part("The emailed link: the session opened too late could not be confirmed gone");
   const HELD = "held@race.example";

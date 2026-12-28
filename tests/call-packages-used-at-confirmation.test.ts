@@ -17,7 +17,7 @@
 import { addProduct, claimHandle, ensureStatsId, setCallPackage, setProductCall, setStripeAccount, setSubscription, storeForEmail, type Listing, type Store } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
 import { holdSession, packageState, readBought, recordPackage } from "@/lib/call-packages";
-import { CONFIRMED_SECONDS, confirmBooking, moveBooking, type CallListing } from "@/lib/calls";
+import { confirmBooking, moveBooking, type CallListing } from "@/lib/calls";
 import type { CallSetup } from "@/lib/call-setup";
 import { createHash } from "node:crypto";
 import { store as redis } from "./redis-stub";
@@ -154,8 +154,6 @@ async function main(): Promise<void> {
     const bought = await buy(store, product, PAID);
     await holdSession(store, PAID, sessionId("d", 0), nowSeconds() - 3_600);
     await holdSession(store, PAID, sessionId("d", 1), nowSeconds() - 3_600);
-    // Confirmed by a mark alone (a session confirmed before the confirmation wrote it down): a reading writes it down.
-    redis.run(["SET", markOf(sessionId("d", 0)), "1", "NX", "EX", CONFIRMED_SECONDS]);
     const pipeline = redis.pipeline.bind(redis);
     redis.pipeline = (async (commands: (string | number)[][]) => {
       const answers = await pipeline(commands);
@@ -163,11 +161,14 @@ async function main(): Promise<void> {
       return commands[0][0] === "SADD" && last[0] === "EXISTS" ? answers.map((a, i) => (i === answers.length - 1 ? "1" : a)) : answers;
     }) as typeof redis.pipeline;
     try {
-      is("one used, two left", await left(PAID), 2);
+      is("the confirmation throws, to be tried again", await confirmFromPackage(store, product, PAID, sessionId("d", 0)), "threw");
     } finally {
       redis.pipeline = pipeline;
     }
     is("the record of how its holds ended is kept", Number(redis.run(["SCARD", `nl:pkg:t:${createHash("sha256").update(bought.token).digest("hex")}:used`])) >= 1, true);
+    is("and no mark was written", redis.run(["EXISTS", markOf(sessionId("d", 0))]), 0);
+    is("tried again, it confirms", await confirmFromPackage(store, product, PAID, sessionId("d", 0)), "confirmed");
+    is("one used, two left", await left(PAID), 2);
     moveBothClocks(441 * DAY);
     is("day 441: the used session stays used, the unpaid one free", await left(PAID), 2);
   }

@@ -437,8 +437,8 @@ export function packageOf(meta: unknown): string {
 
 /**
  * Writes a session from a package down with its package before its mark
- * (lib/call-packages.ts, packageSessionUsed): imported when needed, since that
- * file reads this one's confirmation mark.
+ * (lib/call-packages.ts, packageSessionUsed): imported when needed, by a
+ * session that came from one.
  */
 async function packageSessionUsed(pkg: string, session: string): Promise<void> {
   if (!pkg) return;

@@ -701,7 +701,7 @@ async function purchaseFromSession(
     const product = bought ? await find(meta.product) : null;
     if (!bought || !product) return null;
     if ((await refundedFor(account, session, meter)) !== false) return null;
-    // The marks of its holds, the record of paid sessions and a seen session written down, by how large the record came.
+    // Its record of paid sessions, and the bytes of the package itself, by how large it came.
     await meter?.take(packageReadCommands(bought));
     const state = await packageState(bought);
     return { customer: null, purchase: {

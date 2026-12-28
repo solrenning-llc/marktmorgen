@@ -15,7 +15,7 @@
 import { addProduct, claimHandle, ensureStatsId, setCallPackage, setProductCall, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
 import { packageLimitWords, packageSaving, parseCallPackage } from "@/lib/call-package-rules";
-import { boughtByToken, holdSession, packageCheckout, packageState, prepareSession, readBought, recordPackage } from "@/lib/call-packages";
+import { boughtByToken, holdSession, packageCheckout, packageSessionUsed, packageState, prepareSession, readBought, recordPackage } from "@/lib/call-packages";
 import type { CallSetup } from "@/lib/call-setup";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -115,7 +115,7 @@ async function main(): Promise<void> {
   is("held sessions count", (await packageState((await readBought(PAID))!)).left, 1);
   await holdSession(store, PAID, `cs_test_expired${"x".repeat(20)}`, Math.floor(Date.now() / 1000) - 3_600);
   is("a hold that ran out unpaid comes back", (await packageState((await readBought(PAID))!)).left, 1);
-  redis.run(["SET", `nl:call:confirmed:cs_test_expired${"x".repeat(20)}`, "1"]);
+  await packageSessionUsed(PAID, `cs_test_expired${"x".repeat(20)}`);
   is("unless it was booked after all", (await packageState((await readBought(PAID))!)).left, 0);
   is("a sixth is refused", await holdSession(store, PAID, `cs_test_late${"x".repeat(20)}`, soon), false);
   const usedUp = await prepareSession(store, bought.token, "https://marktmorgen.com", product.id);

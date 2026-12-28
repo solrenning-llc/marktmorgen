@@ -47,6 +47,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     const status = url.searchParams.get("status") ?? "";
     const after = url.searchParams.get("starting_after");
     if (status !== "paid") pages.push(status);
+    // An empty id is none to start after: Stripe refuses it.
+    if (after === "") return json({ error: { type: "invalid_request_error", message: "You passed an empty string for 'starting_after'." } }, 400);
     // Stripe finalizes the member's draft once the first of the two lists is answered.
     if (finalizes === pages.length) lists = { open: [...(lists.open ?? []), ...(lists.draft ?? [])], ...(staysDraft ? { draft: lists.draft ?? [] } : {}) };
     const given = asIs.get(`${status} ${pages.filter((one) => one === status).length}`);
@@ -105,6 +107,11 @@ async function main() {
     is(`${count}: the calls taken`, 1000 - held.left, OWN + (asked - 1) + 2 * count);
   }
 
+  {
+    const again = await tryMember(1000, { draft: [invoice("draft", 1, { metadata: { closing_draft: "1" } })] });
+    is("one marked by a hold before, and let go on since: kept again, and written down once", [again.drafts, again.kept, 1000 - again.left], [1, 1, OWN + 2]);
+  }
+
   part("A draft Stripe finalizes while the lists are read is voided like any open invoice");
   for (const stays of [false, true]) {
     finalizes = stays ? 1 : 2;
@@ -138,6 +145,8 @@ async function main() {
     const page = await tryMember(OWN, { [status]: many(status, 101) });
     is(`${status}: no call left for the second page`, [page.written, page.over, page.failed, page.left, pages.filter((s) => s === status).length], [0, 1, 0, 0, 1]);
   }
+  const both = await tryMember(OWN, { draft: many("draft", 1), open: many("open", 101) });
+  is("no call left for the second page of the open ones, with a draft read before", [both.written, both.over, both.failed], [0, 1, 0]);
   const short = await tryMember(OWN + 1 + 100, { open: many("open", 101) });
   is("one call short of the last void", [short.written, short.over, short.failed], [0, 1, 0]);
   const exact = await tryMember(OWN + 1 + 101, { open: many("open", 101) });

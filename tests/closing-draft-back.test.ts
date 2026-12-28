@@ -117,6 +117,7 @@ async function main() {
     is("done", await run(), { done: true, released: 1, failed: 0 });
     is("the draft goes on, and its record is gone", [advancing(), await kept()], [[true], null]);
     is("the subscription first, then the draft", calls, [`POST /subscriptions/${SUB}`, `POST /invoices/${DRAFT}`]);
+    is("the draft's write has a key of its own for this closing", keys, [`closing-draft-back:${DRAFT}:${ENDED_AT}`]);
   }
 
   for (const how of ["refused", "outage", "lost"] as const) {
@@ -160,7 +161,8 @@ async function main() {
 
   part("A walk that takes two days does not forget the draft it passed on the first");
   {
-    const { store, run, kept, folder } = await setup();
+    const { store, run, kept, folder } = await setup([DRAFT]);
+    invoices.set(SECOND, { id: SECOND, object: "invoice", status: "draft", auto_advance: false });
     const member = { ...sub, id: "sub_ClosingMember02", metadata: { ...sub.metadata }, pause_collection: { behavior: "void" } };
     later = [member];
     refusals.set(DRAFT, ["refused"]);
@@ -172,11 +174,16 @@ async function main() {
       return real(input, init);
     }) as typeof fetch;
     is("the first day stops at the second page", [await run(), freed, member.pause_collection], [{ done: false, released: 0, failed: 2 }, false, { behavior: "void" }]);
+    const told: string[] = [];
+    await redis.pipeline([["ZADD", HELD_INDEX, Number(ENDED_AT), storeRef(store)]]);
+    await setSubscription(EMAIL, { customerId: "cus_closingdraftback1", subscriptionId: "sub_closingdraftback1", active: true, tier: "creator", cycle: "month", trialEnds: 0 });
+    is("and tells no buyer that the store goes on, with a member still held", [(await releaseRestarted(Date.now() + 60_000, async (s) => told.push(s.handle) > 0)).map((r) => r.state), told], [["held"], []]);
     globalThis.fetch = real;
-    is("the second day ends the walk, and is not done", [await run(), freed, member.pause_collection, await kept()], [{ done: false, released: 1, failed: 0 }, true, null, DRAFT]);
-    is("the third day the draft goes on: done", [await run(), advancing(), await kept()], [{ done: true, released: 0, failed: 0 }, [true], null]);
+    await redis.pipeline([["HSET", workKey(folder), `d:${member.id}`, SECOND]]);
+    refusals.set(SECOND, ["refused"]);
+    is("the second day ends the walk with a draft refused there too, and is not done", [await run(), freed, member.pause_collection, await kept()], [{ done: false, released: 0, failed: 1 }, true, null, DRAFT]);
+    is("the third day both drafts go on: done", [await run(), advancing(), await kept()], [{ done: true, released: 0, failed: 0 }, [true, true], null]);
     is("and nothing is left written down", await redis.pipeline([["HGET", workKey(folder), "dw"]]), [null]);
-    void store;
   }
 
   part("Two drafts, the second one failing");
@@ -223,7 +230,15 @@ async function main() {
     const { run, folder } = await setup();
     delete sub.metadata.store_hold;
     await redis.pipeline([["HDEL", workKey(folder), `d:${SUB}`]]);
+    const pipeline = redis.pipeline;
+    const asked: string[] = [];
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      asked.push(...commands.map((command) => String(command[0])));
+      return pipeline.call(redis, commands);
+    }) as typeof redis.pipeline;
     is("done, nothing written", [await run(), calls], [{ done: true, released: 0, failed: 0 }, []]);
+    redis.pipeline = pipeline;
+    is("and its drafts not asked for", asked.filter((command) => command === "HGET").length, 1);
   }
 
   part("The list of waiting drafts not read: nothing is let go on it");
@@ -235,6 +250,17 @@ async function main() {
     redis.pipeline = pipeline;
     is("nothing written to Stripe", calls, []);
   }
+  for (const [what, command, refuse] of [["written down", "HSET", true], ["taken back", "HDEL", false]] as const) {
+    part(`That a draft waits, ${what} with an answer not known: the walk stops, and is not said done`);
+    const { run } = await setup();
+    if (refuse) refusals.set(DRAFT, ["refused"]);
+    const pipeline = redis.pipeline;
+    redis.pipeline = (async (commands: (string | number)[][]) => (commands[0][0] === command && commands[0][2] === "dw" ? ["OK"] : pipeline.call(redis, commands))) as typeof redis.pipeline;
+    is("stopped", await run().then(() => "went on", () => "stopped"), "stopped");
+    redis.pipeline = pipeline;
+    is("the next run is done", (await run()).done, true);
+  }
+
   part("A draft is written down before it is kept, so no hold cut short loses one (read before review)");
   for (const how of ["the note", "the note's answer", "the second draft", "the pause"] as const) {
     const { store, folder, kept, run } = await setup([DRAFT, SECOND]);

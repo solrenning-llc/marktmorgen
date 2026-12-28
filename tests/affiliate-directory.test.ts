@@ -149,6 +149,10 @@ async function main(): Promise<void> {
   is("with nothing saved since, the kept rows are shown without reading the stores", await reads(), [1, 0]);
   await redisPipeline([["DEL", "nl:dir:saves", "nl:dir:page"]]);
   is("before any save is counted, the rows are kept too", [await reads(), await reads()], [[1, 1], [1, 0]]);
+  for (const page of [{ saves: "0", rows: "stale" }, { saves: "0" }, null, 7]) {
+    await redisPipeline([["DEL", "nl:dir:saves"], ["SET", "nl:dir:page", JSON.stringify(page)]]);
+    is(`kept rows that do not read (${JSON.stringify(page)}): the stores are read, and the rows kept again`, [await reads(), await reads()], [[1, 1], [1, 0]]);
+  }
   for (const odd of [7, "x", {}]) {
     const real = redis.pipeline;
     let kept = 0;

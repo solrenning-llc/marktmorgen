@@ -17,7 +17,9 @@ const view = (counts: Counts, initial: unknown = { live: true }) =>
 const PAY = "pay anyone PayPal did not pay from there";
 const said = (html: string, words: string[]) => words.map((text) => html.includes(text));
 
-const note = (html: string) => html.match(/<p class="notice notice-warn mt-3 text-sm" role="status">(We could not match.*?)<\/p>/)?.[1].replace(/<[^>]*>/g, "").replaceAll("&#x27;", "'") ?? null;
+/** What markup says, its tags left out: each piece from where its tag ends. */
+const textOf = (html: string) => html.split("<").map((piece) => piece.slice(piece.indexOf(">") + 1)).join("");
+const note = (html: string) => textOf(html.match(/<p class="notice notice-warn mt-3 text-sm" role="status">(We could not match.*?)<\/p>/)?.[1] ?? "").replaceAll("&#x27;", "'") || null;
 const ONE =
   "We could not match PayPal's answer for 1 payment to the amount and PayPal address we sent. Please do not pay this person again. " +
   "The payment stays on the way until PayPal's answer is clear. We can ask PayPal again only while the PayPal app that sent it is connected here and working. " +

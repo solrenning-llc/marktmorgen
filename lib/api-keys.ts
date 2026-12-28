@@ -543,8 +543,12 @@ export async function revokeAllKeys(sid: string, apply: (commands: (string | num
     if (stored) hashes.push(stored.hash);
   }
   // `apply` sends the deletes: the closing walk's makes them only while it still holds the store's lock (lib/closed-store-data.ts, fencedBy).
-  if (hashes.length) await apply(hashes.map((hash) => ["DEL", lookupKey(hash)]));
-  await apply([["DEL", listKey(sid)], ["DEL", holdKey(sid)], ["DEL", usedKey(sid)]]);
+  // Its steps read their own answers. Here they are read before the list goes: it is the only way back to a lookup left.
+  for (const commands of [hashes.map((hash) => ["DEL", lookupKey(hash)]), [["DEL", listKey(sid)], ["DEL", holdKey(sid)], ["DEL", usedKey(sid)]]]) {
+    if (!commands.length) continue;
+    const gone = await apply(commands);
+    if (apply === redisPipeline && !repliesFor(gone, commands.length)?.every((reply) => reply === 0 || reply === 1)) throw new UnknownReplyError("the deletes of a store's API keys");
+  }
   return hashes.length;
 }
 

@@ -13,7 +13,7 @@
  *
  * Synthetic: stand-ins for PayPal, Stripe and Redis; no money, account or credential is real.
  */
-import { connectPayPal, payWithPayPal, settlePayPal } from "@/lib/paypal-payouts";
+import { UNKNOWN_MANUAL_AFTER_MS, connectPayPal, payWithPayPal, settlePayPal } from "@/lib/paypal-payouts";
 import { ERASING_KEY, claimHandle, closeStoreRecord, ensureStatsId, ensureStoreId, erasingField, moveAccount, ownerKey, setAffiliateSetting, setCurrency, setStripeAccount, storeForEmail, storeIdCommand, storeRef, type Store } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { markLive } from "./live-store";
@@ -208,6 +208,24 @@ async function main(): Promise<void> {
   await settlePayPal(legacy);
   is("its batch is still on its way", await openLeft(), 1);
 
+  part("A batch with no known answer for a week, of a store from before ids: marked for the creator's check only while the record is that store's own");
+  for (const [whose, statsId, marked] of [["another store's record there", "statsnew0001", 0], ["its own record there", STATS, 1]] as const) {
+    redis.run(["DEL", `nl:pp:open:${STATS}`]);
+    redis.run(["SET", owner, JSON.stringify({ statsId: STATS, handle: "raceharbor" })]);
+    lostPost = true;
+    await payWithPayPal(legacy);
+    lostPost = false;
+    const [field, raw] = redis.run(["HGETALL", `nl:pp:open:${STATS}`]) as string[];
+    const week = JSON.parse(raw) as { at: number };
+    redis.run(["HSET", `nl:pp:open:${STATS}`, field, JSON.stringify({ ...week, at: week.at - UNKNOWN_MANUAL_AFTER_MS })]);
+    redis.run(["SET", owner, JSON.stringify({ statsId, handle: "raceharbor" })]);
+    const month = `nl:pp:unk:month:${new Date().toISOString().slice(0, 7)}`;
+    const before = Number(redis.run(["HGET", month, "manual"]) ?? 0);
+    posts.length = 0;
+    await settlePayPal(legacy);
+    const left = JSON.parse(String(redis.run(["HGET", `nl:pp:open:${STATS}`, field]))) as { m?: number };
+    is(`${whose}: ${marked ? "marked and counted once" : "not marked, not counted"}, and nothing is sent`, [field[0], left.m ?? 0, Number(redis.run(["HGET", month, "manual"]) ?? 0) - before, posts.length], ["?", marked, marked, 0]);
+  }
 
   // Codex L: unlike unknown-batch retry, a known-batch status read holds no PayPal lock. A real account move can
   // finish during that read; the same sid then resolves to a different ref, where the closing walk writes its mark.

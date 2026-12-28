@@ -259,7 +259,11 @@ async function main(): Promise<void> {
       ["a count other than once", [[1, 2]]],
       ["a field written twice", [[2, 1]]],
       ["the store gone", [-1]],
+      ["already marked, or there no more", [[0, 0]]],
+      ["marked over the entry", [[0, 1]]],
+      ["marked as a new field", [[1, 1]]],
     ] as const) {
+      const known = ["the store gone", "already marked, or there no more", "marked over the entry", "marked as a new field"].includes(what);
       await seed(store);
       next = "drop-before";
       await payWithPayPal(store);
@@ -274,8 +278,8 @@ async function main(): Promise<void> {
         redis.pipeline = real;
         console.error = quiet;
       }
-      // -1 is an answer: the store is gone or being deleted, and nothing is left to say about its batch.
-      is(`${what}: ${answer[0] === -1 ? "known, nothing said" : "said as not known, never taken for done"}`, said.some((line) => line.includes("marking a PayPal batch for a manual check")), answer[0] !== -1);
+      // The last four are answers of the script: nothing is left to say about the batch.
+      is(`${what}: ${known ? "known, nothing said" : "said as not known, never taken for done"}`, said.some((line) => line.includes("marking a PayPal batch for a manual check")), !known);
       const [raw] = await redis.pipeline([["HGETALL", OPEN]]);
       const kept = JSON.parse(String((raw as string[])[1])) as { m?: unknown };
       is(`${what}: not marked, not counted, still on its way`, [kept.m ?? null, (await counts()).manual ?? 0, await fields()], [null, 0, ["?"]]);

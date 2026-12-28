@@ -167,14 +167,36 @@ async function main(): Promise<void> {
     [`https://marktmorgen.com/@returnshop/p/${bundle.product.id}?pick=count&rtoken=${token}#buy`, 0]);
 
   part("The code's own answers keep the link while it may still work");
-  const press = async (id: string, link: string, ip: string, more: [string, string][] = []) => {
+  const press = async (id: string, link: string, ip: string, more: [string, string][] = [], boxChecked = true) => {
     const form = new FormData();
-    for (const [name, value] of [["handle", "returnshop"], ["product", id], ["rtoken", link], ["billing_country", "US"], ...more]) form.set(name, value);
-    const answer = await checkoutRoute(new NextRequest("https://marktmorgen.com/api/store/checkout", { method: "POST", body: withConsent(form), headers: { host: "marktmorgen.com", "x-forwarded-for": ip } }));
+    for (const [name, value] of [["handle", "returnshop"], ["product", id], ["rtoken", link], ["billing_country", "US"], ...more]) name === "pick" ? form.append(name, value) : form.set(name, value);
+    const answer = await checkoutRoute(new NextRequest("https://marktmorgen.com/api/store/checkout", { method: "POST", body: boxChecked ? withConsent(form) : form, headers: { host: "marktmorgen.com", "x-forwarded-for": ip } }));
     await runAfter();
     return answer.headers.get("location")?.replace("https://marktmorgen.com/@returnshop/p/", "");
   };
   const alone = await linkFor(PAST, pastProduct);
+  const gift: [string, string] = ["gift_to", "friend@example.com"];
+  for (const [what, link, more, back] of [
+    ["the product alone", "", [], "?consent=needed#buy"],
+    ["a gift", "", [gift], "?consent=needed&gift=consent#gift"],
+    ["a group", "", [["people", "3"]], "?consent=needed&group=consent#group"],
+    ["the product alone, with a link", alone, [], `?consent=needed&rtoken=${alone}#returning`],
+  ] as [string, string, [string, string][], string][]) {
+    is(`the box not checked for ${what}: back to its own place`, await press(pastProduct, link, "198.51.100.70", more, false), `${pastProduct}${back}`);
+  }
+  for (const more of [gift, ["people", "3"], ["pay", "plan"], ["preorder", "yes"]] as [string, string][]) {
+    is(`a member price asked with ${more[0]}: told, with the link kept`, await press(pastProduct, alone, "198.51.100.71", [["member", "10"], more]), `${pastProduct}?member=alone&rtoken=${alone}#buy`);
+  }
+  for (const more of [["people", "3"], ["preorder", "yes"]] as [string, string][]) {
+    is(`${more[0]} on the form: told, with the link kept`, await press(pastProduct, alone, "198.51.100.72", [more]), `${pastProduct}?returning=other&rtoken=${alone}#returning`);
+  }
+  is("the country asked on another page: back to that page", await press(pastProduct, "", "198.51.100.73", [["from", "renew"], ["billing_country", ""]]), `https://marktmorgen.com/@returnshop/renew/${pastProduct}?status=country`);
+  is("the two a bundle asks are not sent back to choose", await press(bundle.product.id, "", "198.51.100.74", parts.slice(0, 2).map((one) => ["pick", one] as [string, string])), "https://checkout.stripe.com/c/pay/test");
+  opened.pop();
+  const whole = await addProduct(OWNER, "All three guides", "", "20", null);
+  if (!whole.ok || !(await setProductBundle(OWNER, whole.product.id, parts)).ok) throw new Error("could not make the whole bundle");
+  is("a bundle with nothing to choose is not sent back to choose", await press(whole.product.id, "", "198.51.100.75"), "https://checkout.stripe.com/c/pay/test");
+  opened.pop();
   is("a gift on the form: told, with the link kept", await press(pastProduct, alone, "198.51.100.61", [["gift_to", "friend@example.com"]]), `${pastProduct}?returning=other&rtoken=${alone}#returning`);
   const line = redis.pipeline;
   redis.pipeline = (async (commands: (string | number)[][]) => (commands[0][0] === "SET" && commands[0].includes("NX") && commands.length === 1 && String(commands[0][1]).startsWith("nl:rcode:link:") ? ["odd"] : line(commands))) as typeof redis.pipeline;

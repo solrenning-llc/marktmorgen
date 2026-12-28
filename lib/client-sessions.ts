@@ -42,7 +42,7 @@ export type ClientSessions =
       /** Sessions to come, and past ones, left out by the caps. */
       upcomingMore: number;
       pastMore: number;
-      /** The reading of the store's bookings stopped while Stripe still had older ones. */
+      /** Some bookings could not be read: the reading stopped while Stripe still had some, or a buyer's address did not read. */
       partial: boolean;
       notes: ClientNote[];
       tasks: ClientTask[];
@@ -137,7 +137,8 @@ export async function clientSessions(store: Store, token: string, reads: Session
     past: shownPast,
     upcomingMore: upcoming.length - shownUp.length,
     pastMore: past.length - shownPast.length,
-    partial: reading.partial,
+    // A booking whose buyer address did not read may be this client's: the list says it may be incomplete.
+    partial: reading.partial || shared.unsure > 0,
     notes: shared.notes.filter((note) => shown.has(note.session)),
     tasks: shared.tasks.filter((task) => shown.has(task.session)),
   };

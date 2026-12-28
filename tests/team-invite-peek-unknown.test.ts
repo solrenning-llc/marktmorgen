@@ -3,7 +3,7 @@
  * (app/signin/join/page.tsx, peekInvite in lib/team.ts): the invitation read
  * in an unknown shape, or a read behind it that failed (the store, the team),
  * is unknown, never "That invitation no longer works". The page then sends
- * the person to the honest "Joining did not finish / Nothing was changed",
+ * the person to the honest "Joining did not finish / Open the invitation again",
  * as app/api/auth/join already does when the same read throws.
  */
 import { createHash } from "node:crypto";

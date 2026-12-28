@@ -54,7 +54,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 }) as typeof fetch;
 
 /** One member paid for 30 days by INVOICE, half of them past DAY; `knownIntent` is whether the hold kept its payment. */
-async function run(label: string, knownIntent: boolean, next: World) {
+async function run(label: string, knownIntent: boolean, next: World, options: { final?: boolean } = {}) {
   redis.clear();
   posts = [];
   world = next;
@@ -67,7 +67,7 @@ async function run(label: string, knownIntent: boolean, next: World) {
     ["HSET", paidKey(folder), SUB, JSON.stringify({ inv: INVOICE, ...(knownIntent ? { pi: INTENT } : {}), amt: 1000, tot: 1000, cur: "usd", ps: DAY_SECONDS - 15 * 86_400, pe: DAY_SECONDS + 15 * 86_400, e: "member@example.com" })],
     ["HSET", workKey(folder), "calls", CALLS],
   ]);
-  const out = await giveBackUnused(seller, DAY);
+  const out = await giveBackUnused(seller, DAY, options);
   const [raw, calls] = await redis.pipeline([["HGET", paidKey(folder), SUB], ["HGET", workKey(folder), "calls"]]);
   const saved = JSON.parse(String(raw)) as { r?: string };
   const result = typeof out === "object" ? out : null;
@@ -191,6 +191,12 @@ async function main() {
   const before = await run("oursback", true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, amount_refunded: 1000 }) }), refunds: [ours] });
   is("nothing POSTed, settled done with its amount", [posts, before.settled, before.result?.done.map((d) => d.amount), before.result?.none], [[], "done", [1000], 0]);
   await triedAgain("jpypart", true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, currency: "jpy", amount_refunded: 999 }) }) }, 3);
+  for (const [key, over] of [["jpyfinal", {}], ["jpypartfinal", { amount_refunded: 999 }]] as const) {
+    part(`On the closing day, in another currency${key === "jpyfinal" ? "" : ", given back all but one"}: the closing does not wait for it for ever`);
+    const last = await run(key, true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, currency: "jpy", ...over }) }) }, { final: true });
+    is("nothing POSTed, final, no longer listed", [posts, last.settled, last.listed, last.result?.failed], [[], "over", 0, 0]);
+    is("its member is told what was not given back automatically", last.result?.unmade.map((u) => [u.sub, u.amount > 0, u.cur, u.email]), [[SUB, true, "usd", "member@example.com"]]);
+  }
   part("This payment's charge is not expanded (only its id)");
   await triedAgain("chargeid", true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: "ch_closeown1" }) }, 3);
 

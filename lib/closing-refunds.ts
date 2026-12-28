@@ -341,7 +341,8 @@ async function readCharge(account: string, intent: string, count: () => void): P
 
 /**
  * What is owed is in the invoice's currency, and a refund is asked for in the charge's: in another one the same number
- * is another amount, so nothing is given back on it (#4715), and the member is tried again.
+ * is another amount, so nothing is given back on it (#4715). The member is tried again until the closing day, when
+ * they are told that it was not made automatically (notMade), so the closing can end.
  */
 function inCurrency(charge: Record<string, unknown>, currency: string): void {
   if (charge.currency !== currency) throw new Error("this payment's charge is not in the currency of its invoice");
@@ -431,17 +432,25 @@ export async function giveBackUnused(
       row: UnusedRow,
       intents: string[],
       whole: boolean,
-      ops: { settle: (r: PaidPeriod["r"], amount?: number) => Promise<void>; short: (give: number) => Promise<void>; count: () => void; final: boolean },
+      ops: { settle: (r: PaidPeriod["r"], amount?: number) => Promise<void>; short: (give: number) => Promise<void>; notMade: () => Promise<void>; count: () => void; final: boolean },
     ) => {
       type Read = { intent: string; charge: Record<string, unknown>; refunded: number; away: number; prior: { state: "done" | "pending"; amount: number } | null; failures: number };
-      const readAll = async (): Promise<Read[] | "none" | "disputed"> => {
+      const readAll = async (): Promise<Read[] | "none" | "disputed" | "unmade"> => {
         const taken: { intent: string; charge: Record<string, unknown> }[] = [];
         for (const intent of intents) taken.push({ intent, charge: await readCharge(account, intent, ops.count) });
         // One of them in another currency: the amounts cannot be added up, so nothing is given back on any. But when
-        // every one is disputed or was given back whole, nothing is left to give, in whatever currency: a creator who
-        // refunds a member by hand ends the wait, as with an invoice paid in one charge.
-        if (taken.some((c) => c.charge.currency !== row.paid.cur) && taken.every((c) => c.charge.disputed === true || c.charge.amount_refunded === c.charge.amount)) {
-          return taken.some((c) => c.charge.disputed === true) ? "disputed" : "none";
+        // each was given back whole, or what its disputes took and its refunds are all of it, nothing is left to give, in
+        // whatever currency: a creator who refunds a member by hand ends the wait, as with an invoice paid in one charge.
+        if (taken.some((c) => c.charge.currency !== row.paid.cur)) {
+          let lost = false;
+          let left = false;
+          for (const { charge } of taken) {
+            const away = await disputedAway(charge, ops.count);
+            if (away > 0) lost = true;
+            if (away + (charge.amount_refunded as number) < (charge.amount as number)) left = true;
+          }
+          if (!left) return lost ? "disputed" : "none";
+          if (ops.final) return "unmade";
         }
         const reads: Read[] = [];
         for (const { intent, charge } of taken) {
@@ -465,6 +474,10 @@ export async function giveBackUnused(
       let disputed = false;
       for (let round = 0; ; round += 1) {
         const charges = await readAll();
+        if (charges === "unmade") {
+          await ops.notMade();
+          return;
+        }
         if (typeof charges === "string") {
           await ops.settle(charges);
           out[charges] += 1;
@@ -621,8 +634,9 @@ export async function giveBackUnused(
         await giveCallsBack().catch((failed) => console.error("giving back a closing's calls failed; not tried again", failed));
         throw error;
       }
-      // Past the call budget: on the closing day it is final, and its member is told honestly that it was not made
-      // automatically (not that the balance did not cover it), with what is left to give and the creator's contact.
+      // Past the call budget, or paid in another currency (inCurrency): on the closing day it is final, and its member
+      // is told honestly that it was not made automatically (not that the balance did not cover it), with what is left
+      // to give and the creator's contact.
       const notMade = async () => {
         if (options.final) {
           const amount = stillToGive(row.unused, row.paid.back ?? 0);
@@ -652,7 +666,7 @@ export async function giveBackUnused(
             await notMade();
             continue;
           }
-          await giveSplit(row, intents, whole, { settle, short, count, final: options.final === true });
+          await giveSplit(row, intents, whole, { settle, short, notMade, count, final: options.final === true });
           continue;
         }
         const intent = intents[0];
@@ -669,6 +683,10 @@ export async function giveBackUnused(
         if (charge.currency !== row.paid.cur && charge.amount_refunded === charge.amount) {
           await settle("none");
           out.none += 1;
+          continue;
+        }
+        if (charge.currency !== row.paid.cur && options.final) {
+          await notMade();
           continue;
         }
         inCurrency(charge, row.paid.cur);

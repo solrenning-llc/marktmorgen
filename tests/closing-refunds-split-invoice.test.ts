@@ -59,7 +59,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (path === "/disputes") {
     const charge = String(url.searchParams.get("charge"));
     const pi = `pi_${charge.slice(3)}`;
-    const rows = (disputes.get(pi) ?? []).map((d, i) => ({ id: `dp_closetwo${i}`, object: "dispute", charge, payment_intent: pi, amount: d.amount, currency: "usd", status: d.status, balance_transactions: [] }));
+    const rows = (disputes.get(pi) ?? []).map((d, i) => ({ id: `dp_closetwo${i}`, object: "dispute", charge, payment_intent: pi, amount: d.amount, currency: charges.get(pi)?.currency ?? "usd", status: d.status, balance_transactions: [] }));
     return Response.json({ object: "list", has_more: false, data: rows });
   }
   if (path === "/refunds" && init?.method === "POST") {
@@ -150,7 +150,7 @@ async function main() {
   is("the member stays listed", (await unusedRows(yen.shop, DAY)).length, 1);
 
   part("With one in another currency, and the creator gave back or lost every one of them: nothing is left to give, and the member is settled");
-  const gone = async (label: string, a: { refunded: number; currency?: string; disputed?: boolean }, b: { refunded: number; currency?: string; disputed?: boolean }) => {
+  const gone = async (label: string, a: { refunded: number; currency?: string; disputed?: boolean }, b: { refunded: number; currency?: string; disputed?: boolean; took?: number; status?: string }, final = false) => {
     redis.clear();
     charges.clear();
     disputes.clear();
@@ -159,9 +159,9 @@ async function main() {
     charges.set(A, { amount: 4000, refunded: a.refunded, currency: a.currency });
     charges.set(B, { amount: 6000, refunded: b.refunded, currency: b.currency });
     if (a.disputed) disputes.set(A, [{ amount: 4000, status: "lost" }]);
-    if (b.disputed) disputes.set(B, [{ amount: 6000, status: "lost" }]);
+    if (b.disputed) disputes.set(B, [{ amount: b.took ?? 6000, status: b.status ?? "lost" }]);
     const shop = await seller(label);
-    const done = await giveBackUnused(shop.shop, DAY);
+    const done = await giveBackUnused(shop.shop, DAY, { final });
     disputes.clear();
     const { r } = await saved(shop.folder);
     return [posts.length, r ?? null, typeof done === "object" ? [done.failed, done.none, done.disputed] : done, (await unusedRows(shop.shop, DAY)).length];
@@ -171,6 +171,11 @@ async function main() {
   is("the yen disputed, the dollars given back whole", await gone("yenlost", { refunded: 4000 }, { refunded: 0, currency: "jpy", disputed: true }), [0, "disputed", [0, 0, 1], 0]);
   is("the yen given back whole, the dollars not: still to do", await gone("halfback", { refunded: 0 }, { refunded: 6000, currency: "jpy" }), [0, null, [1, 0, 0], 1]);
   is("the yen given back all but one: still to do", await gone("nearback", { refunded: 4000 }, { refunded: 5999, currency: "jpy" }), [0, null, [1, 0, 0], 1]);
+  is("the yen disputed in part: still to do", await gone("partlost", { refunded: 4000 }, { refunded: 0, currency: "jpy", disputed: true, took: 2000 }), [0, null, [1, 0, 0], 1]);
+  is("the yen disputed in part and the rest given back: nothing left", await gone("partboth", { refunded: 4000 }, { refunded: 4000, currency: "jpy", disputed: true, took: 2000 }), [0, "disputed", [0, 0, 1], 0]);
+  is("the yen's dispute won, its money back with the creator: still to do", await gone("yenwon", { refunded: 4000 }, { refunded: 0, currency: "jpy", disputed: true, status: "won" }), [0, null, [1, 0, 0], 1]);
+  is("on the closing day: final, and told as not made automatically", await gone("yenfinal", { refunded: 0 }, { refunded: 0, currency: "jpy" }, true), [0, "over", [0, 0, 0], 0]);
+  is("and when nothing is left to give, settled on that day as before", await gone("yenfinalback", { refunded: 4000 }, { refunded: 6000, currency: "jpy" }, true), [0, "none", [0, 1, 0], 0]);
   unreadRow = true;
   is("a payment that does not read beside it: still to do", await gone("unreadyen", { refunded: 4000, currency: "jpy" }, { refunded: 6000 }), [0, null, [1, 0, 0], 1]);
   unreadRow = false;

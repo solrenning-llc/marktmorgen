@@ -72,6 +72,18 @@ async function main(): Promise<void> {
   is("twice: it is not asked a third time", [await attempt(failed), members(FROM), refuse], ["kept", KNOWN, 1]);
   refuse = 0;
 
+  part("Read before review: the trip that moves them is not confirmed");
+  const onMove = (times: number, make: (answer: unknown[]) => unknown[]) => { let left = times; return (commands: (string | number)[][], answer: unknown[]) => (commands[0]?.[0] === "SADD" && commands[0][2] === KNOWN[0] && left-- > 0 ? make(answer) : answer); };
+  const unmoved = () => { redis.run(["SADD", key(FROM), ...KNOWN]); redis.run(["DEL", key(TO)]); };
+  for (const [label, make] of [
+    ["no answer to it", () => { throw new Error("Redis did not answer"); }],
+    ["it never reached Redis", () => { unmoved(); return []; }],
+    ["their days were not kept", (answer: unknown[]) => { redis.run(["PERSIST", key(TO)]); return [answer[0], 0, answer[2]]; }],
+  ] as [string, (answer: unknown[]) => unknown[]][]) {
+    is(`${label}: it is asked again, and done`, [await attempt(onMove(1, make)), members(FROM), members(TO), Number(redis.run(["TTL", key(TO)])) > 0], ["moved", [], KNOWN, true]);
+    is(`${label}, twice: said to have failed`, await attempt(onMove(2, make)), "kept");
+  }
+
   done();
 }
 main().catch((error) => {

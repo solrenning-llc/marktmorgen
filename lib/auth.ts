@@ -1219,9 +1219,15 @@ export async function moveDevices(from: string, to: string): Promise<void> {
     await redisPipeline(lost).catch(() => redisPipeline(lost)).catch(() => undefined);
     throw new UnknownReplyError("the browsers an account signs in from");
   }
-  // One trip, as before: the move's priced envelope counts its pipelines (tests/move-cost.test.ts).
-  await redisPipeline([
+  // One trip, as before: the move's priced envelope counts its pipelines (tests/move-cost.test.ts). Asked once more when
+  // it is not confirmed, the browsers' days included: each step is the same done again.
+  const moving: (string | number)[][] = [
     ...(list.length ? [["SADD", await devicesKey(to), ...list], ["EXPIRE", await devicesKey(to), DEVICE_TTL_SECONDS]] : []),
     ["DEL", await devicesKey(from)],
-  ]);
+  ];
+  const moved = async () => {
+    const replies = repliesFor(await redisPipeline(moving).catch(() => null), moving.length);
+    return replies !== null && replies.every((reply, i) => (moving[i][0] === "EXPIRE" ? countOf(reply) === 1 : countOf(reply) !== null));
+  };
+  if (!(await moved()) && !(await moved())) throw new UnknownReplyError("the browsers an account signs in from, moved");
 }

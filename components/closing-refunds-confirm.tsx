@@ -54,9 +54,9 @@ export function ClosingRefundsConfirm({ mark, label, back }: { mark: string; lab
         setState({ kind: "error", message: refusal(data.error) });
         return;
       }
-      // Some of what a member is owed may have been sent now, and the rest wait for the closing day (`wait`).
-      const wait = Array.isArray(data.wait) ? (data.wait as Money[]) : [];
-      const given = [...(Array.isArray(data.given) ? (data.given as Money[]) : []), ...wait.filter((row) => row.amount > 0)];
+      // Some of what a member is owed may have been sent now (`partly`), and the rest not yet.
+      const wait = Number(data.wait);
+      const given = [data.given, data.partly].flatMap((rows) => (Array.isArray(rows) ? (rows as Money[]) : []));
       const short = Array.isArray(data.short) ? (data.short as Money[]) : [];
       const lines: string[] = [];
       lines.push(given.length ? `Refunded: ${given.length} ${given.length === 1 ? "member" : "members"}, ${sum(given)} in all.` : "Nothing was refunded.");
@@ -64,7 +64,7 @@ export function ClosingRefundsConfirm({ mark, label, back }: { mark: string; lab
       if (Number(data.pending) > 0) lines.push(`Waiting at Stripe: ${data.pending}. Stripe sends them as soon as it can.`);
       if (Number(data.disputed) > 0) lines.push(`Not refunded because the payment is disputed: ${data.disputed}.`);
       if (Number(data.over) > 0) lines.push(`Not refunded by us: ${data.over}, past this closing's limit. Refund them from Stripe.`);
-      if (wait.length) lines.push(`Waiting for the closing day: ${wait.length}. Stripe does not let us send what is left to them now, or an earlier refund does not say which invoice it was for. On the closing day we send what we can and email them about the rest. Pressing the button again before then changes nothing.`);
+      if (wait > 0) lines.push(`Waiting for the closing day: ${wait}. Stripe does not let us send what is left to them now, or an earlier refund or dispute does not say which invoice it was for. On the closing day we send what we can and email them about the rest. Pressing the button again before then changes nothing.`);
       const notYet = Number(data.failed) + Number(data.left);
       if (notYet > 0) lines.push(`Not done yet: ${notYet}. Reload the page and press the button again; nobody is refunded twice.`);
       setState({ kind: "done", lines });

@@ -32,9 +32,9 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   const url = new URL(String(input));
   const path = url.pathname.replace(/^\/v1/, "");
   const back = (pi: string | null) => refunds.filter((r) => r.pi === pi).reduce((sum, r) => sum + r.amount, 0);
-  const read = (r: (typeof refunds)[number], i: number) => ({ id: `re_presswaiting${i + 1}`, object: "refund", amount: r.amount, currency: "usd", payment_intent: r.pi, status: "succeeded", metadata: r.inv ? { closing_refund: r.inv } : {} });
+  const read = (r: (typeof refunds)[number], i: number) => ({ id: `re_presswaiting${i + 1}`, object: "refund", amount: r.amount, currency: "usd", payment_intent: r.pi, status: slow ? "pending" : "succeeded", metadata: r.inv ? { closing_refund: r.inv } : {} });
   const amounts: Record<string, number> = { [A]: 500, [B]: 9000 };
-  if (path === "/balance") return Response.json({ object: "balance", available: [{ amount: 100_000, currency: "usd" }] });
+  if (path === "/balance") return Response.json({ object: "balance", available: [{ amount: balance, currency: "usd" }] });
   if (path === `/invoices/${INVOICE}`) return Response.json({ id: INVOICE, object: "invoice", payment_intent: null });
   if (path === "/invoice_payments") {
     // A paid $5 for this invoice alone; B, $90, paid $15 toward it.
@@ -48,6 +48,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (path === "/disputes") return Response.json({ object: "list", has_more: false, data: [{ id: "dp_presswaiting1", object: "dispute", charge: url.searchParams.get("charge"), currency: "usd", amount: 9000, status: "won" }] });
   if (path === "/refunds" && init?.method === "POST") {
     const body = new URLSearchParams(String(init.body));
+    if (refunds.length === late) return Response.json({ error: { type: "invalid_request_error", code: "charge_disputed", message: "This charge has been charged back." } }, { status: 400 });
     refunds.push({ pi: String(body.get("payment_intent")), amount: Number(body.get("amount")), inv: body.get("metadata[closing_refund]") });
     return Response.json(read(refunds[refunds.length - 1], refunds.length - 1));
   }
@@ -56,6 +57,10 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 }) as typeof fetch;
 /** Whether B carries a dispute the creator won: Stripe refuses a refund on it all the same. */
 let disputed = false;
+/** What the store's Stripe balance holds, whether refunds stay on their way, and the refund a new dispute stops. */
+let balance = 100_000;
+let slow = false;
+let late = -1;
 
 type Node = { type?: unknown; props?: { children?: unknown; onClick?: () => unknown } };
 const all = (node: unknown, type: string): Node[] =>
@@ -88,7 +93,7 @@ async function main(): Promise<void> {
     screen.unmount();
     return lines;
   };
-  const WAITS = "Waiting for the closing day: 1. Stripe does not let us send what is left to them now, or an earlier refund does not say which invoice it was for. On the closing day we send what we can and email them about the rest. Pressing the button again before then changes nothing.";
+  const WAITS = "Waiting for the closing day: 1. Stripe does not let us send what is left to them now, or an earlier refund or dispute does not say which invoice it was for. On the closing day we send what we can and email them about the rest. Pressing the button again before then changes nothing.";
 
   part("Was RED: an earlier refund names no invoice, so nothing can be sent yet");
   refunds = [{ pi: B, amount: 300, inv: null }];
@@ -98,6 +103,25 @@ async function main(): Promise<void> {
   refunds = [];
   disputed = true;
   is("the $5 is said, and the rest waits", await press(), ["Refunded: 1 member, $5 in all.", WAITS]);
+
+  part("Read before review: what went out is said whatever stopped the rest");
+  disputed = false;
+  refunds = [];
+  balance = 700;
+  is("the balance covers the first $5 only", await press(), ["Refunded: 1 member, $5 in all.", "Not refunded yet: 1 ($5). Your Stripe balance did not cover them. Add funds in Stripe, then reload this page and press the button again. On the closing day they are tried once more."]);
+  balance = 100_000;
+  refunds = [];
+  late = 1;
+  is("the second payment is disputed as it is asked for", await press(), ["Refunded: 1 member, $5 in all.", "Not done yet: 1. Reload the page and press the button again; nobody is refunded twice."]);
+  late = -1;
+  refunds = [];
+  slow = true;
+  disputed = true;
+  is("a refund on its way at Stripe is not said to be made", await press(), ["Nothing was refunded.", "Waiting at Stripe: 1. Stripe sends them as soon as it can.", WAITS]);
+  refunds = [];
+  disputed = false;
+  is("nor is it counted twice when the member is done", await press(), ["Nothing was refunded.", "Waiting at Stripe: 1. Stripe sends them as soon as it can."]);
+  slow = false;
 
   part("Control: all of it goes back");
   refunds = [];

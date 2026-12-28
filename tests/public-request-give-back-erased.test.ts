@@ -104,6 +104,12 @@ async function main(): Promise<void> {
   is("a hold of nine", [await holdPublicRequests(store, 9, now, "buyer", { shared: true }), await share()], [true, [9]]);
   await givePublicRequests(store, 4, now, { shared: true });
   is("control: four go back to both", [await count(), await share()], ["6", [5]]);
+  for (const how of ["down", "lost"] as const) {
+    before = how;
+    await givePublicRequests(store, 1, now, { shared: true });
+    is(`the first give-back not answered (${how}): the share stays`, await share(), [5]);
+  }
+  before = "";
   await pipeline(redis.keys().filter((key) => key.startsWith("nl:traffic:")).map((key) => ["DEL", key]));
   await givePublicRequests(store, 4, now, { shared: true });
   is("the store erased in between: neither the count nor the share is made again", redis.keys().filter((key) => key.startsWith("nl:traffic:")), []);

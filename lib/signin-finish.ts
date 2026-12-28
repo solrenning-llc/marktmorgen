@@ -5,7 +5,6 @@ import { DEVICE_COOKIE, SESSION_COOKIE, endSession, isMoving, noteSignIn, sessio
 import { openSessionWhile } from "@/lib/session-while";
 import { repairMove } from "@/lib/move-repair";
 import { HOLD_SECONDS, TWO_STEP_COOKIE, endRecoveryAccess, holdSignIn, resetIfDue, twoStepOn } from "@/lib/two-step";
-import { UnknownReplyError } from "@/lib/redis-reply";
 
 /**
  * What happens once an address has proved it holds its inbox: by the emailed
@@ -57,14 +56,13 @@ export async function finishProvenSignIn(
     // A passkey removal whose days are over is applied at every login (lib/passkeys.ts).
     if (owner) await pendingRemoval(owner).catch(() => console.error("applying a passkey removal failed"));
     if (owner) await endRecoveryAccess(owner).catch(() => console.error("closing a recovery login failed"));
-  } catch (error) {
+  } catch {
     console.error("finishing a login failed");
-    // Whether the account asks for a second step could not be read (CX-123 rule 24): no session is opened on the
-    // link alone, and the person is told that, not that their link expired. One opened before the read failed goes.
-    if (error instanceof UnknownReplyError) {
-      if (sessionId) await endSession(sessionId).catch(() => console.error("closing a login that could not be finished failed"));
-      return redirect("/signin?status=login-unknown");
-    }
+    // Whether the account asks for a second step could not be read (CX-123 rule 24), or the database did not answer: no
+    // session is opened on the link alone, and the person is told that, not that their link expired. One opened
+    // before the read failed goes.
+    if (sessionId) await endSession(sessionId).catch(() => console.error("closing a login that could not be finished failed"));
+    return redirect("/signin?status=login-unknown");
   }
   if (!sessionId || !owner) return redirect(failed);
 

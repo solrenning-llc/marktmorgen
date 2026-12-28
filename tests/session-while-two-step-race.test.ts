@@ -154,7 +154,7 @@ async function main(): Promise<void> {
   const restore = failReadAfterOpen();
   const unread = await finishProvenSignIn(linkRequest(), UNREAD, "link", "/studio");
   is("the read failed", restore(), true);
-  is("said as a failed login, no session cookie, and none left", [where(unread).pathname, cookieSet(unread, SESSION_COOKIE), sessionsOf(UNREAD)], ["/signin", false, 0]);
+  is("said as unknown, never as an expired link, no session cookie, and none left", [where(unread).searchParams.get("status"), cookieSet(unread, SESSION_COOKIE), sessionsOf(UNREAD)], ["login-unknown", false, 0]);
 
   part("The emailed link: the session opened too late could not be confirmed gone");
   const HELD = "held@race.example";

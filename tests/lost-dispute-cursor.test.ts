@@ -42,6 +42,10 @@ let eventsDown = false;
 let pageAs: { data: unknown[]; has_more: boolean } | null = null;
 /** The same, only for the page after the first two hundred events. */
 let pageAfter: { data: unknown[]; has_more: boolean } | null = null;
+/** How Stripe refuses to go on from an event it no longer has. */
+let refusedWith = 0;
+/** The same of the newest page, which begins at no event. */
+let newestToo = false;
 globalThis.fetch = (async (input: string | URL | Request) => {
   const url = new URL(String(input));
   if (url.pathname === "/v1/checkout/sessions" && url.searchParams.get("payment_intent")) lookedUp.add(String(url.searchParams.get("payment_intent")));
@@ -60,6 +64,7 @@ globalThis.fetch = (async (input: string | URL | Request) => {
   reads += 1;
   if (pageAs) return new Response(JSON.stringify({ object: "list", ...pageAs }));
   const after = url.searchParams.get("starting_after");
+  if (refusedWith && (after || newestToo)) return new Response(JSON.stringify({ error: { type: "invalid_request_error", code: "resource_missing", message: "No such event" } }), { status: refusedWith });
   if (pageAfter && after === events[199].id) return new Response(JSON.stringify({ object: "list", ...pageAfter }));
   const from = after ? events.findIndex((e) => e.id === after) + 1 : 0;
   const limit = Number(url.searchParams.get("limit") ?? 10);
@@ -271,6 +276,25 @@ async function main(): Promise<void> {
     is(`a page ${name}: the same (read before review)`, await readOdd(), [false, true, null]);
     pageAs = null;
     is("the next run starts from the newest, and keeps its place again", await readOdd(), [false, false, saved]);
+  }
+  for (const status of [400, 404]) {
+    refusedWith = status;
+    is(`Stripe refuses to go on from the place kept (${status}): the same (read before review)`, await readOdd(), [false, true, null]);
+    refusedWith = 0;
+    is("the next run starts from the newest, and keeps its place again", await readOdd(), [false, false, saved]);
+  }
+  await redis.pipeline([["DEL", odd]]);
+  refusedWith = 400;
+  newestToo = true;
+  is("control: refused with no place to blame, it is a failed read", await readOdd().then(() => "read", () => "thrown"), "thrown");
+  refusedWith = 0;
+  newestToo = false;
+  await readOdd();
+  for (const status of [401, 403, 429, 500]) {
+    refusedWith = status;
+    const thrown = await readOdd().then(() => "read", () => "thrown");
+    is(`control: ${status} says nothing of the place, which is kept`, [thrown, (await redis.pipeline([["GET", odd]]))[0]], ["thrown", saved]);
+    refusedWith = 0;
   }
   pageAfter = { data: null, has_more: true } as unknown as typeof pageAfter;
   const cut = await lostDisputesSince(ACCOUNT, since, Number.POSITIVE_INFINITY, LOST_DISPUTE_PAGES, odd);

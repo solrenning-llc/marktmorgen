@@ -66,7 +66,7 @@
  * only the creator can close it there.
  */
 import { disputeMoney, disputeMoneyFields } from "@/lib/dispute-statuses";
-import { StripeBodyTooLarge, onAccount } from "@/lib/stripe-account";
+import { StripeBodyTooLarge, StripeError, onAccount } from "@/lib/stripe-account";
 import { redisPipeline } from "@/lib/redis";
 
 type ChargeLike = {
@@ -411,7 +411,15 @@ export async function lostDisputesSince(
     if (Date.now() >= deadline) return leave(false);
     const query = new URLSearchParams({ type: "charge.dispute.closed", limit: "100", "created[gte]": String(Math.max(0, Math.floor(since))) });
     if (after) query.set("starting_after", after);
-    const listed = await onAccount("GET", account, `/events?${query}`);
+    let listed: Record<string, unknown>;
+    try {
+      listed = await onAccount("GET", account, `/events?${query}`);
+    } catch (error) {
+      // Stripe refuses to go on from this place (it keeps an event for 30 days): the same as a page that leads no further.
+      // Anything else (no answer, a limit, access taken away) says nothing of the place, and is thrown as before.
+      if (after && error instanceof StripeError && (error.status === 400 || error.status === 404)) return leave(false, true);
+      throw error;
+    }
     // The page in its exact shape (Codex Q on #2724; CX-123 rule 24): a list, a has_more, and each event as
     // closingKnown() reads it, with every field that decides whether it was lost. Anything else is unknown, never
     // an empty page or a dispute not lost that completes the read: the read stops here as incomplete, so

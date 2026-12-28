@@ -27,6 +27,8 @@ type World = {
   invoice: unknown;
   listed: unknown;
   intent: (id: string) => unknown;
+  /** The refunds of the payment asked about, as Stripe lists them; none when it is not said. */
+  refunds?: unknown[];
 };
 let world: World;
 let posts: string[] = [];
@@ -47,7 +49,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     posts.push(pi);
     return Response.json({ id: "re_closeown1", object: "refund", amount: Number(body.get("amount")), currency: "usd", payment_intent: pi, status: "succeeded" });
   }
-  if (path === "/refunds") return Response.json({ object: "list", data: [], has_more: false });
+  if (path === "/refunds") return Response.json({ object: "list", data: world.refunds ?? [], has_more: false });
   return Response.json({ error: { message: "unexpected synthetic request" } }, { status: 404 });
 }) as typeof fetch;
 
@@ -182,7 +184,12 @@ async function main() {
   for (const [key, over, settled] of [["jpyback", { amount_refunded: 1000 }, "none"], ["jpydispute", { disputed: true }, "disputed"]] as const) {
     const got = await run(key, true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, currency: "jpy", ...over }) }) });
     is(`${key}: nothing POSTed, settled, no longer listed`, [posts, got.settled, got.listed], [[], settled, 0]);
+    is(`${key}: and counted so`, [got.result?.none, got.result?.disputed, got.result?.failed], settled === "none" ? [1, 0, 0] : [0, 1, 0]);
   }
+  part("In the invoice's currency, and given back whole by the refund this site made before: that refund is what the member got");
+  const ours = { id: "re_closeown0", object: "refund", amount: 1000, currency: "usd", payment_intent: INTENT, status: "succeeded", metadata: { closing_refund: INVOICE } };
+  const before = await run("oursback", true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, amount_refunded: 1000 }) }), refunds: [ours] });
+  is("nothing POSTed, settled done with its amount", [posts, before.settled, before.result?.done.map((d) => d.amount), before.result?.none], [[], "done", [1000], 0]);
   await triedAgain("jpypart", true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, currency: "jpy", amount_refunded: 999 }) }) }, 3);
   part("This payment's charge is not expanded (only its id)");
   await triedAgain("chargeid", true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: "ch_closeown1" }) }, 3);

@@ -15,4 +15,5 @@ is("unsafe cents remain unknown", previewKnown(invoice(Number.MAX_SAFE_INTEGER +
 is("another currency, or none, is not this membership's price", [previewKnown(invoice(1240, { currency: "jpy" }), of), previewKnown(invoice(1240, { currency: undefined }), of), previewKnown(invoice(1240, { currency: "" }), of)], [false, false, false]);
 is("another customer's, or one that names none, is not either", [previewKnown(invoice(1240, { customer: "cus_Another1" }), of), previewKnown(invoice(1240, { customer: undefined }), of), previewKnown(invoice(1240, { customer: null }), of), previewKnown(invoice(1240, { customer: { id: "cus_Another1" } }), of)], [false, false, false, false]);
 is("the customer named whole is read by its id", previewKnown(invoice(1240, { customer: { id: "cus_Known1", object: "customer" } }), of), true);
+is("no preview at all is not one", [null, undefined, "in_1", []].map((none) => previewKnown(none, of)), [false, false, false, false]);
 done();

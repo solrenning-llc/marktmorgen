@@ -18,7 +18,7 @@ import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import { MAX_ATTEMPTS, RESEND_IN_FLIGHT_MS, RESEND_MARK, RETRY_MINUTES, addEndpoint, deliverDue, emitEvent, forgetStoreWebhooks, resendDelivery, sendTest, setSendHooksForTests, webhooksView } from "@/lib/webhooks";
-import { ERASING_KEY, claimHandle, ensureStatsId, ensureStoreId, erasingField, setSubscription, storeForEmail, storeRef } from "@/lib/store";
+import { ERASING_KEY, claimHandle, ensureStatsId, ensureStoreId, erasingField, moveAccount, setSubscription, storeForEmail, storeRef } from "@/lib/store";
 import { allowanceUsed } from "@/lib/store-allowance";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
@@ -80,15 +80,15 @@ async function main(): Promise<void> {
   if (!(await addEndpoint(one, "https://hooks.example.com/sales", ["sale.completed"])).ok) throw new Error("not added");
 
   const seen = new Set<string>();
-  const failAll = async (seed: string) => {
+  const failAll = async (seed: string, whose = one) => {
     answers.push(...Array.from({ length: MAX_ATTEMPTS }, () => 500));
-    await emitEvent(one, "sale.completed", seed, { amount_cents: 200 });
+    await emitEvent(whose, "sale.completed", seed, { amount_cents: 200 });
     let at = Date.now();
     for (const minutes of RETRY_MINUTES) {
       at += minutes * 60_000 + 1000;
       await deliverDue(Date.now() + 10_000, at);
     }
-    const found = (await webhooksView(one)).log.find((d) => d.state === "failed" && d.attempts === MAX_ATTEMPTS && !d.resentFrom && !seen.has(d.id))!;
+    const found = (await webhooksView(whose)).log.find((d) => d.state === "failed" && d.attempts === MAX_ATTEMPTS && !d.resentFrom && !seen.has(d.id))!;
     seen.add(found.id);
     return found;
   };
@@ -199,6 +199,37 @@ async function main(): Promise<void> {
     redis.run(["HDEL", ERASING_KEY, field]);
     redis.run(["SET", idKey, held]);
     redis.run(["SET", `nl:hooks:cfg:${one.statsId}`, config]);
+  }
+  {
+    redis.run(["DEL", `nl:rl:hooks:test:${one.statsId}`]);
+    const failed = await failAll("cs_inflight_moved_owner");
+    const from = one.email, to = "moved-while-it-answers@example.com";
+    let moved: unknown = null;
+    whileAnswering = async () => { moved = (await moveAccount(from, to)).ok; };
+    const before = calls;
+    const said = await resendDelivery(one, failed.id);
+    const now = (await storeForEmail(to))!;
+    is("the owner changed their sign-in address meanwhile: the same store, elsewhere", [moved, now.sid === one.sid, await storeForEmail(from)], [true, true, null]);
+    is("it went out, is told so, and its record is kept in the store's list", [calls - before, said.ok && said.delivery.state, said.ok && (await webhooksView(now)).log.find((line) => line.id === said.delivery.id)?.state], [1, "delivered", "delivered"]);
+    // And where its id does not read, it is not known: never told that there was no such delivery.
+    redis.run(["DEL", `nl:rl:hooks:test:${one.statsId}`]);
+    const next = await failAll("cs_inflight_id_unread", now);
+    const real = redis.pipeline.bind(redis);
+    whileAnswering = async () => {
+      redis.run(["SET", `nl:store:id:${one.sid}`, from]);
+      redis.pipeline = (async (commands: Parameters<typeof real>[0]) => {
+        if (commands[0]?.[0] === "GET" && commands[0][1] === `nl:store:id:${one.sid}`) throw new Error("the database did not answer");
+        return real(commands);
+      }) as typeof redis.pipeline;
+    };
+    const quiet = console.error;
+    console.error = () => {};
+    const unread = await resendDelivery(now, next.id);
+    console.error = quiet;
+    redis.pipeline = real;
+    is("its id does not read: told that it went out", unread.ok && unread.delivery.state, "delivered");
+    redis.run(["SET", `nl:store:id:${one.sid}`, to]);
+    is("and back", (await moveAccount(to, from)).ok, true);
   }
   {
     redis.run(["DEL", `nl:rl:hooks:test:${one.statsId}`]);

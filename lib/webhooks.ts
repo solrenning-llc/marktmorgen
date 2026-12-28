@@ -77,6 +77,7 @@ import { STRIPE_VERSION } from "@/lib/stripe-connect";
 import { isSettled } from "@/lib/instant-pay";
 import { SafeFetchError, checkUrl, problemWords, safeFetch } from "@/lib/safe-fetch";
 import { suppressedAmongCommand, wholeErasedReply } from "@/lib/suppression";
+import { storeForIdExactly } from "@/lib/store-exact";
 import { ERASING_KEY, MAX_STORE_BYTES, STORE_ID_PATTERN, type Store, erasingField, ownerKey, storeIdCommand, storeRef, storeForHandle, saleHandles } from "@/lib/store";
 import { allowanceUsedWords, allowancesUsedStrict, giveAllowance, takeAllowance } from "@/lib/store-allowance";
 import { WEBHOOK_ADD_PAUSED_WORDS, WEBHOOK_PAUSED_COUNTED, WEBHOOK_PAUSED_NOT_SENT_WORDS, WEBHOOK_TEST_PAUSED_WORDS, integrationPauseWord } from "@/lib/integration-pause";
@@ -274,10 +275,10 @@ const KEY_UNREAD_WORDS = {
   retrying: "Not sent yet: the state of the API key that added this endpoint could not be read. It will be tried again.",
   failed: "Not sent: the state of the API key that added this endpoint could not be read at any try. Once the key can be read again, you can send it again by hand.",
 };
-/** The same for a store that could not be read exactly, so not known to be closed: the message is kept. */
+/** The same for a store that could not be read exactly, or is not at the address the settings hold, so not known to be closed: the message is kept. */
 const STORE_UNREAD_WORDS = {
-  retrying: "Not sent yet: the store's record could not be read. It will be tried again.",
-  failed: "Not sent: the store's record could not be read at any try. You can send it again by hand.",
+  retrying: "Not sent yet: your store could not be found or read at this try. It will be tried again.",
+  failed: "Not sent: your store could not be found or read at any try. You can send it again by hand.",
 };
 /**
  * A delivery whose month's webhook count could not be made at this try, waiting on the published schedule: the
@@ -1860,14 +1861,20 @@ export async function resendDelivery(store: Store, deliveryId: string, now = Dat
  * Writes down a delivery made by hand once its endpoint answered; false when the store closed meanwhile. Its line goes
  * in the log first: a closing that reads the log finds it, and one already under way refuses the record, so a buyer's
  * name and email are never written back for a store whose webhooks were forgotten (forgetStoreWebhooks). A refused one
- * takes its line off again.
+ * takes its line off again. Refused is also what a store answers whose owner changed their sign-in address while the
+ * endpoint answered: it is read again by its id, and the record is kept where it is now.
  */
 async function keepTried(store: Store, statsId: string, done: Delivery): Promise<boolean> {
   await redisPipeline([
     ["LPUSH", logKey(statsId), done.id],
     ["LTRIM", logKey(statsId), 0, LOG_SIZE - 1],
   ]);
-  const kept = await setWhileStoreLive(store, deliveryKey(done.id), JSON.stringify(done), DELIVERY_SECONDS);
+  const keepFor = (live: Store) => setWhileStoreLive(live, deliveryKey(done.id), JSON.stringify(done), DELIVERY_SECONDS);
+  let kept = await keepFor(store);
+  if (kept === "gone") {
+    const now = await storeForIdExactly(store.sid).catch(() => "unknown" as const);
+    if (now !== "none") kept = now === "unknown" ? now : await keepFor(now);
+  }
   // Not known to be written: it went out, and is told so; the log leaves out a line whose record is not there.
   if (kept === "unknown") console.error("WEBHOOK SENT BY HAND: whether its record was kept is not known", statsId, done.id);
   if (kept === "gone") await redisPipeline([["LREM", logKey(statsId), 0, done.id]]);

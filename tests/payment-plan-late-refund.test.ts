@@ -681,6 +681,7 @@ async function main(): Promise<void> {
     is("RED: it never says none was refunded", /not refunded any of them/.test(words.text), false);
     is("it says payments already refunded stay refunded", /already refunded/.test(words.text), true);
     is("and asks to refund only what is not refunded yet", /not refunded yet/.test(words.text), true);
+    is("nor does it promise the rest of a payment the bank took back in part", words.text.includes("but not the rest of a payment that the buyer's bank took back in part"), true);
     is("it says for how many days, or nothing of days when this is the first", [words.text.includes("for 7 days"), /days/.test(owedPlanWords("Harbor", "Course", "cs_test_synthetic", [], 0).text)], [true, false]);
     const [one, two] = [["in_one"], ["in_one", "in_two"]].map((named) => owedPlanWords("Harbor", "Course", "cs_test_synthetic", named, 0).text);
     is("a payment the bank took back in part: named as a reason, what is left is the creator's to refund, and never said to be tried again", [one, two].map((text) => [

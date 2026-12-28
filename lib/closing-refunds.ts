@@ -661,7 +661,9 @@ export async function giveBackUnused(
       // to give and the creator's contact.
       const notMade = async (gone = 0) => {
         if (options.final) {
-          const amount = stillToGive(row.unused, Math.max(row.paid.back ?? 0, gone));
+          const back = Math.max(row.paid.back ?? 0, gone);
+          // Never more than was paid: a part of the line may have been taken from the member's credit.
+          const amount = Math.min(stillToGive(row.unused, back), Math.max(0, (row.paid.tot ?? row.paid.amt) - back));
           await settle("over", amount);
           out.unmade.push({ sub: row.sub, amount, cur: row.paid.cur, email: row.paid.e });
         } else out.over += 1;

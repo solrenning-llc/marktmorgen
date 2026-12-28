@@ -151,7 +151,7 @@ async function main() {
 
   part("With one in another currency, and the creator gave back or lost every one of them: nothing is left to give, and the member is settled");
   let told: number[] = [];
-  const gone = async (label: string, a: { amount?: number; refunded: number; currency?: string; disputed?: boolean }, b: { refunded: number; currency?: string; disputed?: boolean; took?: number; status?: string }, final = false) => {
+  const gone = async (label: string, a: { amount?: number; refunded: number; currency?: string; disputed?: boolean }, b: { refunded: number; currency?: string; disputed?: boolean; took?: number; status?: string }, final = false, credit = 0) => {
     redis.clear();
     charges.clear();
     disputes.clear();
@@ -162,6 +162,11 @@ async function main() {
     if (a.disputed) disputes.set(A, [{ amount: 4000, status: "lost" }]);
     if (b.disputed) disputes.set(B, [{ amount: b.took ?? 6000, status: b.status ?? "lost" }]);
     const shop = await seller(label);
+    // The line's own $100, some of it taken from the member's credit: what was paid is the rest.
+    if (credit) {
+      const [row] = await redis.pipeline([["HGET", paidKey(shop.folder), SUB]]);
+      await redis.pipeline([["HSET", paidKey(shop.folder), SUB, JSON.stringify({ ...JSON.parse(String(row)), tot: 10_000 - credit })]]);
+    }
     const done = await giveBackUnused(shop.shop, DAY, { final });
     disputes.clear();
     told = typeof done === "object" ? done.unmade.map((u) => u.amount) : [];
@@ -181,6 +186,8 @@ async function main() {
   is("(the member reads $50, all that is owed)", told, [5000]);
   is("the dollars given back in part by hand", await gone("yenpartfinal", { refunded: 3000 }, { refunded: 0, currency: "jpy" }, true), [0, "over", [0, 0, 0], 0]);
   is("(the member reads what is left of it, $20)", told, [2000]);
+  is("$75 of the $100 taken from the member's credit", await gone("yencredit", { refunded: 0 }, { refunded: 0, currency: "jpy" }, true, 7_500), [0, "over", [0, 0, 0], 0]);
+  is("(the member reads $25, all that was paid, never the $50 not used)", told, [2500]);
   is("the dollars given back by hand up to all that is owed: nothing is left, whatever the yen", await gone("yenenough", { amount: 6000, refunded: 5000 }, { refunded: 0, currency: "jpy" }), [0, "none", [0, 1, 0], 0]);
   is("one that does not say its currency is unknown on that day too: still to do", await gone("nocurrency", { refunded: 0 }, { refunded: 0, currency: "" }, true), [0, null, [1, 0, 0], 1]);
   is("and when nothing is left to give, settled on that day as before", await gone("yenfinalback", { refunded: 4000 }, { refunded: 6000, currency: "jpy" }, true), [0, "none", [0, 1, 0], 0]);

@@ -117,9 +117,10 @@ const SYNTAX = "-ERR syntax error";
 CASES.push({ name: "SET k w EX 10 EX 86400: the last time", set: true, command: ["SET", "k", "w", "EX", "10", "EX", "86400"], reply: "+OK", endKey: "k", end: { in: DAY } });
 CASES.push({ name: "SET k w EX 0 EX 86400: only the last time is checked", set: true, command: ["SET", "k", "w", "EX", "0", "EX", "86400"], reply: "+OK", endKey: "k", end: { in: DAY } });
 CASES.push({ name: "SET k w EX 86400 EX 0", set: true, command: ["SET", "k", "w", "EX", "86400", "EX", "0"], reply: SET_INVALID, endKey: "k", end: "none" });
-for (const options of [["EX", "10", "PX", "20"], ["KEEPTTL", "EX", "5"], ["EX", "5", "KEEPTTL"], ["NX", "XX"], ["XX", "NX"], ["EX"], ["EX", "10", "EX"], ["SOON"], ["SOON", "EX", "0"], ["EX", "0", "SOON"], ["NX", "XX", "EX", "0"]]) {
+for (const options of [["EX", "10", "PX", "20"], ["KEEPTTL", "EX", "5"], ["EX", "5", "KEEPTTL"], ["NX", "XX"], ["XX", "NX"], ["EX"], ["EX", "10", "EX"], ["SOON"], ["SOON", "EX", "0"], ["EX", "0", "SOON"], ["SOON", "5"], ["NX", "XX", "EX", "0"]]) {
   CASES.push({ name: `SET k w ${options.join(" ")}`, set: true, command: ["SET", "k", "w", ...options], reply: SYNTAX, endKey: "k", end: "none" });
 }
+CASES.push({ name: "SET k w XX, no key", set: false, command: ["SET", "k", "w", "XX"], reply: "$-1", endKey: "k", end: "gone" });
 CASES.push({ name: "SET k w NX NX", set: true, command: ["SET", "k", "w", "NX", "NX"], reply: "$-1", endKey: "k", end: "none", read: [["GET", "k"], "$1\r\nv\r\n"] });
 // KEEPTTL leaves the key's end as it was (issue #5998: it was taken away).
 CASES.push({ name: "SET k w XX KEEPTTL, after PEXPIREAT", set: true, before: ["PEXPIREAT", "k", "9999999999000"], command: ["SET", "k", "w", "XX", "KEEPTTL"], reply: "+OK", endKey: "k", end: { at: BigInt("9999999999000") }, read: [["GET", "k"], "$1\r\nw\r\n"] });

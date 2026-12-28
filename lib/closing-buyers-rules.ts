@@ -380,10 +380,10 @@ export function refundShortLetter(input: { store: string; amount: string; contac
 }
 
 /**
- * The email to a member whose refund was not made on the closing day because
- * the closing's limit of calls to Stripe did not reach it, it was paid in
- * another currency than its invoice, or Stripe refused it: said as that, not
- * as a balance that did not cover it. `amount` is what was left to give,
+ * The email to a member whose refund was not made on the closing day for
+ * another reason than the balance: the closing's limit of calls to Stripe did
+ * not reach it, say, it was paid in another currency than its invoice, or
+ * Stripe refused it. It gives no reason. `amount` is what was left to give,
  * which the creator may have refunded already at Stripe.
  */
 export function refundUnmadeLetter(input: { store: string; amount: string; contact: string }): BuyerLetter {

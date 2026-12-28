@@ -81,10 +81,13 @@ let counting = false;
 let raced = false;
 /** Whether PayPal refuses the store's credentials. */
 let noToken = false;
+/** Whether the write of what a batch still waits for fails. */
+let writeDown = false;
 let commands = 0;
 let bytes = 0;
 redis.pipeline = (async (batch: (string | number)[][]) => {
   if (raced && batch[0][0] === "HSETNX" && batch[0][1] === BOOK) await pipeline(batch);
+  if (writeDown && reads > 0 && batch[0].includes(OPEN) && ["EVAL", "HDEL"].includes(String(batch[0][0]))) throw new Error("the database is away");
   const answers = await pipeline(batch);
   if (counting) {
     for (const c of batch) commands += String(c[0]).toUpperCase() === "EVAL" ? 6 : 1;
@@ -221,6 +224,14 @@ async function main(): Promise<void> {
   const none = await settlePayPal(store, { press: true });
   noToken = false;
   is("PayPal gave no token, so no line was read", [none.unavailable, b4 - (await left(store)) - 1], [true, unitsFor(2, 0)]);
+
+  await openBatches(2, 50, "PENDING");
+  reads = 0;
+  writeDown = true;
+  const b5 = await left(store);
+  const cut = await settlePayPal(store, { press: true }).then(() => "read", (error: Error) => error.message);
+  writeDown = false;
+  is("a reading that fails halfway gives them back too (read before review)", [cut, reads, b5 - (await left(store)) - 1], ["the database is away", 1, unitsFor(2, 0)]);
 
   part("A view takes them only when it reads");
   await openBatches(1, 1, "PENDING");

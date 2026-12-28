@@ -834,6 +834,16 @@ async function earlierItemMark(item: string): Promise<boolean> {
  * until the next reading or the daily job (which is never paced). A pace mark that cannot be confirmed asks nothing.
  */
 export async function settlePayPal(store: Store, options: { paced?: boolean; press?: boolean } = {}): Promise<Settled> {
+  const end: { giveBack?: () => Promise<void> } = {};
+  try {
+    return await settleOpen(store, options, end);
+  } finally {
+    // Also when the reading failed halfway: what its lines did not use is not left taken.
+    await end.giveBack?.();
+  }
+}
+
+async function settleOpen(store: Store, options: { paced?: boolean; press?: boolean }, end: { giveBack?: () => Promise<void> }): Promise<Settled> {
   const out: Settled = { paid: 0, released: 0, waiting: 0 };
   if (!store.statsId || !isRedisConfigured()) return out;
   const statsId = store.statsId;
@@ -869,9 +879,6 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
   const lines = [...open.values()].reduce((n, b) => n + b.lines.length, 0);
   const countedAt = Date.now();
   let paidLines = 0;
-  const giveBackUnits = async () => {
-    if (pace) await giveAllowance(store, "studio", paypalReadingUnits(open.size, lines) - paypalReadingUnits(open.size, paidLines), countedAt);
-  };
   if (pace) {
     const taken = await takeAllowance(store, "studio", paypalReadingUnits(open.size, lines)).catch(() => null);
     if (!taken?.ok) {
@@ -880,6 +887,7 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
       const limit = taken?.reason === "used";
       return { ...onTheirWayNow(), unavailable: true, retryNow: released && (taken === null || taken.reason === "unknown"), ...(limit ? { limit: true } : {}) };
     }
+    end.giveBack = () => giveAllowance(store, "studio", paypalReadingUnits(open.size, lines) - paypalReadingUnits(open.size, paidLines), countedAt);
   }
   const deadline = pace ? Date.now() + PAYPAL_READING_MS : Number.POSITIVE_INFINITY;
   const inTime = () => Date.now() + TIMEOUT_MS <= deadline;
@@ -888,7 +896,6 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
     // No token (credentials just replaced, PayPal down): nothing was read, so the mark is let go and the next view or
     // press asks again (review of #4212, LEVE).
     const released = pace ? await releaseMark(pace.key, mark) : true;
-    await giveBackUnits();
     return { ...onTheirWayNow(), unavailable: true, retryNow: released };
   }
   const { auth, sender } = token;
@@ -988,7 +995,6 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
       await redisPipeline([["HDEL", openKey(statsId), batch]]);
     }
   }
-  await giveBackUnits();
   if (!out.waiting) await redisPipeline([["SREM", STORES, store.sid]]);
   return out;
 }

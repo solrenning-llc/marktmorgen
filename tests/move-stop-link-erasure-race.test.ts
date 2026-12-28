@@ -72,6 +72,14 @@ async function main(): Promise<void> {
     is("and no grant holding the address is written", linkKeys(), []);
   }
 
+  part("A store whose list cannot be found: whether the address was deleted is not known, so no link and no note");
+  {
+    redis.clear();
+    const said = await moveStopLink({ ...store, listId: null, email: "race-owner@example.test" } as unknown as Store, member).then(() => "given", (error: unknown) => String((error as Error).message));
+    is("refused, and why is said", said, "the store's list could not be read");
+    is("nothing is written", redis.keys(), []);
+  }
+
   part("Control: with no erasure in between, the link is written and noted");
   {
     redis.clear();

@@ -115,6 +115,17 @@ async function main(): Promise<void> {
     is("the endpoint heard this event once", calls - before, 1);
   }
 
+  part("A press the store's paid month has no room for: nothing is sent, marked or counted");
+  {
+    const failed = await failAll("cs_fl_0020");
+    const month = await allowanceUsed(one, "webhook");
+    const before = calls;
+    // No contract is reviewed here, so a period said to be funded has no window to reserve in.
+    const pressed = await resendDelivery({ ...one, period: { ...one.period!, funded: true } }, failed.id);
+    is("it could not be sent just now", pressed.ok ? "sent" : pressed.reason, "unavailable");
+    is("the endpoint was not called, the month and the original are as before", [calls - before, await allowanceUsed(one, "webhook"), (await readOriginal(failed.id)).resentAs ?? null], [0, month, null]);
+  }
+
   part("A mark whose resend never got a record is gone only once RESEND_IN_FLIGHT_MS has passed");
   is("a quarter of an hour", RESEND_IN_FLIGHT_MS, 900_000);
   {

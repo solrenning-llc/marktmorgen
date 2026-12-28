@@ -243,9 +243,10 @@ async function main(): Promise<void> {
   }
 
   part("Was RED (read before review): the store fills up after some buyers were given: they are still emailed, and then it ends as failed");
-  {
+  // The second time, how many wait for their email is once not answered as a count: nothing is said yet, and the step is tried again.
+  for (const [who, once] of [["filled", false], ["unsaid", true]] as const) {
     const before = emails.length;
-    const people = ["filled0@example.com", "filled1@example.com", "filled2@example.com"];
+    const people = [0, 1, 2].map((i) => `${who}${i}@example.com`);
     const job = await startImport(store, OWNER, "purchases", { expected: people.length, file: "orders.csv", email: true });
     if (!job.ok) throw new Error(`purchases not started: ${job.reason}`);
     const id = job.job.id;
@@ -256,12 +257,18 @@ async function main(): Promise<void> {
     await finishUpload(store, id);
     const pipeline = redis.pipeline;
     let left: unknown = null;
+    let unsaid = 0;
     redis.pipeline = async (list: (string | number)[][]) => {
       const replies = await original(list);
       // The first step's buyers are in the line: no room for the next one's.
       if (list.some(queues(id)) && left === null) {
         redis.run(["HSET", dataKey(store)!, "#", dataRoomFor(store)]);
         left = "full";
+      }
+      const waiting = list.findIndex((c) => c[0] === "SCARD" && c[1] === `nl:import:${id}:mail`);
+      if (once && left === "full" && waiting >= 0 && unsaid === 0) {
+        unsaid += 1;
+        replies[waiting] = "?";
       }
       return replies;
     };
@@ -272,7 +279,8 @@ async function main(): Promise<void> {
       redis.pipeline = pipeline;
       redis.run(["HSET", dataKey(store)!, "#", 1000]);
     }
-    is("the ones given are emailed, the last one not brought in", [after?.counts.added, after?.counts.mailed, sentTo("filled0@example.com", before), sentTo(people[people.length - 1], before)], [2, 2, 1, 0]);
+    is(`(${once ? "" : "not "}asked again for how many wait)`, unsaid, once ? 1 : 0);
+    is("the ones given are emailed, the last one not brought in", [after?.counts.added, after?.counts.mailed, sentTo(people[0], before), sentTo(people[people.length - 1], before)], [2, 2, 1, 0]);
     is("it ends as failed, saying why, and leaves nothing behind", [after?.state, Boolean(after?.reason), Boolean(after?.finishedAt), redis.run(["SISMEMBER", "nl:imports:active", id]), redis.run(["EXISTS", `nl:import:${id}:rows`]), redis.run(["EXISTS", `nl:import:${id}:mail`])], ["failed", true, true, 0, 0, 0]);
   }
 

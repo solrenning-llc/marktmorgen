@@ -26,5 +26,7 @@ is("a file of one column stays whole", parseCsv("Email\na@x.com\nb@x.com\n").row
 is("and its header names no separator", detectSeparator("Email\na@x.com, or b@x.com\n"), ",");
 is("one line only, a tie stays a comma", detectSeparator("a;b,c"), ",");
 is("quotes on the rows are not counted", detectSeparator("Email;Name, as typed\n\"x;y@z.com\";\"Ann, Lee\"\nb@x.com;Bo\n"), ";");
+is("blank lines are not among the lines below", detectSeparator(`Email;Name, as typed\n${"\n".repeat(9)}a@x.com;Ann\n`), ";");
+is("a line break inside quotes does not end a line", detectSeparator('a;b,c\n1;"x\n";2\n'), ",");
 
 done();

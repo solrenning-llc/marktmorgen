@@ -8,7 +8,7 @@
 import { TEST_CONSENT } from "./digital-consent-fixture";
 import { claimHandle, ensureStatsId, addProduct, setProductLink, setSubscription, setPayPalSeller, storeForEmail, storeRef, ERASING_KEY, erasingField } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
-import { PAYPAL_REFUNDS_READ, captureOrder, openOrder, readPayPalRefundsWithCoverage, watchPayPal } from "@/lib/paypal-sales";
+import { PAYPAL_REFUNDS_READ, captureOrder, openOrder, readPayPalRefundsWithCoverage, watchPayPal, salesKey } from "@/lib/paypal-sales";
 import { handOverPayPal } from "@/lib/paypal-delivery";
 import { importedFor } from "@/lib/imported-purchases";
 import { readEarningsLists } from "@/lib/earnings-read";
@@ -175,10 +175,25 @@ async function main(): Promise<void> {
 
   is("the earnings by month read that refund, the mark still beside it", [await earned(), (await marks() as string[]).length], [[[4900], true, null], 2]);
 
+  part("The same words among the sales are no mark: a sale that does not read");
+  const sales = async () => {
+    const lists = (await readEarningsLists(store, Date.now() - 30 * 86_400_000)).find((one) => one.source === "paypal")?.lists ?? [];
+    const sold = lists.find((one) => one.kind === "sale") as { events?: { cents: number }[]; complete?: boolean } | undefined;
+    return [sold?.events?.map((event) => event.cents), sold?.complete];
+  };
+  is("control: the sale is read", await sales(), [[4900], true]);
+  await redis.pipeline([["ZADD", salesKey(statsId), "9999999999", `part:${sale.order}`]]);
+  is("nothing older than it is known", await sales(), [[], false]);
+  await redis.pipeline([["ZREM", salesKey(statsId), `part:${sale.order}`]]);
+
   part("More marks than one reading lists");
   const now = Math.floor(Date.now() / 1000);
   await redis.pipeline([["ZADD", refundedKey, ...Array.from({ length: PAYPAL_REFUNDS_READ }, (_, i) => [String(now + 100 + i), `part:MANYMARKS${String(i).padStart(4, "0")}`]).flat()]]);
   is("nothing older than the last one listed is known", await earned(), [[], false, (now + 100) * 1000]);
+  const day = await score(sale.order);
+  await redis.pipeline([["ZADD", refundedKey, String(now + 10_000), sale.order]]);
+  is("with a refund in full beside them, that one is read, and nothing older than the last listed", await earned(), [[4900], false, (now + 101) * 1000]);
+  await redis.pipeline([["ZADD", refundedKey, String(day), sale.order]]);
   await redis.pipeline([["ZREM", refundedKey, ...Array.from({ length: PAYPAL_REFUNDS_READ }, (_, i) => `part:MANYMARKS${String(i).padStart(4, "0")}`)]]);
 
   part("The mark could not be written");

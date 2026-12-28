@@ -191,11 +191,14 @@ async function main(): Promise<void> {
     const marks = async () => [(await redis.pipeline([["ZSCORE", refundedKey(statsId), order]]))[0] !== null, (await redis.pipeline([["HLEN", backKey(statsId)]]))[0]];
     is(`${what}: its refund is marked, kept for good and told`, [await marks(), told - before], [[true, 1], 1]);
     // Deleted, and its owner's record gone or another store's: the refusal stands.
-    for (const next of ["none", "another", "unreadable", "erasing"]) {
+    for (const next of ["none", "another", ...(early ? [] : ["another with the same numbers"]), "unreadable", "nothing in it", "erasing"]) {
       await redis.pipeline([["DEL", refundedKey(statsId), backKey(statsId)], ["ZADD", watch, String(clock), order]]);
       const kept = (await redis.pipeline([["GET", record]]))[0] as string;
       if (next === "none") await redis.pipeline([["DEL", record]]);
       if (next === "another") await redis.pipeline([["SET", record, JSON.stringify({ ...JSON.parse(kept), sid: "0123456789abcdef01234567", statsId: "0123456789abcdef01234567" })]]);
+      // The numbers' own id is given once: a record that has it under another store id is not this store's, when this one has an id to tell them by.
+      if (next === "another with the same numbers") await redis.pipeline([["SET", record, JSON.stringify({ ...JSON.parse(kept), sid: "0123456789abcdef01234567" })]]);
+      if (next === "nothing in it") await redis.pipeline([["SET", record, "null"]]);
       if (next === "unreadable") await redis.pipeline([["SET", record, "{"]]);
       if (next === "erasing") await redis.pipeline([["HSET", ERASING_KEY, await erasingField(storeRef(store)), String(clock)]]);
       const heard = told;

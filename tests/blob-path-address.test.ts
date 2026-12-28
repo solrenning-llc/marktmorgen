@@ -8,6 +8,7 @@
  * the buyer could not download the file at all. A signed address, for a larger file, had the same fault, and was
  * refused for a name with an accent. lib/blob.ts escapes the path. The real client, against a stand-in of the service.
  */
+import * as sdk from "@vercel/blob";
 import { MockAgent, setGlobalDispatcher } from "undici";
 import { PDFDocument } from "pdf-lib";
 import { copyKey, stampedDelivery } from "@/lib/pdf-stamp";
@@ -130,6 +131,23 @@ async function main() {
     const url = new URL((await presignUrl(plainScope, { operation: "get", pathname: `stores/${FOLDER}/p1/${name}`, access: "private" })).presignedUrl);
     is(`${name}: nor of a name that says one thing twice`, [...url.searchParams].filter(([, value]) => value === "1" || value === "2.pdf"), []);
   }
+
+  part("What needs no escaping goes to the host's client as it is");
+  const address = `https://${STORE_ID}.private.blob.vercel-storage.com/${original.split("/").map(encodeURIComponent).join("/")}`;
+  is("a whole address is read as it was given, never escaped twice", await whole(await get(address, { access: "private" })), true);
+  const every = token({ pathname: "*", operations: ["get", "head", "put"], validUntil: scope.validUntil });
+  const both = async (options: Parameters<typeof presignUrl>[1]) => [(await presignUrl(every, options)).presignedUrl, (await sdk.presignUrl(every, options)).presignedUrl];
+  const until = Date.now() + 100_000;
+  for (const [what, options] of [
+    ["a plain name", { operation: "get", pathname: "stores/a/My workbook.pdf", access: "private", validUntil: until }],
+    ["a whole address", { operation: "get", pathname: address, access: "private", validUntil: until }],
+    ["an upload, whose path is a value of the address", { operation: "put", pathname: "stores/a/Workbook #2.pdf", access: "private", validUntil: until }],
+  ] as [string, Parameters<typeof presignUrl>[1]][]) {
+    const [here, client] = await both(options).catch((error: unknown) => [String(error), "refused"]);
+    is(`${what}: signed as the client signs it`, here, client);
+  }
+  const looked = new URL((await presignUrl(every, { operation: "head", pathname: "stores/a/Workbook #2.pdf", access: "private", validUntil: until })).presignedUrl);
+  is("a look at a file is signed at its escaped address too", [decodeURIComponent(looked.pathname.slice(1)), looked.hash], ["stores/a/Workbook #2.pdf", ""]);
 
   part("A buyer's marked copy of it");
   const copy = await download();

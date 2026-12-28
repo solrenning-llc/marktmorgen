@@ -889,7 +889,7 @@ export const BOOK_TIMES_SENT_BYTES = 100_000;
 /**
  * The commands of a reading besides its listings, counted from the code: coming soon (1); a package's token, its
  * record, its paid sessions and the marks of the rest (4, however many checkouts were left unpaid; a mark older than the
- * record of paid sessions is looked for and written down once, and is not counted here); a draft's owner (2); the diary (HGETALL and the holds that ran out let go: 2); the creator's
+ * record of paid sessions is looked for and written down, once while that record can be read and written, and is not counted here); a draft's owner (2); the diary (HGETALL and the holds that ran out let go: 2); the creator's
  * calendars (their settings and home zone, 2; all feeds' cached state in one MGET, 1; each admitted feed:
  * at most SET + GET for its claim, three reading writes and GET + DEL for its own release. One EVAL + config GET
  * wraps all commits and releases: 1 + MAX_FEEDS x 7 + FEED_READING_FENCE_COMMANDS); the bookings' moves (CALENDAR_CALLS / 100

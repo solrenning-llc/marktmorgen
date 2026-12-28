@@ -361,7 +361,11 @@ export async function reserve(store: Store, n: number, listOnly = false, day: Ma
       return "sender";
     }
     return "ok";
-  } catch { return "unavailable"; }
+  } catch (error) {
+    // What was taken before this stays taken: nothing went, and the counts are higher by this batch.
+    console.error("taking a batch's emails from the month, or giving them back, failed", error);
+    return "unavailable";
+  }
 }
 
 /**
@@ -640,7 +644,8 @@ export async function sendTo(
   const tags = healthTags(store, true, tag?.campaign);
   // What was taken for a batch that is known not to have gone, given back. A give-back that fails in the same short
   // outage leaves the counts higher by this batch, and never turns a known no-send into an unknown one (issue #4112).
-  const emailsBack = (n: number, day: MailDay) => release(store, n, day).catch((error) => console.error("giving back a batch's emails failed", error));
+  const emailsBack = (n: number, day: MailDay) =>
+    release(store, n, day).then((back) => { if (!back) throw new UnknownReplyError("a batch's emails, given back"); }).catch((error) => console.error("giving back a batch's emails failed", error));
   const portionBack = (n: number) => rampBack(watched, n).catch((error) => console.error("giving back a batch's portion failed", error));
   const handBack = async (n: number, day: MailDay) => {
     await emailsBack(n, day);
@@ -727,7 +732,8 @@ export async function sendTo(
     const refusedTo = new Set(refusedHere.map((r) => r.email));
     const accepted = messages.filter((m) => !refusedTo.has(m.to));
     refused.push(...refusedHere);
-    if (messages.length < chunk.length) await emailsBack(chunk.length - messages.length, day);
+    // Whoever left the list since was not written to: their share of the month, the day and the portion goes back.
+    if (messages.length < chunk.length) await handBack(chunk.length - messages.length, day);
     // What a bounce or a complaint is later measured against.
     await noteSent(watched, accepted.length);
     for (const m of accepted) done.push(m.to);

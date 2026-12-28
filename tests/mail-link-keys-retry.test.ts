@@ -147,6 +147,9 @@ async function main(): Promise<void> {
     is(`${name}: the portion and the month as they were`, [memory.run(["GET", ramp]), await usedThisMonth(store.listId, windowId(store))], was);
   }
 
+  const said: string[] = [], quiet = console.error;
+  console.error = (...words: unknown[]) => { said.push(String(words[0])); };
+  const inLog = (name: string) => (name === "the month cannot be taken" ? "taking a batch's emails from the month, or giving them back, failed" : "giving back a batch's emails failed");
   part("Read before review: the giving back fails wherever the batch stops, and it is still known not to have gone");
   await upsertContact(store.listId!, "fifth@example.com", { agreed: true, explicit: true, source: "free", sid: store.sid, clicks: true, title: "The Guide" }, ROOM);
   for (const [name, to, stopped, calls] of [
@@ -163,11 +166,42 @@ async function main(): Promise<void> {
     failRows = name === "the readers cannot be read";
     failLater = calls === 1;
     dispatch.outcome = stopped === null ? "sent" : "waiting";
+    said.length = 0;
     const held = await sendTo(store, [to], "Synthetic", "Test only", "link-keys-unreturned", SEQUENCE).then((r) => ({ stopped: r.stopped, rest: r.rest, uncertain: r.uncertain }), (error: unknown) => ({ threw: String(error) }));
     failMonth = failRows = failLater = goesOn = failBack = false;
     dispatch.outcome = "sent";
     is(name, [held, dispatch.calls], [{ stopped, rest: stopped === null ? [] : [to], uncertain: undefined }, calls]);
+    is(`${name}: the log says what stayed taken`, said, [inLog(name), "giving back a batch's portion failed"]);
   }
+
+  part("A reader who left the list takes nothing of the month or of the portion");
+  memory.run(["DEL", ramp]);
+  await startRamp(healthId(store), RAMP_TRIGGER);
+  const whole = [memory.run(["GET", ramp]), await usedThisMonth(store.listId, windowId(store))];
+  said.length = 0;
+  const gone = await sendTo(store, ["left@example.com"], "Synthetic", "Test only", "link-keys-left", SEQUENCE);
+  is("both are as they were, and nothing is said", [gone.stopped, [memory.run(["GET", ramp]), await usedThisMonth(store.listId, windowId(store))], said], [null, whole, []]);
+
+  part("A giving back that answers in no known shape is not given back");
+  for (const [name, which, words] of [
+    ["the emails", (c: (string | number)[]) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:give-back-floor"), "giving back a batch's emails failed"],
+    ["the portion as read", (c: (string | number)[]) => c[0] === "GET" && c[1] === ramp, "giving back a batch's portion failed"],
+    ["the portion as written", (c: (string | number)[]) => c[0] === "SET" && c[1] === ramp, "giving back a batch's portion failed"],
+  ] as const) {
+    said.length = 0;
+    let taken = false;
+    const under = memory.pipeline;
+    memory.pipeline = (async (commands: (string | number)[][]) => {
+      const replies = await under(commands);
+      // From the readers on: the portion was taken by then.
+      if (commands.some((c) => c[0] === "HMGET" && String(c[1]).startsWith("nl:store:leads:"))) taken = true;
+      return taken && commands.some(which) ? commands.map(() => "odd") : replies;
+    }) as typeof memory.pipeline;
+    await sendTo(store, ["left@example.com"], "Synthetic", "Test only", "link-keys-odd", SEQUENCE);
+    memory.pipeline = under;
+    is(name, said, [words]);
+  }
+  console.error = quiet;
   clock.restore();
   done();
 }

@@ -33,6 +33,8 @@ let asked: string[] = [];
 /** A second invoice, a day later, paid by another payment and with nothing given back. */
 const LATER = "in_NoteOnce0002";
 let later = false;
+/** Whether Stripe leaves the question about the notes without an answer. */
+let down = false;
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
@@ -43,6 +45,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (path === "/refunds") return list(url.searchParams.get("payment_intent") === INTENT ? refunds : []);
   if (path === "/credit_notes") {
     asked.push(url.searchParams.get("invoice") ?? "");
+    if (down) throw new TypeError("fetch failed");
     return Array.isArray(notes) ? list(notes as Row[]) : Response.json(notes);
   }
   if (path === `/customers/${INVITER}`) return Response.json({ id: INVITER, object: "customer", balance: 0, currency: "usd" });
@@ -103,7 +106,8 @@ async function main(): Promise<void> {
   is("the note and its refund: half of $60", await run(4000, [refund("re_a", 4000)], [note("cn_a", 4000, [back("re_a", 4000)])]), [true, 3000, 0]);
   is("the notes were asked for once, of this invoice", asked, [INVOICE]);
   is("the kind of refund not said (null)", await run(4000, [refund("re_a", 4000)], [note("cn_a", 4000, [back("re_a", 4000, null)])]), [true, 3000, 0]);
-  is("a refund still on its way", await run(4000, [refund("re_a", 4000, "pending")], [note("cn_a", 4000, [back("re_a", 4000)])]), [true, 3000, 0]);
+  is("the kind of refund left out", await run(4000, [refund("re_a", 4000)], [note("cn_a", 4000, [{ refund: "re_a", amount_refunded: 4000 }])]), [true, 3000, 0]);
+  for (const status of ["pending", "requires_action"]) is(`a refund still on its way (${status})`, await run(4000, [refund("re_a", 4000, status)], [note("cn_a", 4000, [back("re_a", 4000)])]), [true, 3000, 0]);
   is("one refund shared by two notes", await run(4000, [refund("re_a", 4000)], [note("cn_a", 1000, [back("re_a", 1000)]), note("cn_b", 3000, [back("re_a", 3000)])]), [true, 3000, 0]);
 
   part("What is not the same money still comes off");
@@ -117,12 +121,18 @@ async function main(): Promise<void> {
   is("a note whose refund failed and was made again with no note: half of $60", await run(4000, [refund("re_a", 4000, "failed"), refund("re_b", 4000)], [note("cn_a", 4000, [back("re_a", 4000)])]), [true, 3000, 0]);
   is("made again in two parts: the same", await run(4000, [refund("re_a", 4000, "failed"), refund("re_b", 1500), refund("re_c", 2500)], [note("cn_a", 4000, [back("re_a", 4000)])]), [true, 3000, 0]);
   is("a note whose refund failed, and no other: the note comes off", await run(4000, [refund("re_a", 4000, "failed")], [note("cn_a", 4000, [back("re_a", 4000)])]), [true, 3000, 0]);
+  is("the same for one canceled", await run(4000, [refund("re_a", 4000, "canceled")], [note("cn_a", 4000, [back("re_a", 4000)])]), [true, 3000, 0]);
+  is("a note whose refund failed, beside another note and its own refund: half of $50", await run(5000, [refund("re_a", 4000, "failed"), refund("re_b", 1000)], [note("cn_a", 4000, [back("re_a", 4000)]), note("cn_b", 1000, [back("re_b", 1000)])]), [true, 2500, 0]);
   is("a voided note is none of it", await run(4000, [refund("re_a", 4000)], [note("cn_v", 2000, [back("re_a", 2000)], { status: "void" }), note("cn_a", 4000, [back("re_a", 4000)])]), [true, 3000, 0]);
 
   part("Notes that cannot be told apart earn nothing yet");
   const good = note("cn_a", 4000, [back("re_a", 4000)]);
   const odd: [string, unknown][] = [
+    ["nothing", null],
     ["not a list", { object: "credit_note" }],
+    ["another object that has rows", { object: "search_result", data: [good], has_more: false }],
+    ["a list with no rows of its own", { object: "list", data: null, has_more: false }],
+    ["more rows than were asked for, though they add up", { object: "list", data: Array.from({ length: 101 }, (_, i) => note(`cn_${i}`, i ? 1 : 3900, i ? [] : [back("re_a", 3900)])), has_more: false }],
     ["a list cut short", { object: "list", data: [good], has_more: true }],
     ["a list that does not say whether it is", { object: "list", data: [good] }],
     ["no notes at all, though the invoice has a figure", []],
@@ -137,11 +147,23 @@ async function main(): Promise<void> {
     ["amounts in parts of a cent, though they add up", [note("cn_a", 2000.5, [back("re_a", 2000)]), note("cn_b", 1999.5, [back("re_a", 1999)])]],
     ["refunds that are not a list", [note("cn_a", 4000, null)]],
     ["a refund with no id", [note("cn_a", 4000, [{ type: "refund", amount_refunded: 4000 }])]],
+    ["a refund with an id that is not a word", [note("cn_a", 4000, [{ type: "refund", refund: 7, amount_refunded: 4000 }])]],
+    ["a refund that is not one", [note("cn_a", 4000, [null])]],
+    ["a refund in one word", [note("cn_a", 4000, ["re_a"])]],
+    ["a note with an id that is not a word", [note(7 as unknown as string, 4000, [back("re_a", 4000)])]],
     ["a refund with no amount", [note("cn_a", 4000, [{ type: "refund", refund: "re_a" }])]],
     ["a refund of a kind not known", [note("cn_a", 4000, [back("re_a", 4000, "other")])]],
     ["a row that is not a note", [null]],
+    ["a row in one word", ["cn_a"]],
   ];
-  for (const [what, answer] of odd) is(what, await run(4000, [refund("re_a", 4000)], answer), PENDING);
+  const laterCredit = () => (JSON.parse(String(redis.run(["GET", creditKey(LATER)]))) as { cents: number } | null)?.cents ?? null;
+  // Each is known not to be known: the store's next invoice still earns, which a failure of any other kind would stop.
+  later = true;
+  for (const [what, answer] of odd) is(what, [await run(4000, [refund("re_a", 4000)], answer), laterCredit()], [PENDING, 5000]);
+  down = true;
+  is("(control) no answer at all stops the store's run there, the next invoice too", [await run(4000, [refund("re_a", 4000)], [good]), laterCredit()], [PENDING, null]);
+  down = false;
+  later = false;
   is("a refund claimed for more than it gave back", await run(5000, [refund("re_a", 4000)], [note("cn_a", 5000, [back("re_a", 5000)])]), PENDING);
   is("refunds claimed for more than their note", await run(1000, [refund("re_a", 4000)], [note("cn_a", 1000, [back("re_a", 4000)])]), PENDING);
   is("the same beside a note that hides it in the sum", await run(4000, [refund("re_a", 4000)], [note("cn_a", 1000, [back("re_a", 4000)]), note("cn_b", 3000)]), PENDING);
@@ -150,7 +172,6 @@ async function main(): Promise<void> {
 
   part("An invoice that cannot be told apart does not hold the next one back");
   later = true;
-  const laterCredit = () => (JSON.parse(String(redis.run(["GET", creditKey(LATER)]))) as { cents: number } | null)?.cents ?? null;
   is("the first earns nothing yet, and the run is not complete", await run(4000, [refund("re_a", 4000, "failed"), refund("re_b", 1000)], [note("cn_a", 4000, [back("re_a", 4000)])]), PENDING);
   is("the next one, with nothing given back, earns half of $100", laterCredit(), 5000);
   is("the same on the next run, with the next one's written once", [await again(), laterCredit()], [PENDING, 5000]);

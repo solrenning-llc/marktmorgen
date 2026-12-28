@@ -746,8 +746,7 @@ async function tell(id: string, entry: Undo, returned: number, disputed: number,
 /** The closing job: every subscription still in line, tried again until `deadline` (ms). Throws when the line does not read. */
 export async function retryPlanUndos(deadline: number): Promise<{ settled: number; left: number }> {
   if (!isRedisConfigured()) return { settled: 0, left: 0 };
-  const read = repliesFor(await redisPipeline([["HKEYS", UNDO_KEY]]), 1);
-  const ids = read ? stringList(read[0]) : null;
+  const ids = stringList(repliesFor(await redisPipeline([["HKEYS", UNDO_KEY]]), 1)?.[0]);
   if (!ids) throw new UnknownReplyError("the plans still to return for closing stores");
   let settled = 0;
   let left = 0;

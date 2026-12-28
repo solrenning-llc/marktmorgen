@@ -292,7 +292,7 @@ async function main(): Promise<void> {
   await real([["HSET", `nl:keys:${store.statsId}:${id}:sale`, marking, PENDING_REFUND_SALE]]);
   const beside = await addKeys(store, product, ["STOCK-MMMN-0001", "STOCK-MMMN-0002"]);
   is("said to be being refunded, with no key; the other is served", [beside.leaving, beside.unread, beside.served, beside.elsewhere, letterTo("buyer86@example.test")], [1, 0, 1, 1, 0]);
-  await real([["HDEL", `nl:keys:${store.statsId}:${id}:sale`, marking]]);
+  await real([["HDEL", `nl:keys:${store.statsId}:${id}:sale`, marking], ["HDEL", `nl:keys:${store.statsId}:${id}:waiting`, marking]]);
   await empty();
   await waits("74");
   await waits("75");

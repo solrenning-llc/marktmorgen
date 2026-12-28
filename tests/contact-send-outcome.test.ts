@@ -120,6 +120,36 @@ async function main(): Promise<void> {
     const first = await send("2.2.3.3", words);
     redis.pipeline = pipeline;
     is("a claim taken, whose answer and reading back were both lost: let go of, so the next press sends it", [first, await send("2.2.3.3", words), posts - reached], ["error", "sent", 1]);
+    // The store's messages of the day are counted from the start again: this file sends more than a store takes in one.
+    for (const key of redis.keys().filter((one) => one.includes("contact-store"))) redis.run(["DEL", key]);
+    const flour = "Which mill does the spelt flour of the second lesson come from?";
+    is("(control) one that goes", await send("2.2.3.4", flour), "sent");
+    reached = posts;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0]?.[0] === "GET" && String(commands[0][1]).startsWith("nl:ses:once:")) throw new Error("no answer");
+      return pipeline.call(redis, commands);
+    }) as typeof redis.pipeline;
+    const unread = await send("2.2.3.4", flour);
+    redis.pipeline = pipeline;
+    is("pressed again while its claim, known to be another press's, cannot be read: not confirmed, never a failure, and the claim stays", [unread, await send("2.2.3.4", flour), posts - reached], ["uncertain", "sent", 0]);
+    const late = "Does the course on enriched dough start again in September?";
+    let landing: (string | number)[][] | null = null;
+    let let_go = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const [name, key] = [commands[0]?.[0], String(commands[0]?.[1])];
+      if (name === "SET" && key.startsWith("nl:ses:once:") && commands[0][3] === "NX") {
+        landing = commands;
+        throw new Error("timed out");
+      }
+      const replies = await pipeline.call(redis, commands);
+      // The write lands only after the reading back found nothing.
+      if (name === "GET" && key.startsWith("nl:ses:once:") && landing) await pipeline.call(redis, landing);
+      if (name === "EVAL" && String(commands[0][3]).startsWith("nl:ses:once:")) let_go = true;
+      return replies;
+    }) as typeof redis.pipeline;
+    const first2 = await send("2.2.3.5", late);
+    redis.pipeline = pipeline;
+    is("a claim that lands after it was read back as not there is let go of too, so the next press sends it", [first2, let_go, await send("2.2.3.5", late)], ["error", true, "sent"]);
     const older = "Do you still have places for the sourdough weekend in March?";
     await claimOnce(`before-${older}`);
     const [key] = redis.keys().filter((one) => one.startsWith("nl:ses:once:") && redis.run(["GET", one]) !== "sent");

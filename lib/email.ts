@@ -349,8 +349,9 @@ const onceKey = (key: string) => `nl:ses:once:${createHash("sha256").update(key)
 /**
  * Claims an email for a day before it goes, for a caller whose reader may ask for the same one again: "ours" when it is
  * this call's to send, "sent" when it is known to have gone (tellOnceSent), "held" when another call holds it (it may
- * have gone, or is going). An answer lost on the way is read back by this call's own value, so a claim it did take holds
- * nobody up; one that cannot be read either throws. Whichever sender takes it, and whichever is up at the second try,
+ * have gone, or is going). An answer lost on the way is read back by this call's own value, and one that is not
+ * there, or cannot be read, is let go of and throws. Only a claim that lands after that, or that the database answers
+ * nothing about, can hold an email nobody is sending, until its day is over. Whichever sender takes it, and whichever is up at the second try,
  * it goes once in that day. Let go of (letGoOnce) only when it is known not to have gone, or when it is not known to be
  * ours. `own` is this call's value: it never lets go of another's.
  */
@@ -358,7 +359,10 @@ export async function claimOnce(name: string, own = randomUUID() as string): Pro
   const claimed = await redisPipeline([["SET", onceKey(name), own, "NX", "EX", 86_400]]).then((replies) => repliesFor(replies, 1)?.[0]).catch(() => undefined);
   if (claimed === "OK") return "ours";
   const kept = await redisPipeline([["GET", onceKey(name)]]).then((replies) => repliesFor(replies, 1)?.[0]).catch(() => undefined);
-  if (kept === undefined) await dropOwn(name, own).catch((error) => console.error("letting go of an email's claim that did not read failed; it holds until the day is over", error));
+  // Another's claim for certain (NX), only not read whose: it may have gone, so never told as a failure.
+  if (kept === undefined && claimed === null) return "held";
+  // Not known to be ours, or not there yet while our own write may still land: let go of, so it holds nobody up.
+  if (kept === undefined || (kept === null && claimed === undefined)) await dropOwn(name, own).catch((error) => console.error("letting go of an email's claim that did not read failed; it holds until the day is over", error));
   if (kept === own) return "ours";
   if (kept === "sent") return "sent";
   // "1": Amazon's own claim (viaAmazon), under this name from before this one was.

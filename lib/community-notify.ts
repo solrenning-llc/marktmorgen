@@ -222,14 +222,18 @@ export async function unreadCount(id: string, who: string): Promise<number> {
 
 /**
  * Marks everything up to now as looked at: a member's mark, counted in the store's room once (lib/order-data.ts).
- * Whether they are still in is asked after the write: a page read as theirs before their deletion could write the mark
- * once it was done, and it is then taken off again. A deletion that comes after the question takes the mark itself.
+ * Nothing is written for somebody not in, as one let in while the community was full. They are asked for again after
+ * the write: a page read as theirs before their deletion could write the mark once it was done, and it is then taken off
+ * again (its few bytes stay counted, as those of every mark a deletion takes do). A deletion that comes after the question takes the mark itself. Not known: the mark stays.
  */
 export async function markSeen(id: string, who: string, owner: DataOwner): Promise<void> {
+  const isIn = () => stillMembers(id, [who]).then((still) => still.length > 0, (error: unknown) => {
+    console.error("whether a member who looked at their notices is still in could not be read", error);
+    return null;
+  });
+  if ((await isIn()) === false) return;
   await orderWrite(owner, [["SET", seenKey(id, who), String(now())]]).catch(() => {});
-  // Not read is not in: without its mark, only what is new is counted from the start again.
-  const still = await stillMembers(id, [who]).catch(() => []);
-  if (!still.length) await redisPipeline([["DEL", seenKey(id, who)]]).catch((error) => console.error("taking off a community member's last look failed", error));
+  if ((await isIn()) === false) await redisPipeline([["DEL", seenKey(id, who)]]).catch((error) => console.error("taking off a community member's last look failed", error));
 }
 
 /** What a member leaves behind when they are removed. */

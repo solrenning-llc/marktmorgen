@@ -92,10 +92,30 @@ async function main(): Promise<void> {
   await markSeen(ID, ana, ROOM);
   is("control: a member's look is kept", redis.run(["EXISTS", looked]), 1);
   is("control: and the creator's", (await markSeen(ID, CREATOR, ROOM), redis.run(["EXISTS", `nl:cm:${ID}:nt:s:${CREATOR}`])), 1);
-  await erase();
-  is("the deletion takes it", redis.run(["EXISTS", looked]), 0);
+  const pipelineOf = redis.pipeline;
+  const asks = (c: (string | number)[]) => c[0] === "EVAL" && String(c[1]).includes("community-still-in");
+  redis.pipeline = (async (commands: (string | number)[][]) => (commands.some(asks) ? ["odd"] : pipelineOf.call(redis, commands))) as typeof redis.pipeline;
+  const quiet = console.error;
+  let unread = 0;
+  console.error = () => { unread += 1; };
   await markSeen(ID, ana, ROOM);
-  is("one written after it is taken off again", redis.run(["EXISTS", looked]), 0);
+  console.error = quiet;
+  redis.pipeline = pipelineOf;
+  is("who is in does not read: the mark stays, and the log says so", [redis.run(["EXISTS", looked]), unread], [1, 2]);
+  let turns = 0;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands.some(asks)) turns += 1;
+    const replies = await pipelineOf.call(redis, commands);
+    // Their deletion, whole, between the first question and the write.
+    if (turns === 1 && commands.some(asks)) { turns += 1; await erase(); }
+    return replies;
+  }) as typeof redis.pipeline;
+  await markSeen(ID, ana, ROOM);
+  redis.pipeline = pipelineOf;
+  is("deleted in between: the one written after it is taken off again", redis.run(["EXISTS", looked]), 0);
+  const after = await used();
+  await markSeen(ID, ana, ROOM);
+  is("somebody not in: nothing is written, and no room taken", [redis.run(["EXISTS", looked]), (await used()) === after], [0, true]);
 
   part("One taken out by the creator in between is told nothing either");
   await world();

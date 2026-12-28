@@ -4,7 +4,7 @@ import type { NextRequest } from "next/server";
 import { guardStoreWrite } from "@/lib/store-request";
 import { ensureStatsId } from "@/lib/store";
 import { studioPath } from "@/lib/studio-route";
-import { addPersonNote, findToken, findTokenState, forgetFindToken, keepErasedAnswer, readAddress, removePersonNote } from "@/lib/buyer-profile";
+import { addPersonNote, findToken, findTokenState, keepErasedAnswer, readAddress, removePersonNote } from "@/lib/buyer-profile";
 import { type ErasureNote, erasePerson } from "@/lib/person-erasure";
 import { UnknownReplyError } from "@/lib/redis-reply";
 
@@ -47,26 +47,20 @@ export async function POST(request: NextRequest) {
         const left = notes.includes("discord-roles") ? "&discord=1" : "";
         return Response.json({ ok: true, records, notes, href: studioPath(guarded.store, `erased=1${left}`, "people") }, noStore);
       };
-      // Erased already by this token, its own delete not answered then (Claude 3's two LOWs on #4868): the same answer
-      // again, without running the erasure twice, and the token holds no address any more.
+      // Erased already by this token (Claude 3's two LOWs on #4868): the same answer again, without running the erasure
+      // twice, and the token holds no address any more.
       if (state.kind === "erased") return erased(state.records, state.notes);
       if (state.kind !== "address") return Response.json({ ok: false, error: "expired" }, { status: 410 });
       const result = await erasePerson(guarded.store, state.email, { kind: "team", who: guarded.email, role: guarded.role });
       if (result.ok) {
-        // The search token holds the address (#4800): not confirmed deleted, the erasure is not finished. Answered as the
-        // erasure's own unfinished parts are, so pressing again (the token still opens the page) deletes it.
+        // The search token holds the address (#4800): the erasure's answer, without the address, is written over it in
+        // one step. Not confirmed, the erasure is not finished, answered as its own unfinished parts are; a press again
+        // then reads this answer where the write went through, or the address, and erases, where it did not.
         try {
-          await forgetFindToken(token);
+          await keepErasedAnswer(guarded.store, token, { records: result.records, notes: result.notes });
         } catch (error) {
-          console.error("deleting a buyer page's search token after an erasure was not confirmed", error);
-          // The token's place is written over with the erasure's answer, without the address: once that is kept, the
-          // address is gone from it, so the erasure is complete, and a press again answers the same.
-          try {
-            await keepErasedAnswer(guarded.store, token, { records: result.records, notes: result.notes });
-          } catch (keepError) {
-            console.error("replacing a buyer page's search token after an erasure was not confirmed", keepError);
-            return Response.json({ ok: false, error: "incomplete", failed: ["lib/buyer-profile.ts"] }, { status: 503 });
-          }
+          console.error("replacing a buyer page's search token after an erasure was not confirmed", error);
+          return Response.json({ ok: false, error: "incomplete", failed: ["lib/buyer-profile.ts"] }, { status: 503 });
         }
         return erased(result.records, result.notes);
       }

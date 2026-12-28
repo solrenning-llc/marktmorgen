@@ -33,7 +33,8 @@
  *
  *   nl:person:<statsId>:who            set of the people with notes
  *   nl:person:<statsId>:n:<person>     hash: <id> → JSON { at, by, text }
- *   nl:person:find:<token>             JSON { s: store id, e: address }, an hour
+ *   nl:person:find:<token>             JSON { s: store id, e: address }, an hour; once that person is erased,
+ *                                      { s, erased: true, r: records, n: notes }, without the address, an hour more
  */
 import { personKey } from "@/lib/person-key";
 import { readPaid } from "@/lib/paypal-sales";
@@ -104,8 +105,7 @@ export async function findToken(store: Pick<Store, "sid">, email: string): Promi
 
 /**
  * What a search's token stands for on this store, read once (app/api/store/person/route.ts): the address it found; or,
- * after the person was erased and the token's own delete did not answer, the answer that erasure gave, kept in the
- * token's place without the address (keepErasedAnswer); or nothing. Only a missing token is none; an unreadable reply
+ * after the person was erased, the answer that erasure gave, kept in the token's place without the address (keepErasedAnswer); or nothing. Only a missing token is none; an unreadable reply
  * is unknown, so the route can ask the creator to try again rather than say the search expired.
  */
 export type FindTokenState = { kind: "address"; email: string } | { kind: "erased"; records: number; notes: ErasureNote[] } | { kind: "none" };
@@ -142,12 +142,12 @@ export async function findTokenState(store: Pick<Store, "sid">, token: string): 
 }
 
 /**
- * After an erasure whose token's delete did not answer (Claude 3's two LOWs on #4868): the token's value is replaced by
- * the erasure's answer, without the address, kept FIND_SECONDS (an hour) from when it is written, so up to about two
- * hours from the token's making. It is a SET with EX, never KEEPTTL: the lost DEL may have removed the key already, and
- * KEEPTTL on a key written new would keep it with no expiry (Claude 5 iacVn3r's NIT on #5451). The address is gone
- * from it either way, a press again answers what the erasure answered, and the erasure is never run twice for it.
- * Read exactly: anything but OK throws UnknownReplyError, and the erasure is said not finished, as before.
+ * Once the person a search found is erased (Claude 3's two LOWs on #4868): the token's value, which holds their address,
+ * is replaced by the erasure's answer, without the address, in one write, so there is no moment with neither. A press
+ * again answers what the erasure answered, and the erasure is not run again for it. Kept FIND_SECONDS (an hour) from
+ * when it is written, so up to about two hours from the token's making. A SET with EX, never KEEPTTL: a token that ran
+ * out meanwhile would be written new with no expiry (Claude 5 iacVn3r's NIT on #5451). Read exactly (#4800): anything
+ * but OK throws UnknownReplyError, and the erasure is said not finished.
  */
 export async function keepErasedAnswer(store: Pick<Store, "sid">, token: string, answer: { records: number; notes: ErasureNote[] }): Promise<void> {
   if (!FIND_TOKEN.test(token) || !isRedisConfigured() || !store.sid) throw new UnknownReplyError("a buyer page's search token replaced");
@@ -903,13 +903,4 @@ export async function forgetNotesPerson(statsId: string | null, person: string, 
   const freed = notes.reduce((sum, [id, json]) => sum + noteTaken(person, id, json), 0);
   if (room && freed > 0) await giveData(room, [{ slot: NOTES_SLOT, bytes: freed }]);
   return notes.length ? 1 : 0;
-}
-
-/** Spends a search's token once the person it found is deleted (lib/person-erasure.ts). */
-export async function forgetFindToken(token: string): Promise<void> {
-  if (!FIND_TOKEN.test(token) || !isRedisConfigured()) return;
-  // Read exactly (#4800): the token holds the address, so only one reply, 0 (already gone) or 1, is done; any other
-  // throws UnknownReplyError and the erasure is said not finished, never complete with the token kept.
-  const gone = countOf(repliesFor(await redisPipeline([["DEL", findKey(token)]]), 1)?.[0]);
-  if (gone === null || gone > 1) throw new UnknownReplyError("a buyer page's search token deleted");
 }

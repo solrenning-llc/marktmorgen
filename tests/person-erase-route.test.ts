@@ -1,7 +1,7 @@
 /**
  * The buyer page's "delete this person" (app/api/store/person/route.ts), called as the studio calls it, when the
- * search token's own delete is not answered (#4868): the erasure runs once, a press again answers the same, and a
- * search that is really gone is said as expired. The erasure itself is a stand-in that counts its runs.
+ * write over the search token is not answered (#4868): a press again answers the same without a second erasure, one
+ * whose write never went through erases again, and a search that ran out is said as expired. The erasure itself is a stand-in that counts its runs.
  */
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/store/person/route";
@@ -32,10 +32,12 @@ async function main(): Promise<void> {
     const { ok, error, records, notes, href } = (await answer.json()) as Record<string, unknown>;
     return ok ? [answer.status, records, notes, new URL(String(href), "https://marktmorgen.com").searchParams.get("discord")] : [answer.status, error];
   };
-  const unanswered = async <T>(work: () => Promise<T>): Promise<T> => {
+  /** The write over the token is not answered: `written`, whether it went through. */
+  const unanswered = async <T>(written: boolean, work: () => Promise<T>): Promise<T> => {
     redis.pipeline = (async (batch) => {
-      const replies = await real(batch);
-      if (batch[0][0] === "DEL" && String(batch[0][1]).startsWith("nl:person:find:")) throw new Error("the answer was lost");
+      const over = batch[0][0] === "SET" && String(batch[0][1]).startsWith("nl:person:find:");
+      const replies = over && !written ? [] : await real(batch);
+      if (over) throw new Error("the answer was lost");
       return replies;
     }) as typeof redis.pipeline;
     try {
@@ -45,18 +47,27 @@ async function main(): Promise<void> {
     }
   };
 
-  part("The token's delete answers");
+  part("The write over the token answers");
   const first = await token();
   is("erased, with nothing to say about Discord", await press(first), [200, 7, [], null]);
-  is("the same search pressed again has expired, and nothing more is run", [await press(first), erasure.runs], [[410, "expired"], [BUYER]]);
+  is("the same search pressed again: the same answer, and nothing more is run", [await press(first), erasure.runs], [[200, 7, [], null], [BUYER]]);
+  await real([["DEL", `nl:person:find:${first}`]]);
+  is("once it ran out: expired", [await press(first), erasure.runs], [[410, "expired"], [BUYER]]);
 
-  part("The token's delete is not answered");
+  part("The write over the token is not answered");
   erasure.runs = [];
   erasure.notes = ["discord-roles"];
   const second = await token();
-  is("erased, and Discord is said", await unanswered(() => press(second)), [200, 7, ["discord-roles"], "1"]);
-  is("pressed again: the same answer", await press(second), [200, 7, ["discord-roles"], "1"]);
+  is("said as not finished", await unanswered(true, () => press(second)), [503, "incomplete"]);
+  is("pressed again: the erasure's own answer, and Discord is said", await press(second), [200, 7, ["discord-roles"], "1"]);
   is("and the erasure ran once", erasure.runs, [BUYER]);
+
+  part("Nor did it go through");
+  erasure.runs = [];
+  const third = await token();
+  is("said as not finished", await unanswered(false, () => press(third)), [503, "incomplete"]);
+  is("pressed again: erased, never expired", await press(third), [200, 7, ["discord-roles"], "1"]);
+  is("by a second run, since the token still held the address", erasure.runs, [BUYER, BUYER]);
   done();
 }
 

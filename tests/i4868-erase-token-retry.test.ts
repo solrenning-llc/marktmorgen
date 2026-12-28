@@ -7,8 +7,8 @@
  *   2. That second press ran erasePerson again for a person already erased. If the run was refused (for example by
  *      `limit`), the token, which holds the address, was spent only by its own TTL (FIND_SECONDS, an hour).
  *
- * Now, when the DEL does not answer, the token's place is written over with the erasure's answer, without the
- * address (keepErasedAnswer). Once that is kept, the erasure is complete. A press again reads that answer
+ * Now the token's place is written over with the erasure's answer, without the address, in one write
+ * (keepErasedAnswer). Once that is kept, the erasure is complete. A press again reads that answer
  * (findTokenState) and answers the same, without running the erasure twice. Synthetic Redis only; a fictional
  * address.
  */
@@ -81,7 +81,7 @@ async function main(): Promise<void> {
     is("a genuinely missing token is none", await findTokenState(STORE, token), { kind: "none" });
   }
 
-  part("After an erasure whose token delete did not answer, the token holds the answer, never the address");
+  part("After an erasure, the token holds the answer, never the address");
   {
     const token = await fresh();
     await keepErasedAnswer(STORE, token, { records: 7, notes: ["discord-roles"] });
@@ -137,8 +137,8 @@ async function main(): Promise<void> {
   is("the token is read once, as its state", /const state = await findTokenState\(guarded\.store, token\);/.test(erase), true);
   is("an erased token answers its answer before the erasure is run", kept > -1 && kept < erase.indexOf("await erasePerson("), true);
   is("the address the erasure runs on is the token's own", erase.includes("await erasePerson(guarded.store, state.email,"), true);
-  is("a delete that does not answer writes the answer in the token's place", /catch \(error\) \{[\s\S]*?await keepErasedAnswer\(guarded\.store, token, \{ records: result\.records, notes: result\.notes \}\);/.test(erase), true);
-  is("and only when that is not kept either, the erasure is said not finished", /catch \(keepError\) \{[\s\S]*?error: "incomplete", failed: \["lib\/buyer-profile\.ts"\]/.test(erase), true);
+  is("the answer is written in the token's place", /await keepErasedAnswer\(guarded\.store, token, \{ records: result\.records, notes: result\.notes \}\);/.test(erase), true);
+  is("and when that is not confirmed, the erasure is said not finished", /catch \(error\) \{[\s\S]*?error: "incomplete", failed: \["lib\/buyer-profile\.ts"\]/.test(erase), true);
   done();
 }
 

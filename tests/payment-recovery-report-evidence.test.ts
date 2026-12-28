@@ -80,12 +80,8 @@ async function main() {
   try { await recoveryReport(store, false, now); } catch { unsafeCacheRefused = true; }
   is("cached monthly counter total outside the exact integer range is refused", unsafeCacheRefused, true);
   is("unsafe cached monthly total starts no provider work or replacement write", [reads, writes], [0, 0]);
-  for (const reply of [[], [undefined], [null], ["1"], [2], [true], [1, 0]] as unknown[][]) {
-    reset(); fault = { command: "EXISTS", reply }; await refuses("Unknown email receipt " + JSON.stringify(reply));
-  }
-  for (const reply of [[], [undefined], [7], [["1"]], ["1", "1"]] as unknown[][]) {
-    reset(); await original([["SET", sentKey(store.stripeAccountId!, "in_confirmed"), `${now - 120_000}.123456789`]]);
-    fault = { command: "GET", reply }; await refuses("Unknown time of the email " + JSON.stringify(reply));
+  for (const reply of [[], [undefined], [null], [[]], ["1"], [[undefined]], [[7]], [[["1"]]], [["1", "1"]], [["1"], ["1"]]] as unknown[][]) {
+    reset(); fault = { command: "MGET", reply }; await refuses("Unknown time of the email " + JSON.stringify(reply));
   }
   for (const reply of [[], [undefined], [0], [{}], ["{}"], ["broken JSON"], ["[]"]] as unknown[][]) {
     reset(); fault = { command: "GET", reply }; await refuses("Unknown cached reading " + JSON.stringify(reply), false); is("unknown cached response starts no provider work", reads, 0);

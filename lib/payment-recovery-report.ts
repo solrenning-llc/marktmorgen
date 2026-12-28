@@ -15,6 +15,7 @@
  * this month, counted as it sends them (lib/dunning-keys.ts).
  */
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { repliesFor } from "@/lib/redis-reply";
 import { onAccount } from "@/lib/stripe-account";
 import { ERASING_KEY, erasingField, saleHandles, storeIdCommand, storeRef, type Store } from "@/lib/store";
 import { countKey, monthOf, sentKey } from "@/lib/dunning-keys";
@@ -185,23 +186,20 @@ export async function recoveryReport(store: Store, fresh = false, now = Date.now
   const ours = invoices.filter((i) => typeof i.id === "string" && handles.has(storeOf(i)));
   const emailed = new Set<string>();
   if (ours.length && isRedisConfigured()) {
-    const found = await redisPipeline(ours.map((i) => ["EXISTS", sentKey(account, i.id as string)]));
-    if (!Array.isArray(found) || found.length !== ours.length || found.some(value => value !== 0 && value !== 1)) throw unknownReport();
+    // One command, whatever the number of invoices.
+    const replies = repliesFor(await redisPipeline([["MGET", ...ours.map((i) => sentKey(account, i.id as string))]]), 1);
+    const marks = replies ? repliesFor(replies[0], ours.length) : null;
+    if (!marks || !marks.every((mark) => mark === null || typeof mark === "string")) throw unknownReport();
     // The mark says that a pass took this invoice's email on, just before sending it, not that the email arrived (one left
     // by a pass cut off there stays). It is credited for the payment only when the time the mark starts
     // with (lib/claim-mark.ts) comes before the invoice's paid_at (#4431). A legacy "1" gives no time, and a mark taken
     // after the payment does not show the email came first: neither is credited, and the attempt count still decides.
-    const marked = ours.filter((_, n) => found[n] === 1);
-    if (marked.length) {
-      const values = await redisPipeline(marked.map((i) => ["GET", sentKey(account, i.id as string)]));
-      if (!Array.isArray(values) || values.length !== marked.length || values.some((value) => value !== null && typeof value !== "string")) throw unknownReport();
-      marked.forEach((i, n) => {
-        const value = values[n];
-        const at = typeof value === "string" && /^[0-9]{13,16}\.[0-9]+$/.test(value) ? Number(value) : NaN;
-        const paidAt = typeof i.status_transitions?.paid_at === "number" ? i.status_transitions.paid_at * 1000 : NaN;
-        if (Number.isFinite(at) && Number.isFinite(paidAt) && at < paidAt) emailed.add(i.id as string);
-      });
-    }
+    ours.forEach((i, n) => {
+      const mark = marks[n];
+      const at = typeof mark === "string" && /^[0-9]{13,16}\.[0-9]+$/.test(mark) ? Number(mark) : NaN;
+      const paidAt = typeof i.status_transitions?.paid_at === "number" ? i.status_transitions.paid_at * 1000 : NaN;
+      if (Number.isFinite(at) && Number.isFinite(paidAt) && at < paidAt) emailed.add(i.id as string);
+    });
   }
   const month = { failed: 0, cards: 0 };
   if (isRedisConfigured()) {

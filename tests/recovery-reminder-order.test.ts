@@ -40,6 +40,23 @@ async function main(): Promise<void> {
   part("A legacy mark \"1\": an email went out, but not when");
   is("one attempt: not recovered", await report(1, "1"), [0, 0, 0, 0]);
   is("retried: recovered, not credited to the email", await report(2, "1"), [1, 4200, 0, 0]);
+
+  part("Every invoice's mark in one command, each beside its own invoice");
+  redis.clear();
+  const ids = ["in_first", "in_second", "in_third"];
+  invoices = ids.map((id) => ({ ...invoice(2), id }));
+  redis.run(["SET", sentKey(store.stripeAccountId!, "in_second"), `${now - 120_000}.123456789`]);
+  redis.run(["SET", sentKey(store.stripeAccountId!, "in_third"), `${now - 50_000}.123456789`]);
+  const pipeline = redis.pipeline.bind(redis);
+  const asked: (string | number)[][] = [];
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    asked.push(...commands.filter((command) => command.some((part) => String(part).includes("in_second"))));
+    return pipeline(commands);
+  }) as typeof redis.pipeline;
+  const three = await recoveryReport(store, true, now);
+  redis.pipeline = pipeline as typeof redis.pipeline;
+  is("three recovered, one of them after its email", [three?.recovered, three?.afterEmail], [3, 1]);
+  is("one command", asked.map((command) => [command[0], command.length]), [["MGET", 4]]);
   done();
 }
 main().catch((error) => { console.error(error); process.exit(1); });

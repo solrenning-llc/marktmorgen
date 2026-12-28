@@ -21,7 +21,7 @@ async function main(): Promise<void> {
   await claimHandle(OWNER, "requestspage", "Synthetic store", "");
   const statsId = await ensureStatsId(OWNER).then((store) => store!.statsId);
   await setStripeAccount(OWNER, "acct_1TestRequests", true);
-  await setSubscription(OWNER, { customerId: "cus_requests_page", subscriptionId: "sub_requests_page", active: true, tier: "pro", period: paidPeriod(Date.now(), { behind: 1, ahead: 20 }) });
+  await setSubscription(OWNER, { customerId: "cus_RequestsPage", subscriptionId: "sub_RequestsPage", active: true, tier: "pro", period: paidPeriod() });
   await addProduct(OWNER, "Synthetic product", "", "29");
   who.store = (await storeForEmail(OWNER)) as Store;
   who.role = "owner";

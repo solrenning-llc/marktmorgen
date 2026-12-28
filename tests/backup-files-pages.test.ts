@@ -351,6 +351,16 @@ async function main(): Promise<void> {
     lateCalls += 1;
   } while (!lateEnded && lateCalls < 10);
   is("stores: repeated, it ends with every store, one SCAN step a call", [lateEnded, lateStores.size, lateCalls], [true, 30, 3]);
+  const threeSteps = inject;
+  let scansAsked = 0;
+  inject = (list) => {
+    scansAsked += list.filter((c) => c[0] === "SCAN").length;
+    return threeSteps!(list);
+  };
+  await stores.backupStoresPage(null, { now: () => 1, stopAt: 0 });
+  is("stores: past its cutoff, no second SCAN is asked for", scansAsked, 1);
+  const inTime = await stores.backupStoresPage(null, { now: () => 1, stopAt: 2 });
+  is("stores: with time left, one call reads the three steps", [inTime.stores.length, inTime.complete, inTime.reason], [30, true, "done"]);
 
   reset();
   await record(today - 1, [rec(21, (today - 1) * DAY + 5)]);

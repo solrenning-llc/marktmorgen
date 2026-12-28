@@ -288,7 +288,7 @@ test("a walk that does not reach the end of the list within its ceiling is unkno
     assert.equal(commands.length, 1 + RESEARCH_PAGES, "the mark, then the walk stops at its ceiling");
     assert.equal(removals(commands).length, 0);
     await assert.rejects(researchCopyPerson("ana@example.com"), UnknownReplyError);
-  }, (command) => (command[0] === "SET" ? ["OK"] : [page]));
+  }, (command) => (command[0] === "SADD" ? [1, 1] : [page]));
 });
 
 test("answers still there after every confirming walk make the deletion partial, with what went", async () => {

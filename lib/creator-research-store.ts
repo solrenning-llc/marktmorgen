@@ -219,8 +219,8 @@ export async function forgetResearchPerson(email: string): Promise<number> {
   const lift = () => redisPipeline([["SREM", forgetMarkKey(person.address), own]]).catch((error) => console.error("lifting the research deletion's mark failed", error));
   const mark = await redisPipeline([["SADD", forgetMarkKey(person.address), own], ["EXPIRE", forgetMarkKey(person.address), FORGET_MARK_SECONDS]]).then((replies) => repliesFor(replies, 2)).catch((error: unknown) => error as Error);
   if (!Array.isArray(mark) || mark[0] !== 1 || mark[1] !== 1) {
-    // Its entry may be there, and the mark with no end set: the entry is taken off and the end asked for again, so it
-    // cannot keep the form closed for good.
+    // Its entry may be there, and the mark with no end set: the entry is taken off and the end asked for again. Only when
+    // neither is done does the form stay closed to the address, until its next deletion sets the end or takes it off.
     await redisPipeline([["SREM", forgetMarkKey(person.address), own], ["EXPIRE", forgetMarkKey(person.address), FORGET_MARK_SECONDS]]).catch((error) => console.error("lifting the research deletion's mark failed", error));
     throw mark instanceof Error ? mark : new UnknownReplyError("the research deletion's mark");
   }

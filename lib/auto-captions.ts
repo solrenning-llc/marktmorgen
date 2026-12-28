@@ -742,7 +742,8 @@ async function unqueue(id: string, left: unknown, now: number): Promise<void> {
  * decides, and what the credit balance paid goes back there (creditBack,
  * cardRefundSettled). Enough returned: done. One pending or waiting for an action: wait.
  * None in flight and not enough returned: ask for what is left, under a key
- * that follows what was listed (the first key while nothing was listed).
+ * that follows what was listed (the first key while nothing was listed, for
+ * the same amount).
  * Unreadable, unconfirmed or still waiting: looked at again, at most
  * REFUND_LOOKS_MAX times; then kept, marked stuck, and no longer queued.
  */
@@ -778,8 +779,8 @@ async function collectRefund(id: string, raw: string, pending: Pending, owed: Ow
 /**
  * What the creator's credit balance paid of a charge, before the card paid the rest: Stripe's own invoice says how much,
  * 0 when the card paid all of it (a discount on the customer makes that less than the price). Null when its figures do
- * not agree, when a credit note was already made for it (by hand: what that gave back carries no mark, creditedFor), or
- * when it cannot be read.
+ * not agree, when it cannot be read, or when the balance paid a part and a credit note was made for it since (by hand:
+ * what that gave back carries no mark, creditedFor).
  */
 async function partFromBalance(pending: Pending, card: number): Promise<{ credit: Credit; cents: number } | null> {
   try {
@@ -789,9 +790,11 @@ async function partFromBalance(pending: Pending, card: number): Promise<{ credit
     if (intent?.id !== pending.pi || typeof customer !== "string" || typeof invoiceId !== "string" || !INVOICE_PATTERN.test(invoiceId)) return null;
     const invoice = await onPlatformAt(CHARGE_READ_VERSION, "GET", `/invoices/${invoiceId}`);
     if (invoice?.object !== "invoice" || invoice.id !== invoiceId || invoice.customer !== customer || invoice.payment_intent !== pending.pi) return null;
-    if (invoice.status !== "paid" || invoice.currency !== "usd" || invoice.amount_due !== card || invoice.amount_paid !== card || invoice.post_payment_credit_notes_amount !== 0) return null;
+    if (invoice.status !== "paid" || invoice.currency !== "usd" || invoice.amount_due !== card || invoice.amount_paid !== card) return null;
     if (typeof invoice.total !== "number" || invoice.total > pending.cents) return null;
-    const cents = invoice.total - card;
+    const cents = Math.max(0, invoice.total - card);
+    if (cents === 0) return { credit: { customer, invoice: invoiceId }, cents };
+    if (invoice.post_payment_credit_notes_amount !== 0) return null;
     // A balance is negative while it is credit: what the invoice took from it brought it up by that much.
     if (typeof invoice.starting_balance !== "number" || typeof invoice.ending_balance !== "number" || invoice.ending_balance - invoice.starting_balance !== cents) return null;
     return { credit: { customer, invoice: invoiceId }, cents };
@@ -803,7 +806,7 @@ async function partFromBalance(pending: Pending, card: number): Promise<{ credit
 
 /**
  * A refund of a charge the card paid, as Stripe lists the payment's refunds: true once enough is returned. The card gets
- * back no more than it paid; what is owed past that was paid from the credit balance, and goes back there.
+ * back no more than it paid; of what is owed past that, what the credit balance paid goes back there.
  */
 async function cardRefundSettled(id: string, pending: Pending, owed: Owed): Promise<boolean> {
   const cents = owed.cents ?? pending.cents;
@@ -817,7 +820,8 @@ async function cardRefundSettled(id: string, pending: Pending, owed: Owed): Prom
     return part !== null && (part.cents === 0 || creditBack(part.credit, cents - target, part.cents, owed.key));
   }
   if (listed.inFlight !== 0) return false;
-  // The first key while Stripe lists nothing: had a refund been made under it, it would be listed.
+  // The first key while Stripe lists nothing and the amount is the one it was made for: had a refund been made under it,
+  // it would be listed.
   const fresh = listed.failed === 0 && listed.returned === 0 && target === owed.cents;
   const left = target - listed.returned;
   return (await refundCharge(pending.pi, left, fresh ? owed.key : `${owed.key}:${listed.failed}:${listed.returned}`)) && target === cents;

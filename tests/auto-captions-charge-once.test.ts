@@ -599,6 +599,23 @@ async function main(): Promise<void> {
   is("the card has all it paid: settled, nothing to the balance", [back(), credited(), gone()], [9_600, 0, true]);
   reset();
   discount = 2_400;
+  await ask(T);
+  invoiceSaid = { post_payment_credit_notes_amount: 9_600 };
+  advance(49 * 3_600_000);
+  await looks(T + 49 * 3_600_000);
+  is("refunded by hand with a credit note since: settled too, as the balance paid nothing", [back(), credited(), gone()], [9_600, 0, true]);
+  reset();
+  discount = 2_400;
+  await ask(T);
+  // The customer owed $10 before, which the card paid too.
+  invoices[0].amount_due = 10_600;
+  invoices[0].amount_paid = 10_600;
+  invoiceSaid = { total: 9_600, starting_balance: 1_000 };
+  advance(49 * 3_600_000);
+  await looks(T + 49 * 3_600_000);
+  is("and with a debt the card paid too, all of it still less than the price: settled", [back(), credited(), gone()], [10_600, 0, true]);
+  reset();
+  discount = 2_400;
   customerBalance = -5_000;
   await ask(T);
   advance(49 * 3_600_000);

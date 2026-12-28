@@ -98,7 +98,7 @@ async function main(): Promise<void> {
   is("stopped before the first step that deletes: the server says that nothing was deleted, and the page shows it", [unread.status, told.message?.startsWith("This press deleted nothing: "), (await page(() => unread)) === told.message], [503, true, true]);
   erasure.refused = undefined;
   is("turned down with words of its own: those are shown", await page(code("locked", "Synthetic words of the lock.")), "Synthetic words of the lock.");
-  for (const error of ["role", "signed_out", "two_step_required", "store_gone", "none", "invalid"]) is(`turned down before it began (${error}): this press deleted nothing`, await page(code(error)), "This press deleted nothing. Reload this page, then try again.");
+  for (const error of ["forbidden", "role", "signed_out", "two_step_required", "store_gone", "none", "invalid"]) is(`turned down before it began (${error}): this press deleted nothing`, await page(code(error)), "This press deleted nothing. Reload this page, then try again.");
   for (const [what, reply] of [["a failure of the server", code("server_error")], ["an answer that cannot be read", () => new Response("<html>")]] as const) is(`${what}: never said that nothing was deleted`, await page(reply), "We could not tell just now whether anything was deleted. Press Delete again in a moment; nothing is deleted twice.");
   is("no answer at all: they may already be deleted", (await page(() => Promise.reject(new TypeError("synthetic: offline")))).startsWith("We got no answer. They may already be deleted."), true);
   done();

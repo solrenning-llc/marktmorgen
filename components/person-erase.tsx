@@ -12,8 +12,8 @@ const ERRORS: Record<string, string> = {
   email: "This person's address could not be read. Nothing was deleted.",
 };
 
-/** Codes of an answer given before anything is deleted (lib/studio-route.ts), for the ones that bring no words of their own. */
-const TURNED_DOWN: ReadonlySet<string> = new Set(["role", "signed_out", "two_step_required", "store_gone", "none", "invalid"]);
+/** Codes of an answer given before anything is deleted (lib/studio-route.ts, lib/store-request.ts), for the ones that bring no words of their own. */
+const TURNED_DOWN: ReadonlySet<string> = new Set(["forbidden", "role", "signed_out", "two_step_required", "store_gone", "none", "invalid"]);
 const NOT_BEGUN = "This press deleted nothing. Reload this page, then try again.";
 
 /**

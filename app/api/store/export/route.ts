@@ -47,7 +47,7 @@ export async function GET(request: NextRequest) {
   // Once a plan has ended, the store's one whole file is the owner's (issue #4081): the terms and the studio promise it
   // to them before the closing day. A teammate with "export" is refused before anything is counted: neither the ten
   // minutes' files below nor the few requests a day that the owner leaves and pays with, which a download is counted
-  // on (lib/studio-route.ts takeEssential). A refused press never makes the owner wait (#4138, item 9).
+  // on (lib/studio-route.ts takeEssential). So this refused press never makes the owner wait (#4138, item 9).
   const creator = await creatorFrom(request, what === "sales" || what === "store" ? "export" : "stats", {
     refuse: ({ store, role }) =>
       what === "store" && role !== "owner" && standingOf(store) === "ended"

@@ -474,19 +474,21 @@ export async function takePublicRequestRefusal(store: Store, who: "public" | "bu
 /**
  * `units` requests counted whole or not at all, in one step, against the store's window and the asking connection's
  * share of the day: -1 when the window has no room for every one of them, -2 when the share has none, and then nothing
- * is written; otherwise the window's count. A count that is not a whole number stops it before it writes. The window's
- * count that begins here gets its expiry here, and the share gets its own again, as countRequest and overShare do.
+ * is written; otherwise the window's count. A count that Redis would not add to (a text, "01") stops it before it
+ * writes, never after the first of the two. The window's count that begins here gets its expiry here, and the share
+ * gets its own again, as countRequest and overShare do.
  * KEYS: the window's count; the shares. ARGV: the units; the window's figure and its expiry in seconds; the
  * connection's field ("" when it is not known, and then no share is asked) and the share's figure.
  */
 export const TAKE_WHOLE = `-- marktmorgen:take-whole:v1
 local units = tonumber(ARGV[1])
+local function odd(v) return v and v ~= '0' and (not string.match(v, '^%-?[1-9]%d*$') or string.len(v) > 15) end
 local held = redis.call('GET', KEYS[1])
-if held and not string.match(held, '^%-?%d+$') then return redis.error_reply('take-whole: count') end
+if odd(held) then return redis.error_reply('take-whole: count') end
 if tonumber(held or '0') + units > tonumber(ARGV[2]) then return -1 end
 if ARGV[4] ~= '' then
   local share = redis.call('HGET', KEYS[2], ARGV[4])
-  if share and not string.match(share, '^%-?%d+$') then return redis.error_reply('take-whole: share') end
+  if odd(share) then return redis.error_reply('take-whole: share') end
   if tonumber(share or '0') + units > tonumber(ARGV[5]) then return -2 end
   redis.call('HINCRBY', KEYS[2], ARGV[4], units)
   redis.call('EXPIRE', KEYS[2], ARGV[3])

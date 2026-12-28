@@ -1708,7 +1708,7 @@ export class MemoryRedis {
         if (key.startsWith("-- marktmorgen:take-whole:v1\n") && args[0] === "2" && args.length === 8) {
           const [, count, shares, units, limit, keep, field, most] = args;
           const whole = (held: unknown, what: string) => {
-            if (held !== null && !/^-?\d+$/.test(String(held))) throw new Error(`take-whole: ${what}`);
+            if (held !== null && (!/^(0|-?[1-9]\d*)$/.test(String(held)) || String(held).length > 15)) throw new Error(`take-whole: ${what}`);
             return Number(held ?? 0);
           };
           this.scriptCalls += 1;

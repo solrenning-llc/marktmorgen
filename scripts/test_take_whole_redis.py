@@ -62,7 +62,7 @@ class TakeWhole(unittest.TestCase):
         self.assertEqual((self.take(60, field=""), self.held(), self.redis.command("EXISTS", self.shares)), (60, ("60", None), 0))
 
     def test_a_count_that_is_not_one_stops_it(self):
-        for window, share in (("a text", 1), (5, "a text"), ("1.5", 1), (5, "")):
+        for window, share in (("a text", 1), (5, "a text"), ("1.5", 1), (5, ""), ("01", 1), (5, "01"), ("-0", 1), ("-" + "9" * 19, 1), (5, "-0")):
             self.redis.command("SET", self.window, window)
             self.redis.command("HSET", self.shares, "day:one", share)
             with self.assertRaises(RuntimeError):

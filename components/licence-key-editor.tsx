@@ -44,7 +44,7 @@ const MESSAGES: Record<string, string> = {
   off: "License keys are off for this product.",
   signed_out: "Your session ended. Log in again.",
   store_full: "Your store has reached the most it can hold. Remove something, or shorten a long list of choices, first.",
-  waiting_unread: "We could not check who is waiting for keys, or who was refunded. Some keys may already be saved. Send the same list again to try finishing the upload.",
+  waiting_unread: "We could not finish checking who is waiting for keys, or who was refunded. Your keys may already be saved, and some given. Send the same list again to finish.",
   server_error: "Something went wrong on our side. Nothing was changed; try again in a moment.",
 };
 
@@ -141,6 +141,7 @@ export function LicenceKeyEditor({ product, handle }: { product: Product; handle
     toast(added === 1 ? "1 key added." : `${count(added)} keys added.`);
     const served = Number(data.served) || 0;
     const unread = Number(data.unread) || 0;
+    const disconnected = Number(data.disconnected) || 0;
     setUploadNote(
       [
         skipped.length ? `Skipped: ${skipped.join(", ")}.` : null,
@@ -148,6 +149,9 @@ export function LicenceKeyEditor({ product, handle }: { product: Product; handle
         // Never a buyer left out without a word (#5285).
         unread
           ? `${count(unread)} waiting ${unread === 1 ? "buyer's order" : "buyers' orders"} could not be read, so ${unread === 1 ? "that buyer has" : "those buyers have"} no key yet and ${unread === 1 ? "keeps their" : "keep their"} place in line. Write to support@marktmorgen.com.`
+          : null,
+        disconnected
+          ? `${count(disconnected)} waiting ${disconnected === 1 ? "buyer" : "buyers"} paid through Stripe, which is not connected now, so we cannot tell who was refunded. Connect Stripe, then send the same list again.`
           : null,
       ]
         .filter(Boolean)

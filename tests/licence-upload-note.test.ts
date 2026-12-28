@@ -46,10 +46,14 @@ async function main() {
   is("one whose order could not be read", [one.length, /^1 waiting buyer's order could not be read, so that buyer has no key yet and keeps their place/.test(one[0])], [1, true]);
   const two = (await send({ ...kept, served: 3, unread: 2 })).note;
   is("two of five", [two.length, /^3 waiting buyers were given a key and emailed it\. 2 waiting buyers' orders could not be read, so those buyers have no key yet and keep their place/.test(two[0])], [1, true]);
+  const apart = (await send({ ...kept, served: 0, unread: 0, disconnected: 1 })).note;
+  is("one who paid through Stripe, not connected now", [apart.length, /^1 waiting buyer paid through Stripe, which is not connected now.*Connect Stripe, then send the same list again\.$/.test(apart[0])], [1, true]);
+  const several = (await send({ ...kept, served: 0, unread: 1, disconnected: 2 })).note;
+  is("beside one that could not be read, each said apart", [/1 waiting buyer's order could not be read/.test(several[0]), /2 waiting buyers paid through Stripe/.test(several[0])], [true, true]);
 
   part("The line itself could not be read");
   const unread = await send({ ok: false, error: "waiting_unread" });
-  is("said as that, with what to do, and nothing said to be given", [unread.note, unread.error.length, /^We could not check who is waiting for keys.*Send the same list again/.test(unread.error[0])], [[], 1, true]);
+  is("said as that, with what to do, and nothing said to be given", [unread.note, unread.error.length, /^We could not finish checking who is waiting for keys.*Send the same list again/.test(unread.error[0])], [[], 1, true]);
   done();
 }
 

@@ -15,6 +15,7 @@
  *
  * Synthetic store; replies injected per case; no network.
  */
+import { paidSale } from "./paid-sale-world";
 import { addProduct, claimHandle, ensureStatsId, setProductKeys, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { DEFAULT_KEYS } from "@/lib/key-setup";
 import { readListing } from "@/lib/catalog";
@@ -34,7 +35,7 @@ redis.pipeline = (async (batch: Command[]) => {
 }) as typeof redis.pipeline;
 globalThis.fetch = (async (input: unknown) => {
   // The creator's Stripe account, with no refund and no lost dispute: read before anybody in line is served.
-  if (new URL(String(input)).hostname === "api.stripe.com") return new Response(JSON.stringify({ object: "list", data: [], has_more: false }), { status: 200 });
+  if (new URL(String(input)).hostname === "api.stripe.com") return new Response(JSON.stringify(paidSale(new URL(String(input)).pathname) ?? { object: "list", data: [], has_more: false }), { status: 200 });
   return new Response(JSON.stringify({ id: "email_stand_in" }), { status: 200 });
 }) as typeof fetch;
 
@@ -102,7 +103,7 @@ async function main(): Promise<void> {
     const [still] = await real([["HEXISTS", waiting, first]]);
     is("and keeps their place in the line", still, 1);
     is("their key is still in the pool, for them", up.left, 1);
-    for (const kept of [{ e: 7, at: 1 }, { e: "first@example.test" }, { e: "first@example.test", at: "1" }, null, 5, [], {}]) {
+    for (const kept of [{ e: 7, at: 1 }, null, 5, [], {}]) {
       await real([["HSET", waiting, first, JSON.stringify(kept)]]);
       const again = await addKeys(store, product, ["QUEUE-7777-8888-9999"]);
       is(`kept as ${JSON.stringify(kept)}, it does not read either`, [again.unread, again.served], [1, 0]);

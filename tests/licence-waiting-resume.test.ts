@@ -1,4 +1,5 @@
 /** U's #5490 recovery case, through the real upload route and real delivery helper. No supplier network. */
+import { paidSale } from "./paid-sale-world";
 import type { NextRequest } from "next/server";
 import { POST } from "@/app/api/store/keys/route";
 import { addProduct, claimHandle, ensureStatsId, setProductKeys, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
@@ -14,7 +15,7 @@ const real = redis.pipeline.bind(redis);
 const letters: string[] = [];
 globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
   // The creator's Stripe account, with no refund and no lost dispute: read before anybody in line is served.
-  if (new URL(String(input)).hostname === "api.stripe.com") return new Response(JSON.stringify({ object: "list", data: [], has_more: false }), { status: 200 });
+  if (new URL(String(input)).hostname === "api.stripe.com") return new Response(JSON.stringify(paidSale(new URL(String(input)).pathname) ?? { object: "list", data: [], has_more: false }), { status: 200 });
   if (new URL(String(input)).pathname !== "/emails") throw new Error("Only synthetic email requests are expected");
   letters.push(String(init?.body));
   return new Response(JSON.stringify({ id: "email_resume_fixture" }), { status: 200 });

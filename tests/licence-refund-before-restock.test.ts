@@ -2,11 +2,11 @@
  * A buyer in line for a license key, refunded while the store's only keys product had them switched off. The
  * five-minute job reads a store's refunds only while some product hands out keys (storeHasKeys), so nothing marked the
  * sale; with the keys on again, the next upload gave the refunded buyer a working key and wrote to them. An upload now
- * reads the refunds before it serves anybody. Synthetic store, Stripe account and email only.
+ * asks Stripe about each sale before it gives it a key. Synthetic store, Stripe account and email only.
  */
 import { addProduct, claimHandle, clearStripeAccount, ensureStatsId, setProductKeys, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
-import { WaitingKeysUnreadableError, addKeys, keyForSale, keyOfSale, revokeRefunded, storeHasKeys } from "@/lib/licence-keys";
+import { PENDING_REFUND_SALE, REFUNDED_SALE, WaitingKeysUnreadableError, addKeys, keyForSale, keyOfSale, revokeRefunded, storeHasKeys } from "@/lib/licence-keys";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -17,9 +17,13 @@ type Command = (string | number)[];
 
 let refunds: Record<string, unknown>[] = [];
 let stripeDown = false;
-let more = false;
 let slowMs = 0;
 let asked = 0;
+/** The charge behind each checkout, as Stripe has it now, and the disputes and refunds listed for it. */
+const charges: Record<string, Record<string, unknown>> = {};
+const disputes: Record<string, unknown[]> = {};
+/** Answers given in place of the ones below, by path. */
+const instead: Record<string, unknown> = {};
 const letters: string[] = [];
 const sessions: Record<string, Record<string, unknown>[]> = {};
 globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
@@ -32,14 +36,24 @@ globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
   asked += 1;
   if (slowMs) await new Promise((after) => setTimeout(after, slowMs));
   if (stripeDown) return answer({ error: { message: "synthetic" } }, 500);
-  const list = (data: unknown[]) => answer({ object: "list", data, has_more: more && url.pathname.endsWith("/refunds") });
-  if (url.pathname.endsWith("/checkout/sessions")) return list(sessions[url.searchParams.get("payment_intent") ?? ""] ?? []);
-  const payment = /\/payment_intents\/(\w+)$/.exec(url.pathname);
-  if (payment) return answer({ id: payment[1], object: "payment_intent", metadata: {} });
-  // As Stripe does: only what was made since the time asked for.
-  return list(url.pathname.endsWith("/refunds") ? refunds.filter((row) => Number(row.created) >= Number(url.searchParams.get("created[gte]"))) : []);
+  const list = (data: unknown[]) => answer({ object: "list", data, has_more: false });
+  const path = url.pathname.replace("/v1", "");
+  if (path in instead) return answer(instead[path]);
+  if (path === "/checkout/sessions") return list(sessions[url.searchParams.get("payment_intent") ?? ""] ?? []);
+  const one = /^\/checkout\/sessions\/(\w+)$/.exec(path)?.[1];
+  const intent = (n: string) => ({ id: `pi_LicRestock00${n}`, object: "payment_intent", metadata: {}, latest_charge: charges[n] ?? charge(n) });
+  if (one) return answer({ id: one, object: "checkout.session", mode: "payment", metadata: {}, payment_intent: intent(one.slice("cs_test_restock00000".length)) });
+  const payment = /^\/payment_intents\/pi_LicRestock00(\w+)$/.exec(path)?.[1];
+  if (payment) return answer(intent(payment));
+  if (path === "/disputes") return list(disputes[url.searchParams.get("charge") ?? ""] ?? []);
+  if (path !== "/refunds") return list([]);
+  const of = url.searchParams.get("charge");
+  // As Stripe does: one charge's own, named by its id, or only what was made since the time asked for.
+  return list(of ? refunds.filter((row) => (row.charge as { id?: string }).id === of).map((row) => ({ ...row, charge: of })) : refunds.filter((row) => Number(row.created) >= Number(url.searchParams.get("created[gte]"))));
 }) as typeof fetch;
 
+const charge = (n: string, over: Record<string, unknown> = {}) => ({ object: "charge", id: `ch_LicRestock00${n}`, amount: 4_000, amount_refunded: 0, refunded: false, disputed: false, ...over });
+const BACK = { amount_refunded: 4_000, refunded: true };
 const real = redis.pipeline.bind(redis);
 const quiet = console.error;
 
@@ -69,7 +83,11 @@ async function main(): Promise<void> {
     is(`buyer ${n} waits`, await keyForSale(store, product, reference, `buyer${n}@example.test`), { state: "waiting" });
     return reference;
   };
-  const refund = (n: string, status = "succeeded") => ({ id: `re_LicRestock00${n}`, object: "refund", amount: 4_000, created: NOW - 5_000, status, payment_intent: `pi_LicRestock00${n}`, charge: { object: "charge", id: `ch_LicRestock00${n}`, amount: 4_000, amount_refunded: 4_000, refunded: true } });
+  /** A refund of that payment, and what it makes of its charge: Stripe counts one on its way already. */
+  const refund = (n: string, status = "succeeded") => {
+    charges[n] = charge(n, status === "failed" || status === "canceled" ? {} : BACK);
+    return { id: `re_LicRestock00${n}`, object: "refund", amount: 4_000, created: NOW - 5_000, status, payment_intent: `pi_LicRestock00${n}`, charge: charges[n] };
+  };
   await keys(true);
 
   part("Refunded while the only product with keys had them off");
@@ -84,21 +102,96 @@ async function main(): Promise<void> {
   is("only the buyer who was not refunded is given a key", [up.served, up.left, (await keyOfSale(store, product, first)) ?? null, (await keyOfSale(store, product, second))?.state], [1, 1, null, "issued"]);
   is("and written to", [letterTo("buyer1@example.test"), letterTo("buyer2@example.test")], [0, 1]);
 
-  part("Refunds that could not be read serve nobody, and the same list goes on");
+  const session = (n: string, over: Record<string, unknown>) => ({ id: `cs_test_restock00000${n}`, object: "checkout.session", mode: "payment", metadata: {}, payment_intent: null, ...over });
+  const empty = () => real([["DEL", `nl:keys:${store.statsId}:${id}:pool`]]);
+  const saleOf = async (reference: string) => (await real([["HGET", `nl:keys:${store.statsId}:${id}:sale`, reference]]))[0];
+  const inLine = async (reference: string) => (await real([["HEXISTS", `nl:keys:${store.statsId}:${id}:waiting`, reference]]))[0];
+  const asks = (list: string[]) => addKeys(store, product, list).then((done) => [done.served, done.unread], (error: unknown) => (error instanceof WaitingKeysUnreadableError ? "asked again" : String(error)));
+  const quietly = async <T>(run: () => Promise<T>): Promise<T> => {
+    console.error = () => {};
+    return run().finally(() => (console.error = quiet));
+  };
+  is("and the refunded one is out of the line, with the mark of a refund", [await inLine(first), await saleOf(first)], [0, REFUNDED_SALE]);
+
+  part("Stripe does not say: that buyer is given nothing, and the same list goes on");
   await addKeys(store, product, ["STOCK-AAAA-0003"]);
-  await real([["DEL", `nl:keys:${store.statsId}:${id}:pool`]]);
+  await empty();
   const third = await waits("3");
-  refunds = [refund("1"), refund("3")];
-  console.error = () => {};
+  refund("3");
+  const intent = "pi_LicRestock003";
+  const answers: [string, unknown][] = [
+    ["another checkout", session("4", { payment_intent: { id: intent, latest_charge: charge("3") } })],
+    ["a payment not read with it", session("3", { payment_intent: intent })],
+    ["a payment with no charge", session("3", { payment_intent: { id: intent, latest_charge: null } })],
+    ["a charge without what was given back", session("3", { payment_intent: { id: intent, latest_charge: { ...charge("3"), amount_refunded: undefined } } })],
+    ["no payment named", session("3", { payment_intent: undefined })],
+    ["a dispute that does not read", session("3", { payment_intent: { id: intent, latest_charge: charge("3", { disputed: true }) } })],
+    ["a payment plan with no invoice", session("3", { mode: "subscription", metadata: { kind: "plan" }, invoice: null })],
+    ["a payment plan whose invoice does not read", session("3", { mode: "subscription", metadata: { kind: "plan" }, invoice: "in_LicRestock0003" })],
+  ];
+  disputes.ch_LicRestock003 = [{ id: "du_1", object: "dispute", charge: "ch_LicRestock003", status: "odd" }];
+  for (const [what, reply] of answers) {
+    instead[`/checkout/sessions/${third}`] = reply;
+    is(what, [await quietly(() => asks(["STOCK-BBBB-0001"])), await inLine(third), await saleOf(third)], ["asked again", 1, null]);
+  }
+  delete instead[`/checkout/sessions/${third}`];
   stripeDown = true;
-  const refused = await addKeys(store, product, ["STOCK-BBBB-0001"]).then(() => "kept", (error: unknown) => (error instanceof WaitingKeysUnreadableError ? "asked again" : String(error)));
+  is("Stripe down", [await quietly(() => asks(["STOCK-BBBB-0001"])), await inLine(third)], ["asked again", 1]);
   stripeDown = false;
-  refunds = [refund("1"), { ...refund("3"), status: 7 }];
-  const odd = await addKeys(store, product, ["STOCK-BBBB-0001"]).then(() => "kept", (error: unknown) => (error instanceof WaitingKeysUnreadableError ? "asked again" : String(error)));
-  console.error = quiet;
-  is("Stripe down, or a refund that does not read", [refused, odd, letterTo("buyer3@example.test")], ["asked again", "asked again", 0]);
-  refunds = [refund("1"), refund("3")];
-  is("the same list again: the refunded buyer is out of the line", [(await addKeys(store, product, ["STOCK-BBBB-0001"])).served, await keyOfSale(store, product, third), letterTo("buyer3@example.test")], [0, null, 0]);
+  refunds = [];
+  is("a charge given back whose refunds do not add up", [await quietly(() => asks(["STOCK-BBBB-0001"])), await inLine(third)], ["asked again", 1]);
+  refunds = [refund("3")];
+  is("the same list again: the refunded buyer is out of the line", [(await addKeys(store, product, ["STOCK-BBBB-0001"])).served, await keyOfSale(store, product, third), await inLine(third), letterTo("buyer3@example.test")], [0, null, 0, 0]);
+
+  part("Kept, or taken back by the bank");
+  await empty();
+  const lostOne = await waits("51");
+  const wonOne = await waits("52");
+  const partOne = await waits("53");
+  charges["51"] = charge("51", { disputed: true });
+  charges["52"] = charge("52", { disputed: true });
+  charges["53"] = charge("53", { amount_refunded: 1_000 });
+  disputes.ch_LicRestock0051 = [{ id: "du_51", object: "dispute", charge: "ch_LicRestock0051", status: "lost" }];
+  disputes.ch_LicRestock0052 = [{ id: "du_52", object: "dispute", charge: "ch_LicRestock0052", status: "won" }];
+  const plan = await waits("54");
+  instead[`/checkout/sessions/${plan}`] = session("54", { mode: "subscription", metadata: { kind: "plan" }, invoice: "in_LicRestock0054" });
+  instead["/invoices/in_LicRestock0054"] = { id: "in_LicRestock0054", payment_intent: "pi_LicRestock0054" };
+  charges["54"] = charge("54", BACK);
+  const offer = "pi_LicRestock0055";
+  await keyForSale(store, product, offer, "buyer55@example.test");
+  refunds = [refund("55")];
+  const nothingPaid = await waits("56");
+  instead[`/checkout/sessions/${nothingPaid}`] = session("56", {});
+  is("three are served", await asks(["STOCK-JJJJ-0001", "STOCK-JJJJ-0002", "STOCK-JJJJ-0003", "STOCK-JJJJ-0004"]), [3, 0]);
+  is("a dispute won, a part given back, and an order that cost nothing", [letterTo("buyer52@example.test"), letterTo("buyer53@example.test"), letterTo("buyer56@example.test")], [1, 1, 1]);
+  is("a dispute lost is out of the line", [await inLine(lostOne), await saleOf(lostOne)], [0, REFUNDED_SALE]);
+  is("so is an offer refunded", [await inLine(offer), await saleOf(offer)], [0, REFUNDED_SALE]);
+  is("a payment plan whose first payment was given back keeps its place, with no key and no mark", [await inLine(plan), await saleOf(plan)], [1, null]);
+  void wonOne;
+  void partOne;
+  charges["54"] = charge("54");
+  is("(its first payment kept: served)", await asks([]), [1, 0]);
+
+  part("A sale marked while its refund was on its way, and one that got a key in the meantime");
+  await empty();
+  const marked = await waits("57");
+  const keyed = await waits("58");
+  await real([["HSET", `nl:keys:${store.statsId}:${id}:sale`, marked, PENDING_REFUND_SALE], ["HSET", `nl:keys:${store.statsId}:${id}:sale`, keyed, "STOCK-ZZZZ-0001"]]);
+  refunds = [refund("57"), refund("58")];
+  is("nobody is served", await asks(["STOCK-KKKK-0001"]), [0, 0]);
+  is("the mark turns final and the place goes; a key is the refund job's to take back", [await saleOf(marked), await inLine(marked), await saleOf(keyed), await inLine(keyed), letterTo("buyer58@example.test")], [REFUNDED_SALE, 0, "STOCK-ZZZZ-0001", 0, 0]);
+
+  part("The line is longer than one upload has time for");
+  await empty();
+  await waits("61");
+  await waits("62");
+  slowMs = 60;
+  const clock = Date.now;
+  Date.now = () => clock() + (letterTo("buyer61@example.test") ? 41_000 : 0);
+  const cut = await asks(["STOCK-LLLL-0001", "STOCK-LLLL-0002"]);
+  Date.now = clock;
+  slowMs = 0;
+  is("the first is served, and the same list again serves the next", [cut, await asks(["STOCK-LLLL-0001", "STOCK-LLLL-0002"]), letterTo("buyer62@example.test")], ["asked again", [1, 0], 1]);
 
   part("A refund still on its way holds its own buyer, and nobody else");
   await real([["DEL", `nl:keys:${store.statsId}:${id}:pool`]]);
@@ -107,7 +200,7 @@ async function main(): Promise<void> {
   const later = { created: NOW - 4_000 };
   refunds = [{ ...refund("0"), created: NOW - 30 }, { ...refund("4", "pending"), ...later }, { ...refund("6", "requires_action"), charge: { object: "charge", id: "ch_LicRestock006", amount: 4_000, amount_refunded: 0, refunded: false } }];
   const partly = await addKeys(store, product, ["STOCK-CCCC-0001", "STOCK-CCCC-0002"]);
-  is("the other is served", [partly.served, (await keyOfSale(store, product, fourth)) ?? null, (await keyOfSale(store, product, fifth))?.state], [1, null, "issued"]);
+  is("the other is served", [partly.served, (await keyOfSale(store, product, fourth))?.state, (await keyOfSale(store, product, fifth))?.state], [1, "waiting", "issued"]);
   refunds = [{ ...refund("4", "failed"), ...later }];
   is("it failed, long after newer ones were read: they are served at the next upload", [(await addKeys(store, product, ["STOCK-CCCC-0003"])).served, letterTo("buyer4@example.test")], [1, 1]);
 
@@ -138,7 +231,6 @@ async function main(): Promise<void> {
   await real([["DEL", `nl:keys:${store.statsId}:${id}:pool`]]);
   const line = [await waits("11"), await waits("12"), await waits("13"), await waits("14")];
   const FOUR = ["STOCK-FFFF-0001", "STOCK-FFFF-0002", "STOCK-FFFF-0003", "STOCK-FFFF-0004", "STOCK-FFFF-0005"];
-  const asks = (list: string[]) => addKeys(store, product, list).then((done) => [done.served, done.unread], (error: unknown) => (error instanceof WaitingKeysUnreadableError ? "asked again" : String(error)));
   redis.pipeline = (async (batch: Command[]) => {
     if (line.some((reference) => batch.some((command) => settles(command, reference)))) throw new Error("synthetic: refused");
     return real(batch);
@@ -150,57 +242,13 @@ async function main(): Promise<void> {
   is("the creator is asked again, and four of the five keys are still there", [failed, await real([["LLEN", `nl:keys:${store.statsId}:${id}:pool`]])], ["asked again", [4]]);
   is("the same list again serves all four", await asks(FOUR), [4, 0]);
 
-  part("Refunded forty days ago, with no place kept: read from when they joined the line");
+  part("Refunded forty days ago: asked about the sale, however long ago it was");
   const places = [`nl:keys:${store.statsId}:refunds:since`, `nl:keys:${store.statsId}:refunds:seen`];
   await real([["DEL", ...places]]);
   const long = await waits("15");
   const day = 86_400;
-  const waiting = `nl:keys:${store.statsId}:${id}:waiting`;
-  redis.run(["HSET", waiting, long, JSON.stringify({ e: "buyer15@example.test", at: NOW - 41 * day })]);
   refunds = [{ ...refund("15"), created: NOW - 40 * day }];
-  is("they are given nothing", [await asks(["STOCK-GGGG-0001"]), await keyOfSale(store, product, long), letterTo("buyer15@example.test")], [[0, 0], null, 0]);
-
-  part("As many refunds on their way as one run looks up: the next upload reads past them");
-  await real([["DEL", ...places, `nl:keys:${store.statsId}:${id}:pool`]]);
-  const many = Array.from({ length: 20 }, (_, i) => String(i + 21));
-  for (const n of many) sessions[`pi_LicRestock00${n}`] = [{ id: `cs_test_restock00000${n}`, object: "checkout.session", metadata: { store: "licencerestock", product: id } }];
-  refunds = many.map((n) => refund(n, "pending"));
-  const other = await waits("16");
-  is("one more try is asked for, and then the buyer they have nothing to do with is served", [await asks(["STOCK-HHHH-0001"]), await asks(["STOCK-HHHH-0001"]), (await keyOfSale(store, product, other))?.state], ["asked again", [1, 0], "issued"]);
-  refunds = [{ ...refund("21"), created: NOW - 100 }];
-  await asks([]);
-  const [mark] = await real([["HGET", `nl:keys:${store.statsId}:${id}:sale`, "cs_test_restock0000021"]]);
-  const [still] = await real([["HGET", `nl:keys:${store.statsId}:${id}:sale`, "cs_test_restock0000022"]]);
-  await revokeRefunded(store, Date.now() + 5_000);
-  const [after] = await real([["HGET", `nl:keys:${store.statsId}:${id}:sale`, "cs_test_restock0000021"]]);
-  is("one that goes through is looked up again, and its mark turns final", [mark === still, after !== still, typeof after], [true, true, "string"]);
-
-  part("How far the refunds were read never passes one that is still on its way");
-  const placeAfter = async (list: Record<string, unknown>[], within = 5_000) => {
-    refunds = list;
-    await revokeRefunded(store, Date.now() + within);
-    const [place] = await real([["GET", places[0]]]);
-    return Number(place) >= NOW - 30 ? "past it" : "before it";
-  };
-  const newer = { ...refund("18"), created: NOW - 30 };
-  sessions["pi_LicRestock0018"] = [{ id: "cs_test_restock0000018", object: "checkout.session", metadata: { store: "licencerestock", product: id } }];
-  sessions["pi_LicRestock0019"] = [{ id: "cs_test_restock0000019", object: "checkout.session", metadata: { store: "licencerestock", product: id } }];
-  const asking = { ...refund("19", "requires_action"), charge: { object: "charge", id: "ch_LicRestock0019", amount: 4_000, amount_refunded: 0, refunded: false } };
-  await real([["DEL", ...places]]);
-  is("one that asks something of its buyer", await placeAfter([newer, asking]), "before it");
-  await real([["DEL", ...places]]);
-  is("one found and held now, and again once it is held", [await placeAfter([newer, refund("19", "pending")]), await placeAfter([newer, refund("19", "pending")])], ["before it", "before it"]);
-  is("gone through, it is read, and the place moves on", await placeAfter([newer, refund("19")]), "past it");
-  await real([["DEL", ...places]]);
-  is("nor what a run had no time for", await placeAfter([newer], -1), "before it");
-  slowMs = 150;
-  is("nor what its time ran out on once the list was read", await placeAfter([newer], 100), "before it");
-  slowMs = 0;
-  more = true;
-  is("nor a list with more to it than one run reads", await placeAfter([newer]), "before it");
-  more = false;
-  is("(control) read whole, in time, it moves on", await placeAfter([newer]), "past it");
-  await real([["DEL", ...places, `nl:keys:${store.statsId}:${id}:pool`]]);
+  is("they are given nothing", [await asks(["STOCK-GGGG-0001"]), await saleOf(long), letterTo("buyer15@example.test")], [[0, 0], REFUNDED_SALE, 0]);
 
   part("Stripe disconnected: who paid there keeps their place, and who did not is served");
   await real([["DEL", ...places, `nl:keys:${store.statsId}:${id}:pool`]]);
@@ -209,7 +257,8 @@ async function main(): Promise<void> {
   is("a free order waits too", await keyForSale(store, product, "free-order-0001", "free@example.test"), { state: "waiting" });
   await clearStripeAccount(OWNER);
   ({ store, product } = await read());
-  is("one said to be unread, one served", [await asks(["STOCK-IIII-0001", "STOCK-IIII-0002"]), await keyOfSale(store, product, gone), letterTo("buyer17@example.test"), letterTo("free@example.test")], [[1, 1], { state: "waiting" }, 0, 1]);
+  const apart = await addKeys(store, product, ["STOCK-IIII-0001", "STOCK-IIII-0002"]);
+  is("one said to be of a store not connected, one served", [[apart.served, apart.unread, apart.disconnected], await keyOfSale(store, product, gone), letterTo("buyer17@example.test"), letterTo("free@example.test")], [[1, 0, 1], { state: "waiting" }, 0, 1]);
   await setStripeAccount(OWNER, "acct_1LicRestock001", true);
   ({ store, product } = await read());
   is("connected again, the refund is read and they are given nothing", [await asks([]), await keyOfSale(store, product, gone)], [[0, 0], null]);

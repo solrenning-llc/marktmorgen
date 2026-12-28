@@ -11,6 +11,7 @@
  * compare-and-swap on the mark itself, so a key given in between is never overwritten and never left valid (the HIGH
  * of the same review stays closed). Anything unknown keeps the key denied and the refund unread.
  */
+import { paidSale } from "./paid-sale-world";
 import { type Store, claimHandle, ensureStatsId, addProduct, setProductKeys, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { REFUNDED_SALE, addKeys, checkKey, keyForSale, readKeyList, revokeRefunded } from "@/lib/licence-keys";
 import { readListing } from "@/lib/catalog";
@@ -37,6 +38,7 @@ globalThis.fetch = (async (input: string | URL | Request) => {
   const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   const list = (data: unknown[]) => answer({ object: "list", data, has_more: false });
   const path = url.pathname.replace(/^\/v1/, "");
+  if (path.startsWith("/checkout/sessions/")) return answer(paidSale(path) ?? {});
   if (path === "/checkout/sessions") return sessionsAnswer === "broken" ? answer({ object: "list" }) : list(sessionsByPayment[url.searchParams.get("payment_intent") ?? ""] ?? []);
   if (path === "/refunds" && url.searchParams.has("charge")) {
     const charge = url.searchParams.get("charge") ?? "";

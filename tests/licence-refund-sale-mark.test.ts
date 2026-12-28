@@ -16,6 +16,7 @@
  * The interleavings are real: the refund job runs from inside the database wrapper at the moment keyForSale sends
  * the command named, and keyForSale's command goes on afterwards.
  */
+import { paidSale } from "./paid-sale-world";
 import { type Store, claimHandle, ensureStatsId, addProduct, setProductKeys, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { addKeys, checkKey, keyCounts, keyForSale, readKeyList, revokeRefunded } from "@/lib/licence-keys";
 import { ORDERS_KEY_COMMANDS } from "@/lib/buyer-orders-rules";
@@ -39,6 +40,7 @@ globalThis.fetch = (async (input: string | URL | Request) => {
   const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   const list = (data: unknown[]) => answer({ object: "list", data, has_more: false });
   const path = url.pathname.replace(/^\/v1/, "");
+  if (path.startsWith("/checkout/sessions/")) return answer(paidSale(path) ?? {});
   if (path === "/checkout/sessions") return list(sessionsByPayment[url.searchParams.get("payment_intent") ?? ""] ?? []);
   if (path === "/refunds") return list(refunds);
   if (/^\/payment_intents\/pi_/.test(path)) return answer({ id: path.split("/").pop(), object: "payment_intent", metadata: {} });

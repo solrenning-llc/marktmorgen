@@ -250,7 +250,7 @@ async function main(): Promise<void> {
   await press(button(/Refresh discount codes/));
   fault = "stop-lost";
   await press(button(/Switch it off/));
-  is("a code Stripe did not confirm off", alerts(), ["Stripe did not confirm that the code is off. Press “Refresh discount codes”: if it is still live, switch it off again."]);
+  is("a code Stripe did not confirm off", alerts(), ["Stripe did not confirm that the code is off. Load your discount codes again: if it is still live, switch it off again. If it is not in the list, look for it in your Stripe dashboard."]);
   fault = "none";
   promos.length = 0;
   await press(button(/Refresh discount codes/));
@@ -265,7 +265,7 @@ async function main(): Promise<void> {
   is("a code Stripe did not confirm", [promos.map((p) => p.code), alerts()], [["MAYBE20"], ["Stripe did not confirm whether the code was made. Load your discount codes again and look for it before you try again."]]);
   studio = async () => Response.json({ ok: false, error: "unscheduled" }, { status: 502 });
   await press(button(/Refresh discount codes/));
-  is("a scheduled code Stripe did not confirm: it was not scheduled, and what to do", alerts(), ["Stripe did not confirm the code, so it was not scheduled. Press “Refresh discount codes” and look for it: if it is live, switch it off. Then schedule it again."]);
+  is("a scheduled code Stripe did not confirm: it was not scheduled, and what to do", alerts(), ["Stripe did not confirm the code, so it was not scheduled. Load your discount codes again and look for it: if it is live, switch it off. Then schedule it again."]);
   studio = route;
   fault = "none";
   await press(button(/Refresh discount codes/));

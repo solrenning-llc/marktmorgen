@@ -108,7 +108,7 @@ async function main(): Promise<void> {
   const listDown = await stop("promo_B2");
   listThrows = false;
   after = "fine";
-  is("answered as switched off, never 502", [listDown.status, listDown.body.stopped, listDown.body.listed], [200, "promo_B2", false]);
+  is("answered as switched off, never 502", [listDown.status, listDown.body.stopped, listDown.body.listed, listDown.body.checkout_box], [200, "promo_B2", false, "not_confirmed"]);
 
   part("Control: a normal switch-off says nothing more");
   promos.set("promo_C3", promo("promo_C3", "FALL10"));

@@ -36,8 +36,8 @@ const MESSAGES: Record<string, string> = {
   signed_out: "Your session ended. Log in again.",
   unavailable: "Stores are not switched on yet, so nothing was saved.",
   unconfirmed: "Stripe did not confirm whether the code was made. Load your discount codes again and look for it before you try again.",
-  unscheduled: "Stripe did not confirm the code, so it was not scheduled. Press “Refresh discount codes” and look for it: if it is live, switch it off. Then schedule it again.",
-  stop_unconfirmed: "Stripe did not confirm that the code is off. Press “Refresh discount codes”: if it is still live, switch it off again.",
+  unscheduled: "Stripe did not confirm the code, so it was not scheduled. Load your discount codes again and look for it: if it is live, switch it off. Then schedule it again.",
+  stop_unconfirmed: "Stripe did not confirm that the code is off. Load your discount codes again: if it is still live, switch it off again. If it is not in the list, look for it in your Stripe dashboard.",
   server_error: "Something went wrong on our side. Try again in a moment.",
 };
 

@@ -8,14 +8,18 @@
  *
  * Synthetic only: the real lib/community.ts and lib/community-files.ts, the in-memory Redis and file store.
  */
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { NextRequest } from "next/server";
+import { POST as communityPost } from "@/app/api/store/community/route";
+import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import * as community from "@/lib/community";
 import { holdComment, holdPost } from "@/lib/community-approval";
 import { communityFolder } from "@/lib/community-image";
 import { noteCommunityUpload, sweepCommunityUploads, takeCommunityUpload, untakeCommunityUpload } from "@/lib/community-files";
 import { DataRoomError, dataUsed, giveData, needDataBytes } from "@/lib/store-data";
 import { contentRoomFor } from "@/lib/store-data-rules";
-import { claimHandle, ensureStatsId, setSubscription, storeForEmail } from "@/lib/store";
+import { claimHandle, ensureStatsId, ensureStoreId, setCommunity, setSubscription, storeForEmail } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
 import { files } from "./failure-cleanup-world";
 import { advance, store as redis } from "./redis-stub";
@@ -25,6 +29,7 @@ const DAY_MS = 86_400_000;
 const ID = "c".repeat(32);
 const AUTHOR = "a".repeat(32);
 const folder = communityFolder(ID);
+const noteOf = (path: string) => `nl:cimg:${createHash("sha256").update(path).digest("hex").slice(0, 32)}`;
 const named = (c: string) => `community/${folder}/${c.repeat(32)}.webp`;
 const post = (img: { path: string; w: number; h: number; alt: string } | null) => ({ space: "general", author: AUTHOR, title: "Hello", text: "A post", img, kind: "post" as const, poll: null });
 
@@ -46,7 +51,7 @@ async function withReply<T>(command: string, answer: unknown[] | Error, body: ()
 }
 // Read from the module, so this test also runs (and fails) on code without it.
 const PostNotWritten = (community as Record<string, unknown>).PostNotWritten as (abstract new (...args: never[]) => Error) | undefined;
-const { createPost } = community;
+const { createPost, freshConfig, saveConfig } = community;
 const outcome = (run: () => Promise<unknown>) =>
   run().then(() => "made", (error: unknown) => (PostNotWritten && error instanceof PostNotWritten ? "not written" : error instanceof DataRoomError ? "full" : "other"));
 
@@ -103,13 +108,34 @@ async function main(): Promise<void> {
     for (const reply of [[null], ["garbled"], [2], []]) {
       is(`given back, answered ${JSON.stringify(reply)}: not known, so it throws and the route logs it`, await withReply("EVAL", reply, () => untakeCommunityUpload(path, AUTHOR).then(() => "said nothing", (e: Error) => e.name)), "UnknownReplyError");
     }
+    is("another member's giving back changes nothing, and is known to", await untakeCommunityUpload(path, "b".repeat(32)).then(() => redis.run(["GET", noteOf(path)]) === AUTHOR), false);
     await untakeCommunityUpload(path, AUTHOR);
+    is("its own member's does", redis.run(["GET", noteOf(path)]), AUTHOR);
     advance(DAY_MS + 1_000);
     await sweepCommunityUploads(Date.now() + DAY_MS + 2 * 3_600_000);
     is("unposted, the sweep deletes it a day and an hour later", files.has(path), false);
   } finally {
     console.error = error;
   }
+
+  part("Through the route: a picture not there yet is the creator's to send again, and one that is there is the post's");
+  await ensureStoreId(OWNER);
+  await setCommunity(OWNER, true);
+  const club = (await storeForEmail(OWNER))!;
+  await saveConfig(club.community!.id, freshConfig(club.name));
+  const cookie = `${SESSION_COOKIE}=${await openSession(OWNER)}`;
+  const send = async (path: string) => {
+    const form = new FormData();
+    for (const [name, value] of Object.entries({ handle: club.handle, action: "post", text: "Look at this", img: path, img_w: "10", img_h: "10" })) form.set(name, value);
+    const response = await communityPost(new NextRequest("https://marktmorgen.com/api/store/community", { method: "POST", headers: { cookie }, body: form }));
+    return [(response.headers.get("location") ?? "").includes("=image"), redis.run(["GET", noteOf(path)])];
+  };
+  const mine = `community/${communityFolder(club.community!.id)}/${"e".repeat(32)}.webp`;
+  await noteCommunityUpload(mine, community.CREATOR);
+  is("not there yet: refused, and still theirs", await send(mine), [true, community.CREATOR]);
+  files.set(mine, { bytes: new TextEncoder().encode("RIFF0000WEBPVP8 "), contentType: "image/webp", at: Date.now() });
+  const [refused, mark] = await send(mine);
+  is("sent again once it is: posted, and no longer theirs for another post", [refused, mark === community.CREATOR, typeof mark], [false, false, "string"]);
 
   part("The route gives the picture back only on PostNotWritten");
   const route = readFileSync("app/api/store/community/route.ts", "utf8");

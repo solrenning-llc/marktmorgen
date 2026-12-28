@@ -1090,7 +1090,7 @@ export async function createPost(id: string, input: NewPost, room: DataStore): P
     try {
       return await step();
     } catch (error) {
-      if (error instanceof DataRoomError || error instanceof PostNotWritten) throw error;
+      if (error instanceof DataRoomError) throw error;
       throw new PostNotWritten(error);
     }
   };
@@ -1100,7 +1100,7 @@ export async function createPost(id: string, input: NewPost, room: DataStore): P
   if (count >= MAX_POSTS) return { ok: false, reason: "full" };
   // The post's number is the feeds' score: an unreadable one, or one INCR cannot give, writes nothing (rule 24).
   const n = await before(async () => countOf(repliesFor(await redisPipeline([["INCR", seqKey(id)]]), 1)?.[0]));
-  if (n === null || n < 1) throw new PostNotWritten(new UnknownReplyError("INCR of a community's post sequence"));
+  if (!n) throw new PostNotWritten(new UnknownReplyError("INCR of a community's post sequence"));
   const post: Post = {
     id: input.id && ITEM_ID.test(input.id) ? input.id : newItemId(),
     n,

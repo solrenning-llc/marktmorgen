@@ -21,6 +21,7 @@ import { createHash } from "node:crypto";
 import { withConsent } from "./digital-consent-fixture";
 import { HOLDS_PER_ADDRESS } from "@/lib/stock";
 import { store as redis } from "./redis-stub";
+import { EuVatCollectRefused } from "@/lib/eu-vat-collect";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
 
@@ -187,7 +188,7 @@ async function main(): Promise<void> {
     is(`the box not checked for ${what}: back to its own place`, await press(pastProduct, link, "198.51.100.70", more, false), `${pastProduct}${back}`);
   }
   for (const more of [gift, ["people", "3"], ["pay", "plan"], ["preorder", "yes"]] as [string, string][]) {
-    is(`a member price asked with ${more[0]}: told, with the link kept`, await press(pastProduct, alone, "198.51.100.71", [["member", "10"], more]), `${pastProduct}?member=alone&rtoken=${alone}#buy`);
+    is(`a member price asked with ${more[0]}: told, and the link is not kept`, await press(pastProduct, alone, "198.51.100.71", [["member", "10"], more]), `${pastProduct}?member=alone#buy`);
   }
   for (const more of [["people", "3"], ["preorder", "yes"]] as [string, string][]) {
     is(`${more[0]} on the form: told, with the link kept`, await press(pastProduct, alone, "198.51.100.72", [more]), `${pastProduct}?returning=other&rtoken=${alone}#returning`);
@@ -210,7 +211,11 @@ async function main(): Promise<void> {
   const gone = "0".repeat(64);
   is("a link that is not there: told, and not kept", await press(pastProduct, gone, "198.51.100.64"), `${pastProduct}?returning=link#returning`);
   is("none of them opened a checkout", opened.length - before, 0);
-  is("a member price asked with a box checked: told, with the link kept", await press(shippedId, token, "198.51.100.66", [["member", "10"], ["bump", pastProduct]]), `${shippedId}?member=alone&rtoken=${token}#buy`);
+  is("a member price asked with a box checked: told, and the link is not kept", await press(shippedId, token, "198.51.100.66", [["member", "10"], ["bump", pastProduct]]), `${shippedId}?member=alone#buy`);
+  const answering = globalThis.fetch;
+  globalThis.fetch = (async () => { throw new EuVatCollectRefused("synthetic"); }) as typeof fetch;
+  is("a sale refused for its EU VAT after the link was claimed: told, with the link kept", await press(pastProduct, alone, "198.51.100.77"), `${pastProduct}?status=abroad&rtoken=${alone}#buy`);
+  globalThis.fetch = answering;
   is("and the link still opens one", await press(pastProduct, alone, "198.51.100.65"), "https://checkout.stripe.com/c/pay/test");
   opened.pop();
 

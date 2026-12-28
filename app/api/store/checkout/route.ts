@@ -239,7 +239,7 @@ export async function POST(request: NextRequest) {
   // (lib/member-price.ts): a claim with a payment plan, a box ticked, a gift,
   // places for others or a pre-order goes back to the page before anything
   // is written down or charged.
-  if (memberAsked && (plan || bumps.length > 0 || giftTo.trim() || people.trim() || wantsPreorder)) return away(`/@${store.handle}/p/${product.id}?member=alone${linkBack}#buy`);
+  if (memberAsked && (plan || bumps.length > 0 || giftTo.trim() || people.trim() || wantsPreorder)) return away(`/@${store.handle}/p/${product.id}?member=alone#buy`);
   // A code only for people who already bought here (554 [DS1], unit 2;
   // lib/returning-code.ts), handled before anything is written down or held.
   // A typed code and email only ask for a link, answered "sent" the same for
@@ -251,8 +251,9 @@ export async function POST(request: NextRequest) {
   let returning: { code: ReturningCode; email: string } | null = null;
   // The link stays with the buyer while it may still work: another use of it under way, too many tries, an answer that
   // did not come, or something on the form to take off (`onForm`). One that is spent, or whose code ended, is not
-  // kept. Nor is one that loses to a discount the buyer cannot take off (a sale across the store, a fair price): with
-  // it still on the page, every next try would be sent back too, and nothing could be bought.
+  // kept. Nor is one that loses to a discount the buyer cannot take off (a sale across the store, a fair price, a member
+  // price, which goes with the form in a field nobody sees): with it still on the page, every next try would be sent
+  // back too, and nothing could be bought.
   const backToField = (status: string, onForm = false) =>
     away(`/@${store.handle}/p/${product.id}?returning=${status}${onForm || status === "busy" || status === "unknown" ? linkBack : ""}#returning`);
   if (linkToken || typedCode) {
@@ -263,7 +264,7 @@ export async function POST(request: NextRequest) {
     // opens for the proved address alone, so the pair is refused before the link is read, used or sent (Claude 1
     // cloud, money review on #2999). otherDiscountWins does not count the member price: this check is what keeps
     // the two apart here, and lib/store-checkout.ts refuses a code that did not go on as a second guard.
-    if (memberAsked) return backToField("other", true);
+    if (memberAsked) return backToField("other");
     // Each try may read the creator's Stripe account or use a link: a few per connection.
     if (!(await withinLimit("returning-code", `${clientAddress(request)}|${store.handle}`, RETURNING_TRIES, RETURNING_TRIES_SECONDS))) return backToField("busy");
     // For a purchase of the buyer's own, at the price set: never a gift, a group or a pre-order.
@@ -515,7 +516,7 @@ export async function POST(request: NextRequest) {
     if (error instanceof DigitalConsentMissing) return away(consentBack);
     // The EU VAT this sale needs could not be put on it (lib/eu-vat-collect.ts): refused as an EU sale is today.
     if (error instanceof EuVatCollectRefused) {
-      return away(from ? `/@${store.handle}/${from}/${product.id}?status=abroad` : `/@${store.handle}/p/${product.id}?status=abroad#buy`);
+      return away(from ? `/@${store.handle}/${from}/${product.id}?status=abroad` : `/@${store.handle}/p/${product.id}?status=abroad${linkBack}#buy`);
     }
     // The code's coupon is used up or gone on the creator's account: said on the form, never a checkout at the full price.
     // A ticked box the EU VAT gate refuses for this order: back to the page, as for the product itself.

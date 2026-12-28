@@ -400,7 +400,7 @@ async function main(): Promise<void> {
   // so no checkout opens with an address other than the one proved, and the link is left for a purchase without the claim.
   const paired = await linkFor(PAST, productId);
   r = await post({ rtoken: paired, member: "20" }, "198.51.100.60");
-  is("a member claim with the emailed link: 'other' with its link kept, no checkout, nothing read", [r.location, r.session, r.reads], [backWith("other", paired), null, 0]);
+  is("a member claim with the emailed link: 'other', the link not kept, since the claim cannot be taken off the form; no checkout, nothing read", [r.location, r.session, r.reads], [back("other"), null, 0]);
   r = await post({ rcode: "THANKYOU", remail: PAST, member: "20" }, "198.51.100.61");
   is("a member claim with a typed code: 'other', no link sent, nothing read", [r.location, r.session, r.reads, r.link], [back("other"), null, 0, false]);
   r = await post({ rtoken: paired }, "198.51.100.62");

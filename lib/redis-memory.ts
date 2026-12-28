@@ -4644,12 +4644,10 @@ export class MemoryRedis {
         if (nx && this.data.has(key)) return null;
         if (xx && !this.data.has(key)) return null;
         this.data.set(key, args[0]);
-        // An EXAT or PXAT already past: the key is written and gone at once, and the answer is still OK (review of #5993,
-        // item 2). SET does not take away one that ends in this very millisecond, which Redis keeps to the end of it (review
-        // of #6045): a DEL that names it after another key counts it, but a read of it here takes it away as over (live,
-        // issue #6022). KEEPTTL leaves the key's end as it was (it was taken away before, issue #5998).
-        if (ends !== undefined && ends < this.clockMs()) this.data.delete(key);
-        else if (ends !== undefined) this.until.setExact(key, ends);
+        // An EXAT or PXAT already past is kept as any other end, and the answer is still OK (review of #5993, item 2):
+        // whatever reads the key next finds it over, DEL too. KEEPTTL leaves the key's end as it was (it was taken away
+        // before, issue #5998).
+        if (ends !== undefined) this.until.setExact(key, ends);
         else if (!keep) this.until.delete(key);
         return "OK";
       }
@@ -4747,7 +4745,8 @@ export class MemoryRedis {
         let gone = 0;
         // Its expiry goes with it, as in Redis: a key made again under the same name starts with none (C7 TTL hunt).
         for (const one of [key, ...args]) {
-          // Nor is one whose end is past, which Redis takes away before it counts (review of #6045); live() saw to the first.
+          // Nor is one whose end is past, which Redis takes away before it counts (issue #5998, item 2; live() saw to the
+          // first). One that ends in this very millisecond is still there, as in Redis.
           const ends = this.until.exact(one);
           const there = this.data.has(one) && !MemoryRedis.empty(this.data.get(one)) && !(ends !== undefined && ends < this.clockMs());
           if (this.data.delete(one) && there) gone += 1;

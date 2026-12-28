@@ -125,9 +125,9 @@ CASES.push({ name: "SET k w NX NX", set: true, command: ["SET", "k", "w", "NX", 
 CASES.push({ name: "SET k w XX KEEPTTL, after PEXPIREAT", set: true, before: ["PEXPIREAT", "k", "9999999999000"], command: ["SET", "k", "w", "XX", "KEEPTTL"], reply: "+OK", endKey: "k", end: { at: BigInt("9999999999000") }, read: [["GET", "k"], "$1\r\nw\r\n"] });
 CASES.push({ name: "SET k w KEEPTTL KEEPTTL, after PEXPIREAT", set: true, before: ["PEXPIREAT", "k", "9999999999000"], command: ["SET", "k", "w", "KEEPTTL", "KEEPTTL"], reply: "+OK", endKey: "k", end: { at: BigInt("9999999999000") } });
 CASES.push({ name: "SET k w, after PEXPIREAT: the end goes", set: true, before: ["PEXPIREAT", "k", "9999999999000"], command: ["SET", "k", "w"], reply: "+OK", endKey: "k", end: "none" });
-// Review of #5993, item 2: an EXAT or PXAT already past writes the key and it is gone at once; the answer is OK. DEL of
-// another key first, then k, counts nothing: DEL looks only at its first key's time (issue #5998), so a key left behind
-// would be counted. The end read is the other key's, since reading k's would drop it first.
+// Review of #5993, item 2: an EXAT or PXAT already past answers OK, and the key is over. DEL counts nothing then, also
+// when it names the key after another (issue #5998, item 2: it looked only at its first key's end). The end read is the
+// other key's, since reading k's would take k away first.
 CASES.push({ name: "SET k w PXAT 1: gone", set: true, command: ["SET", "k", "w", "PXAT", "1"], reply: "+OK", endKey: "other", end: "gone", read: [["DEL", "other", "k"], ":0\r\n"] });
 CASES.push({ name: "SET k w EXAT 1: gone", set: true, command: ["SET", "k", "w", "EXAT", "1"], reply: "+OK", endKey: "other", end: "gone", read: [["DEL", "other", "k"], ":0\r\n"] });
 CASES.push({ name: "SET k w NX PXAT 1, no key: gone", set: false, command: ["SET", "k", "w", "NX", "PXAT", "1"], reply: "+OK", endKey: "other", end: "gone", read: [["DEL", "other", "k"], ":0\r\n"] });
@@ -268,11 +268,11 @@ test("stand-in: a key that ends at 2^53 + 1 is there when the clock is at 2^53",
   assert.equal(store.run(["GET", "s"]), "w");
 });
 
-// Was RED (GPT-6.1 Terra on #6045): SET leaves a key that ends in this very millisecond there, as Redis does, which
-// keeps it to the end of it (the real server says so below, in one script); one that ended before is not. DEL counts it
-// here as its second key, and no longer a millisecond on, once its end is past (issue #5998, item 2). A read does not
-// find it: the stand-in takes a key away at its end, not after it (#6022).
-test("stand-in: SET with an end at this very millisecond leaves the key there; one before does not", () => {
+// Was RED (GPT-6.1 Terra on #6045): a key that ends in this very millisecond is there to the end of it, as in Redis (the
+// real server says so below, in one script), so DEL counts it, here as its second key; no longer a millisecond on, nor
+// one that ended before (issue #5998, item 2). A read does not find it: the stand-in takes a key away at its end, not
+// after it (#6022).
+test("stand-in: DEL counts a second key that ends in this very millisecond, and none whose end is past", () => {
   const now = 1_800_000_000_000;
   for (const [unit, time, kept] of [["PXAT", now, 1], ["PXAT", now - 1, 0], ["EXAT", now / 1000, 1], ["EXAT", now / 1000 - 1, 0]] as const) {
     const store = new MemoryRedis();

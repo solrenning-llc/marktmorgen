@@ -90,7 +90,7 @@ export function stuckPlanWords(storeName: string, product: string | null, accoun
   };
 }
 
-/** `days`: how long all of it has been owed; 0 when its creator was told before, and how long is not known of this part. The days are the plan's, never one payment's: one can have come later. */
+/** `days`: how long the plan has owed something; 0 when its creator was told before, and how long is not known of this part. The days are the plan's, never one payment's: one can have come later. */
 export type OwedPlan = { sid: string; product: string; account: string; session: string; days: number; owed: number; now: number; invoices: string[] };
 
 /** The words of the email about a payment after a plan's end still to refund (null product: no longer in the store). */
@@ -133,10 +133,10 @@ export function owedPlanWords(storeName: string, product: string | null, session
       "",
       "What to do:",
       `- Refund ${one ? "it" : "them"} yourself now: in your Stripe dashboard, search for ${one ? "the invoice" : "each invoice"} above and refund all that is left of ${one ? "its payment" : "the payment"}.`,
-      "- If Stripe says a payment can no longer be refunded (it is too old, or the buyer's card is closed), we cannot give it back from here either: contact the buyer and pay them back another way.",
+      "- If Stripe says a payment can no longer be refunded (it is too old, the buyer's card is closed, or their bank took part of it back, for example), we cannot give it back from here either: contact the buyer and pay them back another way.",
       "",
       "What we do by ourselves:",
-      "- We try again every day. When your balance covers it and Stripe accepts the refund, we refund it and email the buyer. We do not try again a refund that failed twice. A payment you refund yourself in Stripe is not refunded again.",
+      "- We try again every day. When your balance covers it and Stripe accepts the refund, we refund it and email the buyer. We do not try again a refund that failed twice, nor refund the rest of a payment that the buyer's bank took back in part. A payment you refund yourself in Stripe is not refunded again.",
       "",
       "We send this email once. We write again only if there is another payment that we cannot refund, if a refund fails later, or if we can no longer read from Stripe which payments to refund.",
     ].join("\n"),

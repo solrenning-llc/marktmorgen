@@ -384,7 +384,7 @@ async function main(): Promise<void> {
     is("two refunds, never a third", made().map((one) => one.status), ["failed", "failed"]);
     is("the creator told once, PLAN_OWED_TELL_DAYS after the second failed", [toldOn, to(OWNER).length - ownerBefore], [[17], 1]);
     const note = to(OWNER).at(-1)?.text ?? "";
-    is("naming the invoice, and saying what happened", [note.includes(row.id), note.includes("the refund failed twice after Stripe accepted it"), note.includes("We do not try again a refund that failed twice.")], [true, true, true]);
+    is("naming the invoice, and saying what happened", [note.includes(row.id), note.includes("the refund failed twice after Stripe accepted it"), note.includes("We do not try again a refund that failed twice, nor")], [true, true, true]);
     is("the plan stays in its line until the buyer has the money", await inALine(closed.session), true);
     // The creator refunds it by hand.
     made().push({ ...made()[0], id: "re_byhand000001", status: "succeeded", metadata: {} });

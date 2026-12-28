@@ -683,6 +683,11 @@ async function main(): Promise<void> {
     is("and asks to refund only what is not refunded yet", /not refunded yet/.test(words.text), true);
     is("it says for how many days, or nothing of days when this is the first", [words.text.includes("for 7 days"), /days/.test(owedPlanWords("Harbor", "Course", "cs_test_synthetic", [], 0).text)], [true, false]);
     const [one, two] = [["in_one"], ["in_one", "in_two"]].map((named) => owedPlanWords("Harbor", "Course", "cs_test_synthetic", named, 0).text);
+    is("a payment the bank took back in part: named as a reason, what is left is the creator's to refund, and never said to be tried again", [one, two].map((text) => [
+      text.includes("the buyer's bank took back only part of the payment"),
+      text.includes("refund all that is left of"),
+      text.includes("nor refund the rest of a payment that the buyer's bank took back in part"),
+    ]), [[true, true, true], [true, true, true]]);
     is("one payment is 'it', two are 'them'", [one.includes("We could not refund it yet: your Stripe balance does not cover it"), one.includes("The payment to refund (Stripe invoice):"), two.includes("We could not refund them yet: your Stripe balance does not cover them"), two.includes("The payments to refund (Stripe invoices):")], [true, true, true, true]);
   }
 

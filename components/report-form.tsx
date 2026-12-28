@@ -4,14 +4,14 @@ import { useState } from "react";
 import { UrlField } from "@/components/url-field";
 import { type LinkCheck, checkWith } from "@/lib/url-check";
 import { reportAnswer } from "@/lib/report-response";
-
-/** Where a notice goes when the form cannot take it (lib/report-response.ts names it in its messages). */
-const SUPPORT = "support@marktmorgen.com";
 import { MAX_REPORT_CONTACT, MAX_REPORT_NAME, MAX_REPORT_TEXT, MAX_REPORT_URL, REPORT_PROBLEMS, type ReportKind } from "@/lib/takedown-rules";
 
 // The page's address, checked when its field is left by the reading the notice is held to (lib/takedown-rules.ts), and required.
 const URL_SHAPE = checkWith((raw) => (/^https?:\/\/\S+$/i.test(raw) ? raw : null), REPORT_PROBLEMS.url, MAX_REPORT_URL);
 const REPORT_URL_CHECK: LinkCheck = (raw) => (raw.trim() ? URL_SHAPE(raw) : { problem: REPORT_PROBLEMS.url, fix: null });
+
+/** Where a notice goes when the form cannot take it (lib/report-response.ts names it in its messages). */
+const SUPPORT = "support@marktmorgen.com";
 
 /**
  * The notice form (app/report, lib/takedown.ts): each thing a copyright

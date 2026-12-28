@@ -33,9 +33,9 @@ import { SITE_URL } from "@/lib/site-url";
 import { HELD_INDEX, type HeldLink, NOTICE_PAGE_AFTER_HOLD_DAYS, heldDue, holdUntil, restoreFrom } from "@/lib/takedown-hold";
 import { noteTaskUpload } from "@/lib/assignment";
 import { withLock } from "@/lib/redis-lock";
+import { domainHolder } from "@/lib/domains";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { type Listing, productIdFromAddress, readListing } from "@/lib/catalog";
-import { domainHolder } from "@/lib/domains";
 import { type ReportInput, handleIn } from "@/lib/takedown-rules";
 import { type PictureNames, withdrawProductPicture } from "@/lib/picture-withdraw";
 

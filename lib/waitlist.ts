@@ -142,6 +142,22 @@ export async function launchUnfinished(store: Store, productId: string): Promise
   return !job.finished;
 }
 
+/**
+ * Marks a product coming soon, unless its launch is not finished yet (launchUnfinished): "busy", with nothing marked.
+ * The launch is read again after the mark: one started since the first look takes the mark back.
+ */
+export async function openSoon(store: Store, productId: string): Promise<"soon" | "busy"> {
+  if (!store.statsId) return "soon";
+  if (await launchUnfinished(store, productId)) return "busy";
+  await setSoon(store, productId, true);
+  const started = await launchUnfinished(store, productId).catch(async (error: unknown) => {
+    await setSoon(store, productId, false);
+    throw error;
+  });
+  if (started) await setSoon(store, productId, false);
+  return started ? "busy" : "soon";
+}
+
 export async function setSoon(store: Store, productId: string, on: boolean): Promise<void> {
   if (!store.statsId) return;
   await redisPipeline([[on ? "SADD" : "SREM", soonKey(store.statsId), productId]]);
@@ -429,9 +445,15 @@ export async function confirmSpot(token: string, store: Store | null): Promise<{
   const grant = await readWaitToken(token);
   if (!grant || grant.k !== "confirm" || !store || store.statsId !== grant.s) return { ok: false };
   const readPlace = async () => {
-    const [raw] = await redisPipeline([["HGET", listKey(grant.s, grant.p), grant.e]]);
-    return { raw, read: parseEntry(raw) };
+    const [raw, job] = await redisPipeline([["HGET", listKey(grant.s, grant.p), grant.e], ["GET", jobKey(grant.s, grant.p)]]);
+    const launch = typeof job === "string" ? parseJob(job) : null;
+    return { raw, read: parseEntry(raw), launching: job === null ? false : launch ? !launch.finished : null };
   };
+  /**
+   * A place not confirmed when the product went on sale is on no list to email and goes with the waitlist: said
+   * confirmed, its owner would wait for an email that never comes. Not known whether it did: the link is pressed again.
+   */
+  const late = (place: Awaited<ReturnType<typeof readPlace>>) => (place.read?.ok || place.launching === false ? null : place.launching ? { ok: false as const } : { ok: false as const, reason: "busy" as const });
   const first = await readPlace();
   if (!first.read) return { ok: false };
   // Paid before it spends: a press that writes takes WAIT_CONFIRM_UNITS of the store's public requests, or is refused.
@@ -445,8 +467,11 @@ export async function confirmSpot(token: string, store: Store | null): Promise<{
   // place deleted or changed in between is not made again and two presses at once count its growth once.
   let entry: WaitEntry | null = null;
   for (let tries = 0; tries < 3 && !entry; tries += 1) {
-    const { raw, read } = tries === 0 ? first : await readPlace();
+    const place = tries === 0 ? first : await readPlace();
+    const { raw, read } = place;
     if (!read) return { ok: false };
+    const refused = late(place);
+    if (refused) return refused;
     if (read.ok) {
       entry = read;
       break;
@@ -651,8 +676,9 @@ export type LaunchResult = { ok: true; total: number } | { ok: false; reason: "a
 
 /**
  * The most bytes one place moves when a launch reads the list (#5010 row 149): the longest address a place may be
- * kept under (MAX_EMAIL_LENGTH), its value (two times in seconds, the consent marks and its 48-character link, about
- * 90 bytes), every quote escaped as the reply carries it, and the separators, with room. Held in
+ * kept under (MAX_EMAIL_LENGTH), its value (two times in seconds, the consent marks and its 48-character link, 128
+ * bytes at the most with every quote escaped as the reply carries it), and the separators, with room. For addresses of
+ * ASCII characters: one with others may move more, which is paid for after the read, as a list that grew is. Held in
  * tests/waitlist-route-reads.test.ts against a list of MAX_WAITLIST of the longest places.
  */
 export const LAUNCH_PLACE_MOST_BYTES = 512;

@@ -30,7 +30,7 @@ import { NextRequest } from "next/server";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, noteTakedown, setSubscription, storeForEmail, storeForHandle } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
 import { dataUsed, noteData } from "@/lib/store-data";
-import { confirmSpot, joinWaitlist, launch, runLaunches, setSoon, waitlistViews } from "@/lib/waitlist";
+import { confirmSpot, joinWaitlist, launch, openSoon, runLaunches, setSoon, waitlistViews } from "@/lib/waitlist";
 import { waitlistTokenKey } from "@/lib/waitlist-tokens";
 import { POST as confirmRoute } from "@/app/api/store/waitlist/confirm/route";
 import { WaitlistPanel } from "@/components/waitlist-panel";
@@ -442,6 +442,77 @@ async function main(): Promise<void> {
     await setSoon(await s.current(), s.pid, true);
     is("started again: only the one not emailed", await launch(await s.current(), s.product, { note: "", address: ADDRESS }), { ok: true, total: 1 });
     is("and only that one is emailed, once", [await run(), batches.flat().map((m) => m.to[0])], [1, ["hal@example.com"]]);
+  }
+
+  part("Read before review: a launch with nothing left to send is never said paused, the store switched off or not");
+  for (const [what, total] of [["nobody had confirmed", 0], ["every email went", 2]] as const) {
+    const launching = { handle: "h", note: "", address: ADDRESS, total, cursor: total, sent: total, started: Math.floor(Date.now() / 1000), finished: 0, stopped: 0 };
+    const text = panelText({ soon: false, confirmed: 0, waiting: 3, launch: launching, switchedOff: true });
+    is(what, [text.includes("the waitlist is being deleted."), text.includes("Paused")], [true, false]);
+  }
+
+  part("Read before review: a spot confirmed after the launch began is on no list to email, so it is not said confirmed");
+  {
+    const s = await makeStore();
+    redis.run(["HSET", `nl:wl:${s.sid}:${s.pid}`, "dana@example.com", place(1, 5)]);
+    const lateToken = joined(s, "late@example.com", 7);
+    const earlyToken = String(8).repeat(48);
+    redis.run(["SET", waitlistTokenKey(earlyToken), JSON.stringify({ s: s.sid, h: s.handle, p: s.pid, e: "dana@example.com", k: "confirm" })]);
+    const jobAt = `nl:wl:${s.sid}:${s.pid}:job`;
+    redis.run(["SET", jobAt, "{cut"]);
+    is("not known whether it began: press the link again", await confirmSpot(lateToken, await s.current()), { ok: false, reason: "busy" });
+    redis.run(["DEL", jobAt]);
+    is("launched to the one confirmed", await launch(await s.current(), s.product, { note: "", address: ADDRESS }), { ok: true, total: 1 });
+    is("the late press is refused, its place not confirmed", [await confirmSpot(lateToken, await s.current()), JSON.parse(String(redis.run(["HGET", `nl:wl:${s.sid}:${s.pid}`, "late@example.com"]))).ok], [{ ok: false }, 0]);
+    is("somebody confirmed before it is still told so", (await confirmSpot(earlyToken, await s.current())).ok, true);
+    redis.run(["SET", jobAt, JSON.stringify({ ...JSON.parse(String(redis.run(["GET", jobAt]))), finished: 9 })]);
+    is("control: coming soon again after that launch, a press confirms", (await confirmSpot(lateToken, await s.current())).ok, true);
+    // The launch begins between the first look and the write, which another change made miss.
+    const other = await makeStore();
+    const raced = joined(other, "raced@example.com", 6);
+    const at = `nl:wl:${other.sid}:${other.pid}`;
+    const pipeline = redis.pipeline;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (String(commands[0]?.[1]).startsWith("-- marktmorgen:waitlist-confirm")) {
+        redis.pipeline = pipeline;
+        redis.run(["HSET", at, "raced@example.com", place(5, 0, true)]);
+        redis.run(["SET", `${at}:job`, JSON.stringify({ handle: other.handle, note: "", address: ADDRESS, total: 0, cursor: 0, sent: 0, started: 1, finished: 0, stopped: 0 })]);
+      }
+      return pipeline.call(redis, commands);
+    }) as typeof redis.pipeline;
+    is("nor one whose launch began meanwhile", await confirmSpot(raced, await other.current()), { ok: false });
+    redis.pipeline = pipeline;
+  }
+
+  part("Read before review: a launch that starts while the product is marked coming soon takes the mark back");
+  {
+    const s = await makeStore();
+    await setSoon(await s.current(), s.pid, false);
+    const soonAt = `nl:wl:${s.sid}:soon`;
+    const jobAt = `nl:wl:${s.sid}:${s.pid}:job`;
+    for (const [what, value] of [["started", JSON.stringify({ handle: s.handle, note: "", address: ADDRESS, total: 0, cursor: 0, sent: 0, started: 1, finished: 0, stopped: 0 })], ["not known", "{cut"]] as const) {
+      const pipeline = redis.pipeline;
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        const answers = await pipeline.call(redis, commands);
+        if (commands[0]?.[0] === "SADD" && commands[0]?.[1] === soonAt) redis.run(["SET", jobAt, value]);
+        return answers;
+      }) as typeof redis.pipeline;
+      const said = await openSoon(await s.current(), s.pid).catch(() => "threw");
+      redis.pipeline = pipeline;
+      is(what, [said, redis.run(["SISMEMBER", soonAt, s.pid])], [what === "started" ? "busy" : "threw", 0]);
+      redis.run(["DEL", jobAt]);
+    }
+    redis.run(["SET", jobAt, JSON.stringify({ handle: s.handle, note: "", address: ADDRESS, total: 0, cursor: 0, sent: 0, started: 1, finished: 0, stopped: 0 })]);
+    const pipeline = redis.pipeline;
+    let marks = 0;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      marks += commands.filter((command) => command[0] === "SADD" && command[1] === soonAt).length;
+      return pipeline.call(redis, commands);
+    }) as typeof redis.pipeline;
+    is("one going on already: never marked, not even for a moment", [await openSoon(await s.current(), s.pid), marks], ["busy", 0]);
+    redis.pipeline = pipeline;
+    redis.run(["DEL", jobAt]);
+    is("control: with no launch it is marked", [await openSoon(await s.current(), s.pid), redis.run(["SISMEMBER", soonAt, s.pid])], ["soon", 1]);
   }
 
   part("The held runs' commands are in the cost registry");

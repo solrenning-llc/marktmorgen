@@ -2252,9 +2252,8 @@ export async function readPayPalRefundsWithCoverage(statsId: string | null, sinc
 }
 
 /**
- * Every PayPal refund in full since `since`, or a throw: a partial reading (past PAYPAL_REFUNDS_READ, or a record
- * missing) is not every refund, so the affiliate book (lib/affiliates.ts) reads it as refunds not checked and pays
- * no commission on it, never as "these are all the refunds".
+ * Every PayPal refund in full since `since`, at most SALES_KEPT_SECONDS back, or a throw: a partial reading (past
+ * PAYPAL_REFUNDS_READ, or a record missing) is never "these are all the refunds".
  */
 export async function readPayPalRefunds(statsId: string | null, since: number): Promise<{ order: string; capture: string; cents: number; currency: string; at: number }[]> {
   const read = await readPayPalRefundsWithCoverage(statsId, since);

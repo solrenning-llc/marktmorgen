@@ -486,7 +486,7 @@ export type UploadResult = {
   unread: number;
   /** Waiting buyers who paid at Stripe while no Stripe account that lets us ask about refunds is connected: they keep their place. */
   disconnected: number;
-  /** Waiting buyers given no key for a refund: on its way, or of a payment plan's first payment, they keep their place; gone through, or lost to a dispute, they are out of the line. */
+  /** Waiting buyers given no key for a refund: one on its way, or of a payment plan's first payment (by a dispute too), leaves them their place; any other that went through, or was lost to a dispute, takes them out of the line. */
   leaving: number;
   /** Buyers served who paid at another Stripe account than the one connected now: nobody could ask about their refunds. */
   elsewhere: number;
@@ -1306,7 +1306,7 @@ async function moneyOfSale(account: string, reference: string): Promise<"kept" |
   const payment = offer ? read : ownField(read, "payment_intent");
   const charge = plainObject(payment) ? ownField(payment, "latest_charge") : undefined;
   // No payment of its own only when Stripe says so: a payment plan, or an order that cost nothing.
-  const known = payment === null || (plainObject(charge) && centsKnown(ownField(charge, "amount")) && centsKnown(ownField(charge, "amount_refunded")));
+  const known = payment === null || (plainObject(charge) && ownField(charge, "id") && centsKnown(ownField(charge, "amount")) && centsKnown(ownField(charge, "amount_refunded")));
   if (!known) throw new StripeReplyUnreadable("a waiting sale's payment");
   if (!(await purchaseRefunded(account, offer ? { payment_intent: read } : read, undefined, true))) return "kept";
   if (!plainObject(charge)) return "leaving";
@@ -1367,7 +1367,8 @@ async function serveWaiting(store: Store, product: Listing, origin: string): Pro
         elsewhere = money === "elsewhere";
         kept = money === "kept";
       } catch (error) {
-        // The creator took our access away at Stripe: no asking again would tell. As with no account connected.
+        // Stripe lets us into no such account: the creator took our access away, or our own key is another account's
+        // (lib/stripe-silence.ts). No asking again now would tell: as with no account connected.
         if (stripeFailure(error) === "refused") {
           account = undefined;
           line.disconnected += 1;

@@ -164,7 +164,7 @@ export function LicenceKeyEditor({ product, handle }: { product: Product; handle
           ? `${count(unread)} waiting ${unread === 1 ? "buyer's order" : "buyers' orders"} could not be read, so ${unread === 1 ? "that buyer has" : "those buyers have"} no key yet and ${unread === 1 ? "keeps their" : "keep their"} place in line. Send the same list again. If this does not change, write to support@marktmorgen.com.`
           : null,
         disconnected
-          ? `${count(disconnected)} waiting ${disconnected === 1 ? "buyer" : "buyers"} paid through Stripe, which is not connected now, so we cannot tell who was refunded. Connect Stripe, then send the same list again.`
+          ? `${count(disconnected)} waiting ${disconnected === 1 ? "buyer" : "buyers"} paid through Stripe, and we cannot ask Stripe about your account now, so we cannot tell who was refunded. If Stripe is not connected, connect it, then send the same list again. If it is, write to support@marktmorgen.com.`
           : null,
       ]
         .filter(Boolean)

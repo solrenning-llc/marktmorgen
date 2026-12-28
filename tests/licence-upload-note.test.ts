@@ -47,7 +47,7 @@ async function main() {
   const two = (await send({ ...kept, served: 3, unread: 2 })).note;
   is("two of five", [two.length, /^3 waiting buyers were given a key and emailed it\. 2 waiting buyers' orders could not be read, so those buyers have no key yet and keep their place/.test(two[0])], [1, true]);
   const apart = (await send({ ...kept, served: 0, unread: 0, disconnected: 1 })).note;
-  is("one who paid through Stripe, not connected now", [apart.length, /^1 waiting buyer paid through Stripe, which is not connected now.*Connect Stripe, then send the same list again\.$/.test(apart[0])], [1, true]);
+  is("one who paid through Stripe, not connected now", [apart.length, /^1 waiting buyer paid through Stripe, and we cannot ask Stripe about your account now, .*If Stripe is not connected, connect it, then send the same list again\. If it is, write to support@marktmorgen\.com\.$/.test(apart[0])], [1, true]);
   const several = (await send({ ...kept, served: 0, unread: 1, disconnected: 2 })).note;
   is("beside one that could not be read, each said apart", [/1 waiting buyer's order could not be read/.test(several[0]), /2 waiting buyers paid through Stripe/.test(several[0])], [true, true]);
 

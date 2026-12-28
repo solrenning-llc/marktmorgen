@@ -130,6 +130,7 @@ async function main(): Promise<void> {
     ["a payment not read with it", session("3", { payment_intent: intent })],
     ["a payment with no charge", session("3", { payment_intent: { id: intent, latest_charge: null } })],
     ["a charge without what was given back", session("3", { payment_intent: { id: intent, latest_charge: { ...charge("3"), amount_refunded: undefined } } })],
+    ["a disputed charge with no id", session("3", { payment_intent: { id: intent, latest_charge: { ...charge("3", { disputed: true, amount_refunded: 0, refunded: false }), id: undefined } } })],
     ["no payment named", session("3", { payment_intent: undefined })],
     ["a dispute that does not read", session("3", { payment_intent: { id: intent, latest_charge: charge("3", { disputed: true }) } })],
     ["a payment plan with no invoice", session("3", { mode: "subscription", metadata: { kind: "plan" }, invoice: null })],

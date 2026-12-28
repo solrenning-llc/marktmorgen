@@ -254,7 +254,9 @@ export async function POST(request: NextRequest) {
         const w = side(field("img_w", 6));
         const h = side(field("img_h", 6));
         // Only a picture of this community's own folder is ever taken (Claude 6 on #3414): one taken and then refused
-        // by the check below as "path" would keep a mark nothing removes.
+        // by the check below as "path" would keep a mark nothing removes. When the taking itself does not answer, the
+        // picture stays as it is: its mark reads the same as one that a post of theirs already shows, so giving it back
+        // on a guess could take it from that post. The member then sends another picture.
         if (!ownsCommunityImage(path, id) || !(await takeCommunityUpload(path, key))) return back(fromPage, "image");
         let checked: Awaited<ReturnType<typeof checkCommunityImage>>;
         try {

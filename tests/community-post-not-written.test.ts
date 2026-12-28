@@ -14,12 +14,14 @@ import { NextRequest } from "next/server";
 import { POST as communityPost } from "@/app/api/store/community/route";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import * as community from "@/lib/community";
-import { holdComment, holdPost } from "@/lib/community-approval";
+import { holdComment, holdPost, setApproval } from "@/lib/community-approval";
+import { memberKey, type Member } from "@/lib/community";
+import { emailKey, mintPass, passCookieName } from "@/lib/learn";
 import { communityFolder } from "@/lib/community-image";
 import { noteCommunityUpload, sweepCommunityUploads, takeCommunityUpload, untakeCommunityUpload } from "@/lib/community-files";
 import { DataRoomError, dataUsed, giveData, needDataBytes } from "@/lib/store-data";
 import { contentRoomFor } from "@/lib/store-data-rules";
-import { claimHandle, ensureStatsId, ensureStoreId, setCommunity, setSubscription, storeForEmail } from "@/lib/store";
+import { addProduct, claimHandle, ensureStatsId, ensureStoreId, setCommunity, setSubscription, storeForEmail } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
 import { files } from "./failure-cleanup-world";
 import { advance, store as redis } from "./redis-stub";
@@ -136,6 +138,50 @@ async function main(): Promise<void> {
   files.set(mine, { bytes: new TextEncoder().encode("RIFF0000WEBPVP8 "), contentType: "image/webp", at: Date.now() });
   const [refused, mark] = await send(mine);
   is("sent again once it is: posted, and no longer theirs for another post", [refused, mark === community.CREATOR, typeof mark], [false, false, "string"]);
+
+  part("Through the route, a post that fails: its picture is the member's again only when it was certainly not written");
+  const quiet = console.error;
+  console.error = () => {};
+  const shown = (c: string) => `community/${communityFolder(club.community!.id)}/${c.repeat(32)}.webp`;
+  const ready = async (path: string, by: string) => {
+    await noteCommunityUpload(path, by);
+    files.set(path, { bytes: new TextEncoder().encode("RIFF0000WEBPVP8 "), contentType: "image/webp", at: Date.now() });
+  };
+  /** Presses with every pipeline that begins with `command` on a key with `on` answered by a lost connection; whose the picture is after. */
+  const failing = async (command: string, on: string, path: string, as: string, by: string): Promise<string> => {
+    await ready(path, by);
+    const original = redis.pipeline.bind(redis);
+    let lost = 0;
+    redis.pipeline = (async (batch: (string | number)[][]) => {
+      if (batch.some((c) => c[0] === command && String(c[1]).includes(on))) { lost += 1; throw new Error("synthetic: connection reset"); }
+      return original(batch);
+    }) as typeof redis.pipeline;
+    try {
+      const form = new FormData();
+      for (const [name, value] of Object.entries({ handle: club.handle, action: "post", title: "Hello", text: "Look at this", img: path, img_w: "10", img_h: "10" })) form.set(name, value);
+      await communityPost(new NextRequest("https://marktmorgen.com/api/store/community", { method: "POST", headers: { cookie: as }, body: form })).catch(() => null);
+    } finally {
+      redis.pipeline = original;
+    }
+    return lost === 0 ? "nothing was lost" : redis.run(["GET", noteOf(path)]) === by ? "theirs" : "the post's";
+  };
+  const cid = club.community!.id;
+  is("its number could not be taken: the picture is theirs again", await failing("INCR", `nl:cm:${cid}:`, shown("1"), cookie, community.CREATOR), "theirs");
+  is("the write itself was not answered: it stays the post's", await failing("SET", `nl:cm:${cid}:`, shown("2"), cookie, community.CREATOR), "the post's");
+
+  const EMAIL = "member@postnotwritten.example";
+  const key = memberKey(EMAIL);
+  const ticket = await addProduct(OWNER, "Club pass", "", "0", null);
+  if (!ticket.ok) throw new Error("no product");
+  await saveConfig(cid, { ...(await community.readConfig(cid))!, access: [ticket.product.id] });
+  const config = (await community.readConfig(cid))!;
+  redis.run(["SET", `nl:cm:${cid}:ok:${emailKey(EMAIL)}`, JSON.stringify({ v: config.v, ok: true })]);
+  redis.run(["SET", `nl:cm:${cid}:h:${emailKey(EMAIL)}`, JSON.stringify({ v: config.v, ids: [ticket.product.id], held: [ticket.product.id] })]);
+  redis.run(["HSET", `nl:cm:${cid}:m`, key, JSON.stringify({ k: key, e: EMAIL, n: "Mia Member", h: "mia", dir: false, mail: false, at: 1, seen: 1, muted: false, removed: false, t: "", q: [], qa: 0, qq: [], s: [] } satisfies Member)]);
+  await setApproval(cid, config.spaces[0].id, { posts: { mode: "all", n: 0 }, comments: { mode: "off", n: 0 } }, config.spaces.map((space) => space.id));
+  const pass = `${passCookieName(club)}=${await mintPass(club, EMAIL, "all")}`;
+  is("a post that waits for the creator, with no room counted for it: theirs again", await failing("EVAL", "marktmorgen:store-data:", shown("3"), pass, key), "theirs");
+  console.error = quiet;
 
   part("The route gives the picture back only on PostNotWritten");
   const route = readFileSync("app/api/store/community/route.ts", "utf8");

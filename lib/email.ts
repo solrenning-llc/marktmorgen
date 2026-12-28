@@ -350,8 +350,8 @@ const onceKey = (key: string) => `nl:ses:once:${createHash("sha256").update(key)
  * Claims an email for a day before it goes, for a caller whose reader may ask for the same one again: "ours" when it is
  * this call's to send, "sent" when it is known to have gone (tellOnceSent), "held" when another call holds it (it may
  * have gone, or is going). An answer lost on the way is read back by this call's own value, and one that is not
- * there, or cannot be read, is let go of and throws. Only a claim that lands after that, or that the database answers
- * nothing about, can hold an email nobody is sending, until its day is over. Whichever sender takes it, and whichever is up at the second try,
+ * there, or cannot be read, is let go of and throws. One of those that lands after that, or that the database answers
+ * nothing about, holds an email nobody is sending until its day is over. Whichever sender takes it, and whichever is up at the second try,
  * it goes once in that day. Let go of (letGoOnce) only when it is known not to have gone, or when it is not known to be
  * ours. `own` is this call's value: it never lets go of another's.
  */

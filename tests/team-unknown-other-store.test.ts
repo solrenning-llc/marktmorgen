@@ -7,9 +7,11 @@
  *   answer (and keeps it in the index), and resolveAccess treats the switcher's remembered store whose
  *   team cannot be read as "not this one", falling back to the person's own store. A store the request
  *   pins still throws: no role is ever granted on an unknown read.
- * - Deleting a store whose team record answers in an unknown shape still forgets the team and its log
- *   (dropTeam), so the store's deletion goes on; the teammates' index entries it could not read are left
- *   for memberStores, which drops them on the confirmed absence that follows.
+ * - Deleting a store whose team record answers in an unknown shape (dropTeam): the deletion that is tried
+ *   again deletes nothing of the team and throws, so the team, its log and the teammates' index entries are
+ *   there for the next try. The daily walk of a closed store (`apply`) still forgets the team and its log, so
+ *   it goes on; the index entries it could not read are left for memberStores, which drops them on the
+ *   confirmed absence that follows.
  *
  * Synthetic stores and Redis only (tests/redis-stub.ts); replies are made malformed on purpose.
  */
@@ -104,10 +106,19 @@ for (const [label, reply] of UNKNOWN) {
     await assert.rejects(() => withGet(teamB, reply, () => resolveAccess(OWNER_A, { pinned: b.sid }, "member")), UnknownReplyError);
   });
 
-  test(`deleting a store whose team reads as ${label} still forgets the team and its log`, async () => {
+  test(`a deletion that is tried again keeps a team that reads as ${label}, its log and its people's index`, async () => {
     const { b, teamB } = await fresh();
     await logTeam(b.sid, { who: OWNER_B, role: "owner", what: "Synthetic entry" });
-    await withGet(teamB, reply, () => dropTeam(b));
+    await assert.rejects(() => withGet(teamB, reply, () => dropTeam(b)), UnknownReplyError);
+    assert.deepEqual(await original([["EXISTS", teamB], ["EXISTS", `nl:team:log:${b.sid}`], ["SMEMBERS", indexKey(OWNER_A)]]), [1, 1, [b.sid]]);
+    await dropTeam(b);
+    assert.deepEqual(await original([["EXISTS", teamB], ["EXISTS", `nl:team:log:${b.sid}`], ["SMEMBERS", indexKey(OWNER_A)]]), [0, 0, []]);
+  });
+
+  test(`the closing walk still forgets the team and its log when the team reads as ${label}`, async () => {
+    const { b, teamB } = await fresh();
+    await logTeam(b.sid, { who: OWNER_B, role: "owner", what: "Synthetic entry" });
+    await withGet(teamB, reply, () => dropTeam(b, (commands) => redis.pipeline(commands)));
     assert.deepEqual(await original([["EXISTS", teamB], ["EXISTS", `nl:team:log:${b.sid}`]]), [0, 0]);
     // The teammate's index entry it could not read is dropped on the confirmed absence that follows.
     assert.deepEqual(await memberStores(OWNER_A), []);

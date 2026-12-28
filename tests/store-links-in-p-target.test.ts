@@ -27,6 +27,9 @@ const OPENS = /<(p|li)\b[^>]*>\s*<(?:Link|a|button)\b(?:=>|[^>])*?\bclassName="(
 part("A link that opens its paragraph or its list item is a 44 px target");
 const found: string[] = [];
 const small: string[] = [];
+/** Those whose words are only a name that the creator gave, which may be one letter. */
+const named: string[] = [];
+const narrow: string[] = [];
 for (const file of [...tsxFiles(join("app", "[handle]")), ...tsxFiles("components")].filter((f) => f !== FRONT)) {
   const source = readFileSync(file, "utf8");
   for (const match of source.matchAll(OPENS)) {
@@ -34,8 +37,13 @@ for (const file of [...tsxFiles(join("app", "[handle]")), ...tsxFiles("component
     found.push(where);
     const classes = match[2].split(/\s+/);
     if (!["inline-flex", "min-h-11", "items-center"].every((c) => classes.includes(c))) small.push(where);
+    if (/^[^>]*>\s*\{(?:store\.name|product\.title)\}\s*<\//.test(source.slice(match.index! + match[0].length))) {
+      named.push(where);
+      if (!classes.includes("min-w-11")) narrow.push(where);
+    }
   }
 }
 is("control: they are found, a button and a list item among them", [found.length >= 20, found.some((f) => f.startsWith("components/store-pixels.tsx")), found.some((f) => f.includes("community/about"))], [true, true, true]);
 is("each one is", small, []);
+is("and one whose words are only a name is 44 px wide too, however short the name", [named.length, narrow], [3, []]);
 done();

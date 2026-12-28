@@ -24,4 +24,12 @@ part("Controls: what the store writes is still accepted");
 is("a file, as vaultPath writes it", isVaultPath(`vault/${FOLDER}/82f9fc6354/${TOKEN}-My-Guide.pdf`), true);
 is("a stamped copy, as lib/pdf-stamp.ts writes it", isVaultPath(`vault/${FOLDER}/stamped/${"a".repeat(24)}/${"b".repeat(24)}/My-Guide.pdf`), true);
 is("a file whose name is the longest kept (120)", isVaultPath(`vault/${FOLDER}/82f9fc6354/${TOKEN}-${"x".repeat(120)}`), true);
+
+part("Everything else a store's path must be");
+// A last piece longer than a plain name (120) is a file's own only with its whole token and the "-" after it.
+is("a long last piece whose first 16 are no token", isVaultPath(`vault/${FOLDER}/82f9fc6354/${"z".repeat(16)}-${LONG}`), false);
+is("a long last piece with another sign after its token", isVaultPath(`vault/${FOLDER}/82f9fc6354/${TOKEN}.${LONG}`), false);
+is("another folder than the vault", isVaultPath(`files/${FOLDER}/82f9fc6354/${TOKEN}-My-Guide.pdf`), false);
+is("a store's folder in no shape a folder has", isVaultPath(`vault/${FOLDER.slice(1)}/82f9fc6354/${TOKEN}-My-Guide.pdf`), false);
+is("a file with no product's piece", isVaultPath(`vault/${FOLDER}/${TOKEN}-My-Guide.pdf`), false);
 done();

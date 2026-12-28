@@ -99,6 +99,7 @@ test("in another currency the VAT is in sterling at HMRC's period rate of the mo
   assert.equal(ukInvoice({ ...usd, sterling: { ...period, day: "2026-10-01" } }), null, "another month's period rate");
   assert.equal(ukInvoice({ ...usd, sterling: { ...period, basis: "uk-market", day: "2026-11-13" } }), null, "a market rate of another day");
   assert.equal(ukInvoice({ ...usd, sterling: { ...period, basis: "ecb" as never } }), null, "the ECB's rate is not one of Notice 700's");
+  assert.equal(ukInvoice({ ...usd, sterling: { ...period, day: "2026-11-31" } }), null, "a day that is on no calendar, in the month of the supply");
   assert.equal(ukInvoice({ ...usd, sterling: { ...period, source: "https:///x" } }), null, "a source that names no page");
 });
 

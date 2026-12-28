@@ -7,7 +7,7 @@
  * Synthetic only: a stand-in for PayPal, which answers a batch read as PayPal does (its id, each item's id, receiver
  * and amount). Nothing real is reached.
  */
-import { UNWATCH_IF_NONE_OPEN, connectPayPal, payWithPayPal, settleAllPayPal, settlePayPal } from "@/lib/paypal-payouts";
+import { MARK_MANUAL_IF_LIVE, UNWATCH_IF_NONE_OPEN, connectPayPal, payWithPayPal, settleAllPayPal, settlePayPal } from "@/lib/paypal-payouts";
 import { type Store, claimHandle, ensureStatsId, ensureStoreId, setStripeAccount, storeForEmail } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -146,6 +146,31 @@ async function main(): Promise<void> {
   is("a batch open: 0, and the store stays", [await run("open", "s1"), await redis.run(["SMEMBERS", STORES])], [0, ["s1", "s2"]]);
   is("none open: 1, and that store alone goes", [await run("none", "s1"), await redis.run(["SMEMBERS", STORES])], [1, ["s2"]]);
   is("a store not in the set: 0", await run("none", "s1"), 0);
+
+  part("The manual mark's own answers, as scripts/test_paypal_manual_redis.py reads them on a real Redis");
+  for (const [what, live, erasing, kept, statsId, said, counted] of [
+    ["marked over its entry, and counted", "ref", false, '{"at":5}', "", [0, 1], "1"],
+    ["already marked", "ref", false, '{"at":5,"m":1}', "", [0, 0], null],
+    ["there no more", "ref", false, null, "", [0, 0], null],
+    ["an entry that does not read", "ref", false, "{not json", "", [0, 1], "1"],
+    ["an entry that is a list", "ref", false, '[{"m":1}]', "", [0, 1], "1"],
+    ["somebody else's store", "other", false, '{"at":5}', "", -1, null],
+    ["a store gone", null, false, '{"at":5}', "", -1, null],
+    ["a store being deleted", "ref", true, '{"at":5}', "", -1, null],
+    ["from before ids, its own record", '{"statsId":"mine"}', false, '{"at":5}', "mine", [0, 1], "1"],
+    ["from before ids, another's record", '{"statsId":"next"}', false, '{"at":5}', "mine", -1, null],
+    ["from before ids, no record", null, false, '{"at":5}', "mine", -1, null],
+    ["from before ids, a record that does not read", "{not json", false, '{"at":5}', "mine", -1, null],
+    ["from before ids, a record that is nothing", "null", false, '{"at":5}', "mine", -1, null],
+  ] as const) {
+    redis.clear();
+    if (live !== null) redis.run(["SET", "live", live]);
+    if (erasing) redis.run(["HSET", "erasing", "field", "1"]);
+    if (kept !== null) redis.run(["HSET", "open", "B1", kept]);
+    const answer = redis.run(["EVAL", MARK_MANUAL_IF_LIVE, 4, "live", "erasing", "open", "month", "field", "B1", '{"at":5,"m":1,"new":1}', statsId, "ref", 1000]);
+    const wrote = counted !== null;
+    is(what, [answer, redis.run(["HGET", "open", "B1"]), redis.run(["HGET", "month", "manual"]), Number(redis.run(["TTL", "month"])) > 990], [said, wrote ? '{"at":5,"m":1,"new":1}' : kept, counted, wrote]);
+  }
   done();
 }
 

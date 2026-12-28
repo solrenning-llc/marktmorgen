@@ -7,7 +7,7 @@
  * Synthetic only: the in-memory Redis, with the count deleted at the moment of the give-back.
  */
 import { claimHandle, storeForHandle } from "@/lib/store";
-import { givePublicRequests, holdPublicRequests, takePublicRequest } from "@/lib/traffic";
+import { forcePublicRequests, givePublicRequests, holdPublicRequests, takePublicRequest } from "@/lib/traffic";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -56,6 +56,15 @@ async function main(): Promise<void> {
   await start(9);
   before = "down";
   is("Redis not answering: nothing thrown, the count as it was", [await givePublicRequests(store, 4, now), await count(), asked], [undefined, "9", ["DECRBY"]]);
+
+  part("Units counted as already used, as before");
+  await start(9);
+  await forcePublicRequests(store, 4, now);
+  is("added to a count that is there, whose expiry is not moved", [await count(), asked], ["13", ["INCRBY"]]);
+  await pipeline([["DEL", counted]]);
+  asked = [];
+  await forcePublicRequests(store, 4, now);
+  is("a count that begins with them ends with the window", [await count(), asked, Number((await pipeline([["TTL", counted]]))[0]) > 0], ["4", ["INCRBY", "EXPIRE"], true]);
 
   part("A hold refused past the window, given back");
   const TOO_MANY = 900_000_000;

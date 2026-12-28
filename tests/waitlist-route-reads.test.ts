@@ -213,10 +213,26 @@ async function main(): Promise<void> {
       const unread = await post({ action: "soon", on: true });
       inject = null;
       is("and while it is not known whether one is owed", unread.status, 503);
+      const off = await post({ action: "soon", on: false });
+      is("taking it off coming soon is not held back by it", [off.status, off.answer.view?.soon], [200, false]);
     }
     is("the next run leaves no list", [await runLaunches(storeForHandle, readListing, Date.now() + 10_000), redis.run(["HLEN", list]), redis.run(["SCARD", "nl:wl:jobs"])], [0, 0, 0]);
     const after = await post({ action: "soon", on: true });
     is("a finished launch lets it be marked coming soon again", [after.status, after.answer.view?.soon], [200, true]);
+  }
+
+  part("Launch of a list that grew after its size was read: what it moved past that is paid as well");
+  // Its size read as one place, which one request already includes, and as 200, which take two more at the most.
+  for (const [said, most] of [[1, 0], [200, 2]] as const) {
+    await real([["DEL", list, send, `${list}:job`], ["DEL", "nl:wl:jobs"]]);
+    await setSoon(await fresh(), product.id, true);
+    await real([["HSET", list, ...fields.slice(0, 2_000)]]);
+    const was = await allowanceUsed(await fresh(), "studio");
+    inject = (batch, answers) => batch.map((c, i) => (c[0] === "HLEN" && c[1] === list ? said : answers[i]));
+    const grew = await post(NOTE);
+    inject = null;
+    const kept = (await allowanceUsed(await fresh(), "studio")) - was - 1;
+    is(`launched to all 500, and every byte read is paid, no more (${kept})`, [grew.answer.view?.launch?.total, kept > most, kept * PAGE_INCLUDED_BYTES >= grew.bytes - PAGE_INCLUDED_BYTES, (kept - 1) * PAGE_INCLUDED_BYTES < grew.bytes], [500, true, true, true]);
   }
   done();
 }

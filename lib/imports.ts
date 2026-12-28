@@ -1788,7 +1788,7 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
     // For members, what waits is the invitation's field; the address is in it.
     for (const email of emails) letters.push(members ? await inviteEmail(store, email) : await movedEmail(store, job, email));
   } catch (error) {
-    await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
+    await putBack();
     await unsent(portion);
     throw error;
   }
@@ -1830,7 +1830,7 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
       refused = await leftListAmong(listId, tos);
       if (members) for (const stopped of await remindersStoppedAmong(store, tos)) refused.add(stopped);
     } catch (error) {
-      await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
+      await putBack();
       await unsent(portion);
       throw error;
     }
@@ -1849,8 +1849,17 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   }
   // The company's day first: over it, the same buyers wait for tomorrow.
   const day = mailDay();
-  if (!(await reserveDay(messages.length, day))) {
-    await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
+  let today = false;
+  /** Nothing is sent when either of the two takings throws: the addresses wait again, and what is known to be taken goes back. */
+  const untaken = async (error: unknown): Promise<never> => {
+    await putBack();
+    if (today) await releaseDay(messages.length, day).catch(keptTaken);
+    await unsent(portion);
+    throw error;
+  };
+  today = await reserveDay(messages.length, day).catch(untaken);
+  if (!today) {
+    await putBack();
     await unsent(portion);
     return "retry";
   }
@@ -1858,7 +1867,7 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   // import sends from what it took for the whole file when it started (ImportJob.held), saved as taken before the
   // send, so an email that may have gone is never given back; one started before that takes from the month here.
   const held = job.held;
-  const room = held ? Math.min(messages.length, Math.max(0, held.n)) : await reserveMoved(store, messages.length);
+  const room = held ? Math.min(messages.length, Math.max(0, held.n)) : await reserveMoved(store, messages.length).catch(untaken);
   const sending = messages.slice(0, room);
   if (held && room > 0) {
     held.n -= room;
@@ -1886,7 +1895,7 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   // not confirmed written sends nothing: the same addresses go back, what was taken for them is given back as for a
   // send tried again, and the step is tried again, the job saved with its hold as it was.
   const giveBack = async () => {
-    await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
+    await putBack();
     if (held) held.n += sending.length;
     else await releaseMoved(store, sending.length).catch(keptTaken);
     await releaseDay(sending.length, day).catch(keptTaken);

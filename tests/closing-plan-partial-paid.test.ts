@@ -195,6 +195,12 @@ async function main() {
     const over = await inLine("paidpart01", [invoiceRow("in_paidpart01", "paid", 3_000, { amount_remaining: 3_900 })]);
     world.payments.set("in_paidpart01", [paidPart("in_paidpart01", "pi_paidpart01", 3_000, S(day) + 120)]);
     world.charges.set("pi_paidpart01", 3_000);
+    const odd = await inLine("paidpart02", [invoiceRow("in_paidpart02", "paid", 3_000, { amount_remaining: 3_900 })]);
+    world.payments.set("in_paidpart02", world.payments.get("in_uncpart02")!.map((row) => ({ ...row, id: `${row.id}b`, invoice: "in_paidpart02", payment: { type: "payment_intent", payment_intent: row.payment!.payment_intent.replace("unc", "paid") } })));
+    world.charges.set("pi_paidpart02", 3_000);
+    is("but one Stripe calls paid with a payment still open on it is not read as done: it stays in line", [await settleOne(odd.id), await settledOf(odd.id)], [false, false]);
+    const none = await inLine("unpaidpart01", [invoiceRow("in_unpaidpart01", "open", 0, { amount_remaining: 6_900 })]);
+    is("(control) one voided with nothing paid on it can take nothing more either", [await settleOne(none.id), world.voids.includes("in_unpaidpart01"), await marked(none.id)], [true, true, null]);
     is("(control) one Stripe calls paid can take nothing more, whatever it says is left", [await settleOne(over.id), refundsOf("pi_paidpart01"), await marked(over.id)], [true, [3_000], null]);
   }
 

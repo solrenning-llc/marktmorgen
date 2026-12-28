@@ -123,6 +123,21 @@ async function main() {
   for (const reply of [[], [undefined], [0], [{}], ["{}"], ["broken JSON"], ["[]"]] as unknown[][]) {
     reset(); fault = { command: "GET", reply }; await refuses("Unknown cached reading " + JSON.stringify(reply), false); is("unknown cached response starts no provider work", reads, 0);
   }
+  part("A kept report that is not this store's report of now is refused, and one that is, is read");
+  const kept = { v: 3, at: Math.floor(now / 1000), currency: "usd", recovered: 2, cents: 500, afterEmail: 0, afterEmailCents: 0, elsewhere: 0, month: { failed: 0, cards: 0 }, complete: true };
+  for (const [name, odd] of [["in another currency", { currency: "brl" }], ["read later than now", { at: Math.floor(now / 1000) + 1 }], ["read at no time", { at: "1790000000" }], ["of a version not known", { v: 2 }]] as const) {
+    reset([page([])]);
+    await original([["SET", cache, JSON.stringify({ ...kept, ...odd })]]);
+    is(`${name}: refused, with no provider work and nothing written`, [await recoveryReport(store, false, now).then(() => "shown", () => "refused"), reads, writes], ["refused", 0, 0]);
+  }
+  reset([page([])]);
+  await original([["SET", cache, JSON.stringify(kept)]]);
+  is("control: the store's own is shown as kept", [(await recoveryReport(store, false, now))?.cents, reads], [500, 0]);
+  part("An invoice whose payment has no time that reads is not one paid before the window");
+  for (const paid_at of [0, -1, 1.5]) {
+    reset([page([invoice(), invoice("in_untimed", { status_transitions: { paid_at } })])]);
+    await refuses(`paid at ${paid_at}`);
+  }
   part("Confirmed zero, amounts, receipts and page cap retain their meaning");
   reset([page([])]);
   const zero = await recoveryReport(store, true, now);

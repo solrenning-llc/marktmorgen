@@ -56,7 +56,7 @@ async function order(answer: Record<string, unknown>): Promise<{ said: string[];
     modules: [{ id: "module000006", title: "Module 1", dripDays: 0, lessons: [{ id: LESSON, title: "Knife skills", preview: false, video: { pathname: PATH, name: "Knife skills.mp4", bytes: 1, contentType: "video/mp4", addedAt: "2026-12-01T00:00:00.000Z" }, files: [], link: null, hasBody: false, quiz: null }] }],
   };
   const props = { productId: "p1", initial: course, folder: FOLDER, openFirst: LESSON, streams: { [PATH]: "ready" }, captions: {}, writing: {}, auto: { can: true, spoken: "en" } };
-  const found = await below(createElement(CourseEditor as never, props as never) as El, "AutoCaptions", new Map<unknown, unknown>([[AppRouterContext, { refresh() {}, push() {} }]]));
+  const found = await below(createElement(CourseEditor as never, props as never) as unknown as El, "AutoCaptions", new Map<unknown, unknown>([[AppRouterContext, { refresh() {}, push() {} }]]));
   if (!found) throw new Error("the button is not on the page");
   const wrote: unknown[] = [];
   for (const [context, value] of found.given) if (value && typeof value === "object" && "wrote" in value) found.given.set(context, { ...value, wrote: (...sent: unknown[]) => wrote.push(sent) });

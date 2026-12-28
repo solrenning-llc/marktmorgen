@@ -248,7 +248,8 @@ export function roomLabel(room: string | null, language: unknown = "en"): string
  * Keeps a booking's own room for as long after its call as it was kept before the call moved to `end`: a room made for
  * a call in two days ran out before one moved three months on, and the links already sent led to a room nobody else
  * was given. A seat in a group moves into the room of its new time: one it was given of its own, before the call was a
- * group's, is let go, or it would be sent there while the others meet in the room of that time. Not when the group has
+ * group's, is let go, or it would be sent there while the others meet in the room of that time. (A Google Meet or Zoom meeting of
+ * its own still moves with it: lib/meet-links.ts callMoved, issue #6231.) Not when the group has
  * no room or link of its own (`shared` false): then it is the only one there is.
  */
 export async function keepMovedRoom(callsId: string, session: string, end: number, shared: boolean): Promise<void> {

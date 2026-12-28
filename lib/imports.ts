@@ -1757,9 +1757,10 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   // Then SREM of exactly those, in its exact shape: all of them gone. Any other answer, or a reply lost on the way
   // back, puts the same addresses back (SADD of one still there changes nothing), gives the portion back and
   // throws, so the step is left as it was, still mailing (runImport), with every address queued.
-  const taken = countOf(repliesFor(await redisPipeline([["SREM", mailKey(job.id), ...emails]]), 1)?.[0]);
+  const putBack = () => redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]).catch((error) => console.error("putting back the addresses an import did not email failed", error));
+  const taken = countOf(repliesFor(await redisPipeline([["SREM", mailKey(job.id), ...emails]]).catch(() => null), 1)?.[0]);
   if (taken !== emails.length) {
-    await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
+    await putBack();
     if (!paused) await unsent(portion);
     throw new UnknownReplyError("the addresses an import took to email");
   }
@@ -1864,10 +1865,10 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
     // That save confirmed in its exact shape before anything is sent (CX-123 rule 24; second review on #3384, LOW 1):
     // on any other reply nothing is sent, the addresses wait again, and nothing is given back on it, since the
     // import may have saved the smaller hold; those then stay counted, never given back for emails that may go.
-    const saved = repliesFor(await redisPipeline([saveJob(job)]), 1)?.[0];
+    const saved = repliesFor(await redisPipeline([saveJob(job)]).catch(() => null), 1)?.[0];
     if (saved !== "OK") {
       held.n += room;
-      await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
+      await putBack();
       await releaseDay(messages.length, day).catch(keptTaken);
       await unsent(portion);
       throw new UnknownReplyError("an import's hold saved before its send");

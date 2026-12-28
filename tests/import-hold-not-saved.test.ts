@@ -69,6 +69,30 @@ async function main(): Promise<void> {
   is("nothing is sent", [unsaved, emails], [1, 0]);
   is("what the day kept is logged", said.includes("giving back the emails an import did not send failed"), true);
   is("and the list's portion went back all the same", [typeof before, await portion()], ["string", before]);
+
+  part("The same when that save, or the taking of the addresses, gets no answer at all");
+  const queue = `nl:import:${begun.job.id}:mail`;
+  const waiting = async () => (await real([["SMEMBERS", queue]]))[0];
+  const queued = await waiting();
+  is("(control) one address waits", [queued].flat().length, 1);
+  for (const at of ["the taking", "the save"]) {
+    let cut = 0;
+    let counted = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const [first] = commands;
+      if (first[0] === "INCRBY" && String(first[1]).startsWith("nl:mail:day:")) counted = true;
+      const here = at === "the taking" ? first[0] === "SREM" && first[1] === queue : counted && commands.length === 1 && first[0] === "SET" && first[1] === `nl:import:${begun.job.id}`;
+      if (!here || cut) return real(commands);
+      cut += 1;
+      await real(commands);
+      throw new Error("synthetic: the answer lost");
+    }) as typeof redis.pipeline;
+    console.error = () => {};
+    for (let i = 0; i < 10 && !cut; i += 1) await runImport(begun.job.id, Date.now() + 30_000).catch(() => null);
+    console.error = quiet;
+    redis.pipeline = real as typeof redis.pipeline;
+    is(`${at}: nothing is sent, the address waits again, and the portion went back`, [cut, emails, await waiting(), await portion()], [1, 0, queued, before]);
+  }
   done();
 }
 

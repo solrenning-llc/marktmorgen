@@ -641,6 +641,21 @@ async function main(): Promise<void> {
     Date.now = () => clock * 1000;
   }
 
+  part("Refunds already made that their charge does not show yet: watched from when Stripe made the newest");
+  for (const [what, parts] of [["one, of the whole", [5_000]], ["two, in parts", [2_000, 3_000]]] as [string, number[]][]) {
+    reset();
+    redis.clear();
+    const l = plan(2, 70, 3);
+    const row = l.invoices[2];
+    refunds[row.charge.payment_intent] = parts.map((amount, i) => ({ id: `re_behind0000${i}`, object: "refund", payment_intent: row.charge.payment_intent, amount, currency: "usd", status: "succeeded", metadata: { plan_late_refund: row.id }, created: clock + (27 + i) * DAY }) as Refund);
+    await redis.pipeline([["ZADD", "nl:plans:retry", clock + 35 * DAY, `${ACCOUNT}|${l.session}|${clock + 35 * DAY}||||||${clock}`]]);
+    Date.now = () => (clock + 35 * DAY) * 1000;
+    await settlePlans();
+    const [members] = (await redis.pipeline([["ZRANGE", "nl:plans:retry", 0, -1]])) as string[][];
+    is(`${what}: no other refund is made, and the watch goes on from the newest`, [posts.length, members.map((member) => member.split("|").slice(6))], [0, [["", "", String(clock + (26 + parts.length) * DAY)]]]);
+    Date.now = () => clock * 1000;
+  }
+
   part("A watched plan read as gone is not counted dropped: it was counted done (OWNER-20261124-0218, LEVE 2)");
   {
     reset();
@@ -666,6 +681,9 @@ async function main(): Promise<void> {
     is("RED: it never says none was refunded", /not refunded any of them/.test(words.text), false);
     is("it says payments already refunded stay refunded", /already refunded/.test(words.text), true);
     is("and asks to refund only what is not refunded yet", /not refunded yet/.test(words.text), true);
+    is("it says for how many days, or nothing of days when this is the first", [words.text.includes("for 7 days"), /days/.test(owedPlanWords("Harbor", "Course", "cs_test_synthetic", [], 0).text)], [true, false]);
+    const [one, two] = [["in_one"], ["in_one", "in_two"]].map((named) => owedPlanWords("Harbor", "Course", "cs_test_synthetic", named, 0).text);
+    is("one payment is 'it', two are 'them'", [one.includes("We could not refund it yet: your Stripe balance does not cover it"), one.includes("The payment to refund (Stripe invoice):"), two.includes("We could not refund them yet: your Stripe balance does not cover them"), two.includes("The payments to refund (Stripe invoices):")], [true, true, true, true]);
   }
 
   part("A plan owed today is read again by the next daily run, even one that starts a little early (#3367, LOW 3 of 6938631896)");

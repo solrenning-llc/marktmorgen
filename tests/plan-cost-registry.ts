@@ -3869,15 +3869,16 @@ export const videoReadingCommands = (written: number, gone = 0, previews = 0) =>
 export const videoReadingBytes = (videos: number, written: number, gone = 0) => videos * 64 + written * 112 + gone * 40 + WATCH_READ.length + WATCH_LEAVE.length + 5_120;
 /**
  * The most readings a month: one a MEASURE_EVERY_MS while the store is in line, and one more, MEASURE_SOON_MS after,
- * each time it joins the line again, which takes a player's four hours and one more with no press. One the video
- * service leaves unread is asked again in 15 minutes and has sent little by then.
+ * each time it joins the line again, which takes a player's four hours and one more with no press. One that the video
+ * service or the database leaves without an answer is made again in 15 minutes: those are not counted here.
  */
 export const VIDEO_READINGS_PER_MONTH = 31 * 24 + Math.ceil((31 * 24) / 5);
 /**
  * The month's readings, whole: each at one call's figure and with every video the store's data room can keep, its own
  * record read with it. What further thousands add is bounded by the month and not by the reading: a video's total is
- * new only when a second or more of it was watched, or once when it comes, and goes once; so the videos written are at
- * most the plan's seconds and twice the videos kept, and the previews counted at most the plan's seconds.
+ * new only when a second or more of it was watched, or once when it comes, and it goes once. So the totals written are
+ * counted as the plan's seconds and twice the videos kept, as if every one were replaced once in the month, and the
+ * previews counted as the plan's seconds.
  */
 export const videoReadingsCost = (tier: Tier) => {
   const videos = Math.min(WATCH_PAGES * 1000, Math.floor(DATA_ROOM_BYTES[tier] / VIDEO_RECORD_BYTES));

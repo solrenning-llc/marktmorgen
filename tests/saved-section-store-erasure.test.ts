@@ -4,8 +4,8 @@
  * (lib/live-fence.ts): the store's erasing field must be absent, and its id key must still hold this store's ref (or,
  * for a store from before ids, its record must still carry the same statsId). A save that waited while the store was
  * erased, started erasing or was moved writes nothing, so the erased store's nl:sblocks: library is never made again.
- * Capacity and the section's identity are still checked in that same step, and the shared SAVE_SECTION used by other
- * bounded hashes (lib/sales-filters.ts) is unchanged.
+ * Capacity and the section's identity are still checked in that same step, and SAVE_SECTION, which no page or job uses any
+ * more (scripts/test_funnel_share_redis.py and this test run it), is unchanged.
  *
  * Synthetic store and the in-memory Redis; nothing real is called.
  */
@@ -99,7 +99,7 @@ async function main(): Promise<void> {
   is("a second is refused at the limit", await writeSection(full, section("Two"), true, 1), "full");
   is("an edit of a section that is not there is gone", await writeSection(full, section("Missing"), false, 1), "gone");
 
-  part("Cost: one EVAL, at most SAVE_STORE_SECTION_COMMANDS billed, and SAVE_SECTION is unchanged for its other users");
+  part("Cost: one EVAL, at most SAVE_STORE_SECTION_COMMANDS billed, and SAVE_SECTION is unchanged");
   is("SAVE_SECTION is still the shared v1 script", SAVE_SECTION.startsWith("-- marktmorgen:saved-section:v1\n"), true);
   is("the fenced script reads the erasing field and the live key before writing", SAVE_STORE_SECTION.includes("HGET") && SAVE_STORE_SECTION.includes('redis.call("GET", KEYS[2])'), true);
   const calls = (SAVE_STORE_SECTION.match(/redis\.call\(/g) ?? []).length;

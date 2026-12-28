@@ -382,7 +382,7 @@ export function ImportTool({
     const text = decodeCsvBytes(new Uint8Array(await file.arrayBuffer()));
     const read = parseCsv(text, LIMITS[kind]);
     if (read.unclosedQuote !== null) {
-      setError(`Line ${read.unclosedQuote.toLocaleString("en-US")} of that file opens a quote (") that never closes, so the rows after it cannot be read. Fix that line in your spreadsheet, save it again as CSV, and choose it here.`);
+      setError(`Line ${read.unclosedQuote.toLocaleString("en-US")} of that file opens a quote (") that does not close where its cell ends, so the rows after it cannot be read. Fix that line in your spreadsheet, save it again as CSV, and choose it here.`);
       return;
     }
     if (read.header.length === 0 || read.rows.length === 0) {

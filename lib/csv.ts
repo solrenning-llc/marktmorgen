@@ -108,7 +108,7 @@ function separatorCounts(text: string, most: number): Record<Separator, number>[
  * The separator a file uses: the one its first line has most of, outside
  * quotes. A tie (a header such as "Email;Name, as typed")
  * is settled by the lines below: the one that gives as many cells on them as
- * on the first line, and a comma when they cannot tell.
+ * on the first line, and the first of comma, semicolon and tab when they cannot tell.
  */
 export function detectSeparator(text: string): Separator {
   const [first, ...below] = separatorCounts(text, 6);
@@ -161,9 +161,10 @@ export function parseCsv(input: string, maxRows = Number.POSITIVE_INFINITY): Par
           i += 1;
         } else {
           quoted = false;
-          // A cell over several lines whose end has more text right after it: that mark was another cell's first.
+          // A cell over several lines whose mark has more text after it, past any blank but a separator: it was another
+          // cell's first, or stands inside the words. Either way the cell does not close where it ends.
           let next = i + 1;
-          while (text[next] === " ") next += 1;
+          while (text[next] !== separator && (text[next] === " " || text[next] === "\t")) next += 1;
           if (line > quoteLine && next < text.length && ![separator, "\n", "\r"].includes(text[next])) broken ??= quoteLine;
         }
       } else {

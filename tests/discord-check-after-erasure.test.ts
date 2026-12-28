@@ -172,11 +172,13 @@ async function main(): Promise<void> {
   is("the join asks to try again", [await join(), deleted], [{ ok: false, reason: "failed" }, true]);
   is("nothing is kept of them, and the role is taken back", [await kept(), await line(), roles], [{ member: false, link: null }, 0, [`PUT ${ROLE}`, `DELETE ${ROLE}`]]);
   // A role that stays with them is said in the log, by how many and with nobody named: the deletion is over by then.
+  let stays: string[] = [];
   const leftOver = async (work: () => Promise<unknown>) => {
     const quiet = console.error, said: string[] = [];
     console.error = (...words: unknown[]) => void said.push(words.map(String).join(" "));
     try { await work(); } finally { console.error = quiet; }
     const line = said.filter((words) => words.includes("could not be taken back"));
+    stays = said.filter((words) => words.includes("could not be taken away: it stays"));
     return [line.length, line[0]?.match(/^\d+/)?.[0] ?? "", line.some((words) => words.includes(EMAIL) || words.includes(USER)), await kept()];
   };
   const erasedMeanwhile = async () => { whileGiven = null; deleted = (await erasePerson(store, EMAIL, { kind: "person" })).ok; };
@@ -200,12 +202,23 @@ async function main(): Promise<void> {
   whileGiven = erasedMeanwhile;
   const before = redis.pipeline;
   redis.pipeline = (async (commands: (string | number)[][]) => {
-    if (commands.some((c) => c[0] === "HDEL" && c[1] === memberKey)) throw new UnknownReplyError("synthetic: the deletion of a Discord member");
+    if (commands.some((c) => c[0] === "HDEL" && c[1] === memberKey)) throw new Error("synthetic: no answer");
     return before(commands);
   }) as typeof redis.pipeline;
   const failedToForget = await leftOver(async () => is("they cannot be forgotten just then: asked to try again", (await join()).ok, false));
   redis.pipeline = before;
   is("and their row still names the role, which is not taken: a later try finds both", [failedToForget[0], (await kept()).member, roles], [0, true, [`PUT ${ROLE}`]]);
+  is("which the log says, with nobody named", [stays.length, stays.some((words) => words.includes(EMAIL))], [1, false]);
+  await nobody();
+  whileGiven = erasedMeanwhile;
+  let once = false;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (!once && commands.some((c) => c[0] === "HDEL" && c[1] === memberKey)) { once = true; throw new Error("synthetic: no answer"); }
+    return before(commands);
+  }) as typeof redis.pipeline;
+  const retried = await leftOver(join);
+  redis.pipeline = before;
+  is("only the first try has no answer: they are forgotten at the second, and the role taken back", [once, retried, roles], [true, [0, "", false, { member: false, link: null }], [`PUT ${ROLE}`, `DELETE ${ROLE}`]]);
   await nobody();
   whileGiven = erasedMeanwhile;
   redis.pipeline = (async (commands: (string | number)[][]) => {

@@ -6,6 +6,10 @@
  * decides it: a navigation whose new document takes longer than any fixed grace to arrive still drops the cut-off
  * fetch (21 November 2026, the merge-queue run of #3774: the new document took 1.1 s and the old guard threw at 1 s).
  *
+ * WebKit also writes a failed fetch to the console, and Playwright gives that line as a page error whatever became of the
+ * promise (playwright-core 1.56.1, wkPage.js _onConsoleMessage), so a fetch the guard had dropped still failed the check
+ * (#6141). For this app's own _rsc fetch, watch() now goes by the guard's own word in place of that line.
+ *
  * The test runs the browser initializer itself, cut from the e2e file, in node:vm with a synthetic fetch, events and
  * timers: no browser, network or real page. The harness side (what says "stayed") is checked in the source.
  */
@@ -23,15 +27,17 @@ const origin = "https://example.test";
 const failed = new TypeError("synthetic fetch failure");
 const idle = () => new Promise((resolve) => setImmediate(resolve));
 
-type Page = { window: { fetch: (input: string) => Promise<unknown>; __mmNavigationRsc?: { done: boolean }[]; __mmStayed?: () => void }; fire: (name: string) => void; advance: () => void };
+type Page = { said: string[]; window: { fetch: (input: string) => Promise<unknown>; __mmNavigationRsc?: { done: boolean }[]; __mmStayed?: () => void }; fire: (name: string) => void; advance: () => void };
 
 function environment(): Page {
   const events = new Map<string, () => void>();
   const timers = new Map<number, () => void>();
   let sequence = 0;
+  const said: string[] = [];
   const window = { async fetch(): Promise<unknown> { throw failed; } } as Page["window"];
   runInNewContext(`(${initialize})()`, {
     URL,
+    console: { error: (text: string) => said.push(text) },
     location: { origin, href: `${origin}/studio` },
     window,
     addEventListener(name: string, handler: () => void) { events.set(name, handler); },
@@ -39,6 +45,7 @@ function environment(): Page {
     clearTimeout(id: number) { timers.delete(id); },
   });
   return {
+    said,
     window,
     fire(name) { events.get(name)?.(); },
     advance() {
@@ -156,4 +163,69 @@ test("other failures still throw at once, without waiting for the leave to be de
   page.fire("beforeunload");
   await assert.rejects(page.window.fetch("/studio"), (error) => error === failed);
   await assert.rejects(page.window.fetch("https://example.org/?_rsc=synthetic"), (error) => error === failed);
+});
+
+/** What "no page threw" is given: watch(), cut from the harness, with a page that says and throws what it is told. */
+function watched(engine: string) {
+  const from = source.indexOf("  const rscNotice = (error) => {");
+  const to = source.indexOf("  const open = async (page, url)", from);
+  assert.ok(from >= 0 && to > from, "watch() was located");
+  const errors: string[] = [];
+  const watch = runInNewContext(`${source.slice(from, to)}; watch`, { URL, engine, APP: 3189, LOCAL: "http://localhost:3189", errors, console: { error: () => undefined } }) as (page: unknown) => void;
+  const heard = new Map<string, (event: unknown) => void>();
+  const page = { url: () => "http://localhost:3189/studio", on(name: string, listener: (event: unknown) => void) { heard.set(name, listener); return page; } };
+  watch(page);
+  return {
+    errors,
+    threw: (name: string, message: string) => heard.get("pageerror")?.(Object.assign(new Error(message), { name })),
+    said: (type: string, text: string) => heard.get("console")?.({ type: () => type, text: () => text }),
+  };
+}
+const notice = (url: string) => ["Fetch API cannot load http", `${url} due to access control checks.`] as const;
+
+test("the guard says which _rsc fetch failed on a page that stayed, and says nothing of one the leave cut off", async () => {
+  const page = environment();
+  await assert.rejects(page.window.fetch("/studio?_rsc=stayed"), (error) => error === failed);
+  assert.deepEqual(page.said, [`MM_RSC_FAILED_AND_STAYED ${origin}/studio?_rsc=stayed`]);
+  page.fire("beforeunload");
+  void page.window.fetch("/studio?_rsc=cut");
+  await idle();
+  page.fire("pagehide");
+  await idle();
+  await assert.rejects(page.window.fetch("/studio"), (error) => error === failed);
+  assert.equal(page.said.length, 1);
+});
+
+test("WebKit's console line about this app's own _rsc fetch is not an error by itself; the guard's word is", () => {
+  const page = watched("webkit");
+  page.threw(...notice("/localhost:3189/?_rsc=p9QEkUcAuDhMY3MV"));
+  page.threw(...notice("/localhost:3189/studio?store=1cf7&_rsc=4qBX7thOAvIB87vK"));
+  assert.deepEqual(page.errors, []);
+  page.said("error", "MM_RSC_FAILED_AND_STAYED http://localhost:3189/studio?_rsc=stayed");
+  assert.deepEqual(page.errors, ["MM_RSC_FAILED_AND_STAYED http://localhost:3189/studio?_rsc=stayed"]);
+});
+
+test("every other error still counts at once, in every browser", () => {
+  const others: [string, string][] = [
+    [...notice("/localhost:3189/api/store?id=1")],
+    [...notice("/localhost:3190/?_rsc=other-port")],
+    [...notice("/example.org/?_rsc=other-site")],
+    ["Unhandled Promise Rejection", "TypeError: Load failed"],
+    ["Error", "Fetch API cannot load http: /localhost:3189/?_rsc=inside due to access control checks."],
+  ];
+  for (const [name, message] of others) {
+    const page = watched("webkit");
+    page.threw(name, message);
+    assert.equal(page.errors.length, 1, message);
+  }
+  for (const engine of ["chromium", "firefox"]) {
+    const page = watched(engine);
+    page.threw(...notice("/localhost:3189/?_rsc=x"));
+    page.said("error", "MM_RSC_FAILED_AND_STAYED http://localhost:3189/?_rsc=x");
+    assert.equal(page.errors.length, 1, `${engine}: the page's own error, as before, and nothing new`);
+  }
+  const page = watched("webkit");
+  page.said("error", "Something else");
+  page.said("log", "MM_RSC_FAILED_AND_STAYED http://localhost:3189/?_rsc=x");
+  assert.deepEqual(page.errors, []);
 });

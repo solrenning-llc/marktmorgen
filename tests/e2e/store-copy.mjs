@@ -297,6 +297,7 @@ try {
             const didLeave = leaving || (pendingLeave ? await pendingLeave : false);
             entry.done = true;
             if (didLeave) return new Promise(() => {});
+            console.error(`MM_RSC_FAILED_AND_STAYED ${url.href}`);
           }
           throw error;
         }
@@ -359,7 +360,20 @@ try {
   };
   console.log(`BROWSER_ENGINE_REPORT:${JSON.stringify({ requested: engine, actual: browserType.name(), version: browser.version() })}`);
   const errors = [];
-  const watch = (page) => page.on("pageerror", (error) => {console.error("WATCHED_PAGE_ERROR:"+JSON.stringify({url:page.url(),error:String(error),stack:error.stack}));errors.push(String(error));});
+  // WebKit also writes a failed fetch to the console, which Playwright gives as a page error whatever became of the
+  // promise, so the guard above never saw it (#6141). That line alone says nothing: for this app's own _rsc fetch the
+  // guard's word is taken in its place, written only when the page stayed. Any other error counts at once.
+  const rscNotice = (error) => {
+    const path = new RegExp(`^Fetch API cannot load http: /localhost:${APP}(/\\S*) due to access control checks\\.$`).exec(String(error))?.[1];
+    return engine === "webkit" && path !== undefined && new URL(path, LOCAL).searchParams.has("_rsc");
+  };
+  const watch = (page) => page.on("console", (message) => {
+    if (engine === "webkit" && message.type() === "error" && message.text().startsWith("MM_RSC_FAILED_AND_STAYED ")) errors.push(message.text());
+  }).on("pageerror", (error) => {
+    if (rscNotice(error)) return;
+    console.error("WATCHED_PAGE_ERROR:"+JSON.stringify({url:page.url(),error:String(error),stack:error.stack}));
+    errors.push(String(error));
+  });
   const open = async (page, url) => { const response=await page.goto(url,{waitUntil:"networkidle",timeout:60000}); if(!new URL(url).pathname.startsWith("/@"))is("platform document declares American English",await page.locator("html").getAttribute("lang"),"en-US"); return response; };
   // The checks after the studio journey, in their order. STORE_COPY_PART runs one contiguous part of them on its own
   // machine (tests/e2e/store-copy-parts.mjs); unset runs the journey and every step, as before.

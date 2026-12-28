@@ -430,11 +430,28 @@ async function main(): Promise<void> {
   await fileContact({ store, email: flo, name: "Flo", text: "Hi" });
   is("tried again, all of theirs goes", [(await erasePerson(store, flo, { kind: "person" })).ok, await inbox(flo), await inLibrary(store, flo)], [true, 0, false]);
   fails = (command) => command[0] === "SREM" && command[2] === store.sid;
-  const library = await erasePerson(store, cy, { kind: "team", who: owner, role: "owner" });
-  is("the library not deleted: it stays, and says so", [!library.ok && library.reason === "incomplete" && [library.failed, library.waiting], await onList(store, cy), await inLibrary(store, cy)], [[["lib/buyer-library.ts"], []], false, true]);
+  const gus = "gus@example.com";
+  await joinList(store, gus);
+  const library = await erasePerson(store, gus, { kind: "team", who: owner, role: "owner" });
+  is("the library not deleted: it stays, and says so", [!library.ok && library.reason === "incomplete" && [library.failed, library.waiting], await onList(store, gus), await inLibrary(store, gus)], [[["lib/buyer-library.ts"], []], false, true]);
   fails = null;
-  const all3 = await erasePerson(store, cy, { kind: "team", who: owner, role: "owner" });
-  is("tried again, all of it goes", [all3.ok, await onList(store, cy), await inLibrary(store, cy)], [true, false, false]);
+  const all3 = await erasePerson(store, gus, { kind: "team", who: owner, role: "owner" });
+  is("tried again, all of it goes", [all3.ok, await onList(store, gus), await inLibrary(store, gus)], [true, false, false]);
+
+  part("The store's team deletes somebody whose own deletion is not finished");
+  const byTeam = () => erasePerson(store, cy, { kind: "team", who: owner, role: "owner" });
+  const isHeld: Which = (command) => command[0] === "HMGET" && command.length === 4 && String(command[2]).startsWith("owed:");
+  for (const [what, reply] of [["an answer that is not one", [["odd"]]], ["no answer", []]] as [string, unknown[]][]) {
+    // The first read of the notes is the deletion's own, in one batch with its print; the second, alone, is the library's.
+    const line = redis.pipeline;
+    redis.pipeline = (async (batch: (string | number)[][]) => (batch.length === 1 && isHeld(batch[0]) ? reply : line.call(redis, batch))) as typeof redis.pipeline;
+    const unread = await byTeam();
+    redis.pipeline = line;
+    is(`whether they asked too, ${what}: not finished, and their library waits`, [!unread.ok && unread.reason === "incomplete" && [unread.failed, unread.waiting], await inLibrary(store, cy)], [[["lib/suppression.ts"], ["lib/buyer-library.ts"]], true]);
+  }
+  is("the team's is done, and their library keeps the store", [(await byTeam()).ok, await onList(store, cy), await inLibrary(store, cy), await note(cy)], [true, false, true, 1]);
+  const every = await ask(cy);
+  is("so asked again for every store, a new link finishes theirs, and the library lets go", [Boolean(every), (await confirmErasure(every)).state, await inLibrary(store, cy), await note(cy)], [true, "done", false, 0]);
 
   // Last: the library's keys end by this clock, thirteen quarters on.
   part("Four years later");

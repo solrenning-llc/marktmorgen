@@ -126,7 +126,8 @@ export type ErasureNote = "discord-roles" | "email-platform";
  * deletion link is sent by, their row on the store's list and the store in
  * their library (`knows` and storesKnownFor, lib/erasure-request.ts). The
  * store in the library, a one-way hash of the address that nothing writes to
- * them by, waits for everything else and for the files, so one asking for
+ * them by, waits for everything else and for the files, and for a deletion
+ * that they asked for themselves and is not finished, so one asking for
  * every store is sent a link again. The row does not: it would go on being
  * written to, exported and advertised to. It waits only for the module that
  * finds the key of their links by it. Once it is gone, a new link from the
@@ -474,7 +475,16 @@ export async function erasePerson(
       if ((count === null || count > unique.length) && !failed.includes(FILES_PART)) failed.push(FILES_PART);
     }
   }
-  for (const eraser of ERASERS) if (eraser.waits === "all") await erase(eraser);
+  // Their library keeps the store while a deletion they asked for themselves is not finished: one for every store, asked
+  // for again, finds this one by it (lib/erasure-request.ts), and a team's leaves what only theirs takes. Theirs, once
+  // done, takes it. Read here, not as this began, so one they asked for since counts; not known, this waits.
+  let theirsOwed = false;
+  if (by.kind === "team" && !failed.length) {
+    const held = await redisPipeline([owedErasureHeldCommand(scope.listId as string, email)]).then((replies) => repliesFor(repliesFor(replies, 1)?.[0], 2)?.[0], () => undefined);
+    if (held !== null && typeof held !== "string") failed.push("lib/suppression.ts");
+    theirsOwed = typeof held === "string";
+  }
+  if (!theirsOwed) for (const eraser of ERASERS) if (eraser.waits === "all") await erase(eraser);
   // All of it done: the note that it is not goes last. The deletion is finished whether or not that is confirmed: nothing
   // of theirs is left, and a note that stays only has a new link sent when they ask again, which lets it go. Each lets go
   // only what it wrote itself: one begun since has written its own, and may not finish. A person's own takes all that a

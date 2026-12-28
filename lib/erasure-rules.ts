@@ -127,7 +127,8 @@ export const ERASE_SUBMISSIONS: readonly [number, number] = [301, 140_000];
  * Since Codex L on #4871 the kept paths have no expiry, so their four EXPIREs are no longer sent; 567 stays the bound,
  * and since #4601 the note that the deletion is not finished (lib/suppression.ts): the notes there before and its own as
  * it begins (HMGET and HSET), and once all is done its own let go and, by a person's own deletion, the team's it found
- * (two scripts of three commands each): eight, the four EXPIREs' and four more.
+ * (two scripts of three commands each): eight, the four EXPIREs' and four more. A team's reads the notes once more before
+ * the library (HMGET): one more, counted for both.
  * And (#4462, 16 November 2026) the count and the read of the store's waitlist marks (lib/waitlist.ts waitlistMarks: two
  * SCARD, two SMEMBERS), whose members are then counted with the rest (ERASE_PER.waitlists), four more: 571.
  * And (review of #3929) the read of the note of the carts the person was reminded of (lib/checkout-recovery.ts,
@@ -139,8 +140,9 @@ export const ERASE_SUBMISSIONS: readonly [number, number] = [301, 140_000];
 // ERASE_SUBMISSIONS: 575 before them.
 // And (review of #3929) the read of the note of the carts the person was reminded of (lib/checkout-recovery.ts,
 // forgetRecoveryPerson), one SMEMBERS, the note deleted inside the marks' one DEL: 576 before ERASE_SUBMISSIONS.
-// And (#4601) the four that the note of an unfinished deletion takes past the EXPIREs no longer sent: 576 before them.
-export const ERASE_FIXED_COMMANDS = 580 + ERASE_SUBMISSIONS[0];
+// And (#4601) the four that the note of an unfinished deletion takes past the EXPIREs no longer sent, and the one read before
+// the library: 576 before them.
+export const ERASE_FIXED_COMMANDS = 581 + ERASE_SUBMISSIONS[0];
 /**
  * Bytes every erasure moves whatever the store: keys, small records, a sync log's jobs, the store's own record read
  * again, and those commands; 310,000 before (Claude 3 on #3473) the memberships whose invitations wait to be deleted

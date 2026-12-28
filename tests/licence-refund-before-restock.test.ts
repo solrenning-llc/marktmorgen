@@ -17,6 +17,8 @@ type Command = (string | number)[];
 
 let refunds: Record<string, unknown>[] = [];
 let stripeDown = false;
+let more = false;
+let slowMs = 0;
 let asked = 0;
 const letters: string[] = [];
 const sessions: Record<string, Record<string, unknown>[]> = {};
@@ -28,8 +30,9 @@ globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     return answer({ id: "email_stand_in" });
   }
   asked += 1;
+  if (slowMs) await new Promise((after) => setTimeout(after, slowMs));
   if (stripeDown) return answer({ error: { message: "synthetic" } }, 500);
-  const list = (data: unknown[]) => answer({ object: "list", data, has_more: false });
+  const list = (data: unknown[]) => answer({ object: "list", data, has_more: more && url.pathname.endsWith("/refunds") });
   if (url.pathname.endsWith("/checkout/sessions")) return list(sessions[url.searchParams.get("payment_intent") ?? ""] ?? []);
   const payment = /\/payment_intents\/(\w+)$/.exec(url.pathname);
   if (payment) return answer({ id: payment[1], object: "payment_intent", metadata: {} });
@@ -171,6 +174,33 @@ async function main(): Promise<void> {
   await revokeRefunded(store, Date.now() + 5_000);
   const [after] = await real([["HGET", `nl:keys:${store.statsId}:${id}:sale`, "cs_test_restock0000021"]]);
   is("one that goes through is looked up again, and its mark turns final", [mark === still, after !== still, typeof after], [true, true, "string"]);
+
+  part("How far the refunds were read never passes one that is still on its way");
+  const placeAfter = async (list: Record<string, unknown>[], within = 5_000) => {
+    refunds = list;
+    await revokeRefunded(store, Date.now() + within);
+    const [place] = await real([["GET", places[0]]]);
+    return Number(place) >= NOW - 30 ? "past it" : "before it";
+  };
+  const newer = { ...refund("18"), created: NOW - 30 };
+  sessions["pi_LicRestock0018"] = [{ id: "cs_test_restock0000018", object: "checkout.session", metadata: { store: "licencerestock", product: id } }];
+  sessions["pi_LicRestock0019"] = [{ id: "cs_test_restock0000019", object: "checkout.session", metadata: { store: "licencerestock", product: id } }];
+  const asking = { ...refund("19", "requires_action"), charge: { object: "charge", id: "ch_LicRestock0019", amount: 4_000, amount_refunded: 0, refunded: false } };
+  await real([["DEL", ...places]]);
+  is("one that asks something of its buyer", await placeAfter([newer, asking]), "before it");
+  await real([["DEL", ...places]]);
+  is("one found and held now, and again once it is held", [await placeAfter([newer, refund("19", "pending")]), await placeAfter([newer, refund("19", "pending")])], ["before it", "before it"]);
+  is("gone through, it is read, and the place moves on", await placeAfter([newer, refund("19")]), "past it");
+  await real([["DEL", ...places]]);
+  is("nor what a run had no time for", await placeAfter([newer], -1), "before it");
+  slowMs = 150;
+  is("nor what its time ran out on once the list was read", await placeAfter([newer], 100), "before it");
+  slowMs = 0;
+  more = true;
+  is("nor a list with more to it than one run reads", await placeAfter([newer]), "before it");
+  more = false;
+  is("(control) read whole, in time, it moves on", await placeAfter([newer]), "past it");
+  await real([["DEL", ...places, `nl:keys:${store.statsId}:${id}:pool`]]);
 
   part("Stripe disconnected: who paid there keeps their place, and who did not is served");
   await real([["DEL", ...places, `nl:keys:${store.statsId}:${id}:pool`]]);

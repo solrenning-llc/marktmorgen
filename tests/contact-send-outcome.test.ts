@@ -93,6 +93,19 @@ async function main(): Promise<void> {
     is(`a claim whose answer is ${what} sends nothing`, [await send("2.2.2.8", "Could you bake a wedding cake for sixty people in June?"), posts - reached], ["error", 0]);
   }
   redis.pipeline = pipeline;
+  is("one known to have gone, pressed again, is said to have gone, and nothing is sent or filed twice", [await send("2.2.2.7", refused), posts - reached, (await conversationCount(store.statsId)) - 1], ["sent", 0, 3]);
+  for (const [n, landed, what] of [[1, true, "lost after it was taken"], [2, false, "lost before it was taken"]] as const) {
+    const words = `Do you teach laminated dough in the autumn course, part ${n}?`;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0]?.[0] !== "SET" || !String(commands[0][1]).startsWith("nl:ses:once:") || commands[0][3] !== "NX") return pipeline.call(redis, commands);
+      if (landed) await pipeline.call(redis, commands);
+      throw new Error("the answer was lost");
+    }) as typeof redis.pipeline;
+    reached = posts;
+    const first = await send(`2.2.3.${n}`, words);
+    redis.pipeline = pipeline;
+    is(`a claim ${what}: the message goes once, never held for a day by nobody`, [first, await send(`2.2.3.${n}`, words), posts - reached], landed ? ["sent", "sent", 1] : ["error", "sent", 1]);
+  }
 
   part("The notice for an answer that is not known, in every language");
   for (const code of LANGUAGE_CODES) {

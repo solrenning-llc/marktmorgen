@@ -15,7 +15,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
-import { NIMBUS_FROM, claimOnce, isSenderConfigured, letGoOnce, sendEmailOutcome } from "@/lib/email";
+import { NIMBUS_FROM, claimOnce, isSenderConfigured, letGoOnce, sendEmailOutcome, tellOnceSent } from "@/lib/email";
 import { isRedisConfigured } from "@/lib/redis";
 import { essentialLimitState } from "@/lib/request-guard";
 import { isHouseStore } from "@/lib/house-store";
@@ -25,8 +25,8 @@ import { contactStoreLive, fileContact } from "@/lib/inbox";
 import { MAX_MESSAGE, MAX_NAME, MIN_MESSAGE } from "@/lib/store-contact-rules";
 /** Messages one store receives in a day, at most. */
 export const MAX_PER_DAY = 20;
-/** The most database commands of one message's claim: it is taken, and let go of when the message is known not to have gone. */
-export const CONTACT_CLAIM_COMMANDS = 2;
+/** The most database commands of one message's claim: it is taken, read back when that did not answer, and then marked sent, or let go of when the message is known not to have gone. */
+export const CONTACT_CLAIM_COMMANDS = 3;
 
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -59,12 +59,12 @@ export async function sendContact(input: { store: Store; name: string; email: st
   if (byStore !== "within") return byStore === "exceeded" ? "limited" : "error";
   const live = await contactStoreLive(store);
   if (live !== true) return live === false ? "closed" : "error";
-  // The same message goes once in a day, whatever came of the first press and whichever sender is up now. One already
-  // claimed went, may have gone or is going: it is told as not confirmed, never as a failure.
+  // The same message goes once in a day, whatever came of the first press and whichever sender is up now. One known
+  // to have gone is told as sent; one claimed that may have gone, or is going, as not confirmed; neither as a failure.
   const claim = `contact-${who}-${sha(`${email}|${message}`).slice(0, 24)}`;
   const mine = await claimOnce(claim).catch(() => null);
-  // An answer that does not read sends nothing. Its claim is left: it may be the first press's, still in force.
-  if (mine !== true) return mine === false ? "uncertain" : "error";
+  // A claim that does not read sends nothing, and is left: it may be the first press's, still in force.
+  if (mine !== "ours") return mine === "sent" ? "sent" : mine === "held" ? "uncertain" : "error";
   const from = name || email;
   const outcome = await sendEmailOutcome({ meter: { by: "store", store: store, kind: "email" },
     from: NIMBUS_FROM,
@@ -85,6 +85,7 @@ export async function sendContact(input: { store: Store; name: string; email: st
     idempotencyKey: `${claim}-${randomBytes(8).toString("hex")}`,
   });
   if (outcome === "refused") await letGoOnce(claim).catch((error) => console.error("letting go of a contact message's claim failed", error));
+  if (outcome === "sent") await tellOnceSent(claim).catch((error) => console.error("marking a contact message as sent failed", error));
   // Filed in the studio's inbox too (lib/inbox.ts), so it can be answered there with the rest.
   if (outcome === "sent") await fileContact({ store, email, name, text: message }).catch((error) => console.error("filing a contact message failed", error));
   // An answer that is not known (a timeout or a 5xx after which the message may have been accepted) is never told as a

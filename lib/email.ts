@@ -16,7 +16,7 @@
  * Nobody chooses between them by hand. Which one sends is decided here, for
  * each email, from what Amazon last said.
  */
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { domainToASCII } from "node:url";
 import { currentResendFallbackProofIsMissing, guardedResendPost, type ResendTransportRuntime } from "@/lib/resend-fallback-transport";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
@@ -346,15 +346,26 @@ function messageTags(message: OneMessage): { name: string; value: string }[] {
 const onceKey = (key: string) => `nl:ses:once:${createHash("sha256").update(key).digest("hex").slice(0, 40)}`;
 
 /**
- * Claims an email for a day before it goes, for a caller whose reader may ask for the same one again: true when it is
- * this call's to send, false when another holds it (it went, may have gone, or is going). Throws when the answer does
- * not read. Whichever sender takes it, and whichever is up at the second try, it goes once in that day. Let go of
- * (letGoOnce) only when it is known not to have gone.
+ * Claims an email for a day before it goes, for a caller whose reader may ask for the same one again: "ours" when it is
+ * this call's to send, "sent" when it is known to have gone (tellOnceSent), "held" when another call holds it (it may
+ * have gone, or is going). An answer lost on the way is read back by this call's own value, so a claim it did take holds
+ * nobody up; one that cannot be read either throws. Whichever sender takes it, and whichever is up at the second try,
+ * it goes once in that day. Let go of (letGoOnce) only when it is known not to have gone.
  */
-export async function claimOnce(name: string): Promise<boolean> {
-  const replies = repliesFor(await redisPipeline([["SET", onceKey(name), "1", "NX", "EX", 86_400]]), 1);
-  if (!replies || (replies[0] !== "OK" && replies[0] !== null)) throw new UnknownReplyError("an email's claim for the day");
-  return replies[0] === "OK";
+export async function claimOnce(name: string): Promise<"ours" | "sent" | "held"> {
+  const own = randomUUID();
+  const claimed = await redisPipeline([["SET", onceKey(name), own, "NX", "EX", 86_400]]).then((replies) => repliesFor(replies, 1)?.[0]).catch(() => undefined);
+  if (claimed === "OK") return "ours";
+  const kept = repliesFor(await redisPipeline([["GET", onceKey(name)]]), 1)?.[0];
+  if (kept === own) return "ours";
+  if (kept === "sent") return "sent";
+  if (typeof kept === "string" && /^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(kept)) return "held";
+  throw new UnknownReplyError("an email's claim for the day");
+}
+
+/** The claimed email went: asked for again in the day, it is known to have. */
+export async function tellOnceSent(name: string): Promise<void> {
+  await redisPipeline([["SET", onceKey(name), "sent", "EX", 86_400]]);
 }
 
 export async function letGoOnce(name: string): Promise<void> {

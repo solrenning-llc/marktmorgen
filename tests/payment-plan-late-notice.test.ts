@@ -521,6 +521,28 @@ async function main(): Promise<void> {
     await redis.pipeline([["DEL", "nl:plans:retry"]]);
   }
 
+  part("Read before review: told of a payment, then its buyer disputes it: told of it once, whatever the bank decides");
+  for (const [tag, seen] of [["read", true], ["refused", false]] as const) {
+    const one = plan(2, 80, 3, `late-buyer-dispute-${tag}@example.com`);
+    const charge = one.invoices[2].charge as Record<string, unknown>;
+    const intent = one.invoices[2].charge.payment_intent;
+    refusedFor.set(intent, "charge_expired_for_refund");
+    await remember(ACCOUNT, one.session, about);
+    const from = to(OWNER).length;
+    for (let day = 0; day <= 12; day += 1) {
+      // Day 5: a dispute opens, read on the charge, or found by the refund that Stripe then refuses. Day 8: the creator won.
+      if (day === 5 && seen) Object.assign(charge, { disputed: true, dispute: { id: `dp_${tag}`, object: "dispute", charge: charge.id, status: "under_review" } });
+      if (day === 5 && !seen) refusedFor.set(intent, "charge_disputed");
+      if (day === 8 && seen) Object.assign(charge, { dispute: { id: `dp_${tag}`, object: "dispute", charge: charge.id, status: "won" } });
+      if (day === 8) refusedFor.set(intent, "charge_expired_for_refund");
+      await settlePlans();
+      tick(1);
+    }
+    is(`${tag}: one email`, to(OWNER).slice(from).map((mail) => mail.text.includes(one.invoices[2].id)), [true]);
+    refusedFor.clear();
+    await redis.pipeline([["DEL", "nl:plans:retry"]]);
+  }
+
   part("Read before review: told before invoices were named, then a list that does not read, then one that does: told nothing twice");
   {
     const old = plan(2, 80, 3, "late-buyer-old@example.com");

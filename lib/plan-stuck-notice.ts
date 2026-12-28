@@ -137,7 +137,7 @@ export function owedPlanWords(storeName: string, product: string | null, session
       "What we do by ourselves:",
       "- We try again every day. When your balance covers it and Stripe accepts the refund, we refund it and email the buyer. We do not try again a refund that failed twice. A payment you refund yourself in Stripe is not refunded again.",
       "",
-      "We send this email once. We write again only if there is another payment that we cannot refund, or if a refund fails later.",
+      "We send this email once. We write again only if there is another payment that we cannot refund, if a refund fails later, or if we can no longer read from Stripe which payments to refund.",
     ].join("\n"),
   };
 }

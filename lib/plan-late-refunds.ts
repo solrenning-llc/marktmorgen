@@ -155,10 +155,11 @@ const OPEN_DISPUTE: ReadonlySet<string> = new Set(["warning_needs_response", "wa
  * "owed": one is still to be given back (the balance did not cover it, Stripe refused it, or more than one try
  * reaches), so the plan is tried again. `given` lists the late payments refunded in full, whoever refunded them and
  * whenever, for the buyer's email; `short` names the invoices this try could not give back because the balance did
- * not cover them, Stripe refused the refund or it failed twice (what only the creator can put right), never those merely left for the
- * next try, which are in `unread`: nothing is known of them now. Those of `asked` (their creator was told of them) go
- * after the others, so a few that nothing can be done for never keep the rest from being tried. `last` is when the newest refund of the payments given back was made, as Stripe says it: one whose answer
- * was lost is known by it on the next try. Anything that does not read throws.
+ * not cover them, Stripe refused the refund or it failed twice (what only the creator can put right), never those merely
+ * left for the next try or in an open dispute, which are in `unread`: nothing is known of them now. Those of `asked`
+ * (their creator was told of them) go after the others, so a few that nothing can be done for never keep the rest from
+ * being tried. `last` is when the newest refund of the payments given back was made, as Stripe says it: one whose
+ * answer was lost is known by it on the next try. Anything that does not read throws.
  */
 export async function refundLatePayments(account: string, subscription: string, end: number, asked: (invoice: string) => boolean = () => false): Promise<LateOutcome> {
   const query = new URLSearchParams({ subscription, status: "paid", "created[gte]": String(end), limit: "100" });
@@ -175,6 +176,8 @@ export async function refundLatePayments(account: string, subscription: string, 
   const given: Given[] = [];
   const short: string[] = [];
   let disputed = 0;
+  // Disputed, and the bank has not decided: nothing is known of what is to give back.
+  const contested: string[] = [];
   let last = 0;
   let left = false;
   for (const item of list.data) {
@@ -234,6 +237,7 @@ export async function refundLatePayments(account: string, subscription: string, 
       }
       if (typeof status === "string" && OPEN_DISPUTE.has(status)) {
         left = true;
+        contested.push(row.id);
         continue;
       }
       if (status !== "won" && status !== "warning_closed" && status !== "prevented") throw new Error("a plan's late payment's dispute did not read");
@@ -261,7 +265,7 @@ export async function refundLatePayments(account: string, subscription: string, 
   if (owed.length + checks.length + lost.length > slots) left = true;
   owed.sort((a, b) => Number(asked(a.invoice)) - Number(asked(b.invoice)));
   const lostRoom = Math.max(0, slots - owed.length), checkRoom = Math.max(0, slots - owed.length - lost.length);
-  const unread = [...owed.slice(slots), ...lost.slice(lostRoom)].map((one) => one.invoice).concat(checks.slice(checkRoom).map((one) => one.paid.invoice));
+  const unread = [...owed.slice(slots), ...lost.slice(lostRoom)].map((one) => one.invoice).concat(checks.slice(checkRoom).map((one) => one.paid.invoice), contested);
   for (const one of lost.slice(0, lostRoom)) {
     const progress = partialRefundProgress(await onAccount("GET", account, `/refunds?${new URLSearchParams({ payment_intent: one.intent, limit: "100" })}`, undefined, AT), one.intent, one.currency, one.amount);
     if (progress.amount + one.chargeback >= one.amount) disputed += 1;
@@ -350,6 +354,7 @@ export async function refundLatePayments(account: string, subscription: string, 
       if (error instanceof StripeError && (error.code === "charge_disputed" || error.code === "refund_disputed_payment")) {
         // A dispute opened since it was read: decided by its status on the next try, never settled from here.
         left = true;
+        unread.push(one.invoice);
         continue;
       }
       if (error instanceof StripeError && error.code === "charge_already_refunded") {

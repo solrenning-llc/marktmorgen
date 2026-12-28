@@ -417,7 +417,7 @@ export async function settlePlans(
       const short = outcome?.short ?? [];
       // The invoices the creator was told of (all of them under a mark from before they were named). One this try read
       // and that is no longer among those only they can put right has been refunded, or is being: should it come back,
-      // it is told anew. One this try did not get to stays as it was.
+      // it is told anew. One this try did not get to, or in an open dispute, stays as it was.
       const unlisted = outcome?.unlisted === true;
       const told = entry.owedTold.startsWith("unlisted") ? "unlisted" : "told";
       const named = entry.owedTold === "told" ? short.map(markOf) : entry.owedTold.split(".").slice(1);

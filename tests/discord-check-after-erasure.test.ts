@@ -16,7 +16,7 @@ import { MAX_DISCORD_PRODUCTS } from "@/lib/discord-rules";
 import { erasePerson } from "@/lib/person-erasure";
 import { addProduct } from "@/lib/store";
 import { normaliseEmail } from "@/lib/auth";
-import { ownerKey, storeRef, type Store } from "@/lib/store";
+import { ownerKey, storeForEmail, storeRef, type Store } from "@/lib/store";
 import { suppressCommand, suppressedKey } from "@/lib/suppression";
 import { store as redis } from "./redis-stub";
 import { OWNER, makeWorld } from "./erasure-world";
@@ -170,6 +170,31 @@ async function main(): Promise<void> {
   whileGiven = async () => { whileGiven = null; deleted = (await erasePerson(store, EMAIL, { kind: "person" })).ok; };
   is("the join asks to try again", [await join(), deleted], [{ ok: false, reason: "failed" }, true]);
   is("nothing is kept of them, and the role is taken back", [await kept(), await line(), roles], [{ member: false, link: null }, 0, [`PUT ${ROLE}`, `DELETE ${ROLE}`]]);
+  // A role that stays with them is said in the log, by how many and with nobody named: the deletion is over by then.
+  const leftOver = async (work: () => Promise<unknown>) => {
+    const quiet = console.error, said: string[] = [];
+    console.error = (...words: unknown[]) => void said.push(words.map(String).join(" "));
+    try { await work(); } finally { console.error = quiet; }
+    const line = said.filter((words) => words.includes("could not be taken back"));
+    return [line.length, line[0]?.match(/^\d+/)?.[0] ?? "", line.some((words) => words.includes(EMAIL) || words.includes(USER)), await kept()];
+  };
+  const erasedMeanwhile = async () => { whileGiven = null; deleted = (await erasePerson(store, EMAIL, { kind: "person" })).ok; };
+  await nobody();
+  refused = ROLE;
+  whileGiven = erasedMeanwhile;
+  is("Discord does not take the role back: said, and nothing is kept of them", await leftOver(join), [1, "1", false, { member: false, link: null }]);
+  refused = "";
+  const withAll = (await storeForEmail(OWNER))!;
+  // Four products more, three roles each: thirteen with the first one's, where a deletion makes ten calls at the most.
+  const four = more.slice(0, 4), many = (i: number) => [0, 1, 2].map((n) => `6${String(i * 3 + n).padStart(17, "0")}`);
+  await nobody();
+  await original([["HSET", `nl:dc:prod:${room}`, ...four.flatMap((id, i) => [id, JSON.stringify(many(i))])], ...four.map((id) => ["SET", `nl:dc:ok:${room}:${emailKey(EMAIL)}:${id}`, JSON.stringify({ v: "1", ok: true })])]);
+  whileGiven = erasedMeanwhile;
+  is("thirteen roles, of which ten are taken back: the other three are said", await leftOver(() => joinServer({ store: withAll, email: EMAIL, accessToken: "t", user: { id: USER, name: "buyer again" } })), [1, "3", false, { member: false, link: null }]);
+  await original([["HDEL", `nl:dc:prod:${room}`, ...four]]);
+  whileGiven = erasedMeanwhile;
+  await nobody();
+  is("control: every role taken back, and nothing is said", await leftOver(join), [0, "", false, { member: false, link: null }]);
   await nobody();
   await original([suppressCommand(store.listId as string, EMAIL, Math.floor(Date.now() / 1000) - 600)]);
   is("a deletion that began ten minutes ago may still run: the same", [(await join()).ok, await kept()], [false, { member: false, link: null }]);

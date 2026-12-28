@@ -158,7 +158,12 @@ async function deletedMeanwhile(store: Store, email: string, began: number): Pro
 async function keepJoined(store: Store, room: string, serverId: string, userId: string, member: Member, began: number, at?: number): Promise<"kept" | "off" | "failed"> {
   if (!(await keepJoinedMember(room, store, userId, member, at))) return "off";
   if (await deletedMeanwhile(store, member.e, began)) {
-    for (const role of member.r.slice(0, ERASE_ROLE_CALLS)) await takeRole(serverId, userId, role, "Marktmorgen: deleted at their request").catch(() => "failed" as const);
+    // The deletion that this looks for has already said what was left, so a role that stays is said here, with nobody named.
+    let left = Math.max(0, member.r.length - ERASE_ROLE_CALLS);
+    for (const role of member.r.slice(0, ERASE_ROLE_CALLS)) {
+      if ((await takeRole(serverId, userId, role, "Marktmorgen: deleted at their request").catch(() => "failed" as const)) === "failed") left += 1;
+    }
+    if (left) console.error(`${left} Discord role(s) given while their buyer was being deleted could not be taken back (store ${store.sid})`);
     await forgetMember(room, store.sid, userId, member.e);
     return "failed";
   }

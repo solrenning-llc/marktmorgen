@@ -154,7 +154,7 @@ export const DISCONNECT_COMMANDS_PER_PERSON = 5;
  * The server, its products' roles and its people's list, deleted in one step only while nobody is on the list (Board
  * #5285, row #3017: the LOW Claude 4 disclosed on #3017 at 5b7a26d4). Before, the people left were counted in one
  * command (FORGET_PEOPLE's HLEN, or a plain HLEN) and the three keys deleted in another: a join already under way
- * (keepMember) could write its person between the two, and the DEL then dropped their row and the server and left their
+ * (keepJoinedMember) could write its person between the two, and the DEL then dropped their row and the server and left their
  * address link with nobody to forget it. KEYS[1] the server, KEYS[2] the products' roles, KEYS[3] the people. Answers -1,
  * deleting nothing, when anybody is on the list; otherwise the keys deleted. lib/redis-memory.ts runs it the same way.
  */
@@ -414,7 +414,7 @@ export async function checkSoon(sid: string, userId: string, inLine = false): Pr
 /**
  * Who is due to be checked, leased rather than taken off the line (webhooks/cron audit, Claude 1, 12/11/2026): each
  * is moved DUE_LEASE_SECONDS ahead, only while still in line (XX, so somebody forgotten in between is never added
- * back). A check that finishes sets their next time (keepMember) or takes them off (forgetMember, dropDue); one the
+ * back). A check that finishes sets their next time (keepCheckedMember) or takes them off (forgetMember, dropDue); one the
  * run never finishes (the function stopped, Redis failing for the put-back too) comes due again when the lease runs
  * out, instead of being dropped for good with the creator's paid roles still given.
  */

@@ -38,6 +38,7 @@ for (const [name, at] of [["the key check (ping)", 0], ["the list read", 1]] as 
     answerWith([ACCOUNT, FORMS], at, () => eraseBegins(store));
     const result = await connect(store, "kit", KEY);
     assert.equal(result.ok, false, "the creator is not told it was saved");
+    assert.match(result.ok ? "" : result.message, /The store changed/, "but why it was not");
     assert.equal(redis.run(["GET", `nl:esync:cfg:${store.statsId}`]), null, "no sealed key is written back");
   });
 }
@@ -51,6 +52,16 @@ test("the store's erasure during a settings save's list read leaves no sealed ke
   const saved = await saveSettings(connected, { target: "chosen", free: true, buyers: "all", products: [], tags: {} } as never);
   assert.equal(saved.ok, false, "the creator is not told it was saved");
   assert.equal(redis.run(["GET", `nl:esync:cfg:${connected.statsId}`]), null, "no sealed key is written back");
+});
+
+test("a live store disconnects: its sealed key is deleted, and its reference says no platform", async () => {
+  const store = await liveStore();
+  answerWith([ACCOUNT, FORMS]);
+  assert.equal((await connect(store, "kit", KEY)).ok, true);
+  const connected = (await storeForEmail(OWNER))!;
+  assert.notEqual(connected.emailSync, null, "(control) it is connected");
+  await disconnect(connected);
+  assert.deepEqual([redis.run(["GET", `nl:esync:cfg:${store.statsId}`]), (await storeForEmail(OWNER))!.emailSync], [null, null]);
 });
 
 /** The store deleted whole, as closeStoreRecord leaves it, and another made by the same owner under the same address. */

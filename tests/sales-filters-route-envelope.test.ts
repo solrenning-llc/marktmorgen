@@ -10,7 +10,7 @@
  * Synthetic store and the in-memory Redis; nothing real is called.
  */
 import { NextRequest } from "next/server";
-import { claimHandle, ensureStatsId, ensureStoreId, setSubscription, storeForEmail } from "@/lib/store";
+import { ERASING_KEY, claimHandle, ensureStatsId, ensureStoreId, erasingField, setSubscription, storeForEmail, storeRef } from "@/lib/store";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { POST } from "@/app/api/store/sales-filters/route";
 import { LOCKED_UNTIL_STAR_COMMANDS, TAKE_COMMANDS } from "./plan-cost-registry";
@@ -33,13 +33,17 @@ async function main(): Promise<void> {
   const store = (await storeForEmail(OWNER))!;
   const headers = { "content-type": "application/json", "x-nimbus-store": store.sid, cookie: `${SESSION_COOKIE}=${await openSession(OWNER)}` };
   const real = redis.pipeline.bind(redis);
+  let before: () => Promise<void> = async () => {};
   const measured = async (body: Record<string, unknown>) => {
     let commands = 0;
     let fenced = 0;
     redis.pipeline = (async (batch: Commands) => {
       for (const command of batch) {
         commands += billed(command);
-        if (command[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:saved-store-section:")) fenced += 1;
+        if (command[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:saved-store-section:")) {
+          fenced += 1;
+          await before();
+        }
       }
       return real(batch);
     }) as typeof redis.pipeline;
@@ -63,6 +67,13 @@ async function main(): Promise<void> {
   is("renamed", [renamed.status, renamed.data.ok], [200, true]);
   is("through the fenced write", renamed.fenced, 1);
   is(`its ${renamed.commands} billed commands stay within one studio unit's ${ENVELOPE}`, renamed.commands > 0 && renamed.commands <= ENVELOPE, true);
+
+  part("The store's erasure begins just before the write");
+  before = async () => {
+    redis.run(["HSET", ERASING_KEY, await erasingField(storeRef(store)), String(Date.now())]);
+  };
+  const late = await measured({ action: "save", name: "Late", query: "product=Course&kind=products" });
+  is("said as a store that changed, not as a filter that was wrong", [late.status, late.data.error, /store changed/.test(String(late.data.message))], [404, "erased", true]);
   console.log(`MEASURED save=${added.commands} rename=${renamed.commands} envelope=${ENVELOPE}`);
   done();
 }

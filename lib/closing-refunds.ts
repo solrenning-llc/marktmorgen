@@ -133,7 +133,8 @@ export async function unusedRows(store: Store, day: number): Promise<UnusedRow[]
   const rows: UnusedRow[] = [];
   for (const [sub, paid] of await paidPeriods(store)) {
     if (settled(paid)) continue;
-    const unused = unusedOf(paid, day);
+    // Never more than was paid, here as in the emails and at the refund.
+    const unused = owedStill(paid, unusedOf(paid, day), 0);
     if (unused > 0) rows.push({ sub, paid, unused });
   }
   return rows.sort((a, b) => b.paid.pe - a.paid.pe || a.sub.localeCompare(b.sub));

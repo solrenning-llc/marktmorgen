@@ -49,6 +49,7 @@ import {
   type BuyerLetter,
   buyerNotice,
   letterHtml,
+  owedStill,
   refundLapsedLetter, refundShortLetter, refundUnmadeLetter, renewalsUnstoppedLetter,
   staysOpenLetter,
   unusedOf,
@@ -261,7 +262,7 @@ export async function tellBuyers(store: Store, endedAt: number, day: number, aft
   const out: Told = { done: false, after: CURSOR.test(after) ? after : "", pages: pagesRead, sent: 0, untold: 0 };
   const members = new Map<string, string>();
   for (const paid of (await paidPeriods(store)).values()) {
-    const unused = unusedOf(paid, day);
+    const unused = owedStill(paid, unusedOf(paid, day), 0);
     if (paid.e) members.set(paid.e, unused > 0 ? formatMoney(unused, paid.cur) : members.get(paid.e) ?? "");
   }
   const held = await membersOf(folder);

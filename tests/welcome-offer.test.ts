@@ -322,7 +322,7 @@ async function main(): Promise<void> {
     ["no mark any more", [1, 0, 0], [0, 1, 0, 0]],
     ["the person's print there", [1, 1, 1], [0, 1, 0, 0]],
   ] as [string, unknown[], number[]][]) {
-    const email = `${who.split(" ").join("-").replace("'", "")}@example.com`;
+    const email = `${who.split(" ").join("-").split("'").join("")}@example.com`;
     const at = await scheduled(email);
     const log = console.error;
     let odd = 0;

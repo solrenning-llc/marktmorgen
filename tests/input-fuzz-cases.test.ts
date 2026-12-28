@@ -116,6 +116,7 @@ part("Meta: a signature refused only for its base64 padding is refused with a lo
     const forged = createHmac("sha256", "not-the-secret").update(payload).digest("base64url");
     is("a forged padded signature is refused", signedUser(`${forged}=.${payload}`), null);
     is("and writes no line", said.filter((line) => /padding/i.test(line)).length, 0);
+    is("nor one of another length, padded", [signedUser(`QUJD=.${payload}`), said.filter((line) => /padding/i.test(line)).length], [null, 0]);
     // The last character of 43 carries two bits nothing reads: the next one decodes to the same bytes, but it is garbled.
     const digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     const garbled = good.slice(0, -1) + digits[digits.indexOf(good.slice(-1)) + 1];

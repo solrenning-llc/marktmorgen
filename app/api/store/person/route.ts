@@ -48,7 +48,8 @@ export async function POST(request: NextRequest) {
         return Response.json({ ok: true, records, notes, href: studioPath(guarded.store, `erased=1${left}`, "people") }, noStore);
       };
       // Erased already by this token (Claude 3's two LOWs on #4868): the same answer again, without running the erasure
-      // twice, and the token holds no address any more.
+      // twice, and the token holds no address any more. What the person did in the store since is not deleted by it: a
+      // new search finds that.
       if (state.kind === "erased") return erased(state.records, state.notes);
       if (state.kind !== "address") return Response.json({ ok: false, error: "expired" }, { status: 410 });
       const result = await erasePerson(guarded.store, state.email, { kind: "team", who: guarded.email, role: guarded.role });

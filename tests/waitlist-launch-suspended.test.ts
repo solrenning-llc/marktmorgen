@@ -448,7 +448,7 @@ async function main(): Promise<void> {
   for (const [what, total] of [["nobody had confirmed", 0], ["every email went", 2]] as const) {
     const launching = { handle: "h", note: "", address: ADDRESS, total, cursor: total, sent: total, started: Math.floor(Date.now() / 1000), finished: 0, stopped: 0 };
     const text = panelText({ soon: false, confirmed: 0, waiting: 3, launch: launching, switchedOff: true });
-    is(what, [text.includes("the waitlist is being deleted."), text.includes("Paused")], [true, false]);
+    is(what, [text.includes("the waitlist is being deleted."), text.includes("Nobody on the waitlist had confirmed"), text.includes("Paused")], [true, total === 0, false]);
   }
 
   part("Read before review: a spot confirmed after the launch began is on no list to email, so it is not said confirmed");

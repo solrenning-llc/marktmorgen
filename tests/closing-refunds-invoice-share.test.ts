@@ -35,6 +35,8 @@ let pendingCounted = true;
 let extraRow: Record<string, unknown> | null = null;
 /** A refund the creator makes at Stripe right after the first of ours. */
 let meanwhile: Refund | null = null;
+/** What Stripe says of a refund as it is made: one paid out by bank transfer waits there. */
+let answered = "succeeded";
 /** A dispute the bank opens just as our refund is asked for: Stripe refuses it, and every later read says so. */
 let opened: Charge["dispute"] | null = null;
 const refunded = (pi: string) => made.filter((r) => r.pi === pi && r.status !== "failed" && (pendingCounted || r.status !== "pending")).reduce((sum, r) => sum + r.amount, 0);
@@ -71,10 +73,10 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
       return Response.json({ error: { type: "invalid_request_error", code: "charge_disputed", message: "disputed" } }, { status: 400 });
     }
     if (amount > charges.get(pi)!.amount - refunded(pi)) return Response.json({ error: { type: "invalid_request_error", code: "charge_exceeds_refundable", message: "too much" } }, { status: 400 });
-    made.push({ pi, amount, inv: String(body.get("metadata[closing_refund]")), status: "succeeded" });
+    made.push({ pi, amount, inv: String(body.get("metadata[closing_refund]")), status: answered });
     if (meanwhile) made.push(meanwhile);
     meanwhile = null;
-    return Response.json({ id: `re_closeshare${made.length}`, object: "refund", amount, currency: "usd", payment_intent: pi, status: "succeeded", metadata: { closing_refund: body.get("metadata[closing_refund]") } });
+    return Response.json({ id: `re_closeshare${made.length}`, object: "refund", amount, currency: "usd", payment_intent: pi, status: answered, metadata: { closing_refund: body.get("metadata[closing_refund]") } });
   }
   if (path === "/refunds") {
     const pi = url.searchParams.get("payment_intent");
@@ -175,6 +177,14 @@ async function main() {
   is("with nothing owed either way, nothing is sent and the member is told of it all", [posts, run.saved.r, run.saved.want], [[], "over", 1000]);
   run = await closing({ final: true, charges: [[A, { amount: 8000, share: 5000 }], [B, { amount: 5000, share: 5000 }]], made: [refund(B, 5000, INVOICE, "pending"), refund(A, 300, null)], tot: 12_000 });
   is("beside one of ours still pending, the rest in doubt is said too", [posts, run.saved.r, run.saved.want], [[[A, 700]], "over", 300]);
+
+  part("Stripe answers that ours waits there");
+  answered = "pending";
+  run = await closing({ charges: [[A, { amount: 8000, share: 1000 }], [B, { amount: 9000, share: 9000 }]] });
+  is("the whole of it: counted as waiting, and not a second time among those sent in part", [posts, run.saved.r, run.out.pending, run.out.partly.map((p) => [p.amount, p.pending])], [[[A, 1000], [B, 4000]], "pending", 1, [[0, false]]]);
+  run = await closing({ charges: [[A, { amount: 8000, share: 1000 }], [B, { amount: 3000, share: 3000 }]] });
+  is("a part of it, with the rest still owed: said as waiting there, since nothing else counts it", [posts, run.saved.r ?? null, run.out.pending, run.out.partly.map((p) => [p.amount, p.pending])], [[[A, 1000], [B, 3000]], null, 0, [[0, true]]]);
+  answered = "succeeded";
 
   part("The closing day stopped after it sent the certain part, before it said the rest");
   for (const status of ["succeeded", "pending"]) {

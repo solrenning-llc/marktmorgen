@@ -196,7 +196,8 @@ export async function POST(request: NextRequest) {
   if (!coming) return away(`/@${store.handle}?status=error`);
   const preorder = coming.soon && wantsPreorder && preorderDay(store, product, coming.soon, coming.day) !== null;
   if (coming.soon && !preorder) return away(`/@${store.handle}/p/${product.id}#waitlist`);
-  // Every way back to the product's page to change something and try again keeps the link the buyer came with, so the
+  // Every way back to the product's page to change something and try again keeps the link the buyer came with, except a
+  // member price's, below, so the
   // next try still has its discount (#4742): the box to start access at once, the billing country, a bundle's choice,
   // a course's new end date, and the code's own answers while the link may still work (backToField).
   const linkBack = linkToken && !from ? `&rtoken=${encodeURIComponent(linkToken)}` : "";

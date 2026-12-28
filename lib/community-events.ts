@@ -91,6 +91,7 @@ import {
   cleanLine,
   cleanText,
   linkCount,
+  startOf,
 } from "@/lib/community-text";
 
 export type CommunityEvent = {
@@ -1038,7 +1039,7 @@ export function eventIcs(store: Pick<Store, "handle" | "name" | "language">, eve
 
 /** The words for the feed post that announces an event, with the link to it, in the store's language. */
 export function announcementText(store: Pick<Store, "handle" | "language">, event: CommunityEvent): { title: string; text: string } {
-  const about = event.about.length > 600 ? `${event.about.slice(0, 600).replace(/\s+\S*$/, "")}…` : event.about;
+  const about = startOf(event.about, 600);
   const w = eventFileWords(store.language);
   // A length that already ends in a period ("1 Std. 30 Min.") takes no second one.
   const length = lengthIn(store, event.minutes);

@@ -75,6 +75,7 @@ import {
   type RateKind,
   cleanLine,
   cleanText,
+  cutWhole,
 } from "@/lib/community-text";
 import { MAX_ALT_LENGTH } from "@/lib/product-image";
 import { indexBytes, indexPost, partsOf, unindexPost } from "@/lib/community-search";
@@ -308,7 +309,7 @@ function commentBytes(comment: Comment): number {
 /** A new community: one space to start in, and nobody let in until chosen. */
 export function freshConfig(storeName: string): CommunityConfig {
   return {
-    name: `${storeName} Community`.slice(0, MAX_COMMUNITY_NAME),
+    name: cutWhole(`${storeName} Community`, MAX_COMMUNITY_NAME),
     about: "",
     access: [],
     spaces: [{ id: newItemId(), name: "General", about: "", creatorOnly: false, only: [], level: 0 }],

@@ -161,6 +161,7 @@ async function main(): Promise<void> {
     is(`${code}: the post still carries the title, what the creator wrote and the event page`, [post.title.includes("Sauerteig live"), post.text.includes("Wir backen zusammen"), post.text.endsWith(page)], [true, true, true]);
   }
   is("each language's title and sentence are its own (no two alike)", new Set(LANGUAGE_CODES.map((code) => `${posts[code].title}|${posts[code].text.split("\n\n").at(-1)}`)).size, 7);
+  is("a description cut at 600 inside an emoji keeps no half of it (issue #6063)", announcementText(storeIn("en"), { ...event, about: `${"a".repeat(599)}\u{1F496}b` }).text.includes(`\n\n${"a".repeat(599)}…\n\n`), true);
   is("a long title is still kept to one line of at most 120 characters", LANGUAGE_CODES.every((code) => announcementText(storeIn(code), { ...event, title: "x".repeat(200) }).title.length <= 120), true);
 
   // -----------------------------------------------------------------------------------------------

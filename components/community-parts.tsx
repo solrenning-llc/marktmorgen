@@ -11,7 +11,7 @@ import { LANGUAGES } from "@/lib/store-language";
 import { CREATOR, type CommunityConfig, type Member, type Post } from "@/lib/community";
 import { aboutWords } from "@/lib/community-about";
 import { communityImageFile } from "@/lib/community-image";
-import { initialOf, segments } from "@/lib/community-text";
+import { initialOf, segments, startOf } from "@/lib/community-text";
 import { MAX_QUERY_LENGTH } from "@/lib/community-search";
 import { withMentions } from "@/lib/community-mentions";
 import type { PollView } from "@/lib/community-polls";
@@ -469,7 +469,7 @@ export function PostCard({
   const name = authorName(store, post.a, members);
   const place = config.spaces.find((s) => s.id === post.sp);
   const long = !full && post.text.length > CUT;
-  const shown = long ? `${post.text.slice(0, CUT).replace(/\s+\S*$/, "")}…` : post.text;
+  const shown = long ? startOf(post.text, CUT) : post.text;
   const pinned = config.pinned.includes(post.id);
   const start = config.start === post.id;
   const mine = post.a === viewer.key;

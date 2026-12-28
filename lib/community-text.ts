@@ -249,6 +249,11 @@ export function cutWhole(text: string, max: number): string {
   return text.slice(0, inside ? max - 1 : max);
 }
 
+/** The start of a text longer than `max`, without its last, cut word, and "…"; a shorter one as it is. */
+export function startOf(text: string, max: number): string {
+  return text.length > max ? `${cutWhole(text, max).replace(/\s+\S*$/, "")}…` : text;
+}
+
 const SPACES = new Set([" ", "\t"]);
 
 /** A one-line name: a display name, a space's name, a title. */

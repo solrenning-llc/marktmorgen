@@ -10,7 +10,7 @@ import { heldOf, holdPost, removeHeld } from "@/lib/community-approval";
 import { inbox, parseDmSetting, send, thread } from "@/lib/community-dm";
 import { noticesFor, tell } from "@/lib/community-notify";
 import { payloadFor } from "@/lib/community-push";
-import { MAX_ANSWER, MAX_DISPLAY_NAME, cleanLine, cleanText } from "@/lib/community-text";
+import { MAX_ANSWER, MAX_COMMUNITY_NAME, MAX_DISPLAY_NAME, cleanLine, cleanText, startOf } from "@/lib/community-text";
 import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, setCommunity, setSubscription, storeForEmail } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
@@ -77,6 +77,8 @@ async function main(): Promise<void> {
   is("the note of a post not published", (await heldOf(cid, key)).map((one) => one.text), ["a".repeat(139)]);
   const alert = JSON.parse(payloadFor({ title: upTo(79), body: upTo(179), url: "/" })) as { title: string; body: string };
   is("a phone's notification", [alert.title, alert.body], [`${"a".repeat(78)}…`, `${"a".repeat(178)}…`]);
+  is("the start of a long post in the feed", [startOf(upTo(600), 600), startOf("one two three", 9), startOf("one two", 9)], [`${"a".repeat(599)}…`, "one two…", "one two"]);
+  is("a new community's name, made from its store's", freshConfig(upTo(MAX_COMMUNITY_NAME)).name, "a".repeat(MAX_COMMUNITY_NAME - 1));
   done();
 }
 

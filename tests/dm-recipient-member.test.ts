@@ -16,7 +16,7 @@
 import { NextRequest } from "next/server";
 import { POST as messagesPost } from "@/app/api/store/community/messages/route";
 import { freshConfig, memberKey, readConfig, saveConfig, type Member } from "@/lib/community";
-import { pairOf, parseDmSetting } from "@/lib/community-dm";
+import { MAX_MESSAGE_TEXT, pairOf, parseDmSetting, thread } from "@/lib/community-dm";
 import { emailKey, mintPass, passCookieName } from "@/lib/learn";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setCommunity, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
@@ -68,12 +68,12 @@ async function main(): Promise<void> {
   const pass = await mintPass(club, SENDER, "all");
   const cookie = `${passCookieName(club)}=${pass}`;
 
-  async function sendTo(to: string): Promise<string> {
+  async function sendTo(to: string, text = "Hello there"): Promise<string> {
     const form = new FormData();
     form.set("handle", club.handle);
     form.set("action", "send");
     form.set("to", to);
-    form.set("text", "Hello there");
+    form.set("text", text);
     const response = await messagesPost(new NextRequest("https://marktmorgen.com/api/store/community/messages", { method: "POST", headers: { cookie }, body: form }));
     return response.headers.get("location") ?? `status ${response.status}`;
   }
@@ -87,6 +87,13 @@ async function main(): Promise<void> {
   const otherKey = memberKey(OTHER);
   await redis.pipeline([["HSET", members, otherKey, JSON.stringify({ k: otherKey, e: OTHER, n: "Other", h: "other", dir: true, mail: false, at: 1, seen: 1, muted: false, removed: false, t: "", q: [], qa: 0, qq: [], s: [] } satisfies Member)]]);
   is("a request goes to a member who is in", (await sendTo(otherKey)).includes("n=dmasked"), true);
+
+  part("A message longer than its limit, cut inside an emoji (issue #6063)");
+  const LONG = "long@huntdm.example";
+  const longKey = memberKey(LONG);
+  await redis.pipeline([["HSET", members, longKey, JSON.stringify({ k: longKey, e: LONG, n: "Long", h: "long", dir: true, mail: false, at: 1, seen: 1, muted: false, removed: false, t: "", q: [], qa: 0, qq: [], s: [] } satisfies Member)]]);
+  await sendTo(longKey, `${"a".repeat(MAX_MESSAGE_TEXT - 1)}\u{1F496}b`);
+  is("the emoji is left out whole", (await thread(cid, senderKey, pairOf(senderKey, longKey)))?.messages.map((one) => one.text), ["a".repeat(MAX_MESSAGE_TEXT - 1)]);
 
   part("Somebody who was never a member");
   const strangerKey = memberKey("never.joined@huntdm.example");

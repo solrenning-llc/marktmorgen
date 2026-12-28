@@ -24,7 +24,7 @@ import { sniffPhotoType } from "@/lib/store-photo";
 
 /**
  * The most of a picture read to learn its shape (lib/image-size.ts). A picture the member's browser shrank
- * (components/shrink-image.ts) says it in its first few dozen bytes; a JPEG with a long header block before its
+ * (components/shrink-image.ts) says it in its first few hundred bytes; a JPEG with a long header block before its
  * frame says it later, and one that does not say it within this much is not one we keep.
  */
 export const COMMUNITY_HEAD_BYTES = 64 * 1024;

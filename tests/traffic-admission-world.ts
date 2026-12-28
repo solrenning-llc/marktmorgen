@@ -21,3 +21,6 @@ export const spikeMark = (..._args: unknown[]): number | null => null;
 // rememberFolderOwner writes nothing, so the fence is never asked; aliased here (tests/aliases) because the real one
 // imports names of lib/store this world does not stand in for.
 export const storeLiveFence = async (_store: unknown) => ({ live: '', erasing: '', field: '', statsId: null, ref: 'synthetic-owner' });
+// The one step that gives requests back (lib/store-allowance.ts), sent by lib/traffic.ts: aliased here (tests/aliases) for
+// the same reason, since this test gives nothing back.
+export const GIVE_ALLOWANCE_BACK = '';

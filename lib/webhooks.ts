@@ -1465,7 +1465,7 @@ export async function recentMessagesOf(store: Store, type: WebhookEvent, ids: st
     }
     if (delivery.type !== type || delivery.statsId !== store.statsId || seen.has(delivery.eventId)) continue;
     // A delivery given up keeps no message (body "", as this code writes it: the endpoint removed, the person deleted,
-    // the month's figure spent): left out, as before. Only a message kept that does not read is unreadable.
+    // the month's figure spent), nor does one sent by hand whose line was not known to be written (keepTried): left out, as before. Only a message kept that does not read is unreadable.
     // Not the event's own answer: another endpoint's delivery of the same event may have kept it.
     if (delivery.body === "") continue;
     seen.add(delivery.eventId);
@@ -1877,9 +1877,12 @@ async function keepTried(store: Store, statsId: string, done: Delivery): Promise
   const lined = await redisPipeline([
     ["LPUSH", logKey(statsId), done.id],
     ["LTRIM", logKey(statsId), 0, LOG_SIZE - 1],
-  ]).then((replies) => Number(repliesFor(replies, 2)?.[0]) >= 1, lost);
+  ]).then((replies) => {
+    const lines = countOf(repliesFor(replies, 2)?.[0]);
+    return lines !== null && lines >= 1 ? true : lost(new UnknownReplyError("the line of a webhook sent by hand"));
+  }, lost);
   // Without its line a closing would not find the record: it is then kept without the message, which names the buyer,
-  // and only stops a second press from sending it again.
+  // and only tells the next press how this one went.
   const kind = [deliveryKey(done.id), JSON.stringify(lined === true ? done : { ...done, body: "" }), DELIVERY_SECONDS] as const;
   const keepFor = (live: Store) => setWhileStoreLive(live, ...kind).catch(lost);
   let kept = await keepFor(store);

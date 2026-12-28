@@ -22,6 +22,7 @@ export const sweepCommunityUploads = pass("sweepCommunityUploads", 0);
 export const sweepSubmissions = pass("sweepSubmissions", 0);
 export const settleSubmissionSlots = pass("settleSubmissionSlots", { settled: 0 });
 export const noticeHeldStores = pass("noticeHeldStores", 0);
+// Not a pass on main yet: the closing job runs it once drafts are given back at a release (lib/closing-holds.ts); unused until then.
 export const draftsBack = pass("draftsBack", { on: 0, left: 0 });
 export const releaseRestarted = pass("releaseRestarted", [] as { state: string }[]);
 export const retryPlanUndos = pass("retryPlanUndos", { left: 0 });

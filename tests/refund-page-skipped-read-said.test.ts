@@ -46,6 +46,13 @@ async function main() {
   is("renders the complete not-read sentence", last.includes(esc(W.notReadHere)), true);
   is("does not promise a definite deadline answer when the next reading can also fail", last.includes("and tell you if the 14 days have passed"), false);
 
+  part("Control: a plan paid today, read, says until when");
+  redis.clear();
+  who.store = await (await paidShop({ at: NOW - 3_600 })).store();
+  const recent = await page();
+  is("it says the day and the hour", [recent.includes("Withdraw from contract here"), recent.includes("You can withdraw until ")], [true, true]);
+  is("and neither that nothing was read nor that Stripe did not answer", [recent.includes(esc(W.notReadHere)), recent.includes(STRIPE_SAID)], [false, false]);
+
   done();
 }
 

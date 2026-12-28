@@ -686,6 +686,8 @@ export async function giveBackUnused(
       // the closing day uses the calls set aside when it was held (rcalls), so pressing the button again can never
       // drain them. Every call not made is given back to where it was taken from.
       const proven = row.paid.pi && row.paid.one === 1 ? row.paid.pi : "";
+      // What Stripe took for this member here, until it is written down: whatever stops that, the creator is told of it.
+      let took: { amount: number; pending: boolean } | null = null;
       const need = proven ? 3 : 5;
       const taken: ["calls" | "rcalls", number][] = [];
       const take = async (from: "calls" | "rcalls", n: number) => {
@@ -884,6 +886,7 @@ export async function giveBackUnused(
           continue;
         }
         funds.set(cost.cur, (funds.get(cost.cur) ?? 0) - cost.amount);
+        took = { amount: give, pending: state === "pending" };
         // Pending for want of funds is Stripe holding it on the creator's account until they come: made, never Marktmorgen's.
         if (due > give) {
           await settle("over", due - give);
@@ -897,6 +900,7 @@ export async function giveBackUnused(
         }
       } catch (error) {
         console.error("giving a member's unused time back failed; tried again", error);
+        if (took) out.partly.push({ sub: row.sub, amount: sentNow([took]), cur: row.paid.cur, pending: took.pending });
         out.failed += 1;
         out.errors?.push(error);
       } finally {

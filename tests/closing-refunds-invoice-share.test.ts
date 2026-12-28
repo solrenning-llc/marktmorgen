@@ -186,6 +186,23 @@ async function main() {
   is("a part of it, with the rest still owed: said as waiting there, since nothing else counts it", [posts, run.saved.r ?? null, run.out.pending, run.out.partly.map((p) => [p.amount, p.pending])], [[[A, 1000], [B, 3000]], null, 0, [[0, true]]]);
   answered = "succeeded";
 
+  part("The refund was made, and what it came to could not be written down");
+  for (const [word, amounts] of [["succeeded", [[5000, false]]], ["pending", [[0, true]]]] as const) {
+    answered = word;
+    const real = redis.pipeline;
+    redis.pipeline = (async (commands: Parameters<typeof real>[0]) => {
+      if (posts.length && commands[0]?.[0] === "HSET" && String(commands[0][3]).includes(INVOICE)) throw new Error("the database did not answer");
+      return real.call(redis, commands);
+    }) as typeof redis.pipeline;
+    const quiet = console.error;
+    console.error = () => {};
+    run = await closing({ proven: A, charges: [[A, { amount: 10_000, share: 10_000 }]] });
+    console.error = quiet;
+    redis.pipeline = real;
+    is(`${word}: the creator is told of it, and the member stays to be reconciled`, [posts, run.saved.r ?? null, run.out.failed, run.out.done.length, run.out.pending, run.out.partly.map((p) => [p.amount, p.pending])], [[[A, 5000]], null, 1, 0, 0, amounts]);
+  }
+  answered = "succeeded";
+
   part("The closing day stopped after it sent the certain part, before it said the rest");
   for (const status of ["succeeded", "pending"]) {
     run = await closing({ tot: 2000, final: true, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 700, INVOICE, status), refund(A, 300, null)] });

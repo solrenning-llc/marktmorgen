@@ -40,7 +40,7 @@ async function main(): Promise<void> {
   if (!reader.ok) throw new Error("no key");
   const get = async (handler: (r: Request) => Promise<Response>, path: string) => {
     const response = await handler(new Request(`https://marktmorgen.com${path}`, { headers: { Authorization: `Bearer ${reader.key}` } }));
-    return { status: response.status, json: (await response.json()) as { error?: string; data?: unknown[]; next?: string | null } };
+    return { status: response.status, json: (await response.json()) as { error?: string; message?: string; data?: unknown[]; next?: string | null } };
   };
 
   const doors: [string, (r: Request) => Promise<Response>, string][] = [
@@ -60,7 +60,7 @@ async function main(): Promise<void> {
     // cursor the list gave; the first was taken in silence, as /api/v1/sales no longer does.
     for (const twice of ["cursor=0&cursor=0", "cursor=1&cursor=0", "cursor=&cursor=1"]) {
       const answered = await get(handler, join(path, twice));
-      is(twice, [answered.status, answered.json.error], [400, "invalid_cursor"]);
+      is(twice, [answered.status, answered.json.error, answered.json.message?.startsWith("Send cursor once")], [400, "invalid_cursor", true]);
     }
   }
 

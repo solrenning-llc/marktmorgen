@@ -122,7 +122,17 @@ async function main(): Promise<void> {
     store = await shop();
     is("a student", [await send(store), emails], [true, [STUDENT]]);
     store = { ...(await shop()), listId: null };
-    is("a student of a store with no list", [await send(store), emails], [true, [STUDENT]]);
+    is("a student of a store that got its list since", [await send(store), emails], [true, [STUDENT]]);
+    store = { ...(await shop()), listId: null };
+    const record = `nl:store:owner:${ownerHash}`;
+    redis.run(["SET", record, JSON.stringify({ ...JSON.parse(String(redis.run(["GET", record]))), listId: null })]);
+    is("a student of a store with no list", [(await storeForEmail("owner@example.com"))?.listId, await send(store), emails], [null, true, [STUDENT]]);
+    for (const odd of ["", 7]) {
+      store = await shop();
+      const rows = `nl:course:${COURSE}:students`;
+      redis.run(["HSET", rows, WHO, JSON.stringify({ ...JSON.parse(String(redis.run(["HGET", rows, WHO]))), e: odd })]);
+      is(`but a row whose address is ${JSON.stringify(odd)} has none: not emailed`, [await studentEmail(COURSE, WHO), await send(store), emails], [null, false, []]);
+    }
     store = await shop();
     await printedAgo(store, STUDENT_ERASED_SECONDS + 60);
     is("one deleted before who takes the course again", [await send(store), emails], [true, [STUDENT]]);

@@ -81,9 +81,13 @@ async function main(): Promise<void> {
       ["ZADD", DUE, 0, folder],
     ]);
     let read: unknown;
-    const before = moved;
-    const commands = await counted(async () => { const at = moved; read = await measureDue(Date.now() + 60_000, now); moved = before + (moved - at); });
-    const bytes = moved - before;
+    let bytes = 0;
+    // The reading's own bytes: what counted() asks of the database, before and after it, is not of the reading.
+    const commands = await counted(async () => {
+      const at = moved;
+      read = await measureDue(Date.now() + 60_000, now);
+      bytes = moved - at;
+    });
     const most = [videoReadingCommands(there, gone, previews), videoReadingBytes(there + gone, there, gone) + record];
     console.log(`${there} videos, ${gone} gone, ${previews} previews: ${commands} commands of ${most[0]}, ${bytes} bytes of ${most[1]} (the store's record is ${record})`);
     check(`${there} videos read, all of them new: added`, read, { read: 1, seconds: there * 90_000 });

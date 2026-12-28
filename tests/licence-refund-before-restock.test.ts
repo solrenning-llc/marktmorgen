@@ -286,12 +286,12 @@ async function main(): Promise<void> {
   is("they paid, so they are served, and counted apart", [moved.served, moved.elsewhere, letterTo("buyer71@example.test"), letterTo("buyer72@example.test"), await inLine(before)], [3, 2, 1, 1, 0]);
   await empty();
   // The refund job had marked one of them, and nobody can ask that account any more.
-  const marking = await waits("76");
-  await waits("77");
-  for (const n of ["76", "77"]) missing[`/checkout/sessions/cs_test_restock00000${n}`] = "resource_missing";
+  const marking = await waits("86");
+  await waits("87");
+  for (const n of ["86", "87"]) missing[`/checkout/sessions/cs_test_restock00000${n}`] = "resource_missing";
   await real([["HSET", `nl:keys:${store.statsId}:${id}:sale`, marking, PENDING_REFUND_SALE]]);
   const beside = await addKeys(store, product, ["STOCK-MMMN-0001", "STOCK-MMMN-0002"]);
-  is("said to be being refunded, with no key; the other is served", [beside.leaving, beside.unread, beside.served, beside.elsewhere, letterTo("buyer76@example.test")], [1, 0, 1, 1, 0]);
+  is("said to be being refunded, with no key; the other is served", [beside.leaving, beside.unread, beside.served, beside.elsewhere, letterTo("buyer86@example.test")], [1, 0, 1, 1, 0]);
   await real([["HDEL", `nl:keys:${store.statsId}:${id}:sale`, marking]]);
   await empty();
   await waits("74");

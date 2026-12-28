@@ -1385,7 +1385,7 @@ async function serveWaiting(store: Store, product: Listing, origin: string): Pro
       if (!given && kept && (await swapSale(store, product, reference, PENDING_REFUND_SALE, ""))) given = await give();
       // The refund job's mark is still there, on a sale Stripe did not say that of (it was paid at an account the store
       // had before, or not at Stripe): said as being refunded, never passed over in silence.
-      if (!given && (await keyOfSale(store, product, reference))?.state === "pending") {
+      if (!given && (await readSale(store, product, reference))?.state === "pending") {
         line.leaving += 1;
         continue;
       }

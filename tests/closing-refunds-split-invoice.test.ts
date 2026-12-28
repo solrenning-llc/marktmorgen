@@ -172,7 +172,8 @@ async function main() {
   is("both in yen, both given back whole", await gone("yenback", { refunded: 4000, currency: "jpy" }, { refunded: 6000, currency: "jpy" }), [0, "none", [0, 1, 0], 0]);
   is("the yen disputed, the dollars given back whole", await gone("yenlost", { refunded: 4000 }, { refunded: 0, currency: "jpy", disputed: true }), [0, "disputed", [0, 0, 1], 0]);
   is("the yen given back whole, the dollars not: still to do", await gone("halfback", { refunded: 0 }, { refunded: 6000, currency: "jpy" }), [0, null, [1, 0, 0], 1]);
-  is("the yen given back all but one: still to do", await gone("nearback", { refunded: 4000 }, { refunded: 5999, currency: "jpy" }), [0, null, [1, 0, 0], 1]);
+  is("the half not used of the yen given back all but one: still to do", await gone("nearback", { refunded: 4000 }, { refunded: 2999, currency: "jpy" }), [0, null, [1, 0, 0], 1]);
+  is("the half not used of each given back: nothing left", await gone("halfeach", { refunded: 2000 }, { refunded: 3000, currency: "jpy" }), [0, "none", [0, 1, 0], 0]);
   is("the yen disputed in part: still to do", await gone("partlost", { refunded: 4000 }, { refunded: 0, currency: "jpy", disputed: true, took: 2000 }), [0, null, [1, 0, 0], 1]);
   is("the yen disputed in part and the rest given back: nothing left", await gone("partboth", { refunded: 4000 }, { refunded: 4000, currency: "jpy", disputed: true, took: 2000 }), [0, "disputed", [0, 0, 1], 0]);
   is("the yen's dispute won, its money back with the creator: still to do", await gone("yenwon", { refunded: 4000 }, { refunded: 0, currency: "jpy", disputed: true, status: "won" }), [0, null, [1, 0, 0], 1]);

@@ -345,6 +345,14 @@ async function readCharge(account: string, intent: string, count: () => void): P
 const inAnother = (charge: Record<string, unknown>, currency: string): boolean =>
   typeof charge.currency === "string" && CURRENCY.test(charge.currency) && charge.currency !== currency;
 
+/**
+ * Whether what a charge gave back is at least the part of its invoice still owed. An amount in another currency cannot
+ * be compared with what is owed, and its share of the whole can: a creator who gave back by hand the days not used is
+ * done. A share worked out by hand may be rounded down to the currency's smallest unit.
+ */
+const shareGone = (charge: Record<string, unknown>, gone: number, row: UnusedRow): boolean =>
+  gone >= Math.min(charge.amount as number, Math.floor(((charge.amount as number) * row.unused) / (row.paid.tot ?? row.paid.amt)));
+
 class AnotherCurrency extends Error {}
 
 /**
@@ -448,8 +456,8 @@ export async function giveBackUnused(
         const taken: { intent: string; charge: Record<string, unknown> }[] = [];
         for (const intent of intents) taken.push({ intent, charge: await readCharge(account, intent, ops.count) });
         // One of them in another currency: the amounts cannot be added up, so nothing is given back on any. But when
-        // each was given back whole, or what its disputes took and its refunds are all of it, nothing is left to give, in
-        // whatever currency: a creator who refunds a member by hand ends the wait, as with an invoice paid in one charge.
+        // each already gave back, or lost to its disputes, the share of the invoice still owed (shareGone), nothing is left to
+        // give, in whatever currency: a creator who refunds a member by hand ends the wait, as with an invoice paid in one charge.
         if (taken.some((c) => c.charge.currency !== row.paid.cur)) {
           let lost = false;
           let left = false;
@@ -459,7 +467,7 @@ export async function giveBackUnused(
             const away = await disputedAway(charge, ops.count);
             if (away > 0) lost = true;
             if (charge.currency === row.paid.cur) gone += away + (charge.amount_refunded as number);
-            if (away + (charge.amount_refunded as number) < (charge.amount as number)) left = true;
+            if (!shareGone(charge, away + (charge.amount_refunded as number), row)) left = true;
           }
           if (!left) return lost ? "disputed" : "none";
           // Those alone gave back all that is owed: nothing is left, whatever the other one's amount is.
@@ -692,9 +700,9 @@ export async function giveBackUnused(
           out.disputed += 1;
           continue;
         }
-        // One given back whole has nothing left to give, in whatever currency: a creator who refunds a member by hand
+        // One that gave back the share still owed has nothing left to give, in whatever currency: a creator who refunds a member by hand
         // ends the wait of one whose charge is not in the invoice's.
-        if (charge.currency !== row.paid.cur && charge.amount_refunded === charge.amount) {
+        if (charge.currency !== row.paid.cur && shareGone(charge, charge.amount_refunded as number, row)) {
           await settle("none");
           out.none += 1;
           continue;

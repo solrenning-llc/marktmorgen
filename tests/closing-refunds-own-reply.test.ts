@@ -180,8 +180,8 @@ async function main() {
     part(`This payment's own charge says it was made in ${label}, and its invoice in usd`);
     await triedAgain(key, true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, currency: value }) }) }, 3);
   }
-  part("In another currency, but given back whole by the creator, or disputed: nothing is left to give, and the member is settled");
-  for (const [key, over, settled] of [["jpyback", { amount_refunded: 1000 }, "none"], ["jpydispute", { disputed: true }, "disputed"]] as const) {
+  part("In another currency, but given back by the creator, whole or its half not used, or disputed: nothing is left to give, and the member is settled");
+  for (const [key, over, settled] of [["jpyback", { amount_refunded: 1000 }, "none"], ["jpyhalf", { amount_refunded: 500 }, "none"], ["jpydispute", { disputed: true }, "disputed"]] as const) {
     const got = await run(key, true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, currency: "jpy", ...over }) }) });
     is(`${key}: nothing POSTed, settled, no longer listed`, [posts, got.settled, got.listed], [[], settled, 0]);
     is(`${key}: and counted so`, [got.result?.none, got.result?.disputed, got.result?.failed], settled === "none" ? [1, 0, 0] : [0, 1, 0]);
@@ -190,9 +190,9 @@ async function main() {
   const ours = { id: "re_closeown0", object: "refund", amount: 1000, currency: "usd", payment_intent: INTENT, status: "succeeded", metadata: { closing_refund: INVOICE } };
   const before = await run("oursback", true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, amount_refunded: 1000 }) }), refunds: [ours] });
   is("nothing POSTed, settled done with its amount", [posts, before.settled, before.result?.done.map((d) => d.amount), before.result?.none], [[], "done", [1000], 0]);
-  await triedAgain("jpypart", true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, currency: "jpy", amount_refunded: 999 }) }) }, 3);
-  for (const [key, over] of [["jpyfinal", {}], ["jpypartfinal", { amount_refunded: 999 }]] as const) {
-    part(`On the closing day, in another currency${key === "jpyfinal" ? "" : ", given back all but one"}: the closing does not wait for it for ever`);
+  await triedAgain("jpypart", true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, currency: "jpy", amount_refunded: 499 }) }) }, 3);
+  for (const [key, over] of [["jpyfinal", {}], ["jpypartfinal", { amount_refunded: 499 }]] as const) {
+    part(`On the closing day, in another currency${key === "jpyfinal" ? "" : ", given back all but one of the half not used"}: the closing does not wait for it for ever`);
     const last = await run(key, true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, currency: "jpy", ...over }) }) }, { final: true });
     is("nothing POSTed, final, no longer listed", [posts, last.settled, last.listed, last.result?.failed], [[], "over", 0, 0]);
     is("its member is told what was not given back automatically", last.result?.unmade.map((u) => [u.sub, u.amount > 0, u.cur, u.email]), [[SUB, true, "usd", "member@example.com"]]);

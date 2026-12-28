@@ -116,6 +116,11 @@ async function main(): Promise<void> {
     is(`${notice} on a withdrawn request: not said`, html.includes(REQUEST_WORDS.en.notices[notice].title.replace(/'/g, "&#x27;")), false);
   }
 
+  const closed = await markup(`https://marktmorgen.com/@${SHOP}/pay/${other.request.id}`, () =>
+    PaymentRequestPage({ params: Promise.resolve({ handle: `@${SHOP}`, request: other.request.id }), searchParams: Promise.resolve({ notice: "closed" }) } as Parameters<typeof PaymentRequestPage>[0]),
+  );
+  is("what is about the store is said on it all the same", closed.includes(REQUEST_WORDS.en.notices.closed.title.replace(/'/g, "&#x27;")), true);
+
   part("The refuse-consumers drafts name this path as gated");
   is("payment requests are no longer listed as open", REFUSE_CONSUMERS_OPEN.some((line) => line.startsWith("payment requests")), false);
   for (const draft of REFUSE_CONSUMERS_DRAFTS) {

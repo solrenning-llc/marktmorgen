@@ -1737,6 +1737,8 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
    * saved whatever this answers, and one that fails leaves the portion smaller until the next one opens.
    */
   const unsent = (n: number) => rampBack(job.sid, n).catch((error) => console.error("giving back an import's portion failed", error));
+  /** The day's or the month's figure not given back: it stays counted, and the step goes on, its own counts saved. */
+  const keptTaken = (error: unknown) => console.error("giving back the emails an import did not send failed", error);
   // The portion is read first and taken off by name after (independent review on #2881, L3): SPOP took addresses
   // on the server even when its reply came back unreadable, and nobody knew which, so they were neither emailed
   // nor counted. SRANDMEMBER changes nothing: an answer in any shape but a list of addresses gives the portion back
@@ -1871,7 +1873,7 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
       throw new UnknownReplyError("an import's hold saved before its send");
     }
   }
-  if (sending.length < messages.length) await releaseDay(messages.length - sending.length, day);
+  if (sending.length < messages.length) await releaseDay(messages.length - sending.length, day).catch(keptTaken);
   if (sending.length === 0) {
     job.counts.unmailed += messages.length + refusedCount;
     await unsent(portion);
@@ -1885,8 +1887,8 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   const giveBack = async () => {
     await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
     if (held) held.n += sending.length;
-    else await releaseMoved(store, sending.length);
-    await releaseDay(sending.length, day);
+    else await releaseMoved(store, sending.length).catch(keptTaken);
+    await releaseDay(sending.length, day).catch(keptTaken);
     await unsent(portion);
   };
   if (members) {

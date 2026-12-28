@@ -294,7 +294,7 @@ async function main() {
     const late = { ...specimen, state: "failed" as const, finishedAt: Date.now(), reason: lateWords };
     const lateCsv = await imports.reportCsv(late);
     is("a later failure's own reason is said, never the paused one", [lateCsv.includes(lateWords), lateCsv.includes(imports.PAUSED_STOP_WORDS), lateCsv.includes(imports.REPORT_GONE_WORDS)], [true, false, true]);
-    const emailing = await imports.reportCsv({ ...late, state: "mailing" as const, short: true, finishedAt: undefined });
+    const emailing = await imports.reportCsv({ ...late, state: "mailing" as const, short: true, finishedAt: 0 });
     is("one that stopped and is still emailing says its reason too", [emailing.includes(lateWords), emailing.includes(imports.REPORT_GONE_WORDS)], [true, true]);
     const unsaid = await imports.reportCsv({ ...specimen, state: "failed" as const, finishedAt: Date.now() });
     is("a failure with no kept reason gives none, even past day 14", [unsaid.includes(imports.PAUSED_STOP_WORDS), unsaid.includes(imports.REPORT_GONE_WORDS)], [false, true]);

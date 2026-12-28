@@ -21,7 +21,7 @@
 import { countNotice, countStep } from "@/lib/transparency";
 import { createHash, randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { essentialLimitState, withinLimit } from "@/lib/request-guard";
+import { type LimitState, essentialLimitState } from "@/lib/request-guard";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { SUPPORT_EMAIL } from "@/lib/creator-research";
 import { type Store, dropHeldLink, holdStoreLink, markHeldLink, noteTakedown, removeStoreLink, restoreHeldLink, setKit, setProductHidden, storeForEmail, storeForHandle, storeForHandleExact, storeForId, storeRecordKept, storeRef } from "@/lib/store";
@@ -35,7 +35,7 @@ import { noteTaskUpload } from "@/lib/assignment";
 import { withLock } from "@/lib/redis-lock";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { type Listing, productIdFromAddress, readListing } from "@/lib/catalog";
-import { handleForDomain } from "@/lib/domains";
+import { domainHolder } from "@/lib/domains";
 import { type ReportInput, handleIn } from "@/lib/takedown-rules";
 import { type PictureNames, withdrawProductPicture } from "@/lib/picture-withdraw";
 
@@ -68,11 +68,12 @@ export type FileResult = "sent" | "limited" | "full" | "error";
 /**
  * The store a reported address is now: by the address it names, or by the creator's own domain. A read that fails never
  * holds the notice up ("unknown"): it is kept and sent with the address it names. Null only where the answer was read and
- * the address is no store's.
+ * the address is no store's, so the domain is asked for here, not from what the pages keep for a minute (handleForDomain).
  */
 async function reportedStore(url: string): Promise<Store | null | "unknown"> {
   try {
-    const handle = handleIn(url) || (await handleForDomain(new URL(url).hostname.toLowerCase()));
+    // A domain nobody has proved is theirs holds "?" before the address, which is no store's.
+    const handle = handleIn(url) || (await domainHolder(new URL(url).hostname.toLowerCase()));
     return handle ? await storeForHandleExact(handle) : null;
   } catch (error) {
     console.error("the store a notice is about could not be read", error);
@@ -83,11 +84,13 @@ async function reportedStore(url: string): Promise<Store | null | "unknown"> {
 /** Keeps a notice and sends it to the support inbox with the link that acts on it. */
 export async function fileReport(input: ReportInput, ip: string, origin: string): Promise<FileResult> {
   if (!isRedisConfigured() || !isSenderConfigured()) return "error";
-  if (!(await withinLimit("report", ip, 5, 3_600))) return "limited";
-  if (!(await withinLimit("report-network-day", ip, REPORTS_PER_NETWORK_DAY, 86_400))) return "limited";
-  const room = await essentialLimitState("report-day", "everybody", REPORTS_PER_DAY, 86_400);
-  // A count that cannot be read is never room: nothing is sent, and the sender is told so.
-  if (room !== "within") return room === "exceeded" ? "full" : "error";
+  // A count that cannot be read is never room, nor a limit reached: nothing is sent, and the sender is told so.
+  const refused = (room: LimitState, past: FileResult) => (room === "within" ? null : room === "exceeded" ? past : "error");
+  const no =
+    refused(await essentialLimitState("report", ip, 5, 3_600), "limited") ??
+    refused(await essentialLimitState("report-network-day", ip, REPORTS_PER_NETWORK_DAY, 86_400), "limited") ??
+    refused(await essentialLimitState("report-day", "everybody", REPORTS_PER_DAY, 86_400), "full");
+  if (no) return no;
   const id = randomBytes(8).toString("hex");
   const token = randomBytes(24).toString("hex");
   const found = await reportedStore(input.url);

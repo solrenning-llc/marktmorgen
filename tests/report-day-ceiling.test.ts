@@ -72,15 +72,22 @@ async function main(): Promise<void> {
   part("A count that cannot be read is not room");
   const before = [sent, kept()];
   const real = redis.pipeline.bind(redis);
-  let counts = 0;
-  redis.pipeline = (async (commands: (string | number)[][]) => {
-    // The third count of a notice is everybody's day: the first two are its network's hour and day.
-    if (commands.some((c) => c[0] === "INCR") && ++counts === 3) return ["not a count", 1];
-    return real(commands);
-  }) as typeof redis.pipeline;
-  const unread = await file("198.51.100.2");
-  redis.pipeline = real;
-  is("refused as an error, nothing written or sent", [unread.status, unread.body, sent, kept()], [503, { ok: false, error: "error" }, ...before]);
+  // A notice's counts, in order: its network's hour and day, and everybody's day.
+  for (const [at, which] of ["its network's hour", "its network's day", "everybody's day"].entries()) {
+    for (const how of ["in another shape", "not at all"]) {
+      let counts = 0;
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        if (commands.some((c) => c[0] === "INCR") && counts++ === at) {
+          if (how === "not at all") throw new Error("Redis did not answer (synthetic)");
+          return ["not a count", 1];
+        }
+        return real(commands);
+      }) as typeof redis.pipeline;
+      const unread = await file("198.51.100.2");
+      redis.pipeline = real;
+      is(`${which}, answered ${how}: an error, nothing written or sent`, [unread.status, unread.body, sent, kept()], [503, { ok: false, error: "error" }, ...before]);
+    }
+  }
   done();
 }
 

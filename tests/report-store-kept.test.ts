@@ -87,7 +87,16 @@ async function main(): Promise<void> {
     return real(commands);
   }) as typeof redis.pipeline;
   const unread = await filed("https://marktmorgen.com/@harbor");
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands[0]?.[0] === "GET" && commands[0][1] === `nl:domain:${DOMAIN}`) return [7];
+    return real(commands);
+  }) as typeof redis.pipeline;
+  const page = await filed(`https://${DOMAIN}/`);
   redis.pipeline = real;
+  is("nor is a domain that did not read said to be nobody's", ((await openReport(page.token))!.report as Report).sid, "");
+  await redis.pipeline([["SET", "nl:domain:waiting.test", "?harbor-kitchen"]]);
+  const waiting = await filed("https://waiting.test/");
+  is("a domain not proved yet serves no store", ((await openReport(waiting.token))!.report as Report).sid, "none");
   is("it is sent with the address it names, and opens later", [unread.text.includes("Store: @harbor"), unread.text.includes("no store had"), await about(unread.token)], [true, false, OTHER]);
   done();
 }

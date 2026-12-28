@@ -4,6 +4,9 @@ import { useState } from "react";
 import { UrlField } from "@/components/url-field";
 import { type LinkCheck, checkWith } from "@/lib/url-check";
 import { reportAnswer } from "@/lib/report-response";
+
+/** Where a notice goes when the form cannot take it (lib/report-response.ts names it in its messages). */
+const SUPPORT = "support@marktmorgen.com";
 import { MAX_REPORT_CONTACT, MAX_REPORT_NAME, MAX_REPORT_TEXT, MAX_REPORT_URL, REPORT_PROBLEMS, type ReportKind } from "@/lib/takedown-rules";
 
 // The page's address, checked when its field is left by the reading the notice is held to (lib/takedown-rules.ts), and required.
@@ -140,7 +143,9 @@ export function ReportForm({ url: given }: { url: string }) {
         <input id="report-signature" required maxLength={MAX_REPORT_NAME} value={fields.signature} onChange={set("signature")} className={field} />
       </div>
       {error ? (
-        <p role="alert" className="rounded-2xl bg-danger-soft px-4 py-3 text-sm font-semibold text-ink">{error}</p>
+        <p role="alert" className="rounded-2xl bg-danger-soft px-4 py-3 text-sm font-semibold text-ink">
+          {error.split(SUPPORT).flatMap((words, at) => (at === 0 ? [words] : [<a key={at} href={`mailto:${SUPPORT}`} className="underline">{SUPPORT}</a>, words]))}
+        </p>
       ) : null}
       <button type="submit" disabled={state === "sending"} aria-busy={state === "sending"} className="btn btn-primary">
         {state === "sending" ? "Sending…" : "Send the notice"}

@@ -87,7 +87,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 
 let shops = 0;
 /** One closing store with one member, owed half of `tot`, and what its refunds came to. */
-async function closing(setup: { charges: [string, Charge][]; made?: Refund[]; tot?: number; proven?: string; final?: boolean; calls?: number }) {
+async function closing(setup: { charges: [string, Charge][]; made?: Refund[]; tot?: number; proven?: string; final?: boolean; calls?: number; rcalls?: number }) {
   redis.clear();
   charges = new Map(setup.charges);
   made = setup.made ?? [];
@@ -101,7 +101,7 @@ async function closing(setup: { charges: [string, Charge][]; made?: Refund[]; to
   const folder = await storeFolder(email);
   await redis.pipeline([
     ["HSET", paidKey(folder), SUB, JSON.stringify({ inv: INVOICE, ...(setup.proven ? { pi: setup.proven, one: 1 } : {}), amt: tot, tot, cur: "usd", ps: DAY_SECONDS - 15 * 86_400, pe: DAY_SECONDS + 15 * 86_400, e: "member@example.com" })],
-    ["HSET", workKey(folder), "calls", setup.calls ?? 60, "rcalls", 60],
+    ["HSET", workKey(folder), "calls", setup.calls ?? 60, "rcalls", setup.rcalls ?? 60],
   ]);
   const out = await giveBackUnused(shop, DAY, { final: setup.final === true });
   if (typeof out === "string") throw new Error(out);
@@ -204,6 +204,8 @@ async function main() {
     is(`${how}: past the closing's calls it is left for later, and none is spent beyond them`, [run.out.over, run.waiting], [1, 1]);
     run = await closing({ tot: 2000, proven, final: true, calls: 2, charges: [[A, { amount: 8000, share: 2000, dispute: { amount: 8000, status: "lost" } }]] });
     is(`${how}: on the closing day, the calls set aside for it are used`, [run.saved.r, run.out.unmade.length], ["disputed", 0]);
+    run = await closing({ tot: 2000, proven, final: true, calls: 0, rcalls: proven ? 4 : 6, charges: [[A, { amount: 8000, share: 2000, dispute: { amount: 8000, status: "lost" } }]] });
+    is(`${how}: and past those too, the member is told`, [run.saved.r, run.out.unmade.length], ["over", 1]);
   }
   run = await closing({ tot: 2000, charges: [[A, { amount: 2000, share: 2000, dispute: { amount: 500, status: "lost" } }]] });
   is("control: a disputed payment of this invoice alone is settled as before", [posts, run.saved.r], [[], "disputed"]);

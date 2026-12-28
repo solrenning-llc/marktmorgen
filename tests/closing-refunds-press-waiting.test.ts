@@ -23,11 +23,16 @@ const A = "pi_presswaitinga1";
 const B = "pi_presswaitingb1";
 
 let cookie = "";
+/** Whether the server answers as the version before this one does, with no word of what waits or went out in part. */
+let before = false;
 let refunds: { pi: string; amount: number; inv: string | null }[] = [];
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   if (String(input) === "/api/store/closing-refunds") {
     const headers = { ...(init?.headers as Record<string, string>), origin: "https://marktmorgen.com", host: "marktmorgen.com", cookie };
-    return POST(new NextRequest("https://marktmorgen.com/api/store/closing-refunds", { method: "POST", headers, body: String(init?.body) }));
+    const answer = await POST(new NextRequest("https://marktmorgen.com/api/store/closing-refunds", { method: "POST", headers, body: String(init?.body) }));
+    if (!before) return answer;
+    const { ok, given, pending } = (await answer.json()) as Record<string, unknown>;
+    return Response.json({ ok, given, pending });
   }
   const url = new URL(String(input));
   const path = url.pathname.replace(/^\/v1/, "");
@@ -127,6 +132,9 @@ async function main(): Promise<void> {
   refunds = [];
   disputed = false;
   is("only what was refunded is said", await press(), ["Refunded: 1 member, $10 in all."]);
+  refunds = [];
+  before = true;
+  is("and on a page opened while the site is being updated, answered by the version before", await press(), ["Refunded: 1 member, $10 in all."]);
   console.error = quiet;
   done();
 }

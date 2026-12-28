@@ -149,9 +149,14 @@ export async function POST(request: NextRequest) {
       // report (lib/store-forget-retry.ts; review of #2556), never only a log line.
       // The store assistant's notes too: an unconfirmed forgetting goes in the same line, never counted as done.
       const forgetHooksAndKeys = async () => {
-        await forgetStoreWebhooks(result.store.statsId);
-        await revokeAllKeys(result.store.sid);
-        await forgetMemory(result.store.statsId ?? null, result.store);
+        // Each tried whatever became of the others, as the daily line does: a delete not confirmed never leaves the keys.
+        const tried = await Promise.allSettled([
+          forgetStoreWebhooks(result.store.statsId),
+          revokeAllKeys(result.store.sid),
+          forgetMemory(result.store.statsId ?? null, result.store),
+        ]);
+        const failed = tried.find((one) => one.status === "rejected");
+        if (failed) throw failed.reason;
       };
       // Its files: an empty store still keeps pictures (links, pages, emails, its community's posts) that app/api/image
       // hands to anybody with the address; its record is gone now, so only this and the line find them. A folder not

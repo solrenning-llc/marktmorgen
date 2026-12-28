@@ -18,6 +18,7 @@ import { contactWords } from "@/lib/buyer-words/contact";
 import { LANGUAGE_CODES } from "@/lib/store-language";
 import { store as redis } from "./redis-stub";
 import { conversationCount } from "@/lib/inbox";
+import { installSesMailFixture } from "./ses-mail-fixture";
 import { done, is, part } from "./check";
 
 /** The status Resend answers with, and how many sends reached it. */
@@ -105,6 +106,45 @@ async function main(): Promise<void> {
     const first = await send(`2.2.3.${n}`, words);
     redis.pipeline = pipeline;
     is(`a claim ${what}: the message goes once, never held for a day by nobody`, [first, await send(`2.2.3.${n}`, words), posts - reached], landed ? ["sent", "sent", 1] : ["error", "sent", 1]);
+  }
+
+  {
+    const words = "Is there a class for children during the winter holidays?";
+    status = 422;
+    let drops = 0;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0]?.[0] === "DEL" && String(commands[0][1]).startsWith("nl:ses:once:") && ++drops === 1) throw new Error("no answer");
+      return pipeline.call(redis, commands);
+    }) as typeof redis.pipeline;
+    const first = await send("2.2.4.1", words);
+    redis.pipeline = pipeline;
+    status = 200;
+    is("a refused message whose claim is not let go of at once is let go of at the second try", [first, drops, await send("2.2.4.1", words)], ["error", 2, "sent"]);
+  }
+
+  part("Through Amazon: one claim for the message, and no other that could hold it while nobody sends it");
+  {
+    const amazon = installSesMailFixture();
+    amazon.configure();
+    await amazon.setReady(true);
+    const other = "outcome-amazon@example.com";
+    await claimHandle(other, "outcomeamazon", "Outcome Amazon", "");
+    await ensureStatsId(other);
+    await setContact(other, { on: true });
+    const shop = (await storeForEmail(other))!;
+    const write = (ip: string, message: string) => sendContact({ store: shop, name: "Dana", email: "dana@example.com", message, ip });
+    const claims: unknown[] = [];
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      for (const c of commands) if (c[0] === "SET" && String(c[1]).startsWith("nl:ses:once:") && c.includes("NX")) claims.push(c[1]);
+      return pipeline.call(redis, commands);
+    }) as typeof redis.pipeline;
+    const words = "Do you sell the bread knife from the video on its own?";
+    is("it goes", [await write("2.2.4.2", words), amazon.sent.map((one) => one.provider), claims.length], ["sent", ["ses"], 1]);
+    is("and pressed again it is said to have gone", [await write("2.2.4.2", words), amazon.sent.length], ["sent", 1]);
+    amazon.setSesOutcome("lost");
+    is("an answer lost on the way is not known", [await write("2.2.4.3", `${words} And the board?`), amazon.sent.length], ["uncertain", 1]);
+    redis.pipeline = pipeline;
+    amazon.restore();
   }
 
   part("The notice for an answer that is not known, in every language");

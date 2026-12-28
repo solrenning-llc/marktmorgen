@@ -368,8 +368,10 @@ export async function tellOnceSent(name: string): Promise<void> {
   await redisPipeline([["SET", onceKey(name), "sent", "EX", 86_400]]);
 }
 
+/** The claimed email is known not to have gone. Asked twice: a claim left there would hold it for the day. */
 export async function letGoOnce(name: string): Promise<void> {
-  await redisPipeline([["DEL", onceKey(name)]]);
+  const drop = () => redisPipeline([["DEL", onceKey(name)]]);
+  await drop().catch(drop);
 }
 
 /**
@@ -455,7 +457,7 @@ async function viaAmazon(message: OneMessage, to: string, originalIdempotencyKey
  * attempt already reserved, dispatched or completed by another call (the
  * same body under the same idempotency key) answers "refused" (a blocked
  * post, or a stop before its own request) although that other call may have
- * been accepted. The callers today (call reminders, checkout recovery, the contact form) use
+ * been accepted. Call reminders, checkout recovery and the contact form use
  * an attempt of their own each time (a fresh key, or a new stop link in the
  * body); a caller that repeats a fixed key with the same body must not read
  * "refused" as "not sent" (Claude 2's LOW on #3377).

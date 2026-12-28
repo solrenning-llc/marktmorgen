@@ -2056,7 +2056,7 @@ export const TEAM_COMMANDS_PER_VIEW = 2;
 
 /** Windows of a counter that a 31-day month can touch. */
 export const DAY_WINDOWS = 32;
-/** One command of a contact message's claim: its key of 53 characters, its words and its answer. */
+/** One command of a contact message's claim: its key of 52 characters, its words and its answer. */
 export const CONTACT_CLAIM_BYTES = 256;
 /** The read-only contact admission is after the existing rolling-day store cap, before mail or an inbox unit.
  * Price every possible admission (sent, failed or gone), at 32 daily windows, including its own light compute.

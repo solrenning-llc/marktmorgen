@@ -13,7 +13,7 @@
  * Each message sent is also filed in the studio's inbox (lib/inbox.ts,
  * 13 October 2026), where it can be answered like a chat.
  */
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { NIMBUS_FROM, claimOnce, isSenderConfigured, letGoOnce, sendEmailOutcome, tellOnceSent } from "@/lib/email";
 import { isRedisConfigured } from "@/lib/redis";
@@ -25,8 +25,8 @@ import { contactStoreLive, fileContact } from "@/lib/inbox";
 import { MAX_MESSAGE, MAX_NAME, MIN_MESSAGE } from "@/lib/store-contact-rules";
 /** Messages one store receives in a day, at most. */
 export const MAX_PER_DAY = 20;
-/** The most database commands of one message's claim: it is taken, read back when that did not answer, and then marked sent, or let go of when the message is known not to have gone. */
-export const CONTACT_CLAIM_COMMANDS = 3;
+/** The most database commands of one message's claim: it is taken, read back when that did not answer, and then marked sent, or let go of, twice when the first did not answer, when the message is known not to have gone. */
+export const CONTACT_CLAIM_COMMANDS = 4;
 
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -80,9 +80,8 @@ export async function sendContact(input: { store: Store; name: string; email: st
       `Press Reply to answer: it goes to ${email}.`,
       "Their address was typed by them and is not checked. Marktmorgen sent nothing to it.",
     ].join("\n"),
-    // Of this press alone: the claim above keeps the message to once a day, and once it is over the same message is a
-    // new one for the sender too, which may keep the first one's name for good.
-    idempotencyKey: `${claim}-${randomBytes(8).toString("hex")}`,
+    // No name of its own for the sender (idempotencyKey): the claim above keeps the message to once a day. A second
+    // claim could not be read while the first stands, and once the day is over the same message is a new one.
   });
   if (outcome === "refused") await letGoOnce(claim).catch((error) => console.error("letting go of a contact message's claim failed", error));
   if (outcome === "sent") await tellOnceSent(claim).catch((error) => console.error("marking a contact message as sent failed", error));

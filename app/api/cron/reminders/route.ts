@@ -63,7 +63,8 @@ async function passes(started: number): Promise<Response> {
   // import job does (#4091).
   const failedPasses: string[] = [];
   try {
-    // Null in the answer for a pass that threw, never a made-up "nothing was due".
+    // Null in the answer for a pass that threw (no field at all for the reminders' own counts), never a made-up
+    // "nothing was due".
     const threw = (name: string) => (error: unknown) => {
       failedPasses.push(name);
       console.error(`${name} failed`, error);

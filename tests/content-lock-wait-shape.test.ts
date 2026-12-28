@@ -5,7 +5,7 @@
  * routes are billed at SHAPES.studio's seconds (tests/plan-cost-registry.ts). Each waited 15,000 ms for the lock, ten
  * times the 1.5 s the shape holds, so a busy podcast or course was priced far below what one request can cost.
  *
- * Now every lock an app/api/store route waits for waits STUDIO_LOCK_WAIT_MS (lib/redis-lock.ts), whose whole wait at
+ * Now every lock an app/api/store route takes itself waits STUDIO_LOCK_WAIT_MS (lib/redis-lock.ts), whose whole wait at
  * its worst, every sleep's jitter included, leaves at least a third of the shape for the route's work; past it the
  * route answers with its existing "busy" (409), and nothing is written: the podcast and the course are left exactly as
  * they were. The removal of a podcast's product takes the same lock before anything is removed, so past the wait the
@@ -20,7 +20,6 @@ import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import * as redisLock from "@/lib/redis-lock";
 import { addProduct, claimHandle, ensureStatsId, setProductPodcast, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
-import { WAITLIST_DROP_UNITS } from "@/lib/waitlist";
 import { allowanceUsedExact } from "@/lib/store-allowance";
 import { readPodcast, savePodcast } from "@/lib/podcast";
 import type { Podcast } from "@/lib/podcast-rules";
@@ -166,7 +165,7 @@ async function main(): Promise<void> {
   const club = await addProduct(OWNER, "A members' show", "", "9", { interval: "month", trialDays: 0, payments: 0 });
   if (!club.ok) throw new Error("no membership");
   if (!(await setProductPodcast(OWNER, club.product.id, { id: "e".repeat(32), episodes: 0 })).ok) throw new Error("no members' podcast");
-  is("a membership: its invitations' first page was read, so what was held stays spent", await usedBy(() => whileHeld(() => call(productRoute, "/api/store/product", { action: "remove", id: club.product.id }))), 1 + WAITLIST_DROP_UNITS + 1);
+  is("a membership: the same", await usedBy(() => whileHeld(() => call(productRoute, "/api/store/product", { action: "remove", id: club.product.id }))), 1);
 
   part("The removal's own failure is not the lock's");
   {

@@ -487,11 +487,10 @@ export async function POST(request: NextRequest) {
       } catch (error) {
         if (!(error instanceof LockBusyError)) throw error;
         // Nothing was removed, and the note that its waitlist is dropping (above) only keeps the addresses in reach of a
-        // person's deletion, so the units held for the waitlist's and the invitations' work are given back, but for a
-        // membership. The note of its invitations, asked for above of any product, is already made: that is a read and
-        // a write of a small list, which the request's own unit holds.
-        const busy = Response.json({ ok: false, error: "podcast_busy" }, { status: 409 });
-        return before?.recurring ? busy : early(busy);
+        // person's deletion, so the units held for the waitlist's and the invitations' work are given back. The note of
+        // its invitations, asked for above, is already made: a read and a write of a small list, which the request's own
+        // unit holds.
+        return early(Response.json({ ok: false, error: "podcast_busy" }, { status: 409 }));
       }
       // One added since this request read the product, or since it was made: its lock was not held, so it is dropped
       // under it now, as well as can be.

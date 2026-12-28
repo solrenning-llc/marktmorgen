@@ -188,7 +188,7 @@ async function main() {
     const order = `ORDER${String(i).padStart(10, "0")}`;
     seed.push(["SET", `nl:ppsell:paid:${order}`, JSON.stringify({ store: "ppstats", order, capture: `CAP${i}`, email: `buyer${i}@example.com`, product: "p1", cents: 100, currency: "usd", at: 1_700_000_000 + i, handle: "ppshop", meta })]);
     seed.push(["ZADD", "nl:ppsell:sales:ppstats", 1_700_000_000 + i, order]);
-    if (i < 50) seed.push(["ZADD", "nl:ppsell:refunded:ppstats", 1_700_000_000 + i, order]);
+    if (i < 50) seed.push(["ZADD", "nl:ppsell:refunded:ppstats", Math.floor(Date.now() / 1000) - i, order]);
   }
   await redisPipeline(seed);
   const paypalAsked: number[] = [];

@@ -189,8 +189,8 @@ const MESSAGES: Record<string, string> = {
   memberships: "Members or payment plans are still being charged for this on Stripe. Cancel them in your Stripe dashboard first, then remove it, so nobody keeps paying for something removed.",
   stripe: "We could not check with Stripe whether anyone is still being charged for this. Nothing was removed. Try again in a moment.",
   preorders: "Buyers have pre-ordered this and are waiting for it. Put it on sale, which hands it to them, or refund their pre-orders in your Stripe dashboard first.",
-  // Removed memberships whose members' invitations from an import are not yet deleted, and the store's list of those is full.
   podcast_busy: "Another change to this podcast is still being saved, so the product was not removed. Wait a moment, then try again.",
+  // Removed memberships whose members' invitations from an import are not yet deleted, and the store's list of those is full.
   member_invites: "This product cannot be removed yet: too many removed memberships in your store still have invitations to delete. Write to support about it.",
   call: "This is a paid call, so it has one price, charged once, and delivers a time rather than a file. Stop selling it as a call first to change that.",
   course: "This is a course: it cannot be free, and it delivers its lessons rather than a file or a link of its own. Its lessons are changed from its own page.",

@@ -191,6 +191,29 @@ async function main(): Promise<void> {
     is("removed at once", [held.result.status, held.tries], [200, 0]);
   }
 
+  part("A podcast that is added while the removal is running");
+  {
+    const LATE = "f".repeat(32);
+    const plain = await addProduct(OWNER, "Not a podcast yet", "", "5", null);
+    if (!plain.ok) throw new Error("no plain product");
+    const pipeline = redis.pipeline.bind(redis);
+    const seen: string[] = [];
+    let added = false;
+    redis.pipeline = (async (commands: Command[]) => {
+      const [name, key] = [String(commands[0][0]), String(commands[0][1])];
+      if (key.startsWith(`nl:pod:${LATE}:`)) seen.push(`${name} ${key.split(":").at(-1)}`);
+      if (!added && name === "SET" && key.startsWith("nl:store:lock:")) {
+        added = true;
+        if (!(await setProductPodcast(OWNER, plain.product.id, { id: LATE, episodes: 0 })).ok) throw new Error("no late podcast");
+        await pipeline([["SET", `nl:pod:${LATE}:public`, "synthetic"]]);
+      }
+      return pipeline(commands);
+    }) as typeof redis.pipeline;
+    const gone = await call(productRoute, "/api/store/product", { action: "remove", id: plain.product.id });
+    redis.pipeline = pipeline;
+    is("its settings go too, under its lock, which is let go of", [added, gone.status, redis.keys().filter((key) => key.startsWith(`nl:pod:${LATE}:`)), seen[0]], [true, 200, [], "SET lock"]);
+  }
+
   part("Removing it once the lock is free: its public feed settings go with it, under the lock from before the removal");
   const turnedOn = await call(settingsRoute, "/api/store/podcast/public-settings", { action: "on", id: show.product.id, category: "Education", explicit: false, understood: true });
   is("control: the public feed is on, its settings kept", [turnedOn.status, redis.keys().includes(`nl:pod:${POD}:public`)], [200, true]);

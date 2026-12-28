@@ -492,6 +492,13 @@ export async function POST(request: NextRequest) {
         const busy = Response.json({ ok: false, error: "podcast_busy" }, { status: 409 });
         return before?.recurring ? busy : early(busy);
       }
+      // One added since this request read the product, or since it was made: its lock was not held, so it is dropped
+      // under it now, as well as can be.
+      const later = removed.ok ? removed.product.podcast?.id : undefined;
+      if (later && later !== show) {
+        const gone = removed;
+        await withLock(`nl:pod:${later}:lock`, 60, STUDIO_LOCK_WAIT_MS, () => dropShow(gone, later)).catch((error: unknown) => console.error("could not drop a removed podcast's public feed settings", error));
+      }
       result = removed.ok ? { ok: true, product: null } : removed;
       // Asked again for a product already removed whose campaign landings were not confirmed gone then (Codex G,
       // #1947): they are deleted now; not confirmed again, it is said, and can be asked again.

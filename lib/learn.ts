@@ -1270,7 +1270,20 @@ export function courseSender(store: Store): string {
 
 /** A student's own address, as they gave it, by the key of it; null if they never opened the course. */
 export async function studentEmail(courseId: string, key: string): Promise<string | null> {
-  return (await studentSeen(courseId, key))?.email ?? null;
+  if (!isRedisConfigured()) return null;
+  const [raw] = await redisPipeline([["HGET", studentsKey(courseId), key]]);
+  if (typeof raw !== "string") return null;
+  try {
+    const row = JSON.parse(raw) as StudentRow;
+    return typeof row.e === "string" && row.e ? row.e : null;
+  } catch {
+    return null;
+  }
+}
+
+function senderAddress(): string {
+  const match = NIMBUS_FROM.match(/<([^>]+)>/);
+  return (match ? match[1] : NIMBUS_FROM).trim();
 }
 
 /** A student's address and when they last opened the course (seconds; 0 when their row does not say); null as studentEmail. */
@@ -1284,11 +1297,6 @@ export async function studentSeen(courseId: string, key: string): Promise<{ emai
   } catch {
     return null;
   }
-}
-
-function senderAddress(): string {
-  const match = NIMBUS_FROM.match(/<([^>]+)>/);
-  return (match ? match[1] : NIMBUS_FROM).trim();
 }
 
 async function within(key: string, limit: number): Promise<boolean> {

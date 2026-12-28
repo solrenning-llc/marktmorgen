@@ -30,7 +30,7 @@ const PATH = streamPath(FOLDER, "lesson000003", VIDEO);
 const KEY = `nl:stream:auto:${VIDEO}`;
 const PRICE = 12000;
 
-type Invoice = { id: string; object: "invoice"; customer: string; status: string; currency: "usd"; amount_due: number; payment_intent: string | null; created: number; metadata: { mark: string }; total?: number; amount_paid?: number; from_balance?: number };
+type Invoice = { id: string; object: "invoice"; customer: string; status: string; currency: "usd"; amount_due: number; payment_intent: string | null; created: number; metadata: { mark: string }; total?: number; amount_paid?: number; from_balance?: number; starting_balance?: number; ending_balance?: number | null };
 type BalanceTxn = { id: string; object: "customer_balance_transaction"; customer: string; amount: number; currency: "usd"; type: string; metadata: Record<string, string> | null };
 type Refund = { id: string; object: "refund"; amount: number; currency: "usd"; payment_intent: string; status: string };
 let invoices: Invoice[] = [];
@@ -53,6 +53,10 @@ let customerBalance = 0;
 let balanceTxns: BalanceTxn[] = [];
 /** A credit to the balance is made and its answer lost. */
 let creditAnswerLost = false;
+/** One invoice cannot be read; or it, or a payment, says something else than what happened. */
+let invoiceDown = false;
+let invoiceSaid: Record<string, unknown> = {};
+let intentSaid: Record<string, unknown> = {};
 /** The video service refuses to write captions. */
 let transcribeRefused = false;
 /** The languages the video service lists captions in for the video. */
@@ -145,11 +149,21 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
         invoice.amount_paid = 0;
         invoice.status = "paid";
       }
+      // One that covers a part of it is taken first, and the card is asked for the rest.
+      if (invoice.status === "open" && customerBalance < 0) {
+        invoice.starting_balance = customerBalance;
+        invoice.total = invoice.amount_due;
+        invoice.amount_due += customerBalance;
+        balanceTxns.push({ id: `cbtxn_Captions${String(balanceTxns.length + 1).padStart(6, "0")}`, object: "customer_balance_transaction", customer: invoice.customer, amount: -customerBalance, currency: "usd", type: "applied_to_invoice", metadata: null });
+        customerBalance = 0;
+        invoice.ending_balance = 0;
+      }
       return answer({ ...invoice });
     }
     if (action[2] === "pay") {
       if (invoice.status !== "open") return answer({ error: { type: "invalid_request_error", code: "invoice_not_open", message: "not open" } }, 400);
       invoice.status = "paid";
+      invoice.amount_paid = invoice.amount_due;
       invoice.payment_intent = `pi_Captions${invoice.id.slice(-6)}`;
       if (dieAfterPay) dead = true;
       if (payAnswerLost) return json({ error: { type: "api_error", message: "the answer was lost" } }, 500);
@@ -159,10 +173,14 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     invoice.status = "void";
     return answer({ ...invoice });
   }
+  if (/^\/invoices\/[^/]+$/.test(path) && method === "GET") {
+    if (invoiceDown) return json({ error: { type: "api_error", message: "down" } }, 500);
+    return json({ ...invoiceOf(path.slice("/invoices/".length)), ...invoiceSaid });
+  }
   if (path.startsWith("/payment_intents/")) {
     const id = decodeURIComponent(path.slice("/payment_intents/".length));
     const invoice = invoices.find((i) => i.payment_intent === id);
-    return json({ object: "payment_intent", id, currency: "usd", amount_received: invoice?.amount_due ?? 0 });
+    return json({ object: "payment_intent", id, currency: "usd", amount_received: invoice?.amount_due ?? 0, customer: invoice?.customer ?? null, invoice: invoice?.id ?? null, ...intentSaid });
   }
   if (path === "/refunds" && method === "GET") {
     const intent = url.searchParams.get("payment_intent");
@@ -217,6 +235,9 @@ function reset(): void {
   customerBalance = 0;
   balanceTxns = [];
   creditAnswerLost = false;
+  invoiceDown = false;
+  invoiceSaid = {};
+  intentSaid = {};
   transcribeRefused = false;
   serviceCaptions = [];
   redis.run(["SET", `nl:stream:v:${VIDEO}`, JSON.stringify({ id: VIDEO, path: PATH, name: "Knife skills.mp4", type: "video/mp4", bytes: 1, state: "ready", at: Date.now(), seconds: 600, width: 1920, height: 1080, settled: true })]);
@@ -516,6 +537,78 @@ async function main(): Promise<void> {
   // A row carrying the captions mark whose invoice cannot be read: what was given back is unknown.
   balanceTxns.push({ id: "cbtxn_Unread000001", object: "customer_balance_transaction", customer: "cus_Store000003", amount: -12_000, currency: "usd", type: "adjustment", metadata: { nl_captions_credit: `nl-captions:${VIDEO}:other:refund` } });
   is("a history row that does not read exactly: nothing credited, kept as owed", [await ask(T), credits().length], ["refund_pending", 1]);
+
+  part("Was kept from the creator (#6237): an invoice paid from the credit balance in part, and by the card for the rest");
+  const back = () => refunds.filter((r) => r.status === "succeeded").reduce((sum, r) => sum + r.amount, 0);
+  const credited = () => -credits().reduce((sum, t) => sum + t.amount, 0);
+  const looks = async (from: number, n = 6) => {
+    for (let look = 0; look < n; look += 1) await syncAutoCaptions(VIDEO, from + look * 7 * 3_600_000);
+  };
+  const gone = () => redis.run(["GET", KEY]) === null;
+  reset();
+  customerBalance = -5_000;
+  is("control: $50 from the balance, $70 from the card", [await ask(T), customerBalance, invoices.map((i) => [i.total, i.amount_due, i.amount_paid])], ["asked", 0, [[12_000, 7_000, 7_000]]]);
+  advance(49 * 3_600_000);
+  await looks(T + 49 * 3_600_000);
+  is("nothing was written: the card has its $70 and the balance its $50, once each", [back(), refunds.length, credited(), credits().length, customerBalance, gone()], [7_000, 1, 5_000, 1, -5_000, true]);
+
+  reset();
+  customerBalance = -5_000;
+  transcribeRefused = true;
+  is("refused at once: said as not confirmed yet, since it takes two refunds", [await ask(T), gone()], ["refund_pending", false]);
+  await looks(T + 3_600_000);
+  is("and both parts go back", [back(), credited(), gone()], [7_000, 5_000, true]);
+
+  reset();
+  customerBalance = -5_000;
+  await ask(T);
+  serviceCaptions = ["en"];
+  advance(49 * 3_600_000);
+  await looks(T + 49 * 3_600_000);
+  is("one language of the two is missing: half the price, which the card alone paid", [back(), credited(), gone()], [6_000, 0, true]);
+
+  reset();
+  customerBalance = -9_000;
+  await ask(T);
+  serviceCaptions = ["en"];
+  advance(49 * 3_600_000);
+  await looks(T + 49 * 3_600_000);
+  is("half the price, of which the card paid $30: the rest, $30, to the balance", [back(), credited(), customerBalance, gone()], [3_000, 3_000, -3_000, true]);
+
+  reset();
+  customerBalance = -5_000;
+  await ask(T);
+  creditAnswerLost = true;
+  advance(49 * 3_600_000);
+  await looks(T + 49 * 3_600_000, 3);
+  is("the answer that the balance has it is lost: still owed", [back(), credited(), gone()], [7_000, 5_000, false]);
+  creditAnswerLost = false;
+  replays.clear();
+  await looks(T + 75 * 3_600_000);
+  is("and nothing goes back twice", [back(), refunds.length, credited(), credits().length, gone()], [7_000, 1, 5_000, 1, true]);
+
+  for (const [what, set] of [
+    ["the invoice does not read", () => { invoiceDown = true; }],
+    ["its total is another", () => { invoiceSaid = { total: 13_000 }; }],
+    ["it is another customer's", () => { invoiceSaid = { customer: "cus_Other0000001" }; }],
+    ["another payment paid it", () => { invoiceSaid = { payment_intent: "pi_Other00000001" }; }],
+    ["it is another invoice", () => { invoiceSaid = { id: "in_Other00000001" }; }],
+    ["it is in another currency", () => { invoiceSaid = { currency: "eur" }; }],
+    ["it is not paid", () => { invoiceSaid = { status: "open" }; }],
+    ["the card was asked for another sum", () => { invoiceSaid = { amount_due: 8_000 }; }],
+    ["the card paid another sum", () => { invoiceSaid = { amount_paid: 8_000 }; }],
+    ["the balance moved by another sum", () => { invoiceSaid = { ending_balance: 100 }; }],
+    ["it does not say what the balance was", () => { invoiceSaid = { ending_balance: null }; }],
+    ["the payment names no invoice", () => { intentSaid = { invoice: null }; }],
+  ] as const) {
+    reset();
+    customerBalance = -5_000;
+    await ask(T);
+    set();
+    advance(49 * 3_600_000);
+    await looks(T + 49 * 3_600_000);
+    is(`${what}: the card has its part, nothing goes to the balance, and the rest is still owed`, [back(), credited(), gone()], [7_000, 0, false]);
+  }
 
   part("A sweep that finds the video free never unqueues a newer order taken meanwhile (Claude 2 N1 on #3286)");
   reset();

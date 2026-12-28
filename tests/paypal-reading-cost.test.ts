@@ -31,6 +31,7 @@ const STATS = "statsreading1";
 const CLIENT = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
 const SECRET = "EFGHijklMNOPqrstUVWXyz0123456789abcd";
 const OPEN = `nl:pp:open:${STATS}`;
+const BOOK = `nl:aff:${STATS}:payouts`;
 
 /** The clock, when `slow`: a token takes 10 s and every other PayPal call 20 s, the most one may wait (TIMEOUT_MS). */
 const realNow = Date.now.bind(Date);
@@ -111,7 +112,12 @@ async function openBatches(batches: number, lines: number, say: string): Promise
     for (const row of rows) status.set(`${id}:${row.a}`, say);
     await pipeline([["HSET", OPEN, id, JSON.stringify({ at: realNow(), currency: "usd", lines: rows })]]);
   }
-  await pipeline([["SADD", "nl:pp:stores", "sidreading01"]]);
+  await pipeline([["SADD", "nl:pp:stores", "sidreading01"], ["DEL", BOOK]]);
+  // Each line's affiliate, as the programme keeps them: a line of nobody's is dropped before it is written down (#6048).
+  for (const key of status.keys()) {
+    const id = key.split(":")[1];
+    await pipeline([["HSET", `nl:aff:${STATS}:people`, id, JSON.stringify({ id, email: `${id}@example.test`, code: id, status: "approved", appliedAt: 1, decidedAt: 2, note: "" })]]);
+  }
 }
 
 const num = (name: string): number => Number((pp as Record<string, unknown>)[name]);
@@ -138,9 +144,10 @@ async function main(): Promise<void> {
   const perBatch = num("PAYPAL_READING_BATCH_COMMANDS");
   const perLine = num("PAYPAL_READING_LINE_COMMANDS");
   is("whole numbers of studio requests and commands, each at least one", [base, per, perBatch, perLine].every((n) => Number.isSafeInteger(n) && n >= 1), true);
-  // The bytes a reading moves: its open batches read (HGETALL) and written back, a line's JSON at the most 120 bytes
-  // and its payout written once, and each batch's own fields; 4,000 bytes of its own besides.
-  const bytesAt = (b: number, l: number) => 4_000 + b * 400 + b * l * 1_200;
+  // The bytes a reading moves: its open batches read (HGETALL) and written back, a line's JSON at the most 120 bytes,
+  // its affiliate read, its payout written once and the text of the script that takes its room, and each batch's own
+  // fields; 4,000 bytes of its own besides.
+  const bytesAt = (b: number, l: number) => 4_000 + b * 400 + b * l * 5_400;
   for (const [b, l] of [[0, 0], [1, 1], [5, 20], [51, 300], [200, 1_000]]) {
     const cost = readingCost(40 + b * perBatch + b * l * perLine, bytesAt(b, l));
     is(`${b} batches of ${l} lines: its studio requests are worth at least its cost`, unitsFor(b, b * l) * UNIT_COST.studio >= cost, true);
@@ -158,9 +165,22 @@ async function main(): Promise<void> {
   counting = false;
   const after = await left(store);
   is("PayPal was asked: one token and each batch read", [press.asked !== false, tokens, reads], [true, 1, 3]);
+  is("and every payment written into the book", [press.paid, redis.run(["HLEN", BOOK])], [12, 12]);
   is("its studio requests taken (besides the one each count takes)", before - after - 1, unitsFor(3, 12));
   is(`its commands (${commands}) inside the units' own and its base's forty`, commands <= 40 + 3 * perBatch + 12 * perLine, true);
   is(`its bytes (${bytes}) inside what its cost counts`, bytes <= bytesAt(3, 4), true);
+
+  part("Was RED: a batch of fifty, every payment written into the book (#6048)");
+  await openBatches(1, 50, "SUCCESS");
+  counting = true;
+  commands = 0;
+  bytes = 0;
+  const fifty = await settlePayPal(store, { press: true });
+  counting = false;
+  is("all fifty are paid and in the book", [fifty.paid, redis.run(["HLEN", BOOK])], [50, 50]);
+  is(`its commands (${commands}) inside the units' own and its base's forty`, commands <= 40 + perBatch + 50 * perLine, true);
+  is(`its bytes (${bytes}) inside what its cost counts`, bytes <= bytesAt(1, 50), true);
+  is("its studio requests are worth at least its cost", unitsFor(1, 50) * UNIT_COST.studio >= readingCost(commands, bytes), true);
 
   part("A view takes them only when it reads");
   await openBatches(1, 1, "PENDING");

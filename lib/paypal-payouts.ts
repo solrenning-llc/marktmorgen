@@ -98,7 +98,12 @@ export const PAYPAL_READING_MS = 40_000;
 export const PAYPAL_READING_BASE_UNITS = 7;
 export const PAYPAL_READING_UNIT_COMMANDS = 30;
 export const PAYPAL_READING_BATCH_COMMANDS = 6;
-export const PAYPAL_READING_LINE_COMMANDS = 3;
+/**
+ * A line PayPal says is paid, at the most (#6048): the older mark of its item read, its affiliate read, the book asked
+ * whether it holds the payout, its room in the store's data taken (one script and the five commands it runs), and the
+ * payout written.
+ */
+export const PAYPAL_READING_LINE_COMMANDS = 10;
 export function paypalReadingUnits(batches: number, lines: number): number {
   return PAYPAL_READING_BASE_UNITS + Math.ceil((batches * PAYPAL_READING_BATCH_COMMANDS + lines * PAYPAL_READING_LINE_COMMANDS) / PAYPAL_READING_UNIT_COMMANDS);
 }

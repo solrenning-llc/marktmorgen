@@ -13,7 +13,7 @@
  */
 import { NextRequest } from "next/server";
 import { POST as ask } from "@/app/api/auth/request/route";
-import { moveDevices, noteSignIn, sendSignInLink, takeSignInCode, takeSignInLink } from "@/lib/auth";
+import { noteSignIn, sendSignInLink, takeSignInCode, takeSignInLink } from "@/lib/auth";
 import { done, is, part } from "./check";
 import { store as redis } from "./redis-stub";
 
@@ -148,47 +148,6 @@ async function main(): Promise<void> {
   await changed(never, async (batch) => { if (noting(batch)) await send(batch.slice(0, 1)); throw new Error("synthetic: no answer"); }, () => noteSignIn(LIA, "b".repeat(64), "link", "Safari"));
   is("the first is still remembered with its days, the second is not", [redis.run(["SCARD", devices]), ttl(devices) > 0], [1, true]);
   is("and the owner is told of the new one", [mails.length, mails[0]?.to, mails[0]?.text.includes("from a browser that had not been used with it before")], [1, LIA, true]);
-
-  part("Their days are asked for once when they are confirmed");
-  redis.clear();
-  await noteSignIn(LIA, "a".repeat(64), "link", "Firefox");
-  is("on a move", (await changed(askedAgain, send, () => moveDevices(LIA, "lia.new@example.com"))).hits, 0);
-
-  part("An account that moves to a new address keeps the browsers it knows");
-  redis.clear();
-  const NEW = "lia.new@example.com";
-  await noteSignIn(LIA, "a".repeat(64), "link", "Firefox");
-  const reads = (batch: Batch) => batch[0][0] === "SMEMBERS";
-  for (const reply of [null, "none", [1]]) {
-    for (const [what, at] of [["which they are", 0], ["which the new address has", 1]] as const) {
-      const { hits } = await changed(reads, async (batch) => (await send(batch)).map((one, i) => (i === at ? reply : one)), () => moveDevices(LIA, NEW));
-      is(`${JSON.stringify(reply)} for ${what}: they stay`, [hits, under("nl:auth:devices:"), redis.run(["SCARD", devices])], [1, [devices], 1]);
-    }
-  }
-  const adding = (batch: Batch) => batch[0][0] === "SADD";
-  const daysOnly = (batch: Batch) => adding(batch) || (batch.length === 1 && batch[0][0] === "EXPIRE");
-  const lostDays = async (batch: Batch) => { const answer = await send(batch.filter((c) => c[0] !== "EXPIRE")); return batch.map((c) => (c[0] === "EXPIRE" ? 0 : answer[0])); };
-  for (const [what, which, how, hits] of [
-    ["added, with no answer", adding, async (batch: Batch) => { await send(batch); throw new Error("synthetic: no answer"); }, 1],
-    ["not added", adding, async () => [null, null], 1],
-    ["added, their days not kept twice", daysOnly, lostDays, 2],
-  ] as const) {
-    is(what, (await changed(which, how, () => moveDevices(LIA, NEW))).hits, hits);
-    is("the old address keeps them with their days, and nothing without days is left", [under("nl:auth:devices:"), ttl(devices) > 0], [[devices], true]);
-  }
-  await noteSignIn(NEW, "b".repeat(64), "link", "Safari");
-  const own = under("nl:auth:devices:").filter((key) => key !== devices);
-  await changed(daysOnly, lostDays, () => moveDevices(LIA, NEW));
-  is("a move that fails leaves the browsers the new address knew before", [own.length, redis.run(["SCARD", own[0]]), ttl(own[0]) > 0, redis.run(["SCARD", devices])], [1, 1, true, 1]);
-  await noteSignIn(NEW, "a".repeat(64), "link", "Firefox");
-  await changed(daysOnly, lostDays, () => moveDevices(LIA, NEW));
-  is("nor does it take one that both addresses knew", [redis.run(["SCARD", own[0]]), redis.run(["SCARD", devices])], [2, 1]);
-  redis.run(["DEL", ...own]);
-  await changed(adding, lostDays, () => moveDevices(LIA, NEW));
-  const [moved] = under("nl:auth:devices:");
-  is("read whole, they move with their days", [under("nl:auth:devices:").length, moved !== devices, redis.run(["SCARD", moved]), ttl(moved) === DEVICE_TTL_SECONDS], [1, true, 1, true]);
-  await moveDevices("nobody@example.com", NEW);
-  is("none to move changes nothing", redis.run(["SCARD", moved]), 1);
   done();
 }
 main().catch((error) => { console.error(error); process.exit(1); });

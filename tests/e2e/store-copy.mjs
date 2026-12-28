@@ -288,17 +288,19 @@ try {
         const input = args[0], url = new URL(typeof input === "string" || input instanceof URL ? input : input.url, location.href);
         const entry = url.origin === location.origin && url.searchParams.has("_rsc") ? {done:false} : null;
         if (entry) window.__mmNavigationRsc.push(entry);
+        // One of the app's own readings failed: whether the page left. One that stayed says so for the listener below.
+        const left = async () => {
+          const didLeave = leaving || (pendingLeave ? await pendingLeave : false);
+          entry.done = true;
+          if (!didLeave) console.error(`MM_RSC_FAILED_AND_STAYED ${url.href}`);
+          return didLeave;
+        };
         try {
           const response = await original.apply(this,args);
-          if (entry) response.clone().text().then(() => {entry.done=true;},() => {entry.done=true;});
+          if (entry) response.clone().text().then(() => {entry.done=true;},left);
           return response;
         } catch(error) {
-          if (entry) {
-            const didLeave = leaving || (pendingLeave ? await pendingLeave : false);
-            entry.done = true;
-            if (didLeave) return new Promise(() => {});
-            console.error(`MM_RSC_FAILED_AND_STAYED ${url.href}`);
-          }
+          if (entry && (await left())) return new Promise(() => {});
           throw error;
         }
       };

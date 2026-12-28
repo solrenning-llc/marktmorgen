@@ -29,12 +29,12 @@ const idle = () => new Promise((resolve) => setImmediate(resolve));
 
 type Page = { said: string[]; window: { fetch: (input: string) => Promise<unknown>; __mmNavigationRsc?: { done: boolean }[]; __mmStayed?: () => void }; fire: (name: string) => void; advance: () => void };
 
-function environment(): Page {
+function environment(answer?: () => Promise<string>): Page {
   const events = new Map<string, () => void>();
   const timers = new Map<number, () => void>();
   let sequence = 0;
   const said: string[] = [];
-  const window = { async fetch(): Promise<unknown> { throw failed; } } as Page["window"];
+  const window = { async fetch(): Promise<unknown> { if (!answer) throw failed; return { clone: () => ({ text: answer }) }; } } as Page["window"];
   runInNewContext(`(${initialize})()`, {
     URL,
     console: { error: (text: string) => said.push(text) },
@@ -121,6 +121,26 @@ test("a second attempt to leave proves the first one did not: a failure that wai
   page.fire("pagehide");
   await idle();
   assert.equal(cut(), "pending", "the fetch the second leave cut off is dropped");
+});
+
+test("an answer cut off while it comes in: said on a page that stayed, dropped on one that leaves", async () => {
+  const lost = async (): Promise<string> => { throw failed; };
+  const page = environment(lost);
+  await page.window.fetch("/studio?_rsc=synthetic");
+  await idle();
+  assert.deepEqual([page.said, page.window.__mmNavigationRsc?.[0]?.done], [[`MM_RSC_FAILED_AND_STAYED ${origin}/studio?_rsc=synthetic`], true]);
+  const going = environment(lost);
+  going.fire("beforeunload");
+  await going.window.fetch("/studio?_rsc=synthetic");
+  await idle();
+  assert.deepEqual([going.said, going.window.__mmNavigationRsc?.[0]?.done], [[], false]);
+  going.fire("pagehide");
+  await idle();
+  assert.deepEqual([going.said, going.window.__mmNavigationRsc?.[0]?.done], [[], true]);
+  const whole = environment(async () => "answer");
+  await whole.window.fetch("/studio?_rsc=synthetic");
+  await idle();
+  assert.deepEqual([whole.said, whole.window.__mmNavigationRsc?.[0]?.done], [[], true]);
 });
 
 test("the harness says \"stayed\" where it knows it: a failed goto or reload, a beforeunload dialog answered by staying, and the sweep before \"no page threw\", never a failed navigation request", () => {

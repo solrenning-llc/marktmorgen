@@ -5,9 +5,16 @@
  */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { NextRequest } from "next/server";
+import StudioImportPage from "@/app/studio/import/page";
+import { GET } from "@/app/api/store/import/route";
+import { SESSION_COOKIE, openSession } from "@/lib/auth";
+import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, storeForEmail } from "@/lib/store";
+import { find } from "./client-hooks";
+import { answering } from "./security/next-headers";
 import { ImportProgress, type ImportView } from "@/components/import-tool";
 import { store as redis } from "./redis-stub";
-import { type ImportJob, MAX_REPORT_ROWS, reportCsv } from "@/lib/imports";
+import { type ImportJob, MAX_REPORT_ROWS, reportCsv, startImport } from "@/lib/imports";
 import { done, is, part } from "./check";
 
 const view = (errors: number): ImportView => ({
@@ -22,7 +29,35 @@ is("says it stopped, and where the reason is", [page.includes("Stopped before th
 is("and never that the store is gone", page.includes("no longer there"), false);
 is("with no file to offer, none is named", [drawn(0).includes("Stopped before the end."), drawn(0).includes("file below"), drawn(0).includes("Download")], [true, false, false]);
 
+/** One import of a live store that stopped while people still wait for their email, or did not, on the page and in the route. */
+async function whileMailing(short: boolean) {
+  const OWNER = "stopped@example.test";
+  redis.clear();
+  await claimHandle(OWNER, "stoppedshop", "Stopped shop", "");
+  for (const ensure of [ensureStatsId, ensureStoreId, ensureListId]) await ensure(OWNER);
+  const store = (await storeForEmail(OWNER))!;
+  const started = await startImport(store, OWNER, "contacts", { expected: 3, file: "orders.csv", agreed: true, consentColumn: true, tags: [] } as never);
+  if (!started.ok) throw new Error(started.reason);
+  const key = `nl:import:${started.job.id}`;
+  const kept = JSON.parse(String((await redis.pipeline([["GET", key]]))[0])) as ImportJob;
+  await redis.pipeline([["SET", key, JSON.stringify({ ...kept, kind: "purchases", state: "mailing", total: 3, done: 2, ...(short ? { short: true } : {}), options: { ...kept.options, email: true } })]]);
+  const headers = { cookie: `${SESSION_COOKIE}=${await openSession(OWNER)}` };
+  const told = ((await (await GET(new NextRequest(`https://marktmorgen.com/api/store/import?id=${started.job.id}`, { headers }))).json()) as { import: ImportView }).import;
+  answering(new NextRequest("https://marktmorgen.com/studio/import", { headers }));
+  try {
+    const page = await StudioImportPage({ searchParams: Promise.resolve({}) });
+    const tool = find(page, (n) => typeof n.type === "function" && (n.type as { name?: string }).name === "ImportTool")[0];
+    return [told, tool.props?.active].map((job) => renderToStaticMarkup(createElement(ImportProgress, { job } as never)));
+  } finally {
+    answering(null);
+  }
+}
+
 async function main() {
+  part("It stopped, and is still emailing the people it brought in");
+  is("said at once, where it is asked about and on the page", (await whileMailing(true)).map((html) => html.includes("Stopped before the end. Emailing buyers: 0 sent")), [true, true]);
+  is("(control) one that did not stop only says that it emails", (await whileMailing(false)).map((html) => [html.includes("Emailing buyers: 0 sent"), html.includes("Stopped")]), [[true, false], [true, false]]);
+
   const WHY = "Your store's data room is full.";
   const report = async (rows: [number, string, string, string][], errors: number) => {
     const id = "b".repeat(32);

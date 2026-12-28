@@ -30,6 +30,8 @@ export type ImportView = {
   done: number;
   counts: { added: number; already: number; skipped: number; errors: number; mailed: number; unmailed: number; contacts?: number; stopped?: number };
   email: boolean;
+  /** Stopped before its last row while people it brought in still wait for their email (lib/imports.ts stopShort). */
+  short?: boolean;
   /** Where the file came from: any platform, or ClickFunnels' own exports. */
   source?: ImportSource;
 };
@@ -201,7 +203,7 @@ export function ImportProgress({
     job.state === "receiving"
       ? `Sending the file: ${job.total.toLocaleString("en-US")} of ${job.expected.toLocaleString("en-US")} rows`
       : job.state === "mailing"
-        ? `Emailing ${job.kind === "members" ? "members" : "buyers"}: ${job.counts.mailed.toLocaleString("en-US")} sent`
+        ? `${job.short ? "Stopped before the end. " : ""}Emailing ${job.kind === "members" ? "members" : "buyers"}: ${job.counts.mailed.toLocaleString("en-US")} sent`
         : running(job.state)
           ? `Bringing it in: ${job.done.toLocaleString("en-US")} of ${job.total.toLocaleString("en-US")} rows`
           : job.state === "done"

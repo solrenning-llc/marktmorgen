@@ -79,6 +79,7 @@ function view(job: ImportJob): ImportView {
     done: job.done,
     counts: job.counts,
     email: job.options.email,
+    short: job.short === true,
     source: job.options.source ?? "csv",
   };
 }

@@ -18,7 +18,7 @@ import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import { MAX_ATTEMPTS, RESEND_IN_FLIGHT_MS, RESEND_MARK, RETRY_MINUTES, addEndpoint, deliverDue, emitEvent, forgetStoreWebhooks, resendDelivery, sendTest, setSendHooksForTests, webhooksView } from "@/lib/webhooks";
-import { ERASING_KEY, claimHandle, ensureStatsId, ensureStoreId, erasingField, moveAccount, ownerKey, setSubscription, storeForEmail, storeRef } from "@/lib/store";
+import { ERASING_KEY, claimHandle, createStore, ensureStatsId, ensureStoreId, erasingField, moveAccount, ownerKey, setSubscription, storeForEmail, storeForHandle, storeRef } from "@/lib/store";
 import { allowanceUsed } from "@/lib/store-allowance";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
@@ -248,6 +248,19 @@ async function main(): Promise<void> {
     redis.run(["SET", idKey, held]);
     redis.run(["HDEL", ERASING_KEY, await erasingField(storeRef(one))]);
     is(`a store ${how}: its record is ${kept ? "kept and listed" : "not kept"}`, [said.ok, (await webhooksView(one)).log.filter((line) => line.resentFrom === failed.id && line.state === "delivered").length], [kept, kept ? 1 : 0]);
+  }
+  {
+    // A second store of the same account: its record is under its own id, never under the owner's address.
+    const made = await createStore("inflight@example.com", "in-flight-two", "In Flight Two", "");
+    if (!made.ok) throw new Error(made.reason);
+    await setSubscription(storeRef(made.store), { customerId: "cus_InFlight00002", subscriptionId: "sub_InFlight00002", active: true, period: paidPeriod() });
+    const two = (await storeForHandle("in-flight-two"))!;
+    if (!(await addEndpoint(two, "https://hooks.example.com/sales", ["sale.completed"])).ok) throw new Error("not added");
+    const idKey = `nl:store:id:${two.sid}`, held = String(redis.run(["GET", idKey]));
+    whileAnswering = async () => void redis.run(["DEL", idKey]);
+    const said = await sendTest(two, (await webhooksView(two)).endpoints[0].id);
+    redis.run(["SET", idKey, held]);
+    is("a second store without its id's key: a test's record is kept and listed", [two.extra, said.ok, (await webhooksView(two)).log[0]?.type], [true, true, "test"]);
   }
   {
     redis.run(["DEL", `nl:rl:hooks:test:${one.statsId}`]);

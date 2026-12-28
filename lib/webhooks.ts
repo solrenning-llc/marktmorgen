@@ -89,6 +89,7 @@ import { SITE_URL } from "@/lib/site-url";
 import { type BundleSlot, bumpsFromMeta, bundleFromMeta } from "@/lib/bundle-rules";
 import { DELIVERY_MAX_BYTES, DELIVERY_UPDATE_ROOM_BYTES, DELIVERY_WRITE_MAX_BYTES, MAX_ENDPOINTS, MESSAGE_TEXT_MAX, shortAddress } from "@/lib/webhook-limits";
 import { suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { setIfStoreLive } from "@/lib/live-fence";
 import { setWhileStoreLive } from "@/lib/store-live-cache";
 import { type FixedEndSub, stopsBeforeSoldEnd } from "@/lib/fixed-end-rules";
 
@@ -1863,20 +1864,25 @@ export async function resendDelivery(store: Store, deliveryId: string, now = Dat
  * name and email are never written back for a store whose webhooks were forgotten (forgetStoreWebhooks). A refused one
  * takes its line off again. Refused is also what a store answers whose owner changed their sign-in address while the
  * endpoint answered: it is read again by its id, and the record is kept where it is now. A live store can be without
- * its id's key, too (one whose key was lost, or never written): it is then held to its own record under its owner's
- * address, as a store from before ids is (lib/store-live-cache.ts), only while that record is this very store's.
+ * its id's key, too (one whose key was lost, or never written): it is then held to its own record (under its owner's
+ * address, or under its own id for a store added later), as a store from before ids is (lib/store-live-cache.ts), only
+ * while that record is this very store's.
  */
 async function keepTried(store: Store, statsId: string, done: Delivery): Promise<boolean> {
   await redisPipeline([
     ["LPUSH", logKey(statsId), done.id],
     ["LTRIM", logKey(statsId), 0, LOG_SIZE - 1],
   ]);
-  const keepFor = (live: Store) => setWhileStoreLive(live, deliveryKey(done.id), JSON.stringify(done), DELIVERY_SECONDS);
+  const kind = [deliveryKey(done.id), JSON.stringify(done), DELIVERY_SECONDS] as const;
+  const keepFor = (live: Store) => setWhileStoreLive(live, ...kind);
   let kept = await keepFor(store);
   if (kept === "gone") {
     const now = await storeForIdExactly(store.sid).catch(() => "unknown" as const);
     if (now !== "none") kept = now === "unknown" ? now : await keepFor(now);
-    else kept = await keepFor({ ...store, sid: "" });
+    else {
+      const ref = storeRef(store);
+      kept = await setIfStoreLive({ live: await ownerKey(ref), erasing: ERASING_KEY, field: await erasingField(ref), statsId, ref }, ...kind);
+    }
   }
   // Not known to be written: it went out, and is told so; the log leaves out a line whose record is not there.
   if (kept === "unknown") console.error("WEBHOOK SENT BY HAND: whether its record was kept is not known", statsId, done.id);

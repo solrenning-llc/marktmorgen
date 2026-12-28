@@ -184,6 +184,7 @@ async function main(): Promise<void> {
   memory.run(["DEL", ramp]);
   await sendTo(store, ["left@example.com"], "Synthetic", "Test only", "link-keys-none", SEQUENCE);
   is("nor with no portions running", [memory.run(["GET", ramp]), said], [null, []]);
+  await startRamp(healthId(store), RAMP_TRIGGER);
 
   part("A giving back that answers in no known shape is not given back");
   for (const [name, which, words] of [

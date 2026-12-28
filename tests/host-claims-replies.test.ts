@@ -410,6 +410,18 @@ async function main(): Promise<void> {
   is("and both times stay taken", (await readClaims([HOST], now)).get(HOST)?.map((c) => c.claim).sort(), [mine, moved].sort());
   is("somebody else's booking is refused all the same", await take(other, start + 1_800_000, 9, [mine]), { ok: false, reason: "taken", host: 0 });
 
+  part("the step itself refuses what is not whole, and writes nothing (scripts/test_host_claims_redis.py asks a real Redis the same)");
+  const whole: (string | number)[] = [now, start, end, newClaimId(), 0, "callsA:p1", "", 0, start, end, 1];
+  const step = async (argv: (string | number)[], keys = [claimsKey(HOST2)]) => (await real([["EVAL", CLAIM_HOST_TIMES, keys.length, ...keys, ...argv]]))[0];
+  const without = (at: number, value: string | number) => whole.map((arg, i) => (i === at ? value : arg));
+  const wrong: [string, unknown][] = [];
+  for (const at of [0, 1, 2, 4]) wrong.push([`no number at ${at}`, await step(without(at, "soon"))]);
+  wrong.push(["an end that is the start", await step(without(2, start))], ["no claim", await step(without(3, ""))]);
+  wrong.push(["the figures of a host left out", await step(whole.slice(0, -1))], ["with no word for the booking's own", await step(whole.filter((_, i) => i !== 6))], ["no host", await step(whole.slice(0, 7), [])]);
+  is("each is refused", wrong.filter(([, reply]) => JSON.stringify(reply) !== "[-3,0]"), []);
+  is("and nothing was written", await real([["EXISTS", claimsKey(HOST2)]]), [0]);
+  is("control: whole, it takes the time", await step(whole), [1, 0]);
+
   is("releasing a claim already gone resolves", await rejects(() => releaseClaim([HOST], newClaimId())), false);
   done();
 }

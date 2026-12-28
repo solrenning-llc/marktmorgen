@@ -125,6 +125,15 @@ def main():
         assert claim(redis, [keys[1]], start + 10 * HOUR, start + 11 * HOUR, "k" + "8" * 24) == -3
         assert redis.command("HLEN", keys[1]) == held
         assert claim(redis, [keys[2]], start + HOUR, start, "k" + "9" * 24) == -3
+        kept = redis.command("HGETALL", keys[2])
+        for odd in [dict(at="soon"), dict(start="soon"), dict(end="soon"), dict(hold="soon"), dict(claim_id=""), dict(end=start)]:
+            whole = dict(start=start, end=start + HOUR, claim_id="k" + "c" * 24)
+            assert claim(redis, [keys[2]], **{**whole, **odd}) == -3, odd
+        whole = [now, start, start + HOUR, "k" + "c" * 24, 0, "calls1:prod1", "", 0, day[0], day[1], 10]
+        for args in [whole[:-1], whole[:6] + whole[7:]]:
+            assert redis.command("EVAL", script, 1, keys[2], *args) == [-3, 0], args
+        assert redis.command("EVAL", script, 0, *whole[:7]) == [-3, 0]
+        assert redis.command("HGETALL", keys[2]) == kept
         print("PASS: malformed claims, wrong-type storage and an inverted time refuse without writes")
 
         # A paid claim kept for good (lib/host-claims.ts confirmClaim): many bookings of one host confirmed at once.

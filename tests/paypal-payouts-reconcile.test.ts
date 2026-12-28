@@ -246,8 +246,8 @@ async function main(): Promise<void> {
   part("A manual mark Redis does not confirm is not counted, and is counted once when it is (Codex G-20261121-0346)");
   {
     const real = redis.pipeline.bind(redis);
-    // The mark's own write: the open-batch script carrying m: 1. Answered in another shape, and not applied.
-    // The mark's write: since Claude 5 idCF's MEDIUM on #5074 the mark and its count are one script (MARK_MANUAL_IF_LIVE).
+    // The mark and its count are one script (MARK_MANUAL_IF_LIVE), or, on the code before it, the open-batch script
+    // carrying m: 1. Answered in another shape, and not applied.
     const isMark = (c: (string | number)[] | undefined) => c?.[0] === "EVAL" && /paypal-(manual-mark|open-live)/.test(String(c[1])) && /"m":1/.test(c.slice(3).map(String).join(" "));
     for (const [what, answer] of [
       ["no slot", []],

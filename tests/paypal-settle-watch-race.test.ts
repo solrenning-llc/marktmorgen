@@ -146,29 +146,34 @@ async function main(): Promise<void> {
   is("a batch open: 0, and the store stays", [await run("open", "s1"), await redis.run(["SMEMBERS", STORES])], [0, ["s1", "s2"]]);
   is("none open: 1, and that store alone goes", [await run("none", "s1"), await redis.run(["SMEMBERS", STORES])], [1, ["s2"]]);
   is("a store not in the set: 0", await run("none", "s1"), 0);
+  const inside = async (key: string) => { const before = redis.scriptCalls; await run(key, "s2"); return redis.scriptCalls - before; };
+  is("the calls it bills inside: one with a batch open, two without", [await inside("open"), await inside("none")], [1, 2]);
 
   part("The manual mark's own answers, as scripts/test_paypal_manual_redis.py reads them on a real Redis");
-  for (const [what, live, erasing, kept, statsId, said, counted] of [
-    ["marked over its entry, and counted", "ref", false, '{"at":5}', "", [0, 1], "1"],
-    ["already marked", "ref", false, '{"at":5,"m":1}', "", [0, 0], null],
-    ["there no more", "ref", false, null, "", [0, 0], null],
-    ["an entry that does not read", "ref", false, "{not json", "", [0, 1], "1"],
-    ["an entry that is a list", "ref", false, '[{"m":1}]', "", [0, 1], "1"],
-    ["somebody else's store", "other", false, '{"at":5}', "", -1, null],
-    ["a store gone", null, false, '{"at":5}', "", -1, null],
-    ["a store being deleted", "ref", true, '{"at":5}', "", -1, null],
-    ["from before ids, its own record", '{"statsId":"mine"}', false, '{"at":5}', "mine", [0, 1], "1"],
-    ["from before ids, another's record", '{"statsId":"next"}', false, '{"at":5}', "mine", -1, null],
-    ["from before ids, no record", null, false, '{"at":5}', "mine", -1, null],
-    ["from before ids, a record that does not read", "{not json", false, '{"at":5}', "mine", -1, null],
-    ["from before ids, a record that is nothing", "null", false, '{"at":5}', "mine", -1, null],
+  for (const [what, live, erasing, kept, statsId, said, counted, calls] of [
+    ["marked over its entry, and counted", "ref", false, '{"at":5}', "", [0, 1], "1", 6],
+    ["already marked", "ref", false, '{"at":5,"m":1}', "", [0, 0], null, 3],
+    ["there no more", "ref", false, null, "", [0, 0], null, 3],
+    ["an entry that does not read", "ref", false, "{not json", "", [0, 1], "1", 6],
+    ["an entry that is a list", "ref", false, '[{"m":1}]', "", [0, 1], "1", 6],
+    ["somebody else's store", "other", false, '{"at":5}', "", -1, null, 2],
+    ["a store gone", null, false, '{"at":5}', "", -1, null, 2],
+    ["a store being deleted", "ref", true, '{"at":5}', "", -1, null, 1],
+    ["from before ids, its own record", '{"statsId":"mine"}', false, '{"at":5}', "mine", [0, 1], "1", 6],
+    ["from before ids, another's record", '{"statsId":"next"}', false, '{"at":5}', "mine", -1, null, 2],
+    ["from before ids, no record", null, false, '{"at":5}', "mine", -1, null, 2],
+    ["from before ids, a record that does not read", "{not json", false, '{"at":5}', "mine", -1, null, 2],
+    ["from before ids, a record that is nothing", "null", false, '{"at":5}', "mine", -1, null, 2],
   ] as const) {
     redis.clear();
     if (live !== null) redis.run(["SET", "live", live]);
     if (erasing) redis.run(["HSET", "erasing", "field", "1"]);
     if (kept !== null) redis.run(["HSET", "open", "B1", kept]);
+    const before = redis.scriptCalls;
     const answer = redis.run(["EVAL", MARK_MANUAL_IF_LIVE, 4, "live", "erasing", "open", "month", "field", "B1", '{"at":5,"m":1,"new":1}', statsId, "ref", 1000]);
+    const billed = redis.scriptCalls - before;
     const wrote = counted !== null;
+    is(`${what}: the calls it bills inside`, billed, calls);
     is(what, [answer, redis.run(["HGET", "open", "B1"]), redis.run(["HGET", "month", "manual"]), Number(redis.run(["TTL", "month"])) > 990], [said, wrote ? '{"at":5,"m":1,"new":1}' : kept, counted, wrote]);
   }
   done();

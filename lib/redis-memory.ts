@@ -2225,7 +2225,10 @@ export class MemoryRedis {
         }
         // lib/paypal-payouts.ts UNWATCH_IF_NONE_OPEN: a store out of the settling's set only while it has no open batch.
         if (key.startsWith("-- marktmorgen:paypal-unwatch-if-none:v1\n") && args[0] === "2" && args.length === 4) {
-          return Number(this.run(["HLEN", args[1]])) > 0 ? 0 : this.run(["SREM", args[2], args[3]]);
+          this.scriptCalls += 1;
+          if (Number(this.run(["HLEN", args[1]])) > 0) return 0;
+          this.scriptCalls += 1;
+          return this.run(["SREM", args[2], args[3]]);
         }
         // lib/paypal-sales.ts PAYPAL_WATCH_IF_LIVE: an order put back on a store's refund watch only while the store is live.
         if (key.startsWith("-- marktmorgen:paypal-watch-if-live:v1\n") && args[0] === "3" && args.length === 7) {
@@ -2797,8 +2800,9 @@ export class MemoryRedis {
         // or is there no more, otherwise {HSET's answer, 1} with the month's "manual" count gone up (Claude 5 idCF's MEDIUM on #5074).
         if (key.startsWith("-- marktmorgen:paypal-manual-mark:v1\n") && args[0] === "4" && args.length === 11) {
           const [, live, erasing, open, month, field, batch, value, statsId, ref, seconds] = args;
-          this.scriptCalls += 2;
+          this.scriptCalls += 1;
           if (this.run(["HGET", erasing, field]) !== null) return -1;
+          this.scriptCalls += 1;
           if (statsId === "") {
             if (this.run(["GET", live]) !== ref) return -1;
           } else {

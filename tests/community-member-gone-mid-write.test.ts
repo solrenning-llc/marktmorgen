@@ -54,7 +54,7 @@ redis.pipeline = (async (batch: Batch) => {
 const files = (batch: Batch) => batch.some((c) => c[0] === "ZADD" && String(c[1]).startsWith(`nl:cm:${ID}:nt:`)) || batch.some((c) => c[0] === "EVAL" && String(c[1]).includes("community-notice-file:"));
 /** The step that deletes a member's own record. */
 const record = (batch: Batch) => batch.some((c) => !["HGET", "HMGET"].includes(String(c[0])) && c.includes(MEMBERS) && c.includes(ana) && !/community-(still-in|notice-file|like-press):/.test(String(c[1])));
-const notify = (to: string[]) => tell(ID, to, { kind: "reply", post: POST, comment: "", by: "b".repeat(32), words: "What Ben wrote" }, ROOM, { handle: "harbor", who: "Ben" });
+const notify = (to: string[]) => tell(ID, to, { kind: "reply", post: POST, comment: "", by: "b".repeat(32), words: "What Ben wrote" }, { ...ROOM, suspended: "" }, { handle: "harbor", who: "Ben" });
 const like = () => pressLike(ID, POST, null, ben, ana, ROOM, ROOM);
 const erase = () => forgetCommunityPerson(ID, ana, ANA, [], ROOM);
 const rows = async (who: string) => (await noticesFor(ID, who)).notices.length;

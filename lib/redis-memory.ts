@@ -3035,9 +3035,10 @@ export class MemoryRedis {
         // lib/affiliates.ts AFFILIATE_SWAP_BOOK: the same, only while the sales, leads and payments are as many as when read.
         if (key.startsWith("-- marktmorgen:affiliate-swap-book:v1\n") && args[0] === "4" && args.length === 11) {
           const [, people, sales, leads, payouts, field, expected, next, ...counts] = args;
-          if ([sales, leads, payouts].some((hash, i) => this.run(["HLEN", hash]) !== Number(counts[i]))) return 2;
-          if (this.run(["HGET", people, field]) !== expected) return 0;
-          this.run(["HSET", people, field, next]);
+          const call = (command: (string | number)[]) => { this.scriptCalls += 1; return this.run(command); };
+          if ([sales, leads, payouts].some((hash, i) => call(["HLEN", hash]) !== Number(counts[i]))) return 2;
+          if (call(["HGET", people, field]) !== expected) return 0;
+          call(["HSET", people, field, next]);
           return 1;
         }
         // lib/affiliates.ts AFFILIATE_CLAIM: an address and its new affiliate's record written together; the id

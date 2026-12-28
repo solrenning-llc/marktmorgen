@@ -48,8 +48,8 @@ export function idleProblem(raw: unknown): string | null {
  *   status    as in lib/affiliates.ts; only "approved" is ever counted;
  *   since     when they were last approved or restored (Affiliate.decidedAt),
  *             so somebody restored is not removed again the same day;
- *   lastSale  when their most recent sale was credited to them, not their own
- *             purchase. A sale refunded or disputed afterward still counts:
+ *   lastSale  when their most recent sale was credited to them, or a plan or
+ *             membership they sold was last paid, not their own purchase. A sale refunded or disputed afterward still counts:
  *             activity is never taken back, so a warning already set aside is
  *             never brought back to life by a later refund;
  *   lastLead  when their most recent lead was confirmed (LeadRecord.at),

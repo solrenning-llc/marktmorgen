@@ -5926,7 +5926,10 @@ async function recurringReferrals(store: Store, everyone: Affiliate[], since: nu
     } else if (keep.kept) {
       const kept = keep.kept;
       const tail = await walk({ gt: kept.top, lte: start }, "", live);
-      if (!tail.done) {
+      // Not one of the newer invoices read (the time was up before Stripe answered): what is kept, and the reading of
+      // them all under way, stay as they are for the next time, and the book is not whole now.
+      if (!tail.done && tail.after === "") complete = false;
+      else if (!tail.done) {
         // More newer invoices than the pages: they become a catch-up walk, read on next time (a full walk is dropped).
         keep.walk = { ...live, from: kept.top, top: start, at: start, after: tail.after, full: false, fails: 0 };
         changed = true;

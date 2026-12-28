@@ -295,6 +295,16 @@ async function main(): Promise<void> {
   await redis.pipeline([["HSET", `nl:aff:${older.statsId}:people`, OLDER, JSON.stringify({ ...person, warned: today - 300 })]]);
   await keptAt(today - 300);
   is("begun in the very second of the warning: before it", [await idleSweep(older, (today + 30 * DAY) * 1000), await left(older, OLDER)], [{ warned: 0, removed: 0, waiting: true }, "approved"]);
+  // A reading of them all, begun after the warning and part of the way: a day when Stripe does not answer in time leaves it.
+  const invoicesKey = `nl:aff:${older.statsId}:invoices`;
+  const whole = { lines: [], unlinked: [], whole: true, top: today - 60 };
+  const underWay = JSON.stringify({ v: 1, account: older.stripeAccountId, handles: "olderhouse", since: 1, kept: { ...whole, at: today - 1_200 }, walk: { ...whole, from: 0, at: today - 200, after: "in_PartWay0001", full: true, fails: 0 } });
+  await redis.pipeline([["SET", invoicesKey, underWay]]);
+  invoicesSlow = true;
+  const cutOff = await idleSweep(older, (today + 30 * DAY) * 1000, Date.now() + 1_300);
+  invoicesSlow = false;
+  is("the time up before Stripe answers: nobody removed, and the reading of them all is kept", [cutOff, redis.run(["GET", invoicesKey])], [{ warned: 0, removed: 0, waiting: true }, underWay]);
+  is("so the next day ends it, and they are removed", [await idleSweep(older, (today + 30 * DAY) * 1000), await left(older, OLDER)], [{ warned: 0, removed: 1 }, "removed"]);
 
   part("A reading of them all begun in the run that warns: Stripe answers slowly, and the warning is dated after it");
   const SLOWLY = "da1b2c3d4e02";
@@ -406,7 +416,15 @@ async function main(): Promise<void> {
     is(`${what}: nobody removed, the store looked at again`, [await idleSweep(race, ms(414)), await left(race, id), redis.pipeline === real], [{ warned: 0, removed: 0, waiting: true }, "approved", true]);
     redis.pipeline = real;
     await real([["DEL", `nl:aff:${race.statsId}:${hash}`]]);
-    is(`control, without ${what}: removed`, await idleSweep(race, ms(414)), { warned: 0, removed: 1 });
+    let inside = 0;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const before = redis.scriptCalls;
+      const replies = await real(commands);
+      if (commands[0]?.[0] === "EVAL" && commands[0][1] === AFFILIATE_SWAP_BOOK) inside += redis.scriptCalls - before;
+      return replies;
+    }) as typeof redis.pipeline;
+    is(`control, without ${what}: removed, by a script that makes five calls`, [await idleSweep(race, ms(414)), inside], [{ warned: 0, removed: 1 }, 5]);
+    redis.pipeline = real;
   }
   const decided = await quiet("racedecided", "ca1b2c3d4e05", 0);
   redis.pipeline = (async (commands: (string | number)[][]) => {

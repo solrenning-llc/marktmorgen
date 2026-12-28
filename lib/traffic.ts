@@ -411,7 +411,7 @@ async function countRequestsAt(folder: string, store: Store, window: AllowanceWi
   if (n <= limit) return { counted: "all", at: n - hold };
   // A hold refused over the window (a reading set aside at its worst) is not left counted: nothing was read for it.
   // A request refused as a page resting stays counted, as it always has.
-  if (hold > 0) await redisPipeline([["DECRBY", key, hold]]).catch(() => {});
+  if (hold > 0) await giveBackCount(key, hold).catch(() => {});
   // A refused hold cannot cross a mark; the ordinary requests that came with it still count (Codex X5 on #3380).
   if (hold > 0 && hold < units) alarm(n - hold, units - hold);
   return hold > 0 && hold < units && n - hold <= limit ? { counted: "base", at: n - hold } : why("store");
@@ -668,6 +668,16 @@ export async function forcePublicRequests(store: Store, units: number, now: numb
   await movePublicRequests(store, units, now);
 }
 
+/**
+ * Takes `units` off a window's count. A count below zero is one that was gone and that this DECRBY made anew, with no
+ * expiry: the store was erased since, or the window ended (#6106). It is taken away again, the one time it is one
+ * command more. Throws when Redis does not answer; the count is then as it was, or lower by the units.
+ */
+async function giveBackCount(key: string, units: number): Promise<void> {
+  const left = repliesFor(await redisPipeline([["DECRBY", key, units]]), 1)?.[0];
+  if (typeof left === "number" && left < 0) await redisPipeline([["DEL", key]]);
+}
+
 /** One INCRBY (or DECRBY, below zero) on the store's window at `now`. */
 async function movePublicRequests(store: Store, by: number, now: number): Promise<void> {
   const units = Math.abs(by);
@@ -678,9 +688,10 @@ async function movePublicRequests(store: Store, by: number, now: number): Promis
     const folder = await storeFolder(storeRef(store));
     if (!FOLDER_PATTERN.test(folder)) return;
     const key = requestsKey(folder, window.id);
-    const [n] = await redisPipeline([[by < 0 ? "DECRBY" : "INCRBY", key, units]]);
+    if (by < 0) return await giveBackCount(key, units);
+    const [n] = await redisPipeline([["INCRBY", key, units]]);
     // A count made by this INCRBY (none was there) keeps the window's expiry, as countRequest's does.
-    if (by > 0 && Number(n) === units) await redisPipeline([["EXPIRE", key, keepSecondsFor(window, now)]]);
+    if (Number(n) === units) await redisPipeline([["EXPIRE", key, keepSecondsFor(window, now)]]);
   } catch {
     // Best effort: a give-back that fails leaves the count higher; a count that fails was already spent.
   }

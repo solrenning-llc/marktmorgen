@@ -221,6 +221,13 @@ async function main() {
   run = await closing({ final: true, charges: [[A, { amount: 8000, share: 6000 }], [B, { amount: 4000, share: 4000 }]], made: [refund(B, 4000, INVOICE, "pending")] });
   is("control: with nothing short, it waits as pending", [posts, run.saved.r, run.saved.back, run.out.unmade.length], [[[A, 1000]], "pending", 5000, 0]);
 
+  is("and the $10 that went through now is said, the member counted once at Stripe", [run.out.pending, run.out.partly.map((p) => [p.amount, p.pending])], [1, [[1000, false]]]);
+  const both: [string, Charge][] = [[A, { amount: 4000, share: 4000 }], [B, { amount: 6000, share: 6000 }]];
+  run = await closing({ charges: both, made: [refund(A, 4000, INVOICE)] });
+  is("a press that sends the last $10 says $10; what the one before it sent was said then", [run.saved.r, run.saved.back, run.out.done.map((d) => d.amount), run.out.partly], ["done", 5000, [1000], []]);
+  run = await closing({ charges: both, made: [refund(A, 4000, INVOICE), refund(B, 1000, INVOICE)] });
+  is("one that finds it all given back says all of it", [posts, run.out.done.map((d) => d.amount)], [[], [5000]]);
+
   part("Was RED (read before review): a canceled plan's late refund names its own invoice too");
   run = await closing({ tot: 2000, charges: [[A, { amount: 8000, share: 2000 }]], made: [{ ...refund(A, 1000, OTHER), mark: "plan_late_refund" }] });
   is("it is the other invoice's, and the member has their $10 back", [posts, run.saved.r], [[[A, 1000]], "done"]);

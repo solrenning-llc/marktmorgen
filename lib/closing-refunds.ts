@@ -189,7 +189,11 @@ export function reviewMark(rows: UnusedRow[]): string {
   return createHash("sha256").update(rows.slice(0, REFUNDS_PER_REQUEST).map((r) => `${r.sub}:${r.unused}:${r.paid.cur}`).join("|")).digest("hex");
 }
 
+/** What Stripe made of the refunds sent in this run, those still on their way there left out. */
+const sentNow = (went: { amount: number; pending: boolean }[]) => went.reduce((sum, one) => sum + (one.pending ? 0 : one.amount), 0);
+
 export type Settled = {
+  /** `amount` is what this run sent, or all that was given back when it sent nothing and found it done. */
   done: { sub: string; amount: number; cur: string }[];
   short: { sub: string; amount: number; cur: string; email: string }[];
   /** On the closing day, refunds the call budget could not cover: not made, and told so honestly. */
@@ -203,8 +207,8 @@ export type Settled = {
   failed: number;
   /** Not settled, and pressing again would change nothing: they wait for the closing day. */
   wait: number;
-  /** What went out in this run, through some of an invoice's payments, to a member who is not done: the rest is short, failed, waiting or told.
-   *  `amount` is what Stripe made, 0 for none; `pending` says that some of it is still on its way there. */
+  /** What went out in this run, through some of an invoice's payments, to a member who is not done: the rest is short, failed, waiting, told or still on its way at Stripe.
+   *  `amount` is what Stripe made, 0 for none; `pending` says that some of it is still on its way there, and is not counted in `pending` above. */
   partly: { sub: string; amount: number; cur: string; pending: boolean }[];
   left: number;
   /**
@@ -644,7 +648,8 @@ export async function giveBackUnused(
         out.pending += 1;
       } else {
         await ops.settle("done", given);
-        out.done.push({ sub: row.sub, amount: given, cur: row.paid.cur });
+        // What an earlier press sent was said then.
+        out.done.push({ sub: row.sub, amount: sentNow(went) || given, cur: row.paid.cur });
       }
     };
 
@@ -655,8 +660,9 @@ export async function giveBackUnused(
       try {
         await splitOnce(row, ...rest, went);
       } finally {
-        if (went.length && out.done.length === settled && out.pending === waiting) {
-          out.partly.push({ sub: row.sub, amount: went.reduce((sum, one) => sum + (one.pending ? 0 : one.amount), 0), cur: row.paid.cur, pending: went.some((one) => one.pending) });
+        // One waiting at Stripe is counted there already: only what went through is said here.
+        if (went.length && out.done.length === settled) {
+          out.partly.push({ sub: row.sub, amount: sentNow(went), cur: row.paid.cur, pending: out.pending === waiting && went.some((one) => one.pending) });
         }
       }
     };

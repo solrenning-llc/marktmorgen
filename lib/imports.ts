@@ -2339,7 +2339,7 @@ export async function reportCsv(job: ImportJob): Promise<string> {
     if (gone !== 0 && gone !== 1) throw new UnknownReplyError("an expired import report deleted");
     // Said, never an empty file or "more rows like these, not listed" when none are listed; the reason a failed
     // import stopped is read from the job, never guessed from its dates (Claude 2 upbeat, LEVE on #5063).
-    if (job.state === "failed" && typeof job.reason === "string" && job.reason) lines.push(csvLine([0, "", job.reason, ""]));
+    if ((job.state === "failed" || job.short) && typeof job.reason === "string" && job.reason) lines.push(csvLine([0, "", job.reason, ""]));
     lines.push(csvLine(["", "", REPORT_GONE_WORDS, ""]));
     return `\uFEFF${lines.join("\r\n")}\r\n`;
   }

@@ -143,7 +143,11 @@ export async function previewCopy(file: ProductFile, pages: number, store: DataS
     // write that failed took a year's room for nothing, each time it was asked for (#4215). With no room, or none known,
     // the file stays where it is: every visitor's preview of this file has this same name, so another one asked for at
     // the same time may be handing it out. The next one made is written over it, and it goes with the product's file.
-    if (isRedisConfigured() && !(await keepFor(store, PREVIEW_RECORD_BYTES, PREVIEW_SECONDS))) return null;
+    // Unless the store is gone meanwhile, as below, which the keeper says of a note of one minute: then it is deleted.
+    if (isRedisConfigured() && !(await keepFor(store, PREVIEW_RECORD_BYTES, PREVIEW_SECONDS))) {
+      if ((await keep(`${key}:unkept`, "1", 60)) === "gone") await dropWrittenCopy(file, pathname);
+      return null;
+    }
     const copy: ProductFile = { pathname, name, bytes: bytes.byteLength, contentType: "application/pdf", addedAt: new Date().toISOString() };
     if (isRedisConfigured()) {
       // This is after the file write: deletion may have passed this key while the preview was being made.

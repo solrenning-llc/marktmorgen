@@ -58,6 +58,44 @@ function DiffersNotice({ count }: { count: number }) {
   );
 }
 
+/** Payments PayPal could not confirm (paypalChecks, `manual`): the creator's own check, whether PayPal is connected or not. */
+function ManualNotice({ count }: { count: number }) {
+  if (count <= 0) return null;
+  return (
+    <p className="notice notice-warn mt-3 text-sm" role="status">
+      {`PayPal could not confirm ${count} ${count === 1 ? "payment" : "payments"}, so we will not send ${count === 1 ? "it" : "them"} again. Please check them in your PayPal activity, and pay anyone PayPal did not pay from there: `}
+      <a className="underline underline-offset-2" href="https://www.paypal.com/myaccount/activities/" target="_blank" rel="noreferrer">
+        your PayPal activity
+        <NewTab />
+      </a>
+      .
+    </p>
+  );
+}
+
+type Open = { onTheirWay: number; manualCheck: number; differs: number };
+
+/**
+ * The payments still open while PayPal cannot be asked: not connected, its Secret not readable any more, or its
+ * connection not read. Their people are left out of every payout meanwhile, so the page says which and why (#6049).
+ * Each payment is in one notice.
+ */
+function OpenPayments({ onTheirWay, manualCheck, differs }: Open) {
+  const waiting = onTheirWay - manualCheck - differs;
+  const one = waiting === 1;
+  return (
+    <>
+      {waiting > 0 ? (
+        <p className="notice notice-warn mt-3 text-sm" role="status">
+          {`${waiting} ${one ? "payment is" : "payments are"} still on the way through PayPal. We can ask PayPal about ${one ? "it" : "them"} only while the PayPal app that sent ${one ? "it" : "them"} is connected here and working. We leave ${one ? "this person" : "these people"} out of your payouts meanwhile. Please do not pay ${one ? "this person" : "these people"} another way: PayPal may have paid already.`}
+        </p>
+      ) : null}
+      <DiffersNotice count={differs} />
+      <ManualNotice count={manualCheck} />
+    </>
+  );
+}
+
 /**
  * Paying affiliates from the creator's own PayPal (lib/paypal-payouts.ts):
  * connect the app once, then one press — or payday by itself.
@@ -126,7 +164,7 @@ export function PayPalPayouts({
       </h3>
       {!view ? (
         <>
-          <DiffersNotice count={differs} />
+          <OpenPayments onTheirWay={onTheirWay} manualCheck={manualCheck} differs={differs} />
           <p className="mt-1 text-sm leading-relaxed text-ink-soft">
             Connect an app from your PayPal Business account and we tell PayPal who to pay. Every payment goes from your PayPal
             balance to your affiliate&rsquo;s PayPal: it never passes through us, and you can take the connection away at any time.
@@ -207,7 +245,7 @@ export function PayPalPayouts({
             <p className="mt-3 text-sm text-ink-soft">Nobody is owed anything that has cleared right now.</p>
           )}
           {leftOutNote ? <p className="notice notice-warn mt-3 text-sm">{leftOutNote}</p> : null}
-          {onTheirWay > 0 ? (
+          {onTheirWay > 0 && !view.broken ? (
             <div className="mt-3 flex flex-wrap items-center gap-3 text-sm text-ink-soft">
               <span>{`${onTheirWay} ${onTheirWay === 1 ? "payment is" : "payments are"} on the way through PayPal. Each shows as paid once PayPal confirms it; anyone PayPal cannot pay stays owed.`}</span>
               <button
@@ -238,22 +276,19 @@ export function PayPalPayouts({
               </button>
             </div>
           ) : null}
-          {checking > 0 ? (
+          {checking > 0 && !view.broken ? (
             <p className="mt-3 text-sm text-ink-soft" role="status">
               {`${checking} of these ${checking === 1 ? "is" : "are"} being checked with PayPal: its answer to the payment did not reach us, so the same payment request is sent to PayPal once a day until it answers. Nobody is paid twice.`}
             </p>
           ) : null}
-          <DiffersNotice count={differs} />
-          {manualCheck > 0 ? (
-            <p className="notice notice-warn mt-3 text-sm" role="status">
-              {`PayPal could not confirm ${manualCheck} ${manualCheck === 1 ? "payment" : "payments"}, so we will not send ${manualCheck === 1 ? "it" : "them"} again. Please check them in your PayPal activity, and pay anyone PayPal did not pay from there: `}
-              <a className="underline underline-offset-2" href="https://www.paypal.com/myaccount/activities/" target="_blank" rel="noreferrer">
-                your PayPal activity
-                <NewTab />
-              </a>
-              .
-            </p>
-          ) : null}
+          {view.broken ? (
+            <OpenPayments onTheirWay={onTheirWay} manualCheck={manualCheck} differs={differs} />
+          ) : (
+            <>
+              <DiffersNotice count={differs} />
+              <ManualNotice count={manualCheck} />
+            </>
+          )}
           <label className="mt-4 flex min-h-[44px] items-center gap-3 text-sm text-ink">
             <input
               type="checkbox"
@@ -301,7 +336,7 @@ export function PayPalPayouts({
  * rule 24): paying from PayPal is unavailable, and Disconnect is the way out of a connection in an unknown shape, so
  * the creator is never stuck. Disconnecting deletes the connection whatever it holds; nothing is paid.
  */
-export function PayPalUnread({ differs = 0 }: { differs?: number }) {
+export function PayPalUnread({ open }: { open: Open | null }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -338,7 +373,7 @@ export function PayPalUnread({ differs = 0 }: { differs?: number }) {
           </p>
         ) : null}
       </div>
-      <DiffersNotice count={differs} />
+      {open ? <OpenPayments {...open} /> : null}
     </>
   );
 }

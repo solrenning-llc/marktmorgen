@@ -34,10 +34,10 @@ part("The same words in every state of the connection");
 for (const [state, html] of [
   ["PayPal disconnected", view({ differs: 1 }, null)],
   ["its Secret not readable any more", view({ differs: 1 }, { live: true, broken: true })],
-  ["the connection not read", drawn(createElement(PayPalUnread, { differs: 1 }))],
+  ["the connection not read", drawn(createElement(PayPalUnread, { open: { onTheirWay: 1, manualCheck: 0, differs: 1 } }))],
 ] as const)
   is(state, note(html), ONE);
-is("and none with nothing to say", [view({}, null), drawn(createElement(PayPalUnread, {}))].map(note), [null, null]);
+is("and none with nothing to say", [view({}, null), drawn(createElement(PayPalUnread, { open: null }))].map(note), [null, null]);
 
 part("PayPal never named the batch");
 const manual = view({ manualCheck: 1 });

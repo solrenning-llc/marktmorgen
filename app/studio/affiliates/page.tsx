@@ -234,7 +234,7 @@ export default async function StudioAffiliatesPage({ searchParams }: Params) {
           codeOwners={Object.fromEntries(owners)}
           payPanel={
             paypal === undefined ? (
-              <PayPalUnread differs={checks?.differs ?? 0} />
+              <PayPalUnread open={checks !== null ? { onTheirWay: away?.size ?? 0, manualCheck: checks.manual, differs: checks.differs } : null} />
             ) : book && away !== null && checks !== null ? (
               <PayPalPayouts
                 initial={paypal}

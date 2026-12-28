@@ -77,7 +77,7 @@ export default async function ClosingRefundsPage({ searchParams }: Params) {
         ) : (
           <>
             <div className="mt-4 max-w-2xl space-y-3 text-ink-soft">
-              <p>{`Your store closes on ${dayWords(closing.day)}. These members paid for time after that day. Each refund is the unused part of their last period: its price times the share of it that falls after that day, and never more than they paid for it.`}</p>
+              <p>{`Your store closes on ${dayWords(closing.day)}. These members paid for time after that day. Each refund is the unused part of their last payment: the payment times the share of its period that falls after that day. A member whose last invoice had a credit on it, as from a change of plan, can get more than that share, but never more than the payment.`}</p>
               <p>The money comes from your own Stripe account. Marktmorgen never pays it and never takes any of it. If your balance does not cover a refund, that refund is not made, and you are told here.</p>
               <p>{`If you do nothing, we try to make the same refunds on ${dayWords(closing.day)}, from your Stripe balance. ${CAN_FAIL} ${UNLISTED}${closing.today ? "" : " Starting a plan again before then keeps your store, and then nothing is refunded."}`}</p>
             </div>
@@ -90,7 +90,7 @@ export default async function ClosingRefundsPage({ searchParams }: Params) {
                     <tr>
                       <th scope="col" className="py-2 pr-4">Member</th>
                       <th scope="col" className="py-2 pr-4">Paid for until</th>
-                      <th scope="col" className="py-2 pr-4">Price of the period</th>
+                      <th scope="col" className="py-2 pr-4">Last payment</th>
                       <th scope="col" className="py-2">Refund</th>
                     </tr>
                   </thead>
@@ -99,7 +99,7 @@ export default async function ClosingRefundsPage({ searchParams }: Params) {
                       <tr key={row.sub} className="border-t border-line">
                         <td className="py-2 pr-4 break-all">{row.paid.e || "A member with no email on Stripe"}</td>
                         <td className="py-2 pr-4">{dayWords(row.paid.pe * 1000)}</td>
-                        <td className="py-2 pr-4">{formatMoney(row.paid.amt, row.paid.cur)}</td>
+                        <td className="py-2 pr-4">{formatMoney(Math.min(row.paid.amt, row.paid.tot ?? row.paid.amt), row.paid.cur)}</td>
                         <td className="py-2 font-semibold text-ink">{formatMoney(row.unused, row.paid.cur)}</td>
                       </tr>
                     ))}

@@ -23,11 +23,11 @@ const paid = (other = false) => ({
   currency: "usd", amount_paid: 5_000, paid_out_of_band: false,
   charge: { object: "charge", id: other ? "ch_x5unaffected01" : charge, invoice: other ? "in_x5unaffected01" : invoice,
     payment_intent: other ? "pi_x5unaffected01" : intent, amount: 5_000, amount_refunded: other ? 0 : refunded, currency: "usd",
-    disputed: !other, dispute: other ? null : dispute, balance_transaction: { amount: 5_000, currency: "usd" } },
+    disputed: !other, dispute: other ? null : dispute, balance_transaction: { amount: 5_000, currency: "usd", source: other ? "ch_x5unaffected01" : charge } },
 });
 const full = [1, 2, 3, 4].map((n) => {
   const row = paid(true);
-  return { ...row, id: `in_x5crowd000${n}`, charge: { ...row.charge, id: `ch_x5crowd000${n}`, invoice: `in_x5crowd000${n}`, payment_intent: "pi_x5unaffected01", amount_refunded: n === 4 ? 5_000 : 0 } };
+  return { ...row, id: `in_x5crowd000${n}`, charge: { ...row.charge, id: `ch_x5crowd000${n}`, balance_transaction: { ...row.charge.balance_transaction, source: `ch_x5crowd000${n}` }, invoice: `in_x5crowd000${n}`, payment_intent: "pi_x5unaffected01", amount_refunded: n === 4 ? 5_000 : 0 } };
 });
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));

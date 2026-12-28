@@ -29,12 +29,14 @@ for (const [file, start, after] of [
   ["docs/eu-vat-official-sources-2026-11-13.md", "- Leitura: numa cobrança direta numa conta Standard, a taxa do Stripe Tax", 0],
   ["docs/paid-themes-study.md", "fee on direct charges", 2],
   ["docs/codex-queue.md", "Diferenças incorporadas: endereço principalAtlas", 0],
+  ["docs/codex-queue.md", "Proveniência vigente: conferida peloClaude em28/10/2026", 0],
+  ["docs/codex-queue.md", "A condição inicial “na fila” no pedido literal acima é histórico de recebimento. Estado atual494[SR5]", 0],
   ["docs/stripe-route-comparison-2026-10-28.md", "**Recebimento:** [Stripe Brasil, preços]", 0],
   ["docs/opening-readiness-status-2026-11-11.md", "5. **Answer or obtain the Stripe Tax question**", 0],
   ["docs/paid-themes-study.md", "- Who pays Stripe's fee, dispute fees and Stripe Tax", 3],
 ] as const) {
   const said = passage(file, start, after);
-  is(`${file}: "${start.trim().slice(0, 50)}"`, [/sem ?resposta|unanswered|Answer or obtain|Who pays/i.test(said), /respondeu em 25\/11\/2026|answered on November 25, 2026/.test(said)], [true, true]);
+  is(`${file}: "${start.trim().slice(0, 50)}"`, [/sem ?resposta|pendente|unanswered|Answer or obtain|Who pays/i.test(said), /respondeu em 25\/11\/2026|answered on November 25, 2026/.test(said)], [true, true]);
 }
 
 const third = passage(DECISION, "3. Há restrição a usar a taxa da plataforma");
@@ -47,6 +49,7 @@ const cost = comment("lib/eu-vat-collection-cost.ts");
 is("who bears the processing fee on the VAT is decided, not the owner's question",
   [cost.includes("owner's question"), cost.includes("OWNER-20261121-1529-ART9A-PENDING-DECISIONS"), cost.includes("worst case still counts it")], [false, true, true]);
 is("the EU checkout is asked by the checkout routes", [comment("lib/eu-vat-checkout.ts").includes("nothing calls it yet"), readFileSync("lib/eu-vat-collect.ts", "utf8").includes("euCheckout({")], [false, true]);
+is("so is the UK's", [comment("lib/uk-vat.ts").includes("nothing calls it yet"), readFileSync("lib/eu-vat-collect.ts", "utf8").includes("ukCheckout({")], [false, true]);
 for (const [file, caller] of [["lib/eu-vat-evidence.ts", "lib/eu-vat-gate.ts"], ["lib/eu-vat-lines.ts", "lib/eu-vat-collect.ts"]] as const)
   is(`${file} says who calls it, and ${caller} does`, [/nothing calls it yet/i.test(comment(file)), readFileSync(caller, "utf8").includes(`from "@/${file.replace(".ts", "")}"`)], [false, true]);
 const callers = (name: string) => ["lib/upsell.ts", "lib/eu-vat-collect.ts", ...["checkout", "tip", "pay-request", "paypal/checkout"].map((r) => `app/api/store/${r}/route.ts`)].filter((f) => readFileSync(f, "utf8").includes(`${name}(`));

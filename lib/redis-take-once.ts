@@ -10,22 +10,26 @@ const notServed = (error: unknown): boolean => error instanceof Error && /\bunkn
  * a Redis that says it has no such command, GET then DEL, the value kept only when the DEL removed exactly that one key.
  * Every answer is read in its exact shape (CX-123 rule 24): a GETDEL, GET or DEL answer that is not exactly one reply
  * (one more, one less, another shape) proves nothing, and is thrown as unknown. So is any other failure (no answer, a
- * status that is not OK, a body nobody can read): the GETDEL may have run, so nothing else is asked.
+ * status that is not OK, a body nobody can read), and a value that is not the text every writer keeps: the GETDEL may have run, so nothing else is asked.
  * Null: nothing there, or another taker had it. A caller opens nothing on either, and never says that a link expired
  * when it is the answer that was not known.
  */
-export async function takeOnce(key: string): Promise<unknown> {
+export async function takeOnce(key: string): Promise<string | null> {
   const one = async (command: string) => {
     const replies = repliesFor(await redisPipeline([[command, key]]), 1);
     if (!replies) throw new UnknownReplyError("a one-time value");
     return replies[0];
   };
+  const text = (value: unknown): string | null => {
+    if (value === null || (typeof value === "string" && value)) return value;
+    throw new UnknownReplyError("a one-time value");
+  };
   try {
-    return await one("GETDEL");
+    return text(await one("GETDEL"));
   } catch (error) {
     if (!notServed(error)) throw error;
   }
-  const read = await one("GET");
+  const read = text(await one("GET"));
   const removed = countWithin(await one("DEL"), ["DEL", key]);
   if (removed === null) throw new UnknownReplyError("a one-time value");
   return removed === 1 ? read : null;

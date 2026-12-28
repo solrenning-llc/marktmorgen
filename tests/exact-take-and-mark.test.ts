@@ -89,6 +89,9 @@ async function main(): Promise<void> {
   is("DEL with one reply more: unknown", await take(fallback(undefined, (r) => [...r, 1])), "unknown");
   is("DEL answering the text \"1\": unknown", await take(fallback(undefined, () => ["1"])), "unknown");
   is("DEL answering 2, for one key: unknown", await take(fallback(undefined, () => [2])), "unknown");
+  for (const odd of [7, true, "", ["value"], { value: 1 }]) {
+    is(`a value that is ${JSON.stringify(odd)}: unknown, never "expired"`, [await take((commands) => (commands[0][0] === "GETDEL" ? [odd] : undefined)), await take(fallback(() => [odd]))], ["unknown", "unknown"]);
+  }
   is("DEL answering 0 (another taker won) is no value", await take(fallback(undefined, () => [0])), null);
 
   part("Google's sign-in state (#4055)");

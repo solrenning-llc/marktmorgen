@@ -822,15 +822,12 @@ export async function takeSignInLink(token: string): Promise<string | null> {
  * unknown one never opens anything.
  */
 async function spendLinkKey(key: string): Promise<string | null | undefined> {
-  let email: unknown;
   try {
-    email = await takeOnce(key);
+    return await takeOnce(key);
   } catch (error) {
     if (error instanceof UnknownReplyError) return undefined;
     throw error;
   }
-  if (email === null) return null;
-  return typeof email === "string" && email ? email : undefined;
 }
 
 /**

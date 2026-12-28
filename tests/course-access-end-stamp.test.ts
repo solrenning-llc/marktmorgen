@@ -265,6 +265,8 @@ async function main(): Promise<void> {
   const token = "a".repeat(64);
   const linked = await pay({ access_end: "none", rtoken: token });
   is("a buyer who came from the emailed link of a code is sent back with it (#4742), and it is not claimed", [linked.opened, new URL(linked.location).searchParams.get("rtoken"), new URL(linked.location).searchParams.get("terms")], [0, token, "changed"]);
+  const ownPage = await pay({ access_end: "none", from: "course" });
+  is("sent from the course's own page: back to that page", [ownPage.opened, new URL(ownPage.location).pathname], [0, `/@${c.store.handle}/course/${c.product.id}`]);
   const same = await pay({ access_end: String(end) });
   is("the page said this date: the checkout opens, stamped with it", [same.opened, same.stamp], [1, String(end)]);
   const unsaid = await pay({});

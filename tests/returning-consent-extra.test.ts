@@ -15,6 +15,8 @@ import { readProduct } from "@/lib/catalog";
 import { POST as checkoutRoute } from "@/app/api/store/checkout/route";
 import { type ReturningCode } from "@/lib/returning-code-rules";
 import { sendReturningLink } from "@/lib/returning-code";
+import { setSoon } from "@/lib/waitlist";
+import { setExpectedDay } from "@/lib/preorders";
 import { createHash } from "node:crypto";
 import { withConsent } from "./digital-consent-fixture";
 import { HOLDS_PER_ADDRESS } from "@/lib/stock";
@@ -219,6 +221,17 @@ async function main(): Promise<void> {
   is("a sale across the store: told, and the link is not kept", await press(pastProduct, second, "198.51.100.67"), `${pastProduct}?returning=other#returning`);
   await setStoreSale(OWNER, { name: "", percent: 0, starts: 0, ends: 0, all: true, products: [], coupon: "" });
 
+  part("A pre-order goes back to its own place");
+  const early = await addProduct(OWNER, "Spring course notes", "", "12", null);
+  if (!early.ok) throw new Error("could not make the pre-order fixture");
+  await setProductLink(OWNER, early.product.id, `https://example.com/${early.product.id}`);
+  await setSoon((await storeForEmail(OWNER))!, early.product.id, true);
+  await setExpectedDay((await storeForEmail(OWNER))!, early.product.id, new Date((now + 30 * 86_400) * 1000).toISOString().slice(0, 10));
+  for (const more of [[], [gift], [["people", "3"]]] as [string, string][][]) {
+    is(`the box not checked for a pre-order${more.length ? ` with ${more[0][0]}` : ""}: back to the pre-order`,
+      await press(early.product.id, "", "198.51.100.76", [["preorder", "yes"], ...more], false), `${early.product.id}?consent=needed#preorder`);
+  }
+
   part("No hold for a limited product lets go of the link's claim");
   const few = await addProduct(OWNER, "Signed copy", "", "12", null);
   if (!few.ok || !(await setProductExtras(OWNER, few.product.id, { stock: 50 })).ok) throw new Error("could not make the limited fixture");
@@ -234,7 +247,15 @@ async function main(): Promise<void> {
     redis.pipeline = line;
     is(`${what}: sent back, and the link can be used again`, [sent, await claims()], [`https://marktmorgen.com/@returnshop?status=${status}`, 0]);
   }
+  let whileOpening: unknown = null;
+  const stripe = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === "POST") whileOpening = await claims();
+    return stripe(input, init);
+  }) as typeof fetch;
   is("the link then opens the checkout", await press(few.product.id, third, "198.51.100.69"), "https://checkout.stripe.com/c/pay/test");
+  globalThis.fetch = stripe;
+  is("and is held while it does", whileOpening, 1);
   opened.pop();
 
   const withBox = new FormData();

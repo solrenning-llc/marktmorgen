@@ -66,6 +66,7 @@ import { NIMBUS_FROM, sendEmail } from "@/lib/email";
 import { SITE_URL } from "@/lib/site-url";
 import type { Listing, Store } from "@/lib/store";
 import { StripeError, onAccount } from "@/lib/stripe-account";
+import { stripeFailure } from "@/lib/stripe-silence";
 import { type LostRead, confirmLostRead, lostCursorKey, lostDisputesOrRetry, purchaseRefunded, refundRowKnown, refundedInFull, rowGivesBack } from "@/lib/refunds";
 import { hasProduct, readListing, sellsAny } from "@/lib/catalog";
 import { deliveredIds } from "@/lib/bundle-rules";
@@ -483,9 +484,9 @@ export type UploadResult = {
   served: number;
   /** Waiting buyers whose record did not read: given nothing, they keep their place in the line (#5285, rule 24). */
   unread: number;
-  /** Waiting buyers who paid at Stripe while no Stripe account is connected to ask about refunds: they keep their place. */
+  /** Waiting buyers who paid at Stripe while no Stripe account that lets us ask about refunds is connected: they keep their place. */
   disconnected: number;
-  /** Waiting buyers whose refund is on its way, or a payment plan's whose first payment was given back: no key, and they keep their place. */
+  /** Waiting buyers given no key for a refund: on its way, or of a payment plan's first payment, they keep their place; gone through, or lost to a dispute, they are out of the line. */
   leaving: number;
   /** Buyers served who paid at another Stripe account than the one connected now: nobody could ask about their refunds. */
   elsewhere: number;
@@ -1288,7 +1289,7 @@ const SERVE_MS = 40_000;
  * Whether a waiting sale's money is still the creator's, asked of Stripe now: "kept"; "leaving" while a refund of all
  * of it is on its way, which may still fail, so the buyer keeps their place; "back" once it went through or was lost to
  * a dispute. A payment plan is asked by its first payment, as the refund job does, and is only ever "leaving": that job
- * settles it. "elsewhere" when this account does not have the sale at all: it was paid at the one the store had before,
+ * settles it, while it still reads that refund (past its 30 days they keep their place, and are said again). "elsewhere" when this account does not have the sale at all: it was paid at the one the store had before,
  * which nobody can ask any more. Throws when Stripe does not say, never "kept" (rule 24).
  */
 async function moneyOfSale(account: string, reference: string): Promise<"kept" | "leaving" | "back" | "elsewhere"> {
@@ -1330,7 +1331,7 @@ type Served = Pick<UploadResult, "served" | "unread" | "disconnected" | "leaving
  * Stripe is asked about each sale paid there first: the five-minute job reads refunds only while some product hands out
  * keys (storeHasKeys), so with the only one switched off and on again, a buyer refunded in between was still in line,
  * unmarked. One it does not answer about is given nothing, and the next upload goes on (unknown). With no Stripe
- * account connected it cannot be asked: who paid there keeps their place (disconnected). With another one connected, no
+ * account connected, or one that took our access away, it cannot be asked: who paid there keeps their place (disconnected). With another one connected, no
  * upload could ever ask: they paid, so they are given their key, as before, and the creator, who can revoke it, is told
  * (elsewhere).
  */
@@ -1339,7 +1340,7 @@ async function serveWaiting(store: Store, product: Listing, origin: string): Pro
   const flat = stringList(raw);
   const line: Served = { served: 0, unread: 0, disconnected: 0, leaving: 0, elsewhere: 0, unknown: false };
   if (!flat || flat.length % 2 !== 0) return { ...line, unknown: true };
-  const account = store.stripeAccountId;
+  let account = store.stripeAccountId;
   const until = Date.now() + SERVE_MS;
   for (let at = 0; at < flat.length; at += 2) {
     const reference = flat[at];
@@ -1366,6 +1367,12 @@ async function serveWaiting(store: Store, product: Listing, origin: string): Pro
         elsewhere = money === "elsewhere";
         kept = money === "kept";
       } catch (error) {
+        // The creator took our access away at Stripe: no asking again would tell. As with no account connected.
+        if (stripeFailure(error) === "refused") {
+          account = undefined;
+          line.disconnected += 1;
+          continue;
+        }
         console.error("asking whether a waiting buyer was refunded failed", store.handle, error);
         // One buyer Stripe says nothing about holds nobody else up.
         line.unknown = true;

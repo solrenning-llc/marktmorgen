@@ -553,6 +553,9 @@ async function planRefundedInFull(account: string, session: SessionLike, get: Re
         if (charge && typeof charge === "object" && Object.hasOwn(charge, "payment_intent") && idOf((charge as { payment_intent?: unknown }).payment_intent) !== intent) {
           throw new Error("Stripe answered with another payment's charge");
         }
+        // A paid payment whose charge does not say what was taken and given back: not "kept".
+        const { id, amount, amount_refunded: gone } = (charge && typeof charge === "object" ? charge : {}) as { id?: unknown; amount?: unknown; amount_refunded?: unknown };
+        if (strict && (typeof id !== "string" || !id || !Number.isSafeInteger(amount) || !Number.isSafeInteger(gone))) throw new Error("a paid payment's charge could not be read");
         return givenBack(account, pi, get);
       }),
     );

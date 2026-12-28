@@ -17,6 +17,8 @@ type Command = (string | number)[];
 
 let refunds: Record<string, unknown>[] = [];
 let stripeDown = false;
+/** Stripe refuses the account: the creator took our access away there. */
+let revoked = false;
 let slowMs = 0;
 let asked = 0;
 /** The charge behind each checkout, as Stripe has it now, and the disputes and refunds listed for it. */
@@ -37,6 +39,7 @@ globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
   }
   asked += 1;
   if (slowMs) await new Promise((after) => setTimeout(after, slowMs));
+  if (revoked) return answer({ error: { type: "invalid_request_error", code: "account_invalid", message: "synthetic" } }, 403);
   if (stripeDown) return answer({ error: { message: "synthetic" } }, 500);
   const list = (data: unknown[]) => answer({ object: "list", data, has_more: false });
   const path = url.pathname.replace("/v1", "");
@@ -137,6 +140,13 @@ async function main(): Promise<void> {
     instead[`/checkout/sessions/${third}`] = reply;
     is(what, [await quietly(() => asks(["STOCK-BBBB-0001"])), await inLine(third), await saleOf(third)], ["asked again", 1, null]);
   }
+  instead[`/checkout/sessions/${third}`] = session("3", { mode: "subscription", metadata: { kind: "plan" }, invoice: "in_LicRestock0003" });
+  instead["/invoices/in_LicRestock0003"] = { id: "in_LicRestock0003", payment_intent: intent };
+  for (const [what, latest] of [["no charge", null], ["a charge by its id alone", "ch_LicRestock003"], ["a charge without what was given back", { ...charge("3"), amount_refunded: undefined }], ["a charge with no id", { ...charge("3"), id: undefined }]] as const) {
+    instead[`/payment_intents/${intent}`] = { id: intent, object: "payment_intent", latest_charge: latest };
+    is(`a payment plan whose first payment has ${what}`, [await quietly(() => asks(["STOCK-BBBB-0001"])), await inLine(third), await saleOf(third)], ["asked again", 1, null]);
+  }
+  delete instead[`/payment_intents/${intent}`];
   delete instead[`/checkout/sessions/${third}`];
   stripeDown = true;
   is("Stripe down", [await quietly(() => asks(["STOCK-BBBB-0001"])), await inLine(third)], ["asked again", 1]);
@@ -274,6 +284,17 @@ async function main(): Promise<void> {
   await setStripeAccount(OWNER, "acct_1LicRestock001", true);
   ({ store, product } = await read());
   is("connected again, the refund is read and they are given nothing", [await asks([]), await keyOfSale(store, product, gone)], [[0, 0], null]);
+
+  part("Our access taken away from inside Stripe, with the account still written on the store: as not connected");
+  await empty();
+  const shut = await waits("18");
+  const also = await waits("19");
+  revoked = true;
+  asked = 0;
+  const away = await addKeys(store, product, ["STOCK-IIII-0003"]);
+  revoked = false;
+  is("both keep their place, are said, and Stripe is asked once", [away.served, away.disconnected, asked, await inLine(shut), await inLine(also)], [0, 2, 1, 1, 1]);
+  await real([["HDEL", `nl:keys:${store.statsId}:${id}:waiting`, shut, also]]);
 
   part("Another Stripe account connected since: it does not have the sale, so nobody could ever ask");
   await empty();

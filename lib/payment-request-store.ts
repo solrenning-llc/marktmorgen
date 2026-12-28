@@ -35,7 +35,7 @@
  */
 import { personKey } from "@/lib/person-key";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
+import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
 import { type Held, LockBusyError, releaseLock, takeLock, withLock } from "@/lib/redis-lock";
 import { type Store } from "@/lib/store";
 import { dataBytes } from "@/lib/store-data-rules";
@@ -534,11 +534,12 @@ export async function markPaid(store: Store, id: string, session: PaidSession, n
   return { request: done.request, fresh: done.answer };
 }
 
-/** Requests whose reminder is due, at most `limit`, as "<sid>|<id>". */
+/** Requests whose reminder is due, at most `limit`, as "<sid>|<id>". A list in any other shape throws, never "none due" (rule 24, #4038). */
 export async function dueReminders(now = Date.now(), limit = 50): Promise<{ sid: string; id: string }[]> {
   if (!isRedisConfigured()) return [];
-  const [raw] = await redisPipeline([["ZRANGEBYSCORE", DUE, "-inf", String(now), "LIMIT", 0, limit]]);
-  return (Array.isArray(raw) ? raw.map(String) : []).flatMap((member) => {
+  const due = stringList(repliesFor(await redisPipeline([["ZRANGEBYSCORE", DUE, "-inf", String(now), "LIMIT", 0, limit]]), 1)?.[0]);
+  if (!due) throw new UnknownReplyError("the payment requests whose reminder is due");
+  return due.flatMap((member) => {
     const [sid, id] = member.split("|");
     return sid && id && ID_PATTERN.test(id) ? [{ sid, id }] : [];
   });

@@ -51,8 +51,8 @@ async function run(request: NextRequest): Promise<Response> {
   const got = await claimMark("nl:closing:lock", 120, lock);
   if (got === "taken") return Response.json({ ok: true, busy: true });
   if (got !== "ours") return Response.json({ ok: false, error: "lock_unknown" }, { status: 503 });
-  // Every pass caught below is named when it threw, and the run answers ok only when none did, as the import job does
-  // (#4091). One with no catch of its own ends the run, a failed one too, with the names of those before it.
+  // Every pass that threw is named, the ones after it still run, and the run answers ok only when none did, as the
+  // import job does (#4091).
   const failedPasses: string[] = [];
   try {
     // Stores whose plan was started again before their closing: their members
@@ -89,7 +89,11 @@ async function run(request: NextRequest): Promise<Response> {
       return null;
     });
     if (forgets && (forgets.failed || forgets.gaveUp || forgets.left)) console.error(`store-forget: ${forgets.done} done, ${forgets.failed} failed again, ${forgets.gaveUp} given up, ${forgets.left} left for the next run`);
-    const looked = await closeEnded(start + 52_000);
+    // The last pass: with nothing after it, its error ends the run below.
+    const looked = await closeEnded(start + 52_000).catch((error) => {
+      failedPasses.push("closeEnded");
+      throw error;
+    });
     const count = (state: string) => looked.filter((row) => row.state === state).length;
     // Closed without Stripe at their deadline, Stripe never having answered (lib/plan-closing.ts, STRIPE_SILENT_DAYS, DONO-3).
     const counts = { looked: looked.length, told: count("told"), waiting: count("waiting"), removed: count("removed"), held: count("held"), running: count("running"), lapsed: looked.filter((row) => row.lapsed).length };

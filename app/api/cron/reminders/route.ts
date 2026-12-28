@@ -59,13 +59,19 @@ async function runJob(request: NextRequest) {
 }
 
 async function passes(started: number): Promise<Response> {
-  // Every pass caught below is named when it threw, and the run answers ok only when none did, as the import job does
-  // (#4091). One with no catch of its own ends the run, a failed one too, with the names of those before it.
+  // Every pass that threw is named, the ones after it still run, and the run answers ok only when none did, as the
+  // import job does (#4091).
   const failedPasses: string[] = [];
   try {
-    const counts = await sendReminders();
-    const failed = await sendFailedPlanNotices();
-    const breaks = PLAN_BREAKS_ENABLED ? await runBreaks() : { told: 0, restarted: 0, failed: 0, dropped: 0 };
+    // Null in the answer for a pass that threw, never a made-up "nothing was due".
+    const threw = (name: string) => (error: unknown) => {
+      failedPasses.push(name);
+      console.error(`${name} failed`, error);
+      return null;
+    };
+    const counts = await sendReminders().catch(threw("sendReminders"));
+    const failed = await sendFailedPlanNotices().catch(threw("sendFailedPlanNotices"));
+    const breaks = PLAN_BREAKS_ENABLED ? await runBreaks().catch(threw("runBreaks")) : { told: 0, restarted: 0, failed: 0, dropped: 0 };
     // Trial nudges start no new nudge after 30 s, or 10 s after the passes before them when those ran late, never
     // after 40 s, and carry on the next day where they stopped (lib/trial-nudges.ts); a pass that fails is said,
     // and the payment request reminders still run.

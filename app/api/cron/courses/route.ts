@@ -46,11 +46,15 @@ async function runJob(request: NextRequest) {
   const got = await claimMark("nl:courses:lock", 300, lock);
   if (got === "taken") return Response.json({ ok: true, busy: true });
   if (got !== "ours") return Response.json({ ok: false, error: "lock_unknown" }, { status: 503 });
-  // Every pass caught below is named when it threw, and the run answers ok only when none did, as the import job does
-  // (#4091). One with no catch of its own ends the run, a failed one too, with the names of those before it.
+  // Every pass that threw is named, the ones after it still run, and the run answers ok only when none did, as the
+  // import job does (#4091).
   const failedPasses: string[] = [];
   try {
-    const counts = await sendDripEmails(storeForHandle, readCourse, SITE_URL);
+    const counts = await sendDripEmails(storeForHandle, readCourse, SITE_URL).catch((error: unknown) => {
+      failedPasses.push("sendDripEmails");
+      console.error("sending course emails failed", error);
+      return null;
+    });
     // Not swept (the list could not be read, or a reply was in an unknown shape): said in the log and the answer,
     // never "0 swept", as the pictures below (#4279); the uploads stay on the list and the next run sweeps them.
     const stale = await sweepTaskUploads((paths) => deleteFile(paths, "site_cleanup")).catch((error: unknown) => {

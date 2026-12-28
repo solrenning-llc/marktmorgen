@@ -1420,7 +1420,8 @@ export async function registerDrip(store: Store, product: Listing, course: Cours
 /**
  * Tells each student when a module opens for them. Once per student and
  * unit, and only for modules that opened in the last three days, so a
- * course that gains a drip module does not email about months gone by.
+ * course that gains a drip module does not email about months gone by. Throws when the list of courses does not read:
+ * unknown, never "no course to look at" (rule 24, #4039).
  */
 export async function sendDripEmails(
   load: (handle: string) => Promise<Store | null>,
@@ -1430,8 +1431,8 @@ export async function sendDripEmails(
 ): Promise<{ sent: number; courses: number }> {
   const counts = { sent: 0, courses: 0 };
   if (!isRedisConfigured()) return counts;
-  const [raw] = await redisPipeline([["SMEMBERS", DRIP_SET]]);
-  const members = Array.isArray(raw) ? (raw as string[]) : [];
+  const members = stringList(repliesFor(await redisPipeline([["SMEMBERS", DRIP_SET]]), 1)?.[0]);
+  if (!members) throw new UnknownReplyError("the courses whose modules open over time");
   for (const member of members) {
     const [courseId, handle, productId] = member.split("|");
     const store = await load(handle);

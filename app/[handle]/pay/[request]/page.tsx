@@ -163,7 +163,7 @@ export default async function PaymentRequestPage({ params, searchParams }: Param
               <p className="st-muted mt-1 text-sm">{w.until(said.date(request.expiresAt))}</p>
               {rehearsal ? <p className="st-muted mt-1 text-sm font-semibold">{w.testMode}</p> : null}
             </form>
-          ) : status === "open" && !sessionId ? (
+          ) : status === "open" && !sessionId && !tooLate ? (
             <p className="st-muted mt-6 text-sm">{w.notices.closed.title}. {w.notices.closed.body}</p>
           ) : null}
 

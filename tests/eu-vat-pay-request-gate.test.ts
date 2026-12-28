@@ -110,15 +110,16 @@ async function main(): Promise<void> {
   if (typeof (await cancelRequest(store, other.request.id)) !== "object") throw new Error("not canceled");
   const ending = async () => {
     const html = await page({ notice: "ending" });
-    return [html.includes(REQUEST_WORDS.en.notices.ending.title.replace(/'/g, "&#x27;")), html.includes('action="/api/store/pay-request"')];
+    const shown = (said: string) => html.includes(said.replace(/'/g, "&#x27;"));
+    return [shown(REQUEST_WORDS.en.notices.ending.title), html.includes('action="/api/store/pay-request"'), shown(REQUEST_WORDS.en.notices.closed.title)];
   };
-  is("ending on a request with days left: not said, and it can be paid", await ending(), [false, true]);
+  is("ending on a request with days left: not said, and it can be paid", await ending(), [false, true, false]);
   // Both with ten minutes left: the one still open, and the one withdrawn.
   for (const one of [id, other.request.id]) {
     const key = redis.keys().find((name) => name.endsWith(one) && String(redis.run(["TYPE", name])) === "string")!;
     redis.run(["SET", key, JSON.stringify({ ...JSON.parse(String(redis.run(["GET", key]))), expiresAt: Date.now() + 10 * 60_000 })]);
   }
-  is("ending with ten minutes left: said, with no button that would only say it again", await ending(), [true, false]);
+  is("ending with ten minutes left: said, with no button that would only say it again, and nothing of the store being closed", await ending(), [true, false, false]);
   is("without the notice, the button is there: a page opened earlier may still take it", (await page({})).includes('action="/api/store/pay-request"'), true);
   for (const notice of ["abroad", "country", "ending"] as const) {
     const html = await markup(`https://marktmorgen.com/@${SHOP}/pay/${other.request.id}`, () =>

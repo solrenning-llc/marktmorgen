@@ -127,9 +127,12 @@ export type PlanState = "done" | "open" | "gone" | "early" | "unread" | "owed" |
 
 /**
  * What one try found (`fresh`: it made a refund; `last`: when the newest one was made, as Stripe says), and for a plan ending sooner, when it is read again (seconds); for a plan owed a refund, the
- * invoices its creator alone can put right (`short`).
+ * invoices its creator alone can put right (`short`) and those it did not get to (`unread`).
  */
-type Outcome = { state: PlanState; again?: number; short?: string[]; watch?: boolean; fresh?: boolean; last?: number; unlisted?: boolean };
+type Outcome = { state: PlanState; again?: number; short?: string[]; unread?: string[]; watch?: boolean; fresh?: boolean; last?: number; unlisted?: boolean };
+
+/** Whose plan it is, for the emails, and the invoices its creator was told of already. */
+type About = { sid: string; product: string; asked?: (invoice: string) => boolean };
 
 /**
  * A Stripe reply decides only when it is the object asked for (rule 30): it
@@ -167,10 +170,10 @@ export async function finishPlan(account: string, session: string, about?: { sid
  * Gives back what a plan took after its end and tells each buyer whose payment was given back: "owed" while a
  * payment is still to be given back, "untold" while a buyer is still to be told, "done" once both are.
  */
-async function settleLate(account: string, subscription: string, end: number, about?: { sid: string; product: string }): Promise<Outcome> {
+async function settleLate(account: string, subscription: string, end: number, about?: About): Promise<Outcome> {
   let late: Awaited<ReturnType<typeof refundLatePayments>>;
   try {
-    late = await refundLatePayments(account, subscription, end);
+    late = await refundLatePayments(account, subscription, end, about?.asked);
   } catch (error) {
     // Its late invoices could not be read whole (more than a page, or a list that does not read): owed, read again
     // the next day, its creator told once to refund them by hand, never a failure tried at every run with nobody told
@@ -183,12 +186,12 @@ async function settleLate(account: string, subscription: string, end: number, ab
   }
   const told = about ? await tellLateRefunds(about, end, late.given) : { told: 0, untold: 0 };
   const fresh = late.refunded > 0;
-  if (late.state === "owed") return { state: "owed", short: late.short, fresh, last: late.last };
+  if (late.state === "owed") return { state: "owed", short: late.short, unread: late.unread, fresh, last: late.last };
   // Settled with payments given back: watched a while, for a refund Stripe fails later (LATE_REFUND_WATCH_DAYS).
   return told.untold > 0 ? { state: "untold", fresh, last: late.last } : { state: "done", watch: late.given.length > 0, fresh, last: late.last };
 }
 
-async function tryPlan(account: string, session: string, about?: { sid: string; product: string }): Promise<Outcome> {
+async function tryPlan(account: string, session: string, about?: About): Promise<Outcome> {
   if (!ACCOUNT_ID.test(account) || !SESSION_ID.test(session)) return { state: "gone" };
   let view: Record<string, unknown>;
   try {
@@ -343,7 +346,7 @@ export async function settlePlans(
     let outcome: Outcome | null = null;
     let failure: unknown = null;
     try {
-      outcome = await withCutoff(deadline, () => tryPlan(account, session, { sid: entry.sid, product: entry.product }));
+      outcome = await withCutoff(deadline, () => tryPlan(account, session, { sid: entry.sid, product: entry.product, asked: (invoice) => entry.owedTold.includes(`.${markOf(invoice)}`) }));
     } catch (error) {
       failure = error;
       console.error("settling a payment plan failed", error);
@@ -412,15 +415,18 @@ export async function settlePlans(
       counts.owed += 1;
       const watch = watchAfter(entry.watch, outcome, now);
       const short = outcome?.short ?? [];
-      // The invoices the creator was told of (all of them under a mark from before they were named). One no longer
-      // among those only they can put right has been refunded, or is being: should it come back, it is told anew.
+      // The invoices the creator was told of (all of them under a mark from before they were named). One this try read
+      // and that is no longer among those only they can put right has been refunded, or is being: should it come back,
+      // it is told anew. One this try did not get to stays as it was.
       const unlisted = outcome?.unlisted === true;
       const told = entry.owedTold.startsWith("unlisted") ? "unlisted" : "told";
       const named = entry.owedTold === "told" ? short.map(markOf) : entry.owedTold.split(".").slice(1);
-      const still = unlisted ? named : named.filter((mark) => short.some((invoice) => markOf(invoice) === mark));
+      const still = unlisted ? named : named.filter((mark) => [...short, ...(outcome?.unread ?? [])].some((invoice) => markOf(invoice) === mark));
       const fresh = short.filter((invoice) => !still.includes(markOf(invoice)));
-      const toldOf = still.length || told === "unlisted" ? [told, ...still].join(".") : "";
-      const known = unlisted ? told === "unlisted" : fresh.length === 0;
+      // A mark from before invoices were named, and no list to name them from: kept as it is, nothing more to tell.
+      const whole = unlisted && entry.owedTold === "told";
+      const toldOf = still.length || told === "unlisted" || whole ? [told, ...still].join(".") : "";
+      const known = unlisted ? told === "unlisted" || whole : fresh.length === 0;
       const owed = entry.owed || now;
       const next = memberOf({ ...entry, since: now + NEXT_RUN, owed, owedTold: toldOf, watch });
       // Owed for PLAN_OWED_TELL_DAYS for a reason only the creator can end (their balance, Stripe refusing the
@@ -432,7 +438,7 @@ export async function settlePlans(
       }
       const marked = memberOf({ ...entry, since: now + NEXT_RUN, owed, watch, owedTold: [unlisted ? "unlisted" : told, ...still, ...fresh.map(markOf)].join(".") });
       if (!(await moveTo(member, now + NEXT_RUN, marked))) continue;
-      const said = await withCutoff(deadline, () => tellPlanOwed({ sid: entry.sid, product: entry.product, account, session, days: entry.owedTold ? 0 : PLAN_OWED_TELL_DAYS, owed, invoices: fresh })).catch((error: unknown) => {
+      const said = await withCutoff(deadline, () => tellPlanOwed({ sid: entry.sid, product: entry.product, account, session, days: entry.owedTold ? 0 : PLAN_OWED_TELL_DAYS, owed, now, invoices: fresh })).catch((error: unknown) => {
         console.error("telling a creator about a plan's payment owed back failed", error);
         return "unsent" as const;
       });

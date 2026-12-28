@@ -494,7 +494,7 @@ async function main(): Promise<void> {
       if (to(OWNER).length > before) seen.push([day, mail.subject, mail.text.includes(row.id)]);
       tick(1);
     }
-    const WAITING = "Harbor Notes: a payment to refund to a buyer is waiting";
+    const WAITING = told ? "Harbor Notes: a payment to refund to a buyer is waiting" : "Harbor Notes: please check a buyer's payments after their plan ended";
     is(told ? "told of it before: not told again" : "told once, of the refund", seen.map(([day, subject, named]) => [told ? day : day >= 30, subject, named]), told ? [[3, WAITING, true]] : [[true, WAITING, false]]);
     const text = to(OWNER).at(-1)?.text ?? "";
     if (!told) is("what happened, what to do, and nothing of an end not saved", [text.includes("for 30 days the Stripe account"), text.includes(shut.session), text.includes("refund it in full"), text.includes("once a week"), /could not tell Stripe when/.test(text)], [true, true, true, true, false]);
@@ -504,16 +504,53 @@ async function main(): Promise<void> {
     await redis.pipeline([["DEL", "nl:plans:retry"]]);
   }
 
+  part("Read before review: more payments Stripe will not refund than one try reaches: each told once, none kept from its turn");
+  {
+    const many = plan(2, 200, 7, "late-buyer-many@example.com");
+    const late = many.invoices.slice(2);
+    for (const row of late) refusedFor.set(row.charge.payment_intent, "charge_expired_for_refund");
+    await remember(ACCOUNT, many.session, about);
+    const from = to(OWNER).length;
+    for (let day = 0; day <= 14; day += 1) {
+      await settlePlans();
+      tick(1);
+    }
+    const mails = to(OWNER).slice(from).map((mail) => late.map((row) => row.id).filter((id) => mail.text.includes(id)));
+    is("five of them: every one named, in one email only", [late.length, mails.flat().sort(), mails.length], [5, late.map((row) => row.id).sort(), 2]);
+    refusedFor.clear();
+    await redis.pipeline([["DEL", "nl:plans:retry"]]);
+  }
+
+  part("Read before review: told before invoices were named, then a list that does not read, then one that does: told nothing twice");
+  {
+    const old = plan(2, 80, 3, "late-buyer-old@example.com");
+    refusedFor.set(old.invoices[2].charge.payment_intent, "charge_expired_for_refund");
+    const mark = clock - 4 * DAY;
+    await redis.pipeline([["ZADD", "nl:plans:retry", clock, `${ACCOUNT}|${old.session}|${mark}|${about.sid}|${about.product}||${mark}|told`]]);
+    const from = to(OWNER).length;
+    for (let day = 0; day <= 6; day += 1) {
+      if (day < 3) moreThanAPage.add(old.sub);
+      else moreThanAPage.delete(old.sub);
+      await settlePlans();
+      tick(1);
+    }
+    is("no email", to(OWNER).length - from, 0);
+    refusedFor.clear();
+    await redis.pipeline([["DEL", "nl:plans:retry"]]);
+  }
+
   part("Refunded, then owed anew because that refund failed: a notice of its own");
   {
     const at = { sid: about.sid, product: about.product, account: ACCOUNT, session: "cs_test_owedAnew01", days: 3, invoices: ["in_owedAnew01"] };
     const before = to(OWNER).length;
-    await tellPlanOwed({ ...at, owed: 1_900_000_000 });
-    await tellPlanOwed({ ...at, owed: 1_900_000_000 });
+    const now = 1_900_300_000;
+    await tellPlanOwed({ ...at, owed: 1_900_000_000, now });
+    await tellPlanOwed({ ...at, owed: 1_900_000_000, now });
     const once = to(OWNER).slice(before).map((one) => one.key);
-    await tellPlanOwed({ ...at, owed: 1_900_900_000 });
+    await tellPlanOwed({ ...at, owed: 1_900_900_000, now });
+    await tellPlanOwed({ ...at, owed: 1_900_000_000, now: now + 9 * 86_400 });
     const keys = to(OWNER).slice(before).map((one) => one.key);
-    is("the same debt goes under one key, a later one under another", [new Set(once).size, new Set(keys).size], [1, 2]);
+    is("the same debt goes under one key, a later one under another, and so does this one told anew days later", [new Set(once).size, new Set(keys).size], [1, 3]);
   }
 
   part("Refunded with its buyer still to be told: what comes after is a debt of its own, and a refund made again is watched anew");

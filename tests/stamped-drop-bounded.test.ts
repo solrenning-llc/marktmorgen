@@ -75,14 +75,41 @@ async function main(): Promise<void> {
     world.beforeDeletes(() => { clock += 2_000; });
     await stamp.dropStamped(third);
     is("a removal: three steps of fifty in five seconds", [1_000 - left(thirdFolder), await queued(thirdFolder)], [150, true]);
-    await stamp.retryStampDrops(1, undefined, stamp.STAMP_DROP_AFTER_COPY_MS);
+    await stamp.retryStampDrops(1, [], stamp.STAMP_DROP_AFTER_COPY_MS);
     is("after a buyer's copy: one step", [1_000 - left(thirdFolder), await queued(thirdFolder)], [200, true]);
-    await stamp.retryStampDrops(1, undefined, 0);
+    await stamp.retryStampDrops(1, [], 0);
     is("with no time at all: one step still, so each try moves on", 1_000 - left(thirdFolder), 250);
     fill(otherFolder, 1_000);
     await redis.pipeline([["SADD", stamp.DROP_QUEUE, otherFolder]]);
-    await stamp.retryStampDrops(2, undefined, stamp.STAMP_DROP_AFTER_COPY_MS);
+    await stamp.retryStampDrops(2, [], stamp.STAMP_DROP_AFTER_COPY_MS);
     is("and one folder of the two", 2_000 - left(thirdFolder) - left(otherFolder), 300);
+    await redis.pipeline([["DEL", stamp.DROP_QUEUE]]);
+
+    // A page of a hundred names takes two steps: the time ends with the first page, and the second is not asked for.
+    world.listed.length = 0;
+    world.beforeDeletes(() => { clock += 2_600; });
+    await stamp.dropStamped(third);
+    is("no page is asked for once the time is up", world.listed.length, 1);
+    await redis.pipeline([["DEL", stamp.DROP_QUEUE]]);
+
+    part("One copy that does not delete holds back only its own fifty");
+    for (const path of [...world.files.keys()]) world.files.delete(path);
+    fill(thirdFolder, 100);
+    world.beforeDeletes(() => {});
+    world.failDeletes(1);
+    await stamp.dropStamped(third);
+    is("the other fifty go, and the folder is tried again", [left(thirdFolder), await queued(thirdFolder)], [50, true]);
+
+    part("A removal of several files puts every folder down before it deletes a copy of any, or tries what was left before");
+    fill(otherFolder, 10);
+    const fourth = { pathname: `stores/${FOLDER}/0000000004/Index.pdf`, name: "Index.pdf", contentType: "application/pdf" };
+    const fourthFolder = stamp.copyFolder(fourth);
+    fill(fourthFolder, 10);
+    const down: boolean[] = [];
+    world.beforeDeletes(async () => { if (!down.length) down.push(await queued(otherFolder), await queued(fourthFolder)); });
+    await stamp.dropStamped(other, { ...fourth, contentType: "image/png", name: "cover.png" }, fourth);
+    is("both on the list at the first deletion", down, [true, true]);
+    is("and all of it gone in the end, what was left before too", [left(otherFolder), left(fourthFolder), left(thirdFolder), (await redis.pipeline([["SCARD", stamp.DROP_QUEUE]]))[0]], [0, 0, 0, 0]);
   } finally {
     Date.now = real;
     world.beforeDeletes(() => {});

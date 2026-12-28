@@ -1408,7 +1408,7 @@ function AutoCaptions({
             </div>
           </fieldset>
           <p className="text-sm text-ink" data-auto-price>
-            {`${minutes} ${minutes === 1 ? "minute" : "minutes"} of video × ${languages.length} ${languages.length === 1 ? "language" : "languages"} × ${dollars(CENTS_PER_MINUTE)} = ${dollars(cents)}${cents === MIN_CENTS && (minutes ?? 0) * languages.length * CENTS_PER_MINUTE < MIN_CENTS ? ` (the least one order is)` : ""}, charged now to the card your plan is paid with. If any do not arrive, we refund them once the video service confirms it, ${GIVE_UP_HOURS} hours after the order at the earliest.`}
+            {`${minutes} ${minutes === 1 ? "minute" : "minutes"} of video × ${languages.length} ${languages.length === 1 ? "language" : "languages"} × ${dollars(CENTS_PER_MINUTE)} = ${dollars(cents)}${cents === MIN_CENTS && (minutes ?? 0) * languages.length * CENTS_PER_MINUTE < MIN_CENTS ? ` (the least one order is)` : ""}, charged now to the card your plan is paid with. If any do not arrive, we refund them once the video service confirms it, ${GIVE_UP_HOURS} hours after the order at the earliest, or at once if the service refuses the order.`}
           </p>
           <div className="flex flex-wrap items-center gap-3">
             <button type="button" className="btn btn-primary btn-sm" disabled={busy || working} aria-busy={working} onClick={() => void order()}>

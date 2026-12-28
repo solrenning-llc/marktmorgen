@@ -5,10 +5,14 @@
  *
  * The editor's own button is pressed; the server's answers are stand-ins. Nothing is ordered.
  */
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import TermsPage from "@/app/terms/page";
 import { CourseEditor } from "@/components/course-editor";
 import { GIVE_UP_HOURS } from "@/lib/auto-captions-rules";
+import { HELP_SECTIONS } from "@/lib/help-content";
 import { streamPath } from "@/lib/stream-rules";
 import { mount } from "./client-hooks";
 import { done, is, part } from "./check";
@@ -93,6 +97,18 @@ async function main(): Promise<void> {
     `Charged $35.00. We could not confirm that the video service started these captions. We keep checking. If any do not arrive, we refund them once the video service confirms it, ${GIVE_UP_HOURS} hours after the order at the earliest.`,
   ]);
   is("and the lesson holds the order", unknown.wrote, [[PATH, ["en"]]]);
+
+  part("Was RED (read before review): every page that promises the refund says when it comes");
+  const LATE = "once the video service confirms it";
+  const least = `${GIVE_UP_HOURS} hours after the request at the earliest`;
+  const terms = renderToStaticMarkup(createElement(TermsPage)).split("<").map((piece, at) => (at === 0 ? piece : piece.slice(piece.indexOf(">") + 1))).join("").replace(/\s+/g, " ");
+  // Read in its source: the page shows this card only while the video service takes lessons.
+  const feature = readFileSync("lib/feature-pages.ts", "utf8").replaceAll("${GIVE_UP_HOURS}", String(GIVE_UP_HOURS));
+  const help = HELP_SECTIONS.flatMap((s) => s.items.flatMap((item) => item.a)).join(" ");
+  for (const [where, words] of [["the Terms", terms], ["the features page", feature], ["the help", help]] as const) {
+    is(`${where}: after the service's answer, never by a set hour`, [words.includes(LATE), words.includes(least), words.includes(`not delivered within ${GIVE_UP_HOURS} hours`)], [true, true, false]);
+    is(`${where}: and at once when the service refuses`, /service refuses (it|the request)/.test(words), true);
+  }
   done();
 }
 

@@ -553,9 +553,12 @@ export default function TermsPage() {
           minute of the video, the minutes rounded up, for each language
           asked, and never less than {dollars(MIN_CENTS)} for one request. The
           price is shown before you confirm and is charged at once to the card
-          your plan is paid with, on an invoice of its own. If the captions in
-          a language are not delivered within {GIVE_UP_HOURS} hours, what was
-          paid for that language is refunded automatically. A refund counts as
+          your plan is paid with, on an invoice of its own. If the video
+          service refuses the request, all of it is refunded at once. If the
+          captions in a language are not delivered, what was paid for that
+          language is refunded automatically once the video service confirms
+          it, {GIVE_UP_HOURS} hours after the request at the earliest. If the
+          service gives no clear answer, a person looks at it. A refund counts as
           made only once Stripe confirms it. Until then we check it again on
           our own for about ten days, and the course&apos;s page in your studio
           shows the refund as not confirmed yet; if it is still not confirmed

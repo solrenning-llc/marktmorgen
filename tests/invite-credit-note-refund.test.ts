@@ -79,7 +79,7 @@ const note = (id: string, amount: number, parts: unknown = [], extra: Row = {}):
 });
 
 /** One daily run over the figure the invoice gives, its refunds and its credit notes: complete, the credit written, and how often the notes were asked for. */
-async function run(figure: number, given: Row[], written: unknown) {
+async function run(figure: number, given: Row[], written: unknown, bonusCents = 0) {
   redis.clear();
   [noted, refunds, notes, asked] = [figure, given, written, []];
   for (const [who, customer] of [["inviter", INVITER], ["invited", INVITED]]) {
@@ -88,7 +88,7 @@ async function run(figure: number, given: Row[], written: unknown) {
   }
   const invited = (await storeForEmail("invited@example.com"))!.sid;
   const inviter = (await storeForEmail("inviter@example.com"))!.sid;
-  redis.run(["SET", byKey(invited), JSON.stringify({ r: inviter, at: NOW - 60 * DAY, terms: { version: 1, sharePercent: 50, bonusCents: 0 } })]);
+  redis.run(["SET", byKey(invited), JSON.stringify({ r: inviter, at: NOW - 60 * DAY, terms: { version: 1, sharePercent: 50, bonusCents } })]);
   redis.run(["ZADD", ALL_KEY, NOW - 60 * DAY, invited]);
   return again();
 }
@@ -184,6 +184,21 @@ async function main(): Promise<void> {
   is("(the same refund and note again)", await run(1000, [refund("re_a", 4000)], [note("cn_a", 1000, [back("re_a", 4000)])]), PENDING);
   notes = [note("cn_a", 1000, [back("re_a", 1000)])];
   is("the next run that reads well pays: half of $60", await again(), [true, 3000, 0]);
+
+  part("The invited store's own bonus, written by a later run whose listing then fails, is counted all the same");
+  is("(a first run writes the share and the bonus)", [await run(0, [], [], 500), said], [[true, 5000, 0], [2, 0]]);
+  const bonus = creditKey(`bonus_${(await storeForEmail("invited@example.com"))!.sid}`);
+  redis.run(["DEL", bonus]);
+  const plain = redis.pipeline;
+  redis.pipeline = (async (batch: (string | number)[][]) => {
+    if (batch[0][0] === "ZADD" && redis.run(["GET", bonus])) throw new Error("synthetic: the listing failed");
+    return plain(batch);
+  }) as typeof redis.pipeline;
+  await again();
+  redis.pipeline = plain;
+  is("one earned, one store failed", said, [1, 1]);
+  await again();
+  is("the next run lists it, and counts nothing twice", said, [0, 0]);
   done();
 }
 

@@ -270,10 +270,10 @@ export function paidOn(invoice: Pick<PaidInvoice, "amount_paid" | "post_payment_
  * paid invoice is already written (more than 0 cents, so the invoice paid), the run that wrote that share did not
  * finish the bonus (its claim was unknown, Claude 5 on #2722), so it is written here, once for good, with the same
  * claim (SET NX, ours only on OK or this record read back) and at the first such invoice's time; an unknown claim
- * throws as above. Returns how many bonuses it wrote (0 or 1).
+ * throws as above. The bonus is counted in `counts` as soon as it is written, so one whose listing then fails is still said.
  */
-async function relist(ids: string[], sid: string, bonusCents: number): Promise<number> {
-  if (!ids.length) return 0;
+async function relist(ids: string[], sid: string, bonusCents: number, counts: InviteCounts): Promise<void> {
+  if (!ids.length) return;
   const bonusId = `bonus_${sid}`;
   const keys = [...ids, bonusId].map((id) => creditKey(id));
   const read = repliesFor(await redisPipeline(keys.map((key) => ["GET", key])), keys.length);
@@ -293,7 +293,6 @@ async function relist(ids: string[], sid: string, bonusCents: number): Promise<n
     if (!bonus && !firstPaid && credit.kind === "share" && credit.from === sid && credit.cents > 0) firstPaid = credit;
     if (credit.state === "owed" && credit.cents > 0) writes.push(["ZADD", mineKey(credit.to), credit.at, credit.id], ["SADD", OWED_KEY, credit.id]);
   });
-  let made = 0;
   const paidShare = firstPaid as Credit | null;
   if (bonusAbsent && paidShare && bonusCents > 0) {
     const bonus: Credit = { id: bonusId, kind: "bonus", to: sid, from: sid, cents: bonusCents, cur: paidShare.cur, at: paidShare.at, state: "owed" };
@@ -302,13 +301,12 @@ async function relist(ids: string[], sid: string, bonusCents: number): Promise<n
     // Taken: written meanwhile by another run, which lists it; the next run relists it if that run did not.
     if (claimed === "ours") {
       writes.push(["ZADD", mineKey(sid), bonus.at, bonusId], ["SADD", OWED_KEY, bonusId]);
-      made = 1;
+      counts.earned += 1;
     }
   }
-  if (!writes.length) return made;
+  if (!writes.length) return;
   const wrote = repliesFor(await redisPipeline(writes), writes.length);
   if (!wrote || wrote.some((reply) => countOf(reply) === null)) throw new UnknownReplyError("relisting invite credits: the write");
-  return made;
 }
 
 /** The most pages of a customer's paid invoices read; a list longer than that is not known whole. */
@@ -389,7 +387,7 @@ async function earnFrom(sid: string, nowSeconds: number, counts: InviteCounts): 
   if (!seen || seen.some((reply) => countOf(reply) !== 0 && countOf(reply) !== 1)) throw new UnknownReplyError("invite credits: EXISTS");
   // Written before: a credit still owed is put back on the lists it is paid from (both idempotent), so one whose
   // listing failed after its record was written is never left unpaid (L9).
-  counts.earned += await relist(ordered.filter((_, i) => countOf(seen[i]) === 1).map((inv) => inv.id), sid, terms.bonusCents);
+  await relist(ordered.filter((_, i) => countOf(seen[i]) === 1).map((inv) => inv.id), sid, terms.bonusCents, counts);
   // What the first invoice that could not be told apart said. It writes nothing, and the ones after it are still
   // earned: some answers never change (a note's refund that failed, beside another amount), and one such invoice must
   // not hold every later one back. It is thrown at the end, so the store's run counts as failed and the

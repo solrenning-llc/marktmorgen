@@ -183,6 +183,19 @@ async function main(): Promise<void> {
   const partly = await told(await apiStop(new Request("https://marktmorgen.com/api/v1/codes?id=promo_Old2", { method: "DELETE", headers: { Authorization: `Bearer ${key.key}` } })));
   is("API: off, older codes not read: the box stays as it was and nothing is said of it", [partly.status, partly.body.has_more, "checkout_box" in partly.body, await box()], [200, true, false, true]);
 
+  await fresh();
+  await setHasDiscounts(OWNER, true);
+  promos.push({ id: "promo_Old4", code: "OLD40", active: false });
+  listing = "more";
+  const seen = await ask({ action: "list" });
+  is("the studio: none on among those read, older ones not read: the box stays as it was", [seen.status, seen.body.complete, "box" in seen.body, await box()], [200, false, false, true]);
+  await fresh();
+  promos.push({ id: "promo_Old5", code: "OLD50", active: true });
+  listing = "more";
+  const some = await ask({ action: "list" });
+  is("the studio: one on among those read is enough for the box", [some.status, some.body.complete, await box()], [200, false, true]);
+  is("and nothing is said of a start that was not asked to stop", "canceled" in some.body, false);
+
   part("The studio's screen says each in words");
   await fresh();
   const screen = await mount(DiscountEditor, { selling: true });

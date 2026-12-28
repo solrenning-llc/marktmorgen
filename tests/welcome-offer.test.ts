@@ -138,6 +138,15 @@ async function main(): Promise<void> {
   part("One reminder, to someone who agreed and confirmed");
   await recordLead(store, claim, "Pantry Guide");
   store = (await storeForEmail(OWNER))!;
+  for (const [what, without] of [
+    ["a reminder the creator asked for", { welcomeOffer: { ...store.welcomeOffer, remind: false } }],
+    ["the creator's postal address", { welcomeOffer: { ...store.welcomeOffer, address: "" } }],
+    ["the store's numbers", { statsId: "" }],
+    ["the store's own id", { sid: null }],
+    ["the store's list", { listId: "" }],
+  ] as [string, Partial<typeof store>][]) {
+    is(`nothing set without ${what}`, await scheduleReminder({ ...store, ...without }, claim, token, asked + HOUR), false);
+  }
   is("set once", [await scheduleReminder(store, claim, token, asked + HOUR), await scheduleReminder(store, claim, token2, asked + 2 * HOUR)], [true, false]);
   const quiet = await ask("quiet@example.com", free.product.id, false);
   is("never for someone who did not agree", await scheduleReminder(store, (await readClaimFull(quiet))!, quiet, asked + HOUR), false);

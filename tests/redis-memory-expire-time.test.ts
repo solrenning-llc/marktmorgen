@@ -25,6 +25,7 @@ import { createConnection, createServer } from "node:net";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { CONTACT_FENCED_WRITE_IF } from "@/lib/contacts";
 import { MemoryRedis } from "@/lib/redis-memory";
 
 const script = (file: string, name: string) => readFileSync(file, "utf8").match(new RegExp(`const ${name} = \`([^\`]*)\``))?.[1] ?? "";
@@ -286,7 +287,7 @@ test("stand-in: SET with an end at this very millisecond leaves the key there; o
 });
 
 // The fence of lib/contacts.ts CONTACT_FENCED_WRITE_IF read with PTTL past 2^53: the mirror's `lifetime - left` is
-// number arithmetic, as Lua's, so a mark is lifted and the row written. The mirror is matched by the script's first line.
+// number arithmetic, as Lua's, so a mark is lifted and the row written.
 test(`stand-in: CONTACT_FENCED_WRITE_IF lifts a mark under a fence that ends at ${MAX}`, () => {
   const { store } = stillStore();
   store.run(["SET", "fence", "1"]);
@@ -295,7 +296,7 @@ test(`stand-in: CONTACT_FENCED_WRITE_IF lifts a mark under a fence that ends at 
   const sha1 = (text: string) => createHash("sha1").update(text).digest("hex");
   const keys = ["list", "marks", "agreed", "left", "fence", "companyMark"];
   const argv = ["field", "", "row", "print", sha1("1"), "1", "0", "0", "86400000"];
-  assert.equal(store.run(["EVAL", "-- marktmorgen:contact-fenced-write-if:v4\n", "6", ...keys, ...argv]), 1);
+  assert.equal(store.run(["EVAL", CONTACT_FENCED_WRITE_IF, "6", ...keys, ...argv]), 1);
   assert.equal(store.run(["HGET", "list", "field"]), "row");
   assert.equal(store.run(["HGET", "marks", "print"]), null);
 });

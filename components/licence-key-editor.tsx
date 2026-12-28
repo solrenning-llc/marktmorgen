@@ -158,7 +158,7 @@ export function LicenceKeyEditor({ product, handle }: { product: Product; handle
         elsewhereNote(Number(data.elsewhere) || 0),
         // Never a buyer left out without a word (#5285).
         leaving
-          ? `${count(leaving)} waiting ${leaving === 1 ? "buyer is" : "buyers are"} being refunded, so they have no key for now. If the refund does not go through, send the same list again.`
+          ? `${count(leaving)} waiting ${leaving === 1 ? "buyer was refunded, or is" : "buyers were refunded, or are"} being refunded, so they have no key for now. If a refund does not go through, send the same list again.`
           : null,
         unread
           ? `${count(unread)} waiting ${unread === 1 ? "buyer's order" : "buyers' orders"} could not be read, so ${unread === 1 ? "that buyer has" : "those buyers have"} no key yet and ${unread === 1 ? "keeps their" : "keep their"} place in line. Write to support@marktmorgen.com.`

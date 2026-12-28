@@ -1350,6 +1350,7 @@ async function serveWaiting(store: Store, product: Listing, origin: string): Pro
     }
     if (Date.now() >= until) return { ...line, unknown: true };
     let elsewhere = false;
+    let kept = false;
     if (PAID_AT_STRIPE.test(reference)) {
       if (!account) {
         line.disconnected += 1;
@@ -1361,6 +1362,7 @@ async function serveWaiting(store: Store, product: Listing, origin: string): Pro
         if (money === "leaving") line.leaving += 1;
         if (money === "back" || money === "leaving") continue;
         elsewhere = money === "elsewhere";
+        kept = money === "kept";
       } catch (error) {
         console.error("asking whether a waiting buyer was refunded failed", store.handle, error);
         // One buyer Stripe says nothing about holds nobody else up.
@@ -1372,11 +1374,15 @@ async function serveWaiting(store: Store, product: Listing, origin: string): Pro
     try {
       // An answer lost on the way may have given the key, and taken the place in line with it: read back, so the buyer
       // is still written to. One buyer who cannot be read holds nobody else up.
-      given = await keyForSale(store, product, reference, email).catch(async (error: unknown) => {
-        const kept = await keyOfSale(store, product, reference).catch(() => null);
-        if (kept?.state !== "issued") throw error;
-        return kept;
+      const give = () => keyForSale(store, product, reference, email).catch(async (error: unknown) => {
+        const found = await keyOfSale(store, product, reference).catch(() => null);
+        if (found?.state !== "issued") throw error;
+        return found;
       });
+      given = await give();
+      // The refund job marked it while a refund was on its way, and Stripe says now that the money stayed: that refund
+      // failed, and the job has not taken its mark off yet.
+      if (!given && kept && (await swapSale(store, product, reference, PENDING_REFUND_SALE, ""))) given = await give();
     } catch (error) {
       console.error("giving a waiting buyer their key failed", store.handle, error);
       // A key left the pool and is not known to have been given: the next buyer would take, and could lose, another one.

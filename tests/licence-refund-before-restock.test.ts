@@ -185,6 +185,13 @@ async function main(): Promise<void> {
   is("nobody is served", await asks(["STOCK-KKKK-0001"]), [0, 0]);
   is("the mark turns final and the place goes; a key is the refund job's to take back", [await saleOf(marked), await inLine(marked), await saleOf(keyed), await inLine(keyed), letterTo("buyer58@example.test")], [REFUNDED_SALE, 0, "STOCK-ZZZZ-0001", 0, 0]);
 
+  part("A sale marked while its refund was on its way, and the refund failed before the job took the mark off");
+  await empty();
+  const back = await waits("59");
+  await real([["HSET", `nl:keys:${store.statsId}:${id}:sale`, back, PENDING_REFUND_SALE]]);
+  refunds = [{ ...refund("59", "failed") }];
+  is("they are given a key and written to", [await asks(["STOCK-YYYY-0009"]), (await keyOfSale(store, product, back))?.state, letterTo("buyer59@example.test")], [[1, 0], "issued", 1]);
+
   part("The line is longer than one upload has time for");
   await empty();
   await waits("61");

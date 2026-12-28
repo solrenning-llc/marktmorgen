@@ -16,9 +16,9 @@ import { runStoreJob } from "@/lib/store-lock-wait";
  * sales have stopped (lib/quiet-sales.ts), and whether its numbers went off
  * course in another way (lib/store-alerts.ts). Runs every hour and keeps the
  * stores the day's runs have walked, so each store is reached once a day
- * however many there are, a store first visited later in the day is reached
- * that day wherever it sorts (issue #4005), and a run after the last store
- * reads nothing; each store is also marked looked-at for the day before
+ * however many there are, a store first visited before the day's last run is
+ * reached that day wherever it sorts (issue #4005), and a run after the last
+ * store reads nothing; each store is also marked looked-at for the day before
  * anything is read, so a store reached twice is read once.
  */
 export const maxDuration = 60;

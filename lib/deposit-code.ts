@@ -92,9 +92,10 @@ export function readDepositCodeRow(row: Record<string, unknown>): DepositCode | 
     (set(row.expires_at) && num(row.expires_at) === null) ||
     (minimumCents !== undefined && minimumCents !== null && minimum === null) ||
     (currencyOptions !== undefined && currencyOptions !== null && !(typeof currencyOptions === "object" && Object.keys(currencyOptions as object).length === 0)) ||
-    // Stripe sends applies_to only when asked (readDepositCode expands it): absent is a rule not read, never none.
-    !("applies_to" in coupon) ||
-    (coupon.applies_to !== null && coupon.applies_to !== undefined) ||
+    // The products it is only for, which readDepositCode asks for. Off everything, Stripe leaves it out: its specification
+    // has it optional and never null (openapi/spec3.json, version 2026-09-30, read 28 December 2026). Taken for a rule
+    // not read, that refused every such code.
+    set(coupon.applies_to) ||
     coupon.valid !== true ||
     !allSent(row, ["customer", "expires_at", "max_redemptions"]) ||
     !allSent(restrictions, ["minimum_amount"]) ||

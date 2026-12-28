@@ -154,7 +154,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 // ---------------------------------------------------------------------------
 // Fixtures in Stripe's shapes.
 // ---------------------------------------------------------------------------
-/** A promotion code with its coupon expanded (and applies_to, as readDepositCode asks). */
+/** A promotion code with its coupon expanded: off everything, so Stripe leaves applies_to out although it is asked for. */
 const promo = (over: Json = {}, coupon: Json = {}): Json => ({
   id: "promo_1Spring0001",
   object: "promotion_code",
@@ -165,7 +165,7 @@ const promo = (over: Json = {}, coupon: Json = {}): Json => ({
   max_redemptions: null,
   times_redeemed: 0,
   restrictions: { first_time_transaction: false, minimum_amount: null, minimum_amount_currency: null },
-  promotion: { type: "coupon", coupon: { id: "co_1Spring", object: "coupon", percent_off: 33, amount_off: null, currency: null, duration: "once", applies_to: null, valid: true, redeem_by: null, max_redemptions: null, ...coupon } },
+  promotion: { type: "coupon", coupon: { id: "co_1Spring", object: "coupon", percent_off: 33, amount_off: null, currency: null, duration: "once", valid: true, redeem_by: null, max_redemptions: null, ...coupon } },
   ...over,
 });
 const keyOf = (token: string) => `nl:rcode:link:${createHash("sha256").update(`nimbus-rcode:${token}`).digest("hex").slice(0, 40)}`;

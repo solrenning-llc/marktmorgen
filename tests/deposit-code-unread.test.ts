@@ -9,7 +9,7 @@ import { done, is, part } from "./check";
 
 process.env.STRIPE_SECRET_KEY = "sk_test_deposit_code_unread";
 const NOW = 1_800_000_000;
-const coupon = { id: "c1", percent_off: 25, amount_off: null, currency: null, valid: true, max_redemptions: null, redeem_by: null, applies_to: null };
+const coupon = { id: "c1", percent_off: 25, amount_off: null, currency: null, valid: true, max_redemptions: null, redeem_by: null };
 const row = (over: Record<string, unknown> = {}, couponOver: Record<string, unknown> = {}) => ({
   id: "promo_1",
   code: "SPRING",

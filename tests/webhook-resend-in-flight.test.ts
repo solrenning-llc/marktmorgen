@@ -290,7 +290,8 @@ async function main(): Promise<void> {
     redis.run(["DEL", `nl:rl:hooks:test:${one.statsId}`]);
     const failed = await failAll(`cs_inflight_no_line_${how.length}`);
     const quiet = console.error;
-    console.error = () => {};
+    const logged: string[] = [];
+    console.error = (...words: unknown[]) => { logged.push(String(words[0])); };
     const whole = redis.pipeline;
     redis.pipeline = (async (commands: (string | number)[][]) => {
       if (commands[0]?.[0] !== "LPUSH" || commands.length !== 2) return whole(commands);
@@ -301,7 +302,7 @@ async function main(): Promise<void> {
     redis.pipeline = whole;
     console.error = quiet;
     const kept = said.ok ? JSON.parse(String(redis.run(["GET", `nl:hooks:d:${said.delivery.id}`]))) as { state?: string; body?: string } : {};
-    is(`the line of a message that went out ${how}: its record keeps no name or email, where no closing would find it`, [kept.state, kept.body], ["delivered", ""]);
+    is(`the line of a message that went out ${how}: its record keeps no name or email, where no closing would find it, and the log says so`, [kept.state, kept.body, logged], ["delivered", "", ["keeping the record of a webhook sent by hand failed"]]);
     const again = await resendDelivery(one, failed.id);
     is("and it still stops a second one", again.ok ? "sent" : again.reason, "resent");
   }

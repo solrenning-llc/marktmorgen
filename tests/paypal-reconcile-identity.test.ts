@@ -15,6 +15,8 @@
  * Test by Codex X8 (X8-20261113-1727 and -1817 reports), transcribed by Claude 2; PayPal, Stripe, Redis and the
  * book are synthetic.
  */
+import { createHmac } from "node:crypto";
+import { deriveKey } from "@/lib/secret-box";
 import { paypalChecks, connectPayPal, payWithPayPal, settlePayPal } from "@/lib/paypal-payouts";
 import { readBook } from "@/lib/affiliates";
 import type { Store } from "@/lib/store";
@@ -185,6 +187,24 @@ async function main(): Promise<void> {
   tamper = null;
   is("both paid lines are booked, none left waiting", [cased.paid, cased.waiting, cased.released], [2, 0, 0]);
   is("the book holds both amounts once, and the batch is closed", [await paidCents(store), await fields()], [4500, []]);
+
+  part("A batch sent before addresses were compared in lower case kept the print of the address exactly as it was");
+  await seed(store);
+  next = "make";
+  is("control: a batch is made", (await payWithPayPal(store)).ok, true);
+  const printed = (address: string) => createHmac("sha256", deriveKey("paypal-payout-receiver/v1")!).update(address).digest("hex");
+  const [flat] = await redis.pipeline([["HGETALL", OPEN]]);
+  let rewritten = 0;
+  for (let i = 0; i < (flat as string[]).length; i += 2) {
+    const [field, was] = (flat as string[]).slice(i, i + 2);
+    const now = was.replace(printed("sara@example.com"), () => ((rewritten += 1), printed("Sara@Example.com")));
+    await redis.pipeline([["HSET", OPEN, field, now]]);
+  }
+  is("control: the line keeps such a print", rewritten, 1);
+  tamper = (body) => { for (const item of body.items) if (item.payout_item.receiver === "sara@example.com") item.payout_item.receiver = "Sara@Example.com"; };
+  const before = await settlePayPal(store);
+  tamper = null;
+  is("the same address is booked, none left waiting", [before.paid, before.waiting, await paidCents(store), await fields()], [2, 0, 4500, []]);
 
   part("Was RED (read before the conference): the server got its own data key while a batch was on its way");
   const dataKey = process.env.NIMBUS_DATA_KEY;

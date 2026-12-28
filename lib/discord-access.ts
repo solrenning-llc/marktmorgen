@@ -156,20 +156,30 @@ async function deletedMeanwhile(store: Store, email: string, began: number): Pro
  * looks at the server again. Answers "kept", or why the join did not end well.
  */
 async function keepJoined(store: Store, room: string, serverId: string, userId: string, member: Member, began: number, at?: number): Promise<"kept" | "off" | "failed"> {
-  if (!(await keepJoinedMember(room, store, userId, member, at))) return "off";
+  // One whose answer did not come may have been written: a deletion over by then is looked for all the same.
+  let unsaid: unknown;
+  const written = await keepJoinedMember(room, store, userId, member, at).catch((error: unknown) => {
+    unsaid = error ?? new Error("a Discord join's record");
+    return null;
+  });
+  if (written === false) return "off";
   if (await deletedMeanwhile(store, member.e, began)) {
     // Forgotten first: if that fails, the row still names every role, and nothing is taken that a check would give back.
     // An answer that did not come may be of a row already deleted: looked for, and its roles are then nobody else's to take.
-    // Asked twice: their deletion is over, so nothing would forget them before their access ends, or they join or are deleted again.
+    // Asked again until it answers, twice at the most, since the row can go and the link from their address stay: their deletion is over, so nothing would forget them before their access ends, or they join or are deleted again.
     let row: Member | null | undefined;
     let why: unknown;
-    for (let tries = 0; tries < 2 && row !== null; tries += 1) {
-      row = await forgetMember(room, store.sid, userId, member.e).then(() => null, (error: unknown) => {
+    let answered = false;
+    for (let tries = 0; tries < 2 && !answered; tries += 1) {
+      row = await forgetMember(room, store.sid, userId, member.e).then(() => {
+        answered = true;
+        return null;
+      }, (error: unknown) => {
         why = error;
         return readMember(room, userId).catch(() => undefined);
       });
-      if (row === undefined) break;
     }
+    if (row === null && !answered) console.error(`The Discord record of a buyer deleted while they joined is gone, but the link from their address may be left (store ${store.sid})`, why);
     if (row === undefined) console.error(`Up to ${member.r.length} Discord role(s) given while their buyer was being deleted may have no record left: neither the deletion nor the read after it answered (store ${store.sid})`, why);
     if (row) console.error(`The Discord record of a buyer deleted while they joined, or not known not to be, could not be taken away: it stays, with their address and ${member.r.length} role(s), until their access ends, or they join or are deleted again (store ${store.sid})`, why);
     if (row !== null) return "failed";
@@ -181,6 +191,7 @@ async function keepJoined(store: Store, room: string, serverId: string, userId: 
     if (left) console.error(`${left} Discord role(s) given while their buyer was being deleted, or while that could not be read, could not be taken back (store ${store.sid})`);
     return "failed";
   }
+  if (written === null) throw unsaid;
   const server = await readServerOrThrow(room).catch(() => undefined);
   if (server === undefined || server?.id === serverId) return "kept";
   await forgetMember(room, store.sid, userId, member.e);

@@ -229,6 +229,34 @@ async function main(): Promise<void> {
   const forgotten = await leftOver(async () => is("they are forgotten, and the answer to it is lost: asked to try again", (await join()).ok, false));
   redis.pipeline = before;
   is("the row is gone, so its role is taken back now", [forgotten, roles], [[0, "", false, { member: false, link: null }], [`PUT ${ROLE}`, `DELETE ${ROLE}`]]);
+  // The row goes at the first try and its answer is lost; the link from their address goes only with a try that ends.
+  await nobody();
+  whileGiven = erasedMeanwhile;
+  let tries = 0;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (!commands.some((c) => c[0] === "HDEL" && c[1] === memberKey)) return before(commands);
+    tries += 1;
+    if (tries > 1) return before(commands);
+    await before([["HDEL", memberKey, USER]]);
+    throw new Error("synthetic: only the row deleted, and the answer lost");
+  }) as typeof redis.pipeline;
+  const rowOnly = await leftOver(join);
+  redis.pipeline = before;
+  is("the row is gone after the first try, and it is asked again until it answers: the link goes too", [tries, rowOnly], [2, [0, "", false, { member: false, link: null }]]);
+  await nobody();
+  whileGiven = erasedMeanwhile;
+  let lostOnce = false;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    const replies = await before(commands);
+    if (!lostOnce && commands.some((c) => c[0] === "EVAL" && c.includes(memberKey) && c.includes("HSET"))) {
+      lostOnce = true;
+      throw new Error("synthetic: they are kept, and the answer lost");
+    }
+    return replies;
+  }) as typeof redis.pipeline;
+  const unheard = await join().then((got) => got.ok, () => "threw");
+  redis.pipeline = before;
+  is("deleted meanwhile, and the answer to the write that kept them is lost: they are forgotten all the same", [lostOnce, unheard, await kept(), roles], [true, false, { member: false, link: null }, [`PUT ${ROLE}`, `DELETE ${ROLE}`]]);
   await nobody();
   whileGiven = erasedMeanwhile;
   let cut = false;

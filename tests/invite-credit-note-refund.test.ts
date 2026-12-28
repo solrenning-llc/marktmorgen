@@ -50,11 +50,12 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     if (down) throw new TypeError("fetch failed");
     return Array.isArray(notes) ? list(notes as Row[]) : Response.json(notes);
   }
-  if (path === `/customers/${INVITER}`) return Response.json({ id: INVITER, object: "customer", balance: 0, currency: "usd" });
-  if (path === `/customers/${INVITER}/balance_transactions`) {
+  const customer = [INVITER, INVITED].find((id) => path === `/customers/${id}` || path === `/customers/${id}/balance_transactions`);
+  if (customer && path === `/customers/${customer}`) return Response.json({ id: customer, object: "customer", balance: 0, currency: "usd" });
+  if (customer) {
     if (init?.method !== "POST") return list([]);
     const form = new URLSearchParams(String(init.body));
-    return Response.json({ id: "cbtxn_NoteOnce001", object: "customer_balance_transaction", customer: INVITER, amount: Number(form.get("amount")), currency: form.get("currency"), metadata: { nimbus_invite_credit: form.get("metadata[nimbus_invite_credit]") } });
+    return Response.json({ id: "cbtxn_NoteOnce001", object: "customer_balance_transaction", customer, amount: Number(form.get("amount")), currency: form.get("currency"), metadata: { nimbus_invite_credit: form.get("metadata[nimbus_invite_credit]") } });
   }
   throw new Error(`unexpected synthetic operation ${init?.method} ${path}`);
 }) as typeof fetch;

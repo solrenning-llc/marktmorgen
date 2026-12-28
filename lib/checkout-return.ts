@@ -7,10 +7,10 @@
  *   - "none": provably nothing was charged. The session is open or expired
  *     and unpaid, no subscription was made, and its PaymentIntent is absent,
  *     waiting for a payment method or canceled, with no charge or only a
- *     failed one.
+ *     failed one of its own with nothing captured.
  *   - "declined": the bank or card refused it. The PaymentIntent waits for
  *     another payment method after an error, with no charge or only a failed
- *     one: nothing was charged either, and the buyer is told what to do.
+ *     one of its own with nothing captured: nothing was charged either, and the buyer is told what to do.
  *   - "checking": anything else, an answer in another shape included. The page
  *     never says "not charged" on it (lib/call-series-billing.ts keeps the same
  *     rule): it asks the buyer not to pay again while it is checked.

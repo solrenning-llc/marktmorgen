@@ -40,7 +40,7 @@ async function whileMailing(short: boolean) {
   if (!started.ok) throw new Error(started.reason);
   const key = `nl:import:${started.job.id}`;
   const kept = JSON.parse(String((await redis.pipeline([["GET", key]]))[0])) as ImportJob;
-  await redis.pipeline([["SET", key, JSON.stringify({ ...kept, kind: "purchases", state: "mailing", total: 3, done: 2, ...(short ? { short: true } : {}), options: { ...kept.options, email: true } })]]);
+  await redis.pipeline([["SET", key, JSON.stringify({ ...kept, kind: "purchases", state: "mailing", total: 3, done: 2, ...(short ? { short: true, counts: { ...kept.counts, errors: 1 } } : { counts: { ...kept.counts, errors: 1 } }), options: { ...kept.options, email: true } })]]);
   const headers = { cookie: `${SESSION_COOKIE}=${await openSession(OWNER)}` };
   const told = ((await (await GET(new NextRequest(`https://marktmorgen.com/api/store/import?id=${started.job.id}`, { headers }))).json()) as { import: ImportView }).import;
   answering(new NextRequest("https://marktmorgen.com/studio/import", { headers }));
@@ -55,8 +55,8 @@ async function whileMailing(short: boolean) {
 
 async function main() {
   part("It stopped, and is still emailing the people it brought in");
-  is("said at once, where it is asked about and on the page", (await whileMailing(true)).map((html) => html.includes("Stopped before the end. Emailing buyers: 0 sent")), [true, true]);
-  is("(control) one that did not stop only says that it emails", (await whileMailing(false)).map((html) => [html.includes("Emailing buyers: 0 sent"), html.includes("Stopped")]), [[true, false], [true, false]]);
+  is("said at once, where it is asked about and on the page", (await whileMailing(true)).map((html) => html.includes("Stopped before the end. The file below says why. Emailing buyers: 0 sent") && html.includes("Download the rows that were not brought in")), [true, true]);
+  is("(control) one that did not stop only says that it emails", (await whileMailing(false)).map((html) => [html.includes("Emailing buyers: 0 sent"), html.includes("Stopped"), html.includes("Download")]), [[true, false, false], [true, false, false]]);
 
   const WHY = "Your store's data room is full.";
   const report = async (rows: [number, string, string, string][], errors: number) => {

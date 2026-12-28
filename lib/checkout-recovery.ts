@@ -41,7 +41,7 @@
  */
 import { fromPrice, listedLengths } from "@/lib/call-lengths";
 import { takeDataBytes } from "@/lib/store-data";
-import { ensureListId, saleHandles, storeRef } from "@/lib/store";
+import { saleHandles } from "@/lib/store";
 import { activeIntro } from "@/lib/intro-price";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { normaliseEmail } from "@/lib/auth";
@@ -232,15 +232,12 @@ return 1`;
  * that erasure cannot find, and a note whose link was never written only
  * names a key that is not there; the link is written only while its note is
  * still there and the address was not deleted from the store
- * (MOVE_STOP_LINK_IF_NOTED). Throws when either is not confirmed
+ * (MOVE_STOP_LINK_IF_NOTED; `listId` is that store's own list, which keeps who was deleted). Throws when either is not confirmed
  * written, or when there is no key to sign with: nothing is sent then.
  */
-export async function moveStopLink(store: Store, email: string): Promise<{ page: string; oneClick: string }> {
+export async function moveStopLink(store: Store, email: string, listId: string): Promise<{ page: string; oneClick: string }> {
   const key = deriveKey("move-stop");
   if (!key || !store.statsId) throw new Error("no key to sign a moved member's stop link with");
-  // The import gave the store its list (listFor), which this copy of the store may have been read before.
-  const listId = store.listId ?? (await ensureListId(storeRef(store)))?.listId;
-  if (!listId) throw new Error("the store's list could not be read");
   const token = createHmac("sha256", key).update(`${store.statsId}|${normaliseEmail(email)}`).digest("hex").slice(0, 40);
   const grant = { k: store.statsId, e: normaliseEmail(email), h: store.handle, n: store.name, w: "move" };
   const notes = noteForErasure(store.statsId, email, linkKey(token));

@@ -6,6 +6,8 @@
  * later erasure could find it. Synthetic only: Redis is lib/redis-memory.ts, the address is made up.
  */
 import { moveStopLink } from "@/lib/checkout-recovery";
+import { listFor } from "@/lib/imports";
+import { claimHandle, ensureStatsId, storeForEmail } from "@/lib/store";
 import { forgetNoted } from "@/lib/erasure-index";
 import type { Store } from "@/lib/store";
 import { suppressedKey, suppressionPrint } from "@/lib/suppression";
@@ -37,7 +39,7 @@ async function withBetween(between: () => Promise<void>): Promise<{ threw: boole
     return replies;
   };
   try {
-    await moveStopLink(store, member);
+    await moveStopLink(store, member, LIST);
     return { threw: false, error: "", sent };
   } catch (error) {
     return { threw: true, error: String((error as Error)?.message ?? error), sent };
@@ -72,12 +74,19 @@ async function main(): Promise<void> {
     is("and no grant holding the address is written", linkKeys(), []);
   }
 
-  part("A store whose list cannot be found: whether the address was deleted is not known, so no link and no note");
+  part("The list the link is held to is that store's own (lib/imports.ts, listFor), or none is given and nothing is sent");
   {
     redis.clear();
-    const said = await moveStopLink({ ...store, listId: null, email: "race-owner@example.test" } as unknown as Store, member).then(() => "given", (error: unknown) => String((error as Error).message));
-    is("refused, and why is said", said, "the store's list could not be read");
+    const OWNER = "race-owner@example.test";
+    const listOf = (one: Store) => listFor(one).catch((error: unknown) => (error as Error).message);
+    is("a store that is not there", await listOf({ ...store, listId: null, email: OWNER } as unknown as Store), "the store's list could not be read");
     is("nothing is written", redis.keys(), []);
+    await claimHandle(OWNER, "race-first", "Race first", "");
+    const first = (await ensureStatsId(OWNER))!;
+    const given = await listOf({ ...first, listId: null } as Store);
+    is("a store given its list since this copy of it was read", given, (await storeForEmail(OWNER))!.listId);
+    is("a copy that has it asks for nothing", await listOf({ ...store, email: OWNER } as Store), LIST);
+    is("another store made since at the same address: never its list", await listOf({ ...first, listId: null, statsId: STATS } as Store), "the store's list could not be read");
   }
 
   part("Control: with no erasure in between, the link is written and noted");

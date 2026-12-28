@@ -1077,10 +1077,11 @@ const DELETED = "Deleted from your store before, so left alone";
  * The store's list, given one when it has none yet (as a deletion gives one), so that who was deleted can be checked
  * where the rows are written: a store made before every store had a list is checked the same way.
  */
-async function listFor(store: Store): Promise<string> {
-  const listId = store.listId ?? (await ensureListId(storeRef(store)))?.listId;
-  if (!listId) throw new Error("the store's list could not be read");
-  return listId;
+export async function listFor(store: Store): Promise<string> {
+  // Read by the account when this copy has none: only this very store's counts, never one made since at the address.
+  const own = store.listId ? store : await ensureListId(storeRef(store));
+  if (!own?.listId || own.statsId !== store.statsId) throw new Error("the store's list could not be read");
+  return own.listId;
 }
 
 /** How the rows' writes check the store's deleted people in the same step (lib/imported-purchases.ts, lib/move-members.ts). */
@@ -1890,11 +1891,12 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   // Those left out for it are counted as not emailed only once nothing is put back, so a pass tried again never
   // counts them twice.
   let refusedCount = 0;
+  let listId = "";
   if (messages.length) {
     let deleted: Set<string>;
     let refused: Set<string>;
     try {
-      const listId = await listFor(store).catch(() => {
+      listId = await listFor(store).catch(() => {
         throw new UnknownReplyError("the store's list");
       });
       // Every store email names its list (stopTags), so a bounce for good or a spam report on it takes the address off
@@ -1972,7 +1974,7 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   if (members) {
     try {
       for (const message of sending) {
-        const stop = await moveStopLink(store, message.to);
+        const stop = await moveStopLink(store, message.to, listId);
         message.text = [message.text, ...moveFoot(store, stop.page)].join("\n");
         message.headers = { "List-Unsubscribe": `<${stop.oneClick}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" };
       }
@@ -2445,7 +2447,7 @@ export async function sendMoveReminders(deadline: number, now = Date.now()): Pro
       // taken is given back and the reminder is put back in line (review of #3476, MEDIUM 1).
       let stop: Awaited<ReturnType<typeof moveStopLink>>;
       try {
-        stop = await moveStopLink(store, letter.to);
+        stop = await moveStopLink(store, letter.to, await listFor(store));
       } catch (error) {
         await releaseMoved(store, 1);
         await releaseDay(1, day);

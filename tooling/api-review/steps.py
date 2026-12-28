@@ -7,10 +7,11 @@ It decides only the plain course of a PR, and gives every other case to a person
 - once it left nothing open at the head, the second one's complete review there, and after each answer to that, the first
   one's conference, and the second one's where the first one's is READY, from the last head the second one reviewed;
 - at most two answers before the second one's complete review, and two after it (DC (i) and (m));
-- a run that does not count asked for again, once (RA (c)); and one the provider refused asked for once without tests where
+- a run that does not count asked for again, once at that head (RA (c)); and one the provider refused asked for once
+  there without tests where
   the other reviewer made or owes the same one with tests, which is what lets it count. Where the other one does not, the
   PR ends there (DC (m), item 4). In a PR that changes a script of Redis that a scripts/test_*_redis.py reads, a run
-  without tests does not count, so it is not asked for again (RA (f)).
+  without tests does not count, so at that head it is not asked for again (RA (f)).
 A PR whose first complete review was refused so follows DC without (m): the two reviewers at once, in both rounds.
 Where the last of them end in READY, a person still decides when a run that does not count, of any round, left a finding,
 whose situation has to be read, or when a review that counts, of any round, ran no test. At each head reviewed one of them

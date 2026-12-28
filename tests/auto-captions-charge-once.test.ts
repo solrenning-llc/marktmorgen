@@ -53,6 +53,8 @@ let customerBalance = 0;
 let balanceTxns: BalanceTxn[] = [];
 /** A credit to the balance is made and its answer lost. */
 let creditAnswerLost = false;
+/** A discount on the customer, taken off every invoice's price. */
+let discount = 0;
 /** One invoice cannot be read; or it, or a payment, says something else than what happened. */
 let invoiceDown = false;
 let invoiceSaid: Record<string, unknown> = {};
@@ -130,7 +132,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   }
   if (path === "/invoiceitems") {
     const invoice = invoiceOf(String(body.get("invoice")));
-    if (invoice) invoice.amount_due += Number(body.get("amount"));
+    if (invoice) invoice.amount_due += Number(body.get("amount")) - discount;
     return answer({ id: `ii_${invoice?.id}` });
   }
   const action = /^\/invoices\/([^/]+)\/(finalize|pay|void)$/.exec(path);
@@ -175,7 +177,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   }
   if (/^\/invoices\/[^/]+$/.test(path) && method === "GET") {
     if (invoiceDown) return json({ error: { type: "api_error", message: "down" } }, 500);
-    return json({ ...invoiceOf(path.slice("/invoices/".length)), ...invoiceSaid });
+    const invoice = invoiceOf(path.slice("/invoices/".length));
+    return json({ starting_balance: 0, ending_balance: 0, total: invoice?.amount_due, post_payment_credit_notes_amount: 0, ...invoice, ...invoiceSaid });
   }
   if (path.startsWith("/payment_intents/")) {
     const id = decodeURIComponent(path.slice("/payment_intents/".length));
@@ -235,6 +238,7 @@ function reset(): void {
   customerBalance = 0;
   balanceTxns = [];
   creditAnswerLost = false;
+  discount = 0;
   invoiceDown = false;
   invoiceSaid = {};
   intentSaid = {};
@@ -587,9 +591,49 @@ async function main(): Promise<void> {
   await looks(T + 75 * 3_600_000);
   is("and nothing goes back twice", [back(), refunds.length, credited(), credits().length, gone()], [7_000, 1, 5_000, 1, true]);
 
+  reset();
+  discount = 2_400;
+  is("control: a discount on the customer, $96 of $120 charged", [await ask(T), invoices[0].amount_due], ["asked", 9_600]);
+  advance(49 * 3_600_000);
+  await looks(T + 49 * 3_600_000);
+  is("the card has all it paid: settled, nothing to the balance", [back(), credited(), gone()], [9_600, 0, true]);
+  reset();
+  discount = 2_400;
+  customerBalance = -5_000;
+  await ask(T);
+  advance(49 * 3_600_000);
+  await looks(T + 49 * 3_600_000);
+  is("and with a part from the balance: each has what it paid", [back(), credited(), gone()], [4_600, 5_000, true]);
+
+  reset();
+  payAnswerLost = true;
+  listDown = true;
+  customerBalance = -5_000;
+  await ask(T);
+  payAnswerLost = false;
+  listDown = false;
+  advance(16 * 60_000);
+  await syncAutoCaptions(VIDEO, T + 16 * 60_000);
+  is("an order settled later names what is owed", (JSON.parse(String(redis.run(["GET", KEY]))) as { owed?: { cents: number } }).owed?.cents, PRICE);
+  await looks(T + 60 * 60_000);
+  is("and both parts go back", [back(), credited(), gone()], [7_000, 5_000, true]);
+
+  reset();
+  await ask(T);
+  const older = JSON.parse(String(redis.run(["GET", KEY]))) as Record<string, unknown>;
+  redis.run(["SET", KEY, JSON.stringify({ ...older, owed: { cents: null, key: "nl-captions:older:refund", since: T, looks: 0 } })]);
+  // Its first try named no amount: Stripe refuses that key for a request that names one.
+  replays.set("nl-captions:older:refund", { status: 400, body: { error: { type: "idempotency_error", message: "synthetic: another request had this key" } } });
+  // The customer owed $50 before: the card paid that too, and it is not the captions'.
+  invoices[0].amount_due = 17_000;
+  await looks(T + 3_600_000);
+  is("a record that names no amount: the price goes back, not all that the card paid", [back(), gone()], [12_000, true]);
+
   for (const [what, set] of [
     ["the invoice does not read", () => { invoiceDown = true; }],
     ["its total is another", () => { invoiceSaid = { total: 13_000 }; }],
+    ["it is for more than the captions", () => { invoiceSaid = { total: 13_000, ending_balance: 1_000 }; }],
+    ["a credit note was made for it by hand", () => { invoiceSaid = { post_payment_credit_notes_amount: 12_000 }; }],
     ["it is another customer's", () => { invoiceSaid = { customer: "cus_Other0000001" }; }],
     ["another payment paid it", () => { invoiceSaid = { payment_intent: "pi_Other00000001" }; }],
     ["it is another invoice", () => { invoiceSaid = { id: "in_Other00000001" }; }],

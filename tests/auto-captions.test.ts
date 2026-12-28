@@ -47,9 +47,9 @@ let refundAnswer: "succeeded" | "pending" | "failed" | "error" = "succeeded";
 let listAnswer: "ok" | "error" | "more" = "ok";
 const CHARGED = 12000;
 /** What the card paid on the captions invoice (less than the price when a credit balance paid part). */
+let cardPaid = CHARGED;
 /** What went back to the credit balance. */
 const toBalance: { id: string; amount: number }[] = [];
-let cardPaid = CHARGED;
 const FOLDER = "a".repeat(32);
 /** The captions invoice as Stripe keeps it, for its list (the one invoice id the fake makes). */
 let invoiceState: { status: string; mark: string; customer: string } | null = null;
@@ -101,7 +101,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   }
   // What the card did not pay of CHARGED, the credit balance did.
   if (path === "/invoices/in_Captions000001" && method === "GET") {
-    return json({ object: "invoice", id: "in_Captions000001", customer: "cus_Store000001", payment_intent: "pi_Captions000001", status: "paid", currency: "usd", total: CHARGED, amount_due: cardPaid, amount_paid: cardPaid, starting_balance: cardPaid - CHARGED, ending_balance: 0 });
+    return json({ object: "invoice", id: "in_Captions000001", customer: "cus_Store000001", payment_intent: "pi_Captions000001", status: "paid", currency: "usd", total: CHARGED, amount_due: cardPaid, amount_paid: cardPaid, post_payment_credit_notes_amount: 0, starting_balance: cardPaid - CHARGED, ending_balance: 0 });
   }
   if (path === "/customers/cus_Store000001/balance_transactions") {
     if (method === "GET") return json({ object: "list", has_more: false, data: toBalance.slice().reverse() });

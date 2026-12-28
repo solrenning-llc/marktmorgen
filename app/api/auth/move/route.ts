@@ -62,7 +62,9 @@ export async function POST(request: NextRequest) {
   try {
     moved = await spendMoveLink(token);
   } catch {
+    // The link may be spent or not, and nothing has moved: said as a move that could not be finished, never "expired".
     console.error("address move failed");
+    return away("/signin?status=move-unread");
   }
   if (!moved) return away("/signin?status=expired");
 

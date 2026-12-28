@@ -165,6 +165,19 @@ async function main(): Promise<void> {
   const afterClosing = await answer(cancelled.state, cancelled.cookie);
   is("so a code brought back after that opens nothing", [afterClosing.headers.get("location"), tokenCalls.length], ["https://marktmorgen.com/signin?status=google-expired", 1]);
 
+  const unread = await begin();
+  const held = redis.pipeline.bind(redis), quiet = console.error;
+  redis.pipeline = (async (commands: Parameters<typeof held>[0]) => {
+    if (commands.some((command) => command[0] === "GETDEL")) throw new Error("Redis request timed out");
+    return held(commands);
+  }) as typeof redis.pipeline;
+  console.error = () => {};
+  const lost = await answer(unread.state, unread.cookie).catch(() => new Response(null, { status: 500 }));
+  redis.pipeline = held;
+  console.error = quiet;
+  is("the database does not answer as the state is read: back at the login, told so, the cookie gone, and no code traded",
+    [lost.headers.get("location"), /nl_gsi=; Path=\/api\/integrations\/google; Max-Age=0/.test(lost.headers.get("set-cookie") ?? ""), tokenCalls.length], ["https://marktmorgen.com/signin?status=google-error", true, 1]);
+
   part("Only an address Google answers for, and has confirmed");
   is("email_verified false", (await loginWith((n) => good(n, { email_verified: false }))).location, "https://marktmorgen.com/signin?status=google-unverified");
   is("email_verified missing", (await loginWith((n) => good(n, { email_verified: undefined }))).location, "https://marktmorgen.com/signin?status=google-unverified");

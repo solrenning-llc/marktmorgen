@@ -56,7 +56,9 @@ export async function POST(request: NextRequest) {
   try {
     owner = await takeSignInLink(token);
   } catch {
+    // The link may be spent or not: what it said is not known, and "expired" would be a guess.
     console.error("sign-in callback failed");
+    return redirectTo(origin, "/signin?status=login-unknown");
   }
   // Two-step login, the session, the recovery address, the browser this was
   // in: the same for every proven address (lib/signin-finish.ts).

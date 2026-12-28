@@ -98,7 +98,7 @@ async function main(): Promise<void> {
     screen.unmount();
     return lines;
   };
-  const WAITS = "Waiting for the closing day: 1. Stripe does not let us send what is left to them now, or an earlier refund or dispute does not say which invoice it was for. On the closing day we send what we can and email them about the rest. You do not need to press the button again before then.";
+  const WAITS = "Waiting for the closing day: 1. We cannot send what is left to them now, or an earlier refund or dispute does not say which invoice it was for. On the closing day we send what we can and email them about the rest. You do not need to press the button again before then.";
 
   part("Was RED: an earlier refund names no invoice, so nothing can be sent yet");
   refunds = [{ pi: B, amount: 300, inv: null }];

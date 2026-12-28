@@ -407,9 +407,10 @@ export const WAIT_CONFIRM_UNITS = 1;
 
 /**
  * Presses the button in the email: the address now counts, and joins the creator's list if it asked to. `first` is
- * true when this press found the spot unconfirmed, or put somebody deleted from the store back on the list, false on
- * any press after; read and then written in two trips, so two presses at once can both see true: a filter only, never
- * a count (lib/path-lead.ts decides once). "busy" is a press that did not finish, or is not known to have: the page
+ * true when this press found the spot unconfirmed. On a press after that one it is false, unless the press put somebody
+ * deleted from the store back on the list and the request of the store's that asking for the lead takes was allowed.
+ * Read and then written in two trips, so two presses at once can both see true: a filter only, never a count
+ * (lib/path-lead.ts decides once). "busy" is a press that did not finish, or is not known to have: the page
  * says to press the link again, and nothing of what was or was not saved.
  */
 export async function confirmSpot(token: string, store: Store | null): Promise<{ ok: true; productId: string; first: boolean } | { ok: false; reason?: "busy"; first?: boolean }> {

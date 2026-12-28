@@ -44,6 +44,21 @@ async function main() {
     is("the form has two statements to confirm", said.length, 2);
     is("the email repeats each as it was shown", said.map((words) => emails[kind].includes(`"${words}"`)), [true, true]);
   }
+  part("Read before review: the kind is changed after the boxes were checked");
+  const view = await mount(ReportForm as never, {} as never);
+  const checks = () => find(view.tree(), (n) => n.type === "input" && n.props?.type === "checkbox").map((n) => n.props!.checked);
+  const radios = () => find(view.tree(), (n) => n.type === "input" && n.props?.type === "radio");
+  const press = async (n: { props?: Record<string, unknown> }) => {
+    (n.props!.onChange as (e: unknown) => void)({ target: { checked: true } });
+    await view.settle();
+  };
+  for (const at of [0, 1]) await press(find(view.tree(), (n) => n.type === "input" && n.props?.type === "checkbox")[at]);
+  is("(control) both are checked", checks(), [true, true]);
+  await press(radios()[0]);
+  is("the same kind again leaves them", checks(), [true, true]);
+  await press(radios()[1]);
+  is("the other kind asks for its own two", [checks(), radios()[1].props!.checked], [[false, false], true]);
+
   is("penalty of perjury is said of a copyright notice alone", [/perjury/.test(emails.copyright), /perjury|authorized/.test(emails.other)], [true, false]);
   done();
 }

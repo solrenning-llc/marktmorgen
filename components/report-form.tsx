@@ -25,6 +25,13 @@ export function ReportForm({ url: given }: { url: string }) {
   const set = (name: keyof typeof fields) => (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setFields({ ...fields, [name]: event.target.value });
   const copyright = kind === "copyright";
   const statements = REPORT_STATEMENTS[kind];
+  // Each kind has statements of its own: one confirmed for the other kind is not confirmed for this one.
+  const choose = (next: ReportKind) => {
+    if (next === kind) return;
+    setKind(next);
+    setGoodFaith(false);
+    setAccurate(false);
+  };
 
   async function send(event: React.FormEvent) {
     event.preventDefault();
@@ -82,7 +89,7 @@ export function ReportForm({ url: given }: { url: string }) {
         <div className="mt-2 grid gap-2 sm:grid-cols-2">
           {([["copyright", "Copyright infringement"], ["other", "Other illegal content"]] as const).map(([value, label]) => (
             <label key={value} className="flex items-center gap-3 rounded-2xl border border-line bg-paper px-4 py-3 text-ink">
-              <input type="radio" name="kind" value={value} checked={kind === value} onChange={() => setKind(value)} className="size-5 accent-violet-brand" />
+              <input type="radio" name="kind" value={value} checked={kind === value} onChange={() => choose(value)} className="size-5 accent-violet-brand" />
               <span className="font-semibold">{label}</span>
             </label>
           ))}

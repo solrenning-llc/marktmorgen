@@ -58,8 +58,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   throw new Error(`unexpected synthetic request ${path}`);
 }) as typeof fetch;
 
-const paidRow = { id: "inpay_X8ListObject", invoice: INV, status: "paid", payment: { type: "payment_intent", payment_intent: PI } };
-const paidRow2 = { id: "inpay_X8ListObject2", invoice: INV, status: "paid", payment: { type: "payment_intent", payment_intent: PI2 } };
+const paidRow = { id: "inpay_X8ListObject", invoice: INV, status: "paid", amount_paid: 500, payment: { type: "payment_intent", payment_intent: PI } };
+const paidRow2 = { id: "inpay_X8ListObject2", invoice: INV, status: "paid", amount_paid: 500, payment: { type: "payment_intent", payment_intent: PI2 } };
 
 async function seed(label: string): Promise<{ store: Store }> {
   redis.clear();

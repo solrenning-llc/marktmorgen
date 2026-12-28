@@ -314,6 +314,37 @@ async function main(): Promise<void> {
   await redis.pipeline([["SET", idKey, String(idWas)]]);
   is("a store gone during a failed try: dropped, not put back", [closedRun.retried, closedRun.dropped, (await waitingFor("closed@example.com")).length], [0, 1, 0]);
 
+  // The answer to putting it back: said back only in the shape its three commands give, and an odd one is in the log.
+  for (const [who, reply, wants] of [
+    ["one just like it waiting already", [0, 1, 0], [1, 0, 1, 0]],
+    ["an odd answer to the write", ["QUEUED", 1, 0], [0, 1, 0, 1]],
+    ["an odd answer about the mark", [1, "QUEUED", 0], [0, 1, 0, 1]],
+    ["no mark any more", [1, 0, 0], [0, 1, 0, 0]],
+    ["the person's print there", [1, 1, 1], [0, 1, 0, 0]],
+  ] as [string, unknown[], number[]][]) {
+    const email = `${who.split(" ").join("-").replace("'", "")}@example.com`;
+    const at = await scheduled(email);
+    const log = console.error;
+    let odd = 0;
+    console.error = (...words: unknown[]) => {
+      if (String(words[0]).includes("putting a welcome offer reminder back answered")) odd += 1;
+      else log(...words);
+    };
+    const run = await claimDown(
+      () => sendWelcomeReminders(Date.now() + 10_000, at + 1),
+      async () => {
+        const failing = redis.pipeline;
+        redis.pipeline = (async (commands: (string | number)[][]) => {
+          const real = await failing(commands);
+          return commands.length === 3 && commands[0][0] === "ZADD" ? reply : real;
+        }) as typeof redis.pipeline;
+      },
+    );
+    console.error = log;
+    is(`put back with ${who}`, [run.retried, run.dropped, (await waitingFor(email)).length, odd], wants);
+    await forgetWelcomePerson(store.statsId, email);
+  }
+
   // The same while the email service is asked, and it says no: never put back either.
   const sendRaceAt = await scheduled("sendrace@example.com");
   let erasedInSend = -1;

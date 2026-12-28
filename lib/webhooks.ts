@@ -1862,7 +1862,9 @@ export async function resendDelivery(store: Store, deliveryId: string, now = Dat
  * in the log first: a closing that reads the log finds it, and one already under way refuses the record, so a buyer's
  * name and email are never written back for a store whose webhooks were forgotten (forgetStoreWebhooks). A refused one
  * takes its line off again. Refused is also what a store answers whose owner changed their sign-in address while the
- * endpoint answered: it is read again by its id, and the record is kept where it is now.
+ * endpoint answered: it is read again by its id, and the record is kept where it is now. A live store can be without
+ * its id's key, too (one whose key was lost, or never written): it is then held to its own record under its owner's
+ * address, as a store from before ids is (lib/store-live-cache.ts), only while that record is this very store's.
  */
 async function keepTried(store: Store, statsId: string, done: Delivery): Promise<boolean> {
   await redisPipeline([
@@ -1874,6 +1876,7 @@ async function keepTried(store: Store, statsId: string, done: Delivery): Promise
   if (kept === "gone") {
     const now = await storeForIdExactly(store.sid).catch(() => "unknown" as const);
     if (now !== "none") kept = now === "unknown" ? now : await keepFor(now);
+    else kept = await keepFor({ ...store, sid: "" });
   }
   // Not known to be written: it went out, and is told so; the log leaves out a line whose record is not there.
   if (kept === "unknown") console.error("WEBHOOK SENT BY HAND: whether its record was kept is not known", statsId, done.id);

@@ -18,7 +18,7 @@ import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import { MAX_ATTEMPTS, RESEND_IN_FLIGHT_MS, RESEND_MARK, RETRY_MINUTES, addEndpoint, deliverDue, emitEvent, forgetStoreWebhooks, resendDelivery, sendTest, setSendHooksForTests, webhooksView } from "@/lib/webhooks";
-import { ERASING_KEY, claimHandle, ensureStatsId, ensureStoreId, erasingField, moveAccount, setSubscription, storeForEmail, storeRef } from "@/lib/store";
+import { ERASING_KEY, claimHandle, ensureStatsId, ensureStoreId, erasingField, moveAccount, ownerKey, setSubscription, storeForEmail, storeRef } from "@/lib/store";
 import { allowanceUsed } from "@/lib/store-allowance";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
@@ -185,10 +185,11 @@ async function main(): Promise<void> {
     const failed = await failAll(`cs_inflight_closing_${how.length}`);
     const [idKey, field] = [`nl:store:id:${one.sid}`, await erasingField(storeRef(one))];
     const held = String(redis.run(["GET", idKey]));
+    const recordKey = await ownerKey(one.email), record = String(redis.run(["GET", recordKey]));
     const config = String(redis.run(["GET", `nl:hooks:cfg:${one.statsId}`]));
     whileAnswering = async () => {
       if (how === "being closed") redis.run(["HSET", ERASING_KEY, field, "1"]);
-      else redis.run(["DEL", idKey]);
+      else redis.run(["DEL", idKey, recordKey]);
       await forgetStoreWebhooks(one.statsId);
     };
     const before = calls;
@@ -198,6 +199,7 @@ async function main(): Promise<void> {
     is(`${how}: it went out, and nothing of it is written back`, [calls - before, said.ok, left.length, redis.run(["EXISTS", `nl:hooks:log:${one.statsId}`])], [1, false, 0, 0]);
     redis.run(["HDEL", ERASING_KEY, field]);
     redis.run(["SET", idKey, held]);
+    redis.run(["SET", recordKey, record]);
     redis.run(["SET", `nl:hooks:cfg:${one.statsId}`, config]);
   }
   {
@@ -230,6 +232,22 @@ async function main(): Promise<void> {
     is("its id does not read: told that it went out", unread.ok && unread.delivery.state, "delivered");
     redis.run(["SET", `nl:store:id:${one.sid}`, to]);
     is("and back", (await moveAccount(to, from)).ok, true);
+  }
+  for (const [how, during, kept] of [
+    ["open, without its id's key", [], true],
+    ["without its id's key, and being closed", [["HSET", ERASING_KEY, await erasingField(storeRef(one)), "1"]], false],
+  ] as const) {
+    redis.run(["DEL", `nl:rl:hooks:test:${one.statsId}`]);
+    const failed = await failAll(`cs_inflight_no_id_key_${kept}`);
+    const idKey = `nl:store:id:${one.sid}`, held = String(redis.run(["GET", idKey]));
+    whileAnswering = async () => {
+      redis.run(["DEL", idKey]);
+      for (const command of during) redis.run([...command]);
+    };
+    const said = await resendDelivery(one, failed.id);
+    redis.run(["SET", idKey, held]);
+    redis.run(["HDEL", ERASING_KEY, await erasingField(storeRef(one))]);
+    is(`a store ${how}: its record is ${kept ? "kept and listed" : "not kept"}`, [said.ok, (await webhooksView(one)).log.filter((line) => line.resentFrom === failed.id && line.state === "delivered").length], [kept, kept ? 1 : 0]);
   }
   {
     redis.run(["DEL", `nl:rl:hooks:test:${one.statsId}`]);

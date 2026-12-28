@@ -13,7 +13,7 @@
  * Each message sent is also filed in the studio's inbox (lib/inbox.ts,
  * 13 October 2026), where it can be answered like a chat.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { NIMBUS_FROM, claimOnce, isSenderConfigured, letGoOnce, sendEmailOutcome, tellOnceSent } from "@/lib/email";
 import { isRedisConfigured } from "@/lib/redis";
@@ -25,8 +25,8 @@ import { contactStoreLive, fileContact } from "@/lib/inbox";
 import { MAX_MESSAGE, MAX_NAME, MIN_MESSAGE } from "@/lib/store-contact-rules";
 /** Messages one store receives in a day, at most. */
 export const MAX_PER_DAY = 20;
-/** The most database commands of one message's claim: it is taken, read back when that did not answer, and then marked sent, or let go of, twice when the first did not answer, when the message is known not to have gone. */
-export const CONTACT_CLAIM_COMMANDS = 4;
+/** The most database commands of one message's claim: it is taken, read back when that did not answer, and then marked sent, or let go of when the message is known not to have gone: once, and when that did not answer once more by a script of three, only while it is still its own. */
+export const CONTACT_CLAIM_COMMANDS = 6;
 
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -62,8 +62,9 @@ export async function sendContact(input: { store: Store; name: string; email: st
   // The same message goes once in a day, whatever came of the first press and whichever sender is up now. One known
   // to have gone is told as sent; one claimed that may have gone, or is going, as not confirmed; neither as a failure.
   const claim = `contact-${who}-${sha(`${email}|${message}`).slice(0, 24)}`;
-  const mine = await claimOnce(claim).catch(() => null);
-  // A claim that does not read sends nothing, and is left: it may be the first press's, still in force.
+  const own = randomUUID();
+  const mine = await claimOnce(claim, own).catch(() => null);
+  // A claim that does not read sends nothing, and only this press's own is let go of: it may be the first's, still in force.
   if (mine !== "ours") return mine === "sent" ? "sent" : mine === "held" ? "uncertain" : "error";
   const from = name || email;
   const outcome = await sendEmailOutcome({ meter: { by: "store", store: store, kind: "email" },
@@ -83,7 +84,7 @@ export async function sendContact(input: { store: Store; name: string; email: st
     // No name of its own for the sender (idempotencyKey): the claim above keeps the message to once a day. A second
     // claim could not be read while the first stands, and once the day is over the same message is a new one.
   });
-  if (outcome === "refused") await letGoOnce(claim).catch((error) => console.error("letting go of a contact message's claim failed", error));
+  if (outcome === "refused") await letGoOnce(claim, own).catch((error) => console.error("letting go of a contact message's claim failed", error));
   if (outcome === "sent") await tellOnceSent(claim).catch((error) => console.error("marking a contact message as sent failed", error));
   // Filed in the studio's inbox too (lib/inbox.ts), so it can be answered there with the rest.
   if (outcome === "sent") await fileContact({ store, email, name, text: message }).catch((error) => console.error("filing a contact message failed", error));

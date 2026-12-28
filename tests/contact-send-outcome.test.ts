@@ -13,6 +13,7 @@
  * Synthetic only: the Redis stand-in and a Resend stand-in whose answer each case sets.
  */
 import { claimHandle, ensureStatsId, setContact, storeForEmail } from "@/lib/store";
+import { claimOnce, letGoOnce } from "@/lib/email";
 import { sendContact } from "@/lib/store-contact";
 import { contactWords } from "@/lib/buyer-words/contact";
 import { LANGUAGE_CODES } from "@/lib/store-language";
@@ -109,6 +110,34 @@ async function main(): Promise<void> {
   }
 
   {
+    const words = "Which flour do you use for the rye loaf in the first lesson?";
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (!["SET", "GET"].includes(String(commands[0]?.[0])) || !String(commands[0][1]).startsWith("nl:ses:once:")) return pipeline.call(redis, commands);
+      await pipeline.call(redis, commands);
+      throw new Error("the answer was lost");
+    }) as typeof redis.pipeline;
+    reached = posts;
+    const first = await send("2.2.3.3", words);
+    redis.pipeline = pipeline;
+    is("a claim taken, whose answer and reading back were both lost: let go of, so the next press sends it", [first, await send("2.2.3.3", words), posts - reached], ["error", "sent", 1]);
+    const older = "Do you still have places for the sourdough weekend in March?";
+    await claimOnce(`before-${older}`);
+    const [key] = redis.keys().filter((one) => one.startsWith("nl:ses:once:") && redis.run(["GET", one]) !== "sent");
+    redis.run(["SET", key, "1", "EX", 86_400]);
+    is("one Amazon's own claim held before this one was: held, not unknown", await claimOnce(`before-${older}`), "held");
+    redis.run(["SET", key, "another", "EX", 86_400]);
+    let asked = 0;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0]?.[0] === "DEL" && ++asked === 1) throw new Error("no answer");
+      return pipeline.call(redis, commands);
+    }) as typeof redis.pipeline;
+    await letGoOnce(`before-${older}`, "mine");
+    redis.pipeline = pipeline;
+    is("the second try at letting go never takes another call's claim", [asked, redis.run(["GET", key])], [1, "another"]);
+    redis.run(["DEL", key]);
+  }
+
+  {
     const words = "Is there a class for children during the winter holidays?";
     status = 422;
     let drops = 0;
@@ -119,7 +148,7 @@ async function main(): Promise<void> {
     const first = await send("2.2.4.1", words);
     redis.pipeline = pipeline;
     status = 200;
-    is("a refused message whose claim is not let go of at once is let go of at the second try", [first, drops, await send("2.2.4.1", words)], ["error", 2, "sent"]);
+    is("a refused message whose claim is not let go of at once is let go of at the second try", [first, drops, await send("2.2.4.1", words)], ["error", 1, "sent"]);
   }
 
   part("Through Amazon: one claim for the message, and no other that could hold it while nobody sends it");

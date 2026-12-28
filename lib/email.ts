@@ -27,6 +27,7 @@ import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { type AllowanceStore, giveAllowance, takeAllowance } from "@/lib/store-allowance";
 import { allowanceWindow } from "@/lib/allowance-window";
 import type { ShipmentMailDispatch } from "@/lib/shipment-mail-outbox";
+import { DELETE_IF_SAME } from "@/lib/redis-lock";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { stopTags } from "@/lib/mail-health-rules";
 
@@ -350,16 +351,18 @@ const onceKey = (key: string) => `nl:ses:once:${createHash("sha256").update(key)
  * this call's to send, "sent" when it is known to have gone (tellOnceSent), "held" when another call holds it (it may
  * have gone, or is going). An answer lost on the way is read back by this call's own value, so a claim it did take holds
  * nobody up; one that cannot be read either throws. Whichever sender takes it, and whichever is up at the second try,
- * it goes once in that day. Let go of (letGoOnce) only when it is known not to have gone.
+ * it goes once in that day. Let go of (letGoOnce) only when it is known not to have gone, or when it is not known to be
+ * ours. `own` is this call's value: it never lets go of another's.
  */
-export async function claimOnce(name: string): Promise<"ours" | "sent" | "held"> {
-  const own = randomUUID();
+export async function claimOnce(name: string, own = randomUUID() as string): Promise<"ours" | "sent" | "held"> {
   const claimed = await redisPipeline([["SET", onceKey(name), own, "NX", "EX", 86_400]]).then((replies) => repliesFor(replies, 1)?.[0]).catch(() => undefined);
   if (claimed === "OK") return "ours";
-  const kept = repliesFor(await redisPipeline([["GET", onceKey(name)]]), 1)?.[0];
+  const kept = await redisPipeline([["GET", onceKey(name)]]).then((replies) => repliesFor(replies, 1)?.[0]).catch(() => undefined);
+  if (kept === undefined) await dropOwn(name, own).catch((error) => console.error("letting go of an email's claim that did not read failed; it holds until the day is over", error));
   if (kept === own) return "ours";
   if (kept === "sent") return "sent";
-  if (typeof kept === "string" && /^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(kept)) return "held";
+  // "1": Amazon's own claim (viaAmazon), under this name from before this one was.
+  if (kept === "1" || (typeof kept === "string" && /^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(kept))) return "held";
   throw new UnknownReplyError("an email's claim for the day");
 }
 
@@ -368,10 +371,15 @@ export async function tellOnceSent(name: string): Promise<void> {
   await redisPipeline([["SET", onceKey(name), "sent", "EX", 86_400]]);
 }
 
-/** The claimed email is known not to have gone. Asked twice: a claim left there would hold it for the day. */
-export async function letGoOnce(name: string): Promise<void> {
-  const drop = () => redisPipeline([["DEL", onceKey(name)]]);
-  await drop().catch(drop);
+/** Lets go of a claim only while it is still this call's own. */
+const dropOwn = (name: string, own: string) => redisPipeline([["EVAL", DELETE_IF_SAME, 1, onceKey(name), own]]);
+
+/**
+ * The claimed email is known not to have gone. Asked twice: a claim left there would hold it for the day. The second
+ * time only while it is still this call's own: the first may have let go of it, and another call taken it since.
+ */
+export async function letGoOnce(name: string, own: string): Promise<void> {
+  await redisPipeline([["DEL", onceKey(name)]]).catch(() => dropOwn(name, own));
 }
 
 /**

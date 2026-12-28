@@ -96,13 +96,14 @@ export const IMPORT_MIN_ROWS_PER_UPLOAD = 50;
 export const IMPORT_ROW_BYTES = 2_000;
 // Since 23 November 2026 (#5010 row 150, Claude 6 z5v4's route sweep 2f36): 3,000 until then, below what a products
 // import moves. The job reads its batch back whole once for every CHUNK of the batch's rows, so the fullest batch one
-// upload request may carry (IMPORT_LIMITS.products rows in BATCH_BYTES) is the dearest per row (Claude 1's MEDIUM on
-// #5259). Each answer is counted as the database may write it, every character at its widest (lib/list-download.ts
+// upload request may carry (IMPORT_LIMITS.products rows in BATCH_BYTES) is the dearest products import per row (Claude 1's
+// MEDIUM on #5259). Each answer is counted as the database may write it, every character at its widest (lib/list-download.ts
 // jsonBytes: &, < and > in six bytes; Claude 2 lpgvy's MEDIUM on #5259), while the upload is counted as this client
 // writes it, one byte each. Measured 131,734 bytes a counted row at the worst found (500 rows of ampersands or
 // less-than signs, titles and descriptions, in one request) into an empty store, and 148,299 into one that three such
 // files filled already, since each step reads the name of every product: 11% room over that one;
-// tests/import-products-bytes.test.ts holds both, and a member brought over, under it.
+// tests/import-products-bytes.test.ts holds both, and a member brought over, under it. Past buyers and members that
+// name packages also read the listings inside them; that reading is not measured there.
 export const IMPORT_WORST_BYTES_PER_ROW = 165_000;
 
 /**

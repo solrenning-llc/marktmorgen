@@ -32,6 +32,7 @@ async function main(): Promise<void> {
   process.env.STRIPE_SECRET_KEY = "sk_test_recovery_order_only";
   part("Control: the reminder went out before the payment");
   is("one attempt, mark before paid_at: recovered after the email", await report(1, `${now - 120_000}.123456789`), [1, 4200, 1, 4200]);
+  is("and one written with the time alone", await report(1, String(now - 120_000)), [1, 4200, 1, 4200]);
 
   part("The reminder's mark was taken after the payment");
   is("one attempt: not recovered, not credited to the email", await report(1, `${now - 50_000}.123456789`), [0, 0, 0, 0]);

@@ -196,7 +196,7 @@ export async function recoveryReport(store: Store, fresh = false, now = Date.now
     // after the payment does not show the email came first: neither is credited, and the attempt count still decides.
     ours.forEach((i, n) => {
       const mark = marks[n];
-      const at = typeof mark === "string" && /^[0-9]{13,16}\.[0-9]+$/.test(mark) ? Number(mark) : NaN;
+      const at = typeof mark === "string" && /^[0-9]{13,16}(\.[0-9]+)?$/.test(mark) ? Number(mark) : NaN;
       const paidAt = typeof i.status_transitions?.paid_at === "number" ? i.status_transitions.paid_at * 1000 : NaN;
       if (Number.isFinite(at) && Number.isFinite(paidAt) && at < paidAt) emailed.add(i.id as string);
     });

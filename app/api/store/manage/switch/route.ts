@@ -77,7 +77,8 @@ export async function POST(request: NextRequest) {
 
   if (!MANAGE_TOKEN_PATTERN.test(token)) return back("expired");
   // The press with all that it reads, writes and waits on, before any of it. With no room for the whole of it nothing is asked of Stripe
-  // and nothing is counted. A count that was not made, or did not read, is "error": never that there were too many.
+  // and nothing of the store's is counted; the press still counts among its connection's ten. A count of the store's that was not made, or did
+  // not read, is "error": never that there were too many.
   const room = await withinStoreWhole("tier-switch", `${clientAddress(request)}|${store.handle}`, 10, 600, store, SWITCH_REQUEST_UNITS, "buyer").catch(unknownLimit);
   if (room !== "ok") return refused(room === "unknown" ? "error" : "switch-limited");
 

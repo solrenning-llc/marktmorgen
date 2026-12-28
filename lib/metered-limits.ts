@@ -40,7 +40,8 @@ export async function withinStoreWhy(scope: string, who: string, limit: number, 
 
 /**
  * withinStoreWhy for work that is counted as `units` requests, taken whole before it or not at all (lib/traffic.ts,
- * takeWholePublicRequests): refused, nothing is counted. A paid month that could not be set aside is "unknown" here.
+ * takeWholePublicRequests): refused, nothing of the store's is counted (the press
+ * still is, in the short window before it). A paid month that could not be set aside is "unknown" here.
  */
 export async function withinStoreWhole(scope: string, who: string, limit: number, windowSeconds: number, store: Store, units: number, side: "public" | "buyer"): Promise<RequestTake> {
   if (!(await withinLimit(scope, who, limit, windowSeconds))) return "over";

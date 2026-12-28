@@ -20,6 +20,10 @@ import { store as redis } from "./redis-stub";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
 
+/** The words of a piece of a page: what stands after each tag, or React's empty comment, closes. */
+const words = (html: string) =>
+  html.split("<").map((piece, at) => (at === 0 ? piece : piece.slice(piece.indexOf(">") + 1))).join("").replace(/\s+/g, " ").trim();
+
 const OWNER = "kiln@example.com";
 const SESSION = "cs_test_linknames000000000000000";
 const BASE = "https://marktmorgen.com";
@@ -39,7 +43,7 @@ async function links(): Promise<Link[]> {
   const html = await new Response(stream).text();
   const main = html.slice(html.indexOf("<main"), html.indexOf("</main>"));
   return [...main.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)]
-    .map(([, tag, inner]) => ({ tag, href: /href="([^"]*)"/.exec(tag)?.[1] ?? "", name: inner.replace(/<!--.*?-->|<[^>]*>/g, "").replace(/\s+/g, " ").trim() }))
+    .map(([, tag, inner]) => ({ tag, href: /href="([^"]*)"/.exec(tag)?.[1] ?? "", name: words(inner) }))
     .filter((link) => link.href.includes("/api/store/download") || link.href.startsWith("https://files.example.com/"));
 }
 

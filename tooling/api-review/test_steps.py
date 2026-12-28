@@ -108,6 +108,8 @@ check("and one that does not count for that is asked for again with tests, once"
        ("person", f"the complete review at {A} does not count, and is not asked for again: {G}: two runs of it do not count")])
 check("the module says so where it says who has to run the tests",
       "In a PR that changes such a script of Redis both have to, in every round, each of the tests that read it" in " ".join(steps.__doc__.split()), True)
+check("there, one refused at a head since left, before any that counts, is asked for at the new one, with tests",
+      step(pr(B, redis=True), [refused(T)]), ("run", [ask(T, B)]))
 check("there, one owed at a head since left is for a person, not asked for again at the new one, in a review and in a conference",
       [step(pr(B, redis=True), [run(G), lost(T)]),
        step(pr(C, redis=True), [run(T, verdict=CH), run(G), run(G, B, A), lost(T, B, A)], [answer(A, B)])],
@@ -159,9 +161,11 @@ check("when no reviewer can run the tests any more, none is paid for a run witho
       [("person", f"no review at {h} can run the tests, and whether one has to is read (RA (e) and (f))") for h in [A] * 3 + [B]])
 check("a conference that does not count is asked for again with the same head reviewed",
       step(pr(B), one + [run(T, B, A), lost(G, head=B, reviewed=A)], [answer(A, B)]), ("run", [ask(G, B, A, more=True)]))
-check("a complete review that does not count, at a head since left, is asked for at the new one, and what came of it still counts",
-      [step(pr(B), rs) for rs in ([lost(T), lost(G)], [refused(T)], [lost(T), lost(T, B)])],
-      [("run", [ask(T, B, more=True)]), ("run", [ask(T, B, tests=False), ask(G, B)]),
+check("a complete review that does not count, at a head since left, is asked for at the new one, with tests, and only what is tried there counts for it",
+      [step(pr(B), rs) for rs in ([lost(T), lost(G)], [refused(T)], [refused(T), refused(T, tests=False)], [lost(T), lost(T)], [lost(T), lost(T, B)],
+       [refused(T), refused(T, B)], [lost(T), lost(T, B), lost(T, B)])],
+      [("run", [ask(T, B, more=True)]), ("run", [ask(T, B), ask(G, B)]), ("run", [ask(T, B), ask(G, B)]), ("run", [ask(T, B, more=True)]),
+       ("run", [ask(T, B, more=True)]), ("run", [ask(T, B, tests=False), ask(G, B)]),
        ("person", f"the complete review at {B} does not count, and is not asked for again: {T}: two runs of it do not count")])
 check("a run that counted and was made again is for a person, whatever they say",
       [step(pr(), [run(T), run(G), run(G, verdict=v)]) for v in ("READY", CH)], [("person", f"made again though it counted: complete review of {G} at {A}")] * 2)

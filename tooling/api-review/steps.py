@@ -148,14 +148,13 @@ def next_step(pr, runs, answers):
             if not last: return "person", f"the author answered with {still}"
             if head != pr["head"]: return "person", f"the head is {pr['head']}, with {still}"
             if pr["ci"] != "green": return "wait", "the CI, green at the head"
-            plans = [again([r for r in runs if (r["who"], r["round"]) == x[:2]], pr["redis"]) for x in due]
+            # Only what was tried at this head: a refusal, or two runs lost, at one since left says nothing of the run owed here.
+            plans = [again([r for r in runs if (r["who"], r["round"], r["head"], r["reviewed"]) == x], pr["redis"]) for x in due]
             stuck = [f"{x[0]}: {why}" for x, (tests, why) in zip(due, plans) if tests is None]
             if stuck: return "person", f"the {name} at {head} does not count, and is not asked for again: " + "; ".join(stuck)
-            if not twins and not plans[0][0]:
-                if refused(*due[0]):
-                    return "ended", (f"the provider refused the {name} of {due[0][0]} at {head}, which does not count without tests:"
-                                     " the other reviewer has not the same one with them (DC (m), item 4)")
-                plans[0] = (True, None)   # a complete review refused at a head since left, before DC (m): not this one
+            if not twins and not plans[0][0]:   # refused at this head: again() asks for no tests for nothing else
+                return "ended", (f"the provider refused the {name} of {due[0][0]} at {head}, which does not count without tests:"
+                                 " the other reviewer has not the same one with them (DC (m), item 4)")
             if not any(tests for tests, _ in plans) and not any(r and r["ran"] for r in done):
                 return "person", f"no review at {head} can run the tests, and whether one has to is read (RA (e) and (f))"
             return "run", [{"who": x[0], "round": x[1], "head": head, "reviewed": x[3], "tests": tests,

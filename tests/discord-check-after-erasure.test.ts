@@ -18,6 +18,7 @@ import { addProduct } from "@/lib/store";
 import { normaliseEmail } from "@/lib/auth";
 import { ownerKey, storeForEmail, storeRef, type Store } from "@/lib/store";
 import { suppressCommand, suppressedKey } from "@/lib/suppression";
+import { UnknownReplyError } from "@/lib/redis-reply";
 import { store as redis } from "./redis-stub";
 import { OWNER, makeWorld } from "./erasure-world";
 import { RELEASE } from "@/lib/redis-lock";
@@ -195,6 +196,16 @@ async function main(): Promise<void> {
   whileGiven = erasedMeanwhile;
   await nobody();
   is("control: every role taken back, and nothing is said", await leftOver(join), [0, "", false, { member: false, link: null }]);
+  await nobody();
+  whileGiven = erasedMeanwhile;
+  const before = redis.pipeline;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands.some((c) => c[0] === "HDEL" && c[1] === memberKey)) throw new UnknownReplyError("synthetic: the deletion of a Discord member");
+    return before(commands);
+  }) as typeof redis.pipeline;
+  const failedToForget = await leftOver(async () => is("they cannot be forgotten just then: asked to try again", (await join()).ok, false));
+  redis.pipeline = before;
+  is("and their row still names the role, which is not taken: a later try finds both", [failedToForget[0], (await kept()).member, roles], [0, true, [`PUT ${ROLE}`]]);
   await nobody();
   await original([suppressCommand(store.listId as string, EMAIL, Math.floor(Date.now() / 1000) - 600)]);
   is("a deletion that began ten minutes ago may still run: the same", [(await join()).ok, await kept()], [false, { member: false, link: null }]);

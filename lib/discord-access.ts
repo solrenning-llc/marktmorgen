@@ -151,20 +151,21 @@ async function deletedMeanwhile(store: Store, email: string, began: number): Pro
 
 /**
  * Keeps an account of a join, whose store and server were read before Discord was waited on. A store deleted meanwhile
- * is not written to. A Disconnect that was over before the write had nobody to forget: with the server gone, or another
+ * is not written to: a role that Discord gave stays there, as every role does when a store goes or disconnects. A Disconnect that was over before the write had nobody to forget: with the server gone, or another
  * in its place, the account goes too, with the link from its address (#4669). Not read: it stays, and its next check
  * looks at the server again. Answers "kept", or why the join did not end well.
  */
 async function keepJoined(store: Store, room: string, serverId: string, userId: string, member: Member, began: number, at?: number): Promise<"kept" | "off" | "failed"> {
   if (!(await keepJoinedMember(room, store, userId, member, at))) return "off";
   if (await deletedMeanwhile(store, member.e, began)) {
-    // The deletion that this looks for has already said what was left, so a role that stays is said here, with nobody named.
+    // Forgotten first: if that fails, the row still names every role, and nothing is taken that a check would give back.
+    await forgetMember(room, store.sid, userId, member.e);
+    // The deletion that this looks for may already have said what was left, so a role that stays is said here, with nobody named.
     let left = Math.max(0, member.r.length - ERASE_ROLE_CALLS);
     for (const role of member.r.slice(0, ERASE_ROLE_CALLS)) {
       if ((await takeRole(serverId, userId, role, "Marktmorgen: deleted at their request").catch(() => "failed" as const)) === "failed") left += 1;
     }
-    if (left) console.error(`${left} Discord role(s) given while their buyer was being deleted could not be taken back (store ${store.sid})`);
-    await forgetMember(room, store.sid, userId, member.e);
+    if (left) console.error(`${left} Discord role(s) given while their buyer was being deleted, or while that could not be read, could not be taken back (store ${store.sid})`);
     return "failed";
   }
   const server = await readServerOrThrow(room).catch(() => undefined);

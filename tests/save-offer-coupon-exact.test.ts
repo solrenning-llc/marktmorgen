@@ -33,6 +33,9 @@ async function made(answer: Record<string, unknown>, months: number): Promise<st
 test("(control) the coupon asked for is kept", async () => {
   assert.equal(await made(twoMonths, 2), "SAVE10X2");
   assert.equal(await made(oneMonth, 1), "SAVE10X1");
+  // The same coupon, with a field that has nothing in it left out of the answer.
+  assert.equal(await made({ ...twoMonths, amount_off: undefined }, 2), "SAVE10X2");
+  assert.equal(await made({ ...oneMonth, duration_in_months: undefined }, 1), "SAVE10X1");
 });
 
 for (const [what, patch] of [
@@ -56,4 +59,5 @@ for (const [what, patch] of [
 test("a one-month coupon that came back repeating, or forever, is not kept", async () => {
   assert.equal(await made({ ...oneMonth, duration: "forever" }, 1), "refused");
   assert.equal(await made({ ...oneMonth, duration: "repeating", duration_in_months: 1 }, 1), "refused");
+  assert.equal(await made({ ...oneMonth, duration_in_months: 3 }, 1), "refused");
 });

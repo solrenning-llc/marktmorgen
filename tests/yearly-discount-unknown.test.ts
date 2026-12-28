@@ -23,8 +23,8 @@ async function main(): Promise<void> {
   part("A discount on the item or on the customer lowers what they pay now too");
   const on = (over: Record<string, unknown>, item: Record<string, unknown> = {}) =>
     yearlyChoice({ ...base, discounts: [], ...over, items: { data: [{ ...base.items.data[0], ...item }] } } as never, club as never, [], "usd", NOW) !== null;
-  for (const discounts of [["di_item"], {}, "di_item"]) is(`the item's discounts ${JSON.stringify(discounts)}: not offered`, on({}, { discounts }), false);
-  is("the item's discounts []: offered", on({}, { discounts: [] }), true);
+  for (const discounts of [["di_item"], {}, "di_item", ""]) is(`the item's discounts ${JSON.stringify(discounts)}: not offered`, on({}, { discounts }), false);
+  is("the item's discounts [] or null: offered", [on({}, { discounts: [] }), on({}, { discounts: null })], [true, true]);
   is("a discount on the customer: not offered", on({ customer: { id: "cus_1", discount: { id: "di_customer" } } }), false);
   is("a customer with none, or not expanded: offered", [on({ customer: { id: "cus_1", discount: null } }), on({ customer: { id: "cus_1" } }), on({ customer: "cus_1" })], [true, true, true]);
 

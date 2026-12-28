@@ -1297,7 +1297,7 @@ function Compose(props: {
               is taken off. A sale in another currency counts as a purchase for where
               they came from and when they last bought, but its amount is not added to what they spent, which counts only your
               store&apos;s currency.
-              {partial ? " There is more to read than one reading takes, so the oldest sales, refunds or disputes may be left out and these counts may be a little off." : ""}
+              {partial ? " Some of it could not be counted in full: the oldest sales, refunds or disputes when there are more than one reading takes, or a PayPal sale refunded in part, whose amount PayPal does not give us. So these counts may be a little off." : ""}
               {asOf !== null ? ` These counts of your buyers are ${asOfWords(asOf)}. Your buyers are read again at most once an hour, so a sale made since may not be in them yet.` : ""}
             </p>
           </div>

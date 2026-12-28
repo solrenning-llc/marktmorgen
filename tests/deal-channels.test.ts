@@ -71,7 +71,7 @@ is("a named section with its heading", html.includes('aria-labelledby="deal-chan
 is("a table with a caption, column and row headers", [html.includes("<caption"), (html.match(/scope="col"/g) ?? []).length, (html.match(/scope="row"/g) ?? []).length], [true, 4, 6]);
 is("each figure as a count and a value", html.includes(">1 · $500<") && html.includes(">2 · $200<"), true);
 is("the totals in the table's foot", html.includes("<tfoot>") && html.includes("All deals"), true);
-is("a deal left out is said, and a partial reading too", html.includes("1 deal is on a stage that no longer exists") && html.includes("Some of your sales could not be read"), true);
+is("a deal left out is said, and a partial reading too", html.includes("1 deal is on a stage that no longer exists") && html.includes("Some of your sales may not be read in full"), true);
 is("what the numbers are not", html.includes("Nothing is weighted or forecast"), true);
 const unread = renderToStaticMarkup(createElement(DealChannelsTable, { result: null, currency: "usd" }));
 is("sales that cannot be read: a plain line, no table", [unread.includes("<table"), unread.includes('role="status"')], [false, true]);

@@ -317,7 +317,7 @@ export function CompaniesEditor({
                             {agendaLinkWords(company.addresses[person])}
                           </a>
                         ) : (
-                          <span className="text-ink-soft">{addressesRead ? `A person we could not find among your Stripe buyers${addressesPartial ? " (the oldest buyers are not read)" : ""}` : "A person whose address could not be read just now"}</span>
+                          <span className="text-ink-soft">{addressesRead ? `A person we could not find among your Stripe buyers${addressesPartial ? " (some buyers may not be read)" : ""}` : "A person whose address could not be read just now"}</span>
                         )}
                       </li>
                     ))}

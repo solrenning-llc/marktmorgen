@@ -423,6 +423,48 @@ async function main(): Promise<void> {
       listed.length = 0;
     }
   }
+
+  part("A seat moved again after a lost answer never lets go of the hour its group shares (#6102)");
+  {
+    const group = await anotherCall(MAYA, { ...weekly, seats: 3 } as CallSetup);
+    const store = (await storeForEmail(MAYA)) as Store;
+    const shared = weekdayAt(13, 600);
+    const [second, third] = [shared + 2 * HOUR, shared + 4 * HOUR];
+    const seats: string[] = [];
+    for (const n of [1, 2]) {
+      const seat = await hold(store, group, shared);
+      if (!seat.ok) throw new Error(`no hold for seat ${n}: ${seat.reason}`);
+      await confirmBooking({ store, product: group, session: seat.session, start: shared, end: shared + HOUR, buyerEmail: `seat${n}@example.com`, buyerTz: NY, due: null, cancel: null, origin: "https://marktmorgen.com" });
+      listed.push(paidRow(seat.session, store, group, shared, false));
+      seats.push(seat.session);
+    }
+    const move = async (start: number) => {
+      const result = await moveBooking({ store, product: group, session: seats[0], booked: { start: shared, end: shared + HOUR, email: "seat1@example.com", buyerTz: NY }, start, origin: "https://marktmorgen.com" });
+      return result.ok ? "moved" : result.reason;
+    };
+    const taken = async () => (await mayaClaims()).filter((c) => c.start >= shared && c.start <= third);
+    const pipeline = redis.pipeline;
+    const moveKey = movedKey(seats[0]);
+    try {
+      is("(control) the two paid seats share one claim", await taken(), [{ start: shared, held: false }]);
+      // The move is written, and nobody is told: the diary keeps the first hour, and its shared claim.
+      let sent = false;
+      redis.pipeline = async (commands) => {
+        const out = await pipeline.call(redis, commands);
+        if (commands.some((c) => c[0] === "SET" && c[1] === moveKey)) sent = true;
+        return sent && commands.some((c) => c[1] === moveKey) ? commands.map(() => "unknown") : out;
+      };
+      is("one seat's move is written, and its answer lost", [await move(second), (JSON.parse(String(redis.run(["GET", moveKey]))) as { s: number }).s], ["error", second]);
+      redis.pipeline = pipeline;
+      is("it moves again, to a third hour", await move(third), "moved");
+      is("Was RED: the other seat's hour is still taken", (await taken()).some((c) => c.start === shared && !c.held), true);
+      is("and another store of hers does not offer it", await offered(harbor.store, harbor.product, shared), false);
+      is("the third hour is taken too", (await taken()).some((c) => c.start === third && !c.held), true);
+    } finally {
+      redis.pipeline = pipeline;
+      listed.length = 0;
+    }
+  }
   done();
 }
 

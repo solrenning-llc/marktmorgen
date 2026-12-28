@@ -1803,7 +1803,10 @@ export async function moveBooking(input: {
       // What this booking has on the owner, at whatever time, never refuses it: the claim it is known by, when no other seat
       // shares it, and any that a move of its own took, written or not.
       const mine = busy.find((b) => b.session === session && b.own);
-      const known = [...new Set([...(mine && ownAlone(callsId, mine) ? [mine.own as string] : []), ...movesOf(claims, callsId, session)])];
+      // Whether other seats share it is told by the claim's own time, not the booking's: a move whose answer was lost
+      // leaves the diary with the claim of the time before it, which the group's other seats still need (#6102).
+      const ownAt = claims.find((c) => c.claim === mine?.own)?.start ?? mine?.start ?? 0;
+      const known = [...new Set([...(mine && ownAlone(callsId, { ...mine, start: ownAt }) ? [mine.own as string] : []), ...movesOf(claims, callsId, session)])];
       const others = against(product, busy.filter((b) => b.session !== session), sessions, [...blocked, ...elsewhere(claims.filter((c) => !known.includes(c.claim)), busy, groupOf(store, product))], ownerOf(store));
       if (!isBookable(at, now, others, start, product.id)) return { ok: false, reason: "taken" };
       if (at.kind === "weekly") {

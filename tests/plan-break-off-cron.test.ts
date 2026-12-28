@@ -27,7 +27,8 @@ async function main(){
  calls.length=0;world.trialThrows=true;
  const failing=await GET(new NextRequest("https://local.example/api/cron/reminders"));
  world.trialThrows=false;
- is("a nudge pass that fails does not fail the run",failing.status,200);
+ const said=await failing.clone().json();
+ is("a nudge pass that fails is named, and the run says it failed (#4039)",[failing.status,said.ok,said.failedPasses],[500,false,["sendTrialNudges"]]);
  is("payment request reminders still run after a failed nudge pass",calls,["renewal","failed","trial","requests"]);
  is("the failed nudge pass is said, not hidden",(await failing.json()).nudges,{error:"failed"});
  is("the run's lock is let go after it",await redis.pipeline([["GET","nl:remind:lock"]]).then(([v])=>v),null);

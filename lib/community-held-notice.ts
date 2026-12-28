@@ -105,7 +105,7 @@ export async function noticeHeld(store: Store, now: number, sendEmail: typeof re
  * the run's start). The store is read by its id; one that is gone is passed
  * over. Each store answered for goes to the back of the line; one whose answer
  * was unknown (its read, its queue or its mark) keeps its place, so it goes
- * first next time. An unreadable list sends nothing this run.
+ * first next time. An unreadable list throws: nothing is sent, and the job says so.
  */
 export async function noticeHeldStores(input: {
   until: number;
@@ -120,8 +120,7 @@ export async function noticeHeldStores(input: {
   const started = Date.now();
   const late = () => Date.now() - started > input.until - now;
   if (late()) return out;
-  const sids = await storesWithHeld(Math.floor(now / 1000), NOTICE_STORES_PER_RUN).catch(() => null);
-  if (!sids) return out;
+  const sids = await storesWithHeld(Math.floor(now / 1000), NOTICE_STORES_PER_RUN);
   for (const sid of sids) {
     if (late()) break;
     // A read that failed is unknown (undefined); a store that is gone (null) or not this one is passed over.

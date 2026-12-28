@@ -46,7 +46,7 @@ import { EMAIL_PATTERN, normaliseEmail } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { CUSTOMER_PATTERN, erasingSince, SUBSCRIPTION_PATTERN, type Store, saleHandles, storeRef } from "@/lib/store";
 import { FINAL_INDEX, finalScoreOf } from "@/lib/closing-holds";
-import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
+import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
 import { formatMoney } from "@/lib/money";
 import { STRIPE_LIST_VERSION, StripeListUnreadable, ownField, plainObject, readStripePage } from "@/lib/stripe-list";
 
@@ -743,11 +743,12 @@ async function tell(id: string, entry: Undo, returned: number, disputed: number,
   });
 }
 
-/** The closing job: every subscription still in line, tried again until `deadline` (ms). */
+/** The closing job: every subscription still in line, tried again until `deadline` (ms). Throws when the line does not read. */
 export async function retryPlanUndos(deadline: number): Promise<{ settled: number; left: number }> {
   if (!isRedisConfigured()) return { settled: 0, left: 0 };
-  const [fields] = await redisPipeline([["HKEYS", UNDO_KEY]]);
-  const ids = Array.isArray(fields) ? (fields as unknown[]).map(String) : [];
+  const read = repliesFor(await redisPipeline([["HKEYS", UNDO_KEY]]), 1);
+  const ids = read ? stringList(read[0]) : null;
+  if (!ids) throw new UnknownReplyError("the plans still to return for closing stores");
   let settled = 0;
   let left = 0;
   // Plans not settled yet first: a payment still owed back never waits behind a recheck of a settled one (Claude 2

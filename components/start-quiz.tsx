@@ -41,7 +41,7 @@ export function StartQuiz({ facts, level = 2, id = "start" }: { facts: QuizFacts
           </fieldset>
         ))}
       </form>
-      <section aria-labelledby={`${id}-result-title`} className="mt-12">
+      <section aria-labelledby={`${id}-result-title`} className="mt-12 [&_p]:max-w-[46ch]">
         <Heading id={`${id}-result-title`} className={level === 2 ? "t-h2" : "t-h3"}>Where to start</Heading>
         {/* Only a short sentence is announced: the answer itself is read where it is, not repeated at each change. */}
         <p role="status" aria-live="polite" className="mt-4 text-lg">

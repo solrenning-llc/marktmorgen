@@ -63,4 +63,9 @@ test("the help center's section and answer pages, and the three questions' lead,
   const answer = read("app/help/[section]/[answer]/page.tsx");
   for (const [name, marker] of [["p", "key={paragraph} className"], ["dd", "{t.meaning}"], ["p", "The studio asks you to sign in first."]]) assert.ok(cap(tagOf(answer, name, marker)) <= 46, marker);
   for (const file of ["app/blog/page.tsx", "app/blog/[slug]/page.tsx", "app/start-here/page.tsx"]) assert.ok(cap(tagOf(read(file), "p", ">Three short questions")) <= 46, file);
+  // Read before review: and every paragraph of the answer that those questions give.
+  const quiz = read("components/start-quiz.tsx");
+  const answers = quiz.slice(quiz.indexOf("-result-title`} className"));
+  assert.match(answers.slice(0, answers.indexOf(">")), /\[&_p\]:max-w-\[46ch\]/);
+  assert.equal(quiz.split("<p ").length + quiz.split("<p>").length - 2, answers.split("<p ").length + answers.split("<p>").length - 2, "no paragraph of the questions is outside it");
 });

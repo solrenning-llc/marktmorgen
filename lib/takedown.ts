@@ -24,7 +24,7 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { type LimitState, essentialLimitState } from "@/lib/request-guard";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { SUPPORT_EMAIL } from "@/lib/creator-research";
-import { type Store, dropHeldLink, holdStoreLink, markHeldLink, noteTakedown, removeStoreLink, restoreHeldLink, setKit, setProductHidden, storeForEmail, storeForHandle, storeForHandleExact, storeForId, storeRecordKept, storeRef } from "@/lib/store";
+import { type Store, dropHeldLink, ensureStoreId, holdStoreLink, markHeldLink, noteTakedown, removeStoreLink, restoreHeldLink, setKit, setProductHidden, storeForEmail, storeForHandle, storeForHandleExact, storeForId, storeRecordKept, storeRef } from "@/lib/store";
 import { BlobNotFoundError } from "@vercel/blob";
 import { copy, del, head } from "@/lib/blob";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
@@ -49,7 +49,7 @@ const tokenKey = (token: string) => `nl:report:t:${sha(`nimbus-takedown:${token}
 
 /** `sid` of a notice whose address was confirmed to be no store's when it arrived: no store has this id, so whoever takes the address later is not found by it. */
 const NO_STORE = "none";
-/** `sid`: the id of the store the address was when the notice arrived, or NO_STORE; "" or absent when that could not be read, or on a notice from before it was kept. */
+/** `sid`: the id of the store the address was when the notice arrived, or NO_STORE; "" or absent when that could not be read or given, or on a notice from before it was kept. */
 export type Report = ReportInput & { id: string; at: string; handle: string; sid?: string };
 
 /**
@@ -95,7 +95,9 @@ export async function fileReport(input: ReportInput, ip: string, origin: string)
   const token = randomBytes(24).toString("hex");
   const found = await reportedStore(input.url);
   const about = found === "unknown" ? null : found;
-  const report: Report = { ...input, id, at: new Date().toISOString(), handle: handleIn(input.url) || (about?.handle ?? ""), sid: found === null ? NO_STORE : (about?.sid ?? "") };
+  // A store from before stores had ids gets its own now; one that could not be given is opened by its address, as below.
+  const own = about && (about.sid || (await ensureStoreId(storeRef(about)).catch(() => null))?.sid);
+  const report: Report = { ...input, id, at: new Date().toISOString(), handle: handleIn(input.url) || (about?.handle ?? ""), sid: found === null ? NO_STORE : own || "" };
   await redisPipeline([
     ["SET", reportKey(id), JSON.stringify(report), "EX", REPORT_SECONDS],
     ["SET", tokenKey(token), id, "EX", TOKEN_SECONDS],
@@ -151,8 +153,9 @@ export async function reportedProduct(report: Report, store: Store): Promise<Lis
 /**
  * The notice a token opens, and its store: the one the address was when the notice arrived, by its own id. A creator who
  * has since changed address and let that one go is still found, and whoever took it is never the store acted on; nor is
- * whoever took an address that was no store's then. Only a notice whose store could not be read when it arrived, or one
- * from before the id was kept, is opened by its address as it is now.
+ * whoever took an address that was no store's then. Only a notice whose store or its id could not be read when it
+ * arrived, or one from before the id was kept, is opened by its address as it is now: the one it names, or the
+ * creator's own domain.
  */
 export async function openReport(token: string): Promise<{ report: Report; store: Store | null } | null> {
   if (!TAKEDOWN_TOKEN.test(token) || !isRedisConfigured()) return null;
@@ -162,8 +165,8 @@ export async function openReport(token: string): Promise<{ report: Report; store
   if (typeof raw !== "string") return null;
   try {
     const report = JSON.parse(raw) as Report;
-    const store = report.sid ? await storeForId(report.sid) : report.handle ? await storeForHandle(report.handle) : null;
-    return { report, store };
+    const store = report.sid ? await storeForId(report.sid) : report.handle ? await storeForHandle(report.handle) : await reportedStore(report.url);
+    return { report, store: store === "unknown" ? null : store };
   } catch {
     return null;
   }

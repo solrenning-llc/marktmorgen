@@ -80,6 +80,15 @@ async function main(): Promise<void> {
   const next = await filed("https://marktmorgen.com/@harbor");
   is("one that arrives now is", await about(next.token), OTHER);
 
+  part("A store from before stores had ids");
+  const OLD = "older@example.com";
+  is("(control) made", (await claimHandle(OLD, "older-harbor", "Older", "")).ok, true);
+  const at = redis.keys().find((one) => one.startsWith("nl:store:owner:") && String(redis.run(["GET", one])).includes(OLD))!;
+  redis.run(["SET", at, JSON.stringify({ ...(JSON.parse(String(redis.run(["GET", at]))) as object), sid: undefined })]);
+  is("(control) with no id", (await storeForEmail(OLD))!.sid, "");
+  const early = await filed("https://marktmorgen.com/@older-harbor");
+  is("gets its own as the notice arrives, and the notice keeps it", [Boolean((await storeForEmail(OLD))!.sid), (await openReport(early.token))!.report.sid === (await storeForEmail(OLD))!.sid], [true, true]);
+
   part("A store that cannot be read never holds a notice up");
   const real = redis.pipeline.bind(redis);
   redis.pipeline = (async (commands: (string | number)[][]) => {
@@ -93,7 +102,7 @@ async function main(): Promise<void> {
   }) as typeof redis.pipeline;
   const page = await filed(`https://${DOMAIN}/`);
   redis.pipeline = real;
-  is("nor is a domain that did not read said to be nobody's", ((await openReport(page.token))!.report as Report).sid, "");
+  is("nor is a domain that did not read said to be nobody's: read again as the notice is opened, it finds its store", [((await openReport(page.token))!.report as Report).sid, await about(page.token)], ["", OWNER]);
   await redis.pipeline([["SET", "nl:domain:waiting.test", "?harbor-kitchen"]]);
   const waiting = await filed("https://waiting.test/");
   is("a domain not proved yet serves no store", ((await openReport(waiting.token))!.report as Report).sid, "none");

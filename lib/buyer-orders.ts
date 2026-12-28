@@ -701,7 +701,7 @@ async function purchaseFromSession(
     const product = bought ? await find(meta.product) : null;
     if (!bought || !product) return null;
     if ((await refundedFor(account, session, meter)) !== false) return null;
-    // One EXISTS a hold, the record of paid sessions and a seen session written down (packageReadCommands).
+    // The most it may send: an EXISTS a hold, all of them in one, the record of paid sessions and one written down (packageReadCommands).
     await meter?.take(packageReadCommands(bought));
     const state = await packageState(bought);
     return { customer: null, purchase: {

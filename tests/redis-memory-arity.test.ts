@@ -42,6 +42,8 @@ test("a wrong HSETNX changes no hash, and no missing key",()=>{
 });
 
 test("valid minimum and variadic commands retain their existing replies",()=>{
+ const there=new MemoryRedis();there.run(["SET","one",""]);there.run(["SADD","two","member"]);
+ assert.deepEqual([["one"],["one","missing","two"],["one","one"],["missing","gone"]].map((keys)=>there.run(["EXISTS",...keys])),[1,2,2,0]);
  const store=new MemoryRedis();
  store.run(["HSET","hash","a","1","b",2]);
  assert.deepEqual(store.run(["HMGET","hash","a","b"]),["1","2"]);

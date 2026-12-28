@@ -132,6 +132,16 @@ export async function waitlistSizes(store: Store): Promise<{ productId: string; 
   return (sizes as { productId: string; people: number }[]).sort((a, b) => b.people - a.people || a.productId.localeCompare(b.productId));
 }
 
+/** Whether this product's launch is still going on (its email, or its waitlist's deletion). Throws on an answer that does not read. */
+export async function launchUnfinished(store: Store, productId: string): Promise<boolean> {
+  if (!store.statsId) return false;
+  const [raw] = exactReplies(await redisPipeline([["GET", jobKey(store.statsId, productId)]]), 1, "a product's launch");
+  if (raw === null) return false;
+  const job = typeof raw === "string" ? parseJob(raw) : null;
+  if (!job) throw new UnknownReplyError("a product's launch");
+  return !job.finished;
+}
+
 export async function setSoon(store: Store, productId: string, on: boolean): Promise<void> {
   if (!store.statsId) return;
   await redisPipeline([[on ? "SADD" : "SREM", soonKey(store.statsId), productId]]);
@@ -665,6 +675,13 @@ export async function launchReadMostBytes(store: Store, productId: string): Prom
 }
 
 /**
+ * With nobody confirmed, the longest list a launch deletes at once. Deleting it reads it a second time (HASH_TAKE_ALL),
+ * and up to here both reads fit what one studio request includes; a longer one is left to the next run (runLaunches),
+ * a few minutes later, which the studio says.
+ */
+export const LAUNCH_TAKE_NOW = 40;
+
+/**
  * Puts the product on sale and starts the one email to everyone who
  * confirmed. The five-minute job sends it (runLaunches). Refused, with
  * nothing written, while the store is switched off after notices.
@@ -709,8 +726,8 @@ export async function launch(store: Store, product: Listing, input: { note: unkn
     ...(total ? [["RPUSH", sendKey(sid, product.id), ...confirmed], ["EXPIRE", sendKey(sid, product.id), JOB_SECONDS]] : []),
     ["SADD", JOBS, `${sid}|${product.id}`],
   ]);
-  // Nobody to email: the waitlist goes now, and its room comes back.
-  if (!total && (await takeList(store, sid, product.id))) {
+  // Nobody to email: a short waitlist goes now, and its room comes back.
+  if (!total && pairs.length / 2 <= LAUNCH_TAKE_NOW && (await takeList(store, sid, product.id))) {
     await redisPipeline([
       ["SET", jobKey(sid, product.id), JSON.stringify({ ...job, finished: now() }), "EX", 90 * 86_400],
       ["SREM", JOBS, `${sid}|${product.id}`],

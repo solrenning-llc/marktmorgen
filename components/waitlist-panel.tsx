@@ -12,7 +12,7 @@ const MESSAGES: Record<string, string> = {
   ...STUDIO_MESSAGES,
   free: "A free product already takes addresses. A waitlist is for something paid.",
   address: "Add a postal address for the bottom of the email: US law asks for one in any email about something for sale.",
-  busy: "The launch email is still going out. Wait for it to finish.",
+  busy: "This product's launch isn't finished yet. Reload this page to see where it is, and try again once it is done.",
   switched_off: "Your store is switched off after notices about its content, so no launch email can go out. Check the notice at the top of your studio.",
   unknown: "That product is no longer in your store. Reload the page.",
   empty: "Buyers have pre-ordered it, and they get it the moment it goes on sale. Add its file, its link or a lesson first.",

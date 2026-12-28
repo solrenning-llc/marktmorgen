@@ -22,7 +22,7 @@ const record = (id: string, statsId: string, extra: Record<string, unknown>) =>
   JSON.stringify({ id, statsId, type: "sale.completed", eventId: `evt_${id}`, endpoint: "wh_x", attempts: 0, state: "queued", next: 0, lastStatus: 0, lastError: "", lastAt: 0, createdAt: Date.now(), ...extra });
 
 /** A store whose log names a good delivery and, newest first, one more stored exactly as `raw` says. */
-async function world(raw: ((statsId: string, id: string) => string) | null): Promise<() => Promise<{ status: number; data: unknown[] | null }>> {
+async function world(raw: ((statsId: string, id: string) => string | null) | null): Promise<() => Promise<{ status: number; data: unknown[] | null }>> {
   redis.clear();
   await claimHandle(owner, "events-unreadable", "Synthetic events", "");
   await ensureStatsId(owner);
@@ -35,7 +35,8 @@ async function world(raw: ((statsId: string, id: string) => string) | null): Pro
   await redis.pipeline([["SET", "nl:hooks:d:" + good, record(good, shop.statsId!, { body: JSON.stringify({ id: "evt_good", type: "sale.completed" }) })], ["LPUSH", "nl:hooks:log:" + shop.statsId, good]]);
   if (raw) {
     const other = "dlv_" + "b".repeat(24);
-    await redis.pipeline([["SET", "nl:hooks:d:" + other, raw(shop.statsId!, other)], ["LPUSH", "nl:hooks:log:" + shop.statsId, other]]);
+    const kept = raw(shop.statsId!, other);
+    await redis.pipeline([...(kept === null ? [] : [["SET", "nl:hooks:d:" + other, kept]]), ["LPUSH", "nl:hooks:log:" + shop.statsId, other]]);
   }
   return async () => {
     const response = await GET(new Request("https://marktmorgen.com/api/v1/events?type=sale.completed&limit=3", { headers: { Authorization: "Bearer " + made.key } }));
@@ -58,6 +59,12 @@ async function main(): Promise<void> {
   read = await world((statsId, id) => record(id, statsId, { body: "", state: "failed", givenUp: true }));
   got = await read();
   is("a delivery given up, its message not kept (body \"\"): left out", [got.status, got.data?.length], [200, 1]);
+  read = await world(() => null);
+  got = await read();
+  is("a delivery the log still names, gone: left out", [got.status, got.data?.length], [200, 1]);
+  read = await world((statsId, id) => record(id, statsId, { eventId: `evt_dlv_${"a".repeat(24)}`, body: JSON.stringify({ id: "evt_good", type: "sale.completed" }) }));
+  got = await read();
+  is("one event delivered to two endpoints: there once", [got.status, got.data?.length], [200, 1]);
   // Two endpoints heard one event: one delivered, the newer line another's, given up with its endpoint removed.
   read = await world((statsId, id) => record(id, statsId, { eventId: `evt_dlv_${"a".repeat(24)}`, body: "", state: "failed", givenUp: true }));
   got = await read();

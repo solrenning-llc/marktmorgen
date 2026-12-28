@@ -64,12 +64,16 @@ async function main(): Promise<void> {
   await ensureStatsId("ev-owner@example.com");
   await setSubscription("ev-owner@example.com", { customerId: "cus_EvOwner000001", subscriptionId: "sub_EvOwner000001", active: true, period: paidPeriod() });
   let store = (await storeForEmail("ev-owner@example.com"))!;
-  const added = await addEndpoint(store, "https://hooks.example.com/sales", ["sale.completed"]);
+  const added = await addEndpoint(store, "https://hooks.example.com/sales", ["sale.completed", "refund.issued"]);
   if (!added.ok) throw new Error("not added");
   const when = Date.now();
   for (const [seed, email] of [["cs_ev_0001", "gone@example.com"], ["cs_ev_0002", "kept@example.com"]]) {
     await emitEvent(store, "sale.completed", seed, { amount_cents: 4900, buyer: { email, name: null } }, when);
   }
+  /** A refund of a payment `gone@example.com` made at `paid` (seconds), told a second later. */
+  const refunded = (seed: string, paid: number) =>
+    emitEvent(store, "refund.issued", seed, { charge: seed, buyer: { email: "gone@example.com", name: null } }, (paid + 1) * 1000, { email: "gone@example.com", paidAt: paid });
+  await refunded("ch_ev_before", Math.floor(when / 1000) - 60);
   await deliverDue(when + 60_000, when);
 
   part("Before the deletion, both sales are in the store's recent messages");
@@ -87,6 +91,18 @@ async function main(): Promise<void> {
   is("the other buyer's message still is", names(after, "kept@example.com"), 1);
   const priced = eventsWork({ deliveries: 2, bytes: 0, sent: 0 }).commands;
   is(`the read's commands, the deletion check included, are inside what it is priced at (${commandsSent} sent, ${priced} priced; the log read here is priced in the probe)`, commandsSent <= priced, true);
+
+  part("Deleted, and back to pay again: only what was paid after the deletion is handed back with their address");
+  const day = Math.floor(Date.now() / 1000);
+  await refunded("ch_ev_after", day + 60);
+  await refunded("ch_ev_late", day + 120);
+  // The newest is given up and keeps no message: the times of the others are still their own.
+  const [log] = await original([["LRANGE", `nl:hooks:log:${store.statsId}`, 0, 0]]);
+  const newest = `nl:hooks:d:${(log as string[])[0]}`;
+  const [line] = await original([["GET", newest]]);
+  await original([["SET", newest, JSON.stringify({ ...JSON.parse(String(line)), body: "", state: "failed", givenUp: true })]]);
+  const refunds = await recentMessages(store, "refund.issued", 10);
+  is("the refund of the payment made since, and not the one from before", refunds.map((message) => (message.data as { charge: string }).charge), ["ch_ev_after"]);
 
   part("Deletion marks that cannot be read are never \"not deleted\"");
   breakErasedReads = true;

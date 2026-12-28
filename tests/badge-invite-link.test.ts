@@ -102,7 +102,7 @@ async function main(): Promise<void> {
 
   part("7. A resting or switched-off store's page leaves for Marktmorgen too (Claude 6's LEVE on #5304)");
   // On a creator's own domain app/[handle]/page.tsx renders StoreResting for a resting or switched-off store: "/" there
-  // is that creator's page, so the badge must be absolute on Marktmorgen, and the owner's link is written the same way.
+  // is that creator's page, so the badge must be absolute on Marktmorgen. "/studio" is sent on there (proxy.ts).
   await claimHandle("resting-badge@example.com", "resting-badge-shop", "Resting Badge", "");
   const resting = (await storeForEmail("resting-badge@example.com"))!;
   for (const suspended of [false, true]) {
@@ -110,8 +110,7 @@ async function main(): Promise<void> {
     const hrefs = [...html.matchAll(/href="([^"]*)"/g)].map((m) => m[1].replace(/&amp;/g, "&"));
     const label = suspended ? "switched off" : "resting";
     is(`${label}: "Made with Marktmorgen" links to Marktmorgen's home page, absolute`, hrefs.includes(BADGE_HOME), true);
-    is(`${label}: the owner's link is Marktmorgen's studio, absolute`, hrefs.includes(`${SITE_URL}/studio`), true);
-    is(`${label}: no bare "/" or "/studio" left on the page`, hrefs.filter((h) => h === "/" || h === "/studio"), []);
+    is(`${label}: no bare "/" left on the page`, hrefs.filter((h) => h === "/"), []);
   }
 
   part("Cost: one command more on the front page only while the link is on");

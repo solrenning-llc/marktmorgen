@@ -16,6 +16,8 @@ is("and every row", tied.rows, [["zoé@x.com", "Zoé, Dupont"], ["ann@x.com", "A
 is("the other way round", detectSeparator("email,name; nick\na@x.com,Ann\nb@x.com,Bo; B\n"), ",");
 is("a clear majority is kept as before", detectSeparator("a;b;c,d\n1;2;3\n"), ";");
 is("a comma file is a comma file", detectSeparator("email,name\na@x.com,Ann\n"), ",");
+is("the first line decides, whatever the rows hold more of", detectSeparator("Email;Note\na@x.com;one, two, three\nb@x.com;four, five, six\n"), ";");
+is("a tie looks at the five lines below, and no further", detectSeparator(`Email;Name, as typed\n${"a@x.com;Ann\n".repeat(5)}${"a note, then\n".repeat(9)}`), ";");
 is("one line only, a tie stays a comma", detectSeparator("a;b,c"), ",");
 is("quotes on the rows are not counted", detectSeparator("Email;Name, as typed\n\"x;y@z.com\";\"Ann, Lee\"\nb@x.com;Bo\n"), ";");
 

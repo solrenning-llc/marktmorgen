@@ -196,7 +196,7 @@ async function main() {
     world.payments.set("in_paidpart01", [paidPart("in_paidpart01", "pi_paidpart01", 3_000, S(day) + 120)]);
     world.charges.set("pi_paidpart01", 3_000);
     const odd = await inLine("paidpart02", [invoiceRow("in_paidpart02", "paid", 3_000, { amount_remaining: 3_900 })]);
-    world.payments.set("in_paidpart02", world.payments.get("in_uncpart02")!.map((row) => ({ ...row, id: `${row.id}b`, invoice: "in_paidpart02", payment: { type: "payment_intent", payment_intent: (row.payment as { payment_intent: string }).payment_intent.replace("unc", "paid") } })));
+    world.payments.set("in_paidpart02", (world.payments.get("in_uncpart02") as Payment[]).map((row) => ({ ...row, id: `${row.id}b`, invoice: "in_paidpart02", payment: { type: "payment_intent", payment_intent: (row.payment as { payment_intent: string }).payment_intent.replace("unc", "paid") } })));
     world.charges.set("pi_paidpart02", 3_000);
     is("but one Stripe calls paid with a payment still open on it is not read as done: it stays in line", [await settleOne(odd.id), await settledOf(odd.id)], [false, false]);
     const none = await inLine("unpaidpart01", [invoiceRow("in_unpaidpart01", "open", 0, { amount_remaining: 6_900 })]);

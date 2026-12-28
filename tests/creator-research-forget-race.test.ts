@@ -79,7 +79,7 @@ test("an answer sent after the deletion's last walk found none, and before it re
   assert.equal(await keep("ana@example.com", answer("ana@example.com")), 2, "after it, the address may answer again");
 });
 
-test("two deletions of one address at once: the first to end does not open the form while the other still runs", async () => {
+for (const last of ["second", "first"]) test(`two deletions of one address at once: the one that ends before the ${last} does not open the form while the ${last} still runs`, async () => {
   await fresh();
   await pipeline([["LPUSH", RESPONSES_KEY, answer("ana@example.com")]]);
   let walks = 0;
@@ -91,30 +91,33 @@ test("two deletions of one address at once: the first to end does not open the f
     if (batch[0][0] !== "LRANGE" || batch[0][1] !== RESPONSES_KEY) return reply;
     walks += 1;
     // While the first walks, the second begins; what its own walk read waits until the first has ended.
-    if (walks === 1) second = forgetResearchPerson("ana@example.com");
-    if (walks === 2) await held;
+    const mine = walks;
+    if (mine === 1) second = forgetResearchPerson("ana@example.com");
+    if (mine === (last === "second" ? 2 : 1)) await held;
     while (walks < 2) await new Promise((resolve) => setTimeout(resolve, 5));
     return reply;
   };
   try {
-    assert.equal(await forgetResearchPerson("ana@example.com"), 1, "the first ends");
-    assert.equal(await marked("ana@example.com"), 1, "the second's mark still stands");
+    const first = forgetResearchPerson("ana@example.com");
+    while (!second) await new Promise((resolve) => setTimeout(resolve, 5));
+    await (last === "second" ? first : second);
+    assert.equal(await marked("ana@example.com"), 1, `the ${last}'s mark still stands`);
     assert.equal(await keep("ana@example.com", answer("ana@example.com")), -1, "an answer sent now is refused");
     go();
-    assert.equal(await second, 0, "the second ends");
+    assert.equal((await first) + ((await second) ?? 0), 1, "both end, and the answer was deleted once");
   } finally {
     go();
     store.pipeline = pipeline;
   }
   assert.deepEqual(await theirs("ana@example.com"), []);
-  assert.equal(await marked("ana@example.com"), 0, "lifted by the last to write it");
+  assert.equal(await marked("ana@example.com"), 0, "lifted by the last to end");
 });
 
 test("a signed-in account whose answers are being deleted keeps no new answer in its reserved place, whatever address it types", async () => {
   await fresh();
   // The account's answers are theirs by its reserve mark (lib/creator-research-store.ts isTheirs), so its deletion's
   // mark closes the form to the account too, not only to the address it typed.
-  await pipeline([["SET", forgetMarkKey("cy@example.com"), "1", "EX", FORGET_MARK_SECONDS]]);
+  await pipeline([["SADD", forgetMarkKey("cy@example.com"), "another"]]);
   assert.equal(await keep("other@example.com", answer("other@example.com"), "cy@example.com"), -1, "refused while the account's deletion runs");
   assert.equal(await keep("other@example.com", answer("other@example.com")), 1, "the same address, not signed in as that account, is kept");
   await pipeline([["DEL", forgetMarkKey("cy@example.com")]]);
@@ -122,10 +125,10 @@ test("a signed-in account whose answers are being deleted keeps no new answer in
 });
 
 test("a mark whose write is not confirmed deletes nothing: the deletion throws, to be asked again", async () => {
-  for (const said of [[null], ["QUEUED"], []]) {
+  for (const said of [[null, 1], [0, 1], [1, 0], ["QUEUED", 1], [1], []]) {
     await fresh();
     await pipeline([["LPUSH", RESPONSES_KEY, answer("ana@example.com")]]);
-    store.pipeline = async (batch) => (batch[0][0] === "SET" && batch[0][1] === forgetMarkKey("ana@example.com") ? said : pipeline(batch));
+    store.pipeline = async (batch) => (batch[0][0] === "SADD" && batch[0][1] === forgetMarkKey("ana@example.com") ? said : pipeline(batch));
     try {
       await assert.rejects(forgetResearchPerson("ana@example.com"));
     } finally {
@@ -167,7 +170,7 @@ test("the route refuses while the mark stands with the very reply it gives when 
   } finally {
     store.pipeline = pipeline;
   }
-  await pipeline([["SET", forgetMarkKey("ana@example.com"), "1", "EX", FORGET_MARK_SECONDS]]);
+  await pipeline([["SADD", forgetMarkKey("ana@example.com"), "another"]]);
   // Expected while a deletion is under way: not written in the log as a failure, for the owner to look into.
   const said: unknown[] = [];
   const log = console.error;
@@ -191,7 +194,7 @@ test("the route refuses while the mark stands with the very reply it gives when 
   const session = await openSession("cy@example.com");
   assert.equal((await ask("192.0.2.43", session)).status, 500, "the typed address's mark, from a signed-in account");
   await pipeline([["DEL", forgetMarkKey("ana@example.com")]]);
-  await pipeline([["SET", forgetMarkKey("cy@example.com"), "1", "EX", FORGET_MARK_SECONDS]]);
+  await pipeline([["SADD", forgetMarkKey("cy@example.com"), "another"]]);
   assert.equal((await ask("192.0.2.44", session)).status, 500, "the signed-in account's mark, whatever address it types");
   assert.deepEqual(await list(), [], "nothing kept either way");
   await pipeline([["DEL", forgetMarkKey("ana@example.com")]]);

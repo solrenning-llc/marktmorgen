@@ -108,6 +108,10 @@ const CASES: Case[] = [
   ["zset", ["ZADD", "k", "XX", "INCR", "2", "b"], "3", [["b", "3"]]],
   ["zset", ["ZADD", "k", "GT", "INCR", "-1", "b"], null],
   ["zset", ["ZADD", "k", "LT", "INCR", "-1", "b"], "0", [["b", "0"]]],
+  ["zset", ["ZADD", "k", "LT", "INCR", "2", "b"], null],
+  // A member not there yet has no score to be greater or less than: it is added, in its place by score.
+  ["zset", ["ZADD", "k", "GT", "INCR", "-5", "new"], "-5", [["new", "-5"], ["b", "1"]]],
+  ["zset", ["ZADD", "k", "LT", "INCR", "5", "new"], "5", [["b", "1"], ["new", "5"]]],
   ["zset", ["ZADD", "k", "INCR", "notfloat", "b"], { error: FLOAT }],
   ["string", ["ZADD", "k", "INCR", "2", "b", "3", "c"], { error: INCR_PAIR }],
   ["string", ["ZADD", "k", "INCR", "notfloat", "b"], { error: FLOAT }],

@@ -4,7 +4,7 @@ import { withCutoff } from "@/lib/fetch-timeout";
 import { isRedisConfigured } from "@/lib/redis";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { closeEnded } from "@/lib/plan-closing";
-import { releaseRestarted } from "@/lib/closing-holds";
+import { draftsBack, releaseRestarted } from "@/lib/closing-holds";
 import { tellStaysOpen } from "@/lib/closing-buyers";
 import { retryPlanUndos } from "@/lib/closing-plan-guard";
 import { finishPlanRefunds } from "@/lib/plan-refund-flow";
@@ -58,6 +58,12 @@ async function run(request: NextRequest): Promise<Response> {
     const start = Date.now();
     const released = await releaseRestarted(start + 12_000, tellStaysOpen);
     for (const row of released) if (row.state === "held") console.error("plan-closing: a restarted store's members or buyers are not all reached yet; tried again tomorrow");
+    // Drafts of members let go already, that Stripe refused or never answered about.
+    const drafts = await draftsBack(start + 16_000).catch((error) => {
+      console.error("plan-closing: the drafts still to go on could not be tried", error);
+      return null;
+    });
+    if (drafts?.left) console.error(`plan-closing: ${drafts.left} drafts of members let go did not go on yet; tried again tomorrow`);
     // Plans paid for stores already closing, not ended or returned in full
     // yet (lib/closing-plan-guard.ts): tried again on every run, never dropped.
     const undone = await retryPlanUndos(start + 20_000).catch((error) => {

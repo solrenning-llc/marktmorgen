@@ -281,6 +281,15 @@ export function paidPeriodOf(invoice: Record<string, unknown>, email: string, in
   return period;
 }
 
+/** The last paid period among a member's paid invoices, newest first: an older one is never read once a newer answered. */
+function lastPeriodOf(paid: Record<string, unknown>[], email: string): PaidPeriod | null {
+  for (const invoice of paid) {
+    const period = paidPeriodOf(invoice, email);
+    if (period) return period;
+  }
+  return null;
+}
+
 /** An id as Stripe gives it: a string, or an expanded object's own id; "" when it is neither. */
 const idOf = (value: unknown): string =>
   typeof value === "string" ? value : value && typeof value === "object" && typeof (value as { id?: unknown }).id === "string" ? (value as { id: string }).id : "";
@@ -337,15 +346,12 @@ async function holdOne(account: string, folder: string, sub: Row, endedAt: numbe
     const query = new URLSearchParams({ subscription: id, status: "paid", limit: "10" });
     query.append("expand[]", "data.payments");
     paid = ownInvoices(await onAccount("GET", account, `/invoices?${query}`), id, customer, "a paid invoice");
+    // Its paid period read before any write too: an invoice whose money does not read throws here (membershipLineOf),
+    // so nothing is voided, kept or held on it, and the member is tried again whole the next day (f:). The list asked
+    // for paid invoices only, so one that does not say it is paid is unread as well, never passed over for an older one.
+    if (paid.some((invoice) => invoice.status !== "paid")) throw new UnknownReplyError("a member's paid invoices");
+    lastPeriodOf(paid, memberEmail(sub));
   }
-  // Its paid period read before any write too: an invoice whose money does not read throws here (membershipLineOf),
-  // so nothing is voided, kept or held on it, and the member is tried again whole the next day (f:). The list asked
-  // for paid invoices only, so one that does not say it is paid is unread as well, never passed over for an older one.
-  if (paid.some((invoice) => invoice.status !== "paid")) throw new UnknownReplyError("a member's paid invoices");
-  const email = memberEmail(sub);
-  let period: PaidPeriod | null = null;
-  // Newest first, stopping at the first paid period: an older invoice is never read once a newer one answered.
-  for (const invoice of paid) if ((period = paidPeriodOf(invoice, email))) break;
   // A void each; a draft kept now and let go again on a release.
   if (!(await takeCalls(folder, open.length + 2 * drafts.length))) return "over";
   for (const invoice of open) {
@@ -355,8 +361,12 @@ async function holdOne(account: string, folder: string, sub: Row, endedAt: numbe
     await onAccount("POST", account, `/invoices/${encodeURIComponent(invoice.id as string)}`, new URLSearchParams({ auto_advance: "false", "metadata[closing_draft]": String(endedAt) }), undefined, `closing-draft:${invoice.id}:${endedAt}`);
   }
   if (drafts.length) await redisPipeline([["HSET", workKey(folder), `d:${id}`, drafts.map((d) => d.id).join(",")]]);
-  // The first reading is the one before any hold (HSETNX).
-  if (period) await redisPipeline([["HSETNX", paidKey(folder), id, JSON.stringify(period)]]);
+  const email = memberEmail(sub);
+  if (!plan) {
+    const period = lastPeriodOf(paid, email);
+    // The first reading is the one before any hold (HSETNX).
+    if (period) await redisPipeline([["HSETNX", paidKey(folder), id, JSON.stringify(period)]]);
+  }
   await onAccount("POST", account, `/subscriptions/${encodeURIComponent(id)}`, holdBody(sub, endedAt), undefined, `closing-hold:${id}:${endedAt}`);
   // Set aside only now that it is held: a hold that failed leaves its refund's calls spent, never a second reserve.
   if (!plan) await redisPipeline([["HINCRBY", workKey(folder), "rcalls", REFUND_CALLS_PER_MEMBER]]);

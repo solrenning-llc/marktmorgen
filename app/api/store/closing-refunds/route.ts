@@ -38,6 +38,7 @@ export async function POST(request: NextRequest) {
       none: result.none,
       over: result.over,
       failed: result.failed,
+      wait: result.wait.map((row) => ({ amount: row.amount, cur: row.cur })),
       left: result.left,
     }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {

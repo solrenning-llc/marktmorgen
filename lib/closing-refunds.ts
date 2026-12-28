@@ -32,7 +32,8 @@
  * metadata and in its idempotency key; before one is made Stripe is asked
  * for the refunds already made on that payment, and whatever was given back
  * already (here, by the creator at Stripe, for any reason) is taken off the
- * unused part (stillToGive). A lock keeps two requests from running at once.
+ * unused part (stillToGive); of a payment that also paid another invoice,
+ * only what was given back of this one's part (goneOfShare). A lock keeps two requests from running at once.
  */
 import { createHash } from "node:crypto";
 import { onAccount, StripeError } from "@/lib/stripe-account";
@@ -200,6 +201,8 @@ export type Settled = {
   over: number;
   /** Not reached: Stripe could not be asked, or the time ran out. Tried again. */
   failed: number;
+  /** Not settled, and pressing again would change nothing: they wait for the closing day. `amount` is what was sent to each now, 0 for nothing. */
+  wait: { sub: string; amount: number; cur: string }[];
   left: number;
   /**
    * What made those fail, as thrown (Claude 6's N1 on #3463): the closing reads it with lib/stripe-silence.ts, so the
@@ -413,7 +416,7 @@ export async function giveBackUnused(
       rows = rows.filter((r) => wanted.has(r.sub));
     }
     if (options.mark !== undefined && options.mark !== reviewMark(rows)) return "changed";
-    const out: Settled = { done: [], short: [], unmade: [], pending: 0, disputed: 0, none: 0, over: 0, failed: 0, left: Math.max(0, rows.length - REFUNDS_PER_REQUEST), errors: [], answered: false };
+    const out: Settled = { done: [], short: [], unmade: [], pending: 0, disputed: 0, none: 0, over: 0, failed: 0, wait: [], left: Math.max(0, rows.length - REFUNDS_PER_REQUEST), errors: [], answered: false };
     rows = rows.slice(0, REFUNDS_PER_REQUEST);
     if (!rows.length) return out;
     let funds: Map<string, number>;
@@ -469,13 +472,13 @@ export async function giveBackUnused(
      * is told apart is sent first, and the member is told honestly that the rest was not made automatically, with the
      * most still owed and the creator's contact.
      */
-    const unclear = async (row: UnusedRow, settle: (r: PaidPeriod["r"], amount?: number) => Promise<void>, left: number) => {
+    const unclear = async (row: UnusedRow, settle: (r: PaidPeriod["r"], amount?: number) => Promise<void>, left: number, sent = 0) => {
       if (options.final) {
         await settle("over", left);
         out.unmade.push({ sub: row.sub, amount: left, cur: row.paid.cur, email: row.paid.e });
       } else {
         console.error("a payment shared with another invoice was refunded or disputed without saying for which, or has too little left; the member stays to be reconciled");
-        out.failed += 1;
+        out.wait.push({ sub: row.sub, amount: sent, cur: row.paid.cur });
       }
     };
 
@@ -532,6 +535,7 @@ export async function giveBackUnused(
       };
       // At most one refund per charge, so at most as many rounds as charges, each on figures read just before it.
       let given = 0;
+      let sent = 0;
       let pending = false;
       let left = 0;
       let doubt = false;
@@ -545,7 +549,7 @@ export async function giveBackUnused(
         left = owed(charges.reduce((sum, c) => sum + c.gone, 0));
         doubt = left > 0 && charges.some((c) => !c.sure);
         if (doubt && !ops.final) {
-          await unclear(row, ops.settle, left);
+          await unclear(row, ops.settle, left, sent);
           return;
         }
         // Owed whichever invoice the doubtful part was: all of it, unless there is a doubt.
@@ -598,6 +602,7 @@ export async function giveBackUnused(
           return;
         }
         funds.set(cost.cur, (funds.get(cost.cur) ?? 0) - cost.amount);
+        sent += give;
         if (state === "pending") pending = true;
         // Nothing more to give, or no other charge to give it through: settled on what was just made, without reading
         // everything once more.
@@ -620,7 +625,7 @@ export async function giveBackUnused(
           out.unmade.push({ sub: row.sub, amount: left, cur: row.paid.cur, email: row.paid.e });
         } else {
           console.error("a closing refund could not give back the full unused amount; the member stays to be reconciled");
-          out.failed += 1;
+          out.wait.push({ sub: row.sub, amount: sent, cur: row.paid.cur });
         }
         return;
       }
@@ -735,6 +740,18 @@ export async function giveBackUnused(
         // this payment's own reply and charge, so the member is counted failed and tried again.
         const charge = await readCharge(account, intent, count);
         if (charge.disputed) {
+          // One that also paid another invoice (#4451): Stripe refuses a refund on it, and what the dispute took may not
+          // be this invoice's, so what is still owed is worked out as for an invoice paid in several, and told. Its
+          // three reads again and at most one refund, beyond the calls already taken.
+          const part = shares.get(intent) ?? (proven ? row.paid.tot : undefined);
+          if (part !== undefined && part < (charge.amount as number)) {
+            if (!((await take("calls", 2)) || (options.final === true && (await take("rcalls", 2))))) {
+              await notMade();
+              continue;
+            }
+            await giveSplit(row, intents, true, new Map([[intent, part]]), { settle, short, count, final: options.final === true });
+            continue;
+          }
           await settle("disputed");
           out.disputed += 1;
           continue;

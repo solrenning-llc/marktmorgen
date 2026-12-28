@@ -104,6 +104,18 @@ async function quietPass(): Promise<void> {
   is("every store kept as reached: nothing read", await run(), { status: 200, looked: [], walked: [0, 1, 2], failed: 0 });
   is("and the set ends by itself again", Number((await pipeline([["TTL", doneKey]]))[0]) > 0, true);
 
+  part("Quiet pass: a run out of time stops, and the next one goes on from there");
+  await pipeline([["DEL", doneKey]]);
+  const clock = Date.now;
+  inject = (commands) => {
+    // Reading the first store takes longer than the run may.
+    if (commands.some((c) => c[0] === "GET" && c[1] === stores[0].ownerKey)) Date.now = () => clock() + 46_000;
+    return null;
+  };
+  const cut = await run().finally(() => { Date.now = clock; inject = null; });
+  is("only the stores it had time for are looked at, and kept", cut, { status: 200, looked: [0], walked: [0], failed: 0 });
+  is("the next run looks at the others", await run(), { status: 200, looked: [1, 2], walked: [0, 1, 2], failed: 0 });
+
   part("Quiet pass: a store that cannot be read is never passed over");
   const middle = stores[1].ownerKey;
   let failures = 0;

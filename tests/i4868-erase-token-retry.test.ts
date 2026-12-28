@@ -61,7 +61,11 @@ async function main(): Promise<void> {
       ["JSON null", ["null"]],
       ["a JSON list", ["[]"]],
       ["an unreadable store", [JSON.stringify({ s: 7, e: EMAIL })]],
+      ["an empty store", [JSON.stringify({ s: "", e: EMAIL })]],
       ["no address or erased answer", [JSON.stringify({ s: STORE.sid })]],
+      ["an empty address", [JSON.stringify({ s: STORE.sid, e: "" })]],
+      ["an address that is not text", [JSON.stringify({ s: STORE.sid, e: 7 })]],
+      ["an erased mark that is not a yes, beside an address", [JSON.stringify({ s: STORE.sid, erased: "yes", e: EMAIL })]],
       ["an extra reply after a valid token", [raw, "extra"]],
     ] as [string, unknown[]][]) {
       redis.pipeline = (async (batch) => batch[0]?.[0] === "GET" ? reply : real(batch)) as typeof redis.pipeline;
@@ -105,11 +109,19 @@ async function main(): Promise<void> {
     is(`${what}: unknown`, said, "unknown");
   }
 
+  for (const [what, store, bad] of [["a malformed token", STORE, "x".repeat(47)], ["a store with no id", { sid: "" }, "x".repeat(48)]] as const) {
+    redis.clear();
+    const said = await keepErasedAnswer(store, bad, { records: 1, notes: [] }).then(() => "kept", (error) => (error instanceof UnknownReplyError ? "unknown" : String(error)));
+    is(`${what}: unknown, and nothing is written`, [said, redis.keys()], ["unknown", []]);
+  }
+
   part("An answer that does not read as an erasure's is unknown, never trusted");
   {
     const token = await fresh();
     for (const [what, value] of [
       ["an unknown note", { s: STORE.sid, erased: true, r: 1, n: ["anything"] }],
+      ["a note that is not text", { s: STORE.sid, erased: true, r: 1, n: [["discord-roles"]] }],
+      ["no notes", { s: STORE.sid, erased: true, r: 1 }],
       ["records not a count", { s: STORE.sid, erased: true, r: -1, n: [] }],
       ["no records", { s: STORE.sid, erased: true, n: [] }],
     ] as [string, unknown][]) {

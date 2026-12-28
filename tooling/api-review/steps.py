@@ -132,7 +132,7 @@ def next_step(pr, runs, answers):
         return "person", (f"in a PR that changes {READ}, one that did not run each of those tests, or of which it is not known,"
                           f" does not count (RA (f)): {named(blind)}")
     bare = [r for i, r in enumerate(runs) if r["counts"] and not r["tests"]
-            and not any(e["refused"] and e["tests"] for e in same(i))]
+            and not any(e["refused"] and e["tests"] and (e["head"], e["reviewed"]) == (r["head"], r["reviewed"]) for e in same(i))]
     if bare: return "person", f"without tests, and none with them was refused (RA (f)): {named(bare)}"
     loose = [r for r in runs if not r["counts"] and r["found"]]   # their findings stand, though they do not count (RA (c))
 

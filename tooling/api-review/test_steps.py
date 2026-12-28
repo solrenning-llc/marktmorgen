@@ -149,12 +149,12 @@ check("a round in which neither ran a test is for a person at once, whatever it 
        *[step(pr(B), none(verdict=CH) + rs, [answer(A, B)]) for rs in ([], [run(T, B, A), run(G, B, A)])],
        step(pr(B), one + none(B, A, verdict=CH), [answer(A, B)]), step(pr(C), two + none2, [answer(A, B), answer(B, C)])],
       [("person", f"no review at {h} ran a test, and whether one had to is read (RA (e) and (f))") for h in [A] * 5 + [B, C]])
-check("one without tests that none with them was refused before is for a person: of another reviewer, of another round, not refused, or refused without them too",
+check("one without tests that none with them was refused before is for a person: of another reviewer, of another round, of a head since left, not refused, or refused without them too",
       [step(pr(), rs) for rs in ([run(T, tests=False), run(G)], [lost(T), run(T, tests=False), run(G)], [refused(G), run(T, tests=False), run(G, tests=False)],
        [refused(T, tests=False), run(T, tests=False), run(G)])]
-      + [step(pr(B), bare + [run(G, verdict=CH), run(T, B, A, tests=False), run(G, B, A)], [answer(A, B)])],
+      + [step(pr(B), bare + [run(G, verdict=CH), run(T, B, A, tests=False), run(G, B, A)], [answer(A, B)]), step(pr(B), [refused(T), run(T, B, tests=False), run(G, B)])],
       [("person", f"without tests, and none with them was refused (RA (f)): {k} of {T} at {h}")
-       for k, h in [("complete review", A)] * 4 + [("first conference", B)]])
+       for k, h in [("complete review", A)] * 4 + [("first conference", B), ("complete review", B)]])
 check("when no reviewer can run the tests any more, none is paid for a run without them",
       [step(pr(), rs) for rs in ([refused(T), refused(G)], bare + [refused(G)], [run(T, ran=False), refused(G)])]
       + [step(pr(B), one + [refused(T, B, A), refused(G, B, A)], [answer(A, B)])],

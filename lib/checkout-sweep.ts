@@ -439,6 +439,8 @@ async function walkDay(store: Store, kind: WalkKind, since: number, deadline: nu
   let place = kept;
   let ended = false;
   let failed = false;
+  /** Whether a page of this run was handled in time, or could not be read: a run out of time before that used no turn. */
+  let took = false;
   try {
     for (let page = 0; page < MAX_PAGES_PER_STORE && Date.now() < deadline; page += 1) {
       // Each checkout with its payment's charge and the charge's balance transaction, whose time (the settlement) decides a
@@ -450,6 +452,7 @@ async function walkDay(store: Store, kind: WalkKind, since: number, deadline: nu
         // A page that is not a list is not "no checkouts" (CX-123 rule 24, L6): it stops this store's sweep, said as failed.
         if (!Array.isArray(listed.data) || (listed.has_more !== true && listed.has_more !== false)) throw new UnknownReplyError("a page of checkouts");
       } catch (error) {
+        took = true;
         // A place Stripe says it does not have is let go, so the next run is not stuck on it. Any other failure (a 500,
         // a 429, a timeout, an answer that is no page) says nothing about the place.
         if (page === 0 && resumed) {
@@ -463,6 +466,7 @@ async function walkDay(store: Store, kind: WalkKind, since: number, deadline: nu
       // Each step of a page checks the deadline before its next order: a page that ends past it may not be whole,
       // so the walk does not go past it (time only moves on, so before the deadline here means no step stopped early).
       if (Date.now() >= deadline) break;
+      took = true;
       const last = rows[rows.length - 1];
       if (listed.has_more !== true) {
         ended = true;
@@ -481,10 +485,11 @@ async function walkDay(store: Store, kind: WalkKind, since: number, deadline: nu
     }
   } finally {
     // The end of the day's sessions, or a place let go: the next run starts from the newest. Otherwise the place is
-    // kept, with the run the walk began; nothing is written when the walk did not move.
+    // kept, with the run the walk began, and with whose turn is next: a run that read the newest while it waited gives
+    // the turn back. A run with no time for a page writes nothing, so it leaves the turn too.
     const write = ended || place === ""
       ? (typeof saved === "string" ? ["DEL", key] : null)
-      : place !== kept || failed || aside ? ["SET", key, `${began}${failed ? NEWEST_FIRST : FROM_PLACE}${place}`, "EX", CONFIRM_WITHIN_SECONDS] : null;
+      : took ? ["SET", key, `${began}${failed ? NEWEST_FIRST : FROM_PLACE}${place}`, "EX", CONFIRM_WITHIN_SECONDS] : null;
     if (write) await redisPipeline([write]).catch((error) => console.error("keeping the checkout sweep's place failed", store.handle, kind, describe(error)));
   }
 }

@@ -21,6 +21,8 @@ let everyPage = false;
 /** The paid checkouts of the day, newest first, and how many Stripe hands back a page. */
 let paid: Record<string, unknown>[] = [];
 let size = 100;
+/** Whether the time of the run ends while the newest page of a day's paid checkouts is on its way. */
+let endsMidPage = false;
 /** Every page asked for: its kind, and the session it starts after. */
 let asked: string[] = [];
 const mail = installSesMailFixture({
@@ -31,6 +33,7 @@ const mail = installSesMailFixture({
     const kind = url.searchParams.get("status");
     // The walks' own pages: a buyer's other purchases are asked for elsewhere, without the settlement.
     if (url.searchParams.get("expand[]")?.endsWith("balance_transaction")) asked.push(`${kind} ${after ?? "newest"}`);
+    if (endsMidPage && kind === "complete" && !after) Date.now = () => clock() + 3_600_000;
     if (failWith && (everyPage || after === PLACE_ID)) {
       if (failWith === "unreachable") throw new TypeError("fetch failed");
       return Response.json(failWith.body, { status: failWith.status });
@@ -40,6 +43,7 @@ const mail = installSesMailFixture({
     return Response.json({ object: "list", data: paid.slice(start, start + size), has_more: start + size < paid.length });
   },
 });
+const clock = Date.now.bind(Date);
 const OWNER = "sweep-place@example.com";
 const PLACE_ID = "cs_test_sweepplace0000001";
 const CURSOR = "nl:sweep:cursor";
@@ -118,6 +122,14 @@ async function main(): Promise<void> {
   ] as const) {
     is(label, [await walkFrom(failure), asked[0]], [NEWEST_FIRST, `complete ${PLACE_ID}`]);
   }
+  part("The newest's turn is used only by a run that read them");
+  await redis.pipeline([["SET", keys[0], NEWEST_FIRST]]);
+  endsMidPage = true;
+  is("a run whose time ends with the page on its way leaves the next one to the newest too", [await run(), asked.filter((page) => page.startsWith("complete"))], [NEWEST_FIRST, ["complete newest"]]);
+  endsMidPage = false;
+  Date.now = clock;
+  is("(control) one that read them gives the turn back", [await run(), asked[0]], [null, "complete newest"]);
+
   part("A place Stripe says it does not have is let go, so the next run starts from the newest");
   for (const status of [400, 404]) is(`${status}`, await walkFrom(stripe(status, `No such checkout.session: '${PLACE_ID}'`)), null);
   is("said by its code, in other words", await walkFrom({ status: 404, body: { error: { type: "invalid_request_error", code: "resource_missing", message: `There is no checkout '${PLACE_ID}' here` } } }), null);

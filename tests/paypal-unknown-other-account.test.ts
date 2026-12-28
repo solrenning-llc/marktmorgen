@@ -107,7 +107,7 @@ async function main(): Promise<void> {
   await settlePayPal(store);
   is("no POST was made with B's token", postsBy.filter((p) => p === "Bearer tokenB").length, 0);
   is("affiliate still on their way", (await onTheirWay(store)).has("aaaaaaaaaaaa"), true);
-  is("left for the creator's own check", await paypalChecks(store), { checking: 0, manual: 1 });
+  is("left for the creator's own check", await paypalChecks(store), { checking: 0, manual: 1, differs: 0 });
   await settlePayPal(store);
   is("a later settling sends nothing either", postsBy.length, 1);
   is("and a press pays nobody in it", (await payWithPayPal(store)).ok ? "paid" : "held", "held");
@@ -156,7 +156,7 @@ async function main(): Promise<void> {
   is("no POST at all: the held batch's \"?\" is not sent, the other app's is not resent", postsBy.length, before);
   const [rawAfter] = await redis.pipeline([["HKEYS", OPEN]]);
   is("the held batch's leftover \"?\" is dropped", (rawAfter as string[]).includes(`?${String(held.s)}`), false);
-  is("the \"?\" from app A goes to the creator's own check", await paypalChecks(store), { checking: 0, manual: 1 });
+  is("the \"?\" from app A goes to the creator's own check", await paypalChecks(store), { checking: 0, manual: 1, differs: 0 });
 
   part("A batch kept from before the sender was recorded: never sent again, left for the creator's own check");
   await seed();
@@ -172,7 +172,7 @@ async function main(): Promise<void> {
   mode = "make";
   await settlePayPal(store);
   is("no retry without the sender's proof", postsBy.length, 1);
-  is("held for the creator's own check", await paypalChecks(store), { checking: 0, manual: 1 });
+  is("held for the creator's own check", await paypalChecks(store), { checking: 0, manual: 1, differs: 0 });
   done();
 }
 

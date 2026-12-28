@@ -43,6 +43,10 @@ type Case = {
   row?: string;
   mark?: string;
   lift?: boolean;
+  /** The mark's own name, "" when none is looked at (an unsubscribe). */
+  print?: string;
+  /** What the counts of those who agreed and of those who left move by. */
+  counts?: [agreed: "0" | "1", left: "-1" | "0" | "1"];
   /** The answer of each script (-1 an error of Redis's), or null where the case is of the other one only. */
   plain: number | null;
   fenced: number | null;
@@ -54,6 +58,9 @@ const until = (...stores: string[]): [string[], number] => [stores.sort(), day *
 const CASES: Case[] = [
   { what: "a new row, with its counts and the store joined", plain: 1, fenced: 1, leaves: ["row", until(STORE)] },
   { what: "a row as read, its mark lifted", there: [...old, ["HSET", MARKS, PRINT, before], ["SET", COMPANY, "1"]], row: "old", mark: before, lift: true, plain: 1, fenced: 1, leaves: ["row", until(STORE)] },
+  { what: "someone who had left, back again: one fewer who left", there: [...old, ["SET", LEFT, "3"]], row: "old", counts: ["1", "-1"], plain: 1, fenced: 1, leaves: ["row", until(STORE)] },
+  { what: "a row whose counts stay as they are", there: [...old, ["SET", LEFT, "3"]], row: "old", counts: ["0", "0"], plain: 1, fenced: 1, leaves: ["row", until(STORE)] },
+  { what: "a mark that is not looked at stays", there: [["HSET", MARKS, PRINT, before], ["SET", COMPANY, "1"]], print: "", counts: ["0", "1"], plain: 1, fenced: 1, leaves: ["row", until(STORE)] },
   { what: "the store joined before", there: joined, plain: 1, fenced: 1, leaves: ["row", until(STORE)] },
   { what: "another store joined before", there: other, plain: 1, fenced: 1, leaves: ["row", until(STORE, OTHER)] },
   { what: "another store joined before, in a set that never ends", there: never, plain: 1, fenced: 1, leaves: ["row", until(STORE, OTHER)] },
@@ -96,10 +103,10 @@ async function calls(): Promise<number> {
 async function main(): Promise<void> {
   const most = { plain: 0, fenced: 0 };
   for (const [name, script, own] of [["CONTACT_WRITE_IF", CONTACT_WRITE_IF, "plain"], ["CONTACT_FENCED_WRITE_IF", CONTACT_FENCED_WRITE_IF, "fenced"]] as const) {
-    for (const { what, there = [], denied = [], row = "", mark = "", lift = false, plain, fenced, leaves } of CASES) {
+    for (const { what, there = [], denied = [], row = "", mark = "", lift = false, print = PRINT, counts = ["1", "1"], plain, fenced, leaves } of CASES) {
       const want = own === "plain" ? plain : fenced;
       if (want === null) continue;
-      const args = [ROW, row && sha1(row), "row", PRINT, mark && sha1(mark), lift ? "1" : "0", "1", "1"];
+      const args = [ROW, row && sha1(row), "row", print, mark && sha1(mark), lift ? "1" : "0", ...counts];
       const run: Command = own === "plain"
         ? ["EVAL", script, 6, LIST, MARKS, AGREED, LEFT, COMPANY, JOINED, ...args, STORE, day]
         : ["EVAL", script, 7, LIST, MARKS, AGREED, LEFT, FENCE, COMPANY, JOINED, ...args, LIFETIME * 1000, STORE, day];

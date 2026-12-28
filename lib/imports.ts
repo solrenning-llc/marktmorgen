@@ -1857,7 +1857,7 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   // Then the store's month (its plan's emails, or Store's own figure): past it, the rest are not emailed. A members
   // import sends from what it took for the whole file when it started (ImportJob.held), saved as taken before the
   // send, so an email that may have gone is never given back; one started before that takes from the month here.
-  // An answer not known is no "none left" (holdMoved): nothing is sent, the addresses wait again, and the day's and the
+  // A count, or a trial's place, that is not known is no "none left" (holdMoved): nothing is sent, the addresses wait again, and the day's and the
   // list's go back. What the month may have counted by then stays counted.
   const held = job.held;
   const room = held ? Math.min(messages.length, Math.max(0, held.n)) : await holdMoved(store, messages.length).catch(async (error: unknown): Promise<never> => {

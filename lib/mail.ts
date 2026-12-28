@@ -25,7 +25,7 @@ import { SITE_URL } from "@/lib/site-url";
 import { SUPPORT_EMAIL } from "@/lib/creator-research";
 import { calendarWindow, windowId } from "@/lib/allowance-window";
 import { reservePaidResourceWindow } from '@/lib/contract-resource-window';
-import { admitNonPaying } from "@/lib/free-pool";
+import { admitNonPaying, poolPlace } from "@/lib/free-pool";
 import type { Store } from "@/lib/store";
 import { creatorAddress } from "@/lib/mail-from";
 import { type MailTag, taggedLink } from "@/lib/mail-links";
@@ -395,22 +395,24 @@ export async function takeFromMonth(store: Store, n: number): Promise<number> {
 }
 
 /**
- * takeFromMonth for a caller that refuses on an unknown answer (a members import's start, lib/imports.ts): the same
- * rules and the same counter, but a count whose reply has another shape throws UnknownReplyError (CX-123 rule 24)
- * instead of answering 0. What that reply may have taken is not given back, as in takeFromMonth.
+ * takeFromMonth for a caller that refuses on an unknown answer (an import's start or its emails, lib/imports.ts): the
+ * same rules and the same counter, but a count whose reply has another shape, or a trial's place that is not known,
+ * throws UnknownReplyError (CX-123 rule 24) instead of answering 0. What that reply may have taken is not given back, as in takeFromMonth.
  */
 export async function takeFromMonthExact(store: Store, n: number): Promise<number> {
-  const month = await monthToTake(store, n);
+  const month = await monthToTake(store, n, true);
   return month ? takeCounted(month.key, n, month.allowance) : 0;
 }
 
 /** The month takeFromMonth takes from, or null when it can send none: no allowance, window, list or place, or a funded period not reserved. */
-async function monthToTake(store: Store, n: number): Promise<{ key: string; allowance: number } | null> {
+async function monthToTake(store: Store, n: number, exact = false): Promise<{ key: string; allowance: number } | null> {
   if (!Number.isSafeInteger(n) || n <= 0 || !store.listId || !isRedisConfigured()) return null;
   const allowance = monthlyAllowance(store);
   const window = windowOf(store);
   if (!Number.isSafeInteger(allowance) || allowance <= 0 || !window) return null;
-  if (!(await admitNonPaying(store))) return null;
+  const place = await poolPlace(store);
+  if (exact && place === "unknown") throw new UnknownReplyError("a trial's place this month");
+  if (place !== "in") return null;
   if (store.period?.funded===true && !(await reservePaidResourceWindow(store))) return null;
   return { key: usedKey(store.listId, window), allowance };
 }

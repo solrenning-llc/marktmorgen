@@ -5,6 +5,7 @@
  * Synthetic only: the sender is a stand-in for fetch, Redis is lib/redis-memory.ts.
  */
 import { addRows, finishUpload, runImport, startImport } from "@/lib/imports";
+import { takeFromMonthExact } from "@/lib/mail";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
@@ -37,6 +38,7 @@ async function main(): Promise<void> {
     ["the month's emails that can be read", month, 0, "creator", ["odd"]],
     ["the month's emails, on a plan with emails of its own", month, 0, "pro", null],
     ["the month's emails that can be read, on such a plan", month, 0, "pro", ["odd"]],
+    ["the trial's place this month", (c: Commands) => c[0][0] === "GET" && String(c[0][1]).startsWith("nl:free:in:"), 0, "trial", null],
     ["the putting back after a send the service turned down", (c: Commands) => asked > 0 && c[0][0] === "SADD" && String(c[0][1]).endsWith(":mail"), 1, "creator", null],
   ] as const) {
     part(`No answer to ${what}`);
@@ -47,7 +49,7 @@ async function main(): Promise<void> {
     await ensureStatsId(OWNER);
     await ensureListId(OWNER);
     await setStripeAccount(OWNER, "acct_pastshop", true);
-    await setSubscription(OWNER, { customerId: "cus_pastshop", subscriptionId: "sub_pastshop", active: true, tier, period: paidPeriod() });
+    await setSubscription(OWNER, { customerId: "cus_pastshop", subscriptionId: "sub_pastshop", active: true, tier: tier === "creator" ? tier : "pro", trialEnds: tier === "trial" ? Math.floor(Date.now() / 1000) + 5 * 86_400 : 0, period: paidPeriod() });
     const guide = await addProduct(OWNER, "The Guide", "", "12", null);
     if (!guide.ok) throw new Error("no product");
     await setProductLink(OWNER, guide.product.id, "https://example.com/guide");
@@ -75,6 +77,10 @@ async function main(): Promise<void> {
     if (sends) is("the addresses could not wait again, which the log says", [await waiting(), said.includes("putting back the addresses an import did not email failed")], [0, true]);
     else is("both addresses wait again", await waiting(), 2);
     is("and what was taken of the day and the month went back", counted(), 0);
+    if (tier !== "trial") continue;
+    const place = redis.keys().find((key) => key.startsWith("nl:free:in:"))!;
+    redis.run(["SET", place, "0"]);
+    is("a month with no place left is none left, and nothing is counted", [await takeFromMonthExact((await storeForEmail(OWNER))!, 2), counted()], [0, 0]);
   }
   done();
 }

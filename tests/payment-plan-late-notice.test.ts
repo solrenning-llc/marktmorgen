@@ -432,6 +432,62 @@ async function main(): Promise<void> {
     is("the same debt goes under one key, a later one under another", [new Set(once).size, new Set(keys).size], [1, 2]);
   }
 
+  part("Refunded with its buyer still to be told: what comes after is a debt of its own, and a refund made again is watched anew");
+  {
+    const wait = plan(2, 80, 3, "late-buyer-wait@example.com");
+    const row = wait.invoices[2];
+    const made = () => refunds[row.charge.payment_intent] ?? [];
+    const failLast = () => {
+      const last = made().at(-1);
+      if (last) last.status = "failed";
+      row.charge.amount_refunded = 0;
+    };
+    await remember(ACCOUNT, wait.session, about);
+    const toldOn: number[] = [];
+    for (let day = 0; day <= 10; day += 1) {
+      const before = to(OWNER).length;
+      // Owed for four days, then refunded on a day the buyer's email is refused, and that refund fails before the next.
+      balance = day === 4 ? 1_000_000 : 0;
+      resendFails = day === 4;
+      await settlePlans();
+      if (to(OWNER).length > before) toldOn.push(day);
+      if (day === 4) {
+        const [line] = (await redis.pipeline([["ZRANGE", "nl:plans:retry", 0, -1]])) as string[][];
+        const parts = (line.find((member) => member.startsWith(`${ACCOUNT}|${wait.session}|`)) ?? "").split("|");
+        is("refunded, its buyer not told: in the line, its watch not begun", [parts[1], parts[8] ?? ""], [wait.session, ""]);
+        failLast();
+      }
+      tick(1);
+    }
+    is("the creator told of each debt, once", [toldOn, made().map((one) => one.status)], [[3, 8], ["failed"]]);
+    await redis.pipeline([["DEL", "nl:plans:retry"]]);
+
+    // Settled and watched; made again late in the watch, on a day the buyer's mark does not read.
+    balance = 1_000_000;
+    const late = plan(2, 80, 3, "late-buyer-again@example.com");
+    const again = late.invoices[2];
+    await remember(ACCOUNT, late.session, about);
+    const pipe = redis.pipeline;
+    for (let day = 0; day <= 70; day += 1) {
+      if (day === 28) {
+        refunds[again.charge.payment_intent][0].status = "failed";
+        again.charge.amount_refunded = 0;
+        (redis as unknown as { pipeline: unknown }).pipeline = async (sent: (string | number)[][]) => {
+          const replies = (await pipe.call(redis, sent)) as unknown[];
+          return sent.map((one, i) => (one[0] === "HEXISTS" && String(one[1]).startsWith("nl:plans:late-told:") ? "?" : replies[i]));
+        };
+      }
+      await settlePlans();
+      (redis as unknown as { pipeline: unknown }).pipeline = pipe;
+      if (day === 28) is("made again, its buyer not known to be told", [refunds[again.charge.payment_intent].map((one) => one.status), to("late-buyer-again@example.com").length], [["failed", "succeeded"], 1]);
+      if (day === 50) is("still watched, three weeks after it was made again", await inALine(late.session), true);
+      tick(1);
+    }
+    is("and let go once that watch is over, the buyer told once", [await inALine(late.session), to("late-buyer-again@example.com").length], [false, 1]);
+    await redis.pipeline([["DEL", "nl:plans:retry"]]);
+    resendFails = false;
+  }
+
   part("A try stays within the registry's figures");
   const declared = (registry as Record<string, unknown>).PLAN_SETTLE_RUN as Record<string, number>;
   const sites = (registry as Record<string, unknown>).EMAIL_SITES as Record<string, string[]>;

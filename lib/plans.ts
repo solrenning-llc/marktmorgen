@@ -89,6 +89,8 @@ export const LATE_REFUND_WATCH_DAYS = 30;
 export const LATE_REFUND_LAST_TRIES_DAYS = 7;
 /** Days between the reads of a plan watched for a late refund failed later. */
 export const LATE_REFUND_RECHECK_DAYS = 7;
+/** When a plan's watch began, after one more look: anew when that look made a refund, which is watched as long as the first. */
+const watchAfter = (watch: number, outcome: { fresh?: boolean } | null, now: number): number => (watch && outcome?.fresh ? now : watch);
 const DAY = 86_400;
 /**
  * "The next day" for a plan read again by the next daily run: an hour short of a day from this run's start, as a
@@ -176,7 +178,7 @@ async function settleLate(account: string, subscription: string, end: number, ab
   const fresh = late.refunded > 0;
   if (late.state === "owed") return { state: "owed", short: late.short, fresh };
   // Settled with payments given back: watched a while, for a refund Stripe fails later (LATE_REFUND_WATCH_DAYS).
-  return told.untold > 0 ? { state: "untold" } : { state: "done", watch: late.given.length > 0, fresh };
+  return told.untold > 0 ? { state: "untold", fresh } : { state: "done", watch: late.given.length > 0, fresh };
 }
 
 async function tryPlan(account: string, session: string, about?: { sid: string; product: string }): Promise<Outcome> {
@@ -390,9 +392,10 @@ export async function settlePlans(
       continue;
     }
     if (state === "untold") {
-      // Every late payment given back, a buyer still to be told: tried again the next day, nothing owed any more.
+      // Every late payment given back, a buyer still to be told: tried again the next day, nothing owed any more. One
+      // owed after this (that refund failed) is a debt of its own, and its creator is told of it.
       counts.untold += 1;
-      await moveTo(member, now + NEXT_RUN, memberOf({ ...entry, since: now + NEXT_RUN, owed: 0 }));
+      await moveTo(member, now + NEXT_RUN, memberOf({ ...entry, since: now + NEXT_RUN, owed: 0, owedTold: "", watch: watchAfter(entry.watch, outcome, now) }));
       continue;
     }
     if (state === "owed") {
@@ -400,7 +403,7 @@ export async function settlePlans(
       // left than one try gives back): its account answered, so no day of refusals counts; tried again the next day.
       counts.owed += 1;
       const owed = entry.owed || now;
-      const watch = entry.watch && outcome?.fresh ? now : entry.watch;
+      const watch = watchAfter(entry.watch, outcome, now);
       const next = memberOf({ ...entry, since: now + NEXT_RUN, owed, watch });
       // Owed for PLAN_OWED_TELL_DAYS for a reason only the creator can end (their balance, Stripe refusing the
       // refund): the creator is told once, the mark written before the email and given back when it was not sent.

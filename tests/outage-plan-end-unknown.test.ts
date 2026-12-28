@@ -83,6 +83,8 @@ async function main(): Promise<void> {
   for (const odd of ["1790000000", Number.NaN, -1, {}, false]) is(`${JSON.stringify(odd)} (${typeof odd}): the end is not known`, fixed(odd), 0);
   is("null, or none said: counted from the anchor", [fixed(null) > anchor, fixed(undefined) === fixed(null)], [true, true]);
   is("a date: counted from the later one", fixed(anchor + 7 * 86_400) > fixed(null), true);
+  const unanchored = (cycle: unknown) => soldEndOf({ metadata: { ends_after: "3", ends_interval: "month" }, billing_cycle_anchor: cycle, trial_end: anchor } as Parameters<typeof soldEndOf>[0]);
+  is("no billing date that reads: not known, whatever the trial's end says", [unanchored(undefined), unanchored("1790000000"), unanchored(null)], [0, 0, 0]);
   Date.now = realNow;
   done();
 }

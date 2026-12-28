@@ -44,11 +44,12 @@ export function soldEndOf(sub: FixedEndSub): number {
   const interval = isInterval(named) ? named : "month";
   // After a free trial the first payment is taken when it ends; finishPlan
   // counts from the later of the two, and so does this. A trial's end that is
-  // there and does not read is not "no trial" (#4745): the end is not known.
+  // there and does not read is not "no trial", nor does it stand in for a
+  // billing date that does not read (#4745): the end is then not known.
   if (sub.trial_end !== null && sub.trial_end !== undefined && !seconds(sub.trial_end)) return 0;
-  const anchor = Math.max(seconds(sub.billing_cycle_anchor), seconds(sub.trial_end));
-  if (!Number.isInteger(payments) || payments < 2 || !anchor) return 0;
-  return addPeriods(anchor, interval, payments);
+  const cycle = seconds(sub.billing_cycle_anchor);
+  if (!Number.isInteger(payments) || payments < 2 || !cycle) return 0;
+  return addPeriods(Math.max(cycle, seconds(sub.trial_end)), interval, payments);
 }
 
 /** The end of the period already paid for (or of the free trial), in seconds; 0 when Stripe gave none. */

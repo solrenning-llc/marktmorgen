@@ -61,9 +61,12 @@ async function main(): Promise<void> {
   who.store = { ...(who.store as Store), stripeChargesEnabled: false } as Store;
   const closed = await page({ deal: deal.id });
   redis.pipeline = real;
+  await redis.pipeline([["HSET", `nl:crm:deals:${statsId}`, deal.id, "{"]]);
+  const broken = await page({ deal: deal.id });
+  is("nor is a record that does not read a deal that is gone", [broken.unread, (await page({ deal: "d00000000f" })).unread], [true, false]);
   console.error = quiet;
   is("the page says so, over an empty form", [lost.unread, lost.form, lost.filled], [true, true, [false, false, false]]);
-  is("to type it by hand is offered only with a form that can be sent", [lost, nothing, closed].map((one) => [one.unread, one.form, one.byHand]), [[true, true, true], [true, false, false], [true, true, false]]);
+  is("to type it by hand is offered only where the form is there and open", [lost, nothing, closed].map((one) => [one.unread, one.form, one.byHand]), [[true, true, true], [true, false, false], [true, true, false]]);
   done();
 }
 

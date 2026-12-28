@@ -220,7 +220,7 @@ async function main(): Promise<void> {
   );
   is(
     "and the email asks for Log out of all devices, never says they were logged out",
-    [recoveryMail?.subject, recoveryMail?.text.includes(STILL_LOCKED), /\b(?:was|were) logged out/.test(recoveryMail?.text ?? "")],
+    [recoveryMail?.subject, recoveryMail?.text.includes("For those that are, ") && recoveryMail.text.includes("passkeys and two-step login stay locked until they are logged out"), /\b(?:was|were) logged out/.test(recoveryMail?.text ?? "")],
     ["Log out of all devices, so that no login through your recovery address stays open", true, false],
   );
   await alignRecoveryLock(LOST, Date.now() + 86_400_000);

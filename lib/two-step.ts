@@ -620,10 +620,10 @@ export async function openLockedSession(email: string, until: number, now = Date
 export async function endRecoveryAccess(email: string): Promise<void> {
   if (!(await endRecoveryLock(email))) return;
   if (await endLocked(email)) {
-    await tell(email, "Locked logins through your recovery address were logged out", "Your account was just logged in with your sign-in email, a code or a passkey, so every login that came in through your recovery address and was still locked was logged out. One that was no longer locked stays open. To end every login, choose “Log out of all devices” at the bottom of your studio.");
+    await tell(email, "Locked logins through your recovery address were logged out", "Your account was just logged in with your sign-in email, a code or a passkey, so every login that came in through your recovery address and was still locked was logged out. One that was no longer locked may still be open. To end every login, choose “Log out of all devices” at the bottom of your studio.");
     return;
   }
-  await tell(email, "Log out of all devices, so that no login through your recovery address stays open", `Your account was just logged in with your sign-in email, a code or a passkey, but any browser let in through your recovery address could not be logged out just now. ${STILL_LOCKED}`);
+  await tell(email, "Log out of all devices, so that no login through your recovery address stays open", `Your account was just logged in with your sign-in email, a code or a passkey, but any browser let in through your recovery address could not be logged out just now. Some of them may no longer be locked. For those that are, ${LOCKED_LIST} stay locked until they are logged out. Log every browser out now: choose “Log out of all devices” at the bottom of your studio.`);
 }
 
 /**

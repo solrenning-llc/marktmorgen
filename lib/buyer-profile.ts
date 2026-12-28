@@ -34,7 +34,7 @@
  *   nl:person:<statsId>:who            set of the people with notes
  *   nl:person:<statsId>:n:<person>     hash: <id> → JSON { at, by, text }
  *   nl:person:find:<token>             JSON { s: store id, e: address }, an hour; once that person is erased,
- *                                      { s, erased: true, r: records, n: notes }, without the address, an hour more
+ *                                      { s, erased: true, r: records, n: notes }, without the address, five minutes
  */
 import { personKey } from "@/lib/person-key";
 import { readPaid } from "@/lib/paypal-sales";
@@ -141,18 +141,22 @@ export async function findTokenState(store: Pick<Store, "sid">, token: string): 
   throw new UnknownReplyError("a buyer page's search token");
 }
 
+/** How long the answer of a deletion stays in its search's place. */
+export const ERASED_SECONDS = 5 * 60;
+
 /**
  * Once the person a search found is erased (Claude 3's two LOWs on #4868): the token's value, which holds their address,
  * is replaced by the erasure's answer, without the address, in one write, so there is no moment with neither. A press
- * again answers what the erasure answered, and the erasure is not run again for it. Kept FIND_SECONDS (an hour) from
- * when it is written, so up to about two hours from the token's making. A SET with EX, never KEEPTTL: a token that ran
+ * again answers what the erasure answered, and the erasure is not run again for it. Kept ERASED_SECONDS (five minutes)
+ * from when it is written: a press again is minutes away at the most, and one made later must not be told that a buyer
+ * who has come back since was deleted; it is told that the search ran out, and searches again. A SET with EX, never KEEPTTL: a token that ran
  * out meanwhile would be written new with no expiry (Claude 5 iacVn3r's NIT on #5451). Read exactly (#4800): anything
  * but OK throws UnknownReplyError, and the erasure is said not finished.
  */
 export async function keepErasedAnswer(store: Pick<Store, "sid">, token: string, answer: { records: number; notes: ErasureNote[] }): Promise<void> {
   if (!FIND_TOKEN.test(token) || !isRedisConfigured() || !store.sid) throw new UnknownReplyError("a buyer page's search token replaced");
   const value = JSON.stringify({ s: store.sid, erased: true, r: answer.records, n: answer.notes.filter(isErasureNote) });
-  const set = repliesFor(await redisPipeline([["SET", findKey(token), value, "EX", FIND_SECONDS]]), 1)?.[0];
+  const set = repliesFor(await redisPipeline([["SET", findKey(token), value, "EX", ERASED_SECONDS]]), 1)?.[0];
   if (set !== "OK") throw new UnknownReplyError("a buyer page's search token replaced");
 }
 

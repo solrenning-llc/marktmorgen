@@ -13,7 +13,7 @@
  * address.
  */
 import { readFileSync } from "node:fs";
-import { FIND_SECONDS, addressForToken, findToken, findTokenState, keepErasedAnswer } from "@/lib/buyer-profile";
+import { ERASED_SECONDS, addressForToken, findToken, findTokenState, keepErasedAnswer } from "@/lib/buyer-profile";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -91,7 +91,7 @@ async function main(): Promise<void> {
     is("and the buyer page reads no address from it", await addressForToken(STORE, token), null);
     is("on another store: nothing", await findTokenState(OTHER, token), { kind: "none" });
     const [ttl] = await real([["TTL", key(token)]]);
-    is("kept FIND_SECONDS at the most from when the answer is written (a SET with EX, never without an expiry)", typeof ttl === "number" && ttl > 0 && ttl <= FIND_SECONDS, true);
+    is("kept five minutes from when it is written: a buyer who comes back later is never said to be deleted", [typeof ttl === "number" && ttl > ERASED_SECONDS - 60 && ttl <= ERASED_SECONDS, ERASED_SECONDS], [true, 300]);
   }
 
   part("The answer is written exactly, or the erasure is said not finished");

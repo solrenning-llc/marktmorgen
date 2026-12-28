@@ -44,6 +44,7 @@ import { SessionsUnknownError, dropSecondStep, normaliseEmail, sessionMark } fro
 import { NIMBUS_FROM, headerText, isSenderConfigured, sendEmail } from "@/lib/email";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
+import { takeOnce } from "@/lib/redis-take-once";
 import { type Claimed, releaseMark } from "@/lib/claim-mark";
 import { SITE_URL } from "@/lib/site-url";
 import { type Held, LockBusyError, deleteIfHeldOnly, setIfHeldOnly, withLock } from "@/lib/redis-lock";
@@ -133,15 +134,9 @@ async function claimCredential(id: string, address: string): Promise<Claimed> {
 
 /** Reads a key and deletes it in one step, so a challenge answers once. */
 async function spend(key: string): Promise<string | null> {
-  let raw: unknown;
-  try {
-    [raw] = await redisPipeline([["GETDEL", key]]);
-  } catch {
-    // Where GETDEL is missing, only the caller whose DEL removed the key wins.
-    const [read] = await redisPipeline([["GET", key]]);
-    const [removed] = await redisPipeline([["DEL", key]]);
-    raw = countOf(removed) === 1 ? read : null;
-  }
+  // Read in its exact shape, once (lib/redis-take-once.ts; #4060): a challenge from an answer of another shape, or one
+  // whose DEL did not remove exactly that key, is never handed to WebAuthn.
+  const raw = await takeOnce(key);
   return typeof raw === "string" && raw ? raw : null;
 }
 
@@ -203,7 +198,10 @@ export async function listPasskeys(email: string): Promise<Passkey[]> {
   } catch {
     throw new UnknownReplyError("a passkey list");
   }
-  const whole = (p: unknown) => Boolean(p) && typeof p === "object" && !Array.isArray(p) && typeof (p as Passkey).id === "string" && typeof (p as Passkey).publicKey === "string";
+  // The signature counter too, as registration and sign-in write it: a whole number from 0 up (rule 24; Codex G, #4287
+  // item 2). Any other shape is never handed to WebAuthn's verification as 0, the counter that guards against a clone.
+  const counted = (c: unknown) => typeof c === "number" && Number.isSafeInteger(c) && c >= 0;
+  const whole = (p: unknown) => Boolean(p) && typeof p === "object" && !Array.isArray(p) && typeof (p as Passkey).id === "string" && typeof (p as Passkey).publicKey === "string" && counted((p as Passkey).counter);
   if (!Array.isArray(value) || !value.every(whole)) throw new UnknownReplyError("a passkey list");
   // Never more than an account may hold, and each credential once (Codex G on #2723): a list past either is not one
   // this code wrote, and is never cut down to fit, since what is cut would be lost on the next write.
@@ -424,7 +422,10 @@ async function readDrop(email: string): Promise<DropRecord | null> {
     throw unknown();
   }
   const plain = (x: unknown): x is Record<string, unknown> => x !== null && typeof x === "object" && !Array.isArray(x);
-  const moment = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
+  // A moment as writeDrop writes it: whole milliseconds after 0 and within what a JavaScript date holds (rule 24; Codex
+  // G, #4287 item 3; Claude 3 yUZf's LEVE on #5144). A removal's moment of 0 would remove the passkey at once, and one
+  // past 8.64e15 would put it off for good: neither is ever written (atOf is the ask's time plus the wait).
+  const moment = (x: unknown): x is number => typeof x === "number" && Number.isSafeInteger(x) && x > 0 && x <= 8.64e15;
   if (!plain(parsed)) throw unknown();
   const value = parsed;
   // Built as entries, never by assigning keys, so an id such as "__proto__" stays an id.
@@ -450,7 +451,8 @@ async function readDrop(email: string): Promise<DropRecord | null> {
   // it, so only no key (null above) means nothing waits; a record with none in it ({atOf:{}}, an old {ids:[]}) is
   // not one this code wrote, and taking it as "nothing waits" would let a passkey whose removal is due log in.
   if (!moments.length || moments.length > MAX_PASSKEYS) throw unknown();
-  if (value.told !== undefined && !moment(value.told)) throw unknown();
+  // `told` is 0 until a notice was delivered (writeDrop stores before?.told ?? 0), otherwise a moment.
+  if (value.told !== undefined && value.told !== 0 && !moment(value.told)) throw unknown();
   let telling: Telling | undefined;
   if (value.telling !== undefined) {
     const t = value.telling;

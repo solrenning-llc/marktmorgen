@@ -124,8 +124,8 @@ async function roomOf(raw: string): Promise<BackupStoreRoom> {
  * read exactly, and on a SCAN that names more records than a page reads (BACKUP_STORES_READS_PER_PAGE).
  *
  * The records are read in rounds of GET_BATCH and each round is read as it arrives, so a page holds at most one
- * round's replies (10 MB) at once. Past `stopAt` between rounds, the page answers the stores read so far,
- * "cutoff", with a cursor back at the SCAN step whose records were not all read: the next call reads that step
+ * round's replies (10 MB) at once. Past `stopAt` between rounds, except inside the first step, which is read whole so
+ * that every call moves on, the page answers the stores read so far, "cutoff", with a cursor back at the SCAN step whose records were not all read: the next call reads that step
  * again (SCAN's cursor is where the walk was, not what it found), so no store is lost, and one named twice is
  * read once by the Worker, at the larger R.
  */

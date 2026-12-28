@@ -669,7 +669,7 @@ export async function payoutUnknownMonth(month: string): Promise<Record<UnknownC
 /**
  * People in batches whose answer is not known: being asked again (`checking`), or left for the creator's own check
  * (`manual`), who may be paid by hand since nothing of ours reads that payment again. `differs`: those PayPal answered
- * for with another amount or receiver than theirs. Their batch is known and still read (settlePayPal): an answer for
+ * for with another amount or receiver than theirs, or without them. Their batch is known and still read (settlePayPal): an answer for
  * their own amount and receiver books them or has them owed again, so the creator is never told to pay them by hand
  * (GPT-6.1 Terra on #6038). An answer that stays as it is has no end here: the page says to write to us then.
  */
@@ -955,9 +955,10 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
       const { a, c, r } = before;
       const got = statusOf.get(a);
       // Its doubt (`d`) ends only with an answer that names its own amount and receiver, never with one that names
-      // nothing, or still another (GPT-6.1 Terra on #6038).
-      const own = got && sameAmount(got.amount, c, sent.currency) && (!r || sameReceiver(got.receiver, r));
-      const line: Sent = own ? { a, c, ...(r ? { r } : {}) } : before;
+      // nothing, or still another (GPT-6.1 Terra on #6038). A line from before prints were kept has no receiver to
+      // compare: its doubt stays until it is booked or released.
+      const own = got && r && sameAmount(got.amount, c, sent.currency) && sameReceiver(got.receiver, r);
+      const line: Sent = own ? { a, c, r } : before;
       const status = batchStatus === "DENIED" || batchStatus === "CANCELED" ? "FAILED" : got?.status ?? "PENDING";
       // Paid to the receiver it was sent to (#4657): a line that kept the receiver's print is booked only when the
       // receiver PayPal answers has that same print. Another receiver, none, or no key to print with keeps it on

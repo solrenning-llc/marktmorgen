@@ -39,6 +39,27 @@ async function send(payload: Record<string, unknown>): Promise<Record<string, un
   return (await response.json().catch(() => ({ ok: false, error: "error" }))) as Record<string, unknown>;
 }
 
+const SAME_APP = "once the same PayPal app is connected";
+
+/**
+ * Payments whose answer from PayPal could not be matched to what was sent (paypalChecks, `differs`): said in every state
+ * of the connection, for their people are left out of the next payouts in each. `again`: when PayPal is asked again.
+ */
+function DiffersNotice({ count, again }: { count: number; again: string }) {
+  if (count <= 0) return null;
+  const one = count === 1;
+  return (
+    <p className="notice notice-warn mt-3 text-sm" role="status">
+      {`We could not match PayPal's answer for ${count} ${one ? "payment" : "payments"} to the amount and PayPal address we sent. ${one ? "It stays" : "They stay"} on the way, and we ask PayPal again ${again}. Please do not pay ${one ? "this person" : "these people"} again. ${one ? "It counts" : "They count"} as paid, or ${one ? "is" : "are"} owed again here, once PayPal says whether it made ${one ? "the payment" : "the payments"} we sent. ${one ? "It is" : "They are"} also owed again if PayPal says it refused or canceled all the payments sent together. If this note is still here after a few days, write to ${SUPPORT_EMAIL}. You can compare the ${one ? "payment" : "payments"} in `}
+      <a className="underline underline-offset-2" href="https://www.paypal.com/myaccount/activities/" target="_blank" rel="noreferrer">
+        your PayPal activity
+        <NewTab />
+      </a>
+      .
+    </p>
+  );
+}
+
 /**
  * Paying affiliates from the creator's own PayPal (lib/paypal-payouts.ts):
  * connect the app once, then one press — or payday by itself.
@@ -71,7 +92,7 @@ export function PayPalPayouts({
   checking?: number;
   /** Of those, the ones PayPal could not confirm after a week, or said exist without saying which: not sent again. */
   manualCheck?: number;
-  /** Of those, the ones PayPal answered for with another amount or address: asked again once a day, never sent again. */
+  /** Of those, the ones whose answer from PayPal could not be matched to what was sent: asked again, never sent again. */
   differs?: number;
   /** The day of the month the creator pays; 0 when none is set. */
   payday: number;
@@ -107,6 +128,7 @@ export function PayPalPayouts({
       </h3>
       {!view ? (
         <>
+          <DiffersNotice count={differs} again={SAME_APP} />
           <p className="mt-1 text-sm leading-relaxed text-ink-soft">
             Connect an app from your PayPal Business account and we tell PayPal who to pay. Every payment goes from your PayPal
             balance to your affiliate&rsquo;s PayPal: it never passes through us, and you can take the connection away at any time.
@@ -223,16 +245,7 @@ export function PayPalPayouts({
               {`${checking} of these ${checking === 1 ? "is" : "are"} being checked with PayPal: its answer to the payment did not reach us, so the same payment request is sent to PayPal once a day until it answers. Nobody is paid twice.`}
             </p>
           ) : null}
-          {differs > 0 ? (
-            <p className="notice notice-warn mt-3 text-sm" role="status">
-              {`PayPal answered for ${differs} ${differs === 1 ? "payment" : "payments"} with a different amount or PayPal address than the one we sent. ${differs === 1 ? "It stays" : "They stay"} on the way, and we ask PayPal again once a day. Please do not pay ${differs === 1 ? "this person" : "these people"} again. ${differs === 1 ? "It counts" : "They count"} as paid, or ${differs === 1 ? "is" : "are"} owed again here, only when PayPal answers for the amount and address we sent. If this note is still here after a few days, write to ${SUPPORT_EMAIL}. You can compare ${differs === 1 ? "the payment" : "the payments"} in `}
-              <a className="underline underline-offset-2" href="https://www.paypal.com/myaccount/activities/" target="_blank" rel="noreferrer">
-                your PayPal activity
-                <NewTab />
-              </a>
-              .
-            </p>
-          ) : null}
+          <DiffersNotice count={differs} again={view.broken ? SAME_APP : "once a day"} />
           {manualCheck > 0 ? (
             <p className="notice notice-warn mt-3 text-sm" role="status">
               {`PayPal could not confirm ${manualCheck} ${manualCheck === 1 ? "payment" : "payments"}, so we will not send ${manualCheck === 1 ? "it" : "them"} again. Please check them in your PayPal activity, and pay anyone PayPal did not pay from there: `}
@@ -290,41 +303,44 @@ export function PayPalPayouts({
  * rule 24): paying from PayPal is unavailable, and Disconnect is the way out of a connection in an unknown shape, so
  * the creator is never stuck. Disconnecting deletes the connection whatever it holds; nothing is paid.
  */
-export function PayPalUnread() {
+export function PayPalUnread({ differs = 0 }: { differs?: number }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   return (
-    <div className="notice notice-warn mt-5">
-      {/* Plain text: it is drawn with the page, so an alert would interrupt on every load (AX274 2.2.4). */}
-      <p>
-        Your PayPal connection could not be read just now, so paying from PayPal is unavailable here. Nothing was changed.
-        Reload the page to try again. If this keeps happening, disconnect PayPal and connect it again.
-      </p>
-      <button
-        type="button"
-        className="btn btn-ghost btn-sm mt-2"
-        disabled={busy}
-        onClick={async () => {
-          setBusy(true);
-          setError(null);
-          const data = await send({ op: "disconnect" });
-          setBusy(false);
-          if (!data.ok) {
-            setError(MESSAGES[String(data.error)] ?? MESSAGES.error);
-            return;
-          }
-          toast("PayPal disconnected. Its Secret is deleted.");
-          router.refresh();
-        }}
-      >
-        Disconnect PayPal
-      </button>
-      {error ? (
-        <p className="notice notice-error mt-3 text-sm" role="alert">
-          {error}
+    <>
+      <div className="notice notice-warn mt-5">
+        {/* Plain text: it is drawn with the page, so an alert would interrupt on every load (AX274 2.2.4). */}
+        <p>
+          Your PayPal connection could not be read just now, so paying from PayPal is unavailable here. Nothing was changed.
+          Reload the page to try again. If this keeps happening, disconnect PayPal and connect it again.
         </p>
-      ) : null}
-    </div>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm mt-2"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            setError(null);
+            const data = await send({ op: "disconnect" });
+            setBusy(false);
+            if (!data.ok) {
+              setError(MESSAGES[String(data.error)] ?? MESSAGES.error);
+              return;
+            }
+            toast("PayPal disconnected. Its Secret is deleted.");
+            router.refresh();
+          }}
+        >
+          Disconnect PayPal
+        </button>
+        {error ? (
+          <p className="notice notice-error mt-3 text-sm" role="alert">
+            {error}
+          </p>
+        ) : null}
+      </div>
+      <DiffersNotice count={differs} again="once your connection can be read" />
+    </>
   );
 }

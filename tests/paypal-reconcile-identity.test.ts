@@ -283,6 +283,24 @@ async function main(): Promise<void> {
     }
   }
 
+  part("A line from before its receiver's print was kept: its doubt stays until it is booked");
+  await seed(store);
+  next = "make";
+  is("control: a batch is made", (await payWithPayPal(store)).ok, true);
+  const kept = JSON.parse(String((await redis.pipeline([["HGET", OPEN, "BATCH1REC"]]))[0])) as { lines: { r?: string }[] };
+  for (const line of kept.lines) delete line.r;
+  await redis.pipeline([["HSET", OPEN, "BATCH1REC", JSON.stringify(kept)]]);
+  tamper = (body) => { body.items[0].payout_item.amount = { value: "3.00", currency: "USD" }; };
+  await settlePayPal(store);
+  tamper = null;
+  is("control: another amount is told", (await paypalChecks(store)).differs, 1);
+  [...items.values()][0].status = "PENDING";
+  const undone = await settlePayPal(store);
+  is("Was RED (Terra on #6038): its own amount, still pending, does not say whose receiver it is", [undone.waiting, (await paypalChecks(store)).differs], [1, 1]);
+  [...items.values()][0].status = "SUCCESS";
+  const ended = await settlePayPal(store);
+  is("booked by its amount, as before, and nothing is left to say", [ended.paid, (await paypalChecks(store)).differs, await paidCents(store), await fields()], [1, 0, 4500, []]);
+
   for (const value of ["30", "30.0", "30.000", "030.00"]) {
     part(`Control: the same amount written "${value}" is the same amount`);
     await seed(store);

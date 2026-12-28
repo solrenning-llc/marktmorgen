@@ -10,6 +10,8 @@ import { answering } from "./security/next-headers";
 import { claimHandle, ensureStatsId, setSubscription, storeForEmail } from "@/lib/store";
 import { takePublicRequestRefusal, takeWholePublicRequests } from "@/lib/traffic";
 import { clientDayShare, publicVisitLimit, requestLimitFor } from "@/lib/traffic-rules";
+import { allowanceWindow } from "@/lib/allowance-window";
+import { markCount } from "@/lib/traffic-spike";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
 
@@ -52,6 +54,32 @@ async function main(): Promise<void> {
   await one("HSET", shares, field, share - 16);
   is("one unit short of room in the connection's share", [await asAddress("203.0.113.9", () => take(17)), await counts()], ["connection", [100, share - 16]]);
   is("which another connection does not have", await asAddress("203.0.113.11", () => take(17)), "ok");
+
+  part("the alarm of a window used up fast, as for a page's requests");
+  const early = allowanceWindow(store, now)!.start + 1_000, half = markCount(figure, 0.5);
+  const claims = async () => { await new Promise((resolve) => setTimeout(resolve, 50)); return named("nl:traffic:spike:").length; };
+  await one("SET", window, half - 18, "KEEPTTL");
+  is("one unit short of the mark: none", [await takeWholePublicRequests(store, "buyer", early, 17), await claims()], ["ok", 0]);
+  is("the units that cross it: one", [(await takeWholePublicRequests(store, "buyer", early, 17)), (await claims()) > 0], ["ok", true]);
+
+  part("a store that may not take any: nothing is counted");
+  await one("DEL", window, shares);
+  const none = async (what: string, of: typeof store, said: string) => {
+    is(what, [await takeWholePublicRequests(of, "buyer", now, 17), named("nl:traffic:r:"), named("nl:traffic:c:")], [said, [], []]);
+  };
+  await none("its paid period is not known", { ...store, period: null }, "unknown");
+  await none("its paid month was not set aside", { ...store, period: { ...store.period!, funded: true } }, "store");
+  const free = { ...store, subscriptionActive: false, subscriptionId: null, period: null };
+  for (const [held, said] of [["0", "store"], ["?", "unknown"]] as const) {
+    redis.pipeline = (async (batch: Parameters<typeof real>[0]) => {
+      if (held === "?" && batch[0]?.[0] === "INCR") return ["1", 1, 0];
+      return String(batch[0]?.[1]).startsWith("nl:free:in:") && held === "0" ? [held] : real(batch);
+    }) as typeof redis.pipeline;
+    await none(held === "0" ? "it pays nothing, and the month's free places are taken" : "it pays nothing, and its free place is not known", free, said);
+  }
+  redis.pipeline = real;
+
+  is("the connection not known: the window's count alone", [await take(17), await one("GET", window), named("nl:traffic:c:")], ["ok", "17", []]);
 
   part("a store erased in between, and a count that is not one");
   await one("DEL", window, shares);

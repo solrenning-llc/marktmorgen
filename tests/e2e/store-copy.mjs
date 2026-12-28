@@ -630,6 +630,7 @@ try {
     const ctx = await browser.newContext({ serviceWorkers: "block", viewport: { width, height: 900 } });
     await ctx.addCookies([{ name: "nl_session", value: session, url: LOCAL }]);
     const page = await ctx.newPage();
+    watch(page);
     await open(page, `${LOCAL}/studio/copy`);
     await page.getByRole("button", { name: "See what it makes" }).click();
     await page.waitForSelector("ul[aria-label] li");

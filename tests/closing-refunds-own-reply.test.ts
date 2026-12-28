@@ -54,7 +54,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 }) as typeof fetch;
 
 /** One member paid for 30 days by INVOICE, half of them past DAY; `knownIntent` is whether the hold kept its payment. */
-async function run(label: string, knownIntent: boolean, next: World, options: { final?: boolean } = {}) {
+async function run(label: string, knownIntent: boolean, next: World, options: { final?: boolean } = {}, tot = 1000) {
   redis.clear();
   posts = [];
   world = next;
@@ -64,7 +64,7 @@ async function run(label: string, knownIntent: boolean, next: World, options: { 
   const seller: Store = { ...shop, stripeAccountId: ACCOUNT };
   const folder = await storeFolder(email);
   await redis.pipeline([
-    ["HSET", paidKey(folder), SUB, JSON.stringify({ inv: INVOICE, ...(knownIntent ? { pi: INTENT } : {}), amt: 1000, tot: 1000, cur: "usd", ps: DAY_SECONDS - 15 * 86_400, pe: DAY_SECONDS + 15 * 86_400, e: "member@example.com" })],
+    ["HSET", paidKey(folder), SUB, JSON.stringify({ inv: INVOICE, ...(knownIntent ? { pi: INTENT } : {}), amt: 1000, tot, cur: "usd", ps: DAY_SECONDS - 15 * 86_400, pe: DAY_SECONDS + 15 * 86_400, e: "member@example.com" })],
     ["HSET", workKey(folder), "calls", CALLS],
   ]);
   const out = await giveBackUnused(seller, DAY, options);
@@ -186,6 +186,8 @@ async function main() {
     is(`${key}: nothing POSTed, settled, no longer listed`, [posts, got.settled, got.listed], [[], settled, 0]);
     is(`${key}: and counted so`, [got.result?.none, got.result?.disputed, got.result?.failed], settled === "none" ? [1, 0, 0] : [0, 1, 0]);
   }
+  const shared = (key: string, back: number) => run(key, true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, currency: "jpy", amount: 2000, amount_refunded: back }) }) }, {}, 2000);
+  is("an invoice that took more than the membership: its share is of the whole", [(await shared("jpyshare", 500)).settled, (await shared("jpyless", 499)).settled], ["none", null]);
   part("In the invoice's currency, and given back whole by the refund this site made before: that refund is what the member got");
   const ours = { id: "re_closeown0", object: "refund", amount: 1000, currency: "usd", payment_intent: INTENT, status: "succeeded", metadata: { closing_refund: INVOICE } };
   const before = await run("oursback", true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, amount_refunded: 1000 }) }), refunds: [ours] });

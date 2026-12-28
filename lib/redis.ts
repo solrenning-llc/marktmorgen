@@ -36,6 +36,18 @@ function pipelineResults(value: unknown, expected: number): unknown[] {
   return results;
 }
 
+/**
+ * The body of an answer with an OK status, as JSON. One that is not JSON, or does not come whole, is unknown as a batch
+ * of another shape is: the commands may have run. One given up by the timeout stays the timeout's own error (timed).
+ */
+async function bodyOf(response: Response): Promise<unknown> {
+  try {
+    return (await response.json()) as unknown;
+  } catch {
+    throw new UnknownReplyError("a body that is not JSON, or not whole");
+  }
+}
+
 export function isRedisConfigured(): boolean {
   return getConfig() !== null;
 }
@@ -60,7 +72,7 @@ export async function redisPipeline(commands: Command[]): Promise<unknown[]> {
       throw new Error(`Redis request failed with status ${response.status}`);
     }
 
-    return (await response.json()) as unknown;
+    return bodyOf(response);
   });
   return pipelineResults(results, commands.length);
 }
@@ -83,7 +95,7 @@ export async function redisPipelineBase64(commands: Command[]): Promise<unknown[
       signal,
     });
     if (!response.ok) throw new Error(`Redis request failed with status ${response.status}`);
-    return (await response.json()) as unknown;
+    return bodyOf(response);
   });
   return pipelineResults(results, commands.length);
 }

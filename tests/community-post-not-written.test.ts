@@ -57,6 +57,9 @@ const { createPost, freshConfig, saveConfig } = community;
 const outcome = (run: () => Promise<unknown>) =>
   run().then(() => "made", (error: unknown) => (PostNotWritten && error instanceof PostNotWritten ? "not written" : error instanceof DataRoomError ? "full" : "other"));
 
+/** The first bytes of a WebP picture of 10 by 10 pixels. */
+const WEBP = new Uint8Array([...new TextEncoder().encode("RIFF0000WEBPVP8X"), 10, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 9, 0, 0]);
+
 async function main(): Promise<void> {
   const OWNER = "postnotwritten@example.com";
   await claimHandle(OWNER, "postnotwritten", "Post Not Written", "");
@@ -135,7 +138,7 @@ async function main(): Promise<void> {
   const mine = `community/${communityFolder(club.community!.id)}/${"e".repeat(32)}.webp`;
   await noteCommunityUpload(mine, community.CREATOR);
   is("not there yet: refused, and still theirs", await send(mine), [true, community.CREATOR]);
-  files.set(mine, { bytes: new TextEncoder().encode("RIFF0000WEBPVP8 "), contentType: "image/webp", at: Date.now() });
+  files.set(mine, { bytes: WEBP, contentType: "image/webp", at: Date.now() });
   const [refused, mark] = await send(mine);
   is("sent again once it is: posted, and no longer theirs for another post", [refused, mark === community.CREATOR, typeof mark], [false, false, "string"]);
 
@@ -145,7 +148,7 @@ async function main(): Promise<void> {
   const shown = (c: string) => `community/${communityFolder(club.community!.id)}/${c.repeat(32)}.webp`;
   const ready = async (path: string, by: string) => {
     await noteCommunityUpload(path, by);
-    files.set(path, { bytes: new TextEncoder().encode("RIFF0000WEBPVP8 "), contentType: "image/webp", at: Date.now() });
+    files.set(path, { bytes: WEBP, contentType: "image/webp", at: Date.now() });
   };
   /** Presses with every pipeline that begins with `command` on a key with `on` answered by a lost connection; whose the picture is after. */
   const failing = async (command: string, on: string, path: string, as: string, by: string): Promise<string> => {

@@ -181,6 +181,9 @@ async function main(): Promise<void> {
   said.length = 0;
   const gone = await sendTo(store, ["left@example.com"], "Synthetic", "Test only", "link-keys-left", SEQUENCE);
   is("both are as they were, and nothing is said", [gone.stopped, [memory.run(["GET", ramp]), await usedThisMonth(store.listId, windowId(store))], said], [null, whole, []]);
+  memory.run(["DEL", ramp]);
+  await sendTo(store, ["left@example.com"], "Synthetic", "Test only", "link-keys-none", SEQUENCE);
+  is("nor with no portions running", [memory.run(["GET", ramp]), said], [null, []]);
 
   part("A giving back that answers in no known shape is not given back");
   for (const [name, which, words] of [

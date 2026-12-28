@@ -3143,7 +3143,7 @@ export const COST_LINES: CostLine[] = [
       // holds the commands of both routes at their worst under those units; their bytes are issue #6060).
       { file: "lib/product-file.ts", names: ["FILE_ATTACH_UNITS"] },
       { file: "app/api/store/file/attach/route.ts", names: ["FILE_ATTACH_UNITS)"] },
-      { file: "lib/meta-ads.ts", names: ["META_ACCOUNT_UNITS"] },
+      { file: "lib/studio-allowance-rules.ts", names: ["META_ACCOUNT_UNITS"] },
       { file: "app/api/store/meta-ads/route.ts", names: ["undefined, META_ACCOUNT_UNITS)"] },
       { file: "lib/store-request.ts", names: ["typeof units === \"function\" ? units(body) : units"] },
       // A campaign landing's save checks its words against up to AD_REVIEWS of the product's reviews: AD_CONTEXT_UNITS studio requests first, at the reviews' heaviest, refused without reading (Claude 5's review of #1950; tests/ad-context-cost.test.ts holds the bytes).

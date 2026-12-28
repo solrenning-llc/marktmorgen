@@ -19,9 +19,8 @@ import { CLOSING_DAYS, ENDED_STORE_EXPORTS, ERASE_WITHIN_DAYS, KEEP_NOTHING_FROM
 import { RELEASE_QUARANTINE_DAYS } from "@/lib/store";
 import { CALL_ORDER_UNITS, ORDERS_INCLUDED, TRIAL_ORDERS } from "@/lib/order-rules";
 import { API_SALES_UNITS, API_WRITE_UNITS, allowanceListWords } from "@/lib/store-allowance-rules";
-import { STUDIO_PAGE_UNITS, STUDIO_SEARCH_UNITS } from "@/lib/studio-allowance-rules";
+import { META_ACCOUNT_UNITS, STUDIO_PAGE_UNITS, STUDIO_SEARCH_UNITS } from "@/lib/studio-allowance-rules";
 import { FILE_ATTACH_UNITS } from "@/lib/product-file";
-import { META_ACCOUNT_UNITS } from "@/lib/meta-ads";
 import { FREE_POOL_BASE_STORES, PAID_STORES_PER_FREE_STORE } from "@/lib/free-pool-rules";
 import { BUYER_RESERVE_BPS, EXTRA_REQUESTS, REQUESTS_PER_VISIT, ROOM_IDLE_PARTS, ROOM_LIVE_PARTS, SETUP_VISITS, TRIAL_VISITS, VISITS_INCLUDED, countWords, partsWords } from "@/lib/traffic-rules";
 import { ROOM_GRANT_MINUTES } from "@/lib/chat-pace";

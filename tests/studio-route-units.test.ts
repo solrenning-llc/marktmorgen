@@ -7,7 +7,7 @@
  *   with two folders of copies already waiting on the list to be deleted (lib/pdf-stamp.ts retryStampDrops): it takes
  *   FILE_ATTACH_UNITS (lib/product-file.ts).
  * - POST /api/store/meta-ads choosing another of the connected ad accounts, whose spend is read at once: it takes
- *   META_ACCOUNT_UNITS (lib/meta-ads.ts).
+ *   META_ACCOUNT_UNITS (lib/studio-allowance-rules.ts).
  *
  * Counted as tests/test-meeting-after-store-erasure.test.ts counts a route: every command sent, every call a script
  * runs inside (as Upstash bills them), and the take and lockedUntil's commands a studio request carries. The stand-in
@@ -30,7 +30,10 @@ import { closeVaultUpload, openVaultUpload, signPieces } from "@/lib/vault";
 import { copyFolder, DROP_QUEUE } from "@/lib/pdf-stamp";
 import { TEAM_LOG_FENCE_COMMANDS, putMember } from "@/lib/team";
 import { FILE_ATTACH_UNITS } from "@/lib/product-file";
-import { META_ACCOUNT_UNITS, finishMeta } from "@/lib/meta-ads";
+import { finishMeta } from "@/lib/meta-ads";
+import { META_ACCOUNT_UNITS } from "@/lib/studio-allowance-rules";
+import { helpAnswer } from "@/lib/help-content";
+import { readFileSync } from "node:fs";
 import { POST as attach } from "@/app/api/store/file/attach/route";
 import { POST as metaAds } from "@/app/api/store/meta-ads/route";
 import { LOCKED_UNTIL_STAR_COMMANDS, TAKE_COMMANDS, TEAM_LOG_LINES_PER_STUDIO_REQUEST, UNIT_COST, request } from "./plan-cost-registry";
@@ -342,6 +345,9 @@ async function main(): Promise<void> {
   const byMate = await measure(() => metaAds(post("/api/store/meta-ads", mate, { action: "account", id: "act_333" })));
   is(`pressed by someone on the team, it bills no more than is priced (${byMate.billed} of ${META_ACCOUNT_UNITS * MATE_COMMANDS})`, [byMate.status, byMate.billed <= META_ACCOUNT_UNITS * MATE_COMMANDS], [200, true]);
 
+  part("Read before review: where the figures are explained, both are named with their counts");
+  is("in the help answer", helpAnswer("What else does my plan cover each month?").includes(`A file put on a product or taken off it counts as ${FILE_ATTACH_UNITS}, and choosing another Meta ad account as ${META_ACCOUNT_UNITS}.`), true);
+  is("and under the studio's own figures", readFileSync("app/studio/page.tsx", "utf8").includes("a file put on a product or taken off it as ${FILE_ATTACH_UNITS}, choosing another Meta ad account as ${META_ACCOUNT_UNITS},"), true);
   done();
 }
 

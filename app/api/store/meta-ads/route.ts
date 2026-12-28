@@ -1,9 +1,10 @@
 import type { NextRequest } from "next/server";
 import { guardStoreWrite } from "@/lib/store-request";
-import { META_ACCOUNT_UNITS, chooseAccount, isMetaConfigured, metaView, readMetaSpend } from "@/lib/meta-ads";
+import { chooseAccount, isMetaConfigured, metaView, readMetaSpend } from "@/lib/meta-ads";
 import { readSpendLines } from "@/lib/ad-spend";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { costsPaused } from "@/lib/plan-standing";
+import { META_ACCOUNT_UNITS } from "@/lib/studio-allowance-rules";
 
 /**
  * Which of the connected Meta ad accounts the numbers read

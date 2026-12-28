@@ -6,8 +6,8 @@
  * sentence the buyer reads. Pure; nothing is opened, written or asked here.
  *
  * Nothing calls euCheckoutGate yet. consumerGate, below, which refuses and never adds VAT, is what the checkouts ask:
- * app/api/store/tip, pay-request and paypal/checkout, the offers after a payment (lib/upsell.ts), and app/api/store/checkout
- * and the cart through lib/eu-vat-collect.ts. Sales stay closed by lib/opening.ts regardless (PLANS_ON_SALE false,
+ * app/api/store/tip, pay-request and paypal/checkout, the offers after a payment (lib/upsell.ts), app/api/store/checkout
+ * for what the buyer added in its boxes, and, through lib/eu-vat-collect.ts, that checkout and the cart. Sales stay closed by lib/opening.ts regardless (PLANS_ON_SALE false,
  * DEEMED_SUPPLIER_RECORDS empty).
  */
 import { type EuSupplyFields, REFUSED_PLACES, euSupplyOf } from "@/lib/eu-vat-supply";

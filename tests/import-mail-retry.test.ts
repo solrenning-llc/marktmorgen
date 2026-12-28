@@ -244,7 +244,8 @@ async function main(): Promise<void> {
 
   part("Was RED (read before review): the store fills up after some buyers were given: they are still emailed, and then it ends as failed");
   // The second time, how many wait for their email is once not answered as a count: nothing is said yet, and the step is tried again.
-  for (const [who, once] of [["filled", false], ["unsaid", true]] as const) {
+  // The third time the store has room, and the rows still to bring in are let go, as they are RAW_DAYS after they came.
+  for (const [who, once] of [["filled", false], ["unsaid", true], ["expired", false]] as const) {
     const before = emails.length;
     const people = [0, 1, 2].map((i) => `${who}${i}@example.com`);
     const job = await startImport(store, OWNER, "purchases", { expected: people.length, file: "orders.csv", email: true });
@@ -262,7 +263,8 @@ async function main(): Promise<void> {
       const replies = await original(list);
       // The first step's buyers are in the line: no room for the next one's.
       if (list.some(queues(id)) && left === null) {
-        redis.run(["HSET", dataKey(store)!, "#", dataRoomFor(store)]);
+        if (who === "expired") redis.run(["DEL", `nl:import:${id}:rows`]);
+        else redis.run(["HSET", dataKey(store)!, "#", dataRoomFor(store)]);
         left = "full";
       }
       const waiting = list.findIndex((c) => c[0] === "SCARD" && c[1] === `nl:import:${id}:mail`);
@@ -281,6 +283,7 @@ async function main(): Promise<void> {
     }
     is(`(${once ? "" : "not "}asked again for how many wait)`, unsaid, once ? 1 : 0);
     is("the ones given are emailed, the last one not brought in", [after?.counts.added, after?.counts.mailed, sentTo(people[0], before), sentTo(people[people.length - 1], before)], [2, 2, 1, 0]);
+    is("the reason is that one", /waited more than 3 days/.test(after?.reason ?? ""), who === "expired");
     is("it ends as failed, saying why, and leaves nothing behind", [after?.state, Boolean(after?.reason), Boolean(after?.finishedAt), redis.run(["SISMEMBER", "nl:imports:active", id]), redis.run(["EXISTS", `nl:import:${id}:rows`]), redis.run(["EXISTS", `nl:import:${id}:mail`])], ["failed", true, true, 0, 0, 0]);
   }
 

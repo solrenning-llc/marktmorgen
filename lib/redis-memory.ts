@@ -5580,12 +5580,14 @@ export class MemoryRedis {
       if (held !== undefined) return 0;
       const [end, day, startedAt, expiresAt, bytes, ...values] = argv;
       if (values.length !== n - 1) throw new Error("ERR studio-demo: arguments");
+      // Each command is counted before it runs: Redis runs, and Upstash bills, the one that is refused too.
+      this.scriptCalls += 1;
       this.data.set(keys[0], new Map([["day", day], ["startedAt", startedAt], ["expiresAt", expiresAt], ["actions", "0"], ["bytes", bytes]]));
+      this.scriptCalls += 1;
       this.run(["EXPIREAT", keys[0], end]);
-      this.scriptCalls += 2;
       keys.slice(1).forEach((k, i) => {
-        this.run(["SET", k, values[i], "EXAT", end]);
         this.scriptCalls += 1;
+        this.run(["SET", k, values[i], "EXAT", end]);
       });
       return 1;
     }

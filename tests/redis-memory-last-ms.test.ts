@@ -52,3 +52,23 @@ test("the studio demo's own script ends its record by EXPIREAT and its values by
     assert.deepEqual([redis.run(["EXISTS", "s"]), redis.run(["EXISTS", "d"])], [record, value], String(end));
   }
 });
+
+test("the studio demo's own script counts every command it runs, the one that is refused too", () => {
+  const seed = (...ends: (string | number)[]) => {
+    const redis = world();
+    const before = redis.scriptCalls;
+    const run = () => redis.run(["EVAL", STUDIO_DEMO_SEED_SCRIPT, 3, "s", "d", "e", ...ends, "2027-01-15", AT, AT + 1000, 5, "draft", "more"]);
+    let said: unknown;
+    try { said = run(); } catch { said = "refused"; }
+    return [said, redis.scriptCalls - before, redis.run(["EXISTS", "s"]), redis.run(["EXISTS", "d"])];
+  };
+  // EXISTS, HSET, EXPIREAT and one SET for each value.
+  assert.deepEqual(seed(AT / 1000 + 1), [1, 5, 1, 1]);
+  // An end that EXPIREAT refuses: EXISTS, HSET and the EXPIREAT itself; what the HSET wrote stays, as in Redis.
+  assert.deepEqual(seed("1800000000.0"), ["refused", 3, 1, 0]);
+  // A record already there: EXISTS alone.
+  const redis = world();
+  redis.run(["SET", "s", "1"]);
+  const before = redis.scriptCalls;
+  assert.deepEqual([redis.run(["EVAL", STUDIO_DEMO_SEED_SCRIPT, 2, "s", "d", AT / 1000 + 1, "2027-01-15", AT, AT + 1000, 5, "draft"]), redis.scriptCalls - before], [0, 1]);
+});

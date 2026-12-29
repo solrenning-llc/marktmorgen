@@ -83,14 +83,17 @@ check("a refused run is asked for once without tests, and after another refusal 
        ("person", f"the complete review at {A} does not count, and is not asked for again: {T}: the provider refused it without tests too")])
 ONLY = "the provider refused it, and without tests it does not count here (RA (f))"
 READ = "a script of Redis that a scripts/test_*_redis.py reads"
-check(f"in a PR that changes {READ} a refused run is not asked for again: a person decides, in a review and in a conference;"
+check(f"in a PR that changes {READ} a refused run is not asked for again: a person decides, in a review and in a conference,"
+      " also when a run made since does not count for another reason;"
       " one lost for another reason is asked for again with tests, once; and two that ran the tests are enough",
       [step(pr(redis=True), [run(G), refused(T)]),
        step(pr(B, redis=True), [run(T, verdict=CH), run(G)] + [refused(T, B, A), run(G, B, A)], [answer(A, B)]),
+       step(pr(redis=True), [run(G), refused(T), lost(T)]),
        step(pr(redis=True), [run(G), lost(T)]), step(pr(redis=True), [run(G), lost(T), lost(T)]),
        step(pr(redis=True), [run(T), run(G)])],
       [("person", f"the complete review at {A} does not count, and is not asked for again: {T}: {ONLY}"),
        ("person", f"the first conference at {B} does not count, and is not asked for again: {T}: {ONLY}"),
+       ("person", f"the complete review at {A} does not count, and is not asked for again: {T}: {ONLY}"),
        ("run", [ask(T, more=True)]),
        ("person", f"the complete review at {A} does not count, and is not asked for again: {T}: two runs of it do not count"), ("done", A)])
 LESS = f"in a PR that changes {READ}, one that did not run each of those tests, or of which it is not known, does not count (RA (f)): "

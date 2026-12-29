@@ -12,6 +12,7 @@ import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { claimHandle, createStore, ensureStatsId, storeForId } from "@/lib/store";
 import { keepNote, readMemoryState } from "@/lib/assistant-memory-store";
 import { dataKey } from "@/lib/store-data";
+import { makeKey } from "@/lib/api-keys";
 import { retryStoreForgets } from "@/lib/store-forget-retry";
 import { POST as storesRoute } from "@/app/api/store/stores/route";
 import { store as redis } from "./redis-stub";
@@ -98,6 +99,8 @@ async function main(): Promise<void> {
     const { sid, statsId, store } = await extraWithNotes(owner, "hooknotesfirst", "hooknotesextra");
     const field = `${statsId}|${sid}`;
     const room = dataKey(store)!;
+    const key = await makeKey(sid, "Cash register");
+    is("(control) it has a key", [key.ok, redis.run(["EXISTS", `nl:api:keys:${sid}`])], [true, 1]);
     redis.pipeline = async (commands: Command[]) => {
       if (commands.some(([name, key]) => name === "LRANGE" && key === `nl:hooks:log:${statsId}`)) {
         throw new Error("synthetic webhook log read failure");
@@ -107,6 +110,7 @@ async function main(): Promise<void> {
     try {
       const response = await deleteFromStudio(owner, "hooknotesextra", sid);
       is("the deleted store stays queued for cleanup", [response.status, redis.run(["HEXISTS", "nl:forget:q", field])], [303, 1]);
+      is("its API keys and the assistant's notes go in the same request all the same", [redis.run(["EXISTS", `nl:api:keys:${sid}`]), redis.run(["EXISTS", notesKey(statsId)])], [0, 0]);
       const tried = await retryStoreForgets(Date.now() + 30_000);
       is("webhooks still need retry and the attempt is not reported as done", [tried.done, tried.failed, redis.run(["HEXISTS", "nl:forget:q", field])], [0, 1, 1]);
       is("the retry removes the assistant notes and returns their room while webhooks are unavailable", [

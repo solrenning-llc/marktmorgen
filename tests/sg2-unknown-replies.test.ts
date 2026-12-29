@@ -420,6 +420,13 @@ async function main(): Promise<void> {
   is("(the words)", KEYS_UNREAD, "We could not read your keys just now, so they are not listed here. Reload the page to try again.");
   is("(read in its shape, the key is listed)", (await listKeys(SID)).map((k) => k.name), ["Zapier"]);
   is("(and a deleted store's keys go)", [await revokeAllKeys(SID), await resolveKey(made.key)], [1, null]);
+  await makeKey(SID, "Make");
+  for (const bad of [null, "1", 2, -1]) {
+    malform((command) => command[0] === "DEL" && !String(command[1]).startsWith("nl:api:keys:") && String(command[1]).startsWith("nl:api:"), bad);
+    const cut = await rejects(() => revokeAllKeys(SID));
+    restore();
+    is(`the delete of a key's lookup answered ${JSON.stringify(bad)}: fails, and the list that leads to it stays`, [cut, (await listKeys(SID)).length], ["UnknownReplyError", 1]);
+  }
 
   part("C (review of #2556): two-step login moved onto an address takes the marks an earlier app of it left");
   const HOME = "home@example.com";

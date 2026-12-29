@@ -2937,7 +2937,8 @@ export async function forgetStoreWebhooks(statsId: string | null, apply: (comman
   // The endpoints told on those days, removed since or not.
   const told = new Set([...(parseConfig(rawConfig)?.endpoints ?? []).map((e) => e.id), ...rawTold.flatMap((members) => members ?? [])]);
   // `apply` sends the deletes: the closing walk's makes them only while it still holds the store's lock (lib/closed-store-data.ts, fencedBy).
-  await apply([
+  // The log goes last: a run that stops halfway leaves it, and the next one finds the deliveries that are left (#4679).
+  const deletes: (string | number)[][] = [
     ["DEL", cfgKey(statsId)],
     ["SREM", STORES_KEY, statsId],
     ["DEL", anchorKey(statsId)],
@@ -2946,12 +2947,21 @@ export async function forgetStoreWebhooks(statsId: string | null, apply: (comman
     // Each endpoint's sets of passed-over events, today's and the two days before (an endpoint removed since: gone within two days by itself).
     ...[...told].flatMap((endpoint) => [0, 1, 2].map((back) => ["DEL", givenUpDayKey(statsId, today - back, endpoint)])),
     ...[0, 1, 2].map((back) => ["DEL", givenUpEndpointsKey(statsId, today - back)]),
-    ["DEL", logKey(statsId)],
     ...ids.flatMap((id) => [
       ["DEL", deliveryKey(id)],
       ["ZREM", QUEUE_KEY, `${statsId}|${id}`],
     ]),
-  ]);
+  ];
+  const last = ["DEL", logKey(statsId)];
+  // The closing walk's steps read their own answers, in the order they are given.
+  if (apply !== redisPipeline) {
+    await apply([...deletes, last]);
+    return;
+  }
+  for (const commands of [deletes, [last]]) {
+    const gone = repliesFor(await redisPipeline(commands), commands.length);
+    if (!gone || !gone.every((reply) => reply === 0 || reply === 1)) throw new UnknownReplyError("the deletes of a store's webhooks");
+  }
 }
 
 /** Keeps the handle the job looks a store up by current, from the studio. */

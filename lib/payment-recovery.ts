@@ -45,7 +45,7 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { onAccount, platformKey } from "@/lib/stripe-account";
-import { isSenderConfigured, sendEmail } from "@/lib/email";
+import { isSenderConfigured, sendEmailOutcome } from "@/lib/email";
 import { formatMoney } from "@/lib/money";
 import { fromStore, storeBase } from "@/lib/purchase-email";
 import { readListings } from "@/lib/catalog";
@@ -307,22 +307,27 @@ async function remindFailed(store: Store, deadline: number): Promise<number> {
         language,
         reminder: step > 1,
       });
-      const ok = await sendEmail({ meter: { by: "store", store: store, kind: "email" },
+      const outcome = await sendEmailOutcome({ meter: { by: "store", store: store, kind: "email" },
         from: fromStore(store),
         to,
         subject: mail.subject,
         text: mail.text,
         // A member with a question about their payment reaches the creator.
         replyTo: store.email,
-        idempotencyKey: step === 1 ? `nimbus-dun:${account}:${invoiceId}` : `nimbus-dun:${account}:${invoiceId}:${step}`,
-      });
-      if (ok) {
+      }).catch(() => "uncertain" as const);
+      if (outcome === "sent") {
         sent += 1;
         await countSent(store.statsId, "failed");
       }
-      else await releaseMark(key, value);
+      // Known not taken: let go, so the next run tries again. Unknown (a 5xx or a reply lost after the request) may
+      // already be in the member's inbox: the mark is kept, so a later run never writes it again. No idempotency key is
+      // passed: this job's own mark lasts far longer than a sender's day, and a sender's once mark that could not be
+      // written would answer "unknown" with nobody asked, and the notice would never go.
+      else if (outcome === "refused") await releaseMark(key, value);
+      else console.error("a failed-payment email to a member may have gone; kept as sent", store.handle, invoiceId);
     } catch (error) {
-      // Let go, so the next run tries this one again rather than never: only our own claim (Revisor 1 on #2719).
+      // The sender was not asked: what it answers, and what it throws, is read above. Let go, so the next run tries this
+      // one again rather than never: only our own claim (Revisor 1 on #2719).
       await releaseMark(key, value);
       console.error("writing about a failed renewal failed", store.handle, error);
     }
@@ -466,19 +471,20 @@ async function noticeCards(store: Store, deadline: number): Promise<number> {
         isPlan: sub.metadata?.kind === "plan",
         language,
       });
-      const ok = await sendEmail({ meter: { by: "store", store: store, kind: "email" },
+      const outcome = await sendEmailOutcome({ meter: { by: "store", store: store, kind: "email" },
         from: fromStore(store),
         to: email,
         subject: mail.subject,
         text: mail.text,
         replyTo: store.email,
-        idempotencyKey: `nimbus-card:${account}:${subId}:${card.id}`,
-      });
-      if (ok) {
+      }).catch(() => "uncertain" as const);
+      if (outcome === "sent") {
         sent += 1;
         await countSent(store.statsId, "cards");
       }
-      else await releaseMark(key, value);
+      // As the failed-payment email above: only a known refusal lets the mark go; unknown keeps it.
+      else if (outcome === "refused") await releaseMark(key, value);
+      else console.error("a card notice to a member may have gone; kept as sent", store.handle, subId);
     } catch (error) {
       await releaseMark(key, value);
       console.error("writing about a card that stops working failed", store.handle, error);

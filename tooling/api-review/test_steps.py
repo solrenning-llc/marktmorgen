@@ -108,8 +108,17 @@ check("and one that does not count for that is asked for again with tests, once"
        ("person", f"the complete review at {A} does not count, and is not asked for again: {G}: two runs of it do not count")])
 check("the module says so where it says who has to run the tests",
       "In a PR that changes such a script of Redis both have to, in every round, each of the tests that read it" in " ".join(steps.__doc__.split()), True)
-check("there, one refused at a head since left, before any that counts, is asked for at the new one, with tests",
-      step(pr(B, redis=True), [refused(T)]), ("run", [ask(T, B)]))
+check("there, a complete review refused at a head since left is not asked for at the new one: a person decides, for either reviewer (RA (f))",
+      [step(pr(B, redis=True), [refused(T)]), step(pr(B, redis=True), [run(T, verdict=CH), refused(G), run(T, B, A)], [answer(A, B)])],
+      [("person", f"the complete review at {A} does not count, and is not asked for again: {w}: {ONLY}") for w in (T, G)])
+TWO = lambda w, *hs: ("person", f"the complete review at {' and '.join(hs)} does not count, and is not asked for again: {w}: two runs of it do not count")
+check("and one that does not count at a head since left is asked for at the new one once, and not a third time there or at a newer one",
+      [step(pr(B, redis=True), [lost(T)]), step(pr(B, redis=True), [lost(T), lost(T, B)]), step(pr(C, redis=True), [lost(T), lost(T, B)]),
+       step(pr(B, redis=True), [run(T, verdict=CH), lost(G), run(T, B, A)], [answer(A, B)]),
+       step(pr(B, redis=True), [run(T, verdict=CH), lost(G), run(T, B, A), lost(G, B)], [answer(A, B)]),
+       step(pr(B, redis=True), [lost(T), refused(T, B)]), step(pr(B, redis=True), [lost(T), run(T, B, verdict=CH)])],
+      [("run", [ask(T, B, more=True)]), TWO(T, A, B), TWO(T, A, B), ("run", [ask(G, B, more=True)]), TWO(G, A, B),
+       ("person", f"the complete review at {A} and {B} does not count, and is not asked for again: {T}: {ONLY}"), ("wait", f"the author's answer to the reviews at {B}")])
 check("there, one owed at a head since left is for a person, not asked for again at the new one, in a review and in a conference",
       [step(pr(B, redis=True), [run(G), lost(T)]),
        step(pr(C, redis=True), [run(T, verdict=CH), run(G), run(G, B, A), lost(T, B, A)], [answer(A, B)])],

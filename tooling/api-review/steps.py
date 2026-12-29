@@ -8,10 +8,11 @@ It decides only the plain course of a PR, and gives every other case to a person
   one's conference, and the second one's where the first one's is READY, from the last head the second one reviewed;
 - at most two answers before the second one's complete review, and two after it (DC (i) and (m));
 - a run that does not count asked for again, once at that head (RA (c)); and one the provider refused asked for once
-  there without tests where
-  the other reviewer made or owes the same one with tests, which is what lets it count. Where the other one does not, the
-  PR ends there (DC (m), item 4). In a PR that changes a script of Redis that a scripts/test_*_redis.py reads, a run
-  without tests does not count, so at that head it is not asked for again (RA (f)).
+  there without tests where the other reviewer made or owes the same one with tests, which is what lets it count. Where
+  the other one does not, the PR ends there (DC (m), item 4). In a PR that changes a script of Redis that a
+  scripts/test_*_redis.py reads, a run without tests does not count, so one refused is not asked for again; and there
+  what was tried at the heads since left counts too, so a run is asked for again once in all, and one refused at any of
+  them is for a person (RA (f)).
 A PR whose first complete review was refused so follows DC without (m): the two reviewers at once, in both rounds.
 Where the last of them end in READY, a person still decides when a run that does not count, of any round, left a finding,
 whose situation has to be read, or when a review that counts, of any round, ran no test. At each head reviewed one of them
@@ -150,9 +151,14 @@ def next_step(pr, runs, answers):
             if head != pr["head"]: return "person", f"the head is {pr['head']}, with {still}"
             if pr["ci"] != "green": return "wait", "the CI, green at the head"
             # Only what was tried at this head: a refusal, or two runs lost, at one since left says nothing of the run owed here.
-            plans = [again([r for r in runs if (r["who"], r["round"], r["head"], r["reviewed"]) == x], pr["redis"]) for x in due]
+            # But in a PR that changes a script that these tests read, what was tried at the heads since left counts too (RA (f)).
+            tried = [[r for r in runs if (r["who"], r["round"]) == x[:2] and (pr["redis"] or (r["head"], r["reviewed"]) == x[2:])]
+                     for x in due]
+            plans = [again(rs, pr["redis"]) for rs in tried]
             stuck = [f"{x[0]}: {why}" for x, (tests, why) in zip(due, plans) if tests is None]
-            if stuck: return "person", f"the {name} at {head} does not count, and is not asked for again: " + "; ".join(stuck)
+            if stuck:
+                where = " and ".join(dict.fromkeys(r["head"] for rs in tried for r in rs))
+                return "person", f"the {name} at {where} does not count, and is not asked for again: " + "; ".join(stuck)
             if not twins and not plans[0][0]:   # refused at this head: again() asks for no tests for nothing else
                 return "ended", (f"the provider refused the {name} of {due[0][0]} at {head}, which does not count without tests:"
                                  " the other reviewer has not the same one with them (DC (m), item 4)")

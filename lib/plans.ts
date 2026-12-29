@@ -26,8 +26,8 @@
  * refused plan waits longer each time, and after PLAN_GIVE_UP_DAYS it is never
  * let go: it is tried once every PLAN_STUCK_RETRY_DAYS, settled as soon as the
  * account answers again, and its creator is told once by email
- * (lib/plan-stuck-notice.ts), since only they can let us back in and until
- * then Stripe may keep charging the buyer. A plan the buyer stopped sooner
+ * (lib/plan-stuck-notice.ts), since they can let us back in or set the end at
+ * Stripe themselves, and until then Stripe may keep charging the buyer. A plan the buyer stopped sooner
  * waits there too, until Stripe has canceled it: if that earlier end is taken
  * away first, the plan's own end is set again before it comes.
  *

@@ -305,12 +305,13 @@ async function main(): Promise<void> {
   is("the email names the product, the account, the risk and the fix", [
     (told?.text ?? "").includes("Twelve-week coaching"),
     (told?.text ?? "").includes(STUCK),
-    /keep charging the buyer/.test(told?.text ?? ""),
+    /may charge the buyer after their last payment, if the subscription still runs/.test(told?.text ?? ""),
     /Stripe dashboard/.test(told?.text ?? ""),
   ], [true, true, true, true]);
   // Rule 23 (Claude 6 on #3367, VR 2): this asserted /reconnect/; the studio offers no way to reconnect an account
   // already connected (only "Ask Stripe again" and "Disconnect it here"), so the email may promise only what is real:
   // the fix in the creator's own Stripe dashboard, and what the job does by itself.
+  is("it says that the account refused us or did not answer clearly: a plan whose dates never read gets this email too", (told?.text ?? "").includes("has refused our access or not answered us clearly"), true);
   is("and promises nothing the product does not do: no reconnecting, no studio link", [/reconnect/i.test(told?.text ?? ""), /\/studio/.test(told?.text ?? "")], [false, false]);
   is("it says what the job does by itself: tries once a week, saves the end and refunds what was taken after it", /once a week/.test(told?.text ?? "") && /refund/i.test(told?.text ?? ""), true);
   // The reviews of #3367 at 9489992283 (Claude 6 A1, Claude 3 LOW 4, rule 27; Claude 6 LEVE 2).

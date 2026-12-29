@@ -9,12 +9,13 @@
  * their expiry), and a later one are measured. Measured on 23 November 2026: 11 and 10, the tip mark written by
  * setWhileStoreLive (Codex L-20261119-1636). (Counted as max(1, calls) before the coordinator's triple audit
  * 7091737647, which gave 10 and 9.) A store from before ids with no statistics id is given one by its first tip
- * checkout, under the store's lock: 23 commands when it is also the first public request of the store's period, once in that store's life.
+ * checkout, under the store's lock: 23 commands when its lock is free and it is also the first public request of the store's
+ * period, and one more for each try that finds the lock taken; once in that store's life. A store whose id key is missing gets it back from one tip: 26, counted the same way.
  *
  * Synthetic store, Redis stand-in and Stripe stub only; nothing real is called.
  */
 import { NextRequest } from "next/server";
-import { claimHandle, ensureStatsId, ownerKey, setStripeAccount, setSubscription, setTips, storeForEmail, storeRef } from "@/lib/store";
+import { claimHandle, ensureStatsId, ensureStoreId, ownerKey, setStripeAccount, setSubscription, setTips, storeForEmail, storeRef } from "@/lib/store";
 import { POST } from "@/app/api/store/tip/route";
 import { BILLING_COUNTRY_FIELD } from "@/lib/eu-vat-evidence";
 import { store as redis } from "./redis-stub";
@@ -27,6 +28,8 @@ const OPENED = `cs_test_${"v".repeat(24)}`;
 const ENVELOPE = COMMANDS.laterPage + COMMANDS.laterCount;
 /** What giving a store its statistics id adds, once: its lock, its record read and written, and the id's own writes. */
 const GIVES_ID = 12;
+/** What writing a store's missing id key back adds, once: its lock, its record and erasing mark read, the key, and the tip's mark again. */
+const KEY_BACK = 15;
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
@@ -42,9 +45,15 @@ const billed = (command: (string | number)[]): number =>
   command[0] === "EVAL" ? 1 + (String(command[1]).match(/redis\.call\(/g) ?? []).length : 1;
 
 let sent = 0;
+/** Tries at the store's lock still to find it taken by another save. */
+let taken = 0;
 const pipeline = redis.pipeline.bind(redis);
 redis.pipeline = (async (commands: (string | number)[][]) => {
   for (const command of commands) sent += billed(command);
+  if (taken > 0 && commands.length === 1 && commands[0][0] === "SET" && String(commands[0][1]).startsWith("nl:store:lock:")) {
+    taken -= 1;
+    return [null];
+  }
   return pipeline(commands);
 }) as typeof redis.pipeline;
 
@@ -91,11 +100,21 @@ async function main() {
   redis.run(["SET", key, JSON.stringify(record)]);
   // The first public request of the store's period as well, whose count gets its term: the dearest there is.
   for (const counted of redis.keys().filter((name) => name.startsWith("nl:traffic:r:"))) redis.run(["DEL", counted]);
+  taken = 3;
   const old = await checkout();
   is("it opens Stripe's page", [old.status, old.location], [303, "https://checkout.stripe.com/c/pay/test"]);
-  is(`its ${old.commands} commands, ${GIVES_ID} more than the first of a period`, [old.commands > ENVELOPE, old.commands], [true, first.commands + GIVES_ID]);
+  is(`its ${old.commands} commands: ${GIVES_ID} more than the first of a period, and one for each of 3 tries at a taken lock`, [old.commands > ENVELOPE, old.commands], [true, first.commands + GIVES_ID + 3]);
   const next = await checkout();
   is(`the next one's ${next.commands} are any store's`, [next.location, next.commands], ["https://checkout.stripe.com/c/pay/test", later.commands]);
+
+  part("A live store whose id key is missing: its next tip checkout writes the key back");
+  const named = (await ensureStoreId(OWNER))!;
+  redis.run(["DEL", `nl:store:id:${named.sid}`]);
+  for (const counted of redis.keys().filter((name) => name.startsWith("nl:traffic:r:"))) redis.run(["DEL", counted]);
+  const keyless = await checkout();
+  is(`its ${keyless.commands} commands, ${KEY_BACK} more than the first of a period`, [keyless.location, keyless.commands], ["https://checkout.stripe.com/c/pay/test", first.commands + KEY_BACK]);
+  const after = await checkout();
+  is(`the next one's ${after.commands} are any store's`, [after.location, after.commands], ["https://checkout.stripe.com/c/pay/test", later.commands]);
   done();
 }
 

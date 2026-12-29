@@ -2228,14 +2228,14 @@ async function withStore<T>(email: string, work: (store: Store, save: Save, held
  */
 export async function withLiveStore<T>(
   known: Pick<Store, "email" | "sid" | "extra" | "statsId">,
-  work: (current: Store) => Promise<T>,
+  work: (current: Store, held: Held) => Promise<T>,
 ): Promise<T | null> {
   const ref = storeRef(known);
-  return withStore(ref, async (current) => {
+  return withStore(ref, async (current, _save, held) => {
     const same = STORE_ID_PATTERN.test(known.sid) ? current.sid === known.sid : Boolean(known.statsId) && current.statsId === known.statsId;
     if (!same) return null;
     if ((await erasingSince(ref)) !== null) return null;
-    return work(current);
+    return work(current, held);
   });
 }
 

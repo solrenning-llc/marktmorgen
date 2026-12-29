@@ -13,8 +13,9 @@
 import { createHash } from "node:crypto";
 import type { Store } from "@/lib/store";
 import { askBillingAddress } from "@/lib/billing-address";
-import { STORE_ID_PATTERN, ensureStatsId, saleHandles, storeRef } from "@/lib/store";
+import { STORE_ID_PATTERN, ensureStatsId, saleHandles, storeIdCommand, storeRef, withLiveStore } from "@/lib/store";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { setIfHeldOnly } from "@/lib/redis-lock";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { canSell } from "@/lib/store-checkout";
 import { StripeError, onAccount } from "@/lib/stripe-account";
@@ -66,6 +67,20 @@ async function openedHere(store: Store, sessionId: string): Promise<boolean> {
 /** Whether this store's page shows the box and can take what is given: switched on, and a till that works. */
 export function tipsOpen(store: Store): boolean {
   return store.tips.on && canSell(store);
+}
+
+/**
+ * Writes the mark while the store is live. A store whose own id key is missing reads as gone there, though it is not:
+ * ensureStoreId (lib/store.ts) saves the record and writes that key in a second call, which can fail. So on "gone" the
+ * record is read under the store's lock, the missing key is written back if this store is there and not being erased,
+ * and the mark is tried once more.
+ */
+async function keepTipMark(store: Store, sessionId: string): Promise<boolean> {
+  const write = () => setWhileStoreLive(store, tipMarkKey(store, sessionId), "1", TIP_MARK_SECONDS);
+  const first = await write();
+  if (first !== "gone" || !STORE_ID_PATTERN.test(store.sid)) return first === "kept";
+  await withLiveStore(store, (current, held) => setIfHeldOnly(held, storeIdCommand(current.sid)[1], storeRef(current), { absent: true }));
+  return (await write()) === "kept";
 }
 
 /** Opens the checkout for one gift and returns where to send the visitor. */
@@ -148,10 +163,7 @@ export async function createTipCheckout(
   // only while the store is still live, in one step (Codex L-20261119-1636):
   // a store whose erasure began while Stripe was answering gets no mark back
   // and hands out no payment page.
-  const marked = SESSION_ID_PATTERN.test(session.id) && isRedisConfigured()
-    ? await setWhileStoreLive(store, tipMarkKey(store, session.id), "1", TIP_MARK_SECONDS).catch(() => "unknown" as const)
-    : null;
-  if (marked !== "kept") throw new Error("The gift's checkout could not be recorded");
+  if (!SESSION_ID_PATTERN.test(session.id) || !isRedisConfigured() || !(await keepTipMark(store, session.id))) throw new Error("The gift's checkout could not be recorded");
   return { url: session.url, id: session.id };
 }
 

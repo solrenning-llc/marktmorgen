@@ -26,7 +26,8 @@ import { withinLimit } from "@/lib/request-guard";
 import { fromLine, mailDay, releaseDay, render, reserveDay } from "@/lib/mail";
 import { upsertContact } from "@/lib/contacts";
 import { SITE_URL } from "@/lib/site-url";
-import { handleLeadsToStore, storeForIdExact, storeHandleKey, type Listing, type Store } from "@/lib/store";
+import { handleLeadsToStore, storeHandleKey, type Listing, type Store } from "@/lib/store";
+import { storeForIdExactly } from "@/lib/store-exact";
 import { takePublicRequest } from "@/lib/traffic";
 import { listingSizes, productIds } from "@/lib/catalog";
 import { MAX_PRODUCTS } from "@/lib/catalog-rules";
@@ -587,42 +588,36 @@ async function giveTaken(room: DataStore, sid: string, productId: string, places
 }
 
 /**
- * Writes that a launch ended, then takes it off the queue: called only once the addresses it had to delete are confirmed
- * gone. Until its record says so the product cannot be marked coming soon (openSoon), so nobody can join a list that is
- * still to be deleted. The record is written only while it lives (a product's or store's deletion takes it). Not
- * confirmed, the launch stays on the queue, and the next run finishes it.
+ * Ends a launch in one step (endLaunch): KEYS its record, its send list and the queue; ARGV the record as it was read,
+ * the record that says it ended, how long that one is kept and the launch's name on the queue. Answers 0, with nothing
+ * written, when the record is another one by now: the product was launched again since the read, and the send list and
+ * the place on the queue are the new launch's. A record that is gone (a product's or store's deletion takes it) is not
+ * made again. Billed as the EVAL and at most WAITLIST_LAUNCH_END_CALLS calls.
  */
-async function endLaunch(sid: string, pid: string, member: string, ended: LaunchJob): Promise<void> {
-  const replies = repliesFor(
-    await redisPipeline([
-      ["SET", jobKey(sid, pid), JSON.stringify(ended), "EX", 90 * 86_400, "XX"],
-      ["DEL", sendKey(sid, pid)],
-    ]).catch((error: unknown) => {
-      console.error("ending a waitlist launch answered no receipt", error);
-      return null;
-    }),
-    2,
-  );
-  if (!replies || (replies[0] !== "OK" && replies[0] !== null) || !within(replies[1], 1)) {
-    console.error("ending a waitlist launch: not confirmed, so it waits for the next run", new UnknownReplyError("the end of a waitlist launch"));
-    return;
-  }
-  await offQueue(sid, pid, member);
-}
+export const WAITLIST_LAUNCH_END = `-- marktmorgen:waitlist-launch-end:v1
+local held = redis.call("GET", KEYS[1])
+if held and held ~= ARGV[1] then return 0 end
+if held then redis.call("SET", KEYS[1], ARGV[2], "EX", ARGV[3]) end
+redis.call("DEL", KEYS[2])
+redis.call("SREM", KEYS[3], ARGV[4])
+return 1`;
+
+/** The most redis.call one run of WAITLIST_LAUNCH_END makes: its GET, SET, DEL and SREM. */
+export const WAITLIST_LAUNCH_END_CALLS = 4;
 
 /**
- * Takes an ended launch off the queue. The product may be launched again as soon as its record says that it ended, so
- * the record is read after: anything but an ended launch, or none, puts it back.
+ * Ends a launch whose record was read as `was` (WAITLIST_LAUNCH_END): called once the places it had to delete are
+ * confirmed gone from the waitlist. Until then its record keeps the product from being marked coming soon (openSoon),
+ * so nobody can join a list that is still to be deleted. Not confirmed, the launch waits for the next run, which asks
+ * again if it is still on the queue.
  */
-async function offQueue(sid: string, pid: string, member: string): Promise<void> {
-  const replies = repliesFor(
-    await redisPipeline([["SREM", JOBS, member], ["GET", jobKey(sid, pid)]]).catch((error: unknown) => {
-      console.error("taking an ended waitlist launch off the queue answered no receipt", error);
-      return null;
-    }),
-    2,
-  );
-  if (!replies || (replies[1] !== null && !parseJob(replies[1])?.finished)) await redisPipeline([["SADD", JOBS, member]]);
+async function endLaunch(sid: string, pid: string, member: string, was: string, ended: string): Promise<void> {
+  try {
+    const replies = repliesFor(await redisPipeline([["EVAL", WAITLIST_LAUNCH_END, 3, jobKey(sid, pid), sendKey(sid, pid), JOBS, was, ended, 90 * 86_400, member]]), 1);
+    if (replies?.[0] !== 1) throw new UnknownReplyError("the end of a waitlist launch");
+  } catch (error) {
+    console.error("ending a waitlist launch: not confirmed, or launched again since it was read, so it waits for the next run", error);
+  }
 }
 
 /**
@@ -818,16 +813,17 @@ export async function launch(store: Store, product: Listing, input: { note: unkn
   // The launch goes on the queue (JOBS) unfinished even with nobody to email, so a deletion of the list that is
   // not confirmed here is done by the next run (Claude 1 on #2576); it is finished here once it is.
   const job: LaunchJob = { handle: store.handle, storeId: store.sid, note, address, total, cursor: 0, sent: 0, started: now(), finished: 0, stopped: 0 };
+  const record = JSON.stringify(job);
   await redisPipeline([
     ["SREM", soonKey(sid), product.id],
-    ["SET", jobKey(sid, product.id), JSON.stringify(job), "EX", JOB_SECONDS],
+    ["SET", jobKey(sid, product.id), record, "EX", JOB_SECONDS],
     ["DEL", sendKey(sid, product.id)],
     ...(total ? [["RPUSH", sendKey(sid, product.id), ...confirmed], ["EXPIRE", sendKey(sid, product.id), JOB_SECONDS]] : []),
     ["SADD", JOBS, `${sid}|${product.id}`],
   ]);
   // Nobody to email: a short waitlist goes now, and its room comes back.
   if (!total && pairs.length / 2 <= LAUNCH_TAKE_NOW && (await takeList(store, sid, product.id))) {
-    await endLaunch(sid, product.id, `${sid}|${product.id}`, { ...job, finished: now() });
+    await endLaunch(sid, product.id, `${sid}|${product.id}`, record, JSON.stringify({ ...job, finished: now() }));
   }
   return { ok: true, total };
 }
@@ -891,29 +887,31 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
     // A hold is bounded: the job key lapses 120 days after its last write, and
     // then its exact nil finishes the launch here.
     const jobReply = repliesFor(await redisPipeline([["GET", jobKey(sid, pid)]]), 1);
-    const job = jobReply && typeof jobReply[0] === "string" ? parseJob(jobReply[0]) : null;
+    // The record as it is in the database, which its end is held to (endLaunch).
+    let record = jobReply && typeof jobReply[0] === "string" ? jobReply[0] : "";
+    const job = parseJob(record);
     if (!job) {
-      if (jobReply && jobReply[0] === null) await redisPipeline([["SREM", JOBS, member]]);
+      if (jobReply && jobReply[0] === null) await endLaunch(sid, pid, member, "", "");
       else console.error("sending a waitlist launch: its job was read in an unknown shape, so it waits", new UnknownReplyError("a waitlist launch's job"));
       continue;
     }
     if (job.finished) {
-      // Its end was not done whole (endLaunch): the addresses it was sent to go now, if they are still there.
-      await redisPipeline([["DEL", sendKey(sid, pid)]]);
-      await offQueue(sid, pid, member);
+      // Ended before its end was one step (endLaunch), and not whole: what is left of it goes now.
+      await endLaunch(sid, pid, member, record, record);
       continue;
     }
     const target = await launchTarget(job.handle, sid, pid, load, readProduct);
     if (target === "gone") {
       // Its product may still be there, under another address of the store: left unfinished, the record would refuse
       // to mark it coming soon, and every press of a link of its list, for as long as it lives.
-      // The store itself is found by its id, for the room its places give back; null only when it is known to be gone.
-      const home = await storeForIdExact(job.storeId ?? "").catch(() => undefined);
-      if (home === undefined) {
-        console.error("stopping a waitlist launch: its store was read in an unknown shape, so it waits", new UnknownReplyError("a waitlist launch's store"));
+      // The store itself is found by its id, for the room its places give back: "none" when that id leads nowhere, and
+      // for a launch begun before its record had one. "unknown" waits: its record did not read, or it is just moving.
+      const home = await storeForIdExactly(job.storeId ?? "").catch(() => "unknown" as const);
+      if (home === "unknown") {
+        console.error("stopping a waitlist launch: its store was not read for certain, so it waits", new UnknownReplyError("a waitlist launch's store"));
         continue;
       }
-      await stopLaunch(home?.statsId === sid ? home : null, sid, pid, member, job);
+      await stopLaunch(home !== "none" && home.statsId === sid ? home : null, sid, pid, member, record, job);
       continue;
     }
     if (target === "unknown") {
@@ -927,7 +925,7 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
     // alive; held LAUNCH_HOLD_SECONDS from its start, it stops (holdLaunch).
     // One already handled in full only has its finish written below.
     if (store.suspended && job.cursor < job.total) {
-      await holdLaunch(store, sid, pid, member, job);
+      await holdLaunch(store, sid, pid, member, record, job);
       continue;
     }
     const said = speech(store);
@@ -1008,8 +1006,9 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
       }
       job.cursor += emails.length;
       // The send list is renewed with the record, so it never lapses while the record lives.
+      record = JSON.stringify(job);
       await redisPipeline([
-        ["SET", jobKey(sid, pid), JSON.stringify(job), "EX", JOB_SECONDS],
+        ["SET", jobKey(sid, pid), record, "EX", JOB_SECONDS],
         ["EXPIRE", sendKey(sid, pid), JOB_SECONDS],
       ]);
     }
@@ -1020,7 +1019,7 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
       // one that failed or answered in another shape is tried again next run,
       // with nothing sent again (the cursor is at the end) (Claude 1 on #2576).
       if (!(await takeList(store, sid, pid))) continue;
-      await endLaunch(sid, pid, member, { ...job, finished: now() });
+      await endLaunch(sid, pid, member, record, JSON.stringify({ ...job, finished: now() }));
     }
   }
   return sent;
@@ -1140,7 +1139,7 @@ export async function finishWaitlistDrop(sid: string | null | undefined, pid: st
  * creator can start the launch again. The handled addresses are read exactly
  * (LRANGE of the cursor's length); another shape holds it for the next run.
  */
-async function holdLaunch(room: DataStore, sid: string, pid: string, member: string, job: LaunchJob): Promise<void> {
+async function holdLaunch(room: DataStore, sid: string, pid: string, member: string, record: string, job: LaunchJob): Promise<void> {
   if (now() - job.started < LAUNCH_HOLD_SECONDS) {
     const renewed = repliesFor(
       await redisPipeline([
@@ -1161,7 +1160,7 @@ async function holdLaunch(room: DataStore, sid: string, pid: string, member: str
       return;
     }
   }
-  await stopLaunch(room, sid, pid, member, job);
+  await stopLaunch(room, sid, pid, member, record, job);
 }
 
 /**
@@ -1170,10 +1169,10 @@ async function holdLaunch(room: DataStore, sid: string, pid: string, member: str
  * confirmed does its record say that it ended (endLaunch). Not confirmed, it waits for the next run, which asks again:
  * a place already gone answers none. With no `room` to give their places back to, the store's room errs fuller.
  */
-async function stopLaunch(room: DataStore | null, sid: string, pid: string, member: string, job: LaunchJob): Promise<void> {
+async function stopLaunch(room: DataStore | null, sid: string, pid: string, member: string, record: string, job: LaunchJob): Promise<void> {
   const at = now();
   if (job.cursor >= job.total) {
-    if (await takeList(room, sid, pid)) await endLaunch(sid, pid, member, { ...job, finished: at, stopped: 0 });
+    if (await takeList(room, sid, pid)) await endLaunch(sid, pid, member, record, JSON.stringify({ ...job, finished: at, stopped: 0 }));
     return;
   }
   const handled = job.cursor > 0 ? stringList(repliesFor(await redisPipeline([["LRANGE", sendKey(sid, pid), 0, job.cursor - 1]]), 1)?.[0]) : [];
@@ -1199,7 +1198,7 @@ async function stopLaunch(room: DataStore | null, sid: string, pid: string, memb
       return;
     }
   }
-  await endLaunch(sid, pid, member, { ...job, finished: at, stopped: at });
+  await endLaunch(sid, pid, member, record, JSON.stringify({ ...job, finished: at, stopped: at }));
 }
 
 /**

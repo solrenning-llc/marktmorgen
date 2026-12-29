@@ -1,4 +1,4 @@
-"""lib/waitlist.ts WAITLIST_COUNT as written, synthetic places on disposable loopback Redis."""
+"""lib/waitlist.ts WAITLIST_COUNT and WAITLIST_LAUNCH_END as written, synthetic places on disposable loopback Redis."""
 import json
 import os
 from pathlib import Path
@@ -35,16 +35,20 @@ PLACES = [
 ]
 
 
+def script(name):
+    source = (Path(__file__).resolve().parents[1] / "lib/waitlist.ts").read_text(encoding="utf-8")
+    match = re.search(rf"export const {name} = `([^`]+)`;", source)
+    if not match or "${" in match[1]:
+        raise RuntimeError("Expected static Lua")
+    return match[1]
+
+
 class WaitlistCount(unittest.TestCase):
     connect = Redis
 
     @classmethod
     def setUpClass(cls):
-        source = (Path(__file__).resolve().parents[1] / "lib/waitlist.ts").read_text(encoding="utf-8")
-        match = re.search(r"export const WAITLIST_COUNT = `([^`]+)`;", source)
-        if not match or "${" in match[1]:
-            raise RuntimeError("Expected static Lua")
-        cls.script = match[1]
+        cls.script = script("WAITLIST_COUNT")
 
     def setUp(self):
         self.redis = type(self).connect()
@@ -86,12 +90,73 @@ class WaitlistCount(unittest.TestCase):
         self.assertEqual(self.count(), [6_666, 3_334])
 
 
+class WaitlistLaunchEnd(unittest.TestCase):
+    connect = Redis
+
+    @classmethod
+    def setUpClass(cls):
+        cls.script = script("WAITLIST_LAUNCH_END")
+
+    def setUp(self):
+        self.redis = type(self).connect()
+        prefix = "marktmorgen:integration:waitlist-launch-end:" + uuid.uuid4().hex
+        self.job, self.send, self.jobs = self.keys = [f"{prefix}:{name}" for name in ("job", "send", "jobs")]
+        self.redis.command("RPUSH", self.send, "one@example.com")
+        self.redis.command("SADD", self.jobs, "a", "b")
+
+    def tearDown(self):
+        try:
+            self.redis.command("DEL", *self.keys)
+        finally:
+            self.redis.close()
+
+    def end(self, was):
+        return self.redis.command("EVAL", self.script, 3, *self.keys, was, '{"finished":1}', 7_776_000, "a")
+
+    def left(self):
+        return [self.redis.command("GET", self.job), self.redis.command("EXISTS", self.send), sorted(self.redis.command("SMEMBERS", self.jobs))]
+
+    def test_the_record_as_it_was_read_is_ended_whole(self):
+        # A note in letters that are not ASCII and with quotes, compared byte for byte.
+        was = json.dumps({"note": 'Ol\u00e1 "\U0001f600" \\', "finished": 0}, ensure_ascii=False)
+        self.redis.command("SET", self.job, was, "EX", 60)
+        self.assertEqual(self.end(was), 1)
+        self.assertEqual(self.left(), ['{"finished":1}', 0, ["b"]])
+        self.assertLessEqual(abs(self.redis.command("TTL", self.job) - 7_776_000), 5)
+
+    def test_another_record_keeps_its_send_list_and_its_place(self):
+        self.redis.command("SET", self.job, "new", "EX", 60)
+        for was in ("was", ""):
+            self.assertEqual(self.end(was), 0)
+            self.assertEqual(self.left(), ["new", 1, ["a", "b"]])
+        self.assertLessEqual(self.redis.command("TTL", self.job), 60)
+
+    def test_no_record_is_not_made_again(self):
+        for was in ("was", ""):
+            self.assertEqual(self.end(was), 1)
+            self.assertEqual(self.left(), [None, 0, ["b"]])
+
+    def test_a_refused_write_changes_nothing(self):
+        self.redis.command("SET", self.job, "was", "EX", 60)
+        limit = self.redis.command("CONFIG", "GET", "maxmemory")[1]
+        self.redis.command("CONFIG", "SET", "maxmemory", "1")
+        try:
+            with self.assertRaises(RuntimeError):
+                self.end("was")
+        finally:
+            self.redis.command("CONFIG", "SET", "maxmemory", limit)
+        self.assertEqual(self.left(), ["was", 1, ["a", "b"]])
+
+
 def main(connect=None):
     """`connect` opens a connection to the disposable Redis that a caller already runs; alone, CI's own on its fixed port."""
     if connect is None and os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
         raise RuntimeError("Dedicated disposable loopback Redis required")
-    WaitlistCount.connect = staticmethod(connect or Redis)
-    result = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromTestCase(WaitlistCount))
+    suite = unittest.TestSuite()
+    for case in (WaitlistCount, WaitlistLaunchEnd):
+        case.connect = staticmethod(connect or Redis)
+        suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(case))
+    result = unittest.TextTestRunner().run(suite)
     if not result.wasSuccessful():
         raise SystemExit(1)
 

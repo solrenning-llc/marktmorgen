@@ -1469,6 +1469,19 @@ export class MemoryRedis {
           this.scriptCalls += 1;
           return 1;
         }
+        // lib/waitlist.ts WAITLIST_LAUNCH_END: a launch's end written, its send list deleted and its place on the queue taken, unless its record is another one by now.
+        if (key.startsWith("-- marktmorgen:waitlist-launch-end:v1\n") && args[0] === "3" && args.length === 8) {
+          const [, record, send, queue, was, ended, seconds, member] = args;
+          this.scriptCalls += 1;
+          const held = this.run(["GET", record]);
+          if (held !== null && held !== was) return 0;
+          if (held !== null) { this.scriptCalls += 1; this.run(["SET", record, ended, "EX", seconds]); }
+          this.scriptCalls += 1;
+          this.run(["DEL", send]);
+          this.scriptCalls += 1;
+          this.run(["SREM", queue, member]);
+          return 1;
+        }
         // lib/waitlist.ts WAITLIST_COUNT: each waitlist's confirmed and waiting places counted where they are kept (#5010 row 149);
         // a value that is not an object with a text `t` is neither, and `ok` reads as Number(ok) || 0 (true as 1).
         if (key.startsWith("-- marktmorgen:waitlist-count:v1\n") && Number(args[0]) > 0 && args.length === 1 + Number(args[0])) {

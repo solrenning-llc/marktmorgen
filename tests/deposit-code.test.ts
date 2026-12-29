@@ -54,7 +54,8 @@ async function main(): Promise<void> {
   part("Reading a code");
   const percent = readDepositCodeRow(row()) as DepositCode;
   is("a percent code, with nothing Stripe would have to count", [percent.off, percent.limited, percent.firstOrder, percent.otherRules, percent.minimum], [{ kind: "percent", percent: 25 }, false, false, false, null]);
-  is("a coupon that is only its id, or is not a coupon at all: no code, never an error", ["c1", 7, true].map((coupon) => readDepositCodeRow(row({ promotion: { type: "coupon", coupon } }))), [null, null, null]);
+  is("a coupon that is only its id, or is not a coupon at all: no code, never an error", ["c1", 7, true, null].map((coupon) => readDepositCodeRow(row({ promotion: { type: "coupon", coupon } }))), [null, null, null, null]);
+  is("restrictions that are not there, or are not an object: rules not read, never an error", [undefined, null, "none"].map((restrictions) => readDepositCodeRow(row({ restrictions }))?.otherRules), [true, true, true]);
   const amount = readDepositCodeRow(row({}, { percent_off: null, amount_off: 1500, currency: "USD", currency_options: { eur: { amount_off: 1400 } } })) as DepositCode;
   is("an amount code, with its other currencies", amount.off, { kind: "amount", cents: 1500, currency: "usd", options: { eur: 1400 } });
   is(

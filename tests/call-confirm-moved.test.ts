@@ -271,6 +271,8 @@ async function main(): Promise<void> {
       const [after] = (await run([["TTL", own]])) as number[];
       is("the room is kept as long after the new time as after the old one", [typeof room, after - before], ["string", (five.to - five.at) / 1000]);
       is("and it is the same room", await ask(five.to), room);
+      const back = await moveBooking({ store, product: call, session: five.session, booked: { start: five.to, end: five.to + HOUR, email: BUYER, buyerTz: NY }, start: five.at, origin: ORIGIN });
+      is("moved back to the earlier time, it is kept no shorter", [back.ok, ((await run([["TTL", own]])) as number[])[0], await ask(five.at)], [true, after, room]);
       const six = await paid();
       redis.pipeline = (async (commands: (string | number)[][]) => {
         if (commands[0]?.[0] === "EXPIRE" && String(commands[0][1]).startsWith("nl:call:room:")) throw new Error("Synthetic: Redis timed out");

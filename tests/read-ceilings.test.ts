@@ -349,14 +349,15 @@ async function main(): Promise<void> {
   part("A video room is made once in its life, whatever the makings of the file");
   {
     // A real store with a call that makes video rooms, through the route: twenty calls to come, one over two days ago,
-    // and thirty over months ago, whose rooms are gone and which the file does not show.
+    // thirty over months ago, whose rooms are gone, and two over ten and forty days ago, which never had one: the file
+    // shows neither these nor those.
     const made = await addProduct(OWNER, "Video call", "", "50");
     if (!made.ok) throw new Error("no call");
     const setup = { kind: "weekly", minutes: 30, tz: "UTC", weekly: [[], [[540, 1_020]], [], [], [], [], []], noticeHours: 1, horizonDays: 30, bufferMinutes: 0, room: "", video: true, meet: null, inPerson: false, place: null, seats: 1, sessions: [] };
     const set = await setProductCall(OWNER, made.product.id, setup as never);
     if (!set.ok) throw new Error(`no call setup: ${JSON.stringify(set).slice(0, 200)}`);
     const DAY = 86_400_000;
-    const at = [...Array.from({ length: 20 }, (_, i) => i + 1), -2, ...Array.from({ length: 30 }, (_, i) => -90 - i)];
+    const at = [...Array.from({ length: 20 }, (_, i) => i + 1), -2, ...Array.from({ length: 30 }, (_, i) => -90 - i), -10, -40];
     callSessions = at.map((days, i) => ({
       id: `cs_test_rooms${String(i).padStart(6, "0")}`, object: "checkout.session", status: "complete", payment_status: "paid", mode: "payment",
       created: Math.floor(Date.now() / 1000) - 3_600, amount_total: 5000, currency: "usd", customer_details: { email: `r${i}@example.com`, name: `R ${i}` },
@@ -379,7 +380,7 @@ async function main(): Promise<void> {
     const first = await roomsMade();
     const second = await roomsMade();
     callSessions = [];
-    is("the first making makes a room for each call the file shows, and none for the thirty long over", [first.count, first.text.split("BEGIN:VEVENT").length - 1], [21, 21]);
+    is("the first making makes a room for each call the file shows, and none for those over longer, not even where a room would still be kept", [first.count, first.text.split("BEGIN:VEVENT").length - 1], [21, 21]);
     is("the next one makes none, and every call has the room it had", [second.count, (second.text.match(/^LOCATION:.*$/gm) ?? []).join() === (first.text.match(/^LOCATION:.*$/gm) ?? []).join(), (first.text.match(/^LOCATION:/gm) ?? []).length], [0, true, 21]);
     const source = read("lib/call-rooms.ts");
     is("a room outlives the last file that shows its call", [CALENDAR_PAST_MS < 60 * DAY, source.includes("const KEEP_AFTER_MS = 60 * 86_400_000;")], [true, true]);

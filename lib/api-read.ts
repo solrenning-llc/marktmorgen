@@ -365,7 +365,7 @@ export async function affiliates(store: Store, charge: Charge): Promise<{ data: 
     // Said, so a tool paying from these numbers can wait for a clean read.
     refunds_checked: book.refundsChecked,
     // Nor every membership and plan payment (audit A1): the amounts may then be low. The same test as the studio's
-    // batch file and its confirmation (unsettledBook), so a tool paying from these numbers waits as they do: a paid
+    // batch file (unsettledBook), so a tool paying from these numbers waits as it does: a paid
     // invoice left out because it cannot be linked to one payment (unlinked_invoices) is a commission not counted.
     invoices_checked: invoicesSettled(book),
     unlinked_invoices: book.unlinkedInvoices ?? 0,

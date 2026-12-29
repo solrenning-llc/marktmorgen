@@ -27,10 +27,6 @@ def script(name):
     return text
 
 
-def person(one):
-    return json.dumps({"id": one, "email": one + "@example.com", "code": one})
-
-
 class PayFile(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -42,13 +38,12 @@ class PayFile(unittest.TestCase):
     def setUp(self):
         self.redis = Redis()
         prefix = "marktmorgen:integration:pay-file:" + uuid.uuid4().hex
-        self.live, self.erasing, self.files, self.lock, self.people, self.payouts, self.room = self.keys = [
-            prefix + ":" + name for name in ("live", "erasing", "files", "lock", "people", "payouts", "room")
+        self.live, self.erasing, self.files, self.lock, self.payouts, self.room = self.keys = [
+            prefix + ":" + name for name in ("live", "erasing", "files", "lock", "payouts", "room")
         ]
         self.redis.command("SET", self.live, "the-ref")
         self.redis.command("SET", self.lock, "mine")
         self.redis.command("HSET", self.files, "f1", "text", "f2", "other", "f3", "apart")
-        self.redis.command("HSET", self.people, "ana", person("ana"), "bea", person("bea"))
         self.redis.command("HSET", self.room, "#", 100, "aff:payouts", 100)
         self.redis.command("HSET", self.payouts, "p0", "before")
 
@@ -61,9 +56,9 @@ class PayFile(unittest.TestCase):
     def keep(self, *drop, stats="", ref="the-ref"):
         return self.redis.command("EVAL", self.KEEP, 4, *self.keys[:4], "field", stats, ref, "mine", "new", "lines", 1000, *drop)
 
-    def write(self, lines=(("ana", "p1", "one"), ("bea", "p2", "two")), text="text", count=1, drop=("f1", "f2"), stats="", limit=1000, size=64):
+    def write(self, lines=(("p1", "one"), ("p2", "two")), text="text", count=1, drop=("f1", "f2"), stats="", limit=1000, size=64):
         flat = [part for line in lines for part in line]
-        return self.redis.command("EVAL", self.WRITE, 7, *self.keys, "field", stats, "the-ref", "mine", "f1", text, count, limit, "2026-12", "aff:payouts", size, len(drop), *drop, *flat)
+        return self.redis.command("EVAL", self.WRITE, 6, *self.keys, "field", stats, "the-ref", "mine", "f1", text, count, limit, "2026-12", "aff:payouts", size, len(drop), *drop, *flat)
 
     def held(self):
         return sorted(self.redis.command("HKEYS", self.files)), sorted(self.redis.command("HKEYS", self.payouts))
@@ -85,15 +80,6 @@ class PayFile(unittest.TestCase):
         self.assertEqual(self.write(count=3), 3)
         self.assertEqual(self.held(), (["f3"], ["p0", "p1", "p2"]))
 
-    def test_nothing_while_an_affiliate_does_not_read(self):
-        before = self.held()
-        for record in (None, "{", "[]", "7", person("bea"), json.dumps({"id": "ana", "code": "x"}), json.dumps({"id": "ana", "email": "x"})):
-            self.redis.command("HDEL", self.people, "ana")
-            if record is not None:
-                self.redis.command("HSET", self.people, "ana", record)
-            self.assertEqual(self.write(), 4)
-            self.assertEqual((self.held(), self.taken()), (before, ["100", "100"]))
-
     def test_nothing_when_the_room_is_full_or_does_not_read(self):
         before = self.held()
         self.assertEqual(self.write(limit=163), [0, 100])
@@ -104,14 +90,7 @@ class PayFile(unittest.TestCase):
         self.assertEqual(self.write(count=3), [-1, 0])
 
     def test_past_a_thousand_lines(self):
-        people = [f"a{n}" for n in range(2100)]
-        for start in range(0, 2100, 500):
-            self.redis.command("HSET", self.people, *[part for one in people[start:start + 500] for part in (one, person(one))])
-        lines = [(one, "p" + one, "x" + one) for one in people]
-        self.redis.command("HDEL", self.people, "a1500")
-        self.assertEqual(self.write(lines=lines), 4)
-        self.assertEqual(self.redis.command("HLEN", self.payouts), 1)
-        self.redis.command("HSET", self.people, "a1500", person("a1500"))
+        lines = [(f"pa{n}", f"xa{n}") for n in range(2100)]
         self.assertEqual(self.write(lines=lines), [1, 164])
         self.assertEqual(self.redis.command("HLEN", self.payouts), 2101)
         self.assertEqual(self.redis.command("HMGET", self.payouts, "pa0", "pa999", "pa1000", "pa1500", "pa2099"), ["xa0", "xa999", "xa1000", "xa1500", "xa2099"])
@@ -140,10 +119,12 @@ class PayFile(unittest.TestCase):
     def test_a_store_from_before_ids_is_told_by_its_statistics_id(self):
         self.redis.command("SET", self.live, json.dumps({"statsId": "s2"}))
         self.assertEqual([self.write(stats="s1"), self.keep(stats="s1")], [0, 0])
-        self.redis.command("SET", self.live, "not a record")
-        self.assertEqual([self.write(stats="s1"), self.keep(stats="s1")], [-1, -1])
+        # Half an emoji, as a text cut inside one is kept: cjson does not read it, and lib/redis-memory.ts says the same.
+        for record in ("not a record", json.dumps({"statsId": "s1", "name": "Rye \ud83d"})):
+            self.redis.command("SET", self.live, record)
+            self.assertEqual([self.write(stats="s1"), self.keep(stats="s1")], [-1, -1])
         self.assertEqual(self.held(), (["f1", "f2", "f3"], ["p0"]))
-        self.redis.command("SET", self.live, json.dumps({"statsId": "s1"}))
+        self.redis.command("SET", self.live, json.dumps({"statsId": "s1", "name": "Rye \U0001f35e"}))
         self.assertEqual([self.keep(stats="s1"), self.write(stats="s1")], [1, [1, 164]])
 
     def test_nothing_over_another_text_or_another_count(self):

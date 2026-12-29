@@ -793,8 +793,8 @@ export async function payWithPayPal(store: Store): Promise<PayResult> {
 
 export type FileConfirmed =
   | { ok: true; written: number; others: number }
-  /** others: the files let go with it. Nothing written: "file": none kept under that id; "stale": somebody in it was paid since its book was read; "newer": a file that pays some of them was downloaded after the creator's list was made; "busy": the payouts are being written by another request; "people": an affiliate's record does not read. */
-  | { ok: false; reason: "file" | "stale" | "newer" | "busy" | "people" };
+  /** others: the files let go with it. Nothing written: "file": none kept under that id; "stale": somebody in it was paid since its book was read; "newer": a file that pays some of them was downloaded after the creator's list was made; "busy": the payouts are being written by another request. */
+  | { ok: false; reason: "file" | "stale" | "newer" | "busy" };
 
 /**
  * Whether an affiliate of `ids` was paid, or is being paid through PayPal, since the book read at `readAt` (the same
@@ -847,10 +847,9 @@ export async function confirmPayFile(store: Store, id: string, { shown, ...input
     const others = same.map((one) => one.id);
     const { keys, args } = await payFileGuard(store, held);
     const book = filePayouts(store, lines.map((line) => ({ aff: line.a, cents: line.c, currency, ...input })));
-    const command = ["EVAL", WRITE_PAY_FILE, 7, ...keys, ...book.keys, ...args, id, asked.raw, since.payouts, ...book.room, 1 + others.length, id, ...others, ...book.lines];
+    const command = ["EVAL", WRITE_PAY_FILE, 6, ...keys, ...book.keys, ...args, id, asked.raw, since.payouts, ...book.room, 1 + others.length, id, ...others, ...book.lines];
     const answer = repliesFor(await redisPipeline([command]), 1)?.[0];
     if (answer === 2 || answer === 3) return { ok: false, reason: "busy" };
-    if (answer === 4) return { ok: false, reason: "people" };
     // Anything else that is not the room's own answer may have written it or not: a retry is told which.
     const taken = dataTakenOf(store, answer);
     if (!taken.ok) throw taken.reason === "full" ? new DataRoomError(taken) : new UnknownReplyError("a payout file written down");

@@ -6,6 +6,7 @@
  *   - An answer that is not known is never said as written or as not written.
  *   - A store gone keeps no file: none is handed out, and its files' key is not made again.
  *   - The files let go with it are those that pay some of the same people; one that pays nobody in it stays.
+ *   - An affiliate's record that is gone or does not read stops nothing: the money was sent.
  *   - No payout is written without room for all of them in the store's data.
  *   - A file for as many affiliates as a program may have takes the same few commands as a small one.
  *
@@ -117,9 +118,13 @@ async function main(): Promise<void> {
   const room = await slots();
   landed = before(WRITE_PAY_FILE, none, 3);
   is("changed as it was read: busy, and no room is taken for it", [await confirm(file), landed(), (await slots()) === room], [[409, "busy"], true, true]);
-  for (const [what, record] of [["gone", null], ["not text of ours", "{"], ["with no address", JSON.stringify({ id: ANA, code: "ana" })], ["with no code", JSON.stringify({ id: ANA, email: "a@example.com" })], ["somebody else's", person(BEA, "bea")], ["a list", "[]"]] as [string, string | null][]) {
+  const [raw] = await real([["HGET", files, file]]);
+  // The money was sent, whatever the affiliate's record holds by now. "\\ud83d" is half an emoji, where a note was cut: Redis's cjson does not read it.
+  const half = person(ANA, "ana").replace('"note":""', '"note":"\\ud83d"');
+  for (const [what, record] of [["with half an emoji in its note", half], ["gone", null], ["not text of ours", "{"], ["with no address", JSON.stringify({ id: ANA, code: "ana" })], ["somebody else's", person(BEA, "bea")]] as [string, string | null][]) {
     await real([record === null ? ["HDEL", people, ANA] : ["HSET", people, ANA, record]]);
-    is(`Was RED (GPT-6.1 Terra on #6012): an affiliate's record ${what}: nothing written, the file kept, no room taken`, [await confirm(file), await paid(), await kept(), (await slots()) === room], [[409, "people"], [], 1, true]);
+    is(`Was RED: an affiliate's record ${what}: the file is written down all the same, and used up`, [await confirm(file), await paid(), await kept()], [[200, 1], [3_000], 0]);
+    await real([["DEL", payoutsKey], ["HSET", files, file, String(raw)]]);
   }
   await real([["HSET", people, ANA, person(ANA, "ana")]]);
   const again = (await download()).file;
@@ -158,6 +163,10 @@ async function main(): Promise<void> {
   is("the store gone: the same", [got.status, landed(), (await real([["EXISTS", files]]))[0]], [500, true, 0]);
   await real([["SET", idKey, String(ref)]]);
   is("control: handed out and kept", [(await download()).status, await kept()], [200, 1]);
+  // A store from before ids is told by its record, which the in-memory store reads as Redis's cjson does.
+  const early = (name: string) => redis.run(["EVAL", KEEP_PAY_FILE, 4, "early", ...erasing.slice(0, 1), files, lock, "field", (redis.run(["SET", "early", JSON.stringify({ name, statsId: "s1" })]), redis.run(["SET", lock, "mine"]), "s1"), "", "mine", "e".repeat(24), "text", 60]);
+  is("its record with half an emoji in the name is not read, as on Redis; with a whole one, or those characters typed out, it is", [early("Rye \ud83d"), early("Rye \ud83c\udf5e"), early("Rye \\ud83d")], [-1, 1, 1]);
+  await real([["DEL", lock, "early"], ["HDEL", files, "e".repeat(24)]]);
 
   part("As many affiliates as a program may have");
   const ids = Array.from({ length: MAX_AFFILIATES }, (_, i) => (i + 1).toString(16).padStart(12, "0"));

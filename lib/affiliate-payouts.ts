@@ -267,33 +267,25 @@ for i = 8, #ARGV do redis.call("HDEL", KEYS[3], ARGV[i]) end
 return 1`;
 
 /**
- * Writes a file down, whole, and lets it go. KEYS[5] to KEYS[7]: the affiliates, the payouts and the store's data room.
- * ARGV[5], ARGV[6]: the file's id and text; ARGV[7]: the book's payouts when checked; ARGV[8] to ARGV[11]: the room's
- * limit, month, slot and what the lines take; ARGV[12]: how many files are let go, then their ids; then each line's
- * affiliate, payout id and payout. The room's own answer: {1, total} written, {0, total} full. With nothing written: the
- * guard's, 3: the file or the payouts changed, or 4: an affiliate's record is not there or does not read.
+ * Writes a file down, whole, and lets it go. KEYS[5], KEYS[6]: the payouts and the store's data room. ARGV[5], ARGV[6]:
+ * the file's id and text; ARGV[7]: the book's payouts when checked; ARGV[8] to ARGV[11]: the room's limit, month, slot
+ * and what the lines take; ARGV[12]: how many files are let go, then their ids; then each line's payout id and payout.
+ * The room's own answer: {1, total} written, {0, total} full. With nothing written: the guard's, or 3: the file or the
+ * payouts changed. The affiliates' records are not asked: the money was sent whatever they hold now, and the studio lists
+ * a payout whose affiliate is gone.
  */
 export const WRITE_PAY_FILE = `-- marktmorgen:pay-file-write:v1
 local function payFileRoom(limit, month, slot, size)
-  local KEYS = {KEYS[7]}
+  local KEYS = {KEYS[6]}
   local ARGV = {limit, '0', month, 'a', slot, size}
 ${TAKE_DATA}
 end
 ${PAY_FILE_GUARD}
-if redis.call("HGET", KEYS[3], ARGV[5]) ~= ARGV[6] or redis.call("HLEN", KEYS[6]) ~= tonumber(ARGV[7]) then return 3 end
+if redis.call("HGET", KEYS[3], ARGV[5]) ~= ARGV[6] or redis.call("HLEN", KEYS[5]) ~= tonumber(ARGV[7]) then return 3 end
 local first = 13 + tonumber(ARGV[12])
-local ids, lines = {}, {}
-for i = first, #ARGV, 3 do ids[#ids + 1], lines[#lines + 1], lines[#lines + 2] = ARGV[i], ARGV[i + 1], ARGV[i + 2] end
-for from = 1, #ids, 1000 do
-  local there = redis.call("HMGET", KEYS[5], unpack(ids, from, math.min(from + 999, #ids)))
-  for i = 1, #there do
-    local ok, person = pcall(cjson.decode, there[i] or "")
-    if not ok or type(person) ~= "table" or person["id"] ~= ids[from + i - 1] or type(person["email"]) ~= "string" or type(person["code"]) ~= "string" then return 4 end
-  end
-end
 local taken = payFileRoom(ARGV[8], ARGV[9], ARGV[10], ARGV[11])
 if taken[1] ~= 1 then return taken end
-for from = 1, #lines, 1000 do redis.call("HSET", KEYS[6], unpack(lines, from, math.min(from + 999, #lines))) end
+for from = first, #ARGV, 1000 do redis.call("HSET", KEYS[5], unpack(ARGV, from, math.min(from + 999, #ARGV))) end
 redis.call("HDEL", KEYS[3], unpack(ARGV, 13, first - 1))
 return taken`;
 

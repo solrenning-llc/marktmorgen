@@ -291,7 +291,7 @@ export function autoPayEmail(paid: Awaited<ReturnType<typeof payWithPayPal>>, cu
       "",
       `It is your affiliate payday, and nothing was sent: ${why[paid.reason] ?? why.error}. Nothing left your PayPal.`,
       "",
-      // No batch is offered on a book its confirmation would refuse (unsettledBook, review of #3378 by Claude 2, HIGH).
+      // No batch is offered on a book its download would refuse (unsettledBook, review of #3378 by Claude 2, HIGH).
       paid.reason === "invoices_ceiling" || paid.reason === "invoices_unlinked"
         ? "Reloading the page will not change that, and batch files are off. Open your affiliate page to pay each affiliate yourself and write it down with Mark as paid:"
         : paid.reason === "refunds" || paid.reason === "invoices"

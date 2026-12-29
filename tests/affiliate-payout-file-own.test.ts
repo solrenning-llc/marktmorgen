@@ -5,13 +5,14 @@
  * And a later download never gives an earlier file more time.
  * The real routes and payout writer over the Redis stub; Stripe answered by a synthetic fetch.
  */
+import crypto from "node:crypto";
 import { NextRequest } from "next/server";
 import { filePayouts } from "@/lib/affiliates";
 import { MAX_BATCH_ROWS, heldPayFiles, keepPayFile, parsePayFile, PAY_FILE_SECONDS } from "@/lib/affiliate-payouts";
 import { confirmPayFile, keepPayFileLocked } from "@/lib/paypal-payouts";
 import { NO_AFFILIATES } from "@/lib/affiliate-setting";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
-import { claimHandle, ensureStatsId, ensureStoreId, setAffiliateSetting, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
+import { claimHandle, ensureStatsId, ensureStoreId, setAffiliateSetting, setCurrency, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { GET, POST } from "@/app/api/store/affiliates/payout-batch/route";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -134,6 +135,30 @@ async function main(): Promise<void> {
   await redis.pipeline([["HSET", sales, "cs_7", sale("cs_7", ANA, 10_000)]]);
   const fifth = await download();
   is("a fourth takes the place of the oldest", await waiting(), [fifth.file, fourth.file, third.file]);
+
+  part("No two files that wait have a name with the same code");
+  const { randomBytes } = crypto;
+  const asked: string[] = [];
+  crypto.randomBytes = ((size: number) => {
+    const made = size === 12 && !asked.length ? Buffer.from(fifth.file, "hex").fill(9, 3) : randomBytes(size);
+    if (size === 12) asked.push(made.toString("hex"));
+    return made;
+  }) as typeof crypto.randomBytes;
+  await redis.pipeline([["HSET", sales, "cs_8", sale("cs_8", ANA, 10_000)]]);
+  const sixth = await download();
+  crypto.randomBytes = randomBytes;
+  is("the first id drawn would name it as one that waits: another is drawn", [asked[0].slice(0, 6) === fifth.file.slice(0, 6), asked[1] === sixth.file, sixth.name === fifth.name], [true, true, false]);
+
+  part("A file keeps the currency it was paid in, whatever the store charges in since");
+  await redis.pipeline([["DEL", files], ["DEL", payoutsKey]]);
+  const thirty = [{ affiliate: { id: ANA }, cents: 3_000 }] as Parameters<typeof keepPayFileLocked>[1];
+  const dollars = await keepPayFileLocked(store, thirty, Date.now(), []);
+  is("the store now charges in euros", (await setCurrency(OWNER, "eur")).ok, true);
+  const inEuros = (await storeForEmail(OWNER))!;
+  const euros = await keepPayFileLocked(inEuros, thirty, Date.now(), []);
+  is("30 euros is not the 30 dollars waiting: both wait", (await heldPayFiles(inEuros))?.map((one) => [one.id, one.currency]).sort(), [[dollars.id, "usd"], [euros.id, "eur"]].sort());
+  await confirmPayFile(inEuros, dollars.id, { date, reference: "x" });
+  is("the file in dollars is written down in dollars", ((await redis.pipeline([["HVALS", payoutsKey]]))[0] as string[]).map((raw) => (JSON.parse(raw) as { cents: number; currency: string }).currency), ["usd"]);
 
   part("A kept file in any other shape is no payout file");
   const whole = { at: NOW * 1000, readAt: NOW * 1000 - 5, currency: "usd", paid: 0, lines: [{ a: ANA, c: 3_000 }] };

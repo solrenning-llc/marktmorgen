@@ -685,14 +685,15 @@ export class MemoryRedis {
           return this.storeData([room, limit, "2", month, "s", "paths", size]);
         }
         // lib/affiliate-payouts.ts KEEP_PAY_FILE and WRITE_PAY_FILE, each inner call but the data room's counted.
-        const payFile = key.startsWith("-- marktmorgen:pay-file-keep:v1\n") ? "4" : key.startsWith("-- marktmorgen:pay-file-write:v1\n") ? "7" : "";
+        const payFile = key.startsWith("-- marktmorgen:pay-file-keep:v1\n") ? "4" : key.startsWith("-- marktmorgen:pay-file-write:v1\n") ? "6" : "";
         if (payFile && args[0] === payFile) {
-          const [live, erasing, files, lock, people, payouts, room] = args.slice(1, 1 + Number(payFile));
+          const [live, erasing, files, lock, payouts, room] = args.slice(1, 1 + Number(payFile));
           const [field, statsId, ref, token, id, text, third, ...rest] = args.slice(1 + Number(payFile));
           const call = (command: (string | number)[]) => ((this.scriptCalls += 1), this.run(command));
           const table = (text: unknown): Record<string, unknown> | null => {
             let value: unknown = null;
-            try { value = JSON.parse(String(text)); } catch {}
+            // Half of a surrogate pair, which JSON writes as an escape: cjson does not read it, JSON.parse does.
+            try { value = /(?<!\\)(?:\\\\)*\\u[dD][89a-fA-F]/.test(String(text)) ? null : JSON.parse(String(text)); } catch {}
             return value && typeof value === "object" ? (value as Record<string, unknown>) : null;
           };
           if (call(["HGET", erasing, field]) !== null) return 0;
@@ -713,15 +714,9 @@ export class MemoryRedis {
           if (call(["HGET", files, id]) !== text || call(["HLEN", payouts]) !== Number(third)) return 3;
           const [limit, month, slot, bytes, dropped, ...more] = rest;
           const lines = more.slice(Number(dropped));
-          const ids = lines.filter((_, i) => i % 3 === 0);
-          for (let from = 0; from < ids.length; from += 1000) {
-            const there = call(["HMGET", people, ...ids.slice(from, from + 1000)]) as unknown[];
-            if (there.map(table).some((person, i) => person?.id !== ids[from + i] || typeof person.email !== "string" || typeof person.code !== "string")) return 4;
-          }
           const taken = this.storeData([room, limit, "0", month, "a", slot, bytes]);
           if (!Array.isArray(taken) || taken[0] !== 1) return taken;
-          const pairs = lines.filter((_, i) => i % 3 !== 0);
-          for (let from = 0; from < pairs.length; from += 1000) call(["HSET", payouts, ...pairs.slice(from, from + 1000)]);
+          for (let from = 0; from < lines.length; from += 1000) call(["HSET", payouts, ...lines.slice(from, from + 1000)]);
           call(["HDEL", files, ...more.slice(0, Number(dropped))]);
           return taken;
         }

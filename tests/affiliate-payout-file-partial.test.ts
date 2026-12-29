@@ -1,9 +1,10 @@
 /**
- * A payout file whose affiliate is no longer on the list, and what the studio says and offers for the files kept
- * (#4479; Codex N1 on #3906 @fcfbff44c4, MEDIUM, money).
+ * A payout file whose affiliate's record is gone or does not read in Redis, and what the studio says and offers for the
+ * files kept (#4479; Codex N1 on #3906 @fcfbff44c4, MEDIUM, money).
  *
- *   - A file pays Ana and Bea, and Bea's affiliate record is gone before it is written down: nothing is written, for Ana
- *     either, and the file stays. The studio says so, and not to pay it again. Once the record is back, it is written whole.
+ *   - A file pays Ana and Bea, and Bea's affiliate record is gone before it is written down: both are written, for both
+ *     were paid, and the studio lists Bea's as a removed affiliate's. With her record back, she is not owed it again.
+ *   - The note of an application, cut inside an emoji, leaves half of it in the record: the file is written down too.
  *   - An answer that did not arrive never reads as nothing written: the creator would pay the file again.
  *   - Files kept can be written down when nobody is owed anything, and while the book is not settled.
  *   - With more than one file waiting, none is picked for the creator, and while they are read again none can be sent.
@@ -15,6 +16,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { NO_AFFILIATES, parseAffiliateSetting } from "@/lib/affiliate-setting";
+import { MAX_NOTE_LENGTH } from "@/lib/affiliates";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { claimHandle, ensureStatsId, ensureStoreId, setAffiliateSetting, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { GET, POST } from "@/app/api/store/affiliates/payout-batch/route";
@@ -87,17 +89,23 @@ async function main(): Promise<void> {
   ]);
   const kept = async (id: string) => (await redis.pipeline([["HEXISTS", `nl:affpay:${statsId}`, id]]))[0];
 
-  part("A file with an affiliate's record gone is written down whole once it is back, never in part");
+  part("A file is written down whole, whatever the affiliates' records hold by then");
   const file = await download();
   is("the file pays Ana and Bea $30 each", [file.status, file.body.split(",30.00,USD,").length - 1], [200, 2]);
   await redis.pipeline([["HDEL", `nl:aff:${statsId}:people`, BEA]]);
-  const partial = await confirm({ date: "2026-11-20", reference: "PayPal batch 7", file: file.file });
-  is("Was RED (GPT-6.1 Terra on #6012): nothing written, for Ana either, and the file waits", [partial.status, partial.data, await paidTo(), await kept(file.file)], [409, { ok: false, error: "people" }, {}, 1]);
-  await redis.pipeline([["HSET", `nl:aff:${statsId}:people`, BEA, person(BEA, "bea")]]);
   const whole = await confirm({ date: "2026-11-20", reference: "PayPal batch 7", file: file.file });
-  is("its record back: written whole, and the file is used up", [whole.status, whole.data, await paidTo(), await kept(file.file)], [200, { ok: true, written: 2, others: 0 }, { [ANA]: 3_000, [BEA]: 3_000 }, 0]);
+  is("Was RED: Bea's record gone: both written, and the file is used up", [whole.status, whole.data, await paidTo(), await kept(file.file)], [200, { ok: true, written: 2, others: 0 }, { [ANA]: 3_000, [BEA]: 3_000 }, 0]);
   const retry = await confirm({ date: "2026-11-20", reference: "PayPal batch 7", file: file.file });
   is("a retry writes nothing", [retry.status, retry.data.error, Object.keys(await paidTo()).length], [409, "file", 2]);
+  // An application's note is cut at MAX_NOTE_LENGTH, which can fall inside an emoji (lib/affiliates.ts).
+  const cut = JSON.stringify({ ...JSON.parse(person(BEA, "bea")), note: `${"x".repeat(MAX_NOTE_LENGTH - 1)}\u{1f600}`.slice(0, MAX_NOTE_LENGTH) });
+  await redis.pipeline([["HSET", `nl:aff:${statsId}:people`, BEA, cut]]);
+  is("her record back: neither is owed it again", [(await download()).status, cut.includes("\\ud83d")], [409, true]);
+  await redis.pipeline([["HSET", sales, "cs_ana2", sale("cs_ana2", ANA, 10_000)], ["HSET", sales, "cs_bea2", sale("cs_bea2", BEA, 10_000)]]);
+  const next = await download();
+  is("half an emoji in her note: she is in the next file", [next.status, next.body.split(",30.00,USD,").length - 1], [200, 2]);
+  const written = await confirm({ date: "2026-12-20", reference: "PayPal batch 8", file: next.file });
+  is("Was RED: and it is written down whole", [written.status, written.data, await paidTo(), await kept(next.file)], [200, { ok: true, written: 2, others: 0 }, { [ANA]: 6_000, [BEA]: 6_000 }, 0]);
 
   part("What the studio says after a file is written down");
   is("whole: nothing more to say", writtenNote({ written: 2, others: 0 }), "");
@@ -127,9 +135,7 @@ async function main(): Promise<void> {
       is(`Was RED (GPT-6.1 Terra on #6012): ${what}: a file gone from the list is never said to be in the records`, [/are in your records/.test(words), /check each affiliate’s recorded payments/.test(words), /may not have been written down/.test(words)], [false, true, true]);
       is(`${what}: not confirmed, and not to be paid again`, [words.startsWith("We could not confirm that this file was written down. Do not pay it again."), /nothing was saved/.test(words)], [true, false]);
     }
-    const peopleSaid = await answers(json({ ok: false, error: "people" }, 409));
     is("busy: nothing was saved", /nothing was saved/.test(String(await answers(json({ ok: false, error: "busy" }, 409)))), true);
-    is("an affiliate that does not read: nothing was written, and not to be paid again", [/nothing was written down/, /Do not pay it again/].map((words) => words.test(String(peopleSaid))), [true, true]);
     is("a full store has its own words", /store is full/.test(String(await answers(json({ ok: false, error: "store_full" }, 409)))), true);
   } finally {
     globalThis.fetch = realFetch;
@@ -146,6 +152,8 @@ async function main(): Promise<void> {
       handle: "rye", setting: parseAffiliateSetting({ enabled: true }), products: [], rows: [row] as never, lines: [], payouts: [],
       refundsChecked: true, invoicesChecked: true, today: "2026-11-20", pendingPayoutsChecked: true, payFiles: [held], ...props,
     } as never)));
+  const gone = { id: "abcdefabcdef", aff: BEA, cents: 3_000, currency: "usd", date: "2026-11-20", reference: "PayPal batch 7", at: 1 };
+  is("a payout whose affiliate is gone is listed", />A removed affiliate<.*PayPal batch 7.*\$30/.test(studioWith({ payouts: [gone] })), true);
   const offers = (html: string) => [html.includes("PayPal Payouts file"), html.includes("I have paid a file")];
   is("somebody owed: a file to download and one to write down", offers(studioWith({})), [true, true]);
   is("nobody owed now, a file waiting: it can still be written down", offers(studioWith({ rows: [{ ...row, owed: 0, payable: 0 }] })), [false, true]);

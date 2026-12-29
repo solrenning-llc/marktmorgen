@@ -2908,13 +2908,13 @@ export async function readPayoutsExact(statsId: string): Promise<Payout[]> {
   return hashPairsExact(await redisPipeline([["HGETALL", payoutsKey(statsId)]]), "the payouts written down").map(([, raw]) => exactPayout(raw));
 }
 
-/** What writes down a file's lines (WRITE_PAY_FILE, lib/affiliate-payouts.ts): its last keys, the room's arguments, and each line's own, under a new id. */
+/** What writes down a file's lines (WRITE_PAY_FILE, lib/affiliate-payouts.ts): its last keys, the room's arguments, and each line's payout under a new id. */
 export function filePayouts(store: Store, inputs: PayoutInput[], now = Date.now()): { keys: string[]; room: (string | number)[]; lines: string[] } {
   const room = dataKey(store);
   if (!store.statsId || !room) throw new Error("a payout file needs a store that can be told from another");
-  const made = inputs.map((input) => payoutOf(input, randomBytes(6).toString("hex"))).map((payout) => [payout.aff, payout.id, JSON.stringify(payout)]);
-  const bytes = made.reduce((sum, [, id, json]) => sum + dataBytes([id, json], 1), 0);
-  return { keys: [peopleKey(store.statsId), payoutsKey(store.statsId), room], room: [contentRoomFor(store, now / 1000), monthOf(now), PAYOUTS_SLOT, bytes], lines: made.flat() };
+  const made = inputs.map((input) => payoutOf(input, randomBytes(6).toString("hex"))).map((payout) => [payout.id, JSON.stringify(payout)]);
+  const bytes = made.reduce((sum, [id, json]) => sum + dataBytes([id, json], 1), 0);
+  return { keys: [payoutsKey(store.statsId), room], room: [contentRoomFor(store, now / 1000), monthOf(now), PAYOUTS_SLOT, bytes], lines: made.flat() };
 }
 
 /**
@@ -5862,8 +5862,8 @@ export function withinMonths(from: number, paidAt: number, months: number): bool
  * store's handles or a later `since`, is not taken: the reading starts again.
  * A record past INVOICE_KEPT_MAX_BYTES is not kept, and the book then says it
  * did not read every invoice (invoicesChecked false): the declared ceiling,
- * past which nothing is paid by itself, nor a batch file handed out or
- * recorded (lib/paypal-payouts.ts, lib/affiliate-payday.ts, unsettledBook).
+ * past which nothing is paid by itself, nor a batch file handed out
+ * (lib/paypal-payouts.ts, lib/affiliate-payday.ts, unsettledBook).
  * What was kept is replaced by a mark of when it went past (`over`), carried
  * by the readings that begin again until one keeps every invoice whole, so
  * every reading in between says `pastCeiling` and the creator is told that

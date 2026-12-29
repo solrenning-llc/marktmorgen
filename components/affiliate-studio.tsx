@@ -82,18 +82,10 @@ const MESSAGES: Record<string, string> = {
   bonus: `A bonus needs a number of sales from 1 to ${MAX_BONUS_SALES} and an amount from 1 to 10,000, each number of sales once.`,
   amount: "Type the amount you paid, like 25 or 25.50.",
   date: "Pick the day you paid it.",
-  nothing: "Nobody is owed anything right now, so there was nothing to write down.",
   file: "This payout file can no longer be checked, so no new payout was recorded. If you already paid it, check each affiliate’s recorded payments and use their payout form to record only any missing amounts from that file. Do not pay it again or confirm a new file for that payment. If you have not paid it, download a new file.",
   busy: "Payments to your affiliates are being written down right now, so nothing was saved. Try again in a minute.",
   newer: "Another payout file was downloaded after this list was made, so nothing was written down. It is in the list now: pick the file you paid.",
-  people: "One of the affiliates in that file could not be read just now, so nothing was written down and the file stays in the list. Do not pay it again. Try again in a minute.",
   stale: "That file is out of date, so no new payout was recorded: another payment overlaps the balance in the file. If you paid this file too, check each affiliate’s recorded payments and record only any missing amounts from that file by hand. Otherwise, download a new file.",
-  refunds:
-    "Stripe could not be asked about refunds just now, so what is owed is not settled. Try again in a moment rather than record a payout against a guess.",
-  invoices:
-    "Not every membership and plan payment could be read from Stripe just now, so what is owed is not settled. Try again in a moment rather than record a payout against a guess.",
-  invoices_ceiling: INVOICES_CEILING_TEXT,
-  invoices_unlinked: INVOICES_UNLINKED_TEXT,
   unknown: "That affiliate or payout is no longer on record. Reload the page.",
   sent: "PayPal already sent this payout, so it stays on the record. Taking it off would pay the affiliate again on the next payday.",
   none: "This account has no store yet.",

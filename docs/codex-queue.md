@@ -24021,6 +24021,7 @@ The same branch keeps the file as the owner sent it, with its SHA-256, the repor
 8. Tests with people follow 202 [P0-REAL-PEOPLE]. Until they are done they are a gap, never a pass.
 9. Every cost follows rule MR: a ceiling before the spending, and an unknown cost fails. No price, visible limit, commission, `PLANS_ON_SALE` or other gate changes because of this item.
 10. One small pull request for each task, in US English, with before and after, the Lighthouse scores and what was not tested.
+11. A "Done when" names what proves a task, not all that it is: a task is done only when everything its own text describes works too.
 
 ### When its turn comes
 
@@ -24128,7 +24129,7 @@ Three tasks have their own text in the study:
 
 ### Phase 9: helping the creator sell more [WB1-F9]
 
-What a seller needs comes ready here, with nothing to install or pay for apart: an extra offer at checkout and after it, recipes to recover a sale, the real profit and where a sale came from, reviews by real buyers, a price test, an agreement and a calendar for services, a suggested answer to a buyer, and the evidence for a dispute. Whop has some of these of its own (9.3 and 9.4 say which are known) and leaves others to apps of other companies. Check each one, on the day, before comparing.
+What a seller needs comes ready here, with nothing to install or pay for apart: an extra offer at checkout and after it, recipes to recover a sale, the real profit and where a sale came from, reviews by real buyers, a price test, a suggested answer to a buyer, and the evidence for a dispute. Whop has some of these of its own (9.3 and 9.4 say which are known) and leaves others to apps of other companies. Check each one, on the day, before comparing.
 
 - **9.1 The way to the first sale.** Exists in part: `app/studio/path`, `lib/path-script-rules.ts`. Links: 577 [MT1], 251 [ST4], 187 [HT5]. **Done when:** in a test, a person with no experience publishes an offer and has the first promotion ready in up to 30 minutes, without help.
 - **9.2 A page that sells.** Exists for the most part: `lib/page-coach.ts`. Links: 26 [E9], 535 [MV1]. **Done when:** the reviewer works without AI for the objective points, suggested text is never published by itself, and only real buyers' reviews are shown.

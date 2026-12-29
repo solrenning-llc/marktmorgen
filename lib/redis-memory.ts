@@ -186,7 +186,7 @@ export class MemoryRedis {
   /** Drops a key whose time is up, before anything reads it. */
   private live(key: string): void {
     const ends = this.until.get(key);
-    if (ends !== undefined && this.clock() >= ends) {
+    if (ends !== undefined && this.clock() > ends) {
       this.data.delete(key);
       this.until.delete(key);
     }
@@ -4646,7 +4646,12 @@ export class MemoryRedis {
           : (v as Entry);
         this.data.set(key, entry);
         this.until.delete(key);
-        if (ttl > 0) this.until.set(key, options.includes("ABSTTL") ? ttl : this.clock() + ttl);
+        if (ttl > 0) {
+          const end = options.includes("ABSTTL") ? ttl : this.clock() + ttl;
+          // An end already reached keeps nothing, as Redis does (restoreCommand, checkAlreadyExpired: `when <= now`).
+          if (end <= this.clock()) this.data.delete(key);
+          else this.until.set(key, end);
+        }
         return "OK";
       }
       case "TYPE": {
@@ -5575,13 +5580,14 @@ export class MemoryRedis {
       if (held !== undefined) return 0;
       const [end, day, startedAt, expiresAt, bytes, ...values] = argv;
       if (values.length !== n - 1) throw new Error("ERR studio-demo: arguments");
+      // Each command is counted before it runs: Redis runs, and Upstash bills, the one that is refused too.
+      this.scriptCalls += 1;
       this.data.set(keys[0], new Map([["day", day], ["startedAt", startedAt], ["expiresAt", expiresAt], ["actions", "0"], ["bytes", bytes]]));
-      this.until.set(keys[0], Number(end) * 1000);
-      this.scriptCalls += 2;
+      this.scriptCalls += 1;
+      this.run(["EXPIREAT", keys[0], end]);
       keys.slice(1).forEach((k, i) => {
-        this.data.set(k, values[i]);
-        this.until.set(k, Number(end) * 1000);
         this.scriptCalls += 1;
+        this.run(["SET", k, values[i], "EXAT", end]);
       });
       return 1;
     }

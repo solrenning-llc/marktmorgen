@@ -190,6 +190,13 @@ async function main() {
     is(`${day ? "between the two runs" : "before the first"}: Stripe refuses the member's write, and nothing is asked of the draft`, [await daily(day), calls, advancing()], [HELD, [SAYS], [false]]);
   }
 
+  part("A run that lets nobody go says so, and asks the database to delete nothing");
+  {
+    const { run } = await setup();
+    subAs = [400];
+    is("one that waits", [await run(), calls], [WAITS, [SAYS]]);
+  }
+
   part("Between the two runs the member pauses on their own: the second run leaves that pause");
   {
     const { daily, store } = await setup();

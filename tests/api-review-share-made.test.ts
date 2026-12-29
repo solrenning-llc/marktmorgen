@@ -1,7 +1,7 @@
 /**
  * What tests/api-review-share.ts takes for a whole run of tooling/api-review/test_review.py: one that left a check out,
  * because the machine could not make it, is not one, even when its count reaches the floor of its share (#5941), unless
- * it is one that no runner of the CI can make, named in RUNNER_CANNOT. The
+ * it is one that the CI, which does not run as root, cannot make, named in RUNNER_CANNOT. The
  * lines are the ones report() writes there, held by that file's own check of report().
  */
 import { madeAll, RUNNER_CANNOT, runShare } from "./api-review-share";

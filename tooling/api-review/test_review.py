@@ -11906,7 +11906,7 @@ def cg_root(name, gives="cpu memory pids", v2=True):
     else:
         for c in ("memory", "pids"): os.mkdir(os.path.join(root, c))
     return root
-KERNEL = {"cgroup.kill": "", "cgroup.events": "populated 0\nfrozen 0\n", "memory.events": "low 0\nmax 4\noom 1\noom_kill 0\n"}
+KERNEL = {"cgroup.kill": "", "cgroup.events": "populated 0\nfrozen 0\n", "memory.events.local": "low 0\nmax 4\noom 0\noom_kill 0\n"}
 class Kernel:
     """A with block in which folders stand for control groups: one made by os.mkdir has files, as the kernel gives them, and
     os.rmdir removes one with its files, save one whose cgroup.events says that it has a process, or that has another in
@@ -11951,16 +11951,19 @@ def cannot(error): return f"no test runs: the run's limits could not be set ({ty
 def denied(): return PermissionError(errno.EACCES, "Permission denied")
 LEFT = "a test run's control group could not be removed: "
 G = 4294967296
-check("the limits of a test run are the ones RA (e) gives", [review.TEST_SECONDS, review.TEST_MEMORY_BYTES, review.TEST_PROCESSES],
-      [600, G, 512])
+check("the limits of a test run are the ones RA (e) gives, its seconds unless others are asked for, and its groups are the system's",
+      [review.TEST_SECONDS, review.TEST_MEMORY_BYTES, review.TEST_PROCESSES, inspect.signature(review.run_limited).parameters["seconds"].default,
+       inspect.signature(review.RunGroup).parameters["root"].default], [600, G, 512, 600, "/sys/fs/cgroup"])
 def group_made():
     """What a RunGroup writes, and where."""
     root = new_root()
     with Kernel() as kernel: group = review.RunGroup(root)
-    return kernel.wrote, named(group.folder, root), {f: open(os.path.join(group.folder, f)).read() for f, _ in kernel.wrote}
-check("a test run's control group is one of cgroup v2, with memory.max, memory.swap.max 0 and pids.max (RA (e))", group_made(),
+    return (kernel.wrote, named(group.folder, root), {f: open(os.path.join(group.folder, f)).read() for f, _ in kernel.wrote},
+            os.stat(group.folder).st_mode & 0o022)
+check("a test run's control group is one of cgroup v2, with memory.max, memory.swap.max 0 and pids.max (RA (e)), and no other"
+      " user's to write, under a umask of 0 too", (lambda mask: (group_made(), os.umask(mask))[0])(os.umask(0)),
       ([("memory.max", G), ("memory.swap.max", 0), ("pids.max", 512)], "ROOT/RUN",
-       {"memory.max": str(G), "memory.swap.max": "0", "pids.max": "512"}))
+       {"memory.max": str(G), "memory.swap.max": "0", "pids.max": "512"}, 0))
 def not_made(root, files=KERNEL):
     """What RunGroup says of root, when it leaves nothing there."""
     before = list(os.walk(root))
@@ -12047,23 +12050,24 @@ def silent(call, name, text):
     files = {**KERNEL, name: text}
     if text is None: del files[name]
     with Kernel(files): root = new_root(); group = review.RunGroup(root); return named(caught(lambda: call(group)), root)
-END, KILLED = review.RunGroup.end_processes, review.RunGroup.memory_killed
-check("where the kernel does not say whether a process is left, or was ended for memory, that is an error, never taken for none",
-      [silent(END, "cgroup.events", "frozen 0\n"), silent(END, "cgroup.events", None), silent(KILLED, "memory.events", "oom 1\n"),
-       silent(KILLED, "memory.events", None)],
+END, PASSED = review.RunGroup.end_processes, review.RunGroup.memory_passed
+check("where the kernel does not say whether a process is left, or the memory limit was passed, that is an error, never taken for none",
+      [silent(END, "cgroup.events", "frozen 0\n"), silent(END, "cgroup.events", None), silent(PASSED, "memory.events.local", "oom_kill 1\n"),
+       silent(PASSED, "memory.events.local", None)],
       ["SystemExit: cgroup.events of a test run's control group does not say populated",
        "FileNotFoundError: [Errno 2] No such file or directory: 'ROOT/RUN/cgroup.events'",
-       "SystemExit: memory.events of a test run's control group does not say oom_kill",
-       "FileNotFoundError: [Errno 2] No such file or directory: 'ROOT/RUN/memory.events'"])
+       "SystemExit: memory.events.local of a test run's control group does not say oom",
+       "FileNotFoundError: [Errno 2] No such file or directory: 'ROOT/RUN/memory.events.local'"])
 def oom_seen(text):
-    """memory_killed() of a group whose memory.events is text."""
-    with Kernel({**KERNEL, "memory.events": text}): return review.RunGroup(new_root()).memory_killed()
-check("a run is said to have reached its memory limit when the system ended one of its processes for it (oom_kill)",
-      [oom_seen("low 0\nhigh 0\nmax 4\noom 1\noom_kill 1\n"), oom_seen("oom 9\noom_kill 0\n"), oom_seen("oom_kill 12\noom_group_kill 0\n")],
-      [True, False, True])
-def removes(inside="", busy=None, shut=None, until=99, before=0):
+    """memory_passed() of a group whose memory.events.local is text, and whose memory.events says that all was passed."""
+    with Kernel({**KERNEL, "memory.events.local": text, "memory.events": "oom 1\noom_kill 1\n"}): return review.RunGroup(new_root()).memory_passed()
+check("a run is said to have passed its memory limit when the system could give it no more within it (oom of its own group), whether"
+      " or not a process was ended for it; not for one ended because the machine had no memory left, nor for a limit inside it",
+      [oom_seen("low 0\nhigh 0\nmax 4\noom 1\noom_kill 1\n"), oom_seen("oom 9\noom_kill 0\n"), oom_seen("max 0\noom 0\noom_kill 3\noom_group_kill 1\n")],
+      [True, True, False])
+def removes(inside="", busy=None, shut=None, until=99, before=0, why=denied()):
     """remove() of a group with the group inside in it, where the one named busy has a process, or the one named shut cannot be
-    listed, until the until-th wait; before: how many times it was removed before. What it says, its waits, and what is left."""
+    listed, for why, until the until-th wait; before: how many times it was removed before. What it says, its waits, and what is left."""
     root, real = new_root(), os.scandir
     with Kernel() as kernel:
         group = review.RunGroup(root); base, sleep = group.folder, review.time.sleep
@@ -12072,7 +12076,7 @@ def removes(inside="", busy=None, shut=None, until=99, before=0):
         for _ in range(before): group.remove()
         if busy is not None: open(os.path.join(base, busy, "cgroup.events"), "w").write("populated 1\n")
         def scandir(path):
-            if shut is not None and path == os.path.join(base, shut).rstrip("/") and kernel.waits < until: raise PermissionError(errno.EACCES, "Permission denied", path)
+            if shut is not None and path == os.path.join(base, shut).rstrip("/") and kernel.waits < until: raise type(why)(why.errno, why.strerror, path)
             return real(path)
         def waits(seconds):
             sleep(seconds)
@@ -12083,9 +12087,9 @@ def removes(inside="", busy=None, shut=None, until=99, before=0):
     return said, kernel.waits, [named(d, root) for d, _, _ in os.walk(root)][1:]
 check("remove() removes the group with every group inside it, at once where it can and in rounds where the system refuses it for a"
       " moment; one already removed is so with no wait; what is left after the last round is an error that names it",
-      [removes(), removes("a/b"), removes(before=1), removes("a", busy="a", until=2), removes("a", shut="a", until=1), removes(busy=""),
-       removes("a", shut="a")],
-      [("done", 0, [])] * 3 + [("done", 2, []), ("done", 1, []), (f"SystemExit: {LEFT}{BUSY}", 3, ["ROOT/RUN"]),
+      [removes(), removes("a/b"), removes(before=1), removes("a", busy="a", until=2), removes("a", shut="a", until=1),
+       removes("a", shut="a", until=1, why=FileNotFoundError(errno.ENOENT, "No such file or directory")), removes(busy=""), removes("a", shut="a")],
+      [("done", 0, [])] * 3 + [("done", 2, []), ("done", 1, []), ("done", 1, []), (f"SystemExit: {LEFT}{BUSY}", 3, ["ROOT/RUN"]),
        (f"SystemExit: {LEFT}ROOT/RUN (PermissionError: [Errno 13] Permission denied: 'ROOT/RUN/a')", 3, ["ROOT/RUN", "ROOT/RUN/a"])])
 def held_back(during, handlers=None, thread=False):
     """What a HeldBack block sees when during(held, note) runs in it, with handlers given to SIGUSR1 and SIGUSR2 (by
@@ -12165,6 +12169,15 @@ check("when a handler raises both times the handlers are given back, what came i
 many = []
 check("however many signals came in the block, each is handed on", held_back(lambda held, note: held.came.extend([ONE] * 3000),
       [lambda n, f: many.append(n)] * 2) + (len(many),), ("done", ["after"], True, 3000))
+def by_name(number):
+    """A HeldBack block in which the signal number comes, with a handler of its own: when that ran."""
+    noted, before = [], signal.signal(number, lambda n, f: noted.append("handled"))
+    try:
+        with review.HeldBack(): send(number); noted.append("in")
+        return noted
+    finally: signal.signal(number, before)
+check("the signals held back are all of those with a handler, SIGTERM and SIGINT with them",
+      [by_name(n) for n in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)], [["in", "handled"]] * 3)
 check("in another thread, where Python runs no handler, a HeldBack block holds nothing and changes none",
       held_back(lambda held, note: note(held.found), thread=True), ("done", [{}, "after"], True))
 
@@ -12177,7 +12190,7 @@ class SessionGroup:
         self.calls.append("end")
         try: os.killpg(int(open(os.path.join(self.folder, "cgroup.procs"), "rb").read(20)), signal.SIGKILL)
         except (FileNotFoundError, ProcessLookupError, ValueError): pass   # none entered it
-    def memory_killed(self): return self.oom
+    def memory_passed(self): return self.oom
     def remove(self): self.calls.append("remove")
 ENDED = ["end", "remove"]
 def limited_run(command, seconds=600, group=None, cwd=TMP):
@@ -12190,7 +12203,7 @@ def limited_run(command, seconds=600, group=None, cwd=TMP):
     return got[0] if got else said, wrote, group.calls, open_files() - before, time.monotonic() - began < 10
 mark = os.path.join(TMP, "bg-mark")
 check("run_limited runs a command in its group, with nothing to read, and returns its code, or the signal that ended it; one"
-      " past its seconds is ended; one whose process the system ended for its memory says so, and a run past both its time",
+      " past its seconds is ended; one that passed its memory says so, and a run past both its time",
       [limited_run(["sh", "-c", "cat; echo hi; echo no >&2; exit 5"]), limited_run(["sh", "-c", "kill -9 $$"]),
        limited_run(["sleep", "30"], seconds=0.3), limited_run(["sh", "-c", "exit 7"], group=SessionGroup(oom=True)),
        limited_run(["sleep", "30"], seconds=0.3, group=SessionGroup(oom=True))],
@@ -12228,6 +12241,16 @@ check("where the run's first process can be sent no signal, its group still ends
       " by it either is an error that says why, its group removed too",
       [unsent(SessionGroup(), ["sleep", "30"]), unsent(Keeps(), ["sleep", "2"])],
       [((-9, "time"), ENDED, True), ("a test run's process could not be ended (PermissionError: [Errno 1] Operation not permitted)", ENDED, True)])
+def dumped():
+    """run_limited of a command that a signal ended with its memory written to a file (CLD_DUMPED), as the system says it."""
+    real = os.waitid
+    def waitid(*a):
+        got = real(*a)
+        return got and types.SimpleNamespace(si_status=got.si_status, si_code=os.CLD_DUMPED)
+    os.waitid = waitid
+    try: return limited_run(["sh", "-c", "kill -11 $$"])[0]
+    finally: os.waitid = real
+check("a run that a signal ended with its memory written to a file has that signal as its code, as any other", dumped(), (-11, None))
 check("every process that a run left in the background is ended when it ends by itself",
       (limited_run(["sh", "-c", f"(sleep 1; touch {mark}) & exit 0"]), time.sleep(1.5), os.path.exists(mark)),
       (((0, None), b"", ENDED, 0, True), None, False))
@@ -12289,6 +12312,32 @@ def failing(cwd=TMP, **fails):
         return fail
     for name, error in fails.items(): setattr(group, name, one(name, error))
     said, _, calls, left, _ = limited_run(["true"], group=group, cwd=cwd); return said, calls, left
+def stopped_and_left(**fails):
+    """A run interrupted as its process is started (KeyboardInterrupt) whose group then fails so: what is raised, and what its
+    cause says."""
+    group, real = SessionGroup(), subprocess.Popen
+    def fail(error):
+        def one(): raise error
+        return one
+    for name, error in fails.items(): setattr(group, name, fail(error))
+    def popen(*a, **k): raise KeyboardInterrupt
+    review.subprocess.Popen = popen
+    try: review.run_limited(["true"], TMP, None, None, made=lambda: group); return "done"
+    except BaseException as e: return type(e).__name__, str(e.__cause__)
+    finally: review.subprocess.Popen = real
+def never_in(**fails):
+    """A run whose process could not enter its group, which then fails so: how it ends."""
+    group = SessionGroup(); group.folder = TMP + "/no-group"
+    def fail(): raise fails["remove"]
+    if fails: group.remove = fail
+    return limited_run(["true"], group=group)[0]
+check("what ended a run is said with what of it could not be ended or removed: an interruption is raised as itself, from what was"
+      " left, and an error has it in its text",
+      [stopped_and_left(), stopped_and_left(remove=SystemExit("kept")), stopped_and_left(end_processes=SystemExit("stuck"), remove=SystemExit("kept")),
+       never_in(), never_in(remove=SystemExit("kept")),
+       failing(cwd=os.path.join(TMP, "no-folder"), remove=SystemExit("kept"))[0].replace(TMP, "TMP")],
+      [("KeyboardInterrupt", "None"), ("KeyboardInterrupt", "kept"), ("KeyboardInterrupt", "stuck; kept"), NOT_IN, NOT_IN + "; kept",
+       "FileNotFoundError: [Errno 2] No such file or directory: 'TMP/no-folder'; kept"])
 check("a run whose working directory is not there raises its own error, its group removed too; so are those whose processes"
       " could not be ended, neither error hiding the other; and where no group can be made, nothing is left open",
       [failing(cwd=os.path.join(TMP, "no-folder")), failing(end_processes=SystemExit("stuck")), failing(remove=SystemExit("kept")),

@@ -4,12 +4,24 @@
  * for as long. Its name is not compared: Stripe lets the creator change it, and it changes nothing of what is paid.
  */
 import { onAccount } from "@/lib/stripe-account";
+import { stripeSilent } from "@/lib/stripe-silence";
 
 /**
  * What is noted of a coupon made, or read back and found ours. Until December 2026 the note was "1", written also for a
- * coupon that was not ours (#4712): that one is not trusted, so each such coupon is asked for once more.
+ * coupon that was not ours (#4712): each such coupon is asked for once more.
  */
 export const COUPON_OURS = "2";
+const NOTED_BEFORE = "1";
+
+/**
+ * Whether a coupon with the old note is used without being read: only when Stripe gave no answer about it (no network,
+ * too long, 429, 5xx: lib/stripe-silence.ts), so a checkout that opened before this check does not stop for that. It is
+ * not noted anew, and the next checkout asks again. Stripe's own no, or a coupon that is not ours, is an answer. With no
+ * note (`known` null) nothing says there is a coupon at all.
+ */
+export function usedAsBefore(known: unknown, error: unknown): boolean {
+  return known === NOTED_BEFORE && stripeSilent(error);
+}
 
 /** What the coupon has to say to be used: what it takes off, and for how long. */
 export type CouponTerms = { percent_off: number } | { amount_off: number; currency: string };

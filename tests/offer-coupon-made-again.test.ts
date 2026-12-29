@@ -90,9 +90,9 @@ async function main(): Promise<void> {
     }
   };
   const cases = [
-    { name: "an introductory price", product: club.product.id, more: {}, id: "mm_intro_usd_1500_3", says: "metadata[intro]" },
-    { name: "a country's price", product: planner.product.id, more: { country: "MX" }, id: "mm_fair_30", says: "metadata[fair]" },
-    { name: "a member's price", product: planner.product.id, more: { member: { percent: 20, email: "member@example.com" } }, id: "mm_member_20", says: "metadata[member]" },
+    { name: "an introductory price", product: club.product.id, more: {}, id: "mm_intro_usd_1500_3", note: `nl:intro:c:${ACCOUNT}:mm_intro_usd_1500_3`, says: "metadata[intro]" },
+    { name: "a country's price", product: planner.product.id, more: { country: "MX" }, id: "mm_fair_30", note: `nl:fair:c:${ACCOUNT}:30`, says: "metadata[fair]" },
+    { name: "a member's price", product: planner.product.id, more: { member: { percent: 20, email: "member@example.com" } }, id: "mm_member_20", note: `nl:member:c:${ACCOUNT}:20`, says: "metadata[member]" },
   ] as const;
   for (const c of cases) {
     part(`${c.name}: made once, and used again`);
@@ -129,6 +129,16 @@ async function main(): Promise<void> {
     }
     missing = noSuch;
     is("then made again", [await open(c.product, c.more), made], ["opened", [c.id]]);
+
+    part(`${c.name}, noted before December 2026, while Stripe gives no answer about coupons`);
+    is("control: it is noted as ours", redis.run(["GET", c.note]), "2");
+    redis.run(["SET", c.note, "1"]);
+    refuseMaking = true;
+    is("the checkout opens with the coupon, at the offer's price", [await open(c.product, c.more), sent.map((body) => body.get("discounts[0][coupon]"))], ["opened", [c.id]]);
+    live.delete(c.id);
+    is("the coupon deleted too: no checkout, never the full price", [await open(c.product, c.more), sent.map((body) => body.get("discounts[0][coupon]"))], ["refused", [c.id]]);
+    refuseMaking = false;
+    is("Stripe answers again: made, used and noted", [await open(c.product, c.more), made, redis.run(["GET", c.note])], ["opened", [c.id], "2"]);
   }
 
   part("A limited product, the coupon deleted and not made again: Stripe made no checkout, so its unit goes back");

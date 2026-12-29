@@ -8,7 +8,7 @@
  * coupon rather than making another. Its name is what Stripe shows the buyer
  * beside the amount taken off.
  */
-import { COUPON_OURS, couponKept } from "@/lib/coupon-terms";
+import { COUPON_OURS, couponKept, usedAsBefore } from "@/lib/coupon-terms";
 import { redisPipeline } from "@/lib/redis";
 import { StripeError, onAccount } from "@/lib/stripe-account";
 import { introCouponId } from "@/lib/intro-price";
@@ -46,11 +46,16 @@ export async function introCoupon(account: string, currency: string, offCents: n
       throw new Error("Stripe did not confirm the introductory coupon it was asked to make");
     }
   } catch (error) {
+    if (usedAsBefore(known, error)) return id;
     // Made already, by an earlier checkout whose note was lost: it is used, and noted, only
     // if it is what this one should be, for as long and for any product (#4712).
     if (!(error instanceof StripeError) || error.code !== "resource_already_exists") throw error;
-    const same = await couponKept(account, id, { amount_off: offCents, currency }, count);
-    if (!same) throw new Error(`coupon ${id} is not the introductory price it should be`);
+    const kept = await couponKept(account, id, { amount_off: offCents, currency }, count).catch((failure: unknown) => {
+      if (usedAsBefore(known, failure)) return null;
+      throw failure;
+    });
+    if (kept === null) return id;
+    if (!kept) throw new Error(`coupon ${id} is not the introductory price it should be`);
   }
   await redisPipeline([["SET", madeKey(account, id), COUPON_OURS]]).catch(() => undefined);
   return id;

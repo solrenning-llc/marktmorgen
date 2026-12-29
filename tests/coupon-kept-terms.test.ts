@@ -12,11 +12,15 @@ import { done, is, part } from "./check";
 
 process.env.STRIPE_SECRET_KEY = "sk_test_coupon_terms_only";
 let existing: Record<string, unknown> = {};
+/** What stands in for Stripe's answer to a coupon's POST or GET, when a case sets one. */
+let instead: Partial<Record<string, () => Response>> = {};
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
   const path = url.pathname.replace(/^\/v1/, "");
   const method = init?.method ?? "GET";
   const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const other = path.startsWith("/coupons") ? instead[method] : undefined;
+  if (other) return other();
   if (path === "/coupons" && method === "POST") return answer({ error: { code: "resource_already_exists", message: "exists" } }, 400);
   if (path.startsWith("/coupons/") && method === "GET") {
     // Stripe leaves applies_to out unless it is asked for.
@@ -97,6 +101,53 @@ async function main(): Promise<void> {
     is(`${name}: the one it should be is read once, and noted`, await noted(kept), [kept.id, "2"]);
     existing = { ...kept, valid: false };
     is(`${name}: and not read again`, await ask(), kept.id);
+  }
+
+  part("the same old note, and Stripe gives no answer about the coupon");
+  const said = (status: number, code: string) => () => new Response(JSON.stringify({ error: { code, message: "synthetic" } }), { status });
+  const network = () => {
+    throw new TypeError("fetch failed");
+  };
+  const silent: [string, () => Response][] = [
+    ["too many requests", said(429, "rate_limit")],
+    ["an error of its own", said(500, "api_error")],
+    ["a page that is not JSON", () => new Response("<html>502</html>", { status: 502 })],
+    ["no network", network],
+  ];
+  const answered: [string, "GET" | "POST", () => Response][] = [
+    ["a refusal to make it", "POST", said(403, "account_invalid")],
+    ["a coupon made that is another", "POST", () => new Response(JSON.stringify({ id: "mm_other" }))],
+    ["no such coupon", "GET", said(404, "resource_missing")],
+    ["an empty answer", "GET", () => new Response("{}")],
+  ];
+  for (const [name, kept, ask, again, key] of [
+    ["a country's price", fair, offers[0][2], () => fairCoupon("acct_fixture", 20, true), "nl:fair:c:acct_fixture:20"],
+    ["a member's price", { ...fair, id: memberCouponId(20) }, offers[1][2], () => memberCoupon("acct_fixture", 20, true), "nl:member:c:acct_fixture:20"],
+    ["a first payment's price", once, offers[2][2], () => introCoupon("acct_fixture", "usd", 1000, 1, true), `nl:intro:c:acct_fixture:${once.id}`],
+  ] as [string, Record<string, unknown>, () => Promise<string>, () => Promise<string>, string][]) {
+    const asked = async (note: string | null, run: () => Promise<string>) => {
+      redis.clear();
+      if (note) redis.run(["SET", key, note]);
+      const id = await run().catch(() => null);
+      return [id, redis.run(["GET", key])];
+    };
+    existing = kept;
+    for (const method of ["POST", "GET"] as const) {
+      for (const [what, reply] of silent) {
+        instead = { [method]: reply };
+        is(`${name}, ${method}, ${what}: used as before, and the note is left as it was`, await asked("1", ask), [kept.id, "1"]);
+        is(`${name}, ${method}, ${what}: with no note it is not used`, await asked(null, ask), [null, null]);
+        is(`${name}, ${method}, ${what}: nor when Stripe just said it has no such coupon`, await asked("1", again), [null, "1"]);
+      }
+    }
+    for (const [what, method, reply] of answered) {
+      instead = { [method]: reply };
+      is(`${name}, ${what}: that is an answer, and it is not used`, await asked("1", ask), [null, "1"]);
+    }
+    instead = { GET: silent[0][1] };
+    await asked("1", ask);
+    instead = {};
+    is(`${name}: the next checkout reads it, and notes it`, [await ask(), redis.run(["GET", key])], [kept.id, "2"]);
   }
 
   part("an answer that is no coupon");

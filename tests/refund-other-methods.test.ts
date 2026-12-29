@@ -2,7 +2,8 @@
  * Stripe names a refund re_ for a card and pyr_ for some other payment methods (board #5285, row #4458). Four readers
  * took only re_, so a refund that was made read as unknown: a creator's plan refund answered "failed" with the money
  * given back and the plan still on, a late payment's refund was never seen settled, and a member's refund at a store's
- * closing was asked for again every day. Both names are refunds; any other id still proves nothing.
+ * closing, made once, read as unknown on each later run, so the member was not settled. Both names are refunds; any
+ * other id still proves nothing.
  *
  * Real code, in-memory Redis and the synthetic Stripe of tests/plan-refund-stripe-world.ts. Nothing real is reached.
  */

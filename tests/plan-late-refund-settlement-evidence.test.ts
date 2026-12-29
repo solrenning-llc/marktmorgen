@@ -86,11 +86,6 @@ test("the daily job retains the plan until full refund settlement is proven", as
  Date.now = () => realNow() + 2 * DAY * 1000;
  try {
    const recovered = await settlePlans();
-   // Settled; kept only to be read again a week on for a refund Stripe fails later (#3367, LOW 1 of 6938631896).
-   const at = Math.floor(Date.now() / 1000);
-   const [waiting, due] = await redisPipeline([["SMEMBERS", "nl:plans:pending"], ["ZRANGE", "nl:plans:retry", 0, -1, "WITHSCORES"]]) as [string[], string[]];
-   // One entry in the two lines together, and when it is due: a week on, less the hour that an early run needs.
-   assert.deepEqual([recovered.done, waiting, due.length / 2, due[0]?.includes(session), posts], [1, [], 1, true, 0]);
-   assert.ok(Math.abs(Number(due[1]) - (at + 7 * DAY - 3_600)) <= 60, `due at ${due[1]}, looked at ${at}`);
+   assert.deepEqual([recovered.done, await inLine(), posts], [1, false, 0]);
  } finally { Date.now = realNow; }
 });

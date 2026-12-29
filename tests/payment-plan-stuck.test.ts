@@ -131,7 +131,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (session) sessionReads.push(session[1]);
   if (session) return sessions[session[1]] ? answer(sessions[session[1]]) : answer({ error: { message: "No such checkout" } }, 404);
   const sub = /^\/subscriptions\/(sub_[A-Za-z0-9]+)$/.exec(path);
-  if (sub && method === "GET") return answer(subscriptions[sub[1]] ?? {});
+  // As Stripe answers: a subscription with no trial says so, with a null.
+  if (sub && method === "GET") return answer({ trial_end: null, ...subscriptions[sub[1]] });
   if (sub && method === "DELETE") {
     cancels.push({ id: sub[1], at: Math.floor(Date.now() / 1000) });
     subscriptions[sub[1]] = { ...subscriptions[sub[1]], status: "canceled" };
@@ -223,7 +224,7 @@ async function main(): Promise<void> {
   redis.clear();
   setClock(ANCHOR + 10 * DAY);
   sessions.cs_test_soon00000001 = checkout("cs_test_soon00000001", { ends_after: "6", ends_interval: "month" });
-  subscriptions.sub_soon00000001 = { id: "sub_soon00000001", status: "active", billing_cycle_anchor: ANCHOR, trial_end: null, cancel_at: addPeriods(ANCHOR, "month", 2) };
+  subscriptions.sub_soon00000001 = { id: "sub_soon00000001", status: "active", billing_cycle_anchor: ANCHOR, cancel_at: addPeriods(ANCHOR, "month", 2) };
   await rememberPlan(ACCOUNT, "cs_test_soon00000001");
   const first = await settlePlans();
   is("an earlier end is not settled: the plan stays in a line, with nothing written", [first.done, await inALine(ACCOUNT, "cs_test_soon00000001"), updates.length], [0, true, 0]);
@@ -242,7 +243,7 @@ async function main(): Promise<void> {
   setClock(ANCHOR + 10 * DAY);
   sessions.cs_test_kept00000001 = checkout("cs_test_kept00000001", { ends_after: "6", ends_interval: "month" });
   const stop = addPeriods(ANCHOR, "month", 2);
-  subscriptions.sub_kept00000001 = { id: "sub_kept00000001", status: "active", billing_cycle_anchor: ANCHOR, trial_end: null, cancel_at: stop };
+  subscriptions.sub_kept00000001 = { id: "sub_kept00000001", status: "active", billing_cycle_anchor: ANCHOR, cancel_at: stop };
   await rememberPlan(ACCOUNT, "cs_test_kept00000001");
   const calls0 = stripeCalls;
   const before2 = updates.length;
@@ -257,7 +258,7 @@ async function main(): Promise<void> {
   redis.clear();
   setClock(ANCHOR + 10 * DAY);
   sessions.cs_test_last00000001 = checkout("cs_test_last00000001", { ends_after: "3", ends_interval: "month" });
-  subscriptions.sub_last00000001 = { id: "sub_last00000001", status: "active", billing_cycle_anchor: ANCHOR, trial_end: null, cancel_at: addPeriods(ANCHOR, "month", 2) };
+  subscriptions.sub_last00000001 = { id: "sub_last00000001", status: "active", billing_cycle_anchor: ANCHOR, cancel_at: addPeriods(ANCHOR, "month", 2) };
   await rememberPlan(ACCOUNT, "cs_test_last00000001");
   await settlePlans();
   setClock(addPeriods(ANCHOR, "month", 3) + DAY);
@@ -268,7 +269,7 @@ async function main(): Promise<void> {
   setClock(ANCHOR + 10 * DAY);
   sessions.cs_test_edge00000001 = checkout("cs_test_edge00000001", { ends_after: "3", ends_interval: "month" });
   const edgeEnd = addPeriods(ANCHOR, "month", 3);
-  subscriptions.sub_edge00000001 = { id: "sub_edge00000001", status: "active", billing_cycle_anchor: ANCHOR, trial_end: null, cancel_at: edgeEnd - 3600 };
+  subscriptions.sub_edge00000001 = { id: "sub_edge00000001", status: "active", billing_cycle_anchor: ANCHOR, cancel_at: edgeEnd - 3600 };
   await rememberPlan(ACCOUNT, "cs_test_edge00000001");
   await settlePlans();
   const [edgeMember] = await retryMembers();
@@ -304,7 +305,7 @@ async function main(): Promise<void> {
   is("the email names the product, the account, the risk and the fix", [
     (told?.text ?? "").includes("Twelve-week coaching"),
     (told?.text ?? "").includes(STUCK),
-    /may charge the buyer after their last payment, if the subscription still runs/.test(told?.text ?? "") && /If it has ended already, check that no payment was taken/.test(told?.text ?? ""),
+    /keep charging the buyer/.test(told?.text ?? ""),
     /Stripe dashboard/.test(told?.text ?? ""),
   ], [true, true, true, true]);
   // Rule 23 (Claude 6 on #3367, VR 2): this asserted /reconnect/; the studio offers no way to reconnect an account
@@ -315,14 +316,13 @@ async function main(): Promise<void> {
   // The reviews of #3367 at 9489992283 (Claude 6 A1, Claude 3 LOW 4, rule 27; Claude 6 LEVE 2).
   is("it names the purchase: the checkout that started the plan, so the creator finds the right subscription", (told?.text ?? "").includes("cs_test_dead00000001"), true);
   is("and says, as the code does, that the plan is ended and a payment after its end refunded from the creator's balance", [/end the subscription/i.test(told?.text ?? ""), /from your Stripe balance/i.test(told?.text ?? "")], [true, true]);
-  is("and gives both reasons it can have, a refusal or an answer that does not read", /refused our access or not answered us clearly/.test(told?.text ?? ""), true);
   is("never \"You do not need to do anything else\"", /anything else/i.test(told?.text ?? ""), false);
   is("sent under an idempotency key of its own plan", typeof told?.key === "string" && /plan-stuck/.test(told?.key ?? ""), true);
   is("and nothing about the buyer: no address in it at all", /@/.test(told?.text ?? ""), false);
   is("nothing is written to nl:plans:given-up", await givenUpKey(), 0);
   is("the log says so, once", logged.filter((line) => line.includes("tried once a week from now on, its creator emailed")).length, 1);
   sessions.cs_test_dead00000001 = checkout("cs_test_dead00000001", { kind: "plan", plan_payments: "12", plan_interval: "month" });
-  subscriptions.sub_dead00000001 = { id: "sub_dead00000001", status: "active", billing_cycle_anchor: ANCHOR + 400 * DAY, trial_end: null };
+  subscriptions.sub_dead00000001 = { id: "sub_dead00000001", status: "active", billing_cycle_anchor: ANCHOR + 400 * DAY };
   const back = updates.length;
   // The account answers again (the creator let us back in at Stripe).
   refusing.delete(STUCK);
@@ -337,6 +337,26 @@ async function main(): Promise<void> {
   is("once the account answers again, the plan is given its end within a week and leaves the line", [settledOn > 0, updates.length - back, Number(updates.at(-1)?.body.get("cancel_at"))], [true, 1, addPeriods(ANCHOR + 400 * DAY, "month", 12)]);
   is("and the creator was told only that once", emails.length, 1);
   refusing.add(STUCK);
+
+  // #4745: a plan whose dates never read was let go on its first try, with no end and nobody told.
+  redis.clear();
+  emails.length = 0;
+  setClock(Math.floor(realNow() / 1000));
+  sessions.cs_test_date00000001 = checkout("cs_test_date00000001", { kind: "plan", plan_payments: "12", plan_interval: "month" });
+  subscriptions.sub_date00000001 = { id: "sub_date00000001", status: "active" };
+  await remember(ACCOUNT, "cs_test_date00000001", await planStore(ACCOUNT));
+  const datesTried: number[] = [];
+  const datesTold: number[] = [];
+  const beforeDates = updates.length;
+  for (let d = 1; d <= 50; d += 1) {
+    const calls = stripeCalls;
+    const sent = emails.length;
+    tick(1);
+    await settlePlans();
+    if (stripeCalls > calls) datesTried.push(d);
+    if (emails.length > sent) datesTold.push(d);
+  }
+  is("dates that never read: the same days as an account that refuses us, its creator told once, nothing written", [datesTried, datesTold, updates.length - beforeDates, await inALine(ACCOUNT, "cs_test_date00000001")], [triedOn.filter((d) => d <= 50), [30], 0, true]);
 
   redis.clear();
   emails.length = 0;
@@ -377,7 +397,7 @@ async function main(): Promise<void> {
   sessions.cs_test_flky00000001 = checkout("cs_test_flky00000001", { ends_after: "24", ends_interval: "month" });
   const own = addPeriods(ANCHOR, "month", 24);
   const early = addPeriods(ANCHOR, "month", 3);
-  subscriptions.sub_flky00000001 = { id: "sub_flky00000001", status: "active", billing_cycle_anchor: ANCHOR, trial_end: null, cancel_at: early };
+  subscriptions.sub_flky00000001 = { id: "sub_flky00000001", status: "active", billing_cycle_anchor: ANCHOR, cancel_at: early };
   await rememberPlan(FLAKY, "cs_test_flky00000001");
   await settlePlans();
   setClock(early - DAY);
@@ -424,7 +444,7 @@ async function main(): Promise<void> {
     emails.length = 0;
     setClock(ANCHOR);
     sessions.cs_test_prof00000001 = checkout("cs_test_prof00000001", { kind: "plan", plan_payments: "12", plan_interval: "month" });
-    subscriptions.sub_prof00000001 = { id: "sub_prof00000001", status: "active", billing_cycle_anchor: ANCHOR, trial_end: null };
+    subscriptions.sub_prof00000001 = { id: "sub_prof00000001", status: "active", billing_cycle_anchor: ANCHOR };
     await remember(PROOF, "cs_test_prof00000001", await planStore(PROOF));
     if (failure) platform = failure;
     else delete process.env.STRIPE_SECRET_KEY;
@@ -494,7 +514,7 @@ async function main(): Promise<void> {
     const anchorAt = Math.floor(clock / 1000) - ago * DAY;
     const own = addPeriods(anchorAt, interval, Number(payments));
     sessions[id] = checkout(id, { kind: "plan", plan_payments: payments, plan_interval: interval });
-    subscriptions[`sub_${id.slice(8)}`] = { id: `sub_${id.slice(8)}`, status: "active", billing_cycle_anchor: anchorAt, trial_end: null, ...(cancelAt ? { cancel_at: own + 60 * DAY } : {}) };
+    subscriptions[`sub_${id.slice(8)}`] = { id: `sub_${id.slice(8)}`, status: "active", billing_cycle_anchor: anchorAt, ...(cancelAt ? { cancel_at: own + 60 * DAY } : {}) };
     await rememberPlan(ACCOUNT, id);
     const run = await settlePlans();
     // Rule 23: new assertions, red at d62a81f1 (a cancel_at in the past is sent, refused, and the plan tried every day).
@@ -522,10 +542,10 @@ async function main(): Promise<void> {
   setClock(Math.floor(realNow() / 1000));
   // Every way a plan can come out of a try: given its end, gone, open, watched, failing, and stuck past PLAN_GIVE_UP_DAYS.
   sessions.cs_test_cost00000001 = checkout("cs_test_cost00000001", { kind: "plan", plan_payments: "3", plan_interval: "month" });
-  subscriptions.sub_cost00000001 = { id: "sub_cost00000001", status: "active", billing_cycle_anchor: ANCHOR + 400 * DAY, trial_end: null };
+  subscriptions.sub_cost00000001 = { id: "sub_cost00000001", status: "active", billing_cycle_anchor: ANCHOR + 400 * DAY };
   sessions.cs_test_cost00000002 = checkout("cs_test_cost00000002", { kind: "plan", plan_payments: "3", plan_interval: "month" }, { status: "open", subscription: null });
   sessions.cs_test_cost00000003 = checkout("cs_test_cost00000003", { kind: "plan", plan_payments: "6", plan_interval: "month" });
-  subscriptions.sub_cost00000003 = { id: "sub_cost00000003", status: "active", billing_cycle_anchor: ANCHOR + 400 * DAY, trial_end: null, cancel_at: ANCHOR + 430 * DAY };
+  subscriptions.sub_cost00000003 = { id: "sub_cost00000003", status: "active", billing_cycle_anchor: ANCHOR + 400 * DAY, cancel_at: ANCHOR + 430 * DAY };
   for (const id of ["cs_test_cost00000001", "cs_test_cost00000002", "cs_test_cost00000003", "cs_test_costgone0001"]) await rememberPlan(ACCOUNT, id);
   await rememberPlan(STUCK, "cs_test_cost00000004");
   const old = `${STUCK}|cs_test_cost00000005|${Math.floor(clock / 1000) - 31 * DAY}`;
@@ -545,7 +565,7 @@ async function main(): Promise<void> {
   // ownCommandsPerPlanTried was 4: a plan naming its store is put back only while that store is live (Codex
   // L-20261120-2008, MOVE_IF_LIVE), four commands more. Rule 23 (item 12 of 9 November 2026): stripeCallsPerPlanTried was 3; a plan past its end now also gives back its
   // late payments, at most LATE_REFUND_CALLS (8) more calls: 11.
-  is("the registry's figures", declared && [declared.readCommandsPerRun, declared.ownCommandsPerPlanTried, declared.stripeCallsPerPlanTried, declared.runMs, declared.tellCommandsPerPlan], [2, 8, 11, 25_000, 20]);
+  is("the registry's figures", declared && [declared.readCommandsPerRun, declared.ownCommandsPerPlanTried, declared.stripeCallsPerPlanTried, declared.runMs, declared.tellCommandsPerPlan], [2, 8, 11, 25_000, 15]);
   redis.clear();
   emails.length = 0;
   setClock(Math.floor(realNow() / 1000));
@@ -560,34 +580,6 @@ async function main(): Promise<void> {
   const telling = await settlePlans();
   swapPipeline(real);
   is("a stuck plan whose creator is told: one email, within readCommandsPerRun + ownCommandsPerPlanTried + tellCommandsPerPlan", [telling.told, emails.length, tellCommands <= (declared?.readCommandsPerRun ?? 0) + (declared?.ownCommandsPerPlanTried ?? 0) + (declared?.tellCommandsPerPlan ?? 0), stripeCalls], [1, 1, true, 1]);
-  // The dearest telling: the email is not sent, so the mark goes back too; with the store's figure spent, what was
-  // counted for the email as well. A script counts as itself and the calls it made (MOVE_IF_LIVE three, the give-back two).
-  const unsent = async (session: string, spent: boolean) => {
-    redis.clear();
-    emails.length = 0;
-    const kept = await planStore(STUCK);
-    await redis.pipeline([["ZADD", "nl:plans:retry", Math.floor(clock / 1000) - DAY, `${STUCK}|${session}|${Math.floor(clock / 1000) - 31 * DAY}|${kept.sid}|${kept.product}`]]);
-    const inside: Record<string, number> = { "plan-move-if-live:v1": 3, "allowance-give-back:v1": 2 };
-    let ran = 0;
-    swapPipeline(async (sent) => {
-      for (const command of sent) {
-        ran += 1;
-        if (command[0] === "EVAL") ran += inside[/^-- marktmorgen:(\S+)/.exec(String(command[1]))?.[1] ?? ""] ?? 1_000;
-        if (spent && command[0] === "INCRBY" && String(command[1]).startsWith("nl:allow:email:")) await real([["SET", command[1], 1_000_000_000]]);
-      }
-      return real(sent);
-    });
-    const run = await settlePlans();
-    swapPipeline(real);
-    // Less the run's two reads and the plan's own first move (a GET, MOVE_IF_LIVE and its three, SREM, ZREM).
-    return { told: run.told, emails: emails.length, own: ran - (declared?.readCommandsPerRun ?? 0) - 7 };
-  };
-  resendFails = true;
-  const down = await unsent("cs_test_cost00000007", false);
-  resendFails = false;
-  const spent = await unsent("cs_test_cost00000008", true);
-  is("not sent: nobody told", [down.told, down.emails, spent.told, spent.emails], [0, 0, 0, 0]);
-  is("within tellCommandsPerPlan, which has one more, for a product read outside the store's own record", [down.own < spent.own, spent.own + 1], [true, declared?.tellCommandsPerPlan]);
   is("the route's budget is the registry's", new RegExp(`const PLANS_MS = ${(declared?.runMs ?? 0).toLocaleString("en-US").replace(",", "_")};`).test(route), true);
 
   Date.now = realNow;

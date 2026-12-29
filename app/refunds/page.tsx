@@ -13,7 +13,7 @@ export const metadata: Metadata = {
 
 export default function RefundsPage() {
   return (
-    <LegalPage title="Refund Policy" lastUpdated="December 29, 2026">
+    <LegalPage title="Refund Policy" lastUpdated="November 9, 2026">
       <p>
         This Refund Policy applies to what you pay Marktmorgen, a product of
         Solrenning, an independent software studio, for the creator store at
@@ -232,14 +232,7 @@ export default function RefundsPage() {
           payment in full, automatically, from the creator&rsquo;s own Stripe
           account, and email you once to say so. If the creator&rsquo;s balance
           does not cover it, or Stripe refuses the refund, we try again every
-          day and tell the creator. If a plan has more than three of these
-          payments, we try up to three a day, in turn. A refund can also fail
-          after Stripe accepts it, for example because your card was closed.
-          We keep checking for 30 days. If a refund fails in that time, we
-          make it one more time. If that one fails too, we stop and tell the
-          creator, who must pay you back another way. We do not refund the
-          rest of a payment that your bank took back in part: ask the creator
-          for it. We can do this only while the
+          day and tell the creator. We can do this only while the
           creator&rsquo;s Stripe account still lets us act on it. If it does
           not, we cannot end the plan or refund the payment from here: ask the
           creator, or your bank or card company. Marktmorgen does not hold that

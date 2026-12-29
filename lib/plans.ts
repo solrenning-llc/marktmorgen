@@ -20,9 +20,9 @@
  * its own, ordered by when it is next due, so it is tried again in turn and
  * never stands in front of a plan opened after it. Only the creator's own
  * account refusing us (isAccountRefusal, or a reply that is not its own or
- * whose dates do not read) counts toward PLAN_GIVE_UP_DAYS: a failure that is not the plan's (Stripe
- * down or busy, our own key refused or missing, a request cut off) starts the
- * count again, so a long outage on our side never slows or flags a plan. A
+ * whose dates do not read) counts toward PLAN_GIVE_UP_DAYS: a failure that is
+ * not the plan's (Stripe down or busy, our own key refused or missing, a
+ * request cut off) starts the count again, so a long outage on our side never slows or flags a plan. A
  * refused plan waits longer each time, and after PLAN_GIVE_UP_DAYS it is never
  * let go: it is tried once every PLAN_STUCK_RETRY_DAYS, settled as soon as the
  * account answers again, and its creator is told once by email
@@ -37,7 +37,6 @@
  * at the trial's end, and that is where Stripe anchors the subscription, so
  * the arithmetic below is the same for both.
  */
-import { createHash } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { StripeError, onAccount } from "@/lib/stripe-account";
 import { type Interval, isInterval } from "@/lib/product-recurring";
@@ -45,7 +44,7 @@ import { addPeriods } from "@/lib/plan-periods";
 import { withCutoff } from "@/lib/fetch-timeout";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { tellPlanOwed, tellPlanStuck } from "@/lib/plan-stuck-notice";
-import { LateListUnreadable, refundLatePayments } from "@/lib/plan-late-refunds";
+import { refundLatePayments } from "@/lib/plan-late-refunds";
 import { tellLateRefunds } from "@/lib/plan-late-notice";
 import { ACCOUNT_ID, PENDING, SESSION_ID, entryOf, memberOf } from "@/lib/plan-remember";
 import { ERASING_KEY, erasingField, storeIdCommand } from "@/lib/store";
@@ -56,12 +55,10 @@ export { rememberPlan } from "@/lib/plan-remember";
 
 /**
  * Plans tried and not settled yet, scored by when they are next due (seconds), so the one due first comes first.
- * A member is `account|session|since[|store|product[|told[|owed|owedTold[|watch]]]]` (Entry): `since` is when the checkout
+ * A member is `account|session|since[|store|product[|told[|owed|owedTold]]]` (Entry): `since` is when the checkout
  * opened, or, for a plan watched for an earlier end or one whose last try failed for a reason not its account's, when
  * that was, the moment its days of refusals by the account count from; `owed` is when a payment after its end was
- * first found owed (seconds, empty when none is; kept while any still is), `owedTold` marks what its creator was told of (`told` and a mark for each invoice named, so one that comes to need them later is still told;
- * `unlisted` in place of `told` once they were told that its invoices could not be listed), and `watch` is when a
- * plan settled with late payments given back began to be watched for a refund Stripe fails later.
+ * first found owed (seconds, empty when none is), and `owedTold` marks its creator told about it.
  */
 const RETRY = "nl:plans:retry";
 /** Plans one run tries at the most (NOT_A_COST.PLANS_PER_RUN and PLAN_SETTLE_RUN in tests/plan-cost-registry.ts). */
@@ -78,42 +75,15 @@ export const PLAN_STUCK_RETRY_DAYS = 7;
  * no longer than that for anyone to act.
  */
 export const PLAN_OWED_TELL_DAYS = 3;
-/**
- * Days a plan settled with late payments given back stays in the retry line, read again every
- * LATE_REFUND_RECHECK_DAYS: Stripe can fail a refund after it read succeeded (a closed card), and one that failed no
- * longer counts on its charge, so a try then makes it again (lib/plan-late-refunds.ts). Settled at once, the plan
- * would never be read again, though its buyer was told the money went back (#3367, LOW 1 of 6938631896). Our bound,
- * not a period Stripe states: a refund that fails later than this is not made again from here.
- */
-export const LATE_REFUND_WATCH_DAYS = 30;
-/** Days past its watch a plan whose look did not answer is still tried, once a day, before it is let go unknown. */
-export const LATE_REFUND_LAST_TRIES_DAYS = 7;
-/** Days between the reads of a plan watched for a late refund failed later. */
-export const LATE_REFUND_RECHECK_DAYS = 7;
-/**
- * When a plan's watch began, after one more look: anew when that look made a refund, which is watched as long as the
- * first, or found one made since (its answer, or the write after it, was lost).
- */
-const watchAfter = (watch: number, outcome: { fresh?: boolean; last?: number } | null, now: number): number =>
-  watch && outcome?.fresh ? now : watch ? Math.min(now, Math.max(watch, outcome?.last ?? 0)) : watch;
 const DAY = 86_400;
-/** An invoice as its plan's line keeps it once the creator was told of it: six hex digits. */
-const markOf = (invoice: string): string => createHash("sha256").update(invoice).digest("hex").slice(0, 6);
-/**
- * "The next day" for a plan read again by the next daily run: an hour short of a day from this run's start, as a
- * daily cron starts some minutes either side of 24 hours later and a run reads only what is due when it starts. Due
- * at exactly a day, a run a few minutes early skipped the plan to the day after (#3367, LOW 3 of 6938631896).
- */
-const NEXT_RUN = DAY - 3_600;
-/** The next look at a watched plan, an hour short of its days for the same reason. */
-const NEXT_LOOK = LATE_REFUND_RECHECK_DAYS * DAY - 3_600;
 
 /**
  * Whether Stripe refused a call because of the creator's own account: our access to it revoked, or the account
  * closed or unknown (`account_invalid`, a 403 from the account, a 401 that names the account). Only this, and a
- * reply that is not the account's own, counts toward PLAN_GIVE_UP_DAYS. Stripe down or busy, our own key refused
- * (a 401 that does not name the account), our restricted key short of a permission (a 403 that names "required
- * permissions", the same for every account), no key at all, a request cut off: none is the plan's, and none counts.
+ * reply that is not the account's own or whose dates do not read, counts toward PLAN_GIVE_UP_DAYS. Stripe down or
+ * busy, our own key refused (a 401 that does not name the account), our restricted key short of a permission (a 403
+ * that names "required permissions", the same for every account), no key at all, a request cut off: none is the
+ * plan's, and none counts.
  */
 export function isAccountRefusal(error: unknown): boolean {
   if (!(error instanceof StripeError)) return false;
@@ -128,13 +98,10 @@ export { addPeriods } from "@/lib/plan-periods";
 export type PlanState = "done" | "open" | "gone" | "early" | "unread" | "owed" | "untold";
 
 /**
- * What one try found (`fresh`: it made a refund; `last`: when the newest one was made, as Stripe says), and for a plan ending sooner, when it is read again (seconds); for a plan owed a refund, the
- * invoices its creator alone can put right (`short`) and those it did not get to (`unread`).
+ * What one try found, and for a plan ending sooner, when it is read again (seconds); for a plan owed a refund, the
+ * invoices its creator alone can put right (`short`).
  */
-type Outcome = { state: PlanState; again?: number; short?: string[]; unread?: string[]; watch?: boolean; fresh?: boolean; last?: number; unlisted?: boolean };
-
-/** Whose plan it is, for the emails, and the invoices its creator was told of already. */
-type About = { sid: string; product: string; asked?: (invoice: string) => boolean };
+type Outcome = { state: PlanState; again?: number; short?: string[] };
 
 /**
  * A Stripe reply decides only when it is the object asked for (rule 30): it
@@ -147,7 +114,7 @@ const isOwnReply = (reply: unknown, id: string): boolean =>
   reply !== null && typeof reply === "object" && Object.hasOwn(reply, "id") && (reply as { id?: unknown }).id === id;
 
 /** A moment as Stripe writes one: whole seconds, after the start of its clock. */
-const isTime = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+const isTime = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
 
 /**
  * Gives a paid plan, or a membership that ends by itself, its end. "open"
@@ -155,9 +122,9 @@ const isTime = (value: unknown): value is number => typeof value === "number" &&
  * neither; "early" means it ends sooner than its last payment (the buyer
  * stopped it), so nothing is written, and the job reads it again before its
  * own end in case that sooner end is taken away; "unread" means Stripe
- * answered for something other than what was asked, or did not confirm the
- * end just set, so nothing is known and the job tries the plan again, as it
- * does a plan whose account refused the call; "owed" means a payment taken
+ * answered for something other than what was asked, without the dates the end
+ * is counted from, or did not confirm the end just set, so nothing is known
+ * and the job tries the plan again, as it does a plan whose account refused the call; "owed" means a payment taken
  * after the plan's own end is still to be given back (lib/plan-late-refunds.ts:
  * the creator's balance did not cover it, Stripe refused it, or more are left
  * than one try gives back), so the job tries the plan again; "untold" means every late payment is given back but
@@ -172,28 +139,14 @@ export async function finishPlan(account: string, session: string, about?: { sid
  * Gives back what a plan took after its end and tells each buyer whose payment was given back: "owed" while a
  * payment is still to be given back, "untold" while a buyer is still to be told, "done" once both are.
  */
-async function settleLate(account: string, subscription: string, end: number, about?: About): Promise<Outcome> {
-  let late: Awaited<ReturnType<typeof refundLatePayments>>;
-  try {
-    late = await refundLatePayments(account, subscription, end, about?.asked);
-  } catch (error) {
-    // Its late invoices could not be read whole (more than a page, or a list that does not read): owed, read again
-    // the next day, its creator told once to refund them by hand, never a failure tried at every run with nobody told
-    // (#3367, LOW 2 of 6938631896).
-    if (error instanceof LateListUnreadable) {
-      console.error("a plan's late invoices could not be read whole; kept owed", subscription);
-      return { state: "owed", short: [], unlisted: true };
-    }
-    throw error;
-  }
+async function settleLate(account: string, subscription: string, end: number, about?: { sid: string; product: string }): Promise<Outcome> {
+  const late = await refundLatePayments(account, subscription, end);
   const told = about ? await tellLateRefunds(about, end, late.given) : { told: 0, untold: 0 };
-  const fresh = late.refunded > 0;
-  if (late.state === "owed") return { state: "owed", short: late.short, unread: late.unread, fresh, last: late.last };
-  // Settled with payments given back: watched a while, for a refund Stripe fails later (LATE_REFUND_WATCH_DAYS).
-  return told.untold > 0 ? { state: "untold", fresh, last: late.last } : { state: "done", watch: late.given.length > 0, fresh, last: late.last };
+  if (late.state === "owed") return { state: "owed", short: late.short };
+  return { state: told.untold > 0 ? "untold" : "done" };
 }
 
-async function tryPlan(account: string, session: string, about?: About): Promise<Outcome> {
+async function tryPlan(account: string, session: string, about?: { sid: string; product: string }): Promise<Outcome> {
   if (!ACCOUNT_ID.test(account) || !SESSION_ID.test(session)) return { state: "gone" };
   let view: Record<string, unknown>;
   try {
@@ -220,14 +173,14 @@ async function tryPlan(account: string, session: string, about?: About): Promise
   // the cycle there; the trial's end is read too, so the count can never
   // start before the first payment whichever way Stripe reports it.
   if (!Number.isInteger(payments) || payments < 2) return { state: canceled ? "done" : "gone" };
-  // Both dates are Stripe's to say (#4745): a subscription always has its anchor, and its trial's end is a date or
-  // null. One missing or in another shape is not known, so the plan is tried again: never let go with no end set,
-  // nor given an end counted from the wrong date.
+  // Both dates are Stripe's to say (#4745): a subscription always has its anchor, and its trial's end is a date, or
+  // null when it had no trial. With one of them missing or not a date, no end is counted from the other: a canceled
+  // plan could have payments that were agreed refunded, any other could stop early or be let go without its end.
   const cycle = subscription.billing_cycle_anchor;
   const trialEnd = subscription.trial_end;
-  if (!isTime(cycle) || (trialEnd !== null && !isTime(trialEnd))) return { state: "unread" };
-  const anchor = Math.max(cycle, trialEnd ?? 0);
-  const end = addPeriods(anchor, interval, payments);
+  if (!isTime(cycle) || !(isTime(trialEnd) || (trialEnd === null && subscription.status !== "trialing"))) return { state: "unread" };
+  const end = addPeriods(Math.max(cycle, trialEnd ?? 0), interval, payments);
+  if (!isTime(end)) return { state: "unread" };
   const now = Math.floor(Date.now() / 1000);
   if (canceled) {
     // Ended at or before its own end, or with its end still to come: it never charged past it. Otherwise (Stripe
@@ -348,54 +301,16 @@ export async function settlePlans(
     let outcome: Outcome | null = null;
     let failure: unknown = null;
     try {
-      outcome = await withCutoff(deadline, () => tryPlan(account, session, { sid: entry.sid, product: entry.product, asked: (invoice) => entry.owedTold.includes(`.${markOf(invoice)}`) }));
+      outcome = await withCutoff(deadline, () => tryPlan(account, session, { sid: entry.sid, product: entry.product }));
     } catch (error) {
       failure = error;
       console.error("settling a payment plan failed", error);
     }
     const state = outcome?.state;
-    // Settled with late payments given back: read again every LATE_REFUND_RECHECK_DAYS while it is watched, a refund
-    // Stripe failed since made again by that read; let go once LATE_REFUND_WATCH_DAYS have passed from the first.
-    if (state === "done" && outcome?.watch) {
-      // A refund made by this look is watched as long as the first one.
-      const watch = watchAfter(entry.watch, outcome, now) || now;
-      if (now - watch < LATE_REFUND_WATCH_DAYS * DAY) {
-        if (entry.watch) counts.watched += 1;
-        else counts.done += 1;
-        const at = now + NEXT_LOOK;
-        await moveTo(member, at, memberOf({ ...entry, since: at, owed: 0, owedTold: "", watch }));
-        continue;
-      }
-    }
-    // A watched plan was settled and counted done when its watch began: an answer that is not good (its account
-    // refusing us, a list that does not read, Stripe down) never counts it toward PLAN_GIVE_UP_DAYS, never makes it
-    // stuck and never tells its creator it is stuck, which would be false for a plan ended and refunded (VR, item 2).
-    // Read again at its next look while it is watched, and let go once its watch is over (OWNER-20261124-0218, MEDIO 1):
-    // a refund may have failed since the last good look, so past the watch it is tried a few days more, and so is, the
-    // next day, a look cut short by anything but its account.
-    // So is a list of its late invoices that does not read. One known owed since (a refund Stripe failed) is a debt:
-    // never let go on an answer that is not good, and tried as any other plan owed.
-    const unknown = state === "owed" ? outcome?.unlisted === true : state !== "done" && state !== "gone" && state !== "untold";
-    if (entry.watch && !entry.owed && unknown) {
-      const past = now - entry.watch - LATE_REFUND_WATCH_DAYS * DAY;
-      if (past >= LATE_REFUND_LAST_TRIES_DAYS * DAY) {
-        console.error("a plan ended and refunded was let go with no answer at its last looks: a refund of it may have failed, or its buyer not have been told", session);
-        await leave(member);
-        continue;
-      }
-      counts.watched += 1;
-      const at = now + (past >= 0 || (failure !== null && !isAccountRefusal(failure)) ? NEXT_RUN : NEXT_LOOK);
-      await moveTo(member, at, memberOf({ ...entry, since: at }));
-      continue;
-    }
     // An open checkout waits two days from when it was opened; one with no readable time does not wait.
     if (state === "done" || state === "gone" || (state === "open" && !(now - since < 2 * 86400))) {
-      // A watched plan was counted done when it first settled: its watch ending, or its checkout read as gone since,
-      // counts nothing more (OWNER-20261124-0218, LEVE 2).
-      if (!entry.watch) {
-        if (state !== "done") counts.dropped += 1;
-        else counts.done += 1;
-      }
+      if (state === "done") counts.done += 1;
+      else counts.dropped += 1;
       await leave(member);
       continue;
     }
@@ -406,53 +321,32 @@ export async function settlePlans(
       continue;
     }
     if (state === "untold") {
-      // Every late payment given back, a buyer still to be told: tried again the next day, nothing owed any more. One
-      // owed after this (that refund failed) is a debt of its own, and its creator is told of it. Its watch begins here:
-      // it has ended and is refunded, so an account that refuses us from now on never makes it stuck; its buyer then waits
-      // for a look at which the account answers. Emails can go on past the watch: it is never over by more than a day
-      // here, so one failed look after it does not let the plan go with its last buyers untold.
-      if (!entry.watch) counts.done += 1;
+      // Every late payment given back, a buyer still to be told: tried again the next day, nothing owed any more.
       counts.untold += 1;
-      const watch = Math.max(watchAfter(entry.watch, outcome, now) || now, now - LATE_REFUND_WATCH_DAYS * DAY);
-      await moveTo(member, now + NEXT_RUN, memberOf({ ...entry, since: now + NEXT_RUN, owed: 0, owedTold: "", watch }));
+      await moveTo(member, now + DAY, memberOf({ ...entry, since: now + DAY, owed: 0 }));
       continue;
     }
     if (state === "owed") {
       // A payment after its end still to give back (the balance did not cover it, Stripe refused it, or more were
       // left than one try gives back): its account answered, so no day of refusals counts; tried again the next day.
       counts.owed += 1;
-      const watch = watchAfter(entry.watch, outcome, now);
-      const short = outcome?.short ?? [];
-      // The invoices the creator was told of (all of them under a mark from before they were named). One this try read
-      // and that is no longer among those only they can put right has been refunded, or is being: should it come back,
-      // it is told anew. One this try did not get to, or in an open dispute, stays as it was.
-      const unlisted = outcome?.unlisted === true;
-      const told = entry.owedTold.startsWith("unlisted") ? "unlisted" : "told";
-      const named = entry.owedTold === "told" ? short.map(markOf) : entry.owedTold.split(".").slice(1);
-      const still = unlisted ? named : named.filter((mark) => [...short, ...(outcome?.unread ?? [])].some((invoice) => markOf(invoice) === mark));
-      const fresh = short.filter((invoice) => !still.includes(markOf(invoice)));
-      // A mark from before invoices were named, and none to name now (no list to name them from, or the ones left were
-      // not reached or are in an open dispute): kept as it is, nothing more to tell.
-      const whole = entry.owedTold === "told" && (unlisted || (!short.length && Boolean(outcome?.unread?.length)));
-      const toldOf = still.length || told === "unlisted" || whole ? [told, ...still].join(".") : "";
-      const known = unlisted ? told === "unlisted" || whole : fresh.length === 0;
       const owed = entry.owed || now;
-      const next = memberOf({ ...entry, since: now + NEXT_RUN, owed, owedTold: toldOf, watch });
+      const next = memberOf({ ...entry, since: now + DAY, owed });
       // Owed for PLAN_OWED_TELL_DAYS for a reason only the creator can end (their balance, Stripe refusing the
       // refund): the creator is told once, the mark written before the email and given back when it was not sent.
-      // Invoices the creator alone can put right (`short`), or none named when they could not be listed whole.
-      if (known || now - owed < PLAN_OWED_TELL_DAYS * DAY) {
-        await moveTo(member, now + NEXT_RUN, next);
+      const short = outcome?.short ?? [];
+      if (entry.owedTold || !short.length || now - owed < PLAN_OWED_TELL_DAYS * DAY) {
+        await moveTo(member, now + DAY, next);
         continue;
       }
-      const marked = memberOf({ ...entry, since: now + NEXT_RUN, owed, watch, owedTold: [unlisted ? "unlisted" : told, ...still, ...fresh.map(markOf)].join(".") });
-      if (!(await moveTo(member, now + NEXT_RUN, marked))) continue;
-      const said = await withCutoff(deadline, () => tellPlanOwed({ sid: entry.sid, product: entry.product, account, session, days: entry.owedTold ? 0 : PLAN_OWED_TELL_DAYS, owed, now, invoices: fresh })).catch((error: unknown) => {
+      const marked = memberOf({ ...entry, since: now + DAY, owed, owedTold: true });
+      if (!(await moveTo(member, now + DAY, marked))) continue;
+      const said = await withCutoff(deadline, () => tellPlanOwed({ sid: entry.sid, product: entry.product, account, session, days: PLAN_OWED_TELL_DAYS, invoices: short })).catch((error: unknown) => {
         console.error("telling a creator about a plan's payment owed back failed", error);
         return "unsent" as const;
       });
       if (said === "unsent") {
-        await moveTo(marked, now + NEXT_RUN, next);
+        await moveTo(marked, now + DAY, next);
         console.error(`a plan's payment after its end has been owed for ${PLAN_OWED_TELL_DAYS} days; its creator could not be emailed now, tried again the next day`, account);
         continue;
       }
@@ -484,8 +378,7 @@ export async function settlePlans(
     // and its creator, who alone can let us back in, told once.
     counts.stuck += 1;
     const at = now + PLAN_STUCK_RETRY_DAYS * DAY;
-    // One told of a payment to refund knows what to do, and this email would say less.
-    if (entry.told || entry.owedTold) {
+    if (entry.told) {
       await moveTo(member, at, member);
       continue;
     }
@@ -494,7 +387,7 @@ export async function settlePlans(
     const told = memberOf({ ...entry, told: true });
     if (!(await moveTo(member, at, told))) continue;
     // Inside the run's deadline: an email cut off by it is "unsent", its mark given back.
-    const said = await withCutoff(deadline, () => tellPlanStuck({ sid: entry.sid, product: entry.product, account, session, days: PLAN_GIVE_UP_DAYS, owed: entry.owed > 0 })).catch((error: unknown) => {
+    const said = await withCutoff(deadline, () => tellPlanStuck({ sid: entry.sid, product: entry.product, account, session, days: PLAN_GIVE_UP_DAYS })).catch((error: unknown) => {
       console.error("telling a creator about a stuck payment plan failed", error);
       return "unsent" as const;
     });

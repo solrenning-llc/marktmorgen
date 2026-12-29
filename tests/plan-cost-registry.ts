@@ -4405,7 +4405,10 @@ export const SCOPES: Record<string, ScopeClass> = {
   "manage-leave": PUBLIC, "manage-open": PUBLIC, "move-open": PUBLIC, "podcast-link-ip": PUBLIC, review: PUBLIC, "review-view": PUBLIC,
   // "tip": 11 commands, inside a public request's 18. Two repairs take one tip past that, each done once and counted with
   // the store's lock free (each try that finds it taken adds one): 23 to give a store from before visits were counted
-  // its statistics id, 26 to write back an id key that is missing. Measured in tests/tip-checkout-command-envelope.test.ts.
+  // its statistics id, 26 to write back an id key that is missing. A store that still keeps its products inside its record
+  // has them moved by that tip, once, unless the daily job did it before (lib/store.ts, moveAllStores): 32 and 35 with none
+  // inside, 104 and 106 with 20, 3 more for each product. A store whose id key names another address is refused each time,
+  // at 26. Measured in tests/tip-checkout-command-envelope.test.ts.
   "store-search": PUBLIC, "thanks-view": PUBLIC, "tier-switch": PUBLIC, tip: PUBLIC, "pay-request": PUBLIC, "pay-request-view": PUBLIC, "agreement-sign": PUBLIC, "agreement-view": PUBLIC, "waitlist-ip": PUBLIC, "welcome-open": PUBLIC,
   "course-start-order": BURST("public-requests"), "review-order": BURST("public-requests"), "join-address": BURST("public-requests"),
   "waitlist-address": BURST("public-requests"), "numbers-link": BURST("public-requests"), preview: BURST("public-requests"),

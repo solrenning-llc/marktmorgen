@@ -11,6 +11,10 @@
  * 7091737647, which gave 10 and 9.) A store from before ids with no statistics id is given one by its first tip
  * checkout, under the store's lock: 23 commands when its lock is free and it is also the first public request of the store's
  * period, and one more for each try that finds the lock taken; once in that store's life. A store whose id key is missing gets it back from one tip: 26, counted the same way.
+ * Both figures are for a store whose products are in records of their own. One that still keeps them inside its record
+ * has them moved by that same tip, once: 32 and 35 with none inside, 47 and 49 with one, 104 and 106 with 20, 3 more for
+ * each product. The daily job moves such stores too (lib/store.ts, moveAllStores). A store whose id key names another
+ * address is refused each time, at 26, and nothing is repaired.
  *
  * Synthetic store, Redis stand-in and Stripe stub only; nothing real is called.
  */
@@ -30,6 +34,8 @@ const ENVELOPE = COMMANDS.laterPage + COMMANDS.laterCount;
 const GIVES_ID = 12;
 /** What writing a store's missing id key back adds, once: its lock, its record and erasing mark read, the key, and the tip's mark again. */
 const KEY_BACK = 15;
+/** What moving the products kept inside the store's record to records of their own adds to either, once: 9 with none inside, or 20 and 3 a product. */
+const MOVED = (products: number) => (products ? 20 + 3 * products : 9);
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
@@ -115,6 +121,40 @@ async function main() {
   is(`its ${keyless.commands} commands, ${KEY_BACK} more than the first of a period`, [keyless.location, keyless.commands], ["https://checkout.stripe.com/c/pay/test", first.commands + KEY_BACK]);
   const after = await checkout();
   is(`the next one's ${after.commands} are any store's`, [after.location, after.commands], ["https://checkout.stripe.com/c/pay/test", later.commands]);
+
+  part("The products still inside the store's record, as before they had records of their own: the first tip that repairs it moves them too");
+  const bare = JSON.parse(String(redis.run(["GET", key]))) as Record<string, unknown>;
+  for (const field of ["catalog", "items", "head"]) delete bare[field];
+  const outside = redis.keys().filter((name) => name.startsWith("nl:catalog") || name.startsWith("nl:product"));
+  // Giving the statistics id saves the record a second time, which reads the first page's products back: one more when there are some.
+  for (const count of [0, 1, 20]) {
+    for (const [what, adds] of [["with no statistics id", GIVES_ID], ["with its id key missing", KEY_BACK]] as const) {
+      const products = Array.from({ length: count }, (_, i) => ({ id: `prodx${String(i).padStart(7, "0")}`, title: `Pot ${i}`, priceCents: 500, createdAt: "2026-01-01T00:00:00.000Z" }));
+      const inside: Record<string, unknown> = { ...bare, products };
+      if (adds === GIVES_ID) { delete inside.sid; delete inside.statsId; }
+      for (const name of redis.keys().filter((k) => !outside.includes(k) && (k.startsWith("nl:catalog") || k.startsWith("nl:product")))) redis.run(["DEL", name]);
+      redis.run(["SET", key, JSON.stringify(inside)]);
+      if (adds === KEY_BACK) redis.run(["DEL", `nl:store:id:${named.sid}`]);
+      for (const counted of redis.keys().filter((name) => name.startsWith("nl:traffic:r:"))) redis.run(["DEL", counted]);
+      is(`${count} inside, ${what}: read as inside the record`, (await storeForEmail(OWNER))?.catalog.inline?.length, count);
+      const moved = await checkout();
+      is(`its ${moved.commands} commands`, [moved.location, moved.commands], ["https://checkout.stripe.com/c/pay/test", first.commands + adds + MOVED(count) + (count && adds === GIVES_ID ? 1 : 0)]);
+      const kept = (await storeForEmail(OWNER))!;
+      is("every product now in a record of its own", [kept.catalog.inline?.length ?? 0, kept.catalog.items.length], [0, count]);
+      const next = await checkout();
+      is(`the next one's ${next.commands} are any store's`, [next.location, next.commands], ["https://checkout.stripe.com/c/pay/test", later.commands]);
+    }
+  }
+
+  part("A store whose id key names another address: refused each time, and nothing is repaired");
+  const last = (await ensureStoreId(OWNER))!;
+  redis.run(["SET", `nl:store:id:${last.sid}`, "another@example.com"]);
+  for (const time of ["the first", "the second"]) {
+    for (const counted of redis.keys().filter((name) => name.startsWith("nl:traffic:r:"))) redis.run(["DEL", counted]);
+    const refused = await checkout();
+    is(`${time}: ${refused.commands} commands, the same as a repair`, [refused.location?.includes("tip=error"), refused.commands], [true, first.commands + KEY_BACK]);
+    is("the key is left as it was", redis.run(["GET", `nl:store:id:${last.sid}`]), "another@example.com");
+  }
   done();
 }
 

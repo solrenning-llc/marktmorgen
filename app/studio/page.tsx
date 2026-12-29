@@ -179,6 +179,7 @@ import { allowanceWindow, calendarWindow, samePeriod } from "@/lib/allowance-win
 import { ALLOWANCE_KINDS, API_SALES_UNITS, API_WRITE_UNITS, KIND_WORDS, allowanceFor, figureUsedLine } from "@/lib/store-allowance-rules";
 import { allowanceUsedExact } from "@/lib/store-allowance";
 import { STUDIO_PAGE_UNITS } from "@/lib/studio-allowance-rules";
+import { BUYER_LEDGER_UNITS } from "@/lib/segments";
 
 import { isSenderConfigured } from "@/lib/email";
 import { DiscountEditor } from "@/components/discount-editor";
@@ -3105,7 +3106,7 @@ export default async function StudioPage({
                       ))}
                     </dl>
                     <p className="mt-3 text-sm text-ink-soft">
-                      {`A page of the studio counts as ${STUDIO_PAGE_UNITS} studio requests, a contact added or a product given through the API as ${API_WRITE_UNITS} API requests, and a page of sales read through the API as ${API_SALES_UNITS}. Past a figure, that use waits until the figure opens again${standing === "paid" && largerOnSale ? ", or for a larger plan" : ""}, with a plain message that says when; nothing is billed. ${PLANS_ON_SALE ? "Changing or canceling your plan" : "Canceling your plan"}, deleting your store and downloading your sales always work.`}
+                      {`A page of the studio counts as at least ${STUDIO_PAGE_UNITS} studio requests, and one that has to read all your buyers from Stripe counts as at least ${BUYER_LEDGER_UNITS} more. A contact added or a product given through the API counts as ${API_WRITE_UNITS} API requests, and a page of sales read through the API as ${API_SALES_UNITS}. Past a figure, that use waits until the figure opens again${standing === "paid" && largerOnSale ? ", or for a larger plan" : ""}, with a plain message that says when; nothing is billed. ${PLANS_ON_SALE ? "Changing or canceling your plan" : "Canceling your plan"}, deleting your store and downloading your sales always work.`}
                     </p>
                   </div>
                 ) : null}

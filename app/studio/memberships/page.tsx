@@ -228,8 +228,9 @@ export default async function StudioMembershipsPage({ searchParams }: Params) {
                   <p className="mt-2 text-xs text-ink-soft">
                     Counted per member, so a move to another plan is a move up or down, not somebody leaving. At list price, before
                     discounts and tax, like the monthly recurring revenue above; free trials count once they end. When a price
-                    changed is read from the paid invoices of the last 13 months on your own Stripe account, and, before a
-                    member&apos;s first paid one, from the first bill. The current month runs to today.
+                    changed is read from the paid invoices of the last 13 months on your own Stripe account. For the months before
+                    a member&apos;s first paid invoice, the price comes from their first unpaid renewal invoice or, when there is
+                    none, from that first paid one. The current month runs to today.
                   </p>
                 </section>
               ) : null}

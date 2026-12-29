@@ -139,7 +139,7 @@ const INVOICE_STATUSES = new Set(["draft", "open", "paid", "uncollectible", "voi
  * Either shape Stripe has given a line: the older one with the price on it,
  * and the newer one with the subscription under `parent`. Paid invoices only, but
  * for the months before a membership's first paid one: those keep the price
- * of the earliest period billed and not paid, when there is one, so a pause
+ * of the earliest renewal billed and not paid, when there is one, so a pause
  * at the start of what is read is not drawn at a price set after it.
  */
 export function pricesFrom(invoices: Invoice[], subs: Map<string, Sub>): Map<string, Entry[]> {

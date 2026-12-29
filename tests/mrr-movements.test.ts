@@ -86,6 +86,12 @@ part("Months before the first paid invoice keep the price they were billed at");
   is("only the earliest of them, and only up to the paid one", pricesFrom(paused, both).get("sub_ana")?.map((e) => e.value), [2000, 4000]);
   is("nobody paid any: the first bill's price", pricesFrom(paused.slice(0, 3), both).get("sub_ana")?.map((e) => e.value), [2000]);
   is("a change nobody paid is not that price", pricesFrom([bill("void", 6, 6000, "subscription_update"), bill("paid", 9, 4000)], both).get("sub_ana")?.map((e) => e.value), [4000]);
+  is("nor is an unpaid first bill, which is no renewal", pricesFrom([bill("void", 6, 6000, "subscription_create"), bill("paid", 9, 4000)], both).get("sub_ana")?.map((e) => e.value), [4000]);
+  // Ana's price goes from $20 to $40 at the renewal of July, and nobody has paid the bills since.
+  const raised = (july: string) => pricesFrom([bill("paid", 6, 2000), bill(july, 7, 4000), bill("open", 8, 4000), bill("open", 9, 4000)], both);
+  const forty = [{ ...subs.find((s) => s.id === "sub_ana")!, amount: 4000 }];
+  const rise = (july: string, now: number) => movementsFrom(forty, raised(july), "usd", now).months.filter((m) => m.expansion).map((m) => [m.month, m.expansion]);
+  is("a rise nobody has paid yet is drawn in the month being read, and in its own month once paid", [rise("open", at(2026, 9, 20)), rise("open", at(2026, 10, 20)), rise("paid", at(2026, 9, 20))], [[["2026-09", 2000]], [["2026-10", 2000]], [["2026-07", 2000]]]);
   // The void bill of August also bills a change made on July 10 at $60, undone since; the membership itself is at $20.
   const mixed: Invoice = { ...bill("void", 8, 2000), lines: { data: [old(at(2026, 7, 10), 6000, true), old(at(2026, 8, 5), 2000)] } };
   is("nor is one billed beside the period itself", pricesFrom([mixed, bill("paid", 9, 4000)], both).get("sub_ana")?.map((e) => e.value), [2000, 4000]);

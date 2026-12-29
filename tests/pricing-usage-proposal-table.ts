@@ -140,14 +140,14 @@ export type PlanPoint = {
   month: UnitResult | null;
   year: UnitResult | null;
 };
-/** What each plan would include at a competitor's price; one that cannot keep the floor there with no per-use figure at all is said so, never as 0.0%. */
+/** What each plan would include at a competitor's price; one that cannot keep the floor with its room there, with no per-use figure but its video hours, is said so, never as 0.0%. */
 function atAnchor(anchor: Record<Tier, number>): string {
   const points = TIERS.map((t) => ({ name: PLAN_TITLES[t], share: pointAt(t, anchor[t]).share }));
   const can = points.filter((one) => one.share !== null).map((one) => `${one.name} ${((one.share ?? 0) * 100).toFixed(1)}%`);
   const cannot = points.filter((one) => one.share === null).map((one) => one.name);
   return [
     can.length ? `of #553's per-use figures the plans would include: ${can.join(", ")}. The rest would be bought in packs, which is HighLevel's own shape (its plans include no email at all)` : "",
-    cannot.length ? `with only the video hours included and no per-use figure at all, 60% is not kept on: ${cannot.join(", ")}` : "",
+    cannot.length ? `with the video hours included and no other per-use figure, 60% with the room this page asks for is not kept on: ${cannot.join(", ")}` : "",
   ].filter(Boolean).join("; ");
 }
 
@@ -315,11 +315,11 @@ export function renderPricingUsageProposal(): string {
   push("");
   push("## What it changes, in one paragraph");
   push("");
-  push(`Today (PR #553) each plan is priced so that every allowance used in full keeps 60%: Store ${usd(PLAN_PRICES.creator.month)}, Studio ${usd(PLAN_PRICES.pro.month)}, Scale ${usd(PLAN_PRICES.scale.month)} a month, two to four and a half times the competitor plan a buyer sets it beside. The model proposed here, after HighLevel's (a base price, usage charged on top): each plan at an entry price, a smaller included amount of the eight resources that cost money per use (visits, orders, list emails, AI, storage, video hours, access emails, store emails), and every unit above it sold in prepaid packs, each of which keeps 60% on its own. Every limit that costs nothing per use (products, lessons, forms, team, pipelines, 0% of a sale) is kept. **The included amounts are cut, which the owner's rule of 18 October 2026 (\"não remover limites visíveis\") does not allow without his decision**: the limit is not removed (a pack raises it in the same window), but the figure printed as included is lower than #553's.`);
+  push(`When this was written (PR #553) each plan was priced so that every allowance used in full kept 60% at the costs of that day: Store ${usd(PLAN_PRICES.creator.month)}, Studio ${usd(PLAN_PRICES.pro.month)}, Scale ${usd(PLAN_PRICES.scale.month)} a month, two to four and a half times the competitor plan a buyer sets it beside. The model proposed here, after HighLevel's (a base price, usage charged on top): each plan at an entry price, a smaller included amount of the eight resources that cost money per use (visits, orders, list emails, AI, storage, video hours, access emails, store emails), and every unit above it sold in prepaid packs, each of which keeps 60% on its own. Every limit that costs nothing per use (products, lessons, forms, team, pipelines, 0% of a sale) is kept. **The included amounts are cut, which the owner's rule of 18 October 2026 (\"não remover limites visíveis\") does not allow without his decision**: the limit is not removed (a pack raises it in the same window), but the figure printed as included is lower than #553's.`);
   push("");
   const notLower = TIERS.filter((t) => recommended(t).monthCents >= PLAN_PRICES[t].month);
   if (notLower.length) {
-    push(`**At today's costs, no price tried here below the one in force works for ${notLower.map((t) => PLAN_TITLES[t]).join(", ")}.** Of the prices this page tries, the lowest that keeps the floor and includes ${MIN_INCLUDED_SHARE * 100}% of the per-use figures is now at or above the price in force: ${notLower.map((t) => `${PLAN_TITLES[t]} ${usd(recommended(t).monthCents)} against ${usd(PLAN_PRICES[t].month)}`).join(", ")}. A price between two of them was not tried, and may work. Where this page says "entry price", "lower price" or "recommended", read it with that.`);
+    push(`**At today's costs, no price tried here below the one in force keeps this page's 60% for ${notLower.map((t) => PLAN_TITLES[t]).join(", ")}.** That 60% for each customer is the rule this proposal was written under. The rule in force since 27 October 2026 asks that no customer be served at a loss, and this page does not say whether a lower price does that. Of the prices this page tries, the lowest that keeps the floor and includes ${MIN_INCLUDED_SHARE * 100}% of the per-use figures is now at or above the price in force: ${notLower.map((t) => `${PLAN_TITLES[t]} ${usd(recommended(t).monthCents)} against ${usd(PLAN_PRICES[t].month)}`).join(", ")}. A price between two of them was not tried, and may keep it. Where this page says "entry price", "lower price" or "recommended", read it with that.`);
     push("");
   }
   push("## The structure that decides every figure");
@@ -347,7 +347,7 @@ export function renderPricingUsageProposal(): string {
     push("| Monthly / yearly price | Share of #553's per-use figures included | Net, monthly | Net, yearly | Net a customer, a month | To equal one #553 customer |");
     push("| --- | --- | --- | --- | --- | --- |");
     for (const p of grid(t)) {
-      if (p.share === null) { push(`| ${usd(p.monthCents)} / ${usd(yearOf(p.monthCents))} | cannot keep 60% with only the video hours included | — | — | — | — |`); continue; }
+      if (p.share === null) { push(`| ${usd(p.monthCents)} / ${usd(yearOf(p.monthCents))} | cannot keep 60% with its room, with only the video hours included | — | — | — | — |`); continue; }
       push(`| ${usd(p.monthCents)} / ${usd(yearOf(p.monthCents))}${p.monthCents === recommended(t).monthCents ? " **(recommended)**" : ""} | ${(p.share * 100).toFixed(1)}% | ${pctOf(p.month!.netBps)} | ${pctOf(p.year!.netBps)} | ${usd2(p.month!.netCents)} | ${(today.netCents / p.month!.netCents).toFixed(2)} |`);
     }
     push("");

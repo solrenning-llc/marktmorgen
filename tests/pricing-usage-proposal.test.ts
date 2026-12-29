@@ -75,7 +75,7 @@ test("every recommended plan keeps 60% at full included use on both intervals, w
 });
 
 test("a recommended price no lower than the one in force is said, plan by plan, and no other is", () => {
-  const said = /\*\*At today's costs, no price tried here below the one in force works for ([^*]+)\.\*\* (.+)/.exec(doc());
+  const said = /\*\*At today's costs, no price tried here below the one in force keeps this page's 60% for ([^*]+)\.\*\* (.+)/.exec(doc());
   const notLower = TIERS.filter((tier) => recommended(tier).monthCents >= PLAN_PRICES[tier].month);
   assert.deepEqual(said?.[1].split(", ") ?? [], notLower.map((tier) => PLAN_TITLES[tier]));
   for (const tier of notLower) assert.ok(said?.[2].includes(`${PLAN_TITLES[tier]} $${(recommended(tier).monthCents / 100).toLocaleString("en-US")} against $${(PLAN_PRICES[tier].month / 100).toLocaleString("en-US")}`), tier);

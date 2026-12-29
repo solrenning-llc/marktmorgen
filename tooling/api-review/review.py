@@ -5352,13 +5352,17 @@ class HeldBack:
 
 
 def told_with(first, left):
-    """first, the error to raise, with left, what undoing the work could not do (an error, or None), told in it: in its text
-    where first is a SystemExit or an error of the system (then a SystemExit), else as its cause, so an interruption is
-    still itself for what catches it."""
-    if left is None: return first
+    """first, the error to raise, with left, what undoing the work could not do, told in it, and what left was raised from:
+    in its text where first is a SystemExit or an error of the system (then a SystemExit), else as the last of its causes,
+    so an interruption is still itself for what catches it. Where one of the two is None, the other."""
+    if first is None or left is None: return first or left
     if isinstance(first, (OSError, SystemExit)):
-        return SystemExit("; ".join(str(e) if isinstance(e, SystemExit) else described(e) for e in (first, left)))
-    first.__cause__ = left
+        said = [first]
+        while left: said.append(left); left = left.__cause__
+        return SystemExit("; ".join(str(e) if isinstance(e, SystemExit) else described(e) for e in said))
+    last = first
+    while last.__cause__: last = last.__cause__
+    last.__cause__ = left
     return first
 
 
@@ -5390,7 +5394,7 @@ class RunGroup:
         except BaseException as e:
             left = None
             try: self.remove()
-            except SystemExit as kept: left = kept
+            except BaseException as kept: left = kept
             if isinstance(e, OSError): e = SystemExit(f"no test runs: the run's limits could not be set ({described(e)})")
             raise told_with(e, left)
 
@@ -5406,10 +5410,14 @@ class RunGroup:
         raise SystemExit(f"{name} of a test run's control group does not say {field}")
 
     def memory_passed(self):
-        """Whether the run passed its memory limit: how many times the system could give it no more within it (oom, in
-        memory.events.local). The processes ended for memory are not what is counted (oom_kill): the system ends some
-        when the machine itself has none left, and for the limit of a group that the run made."""
-        return self.count("memory.events.local", "oom") > 0
+        """Whether the run passed its memory limit: whether the system reached it and could free no more within it (oom, in
+        memory.events.local). A process of the run ended for memory (oom_kill) with its limit not reached was ended for
+        the machine, which had none left: that says nothing of the test, and is an error. Neither counts what happened in
+        a group that the run made, so one of those ended for the machine is not told."""
+        if self.count("memory.events.local", "oom"): return True
+        if self.count("memory.events.local", "oom_kill"):
+            raise SystemExit("a process of a test run was ended because the machine had no memory left, not for the run's limit")
+        return False
 
     def end_processes(self):
         """Has the kernel end every process of the group, and of the groups inside it, at once (cgroup.kill), and returns
@@ -5496,9 +5504,12 @@ def run_limited(command, cwd, out, err, seconds=TEST_SECONDS, made=RunGroup):
                 memory = group.memory_passed()
             except BaseException as e: wrong = e
             try: group.remove()
-            except BaseException as e: wrong = told_with(wrong, e) if wrong else e
-            # None hides another: what ended the run, what of it still runs, and the group left.
-            if first: raise told_with(first, wrong)
+            except BaseException as e: wrong = told_with(wrong, e)
+            # None hides another: what ended the run, what of it still runs, the group left, and an interruption that came
+            # meanwhile, which is then the one raised.
+            wrong = told_with(first, wrong)
+            try: held.now()
+            except BaseException as e: wrong = told_with(e, wrong)
             if wrong: raise wrong
             if not ended: return -signal.SIGKILL, "time"
         finally: os.close(said); os.close(says)

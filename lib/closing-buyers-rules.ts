@@ -140,7 +140,7 @@ export function isPaymentPlan(sub: HeldSub): boolean {
   return meta.kind === "plan" || Boolean(meta.ends_after);
 }
 
-/** The mark of a member let go whose kept drafts did not all go on yet: charged again as before, and found by the next run (#4394). */
+/** The mark of a member let go with a kept draft that did not go on: charged again as before, and found by the next run (#4394). */
 export const DRAFTS_LEFT = "drafts";
 
 /**
@@ -166,8 +166,6 @@ export function holdBody(sub: HeldSub, endedAt: number): URLSearchParams {
  * invoices create no charge).
  */
 export function releaseBody(sub: HeldSub, nowSeconds: number): URLSearchParams {
-  // Let go by the run before: only the mark is left to take off. A pause of theirs since then is their own.
-  if (sub.metadata?.store_hold === DRAFTS_LEFT) return new URLSearchParams({ "metadata[store_hold]": "" });
   const resumes = Number(sub.metadata?.hold_member_resumes ?? 0);
   const body = new URLSearchParams({ "metadata[store_hold]": "", "metadata[hold_member_resumes]": "" });
   if (Number.isFinite(resumes) && resumes > nowSeconds) {

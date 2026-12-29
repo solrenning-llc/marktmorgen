@@ -87,6 +87,7 @@ async function main(): Promise<void> {
   /** One press, with half of a $20 month unused, and what the screen says after it. */
   const press = async (): Promise<string[]> => {
     const closing = (await closingOf(store))!;
+    if (!closing.today) throw new Error("the closing day has not begun");
     const start = Math.floor(closing.day / 1000);
     redis.run(["DEL", paidKey(folder)]);
     redis.run(["HSET", paidKey(folder), "sub_presswaiting1", JSON.stringify({ inv: INVOICE, amt: 2000, tot: 2000, cur: "usd", ps: start - 15 * 86_400, pe: start + 15 * 86_400, e: "member@example.com" })]);
@@ -98,7 +99,8 @@ async function main(): Promise<void> {
     screen.unmount();
     return lines;
   };
-  const WAITS = "Waiting for the closing day: 1. We do not send what is left to them before the closing day, because a payment of theirs cannot give all of it back, or because an earlier refund or dispute does not say which invoice it was for. On the closing day we send what we can and email them about the rest. You do not need to press the button again before then.";
+  // The closing day has begun for this store (FINAL_INDEX above), so what is said has to be true on that day as well.
+  const WAITS = "Waiting for your store to close: 1. This button does not send what is left to them, because a payment of theirs cannot give all of it back, or because an earlier refund or dispute does not say which invoice it was for. When your store closes, we send what we can and email them about the rest. You do not need to press the button again for them.";
 
   part("Was RED: an earlier refund names no invoice, so nothing can be sent yet");
   refunds = [{ pi: B, amount: 300, inv: null }];

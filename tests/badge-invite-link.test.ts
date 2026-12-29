@@ -4,7 +4,7 @@
  * 2026), and only under its locks:
  *
  *   1. while the invite programme is paused, or sales are closed, the link
- *      is the plain one it has always been, and no code is read for it;
+ *      is the plain one, Marktmorgen's home page, and no code is read for it;
  *   2. with both open and a valid code, the link is the invite page with
  *      that code and nothing else (no email, name or internal id);
  *   3. a code that is not a valid one is never put in it;

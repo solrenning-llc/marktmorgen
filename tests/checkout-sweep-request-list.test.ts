@@ -1,18 +1,15 @@
 /**
  * The five-minute checkout sweep (lib/checkout-sweep.ts) and the list of stores with open payment requests (#4729):
  * when that list did not read, it was taken for "no store", so a store that only takes requests was passed over and the
- * sweep's place moved on. Such a run now asks every store, as if it had a request open, and says it failed: a paid
- * request and an ordinary store's paid order are both confirmed in that same run.
- *
- * What such a run costs is held here too, against the figures of tests/plan-cost-registry.ts for a store the sweep reads
- * (NOT_A_COST.MAX_PAGES_PER_STORE).
+ * sweep's place moved on. Such a run now reads the count of open requests of each store that it would not ask anyway,
+ * asks the ones that have any, and says that it failed.
  *
  * Checked against stand-ins for Stripe, the mail and Redis; nothing real is reached.
  */
-import { MAX_PAGES_PER_STORE, sweepCheckouts } from "@/lib/checkout-sweep";
+import { sweepCheckouts } from "@/lib/checkout-sweep";
 import { readDraft } from "@/lib/payment-request-rules";
-import { createRequest, readRequest, storesWithRequests } from "@/lib/payment-request-store";
-import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setMailSettings, setProductLink, setRecovery, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
+import { createRequest, openCount, readRequest, storesWithOpenRequests, storesWithRequests } from "@/lib/payment-request-store";
+import { addProduct, claimHandle, ensureStatsId, ensureStoreId, setMailSettings, setProductLink, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
 import { store as redis } from "./redis-stub";
@@ -22,12 +19,16 @@ type Session = Record<string, unknown> & { id: string; created: number; status: 
 /** Each account's checkouts, newest first, listed as Stripe lists them. */
 const sessions = new Map<string, Session[]>();
 let lists: string[] = [];
+/** The clock of a run stands still but for these: each call to Stripe and each trip to Redis takes this long. */
+let [skew, stripeMs, redisMs] = [0, 0, 0];
+const clock = Date.now;
 const mail = installSesMailFixture({
   fallback: (input, init) => {
     const url = new URL(String(input));
     if (url.pathname !== "/v1/checkout/sessions") return new Response(JSON.stringify({ object: "list", data: [], has_more: false }));
     const account = new Headers(init?.headers).get("Stripe-Account") ?? "";
     lists.push(`${account}${url.search}`);
+    skew += stripeMs;
     const limit = Number(url.searchParams.get("limit") ?? 10);
     const after = url.searchParams.get("starting_after");
     const all = (sessions.get(account) ?? []).filter((row) => row.status === url.searchParams.get("status"));
@@ -37,6 +38,7 @@ const mail = installSesMailFixture({
 });
 const INDEX = "nl:payreq:stores";
 const CURSOR = "nl:sweep:cursor";
+const OPEN = "nl:payreq:o:";
 const now = () => Math.floor(Date.now() / 1000);
 const real = redis.pipeline.bind(redis);
 
@@ -56,30 +58,41 @@ async function fresh(): Promise<void> {
   mail.configure();
   await mail.setReady(true, { max24: 50_000, rate: 100 });
   sessions.clear();
+  [skew, stripeMs, redisMs] = [0, 0, 0];
   mail.ses.length = 0;
 }
 
-/** One run, with the list of stores answered by `reply` when given; the commands it sent and the failures it logged. */
-async function run(reply?: () => unknown): Promise<{ said: Awaited<ReturnType<typeof sweepCheckouts>> | "stopped"; sent: (string | number)[][]; log: string }> {
+type Reply = () => unknown;
+/** One run, with the list of stores answered by `reply` and the stores' own counts by `count`, when given. */
+async function run(reply?: Reply, count?: Reply, seconds = 20) {
   const sent: (string | number)[][] = [];
   const lines: string[] = [];
   const errors = console.error;
   console.error = (...args: unknown[]) => void lines.push(args.map(String).join(" "));
   lists = [];
+  let trips = 0;
+  const began = clock();
+  Date.now = () => began + skew;
   redis.pipeline = (async (commands: (string | number)[][]) => {
     sent.push(...commands);
-    return reply && commands[0]?.[0] === "SMEMBERS" && commands[0]?.[1] === INDEX ? [reply()] : real(commands);
+    trips += 1;
+    skew += redisMs;
+    if (reply && commands[0]?.[0] === "SMEMBERS" && commands[0]?.[1] === INDEX) return [reply()];
+    if (count && commands[0]?.[0] === "ZCARD" && String(commands[0][1]).startsWith(OPEN)) return count();
+    return real(commands);
   }) as typeof redis.pipeline;
   try {
-    const said = await sweepCheckouts(Date.now() + 20_000).catch(() => "stopped" as const);
-    return { said, sent, log: lines.join("\n") };
+    const said = await sweepCheckouts(Date.now() + seconds * 1000).catch(() => "stopped" as const);
+    return { said, sent, trips, log: lines.join("\n"), asked: [...new Set(lists.map((q) => q.split("?")[0]))].sort() };
   } finally {
     redis.pipeline = real;
     console.error = errors;
+    Date.now = clock;
   }
 }
 const counted = (said: Awaited<ReturnType<typeof run>>["said"]) => (said === "stopped" ? said : [said.stores, said.confirmed, said.failed]);
 const letters = (to: string) => mail.ses.filter((m) => m.to.includes(to)).length;
+const [IDLE, ONLY, ORDINARY] = ["acct_1Idle00000000", "acct_1RequestOnly1", "acct_1OrdinaryStr1"];
 const SAID = "the list of stores with open payment requests did not read";
 
 const UNREAD: [string, () => unknown][] = [
@@ -91,9 +104,10 @@ const UNREAD: [string, () => unknown][] = [
   ["a timeout", () => { throw new Error("synthetic Redis timeout"); }],
 ];
 
-/** A store that only takes requests, with one paid, and an ordinary one, with one order paid. Nobody came back from Stripe. */
-async function twoStores(): Promise<{ only: Store; request: string }> {
+/** A store that only takes requests, with one paid, and an ordinary one, with one order paid, behind `idle` stores that sell nothing. No buyer came back from Stripe. */
+async function twoStores(idle = 0): Promise<{ only: Store; request: string }> {
   await fresh();
+  for (let i = 0; i < idle; i += 1) await newStore(`idle${i}`, `acct_1Idle${String(i).padStart(8, "0")}`);
   const only = await newStore("requestonly", "acct_1RequestOnly1");
   const draft = readDraft({ email: "client@example.com", name: "Dana", lines: [{ text: "Coaching", quantity: 1, amount: "480" }], note: "", dueDate: "", autoReminders: 0, consent: true }, "usd", Date.now());
   if (!draft.ok) throw new Error("no draft");
@@ -112,63 +126,84 @@ async function twoStores(): Promise<{ only: Store; request: string }> {
 async function main(): Promise<void> {
   process.env.STRIPE_SECRET_KEY = "sk_test_sweep_index_only_a_stand_in";
 
-  part("The list of stores with open payment requests not read: every store is asked in that run, and it says it failed");
+  part("The list of stores with open payment requests not read: the stores' own counts say who is asked, and the run says it failed");
   for (const [label, reply] of UNREAD) {
-    const { only, request } = await twoStores();
-    const { said, log } = await run(reply);
-    is(`${label}: both stores read, both payments confirmed, one failure said`, [counted(said), log.includes(SAID)], [[2, 2, 1], true]);
+    const { request } = await twoStores(1);
+    const { said, log, asked } = await run(reply);
+    is(`${label}: both payments confirmed, the store with nothing not asked, one failure said`, [counted(said), asked, log.includes(SAID)], [[2, 2, 1], [ORDINARY, ONLY], true]);
     is(`${label}: one receipt, one confirmation, the request written down as paid`, [letters("client@example.com"), letters("buyer@example.com"), (await readRequest(request))?.state], [1, 1, "paid"]);
-    is(`${label}: the place moved on, and the list left as it was`, await real([["GET", CURSOR], ["SMEMBERS", INDEX]]), ["0|0", [only.sid]]);
+    is(`${label}: the place moved on, and the store whose own count is none by then comes off the list`, await real([["GET", CURSOR], ["SMEMBERS", INDEX]]), ["0|0", []]);
   }
 
   part("The list read: its stores, or none");
-  const { only } = await twoStores();
+  let { only } = await twoStores(1);
   is("the stores it holds", [...(await storesWithRequests())], [only.sid]);
   let ran = await run();
-  is("both payments confirmed, no failure", [counted(ran.said), ran.log.includes(SAID)], [[2, 2, 0], false]);
-  is("the store with no request open any more comes off the list", await storesWithRequests(), new Set());
+  is("both payments confirmed, no failure, and no count read but the one that takes the store off the list", [counted(ran.said), ran.log.includes(SAID), ran.sent.filter((c) => c[0] === "ZCARD").length], [[2, 2, 0], false, 1]);
+  is("the store with no request open any more comes off the list", [...(await storesWithRequests())], []);
   ran = await run();
-  is("an empty list is no store: only the ordinary one is read", counted(ran.said), [1, 0, 0]);
+  is("an empty list is no store: only the ordinary one is read", [counted(ran.said), ran.sent.filter((c) => c[0] === "ZCARD").length], [[1, 0, 0], 0]);
 
-  part("What it costs, at the largest: a store that sells nothing and has no request, asked only in such a run");
-  /** That store: orders counted, a list, reminders, and more checkouts of each kind than one run reads. */
-  const crowded = async (): Promise<Store> => {
-    await fresh();
-    const store = await newStore("crowded", "acct_1CrowdedStre1");
-    await ensureListId("crowded@example.com");
-    await setRecovery("crowded@example.com", { enabled: true, address: "1 Main St, Portland, OR 97201", asks: true });
-    const row = (kind: string, i: number, over: Record<string, unknown>): Session => ({
-      id: `cs_test_${kind}${String(i).padStart(12, "0")}`, object: "checkout.session", status: kind, payment_status: "paid", mode: "payment", created: now() - 60 - i, currency: "usd",
-      amount_total: 4_900, metadata: { store: "crowded", product: "gone1234", mm_admit: String(Math.floor(now() / 3600)) }, ...over,
-    });
-    sessions.set("acct_1CrowdedStre1", [
-      ...Array.from({ length: 700 }, (_, i) => row("complete", i, { customer_details: { email: `c${i}@example.com` } })),
-      ...Array.from({ length: 700 }, (_, i) => row("expired", i, { payment_status: "unpaid", expires_at: now() - 30 })),
-    ]);
-    // Confirmed and listed before, as a day's orders are in any run but the one that first sees them.
-    await real(sessions.get("acct_1CrowdedStre1")!.flatMap((s) => [["SET", `nl:confirm:${s.id}`, "1"], ["SET", `nl:listed:${s.id}`, "1"]]));
-    return store;
+  part("Neither the list nor a count read: that store may have one, so it is asked");
+  for (const [label, one] of [["text", "0"], ["nothing", null], ["less than none", -1], ["a part", 0.5], ["an object", {}]] as [string, unknown][]) {
+    ({ only } = await twoStores(1));
+    ran = await run(() => 12, () => [0, one]);
+    is(`${label} for one store: that one asked, and the one with none not`, [counted(ran.said), ran.asked], [[2, 2, 1], [ORDINARY, ONLY]]);
+  }
+  for (const [label, count] of [["a timeout", () => { throw new Error("synthetic Redis timeout"); }], ["a list cut short", () => [0]], ["nothing", () => null]] as [string, Reply][]) {
+    await twoStores(1);
+    ran = await run(() => 12, count);
+    is(`${label} for all of them: every one asked`, [counted(ran.said), ran.asked], [[3, 2, 1], [IDLE, ORDINARY, ONLY]]);
+  }
+
+  part("A request whose link ended after it was paid");
+  const ended = async () => {
+    ({ only } = await twoStores());
+    const [id] = (await real([["ZRANGEBYSCORE", `${OPEN}${only.sid}`, "-inf", "+inf"]]))[0] as string[];
+    await real([["ZADD", `${OPEN}${only.sid}`, String(Date.now() - 1000), id]]);
   };
-  const cost = (sent: (string | number)[][]) => ({
-    all: sent.length,
-    walk: sent.filter((c) => String(c[1]).startsWith("nl:sweep:walk:")).length,
-    holds: sent.filter((c) => c[0] === "MGET" && String(c[1]).startsWith("nl:orders:held:")).length,
-    lists: lists.filter((q) => q.includes("?limit=100&status=") && q.includes("created[gte]=")).length,
-  });
-  await crowded();
+  await ended();
+  is("still counted by the store, so asked and confirmed", [counted((await run(() => 12)).said), letters("client@example.com")], [[2, 2, 1], 1]);
+  await ended();
+  is("cleared from the store's count, as the studio's page of requests does: not asked in such a run", [await openCount(only.sid), counted((await run(() => 12)).said), letters("client@example.com")], [0, [1, 1, 1], 0]);
+  is("the store stays on the list, so the next run that reads it confirms it", [[...(await storesWithRequests())], counted((await run()).said), letters("client@example.com")], [[only.sid], [2, 1, 0], 1]);
+
+  part("Behind 400 stores that sell nothing, at 5 ms a trip to Redis and 150 ms a call to Stripe, in the job's 12 seconds");
+  await twoStores(400);
+  await claimHandle("unconnected@example.com", "unconnected", "Harbor Studio", "");
+  await ensureStoreId("unconnected@example.com");
+  [stripeMs, redisMs] = [150, 5];
+  ran = await run(() => 12, undefined, 12);
+  is("both payments confirmed in that one run, only their stores asked, and all the stores gone through", [counted(ran.said), ran.asked, (await real([["GET", CURSOR]]))[0]], [[2, 2, 1], [ORDINARY, ONLY], "0|0"]);
+  const unread = [ran.sent.length, ran.trips];
+  is("the count of each of the 401 connected stores that sell nothing, not of the one with no Stripe account, and the one that takes a store off the list", ran.sent.filter((c) => String(c[1]).startsWith(OPEN) && c[0] === "ZCARD").length, 402);
+  await twoStores(400);
+  await claimHandle("unconnected@example.com", "unconnected", "Harbor Studio", "");
+  await ensureStoreId("unconnected@example.com");
   ran = await run();
-  const usual = cost(ran.sent);
-  is("the list read: that store is not asked", [counted(ran.said), usual.walk, usual.lists], [[0, 0, 0], 0, 0]);
-  await crowded();
-  ran = await run(() => 12);
-  const asked = cost(ran.sent);
-  is("not read: at most the registry's figures for a store in a run, 2 walks of MAX_PAGES_PER_STORE pages, 4 commands on their places, a read of held orders a page",
-    [counted(ran.said), asked.lists, asked.walk, asked.holds], [[1, 0, 1], 2 * MAX_PAGES_PER_STORE, 4, MAX_PAGES_PER_STORE]);
-  const listed = await crowded();
-  await real([["SADD", INDEX, listed.sid]]);
-  ran = await run();
-  const settles = ran.sent.filter((c) => (c[0] === "SREM" && c[1] === INDEX) || String(c[1]).startsWith("nl:payreq:o:")).length;
-  is("the same as a run with that store on the list, less the count that takes it off", [settles, asked.all], [3, cost(ran.sent).all - 3]);
+  is("against a run that reads the list: those 401 commands more, in one trip more", [unread[0] - ran.sent.length, unread[1] - ran.trips], [401, 1]);
+
+  part("A run that ends before all the stores: the next one goes on from there");
+  ({ only } = await twoStores(60));
+  redisMs = 250;
+  const places: number[] = [];
+  const read: number[] = [];
+  let failed = 0;
+  for (let i = 0; i < 20 && places.at(-1) !== 0; i += 1) {
+    ran = await run(() => 12, undefined, 12);
+    if (ran.said !== "stopped") failed += ran.said.failed;
+    read.push(ran.sent.filter((c) => c[0] === "ZCARD" && c[1] !== `${OPEN}${only.sid}`).length);
+    places.push(Number(String((await real([["GET", CURSOR]]))[0]).split("|")[1]));
+  }
+  is("more than one run, each further than the one before, to the end", [places.length > 1, places.every((place, i) => place === 0 ? i === places.length - 1 : place > (places[i - 1] ?? 0))], [true, true]);
+  is("the counts of the stores gone through before are not read again", read, places.map((_, i) => 60 - Math.min(places[i - 1] ?? 0, 60)));
+  is("both payments confirmed once, one failure said a run", [letters("client@example.com"), letters("buyer@example.com"), failed], [1, 1, places.length]);
+
+  part("No store to count, no command");
+  let trips = 0;
+  redis.pipeline = (async () => { trips += 1; return []; }) as typeof redis.pipeline;
+  is("none, or only stores without an id", [[...(await storesWithOpenRequests([]))], [...(await storesWithOpenRequests([""]))], trips], [[], [], 0]);
+  redis.pipeline = real;
   done();
 }
 

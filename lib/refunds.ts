@@ -415,9 +415,11 @@ export async function lostDisputesSince(
     try {
       listed = await onAccount("GET", account, `/events?${query}`);
     } catch (error) {
-      // Stripe has no such event to go on from (it keeps one for 30 days): the same as a page that leads no further.
-      // Anything else (no answer, a limit, access taken away, a request refused for another reason) says nothing of the place, and is thrown as before.
-      if (after && error instanceof StripeError && (error.status === 400 || error.status === 404) && error.code === "resource_missing") return leave(false, true);
+      // Stripe has no such event to go on from (it keeps one for 30 days), which its answer names, as the parameter or by
+      // its id: the same as a page that leads no further. Anything else (no answer, a limit, access taken away, another
+      // resource missing, a request refused for another reason) says nothing of the place, and is thrown as before.
+      const refused = after && error instanceof StripeError && (error.status === 400 || error.status === 404) && error.code === "resource_missing";
+      if (refused && (error.param === "starting_after" || error.stripeMessage.includes(after))) return leave(false, true);
       throw error;
     }
     // The page in its exact shape (Codex Q on #2724; CX-123 rule 24): a list, a has_more, and each event as

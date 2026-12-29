@@ -68,14 +68,17 @@ export class StripeError extends Error {
   readonly code: string;
   /** Stripe's own sentence, alone, for a person to read (lib/checkout-trouble.ts). */
   readonly stripeMessage: string;
+  /** The parameter that Stripe names as the one refused, or "" when it names none. */
+  readonly param: string;
 
-  constructor(status: number, code: string, stripeMessage: string) {
+  constructor(status: number, code: string, stripeMessage: string, param = "") {
     // Stripe's own sentence is kept, because a bare code in a log is a trip
     // through the Stripe dashboard before anyone knows what went wrong.
     super(`Stripe request failed (${status} ${code}): ${stripeMessage}`);
     this.status = status;
     this.code = code;
     this.stripeMessage = stripeMessage;
+    this.param = param;
   }
 }
 
@@ -213,12 +216,13 @@ export async function onAccount(
   });
   if (!response.ok) {
     const error = data.error as
-      | { code?: string; type?: string; message?: string }
+      | { code?: string; type?: string; message?: string; param?: string }
       | undefined;
     throw new StripeError(
       response.status,
       error?.code ?? error?.type ?? "unknown",
       error?.message ?? "Stripe gave no reason.",
+      error?.param ?? "",
     );
   }
   return data;

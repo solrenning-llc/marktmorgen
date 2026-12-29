@@ -45,6 +45,8 @@ let pageAfter: { data: unknown[]; has_more: boolean } | null = null;
 /** How Stripe refuses to go on from an event it no longer has. */
 let refusedWith = 0;
 let refusedAs = "resource_missing";
+/** What its answer names: the parameter, or the event in its sentence. */
+let names: (after: string) => { param?: string; message: string } = () => ({ param: "starting_after", message: "Synthetic refusal" });
 /** A page after the first whose body is null. */
 let nothing = false;
 /** The same of the newest page, which begins at no event. */
@@ -67,7 +69,7 @@ globalThis.fetch = (async (input: string | URL | Request) => {
   reads += 1;
   if (pageAs) return new Response(JSON.stringify({ object: "list", ...pageAs }));
   const after = url.searchParams.get("starting_after");
-  if (refusedWith && (after || newestToo)) return new Response(JSON.stringify({ error: { type: "invalid_request_error", ...(refusedAs ? { code: refusedAs } : {}), message: "Synthetic refusal" } }), { status: refusedWith });
+  if (refusedWith && (after || newestToo)) return new Response(JSON.stringify({ error: { type: "invalid_request_error", ...(refusedAs ? { code: refusedAs } : {}), ...names(String(after)) } }), { status: refusedWith });
   if (nothing && after) return new Response("null", { status: 200, headers: { "content-type": "application/json" } });
   if (pageAfter && after === events[199].id) return new Response(JSON.stringify({ object: "list", ...pageAfter }));
   const from = after ? events.findIndex((e) => e.id === after) + 1 : 0;
@@ -305,6 +307,21 @@ async function main(): Promise<void> {
     is(`control: ${status} ${code || "with no code"} says nothing of the place, which is kept`, [thrown, (await redis.pipeline([["GET", odd]]))[0]], ["thrown", saved]);
     refusedWith = 0;
     refusedAs = "resource_missing";
+  }
+  const asked = names;
+  const elsewhere = { message: "No such account: 'acct_other'" };
+  for (const status of [400, 404]) {
+    for (const [what, answer] of [["another resource, named by its parameter", { param: "account", ...elsewhere }], ["another resource, with no parameter named", elsewhere], ["nothing", { message: "" }]] as const) {
+      refusedWith = status;
+      names = () => answer;
+      const thrown = await readOdd().then(() => "read", () => "thrown");
+      is(`control: ${status} resource_missing that names ${what} says nothing of the place, which is kept (GPT-6.1 Terra)`, [thrown, (await redis.pipeline([["GET", odd]]))[0]], ["thrown", saved]);
+    }
+    names = (after) => ({ message: `No such event: '${after}'` });
+    is(`${status}, the event named in Stripe's sentence alone: the place is let go`, await readOdd(), [false, true, null]);
+    refusedWith = 0;
+    names = asked;
+    await readOdd();
   }
   pageAfter = { data: null, has_more: true } as unknown as typeof pageAfter;
   const cut = await lostDisputesSince(ACCOUNT, since, Number.POSITIVE_INFINITY, LOST_DISPUTE_PAGES, odd);

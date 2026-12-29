@@ -30,8 +30,6 @@ export type ImportView = {
   done: number;
   counts: { added: number; already: number; skipped: number; errors: number; mailed: number; unmailed: number; contacts?: number; stopped?: number };
   email: boolean;
-  /** Stopped before its last row while people it brought in still wait for their email (lib/imports.ts stopShort). */
-  short?: boolean;
   /** Where the file came from: any platform, or ClickFunnels' own exports. */
   source?: ImportSource;
 };
@@ -199,19 +197,18 @@ export function ImportProgress({
   const shownTotal = job.state === "receiving" ? job.expected : Math.max(job.total, 1);
   const count = job.state === "receiving" ? job.total : job.done;
   const percent = Math.min(100, Math.round((count / Math.max(shownTotal, 1)) * 100));
-  const stopped = `Stopped before the end. ${job.counts.errors > 0 ? "The file below says why. " : ""}`;
   const label =
     job.state === "receiving"
       ? `Sending the file: ${job.total.toLocaleString("en-US")} of ${job.expected.toLocaleString("en-US")} rows`
       : job.state === "mailing"
-        ? `${job.short ? stopped : ""}Emailing ${job.kind === "members" ? "members" : "buyers"}: ${job.counts.mailed.toLocaleString("en-US")} sent`
+        ? `Emailing ${job.kind === "members" ? "members" : "buyers"}: ${job.counts.mailed.toLocaleString("en-US")} sent`
         : running(job.state)
           ? `Bringing it in: ${job.done.toLocaleString("en-US")} of ${job.total.toLocaleString("en-US")} rows`
           : job.state === "done"
             ? "Finished"
             : job.state === "canceled"
               ? "Canceled. What was brought in before stays."
-              : stopped.trim();
+              : "Stopped: the store is no longer there.";
   const report = `/api/store/import?${new URLSearchParams({ id: job.id, report: "1", ...(sid ? { store: sid } : {}) })}`;
   return (
     <div className="rounded-2xl bg-white p-4 ring-1 ring-line" aria-live="polite">
@@ -267,8 +264,7 @@ export function ImportProgress({
         </p>
       ) : null}
       <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
-        {/* One that stopped offers its file, which says why, also while it still emails the people it brought in. */}
-        {job.counts.errors + job.counts.skipped > 0 && (!running(job.state) || job.short) ? (
+        {job.counts.errors + job.counts.skipped > 0 && !running(job.state) ? (
           <a href={report} className="inline-flex min-h-11 items-center gap-1.5 font-bold text-violet-deep underline underline-offset-4">
             <Icon name="download" size={15} />
             Download the rows that were not brought in

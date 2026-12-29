@@ -80,7 +80,6 @@ function view(job: ImportJob) {
     done: job.done,
     counts: { ...job.counts, contacts: job.counts.contacts ?? 0, stopped: job.counts.stopped ?? 0 },
     email: job.options.email,
-    short: job.short === true,
     source: job.options.source ?? "csv",
   };
 }

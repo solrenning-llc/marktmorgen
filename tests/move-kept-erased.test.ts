@@ -72,6 +72,21 @@ async function main(): Promise<void> {
     is("readInvite finds nothing", await readInvite(store.statsId!, field), null);
   }
 
+  part("an invitation replaced by a newer one while the first is being marked kept: the newer one and its reminder stay");
+  {
+    const store = await shop();
+    const field = await invited(store);
+    const newer = JSON.stringify({ ...JSON.parse(String(await row(store, field))), job: "synthetic-newer" });
+    const restore = beforeWrite(store.statsId!, async () => redis.run(["HSET", `nl:mv:${store.statsId}`, field, newer]));
+    try {
+      await noteKept(store, BUYER, PRODUCT);
+    } finally {
+      restore();
+    }
+    is("the newer one is as it was written", await row(store, field), newer);
+    is("its reminder is still due", (await due(store, field)) !== null, true);
+  }
+
   part("control: a live invitation is marked kept and its reminder dropped");
   {
     const store = await shop();

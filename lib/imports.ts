@@ -88,7 +88,7 @@ import { ContactImportUnknownError, type ContactOutcome, type ImportedContact, M
 import { moveStopLink, remindersStoppedAmong } from "@/lib/checkout-recovery";
 import { csvLine, readConsent } from "@/lib/csv";
 import { suppressedAmong, suppressedKey, suppressionPrint } from "@/lib/suppression";
-import { grantUnlessErased, importedFor, importedFrom, importedKey } from "@/lib/imported-purchases";
+import { grantUnlessErased, importedFor, importedKey, importedRows } from "@/lib/imported-purchases";
 import { deliverableItems } from "@/lib/bundle-rules";
 import { NIMBUS_FROM, isSenderConfigured, sendBatch } from "@/lib/email";
 import { GIVE_BACK_FLOOR, GIVE_BACK_FLOOR_EXTRA_COMMANDS, giveBackToMonth, mailDay, monthlyAllowance, releaseDay, reserveDay, takeFromMonth, takeFromMonthExact } from "@/lib/mail";
@@ -448,8 +448,6 @@ export type ImportJob = {
    * the report can still say it once its rows are deleted at their deadline (reportCsv). Absent before 22/11/2026.
    */
   reason?: string;
-  /** Stopped before its last row (stopShort): it still emails the people it brought in, and then ends as failed. */
-  short?: boolean;
 };
 
 const jobKey = (id: string) => `nl:import:${id}`;
@@ -996,25 +994,6 @@ async function failWith(job: ImportJob, words: string): Promise<void> {
   await note(job, [{ line: 0, column: "", problem: words, value: "" }], "errors");
 }
 
-/**
- * Stops an import before its last row, saying why. True when people it already brought in still wait for their email:
- * their access was given and the creator asked for them to be told, so it goes on to its emails and ends as failed
- * after them; its rows are let go now. False when nobody waits: the caller ends it. The line is counted first, exactly,
- * so a count that does not read throws with nothing said yet, and the step is tried again.
- */
-async function stopShort(job: ImportJob, words: string): Promise<boolean> {
-  let waiting: number | null = 0;
-  if (job.options.email && job.kind !== "contacts") waiting = countOf(repliesFor(await redisPipeline([["SCARD", mailKey(job.id)]]), 1)?.[0]);
-  if (waiting === null) throw new UnknownReplyError("the addresses an import is to email");
-  await failWith(job, words);
-  if (waiting === 0) return false;
-  job.state = "mailing";
-  job.short = true;
-  await startRamp(job.sid, waiting);
-  await redisPipeline([saveJob(job), ["DEL", rowsKey(job.id)]]);
-  return true;
-}
-
 async function note(job: ImportJob, problems: Problem[], kind: "errors" | "skipped"): Promise<void> {
   if (!problems.length) return;
   job.counts[kind] += problems.length;
@@ -1422,16 +1401,17 @@ function classifyPurchases(listings: Awaited<ReturnType<typeof readListings>>, r
 }
 
 /**
- * Of these rows, seen by an earlier try of this step, those the store already keeps: "own" when this import itself gave
- * it, its record naming this import's job (lib/imported-purchases.ts), "other" for any other record. One HGET a row, read exactly (CX-123 rule 24): any reply but text or nothing
- * throws, the step left as it was, never taken as somebody else's grant. Nothing is read when there are no rows.
+ * Of these rows, seen by an earlier try of this step, those the store already keeps: "own" when the record names this
+ * import's job (lib/imported-purchases.ts), "other" for any other record, also one whose text does not read: the
+ * purchase is there, and it is not known to be this import's. One HGET a row, read exactly (CX-123 rule 24): any
+ * reply but text or nothing throws, and the step is left as it was. Nothing is read when there are no rows.
  */
 async function grantedByThisImport<T extends { email: string; productId: string }>(statsId: string, job: ImportJob, rows: T[]): Promise<Map<T, "own" | "other">> {
   if (!rows.length) return new Map();
   const replies = repliesFor(await redisPipeline(rows.map((v) => ["HGET", importedKey(statsId, v.email), v.productId])), rows.length);
   if (!replies || replies.some((raw) => raw !== null && typeof raw !== "string")) throw new UnknownReplyError("the purchases an import gave before");
   // Nothing there: the earlier try failed before the grant, so the row is asked for like any other.
-  return new Map(rows.flatMap((v, i) => (replies[i] === null ? [] : [[v, importedFrom([v.productId, replies[i]])[0]?.job === job.id ? "own" : "other"] as const])));
+  return new Map(rows.flatMap((v, i) => (replies[i] === null ? [] : [[v, importedRows([v.productId, replies[i]]).found[0]?.job === job.id ? "own" : "other"] as const])));
 }
 
 async function purchasesStep(job: ImportJob, store: Store, rows: string[][]): Promise<void> {
@@ -1469,14 +1449,7 @@ async function purchasesStep(job: ImportJob, store: Store, rows: string[][]): Pr
   // gave: it is "already", for the same reason with nothing asked for it.
   const before = await grantedByThisImport(statsId, job, fresh.filter((v) => retried.has(v)));
   const asked = fresh.filter((v) => !before.has(v));
-  // No room for these: the step ends the import, but only once those given before are counted and in line for their
-  // email, or a step with both would leave them never told.
-  let full: DataRoomError | null = null;
-  const answers = await grantUnlessErased(statsId, job.id, asked.map((v) => ({ email: v.email, productId: v.productId, items: v.bundle })), erasedCheck(listId), store).catch((error) => {
-    if (!(error instanceof DataRoomError)) return writeUnknown(error);
-    full = error;
-    return asked.map(() => "full" as const);
-  });
+  const answers = await grantUnlessErased(statsId, job.id, asked.map((v) => ({ email: v.email, productId: v.productId, items: v.bundle })), erasedCheck(listId), store).catch(writeUnknown);
   const answered = new Map(asked.map((v, i) => [v, answers[i]]));
   const given = fresh.map((v) => answered.get(v) ?? (before.get(v) === "other" ? "already" : "new"));
   // A repeated row is said once that step has answered: of an address it found deleted, as deleted, by its row only.
@@ -1493,7 +1466,7 @@ async function purchasesStep(job: ImportJob, store: Store, rows: string[][]): Pr
     } else if (answer === "new") {
       job.counts.added += 1;
       toMail.push(fresh[i].email);
-    } else if (answer !== "full") job.counts.already += 1;
+    } else job.counts.already += 1;
   });
   if (unseen.length) await redisPipeline([["HDEL", seenKey(job.id), ...unseen]]);
   if (job.options.email && toMail.length) {
@@ -1501,7 +1474,6 @@ async function purchasesStep(job: ImportJob, store: Store, rows: string[][]): Pr
   }
   await note(job, skipped, "skipped");
   await note(job, problems, "errors");
-  if (full) throw full;
 }
 
 // ---- The dry run -------------------------------------------------------------
@@ -1723,10 +1695,7 @@ async function membersStep(job: ImportJob, store: Store, rows: string[][], now =
     return false;
   });
   // Checked again where each is written, in the same step (INVITE_UNLESS_ERASED), as for past buyers.
-  // No room for the new ones: said once those invited before are counted and in line, as for past buyers.
-  let full: DataRoomError | null = null;
-  const noRoom = (error: DataRoomError) => void (full = error);
-  const fields = await inviteMembers(store, job.id, fresh, now, erasedCheck(listId), new Set(kept.filter((_, i) => tried.has(i))), noRoom).catch(writeUnknown);
+  const fields = await inviteMembers(store, job.id, fresh, now, erasedCheck(listId), new Set(kept.filter((_, i) => tried.has(i)))).catch(writeUnknown);
   // A repeated row is said once that step has answered, as for past buyers.
   const goneNow = new Set(fresh.filter((_, i) => fields[i] === false).map((v) => v.email));
   for (const { v, earlier } of repeats) {
@@ -1742,8 +1711,6 @@ async function membersStep(job: ImportJob, store: Store, rows: string[][], now =
       // Its membership was removed from the store after this step read the catalog (Claude 7, MEDIUM on #3473): nothing was written.
       problems.push({ line: fresh[i].line, column: "product", problem: "This membership was removed from your store while the file was being brought in", value: fresh[i].productId });
       unseen.push(`m:${fresh[i].email}|${fresh[i].productId}`);
-    } else if (field === "full") {
-      return;
     } else if (field) {
       job.counts.added += 1;
       toMail.push(field);
@@ -1753,7 +1720,6 @@ async function membersStep(job: ImportJob, store: Store, rows: string[][], now =
   if (toMail.length) await redisPipeline([["SADD", mailKey(job.id), ...toMail], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
   await note(job, skipped, "skipped");
   await note(job, problems, "errors");
-  if (full) throw full;
 }
 
 
@@ -2201,7 +2167,7 @@ export async function runImport(id: string, deadline: number): Promise<ImportJob
         if (job.cursor.batch >= count) {
           // Rows let go before they were brought in (RAW_DAYS): say so, rather than call it done.
           if (job.done < job.total) {
-            if (await stopShort(job, `The rows waited more than ${RAW_DAYS} days to be brought in, so the rest were let go. Start the import again with the rows not brought in yet.`)) continue;
+            await failWith(job, `The rows waited more than ${RAW_DAYS} days to be brought in, so the rest were let go. Start the import again with the rows not brought in yet.`);
             job.state = "failed";
             job.finishedAt = Date.now();
             const back = heldLeft(job);
@@ -2243,7 +2209,7 @@ export async function runImport(id: string, deadline: number): Promise<ImportJob
             // brought in stays, nothing more is, and the import says why
             // rather than trying the same rows again every few minutes.
             if (!(error instanceof DataRoomError)) throw error;
-            if (await stopShort(job, error.message)) continue;
+            await failWith(job, error.message);
             // The contacts already brought in are of unknown age too: their next emails still go out in portions that double.
             if (job.kind === "contacts") await startRamp(job.sid, job.counts.added + (job.counts.maybeAdded ?? 0));
             job.state = "failed";
@@ -2264,12 +2230,12 @@ export async function runImport(id: string, deadline: number): Promise<ImportJob
         const step = await mailStep(job, store);
         await redisPipeline([saveJob(job)]);
         if (step === "retry") break;
-        if (step === "done") job.state = job.short ? "failed" : "done";
+        if (step === "done") job.state = "done";
         continue;
       }
       break;
     }
-    if (job.state === "done" || job.state === "failed") {
+    if (job.state === "done") {
       job.finishedAt = Date.now();
       const back = heldLeft(job);
       await saveThenGiveBack([saveJob(job), ["SREM", ACTIVE_KEY, id], ["DEL", rowsKey(id), mailKey(id)]], job.sid, back, store);
@@ -2341,23 +2307,19 @@ export async function reportCsv(job: ImportJob): Promise<string> {
     if (gone !== 0 && gone !== 1) throw new UnknownReplyError("an expired import report deleted");
     // Said, never an empty file or "more rows like these, not listed" when none are listed; the reason a failed
     // import stopped is read from the job, never guessed from its dates (Claude 2 upbeat, LEVE on #5063).
-    if ((job.state === "failed" || job.short) && typeof job.reason === "string" && job.reason) lines.push(csvLine([0, "", job.reason, ""]));
+    if (job.state === "failed" && typeof job.reason === "string" && job.reason) lines.push(csvLine([0, "", job.reason, ""]));
     lines.push(csvLine(["", "", REPORT_GONE_WORDS, ""]));
     return `\uFEFF${lines.join("\r\n")}\r\n`;
   }
   const [rows] = await redisPipeline([["LRANGE", errorsKey(job.id), 0, MAX_REPORT_ROWS - 1]]);
-  let said = false;
   for (const raw of Array.isArray(rows) ? rows : []) {
     try {
       const [line, column, problem, value] = JSON.parse(String(raw)) as [number, string, string, string];
       lines.push(csvLine([line, column, problem, value]));
-      said ||= problem === job.reason;
     } catch {
       // A line that cannot be read is left out of the report, not the import.
     }
   }
-  // Why the import stopped is said first when a report already full had no room for its line (note).
-  if (job.reason && !said) lines.splice(1, 0, csvLine([0, "", job.reason, ""]));
   const missing = job.counts.errors + job.counts.skipped - (lines.length - 1);
   if (missing > 0) lines.push(csvLine(["", "", `And ${missing.toLocaleString("en-US")} more rows like these, not listed`, ""]));
   return `\uFEFF${lines.join("\r\n")}\r\n`;

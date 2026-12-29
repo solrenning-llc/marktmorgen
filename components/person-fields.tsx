@@ -28,6 +28,8 @@ export function PersonFields({ person, fields, initial, mark }: { person: string
   useLeaveGuard(pending || writeUnconfirmed || changed.length > 0);
 
   async function save(field: CrmField, typed: string) {
+    // What the box holds, when it was typed before the page was ready and no change was heard: never drawn over.
+    setValues((v) => ({ ...v, [field.id]: typed }));
     if (writing.current || uncertain.current) return;
     // A phone number or a web address is sent and kept in the form the store keeps it, so the link below matches it.
     const value = !typed.trim() ? typed : field.type === "phone" ? crmPhone(typed) ?? typed : field.type === "url" ? crmUrl(typed) ?? typed : typed;

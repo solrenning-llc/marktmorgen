@@ -143,7 +143,7 @@ async function main(): Promise<void> {
   redis.pipeline = line as typeof redis.pipeline;
   const words = (result: Awaited<ReturnType<typeof confirmJoin>> | null) => (result?.ok ? (result.added.joined ? "joined" : "on the list") : result?.reason);
   is("the first joins, the second is on the list already", [words(first), words(second)], ["joined", "on the list"]);
-  is("a third press, with the link used up, is told it expired", words(await confirmJoin(token, store)), "expired");
+  is("a third press, with the link used up, confirms nothing: the answer is expired", words(await confirmJoin(token, store)), "expired");
 
   part("the same, with the person off the list again before the second write");
   redis.run(["HDEL", leads, PERSON]);
@@ -163,6 +163,22 @@ async function main(): Promise<void> {
   const late = await confirmJoin(token, store);
   redis.pipeline = line as typeof redis.pipeline;
   is("someone who left in between is not told they joined", [words(first), words(late)], ["joined", "expired"]);
+
+  part("The link gone before the write, with the person not on the list and never deleted");
+  redis.run(["HDEL", leads, PERSON]);
+  later(3_600_000);
+  token = await ask();
+  let ended: unknown = null;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    const replies = await line(commands);
+    // Its seven days end just after it was read.
+    if (ended === null && isLink(commands)) ended = redis.run(["DEL", commands[0][1]]);
+    return replies;
+  }) as typeof redis.pipeline;
+  const unheld = await confirmJoin(token, store);
+  redis.pipeline = line as typeof redis.pipeline;
+  is("(control) the link was there and went, and no deletion is noted", [ended, print()], [1, 0]);
+  is("nobody is on the list, so they are not told that they joined", [words(unheld), redis.run(["HGET", leads, PERSON])], ["expired", null]);
 
   part("Read before review: pressed while the person is being deleted, with their row still there");
   redis.run(["HDEL", leads, PERSON]);

@@ -545,7 +545,7 @@ async function main(): Promise<void> {
   // ownCommandsPerPlanTried was 4: a plan naming its store is put back only while that store is live (Codex
   // L-20261120-2008, MOVE_IF_LIVE), four commands more. Rule 23 (item 12 of 9 November 2026): stripeCallsPerPlanTried was 3; a plan past its end now also gives back its
   // late payments, at most LATE_REFUND_CALLS (8) more calls: 11.
-  is("the registry's figures", declared && [declared.readCommandsPerRun, declared.ownCommandsPerPlanTried, declared.stripeCallsPerPlanTried, declared.runMs, declared.tellCommandsPerPlan], [2, 8, 11, 25_000, 17]);
+  is("the registry's figures", declared && [declared.readCommandsPerRun, declared.ownCommandsPerPlanTried, declared.stripeCallsPerPlanTried, declared.runMs, declared.tellCommandsPerPlan], [2, 8, 11, 25_000, 20]);
   redis.clear();
   emails.length = 0;
   setClock(Math.floor(realNow() / 1000));
@@ -560,23 +560,35 @@ async function main(): Promise<void> {
   const telling = await settlePlans();
   swapPipeline(real);
   is("a stuck plan whose creator is told: one email, within readCommandsPerRun + ownCommandsPerPlanTried + tellCommandsPerPlan", [telling.told, emails.length, tellCommands <= (declared?.readCommandsPerRun ?? 0) + (declared?.ownCommandsPerPlanTried ?? 0) + (declared?.tellCommandsPerPlan ?? 0), stripeCalls], [1, 1, true, 1]);
-  // The same, its email not sent: the mark is given back, the dearest a telling can be.
-  redis.clear();
-  emails.length = 0;
-  const unsent = await planStore(STUCK);
-  await redis.pipeline([["ZADD", "nl:plans:retry", Math.floor(clock / 1000) - DAY, `${STUCK}|cs_test_cost00000007|${Math.floor(clock / 1000) - 31 * DAY}|${unsent.sid}|${unsent.product}`]]);
-  let unsentCommands = 0;
-  const scriptsBefore = redis.scriptCalls;
-  swapPipeline(async (sent) => {
-    unsentCommands += sent.length;
-    return real(sent);
-  });
+  // The dearest telling: the email is not sent, so the mark goes back too; with the store's figure spent, what was
+  // counted for the email as well. A script counts as itself and the calls it made (MOVE_IF_LIVE three, the give-back two).
+  const unsent = async (session: string, spent: boolean) => {
+    redis.clear();
+    emails.length = 0;
+    const kept = await planStore(STUCK);
+    await redis.pipeline([["ZADD", "nl:plans:retry", Math.floor(clock / 1000) - DAY, `${STUCK}|${session}|${Math.floor(clock / 1000) - 31 * DAY}|${kept.sid}|${kept.product}`]]);
+    const inside: Record<string, number> = { "plan-move-if-live:v1": 3, "allowance-give-back:v1": 2 };
+    let ran = 0;
+    swapPipeline(async (sent) => {
+      for (const command of sent) {
+        ran += 1;
+        if (command[0] === "EVAL") ran += inside[/^-- marktmorgen:(\S+)/.exec(String(command[1]))?.[1] ?? ""] ?? 1_000;
+        if (spent && command[0] === "INCRBY" && String(command[1]).startsWith("nl:allow:email:")) await real([["SET", command[1], 1_000_000_000]]);
+      }
+      return real(sent);
+    });
+    const run = await settlePlans();
+    swapPipeline(real);
+    // Less the run's two reads and the plan's own first move (a GET, MOVE_IF_LIVE and its three, SREM, ZREM).
+    return { told: run.told, emails: emails.length, own: ran - (declared?.readCommandsPerRun ?? 0) - 7 };
+  };
   resendFails = true;
-  const untold = await settlePlans();
+  const down = await unsent("cs_test_cost00000007", false);
   resendFails = false;
-  swapPipeline(real);
-  unsentCommands += redis.scriptCalls - scriptsBefore;
-  is("one whose email is not sent: its commands, the scripts' own among them, within the same figures", [untold.told, emails.length, unsentCommands > tellCommands, unsentCommands <= (declared?.readCommandsPerRun ?? 0) + (declared?.ownCommandsPerPlanTried ?? 0) + (declared?.tellCommandsPerPlan ?? 0)], [0, 0, true, true]);
+  const spent = await unsent("cs_test_cost00000008", true);
+  is("not sent: nobody told", [down.told, down.emails, spent.told, spent.emails], [0, 0, 0, 0]);
+  is("within tellCommandsPerPlan, which has one more, for a product read outside the store's own record", [down.own < spent.own, spent.own + 1], [true, declared?.tellCommandsPerPlan]);
+  console.log("MEDIDO", down.own, spent.own);
   is("the route's budget is the registry's", new RegExp(`const PLANS_MS = ${(declared?.runMs ?? 0).toLocaleString("en-US").replace(",", "_")};`).test(route), true);
 
   Date.now = realNow;

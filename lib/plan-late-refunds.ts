@@ -263,12 +263,16 @@ export async function refundLatePayments(account: string, subscription: string, 
   // dispute of what a partial refund left, read before them.
   const slots = LATE_REFUNDS_PER_TRY;
   if (owed.length + checks.length + lost.length > slots) left = true;
-  // Those the creator was told of go after all the others still to give back, and after the reads: each day the same ones would take every place.
-  const line = [
+  // Those the creator was told of go after all the others still to give back, and after the reads: each day the same ones
+  // would take every place. Among themselves they begin with another one each day, for the same reason.
+  const ranked = [
     ...owed.map((one) => ({ invoice: one.invoice, rank: asked(one.invoice) ? 3 : 0 })),
     ...lost.map((one) => ({ invoice: one.invoice, rank: asked(one.invoice) ? 4 : 1 })),
     ...checks.map((one) => ({ invoice: one.paid.invoice, rank: 2 })),
-  ].sort((a, b) => a.rank - b.rank).map((one) => one.invoice);
+  ].sort((a, b) => a.rank - b.rank);
+  const told = ranked.filter((one) => one.rank > 2);
+  const first = told.length ? Math.floor(Date.now() / 86_400_000) % told.length : 0;
+  const line = [...ranked.filter((one) => one.rank <= 2), ...told.slice(first), ...told.slice(0, first)].map((one) => one.invoice);
   const turn = new Set(line.slice(0, slots));
   const unread = [...line.slice(slots), ...contested];
   for (const one of lost.filter(({ invoice }) => turn.has(invoice))) {
@@ -383,8 +387,8 @@ export async function refundLatePayments(account: string, subscription: string, 
     const state = refundState(refund, one.intent, one.give, one.currency);
     if (state === "unknown") throw new Error("a plan's late refund's answer was not this payment's refund");
     if (state === "failed") {
-      // Refused by Stripe (a closed card, say): nothing was given back; tried again on the next pass.
-      console.error("a plan's late refund was refused by Stripe; tried again", one.invoice);
+      // Refused by Stripe (a closed card, say): nothing was given back; the next pass makes it again unless it was the last (LATE_REFUND_FAILURES_MOST).
+      console.error("a plan's late refund was refused by Stripe; left owed", one.invoice);
       left = true;
       short.push(one.invoice);
       continue;

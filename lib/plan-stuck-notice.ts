@@ -20,8 +20,9 @@
  *
  * It is the store's own email, as the one about a checkout Stripe would not
  * open is (lib/checkout-trouble.ts): taken from the store's email figure
- * before it is sent, at most once per plan (the caller keeps the plan's
- * "told" mark, and lets it go when this answers "unsent").
+ * before it is sent, at most once per plan about its end, and once per invoice
+ * about what is still to refund (the caller keeps the marks, and lets one go
+ * when this answers "unsent").
  */
 import { createHash } from "node:crypto";
 import { NIMBUS_FROM, isSenderConfigured, sendEmailOutcome } from "@/lib/email";
@@ -158,7 +159,7 @@ function toldBy(outcome: "sent" | "refused" | "uncertain", what: string, session
 }
 
 /**
- * Emails the store's owner, once a plan, about a payment after the plan's end still to refund: "told", "unsent" or
+ * Emails the store's owner, once an invoice, about a payment after the plan's end still to refund: "told", "unsent" or
  * "nobody", as tellPlanStuck answers.
  */
 export async function tellPlanOwed(plan: OwedPlan): Promise<"told" | "unsent" | "nobody"> {

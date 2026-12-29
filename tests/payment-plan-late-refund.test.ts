@@ -735,6 +735,28 @@ async function main(): Promise<void> {
     Date.now = () => clock * 1000;
   }
 
+  part("Payments the creator was told of take turns: one that could be refunded is not kept waiting by those that cannot");
+  {
+    reset();
+    redis.clear();
+    Date.now = () => clock * 1000;
+    // Four after the end: Stripe refuses three for good, and the balance does not cover the fourth till day 10.
+    const four = plan(2, 170, 6);
+    const late = four.invoices.slice(2);
+    for (const row of late.slice(0, 3)) refusedFor.set(row.charge.payment_intent, "charge_expired_for_refund");
+    balance = 0;
+    await rememberPlan(ACCOUNT, four.session);
+    let refundedOn = -1;
+    for (let day = 0; day <= 20 && refundedOn < 0; day += 1) {
+      Date.now = () => (clock + day * DAY) * 1000;
+      if (day === 10) balance = 1_000_000;
+      await finishPlan(ACCOUNT, four.session, { asked: () => day >= 4 } as Parameters<typeof finishPlan>[2]).catch(() => null);
+      if (madeFor(late[3]).length) refundedOn = day;
+    }
+    is("refunded within as many days as there are payments told of", refundedOn >= 10 && refundedOn < 14, true);
+    Date.now = () => clock * 1000;
+  }
+
   part("A try stays within the registry's Stripe calls");
   reset();
   const declared = (registry as Record<string, unknown>).PLAN_SETTLE_RUN as Record<string, number>;

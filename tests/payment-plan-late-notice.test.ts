@@ -7,7 +7,7 @@
  *     figure, saying the payment taken after the agreed end was refunded and that the plan has ended. A second pass,
  *     or a pass through the buyer's thanks page, never sends it again; an email that could not be sent (the provider
  *     down) is sent on the next day's pass, once;
- *   - the creator, once per plan, when a payment after the end has been owed for PLAN_OWED_TELL_DAYS (3) because
+ *   - the creator, once per invoice, when a payment after the end has been owed for PLAN_OWED_TELL_DAYS (3) because
  *     their balance does not cover it or Stripe refused the refund: an email saying what is to be refunded and what
  *     to do. Never before those days, never twice; until then only the log knew;
  *   - a try stays within the registry's figures (PLAN_SETTLE_RUN in tests/plan-cost-registry.ts), and the buyer's
@@ -599,13 +599,31 @@ async function main(): Promise<void> {
       if (day === 4) {
         const [line] = (await redis.pipeline([["ZRANGE", "nl:plans:retry", 0, -1]])) as string[][];
         const parts = (line.find((member) => member.startsWith(`${ACCOUNT}|${wait.session}|`)) ?? "").split("|");
-        is("refunded, its buyer not told: in the line, its watch not begun", [parts[1], parts[8] ?? ""], [wait.session, ""]);
+        is("refunded, its buyer not told: in the line, and watched from now", [parts[1], parts[8] ?? ""], [wait.session, String(Math.floor(Date.now() / 1000))]);
         failLast();
       }
       tick(1);
     }
     is("the creator told of each debt, once", [toldOn, made().map((one) => one.status)], [[3, 8], ["failed"]]);
     await redis.pipeline([["DEL", "nl:plans:retry"]]);
+
+    // Refunded, its buyer not told, and the account refuses us from the next day on: it has ended, so its creator is
+    // never told that its end could not be saved, and it is let go once its watch is over.
+    balance = 1_000_000;
+    const shut = plan(2, 80, 3, "late-buyer-shut@example.com");
+    await remember(ACCOUNT, shut.session, about);
+    resendFails = true;
+    await settlePlans();
+    resendFails = false;
+    const mails = to(OWNER).length;
+    shutOut = true;
+    let stuck = 0;
+    for (let day = 1; day <= 45; day += 1) {
+      tick(1);
+      stuck += (await settlePlans()).stuck;
+    }
+    shutOut = false;
+    is("ended and refunded, its account then refusing us: never stuck, nothing said to its creator, let go in the end", [stuck, to(OWNER).length - mails, await inALine(shut.session)], [0, 0, false]);
 
     // Settled and watched; made again late in the watch, on a day the buyer's mark does not read.
     balance = 1_000_000;

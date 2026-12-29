@@ -406,9 +406,10 @@ export async function settlePlans(
     }
     if (state === "untold") {
       // Every late payment given back, a buyer still to be told: tried again the next day, nothing owed any more. One
-      // owed after this (that refund failed) is a debt of its own, and its creator is told of it.
+      // owed after this (that refund failed) is a debt of its own, and its creator is told of it. Its watch begins here:
+      // it has ended and is refunded, so an account that refuses us from now on never makes it stuck.
       counts.untold += 1;
-      await moveTo(member, now + NEXT_RUN, memberOf({ ...entry, since: now + NEXT_RUN, owed: 0, owedTold: "", watch: watchAfter(entry.watch, outcome, now) }));
+      await moveTo(member, now + NEXT_RUN, memberOf({ ...entry, since: now + NEXT_RUN, owed: 0, owedTold: "", watch: watchAfter(entry.watch, outcome, now) || now }));
       continue;
     }
     if (state === "owed") {

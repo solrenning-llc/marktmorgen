@@ -24,7 +24,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
-import { claimHandle, setStripeAccount, setSubscription, storeFolder, storeForEmail } from "@/lib/store";
+import { claimHandle, setStripeAccount, setSubscription, storeFolder, storeForEmail, storeRef } from "@/lib/store";
 import { type Hands, CLOSING_STATE_SAVE, closeEnded, closeOne, closingOf, closingLetter } from "@/lib/plan-closing";
 import { CLOSING_DAYS, WARN_MONTH_DAYS, WARN_WEEK_DAYS } from "@/lib/plan-closing-rules";
 import {
@@ -220,7 +220,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
         else row.draft.metadata.closing_draft = mark;
       }
     }
-    return json({ id: drafted[1], status: "draft" });
+    return json({ id: drafted[1], object: "invoice", status: "draft", auto_advance: row?.draft?.auto_advance ?? false });
   }
   const voided = path.match(/^\/invoices\/(in_\w+)\/void$/);
   if (voided) {
@@ -766,7 +766,9 @@ async function main() {
   await daily(sam, Sm, 0, 0);
   is("at the hold the draft is kept as a draft, marked", [samSub.draft!.auto_advance, samSub.draft!.metadata.closing_draft], [false, String(Sm)]);
   await setSubscription(sam, { customerId: "cus_sam0001", subscriptionId: "sub_samplan02", active: true, tier: "creator", cycle: "month", trialEnds: 0 });
-  await releaseRestarted(Date.now() + 60_000, tellStaysOpen, Date.now());
+  const walked = await releaseRestarted(Date.now() + 60_000, tellStaysOpen, Date.now());
+  const samRef = storeRef((await storeForEmail(sam))!);
+  is("the store is let go in one run", walked.find((r) => r.key === samRef)?.state, "released");
   is("on the release it goes on as it was", [samSub.draft!.auto_advance, samSub.draft!.metadata.closing_draft], [true, undefined]);
   is("and the creator's letter says voided invoices do not come back", sent.filter((m) => m.to === sam)[0]?.text.includes("invoices we voided when your plan ended do not come back"), true);
 

@@ -15,7 +15,9 @@
  *                   every day (retryHolds), and counted for the creator.
  *   releaseHolds    the plan was started again before the closing: each one
  *                   goes on exactly as it was, nothing charged for the days
- *                   between (voided invoices are never charged)
+ *                   between (voided invoices are never charged). Its kept
+ *                   drafts go on first: a member with one that did not stays
+ *                   held, so the next day's run finds it again (#4394)
  *   releaseRestarted  the daily job's walk of the stores held, for the plans
  *                   started again since (the store record leaves the line of
  *                   ended plans the moment a plan runs, so the closing job
@@ -34,24 +36,22 @@
  *   nl:closing:paid:<folder>   hash  subscription -> its last payment (PaidPeriod), from the hold to the closing
  *   nl:closing:work:<folder>   hash  where the hold and the release stopped, the members not held yet
  *                                    ("f:<sub>"), those past the call budget ("o:<sub>"), what is
- *                                    left of the budget ("calls"), the ending it was set for ("of"), the drafts each
- *                                    hold kept ("d:<sub>") and the days those left over were tried ("dtry")
+ *                                    left of the budget ("calls") and the ending it was set for ("of"),
+ *                                    the drafts a member's hold kept ("d:<sub>") and the days on which
+ *                                    one of them did not go on ("dtry:<sub>")
  *   nl:closing:held            sorted set  a store's key -> when its plan ended, while its members are held
  *   nl:closing:final           sorted set  a store's key -> when its plan ended, from its closing day's start to its end
  *
  * Every write to Stripe carries an idempotency key and every call is taken
  * from the closing's budget first (STRIPE_CALLS_PER_MEMBER for each member
- * the cap allows), but for a draft that did not go on with its member's
- * release: its later tries (draftsLeft) take nothing from the budget and carry
- * no key, since the same write twice changes nothing. Nothing here is silent: what was not done is logged and
+ * the cap allows). Nothing here is silent: what was not done is logged and
  * counted for the creator's notices.
  */
 import { StripeError, onAccount } from "@/lib/stripe-account";
 import { StripeListUnreadable } from "@/lib/stripe-list";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { signedOf } from "@/lib/redis-count";
-import { UnknownReplyError, countOf, countWithin, repliesFor, stringList } from "@/lib/redis-reply";
-import { STRIPE_TIMEOUT_MS } from "@/lib/fetch-timeout";
+import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { type Store, saleHandles, storeFolder, storeForRefExact, storeRef } from "@/lib/store";
 import { standingOf } from "@/lib/plan-standing";
 import { normaliseEmail } from "@/lib/auth";
@@ -76,12 +76,6 @@ export const HELD_INDEX = "nl:closing:held";
 export const FINAL_INDEX = "nl:closing:final";
 const SUB_ID = /^sub_[A-Za-z0-9]{6,64}$/;
 const INVOICE_ID = /^in_[A-Za-z0-9]{6,64}$/;
-/** An invoice's statuses once it is no longer a draft. */
-const PAST_DRAFT: ReadonlySet<unknown> = new Set(["open", "paid", "void", "uncollectible"]);
-/** A subscription that is over: nothing of it is charged again. */
-const OVER: ReadonlySet<unknown> = new Set(["canceled", "incomplete_expired"]);
-/** The most daily runs in which the drafts left over from a release are tried. */
-export const DRAFT_TRIES = 14;
 const INTENT_ID = /^pi_[A-Za-z0-9]{6,64}$/;
 /** What became of a member's refund, as PaidPeriod.r names it. */
 const PAID_OUTCOMES: ReadonlySet<string> = new Set(["done", "short", "disputed", "pending", "none", "over"]);
@@ -330,30 +324,25 @@ async function holdOne(account: string, folder: string, sub: Row, endedAt: numbe
   if (!(await takeCalls(folder, 5 + (plan ? 0 : REFUND_CALLS_PER_MEMBER)))) return "over";
   // Every list read and checked row by row before any write (ownInvoices): a row that is not the member's own decides nothing.
   const customer = idOf(sub.customer);
+  // A draft that this hold kept before it was cut short, or that the hold still on the member did, is ours to let go again.
+  const ours = new Set<unknown>([String(endedAt), sub.metadata?.store_hold || String(endedAt)]);
   const open = ownInvoices(await onAccount("GET", account, `/invoices?${new URLSearchParams({ subscription: id, status: "open", limit: "10" })}`), id, customer, "an open invoice");
-  const listed = ownInvoices(await onAccount("GET", account, `/invoices?${new URLSearchParams({ subscription: id, status: "draft", limit: "10" })}`), id, customer, "a draft");
-  const drafts = listed.filter((d) => d.auto_advance !== false);
-  // One a hold kept before, and marked: a run cut short left it so, and it is to go on with the others on a release.
-  const kept = listed.filter((d) => d.auto_advance === false && Boolean((d.metadata as Record<string, unknown> | null | undefined)?.closing_draft));
+  const drafts = ownInvoices(await onAccount("GET", account, `/invoices?${new URLSearchParams({ subscription: id, status: "draft", limit: "10" })}`), id, customer, "a draft").filter((d) => d.auto_advance !== false || ours.has((d.metadata as Row["metadata"])?.closing_draft));
   let paid: Record<string, unknown>[] = [];
   if (!plan) {
     const query = new URLSearchParams({ subscription: id, status: "paid", limit: "10" });
     query.append("expand[]", "data.payments");
     paid = ownInvoices(await onAccount("GET", account, `/invoices?${query}`), id, customer, "a paid invoice");
   }
-  // A void each; a draft kept now and let go again on a release, or only let go, one an earlier run kept.
-  if (!(await takeCalls(folder, open.length + kept.length + 2 * drafts.length))) return "over";
+  // A void each; a draft kept now and let go again on a release.
+  if (!(await takeCalls(folder, open.length + 2 * drafts.length))) return "over";
   for (const invoice of open) {
     await onAccount("POST", account, `/invoices/${encodeURIComponent(invoice.id as string)}/void`, undefined, undefined, `closing-void:${invoice.id}`);
-  }
-  // Written down before the first is kept, never after: one kept and written nowhere would stay a draft for good.
-  if (kept.length + drafts.length) {
-    const note = ["HSET", workKey(folder), `d:${id}`, [...kept, ...drafts].map((d) => d.id).join(",")];
-    if (countWithin((repliesFor(await redisPipeline([note]), 1) ?? [])[0], note) === null) throw new UnknownReplyError("the drafts a closing's hold keeps (HSET)");
   }
   for (const invoice of drafts) {
     await onAccount("POST", account, `/invoices/${encodeURIComponent(invoice.id as string)}`, new URLSearchParams({ auto_advance: "false", "metadata[closing_draft]": String(endedAt) }), undefined, `closing-draft:${invoice.id}:${endedAt}`);
   }
+  if (drafts.length) await redisPipeline([["HSET", workKey(folder), `d:${id}`, drafts.map((d) => d.id).join(",")]]);
   const email = memberEmail(sub);
   if (!plan) {
     const period = paid.map((invoice) => paidPeriodOf(invoice, email)).find((p): p is PaidPeriod => p !== null) ?? null;
@@ -543,80 +532,43 @@ export async function retryHolds(store: Store, endedAt: number, until: number): 
   return holdCounts(folder);
 }
 
-/** What one call to Stripe may still take of a step that ends at `until`; none is begun after it. */
-function within(until: number): number {
-  const ms = until - Date.now();
-  if (ms <= 0) throw new Error("the step's time is over; Stripe was not asked");
-  return Math.floor(Math.max(50, Math.min(STRIPE_TIMEOUT_MS, ms)));
-}
+/**
+ * The daily runs that try a draft before its member is let go without it. Two: a page with a member still held is read
+ * again the next day and none after it is, so one more would keep the members of the later pages held longer than the
+ * draft's failure did before it was tried again.
+ */
+export const DRAFT_TRIES = 2;
+
+/** What an invoice that is no longer a draft says of itself. */
+const FINALIZED = new Set<unknown>(["open", "paid", "void", "uncollectible"]);
 
 /**
- * One draft its member's hold kept, let go on as it was. It has gone on once Stripe says so of this invoice: it
- * advances by itself, or is no longer a draft. Refused, or answered with anything else, it is read. One that is not
- * there any more waits for nothing of ours. Whatever is left throws, and it is tried again.
+ * Lets one draft that a hold kept go on. True only when Stripe says of that invoice that it advances by itself, or that
+ * it is no longer a draft, or is not there: an answer that says neither (refused, lost, or another shape) is read once.
+ * A key for each day: Stripe answers a key it has seen with what it said then, a failure of its own included.
  */
-async function draftBack(account: string, draft: string, until: number, key?: string): Promise<void> {
+async function draftGoesOn(account: string, folder: string, draft: string, day: number): Promise<boolean> {
   const path = `/invoices/${encodeURIComponent(draft)}`;
-  const wentOn = (reply: unknown) => {
-    const invoice = isOwnReply(reply, draft) ? (reply as { status?: unknown; auto_advance?: unknown }) : null;
-    return Boolean(invoice && (PAST_DRAFT.has(invoice.status) || (invoice.status === "draft" && invoice.auto_advance === true)));
-  };
+  const on = (reply: unknown) => isOwnReply(reply, draft) && ((reply as Row).auto_advance === true || FINALIZED.has((reply as Row).status));
   try {
-    if (wentOn(await onAccount("POST", account, path, new URLSearchParams({ auto_advance: "true", "metadata[closing_draft]": "" }), undefined, key, within(until)))) return;
+    if (on(await onAccount("POST", account, path, new URLSearchParams({ auto_advance: "true", "metadata[closing_draft]": "" }), undefined, `closing-draft-back:${draft}:${day}`))) return true;
   } catch (error) {
-    if (!(error instanceof StripeError)) throw error;
-    if (error.code === "resource_missing") return;
-    console.error("a draft a closing's hold kept was refused; it is read", error);
+    console.error("a draft that a closing's hold kept was not let go on; it is read", error);
   }
-  if (!wentOn(await onAccount("GET", account, path, undefined, undefined, undefined, within(until)))) throw new Error("a draft a closing's hold kept did not go on");
+  if (!(await takeCalls(folder, 1))) return false;
+  try {
+    return on(await onAccount("GET", account, path));
+  } catch (error) {
+    if (error instanceof StripeError && error.status === 404 && error.code === "resource_missing") return true;
+    console.error("a draft that a closing's hold kept could not be read", error);
+    return false;
+  }
 }
 
-/**
- * The drafts still written down once every held member was let go: of a member whose draft failed after its own
- * release, or whose drafts were kept and whose own hold then failed (#4394). Nothing at Stripe says that they are
- * ours, so the store's record of them is not deleted while one waits: each is tried on every daily run, DRAFT_TRIES
- * of them at the most, and then left a draft on the creator's account, said in the log. A member who has left is not
- * charged by a draft: it stays the draft it is. Answers how many members' drafts still wait.
- */
-async function draftsLeft(account: string, folder: string, until: number): Promise<number> {
-  const work = await stringsOf(["HGETALL", workKey(folder)], "the drafts a closing kept (HGETALL)", true);
-  const left = work.flatMap((field, at) => (at % 2 === 0 && field.startsWith("d:") ? [{ field, id: field.slice(2), drafts: work[at + 1].split(",") }] : []));
-  if (!left.length) return 0;
-  if (!left.every(({ id, drafts }) => SUB_ID.test(id) && drafts.every((draft) => INVOICE_ID.test(draft)))) throw new UnknownReplyError("the drafts a closing kept (HGETALL)");
-  const tries = countOf((repliesFor(await redisPipeline([["HINCRBY", workKey(folder), "dtry", 1]]), 1) ?? [])[0]);
-  if (tries === null) throw new UnknownReplyError("the days a closing's drafts were tried (HINCRBY)");
-  if (tries > DRAFT_TRIES) {
-    console.error(`drafts a closing's hold kept did not go on in ${DRAFT_TRIES} runs; left drafts on the creator's account`, account, left.flatMap(({ drafts }) => drafts).join(","));
-    return 0;
-  }
-  let waiting = left.length;
-  await inTurn(left, until, async ({ field, id, drafts }) => {
-    try {
-      const sub = await onAccount("GET", account, `/subscriptions/${encodeURIComponent(id)}`, undefined, undefined, undefined, within(until)).catch((error: unknown) => {
-        if (error instanceof StripeError && error.code === "resource_missing") return null;
-        throw error;
-      });
-      if (sub && !isOwnReply(sub, id)) throw new Error("Stripe answered for another subscription");
-      if (sub && !OVER.has(sub.status)) {
-        // Held still (its release is another run's), or in a state that cannot be read: its drafts wait.
-        if (!chargeable(sub as Row) || (sub as Row).metadata?.store_hold) throw new Error("the member of a kept draft is not known to be let go");
-        for (const draft of drafts) await draftBack(account, draft, until);
-      }
-      await redisPipeline([["HDEL", workKey(folder), field]]);
-      waiting -= 1;
-    } catch (error) {
-      console.error("drafts a closing's hold kept did not go on; tried again tomorrow", error);
-    }
-  });
-  return waiting;
-}
-
-/**
- * Lets every held member of the store go again, as they were. `done` when every one was reached; `waiting` is how many
- * members' drafts are still to go on then. A store that ended again leaves those to its new hold, which keeps them.
- */
-export async function releaseHolds(store: Store, until: number, nowSeconds = Math.floor(Date.now() / 1000)): Promise<{ done: boolean; released: number; failed: number; waiting: number }> {
-  const out = { done: true, released: 0, failed: 0, waiting: 0 };
+/** Lets every held member of the store go again, as they were. `done` when every one was reached. */
+export async function releaseHolds(store: Store, until: number, nowSeconds = Math.floor(Date.now() / 1000)): Promise<{ done: boolean; released: number; failed: number }> {
+  const out = { done: true, released: 0, failed: 0 };
+  const freed: string[] = [];
   const account = store.stripeAccountId;
   if (!account) return out;
   const folder = await storeFolder(storeRef(store));
@@ -633,16 +585,21 @@ export async function releaseHolds(store: Store, until: number, nowSeconds = Mat
         const replies = repliesFor(await redisPipeline([["HGET", workKey(folder), `d:${id}`]]), 1);
         const kept = replies ? replies[0] : undefined;
         if (kept !== null && (typeof kept !== "string" || !kept.split(",").every((d) => INVOICE_ID.test(d)))) throw new UnknownReplyError("the drafts a closing's hold kept (HGET)");
-        await onAccount("POST", account, `/subscriptions/${encodeURIComponent(id)}`, releaseBody(sub, nowSeconds), undefined, `closing-release:${id}:${sub.metadata?.store_hold}`);
-        out.released += 1;
-        // The drafts its hold kept as drafts go on as they were (their calls were taken with the hold); voided invoices do
-        // not come back. The member is let go by now: one that fails stays written down, and is tried again (draftsLeft).
-        try {
-          for (const draft of typeof kept === "string" ? kept.split(",") : []) await draftBack(account, draft, until, `closing-draft-back:${draft}:${sub.metadata?.store_hold}`);
-          if (typeof kept === "string") await redisPipeline([["HDEL", workKey(folder), `d:${id}`]]);
-        } catch (error) {
-          console.error("a member was let go, and a draft its hold kept did not go on; tried again", error);
+        // The drafts its hold kept go on as they were (their calls were taken with the hold), before the member does: the
+        // member's hold is how the next run finds them, and a draft left behind by a member let go would stay one for
+        // good (#4394). Voided invoices do not come back.
+        const waits: string[] = [];
+        for (const draft of typeof kept === "string" ? kept.split(",") : []) if (!(await draftGoesOn(account, folder, draft, Math.floor(nowSeconds / 86_400)))) waits.push(draft);
+        if (waits.length) {
+          const counted = repliesFor(await redisPipeline([["HINCRBY", workKey(folder), `dtry:${id}`, 1]]), 1);
+          const days = counted ? countOf(counted[0]) : null;
+          if (days === null || days < DRAFT_TRIES) throw new Error("a draft its hold kept did not go on: the member stays held");
+          console.error("plan-closing: a member is let go with a draft that did not go on; it stays a draft on the creator's Stripe account", waits.join(","));
         }
+        await onAccount("POST", account, `/subscriptions/${encodeURIComponent(id)}`, releaseBody(sub, nowSeconds), undefined, `closing-release:${id}:${sub.metadata?.store_hold}`);
+        if (typeof kept === "string") await redisPipeline([["HDEL", workKey(folder), `d:${id}`]]);
+        freed.push(id);
+        out.released += 1;
       } catch (error) {
         failed += 1;
         console.error("letting a held member's charges go again failed; tried again tomorrow", error);
@@ -653,7 +610,9 @@ export async function releaseHolds(store: Store, until: number, nowSeconds = Mat
     return all && failed === 0;
   });
   out.done = reached && out.failed === 0;
-  if (out.done && standingOf(store, nowSeconds) !== "ended") out.waiting = await draftsLeft(account, folder, until);
+  // The store stays in the line for others: what a member let go had paid last is not kept with them. They are charged
+  // again from now on, and a new closing writes down their last payment then, never over one still here (HSETNX).
+  if (!out.done && freed.length) await redisPipeline([["HDEL", paidKey(folder), ...freed]]);
   return out;
 }
 
@@ -724,7 +683,7 @@ export type Released = { key: string; state: "released" | "held" | "closing" | "
  * The daily walk of the stores whose members are held: a store whose plan
  * runs again (or ended again, on another day) has every member let go, its
  * buyers told it stays (`staysOpen`, lib/closing-buyers.ts), and leaves the
- * line once no draft of theirs waits (draftsLeft). Bounded by `deadline`; what is not reached is the next day's.
+ * line. Bounded by `deadline`; what is not reached is the next day's.
  */
 export async function releaseRestarted(deadline: number, staysOpen: (store: Store, until: number) => Promise<boolean>, now = Date.now()): Promise<Released[]> {
   if (!isRedisConfigured()) return [];
@@ -772,7 +731,7 @@ export async function releaseRestarted(deadline: number, staysOpen: (store: Stor
     try {
       const done = await releaseHolds(store, deadline, Math.floor(now / 1000));
       const told = done.done ? await staysOpen(store, deadline) : false;
-      if (!done.done || !told || done.waiting) {
+      if (!done.done || !told) {
         out.push({ key, state: "held" });
         continue;
       }

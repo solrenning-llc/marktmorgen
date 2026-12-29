@@ -107,7 +107,9 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
  */
 const realNow = Date.now.bind(Date), realSetTimeout = globalThis.setTimeout;
 let skipped = 0;
-Date.now = () => realNow() + skipped;
+/** The clock's own time while it is held still: then only the pauses skipped move it, so a busy machine counts the same tries. */
+let held: number | null = null;
+Date.now = () => (held ?? realNow()) + skipped;
 async function waitsSkipped<T>(work: () => T): Promise<Awaited<T>> {
   globalThis.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
     if (typeof ms === "number" && ms > 0 && /\bat takeLock\d* \(/.test(new Error().stack ?? "")) {
@@ -240,6 +242,7 @@ async function main() {
     //    it, SWITCH_REQUEST_UNITS): with every try at a lock that somebody else lets go only at the last, the price not made yet, and each end.
     const random = Math.random;
     Math.random = () => 0;
+    held = realNow();
     try {
       const unpriced = async () => {
         for (const key of redis.keys().filter((name) => /^nl:(tier|yearly):price:/.test(name))) await pipeline([["DEL", key]]);
@@ -269,6 +272,7 @@ async function main() {
       is(`${flow}: within the commands and the calls to Stripe that the route's requests are counted for`, [most.commands <= SWITCH_COMMANDS, most.calls <= SWITCH_STRIPE_WAITS], [true, true]);
     } finally {
       Math.random = random;
+      held = null;
     }
     is(`${flow}: busy is said honestly`, membershipWords("en").manageNotices.busy.body.includes("look at your membership"), true);
   }

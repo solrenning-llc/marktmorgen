@@ -16,7 +16,7 @@
  *   - the product still offers its yearly price (lib/yearly-price.ts), in the
  *     currency the member pays in, and that year costs less than twelve of
  *     the member's own monthly payments, so the saving said is theirs;
- *   - no discount on the membership: a coupon for a few months would
+ *   - no discount on the membership, its item or its customer: a coupon for a few months would
  *     otherwise come off a whole year's payment;
  *   - no affiliate share still running for a set number of months: a year
  *     paid at once inside those months would give the affiliate a share of
@@ -81,8 +81,7 @@ export function affiliateMonthsLeft(meta: Record<string, string> | null | undefi
 export function discounted(sub: YearlySub): boolean {
   if (sub.discount !== undefined && sub.discount !== null) return true;
   if (!Array.isArray(sub.discounts) || sub.discounts.length > 0) return true;
-  const customer = sub.customer && typeof sub.customer === "object" ? (sub.customer as { discount?: unknown }) : null;
-  if (customer?.discount !== null) return true;
+  if ((sub.customer as { discount?: unknown } | null | undefined)?.discount !== null) return true;
   const items: unknown = sub.items?.data;
   // Items that do not read might have one too, and are never an error: one membership's would stop its whole store.
   return !Array.isArray(items) || items.some((item) => !Array.isArray(item?.discounts) || item.discounts.length > 0);

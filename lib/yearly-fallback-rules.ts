@@ -19,7 +19,7 @@
  *     currency, charged automatically (never sent as an invoice to pay by
  *     hand), past due on that renewal (not canceled, not set to end, not
  *     paused), not driven by a subscription schedule, with no discount (on
- *     the subscription or on its item) and no affiliate share still running
+ *     the subscription, its item or its customer) and no affiliate share still running
  *     for a set number of months (yearly-switch-rules' own reasons, read the
  *     same way), and paid with a method that can carry a change made only if
  *     paid (PENDING_UPDATE_METHODS: never a bank debit, never unknown);

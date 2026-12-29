@@ -251,7 +251,7 @@ async function main(): Promise<void> {
       }
     };
     const mark = (i: number) => `nl:call:confirmed:${sessionId("n", i)}`;
-    const five = ["GET", "GET", "SMEMBERS", "EXISTS", "MGET"], writes = ["SADD", "EXISTS"];
+    const five = ["GET", "GET", "SMEMBERS", "MGET", "EXISTS"], writes = ["SADD", "EXISTS"];
 
     await holdSession(store, PAID, sessionId("n", 60), nowSeconds() + 3_600);
     is("one held just now: two left, and no mark or record is asked for", [await read(), sent], [2, ["GET", "GET"]]);
@@ -296,7 +296,7 @@ async function main(): Promise<void> {
       return pipeline(commands);
     }) as typeof redis.pipeline;
     try {
-      is("every one of them paid for and written down: nothing is written again", [(await packageState(record)).left, sent], [2, ["SMEMBERS", "EXISTS", "MGET"]]);
+      is("every one of them paid for and written down: nothing is written again", [(await packageState(record)).left, sent], [2, ["SMEMBERS", "MGET", "EXISTS"]]);
     } finally {
       redis.pipeline = pipeline;
     }
@@ -350,15 +350,14 @@ async function main(): Promise<void> {
     is("431 days on: none", (await packageState((await readBought(PAID))!)).left, 0);
   }
 
-  part("A session confirmed, or a mark that expires, while the package is read frees nothing");
-  // What happens just before each command of the reading, as another request or the clock may do between two of them.
-  const between = async (tag: string, at: string, happens: (package_: string) => Promise<void> | void, written: boolean) => {
+  part("A session confirmed, or a mark that expires, while the package is read frees nothing, then or later");
+  // What happens just before one command of the first reading, as another request or the clock may do; then two more readings.
+  const between = async (tag: string, at: string, happens: (paid: string) => Promise<void> | void, marked: number[]) => {
     const { store, product } = await setUp();
     const PAID = checkoutId(tag);
     await buy(store, product, PAID, 0);
     for (let i = 0; i < 2; i += 1) await holdSession(store, PAID, sessionId(tag, i), nowSeconds() - 3_600);
-    if (written) redis.run(["SET", `nl:call:confirmed:${sessionId(tag, 1)}`, "1", "EX", CONFIRMED_SECONDS]);
-    const bought = (await readBought(PAID))!;
+    for (const i of marked) redis.run(["SET", `nl:call:confirmed:${sessionId(tag, i)}`, "1", "EX", CONFIRMED_SECONDS]);
     const pipeline = redis.pipeline.bind(redis);
     redis.pipeline = (async (commands: (string | number)[][]) => {
       const replies: unknown[] = [];
@@ -371,17 +370,25 @@ async function main(): Promise<void> {
       }
       return replies;
     }) as typeof redis.pipeline;
+    const left = async () => (await packageState((await readBought(PAID))!)).left;
     try {
-      return (await packageState(bought)).left;
+      const first = await left();
+      is(`${at} was sent, and it happened just before`, redis.pipeline === pipeline, true);
+      return [first, await left(), await left()];
     } finally {
       redis.pipeline = pipeline;
     }
   };
-  for (const at of ["SMEMBERS", "EXISTS", "MGET"]) {
-    is(`confirmed just before ${at}: two left`, await between("r", at, (paid) => confirm(paid, sessionId("r", 1)), false), 2);
-  }
-  const gone = () => void redis.run(["DEL", `nl:call:confirmed:${sessionId("g", 1)}`]);
-  is("a mark not written down that expires between the count and the marks: not known which, so both sessions are spent", await between("g", "MGET", gone, true), 1);
+  const expires = (tag: string) => () => void redis.run(["DEL", `nl:call:confirmed:${sessionId(tag, 0)}`]);
+  const paidFor = (tag: string) => (paid: string) => confirm(paid, sessionId(tag, 1));
+  for (const at of ["SMEMBERS", "MGET"]) is(`confirmed just before ${at}: two left, on every reading`, await between("r", at, paidFor("r"), []), [2, 2, 2]);
+  is("confirmed between the marks and their count: not known which, so both are spent once; then two left", await between("r", "EXISTS", paidFor("r"), []), [1, 2, 2]);
+  is("a mark not written down that expires between the marks and their count: two left, on every reading", await between("g", "EXISTS", expires("g"), [0]), [2, 2, 2]);
+  is("and one more confirmed at that moment: seen by the next reading", await between("h", "EXISTS", async (paid) => { expires("h")(); await paidFor("h")(paid); }, [0]), [2, 1, 1]);
+  const another = () => void redis.run(["SADD", `nl:call:confirmed:${sessionId("k", 1)}`, "of another kind"]);
+  is("a mark beside one of another kind is written down all the same", await between("k", "SMEMBERS", another, [0]), [1, 1, 1]);
+  redis.run(["DEL", `nl:call:confirmed:${sessionId("k", 0)}`, `nl:call:confirmed:${sessionId("k", 1)}`]);
+  is("so it stays spent once both are gone", (await packageState((await readBought(checkoutId("k")))!)).left, 2);
 
   // Claude 7 on #3487 (MÉDIO, cost): spent() reads the package's record (SMEMBERS) and may write a seen session down
   // (SADD, EXPIRE, EXISTS, DEL); the orders page meters what it sends.

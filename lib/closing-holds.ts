@@ -40,8 +40,9 @@
  *
  * Every write to Stripe carries an idempotency key and every call is taken
  * from the closing's budget first (STRIPE_CALLS_PER_MEMBER for each member
- * the cap allows), but for the second try of a draft that did not go on
- * (secondTry): a read, a write and one more for each such draft. Nothing here is silent: what was not done is logged and
+ * the cap allows), but for what a draft that did not go on adds: the mark
+ * on its member, and the second try (secondTry), which is a read, a write and
+ * one more for each such draft. Nothing here is silent: what was not done is logged and
  * counted for the creator's notices.
  */
 import { onAccount } from "@/lib/stripe-account";
@@ -553,7 +554,7 @@ async function draftsGoOn(account: string, drafts: string[], hold: string, until
 /**
  * The run after one that let a member go with a draft that failed (#4394): it is asked for once more, and then left as
  * it is. Their subscription is read first, since the search can be behind: nothing is asked for a member who left, or
- * is held again, nor while the store's plan is ended (a new hold replaces the mark).
+ * is held again, nor while the store's plan is ended (a new hold, if it holds them, replaces the mark).
  */
 async function secondTry(store: Store, account: string, id: string, drafts: string[], folder: string, until: number, nowSeconds: number): Promise<void> {
   if (standingOf(store, nowSeconds) === "ended") return;

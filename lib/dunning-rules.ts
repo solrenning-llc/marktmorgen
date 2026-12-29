@@ -55,12 +55,12 @@ export function reminderDue(reminders: ReminderCount, firstAt: number, sent: num
 
 /**
  * What is still owed on an open invoice, in cents: its `amount_remaining`, which is what Stripe's page to pay on asks
- * for (#4419). 0 when nothing is left. Null when it does not say: missing, not a whole number, below zero, or above the
- * `amount_due` it is what is left of. An email about it then goes without an amount, and Stripe's page shows it.
+ * for (#4419). Null when it does not say: missing, not a whole number, below one cent, or above the `amount_due` it is
+ * what is left of. An email about it then goes without an amount, and Stripe's page shows it.
  */
 export function stillOwed(invoice: { amount_due?: unknown; amount_remaining?: unknown }): number | null {
   const left = invoice.amount_remaining;
-  return Number.isSafeInteger(left) && (left as number) >= 0 && (left as number) <= Number(invoice.amount_due) ? (left as number) : null;
+  return Number.isSafeInteger(left) && (left as number) >= 1 && (left as number) <= Number(invoice.amount_due) ? (left as number) : null;
 }
 
 /**

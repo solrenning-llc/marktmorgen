@@ -154,7 +154,7 @@ export type FailedPlan = {
   subscription: string;
   invoice: string;
   email: string;
-  /** What is still owed (stillOwed, lib/dunning-rules.ts): 0 when nothing is left to pay, null when the invoice does not say. */
+  /** What is still owed (stillOwed, lib/dunning-rules.ts), or null when the invoice does not say. */
   amountCents: number | null;
   payUrl: string;
   /** When Stripe tries the card again, in seconds, or 0 when it will not. */
@@ -244,16 +244,6 @@ export async function sendFailedPlanNotices(): Promise<{ sent: number; failed: n
       counts.seen += 1;
       const due = failedPlan(subscription);
       if (!due) continue;
-      if (due.amountCents === 0) {
-        // Nothing left to ask for, so no email and no claim. Stripe still calls the renewal unpaid, and that is written down.
-        try {
-          if (!due.afterTrial) await recordUnpaidRenewal(subscription);
-        } catch (error) {
-          counts.failed += 1;
-          console.error("writing down an unpaid renewal did not work", error);
-        }
-        continue;
-      }
       // Claimed before anything is done, so a second run never writes twice.
       const key = `nl:remind:failed:${due.invoice}`;
       const [claimed] = await redisPipeline([["SET", key, "1", "NX", "EX", 90 * DAY]]);

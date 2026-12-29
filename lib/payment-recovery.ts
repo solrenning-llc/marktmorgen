@@ -236,9 +236,6 @@ async function remindFailed(store: Store, deadline: number): Promise<number> {
     // Only an invoice still open, with money on it, a page to pay it on and an
     // address to write to. Anything else is Stripe's to settle, not ours.
     if (!subId || !invoiceId || invoice?.status !== "open" || billed <= 0 || !payUrl.startsWith("https://") || !to) continue;
-    // Nothing left to pay (#4419): no email, no claim, nothing changed at Stripe. A balance that does not read is not that.
-    const owed = stillOwed(invoice);
-    if (owed === 0) continue;
     // A partial invoice is unknown (CX-123 rule 24, as cameBack reads its rows): when Stripe tries the card again is a
     // time, or null for never, and the money is in the currency Stripe names. Missing or of another shape, the email
     // would guess both ("won't be tried again", the store's currency): nothing is claimed, changed or sent on it.
@@ -296,6 +293,7 @@ async function remindFailed(store: Store, deadline: number): Promise<number> {
       const language = parseLanguage(store.language);
       const locale = LANGUAGES[language].locale;
       const next = typeof retry === "number" && retry > 0 ? retry : 0;
+      const owed = stillOwed(invoice);
       const mail = failedPaymentEmail({
         storeName: store.name,
         title: titles.get(sub.metadata?.product ?? "") || null,

@@ -5353,18 +5353,24 @@ class HeldBack:
         except BaseException as e: raise told_with(e, left)
 
 
+def causes(error):
+    """error and the errors it was raised from, in order, each once: a chain can come back to one already in it."""
+    chain = []
+    while error is not None and not any(error is e for e in chain): chain.append(error); error = error.__cause__
+    return chain
+
+
 def told_with(first, left):
     """first, the error to raise, with left, what undoing the work could not do, told in it, and what left was raised from:
     in its text where first is a SystemExit or an error of the system (then a SystemExit), else as the last of its causes,
-    so an interruption is still itself for what catches it. Where one of the two is None, the other."""
+    so an interruption is still itself for what catches it. Where one of the two is None, the other. A handler can raise
+    one error again for a second signal, so an error already in first's causes is not told twice: that would be a circle."""
     if first is None or left is None: return first or left
     if isinstance(first, (OSError, SystemExit)):
-        said = [first]
-        while left: said.append(left); left = left.__cause__
-        return SystemExit("; ".join(str(e) if isinstance(e, SystemExit) else described(e) for e in said))
-    last = first
-    while last.__cause__: last = last.__cause__
-    last.__cause__ = left
+        return SystemExit("; ".join(str(e) if isinstance(e, SystemExit) else described(e) for e in [first] + [e for e in causes(left) if e is not first]))
+    ours = causes(first)
+    more = [e for e in causes(left) if not any(e is o for o in ours)]
+    if more: more[-1].__cause__ = None; ours[-1].__cause__ = more[0]
     return first
 
 

@@ -12424,6 +12424,30 @@ check("an interruption that comes as a run is ended or its group is removed is r
        ["KeyboardInterrupt: SIGUSR1", "MemoryError: m", "SystemExit: kept"],
        ["GeneratorExit: SIGUSR2", "FileNotFoundError: " + NO_FOLDER],
        [f"SystemExit: FileNotFoundError: {NO_FOLDER}; MemoryError: m; kept"], ["MemoryError: m", "ValueError: its own", "SystemExit: kept"]])
+def line_of(error):
+    """The text of error and of each of its causes in turn, or that they are a circle."""
+    said, seen = [], []
+    while error is not None and not any(error is e for e in seen): seen.append(error); said.append(str(error)); error = error.__cause__
+    return said + ["a circle"] * (error is not None)
+def told_again(first, left):
+    """The line of what told_with gives for the two, and of that told once more an error of its own."""
+    got = review.told_with(first, left)
+    return line_of(got), line_of(review.told_with(got, ValueError("last")))
+def same_error():
+    """An error that a handler raises again for a second signal, once it was raised from what a run left."""
+    error = KeyboardInterrupt("same"); return error, review.told_with(error, SystemExit("kept"))
+AGAIN, ROUND = KeyboardInterrupt("same"), caused(MemoryError("a"), ValueError("b"))
+ROUND.__cause__.__cause__ = ROUND
+check("an error that a handler raises again, already among the causes, is told once, with every other, and nothing goes round"
+      " for ever: raised again itself, after another error raised from it, with a cause of its own, or a circle of somebody else's",
+      [told_again(*same_error()), told_again(AGAIN, caused(SystemExit("kept"), AGAIN)),
+       told_again(caused(KeyboardInterrupt("new"), AGAIN := caused(KeyboardInterrupt("same"), ValueError("its own"))),
+                  caused(SystemExit("kept"), caused(MemoryError("m"), AGAIN))),
+       told_again(KeyboardInterrupt("new"), ROUND)],
+      [(line, line + ["last"]) for line in (["same", "kept"], ["same", "kept"], ["new", "same", "its own", "kept", "m"], ["new", "a", "b"])])
+again = caused(OSError(5, "io"), None)
+check("and where the error is said in one text, each is said once",
+      str(review.told_with(again, caused(SystemExit("kept"), again))), "OSError: [Errno 5] io; kept")
 check("a run whose working directory is not there raises its own error, its group removed too; so are those whose processes"
       " could not be ended, neither error hiding the other; and where no group can be made, nothing is left open",
       [failing(cwd=os.path.join(TMP, "no-folder")), failing(end_processes=SystemExit("stuck")), failing(remove=SystemExit("kept")),

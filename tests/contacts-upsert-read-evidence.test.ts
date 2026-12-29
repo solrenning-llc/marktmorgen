@@ -1,8 +1,8 @@
 /**
  * CX-123 rule 24, lib/contacts.ts upsertContact: before it writes an address,
- * it reads the address's row (HGET), the list's size (HLEN) and whether the
- * address was deleted from the store (HEXISTS on its fingerprint). HGET
- * answers text or nothing; HLEN and HEXISTS answer a count. A reply in any
+ * it reads the address's row (HGET), the list's size (HLEN) and when the
+ * address was deleted from the store (HGET of its fingerprint, nothing when it
+ * was not). HGET answers text or nothing; HLEN answers a count. A reply in any
  * other shape, or a pipeline that answers fewer replies than it was sent, is
  * unknown: it is never read as "nobody on the list by that address", "room on
  * the list" or "never deleted". Read that way, a person who unsubscribed was
@@ -23,8 +23,8 @@ const real = redis.pipeline.bind(redis);
 let inject: ((batch: Command[], values: unknown[]) => unknown[]) | null = null;
 redis.pipeline = (async (batch: Command[]) => {
   const values = await real(batch);
-  // Only upsertContact's first read (HGET, HLEN, the fingerprint's HEXISTS) is changed.
-  if (inject && batch.length === 3 && batch[0][0] === "HGET" && batch[1][0] === "HLEN" && batch[2][0] === "HEXISTS") return inject(batch, values);
+  // Only upsertContact's first read (HGET, HLEN, the fingerprint's HGET) is changed.
+  if (inject && batch.length === 3 && batch[0][0] === "HGET" && batch[1][0] === "HLEN" && batch[2][0] === "HGET") return inject(batch, values);
   return values;
 }) as typeof redis.pipeline;
 
@@ -113,14 +113,15 @@ async function main(): Promise<void> {
   }
 
   const erasedReplies: [string, unknown][] = [
-    ["nothing", null],
-    ["text", "1"],
-    ["two", 2],
-    ["a list", [1]],
+    ["a number", 1],
+    ["a list", ["1"]],
     ["true", true],
+    ["no reply at all", undefined],
+    // As it reads when the deletion comes just after: the write's own check finds it.
+    ["nothing", null],
   ];
   for (const [what, value] of erasedReplies) {
-    part(`Whether the address was deleted, answered as ${what}`);
+    part(`When the address was deleted, answered as ${what}`);
     reset();
     inject = (_batch, values) => [values[0], values[1], value];
     const outcome = await attempt(ERASED, { agreed: true, explicit: false, source: "import" });
@@ -131,6 +132,26 @@ async function main(): Promise<void> {
   part("A new address with every reply in shape is still written");
   reset();
   is("a sign-up with the box checked joins", [await attempt(NEW, reload), JSON.parse(row(NEW) as string).agreed], ["written", true]);
+
+  part("A write that changes nothing, of a contact no store is joined with: its answer lost, the row says it is there");
+  const Real = Date, still = Date.now();
+  globalThis.Date = class extends Real {
+    constructor(...given: [] | [string | number]) { super(...((given.length ? given : [still]) as [number])); }
+    static now() { return still; }
+  } as DateConstructor;
+  reset();
+  const first = [await attempt(NEW, reload), row(NEW)];
+  const before = redis.pipeline;
+  let lost = 0;
+  redis.pipeline = (async (batch: Command[]) => {
+    const values = await real(batch);
+    if (batch[0][0] === "EVAL") { lost += 1; throw new Error("synthetic network failure"); }
+    return values;
+  }) as typeof redis.pipeline;
+  const again = [await attempt(NEW, reload), row(NEW)];
+  redis.pipeline = before;
+  globalThis.Date = Real;
+  is("written both times, the same row", [first[0], again, lost], ["written", ["written", first[1]], 1]);
   done();
 }
 

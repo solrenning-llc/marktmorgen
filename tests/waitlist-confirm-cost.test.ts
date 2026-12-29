@@ -106,8 +106,8 @@ async function main(): Promise<void> {
     } finally {
       redis.pipeline = real;
     }
-    // At its worst the sign-up's first round is CONTACT_COMMANDS_MOST.upsertPublic (the deleted mark's time read and
-    // the read back of an answer in another shape, which a healthy run does not make); each round more pays first.
+    // At its worst the sign-up's first round is CONTACT_COMMANDS_MOST.upsertPublic (the read back of an answer in
+    // another shape, which a healthy run does not make); each round more pays first.
     const worst = commands - signUp + (signUp > 0 ? CONTACT_COMMANDS_MOST.upsertPublic : 0);
     return { commands, taken, ok, first, worst, signUp };
   }

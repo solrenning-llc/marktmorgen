@@ -16,7 +16,7 @@ import { withinStore } from "@/lib/metered-limits";
 import { createHash } from "node:crypto";
 import { WAIT_TOKEN, newWaitlistToken as newToken, waitlistTokenKey as tokenKey, parseStoreWaitlistGrant, type StoreWaitlistGrant as TokenGrant } from "@/lib/waitlist-tokens";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { type DataStore, countData, dataKey, giveData, noteData, takeData } from "@/lib/store-data";
+import { DataRoomError, type DataStore, countData, dataKey, giveData, noteData, takeData } from "@/lib/store-data";
 import { HASH_TAKE_ALL, HASH_TAKE_FIELD, takenPairs } from "@/lib/redis-take";
 import { UnknownReply, exactReplies, plainList } from "@/lib/redis-exact";
 import { dataBytes } from "@/lib/store-data-rules";
@@ -461,9 +461,9 @@ export async function confirmSpot(token: string, store: Store | null): Promise<{
   if (entry.c && store.listId) {
     const added = await upsertContact(store.listId, grant.e, { agreed: true, explicit: true, clicks: entry.k === true, source: "free", at: new Date().toISOString(), sid: store.sid, fence: { key: tokenKey(token), seconds: CONFIRM_SECONDS } }, store, () => takePublicRequest(store, "public")).catch((error) => {
       console.error("could not add a waitlist address to a list", error);
-      // An answer that is not known is not finished (CX-123 rule 24): the link is pressed again. A full list or room
-      // still confirms the spot.
-      return error instanceof UnknownReplyError ? ("again" as const) : null;
+      // Only a room that is full confirms the spot without the list, as a full list does: pressing again would not
+      // change it. Any other failure is a press not finished (CX-123 rule 24; #6101), and the link is pressed again.
+      return error instanceof DataRoomError ? null : ("again" as const);
     });
     if (added === "again") return { ok: false, reason: "busy", first: !entry.ok };
     if (added?.gone) return { ok: false };

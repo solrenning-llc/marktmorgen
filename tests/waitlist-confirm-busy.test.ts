@@ -2,11 +2,11 @@
  * A waitlist confirmation refused because the store's public requests ran out (WAIT_CONFIRM_UNITS, #4404) never
  * tells the buyer their link expired (review of #4404, Claude 4 cloud AD, LEVE; VR item 2: nothing untrue shown to a
  * customer): the page asks them to press it again later, and "This link has expired" is kept for a link that is gone. A
- * press whose sign-up to the list was not answered, or in another shape (reviews of #5996), says the same: it claims
- * neither that the spot is confirmed or not, nor that the link works, since none of it may be known. The spot counts as
- * the store's lead once, on the press that confirmed it, or, for somebody deleted from the store before they came back,
- * on the one that puts them on the list. The words are said in every language the page speaks, in the same heading and
- * paragraph as every other notice.
+ * press whose sign-up to the list Redis refused, or did not answer, or answered in another shape (reviews of #5996),
+ * says the same: it claims neither that the spot is confirmed or not, nor that the link works, since none of it may be
+ * known. The spot counts as the store's lead once, on the press that confirmed it, or, for somebody deleted from the
+ * store before they came back, on the one that puts them on the list. The words are said in every language the page
+ * speaks, in the same heading and paragraph as every other notice.
  *
  * Synthetic only: the in-memory Redis stand-in, no email sent.
  */
@@ -18,6 +18,7 @@ import { confirmSpot, joinWaitlist, readWaitToken, setSoon } from "@/lib/waitlis
 import { takePublicRequest } from "@/lib/traffic";
 import { GIVING_WORDS } from "@/lib/buyer-words/giving";
 import { leadsKey } from "@/lib/contacts";
+import { joinedKeys } from "@/lib/joined-stores";
 import { readLifeRecord } from "@/lib/stats";
 import { countsFrom } from "@/lib/path-facts";
 import { POST } from "@/app/api/store/waitlist/confirm/route";
@@ -85,14 +86,34 @@ async function main(): Promise<void> {
       return () => { redis.pipeline = real; };
     };
     const cases = [
+      { name: "refused by Redis", email: "wait-refused@example.com", fail: (email: string) => {
+        for (const key of joinedKeys(email)) redis.run(["SET", key, "not a set"]);
+        return () => { for (const key of joinedKeys(email)) redis.run(["DEL", key]); };
+      } },
       { name: "never answered, nothing written", email: "wait-lost@example.com", fail: () => listWrite(() => { throw new Error("synthetic network failure"); }) },
+      { name: "Was RED (#6101): its first reading never answered", email: "wait-unread@example.com", fail: (email: string) => {
+        const real = redis.pipeline.bind(redis);
+        redis.pipeline = (async (commands: (string | number)[][]) => {
+          if (commands[0]?.[0] === "HGET" && commands[0]?.[1] === leadsKey(store.listId!) && commands[0]?.[2] === email) throw new Error("synthetic network failure");
+          return real(commands);
+        }) as typeof redis.pipeline;
+        return () => { redis.pipeline = real; };
+      } },
+      { name: "Was RED (#6101): the store's room could not be counted", email: "wait-uncounted@example.com", fail: () => {
+        const real = redis.pipeline.bind(redis);
+        redis.pipeline = (async (commands: (string | number)[][]) => {
+          if (String(commands[0]?.[1]).startsWith("-- marktmorgen:store-data:") && commands[0].includes("ct")) throw new Error("synthetic network failure");
+          return real(commands);
+        }) as typeof redis.pipeline;
+        return () => { redis.pipeline = real; };
+      } },
       { name: "answered in another shape, nothing written", email: "wait-unknown@example.com", fail: () => listWrite((commands) => commands.map(() => "?")) },
     ];
     for (const { name, email, fail } of cases) {
       is(`(control) ${name}: they join`, await joinWaitlist({ store, product, email, consent: true, ip: "4.4.4.5", origin: "https://marktmorgen.com" }), "sent");
       const link = sent[sent.length - 1].match(/token=([0-9a-f]{48})/)?.[1] ?? "";
       const before = await leads();
-      const heal = fail();
+      const heal = fail(email);
       const status = await press(link);
       const again = await confirmSpot(link, store);
       heal();
@@ -110,7 +131,7 @@ async function main(): Promise<void> {
       is(`(control) ${name}: somebody deleted from the store joins again`, [mark(), await joinWaitlist({ store, product, email: back, consent: true, ip: "4.4.4.6", origin: "https://marktmorgen.com" })], [true, "sent"]);
       const theirs = sent[sent.length - 1].match(/token=([0-9a-f]{48})/)?.[1] ?? "";
       const then = await leads();
-      const healed = fail();
+      const healed = fail(back);
       const said = await press(theirs);
       healed();
       is(`${name}: theirs is not on the list, and no lead while the mark of the deletion is there`, [said, mark(), listed(back), (await leads()) - then], ["busy", true, false, 0]);
@@ -118,12 +139,24 @@ async function main(): Promise<void> {
       is(`${name}: and one more press makes no other`, [await press(theirs), (await leads()) - then], ["confirmed", 1]);
     }
 
+    // One more window: the store's emails of this one are spent.
+    Date.now = () => realNow() + 64 * 86_400_000;
+    // Full is an answer, not a failure: pressing again would not change it, so the spot is confirmed without the list.
+    is("(control) somebody joins, and the store's room is full when they confirm", await joinWaitlist({ store, product, email: "wait-full@example.com", consent: true, ip: "4.4.4.8", origin: "https://marktmorgen.com" }), "sent");
+    const fullLink = sent[sent.length - 1].match(/token=([0-9a-f]{48})/)?.[1] ?? "";
+    const room = redis.pipeline.bind(redis);
+    redis.pipeline = (async (commands: (string | number)[][]) =>
+      String(commands[0]?.[1]).startsWith("-- marktmorgen:store-data:") && commands[0].includes("ct") ? commands.map(() => [0, 1]) : room(commands)) as typeof redis.pipeline;
+    const whenFull = await press(fullLink);
+    redis.pipeline = room;
+    is("a full room confirms the spot, without the list", [whenFull, listed("wait-full@example.com")], ["confirmed", false]);
+
     // With no request left to pay for it, the press that puts them back does not ask for the lead.
     const poor = "back-poor@example.com";
     redis.run(["HSET", suppressedKey(store.listId!), suppressionPrint(store.listId!, poor), String(Math.floor(realNow() / 1000) - 86_400)]);
     is("(control) one more who was deleted joins again", await joinWaitlist({ store, product, email: poor, consent: true, ip: "4.4.4.7", origin: "https://marktmorgen.com" }), "sent");
     const last = sent[sent.length - 1].match(/token=([0-9a-f]{48})/)?.[1] ?? "";
-    const heal = cases[0].fail();
+    const heal = cases[0].fail(poor);
     is("(control) their first press is not finished", await press(last), "busy");
     heal();
     const real = redis.pipeline.bind(redis);

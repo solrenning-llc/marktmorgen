@@ -32,6 +32,30 @@ test("a dispute's id is taken in both forms Stripe gives, and in no other", () =
     assert.equal(bindStripeDisputePurchase(input)?.dispute ?? null, bound ? id : null, id);
   }
 });
+test("a payment that is not by card, whose charge is py_, is bound under the same conditions", () => {
+  const other = () => {
+    const input = fixture();
+    input.session.payment_intent.latest_charge.id = "py_fixture";
+    input.dispute.charge = "py_fixture";
+    return input;
+  };
+  const bound = bindStripeDisputePurchase(other());
+  assert.equal(bound?.charge, "py_fixture");
+  assert.equal(bound?.purchase, "cs_test_fixture0001");
+  assert.equal(bound?.disputedAmount, 500);
+  // The charge's own evidence is asked for as for a card's, and both records must name the same charge.
+  for (const patch of [{ id: "ch_fixture" }, { id: "pyr_fixture" }, { object: "payment" }, { paid: false }, { captured: false }, { amount_captured: undefined }, { amount_captured: 800 }, { payment_intent: "pi_other" }, { currency: "eur" }]) {
+    const input = other();
+    Object.assign(input.session.payment_intent.latest_charge, patch);
+    assert.equal(bindStripeDisputePurchase(input), null, JSON.stringify(patch));
+  }
+  for (const id of ["pyr_fixture", "re_fixture", "xpy_fixture"]) {
+    const input = other();
+    input.session.payment_intent.latest_charge.id = id;
+    input.dispute.charge = id;
+    assert.equal(bindStripeDisputePurchase(input), null, id);
+  }
+});
 test("renames work only through server-resolved sale handles", () => {
   const input = fixture();
   input.saleHandles = new Set(["unrelated"]);

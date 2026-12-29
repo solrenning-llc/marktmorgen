@@ -16,6 +16,8 @@ function id(value: unknown, prefix: string): string | null {
 }
 /** A checkout's id as Stripe gives it, cs_live_ or cs_test_ and its own letters (#4713), as the store's other readers take it. */
 export const DISPUTED_CHECKOUT = /^cs_(?:test|live)_[A-Za-z0-9]{10,200}$/;
+/** A charge's id is ch_ for a card and py_ for some other ways to pay; the object is a charge in both (as lib/closing-refunds.ts). */
+const CHARGE = "(?:ch|py)";
 function integer(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
@@ -25,8 +27,8 @@ export type StripePurchaseBinding = {
   checkoutCreatedAt: number; chargeCreatedAt: number; amount: number; disputedAmount: number; currency: string;
 };
 /**
- * This initial adapter supports fully captured Checkout payments with an expanded charge.
- * Missing/mismatched records, subscription invoices and other payment rails return
+ * This initial adapter supports fully captured Checkout payments with an expanded charge, whichever way to pay made it.
+ * Missing/mismatched records, subscription invoices and payments with no charge return
  * null; callers must show unavailable evidence rather than guess a relationship.
  */
 export function bindStripeDisputePurchase(input: {
@@ -47,10 +49,10 @@ export function bindStripeDisputePurchase(input: {
   const intent = row(session.payment_intent);
   const charge = row(intent?.latest_charge);
   const paymentIntent = id(intent, "pi");
-  const chargeId = id(charge, "ch");
+  const chargeId = id(charge, CHARGE);
   if (!intent || !charge || intent.object !== "payment_intent" || charge.object !== "charge" ||
       !paymentIntent || !chargeId || intent.status !== "succeeded" || charge.paid !== true || charge.captured !== true ||
-      id(dispute.charge, "ch") !== chargeId ||
+      id(dispute.charge, CHARGE) !== chargeId ||
       id(dispute.payment_intent, "pi") !== paymentIntent ||
       id(charge.payment_intent, "pi") !== paymentIntent) return null;
   if (!integer(session.amount_total) || !integer(charge.amount) || !integer(charge.amount_captured) || !integer(dispute.amount) ||

@@ -33,6 +33,12 @@ test("a dispute whose id starts with dp_ is read by that id", async () => {
   assert.equal(result.ok && result.binding.dispute, "dp_fixture");
   assert.equal(state.calls[0].path, "/disputes/dp_fixture");
 });
+test("a dispute of a payment that is not by card (a py_ charge) is reviewed whole", async () => {
+  reset(); const f = fixture(); f.dispute.charge = "py_fixture"; f.listed.data[0].payment_intent.latest_charge.id = "py_fixture";
+  state.replies.push(f.dispute, f.listed);
+  const result = await readDisputePurchaseReview(store, "du_fixture");
+  assert.equal(result.ok && result.binding.charge, "py_fixture");
+});
 test("missing funding or first allowance prevents every provider request", async () => {
   reset(); state.funded = false;
   assert.deepEqual(await readDisputePurchaseReview(store, "du_fixture"), { ok: false, reason: "funding" });

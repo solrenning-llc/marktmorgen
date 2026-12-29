@@ -7,7 +7,7 @@ import {MemoryRedis} from "@/lib/redis-memory";
 
 const arity=(name:string)=>`ERR wrong number of arguments for '${name.toLowerCase()}' command`;
 const invalid:[(string|number)[],string][]=[];
-for(const name of ["DEL","MGET"])invalid.push([[name],arity(name)]);
+for(const name of ["DEL","MGET","EXISTS"])invalid.push([[name],arity(name)]);
 for(const name of ["HDEL","SADD","LPUSH","RPUSH","HMGET"]){
  for(const tail of [[],["key"]])invalid.push([[name,...tail],arity(name)]);
 }

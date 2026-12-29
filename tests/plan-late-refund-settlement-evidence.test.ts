@@ -87,7 +87,9 @@ test("the daily job retains the plan until full refund settlement is proven", as
  try {
    const recovered = await settlePlans();
    // Settled; kept only to be read again a week on for a refund Stripe fails later (#3367, LOW 1 of 6938631896).
-   const [, due] = await redisPipeline([["SMEMBERS", "nl:plans:pending"], ["ZRANGEBYSCORE", "nl:plans:retry", "-inf", String(Math.floor(Date.now() / 1000) + 6 * DAY)]]);
-   assert.deepEqual([recovered.done, (due as unknown[]).some((x) => String(x).includes(session)), posts], [1, false, 0]);
+   const at = Math.floor(Date.now() / 1000);
+   const mine = async (from: string, to: string) => (await redisPipeline([["ZRANGEBYSCORE", "nl:plans:retry", from, to]]))[0] as unknown[];
+   const [sooner, then] = [await mine("-inf", String(at + 6 * DAY)), await mine(`(${at + 6 * DAY}`, String(at + 7 * DAY))];
+   assert.deepEqual([recovered.done, sooner.some((x) => String(x).includes(session)), then.some((x) => String(x).includes(session)), posts], [1, false, true, 0]);
  } finally { Date.now = realNow; }
 });

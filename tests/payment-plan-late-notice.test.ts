@@ -150,7 +150,7 @@ const inALine = async (session: string) => {
 };
 /**
  * Settled with its late payments given back: out of the new plans, and in the retry line only to be read again
- * LATE_REFUND_RECHECK_DAYS from now for a refund Stripe fails later (#3367, LOW 1 of 6938631896), never sooner (as a
+ * LATE_REFUND_RECHECK_DAYS from now, less the hour a daily run may start early by, for a refund Stripe fails later (#3367, LOW 1 of 6938631896), never sooner (as a
  * plan kept for an email is, the next day).
  */
 const settledWatched = async (session: string) => {
@@ -158,7 +158,7 @@ const settledWatched = async (session: string) => {
   const [pending, retry] = await redis.pipeline([["SMEMBERS", "nl:plans:pending"], ["ZRANGEBYSCORE", "nl:plans:retry", "-inf", "+inf", "WITHSCORES"]]);
   const rows = retry as string[];
   const mine = rows.flatMap((m, i) => (i % 2 === 0 && m.startsWith(`${ACCOUNT}|${session}|`) ? [Number(rows[i + 1])] : []));
-  return !(pending as string[]).some((m) => m.startsWith(`${ACCOUNT}|${session}|`)) && mine.length === 1 && mine[0] >= now + plans.LATE_REFUND_RECHECK_DAYS * 86_400;
+  return !(pending as string[]).some((m) => m.startsWith(`${ACCOUNT}|${session}|`)) && mine.length === 1 && Math.abs(mine[0] - (now + plans.LATE_REFUND_RECHECK_DAYS * 86_400 - 3_600)) <= 60;
 };
 /** Whether the creator's account refuses us. */
 let shutOut = false;

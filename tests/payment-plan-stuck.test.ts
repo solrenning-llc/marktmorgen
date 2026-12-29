@@ -545,7 +545,7 @@ async function main(): Promise<void> {
   // ownCommandsPerPlanTried was 4: a plan naming its store is put back only while that store is live (Codex
   // L-20261120-2008, MOVE_IF_LIVE), four commands more. Rule 23 (item 12 of 9 November 2026): stripeCallsPerPlanTried was 3; a plan past its end now also gives back its
   // late payments, at most LATE_REFUND_CALLS (8) more calls: 11.
-  is("the registry's figures", declared && [declared.readCommandsPerRun, declared.ownCommandsPerPlanTried, declared.stripeCallsPerPlanTried, declared.runMs, declared.tellCommandsPerPlan], [2, 8, 11, 25_000, 15]);
+  is("the registry's figures", declared && [declared.readCommandsPerRun, declared.ownCommandsPerPlanTried, declared.stripeCallsPerPlanTried, declared.runMs, declared.tellCommandsPerPlan], [2, 8, 11, 25_000, 17]);
   redis.clear();
   emails.length = 0;
   setClock(Math.floor(realNow() / 1000));
@@ -560,6 +560,23 @@ async function main(): Promise<void> {
   const telling = await settlePlans();
   swapPipeline(real);
   is("a stuck plan whose creator is told: one email, within readCommandsPerRun + ownCommandsPerPlanTried + tellCommandsPerPlan", [telling.told, emails.length, tellCommands <= (declared?.readCommandsPerRun ?? 0) + (declared?.ownCommandsPerPlanTried ?? 0) + (declared?.tellCommandsPerPlan ?? 0), stripeCalls], [1, 1, true, 1]);
+  // The same, its email not sent: the mark is given back, the dearest a telling can be.
+  redis.clear();
+  emails.length = 0;
+  const unsent = await planStore(STUCK);
+  await redis.pipeline([["ZADD", "nl:plans:retry", Math.floor(clock / 1000) - DAY, `${STUCK}|cs_test_cost00000007|${Math.floor(clock / 1000) - 31 * DAY}|${unsent.sid}|${unsent.product}`]]);
+  let unsentCommands = 0;
+  const scriptsBefore = redis.scriptCalls;
+  swapPipeline(async (sent) => {
+    unsentCommands += sent.length;
+    return real(sent);
+  });
+  resendFails = true;
+  const untold = await settlePlans();
+  resendFails = false;
+  swapPipeline(real);
+  unsentCommands += redis.scriptCalls - scriptsBefore;
+  is("one whose email is not sent: its commands, the scripts' own among them, within the same figures", [untold.told, emails.length, unsentCommands > tellCommands, unsentCommands <= (declared?.readCommandsPerRun ?? 0) + (declared?.ownCommandsPerPlanTried ?? 0) + (declared?.tellCommandsPerPlan ?? 0)], [0, 0, true, true]);
   is("the route's budget is the registry's", new RegExp(`const PLANS_MS = ${(declared?.runMs ?? 0).toLocaleString("en-US").replace(",", "_")};`).test(route), true);
 
   Date.now = realNow;

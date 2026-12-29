@@ -105,6 +105,8 @@ const markOf = (invoice: string): string => createHash("sha256").update(invoice)
  * at exactly a day, a run a few minutes early skipped the plan to the day after (#3367, LOW 3 of 6938631896).
  */
 const NEXT_RUN = DAY - 3_600;
+/** The next look at a watched plan, an hour short of its days for the same reason. */
+const NEXT_LOOK = LATE_REFUND_RECHECK_DAYS * DAY - 3_600;
 
 /**
  * Whether Stripe refused a call because of the creator's own account: our access to it revoked, or the account
@@ -360,7 +362,7 @@ export async function settlePlans(
       if (now - watch < LATE_REFUND_WATCH_DAYS * DAY) {
         if (entry.watch) counts.watched += 1;
         else counts.done += 1;
-        const at = now + LATE_REFUND_RECHECK_DAYS * DAY;
+        const at = now + NEXT_LOOK;
         await moveTo(member, at, memberOf({ ...entry, since: at, owed: 0, owedTold: "", watch }));
         continue;
       }
@@ -381,7 +383,7 @@ export async function settlePlans(
         continue;
       }
       counts.watched += 1;
-      const at = now + (past >= 0 || (failure !== null && !isAccountRefusal(failure)) ? NEXT_RUN : LATE_REFUND_RECHECK_DAYS * DAY);
+      const at = now + (past >= 0 || (failure !== null && !isAccountRefusal(failure)) ? NEXT_RUN : NEXT_LOOK);
       await moveTo(member, at, memberOf({ ...entry, since: at }));
       continue;
     }

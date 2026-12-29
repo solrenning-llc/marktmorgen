@@ -712,6 +712,29 @@ async function main(): Promise<void> {
     Date.now = () => clock * 1000;
   }
 
+  part("A watched plan is looked at by the seventh daily run after, even one that starts a little early");
+  for (const answers of [true, false]) {
+    reset();
+    redis.clear();
+    Date.now = () => clock * 1000;
+    const w = plan(2, 70, 3);
+    await rememberPlan(ACCOUNT, w.session);
+    is("(setup) refunded and watched", [(await settlePlans()).done, await inALine(w.session)], [1, true]);
+    // After a look that did not answer because the account refused us, the next one is a week on too.
+    if (!answers) {
+      accountRefused = true;
+      Date.now = () => (clock + 7 * DAY) * 1000;
+      await settlePlans();
+    }
+    const from = answers ? clock : clock + 7 * DAY;
+    Date.now = () => (from + 6 * DAY) * 1000;
+    is("not the day before", (await settlePlans()).watched, 0);
+    Date.now = () => (from + 7 * DAY - 120) * 1000;
+    is(`${answers ? "after a good look" : "after a refused one"}, two minutes early: looked at`, (await settlePlans()).watched, 1);
+    accountRefused = false;
+    Date.now = () => clock * 1000;
+  }
+
   part("A try stays within the registry's Stripe calls");
   reset();
   const declared = (registry as Record<string, unknown>).PLAN_SETTLE_RUN as Record<string, number>;

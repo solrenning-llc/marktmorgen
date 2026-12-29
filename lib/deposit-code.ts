@@ -45,9 +45,9 @@ export type DepositCode = {
   /** The promotion code's own limit on uses, or the coupon's. */
   limited: boolean;
   firstOrder: boolean;
-  /** A minimum the code asks for, in one currency. */
-  minimum: { cents: number; currency: string } | null;
-  /** A rule this file does not read (a minimum per currency, a minimum in another shape, a coupon limited to products or ending). */
+  /** The least price the code asks for, in its currency, and in each other currency the creator set one in. */
+  minimum: { cents: number; currency: string; options: Record<string, number> } | null;
+  /** A rule this file does not read (a minimum with no currency of its own, a minimum in another shape, a coupon limited to products or ending). */
   otherRules: boolean;
   off: { kind: "percent"; percent: number } | { kind: "amount"; cents: number; currency: string; options: Record<string, number> } | null;
 };
@@ -84,14 +84,21 @@ export function readDepositCodeRow(row: Record<string, unknown>): DepositCode | 
   const minimumCurrency = restrictions.minimum_amount_currency;
   const minimum =
     typeof minimumCents === "number" && Number.isSafeInteger(minimumCents) && minimumCents > 0 && typeof minimumCurrency === "string" && /^[a-z]{3}$/i.test(minimumCurrency)
-      ? { cents: minimumCents, currency: minimumCurrency.toLowerCase() }
+      ? { cents: minimumCents, currency: minimumCurrency.toLowerCase(), options: {} as Record<string, number> }
       : null;
-  const currencyOptions = restrictions.currency_options;
+  // The least price in each other currency, which readDepositCode asks for and Stripe leaves out when there is none.
+  const inOthers = restrictions.currency_options ?? {};
+  let othersRead = typeof inOthers === "object" && !Array.isArray(inOthers);
+  for (const [currency, value] of Object.entries(inOthers as Record<string, { minimum_amount?: unknown } | null>)) {
+    const cents = value?.minimum_amount;
+    if (minimum && typeof cents === "number" && Number.isSafeInteger(cents) && cents > 0) minimum.options[currency.toLowerCase()] = cents;
+    else othersRead = false;
+  }
   const otherRules =
     typeof restrictions.first_time_transaction !== "boolean" ||
     (set(row.expires_at) && num(row.expires_at) === null) ||
     (minimumCents !== undefined && minimumCents !== null && minimum === null) ||
-    (currencyOptions !== undefined && currencyOptions !== null && !(typeof currencyOptions === "object" && Object.keys(currencyOptions as object).length === 0)) ||
+    !othersRead ||
     // The products it is only for, which readDepositCode asks for. Off everything, Stripe leaves it out: its specification
     // has it optional and never null (openapi/spec3.json, version 2026-09-30, read 28 December 2026). Taken for a rule
     // not read, that refused every such code.
@@ -166,8 +173,8 @@ export function depositWithCode(
   if (code.limited || code.firstOrder || code.otherRules) return { ok: false, why: "limited" };
   if (!code.off) return { ok: false, why: "unknown" };
   if (code.minimum) {
-    if (code.minimum.currency !== input.currency) return { ok: false, why: "unknown" };
-    if (input.priceCents < code.minimum.cents) return { ok: false, why: "unknown" };
+    const least = code.minimum.currency === input.currency ? code.minimum.cents : code.minimum.options[input.currency];
+    if (typeof least !== "number" || input.priceCents < least) return { ok: false, why: "unknown" };
   }
   let off: number;
   if (code.off.kind === "percent") off = percentOf(input.priceCents, code.off.percent);
@@ -192,7 +199,7 @@ export async function readDepositCode(account: string, typed: string): Promise<D
   const code = readCode(typed);
   if (!code || codeProblem(code)) return null;
   try {
-    const page = await onAccount("GET", account, `/promotion_codes?limit=2&active=true&code=${encodeURIComponent(code)}&expand[]=data.promotion.coupon.applies_to&expand[]=data.promotion.coupon.currency_options`, undefined, CODES_API_VERSION);
+    const page = await onAccount("GET", account, `/promotion_codes?limit=2&active=true&code=${encodeURIComponent(code)}&expand[]=data.promotion.coupon.applies_to&expand[]=data.promotion.coupon.currency_options&expand[]=data.restrictions.currency_options`, undefined, CODES_API_VERSION);
     // One row on a page that says there is no other: a partial page proves nothing (#4699).
     if (!Array.isArray(page.data) || page.data.length !== 1 || page.has_more !== false) return null;
     const row = page.data[0] as Record<string, unknown>;

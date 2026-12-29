@@ -10,6 +10,8 @@ import { done, is, part } from "./check";
 process.env.STRIPE_SECRET_KEY = "sk_test_deposit_code_unread";
 const NOW = 1_800_000_000;
 const coupon = { id: "c1", percent_off: 25, amount_off: null, currency: null, valid: true, max_redemptions: null, redeem_by: null };
+/** What the coupon says of its products: left out, as Stripe does for a code that is for everything; null in some cases below. */
+let products: Record<string, unknown> = {};
 const row = (over: Record<string, unknown> = {}, couponOver: Record<string, unknown> = {}) => ({
   id: "promo_1",
   code: "SPRING",
@@ -18,7 +20,7 @@ const row = (over: Record<string, unknown> = {}, couponOver: Record<string, unkn
   expires_at: null,
   max_redemptions: null,
   restrictions: { first_time_transaction: false, minimum_amount: null, minimum_amount_currency: null },
-  promotion: { type: "coupon", coupon: { ...coupon, ...couponOver } },
+  promotion: { type: "coupon", coupon: { ...coupon, ...products, ...couponOver } },
   ...over,
 });
 let page: Record<string, unknown> = {};
@@ -43,9 +45,8 @@ async function main(): Promise<void> {
   is("(control) a code proven unrestricted is applied", await outcome([row()]), "applied: charged 2500, rest 5000");
   is("(control) a real end date still in the future is applied", await outcome([row({ expires_at: NOW + 3600 })]), "applied: charged 2500, rest 5000");
   is("(control) an amount off is applied", await outcome([row({}, { percent_off: null, amount_off: 5_000, currency: "usd" })]), "applied: charged 2500, rest 2500");
-  const { restrictions: _gone, ...noRestrictions } = row();
-  const cases: [string, Record<string, unknown>[], Record<string, unknown>?][] = [
-    ["restrictions absent", [noRestrictions]],
+  const cases = (): [string, Record<string, unknown>[], Record<string, unknown>?][] => [
+    ["restrictions absent", [without(row(), "restrictions")]],
     ["restrictions not an object", [row({ restrictions: "none" })]],
     ["first order rule not a yes or no", [row({ restrictions: { first_time_transaction: "false", minimum_amount: null, minimum_amount_currency: null } })]],
     ["max_redemptions as text", [row({ max_redemptions: "5" })]],
@@ -54,16 +55,22 @@ async function main(): Promise<void> {
     ["the coupon's redeem_by as text", [row({}, { redeem_by: "1700000000" })]],
     ...["true", null, undefined, 1].map((valid) => [`the coupon's valid ${JSON.stringify(valid)}`, [row({}, { valid })]] as [string, Record<string, unknown>[]]),
     ...["customer", "expires_at", "max_redemptions"].map((field) => [`${field} not sent`, [without(row(), field)]] as [string, Record<string, unknown>[]]),
-    ...["redeem_by", "max_redemptions", "amount_off"].map((field) => [`the coupon's ${field} not sent`, [row({ promotion: { type: "coupon", coupon: without(coupon, field) } })]] as [string, Record<string, unknown>[]]),
+    ...["redeem_by", "max_redemptions", "amount_off"].map((field) => [`the coupon's ${field} not sent`, [row({ promotion: { type: "coupon", coupon: without({ ...coupon, ...products }, field) } })]] as [string, Record<string, unknown>[]]),
     // Over an amount off, so that the coupon still has a discount to refuse.
-    ["the coupon's percent_off not sent", [row({ promotion: { type: "coupon", coupon: without({ ...coupon, amount_off: 5_000, currency: "usd" }, "percent_off") } })]],
+    ["the coupon's percent_off not sent", [row({ promotion: { type: "coupon", coupon: without({ ...coupon, ...products, amount_off: 5_000, currency: "usd" }, "percent_off") } })]],
     ["the minimum not sent", [row({ restrictions: { first_time_transaction: false } })]],
     ["a percent as text beside an amount", [row({}, { percent_off: "25", amount_off: 5_000, currency: "usd" })]],
     ["a percent beside an amount", [row({}, { amount_off: 5_000, currency: "usd" })]],
     ["a page of one row with has_more: true", [row()], { has_more: true }],
     ["a page that does not say whether there is more", [row()], { has_more: undefined }],
   ];
-  for (const [what, data, extra] of cases) is(`${what}: not applied`, (await outcome(data, extra)).startsWith("applied"), false);
+  for (const [what, data, extra] of cases()) is(`${what}: not applied`, (await outcome(data, extra)).startsWith("applied"), false);
+  // Before this was corrected, a coupon that left its products out was refused for that alone, whatever else was not
+  // read. With null there instead, which Stripe does not send, only the rule each case names can refuse it.
+  part("The same, where the coupon's products are null and not left out");
+  products = { applies_to: null };
+  is("(control) a code proven unrestricted is applied", await outcome([row()]), "applied: charged 2500, rest 5000");
+  for (const [what, data, extra] of cases()) is(`${what}: not applied`, (await outcome(data, extra)).startsWith("applied"), false);
   done();
 }
 main().catch((e) => {

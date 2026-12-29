@@ -75,7 +75,10 @@ async function main(): Promise<void> {
     Array(10).fill(true),
   );
   is("a coupon off everything comes with no product rule, or with it null: neither is a rule", [readDepositCodeRow(row())?.otherRules, readDepositCodeRow(row({}, { applies_to: null }))?.otherRules], [false, false]);
-  is("a minimum in one currency is read", readDepositCodeRow(row({ restrictions: { minimum_amount: 5000, minimum_amount_currency: "USD" } }))?.minimum, { cents: 5000, currency: "usd" });
+  is("a minimum in one currency is read", readDepositCodeRow(row({ restrictions: { minimum_amount: 5000, minimum_amount_currency: "USD" } }))?.minimum, { cents: 5000, currency: "usd", options: {} });
+  const least = (currency_options: unknown) => readDepositCodeRow(row({ restrictions: { first_time_transaction: false, minimum_amount: 5000, minimum_amount_currency: "usd", currency_options } }));
+  is("and the one of each other currency", [least({ EUR: { minimum_amount: 4500 } })?.minimum, least({ EUR: { minimum_amount: 4500 } })?.otherRules], [{ cents: 5000, currency: "usd", options: { eur: 4500 } }, false]);
+  is("one of another currency that does not read: a rule not read", ["none", 5, [], { eur: null }, { eur: {} }, { eur: { minimum_amount: "4500" } }, { eur: { minimum_amount: 45.5 } }, { eur: { minimum_amount: 0 } }].map((options) => least(options)?.otherRules), [true, true, true, true, true, true, true, true]);
   is("no id, no code, or a coupon not expanded: no code", [readDepositCodeRow(row({ id: "" })), readDepositCodeRow(row({ code: 5 })), readDepositCodeRow(row({ promotion: { coupon: "c1" } }))], [null, null, null]);
 
   part("The figures: off the whole price");
@@ -103,9 +106,9 @@ async function main(): Promise<void> {
     Array(3).fill({ ok: false, why: "limited" }),
   );
   is(
-    "a minimum: above the price or in another currency refused; met, used",
-    [depositWithCode({ ...percent, minimum: { cents: 9000, currency: "usd" } }, usd), depositWithCode({ ...percent, minimum: { cents: 1000, currency: "eur" } }, usd), depositWithCode({ ...percent, minimum: { cents: 8000, currency: "usd" } }, usd).ok],
-    [{ ok: false, why: "unknown" }, { ok: false, why: "unknown" }, true],
+    "a minimum: above the price or in another currency with none in this one, refused; met, used; another currency has its own",
+    [depositWithCode({ ...percent, minimum: { cents: 9000, currency: "usd", options: { usd: 1 } } }, usd), depositWithCode({ ...percent, minimum: { cents: 1000, currency: "eur", options: {} } }, usd), depositWithCode({ ...percent, minimum: { cents: 8000, currency: "usd", options: {} } }, usd).ok, depositWithCode({ ...percent, minimum: { cents: 1000, currency: "eur", options: { usd: 8001 } } }, usd), depositWithCode({ ...percent, minimum: { cents: 9000, currency: "eur", options: { usd: 8000 } } }, usd).ok],
+    [{ ok: false, why: "unknown" }, { ok: false, why: "unknown" }, true, { ok: false, why: "unknown" }, true],
   );
   is("a code with nothing off is no discount", depositWithCode({ ...percent, off: null }, usd), { ok: false, why: "unknown" });
 
@@ -152,7 +155,7 @@ async function main(): Promise<void> {
     return new Response(JSON.stringify(answer), { status: 200, headers: { "Content-Type": "application/json" } });
   }) as typeof fetch;
   const read = await readDepositCode("acct_1", " spring ");
-  is("an active code, by exact code, on the creator's own account", [read?.id, asked.length, (asked[0] ?? "").includes("/promotion_codes?limit=2&active=true&code=SPRING&expand[]=data.promotion.coupon.applies_to&expand[]=data.promotion.coupon.currency_options "), (asked[0] ?? "").endsWith(" acct_1")], ["promo_1", 1, true, true]);
+  is("an active code, by exact code, on the creator's own account", [read?.id, asked.length, (asked[0] ?? "").includes("/promotion_codes?limit=2&active=true&code=SPRING&expand[]=data.promotion.coupon.applies_to&expand[]=data.promotion.coupon.currency_options&expand[]=data.restrictions.currency_options "), (asked[0] ?? "").endsWith(" acct_1")], ["promo_1", 1, true, true]);
   answer = { object: "list", has_more: false, data: [row(), row({ id: "promo_2" })] };
   const two = await readDepositCode("acct_1", "SPRING");
   answer = { object: "list", has_more: false, data: [row({ code: "SPRING2" })] };

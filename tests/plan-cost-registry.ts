@@ -4252,8 +4252,6 @@ export const NOT_A_COST: Record<string, string> = {
   HOLD_PAGES_PER_RUN: "Pages of a closing store's memberships held, released or ended in one run (lib/closing-holds.ts): inside the same exposure.",
   REFUNDS_PER_REQUEST: "Refunds of members' unused time in one request (lib/closing-refunds.ts): the creator's money on the creator's account; its calls inside the same exposure.",
   EMAILS_PER_BUYER_PER_ENDING: "Emails one closing takes for a buyer (lib/closing-buyers-rules.ts), inside the same exposure's cap.",
-  DRAFTS_PER_RUN: "Drafts of members let go that one daily run of the closing job tries again (lib/closing-holds.ts, draftsBack): at most three Stripe calls and one Redis command each, none while no draft waits; the daily job's own, a company fixed cost.",
-  DRAFT_TRY_DAYS: "Days after a plan's end a draft its closing kept is still tried (lib/closing-holds.ts): a stop, not a cost of its own.",
   STRIPE_CALLS_PER_MEMBER: "Calls to the creator's Stripe account one member's closing takes at the most, the closing's call budget per buyer its cap allows (lib/closing-holds.ts, takeCalls): inside the same exposure (CLOSING_BUYER_COST).",
   MEMBERS_AT_ONCE: "How many members one closing works on at once: a pace inside the daily job's minute, not a figure of its own.",
   REFUND_CALLS_PER_MEMBER: "The part of STRIPE_CALLS_PER_MEMBER set aside for a member's refund (lib/closing-holds.ts): inside the same budget, not added to it.",

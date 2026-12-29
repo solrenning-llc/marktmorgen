@@ -7,12 +7,12 @@ import { countLedger } from "@/lib/person-agenda-read";
 import type { Store } from "@/lib/store";
 
 /**
- * Reads the buyers' ledger (lib/segments.ts: its copy is kept an hour, and
- * reading it again from the creator's Stripe account can take half a minute)
- * and draws the table. The deals page puts it in a Suspense boundary, so the
+ * Reads the buyers' ledger (lib/segments.ts: its copy, when one can be kept,
+ * lasts an hour, and reading it again from the creator's Stripe account can
+ * take half a minute) and draws the table. The deals page puts it in a Suspense boundary, so the
  * board does not wait for it. A ledger that cannot be read shows a plain line
- * in the table's place, with the studio requests the try took: they were
- * counted before Stripe was asked, and are not given back.
+ * in the table's place, with the studio requests the try took, which are not
+ * given back.
  */
 export async function DealChannelsLoader({ store, deals, stages }: { store: Store; deals: readonly Deal[]; stages: readonly Stage[] }) {
   // Counted as studio requests before anything big is read, as every other reader of the ledger does (board #5285,
@@ -54,6 +54,7 @@ export function DealChannelsWaiting() {
  * the numbers are and are not.
  */
 export function DealChannelsTable({ result, currency, note, took = 0 }: { result: DealChannels | null; currency: string; note?: string; took?: number }) {
+  const used = took > 0 ? ` This try used ${took} of your studio requests, and opening this page again can use as many or more.` : "";
   return (
     <section aria-labelledby="deal-channels-title" className="mt-10">
       <h2 id="deal-channels-title" className="t-h3">
@@ -65,8 +66,8 @@ export function DealChannelsTable({ result, currency, note, took = 0 }: { result
       {result === null ? (
         <p className="mt-4 text-ink-soft" role="status">
           {note
-            ? `${note} This table is not shown; your deals are all still here.`
-            : `Your sales could not be read just now, so this table is not shown. Your deals are all still here; open this page again in a few minutes.${took > 0 ? ` This try used ${took} of your studio requests, and another try can use as many.` : ""}`}
+            ? `${note} This table is not shown; your deals are all still here.${used}`
+            : `Your sales could not be read just now, so this table is not shown. ${took > 0 ? "Your deals are all still here." : "Your deals are all still here; open this page again in a few minutes."}${used}`}
         </p>
       ) : result.rows.length === 0 ? (
         <StudioEmptyState title="No deals yet" body="Once you add some, this shows which channels bring the people your deals are with." className="mt-4" />

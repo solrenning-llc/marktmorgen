@@ -84,9 +84,22 @@ async function main(): Promise<void> {
     stripeCalls = 0;
     const failed = await draw();
     is(`${what}: Stripe was asked, and its studio requests stay counted`, [stripeCalls > 0, await used()], [true, 1 + times * BUYER_LEDGER_UNITS]);
-    is(`${what}: the page says so, in its status region`, /role="status">Your sales could not be read just now/.test(failed) && failed.includes(`This try used ${BUYER_LEDGER_UNITS} of your studio requests, and another try can use as many.`), true);
+    is(`${what}: the page says so, in its status region`, /role="status">Your sales could not be read just now/.test(failed) && failed.includes(`This try used ${BUYER_LEDGER_UNITS} of your studio requests, and opening this page again can use as many or more.`), true);
   }
   stripeDown = false;
+
+  part("When a large copy is counted but cannot be used, and too few are left to read Stripe");
+  const large = [`nl:stats:${store.statsId}:ledger`, `{"old":"${"x".repeat(2_500_000)}"}`];
+  await redisPipeline([["SET", studioKey()!, String(allowanceFor(store, "studio") - 10)], ["SET", ...large]]);
+  stripeCalls = 0;
+  const partly = await draw();
+  is("the copy's 3 are counted, Stripe is not read, and both are said", [stripeCalls, await used(), partly.includes(`This needs ${BUYER_LEDGER_UNITS} of your studio requests, and only 7 are left.`), partly.includes("This try used 3 of your studio requests")], [0, allowanceFor(store, "studio") - 7, true, true]);
+  await redisPipeline([["SET", studioKey()!, "1"], ["SET", ...large]]);
+  stripeDown = true;
+  const both = await draw();
+  is("with enough left and Stripe failing, the two counts are said together", [await used(), both.includes(`This try used ${3 + BUYER_LEDGER_UNITS} of your studio requests`)], [1 + 3 + BUYER_LEDGER_UNITS, true]);
+  stripeDown = false;
+  await forgetCopy();
 
   part("When the size of the buyers' copy cannot be read, so nothing was counted");
   await redisPipeline([["SET", studioKey()!, "1"], ["HSET", `nl:stats:${store.statsId}:ledger`, "not", "a copy"]]);
@@ -109,6 +122,7 @@ async function main(): Promise<void> {
   const help = HELP_SECTIONS.flatMap((section) => section.items).find((item) => item.q === "What else does my plan cover each month?")!.a.join(" ");
   is("the help center: at least a page's, and more for one that reads the buyers", help.includes(`(each counts as at least ${STUDIO_PAGE_UNITS}, and one that has to read all your buyers from Stripe counts as at least ${BUYER_LEDGER_UNITS} more)`), true);
   is("the studio says the same, from the same figures", readFileSync("app/studio/page.tsx", "utf8").includes("A page of the studio counts as at least ${STUDIO_PAGE_UNITS} studio requests, and one that has to read all your buyers from Stripe counts as at least ${BUYER_LEDGER_UNITS} more."), true);
+  is("and the Terms: at least a page's", readFileSync("app/terms/page.tsx", "utf8").includes("(each counts as at least {STUDIO_PAGE_UNITS})"), true);
   done();
 }
 

@@ -179,7 +179,7 @@ import { allowanceWindow, calendarWindow, samePeriod } from "@/lib/allowance-win
 import { ALLOWANCE_KINDS, API_SALES_UNITS, API_WRITE_UNITS, KIND_WORDS, allowanceFor, figureUsedLine } from "@/lib/store-allowance-rules";
 import { allowanceUsedExact } from "@/lib/store-allowance";
 import { STUDIO_PAGE_UNITS } from "@/lib/studio-allowance-rules";
-import { BUYER_LEDGER_UNITS } from "@/lib/segments";
+import { BUYER_LEDGER_UNITS } from "@/lib/segments-rules";
 
 import { isSenderConfigured } from "@/lib/email";
 import { DiscountEditor } from "@/components/discount-editor";

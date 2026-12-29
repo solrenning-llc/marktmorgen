@@ -30,7 +30,7 @@ import { NON_PAYING_DATA_ROOM_BYTES, PAST_CALL_DAYS, dataRoomListWords, dataWord
 import { CALL_ORDER_UNITS, ORDERS_INCLUDED, TRIAL_ORDERS } from "@/lib/order-rules";
 import { API_WRITE_UNITS, allowanceListWords } from "@/lib/store-allowance-rules";
 import { STUDIO_PAGE_UNITS } from "@/lib/studio-allowance-rules";
-import { BUYER_LEDGER_UNITS } from "@/lib/segments";
+import { BUYER_LEDGER_UNITS } from "@/lib/segments-rules";
 import { FREE_POOL_BASE_STORES, PAID_STORES_PER_FREE_STORE } from "@/lib/free-pool-rules";
 import { CENTS_PER_MINUTE, GIVE_UP_HOURS, MIN_CENTS, dollars } from "@/lib/auto-captions-rules";
 import { isDomainsConfigured } from "@/lib/domains";

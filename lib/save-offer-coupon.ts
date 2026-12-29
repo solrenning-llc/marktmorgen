@@ -52,10 +52,10 @@ export async function makeSaveCoupon(
 }
 
 /** Whether Stripe's answer is a valid coupon of exactly `percent`% off for `months` payments, for any number of buyers,
- *  at any time and on any product, as asked for above. */
+ *  at any time, as asked for above. */
 function isAskedCoupon(made: Record<string, unknown>, percent: number, months: number): boolean {
   if (made.object !== "coupon" || made.valid !== true || made.deleted === true) return false;
-  if ([made.max_redemptions, made.redeem_by, made.applies_to].some((limit) => limit !== undefined && limit !== null)) return false;
+  if ([made.max_redemptions, made.redeem_by].some((limit) => limit !== undefined && limit !== null)) return false;
   if (made.percent_off !== percent || (made.amount_off !== undefined && made.amount_off !== null)) return false;
   if (months === 1) return made.duration === "once" && (made.duration_in_months === undefined || made.duration_in_months === null);
   return made.duration === "repeating" && made.duration_in_months === months;

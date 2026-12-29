@@ -101,7 +101,7 @@ async function main(): Promise<void> {
   if (!again.ok) throw new Error(`not resent: ${again.reason}`);
   const message = received[sentBefore];
   is("the same message and event id, signed afresh with the secret", [message?.body === firstBody, String(message?.headers["marktmorgen-event-id"]) === failed.eventId, accepts(added.secret, String(message?.headers["marktmorgen-signature"]), message?.body ?? "")], [true, true, true]);
-  is("delivered, as a new line naming the one it sends again", [again.delivery.state, again.view.log[0].resentFrom], ["delivered", failed.id]);
+  is("delivered, as a new line naming the one it sends again", [again.delivery.state, again.view?.log[0].resentFrom], ["delivered", failed.id]);
   is("one of the month's deliveries", await allowanceUsed(one, "webhook"), used + 1);
   is("a delivered one is never resent by hand", await resendDelivery(one, again.delivery.id), { ok: false, reason: "not_failed" });
   is("another store cannot resend it", await resendDelivery(two, failed.id), { ok: false, reason: "missing" });

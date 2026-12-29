@@ -661,8 +661,9 @@ type OwnBusy = TeamBusy & { own?: string };
  * the move as just taken, with nothing charged. A claims list that cannot be
  * read is never read as free: nothing is held or moved (rule 24).
  *
- * A one-seat booking has its own claim for life, moved in place with the
- * booking and let go when its hold is given back or it is refunded in full.
+ * A one-seat booking has a claim of its own, let go when its hold is given
+ * back or it is refunded in full. A move takes another one at the new time
+ * (moveClaimId), and lets the old one go once the move is written.
  * The seats of a group call at one time share one claim, named after the
  * time itself (ownGroupClaim): it is not let go when one seat moves or is
  * refunded, since another seat may still hold it (only one just made for a
@@ -726,8 +727,8 @@ function groupOf(store: Store, product: { id: string; call: CallSetup }): { call
 
 /**
  * Takes the store owner's time for an ordinary weekly booking, or says why
- * not, under the store's lock. `keep` is a one-seat booking's claim, moved in
- * place. A group call's shared claim already kept for good is left as it is
+ * not, under the store's lock. `keep` is the claim that a one-seat booking's
+ * move takes at its new time. A group call's shared claim already kept for good is left as it is
  * (a hold never shortens a paid seat's); one still held is held on for this
  * seat as well. `fresh` says the claim did not exist before, so a checkout
  * that never opens may let it go.
@@ -1796,7 +1797,7 @@ export async function moveBooking(input: {
         return { ok: false, reason: "error" };
       }
     } else {
-      // Weekly hours: the owner's time other stores claimed is busy, and the booking's claim on them moves too (claimOwner).
+      // Weekly hours: the owner's time other stores claimed is busy, and the booking claims its new time on them too (claimOwner).
       let claims: HostClaim[] = [];
       try {
         if (at.kind === "weekly") claims = await ownerClaims(store, now);

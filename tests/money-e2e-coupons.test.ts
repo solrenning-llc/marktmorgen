@@ -154,18 +154,18 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 // ---------------------------------------------------------------------------
 // Fixtures in Stripe's shapes.
 // ---------------------------------------------------------------------------
-/** A promotion code with its coupon expanded: off everything, so Stripe leaves applies_to out although it is asked for. */
+/** A promotion code with its coupon expanded (and applies_to, as readDepositCode asks). */
 const promo = (over: Json = {}, coupon: Json = {}): Json => ({
   id: "promo_1Spring0001",
   object: "promotion_code",
   code: "SPRING",
   active: true,
-  customer: null,
   expires_at: null,
   max_redemptions: null,
   times_redeemed: 0,
+  customer: null,
   restrictions: { first_time_transaction: false, minimum_amount: null, minimum_amount_currency: null },
-  promotion: { type: "coupon", coupon: { id: "co_1Spring", object: "coupon", percent_off: 33, amount_off: null, currency: null, duration: "once", valid: true, redeem_by: null, max_redemptions: null, ...coupon } },
+  promotion: { type: "coupon", coupon: { id: "co_1Spring", object: "coupon", percent_off: 33, amount_off: null, currency: null, duration: "once", applies_to: null, valid: true, redeem_by: null, max_redemptions: null, ...coupon } },
   ...over,
 });
 const keyOf = (token: string) => `nl:rcode:link:${createHash("sha256").update(`nimbus-rcode:${token}`).digest("hex").slice(0, 40)}`;
@@ -300,7 +300,7 @@ async function main(): Promise<void> {
   is("a coupon deleted or ended (valid false, redeem_by), or for some products only: refused", [deposit(promo({}, { valid: false }), 5000, 2000), deposit(promo({}, { redeem_by: SEC + 86_400 }), 5000, 2000), deposit(promo({}, { applies_to: { products: ["prod_Other"] } }), 5000, 2000)], [{ ok: false, why: "limited" }, { ok: false, why: "limited" }, { ok: false, why: "limited" }]);
   is("one use left (a cap, its own or its coupon's), or first order only: refused, as nothing here could count it", [deposit(promo({ max_redemptions: 5, times_redeemed: 4 }), 5000, 2000), deposit(promo({}, { max_redemptions: 1 }), 5000, 2000), deposit(promo({ restrictions: { first_time_transaction: true } }), 5000, 2000)], [{ ok: false, why: "limited" }, { ok: false, why: "limited" }, { ok: false, why: "limited" }]);
   is("an amount in another currency, with no option for the store's: unknown; with one: that option", [deposit(promo({}, { percent_off: null, amount_off: 1000, currency: "usd" }), 5000, 2000, "eur"), deposit(promo({}, { percent_off: null, amount_off: 1000, currency: "usd", currency_options: { eur: { amount_off: 900 } } }), 5000, 2000, "eur")], [{ ok: false, why: "unknown" }, { ok: true, figures: { off: 900, discounted: 4100, charged: 2000, rest: 2100 } }]);
-  is("a minimum not met, or in another currency: unknown", [deposit(promo({ restrictions: { first_time_transaction: false, minimum_amount: 6000, minimum_amount_currency: "usd" } }), 5000, 2000), deposit(promo({ restrictions: { first_time_transaction: false, minimum_amount: 100, minimum_amount_currency: "eur" } }), 5000, 2000)], [{ ok: false, why: "unknown" }, { ok: false, why: "unknown" }]);
+  is("a minimum not met, or in another currency: unknown", [deposit(promo({ restrictions: { minimum_amount: 6000, minimum_amount_currency: "usd" } }), 5000, 2000), deposit(promo({ restrictions: { minimum_amount: 100, minimum_amount_currency: "eur" } }), 5000, 2000)], [{ ok: false, why: "unknown" }, { ok: false, why: "unknown" }]);
   is("a coupon not expanded (only its id): no code", readDepositCodeRow(promo({ promotion: { type: "coupon", coupon: "co_1Spring" } })), null);
 
   promotionCodes = () => stripeError(500, "An unknown error occurred.");

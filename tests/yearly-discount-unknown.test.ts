@@ -29,6 +29,12 @@ async function main(): Promise<void> {
   is("a customer with none: offered", on({ customer: { id: "cus_1", discount: null } }), true);
   is("a customer that did not come, or that does not say: not offered", [on({ customer: "cus_1" }), on({ customer: { id: "cus_1" } }), on({ customer: undefined }), on({ customer: { id: "cus_1", deleted: true } })], [false, false, false, false]);
 
+  part("Items that do not read are refused, never an error");
+  for (const data of [{}, "none", null, undefined, [null], ["si_1"]])
+    is(`items ${JSON.stringify(data)}: not offered`, yearlyChoice({ ...base, discounts: [], items: { data } } as never, club as never, [], "usd", NOW), null);
+  is("and might have a discount", [discounted({ ...base, discounts: [], items: { data: {} } } as never), discounted({ ...base, discounts: [], items: { data: [null] } } as never)], [true, true]);
+  is("a legacy discount that is only an id refused", on({ discount: "di_old" }), false);
+
   part("A discount list that does not read is never taken as none");
   is("discounts absent, discount null: not offered", yearlyChoice({ ...base } as never, club as never, [], "usd", NOW), null);
   is("discounts {}: not offered", yearlyChoice({ ...base, discounts: {} } as never, club as never, [], "usd", NOW), null);

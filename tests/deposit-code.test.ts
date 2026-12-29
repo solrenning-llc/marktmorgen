@@ -40,11 +40,10 @@ const row = (over: Record<string, unknown> = {}, coupon: Record<string, unknown>
   id: "promo_1",
   code: "SPRING",
   active: true,
-  customer: null,
   expires_at: null,
   max_redemptions: null,
   restrictions: { first_time_transaction: false, minimum_amount: null, minimum_amount_currency: null },
-  promotion: { type: "coupon", coupon: { id: "c1", percent_off: 25, amount_off: null, currency: null, valid: true, max_redemptions: null, redeem_by: null, ...coupon } },
+  promotion: { type: "coupon", coupon: { id: "c1", percent_off: 25, amount_off: null, currency: null, valid: true, max_redemptions: null, redeem_by: null, applies_to: null, ...coupon } },
   ...over,
 });
 
@@ -72,7 +71,9 @@ async function main(): Promise<void> {
     ],
     Array(10).fill(true),
   );
-  is("a coupon off everything comes with no product rule, or with it null: neither is a rule", [readDepositCodeRow(row())?.otherRules, readDepositCodeRow(row({}, { applies_to: null }))?.otherRules], [false, false]);
+  const unexpanded: Record<string, unknown> = { ...row().promotion.coupon };
+  delete unexpanded.applies_to;
+  is("a coupon read without its product rule (Stripe sends it only when asked) is a rule not read, never none", readDepositCodeRow(row({ promotion: { coupon: unexpanded } }))?.otherRules, true);
   is("a minimum in one currency is read", readDepositCodeRow(row({ restrictions: { minimum_amount: 5000, minimum_amount_currency: "USD" } }))?.minimum, { cents: 5000, currency: "usd" });
   is("no id, no code, or a coupon not expanded: no code", [readDepositCodeRow(row({ id: "" })), readDepositCodeRow(row({ code: 5 })), readDepositCodeRow(row({ promotion: { coupon: "c1" } }))], [null, null, null]);
 
@@ -144,7 +145,7 @@ async function main(): Promise<void> {
 
   part("Reading it from the creator's account");
   const asked: string[] = [];
-  let answer: unknown = { object: "list", has_more: false, data: [row()] };
+  let answer: unknown = { data: [row()] };
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     asked.push(`${String(input)} ${(init?.headers as Record<string, string>)?.["Stripe-Account"] ?? ""}`);
     return new Response(JSON.stringify(answer), { status: 200, headers: { "Content-Type": "application/json" } });

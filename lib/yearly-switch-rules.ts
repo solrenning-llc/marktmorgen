@@ -79,11 +79,13 @@ export function affiliateMonthsLeft(meta: Record<string, string> | null | undefi
  * without saying whether it has a discount, might have one.
  */
 export function discounted(sub: YearlySub): boolean {
-  if (sub.discount && typeof sub.discount === "object") return true;
+  if (sub.discount !== undefined && sub.discount !== null) return true;
   if (!Array.isArray(sub.discounts) || sub.discounts.length > 0) return true;
   const customer = sub.customer && typeof sub.customer === "object" ? (sub.customer as { discount?: unknown }) : null;
   if (customer?.discount !== null) return true;
-  return (sub.items?.data ?? []).some((item) => !Array.isArray(item.discounts) || item.discounts.length > 0);
+  const items: unknown = sub.items?.data;
+  // Items that do not read might have one too, and are never an error: one membership's would stop its whole store.
+  return !Array.isArray(items) || items.some((item) => !Array.isArray(item?.discounts) || item.discounts.length > 0);
 }
 
 /**

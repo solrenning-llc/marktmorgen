@@ -588,7 +588,6 @@ async function main(): Promise<void> {
   const spent = await unsent("cs_test_cost00000008", true);
   is("not sent: nobody told", [down.told, down.emails, spent.told, spent.emails], [0, 0, 0, 0]);
   is("within tellCommandsPerPlan, which has one more, for a product read outside the store's own record", [down.own < spent.own, spent.own + 1], [true, declared?.tellCommandsPerPlan]);
-  console.log("MEDIDO", down.own, spent.own);
   is("the route's budget is the registry's", new RegExp(`const PLANS_MS = ${(declared?.runMs ?? 0).toLocaleString("en-US").replace(",", "_")};`).test(route), true);
 
   Date.now = realNow;

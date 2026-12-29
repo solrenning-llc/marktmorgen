@@ -682,6 +682,30 @@ async function main(): Promise<void> {
   }
   is("in the end each late payment emailed once", to(many).length, 6);
 
+  // The dearest: three payments given back in one try for a store with no email left, so each claim and each count for
+  // an email goes back. A script counts as itself and the calls it made (MOVE_IF_LIVE three, the give-back two).
+  const spent = plan(2, 130, 5, "late-buyer-spent@example.com");
+  await remember(ACCOUNT, spent.session, about);
+  await redis.pipeline([["DEL", "nl:plans:retry"]]);
+  const inside: Record<string, number> = { "plan-move-if-live:v1": 3, "allowance-give-back:v1": 2 };
+  let ran = 0;
+  let claims = 0;
+  (redis as unknown as { pipeline: Pipe }).pipeline = async (sent) => {
+    for (const command of sent) {
+      if (command[0] === "HEXISTS" && String(command[1]).startsWith("nl:plans:late-told:")) claims += 1;
+      else ran += 1;
+      if (command[0] === "EVAL") ran += inside[/^-- marktmorgen:(\S+)/.exec(String(command[1]))?.[1] ?? ""] ?? 1_000;
+      if (command[0] === "INCRBY" && String(command[1]).startsWith("nl:allow:transactional:")) await real([["SET", command[1], 1_000_000_000]]);
+    }
+    return real(sent);
+  };
+  await settlePlans();
+  (redis as unknown as { pipeline: Pipe }).pipeline = real;
+  is("none sent, three claims given back", [to("late-buyer-spent@example.com").length, claims], [0, 3]);
+  // Less the run's two reads and the plan's own move (a GET, MOVE_IF_LIVE and its three, SREM, ZREM); more a claim for
+  // each of the 100 late payments a list can hold, and one for a product read outside the store's own record.
+  is("lateTellCommandsPerPlan is the dearest try", ran - declared.readCommandsPerRun - 7 + 100 + 1, declared.lateTellCommandsPerPlan);
+
   console.error = realError;
   Date.now = realNow;
   done();

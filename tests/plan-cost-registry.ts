@@ -1819,9 +1819,9 @@ export const PAYPAL_CAPTURE_WATCH = { countCommandsPerTry: 2, watchCommandsPerCa
  *   SES path, one of the store's emails taken before sending and not given back when both providers fail; each
  *   notice goes under an idempotency key of its own, lib/plan-stuck-notice.ts, noticeKey), when its account has
  *   refused us for PLAN_GIVE_UP_DAYS, telling its creator
- *   (lib/plan-stuck-notice.ts): the store read by its id (two GETs, and five of the free-account check storeForEmail
- *   makes, as measured in tests/payment-plan-stuck.test.ts), the product's listing (at most one read), the email's
- *   meter and send on the Resend path measured there (four; on Amazon SES that path's own commands, priced with
+ *   (lib/plan-stuck-notice.ts): the store read by its id (two GETs), the product's listing (at most one read), the email's
+ *   meter, with the free-account check a store not paying has (five), and send on the Resend path, as measured in
+ *   tests/payment-plan-stuck.test.ts (four; on Amazon SES that path's own commands, priced with
  *   every store email in lib/email.ts), and, when it could not be sent, the mark given back (seven: a GET of the
  *   store's id key, MOVE_IF_LIVE and its GET, HGET and ZADD, SREM, ZREM). The dearest is one whose store has no email left, where the count for the email goes
  *   back too (two and three): 2 + 5 + 1 + 5 + 7 = 20.
@@ -1831,12 +1831,13 @@ export const PAYPAL_CAPTURE_WATCH = { countCommandsPerTry: 2, watchCommandsPerCa
  *   back when it could not be sent);
  * - lateTellsPerTry and lateTellCommandsPerPlan: a plan past its end whose late payments are given back tells each
  *   buyer once (lib/plan-late-notice.ts): one read of every late payment's claim (HEXISTS, at most the 100 the list
- *   holds), the store read by its id (seven) and the product's listing (one), and for at most lateTellsPerTry payments
+ *   holds), the store read by its id (two) and the product's listing (one), and for at most lateTellsPerTry payments
  *   the claim (HSETNX, HINCRBY, EXPIRE), the email's meter and send on the Resend path (four, as measured in
  *   tests/payment-plan-late-notice.test.ts) and, when it could not be sent, the claim given back (HDEL), or, with no
- *   email left, the email's count too (five in place of the four): at most 100 + 8 + 3 x 9 = 135. Each email is the store's own, taken from its transactional figure before it is sent
- *   (EMAIL_SITES), so it is inside the plan's worst month; a payment's email is tried at most LATE_TELL_TRIES (7)
- *   times, and a plan with a buyer still to tell is tried again the next day, inside plansPerRun.
+ *   email left, the email's count too (five in place of the four): at most 100 + 3 + 3 x 9. With them the
+ *   free-account check of a store not paying, five commands for the first email and one for each other: 137. Each
+ *   email is the store's own, taken from its transactional figure before it is sent (EMAIL_SITES), so it is inside the plan's worst month; a payment's email is tried at most LATE_TELL_TRIES (7)
+ *   times, and a plan with a buyer still to tell is tried again the next day its account answers, inside plansPerRun.
  * A plan its account refuses is tried at growing intervals for PLAN_GIVE_UP_DAYS (about ten tries), then once
  * every PLAN_STUCK_RETRY_DAYS until the account answers; a failure not its account's (Stripe down, our key) is
  * tried at the next run. Every try is inside plansPerRun. Why this is the company's, not a plan's:
@@ -1844,7 +1845,7 @@ export const PAYPAL_CAPTURE_WATCH = { countCommandsPerTry: 2, watchCommandsPerCa
  */
 // ownCommandsPerPlanTried 4 -> 8 (Codex L-20261120-2008): a plan naming its store is put back only while that store is
 // live, a GET of its id key and MOVE_IF_LIVE (the EVAL and its GET, HGET and ZADD) in place of the plain ZADD.
-export const PLAN_SETTLE_RUN = { readCommandsPerRun: 2, plansPerRun: 200, ownCommandsPerPlanTried: 8, stripeCallsPerPlanTried: 3 + 2 + 2 * 3, lateRefundsPerTry: 3, runMs: 25_000, tellCommandsPerPlan: 20, lateTellsPerTry: 3, lateTellCommandsPerPlan: 135 } as const;
+export const PLAN_SETTLE_RUN = { readCommandsPerRun: 2, plansPerRun: 200, ownCommandsPerPlanTried: 8, stripeCallsPerPlanTried: 3 + 2 + 2 * 3, lateRefundsPerTry: 3, runMs: 25_000, tellCommandsPerPlan: 20, lateTellsPerTry: 3, lateTellCommandsPerPlan: 137 } as const;
 /**
  * The PayPal refund watch (lib/paypal-sales.ts, watchPayPal; C4-13 and its pre-review), run by the five-minute job's
  * sweep of a store with PayPal, which until now had no line here:

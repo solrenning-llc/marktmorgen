@@ -163,6 +163,9 @@ async function main() {
     is(`${what}: a first vote for six options (HGET, 6 HINCRBY, HSET, SADD)`, await swapCalls(post, end(), twelve.slice(0, 6)), 9 + time);
     is(`${what}: all twelve options moved (HGET, 12 HINCRBY, HSET)`, await swapCalls(post, end(), twelve.slice(6)), 14 + time);
     is(`${what}: the vote taken back (HGET, 6 HINCRBY, HDEL, SREM)`, await swapCalls(post, end(), []), 9 + time);
+    // The most one vote can send: every option at once, with the member's trace entry.
+    is(`${what}: a first vote for all twelve options (HGET, 12 HINCRBY, HSET, SADD)`, await swapCalls(`${post}-all`, end(), twelve), 15 + time);
+    is(`${what}: all twelve taken back (HGET, 12 HINCRBY, HDEL, SREM)`, await swapCalls(`${post}-all`, end(), []), 15 + time);
     is(`${what}: a record that changed under all five tries`, await sent(async () => {
       for (let i = 0; i < 5; i += 1) await real([["EVAL", POLL_VOTE_SWAP, 3, "t:v", "t:c", "t:t", WHO, "1", "2", "v:t", "0", String(end()), "1", -1, "2", 1]]);
     }), 5 + 5 * time);

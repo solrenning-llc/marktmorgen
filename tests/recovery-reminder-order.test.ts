@@ -38,6 +38,13 @@ async function main(): Promise<void> {
   is("one attempt: not recovered, not credited to the email", await report(1, `${now - 50_000}.123456789`), [0, 0, 0, 0]);
   is("retried: recovered, but not after the email", await report(2, `${now - 50_000}.123456789`), [1, 4200, 0, 0]);
 
+  part("The reminder's mark was taken in the second of the payment: paid_at does not say which came first");
+  for (const inside of ["000", "500.123456789", "999.999999999"]) {
+    is(`one attempt, ${inside} ms into it: not recovered`, await report(1, `${paidAt}${inside}`), [0, 0, 0, 0]);
+  }
+  is("retried: recovered, but not after the email", await report(2, `${now - 59_500}.123456789`), [1, 4200, 0, 0]);
+  is("one attempt, 1 ms before it: recovered after the email", await report(1, String(now - 60_001)), [1, 4200, 1, 4200]);
+
   part("A legacy mark \"1\": an email went out, but not when");
   is("one attempt: not recovered", await report(1, "1"), [0, 0, 0, 0]);
   is("retried: recovered, not credited to the email", await report(2, "1"), [1, 4200, 0, 0]);

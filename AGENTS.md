@@ -1067,7 +1067,7 @@ O dono determinou que esta resposta posterior, completa e sem contradição subs
 
 - **Endereço nos EUA** (resposta do Stripe registrada em 03/11/2026): endereço comercial real, que exista e corresponda à LLC. **Caixa postal e escritório virtual não são aceitos**; não contar com coworking. O trecho da tabela "Escritório virtual sem aceitação antecipada garantida" fica como histórico.
 - **Rota de abertura** (decisão do dono de 28/10/2026, 18h41 Fortaleza, SD1): abertura pela LLC de Delaware, com conta Stripe de plataforma americana em nome dela; a conta brasileira não será usada na abertura. Os trechos abaixo que tratam a rota de 495 [SR6] como decisão futura ficam como histórico.
-- **Stripe Tax:** respondido em 28/10/2026 (SD1) e de novo em 25/11/2026, como diz o parágrafo abaixo.
+- **Stripe Tax:** respondido em 28/10/2026 (SD1, naquele documento) e de novo em 25/11/2026 (parágrafo "Stripe Tax respondido", abaixo).
 
 Este registro não abre vendas, não aprova conta e não muda preço, limite, comissão, trava ou flag.
 

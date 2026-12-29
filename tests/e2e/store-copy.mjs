@@ -274,8 +274,9 @@ try {
         pendingLeave = undefined;
         resolveLeave = undefined;
       };
-      addEventListener("beforeunload", () => {
-        if (leaving) return;
+      addEventListener("beforeunload", (event) => {
+        // One a step dispatches itself, to see whether the page protects its unload, takes the page nowhere.
+        if (leaving || !event.isTrusted) return;
         // A second attempt to leave proves the first one did not: whatever waited on it is thrown now.
         if (pendingLeave) finishLeave(false);
         pendingLeave = new Promise((resolve) => { resolveLeave = resolve; });
@@ -289,9 +290,10 @@ try {
         const entry = url.origin === location.origin && url.searchParams.has("_rsc") ? {done:false} : null;
         if (entry) window.__mmNavigationRsc.push(entry);
         // One of the app's own readings failed: whether the page left. One that stayed says so for the listener below.
+        // The reading itself is over: nothing that waits for the readings waits for that too (GPT-6.1 Terra on #6142).
         const left = async () => {
-          const didLeave = leaving || (pendingLeave ? await pendingLeave : false);
           entry.done = true;
+          const didLeave = leaving || (pendingLeave ? await pendingLeave : false);
           if (!didLeave) console.error(`MM_RSC_FAILED_AND_STAYED ${url.href}`);
           return didLeave;
         };
@@ -342,7 +344,8 @@ try {
       page.goto=async (...args)=>{await settle();return navigated(()=>goto(...args));};
       page.reload=async (...args)=>{await settle();return navigated(()=>reload(...args));};
       page.setViewportSize=async (...args)=>{await settle();const result=await resize(...args);await settle();return result;};
-      page.close=async (...args)=>{await settle();return close(...args);};
+      // A page closed while it is still there did not leave: what waited to know that is said before it goes.
+      page.close=async (...args)=>{await settle();if(options.javaScriptEnabled!==false)await stayed();return close(...args);};
       return page;
     };
     const closeContext=context.close.bind(context);
@@ -354,7 +357,7 @@ try {
           window.__mmRscIdleSince??=performance.now();
           return performance.now()-window.__mmRscIdleSince>=200;
         },undefined,{timeout:60000});
-        await page.evaluate(()=>{delete window.__mmRscIdleSince;});
+        await page.evaluate(()=>{delete window.__mmRscIdleSince;window.__mmStayed?.();});
       }
       return closeContext(...args);
     };

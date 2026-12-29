@@ -27,10 +27,10 @@ const origin = "https://example.test";
 const failed = new TypeError("synthetic fetch failure");
 const idle = () => new Promise((resolve) => setImmediate(resolve));
 
-type Page = { said: string[]; window: { fetch: (input: string) => Promise<unknown>; __mmNavigationRsc?: { done: boolean }[]; __mmStayed?: () => void }; fire: (name: string) => void; advance: () => void };
+type Page = { said: string[]; window: { fetch: (input: string) => Promise<unknown>; __mmNavigationRsc?: { done: boolean }[]; __mmStayed?: () => void }; fire: (name: string, dispatched?: boolean) => void; advance: () => void };
 
 function environment(answer?: () => Promise<string>): Page {
-  const events = new Map<string, () => void>();
+  const events = new Map<string, (event: { isTrusted: boolean }) => void>();
   const timers = new Map<number, () => void>();
   let sequence = 0;
   const said: string[] = [];
@@ -40,14 +40,15 @@ function environment(answer?: () => Promise<string>): Page {
     console: { error: (text: string) => said.push(text) },
     location: { origin, href: `${origin}/studio` },
     window,
-    addEventListener(name: string, handler: () => void) { events.set(name, handler); },
+    addEventListener(name: string, handler: (event: { isTrusted: boolean }) => void) { events.set(name, handler); },
     setTimeout(callback: () => void) { const id = ++sequence; timers.set(id, callback); return id; },
     clearTimeout(id: number) { timers.delete(id); },
   });
   return {
     said,
     window,
-    fire(name) { events.get(name)?.(); },
+    /** The browser's own event, or one that a step dispatched. */
+    fire(name, dispatched = false) { events.get(name)?.({ isTrusted: !dispatched }); },
     advance() {
       const due = [...timers.values()];
       timers.clear();
@@ -133,7 +134,7 @@ test("an answer cut off while it comes in: said on a page that stayed, dropped o
   going.fire("beforeunload");
   await going.window.fetch("/studio?_rsc=synthetic");
   await idle();
-  assert.deepEqual([going.said, going.window.__mmNavigationRsc?.[0]?.done], [[], false]);
+  assert.deepEqual([going.said, going.window.__mmNavigationRsc?.[0]?.done], [[], true], "nothing to say yet, and the reading is over");
   going.fire("pagehide");
   await idle();
   assert.deepEqual([going.said, going.window.__mmNavigationRsc?.[0]?.done], [[], true]);
@@ -143,6 +144,26 @@ test("an answer cut off while it comes in: said on a page that stayed, dropped o
   assert.deepEqual([whole.said, whole.window.__mmNavigationRsc?.[0]?.done], [[], true]);
 });
 
+test("a reading that failed is over at once, whatever the leave becomes: a reload or a close never waits a minute for it", async () => {
+  for (const answer of [undefined, async (): Promise<string> => { throw failed; }]) {
+    const page = environment(answer);
+    page.fire("beforeunload");
+    void page.window.fetch("/studio?_rsc=synthetic").catch(() => undefined);
+    await idle();
+    assert.deepEqual([page.said, page.window.__mmNavigationRsc?.[0]?.done], [[], true]);
+    page.window.__mmStayed?.();
+    await idle();
+    assert.deepEqual(page.said, [`MM_RSC_FAILED_AND_STAYED ${origin}/studio?_rsc=synthetic`], "and it is said once the page is known to have stayed");
+  }
+});
+
+test("a beforeunload that a step dispatches itself is no leave: a failure after it is reported at once", async () => {
+  const page = environment();
+  page.fire("beforeunload", true);
+  await assert.rejects(page.window.fetch("/studio?_rsc=synthetic"), (error) => error === failed);
+  assert.equal(page.said.length, 1);
+});
+
 test("the harness says \"stayed\" where it knows it: a failed goto or reload, a beforeunload dialog answered by staying, and the sweep before \"no page threw\", never a failed navigation request", () => {
   const harness = source.slice(last);
   assert.match(harness, /const stayed = \(\) => page\.isClosed\(\) \? Promise\.resolve\(\) : page\.evaluate\(\(\) => window\.__mmStayed\?\.\(\)\)/);
@@ -150,6 +171,8 @@ test("the harness says \"stayed\" where it knows it: a failed goto or reload, a 
   assert.match(harness, /if \(response === null\) await stayed\(\);/);
   assert.match(harness, /page\.goto=async \(\.\.\.args\)=>\{await settle\(\);return navigated\(\(\)=>goto\(\.\.\.args\)\);\};/);
   assert.match(harness, /page\.reload=async \(\.\.\.args\)=>\{await settle\(\);return navigated\(\(\)=>reload\(\.\.\.args\)\);\};/);
+  assert.match(harness, /page\.close=async \(\.\.\.args\)=>\{await settle\(\);if\(options\.javaScriptEnabled!==false\)await stayed\(\);return close\(\.\.\.args\);\};/, "a page closed while it is still there did not leave");
+  assert.match(harness, /delete window\.__mmRscIdleSince;window\.__mmStayed\?\.\(\);\}\);\n      \}\n      return closeContext/, "nor did the pages of a context closed");
   assert.doesNotMatch(harness, /requestfailed/, "a navigation a newer one replaced also fails its request while the page leaves");
   const handler = harness.indexOf('page.on("dialog", (dialog) => {');
   assert.ok(handler >= 0, "every page gets a dialog handler");

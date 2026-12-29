@@ -119,16 +119,19 @@ async function customerFor(store: Store): Promise<string | null> {
   return first !== "none" && first.stripeCustomerId && CUSTOMER_PATTERN.test(first.stripeCustomerId) ? first.stripeCustomerId : null;
 }
 
+/** What was given back on one invoice's payments: the whole, each refund that took money back, by its id, and the ids of those that took none (failed, canceled). */
+type Refunded = { total: number; by: Map<string, number>; unmade: Set<string> };
+
 /**
  * What was given back on one invoice's payments: refunds made or on their way, each counted once. A refund of another
  * payment, in another currency, or listed twice with two amounts, states or payments says nothing sure about this
- * invoice, so the store fails this run and no credit is written (#4718).
+ * invoice, so this invoice's credit is not written and the store's run counts as failed (#4718).
  */
-async function refundedOn(invoice: Invoice): Promise<number> {
-  let total = 0;
+async function refundedOn(invoice: Invoice): Promise<Refunded> {
+  const out: Refunded = { total: 0, by: new Map(), unmade: new Set() };
   const counted = new Map<string, string>();
   // The invoice's own payments read whole first (Revisor 1 and Codex C2 on #2722): Stripe's list with every row, each
-  // a payment of a known shape. Missing, cut short or odd is not "no payment": the store fails this run.
+  // a payment of a known shape. Missing, cut short or odd is not "no payment": it is not known.
   const payments = invoice.payments as unknown;
   const list = payments && typeof payments === "object" ? (payments as { object?: unknown; data?: unknown; has_more?: unknown }) : null;
   if (!list || list.object !== "list" || list.has_more !== false || !Array.isArray(list.data) || list.data.length > 100) {
@@ -137,7 +140,7 @@ async function refundedOn(invoice: Invoice): Promise<number> {
   for (const row of list.data as { payment?: { type?: unknown; payment_intent?: unknown; charge?: unknown } | null }[]) {
     // Only a payment whose refunds can be read (Codex C2 on #2722): a payment intent or a charge, naming its own
     // reference. A payment record (paid outside Stripe's charges), a type not known here or a type without its own
-    // reference has no refund list to read, so its refunds are unknown, not none: the store fails this run.
+    // reference has no refund list to read, so its refunds are unknown, not none.
     const payment = row && typeof row === "object" && row.payment && typeof row.payment === "object" ? row.payment : null;
     const type = payment?.type;
     const ref = type === "payment_intent" ? payment?.payment_intent : type === "charge" ? payment?.charge : undefined;
@@ -146,8 +149,8 @@ async function refundedOn(invoice: Invoice): Promise<number> {
     query.set(type as string, ref);
     const list = await onPlatformAt(INVITE_STRIPE_VERSION, "GET", `/refunds?${query}`);
     // Read exactly (Codex C2 on #2722): a whole list, at most the hundred asked for, each refund with a whole
-    // non-negative amount and a status in words. Anything else is not "no refund": the store fails this run and no
-    // credit is written (earnFrom lets the error through).
+    // non-negative amount and a status in words. Anything else is not "no refund": this invoice's
+    // credit is not written and the store's run counts as failed (earnFrom, which still earns the ones after it).
     const rows = list && list.object === "list" && list.has_more === false && Array.isArray(list.data) && list.data.length <= 100 ? list.data : null;
     if (!rows) throw new UnknownReplyError("invite credits: the refunds of a payment");
     for (const refund of rows as unknown[]) {
@@ -165,22 +168,94 @@ async function refundedOn(invoice: Invoice): Promise<number> {
       counted.set(id, said);
       // Only Stripe's known refund states are read (issue #4424): succeeded, pending and requires_action took or are
       // taking the money back; failed and canceled did not. Any other status does not tell whether the money went
-      // back, so it is unknown, not "no refund": the store fails this run and no credit is written.
-      if (status === "succeeded" || status === "pending" || status === "requires_action") total += amount;
-      else if (status !== "failed" && status !== "canceled") throw new UnknownReplyError("invite credits: a refund status");
+      // back, so it is unknown, not "no refund".
+      if (status === "succeeded" || status === "pending" || status === "requires_action") {
+        out.total += amount;
+        out.by.set(id, amount);
+      } else if (status === "failed" || status === "canceled") out.unmade.add(id);
+      else throw new UnknownReplyError("invite credits: a refund status");
     }
   }
-  return total;
+  return out;
+}
+
+/**
+ * How much of an invoice's credit notes is money its refunds already gave
+ * back (#4463). A credit note issued after the payment may carry a refund, and
+ * Stripe then counts the same money twice: in the invoice's
+ * `post_payment_credit_notes_amount` and among the payment's refunds. It is
+ * matched by the refund's own id, so a note put on the balance or paid back
+ * outside Stripe still comes off beside any refund. Asked only when there are
+ * both. The notes must be this invoice's, read whole, and add up to the figure
+ * the invoice gives, no note may claim more than its own amount, and no refund
+ * may be claimed for more than it is; otherwise the two cannot be told apart,
+ * the store fails this run and this invoice's credit waits (those of its other
+ * invoices do not). A note may name only a refund listed for the payment. A note's refund that took
+ * nothing back (failed, canceled) may have been made again with no note: that
+ * is so when what no note claims is exactly as much, and with any other amount
+ * beside it the two cannot be told apart either.
+ */
+async function refundedByNotes(invoice: PaidInvoice, refunded: Refunded): Promise<number> {
+  if (!invoice.post_payment_credit_notes_amount || !refunded.total) return 0;
+  const list = await onPlatformAt(INVITE_STRIPE_VERSION, "GET", `/credit_notes?${new URLSearchParams({ invoice: invoice.id, limit: "100" })}`);
+  const rows = list && list.object === "list" && list.has_more === false && Array.isArray(list.data) && list.data.length <= 100 ? list.data : null;
+  if (!rows) throw new UnknownReplyError("invite credits: the credit notes of an invoice");
+  let noted = 0;
+  const claimed = new Map<string, number>();
+  const seen = new Set<string>();
+  for (const row of rows as unknown[]) {
+    const note = row && typeof row === "object" ? (row as Record<string, unknown>) : {};
+    const { id, status, post_payment_amount: amount, refunds } = note;
+    if (typeof id !== "string" || !id || seen.has(id) || note.invoice !== invoice.id || note.currency !== invoice.currency || !whole(amount, 0) || !Array.isArray(refunds)) {
+      throw new UnknownReplyError("invite credits: a credit note of this invoice");
+    }
+    seen.add(id);
+    if (status === "void") continue;
+    if (status !== "issued") throw new UnknownReplyError("invite credits: a credit note's status");
+    noted += amount;
+    let own = 0;
+    for (const part of refunds as unknown[]) {
+      const { type, refund, amount_refunded: back } = part && typeof part === "object" ? (part as Record<string, unknown>) : {};
+      // Given back on a payment record, outside the refunds read above: the note alone says it.
+      if (type === "payment_record_refund") continue;
+      if ((type !== "refund" && type !== null && type !== undefined) || typeof refund !== "string" || !refund || !whole(back, 0)) throw new UnknownReplyError("invite credits: a credit note's refund");
+      claimed.set(refund, (claimed.get(refund) ?? 0) + back);
+      own += back;
+    }
+    if (own > amount) throw new UnknownReplyError("invite credits: a credit note's refunds are more than the note");
+  }
+  let both = 0;
+  let unmade = 0;
+  for (const [refund, back] of claimed) {
+    const given = refunded.by.get(refund);
+    if (given === undefined) {
+      // Named by the note and not among this invoice's refunds at all: nothing says it took no money.
+      if (!refunded.unmade.has(refund)) throw new UnknownReplyError("invite credits: a credit note's refund is not among the payment's");
+      unmade += back;
+      continue;
+    }
+    if (back > given) throw new UnknownReplyError("invite credits: a credit note's refund is more than the refund");
+    both += back;
+  }
+  // What the notes say was given back and was not, beside money given back that no note names.
+  const beside = refunded.total - both;
+  if (unmade && beside) {
+    if (beside !== unmade) throw new UnknownReplyError("invite credits: a credit note's refund took nothing back, beside another refund");
+    both += beside;
+  }
+  if (noted !== invoice.post_payment_credit_notes_amount || both > noted) throw new UnknownReplyError("invite credits: the credit notes do not add up to the invoice's");
+  return both;
 }
 
 /**
  * What one invoice earns: the amount paid, less refunds and credit notes
- * issued after it was paid, of which the share is taken. Exported for the
- * tests, which feed it Stripe-shaped invoices. Only an invoice already read
- * exactly (`isPaidInvoice`) reaches it, so no amount is guessed here.
+ * issued after it was paid, of which the share is taken; what is in both
+ * (`both`, #4463) comes off once. Exported for the tests, which feed it
+ * Stripe-shaped invoices. Only an invoice already read exactly
+ * (`isPaidInvoice`) reaches it, so no amount is guessed here.
  */
-export function paidOn(invoice: Pick<PaidInvoice, "amount_paid" | "post_payment_credit_notes_amount">, refunded: number): number {
-  return Math.max(0, invoice.amount_paid - invoice.post_payment_credit_notes_amount - refunded);
+export function paidOn(invoice: Pick<PaidInvoice, "amount_paid" | "post_payment_credit_notes_amount">, refunded: number, both = 0): number {
+  return Math.max(0, invoice.amount_paid - invoice.post_payment_credit_notes_amount - refunded + both);
 }
 
 /**
@@ -195,10 +270,10 @@ export function paidOn(invoice: Pick<PaidInvoice, "amount_paid" | "post_payment_
  * paid invoice is already written (more than 0 cents, so the invoice paid), the run that wrote that share did not
  * finish the bonus (its claim was unknown, Claude 5 on #2722), so it is written here, once for good, with the same
  * claim (SET NX, ours only on OK or this record read back) and at the first such invoice's time; an unknown claim
- * throws as above. Returns how many bonuses it wrote (0 or 1).
+ * throws as above. The bonus is counted in `counts` as soon as it is written, so one whose listing then fails is still said.
  */
-async function relist(ids: string[], sid: string, bonusCents: number): Promise<number> {
-  if (!ids.length) return 0;
+async function relist(ids: string[], sid: string, bonusCents: number, counts: InviteCounts): Promise<void> {
+  if (!ids.length) return;
   const bonusId = `bonus_${sid}`;
   const keys = [...ids, bonusId].map((id) => creditKey(id));
   const read = repliesFor(await redisPipeline(keys.map((key) => ["GET", key])), keys.length);
@@ -218,7 +293,6 @@ async function relist(ids: string[], sid: string, bonusCents: number): Promise<n
     if (!bonus && !firstPaid && credit.kind === "share" && credit.from === sid && credit.cents > 0) firstPaid = credit;
     if (credit.state === "owed" && credit.cents > 0) writes.push(["ZADD", mineKey(credit.to), credit.at, credit.id], ["SADD", OWED_KEY, credit.id]);
   });
-  let made = 0;
   const paidShare = firstPaid as Credit | null;
   if (bonusAbsent && paidShare && bonusCents > 0) {
     const bonus: Credit = { id: bonusId, kind: "bonus", to: sid, from: sid, cents: bonusCents, cur: paidShare.cur, at: paidShare.at, state: "owed" };
@@ -227,13 +301,12 @@ async function relist(ids: string[], sid: string, bonusCents: number): Promise<n
     // Taken: written meanwhile by another run, which lists it; the next run relists it if that run did not.
     if (claimed === "ours") {
       writes.push(["ZADD", mineKey(sid), bonus.at, bonusId], ["SADD", OWED_KEY, bonusId]);
-      made = 1;
+      counts.earned += 1;
     }
   }
-  if (!writes.length) return made;
+  if (!writes.length) return;
   const wrote = repliesFor(await redisPipeline(writes), writes.length);
   if (!wrote || wrote.some((reply) => countOf(reply) === null)) throw new UnknownReplyError("relisting invite credits: the write");
-  return made;
 }
 
 /** The most pages of a customer's paid invoices read; a list longer than that is not known whole. */
@@ -274,40 +347,39 @@ async function paidInvoices(customer: string): Promise<PaidInvoice[]> {
   throw new UnknownReplyError("invite credits: more paid invoices than read");
 }
 
-/** Step 1 for one invited store. Returns how many credits it wrote. */
-async function earnFrom(sid: string, nowSeconds: number): Promise<number> {
+/** Step 1 for one invited store. Each credit written is counted in `counts` as it is, so a store whose run then fails still says it. */
+async function earnFrom(sid: string, nowSeconds: number, counts: InviteCounts): Promise<void> {
   // Read exactly (CX-123 rule 24, audit round 7): only an exact null is "not invited"; another shape fails the store
   // this run, so the run is not complete.
   const byRead = repliesFor(await redisPipeline([["GET", byKey(sid)]]), 1);
   if (!byRead || (byRead[0] !== null && typeof byRead[0] !== "string")) throw new UnknownReplyError("invite credits: who invited a store");
   const by = parseBy(byRead[0]);
-  if (!by || by.back) return 0;
+  if (!by || by.back) return;
   const terms = readInviteTerms(by.terms);
-  if (!terms) return 0;
+  if (!terms) return;
   const found = await storeForIdExactly(sid);
   if (found === "unknown") throw new UnknownReplyError("invite credits: an invited store");
-  if (found === "none") return 0;
+  if (found === "none") return;
   const store = found;
   const customer = await customerFor(store);
-  if (!customer) return 0;
+  if (!customer) return;
 
   const invoices = await paidInvoices(customer);
 
   // Paid us before the invite: not brought to us by anyone. Decided only on every paid invoice, read whole above.
   if (invoices.some((inv) => inv.amount_paid > 0 && inv.created < by.at)) {
     await redisPipeline([["SET", byKey(sid), JSON.stringify({ ...by, back: true })]]);
-    return 0;
+    return;
   }
 
   const ripe = nowSeconds - INVITE_HOLD_DAYS * 86_400;
-  let wrote = 0;
   // Oldest first, so the first payment is the one that earns the new
   // creator's own credit.
   const ordered = invoices
     .filter((inv) => inv.parent?.type === "subscription_details")
     .filter((inv) => inv.status_transitions.paid_at <= ripe)
     .sort((a, b) => a.status_transitions.paid_at - b.status_transitions.paid_at);
-  if (!ordered.length) return 0;
+  if (!ordered.length) return;
 
   // Read exactly (CX-123 rule 24, L9): one reply per invoice, each 0 or 1; anything else fails the store this run.
   const seen = repliesFor(await redisPipeline(ordered.map((inv) => ["EXISTS", creditKey(inv.id)])), ordered.length);
@@ -315,7 +387,12 @@ async function earnFrom(sid: string, nowSeconds: number): Promise<number> {
   if (!seen || seen.some((reply) => countOf(reply) !== 0 && countOf(reply) !== 1)) throw new UnknownReplyError("invite credits: EXISTS");
   // Written before: a credit still owed is put back on the lists it is paid from (both idempotent), so one whose
   // listing failed after its record was written is never left unpaid (L9).
-  wrote += await relist(ordered.filter((_, i) => countOf(seen[i]) === 1).map((inv) => inv.id), sid, terms.bonusCents);
+  await relist(ordered.filter((_, i) => countOf(seen[i]) === 1).map((inv) => inv.id), sid, terms.bonusCents, counts);
+  // What the first invoice that could not be told apart said. It writes nothing, and the ones after it are still
+  // earned: some answers never change (a note's refund that failed, beside another amount), and one such invoice must
+  // not hold every later one back. It is thrown at the end, so the store's run counts as failed and the
+  // run is not complete.
+  let unread: unknown = null;
   for (let i = 0; i < ordered.length; i += 1) {
     const mark = countOf(seen[i]);
     if (mark !== 0) continue;
@@ -323,7 +400,16 @@ async function earnFrom(sid: string, nowSeconds: number): Promise<number> {
     const id = inv.id;
     const paidAt = inv.status_transitions.paid_at;
     const cur = inv.currency;
-    const paid = inv.amount_paid > 0 ? paidOn(inv, await refundedOn(inv)) : 0;
+    let paid = 0;
+    try {
+      const refunded = inv.amount_paid > 0 ? await refundedOn(inv) : null;
+      if (refunded) paid = paidOn(inv, refunded.total, await refundedByNotes(inv, refunded));
+    } catch (error) {
+      if (!(error instanceof UnknownReplyError)) throw error;
+      console.error(`invite credits: what invoice ${id} kept is not known; the ones after it are still read`);
+      unread ??= error;
+      continue;
+    }
     const cents = inviteShare(paid, terms);
     const share: Credit = { id, kind: "share", to: by.r, from: sid, cents, cur, at: paidAt, state: cents > 0 ? "owed" : "none" };
     // Written once, for good: ours only on OK or this record read back (CX-123 rule 24, L9). Not known (it may have
@@ -334,7 +420,7 @@ async function earnFrom(sid: string, nowSeconds: number): Promise<number> {
     if (claimed === "taken") continue;
     const writes: (string | number)[][] = [["ZADD", mineKey(by.r), paidAt, id]];
     if (cents > 0) writes.push(["SADD", OWED_KEY, id]);
-    wrote += 1;
+    counts.earned += 1;
 
     if (paid > 0 && terms.bonusCents > 0) {
       const bonusId = `bonus_${sid}`;
@@ -345,12 +431,12 @@ async function earnFrom(sid: string, nowSeconds: number): Promise<number> {
       if (gotBonus === "unknown") throw new UnknownReplyError("invite credits: the bonus claim");
       if (gotBonus === "ours") {
         writes.push(["ZADD", mineKey(sid), paidAt, bonusId], ["SADD", OWED_KEY, bonusId]);
-        wrote += 1;
+        counts.earned += 1;
       }
     }
     await redisPipeline(writes);
   }
-  return wrote;
+  if (unread !== null) throw unread;
 }
 
 /** The most pages of a customer's balance history read; a history longer than that is not known whole. */
@@ -488,7 +574,7 @@ export async function settleInvites(deadline: number, now = Date.now()): Promise
       if (Date.now() > deadline) break;
       const sid = sids[(start + n) % sids.length];
       try {
-        counts.earned += await earnFrom(sid, nowSeconds);
+        await earnFrom(sid, nowSeconds, counts);
       } catch (error) {
         counts.failed += 1;
         console.error("reading an invited creator's payments failed", error);

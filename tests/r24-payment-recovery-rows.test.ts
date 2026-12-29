@@ -11,8 +11,9 @@
  *     at Stripe on such a row; the email goes on the next whole row;
  *   - an invoice paid in part owes what is left of it (`amount_remaining`),
  *     which is what the page to pay on asks for (#4419): the email names that
- *     balance, never the whole invoice. Nothing left needs no email, and a
- *     balance that is not a whole number says nothing;
+ *     balance, not the whole invoice. Nothing left needs no email. A balance
+ *     that does not read, or is above what was due, only leaves the amount
+ *     out: the member is still written to, as often as the creator chose;
  *   - a running membership says whether it is ending or paused
  *     (`cancel_at_period_end`, `cancel_at`, `pause_collection`, each null or
  *     false when not). Missing or of another shape, it was read as "running,
@@ -23,7 +24,7 @@
  * exactly as before. Synthetic store, Stripe and email stand-ins only.
  */
 import { recoverFailedPayments } from "@/lib/payment-recovery";
-import { addProduct, claimHandle, ensureListId, ensureStatsId, setDunning, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, setDunning, setLanguage, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
@@ -88,10 +89,7 @@ async function main(): Promise<void> {
     ["0004", "no currency", { currency: undefined }],
     ["0005", "currency as a number", { currency: 840 }],
     ["0006", "currency as an empty word", { currency: "" }],
-    ["0011", "no amount_remaining", { amount_remaining: undefined }],
-    ["0012", "amount_remaining as text", { amount_remaining: "2900" }],
-    ["0013", "amount_remaining with a fraction", { amount_remaining: 29.5 }],
-    ["0014", "amount_remaining below zero", { amount_remaining: -2900 }],
+    ["0011", "nothing billed, and no amount_remaining", { amount_due: 0, amount_remaining: undefined }],
   ];
   state.pastDue = odd.map(([n, , invoice]) => failing(n, invoice));
   await run();
@@ -111,6 +109,45 @@ async function main(): Promise<void> {
   is("and says it is what is still owed, not the payment that failed", to("fail0021@example.com").map((m) => [m.text.includes("Amount still owed: $60."), m.text.includes("payment of")]), [[true, false]]);
   is("nothing left to pay: no email, no claim, nothing changed at Stripe", [names("0022"), await markOf("in_RtfFail0022"), saved.includes("sub_RtfFail0022")], [[], null, false]);
   is("nothing paid yet: one email, for the whole $100", names("0023"), [[false, true]]);
+
+  part("A balance that does not read: the same emails, on the same days, with no amount (second review of #6145)");
+  const balances: [string, string, unknown, boolean][] = [
+    ["0031", "no amount_remaining", undefined, false],
+    ["0032", "amount_remaining null", null, false],
+    ["0033", "amount_remaining as text", "2900", false],
+    ["0034", "amount_remaining with a fraction", 29.5, false],
+    ["0035", "amount_remaining below zero", -2900, false],
+    ["0036", "amount_remaining far above amount_due", 99_999_900, false],
+    ["0037", "amount_remaining a cent above amount_due", 2901, false],
+    ["0038", "the whole amount", 2900, true],
+    ["0039", "one cent", 1, true],
+  ];
+  const realNow = Date.now;
+  for (const [language, label] of [["en", "Amount still owed"], ["fr", "Montant restant"]] as const) {
+    await setDunning(OWNER, { reminders: 3, cardNotice: true });
+    await setLanguage(OWNER, language);
+    const n = (of: string) => `${language === "en" ? "1" : "2"}${of.slice(1)}`;
+    state.pastDue = [...balances.map(([of, , left]) => failing(n(of), { amount_remaining: left })), failing(n("0040"), { amount_remaining: 0 })];
+    const days: Record<string, number[]> = {};
+    try {
+      for (let day = 0; day < 9; day += 1) {
+        Date.now = () => realNow() + day * 86_400_000;
+        const before = mails.length;
+        await recoverFailedPayments(Date.now() + 20_000);
+        for (const mail of mails.slice(before)) (days[[mail.to].flat()[0]] ??= []).push(day);
+      }
+    } finally {
+      Date.now = realNow;
+    }
+    for (const [of, what, , named] of balances) {
+      const who = `fail${n(of)}@example.com`;
+      is(`${language}, ${what}: three emails in nine days, on days 0, 3 and 7`, [days[who], saved.filter((s) => s === `sub_RtfFail${n(of)}`).length, typeof (await markOf(`in_RtfFail${n(of)}`))], [[0, 3, 7], 1, "string"]);
+      is(`${language}, ${what}: ${named ? "each names what is owed" : "none names an amount"}`, to(who).map((m) => [m.text.includes(label), /[$]|USD/.test(m.text)]), [0, 3, 7].map(() => [named, named]));
+    }
+    is(`${language}, nothing left: no email on any day, no claim, nothing changed at Stripe`, [days[`fail${n("0040")}@example.com`], await markOf(`in_RtfFail${n("0040")}`), saved.includes(`sub_RtfFail${n("0040")}`)], [undefined, null, false]);
+  }
+  await setLanguage(OWNER, "en");
+  await setDunning(OWNER, { reminders: 1, cardNotice: true });
 
   part("Healthy invoices send exactly as before");
   const later = Math.floor(Date.UTC(2030, 2, 14, 12) / 1000);

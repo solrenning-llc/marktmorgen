@@ -17,6 +17,7 @@ import { recordUnpaidRenewal } from "@/lib/billing-sync";
 import { RENEWAL_KEPT_WORDS, RENEWAL_PAUSED_WORDS, RENEWAL_RESUME_WORDS } from "@/lib/renewal-unpaid-words";
 import { SUPPORT_EMAIL } from "@/lib/creator-research";
 import { PLAN_NAMES, PLAN_PRICES, type Cycle, type Tier } from "@/lib/plan";
+import { stillOwed } from "@/lib/dunning-rules";
 
 const DAY = 86_400;
 /** Sent on the first daily run with at most this long left: seven to eight days. */
@@ -153,7 +154,8 @@ export type FailedPlan = {
   subscription: string;
   invoice: string;
   email: string;
-  amountCents: number;
+  /** What is still owed (stillOwed, lib/dunning-rules.ts): 0 when nothing is left to pay, null when the invoice does not say. */
+  amountCents: number | null;
   payUrl: string;
   /** When Stripe tries the card again, in seconds, or 0 when it will not. */
   nextTry: number;
@@ -164,12 +166,8 @@ export type FailedPlan = {
 
 const INVOICE_ID = /^in_[A-Za-z0-9]{6,64}$/;
 
-/**
- * The failed payment a past-due subscription is waiting on, if it can be paid from an email. Its amount is what is
- * still owed, which is what the page to pay on asks for (#4419): an invoice paid in part owes its balance. Read by
- * `amount_due`, it is the invoice that failed, whatever its balance says: enough to write it down, not to ask for money.
- */
-export function failedPlan(subscription: Record<string, unknown>, figure: "amount_remaining" | "amount_due" = "amount_remaining"): FailedPlan | null {
+/** The failed payment a past-due subscription is waiting on, if it can be paid from an email. */
+export function failedPlan(subscription: Record<string, unknown>): FailedPlan | null {
   const id = typeof subscription.id === "string" ? subscription.id : "";
   // An add-on whose payment failed simply stops answering: the plan's words ("your checkout stops") are not about it.
   if (!id || subscription.status !== "past_due" || isAddOn(subscription)) return null;
@@ -182,24 +180,24 @@ export function failedPlan(subscription: Record<string, unknown>, figure: "amoun
   // Only the subscription's own invoice (#4449): another subscription's or customer's never gives this email its link.
   if (!invoice || typeof invoice !== "object" || !ownLatestInvoice(subscription, invoice as Record<string, unknown>)) return null;
   const invoiceId = typeof invoice.id === "string" && INVOICE_ID.test(invoice.id) ? invoice.id : "";
-  const amountCents = Number.isSafeInteger(invoice[figure]) ? (invoice[figure] as number) : 0;
+  const billed = typeof invoice.amount_due === "number" ? invoice.amount_due : 0;
   const payUrl = typeof invoice.hosted_invoice_url === "string" ? invoice.hosted_invoice_url : "";
   // Only an invoice still open, with money on it, a page to pay it on and an
   // address to write to. Anything else is Stripe's to settle.
-  if (!email || !invoiceId || invoice.status !== "open" || amountCents <= 0 || !payUrl.startsWith("https://")) return null;
+  if (!email || !invoiceId || invoice.status !== "open" || billed <= 0 || !payUrl.startsWith("https://")) return null;
   // The first invoice after a trial is the one that ends it, and a store whose
   // first payment failed is not in the grace a renewal has (lib/billing.ts):
   // its checkout has already stopped, and the email must say so.
   const afterTrial = !pastDueInGrace(subscription);
   const nextTry = typeof invoice.next_payment_attempt === "number" && invoice.next_payment_attempt > 0 ? invoice.next_payment_attempt : 0;
-  return { subscription: id, invoice: invoiceId, email, amountCents, payUrl, nextTry, afterTrial, tier: planOf(subscription).tier };
+  return { subscription: id, invoice: invoiceId, email, amountCents: stillOwed(invoice), payUrl, nextTry, afterTrial, tier: planOf(subscription).tier };
 }
 
 /** The email itself, plain text. */
 export function failedPlanEmail(failed: FailedPlan): { subject: string; text: string } {
   const name = PLAN_NAMES[failed.tier];
   // Said as what is owed, not as the payment that failed: part of the invoice may have been paid since.
-  const owed = `Amount still owed: ${money(failed.amountCents)}.`;
+  const owed = failed.amountCents === null ? "" : ` Amount still owed: ${money(failed.amountCents)}.`;
   const studio = `${SITE_URL}/studio#billing`;
   return {
     subject: failed.afterTrial
@@ -209,8 +207,8 @@ export function failedPlanEmail(failed: FailedPlan): { subject: string; text: st
       "Hello,",
       "",
       failed.afterTrial
-        ? `Your free trial of ${name} has ended, and the first payment did not go through. Your bank may have declined it, or the card may have expired. ${owed}`
-        : `The payment for your ${name} plan did not go through. Your bank may have declined it, or the card may have expired. ${owed}`,
+        ? `Your free trial of ${name} has ended, and the first payment did not go through. Your bank may have declined it, or the card may have expired.${owed}`
+        : `The payment for your ${name} plan did not go through. Your bank may have declined it, or the card may have expired.${owed}`,
       "",
       "Pay it here, with the same card or another one. It is Stripe's own page, and the card you use becomes the one your plan is charged on from now on:",
       failed.payUrl,
@@ -245,10 +243,11 @@ export async function sendFailedPlanNotices(): Promise<{ sent: number; failed: n
     for (const subscription of data) {
       counts.seen += 1;
       const due = failedPlan(subscription);
-      if (!due) {
-        // No balance to ask for, so no email. A renewal Stripe calls unpaid is still written down as unpaid.
+      if (!due) continue;
+      if (due.amountCents === 0) {
+        // Nothing left to ask for, so no email and no claim. Stripe still calls the renewal unpaid, and that is written down.
         try {
-          if (failedPlan(subscription, "amount_due")) await recordUnpaidRenewal(subscription);
+          if (!due.afterTrial) await recordUnpaidRenewal(subscription);
         } catch (error) {
           counts.failed += 1;
           console.error("writing down an unpaid renewal did not work", error);

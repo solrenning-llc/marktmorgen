@@ -106,6 +106,8 @@ for (const language of Object.keys(LANGUAGES) as LanguageCode[]) {
     const line = mail.text.split("\n").find((l) => l.includes("$60")) ?? "";
     is(`${language}, ${title ? "with" : "without"} the product's name: the amount is said once, last, as what is owed`,
       [mail.text.split("$60").length - 1, line.endsWith(` ${OWED[language]}`), line.includes(title ?? "Harbor Kitchen")], [1, true, true]);
+    is(`${language}, ${title ? "with" : "without"} the product's name, balance unknown: the same email without that sentence`,
+      failedPaymentEmail({ ...base, amount: null, title, isPlan: false, language }), { subject: mail.subject, text: mail.text.replace(` ${OWED[language]}`, "") });
   }
 }
 

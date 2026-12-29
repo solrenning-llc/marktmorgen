@@ -237,28 +237,43 @@ async function main() {
     is("an unknown reply is refused even once the renewal is written down", refused, true);
     is("and the written day is kept", (await storeForEmail(owner))!.renewalUnpaidSince, recorded);
 
-    // A balance that does not read, or none left, sends no email (#4419). Stripe still says the renewal is unpaid, and
-    // that is written down all the same (review of #6145).
-    for (const [label, left] of [["no balance", undefined], ["a null balance", null], ["a balance as text", "44900"], ["a balance with a fraction", 0.5], ["a balance below zero", -1], ["nothing left", 0]] as const) {
+    // What is still owed (#4419) only decides whether the email names an amount. A balance that does not read, or is
+    // above what was due, changes nothing else: claimed, recorded, told at Stripe and sent, once (reviews of #6145).
+    const claim = async () => (await redis.pipeline([["GET", "nl:remind:failed:in_RenewalUnpaid01"]]))[0];
+    const posts = () => asked.filter((a) => a.startsWith("POST")).length;
+    for (const [label, left] of [["no balance", undefined], ["a null balance", null], ["a balance as text", "44900"], ["a balance with a fraction", 0.5], ["a balance below zero", -1], ["a balance above what was due", 99_999_900], ["one cent above", 44901]] as const) {
       await setup();
-      list = [subscription("past_due", {}, { amount_remaining: left })];
-      const quiet = await sendFailedPlanNotices();
+      const unpaid = subscription("past_due", {}, { amount_remaining: left });
+      list = [unpaid];
+      const first = await sendFailedPlanNotices();
       const store = (await storeForEmail(owner))!;
       is(`${label}: recorded unpaid, no longer paid up`, [(store.renewalUnpaidSince ?? 0) > 0, isPaidUp(store)], [true, false]);
-      is(`${label}: no email, no failure, no claim, nothing changed at Stripe`,
-        [quiet, emails.length, (await redis.pipeline([["GET", "nl:remind:failed:in_RenewalUnpaid01"]]))[0], asked.filter((a) => a.startsWith("POST")).length],
-        [{ sent: 0, failed: 0, seen: 1 }, 0, null, 0]);
+      is(`${label}: one email, claimed, the card kept at Stripe`, [first, emails.length, await claim(), posts()], [{ sent: 1, failed: 0, seen: 1 }, 1, "1", 1]);
+      is(`${label}: the email names no amount`, [emails[0]?.text.includes("still owed"), emails[0]?.text.includes("$"), emails[0]?.text.includes("plan did not go through.")], [false, false, true]);
+      // Paid, and then a run that still holds the row from before the payment: the claim stops it.
+      await recordState(store, stateOf(subscription("active")));
+      is(`${label}: an old row read after the payment does not mark the store unpaid again`,
+        [await sendFailedPlanNotices(), emails.length, isPaidUp((await storeForEmail(owner))!)], [{ sent: 0, failed: 0, seen: 1 }, 1, true]);
+    }
+    // Exactly nothing left: there is no money to ask for. Stripe still calls the renewal unpaid, and that is written down.
+    await setup();
+    list = [subscription("past_due", {}, { amount_remaining: 0 })];
+    for (const day of ["the first run", "the next run"]) {
+      const quiet = await sendFailedPlanNotices();
+      is(`nothing left, ${day}: recorded unpaid; no email, no failure, no claim, nothing changed at Stripe`,
+        [isPaidUp((await storeForEmail(owner))!), quiet, emails.length, await claim(), posts()], [false, { sent: 0, failed: 0, seen: 1 }, 0, null, 0]);
     }
     const firstDay = (await storeForEmail(owner))!.renewalUnpaidSince;
-    list = [subscription("past_due")];
-    is("the balance reads on a later run: the one email goes, and the first day is kept",
-      [(await sendFailedPlanNotices()).sent, emails.length, (await storeForEmail(owner))!.renewalUnpaidSince], [1, 1, firstDay]);
+    list = [subscription("past_due", {}, { amount_remaining: 1 })];
+    is("one cent is owed on a later run: the one email goes, and the first day is kept",
+      [(await sendFailedPlanNotices()).sent, emails.length, emails[0]?.text.includes("Amount still owed: $0.01."), (await storeForEmail(owner))!.renewalUnpaidSince], [1, 1, true, firstDay]);
     // The same invoice when it is not one to record: paid, another subscription's, nothing billed, or after a trial.
     for (const [label, over, invoice] of [
       ["an invoice already paid", {}, { status: "paid", amount_remaining: 0 }],
-      ["another subscription's invoice", {}, { subscription: "sub_NotThisStore01", amount_remaining: undefined }],
+      ["another subscription's invoice", {}, { subscription: "sub_NotThisStore01", amount_remaining: 0 }],
       ["an invoice with nothing on it", {}, { amount_due: 0, amount_remaining: 0 }],
-      ["the first payment after a trial", { trial_end: paidPeriod(NOW * 1_000).start }, { amount_remaining: undefined }],
+      ["an invoice with nothing on it, whatever its balance says", {}, { amount_due: 0, amount_remaining: undefined }],
+      ["the first payment after a trial, with nothing left", { trial_end: paidPeriod(NOW * 1_000).start }, { amount_remaining: 0 }],
     ] as const) {
       await setup();
       list = [subscription("past_due", over, invoice)];
@@ -266,11 +281,21 @@ async function main() {
     }
     // A record that could not be made is counted, and the plans after it still get their turn.
     await setup();
-    const unread = subscription("past_due", {}, { amount_remaining: undefined });
+    const unread = subscription("past_due", {}, { amount_remaining: 0 });
     delete unread.cancel_at;
     const other = "sub_RenewalUnpaid02";
     list = [unread, subscription("past_due", { id: other }, { id: "in_RenewalUnpaid02", subscription: other })];
     is("a record that fails is counted as failed, and the next plan is still read", [await sendFailedPlanNotices(), emails.length], [{ sent: 1, failed: 1, seen: 2 }, 1]);
+
+    // After a trial there is no renewal to write down, so with nothing left the database is not asked.
+    await setup();
+    list = [subscription("past_due", { trial_end: paidPeriod(NOW * 1_000).start }, { amount_remaining: 0 })];
+    const reads = mock.method(redis, "pipeline");
+    try {
+      is("after a trial, with nothing left: no database command", [await sendFailedPlanNotices(), reads.mock.callCount()], [{ sent: 0, failed: 0, seen: 1 }, 0]);
+    } finally {
+      reads.mock.restore();
+    }
 
     // Another store's subscription: nothing of this store is touched.
     await setup();

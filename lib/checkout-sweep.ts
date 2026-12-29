@@ -52,7 +52,7 @@ import { retryPayPalCancelNotices, sweepPayPal } from "@/lib/paypal-delivery";
 import { dropEnrollment } from "@/lib/learn";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
-import { onAccount, platformKey } from "@/lib/stripe-account";
+import { StripeError, onAccount, platformKey } from "@/lib/stripe-account";
 import { isSettled } from "@/lib/instant-pay";
 import { CONFIRM_WITHIN_SECONDS, type SessionRecord, canConfirm, confirmPurchase, confirmationKey } from "@/lib/purchase-email";
 import { REMIND_WITHIN_SECONDS, remindAbandoned } from "@/lib/checkout-recovery";
@@ -374,6 +374,23 @@ return #ARGV - 2`;
  * walk reaches it (an hour is twelve runs, at most 3,600 sessions of one kind, when the store is reached every run).
  */
 const WALK_LATE_SECONDS = 60 * 60;
+/**
+ * What stands between the time and the session of a walk's place: whose turn the next run is. FROM_PLACE goes on from the
+ * place. NEWEST_FIRST is kept when the page after the place could not be read: the next run reads the newest checkouts,
+ * and the one after it goes on from the place. So neither today's orders nor the ones behind the place wait on that page.
+ */
+const FROM_PLACE = "|";
+const NEWEST_FIRST = "!";
+/**
+ * Whether Stripe refused a list because it has no session of this very id: the one it says there is no such one of, or,
+ * said in other words with its code, one its message names. Never one whose id only begins or ends with it.
+ */
+const saysMissing = (error: unknown, id: string): boolean => {
+  if (!(error instanceof StripeError) || (error.status !== 400 && error.status !== 404)) return false;
+  const named = /^No such [^:]*:\s*(\S+)/.exec(error.stripeMessage);
+  if (!named && error.code !== "resource_missing") return false;
+  return (named ? named[1] : error.stripeMessage).split(/[^A-Za-z0-9_-]+/).includes(id);
+};
 
 /**
  * Walks one store's checkouts of the last day of one `kind`, newest first, at most MAX_PAGES_PER_STORE pages a run,
@@ -383,8 +400,9 @@ const WALK_LATE_SECONDS = 60 * 60;
  * the place is let go and the next run starts again from the newest. A page is passed over only once it was handled
  * before the deadline: one cut short by the deadline is read again next run. An order that failed is read again on
  * the walk's next round, not the next run (it never holds the walk up). Throws, as before, when Stripe cannot be
- * asked or answers a page that is not a list; a place Stripe no longer knows is let go then, so the next run starts
- * from the newest instead of failing the same way.
+ * asked or answers a page that is not a list. A place Stripe no longer knows is let go then, so the next run starts
+ * from the newest instead of failing the same way; any other failure of the page after the place says nothing about it,
+ * and it is kept (#4733), with the next run's turn given to the newest (NEWEST_FIRST).
  */
 async function walkDay(store: Store, kind: WalkKind, since: number, deadline: number, counts: SweepCounts, handle: (rows: SessionRecord[]) => Promise<void>): Promise<void> {
   const account = store.stripeAccountId as string;
@@ -392,14 +410,16 @@ async function walkDay(store: Store, kind: WalkKind, since: number, deadline: nu
   const now = Math.floor(Date.now() / 1000);
   const [saved] = repliesFor(await redisPipeline([["GET", key]]), 1) ?? [undefined];
   let began = now;
+  let kept = "";
   let after = "";
   if (typeof saved === "string") {
-    const [at, id] = saved.split("|");
+    const [, at, turn, id] = /^(\d+)([|!])(.*)$/.exec(saved) ?? [];
     const start = Number(at);
     // A place in another shape is no place: the walk starts from the newest and writes its own.
     if (Number.isSafeInteger(start) && start > 0 && start <= now && WALK_SESSION.test(id ?? "")) {
       began = start;
-      after = id as string;
+      kept = id as string;
+      if (turn === FROM_PLACE) after = kept;
     }
   } else if (saved !== null) {
     // Not known where the walk was (CX-123 rule 24): it starts from the newest this run, and the run says it failed,
@@ -408,15 +428,19 @@ async function walkDay(store: Store, kind: WalkKind, since: number, deadline: nu
     console.error("the checkout sweep's place in a store's checkouts did not read; this run starts from the newest", store.handle, kind);
   }
   const resumed = after !== "";
-  const kept = after;
-  if (resumed && now - began > WALK_LATE_SECONDS) {
+  /** This run reads the newest while a place waits: the place stays where it is, unless the end of the day is reached. */
+  const aside = kept !== "" && !resumed;
+  if (kept !== "" && now - began > WALK_LATE_SECONDS) {
     console.error(
       "the checkout sweep has not reached the end of a store's checkouts of the day for over an hour: an order paid near the end of its checkout's day may be handled late, or not at all",
       store.handle, kind, { walkingSeconds: now - began },
     );
   }
-  let place = after;
+  let place = kept;
   let ended = false;
+  let failed = false;
+  /** Whether a page of this run was handled in time, or could not be read: a run out of time before that used no turn. */
+  let took = false;
   try {
     for (let page = 0; page < MAX_PAGES_PER_STORE && Date.now() < deadline; page += 1) {
       // Each checkout with its payment's charge and the charge's balance transaction, whose time (the settlement) decides a
@@ -425,32 +449,47 @@ async function walkDay(store: Store, kind: WalkKind, since: number, deadline: nu
       let listed: Record<string, unknown>;
       try {
         listed = await onAccount("GET", account, query);
+        // A page that is not a list is not "no checkouts" (CX-123 rule 24, L6): it stops this store's sweep, said as failed.
+        if (!Array.isArray(listed.data) || (listed.has_more !== true && listed.has_more !== false)) throw new UnknownReplyError("a page of checkouts");
       } catch (error) {
-        // The place may be a session Stripe no longer lists: let it go, so the next run is not stuck on it.
-        if (page === 0 && resumed) place = "";
+        took = true;
+        // A place Stripe says it does not have is let go, so the next run is not stuck on it. Any other failure (a 500,
+        // a 429, a timeout, an answer that is no page) says nothing about the place.
+        if (page === 0 && resumed) {
+          if (saysMissing(error, after)) place = "";
+          else failed = true;
+        }
         throw error;
       }
-      // A page that is not a list is not "no checkouts" (CX-123 rule 24, L6): it stops this store's sweep, said as failed.
-      if (!Array.isArray(listed.data) || (listed.has_more !== true && listed.has_more !== false)) throw new UnknownReplyError("a page of checkouts");
       const rows = listed.data as SessionRecord[];
       await handle(rows);
       // Each step of a page checks the deadline before its next order: a page that ends past it may not be whole,
       // so the walk does not go past it (time only moves on, so before the deadline here means no step stopped early).
       if (Date.now() >= deadline) break;
+      took = true;
       const last = rows[rows.length - 1];
-      if (listed.has_more !== true || !last || typeof last.id !== "string" || !WALK_SESSION.test(last.id)) {
+      if (listed.has_more !== true) {
         ended = true;
         break;
       }
+      // More follow, and nothing here says from where: not the end of the day. Said as failed and never thrown: the
+      // store's other checkouts, the expired ones, do not wait for it.
+      if (!last || typeof last.id !== "string" || !WALK_SESSION.test(last.id)) {
+        failed = resumed;
+        counts.failed += 1;
+        console.error("a page of checkouts says that more follow, and not from where; the walk's place is kept", store.handle, kind);
+        break;
+      }
       after = last.id;
-      place = last.id;
+      if (!aside) place = last.id;
     }
   } finally {
     // The end of the day's sessions, or a place let go: the next run starts from the newest. Otherwise the place is
-    // kept, with the run the walk began; nothing is written when the walk did not move.
+    // kept, with the run the walk began, and with whose turn is next: a run that read the newest while it waited gives
+    // the turn back. A run with no time for a page writes nothing, so it leaves the turn too.
     const write = ended || place === ""
       ? (typeof saved === "string" ? ["DEL", key] : null)
-      : place !== kept ? ["SET", key, `${began}|${place}`, "EX", CONFIRM_WITHIN_SECONDS] : null;
+      : took ? ["SET", key, `${began}${failed ? NEWEST_FIRST : FROM_PLACE}${place}`, "EX", CONFIRM_WITHIN_SECONDS] : null;
     if (write) await redisPipeline([write]).catch((error) => console.error("keeping the checkout sweep's place failed", store.handle, kind, describe(error)));
   }
 }

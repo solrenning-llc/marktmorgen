@@ -13,6 +13,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import DevelopersPage from "@/app/developers/page";
 import { GET as bookingsRead } from "@/app/api/v1/bookings/route";
 import { makeKey } from "@/lib/api-keys";
+import { DISPUTE_READS_PER_READING } from "@/lib/calls";
 import { claimHandle, ensureStatsId, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
@@ -27,6 +28,11 @@ const callsSource = readFileSync("lib/calls.ts", "utf8");
 const pageBound = Number(callsSource.match(/const MAX_PAGES = (\d+)/)?.[1]);
 let seenSince = "";
 let olderOnly = false;
+let refundedCents = 0;
+// How the dispute of a booking's payment ended, "none" for a payment nobody disputes and "down" when Stripe does not answer.
+let dispute: "none" | "lost" | "won" | "down" = "none";
+let rowsEach = 1;
+let disputeReads = 0;
 let alwaysMore = true;
 let pages = 0;
 globalThis.fetch = (async (input: string | URL | Request) => {
@@ -34,8 +40,15 @@ globalThis.fetch = (async (input: string | URL | Request) => {
   if (url.pathname.endsWith("/checkout/sessions")) {
     pages += 1;
     seenSince = url.searchParams.get("created[gte]") ?? "";
-    const row = { id: `cs_test_HasMore${pages}`, object: "checkout.session", created: Math.floor(clock / 1000) - (olderOnly ? 150 * 86400 : 1), status: "complete", payment_status: "paid", amount_total: 12000, currency: "usd", customer_details: { email: "buyer@example.com", name: "Test buyer" }, metadata: { kind: "call", store: "bookingsmore", start: String(clock + 86400000), end: String(clock + 90000000), product: "synthetic", title: "Synthetic call", tz: "UTC" } };
-    return new Response(JSON.stringify({ object: "list", data: row.created >= Number(seenSince) ? [row] : [], has_more: alwaysMore }), { status: 200 });
+    const rowAt = (at: string) => ({ id: `cs_test_HasMore${at}`, object: "checkout.session", created: Math.floor(clock / 1000) - (olderOnly ? 150 * 86400 : 1), status: "complete", payment_status: "paid", amount_total: 12000, currency: "usd", payment_intent: { id: `pi_HasMore${at}`, object: "payment_intent", latest_charge: { id: `ch_HasMore${at}`, object: "charge", amount: 12000, amount_refunded: refundedCents, refunded: refundedCents === 12000, disputed: dispute !== "none" } }, customer_details: { email: "buyer@example.com", name: "Test buyer" }, metadata: { kind: "call", store: "bookingsmore", start: String(clock + 86400000), end: String(clock + 90000000), product: "synthetic", title: "Synthetic call", tz: "UTC" } });
+    const rows = Array.from({ length: rowsEach }, (_, at) => rowAt(`${pages}${"abcdefghi"[at]}`));
+    return new Response(JSON.stringify({ object: "list", data: rows.filter((row) => row.created >= Number(seenSince)), has_more: alwaysMore }), { status: 200 });
+  }
+  if (url.pathname.endsWith("/disputes")) {
+    disputeReads += 1;
+    if (dispute === "down") return new Response(JSON.stringify({ error: { type: "api_error" } }), { status: 500 });
+    const charge = url.searchParams.get("charge");
+    return new Response(JSON.stringify({ object: "list", data: [{ id: "dp_HasMore01", object: "dispute", charge, status: dispute, amount: 12000 }], has_more: false }), { status: 200 });
   }
   return new Response(JSON.stringify({ object: "list", data: [], has_more: false }), { status: 200 });
 }) as typeof fetch;
@@ -66,6 +79,10 @@ async function main(): Promise<void> {
   is("has_more: the list may not have every booking", page.includes("has_more is true when those days had more checkouts than that, so the list may not have every booking."), true);
   is("a booking paid for before those days is never in it", page.includes("A booking paid for more than 120 days ago is never in the list, whatever has_more says."), true);
 
+  is("where to see it, and that its time there is the first one: a move is kept by Marktmorgen, not by Stripe", page.includes("You can see its payment in your Stripe dashboard, with the time first booked."), true);
+  is("the bookings whose payment went back are not in it", page.includes("The list also leaves out a booking refunded in full, and one whose payment went back to the buyer in a dispute."), true);
+  is("and when such a disputed one can still be in it", page.includes(`Each read asks Stripe about ${DISPUTE_READS_PER_READING} disputes at most: past that, or if Stripe does not answer, the disputed booking stays in the list.`), true);
+
   part("Kept with ?fields=, which shapes the rows, not the answer");
   pages = 0;
   const shaped = (await (await get("/api/v1/bookings?fields=id")).json()) as { has_more?: unknown };
@@ -76,6 +93,27 @@ async function main(): Promise<void> {
   pages = 0;
   const whole = (await (await get("/api/v1/bookings")).json()) as { data?: unknown[]; has_more?: unknown };
   is("has_more is false, one page read", [whole.has_more, pages], [false, 1]);
+
+  part("A booking refunded in full is left out, as the page says; one refunded in part is not");
+  for (const [cents, rows] of [[12000, 0], [5000, 1]]) {
+    refundedCents = cents;
+    pages = 0;
+    const read = (await (await get("/api/v1/bookings")).json()) as { data?: unknown[]; has_more?: unknown };
+    is(`${cents} of 12000 cents refunded`, [read.data?.length, read.has_more], [rows, false]);
+  }
+  refundedCents = 0;
+
+  part("A booking whose payment went back in a dispute is left out, as the page says; one Stripe does not say it of stays");
+  const disputed = async (how: typeof dispute, each: number) => {
+    [dispute, rowsEach, pages, disputeReads] = [how, each, 0, 0];
+    const read = (await (await get("/api/v1/bookings")).json()) as { data?: unknown[] };
+    return [read.data?.length, disputeReads];
+  };
+  is("lost: left out", await disputed("lost", 1), [0, 1]);
+  is("won: in the list", await disputed("won", 1), [1, 1]);
+  is("Stripe does not answer: in the list", await disputed("down", 1), [1, 1]);
+  is("two more lost than a read asks about: those two are in the list", await disputed("lost", DISPUTE_READS_PER_READING + 2), [2, DISPUTE_READS_PER_READING]);
+  [dispute, rowsEach] = ["none", 1];
 
   part("A future booking paid 150 days ago is outside this window even when has_more is false");
   olderOnly = true;

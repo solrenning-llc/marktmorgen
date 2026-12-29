@@ -140,6 +140,9 @@ export function isPaymentPlan(sub: HeldSub): boolean {
   return meta.kind === "plan" || Boolean(meta.ends_after);
 }
 
+/** The mark of a member let go whose kept drafts did not all go on yet: charged again as before, and found by the next run (#4394). */
+export const DRAFTS_LEFT = "drafts";
+
 /**
  * The update that holds one subscription's charges from the day the plan
  * ended: Stripe's pause of collection, its invoices voided, with no day to
@@ -151,7 +154,7 @@ export function holdBody(sub: HeldSub, endedAt: number): URLSearchParams {
   const body = new URLSearchParams({ "pause_collection[behavior]": "void", "metadata[store_hold]": String(endedAt) });
   const own = sub.pause_collection;
   const resumes = own && typeof own === "object" ? Number(own.resumes_at) : 0;
-  if (Number.isFinite(resumes) && resumes > 0 && !sub.metadata?.store_hold) body.set("metadata[hold_member_resumes]", String(Math.floor(resumes)));
+  if (Number.isFinite(resumes) && resumes > 0 && (!sub.metadata?.store_hold || sub.metadata.store_hold === DRAFTS_LEFT)) body.set("metadata[hold_member_resumes]", String(Math.floor(resumes)));
   return body;
 }
 
@@ -163,6 +166,8 @@ export function holdBody(sub: HeldSub, endedAt: number): URLSearchParams {
  * invoices create no charge).
  */
 export function releaseBody(sub: HeldSub, nowSeconds: number): URLSearchParams {
+  // Let go by the run before: only the mark is left to take off. A pause of theirs since then is their own.
+  if (sub.metadata?.store_hold === DRAFTS_LEFT) return new URLSearchParams({ "metadata[store_hold]": "" });
   const resumes = Number(sub.metadata?.hold_member_resumes ?? 0);
   const body = new URLSearchParams({ "metadata[store_hold]": "", "metadata[hold_member_resumes]": "" });
   if (Number.isFinite(resumes) && resumes > nowSeconds) {

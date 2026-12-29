@@ -379,7 +379,7 @@ export async function settlePlans(
     if (entry.watch && !entry.owed && unknown) {
       const past = now - entry.watch - LATE_REFUND_WATCH_DAYS * DAY;
       if (past >= LATE_REFUND_LAST_TRIES_DAYS * DAY) {
-        console.error("a plan ended and refunded was let go with no answer about it since: a refund of it may have failed, or its buyer not have been told", session);
+        console.error("a plan ended and refunded was let go with no answer at its last looks: a refund of it may have failed, or its buyer not have been told", session);
         await leave(member);
         continue;
       }
@@ -409,10 +409,12 @@ export async function settlePlans(
       // Every late payment given back, a buyer still to be told: tried again the next day, nothing owed any more. One
       // owed after this (that refund failed) is a debt of its own, and its creator is told of it. Its watch begins here:
       // it has ended and is refunded, so an account that refuses us from now on never makes it stuck; its buyer then waits
-      // for the look at which the account answers.
+      // for a look at which the account answers. Emails can go on past the watch: it is never over by more than a day
+      // here, so one failed look after it does not let the plan go with its last buyers untold.
       if (!entry.watch) counts.done += 1;
       counts.untold += 1;
-      await moveTo(member, now + NEXT_RUN, memberOf({ ...entry, since: now + NEXT_RUN, owed: 0, owedTold: "", watch: watchAfter(entry.watch, outcome, now) || now }));
+      const watch = Math.max(watchAfter(entry.watch, outcome, now) || now, now - LATE_REFUND_WATCH_DAYS * DAY);
+      await moveTo(member, now + NEXT_RUN, memberOf({ ...entry, since: now + NEXT_RUN, owed: 0, owedTold: "", watch }));
       continue;
     }
     if (state === "owed") {

@@ -613,17 +613,54 @@ async function main(): Promise<void> {
     const shut = plan(2, 80, 3, "late-buyer-shut@example.com");
     await remember(ACCOUNT, shut.session, about);
     resendFails = true;
-    await settlePlans();
+    const settled: number[] = [];
+    for (let day = 0; day <= 2; day += 1) {
+      if (day) tick(1);
+      settled.push((await settlePlans()).done);
+    }
+    is("counted done once, on the day it was refunded, however long its buyer waits", settled, [1, 0, 0]);
     resendFails = false;
     const mails = to(OWNER).length;
     shutOut = true;
     let stuck = 0;
+    const said: string[] = [];
+    const quiet = console.error;
+    console.error = (...words: unknown[]) => said.push(words.map(String).join(" "));
     for (let day = 1; day <= 45; day += 1) {
       tick(1);
       stuck += (await settlePlans()).stuck;
     }
     shutOut = false;
+    console.error = quiet;
+    is("and that it was let go so is written down, once", said.filter((line) => line.includes("let go with no answer at its last looks") && line.includes(shut.session)).length, 1);
     is("ended and refunded, its account then refusing us: never stuck, nothing said to its creator, let go in the end", [stuck, to(OWNER).length - mails, await inALine(shut.session)], [0, 0, false]);
+
+    // So many payments given back that their emails, refused every day, go on past the watch: one day on which Stripe
+    // does not answer then never lets the plan go with the last buyers untold.
+    const long = plan(2, 180, 26, "late-buyer-long@example.com");
+    // A weekly one. Its refunds come with each charge, as asked for: so many are read in the one list.
+    sessions[long.session].metadata.plan_interval = "week";
+    for (const [i, { charge }] of long.invoices.entries()) {
+      long.invoices[i].created = clock - (180 - 7 * i) * DAY;
+      Object.defineProperty(charge, "refunds", { enumerable: true, get: () => ({ object: "list", data: refunds[charge.payment_intent] ?? [], has_more: false }) });
+    }
+    await remember(ACCOUNT, long.session, about);
+    resendFails = true;
+    for (let day = 0; day <= 44; day += 1) {
+      await settlePlans();
+      tick(1);
+    }
+    shutOut = true;
+    await settlePlans();
+    shutOut = false;
+    is("past its watch, one look with no answer: still in the line", await inALine(long.session), true);
+    resendFails = false;
+    for (let day = 0; day <= 12; day += 1) {
+      tick(1);
+      await settlePlans();
+    }
+    is("and the buyers left are told", to("late-buyer-long@example.com").length > 0, true);
+    await redis.pipeline([["DEL", "nl:plans:retry"]]);
 
     // Settled and watched; made again late in the watch, on a day the buyer's mark does not read.
     balance = 1_000_000;
@@ -686,7 +723,8 @@ async function main(): Promise<void> {
   // an email goes back. A script counts as itself and the calls it made (MOVE_IF_LIVE three, the give-back two).
   const spent = plan(2, 130, 5, "late-buyer-spent@example.com");
   await remember(ACCOUNT, spent.session, about);
-  await redis.pipeline([["DEL", "nl:plans:retry"]]);
+  // And the month's place of its free store is taken in this try, not in an earlier one of the month.
+  await redis.pipeline([["DEL", "nl:plans:retry", ...redis.keys().filter((key) => key.startsWith("nl:free:"))]]);
   const inside: Record<string, number> = { "plan-move-if-live:v1": 3, "allowance-give-back:v1": 2 };
   let ran = 0;
   let claims = 0;

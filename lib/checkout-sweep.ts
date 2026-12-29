@@ -488,8 +488,8 @@ function describe(error: unknown): string {
   return error instanceof Error ? `${error.name}: ${error.message.slice(0, 200)}` : typeof error;
 }
 
-/** One store: its checkouts of the last day, each handed to what it needs. */
-async function sweepStore(store: Store, counts: SweepCounts, deadline: number, reviewed: boolean, requesting: boolean, taxPass: { policy: unknown; pagesLeft: number }): Promise<void> {
+/** One store: its checkouts of the last day, each handed to what it needs. `requesting` is null when their list did not read. */
+async function sweepStore(store: Store, counts: SweepCounts, deadline: number, reviewed: boolean, requesting: boolean | null, taxPass: { policy: unknown; pagesLeft: number }): Promise<void> {
   // Refunds first: a key that should no longer open anything matters more
   // than a reminder. One failing never stops the checkouts below.
   if (storeHasKeys(store)) {
@@ -556,7 +556,7 @@ async function sweepStore(store: Store, counts: SweepCounts, deadline: number, r
       console.error("reading a store's refunds for reviews failed", store.handle, error);
     }
   }
-  if (!worthAsking(store, requesting)) return;
+  if (!worthAsking(store, requesting !== false)) return;
   // A membership's renewals, sent to the creator's ad platforms as purchases
   // of their own (lib/ad-events.ts): the day's paid invoices, read page by
   // page up to its cap and within the pass's deadline, only on a store that
@@ -850,7 +850,8 @@ async function sweepStore(store: Store, counts: SweepCounts, deadline: number, r
       await startAbandonedWorkflows(store, rows).catch((error) => console.error("starting abandoned-checkout workflows failed", store.handle, error));
     }
   });
-  // A store with no open payment request left comes off their list (settleStoreList counts the open ones itself).
+  // A store with no open payment request left comes off their list (settleStoreList counts the open ones itself). Not when
+  // that list did not read: no store is known to be on it.
   if (requesting) await settleStoreList(store.sid).catch(() => undefined);
 }
 
@@ -874,16 +875,20 @@ export async function sweepCheckouts(deadline: number, taxPolicyValue: unknown =
   // The buyers' notices of canceled PayPal orders the sender refused, tried again once a run, for every store
   // (lib/paypal-sales.ts, retryCancelNotices): one ZRANGEBYSCORE, and a batch at most.
   await retryPayPalCancelNotices(deadline).catch((error) => console.error("trying canceled PayPal orders' notices again failed", error));
+  // The stores with open payment requests, read once a run. Not read, it is not "none" (#4729): that passed over a store
+  // that only takes requests while the place moved on. Every store is asked in such a run, as if it had one, and the run
+  // says it failed.
+  const requesting = await storesWithRequests().catch((error: unknown) => {
+    counts.failed += 1;
+    console.error("the list of stores with open payment requests did not read; this run asks every store", describe(error));
+    return null;
+  });
   // Pending affiliate links the stores' own listings no longer bring (past their checkout's day, a store this run does
   // not reach), first, inside the run's deadline (lib/affiliates.ts notePendingDue, owner's decision 6).
   counts.failed += await notePendingDue(Math.floor(Date.now() / 1000), deadline).catch((error: unknown) => {
     console.error("reading the pending affiliate links' list failed", describe(error));
     return 0;
   });
-  // The stores with open payment requests, read once a run, after the work that needs no such list. Not read, the run
-  // stops before its first store with its place kept (#4729): read as "none", a store that only takes requests was
-  // passed over and the place moved on.
-  const requesting = await storesWithRequests();
   // Redis's SCAN may hand back the same key on more than one page (and a store
   // moving between addresses is seen under both), so each store is swept at
   // most once a run: the job's per-store figures (PAYPAL_WATCH_RANGES and
@@ -908,8 +913,8 @@ export async function sweepCheckouts(deadline: number, taxPolicyValue: unknown =
       }
       swept.add(id);
       const reviewed = Boolean(store.stripeAccountId) && (await storeHasReviews(store).catch(() => false));
-      const asks = Boolean(store.sid) && requesting.has(store.sid);
-      if (worthAsking(store, asks) || reviewed || store.paypalSeller || store.paypalPast) {
+      const asks = Boolean(store.sid) && (requesting === null ? null : requesting.has(store.sid));
+      if (worthAsking(store, asks !== false) || reviewed || store.paypalSeller || store.paypalPast) {
         counts.stores += 1;
         try {
           await sweepStore(store, counts, deadline, reviewed, asks, taxPass);

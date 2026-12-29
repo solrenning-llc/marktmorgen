@@ -69,6 +69,18 @@ const order = (id: string, email: string | null, at = NOW - 600) => ({
   customer_details: { email },
 });
 
+/** The sweep as it runs that many days from now: the clock moved too, so the invoices kept until then are gone and it reads them whole. */
+async function sweptAfter(store: Parameters<typeof idleSweep>[0], days: number): Promise<void> {
+  const clock = Date.now;
+  redis.advance(days * DAY * 1000);
+  Date.now = () => clock() + days * DAY * 1000;
+  try {
+    await idleSweep(store);
+  } finally {
+    Date.now = clock;
+  }
+}
+
 async function main(): Promise<void> {
   part("P1: an order naming no buyer: its second tier waits, never paid automatically");
   {
@@ -108,7 +120,7 @@ async function main(): Promise<void> {
     const owedAna = (await readBook(st)).lines.filter((l) => l.aff === ANA).reduce((s, l) => s + l.commission, 0);
     is("the book owes Ana nothing", owedAna, 0);
     await redis.pipeline([["HSET", `nl:aff:${st.statsId}:people`, ANA, person(ANA, "ana@example.com", "ana", { warned: NOW + 100 * DAY })]]);
-    await idleSweep(st, Date.now() + 200 * DAY * 1000);
+    await sweptAfter(st, 200);
     // Expected: Ana, idle for 200 days and owed nothing, is warned. Observed: not warned (owedHigh counts the tier).
     is("Ana, owed nothing, warned and idle past the date, is removed", (await readAffiliate(st, ANA))?.status, "removed");
     void store;
@@ -122,7 +134,7 @@ async function main(): Promise<void> {
     await noteSession(st, order("cs_kaiold", "kai@example.com", NOW - 600));
     await redis.pipeline([["HSET", `nl:aff:${st.statsId}:payouts`, "p1", JSON.stringify({ id: "p1", aff: ANA, cents: 500, currency: "usd", date: "2026-10-01", reference: "cash", at: 1 })]]);
     await redis.pipeline([["HSET", `nl:aff:${st.statsId}:people`, ANA, person(ANA, "ana@example.com", "ana", { warned: NOW + 100 * DAY })]]);
-    await idleSweep(st, Date.now() + 200 * DAY * 1000);
+    await sweptAfter(st, 200);
     is("control: Ana, paid her 500, warned and idle past the date, is removed", (await readAffiliate(st, ANA))?.status, "removed");
   }
   part("P3 (pre-existing, same promise): the recruit buying through her own link with her payout address still earns her own commission");

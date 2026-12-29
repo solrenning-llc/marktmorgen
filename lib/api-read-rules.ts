@@ -206,6 +206,13 @@ export const BOOK_INVOICES_KEPT_LINES = 5_000;
  * them in bookWork, and the affiliate's own page in affiliatePageCost (AFFILIATE_KEPT_INVOICES_UNITS).
  */
 export const KEPT_INVOICES_STUDIO_UNITS = 4;
+/**
+ * The studio requests the daily sweep of idle affiliates (lib/affiliates.ts, idleSweep) takes before it reads the
+ * store's paid invoices, when it would warn or remove somebody: those kept (above), and the INVOICE_PAGES pages of the
+ * creator's Stripe account it may wait on, which no request of the studio's pays for here, with their own taking and the
+ * three counts and the note of whom they hold after them. Held in tests/affiliate-kept-invoices-counted.test.ts.
+ */
+export const IDLE_INVOICES_STUDIO_UNITS = 10;
 
 /**
  * A refund kept on a sale's, a share's or a lead's record when it was read on its own account (lib/affiliates.ts,

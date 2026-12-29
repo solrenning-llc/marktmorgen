@@ -170,6 +170,23 @@ async function main(): Promise<void> {
   is("the new renewal is counted at once, the book whole", await sara(), { earned: 51 * 600, whole: true, refunds: true });
   is("on a page or two, not the whole account again", asked <= 2, true);
 
+  part("More newer invoices than one reading's pages: they are read on from there, a reading at a time");
+  for (let i = 0; i < INVOICE_PAGES * 100; i += 1) all.unshift(inv(`in_Newer${String(i).padStart(6, "0")}`, NOW + 200 + i, { product }));
+  all.unshift(inv("in_Sara2000001", NOW + 5_000, terms));
+  shift = 6_000_000;
+  is("whole again within three readings, every renewal counted", await readUntilWhole(3).then((read) => [read.whole, read.earned]), [true, 52 * 600]);
+
+  part("The same while the reading of them all is under way: the newer ones have the pages, and it is given up");
+  const reading = async () => (JSON.parse(String(redis.run(["GET", `nl:aff:${(await storeForEmail(OWNER))!.statsId}:invoices`]))) as { walk: { full: boolean } | null }).walk?.full ?? null;
+  shift = 2 * DAY * 1000;
+  await sara();
+  is("control: it is under way", await reading(), true);
+  for (let i = 0; i < INVOICE_PAGES * 100 + 1; i += 1) all.unshift(inv(`in_Newest${String(i).padStart(5, "0")}`, NOW + 2 * DAY + 60 + i, { product }));
+  shift = 2 * DAY * 1000 + 6_000_000;
+  await sara();
+  is("the next reading is of the newer ones", await reading(), false);
+  is("which are whole within two more", await readUntilWhole(2).then((read) => [read.whole, read.earned]), [true, 52 * 600]);
+
   part("An old invoice paid late is counted once the kept invoices are read again");
   const { product: p2 } = await setUp();
   const terms2 = { product: p2, via: SARA, via_rate: "30", via_months: String(RECURRING_ALWAYS), via_at: String(NOW - 300 * DAY) };

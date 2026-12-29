@@ -159,7 +159,7 @@ async function main(): Promise<void> {
     ]);
     return s;
   };
-  const idlePipe = (c: Commands) => c.length === 4 && c[0][0] === "HGETALL" && c[1][0] === "HGETALL" && String(c[1][1]).endsWith(":sales");
+  const idlePipe = (c: Commands) => c.length === 5 && c[0][0] === "HGETALL" && c[1][0] === "HGETALL" && String(c[1][1]).endsWith(":sales");
   let idle = await idleWorld();
   is("control: an owed affiliate is never warned", await idleSweep(idle, ms(400)), { warned: 0, removed: 0 });
   idle = await idleWorld();
@@ -169,7 +169,7 @@ async function main(): Promise<void> {
   is("the sales in an unknown shape: throws", await intercepted(idlePipe, slotAs(1, undefined), () => thrown(() => idleSweep(idle, ms(400)))), "UnknownReplyError");
   is("so nobody is warned", [(await readAffiliate(idle, AFF))?.warned ?? 0, emails], [0, 0]);
   idle = await idleWorld();
-  is("the pipeline cut short: throws", await intercepted(idlePipe, async (c) => (await real(c)).slice(0, 3), () => thrown(() => idleSweep(idle, ms(400)))), "UnknownReplyError");
+  is("the pipeline cut short: throws", await intercepted(idlePipe, async (c) => (await real(c)).slice(0, 4), () => thrown(() => idleSweep(idle, ms(400)))), "UnknownReplyError");
   idle = await idleWorld();
   await real([["HSET", `nl:aff:${idle.statsId}:sales`, "cs_o1", "{"]]);
   is("the owed sale unreadable: throws", await thrown(() => idleSweep(idle, ms(400))), "UnknownReplyError");

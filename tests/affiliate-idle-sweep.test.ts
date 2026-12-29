@@ -19,7 +19,8 @@ process.env.RESEND_API_KEY = "re_test_affiliate_idle_only";
 
 const OWNER = "chef@example.com";
 const DAY = 86_400;
-const T0 = Math.floor(Date.now() / 1000) - 400 * DAY;
+// A minute more, so that day 400 is already past: what is read now is read after a warning of that day.
+const T0 = Math.floor(Date.now() / 1000) - 400 * DAY - 60;
 const ms = (days: number) => (T0 + days * DAY) * 1000;
 
 const sent: { to: string; subject: string; text: string }[] = [];
@@ -111,7 +112,8 @@ async function main(): Promise<void> {
   is("the email says what happens, when, and how to stay", sent[0].text.startsWith(AFFILIATES_WORDS.en.idleBody("Harbor Kitchen", 90, date, true)), true);
   is("and says it as a condition, not as a fact about the past", /If yours brings neither before/.test(sent[0].text), true);
   is("and links to their page", sent[0].text.includes("/@harbor/affiliates"), true);
-  is("the warning is written on their record", (await readAffiliate(store, ids.quiet))?.warned, T0 + 400 * DAY);
+  const warnedOn = (await readAffiliate(store, ids.quiet))?.warned ?? 0;
+  is("the warning is written on their record", warnedOn >= T0 + 400 * DAY && warnedOn < T0 + 400 * DAY + 60, true);
   for (const [who, id] of [
     ["a sale 50 days ago (paid) keeps the seller in", ids.seller],
     ["a sale by somebody they invited keeps the recruiter in", ids.recruiter],
@@ -133,7 +135,7 @@ async function main(): Promise<void> {
     ["HSET", sales, "cs_q2", sale("cs_q2", ids.quiet2, 405)],
     ["HSET", payouts, "po_q2", payout("po_q2", ids.quiet2, 200)],
   ]);
-  is("one removed", await idleSweep(store, ms(414)), { warned: 0, removed: 1 });
+  is("one removed", await idleSweep(store, ms(414) + 60_000), { warned: 0, removed: 1 });
   is("the one who still brought nothing; their record stays", (await readAffiliate(store, ids.quiet))?.status, "removed");
   is("the one whose sale came in time stays", (await readAffiliate(store, ids.quiet2))?.status, "approved");
   const statuses = await Promise.all([ids.seller, ids.owed, ids.partner, ids.recruiter, ids.leader, ids.pending].map(async (id) => (await readAffiliate(store, id))?.status));
@@ -142,7 +144,7 @@ async function main(): Promise<void> {
   part("Restored by the creator: counted again from then");
   await decide(store, ids.quiet, "restore");
   await idleSweep(store, ms(430));
-  is("not warned again on the old dates", (await readAffiliate(store, ids.quiet))?.warned, T0 + 400 * DAY);
+  is("not warned again on the old dates", (await readAffiliate(store, ids.quiet))?.warned, warnedOn);
   is("approved again", (await readAffiliate(store, ids.quiet))?.status, "approved");
 
   part("Never while memberships earn commission");
@@ -166,7 +168,7 @@ async function main(): Promise<void> {
   is(`at most ${MAX_IDLE_STEPS} warnings and removals a run`, run.warned + run.removed <= MAX_IDLE_STEPS, true);
   is("and as many emails at most", sent.length <= MAX_IDLE_STEPS, true);
   sent.length = 0;
-  is("past its deadline, a store's run does nothing", await idleSweep(store, ms(700), Date.now() - 1), { warned: 0, removed: 0 });
+  is("past its deadline, a store's run does nothing", await idleSweep(store, ms(700), Date.now() - 1), { warned: 0, removed: 0, waiting: true });
   is("and sends nothing", sent.length, 0);
 
   part("Words and wiring");
@@ -181,7 +183,7 @@ async function main(): Promise<void> {
   is("every language says the rule before anyone applies", words.every(([, w]) => w.termIdle(90, 14, true).includes("90") && w.termIdle(90, 14, true).includes("14")), true);
   const cron = readFileSync(join(process.cwd(), "app/api/cron/affiliates/route.ts"), "utf8");
   is("the daily schedule runs it only after the payday finished", /counts\.complete \? await idleAll/.test(cron), true);
-  is("and gives each store the run's deadline", /idleSweep\(store, Date\.now\(\), deadline\)/.test(cron), true);
+  is("and gives each store the run's deadline", /idleSweep\(store, Date\.now\(\), Math\.min\(deadline, Date\.now\(\) \+ IDLE_STORE_MS\)\)/.test(cron), true);
   const route = readFileSync(join(process.cwd(), "app/api/store/affiliates/route.ts"), "utf8");
   is("the studio route refuses a number out of range", /idleProblem\(body\.idle\)/.test(route), true);
   is("keeps the choice when it is not sent", /body\.idle === undefined \? \(before\?\.idle \?\? 0\)/.test(route), true);

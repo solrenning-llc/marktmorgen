@@ -72,7 +72,8 @@ async function order(answer: Record<string, unknown>): Promise<{ said: string[];
   }) as typeof fetch;
   page.window = { dispatchEvent: (event: { init: { detail: string } }) => toasts.push(event.init.detail) };
   toasts.length = 0;
-  const button = await mount(found.element.type as (props: unknown) => unknown, found.element.props, found.given);
+  const stays: unknown[] = [];
+  const button = await mount(found.element.type as (props: unknown) => unknown, { ...found.element.props, onError: (message: unknown) => stays.push(message) }, found.given);
   const press = async (label: RegExp) => {
     const one = elements(button.tree()).find((node) => node.type === "button" && label.test(words(node)));
     if (!one) throw new Error(`no button ${label}`);
@@ -83,17 +84,18 @@ async function order(answer: Record<string, unknown>): Promise<{ said: string[];
   await press(/^(?!Cancel|Not now).*(\$|Order|Write)/);
   button.unmount();
   delete page.window;
-  return { said: [...toasts], wrote, asked };
+  return { said: [...toasts], stays: stays.filter(Boolean), wrote, asked };
 }
 
 async function main(): Promise<void> {
   part("Started, as the video service confirmed");
   const known = await order({ ok: true, writing: ["en"], cents: 3500 });
-  is("said as being written, with what was charged", known, { said: ["Charged $35.00. The captions are being written."], wrote: [[PATH, ["en"]]], asked: ["quote", "auto"] });
+  is("said as being written, with what was charged", known, { said: ["Charged $35.00. The captions are being written."], stays: [], wrote: [[PATH, ["en"]]], asked: ["quote", "auto"] });
 
   part("Not confirmed");
   const unknown = await order({ ok: true, writing: ["en"], cents: 3500, unconfirmed: true });
-  is("said as not confirmed, with what was charged and when it is refunded", unknown.said, [
+  is("said as not confirmed, with what was charged and when it is refunded, where it stays and not in a message that goes away", [unknown.said, ...unknown.stays], [
+    [],
     `Charged $35.00. We could not confirm that the video service started these captions. We keep checking. If any do not arrive, we refund them once the video service confirms it, usually ${GIVE_UP_HOURS} hours after the order.`,
   ]);
   is("and the lesson holds the order", unknown.wrote, [[PATH, ["en"]]]);

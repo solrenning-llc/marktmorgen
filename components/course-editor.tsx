@@ -1358,12 +1358,10 @@ function AutoCaptions({
     if (data.ok && Array.isArray(data.writing)) {
       streams.wrote(pathname, (data.writing as unknown[]).filter((code): code is string => typeof code === "string"));
       setOpen(false);
-      // The service did not confirm it started them: never said as being written.
-      toast(
-        data.unconfirmed === true
-          ? `Charged ${dollars(Number(data.cents) || 0)}. We could not confirm that the video service started these captions. We keep checking. If any do not arrive, we refund them once the video service confirms it, usually ${GIVE_UP_HOURS} hours after the order.`
-          : `Charged ${dollars(Number(data.cents) || 0)}. The captions are being written.`,
-      );
+      const charged = `Charged ${dollars(Number(data.cents) || 0)}.`;
+      // The service did not confirm it started them: never said as being written, and said where it stays to be read.
+      if (data.unconfirmed === true) onError(`${charged} We could not confirm that the video service started these captions. We keep checking. If any do not arrive, we refund them once the video service confirms it, usually ${GIVE_UP_HOURS} hours after the order.`);
+      else toast(`${charged} The captions are being written.`);
     } else onError(MESSAGES[String(data.error ?? "")] ?? MESSAGES.server_error);
   }
 

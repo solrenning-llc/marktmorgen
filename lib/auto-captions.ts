@@ -310,15 +310,16 @@ export async function requestAutoCaptions(store: Store, pathname: string, spoken
   });
   const success = (answer.data as { success?: unknown } | null)?.success;
   // Only a stated refusal gives the charge back here: a 4xx other than 408 and 409, or a 2xx saying `success: false`.
-  // Any other answer that is not a plain 200 (no answer, a request cut off, a 5xx whatever its body says) is unknown:
+  // Any other answer that is not a 200 saying `success: true` (none, a request cut off, a 5xx whatever its body says) is unknown:
   // the service may be writing them, so nothing is given back on it and the request stays as written above, charged and
   // queued. The sweep settles it on an answer that says what was delivered: used, or given back once after
   // GIVE_UP_HOURS; a retry meanwhile is told they were already ordered and charges nothing more.
   // A 408 (the service timed the request out) and a 409 (a conflict: it may already be writing them) are not refusals:
   // unknown, like a 5xx.
   const unknownClientError = answer.status === 408 || answer.status === 409;
+  const started = answer.status === 200 && success === true;
   const refused = (answer.status >= 400 && answer.status < 500 && !unknownClientError) || (answer.status >= 200 && answer.status < 300 && success === false);
-  if (!refused && answer.status !== 200) {
+  if (!refused && !started) {
     console.error("the video service's answer to writing captions is unknown; the request is kept and looked at, nothing given back on it", record.id, answer.status);
   }
   if (refused) {
@@ -331,9 +332,9 @@ export async function requestAutoCaptions(store: Store, pathname: string, spoken
     await owe(record.id, pending, null, refundKey, now);
     return { ok: false, reason: "refund_pending" };
   }
-  // Charged and kept, but the service did not confirm it started them (no plain 200): said as such, never as being
+  // Charged and kept, but the service did not confirm it started them (no 200 that says so): said as such, never as being
   // written, while the money is handled exactly as before.
-  return { ok: true, writing: asked.languages, cents, ...(answer.status !== 200 ? { unconfirmed: true as const } : {}) };
+  return { ok: true, writing: asked.languages, cents, ...(started ? {} : { unconfirmed: true as const }) };
 }
 
 /**

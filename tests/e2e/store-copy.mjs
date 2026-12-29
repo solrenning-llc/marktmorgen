@@ -271,9 +271,9 @@ try {
       // alone says nothing, since a navigation a newer one replaced fails its request while the page leaves), when a
       // second attempt to leave begins, or when pageshow restores it from the back/forward cache; then the failure is
       // thrown (Codex V's MEDIUM on #4844; Claude 4 AC on #5059: a leave canceled long ago must never swallow a
-      // later, real failure). The decision
-      // is never a clock: until 21 November 2026 a fixed second decided it, and a navigation whose new document took
-      // longer than that to arrive (1.1 s in the merge-queue run of #3774) threw the cut-off with the old document
+      // later, real failure). A close, a resize
+      // or a new goto or reload waits ten seconds at the most for the decision; nothing else about it is a clock: until
+      // 21 November 2026 a fixed second decided it, and a navigation whose new document took longer than that to arrive (1.1 s in the merge-queue run of #3774) threw the cut-off with the old document
       // still alive, although it left a moment later.
       let leaving = false;
       let pendingLeave, resolveLeave;
@@ -300,7 +300,7 @@ try {
         if (entry) window.__mmNavigationRsc.push(entry);
         // One of the app's own readings failed: whether the page left. One that stayed says so for the listener below.
         // The reading itself is over, and says since when: what waits for the readings waits for that too, but only so
-        // long (readingsOver below; GPT-6.1 Terra on #6142).
+        // long (readingsOver above; GPT-6.1 Terra on #6142).
         const left = async () => {
           entry.over = performance.now();
           const didLeave = leaving || (pendingLeave ? await pendingLeave : false);

@@ -3,8 +3,8 @@
  * really leaves (Codex V's MEDIUM on #4844, C1-20261117-2340-todos-1 item 2). beforeunload can be canceled: a fetch
  * that failed after a leave the page refused must still reach "no page threw" once the harness says the document
  * stayed; pagehide confirms the leave, pageshow restores reporting, and any other failure throws at once. No clock
- * decides it: a navigation whose new document takes longer than any fixed grace to arrive still drops the cut-off
- * fetch (21 November 2026, the merge-queue run of #3774: the new document took 1.1 s and the old guard threw at 1 s).
+ * decides it by itself: a navigation whose new document takes long to arrive still drops the cut-off fetch, unless the
+ * page is closed, or sent elsewhere, more than ten seconds after it (21 November 2026, the merge-queue run of #3774: the new document took 1.1 s and the old guard threw at 1 s).
  *
  * WebKit also writes a failed fetch to the console, and Playwright gives that line as a page error whatever became of the
  * promise (playwright-core 1.56.1, wkPage.js _onConsoleMessage), so a fetch the guard had dropped still failed the check

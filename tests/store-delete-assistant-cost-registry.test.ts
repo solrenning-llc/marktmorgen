@@ -77,7 +77,7 @@ async function main(): Promise<void> {
   const registry = readFileSync("tests/plan-cost-registry.ts", "utf8");
   is("the company retry and assistant-delete sources are explicitly classified, with unknown funding preserved", ["MEMORY_FORGET_COMMANDS", "FORGET_TRY_COMMANDS", "FORGET_TRIES", "FORGET_PER_RUN"].every(name => registry.includes(name)), true);
   // Read from the files, not asked of git: a copy of them with no repository runs this too (#6071).
-  const paths = ["app", "lib"].flatMap((dir) => readdirSync(dir, { recursive: true, encoding: "utf8" }).map((name) => `${dir}/${name}`)).filter((path) => /\.tsx?$/.test(path));
+  const paths = ["app", "lib"].flatMap((dir) => readdirSync(dir, { recursive: true, encoding: "utf8" }).map((name) => `${dir}/${name}`)).filter((path) => /\.[cm]?[jt]sx?$/.test(path));
   const callers = paths.filter(path => /\bforgetMemory\s*\(/.test(readFileSync(path, "utf8").replace(/\bfunction\s+forgetMemory\s*\(/g, "function declaration("))).sort();
   is("all direct production callers are inventoried", callers, ["app/api/store/assistant-memory/route.ts", "app/api/store/stores/route.ts", "lib/store-forget-retry.ts"]);
   const studio = COST_LINES.find(line => line.id === "studio");

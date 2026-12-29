@@ -39,14 +39,14 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   }
   const batch = /^\/v1\/payments\/payouts\/(BATCH\d+ABC)$/.exec(url.pathname)?.[1];
   if (batch) {
-    const items = created[Number(batch.slice(5, -3)) - 1].items as { sender_item_id: string; receiver?: string }[];
+    const items = created[Number(batch.slice(5, -3)) - 1].items as { sender_item_id: string; receiver?: string; amount: unknown }[];
     return json({
       batch_header: { payout_batch_id: batch, batch_status: "SUCCESS" },
       total_pages: 1,
       items: items.map((item, i) => ({
         payout_item_id: `ITEM${batch}${i}`,
         transaction_status: itemStatus[item.sender_item_id] ?? "PENDING",
-        payout_item: { sender_item_id: item.sender_item_id, receiver: item.receiver },
+        payout_item: { sender_item_id: item.sender_item_id, amount: item.amount, receiver: item.receiver },
       })),
     });
   }
@@ -242,7 +242,7 @@ async function main(): Promise<void> {
     const page = readFileSync("app/studio/affiliates/page.tsx", "utf8");
     const panel = readFileSync("components/paypal-payouts.tsx", "utf8");
     const unread = panel.slice(panel.indexOf("export function PayPalUnread"));
-    is("the studio shows the unread notice, not the connect form, when the link cannot be read", /paypal === undefined \? \(\s*<PayPalUnread \/>/.test(page), true);
+    is("the studio shows the unread notice, not the connect form, when the link cannot be read", /paypal === undefined \? \(\s*<PayPalUnread differs=\{checks\?\.differs \?\? 0\} \/>/.test(page), true);
     is("and that notice offers Disconnect", [unread.includes('op: "disconnect"'), unread.includes("Disconnect PayPal")], [true, true]);
     // Claude 1's LOW 2 on #2844: the notice is drawn with the page, so it is plain text, never an alert announced as an
     // interruption on every load (AX274 2.2.4); only the button's own error, which answers a press, stays an alert.

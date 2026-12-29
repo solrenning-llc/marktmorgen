@@ -12,6 +12,10 @@ test("both hash shapes preserve legacy identifiers, amount and currency", () => 
   deepStrictEqual([...readPendingPayoutBatches([["BATCH1ABC", saved]])], expected);
   deepStrictEqual([...readPendingPayoutBatches([{BATCH1ABC: saved}])], expected);
 });
+test("a line keeps its receiver's print and its doubt, and has neither when neither was written", () => {
+  const lines = [{ a: "a", c: 1, r: "0".repeat(64), d: 1 }, { a: "b", c: 2, d: 1 }, { a: "c", c: 3, r: "f".repeat(64) }, { a: "d", c: 4 }];
+  deepStrictEqual(readPendingPayoutBatches([{B: JSON.stringify({...batch, lines})}]).get("B")?.lines, lines);
+});
 test("empty recovery batches remain readable", () => {
   deepStrictEqual(readPendingPayoutBatches([{OLD: JSON.stringify({...batch, lines: []})}]).get("OLD")?.lines, []);
 });
@@ -33,6 +37,7 @@ for (const [name, patch] of [
   ["zero cents", {lines:[{a:"a",c:0}]}], ["negative cents", {lines:[{a:"a",c:-1}]}],
   ["fractional cents", {lines:[{a:"a",c:1.5}]}], ["string cents", {lines:[{a:"a",c:"1"}]}],
   ["unsafe cents", {lines:[{a:"a",c:Number.MAX_SAFE_INTEGER+1}]}],
+  ...[2, 0, true, "1", null].map((d) => [`doubt written as ${JSON.stringify(d)}`, {lines:[{a:"a",c:1,d}]}] as const),
 ] as const) test(name+" never releases a partially valid hash", () => {
   throws(() => readPendingPayoutBatches([{GOOD:saved,BAD:JSON.stringify({...batch,...patch})}]), /unavailable/);
 });

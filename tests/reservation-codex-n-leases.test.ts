@@ -40,9 +40,11 @@ test("Codex A3's row for the closed #2338 (codex/a3-c97a-email) is released", ()
 
 test("no row is left: Codex reserves no file", () => {
   assert.deepEqual(rows, []);
-  assert.doesNotMatch(text, /^\| Codex /m);
-  // The table stays, for the check that reads it.
-  assert.match(text, /^\| Agent \| Item \| Branch \| Files \(exact paths\) \| Since \(Fortaleza\) \|$/m);
+  // The table stays, whole and empty, for the check that reads it: nothing follows its separator, so no row is hidden
+  // under another heading or in a second table.
+  const table = "## Reservations before code\n\n| Agent | Item | Branch | Files (exact paths) | Since (Fortaleza) |\n| --- | --- | --- | --- | --- |";
+  assert.equal(text.split(table).length, 2);
+  assert.equal(text.split(table)[1].trim(), "");
 });
 
 test("no row records lib/inbox.ts as a hunk lease, since main released it on 09/11", () => {

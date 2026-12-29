@@ -419,7 +419,7 @@ export async function lostDisputesSince(
       // its id: the same as a page that leads no further. Anything else (no answer, a limit, access taken away, another
       // resource missing, a request refused for another reason) says nothing of the place, and is thrown as before.
       const refused = after && error instanceof StripeError && (error.status === 400 || error.status === 404) && error.code === "resource_missing";
-      if (refused && (error.param === "starting_after" || error.stripeMessage.includes(after))) return leave(false, true);
+      if (refused && (error.param === "starting_after" || String(error.stripeMessage).includes(after))) return leave(false, true);
       throw error;
     }
     // The page in its exact shape (Codex Q on #2724; CX-123 rule 24): a list, a has_more, and each event as

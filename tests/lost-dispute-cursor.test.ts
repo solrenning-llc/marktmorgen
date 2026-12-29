@@ -11,6 +11,7 @@ import { LOST_DISPUTE_PAGES, lostCursorKey, lostDisputesSince } from "@/lib/refu
 import { markRefundedReviews } from "@/lib/review-proof";
 import { syncMeetings } from "@/lib/call-meetings";
 import { MEET_STORES } from "@/lib/meet-links";
+import { StripeError } from "@/lib/stripe-account";
 import { revokeRefunded } from "@/lib/licence-keys";
 import { KIND } from "@/lib/catalog";
 import type { Store } from "@/lib/store";
@@ -309,13 +310,13 @@ async function main(): Promise<void> {
     refusedAs = "resource_missing";
   }
   const asked = names;
+  const thrownFor = async () => readOdd().then(() => "read", (error: unknown) => (error instanceof StripeError ? `${error.status} ${error.code}` : "another error"));
   const elsewhere = { message: "No such account: 'acct_other'" };
   for (const status of [400, 404]) {
-    for (const [what, answer] of [["another resource, named by its parameter", { param: "account", ...elsewhere }], ["another resource, with no parameter named", elsewhere], ["nothing", { message: "" }]] as const) {
+    for (const [what, answer] of [["another resource, named by its parameter", { param: "account", ...elsewhere }], ["another resource, with no parameter named", elsewhere], ["nothing", { message: "" }], ["nothing, in a sentence that is not text", { message: 7 as unknown as string }]] as const) {
       refusedWith = status;
       names = () => answer;
-      const thrown = await readOdd().then(() => "read", () => "thrown");
-      is(`control: ${status} resource_missing that names ${what} says nothing of the place, which is kept (GPT-6.1 Terra)`, [thrown, (await redis.pipeline([["GET", odd]]))[0]], ["thrown", saved]);
+      is(`control: ${status} resource_missing that names ${what} says nothing of the place, which is kept, and Stripe's own error is thrown (GPT-6.1 Terra)`, [await thrownFor(), (await redis.pipeline([["GET", odd]]))[0]], [`${status} resource_missing`, saved]);
     }
     names = (after) => ({ message: `No such event: '${after}'` });
     is(`${status}, the event named in Stripe's sentence alone: the place is let go`, await readOdd(), [false, true, null]);

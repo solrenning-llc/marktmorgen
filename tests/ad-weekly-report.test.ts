@@ -101,7 +101,10 @@ part("The table is accessible HTML and the plain text says the same");
 is("the table has a caption naming the dates", /<caption>Ads by campaign, October 11, 2026 to October 13, 2026<\/caption>/.test(full.html), true);
 is("every column header is a th with scope col", headers(full.html), [...WEEKLY_AD_COLUMNS]);
 is("column headers are marked as such", (full.html.match(/<th scope="col">/g) ?? []).length, WEEKLY_AD_COLUMNS.length);
-is("each row is headed by its campaign with scope row", (full.html.match(/<th scope="row">/g) ?? []).length, full.rows.length);
+is("each row is headed by its campaign with scope row", (full.html.match(/<th scope="row"/g) ?? []).length, full.rows.length);
+is("the table is at 14px, so that its eight columns fit the email's 560px column", /<table style="font-size:14px"><caption>/.test(full.html), true);
+is("each campaign's name may break inside a word", (full.html.match(/<th scope="row" style="overflow-wrap:anywhere">/g) ?? []).length, full.rows.length);
+is("and nothing else may, so no figure is cut in two", (full.html.match(/overflow-wrap|word-break/g) ?? []).length, full.rows.length);
 is("the report says its language", full.html.includes('lang="en-US"'), true);
 is("headings and words come before the table", full.html.indexOf("<h1>") >= 0 && full.html.indexOf("<h1>") < full.html.indexOf("<table"), true);
 for (const report of [full, noSpend, partialReport, bigReport]) {

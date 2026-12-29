@@ -143,8 +143,10 @@ function render(subject: string, before: string[], table: { caption: string; row
   let html = `<h1>${escape(subject)}</h1>${before.map(p).join("")}`;
   const text: string[] = [subject, ...before.map(wrap)];
   if (table) {
-    html += `<table><caption>${escape(table.caption)}</caption><thead><tr>${WEEKLY_AD_COLUMNS.map((c) => `<th scope="col">${escape(c)}</th>`).join("")}</tr></thead><tbody>`;
-    html += table.rows.map(([name, ...cells]) => `<tr><th scope="row">${escape(name)}</th>${cells.map((c) => `<td>${escape(c)}</td>`).join("")}</tr>`).join("");
+    // 14px, as the table of lib/agreements.ts: at 16px eight columns are wider than the email's own 560px column.
+    // Only the campaign's name may break inside a word: a figure cut in two lines could be read as two.
+    html += `<table style="font-size:14px"><caption>${escape(table.caption)}</caption><thead><tr>${WEEKLY_AD_COLUMNS.map((c) => `<th scope="col">${escape(c)}</th>`).join("")}</tr></thead><tbody>`;
+    html += table.rows.map(([name, ...cells]) => `<tr><th scope="row" style="overflow-wrap:anywhere">${escape(name)}</th>${cells.map((c) => `<td>${escape(c)}</td>`).join("")}</tr>`).join("");
     html += "</tbody></table>";
     text.push(wrap(table.caption), ...table.rows.map(([name, ...cells]) => [`Campaign: ${name}`, ...cells.map((c, i) => `  ${WEEKLY_AD_COLUMNS[i + 1]}: ${c}`)].join("\n")));
   }

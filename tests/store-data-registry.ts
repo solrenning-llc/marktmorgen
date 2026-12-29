@@ -45,7 +45,7 @@
 import { BOOK_SNAPSHOT_MAX_BYTES } from "@/lib/affiliate-book-snapshot";
 import { POLL_RESULTS_DAYS, POLL_VOTE_BYTES } from "@/lib/email-polls";
 import { MAX_POLL_DAYS } from "@/lib/email-poll-rules";
-import type { Tier } from "@/lib/plan";
+import { TIERS, type Tier } from "@/lib/plan";
 import { STORE_ALLOWANCES } from "@/lib/store-allowance-rules";
 import { ESSENTIAL_PER_DAY } from "@/lib/studio-allowance-rules";
 import { EXTRA_REQUESTS, REQUESTS_PER_VISIT, VISITS_INCLUDED } from "@/lib/traffic-rules";
@@ -82,6 +82,8 @@ import { HOLDINGS_RECORD_BYTES } from "@/lib/community-access";
 import { MAX_CHAT_KEPT, MAX_CHAT_TEXT } from "@/lib/community-chat-rules";
 import { MAX_REPORT_QUEUE, MAX_SPACES, MAX_QUESTIONS, MAX_WELCOME } from "@/lib/community-text";
 import { MAX_PHOTO_BYTES } from "@/lib/photo-limits";
+import { paidVideoSeconds } from "@/lib/video-admission-rules";
+import { HOLD_MIN_SECONDS } from "@/lib/watch-rules";
 import { MAX_TEAM, LOG_LINES, LOG_LINE_BYTES } from "@/lib/team";
 import { MAX_BENEFITS_KEPT, MAX_BENEFIT_TEXT } from "@/lib/tier-benefit-rules";
 import { DELIVERY_MAX_BYTES, GIVEN_UP_LINES_PER_DAY, MAX_ENDPOINTS, SKIPPED_LINES_PER_DAY, LOG_SIZE as HOOK_LOG } from "@/lib/webhooks";
@@ -101,6 +103,12 @@ import { TRIAL_MONTHLY_EMAILS } from "@/lib/plan";
 import { TRIAL_DAILY_RUNS } from "@/lib/flow-limits";
 import { REFUND_MARK_MAX_BYTES } from "@/lib/affiliate-lead-rules";
 
+/**
+ * One token held (lib/watch.ts, WATCH_HOLD): a member of a sorted set, an anonymous preview's the longest (its video,
+ * a 12-hex mark and two figures), with its score. Redis 7.4 says 158 to 161 bytes a member by MEMORY USAGE at 240,
+ * 1,920 and 3,840 of them, the most a plan's hours can hold (102 to 106 for a student's): rounded up.
+ */
+const HOLD_MEMBER_BYTES = 176;
 /**
  * A mark named by a checkout id or a payment id, at the longest the code confirms (lib/purchase-email.ts: cs_test_ or
  * cs_live_, or pi_, and 200 characters), with its word and what Redis keeps beside a key (lib/order-data.ts,
@@ -1311,10 +1319,21 @@ export const FAMILIES: Record<string, Family> = {
   "nl:sa:t:@lib/stock-alerts.ts": room("A back-in-stock list's confirm link (a week) and leave link (as long as the list), taken from the room before they are written", "lib/stock-alerts.ts"),
   "nl:ls:due@lib/low-stock.ts": company("Products with a low-stock number, for the low-stock check run by the mail job (623 [SZ7])", "One sorted set for every store; a member leaves when its number is turned off, its product left the store or its store is gone."),
   "nl:ls:@lib/low-stock.ts": room("A limited product's low-stock number and the units last seen (623 [SZ7]): one field a product, the largest it can become taken from the room before it is written and given back when turned off", "lib/low-stock.ts"),
+  "nl:watch:anon:@lib/watch.ts": { what: "Seconds watched counted against anonymous previews in the window", parts: [capped(windowsOver(40) * KEY, "One a window, forty days from its last reading: at most three alive.", src("lib/watch.ts", "ANON_KEEP_SECONDS"))] },
   "nl:watch:due@lib/watch.ts": company("Stores whose video watching to read", "One sorted set for every store."),
   "nl:watch:folders:@lib/watch.ts": company("Stores that had any watching, a month", "One set a month for every store."),
+  "nl:watch:hold:@lib/watch.ts": {
+    what: "Playback held for lesson player tokens still out",
+    parts: [capped(
+      () => (Math.max(...TIERS.map(paidVideoSeconds)) / HOLD_MIN_SECONDS) * HOLD_MEMBER_BYTES,
+      "One sorted set a store: a member a token, of a minute at the least, and never more seconds held than the plan's hours when it was signed, however many presses at once and whatever answer is lost (WATCH_HOLD reads and writes in one step): the largest plan's hours are counted on every plan, since a store that goes to a smaller one keeps what it had held; each goes at the first reading an interval after its token ran out, and the set with the store's other records at its closing.",
+      src("lib/watch-rules.ts", "HOLD_MIN_SECONDS", "HOLD_SETTLE_MS"),
+      src("lib/watch.ts", "WATCH_HOLD"),
+      src("lib/video-admission-rules.ts", "paidVideoSeconds"),
+    )],
+  },
   "nl:watch:last:@lib/watch.ts": { what: "Each video's total when last read", room: ["app/api/store/stream/route.ts"] },
-  "nl:watch:opened:@lib/watch.ts": { what: "When a lesson video last opened", parts: [capped(KEY, "One a store, seven days.")] },
+  "nl:watch:opened:@lib/watch.ts": { what: "When a lesson page last opened, or a token was last signed", parts: [capped(KEY, "One a store, seven days.")] },
   "nl:watch:sec:@lib/watch.ts": { what: "Seconds watched in the window", parts: [capped(14 * KEY, "One a window, 400 days.")] },
   "nl:hooks:anchor:@lib/webhooks.ts": { what: "The last Stripe event read", parts: [capped(KEY, "One a store.")] },
   "nl:hooks:cfg:@lib/webhooks.ts": { what: "The store's endpoints", parts: [capped(MAX_ENDPOINTS * 2 * KB, "MAX_ENDPOINTS endpoints.", src("lib/webhooks.ts", "MAX_ENDPOINTS"))] },

@@ -145,12 +145,10 @@ async function main(): Promise<void> {
   // from 0. Any other slot makes the reply itself out of shape.
   const RESYNCED = BAD_TEXT.filter(([, slot]) => typeof slot === "string");
   for (const [label, slot] of RESYNCED) {
-    await redis.pipeline([["HSET", `nl:watch:last:${folder}`, VIDEO, "100"]]);
-    rule = { when: first("HGETALL", "nl:watch:last:"), reply: [[VIDEO, slot]] };
-    const from = sent.length;
+    await redis.pipeline([["HSET", `nl:watch:last:${folder}`, VIDEO, slot as string]]);
     is(`measure, a last total that is ${label}: nothing counted for that video this round`, await measure(folder), 0);
-    is(`measure, a last total that is ${label}: nothing added to the month`, sentSince(from, "INCRBY", "nl:watch:sec:"), false);
-    is(`measure, a last total that is ${label}: resynced to the video's current total`, sent.slice(from).some((commands) => commands.some((c) => c[0] === "HSET" && String(c[1]).startsWith("nl:watch:last:") && c[2] === VIDEO && c[3] === 150)), true);
+    is(`measure, a last total that is ${label}: nothing added to the month`, await watchedIn(folder), 0);
+    is(`measure, a last total that is ${label}: resynced to the video's current total`, (await redis.pipeline([["HGET", `nl:watch:last:${folder}`, VIDEO]]))[0], "150");
   }
   rule = null;
   await redis.pipeline([["HSET", `nl:watch:last:${folder}`, VIDEO, "100"]]);
@@ -170,15 +168,13 @@ async function main(): Promise<void> {
     const from = sent.length;
     const got = await outcome(() => measure(folder));
     is(`measure, ${label}: not metered this round`, got === null || got === "rejected", true);
-    is(`measure, ${label}: nothing added to the month`, sentSince(from, "INCRBY", "nl:watch:sec:"), false);
-    is(`measure, ${label}: the last totals are not rewritten`, sentSince(from, "HSET", "nl:watch:last:") || sentSince(from, "HDEL", "nl:watch:last:"), false);
+    is(`measure, ${label}: nothing added to the month, nor the last totals rewritten`, sentSince(from, "EVAL", "-- marktmorgen:watch-read:"), false);
   }
   rule = null;
   is("measure: the exact reply adds only what the video grew by", await measure(folder), 50);
   is("measure: and the same total again adds nothing", await measure(folder), 0);
-  rule = { when: first("HGETALL", "nl:watch:last:"), reply: [[]] };
+  await redis.pipeline([["DEL", `nl:watch:last:${folder}`]]);
   is("measure: a store never read before (no totals yet) counts all of its video", await measure(folder), 150);
-  rule = null;
 
   // ----------------------------------------------------------- measureDue
   part("measureDue: an unknown last opening keeps the store in line, never takes it out");

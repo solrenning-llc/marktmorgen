@@ -149,6 +149,9 @@ class HyperLogLog {
 /** A value as the string commands read it: a HyperLogLog is a string in Redis. */
 const asText = (held: Entry | undefined): Entry | undefined => (held instanceof HyperLogLog ? held.text() : held);
 
+/** A whole number as lib/watch.ts's scripts read one: 0 when there is none, null when it is in another shape. */
+const watchWhole = (value: unknown): number | null => (value === null ? 0 : typeof value === "string" && value.length <= 15 && /^(0|[1-9][0-9]*)$/.test(value) ? Number(value) : null);
+
 export class MemoryRedis {
   /** When a key stops existing, in ms since the epoch. */
   private until = new Map<string, number>();
@@ -1482,6 +1485,18 @@ export class MemoryRedis {
           this.scriptCalls += 1;
           return 1;
         }
+        // lib/watch.ts WATCH_HOLD, WATCH_READ and WATCH_LEAVE: playback held, watching added, and a store out of line, each in one step.
+        if (key.startsWith("-- marktmorgen:watch-hold:v1\n") && args[0] === "5" && args.length === 16) return this.watchHold(args.slice(1));
+        if (key.startsWith("-- marktmorgen:watch-leave:v1\n") && args[0] === "3" && args.length === 7) {
+          const [, held, opened, due, was, next, folder] = args;
+          if (Number(this.run(["ZCARD", held])) > 0 || (this.run(["GET", opened]) ?? "") !== was) {
+            this.run(["ZADD", due, next, folder]);
+            return 0;
+          }
+          this.run(["ZREM", due, folder]);
+          return 1;
+        }
+        if (key.startsWith("-- marktmorgen:watch-read:v1\n") && (args[0] === "2" || args[0] === "5") && args.length >= 6 + Number(args[0])) return this.watchRead(args.slice(1, 1 + Number(args[0])), args.slice(1 + Number(args[0])));
         // lib/contacts.ts CAS_HSET: each contact set only while it still holds what was read (its SHA-1, "" for none), in one step.
         if (key.startsWith("-- marktmorgen:contact-cas-hset:v1\n") && args[0] === "1" && args.length >= 5 && (args.length - 2) % 3 === 0) {
           const target = args[1];
@@ -5329,6 +5344,88 @@ export class MemoryRedis {
     if (value === null || value === undefined) return 0;
     if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/.test(value)) return null;
     return Number(value);
+  }
+
+  /** lib/watch.ts WATCH_HOLD. */
+  private watchHold([held, sec, opened, due, anon, rawLimit, rawWanted, rawLeast, rawNow, keep, soon, folder, mark, video, rawBps]: string[]): unknown {
+    const [limit, wanted, least, now, bps] = [rawLimit, rawWanted, rawLeast, rawNow, rawBps].map(Number);
+    const used = watchWhole(this.run(["GET", sec]));
+    if (used === null) return ["unread"];
+    const units = this.run(["ZRANGE", held, 0, -1, "WITHSCORES"]) as string[];
+    let [all, previews] = [0, 0];
+    for (let i = 0; i < units.length; i += 2) {
+      const unit = /^(?:s:[0-9a-fA-F]+:([0-9]+)|p:[0-9a-fA-F-]+:[0-9a-fA-F]+:([0-9]+):([0-9]+))$/.exec(units[i]);
+      if (!unit) return ["unread"];
+      if (unit[2] !== undefined) previews += Number(unit[2]) - Number(unit[3]);
+      all += Number(unit[1] ?? unit[2]);
+    }
+    const left = limit - used;
+    const free = left - all;
+    let open = free;
+    let spent = false;
+    if (video !== "") {
+      const watched = watchWhole(this.run(["GET", anon]));
+      if (watched === null) return ["unread"];
+      const [most, kept] = [Math.floor((limit * (10_000 - bps)) / 10_000), Math.ceil((Math.max(0, left) * bps) / 10_000)];
+      open = Math.min(most - watched - previews, free - kept);
+      spent = Math.min(most - watched, left - kept) < least;
+    }
+    const granted = Math.min(wanted, open);
+    if (granted >= least) {
+      this.run(["ZADD", due, "NX", soon, folder]);
+      this.run(["ZADD", held, (Math.ceil(now / 1000) + granted) * 1000, video === "" ? `s:${mark}:${granted}` : `p:${video}:${mark}:${granted}:0`]);
+      this.run(["SET", opened, rawNow, "EX", keep]);
+      return ["play", granted];
+    }
+    if (left < least) return ["paused"];
+    if (spent || free >= least) return ["kept"];
+    this.run(["ZADD", due, "NX", soon, folder]);
+    return ["busy", units[1]];
+  }
+
+  /** lib/watch.ts WATCH_READ. */
+  private watchRead([last, held, sec, anon, folders]: string[], [until, keep, keepAnon, folder, rawCount, ...rest]: string[]): unknown {
+    const count = Number(rawCount);
+    const grew = new Map<string, number>();
+    const totals: string[] = [];
+    let added = 0;
+    for (let i = 0; i < count; i += 1) {
+      const [id, had, was, seconds, growth] = rest.slice(i * 5, i * 5 + 5);
+      if (this.run(["HGET", last, id]) !== (had === "1" ? was : null)) return 0;
+      totals.push(id, seconds);
+      grew.set(id, Number(growth));
+      added += Number(growth);
+    }
+    const gone = rest.slice(count * 5);
+    if (added > 0) {
+      if (watchWhole(this.run(["GET", sec])) === null || watchWhole(this.run(["GET", anon])) === null) return -1;
+      const units = this.run(["ZRANGE", held, 0, -1, "WITHSCORES"]) as string[];
+      const [before, after]: string[][] = [[], []];
+      let previewed = 0;
+      for (let i = 0; i < units.length; i += 2) {
+        const unit = /^(p:([0-9a-fA-F-]+):[0-9a-fA-F]+:([0-9]+):)([0-9]+)$/.exec(units[i]);
+        const took = unit ? Math.min(grew.get(unit[2]) ?? 0, Number(unit[3]) - Number(unit[4])) : 0;
+        if (!unit || took <= 0) continue;
+        grew.set(unit[2], (grew.get(unit[2]) ?? 0) - took);
+        previewed += took;
+        before.push(units[i]);
+        after.push(units[i + 1], `${unit[1]}${Number(unit[4]) + took}`);
+      }
+      this.run(["SADD", folders, folder]);
+      this.run(["EXPIRE", folders, keep]);
+      this.run(["INCRBY", sec, added]);
+      this.run(["EXPIRE", sec, keep]);
+      if (previewed > 0) {
+        this.run(["INCRBY", anon, previewed]);
+        this.run(["EXPIRE", anon, keepAnon]);
+        this.run(["ZREM", held, ...before]);
+        this.run(["ZADD", held, ...after]);
+      }
+    }
+    this.run(["ZREMRANGEBYSCORE", held, "-inf", until]);
+    if (totals.length) this.run(["HSET", last, ...totals]);
+    if (gone.length) this.run(["HDEL", last, ...gone]);
+    return 1;
   }
 
   /**

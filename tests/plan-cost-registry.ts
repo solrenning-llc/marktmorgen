@@ -79,6 +79,8 @@ import { WINBACK_OFFER_COMMANDS } from "@/lib/winback";
 import { MAX_DOOR_BYTES } from "@/lib/upload-door";
 import { FREE_PAUSE_ABOVE_BYTES } from "@/lib/delivery";
 import { PAID_VIDEO_HOURS } from "@/lib/video-admission-rules";
+import { WATCH_PAGES } from "@/lib/stream";
+import { WATCH_LEAVE, WATCH_READ } from "@/lib/watch";
 import { TOP_HEIGHT, viewingBytes } from "@/lib/stream-rules";
 import { VISITS_INCLUDED } from "@/lib/traffic-rules";
 import { DELIVERY_WRITE_MAX_BYTES } from "@/lib/webhook-limits";
@@ -2433,12 +2435,14 @@ export const COST_LINES: CostLine[] = [
   {
     id: "video",
     feature: "Lesson video watched",
-    monthlyUsd: (tier) => PAID_VIDEO_HOURS[tier] * hourCost(),
+    monthlyUsd: (tier) => PAID_VIDEO_HOURS[tier] * hourCost() + videoReadingsCost(),
     sources: [
       { file: "lib/video-admission-rules.ts", names: ["PAID_VIDEO_HOURS"] },
-      { file: "lib/watch-rules.ts", names: ["VIDEO_HOURS_INCLUDED", "VIDEO_SECONDS_INCLUDED", "VIDEO_CENTS_PER_HOUR_OVER"] },
+      { file: "lib/watch-rules.ts", names: ["VIDEO_HOURS_INCLUDED", "VIDEO_SECONDS_INCLUDED", "VIDEO_CENTS_PER_HOUR_OVER", "HOLD_MIN_SECONDS", "HOLD_SETTLE_MS"] },
+      { file: "lib/watch.ts", names: ["WATCH_HOLD", "WATCH_LEAVE", "WATCH_READ"] },
+      { file: "lib/stream.ts", names: ["WATCH_PAGES = 20"] },
     ],
-    basis: "Every admitted hour watched. The legacy invoice line past 400 hours is never reached: admission stops at the plan's hours (tests/plan-cost-registry.test.ts holds it below).",
+    basis: "Every admitted hour watched. The legacy invoice line past 400 hours is never reached: admission stops at the plan's hours (tests/plan-cost-registry.test.ts holds it below). The hourly readings are priced whole at VIDEO_READINGS_PER_MONTH, the most a store can be read in a month, with 20,000 videos, the most a reading takes, on every plan (videoReadingsCost). No page holds playback yet: WATCH_HOLD is sent by nobody.",
   },
   {
     id: "visits",
@@ -3853,6 +3857,40 @@ export function readingsCost(requests: number): number {
 }
 
 /**
+ * What one hourly reading of a store's video (lib/watch.ts, measure and measureDue) runs in the database, each call
+ * inside its scripts billed as a command: VIDEO_READING_COMMANDS when a call takes everything, then one more for every
+ * further thousand arguments. `written` videos have a new total, `gone` ones are forgotten and `previews` are counted.
+ * tests/security/watch-hold.redis-run.ts holds both figures to a real Redis, with a thousand videos and more.
+ */
+export const VIDEO_READING_COMMANDS = 25;
+export const videoReadingCommands = (written: number, gone = 0, previews = 0) =>
+  VIDEO_READING_COMMANDS + [written, 2 * written, gone, previews, 2 * previews].reduce((more, of) => more + Math.max(0, Math.ceil(of / 1000) - 1), 0);
+/** The bytes it moves: every video's last total read, each new total and each id gone sent, and the scripts and the rest of what is asked. */
+export const videoReadingBytes = (videos: number, written: number, gone = 0) => videos * 64 + written * 112 + gone * 40 + WATCH_READ.length + WATCH_LEAVE.length + 5_120;
+/**
+ * The most readings a month: one a MEASURE_EVERY_MS while the store is in line, and one more, MEASURE_SOON_MS after,
+ * each time it joins the line again, which takes a player's four hours and one more with no press. One that the video
+ * service or the database leaves without an answer is made again in 15 minutes: those are not counted here.
+ */
+export const VIDEO_READINGS_PER_MONTH = 31 * 24 + Math.ceil((31 * 24) / 5);
+/**
+ * The month's readings, whole, the same for every plan: each at one call's figure and with the most videos a reading
+ * takes (20,000: WATCH_PAGES pages of 1,000), its own record read with it. A store that moved to a smaller plan keeps
+ * the videos it had, and what it held on the larger one is counted in the window open when it is read (GPT-6.1 Terra
+ * on #6095, A2), so the videos and the seconds are the most of any plan. What further thousands add is bounded by the
+ * month and not by the reading: a video's total is new only when a second or more of it was watched, or once when it
+ * comes, and it goes once. So the totals written are counted as those seconds and twice the videos, as if every one
+ * were replaced once in the month, and the previews counted as those seconds.
+ */
+export const videoReadingsCost = () => {
+  const videos = WATCH_PAGES * 1000;
+  const watched = Math.max(...Object.values(PAID_VIDEO_HOURS)) * 3600;
+  const [written, gone] = [watched + 2 * videos, 2 * videos];
+  const commands = VIDEO_READINGS_PER_MONTH * VIDEO_READING_COMMANDS + (3 * written + gone + 3 * watched) / 1000;
+  return commands * COMMAND + (VIDEO_READINGS_PER_MONTH * (videoReadingBytes(videos, 0) + MAX_STORE_BYTES) + videoReadingBytes(0, written, gone)) * DB_BYTE;
+};
+
+/**
  * The worst window a store that pays nothing can cost (17 October 2026): a
  * free trial, the largest of the three. Its visits, pages and orders at the
  * trial's figures, its emails if it is a trial of a plan with monthly emails,
@@ -3863,7 +3901,7 @@ export function readingsCost(requests: number): number {
  * lib/upload-budget-policy.ts). A store with no plan or an ended one has
  * smaller figures in every one of these (held below).
  */
-export function nonPayingWorst(): number {
+export function nonPayingWorst(videoReadings = videoReadingsCost()): number {
   const creator = (id: string) => COST_LINES.find((line) => line.id === id)!.monthlyUsd("creator");
   const allowances = NON_PAYING_ALLOWANCES.trial;
   const requests = (REQUESTS_PER_VISIT * TRIAL_VISITS + TRIAL_EXTRA_REQUESTS) * (REQUEST_COMMANDS + 1) * COMMAND + TRIAL_EXTRA_REQUESTS * laterPageCost();
@@ -3878,6 +3916,8 @@ export function nonPayingWorst(): number {
     + 2 * MAIL_GAP_TRIAL_CHECKS * (MAIL_GAP_COMMANDS_PER_CHECK * COMMAND + 2 * MAIL_GAP_MARK_BYTES * DB_BYTE)
     + CONTACT_LIVE_MONTH
     + TRIAL_VIDEO_HOURS * hourCost()
+    // Its hourly readings too, counted as on every plan, which is more than a trial's (line video).
+    + videoReadings
     + TRIAL_DAILY_RUNS * 15 * WORST_COMMANDS_PER_RUN * COMMAND
     + (Object.keys(allowances) as AllowanceKind[]).reduce((sum, kind) => sum + figureCost(allowances, kind), 0)
     // Each integration unit may be a vault open refused for storage, priced on top of its call (VAULT_REFUSED_PASS).

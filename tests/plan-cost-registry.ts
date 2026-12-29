@@ -81,7 +81,7 @@ import { FREE_PAUSE_ABOVE_BYTES } from "@/lib/delivery";
 import { PAID_VIDEO_HOURS } from "@/lib/video-admission-rules";
 import { WATCH_PAGES } from "@/lib/stream";
 import { WATCH_LEAVE, WATCH_READ } from "@/lib/watch";
-import { TOP_HEIGHT, viewingBytes, VIDEO_RECORD_BYTES } from "@/lib/stream-rules";
+import { TOP_HEIGHT, viewingBytes } from "@/lib/stream-rules";
 import { VISITS_INCLUDED } from "@/lib/traffic-rules";
 import { DELIVERY_WRITE_MAX_BYTES } from "@/lib/webhook-limits";
 import { ORDERS_INCLUDED } from "@/lib/order-rules";
@@ -2435,14 +2435,14 @@ export const COST_LINES: CostLine[] = [
   {
     id: "video",
     feature: "Lesson video watched",
-    monthlyUsd: (tier) => PAID_VIDEO_HOURS[tier] * hourCost() + videoReadingsCost(tier),
+    monthlyUsd: (tier) => PAID_VIDEO_HOURS[tier] * hourCost() + videoReadingsCost(),
     sources: [
       { file: "lib/video-admission-rules.ts", names: ["PAID_VIDEO_HOURS"] },
       { file: "lib/watch-rules.ts", names: ["VIDEO_HOURS_INCLUDED", "VIDEO_SECONDS_INCLUDED", "VIDEO_CENTS_PER_HOUR_OVER", "HOLD_MIN_SECONDS", "HOLD_SETTLE_MS"] },
       { file: "lib/watch.ts", names: ["WATCH_HOLD", "WATCH_LEAVE", "WATCH_READ"] },
       { file: "lib/stream.ts", names: ["WATCH_PAGES = 20"] },
     ],
-    basis: "Every admitted hour watched. The legacy invoice line past 400 hours is never reached: admission stops at the plan's hours (tests/plan-cost-registry.test.ts holds it below). The hourly readings are priced whole at VIDEO_READINGS_PER_MONTH, the most a store can be read in a month, with every video its data room can keep (videoReadingsCost). No page holds playback yet: WATCH_HOLD is sent by nobody.",
+    basis: "Every admitted hour watched. The legacy invoice line past 400 hours is never reached: admission stops at the plan's hours (tests/plan-cost-registry.test.ts holds it below). The hourly readings are priced whole at VIDEO_READINGS_PER_MONTH, the most a store can be read in a month, with 20,000 videos, the most a reading takes, on every plan (videoReadingsCost). No page holds playback yet: WATCH_HOLD is sent by nobody.",
   },
   {
     id: "visits",
@@ -3874,16 +3874,17 @@ export const videoReadingBytes = (videos: number, written: number, gone = 0) => 
  */
 export const VIDEO_READINGS_PER_MONTH = 31 * 24 + Math.ceil((31 * 24) / 5);
 /**
- * The month's readings, whole: each at one call's figure and with every video the largest plan's data room can keep, its
- * own record read with it: a store that moved to a smaller plan keeps the videos it has, and every one is read
- * (GPT-6.1 Terra on #6095, A2). What further thousands add is bounded by the month and not by the reading: a video's total is
- * new only when a second or more of it was watched, or once when it comes, and it goes once. So the totals written are
- * counted as the plan's seconds and twice the videos kept, as if every one were replaced once in the month, and the
- * previews counted as the plan's seconds.
+ * The month's readings, whole, the same for every plan: each at one call's figure and with the most videos a reading
+ * takes (20,000: WATCH_PAGES pages of 1,000), its own record read with it. A store that moved to a smaller plan keeps
+ * the videos it had, and what it held on the larger one is counted in the window open when it is read (GPT-6.1 Terra
+ * on #6095, A2), so the videos and the seconds are the most of any plan. What further thousands add is bounded by the
+ * month and not by the reading: a video's total is new only when a second or more of it was watched, or once when it
+ * comes, and it goes once. So the totals written are counted as those seconds and twice the videos, as if every one
+ * were replaced once in the month, and the previews counted as those seconds.
  */
-export const videoReadingsCost = (tier: Tier) => {
-  const videos = Math.min(WATCH_PAGES * 1000, Math.floor(Math.max(...Object.values(DATA_ROOM_BYTES)) / VIDEO_RECORD_BYTES));
-  const watched = PAID_VIDEO_HOURS[tier] * 3600;
+export const videoReadingsCost = () => {
+  const videos = WATCH_PAGES * 1000;
+  const watched = Math.max(...Object.values(PAID_VIDEO_HOURS)) * 3600;
   const [written, gone] = [watched + 2 * videos, 2 * videos];
   const commands = VIDEO_READINGS_PER_MONTH * VIDEO_READING_COMMANDS + (3 * written + gone + 3 * watched) / 1000;
   return commands * COMMAND + (VIDEO_READINGS_PER_MONTH * (videoReadingBytes(videos, 0) + MAX_STORE_BYTES) + videoReadingBytes(0, written, gone)) * DB_BYTE;
@@ -3900,7 +3901,7 @@ export const videoReadingsCost = (tier: Tier) => {
  * lib/upload-budget-policy.ts). A store with no plan or an ended one has
  * smaller figures in every one of these (held below).
  */
-export function nonPayingWorst(videoReadings = videoReadingsCost("creator")): number {
+export function nonPayingWorst(videoReadings = videoReadingsCost()): number {
   const creator = (id: string) => COST_LINES.find((line) => line.id === id)!.monthlyUsd("creator");
   const allowances = NON_PAYING_ALLOWANCES.trial;
   const requests = (REQUESTS_PER_VISIT * TRIAL_VISITS + TRIAL_EXTRA_REQUESTS) * (REQUEST_COMMANDS + 1) * COMMAND + TRIAL_EXTRA_REQUESTS * laterPageCost();
@@ -3915,7 +3916,7 @@ export function nonPayingWorst(videoReadings = videoReadingsCost("creator")): nu
     + 2 * MAIL_GAP_TRIAL_CHECKS * (MAIL_GAP_COMMANDS_PER_CHECK * COMMAND + 2 * MAIL_GAP_MARK_BYTES * DB_BYTE)
     + CONTACT_LIVE_MONTH
     + TRIAL_VIDEO_HOURS * hourCost()
-    // Its hourly readings too, at Store's figure, which is more than a trial's (line video).
+    // Its hourly readings too, counted as on every plan, which is more than a trial's (line video).
     + videoReadings
     + TRIAL_DAILY_RUNS * 15 * WORST_COMMANDS_PER_RUN * COMMAND
     + (Object.keys(allowances) as AllowanceKind[]).reduce((sum, kind) => sum + figureCost(allowances, kind), 0)

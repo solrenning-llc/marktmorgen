@@ -5,6 +5,7 @@
  */
 import { MAX_STORE_BYTES } from "@/lib/store";
 import { COMMAND, DB_BYTE, nonPayingWorst, VIDEO_READING_COMMANDS, VIDEO_READINGS_PER_MONTH, videoReadingBytes, videoReadingsCost } from "./plan-cost-registry";
+import { PAID_VIDEO_HOURS } from "@/lib/video-admission-rules";
 import { playerFor } from "@/lib/stream";
 import { streamPath } from "@/lib/stream-rules";
 import { measure } from "@/lib/watch";
@@ -61,13 +62,15 @@ async function main(): Promise<void> {
   }
 
   part("what the readings of a store in its trial cost is counted");
-  const readings = videoReadingsCost("creator");
+  const readings = videoReadingsCost();
   is("whole, in the worst month of a store that pays nothing", [readings > 0, Math.abs(nonPayingWorst() - nonPayingWorst(0) - readings) < 1e-9], [true, true]);
 
-  // A store that moved to a smaller plan keeps its videos: 20,000 are what the largest one's data room can keep, and as
-  // many as the pages a reading takes (GPT-6.1 Terra on #6095, A2).
-  is("on every plan with the videos kept from the largest one, and the store's own record", (["creator", "pro", "scale"] as const).filter((tier) =>
-    videoReadingsCost(tier) < VIDEO_READINGS_PER_MONTH * (VIDEO_READING_COMMANDS * COMMAND + (videoReadingBytes(20_000, 0) + MAX_STORE_BYTES) * DB_BYTE)), []);
+  // A store that moved to a smaller plan keeps its videos, and what it held is counted in the window open when it is read
+  // (GPT-6.1 Terra on #6095, A2): every plan is counted with 20,000 videos, the most a reading takes, the store's own
+  // record, and the seconds of the plan with the most hours.
+  const seconds = Math.max(...Object.values(PAID_VIDEO_HOURS)) * 3600;
+  const every = VIDEO_READINGS_PER_MONTH * (VIDEO_READING_COMMANDS * COMMAND + (videoReadingBytes(20_000, 0) + MAX_STORE_BYTES) * DB_BYTE);
+  is("with the most videos and the most hours of any plan", readings >= every + (6 * seconds * COMMAND) / 1000 + videoReadingBytes(0, seconds + 40_000, 40_000) * DB_BYTE, true);
 
   part("a token is signed for the time given, or not at all");
   {

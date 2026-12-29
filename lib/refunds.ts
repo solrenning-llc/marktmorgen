@@ -411,20 +411,20 @@ export async function lostDisputesSince(
     if (Date.now() >= deadline) return leave(false);
     const query = new URLSearchParams({ type: "charge.dispute.closed", limit: "100", "created[gte]": String(Math.max(0, Math.floor(since))) });
     if (after) query.set("starting_after", after);
-    let listed: Record<string, unknown>;
+    let listed: Record<string, unknown> | null;
     try {
       listed = await onAccount("GET", account, `/events?${query}`);
     } catch (error) {
-      // Stripe refuses to go on from this place (it keeps an event for 30 days): the same as a page that leads no further.
-      // Anything else (no answer, a limit, access taken away) says nothing of the place, and is thrown as before.
-      if (after && error instanceof StripeError && (error.status === 400 || error.status === 404)) return leave(false, true);
+      // Stripe has no such event to go on from (it keeps one for 30 days): the same as a page that leads no further.
+      // Anything else (no answer, a limit, access taken away, a request refused for another reason) says nothing of the place, and is thrown as before.
+      if (after && error instanceof StripeError && (error.status === 400 || error.status === 404) && error.code === "resource_missing") return leave(false, true);
       throw error;
     }
     // The page in its exact shape (Codex Q on #2724; CX-123 rule 24): a list, a has_more, and each event as
     // closingKnown() reads it, with every field that decides whether it was lost. Anything else is unknown, never
     // an empty page or a dispute not lost that completes the read: the read stops here as incomplete, so
     // nothing past this page is taken for read, and the caller keeps its anchor.
-    if (!Array.isArray(listed.data) || typeof listed.has_more !== "boolean") return leave(false, true);
+    if (!listed || !Array.isArray(listed.data) || typeof listed.has_more !== "boolean") return leave(false, true);
     const page = listed.data as unknown[];
     const latest = Math.floor(Date.now() / 1000) + 300;
     if (!page.every((event) => closingKnown(event) && (event as { created: number }).created <= latest)) return leave(false, true);

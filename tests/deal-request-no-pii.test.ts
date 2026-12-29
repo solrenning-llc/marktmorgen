@@ -41,9 +41,9 @@ async function main(): Promise<void> {
   }) as typeof redis.pipeline;
   is("an id that is not one: nothing, and nothing is read", [await dealRequestPrefill(statsId, "owner", "../x"), asked], [null, 0]);
   redis.pipeline = pipeline;
-  is("a deal that is not there: nothing", await dealRequestPrefill(statsId, "owner", "d000000009"), null);
+  is("a deal that is not there: gone, never one that could not be read", await dealRequestPrefill(statsId, "owner", "d000000009"), "gone");
   await redis.pipeline([["HSET", `nl:crm:deals:${statsId}`, "d000000002", JSON.stringify({ ...deal, id: "d000000002", email: "" })]]);
-  is("a deal with no person: nothing", await dealRequestPrefill(statsId, "owner", "d000000002"), null);
+  is("a deal that names nobody any more: the same", await dealRequestPrefill(statsId, "owner", "d000000002"), "gone");
   const real = redis.pipeline.bind(redis);
   const log = console.error;
   console.error = () => {};
@@ -56,6 +56,7 @@ async function main(): Promise<void> {
   }
   redis.pipeline = real;
   console.error = log;
+  is("a role that may not send requests is not told whether a deal is there", await dealRequestPrefill(statsId, "support", "d000000009"), null);
   is("no store: nothing", await dealRequestPrefill(null, "owner", deal.id), null);
   done();
 }

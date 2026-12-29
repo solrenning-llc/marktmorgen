@@ -47,7 +47,7 @@ export default async function StudioRequestsPage({ searchParams }: Params) {
   const [requests, used, openNow] = await Promise.all([listed === null ? Promise.resolve([]) : refreshRefunds(store, listed, now), allowanceUsedExact(store, "email", now), openCount(store.sid, now).catch(() => null)]);
   const open = requestsOpen(store);
   const deal = typeof query.deal === "string" ? await dealRequestPrefill(store.statsId, view.role, query.deal) : null;
-  const fromDeal = deal === "unread" ? null : deal;
+  const fromDeal = typeof deal === "string" ? null : deal;
   const prefill: Prefill = { email: fromDeal?.email.slice(0, 254) ?? "", name: "", text: fromDeal?.text.slice(0, MAX_LINE_TEXT) ?? "", amount: fromDeal?.cents ? moneyField(fromDeal.cents, store.currency) : "" };
   const { first, last } = dueRange(now);
   const share = shareOfSaleWords(store.tier);
@@ -71,6 +71,7 @@ export default async function StudioRequestsPage({ searchParams }: Params) {
           </p>
           {can(view.role, "export") ? <p className="mt-6"><Link prefetch={false} href={studioPath(store, "", "disputes")} className="link inline-flex min-h-11 items-center">Review a disputed purchase</Link></p> : null}
           {deal === "unread" ? <p role="status" className="notice mt-8">This deal could not be read right now, so nothing below is filled in. Reload the page to try again{open && listed !== null && openNow !== null ? ", or type it yourself" : ""}.</p> : null}
+          {deal === "gone" ? <p role="status" className="notice mt-8">This deal is no longer on your board, or no longer names a person, so nothing below is filled in.</p> : null}
           {listed === null || openNow === null ? <div role="status" className="notice mt-8">Payment requests and their open count could not be verified. Reload to check them; an unavailable list does not mean there are no requests.</div> : <PaymentRequestsStudio
             rows={requests.map((r) => ({ ...r, link: requestLink(store, r) }))}
             now={now}

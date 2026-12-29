@@ -1,6 +1,6 @@
 /**
  * The payment requests page opened from a deal (#4407): it fills the form in from the deal it reads on the server, takes
- * nothing that the address itself says, and says so when the deal could not be read. The page, its form and its reads
+ * nothing that the address itself says, and says so when the deal could not be read or is no longer there. The page, its form and its reads
  * are the real ones; only the session and the studio's header are stand-ins. Synthetic records only.
  */
 import { renderToStaticMarkup } from "react-dom/server";
@@ -15,6 +15,7 @@ process.env.STRIPE_SECRET_KEY = "sk_test_synthetic_only";
 const OWNER = "requests-page@example.com";
 const deal = { id: "d000000001", title: "Synthetic coaching", email: "person@example.test", cents: 12500, stage: "lead00", note: "", createdAt: 100, updatedAt: 200 };
 const UNREAD = "This deal could not be read right now, so nothing below is filled in.";
+const GONE = "This deal is no longer on your board, or no longer names a person, so nothing below is filled in.";
 
 async function main(): Promise<void> {
   redis.clear();
@@ -29,20 +30,28 @@ async function main(): Promise<void> {
   const page = async (query: Record<string, string | string[]>) => {
     const html = renderToStaticMarkup(await StudioRequestsPage({ searchParams: Promise.resolve(query) }));
     const typed = [...html.matchAll(/<input[^>]*\bvalue="([^"]*)"/g)].map((m) => m[1]);
-    return { byHand: html.includes(", or type it yourself"), filled: [deal.email, deal.title, "125"].map((value) => typed.includes(value)), typed, unread: html.includes(UNREAD), form: html.includes('id="pr-email"') };
+    return { byHand: html.includes(", or type it yourself"), filled: [deal.email, deal.title, "125"].map((value) => typed.includes(value)), typed, unread: html.includes(UNREAD), gone: html.includes(`<p role="status" class="notice mt-8">${GONE}</p>`), form: html.includes('id="pr-email"') };
   };
 
   part("Opened from a deal");
   const opened = await page({ deal: deal.id });
   is("the person, the text and the amount are filled in", [opened.form, opened.filled, opened.unread], [true, [true, true, true], false]);
+  is("and nothing is said to be gone", opened.gone, false);
   const free = await page({ deal: "d000000002" });
   is("a deal with no amount fills no amount in, never a zero", [free.filled, free.typed.some((value) => /^0([.,]0+)?$/.test(value))], [[true, true, false], false]);
 
   part("Opened any other way");
-  is("from the studio's own link: an empty form, and nothing said about a deal", [(await page({})).filled, (await page({})).unread], [[false, false, false], false]);
+  is("from the studio's own link: an empty form, and nothing said about a deal", [(await page({})).filled, (await page({})).unread, (await page({})).gone], [[false, false, false], false, false]);
   const old = await page({ email: deal.email, for: deal.title, amount: "125", name: "A person" });
   is("what the address says is not taken", [old.filled, old.typed.includes("A person")], [[false, false, false], false]);
   is("a deal named twice is none", (await page({ deal: [deal.id, deal.id] })).filled, [false, false, false]);
+
+  part("A deal that is no longer there (read before review)");
+  await redis.pipeline([["HSET", `nl:crm:deals:${statsId}`, "d000000003", JSON.stringify({ ...deal, id: "d000000003", email: "" })]]);
+  for (const [name, id] of [["taken off the board", "d00000000f"], ["its person taken off since", "d000000003"]]) {
+    const gone = await page({ deal: id });
+    is(`${name}: said, over an empty form, and never that it could not be read`, [gone.gone, gone.unread, gone.form, gone.filled], [true, false, true, [false, false, false]]);
+  }
 
   part("A deal that could not be read");
   const real = redis.pipeline;
@@ -63,7 +72,7 @@ async function main(): Promise<void> {
   redis.pipeline = real;
   await redis.pipeline([["HSET", `nl:crm:deals:${statsId}`, deal.id, "{"]]);
   const broken = await page({ deal: deal.id });
-  is("nor is a record that does not read a deal that is gone", [broken.unread, (await page({ deal: "d00000000f" })).unread], [true, false]);
+  is("nor is a record that does not read a deal that is gone", [broken.unread, broken.gone, lost.gone], [true, false, false]);
   console.error = quiet;
   is("the page says so, over an empty form", [lost.unread, lost.form, lost.filled], [true, true, [false, false, false]]);
   is("to type it by hand is offered only where the form is there and open", [lost, nothing, closed].map((one) => [one.unread, one.form, one.byHand]), [[true, true, true], [true, false, false], [true, true, false]]);

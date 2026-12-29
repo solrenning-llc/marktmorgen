@@ -646,10 +646,14 @@ async function main(): Promise<void> {
     }
     await remember(ACCOUNT, long.session, about);
     resendFails = true;
+    const watched: string[] = [];
     for (let day = 0; day <= 44; day += 1) {
       await settlePlans();
+      const [line] = (await redis.pipeline([["ZRANGE", "nl:plans:retry", 0, -1]])) as string[][];
+      if (day <= 30) watched.push((line.find((member) => member.startsWith(`${ACCOUNT}|${long.session}|`)) ?? "").split("|")[8] ?? "");
       tick(1);
     }
+    is("its watch counts from one day, not again from each day a buyer is untold", [...new Set(watched)].length, 2);
     shutOut = true;
     await settlePlans();
     shutOut = false;

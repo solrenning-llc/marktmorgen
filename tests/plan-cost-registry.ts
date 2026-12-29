@@ -1838,7 +1838,7 @@ export const PAYPAL_CAPTURE_WATCH = { countCommandsPerTry: 2, watchCommandsPerCa
  *   free-account check of a store not paying, five commands for the first email and one for each other: 137. Each
  *   email is the store's own, taken from its transactional figure before it is sent (EMAIL_SITES), so it is inside the plan's worst month; a payment's email is tried at most LATE_TELL_TRIES (7)
  *   times, and a plan with a buyer still to tell is tried again the next day, or at its weekly look while its account
- *   refuses us, inside plansPerRun.
+ *   refuses us (daily once its watch is over, for LATE_REFUND_LAST_TRIES_DAYS), inside plansPerRun.
  * A plan its account refuses is tried at growing intervals for PLAN_GIVE_UP_DAYS (about ten tries), then once
  * every PLAN_STUCK_RETRY_DAYS until the account answers; a failure not its account's (Stripe down, our key) is
  * tried at the next run. Every try is inside plansPerRun. Why this is the company's, not a plan's:

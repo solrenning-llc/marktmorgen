@@ -639,7 +639,7 @@ async function main(): Promise<void> {
     // does not answer then never lets the plan go with the last buyers untold.
     const long = plan(2, 180, 26, "late-buyer-long@example.com");
     // A weekly one. Its refunds come with each charge, as asked for: so many are read in the one list.
-    sessions[long.session].metadata.plan_interval = "week";
+    (sessions[long.session].metadata as Record<string, string>).plan_interval = "week";
     for (const [i, { charge }] of long.invoices.entries()) {
       long.invoices[i].created = clock - (180 - 7 * i) * DAY;
       Object.defineProperty(charge, "refunds", { enumerable: true, get: () => ({ object: "list", data: refunds[charge.payment_intent] ?? [], has_more: false }) });

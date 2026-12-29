@@ -750,7 +750,7 @@ async function main(): Promise<void> {
     for (let day = 0; day <= 20 && refundedOn < 0; day += 1) {
       Date.now = () => (clock + day * DAY) * 1000;
       if (day === 10) balance = 1_000_000;
-      await finishPlan(ACCOUNT, four.session, { asked: () => day >= 4 } as Parameters<typeof finishPlan>[2]).catch(() => null);
+      await finishPlan(ACCOUNT, four.session, { asked: () => day >= 4 } as unknown as Parameters<typeof finishPlan>[2]).catch(() => null);
       if (madeFor(late[3]).length) refundedOn = day;
     }
     is("refunded within as many days as there are payments told of", refundedOn >= 10 && refundedOn < 14, true);

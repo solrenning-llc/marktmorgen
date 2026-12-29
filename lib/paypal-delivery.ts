@@ -30,8 +30,8 @@ import { countOrder } from "@/lib/orders";
 
 /**
  * Where lib/email.ts keeps the sender of a key's email (its pinKey), written just before the first request made under
- * the key, so finding it means a request may have been made. Spelled here because lib/email.ts is reserved by another
- * unit; tests/paypal-receipt-once.test.ts holds the two spellings equal through a real pinned send.
+ * the key, so finding it means a request may have been made. Spelled here because lib/email.ts does
+ * not export it; tests/paypal-receipt-once.test.ts holds the two spellings equal through a real pinned send.
  */
 export const pinnedSenderKey = (key: string) =>
   `nl:mail:pin:${createHash("sha256").update(key).digest("hex").slice(0, 40)}`;

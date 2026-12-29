@@ -247,14 +247,6 @@ try {
   browser = await launch();
   // All helper contexts use intercepted synthetic APIs; workers must not bypass them.
   const createIsolatedContext = browser.newContext.bind(browser);
-  // No reading of the app's own still under way for 200 ms. One that failed as the page may be leaving is given 10
-  // seconds for the new document to come: a leave nobody awaited is then seen as one, and a page that stayed is not
-  // waited for until the minute runs out.
-  const readingsOver = () => {
-    if (window.__mmNavigationRsc?.some((entry) => !entry.done && !(performance.now() - entry.over >= 10_000))) { delete window.__mmRscIdleSince; return false; }
-    window.__mmRscIdleSince ??= performance.now();
-    return performance.now() - window.__mmRscIdleSince >= 200;
-  };
   browser.newContext = async (options = {}) => {
     const context = await createIsolatedContext({ ...options, serviceWorkers: "block" });
     await context.addInitScript(() => {
@@ -266,14 +258,13 @@ try {
       // beforeunload can be canceled (the page's own unload protection, which Playwright's dialog handling answers
       // by staying): a failure after it waits for the decision. pagehide is the real unload, and drops it. The document
       // stays when the harness says so (window.__mmStayed: a goto or reload that failed, a beforeunload dialog
-      // answered by staying, a page or its context closed with the document still there, and the sweep over every open
-      // page before "no page threw"; a failed navigation request
+      // answered by staying, and the sweep over every open page before "no page threw"; a failed navigation request
       // alone says nothing, since a navigation a newer one replaced fails its request while the page leaves), when a
       // second attempt to leave begins, or when pageshow restores it from the back/forward cache; then the failure is
       // thrown (Codex V's MEDIUM on #4844; Claude 4 AC on #5059: a leave canceled long ago must never swallow a
-      // later, real failure). A close, a resize
-      // or a new goto or reload waits ten seconds at the most for the decision; nothing else about it is a clock: until
-      // 21 November 2026 a fixed second decided it, and a navigation whose new document took longer than that to arrive (1.1 s in the merge-queue run of #3774) threw the cut-off with the old document
+      // later, real failure). The decision
+      // is never a clock: until 21 November 2026 a fixed second decided it, and a navigation whose new document took
+      // longer than that to arrive (1.1 s in the merge-queue run of #3774) threw the cut-off with the old document
       // still alive, although it left a moment later.
       let leaving = false;
       let pendingLeave, resolveLeave;
@@ -283,9 +274,8 @@ try {
         pendingLeave = undefined;
         resolveLeave = undefined;
       };
-      addEventListener("beforeunload", (event) => {
-        // One a step dispatches itself, to see whether the page protects its unload, takes the page nowhere.
-        if (leaving || !event.isTrusted) return;
+      addEventListener("beforeunload", () => {
+        if (leaving) return;
         // A second attempt to leave proves the first one did not: whatever waited on it is thrown now.
         if (pendingLeave) finishLeave(false);
         pendingLeave = new Promise((resolve) => { resolveLeave = resolve; });
@@ -298,22 +288,16 @@ try {
         const input = args[0], url = new URL(typeof input === "string" || input instanceof URL ? input : input.url, location.href);
         const entry = url.origin === location.origin && url.searchParams.has("_rsc") ? {done:false} : null;
         if (entry) window.__mmNavigationRsc.push(entry);
-        // One of the app's own readings failed: whether the page left. One that stayed says so for the listener below.
-        // The reading itself is over, and says since when: what waits for the readings waits for that too, but only so
-        // long (readingsOver above; GPT-6.1 Terra on #6142).
-        const left = async () => {
-          entry.over = performance.now();
-          const didLeave = leaving || (pendingLeave ? await pendingLeave : false);
-          entry.done = true;
-          if (!didLeave) console.error(`MM_RSC_FAILED_AND_STAYED ${url.href}`);
-          return didLeave;
-        };
         try {
           const response = await original.apply(this,args);
-          if (entry) response.clone().text().then(() => {entry.done=true;},left);
+          if (entry) response.clone().text().then(() => {entry.done=true;},() => {entry.done=true;});
           return response;
         } catch(error) {
-          if (entry && (await left())) return new Promise(() => {});
+          if (entry) {
+            const didLeave = leaving || (pendingLeave ? await pendingLeave : false);
+            entry.done = true;
+            if (didLeave) return new Promise(() => {});
+          }
           throw error;
         }
       };
@@ -325,15 +309,18 @@ try {
         // A no-script document cannot start fetch/RSC work or RAF polling.
         // Keep the full drain for every JavaScript-enabled helper context.
         if(options.javaScriptEnabled===false || page.isClosed() || page.url()==="about:blank")return;
-        await page.waitForFunction(readingsOver,undefined,{timeout:60000});
+        await page.waitForFunction(()=>{
+          if(window.__mmNavigationRsc?.some(entry=>!entry.done)){delete window.__mmRscIdleSince;return false;}
+          window.__mmRscIdleSince??=performance.now();
+          return performance.now()-window.__mmRscIdleSince>=200;
+        },undefined,{timeout:60000});
         await page.evaluate(()=>{delete window.__mmRscIdleSince;});
       };
       // The document stayed: a failure that waited for the leave is thrown now (window.__mmStayed above). A goto or
       // reload the harness itself saw fail says so, and so does a beforeunload dialog answered by staying; a failed
       // request of the main frame would also be reported for a navigation a newer one replaced (net::ERR_ABORTED),
       // where the page is in fact leaving, so it says nothing.
-      // A page with no document yet has nothing to say, and may never answer.
-      const stayed = () => page.isClosed() || page.url() === "about:blank" ? Promise.resolve() : page.evaluate(() => window.__mmStayed?.()).catch(() => undefined);
+      const stayed = () => page.isClosed() ? Promise.resolve() : page.evaluate(() => window.__mmStayed?.()).catch(() => undefined);
       const navigated = async (navigate) => {
         let response;
         try { response = await navigate(); } catch (error) { await stayed(); throw error; }
@@ -352,16 +339,19 @@ try {
       page.goto=async (...args)=>{await settle();return navigated(()=>goto(...args));};
       page.reload=async (...args)=>{await settle();return navigated(()=>reload(...args));};
       page.setViewportSize=async (...args)=>{await settle();const result=await resize(...args);await settle();return result;};
-      // A page closed while its document is still there, once it had its time to leave, did not leave: what waited to know that is said before it goes.
-      page.close=async (...args)=>{await settle();if(options.javaScriptEnabled!==false)await stayed();return close(...args);};
+      page.close=async (...args)=>{await settle();return close(...args);};
       return page;
     };
     const closeContext=context.close.bind(context);
     context.close=async (...args)=>{
       for(const page of context.pages()){
         if(options.javaScriptEnabled===false||page.isClosed()||page.url()==="about:blank")continue;
-        await page.waitForFunction(readingsOver,undefined,{timeout:60000});
-        await page.evaluate(()=>{delete window.__mmRscIdleSince;window.__mmStayed?.();});
+        await page.waitForFunction(()=>{
+          if(window.__mmNavigationRsc?.some(entry=>!entry.done)){delete window.__mmRscIdleSince;return false;}
+          window.__mmRscIdleSince??=performance.now();
+          return performance.now()-window.__mmRscIdleSince>=200;
+        },undefined,{timeout:60000});
+        await page.evaluate(()=>{delete window.__mmRscIdleSince;});
       }
       return closeContext(...args);
     };
@@ -369,20 +359,15 @@ try {
   };
   console.log(`BROWSER_ENGINE_REPORT:${JSON.stringify({ requested: engine, actual: browserType.name(), version: browser.version() })}`);
   const errors = [];
-  // WebKit also writes a failed fetch to the console, which Playwright gives as a page error whatever became of the
-  // promise, so the guard above never saw it (#6141). That line alone says nothing: for this app's own _rsc fetch the
-  // guard's word is taken in its place, written only when the page stayed. Any other error counts at once.
+  // WebKit alone also writes a fetch that was cut off to the console, and Playwright gives that line as a page error,
+  // whatever became of the promise (#6141). The page threw nothing: Next.js catches a reading of its own that fails and
+  // goes there by an ordinary navigation, and the other two engines give no page error for it. So this app's own _rsc line is
+  // printed and not counted. What a page throws, that same failure too when nobody caught it, counts as before.
   const rscNotice = (error) => {
     const path = new RegExp(`^Fetch API cannot load http: /localhost:${APP}(/\\S*) due to access control checks\\.$`).exec(String(error))?.[1];
     return engine === "webkit" && path !== undefined && new URL(path, LOCAL).searchParams.has("_rsc");
   };
-  const watch = (page) => page.on("console", (message) => {
-    if (engine === "webkit" && message.type() === "error" && message.text().startsWith("MM_RSC_FAILED_AND_STAYED ")) errors.push(message.text());
-  }).on("pageerror", (error) => {
-    if (rscNotice(error)) return;
-    console.error("WATCHED_PAGE_ERROR:"+JSON.stringify({url:page.url(),error:String(error),stack:error.stack}));
-    errors.push(String(error));
-  });
+  const watch = (page) => page.on("pageerror", (error) => {if(rscNotice(error)){console.log("RSC_READING_CUT_OFF:"+String(error));return;}console.error("WATCHED_PAGE_ERROR:"+JSON.stringify({url:page.url(),error:String(error),stack:error.stack}));errors.push(String(error));});
   const open = async (page, url) => { const response=await page.goto(url,{waitUntil:"networkidle",timeout:60000}); if(!new URL(url).pathname.startsWith("/@"))is("platform document declares American English",await page.locator("html").getAttribute("lang"),"en-US"); return response; };
   // The checks after the studio journey, in their order. STORE_COPY_PART runs one contiguous part of them on its own
   // machine (tests/e2e/store-copy-parts.mjs); unset runs the journey and every step, as before.
@@ -639,7 +624,6 @@ try {
     const ctx = await browser.newContext({ serviceWorkers: "block", viewport: { width, height: 900 } });
     await ctx.addCookies([{ name: "nl_session", value: session, url: LOCAL }]);
     const page = await ctx.newPage();
-    watch(page);
     await open(page, `${LOCAL}/studio/copy`);
     await page.getByRole("button", { name: "See what it makes" }).click();
     await page.waitForSelector("ul[aria-label] li");

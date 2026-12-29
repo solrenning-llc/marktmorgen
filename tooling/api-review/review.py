@@ -5314,7 +5314,7 @@ class HeldBack:
     process by itself is not held. Python runs handlers in the main thread alone: in another one there is none to hold.
     Before the block begins, and once it has ended, each signal goes straight to the handler it had, and when that one
     raises, the others are still given back; should another raise as they are, a signal may be left with take, which
-    only hands it on."""
+    only hands it on. What is raised as the block ends has what the block itself raised told in it (told_with)."""
 
     def __enter__(self):
         self.came, self.found, self.holding = [], {}, False
@@ -5344,11 +5344,13 @@ class HeldBack:
             except BaseException as e: raised = e   # the last one raised is the one raised here
         if raised is not None: raise raised
 
-    def __exit__(self, *said):
-        try: self.holding = False; self.give_back()
-        finally:
-            try: self.give_back()
-            finally: self.now()
+    def __exit__(self, kind, left, trace):
+        try:
+            try: self.holding = False; self.give_back()
+            finally:
+                try: self.give_back()
+                finally: self.now()
+        except BaseException as e: raise told_with(e, left)
 
 
 def told_with(first, left):
@@ -5411,12 +5413,12 @@ class RunGroup:
 
     def memory_passed(self):
         """Whether the run passed its memory limit: whether the system reached it and could free no more within it (oom, in
-        memory.events.local). A process of the run ended for memory (oom_kill) with its limit not reached was ended for
-        the machine, which had none left: that says nothing of the test, and is an error. Neither counts what happened in
-        a group that the run made, so one of those ended for the machine is not told."""
+        memory.events.local). A process of the run ended for memory (oom_kill) with its limit not reached was ended for a
+        limit around the run, the machine's own memory or that of a group above: that says nothing of the test, and is an
+        error. Neither counts what happened in a group that the run made, so one of those ended so is not told."""
         if self.count("memory.events.local", "oom"): return True
         if self.count("memory.events.local", "oom_kill"):
-            raise SystemExit("a process of a test run was ended because the machine had no memory left, not for the run's limit")
+            raise SystemExit("a process of a test run was ended for memory that ran out around it, not for the run's own limit")
         return False
 
     def end_processes(self):
@@ -5437,11 +5439,14 @@ class RunGroup:
     def remove(self):
         """Removes the group and the groups inside it, the innermost first, in rounds as end_processes(); what is left is an
         error that names it. The kernel removes no group that has a process or a group in it. A run that could make groups
-        could leave one whose path is longer than the system takes: that one is left, and said so."""
-        def refused(e): raise e
+        could leave one whose path is longer than the system takes: that one is left, and said so. The groups are read
+        from a list, never by recursion, which os.walk uses before Python 3.12, so that how deep they go ends nothing."""
         for _ in range(END_ROUNDS):
             try:
-                for one, _, _ in os.walk(self.folder, topdown=False, onerror=refused): os.rmdir(one)
+                groups = [self.folder]
+                for one in groups:
+                    with os.scandir(one) as inside: groups += [e.path for e in inside if e.is_dir(follow_symlinks=False)]
+                for one in reversed(groups): os.rmdir(one)
                 return
             except OSError as e:
                 if isinstance(e, FileNotFoundError) and e.filename == self.folder: return   # removed already
@@ -5506,10 +5511,8 @@ def run_limited(command, cwd, out, err, seconds=TEST_SECONDS, made=RunGroup):
             try: group.remove()
             except BaseException as e: wrong = told_with(wrong, e)
             # None hides another: what ended the run, what of it still runs, the group left, and an interruption that came
-            # meanwhile, which is then the one raised.
+            # meanwhile, which is then the one raised (HeldBack).
             wrong = told_with(first, wrong)
-            try: held.now()
-            except BaseException as e: wrong = told_with(e, wrong)
             if wrong: raise wrong
             if not ended: return -signal.SIGKILL, "time"
         finally: os.close(said); os.close(says)

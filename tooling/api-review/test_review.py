@@ -12071,9 +12071,9 @@ def oom_seen(text):
     """memory_passed() of a group whose memory.events.local is text, and whose memory.events says that all was passed."""
     with Kernel({**KERNEL, "memory.events.local": text, "memory.events": "oom 1\noom_kill 1\n"}):
         group, got = review.RunGroup(new_root()), []; said = stopped_text(lambda: got.append(group.memory_passed())); return got or said
-NO_MEMORY = "a process of a test run was ended because the machine had no memory left, not for the run's limit"
+NO_MEMORY = "a process of a test run was ended for memory that ran out around it, not for the run's own limit"
 check("a run is said to have passed its memory limit when the system could free no more within it (oom of its own group), whether"
-      " or not a process was ended for it; not for a limit inside it; one ended because the machine had no memory left is an error",
+      " or not a process was ended for it; not for a limit inside it; one ended for a limit around it, the machine's or a group's above, is an error",
       [oom_seen("low 0\nhigh 0\nmax 4\noom 1\noom_kill 1\n"), oom_seen("oom 9\noom_kill 0\n"), oom_seen("max 4\noom 0\noom_kill 0\n"),
        oom_seen("max 0\noom 0\noom_kill 3\noom_group_kill 1\n")],
       [[True], [True], [False], NO_MEMORY])
@@ -12103,6 +12103,22 @@ check("remove() removes the group with every group inside it, at once where it c
        removes("a", shut="a", until=1, why=FileNotFoundError(errno.ENOENT, "No such file or directory")), removes(busy=""), removes("a", shut="a")],
       [("done", 0, [])] * 3 + [("done", 2, []), ("done", 1, []), ("done", 1, []), (f"SystemExit: {LEFT}{BUSY}", 3, ["ROOT/RUN"]),
        (f"SystemExit: {LEFT}ROOT/RUN (PermissionError: [Errno 13] Permission denied: 'ROOT/RUN/a')", 3, ["ROOT/RUN", "ROOT/RUN/a"])])
+def removed_deep():
+    """remove() of a group with 1,100 groups one inside another, with a recursion limit of 100 and os.walk recursing, as it
+    does before Python 3.12: what it says, its waits, and whether the group is there."""
+    root, walk, limit = new_root(), os.walk, sys.getrecursionlimit()
+    def recursing(top, topdown=True, onerror=None, followlinks=False):
+        for e in list(os.scandir(top)):
+            if e.is_dir(): yield from recursing(e.path)
+        yield top, [], []
+    with Kernel() as kernel:
+        group = review.RunGroup(root); one = group.folder
+        for _ in range(1100): one += "/a"; os.mkdir(one)
+        os.walk = recursing; sys.setrecursionlimit(100)
+        try: said = named(caught(group.remove), root)
+        finally: sys.setrecursionlimit(limit); os.walk = walk
+    return said, kernel.waits, os.path.exists(group.folder)
+check("however deep the groups go inside the run's, they are removed, in any Python (#6269, GPT-6.1 Terra)", removed_deep(), ("done", 0, False))
 def held_back(during, handlers=None, thread=False):
     """What a HeldBack block sees when during(held, note) runs in it, with handlers given to SIGUSR1 and SIGUSR2 (by
     default each notes its name): how the block ends, what was noted, and whether each signal has its handler again."""
@@ -12139,6 +12155,22 @@ check("one that raises does so there, also over an error of the block, and the o
        held_back(lambda held, note: send(ONE, TWO), [raising(KeyboardInterrupt), raising(GeneratorExit)])],
       [("KeyboardInterrupt", ["in"], True), ("KeyboardInterrupt", ["in"], True), ("KeyboardInterrupt", [], True),
        ("ValueError", ["SIGUSR1"], True), ("GeneratorExit", [], True)])
+def raised_from(late=False):
+    """What a HeldBack block raises, and its cause, where the block raises an error with a signal that came in it, or, late,
+    that comes as its handlers are given back."""
+    before, real = signal.signal(ONE, raising(KeyboardInterrupt)), review.HeldBack.give_back
+    def giving(held): review.HeldBack.give_back = real; send(ONE); real(held)
+    def block():
+        with review.HeldBack():
+            if late: review.HeldBack.give_back = giving
+            else: send(ONE)
+            raise ValueError("of the block")
+    try: block()
+    except BaseException as e: return repr(e), repr(e.__cause__)
+    finally: review.HeldBack.give_back = real; signal.signal(ONE, before)
+check("an interruption raised as a block ends has the block's own error as its cause, whether it came in the block or as the"
+      " handlers are given back (#6269, GPT-6.1 Terra)",
+      [raised_from(), raised_from(late=True)], [("KeyboardInterrupt('SIGUSR1')", "ValueError('of the block')")] * 2)
 def swapped(at, sign):
     """A HeldBack block with SIGUSR1 sent as the at-th handler is about to be set, by signal.signal, as the block begins
     (sign 1) or as it ends (-1), its handler raising: how it ends, whether the at-th was reached, and whether each of
@@ -12354,34 +12386,41 @@ check("what ended a run is said with what of it could not be ended or removed: a
       [("KeyboardInterrupt", "None"), ("KeyboardInterrupt", "kept"), ("KeyboardInterrupt", "stuck; kept"), NOT_IN, NOT_IN + "; kept",
        "FileNotFoundError: [Errno 2] No such file or directory: 'TMP/no-folder'; kept"])
 def caused(error, cause): error.__cause__ = cause; return error
-def undone_then(cwd=TMP, came=(), **fails):
-    """A run whose group fails so as it is undone, with the signals of came sent as its processes are ended, SIGUSR1's
-    handler raising KeyboardInterrupt and SIGUSR2's GeneratorExit: what is raised, and each of its causes in turn."""
-    group = SessionGroup()
+def undone_then(cwd=TMP, came=(), late=False, **fails):
+    """A run whose group fails so as it is undone, with the signals of came sent as its processes are ended, or, late, just
+    after the first time that what came is handed on once its group's removal was tried, SIGUSR1's handler raising
+    KeyboardInterrupt and SIGUSR2's GeneratorExit: what is raised, and each of its causes in turn."""
+    group, now = SessionGroup(), review.HeldBack.now
+    def after(held):
+        now(held)
+        if late and "end" in group.calls: review.HeldBack.now = now; send(*came)
     def one(name, real):
         def undo():
-            if name == "end_processes": send(*came)
+            if name == "end_processes" and not late: send(*came)
             real()
             if name in fails: raise fails[name]
         return undo
     for name in ("end_processes", "remove"): setattr(group, name, one(name, getattr(group, name)))
     before = [signal.signal(n, raising(k)) for n, k in ((ONE, KeyboardInterrupt), (TWO, GeneratorExit))]
+    review.HeldBack.now = after
     try: review.run_limited(["true"], cwd, subprocess.DEVNULL, subprocess.DEVNULL, made=lambda: group); said = ["done"]
     except BaseException as e:
         said = []
         while e: said.append(f"{type(e).__name__}: {e}".replace(TMP, "TMP")); e = e.__cause__
     finally:
+        review.HeldBack.now = now
         for n, h in zip((ONE, TWO), before): signal.signal(n, h)
     return said
 NO_FOLDER = "[Errno 2] No such file or directory: 'TMP/no-folder'"
 check("an interruption that comes as a run is ended or its group is removed is raised from what was left, and of three errors"
       " none is lost, whatever each is",
       [undone_then(came=[ONE]), undone_then(came=[ONE], remove=SystemExit("kept")),
+       undone_then(came=[ONE], late=True, remove=SystemExit("kept")),
        undone_then(came=[ONE], end_processes=MemoryError("m"), remove=SystemExit("kept")),
        undone_then(os.path.join(TMP, "no-folder"), came=[TWO]),
        undone_then(os.path.join(TMP, "no-folder"), end_processes=MemoryError("m"), remove=SystemExit("kept")),
        undone_then(end_processes=caused(MemoryError("m"), ValueError("its own")), remove=SystemExit("kept"))],
-      [["KeyboardInterrupt: SIGUSR1"], ["KeyboardInterrupt: SIGUSR1", "SystemExit: kept"],
+      [["KeyboardInterrupt: SIGUSR1"], ["KeyboardInterrupt: SIGUSR1", "SystemExit: kept"], ["KeyboardInterrupt: SIGUSR1", "SystemExit: kept"],
        ["KeyboardInterrupt: SIGUSR1", "MemoryError: m", "SystemExit: kept"],
        ["GeneratorExit: SIGUSR2", "FileNotFoundError: " + NO_FOLDER],
        [f"SystemExit: FileNotFoundError: {NO_FOLDER}; MemoryError: m; kept"], ["MemoryError: m", "ValueError: its own", "SystemExit: kept"]])

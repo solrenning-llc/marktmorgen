@@ -358,34 +358,44 @@ export function staysOpenLetter(input: { store: string; storeUrl: string; contac
   };
 }
 
-/** The email to a member whose refund the store's balance did not cover. */
+/** In both letters below: a refund can go out in part, when an invoice was paid in more than one payment or when what is owed is in doubt (#4451). */
+const ABOUT_THE_REST = "If part of your refund was already sent to you, this email is about the rest.";
+
+/**
+ * The email to a member whose refund the store's balance did not cover. `amount` is the most still to give: the creator
+ * may have refunded some of it already at Stripe.
+ */
 export function refundShortLetter(input: { store: string; amount: string; contact: string }): BuyerLetter {
   return {
-    subject: `Your refund from ${input.store} could not be made`,
+    subject: `Part or all of your refund from ${input.store} could not be made`,
     text: [
-      `${input.store} closed today. You had paid for time after today, and ${input.amount} was to be`,
-      "given back to you from the store's own Stripe account. The store's balance did not",
-      "cover it, so the refund could not be made.",
+      `${input.store} closed today. You had paid for time after today, and up to ${input.amount} of it`,
+      "was to be given back to you from the store's own Stripe account. The store's balance did not",
+      "cover it, so this refund could not be made.",
+      ABOUT_THE_REST,
       "",
-      `Marktmorgen does not hold the store's money and cannot make the refund. Please contact`,
-      `${input.store} directly: ${input.contact}`,
+      `If ${input.store} has not refunded it to you already, please contact them directly: ${input.contact}`,
+      "",
+      "Marktmorgen does not hold the store's money and cannot make the refund.",
     ].join("\n"),
   };
 }
 
 /**
- * The email to a member whose refund was not made on the closing day because
- * the closing's limit of calls to Stripe did not reach it: said as that, not
- * as a balance that did not cover it. `amount` is what was left to give,
- * which the creator may have refunded already at Stripe.
+ * The email to a member whose refund, or the rest of it, was not made on the
+ * closing day for a reason other than the balance: the closing's limit of
+ * calls to Stripe did not reach it, Stripe refused it, or what is owed could
+ * not be told or did not fit in what the payment has left. `amount` is the
+ * most still to give, which the creator may have refunded already at Stripe.
  */
 export function refundUnmadeLetter(input: { store: string; amount: string; contact: string }): BuyerLetter {
   return {
-    subject: `Your refund from ${input.store} was not made automatically`,
+    subject: `Part or all of your refund from ${input.store} was not made automatically`,
     text: [
       `${input.store} closed today. You had paid for time after today, and up to ${input.amount} of it`,
       "was to be given back to you from the store's own Stripe account. We could not make this",
       "refund automatically, so it was not made.",
+      ABOUT_THE_REST,
       "",
       `If ${input.store} has not refunded it to you already, please contact them directly: ${input.contact}`,
       "",

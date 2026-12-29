@@ -421,6 +421,12 @@ async function main() {
     poor = false;
   }
 
+  part("Refused by the card on the closing day, with part of what is owed in doubt");
+  answered = "failed";
+  run = await closing({ tot: 2000, final: true, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 300, null)] });
+  is("the $7 is asked for once, and the member is told of the whole $10", [posts, run.saved.r, run.saved.want, run.out.unmade.map((u) => u.amount), run.out.failed, run.waiting], [[[A, 700]], "over", 1000, [1000], 0, 0]);
+  answered = "succeeded";
+
   part("One member refunded, and the next, past the closing's calls, could not be written down");
   for (const sent of [true, false]) {
     const real = redis.pipeline;

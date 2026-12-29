@@ -184,7 +184,7 @@ export async function previewYearly(store: Store, token: string, subscription: s
     const at = Math.floor(Date.now() / 1000);
     const invoice = await onAccount("POST", found.grant.a, "/invoices/create_preview", previewBody(found.grant.c, subscription, found.itemId, price, at));
     // Read exactly first, as a switch between tiers reads it (lib/tier-switch.ts, previewKnown; Codex J on #2764).
-    if (!previewKnown(invoice)) {
+    if (!previewKnown(invoice, { currency: store.currency, customer: found.grant.c })) {
       console.error("a move to yearly's preview was not one this code knows", subscription);
       return { ok: false, reason: "error", emailed };
     }

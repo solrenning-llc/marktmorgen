@@ -18,6 +18,8 @@
  */
 import { creditKey, startClosingCredit } from "@/lib/closing-credit";
 import { EMAILS_PER_BUYER_PER_ENDING } from "@/lib/closing-buyers-rules";
+import { paidKey } from "@/lib/closing-holds";
+import { unusedSummary } from "@/lib/closing-refunds";
 import { tellBuyers, type Told } from "@/lib/closing-buyers";
 import { claimHandle, storeFolder, storeForEmail, storeRef, type Store } from "@/lib/store";
 import { store as redis } from "./redis-stub";
@@ -27,15 +29,20 @@ import { done, is, part } from "./check";
 const pages = new Map<string, Map<string, unknown>>();
 let searches = 0;
 const sent: string[] = [];
+/** The words each address was last sent. */
+const words = new Map<string, string>();
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
   const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
   if (url.hostname === "api.resend.com") {
-    type One = { to: string | string[] };
+    type One = { to: string | string[]; text?: string };
     const body = JSON.parse(String(init?.body)) as One | One[];
     const all = Array.isArray(body) ? body : [body];
-    for (const m of all) sent.push([m.to].flat()[0]);
+    for (const m of all) {
+      sent.push([m.to].flat()[0]);
+      words.set([m.to].flat()[0], m.text ?? "");
+    }
     return json(Array.isArray(body) ? { data: all.map((_, i) => ({ id: `email_${sent.length}_${i}` })) } : { id: `email_${sent.length}` });
   }
   if (url.hostname !== "api.stripe.com") return new Response(null, { status: 404 });
@@ -106,6 +113,17 @@ async function main(): Promise<void> {
     is("each buyer's credit taken once", await creditOf(folder), START - 3 * EMAILS_PER_BUYER_PER_ENDING);
     const again = await run(store, told === "rejected" ? "" : told.after, told === "rejected" ? 0 : told.pages);
     is("a run after it is done reads nothing more and tells nobody twice", [shapeOf(again), searches - from, ["ann", "ben", "cat"].map((n) => countOf(`${n}@buyers.example.com`))], [{ done: true, after: "1|", pages: 2 }, 2, [1, 1, 1]]);
+  }
+
+  part("A membership worth more than its invoice took (the rest came from the buyer's credit): never more than was paid is named");
+  {
+    const { store, folder } = await closingStore("pagescredit");
+    pages.set("pagescredit", new Map<string, unknown>([["", list([], false, null)]]));
+    const member = { inv: "in_pagescredit1", amt: 10_000, tot: 3_000, cur: "usd", ps: DAY / 1000 - 15 * 86_400, pe: DAY / 1000 + 15 * 86_400, e: "dan@buyers.example.com" };
+    redis.run(["HSET", paidKey(folder), "sub_pagescredit1", JSON.stringify(member)]);
+    await run(store, "");
+    is("their email names the $30 the invoice took, not half of $100", [/\$30\b/.test(words.get(member.e) ?? ""), /\$50\b/.test(words.get(member.e) ?? "")], [true, false]);
+    is("and so does the creator's figure", (await unusedSummary(store, DAY)).totals, [{ cur: "usd", amount: 3_000 }]);
   }
 
   part("A verified last page finishes: has_more false, with or without a cursor");

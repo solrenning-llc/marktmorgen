@@ -196,8 +196,9 @@ export type PaidPeriod = {
   /**
    * What became of the refund: done, short (the balance did not cover it:
    * tried again, until the closing day makes it final, `f`), disputed,
-   * pending at Stripe, none (nothing left to give), over (past the closing's
-   * call budget: counted for the creator).
+   * pending at Stripe, none (nothing left to give), over (not made
+   * automatically: past the closing's call budget, paid in another currency
+   * than the invoice, or refused by Stripe on the closing day).
    */
   r?: "done" | "short" | "disputed" | "pending" | "none" | "over";
   f?: 1;
@@ -234,6 +235,11 @@ export function unusedOf(paid: Pick<PaidPeriod, "amt" | "ps" | "pe">, closingDay
  */
 export function stillToGive(unused: number, refunded: number): number {
   return Math.max(0, unused - Math.max(0, refunded));
+}
+
+/** The same, and never more than was paid: a part of the line may have been taken from the member's credit. */
+export function owedStill(paid: Pick<PaidPeriod, "amt" | "tot">, unused: number, refunded: number): number {
+  return Math.min(stillToGive(unused, refunded), Math.max(0, (paid.tot ?? paid.amt) - Math.max(0, refunded)));
 }
 
 /** A line of an invoice, as either API version gives it. */
@@ -374,9 +380,10 @@ export function refundShortLetter(input: { store: string; amount: string; contac
 }
 
 /**
- * The email to a member whose refund was not made on the closing day because
- * the closing's limit of calls to Stripe did not reach it: said as that, not
- * as a balance that did not cover it. `amount` is what was left to give,
+ * The email to a member whose refund was not made on the closing day for
+ * another reason than the balance: the closing's limit of calls to Stripe did
+ * not reach it, say, it was paid in another currency than its invoice, or
+ * Stripe refused it. It gives no reason. `amount` is what was left to give,
  * which the creator may have refunded already at Stripe.
  */
 export function refundUnmadeLetter(input: { store: string; amount: string; contact: string }): BuyerLetter {

@@ -170,6 +170,13 @@ async function main() {
     is("never offers starting a plan again to keep the store", owed.includes(PLAN_AGAIN), false);
     is("no promise the code does not keep", OVERPROMISE.filter((p) => owed.includes(p)), []);
 
+    part("One listed, whose last invoice had a credit on it: $3 paid of $10");
+    w.redis.clear();
+    const credited = JSON.stringify({ inv: "in_member05", amt: 1000, tot: 300, cur: "usd", ps: now - 15 * 86_400, pe: now + 15 * 86_400, e: "member@example.com" });
+    await w.redis.pipeline([["ZADD", w.FINAL_INDEX, Date.now() - DAY_MS, ref], ["HSET", paid, "sub_member05", credited]]);
+    const cells = ((await w.render()).split("<tbody>")[1]?.split("</tbody>")[0] ?? "").split("<").map((piece, at) => (at === 0 ? piece : piece.slice(piece.indexOf(">") + 1))).filter((text) => text.startsWith("$"));
+    is("the last payment is what was paid, and the refund is no more", cells, ["$3", "$3"]);
+
     part("One listed, before the closing day (starting a plan still keeps the store)");
     w.redis.clear();
     const ending = { ...store, sid: "closingshop2", email: "ending@example.com", planEndedAt: new Date(Date.now() - DAY_MS).toISOString() };

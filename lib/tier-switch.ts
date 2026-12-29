@@ -195,12 +195,16 @@ export function chargedOf(invoice: unknown): { cents: number; currency: string }
  * when it has them, each with a whole amount. Anything else is unknown: the
  * page then says Stripe could not work out the price, never that nothing is
  * charged today (dueNow in lib/tier-rules.ts reads a missing number as 0).
+ *
+ * `of` is what was asked about: a preview in another currency than the
+ * membership's, or of another customer, is not its price either (#4719).
  */
-export function previewKnown(invoice: unknown): boolean {
+export function previewKnown(invoice: unknown, of: { currency: string; customer: string }): boolean {
   const whole = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value);
   const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
   const amounts = (value: unknown) => value === undefined || value === null || (Array.isArray(value) && value.every((one) => record(one) && whole(one.amount)));
-  if (!record(invoice) || typeof invoice.currency !== "string" || !invoice.currency) return false;
+  if (!record(invoice) || invoice.currency !== of.currency) return false;
+  if ((record(invoice.customer) ? invoice.customer.id : invoice.customer) !== of.customer) return false;
   if (invoice.starting_balance !== undefined && invoice.starting_balance !== null && !whole(invoice.starting_balance)) return false;
   if (!record(invoice.lines) || invoice.lines.has_more !== false) return false;
   const lines = invoice.lines.data;
@@ -332,7 +336,7 @@ export async function previewSwitch(store: Store, token: string, subscription: s
     const at = Math.floor(Date.now() / 1000);
     const invoice = await onAccount("POST", found.grant.a, "/invoices/create_preview", previewBody(found.grant.c, subscription, found.itemId, price, at));
     // Read exactly first (previewKnown): an unknown preview is no figure, so no page shows an amount for it.
-    if (!previewKnown(invoice)) {
+    if (!previewKnown(invoice, { currency: store.currency, customer: found.grant.c })) {
       console.error("a tier switch's preview was not one this code knows", subscription);
       return { ok: false, reason: "error" };
     }

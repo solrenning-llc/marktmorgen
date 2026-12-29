@@ -27,6 +27,8 @@ type World = {
   invoice: unknown;
   listed: unknown;
   intent: (id: string) => unknown;
+  /** The refunds of the payment asked about, as Stripe lists them; none when it is not said. */
+  refunds?: unknown[];
 };
 let world: World;
 let posts: string[] = [];
@@ -47,12 +49,12 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     posts.push(pi);
     return Response.json({ id: "re_closeown1", object: "refund", amount: Number(body.get("amount")), currency: "usd", payment_intent: pi, status: "succeeded" });
   }
-  if (path === "/refunds") return Response.json({ object: "list", data: [], has_more: false });
+  if (path === "/refunds") return Response.json({ object: "list", data: world.refunds ?? [], has_more: false });
   return Response.json({ error: { message: "unexpected synthetic request" } }, { status: 404 });
 }) as typeof fetch;
 
 /** One member paid for 30 days by INVOICE, half of them past DAY; `knownIntent` is whether the hold kept its payment. */
-async function run(label: string, knownIntent: boolean, next: World) {
+async function run(label: string, knownIntent: boolean, next: World, options: { final?: boolean } = {}, tot = 1000) {
   redis.clear();
   posts = [];
   world = next;
@@ -62,10 +64,10 @@ async function run(label: string, knownIntent: boolean, next: World) {
   const seller: Store = { ...shop, stripeAccountId: ACCOUNT };
   const folder = await storeFolder(email);
   await redis.pipeline([
-    ["HSET", paidKey(folder), SUB, JSON.stringify({ inv: INVOICE, ...(knownIntent ? { pi: INTENT } : {}), amt: 1000, tot: 1000, cur: "usd", ps: DAY_SECONDS - 15 * 86_400, pe: DAY_SECONDS + 15 * 86_400, e: "member@example.com" })],
+    ["HSET", paidKey(folder), SUB, JSON.stringify({ inv: INVOICE, ...(knownIntent ? { pi: INTENT } : {}), amt: 1000, tot, cur: "usd", ps: DAY_SECONDS - 15 * 86_400, pe: DAY_SECONDS + 15 * 86_400, e: "member@example.com" })],
     ["HSET", workKey(folder), "calls", CALLS],
   ]);
-  const out = await giveBackUnused(seller, DAY);
+  const out = await giveBackUnused(seller, DAY, options);
   const [raw, calls] = await redis.pipeline([["HGET", paidKey(folder), SUB], ["HGET", workKey(folder), "calls"]]);
   const saved = JSON.parse(String(raw)) as { r?: string };
   const result = typeof out === "object" ? out : null;
@@ -173,6 +175,30 @@ async function main() {
   part("This payment's own charge says what it took in no readable way");
   await triedAgain("ramt", true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, amount: "1000" }) }) }, 3);
 
+  // #4715: what is owed is in the invoice's currency, and Stripe takes the amount of a refund in the charge's.
+  for (const [label, value, key] of [["another currency", "jpy", "curjpy"], ["none", undefined, "curnone"], ["one written another way", "USD", "curupper"]] as const) {
+    part(`This payment's own charge says it was made in ${label}, and its invoice in usd`);
+    await triedAgain(key, true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, currency: value }) }) }, 3);
+  }
+  part("In another currency, but given back by the creator, whole or its half not used, or disputed: nothing is left to give, and the member is settled");
+  for (const [key, over, settled] of [["jpyback", { amount_refunded: 1000 }, "none"], ["jpyhalf", { amount_refunded: 500 }, "none"], ["jpydispute", { disputed: true }, "disputed"]] as const) {
+    const got = await run(key, true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, currency: "jpy", ...over }) }) });
+    is(`${key}: nothing POSTed, settled, no longer listed`, [posts, got.settled, got.listed], [[], settled, 0]);
+    is(`${key}: and counted so`, [got.result?.none, got.result?.disputed, got.result?.failed], settled === "none" ? [1, 0, 0] : [0, 1, 0]);
+  }
+  const shared = (key: string, back: number) => run(key, true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, currency: "jpy", amount: 2000, amount_refunded: back }) }) }, {}, 2000);
+  is("an invoice that took more than the membership: its share is of the whole", [(await shared("jpyshare", 500)).settled, (await shared("jpyless", 499)).settled], ["none", null]);
+  part("In the invoice's currency, and given back whole by the refund this site made before: that refund is what the member got");
+  const ours = { id: "re_closeown0", object: "refund", amount: 1000, currency: "usd", payment_intent: INTENT, status: "succeeded", metadata: { closing_refund: INVOICE } };
+  const before = await run("oursback", true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, amount_refunded: 1000 }) }), refunds: [ours] });
+  is("nothing POSTed, settled done with its amount", [posts, before.settled, before.result?.done.map((d) => d.amount), before.result?.none], [[], "done", [1000], 0]);
+  await triedAgain("jpypart", true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, currency: "jpy", amount_refunded: 499 }) }) }, 3);
+  for (const [key, over] of [["jpyfinal", {}], ["jpypartfinal", { amount_refunded: 499 }]] as const) {
+    part(`On the closing day, in another currency${key === "jpyfinal" ? "" : ", given back all but one of the half not used"}: the closing does not wait for it for ever`);
+    const last = await run(key, true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: charge({ payment_intent: id, currency: "jpy", ...over }) }) }, { final: true });
+    is("nothing POSTed, final, no longer listed", [posts, last.settled, last.listed, last.result?.failed], [[], "over", 0, 0]);
+    is("its member is told what was not given back automatically", last.result?.unmade.map((u) => [u.sub, u.amount > 0, u.cur, u.email]), [[SUB, true, "usd", "member@example.com"]]);
+  }
   part("This payment's charge is not expanded (only its id)");
   await triedAgain("chargeid", true, { invoice: ownInvoice, listed: ownListed, intent: (id) => ({ id, object: "payment_intent", latest_charge: "ch_closeown1" }) }, 3);
 

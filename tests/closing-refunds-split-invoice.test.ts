@@ -23,7 +23,7 @@ const B = "pi_closetwob1";
 const CALLS = 40;
 
 /** Each payment's charge: what it took and what was given back on it (all refunds). */
-const charges = new Map<string, { amount: number; refunded: number }>();
+const charges = new Map<string, { amount: number; refunded: number; currency?: string }>();
 /** Refunds made, as Stripe lists them for a payment. */
 const made: { id: string; pi: string; amount: number; inv: string }[] = [];
 /** A third paid row of the invoice that does not read as a payment intent (a charge-type payment). */
@@ -54,12 +54,12 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     const id = decodeURIComponent(path.slice("/payment_intents/".length));
     const c = charges.get(id);
     if (!c) return Response.json({ error: { message: "no such payment" } }, { status: 404 });
-    return Response.json({ id, object: "payment_intent", latest_charge: { id: `ch_${id.slice(3)}`, payment_intent: id, amount: c.amount, currency: "usd", amount_refunded: c.refunded, disputed: disputes.has(id), balance_transaction: null } });
+    return Response.json({ id, object: "payment_intent", latest_charge: { id: `ch_${id.slice(3)}`, payment_intent: id, amount: c.amount, currency: c.currency ?? "usd", amount_refunded: c.refunded, disputed: disputes.has(id), balance_transaction: null } });
   }
   if (path === "/disputes") {
     const charge = String(url.searchParams.get("charge"));
     const pi = `pi_${charge.slice(3)}`;
-    const rows = (disputes.get(pi) ?? []).map((d, i) => ({ id: `dp_closetwo${i}`, object: "dispute", charge, payment_intent: pi, amount: d.amount, currency: "usd", status: d.status, balance_transactions: [] }));
+    const rows = (disputes.get(pi) ?? []).map((d, i) => ({ id: `dp_closetwo${i}`, object: "dispute", charge, payment_intent: pi, amount: d.amount, currency: charges.get(pi)?.currency ?? "usd", status: d.status, balance_transactions: [] }));
     return Response.json({ object: "list", has_more: false, data: rows });
   }
   if (path === "/refunds" && init?.method === "POST") {
@@ -136,6 +136,65 @@ async function main() {
   // The invoice and its list, then every charge and its refunds read again before each refund (Codex G on #4428).
   is("only the calls made are taken from the budget", await usedCalls(one.folder), 2 + posts.length * 2 * 2 + posts.length);
   is("no longer listed", (await unusedRows(one.shop, DAY)).length, 0);
+
+  part("The second charge was made in another currency than the invoice (#4715): nothing is given back, on either");
+  redis.clear();
+  charges.clear();
+  made.length = 0;
+  posts = [];
+  charges.set(A, { amount: 4000, refunded: 0 });
+  charges.set(B, { amount: 6000, refunded: 0, currency: "jpy" });
+  const yen = await seller("yen");
+  const yenOut = await giveBackUnused(yen.shop, DAY);
+  is("nothing asked of Stripe, and counted failed", [posts.length, typeof yenOut === "object" ? yenOut.failed : yenOut], [0, 1]);
+  is("the member stays listed", (await unusedRows(yen.shop, DAY)).length, 1);
+
+  part("With one in another currency, and the creator gave back or lost every one of them: nothing is left to give, and the member is settled");
+  let told: number[] = [];
+  const gone = async (label: string, a: { amount?: number; refunded: number; currency?: string; disputed?: boolean }, b: { refunded: number; currency?: string; disputed?: boolean; took?: number; status?: string }, final = false, credit = 0) => {
+    redis.clear();
+    charges.clear();
+    disputes.clear();
+    made.length = 0;
+    posts = [];
+    charges.set(A, { amount: a.amount ?? 4000, refunded: a.refunded, currency: a.currency });
+    charges.set(B, { amount: 6000, refunded: b.refunded, currency: b.currency });
+    if (a.disputed) disputes.set(A, [{ amount: 4000, status: "lost" }]);
+    if (b.disputed) disputes.set(B, [{ amount: b.took ?? 6000, status: b.status ?? "lost" }]);
+    const shop = await seller(label);
+    // The line's own $100, some of it taken from the member's credit: what was paid is the rest.
+    if (credit) {
+      const [row] = await redis.pipeline([["HGET", paidKey(shop.folder), SUB]]);
+      await redis.pipeline([["HSET", paidKey(shop.folder), SUB, JSON.stringify({ ...JSON.parse(String(row)), tot: 10_000 - credit })]]);
+    }
+    const done = await giveBackUnused(shop.shop, DAY, { final });
+    disputes.clear();
+    told = typeof done === "object" ? done.unmade.map((u) => u.amount) : [];
+    const { r } = await saved(shop.folder);
+    return [posts.length, r ?? null, typeof done === "object" ? [done.failed, done.none, done.disputed] : done, (await unusedRows(shop.shop, DAY)).length];
+  };
+  is("dollars and yen, both given back whole", await gone("bothback", { refunded: 4000 }, { refunded: 6000, currency: "jpy" }), [0, "none", [0, 1, 0], 0]);
+  is("both in yen, both given back whole", await gone("yenback", { refunded: 4000, currency: "jpy" }, { refunded: 6000, currency: "jpy" }), [0, "none", [0, 1, 0], 0]);
+  is("the yen disputed, the dollars given back whole", await gone("yenlost", { refunded: 4000 }, { refunded: 0, currency: "jpy", disputed: true }), [0, "disputed", [0, 0, 1], 0]);
+  is("the yen given back whole, the dollars not: still to do", await gone("halfback", { refunded: 0 }, { refunded: 6000, currency: "jpy" }), [0, null, [1, 0, 0], 1]);
+  is("the half not used of the yen given back all but one: still to do", await gone("nearback", { refunded: 4000 }, { refunded: 2999, currency: "jpy" }), [0, null, [1, 0, 0], 1]);
+  is("the half not used of each given back: nothing left", await gone("halfeach", { refunded: 2000 }, { refunded: 3000, currency: "jpy" }), [0, "none", [0, 1, 0], 0]);
+  is("the yen disputed in part: still to do", await gone("partlost", { refunded: 4000 }, { refunded: 0, currency: "jpy", disputed: true, took: 2000 }), [0, null, [1, 0, 0], 1]);
+  is("the yen disputed in part and the rest given back: nothing left", await gone("partboth", { refunded: 4000 }, { refunded: 4000, currency: "jpy", disputed: true, took: 2000 }), [0, "disputed", [0, 0, 1], 0]);
+  is("the yen's dispute won, its money back with the creator: still to do", await gone("yenwon", { refunded: 4000 }, { refunded: 0, currency: "jpy", disputed: true, status: "won" }), [0, null, [1, 0, 0], 1]);
+  is("on the closing day: final, and told as not made automatically", await gone("yenfinal", { refunded: 0 }, { refunded: 0, currency: "jpy" }, true), [0, "over", [0, 0, 0], 0]);
+  is("(the member reads $50, all that is owed)", told, [5000]);
+  is("the dollars given back in part by hand", await gone("yenpartfinal", { refunded: 3000 }, { refunded: 0, currency: "jpy" }, true), [0, "over", [0, 0, 0], 0]);
+  is("(the member reads what is left of it, $20)", told, [2000]);
+  is("$75 of the $100 taken from the member's credit", await gone("yencredit", { refunded: 0 }, { refunded: 0, currency: "jpy" }, true, 7_500), [0, "over", [0, 0, 0], 0]);
+  is("(the member reads $25, all that was paid, never the $50 not used)", told, [2500]);
+  is("the same, and the $25 given back by hand: nothing is owed, and nobody is told that it is", [await gone("yencreditback", { refunded: 2500 }, { refunded: 0, currency: "jpy" }, true, 7_500), told], [[0, "none", [0, 1, 0], 0], []]);
+  is("the dollars given back by hand up to all that is owed: nothing is left, whatever the yen", await gone("yenenough", { amount: 6000, refunded: 5000 }, { refunded: 0, currency: "jpy" }), [0, "none", [0, 1, 0], 0]);
+  is("one that does not say its currency is unknown on that day too: still to do", await gone("nocurrency", { refunded: 0 }, { refunded: 0, currency: "" }, true), [0, null, [1, 0, 0], 1]);
+  is("and when nothing is left to give, settled on that day as before", await gone("yenfinalback", { refunded: 4000 }, { refunded: 6000, currency: "jpy" }, true), [0, "none", [0, 1, 0], 0]);
+  unreadRow = true;
+  is("a payment that does not read beside it: still to do", await gone("unreadyen", { refunded: 4000, currency: "jpy" }, { refunded: 6000 }), [0, null, [1, 0, 0], 1]);
+  unreadRow = false;
 
   part("A run cut short after the first charge's refund: the next run gives only the rest");
   redis.clear();

@@ -38,6 +38,7 @@ export async function POST(request: NextRequest) {
       none: result.none,
       over: result.over,
       failed: result.failed,
+      elsewhere: result.elsewhere,
       left: result.left,
     }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {

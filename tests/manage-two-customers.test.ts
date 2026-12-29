@@ -96,7 +96,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (method === "POST" && path === "/prices") return json({ id: "price_Tier00000001" });
   if (method === "POST" && path === "/invoices/create_preview") {
     const at = Number(body.get("subscription_details[proration_date]"));
-    return json({ total: 500, currency: "usd", starting_balance: 0, lines: { object: "list", has_more: false, data: [{ amount: 500, parent: { subscription_item_details: { proration: true } }, period: { start: at } }] } });
+    return json({ total: 500, currency: "usd", customer: body.get("customer"), starting_balance: 0, lines: { object: "list", has_more: false, data: [{ amount: 500, parent: { subscription_item_details: { proration: true } }, period: { start: at } }] } });
   }
   if (method === "POST" && path.startsWith("/subscriptions/")) return json({ id: path.split("/")[2] });
   return json({ error: { message: `no stand-in for ${method} ${path}` } }, 404);

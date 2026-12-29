@@ -252,7 +252,7 @@ try {
     await context.addInitScript(() => {
       window.__mmNavigationRsc = [];
       // A navigation of the test's own (page.goto, a link) can cut off an RSC fetch still in flight. WebKit reports the
-      // cut-off as a rejected fetch ("... due to access control checks") that Next does not catch, so it reached
+      // cut-off as a rejected fetch ("... due to access control checks"), so it reached
       // "no page threw" although nothing in the page failed (CV (e), 17 November 2026, #4843 and others). Only such a
       // same-origin _rsc fetch, and only once the document is leaving, is dropped; every other failure still throws.
       // beforeunload can be canceled (the page's own unload protection, which Playwright's dialog handling answers
@@ -360,9 +360,9 @@ try {
   console.log(`BROWSER_ENGINE_REPORT:${JSON.stringify({ requested: engine, actual: browserType.name(), version: browser.version() })}`);
   const errors = [];
   // WebKit alone also writes a fetch that was cut off to the console, and Playwright gives that line as a page error,
-  // whatever became of the promise (#6141). The page threw nothing: Next.js catches a reading of its own that fails and
-  // goes there by an ordinary navigation, and the other two engines give no page error for it. So this app's own _rsc line is
-  // printed and not counted. What a page throws, that same failure too when nobody caught it, counts as before.
+  // whatever became of the promise (#6141). The page threw nothing: Next.js catches a reading of its own that fails (one
+  // made ahead is dropped, one made for a navigation goes there by an ordinary one), and the other two engines give no
+  // page error for it. So this app's own _rsc line is printed and not counted. What a page throws, that same failure too when nobody caught it, counts as before.
   const rscNotice = (error) => {
     const path = new RegExp(`^Fetch API cannot load http: /localhost:${APP}(/\\S*) due to access control checks\\.$`).exec(String(error))?.[1];
     return engine === "webkit" && path !== undefined && new URL(path, LOCAL).searchParams.has("_rsc");

@@ -82,7 +82,7 @@ export function TasksAgendaList({ rows, days, serverDay, found }: { rows: Agenda
                       {agendaLinkWords(row.email)}
                     </Link>
                   ) : found ? (
-                    <p className="mt-1 text-xs text-ink-soft">{`About a person we could not find among your Stripe buyers${found.partial ? " (the oldest buyers are not read)" : ""}. To open their page, search for their address under Find a buyer.`}</p>
+                    <p className="mt-1 text-xs text-ink-soft">{`About a person we could not find among your Stripe buyers${found.partial ? " (some buyers may not be read)" : ""}. To open their page, search for their address under Find a buyer.`}</p>
                   ) : null}
                 </li>
               );

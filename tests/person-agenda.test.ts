@@ -85,7 +85,7 @@ async function main() {
   is("a row opens the person's page, or says they were not found", [fortaleza.includes(`href="/studio/people?who=${ann}"`), fortaleza.includes("About a person we could not find among your Stripe buyers.")], [true, true]);
   is("the link says where it goes, not only whose address it is, in words everyone sees (2.4.9)", fortaleza.includes(">Open the buyer page of ann@example.com</a>") && !fortaleza.includes("sr-only\">: open their page"), true);
   is("someone not found is pointed to the search by its name, never by where it is on the page (1.3.3)", [fortaleza.includes("search for their address under Find a buyer."), fortaleza.includes("above")], [true, false]);
-  is("a reading cut short is said", renderToStaticMarkup(createElement(TasksAgendaList, { rows, days: agenda.days, serverDay: "2026-11-03", found: { partial: true } })).includes("buyers (the oldest buyers are not read). To open"), true);
+  is("a reading cut short is said", renderToStaticMarkup(createElement(TasksAgendaList, { rows, days: agenda.days, serverDay: "2026-11-03", found: { partial: true } })).includes("buyers (some buyers may not be read). To open"), true);
   const list = readFileSync("components/tasks-agenda.tsx", "utf8");
   is("the browser's day takes over after the server's drawing", list.includes("const creatorDay = useCreatorDay(serverDay);") && list.includes("const { today, stale } = agendaDay(days, creatorDay, serverDay);"), true);
 
@@ -188,7 +188,7 @@ async function main() {
     const order = `ORDER${String(i).padStart(10, "0")}`;
     seed.push(["SET", `nl:ppsell:paid:${order}`, JSON.stringify({ store: "ppstats", order, capture: `CAP${i}`, email: `buyer${i}@example.com`, product: "p1", cents: 100, currency: "usd", at: 1_700_000_000 + i, handle: "ppshop", meta })]);
     seed.push(["ZADD", "nl:ppsell:sales:ppstats", 1_700_000_000 + i, order]);
-    if (i < 50) seed.push(["ZADD", "nl:ppsell:refunded:ppstats", 1_700_000_000 + i, order]);
+    if (i < 50) seed.push(["ZADD", "nl:ppsell:refunded:ppstats", Math.floor(Date.now() / 1000) - i, order]);
   }
   await redisPipeline(seed);
   const paypalAsked: number[] = [];

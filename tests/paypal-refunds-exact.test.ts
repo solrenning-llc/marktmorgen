@@ -14,7 +14,8 @@ import { store as redis } from "./redis-stub";
 
 const sid = "synthetic-paypal-refunds-exact";
 const ORDER = "5O190127TN3647101";
-const AT = 1_760_356_800;
+/** Thirty days ago: a refund older than the sales are kept is not read (lib/paypal-sales.ts, SALES_KEPT_SECONDS). */
+const AT = Math.floor(Date.now() / 1000) - 30 * 86_400;
 const paid = { store: sid, order: ORDER, capture: "3C679366HH908701", email: "buyer@example.com", product: "p1", cents: 1500, currency: "usd", at: AT - 3600 };
 
 redis.clear();

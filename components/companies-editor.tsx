@@ -33,7 +33,7 @@ export function CompaniesEditor({
   peopleBase: string;
   /** False when Stripe could not be read, so nobody's address is known just now. */
   addressesRead?: boolean;
-  /** True when Stripe holds more buyers than one reading takes, so the oldest were not read. */
+  /** True when the book of buyers is not complete (lib/segments.ts, Ledger). */
   addressesPartial?: boolean;
 }) {
   const peopleHref = (person: string) => `${peopleBase}${peopleBase.includes("?") ? "&" : "?"}who=${person}`;
@@ -317,7 +317,7 @@ export function CompaniesEditor({
                             {agendaLinkWords(company.addresses[person])}
                           </a>
                         ) : (
-                          <span className="text-ink-soft">{addressesRead ? `A person we could not find among your Stripe buyers${addressesPartial ? " (the oldest buyers are not read)" : ""}` : "A person whose address could not be read just now"}</span>
+                          <span className="text-ink-soft">{addressesRead ? `A person we could not find among your Stripe buyers${addressesPartial ? " (some buyers may not be read)" : ""}` : "A person whose address could not be read just now"}</span>
                         )}
                       </li>
                     ))}

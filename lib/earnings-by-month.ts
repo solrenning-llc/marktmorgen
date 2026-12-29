@@ -29,7 +29,7 @@
  * whose id holds another provider's prefix ("stripe:paypal:…") is not its
  * source's own, and the same id in two sources makes each month it lands in
  * unknown for those sources. Kinds read only in part are said (PARTLY_READ:
- * PayPal's partial refunds are never recorded), and `netWords` says what a
+ * PayPal's partial refunds are marked, never with an amount), and `netWords` says what a
  * difference is after, never "after disputes" without them. Every net is worked out
  * exactly, never rounded. A month's total is given only when every source of
  * that month was read. A month read in full with nothing in it is a confirmed
@@ -128,8 +128,9 @@ export const MAY_LEAVE_OUT: Readonly<Record<"stripe" | "paypal", readonly MoneyK
 /**
  * Kinds a provider's lists hold only in part, said on every month the
  * provider is read: PayPal's refunds are those refunded in full, the only
- * ones lib/paypal-sales.ts records (a capture PARTIALLY_REFUNDED is never
- * written down), so a partial PayPal refund is never taken off.
+ * ones lib/paypal-sales.ts records with an amount (a capture
+ * PARTIALLY_REFUNDED is marked without one: PayPal does not say how much), so
+ * a partial PayPal refund is never taken off.
  */
 export const PARTLY_READ: Readonly<Record<"stripe" | "paypal", readonly MoneyKind[]>> = {
   stripe: [],

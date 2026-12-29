@@ -254,9 +254,11 @@ const DISPUTE_STATUSES: ReadonlySet<unknown> = new Set(["warning_needs_response"
  *
  * `shares` is what each payment paid toward this invoice (#4451; `amount_paid`,
  * https://docs.stripe.com/api/invoice-payment/object): one payment can pay two invoices, and only this one's part is
- * given back for it. A paid row that does not say its part throws. Empty for a payment the invoice alone names.
+ * given back for it. Empty for a payment the invoice alone names, and for one paid row that names no part (missing or
+ * null) in a whole list: `unsaid` says so, and the caller takes the whole charge as the part only when the charge is all
+ * that the invoice took. A part that does not read, or one unsaid beside another paid row, throws.
  */
-async function intentsOf(account: string, invoice: string, count: () => void): Promise<{ intents: string[]; whole: boolean; shares: Map<string, number> }> {
+async function intentsOf(account: string, invoice: string, count: () => void): Promise<{ intents: string[]; whole: boolean; shares: Map<string, number>; unsaid: boolean }> {
   count();
   const read = await onAccount("GET", account, `/invoices/${encodeURIComponent(invoice)}`);
   if (!isOwnReply(read, invoice)) throw new Error("Stripe answered for another invoice");
@@ -277,6 +279,8 @@ async function intentsOf(account: string, invoice: string, count: () => void): P
   // Every paid payment of the invoice (#4411): one paid in two charges is given back over both, so all are needed.
   const paid: string[] = [];
   const shares = new Map<string, number>();
+  let paidRows = 0;
+  let unsaid = false;
   for (const item of rows) {
     const row = objectOf(item);
     if (!row || idOf(row.invoice) !== invoice) throw new Error("a payment listed is not this invoice's");
@@ -287,8 +291,13 @@ async function intentsOf(account: string, invoice: string, count: () => void): P
     const id = idOf(objectOf(row.payment)?.payment_intent);
     if (typeof id === "string" && INTENT_ID.test(id)) {
       const share = row.amount_paid;
-      if (!Number.isSafeInteger(share) || (share as number) <= 0) throw new Error("what a payment paid toward this invoice did not read");
+      paidRows += 1;
       if (!paid.includes(id)) paid.push(id);
+      if (share === undefined || share === null) {
+        unsaid = true;
+        continue;
+      }
+      if (!Number.isSafeInteger(share) || (share as number) <= 0) throw new Error("what a payment paid toward this invoice did not read");
       shares.set(id, (shares.get(id) ?? 0) + (share as number));
       continue;
     }
@@ -308,7 +317,8 @@ async function intentsOf(account: string, invoice: string, count: () => void): P
   if (paid.length && (unread || unknownStatus || objectOf(listed)?.has_more !== false)) throw new Error("a paid payment of this invoice, or a page of its payments, did not read; nothing is given back until it does");
   if (paid.length) {
     if (named && !paid.includes(named)) throw new Error("the payment the invoice names is not among the paid payments it lists");
-    return { intents: paid, whole, shares };
+    if (unsaid && paidRows > 1) throw new Error("one of an invoice's payments did not say what it paid toward it");
+    return { intents: paid, whole, shares, unsaid };
   }
   if (unread) throw new Error("an invoice's paid payment did not read as a payment intent");
   if (unknownStatus) throw new Error("an invoice's payment has a status that does not read as paid or not paid");
@@ -316,11 +326,11 @@ async function intentsOf(account: string, invoice: string, count: () => void): P
   if (!whole) throw new Error("an invoice's payments could not be read whole");
   // An exact, empty list beside the payment the invoice names: an invoice from before it listed its payments, paid by
   // that one payment (Codex X5's fallback on #4428). A list holding rows none of which is paid stays "none paid".
-  if (named && rows.length === 0) return { intents: [named], whole: true, shares };
+  if (named && rows.length === 0) return { intents: [named], whole: true, shares, unsaid };
   // Rows listed, none of them paid, beside a payment the invoice names as its own: the two do not agree, so nothing is
   // taken as either.
   if (named) throw new Error("the invoice names a payment that its list of payments does not hold as paid");
-  return { intents: [], whole, shares };
+  return { intents: [], whole, shares, unsaid };
 }
 
 /** Stripe's currency codes: three lowercase letters (https://docs.stripe.com/currencies). */
@@ -757,7 +767,7 @@ export async function giveBackUnused(
         continue;
       }
       try {
-        const { intents, whole, shares } = proven ? { intents: [proven], whole: true, shares: new Map<string, number>() } : await intentsOf(account, row.paid.inv, count);
+        const { intents, whole, shares, unsaid } = proven ? { intents: [proven], whole: true, shares: new Map<string, number>(), unsaid: false } : await intentsOf(account, row.paid.inv, count);
         if (!intents.length) {
           await settle("none");
           out.none += 1;
@@ -780,6 +790,8 @@ export async function giveBackUnused(
         // Read exactly (rules 24 and 30; Codex G's money reviews of #3097): readCharge throws on anything that is not
         // this payment's own reply and charge, so the member is counted failed and tried again.
         const charge = await readCharge(account, intent, count);
+        // Its part was not said: the invoice's one payment, for exactly all that the invoice took, paid nothing else.
+        if (unsaid && (charge.amount !== row.paid.tot || charge.currency !== row.paid.cur)) throw new Error("what a payment paid toward this invoice was not said, and its charge is not all that the invoice took");
         if (charge.disputed) {
           // One that also paid another invoice (#4451): Stripe refuses a refund on it, and what the dispute took may not
           // be this invoice's, so what is still owed is worked out as for an invoice paid in several, and told. Its
@@ -787,7 +799,9 @@ export async function giveBackUnused(
           const part = shares.get(intent) ?? (proven ? row.paid.tot : undefined);
           if (part !== undefined && part < (charge.amount as number)) {
             if (!((await take("calls", 2)) || (options.final === true && (await take("rcalls", 2))))) {
-              await notMade();
+              // Before the closing day it waits: Stripe refuses the creator's own refund on it too.
+              if (options.final) await notMade();
+              else out.wait += 1;
               continue;
             }
             await giveSplit(row, intents, true, new Map([[intent, part]]), { settle, short, count, final: options.final === true });

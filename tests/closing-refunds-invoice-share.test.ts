@@ -7,7 +7,7 @@
  * this invoice (invoice_payment.amount_paid), only what was given back of that part is taken off, and when the two
  * cannot be told apart nothing is sent. The harness stands in for Stripe; real MemoryRedis, synthetic figures.
  */
-import { goneOfShare, giveBackUnused, unusedRows } from "@/lib/closing-refunds";
+import { giveBackUnused, unusedRows } from "@/lib/closing-refunds";
 import { paidKey, workKey } from "@/lib/closing-holds";
 import { claimHandle, storeFolder, storeForEmail, type Store } from "@/lib/store";
 import { store as redis } from "./redis-stub";
@@ -39,23 +39,34 @@ let meanwhile: Refund | null = null;
 let answered = "succeeded";
 /** A dispute the bank opens just as our refund is asked for: Stripe refuses it, and every later read says so. */
 let opened: Charge["dispute"] | null = null;
+/** What the store's Stripe balance holds, and whether Stripe refuses a refund for want of it. */
+let balance = 100_000;
+let poor = false;
+/** More of the invoice's list of payments: whether it says there is more, and one more row. */
+let more: unknown = false;
+let odd: Record<string, unknown> | null = null;
+/** The currency of the charges. */
+let currency = "usd";
+/** Set while the refunds are being made, for a database that fails only then. */
+let looking = false;
 const refunded = (pi: string) => made.filter((r) => r.pi === pi && r.status !== "failed" && (pendingCounted || r.status !== "pending")).reduce((sum, r) => sum + r.amount, 0);
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
   const path = url.pathname.replace(/^\/v1/, "");
-  if (path === "/balance") return Response.json({ object: "balance", available: [{ amount: 100_000, currency: "usd" }] });
+  if (path === "/balance") return Response.json({ object: "balance", available: [{ amount: balance, currency: "usd" }] });
   if (path === `/invoices/${INVOICE}`) return Response.json({ id: INVOICE, object: "invoice", payment_intent: null });
   if (path === "/invoice_payments") {
     const rows = [...charges].flatMap(([pi, c]) => (Array.isArray(c.share) ? c.share : ["share" in c ? c.share : undefined]).map((share) => ({ pi, share })));
-    const data = rows.map(({ pi, share }, i) => ({ id: `inpay_closeshare${i}`, object: "invoice_payment", invoice: INVOICE, status: "paid", ...(share === undefined ? {} : { amount_paid: share }), payment: { type: "payment_intent", payment_intent: pi } }));
-    return Response.json({ object: "list", has_more: false, data });
+    const data = rows.map(({ pi, share }, i) => ({ id: `inpay_closeshare${i}`, object: "invoice_payment", invoice: INVOICE, status: "paid", ...(share === undefined ? {} : { amount_paid: share }), payment: { type: "payment_intent", payment_intent: pi } })) as Record<string, unknown>[];
+    if (odd) data.push({ id: "inpay_closeshareodd", object: "invoice_payment", invoice: INVOICE, ...odd });
+    return Response.json({ object: "list", has_more: more, data });
   }
   if (path.startsWith("/payment_intents/")) {
     const id = decodeURIComponent(path.slice("/payment_intents/".length));
     const c = charges.get(id)!;
     chargeReads += 1;
-    return Response.json({ id, object: "payment_intent", latest_charge: { id: `ch_${id.slice(3)}`, payment_intent: id, amount: c.amount, currency: "usd", amount_refunded: refunded(id), disputed: Boolean(c.dispute), balance_transaction: null } });
+    return Response.json({ id, object: "payment_intent", latest_charge: { id: `ch_${id.slice(3)}`, payment_intent: id, amount: c.amount, currency, amount_refunded: refunded(id), disputed: Boolean(c.dispute), balance_transaction: null } });
   }
   if (path === "/disputes") {
     const id = url.searchParams.get("charge");
@@ -67,6 +78,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     const pi = String(body.get("payment_intent"));
     const amount = Number(body.get("amount"));
     posts.push([pi, amount]);
+    if (poor) return Response.json({ error: { type: "invalid_request_error", code: "balance_insufficient", message: "Insufficient funds" } }, { status: 400 });
     if (opened) {
       charges.get(pi)!.dispute = opened;
       opened = null;
@@ -89,12 +101,15 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 
 let shops = 0;
 /** One closing store with one member, owed half of `tot`, and what its refunds came to. */
-async function closing(setup: { charges: [string, Charge][]; made?: Refund[]; tot?: number; proven?: string; final?: boolean; calls?: number; rcalls?: number; beside?: boolean }) {
+async function closing(setup: { charges: [string, Charge][]; made?: Refund[]; tot?: number; proven?: string; final?: boolean; calls?: number; rcalls?: number; beside?: boolean; more?: unknown; odd?: Record<string, unknown>; cur?: string; unkept?: boolean }) {
   redis.clear();
   charges = new Map(setup.charges);
   made = setup.made ?? [];
   posts = [];
   chargeReads = 0;
+  more = "more" in setup ? setup.more : false;
+  odd = setup.odd ?? null;
+  currency = setup.cur ?? "usd";
   shops += 1;
   const tot = setup.tot ?? 10_000;
   const email = `closeshare-${shops}@example.com`;
@@ -102,13 +117,18 @@ async function closing(setup: { charges: [string, Charge][]; made?: Refund[]; to
   const shop = { ...(await storeForEmail(email))!, stripeAccountId: "acct_closeshare1" } as Store;
   const folder = await storeFolder(email);
   await redis.pipeline([
-    ["HSET", paidKey(folder), SUB, JSON.stringify({ inv: INVOICE, ...(setup.proven ? { pi: setup.proven, one: 1 } : {}), amt: tot, tot, cur: "usd", ps: DAY_SECONDS - 15 * 86_400, pe: DAY_SECONDS + 15 * 86_400, e: "member@example.com" })],
+    ["HSET", paidKey(folder), SUB, JSON.stringify({ inv: INVOICE, ...(setup.proven ? { pi: setup.proven, one: 1 } : {}), amt: tot, ...(setup.unkept ? {} : { tot }), cur: "usd", ps: DAY_SECONDS - 15 * 86_400, pe: DAY_SECONDS + 15 * 86_400, e: "member@example.com" })],
     // Another member, of the same invoice's figures, after the first.
     ...(setup.beside ? [["HSET", paidKey(folder), `${SUB}b`, JSON.stringify({ inv: INVOICE, pi: setup.proven, one: 1, amt: tot, tot, cur: "usd", ps: DAY_SECONDS - 15 * 86_400, pe: DAY_SECONDS + 15 * 86_400, e: "beside@example.com" })]] : []),
     ["HSET", workKey(folder), "calls", setup.calls ?? 60, "rcalls", setup.rcalls ?? 60],
   ]);
+  looking = true;
   const out = await giveBackUnused(shop, DAY, { final: setup.final === true });
+  looking = false;
   if (typeof out === "string") throw new Error(out);
+  // The version before this one kept neither: the cases still run on it, and fail by what they say.
+  out.partly ??= [];
+  out.wait ??= 0;
   const saved = JSON.parse(String((await redis.pipeline([["HGET", paidKey(folder), SUB]]))[0])) as { r?: string; back?: number; want?: number };
   return { out, saved, waiting: (await unusedRows(shop, DAY)).length };
 }
@@ -247,7 +267,7 @@ async function main() {
     run = await closing({ tot: 2000, proven, charges: [[A, { amount: 8000, share: 2000 }]] });
     is(`${how}, opened just as the refund is asked for: tried again on fresh figures, never settled as disputed`, [posts, run.saved.r ?? null, run.out.disputed, run.out.failed, run.waiting], [[[A, 1000]], null, 0, 1, 1]);
     run = await closing({ tot: 2000, proven, calls: proven ? 4 : 6, charges: [[A, { amount: 8000, share: 2000, dispute: { amount: 500, status: "lost" } }]] });
-    is(`${how}: past the closing's calls it is left for later, and none is spent beyond them`, [run.out.over, run.waiting], [1, 1]);
+    is(`${how}: past the closing's calls it waits for the closing day, since Stripe refuses the creator's own refund too`, [posts, run.out.over, run.out.wait, run.waiting], [[], 0, 1, 1]);
     run = await closing({ tot: 2000, proven, final: true, calls: 2, charges: [[A, { amount: 8000, share: 2000, dispute: { amount: 8000, status: "lost" } }]] });
     is(`${how}: on the closing day, the calls set aside for it are used`, [run.saved.r, run.out.unmade.length], ["disputed", 0]);
     run = await closing({ tot: 2000, proven, final: true, calls: 0, rcalls: proven ? 4 : 6, charges: [[A, { amount: 8000, share: 2000, dispute: { amount: 8000, status: "lost" } }]] });
@@ -350,13 +370,69 @@ async function main() {
     is(`a part that does not read (${String(share)}) keeps the debt, with nothing sent`, [posts, run.saved.r ?? null, run.waiting], [[], null, 1]);
   }
 
-  part("How much of what a charge gave back was this invoice's");
-  const of = (amount: number, gone: number, share: number, own: number, elsewhere: number) => Object.values(goneOfShare({ amount, gone }, share, own, elsewhere));
-  is("only this invoice's: all of it, even more than its amount", [of(100, 30, 100, 0, 0), of(100, 130, 100, 0, 0)], [[30, 30, true], [130, 130, true]]);
-  is("shared: nothing, ours, the other's", [of(100, 0, 20, 0, 0), of(100, 10, 20, 10, 0), of(100, 50, 20, 0, 50)], [[0, 0, true], [10, 10, true], [0, 0, true]]);
-  is("shared, not named: unknown while either could hold it", [of(100, 10, 20, 0, 0), of(100, 85, 20, 0, 0)], [[0, 10, false], [5, 20, false]]);
-  is("known once the other's part is full, or this one's is", [of(100, 90, 20, 0, 80), of(100, 60, 20, 20, 0), of(100, 100, 20, 0, 0)], [[10, 10, true], [20, 20, true], [20, 20, true]]);
-  is("more given back under this invoice than its part (before this fix) is all counted", of(80, 50, 10, 50, 0), [50, 50, true]);
+  part("One payment, and the list does not say what it paid toward the invoice");
+  const quietPart = (share: unknown, amount = 2000): [string, Charge][] => [[A, { amount, share }]];
+  for (const share of [undefined, null]) {
+    for (const final of [false, true]) {
+      run = await closing({ final, tot: 2000, charges: quietPart(share) });
+      is(`${share}, ${final ? "on" : "before"} the closing day, its charge is all that the invoice took: the $10 goes back`, [posts, run.saved.r, run.saved.back], [[[A, 1000]], "done", 1000]);
+    }
+    run = await closing({ tot: 2000, charges: quietPart(share), made: [refund(A, 300, null)] });
+    is(`${share}: the creator's own $3 is taken off`, [posts, run.saved.back], [[[A, 700]], 700]);
+    run = await closing({ tot: 2000, charges: quietPart(share), made: [refund(A, 1000, INVOICE)] });
+    is(`${share}: given back before, it is never sent twice`, [posts, run.saved.r, run.saved.back], [[], "done", 1000]);
+    run = await closing({ tot: 2000, charges: [[A, { amount: 2000, share, dispute: { amount: 2000, status: "lost" } }]] });
+    is(`${share}: disputed, it is settled so`, [posts, run.saved.r], [[], "disputed"]);
+    for (const [what, setup] of [
+      ["a charge larger than the invoice", { tot: 2000, charges: quietPart(share, 8000) }],
+      ["a charge larger than the invoice, disputed", { tot: 2000, charges: [[A, { amount: 8000, share, dispute: { amount: 8000, status: "lost" } }]] }],
+      ["a charge smaller than the invoice", { tot: 2000, charges: quietPart(share, 1500) }],
+      ["a charge in another currency", { tot: 2000, charges: quietPart(share), cur: "eur" }],
+      ["what the invoice took was not kept", { tot: 2000, charges: quietPart(share), unkept: true }],
+      ["the same payment listed twice, once with a part", { tot: 2000, charges: [[A, { amount: 2000, share: [1000, share] }]] }],
+      ["the same payment listed twice, with no part", { tot: 2000, charges: [[A, { amount: 2000, share: [share, share] }]] }],
+      ["another payment listed beside it", { tot: 2000, charges: [[A, { amount: 2000, share }], [B, { amount: 2000, share: 1000 }]] }],
+      ["another listed first", { tot: 2000, charges: [[B, { amount: 2000, share: 1000 }], [A, { amount: 2000, share }]] }],
+      ["a list with more to come", { tot: 2000, charges: quietPart(share), more: true }],
+      ["a list that does not say whether there is more", { tot: 2000, charges: quietPart(share), more: null }],
+      ["a payment of a state Stripe does not document beside it", { tot: 2000, charges: quietPart(share), odd: { status: "brand_new_state", payment: { type: "payment_intent", payment_intent: B } } }],
+      ["a paid one that is no payment intent beside it", { tot: 2000, charges: quietPart(share), odd: { status: "paid", payment: { type: "out_of_band_payment" } } }],
+    ] as [string, Parameters<typeof closing>[0]][]) {
+      for (const final of [false, true]) {
+        run = await closing({ ...setup, final });
+        is(`${share}, ${what}, ${final ? "on" : "before"} the closing day: nothing is sent, and the member is tried again`, [posts, run.saved.r ?? null, run.out.failed, run.waiting], [[], null, 1, 1]);
+      }
+    }
+    run = await closing({ tot: 2000, charges: quietPart(share), odd: { status: "open", payment: { type: "payment_intent", payment_intent: B } } });
+    is(`${share}, one not paid beside it: that one took nothing`, [posts, run.saved.r], [[[A, 1000]], "done"]);
+  }
+  for (const share of ["2000", 0, -2000, 1999.5, true, {}]) {
+    run = await closing({ tot: 2000, charges: quietPart(share) });
+    is(`a part that is there and does not read (${JSON.stringify(share)}) is not taken for a missing one`, [posts, run.saved.r ?? null, run.out.failed], [[], null, 1]);
+  }
+
+  part("The balance does not cover it, with part of what is owed in doubt");
+  for (const how of ["read in the balance", "said by Stripe as the refund is asked for"]) {
+    if (how.startsWith("read")) balance = 500;
+    else poor = true;
+    run = await closing({ tot: 2000, final: true, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 300, null)] });
+    is(`${how}: the member is told of the whole $10, not only of the $7 that would have been sent`, [posts, made.length, run.saved.r, run.saved.want, run.out.short.map((s) => s.amount)], [how.startsWith("read") ? [] : [[A, 700]], 1, "short", 1000, [1000]]);
+    balance = 100_000;
+    poor = false;
+  }
+
+  part("One member refunded, and the next, past the closing's calls, could not be written down");
+  for (const sent of [true, false]) {
+    const real = redis.pipeline;
+    redis.pipeline = (async (commands: Parameters<typeof real>[0]) => {
+      if (looking && commands[0]?.[0] === "HSET" && commands[0][2] === (sent ? `${SUB}b` : SUB)) throw new Error("the database did not answer");
+      return real.call(redis, commands);
+    }) as typeof redis.pipeline;
+    const said = await closing({ proven: A, beside: true, final: true, calls: 0, rcalls: sent ? 3 : 0, charges: [[A, { amount: 10_000, share: 10_000 }]] }).catch((error: unknown) => String(error));
+    redis.pipeline = real;
+    looking = false;
+    is(sent ? "what was sent is said, and the next is left for later" : "with nothing sent, the failure itself is said", typeof said === "string" ? said : [posts, said.out.done.map((d) => d.amount), said.out.left, said.out.unmade.length], sent ? [[[A, 5000]], [5000], 1, 0] : "Error: the database did not answer");
+  }
   console.error = quiet;
   done();
 }

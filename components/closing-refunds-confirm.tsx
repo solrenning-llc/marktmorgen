@@ -64,7 +64,7 @@ export function ClosingRefundsConfirm({ mark, label, back }: { mark: string; lab
       if (Number(data.pending) > 0) lines.push(`Waiting at Stripe: ${data.pending}. Stripe sends them as soon as it can.`);
       if (Number(data.disputed) > 0) lines.push(`Not refunded because the payment is disputed: ${data.disputed}.`);
       if (Number(data.over) > 0) lines.push(`Not refunded by us: ${data.over}, past this closing's limit. Refund them from Stripe.`);
-      if (wait > 0) lines.push(`Waiting for the closing day: ${wait}. We cannot send what is left to them now, or an earlier refund or dispute does not say which invoice it was for. On the closing day we send what we can and email them about the rest. You do not need to press the button again before then.`);
+      if (wait > 0) lines.push(`Waiting for the closing day: ${wait}. We do not send what is left to them before the closing day, because a payment of theirs cannot give all of it back, or because an earlier refund or dispute does not say which invoice it was for. On the closing day we send what we can and email them about the rest. You do not need to press the button again before then.`);
       const notYet = Number(data.failed) + Number(data.left);
       if (notYet > 0) lines.push(`Not done yet: ${notYet}. Reload the page and press the button again; nobody is refunded twice.`);
       setState({ kind: "done", lines });

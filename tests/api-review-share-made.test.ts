@@ -16,7 +16,7 @@ is(
 );
 const [named] = RUNNER_CANNOT;
 is(
-  "one that left out only a check no runner can make gives its number, and none with another left out too, with one said twice, or with a count that is not theirs",
+  "one that left out only a check no runner can make gives its number, and none with another left out too, with one said twice, or with more counted than are there",
   [
     madeAll(`NOT RUN ${named}\n  why: z\n908 checks, all passing. 1 not run here, said above.\n`),
     madeAll(`NOT RUN ${named}\n  why: z\nNOT RUN x\n  why: y\n908 checks, all passing. 2 not run here, said above.\n`),
@@ -25,7 +25,7 @@ is(
     madeAll(`NOT RUN ${named}\n  why: z\n908 checks, all passing.\n`),
     madeAll(`NOT RUN ${named} and more\n  why: z\n908 checks, all passing. 1 not run here, said above.\n`),
   ],
-  [908, undefined, undefined, undefined, undefined, undefined],
+  [908, undefined, undefined, undefined, 908, undefined],
 );
 is("nor does one with a check failing, or one that did not end", [madeAll("FAIL x\n1 of 908 checks failing.\n"), madeAll("")], [undefined, undefined]);
 is(
@@ -39,8 +39,10 @@ is(
     madeAll(`NOT RUN x\nsaid between\nNOT RUN ${named}\n  why: z\n908 checks, all passing. 1 not run here, said above.\n`),
     madeAll(`NOT RUN ${named}\n  why: z\nsaid between\n908 checks, all passing. 1 not run here, said above.\n`),
     madeAll(`NOT RUN ${named}\n908 checks, all passing. 1 not run here, said above.\n`),
+    madeAll("NOT RUN x\n  why: y\n908 checks, all passing.\n"),
+    madeAll(`NOT RUN x\n  why: y\nNOT RUN ${named}\n  why: z\n908 checks, all passing. 1 not run here, said above.\n`),
   ],
-  [undefined, undefined, 908, undefined, 908, 908, undefined, undefined],
+  [undefined, undefined, 908, undefined, 908, 908, undefined, undefined, 908, 908],
 );
 
 part("and runShare refuses the run that left one out");

@@ -5361,7 +5361,7 @@ class RunGroup:
     way to end the processes (cgroup.kill, or a signal by pidfd), SystemExit, after removing what was made: no test runs
     without its limits, nor one that could not be ended. Any other error is raised as it is, after that too, from
     the SystemExit that names what could not be removed, if any. groups are their folders, which the run's process enters
-    (JOINS), end_processes() ends every process left in them and remove() removes them. They hold a command that has no
+    (JOINS), end_processes() ends every process seen in them and remove() removes them. They hold a command that has no
     right to write in them: one with the rights of this program could take itself out of them, or their limits off. It is
     made and used with interruptions held back (HeldBack, in run_limited)."""
 
@@ -5385,8 +5385,7 @@ class RunGroup:
                 raise SystemExit(f"no test runs: {root} does not limit memory and swap together"
                                  " (memory.memsw.limit_in_bytes)")
             self.v2, groups = False, [os.path.join(root, "memory", name), os.path.join(root, "pids", name)]
-            # First, and while the group has none inside: without it, an old kernel does not count theirs in its memory.
-            limits = [(groups[0], "memory.use_hierarchy", 1), (groups[0], "memory.limit_in_bytes", TEST_MEMORY_BYTES),
+            limits = [(groups[0], "memory.limit_in_bytes", TEST_MEMORY_BYTES),
                       (groups[0], "memory.memsw.limit_in_bytes", TEST_MEMORY_BYTES),
                       (groups[1], "pids.max", TEST_PROCESSES)]
         else:
@@ -5398,6 +5397,10 @@ class RunGroup:
                 self.groups.append(group)   # before it is made, so whatever comes next, it is removed
                 try: os.mkdir(group, 0o755)
                 except OSError: self.groups.pop(); raise   # not made: another's, if its name was taken, is never removed
+            # First, and while the group has none inside: without it, an old kernel does not count theirs in its memory. One
+            # that has it from its parent is left as it is: writing it again may be refused.
+            if not self.v2 and read(os.path.join(groups[0], "memory.use_hierarchy")) != ["1"]:
+                self.write(groups[0], "memory.use_hierarchy", 1)
             for group, limit, value in limits: self.write(group, limit, value)
             if not self.kills():
                 try:
@@ -5426,78 +5429,109 @@ class RunGroup:
         return self.v2 and os.path.exists(os.path.join(self.groups[0], "cgroup.kill"))
 
     @staticmethod
-    def inside(group):
-        """group and every group inside it, the innermost first; none when it is not there."""
+    def inside(group, unlisted):
+        """group and every group inside it, the innermost first; none when it is not there. One that the system does not
+        let this process list is among them, and why is added to unlisted: there may be groups in it that are not here."""
+        folders = []
         def refused(e):
-            if not isinstance(e, FileNotFoundError): raise e   # one removed meanwhile is no error
-        return [folder for folder, _, _ in os.walk(group, topdown=False, onerror=refused)]
+            if isinstance(e, FileNotFoundError): return   # one removed meanwhile is no error
+            folders.append(e.filename or group); unlisted.append(e)
+        for folder, _, _ in os.walk(group, topdown=False, onerror=refused): folders.append(folder)
+        return folders
 
-    def left(self):
-        """The processes still in the run's groups, and in the groups inside them; a group already removed has none."""
+    def left(self, unlisted):
+        """The processes seen in the run's groups, and in the groups inside them; a group already removed has none. Why a
+        group could not be listed, or its processes read (the kernel gives those of a threaded group to nobody), is added
+        to unlisted."""
         pids = set()
-        for group in (one for made in self.groups for one in self.inside(made)):
+        for group in (one for made in self.groups for one in self.inside(made, unlisted)):
             try:
                 with open(os.path.join(group, "cgroup.procs")) as f: pids |= {int(x) for x in f.read().split()}
             except FileNotFoundError: pass
+            except OSError as e: unlisted.append(e)
         return pids
 
     def memory_killed(self):
         """Whether the system ended a process of the run for its memory limit (oom_kill, in memory.events with cgroup v2
-        and in memory.oom_control with cgroup v1, where each group inside the run's own counts its processes alone)."""
-        for group in self.inside(self.groups[0]):
+        and in memory.oom_control with cgroup v1, where each group inside the run's own counts its processes alone).
+        Where none is seen and a group could not be listed or its count read, that error: it is not known."""
+        unlisted = []
+        for group in self.inside(self.groups[0], unlisted):
             try:
                 with open(os.path.join(group, "memory.events" if self.v2 else "memory.oom_control")) as f:
                     fields = dict(line.split() for line in f if len(line.split()) == 2)
             except FileNotFoundError: continue
+            except OSError as e: unlisted.append(e); continue
             if int(fields.get("oom_kill", 0)) > 0: return True
+        if unlisted: raise unlisted[0]
         return False
 
     def end_processes(self):
-        """Ends every process left in the run's groups and in the groups inside them: no process can start one more
-        (pids.max 0), and each is sent SIGKILL, in rounds until none is left (END_ROUNDS at most, END_PAUSE apart), by
-        the kernel itself where it can (cgroup.kill, with cgroup v2): there it is asked to once even when none is seen,
-        as one that goes from group to group could be missed by a look. A process that is still there after the last
-        round is an error that says so: never a run whose processes may still be going. A round the system refuses is
-        made again too: this process may be without a file to open, or the system without memory, for a moment only."""
+        """Ends every process seen in the run's groups and in the groups inside them: no process can start one more
+        (pids.max 0, where the system lets it be written), and each is sent SIGKILL, in rounds until none is seen (END_ROUNDS at most, END_PAUSE apart), by
+        the kernel itself where it can (cgroup.kill, with cgroup v2): there it is asked to once even when none is seen.
+        A look can miss a process that goes from group to group meanwhile, so that none is seen is no proof that none is
+        left: remove() is, and ends one missed. A process that is still seen after the last round is an error that says
+        so: never a run whose processes may still be going. A round is made again too when the system refuses it, or refuses
+        the signal to one process (the others are sent theirs), or, where the kernel does not end the group itself, when a
+        group could not be listed or read: this process may be without a file to open, or the system without memory, for a
+        moment only. If it still is in the last round, that error."""
         asked = False
         for _ in range(END_ROUNDS):
-            wrong = None
+            wrong, unlisted = None, []
             try:
-                pids, kills = self.left(), self.kills()
-                if not pids and (asked or not kills): return
-                self.write(self.groups[-1], "pids.max", 0)
+                pids, kills = self.left(unlisted), self.kills()
+                if not pids and (asked or not (kills or unlisted)): return
+                try: self.write(self.groups[-1], "pids.max", 0)
+                except OSError as e: wrong = e   # they are ended all the same
                 if kills: self.write(self.groups[0], "cgroup.kill", 1); asked = True
-                else:
-                    for pid in pids: self.kill(pid)
+                else: wrong = self.kill_each(pids) or wrong or (unlisted[0] if unlisted else None)
             except OSError as e: wrong = e
             time.sleep(END_PAUSE)
         if wrong: raise wrong
-        pids = self.left()
+        pids = self.left([])
         if pids: raise SystemExit(f"processes of a test run could not be ended: {sorted(pids)[:20]}")
+
+    def kill_each(self, pids):
+        """kill() for each of pids, each one tried whatever becomes of another: the first error, or None."""
+        wrong = None
+        for pid in sorted(pids):
+            try: self.kill(pid)
+            except OSError as e: wrong = wrong or e
+        return wrong
 
     def kill(self, pid):
         """Sends SIGKILL to pid, a process of the run's groups. The process is held (pidfd) before its number is looked
         for in the groups again, so a number that another process has taken since is never sent it; nor is 0, which the
-        kernel lists for a process this one cannot see, and which would be this process's own group."""
+        kernel lists for a process this one cannot see, and which would be this process's own group. Where it is not seen
+        and a group could not be listed or read, that error: it is not known whether it is there."""
         if not pid: return
-        held = None
+        held, unlisted = None, []
         try:
             held = os.pidfd_open(pid)
-            if pid in self.left(): signal.pidfd_send_signal(held, signal.SIGKILL)
+            if pid in self.left(unlisted): signal.pidfd_send_signal(held, signal.SIGKILL)
+            elif unlisted: raise unlisted[0]
         except ProcessLookupError: pass
         finally:
             if held is not None: os.close(held)
 
     def remove(self):
-        """Removes the run's groups, once no process is left in them, with the groups inside them, each one tried
-        whatever becomes of another; what cannot be removed is an error that names it."""
+        """Removes the run's groups with the groups inside them, each one tried whatever becomes of another; what cannot be
+        removed is an error that names it. The kernel removes no group that has a process or a group in it, so a group
+        removed is the proof that nothing was left there. Where it refuses, no process there can start one more (as in
+        end_processes()), and those seen then are ended before the next try: so is one that end_processes() missed, once it
+        is seen."""
         left = []
         for group in self.groups:
             for _ in range(END_ROUNDS):
                 try:
-                    for one in self.inside(group): os.rmdir(one)   # none when it is not there
+                    for one in self.inside(group, []): os.rmdir(one)   # none when it is not there
                     break
-                except OSError: time.sleep(END_PAUSE)
+                except OSError:   # what keeps it there after the last try is said below, whatever is refused here
+                    try: self.write(self.groups[-1], "pids.max", 0)
+                    except OSError: pass
+                    self.kill_each(self.left([]))
+                    time.sleep(END_PAUSE)
             else: left.append(group)
         if left: raise SystemExit(f"a test run's control group could not be removed: {', '.join(left)}")
 

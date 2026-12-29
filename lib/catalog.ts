@@ -453,7 +453,8 @@ export function parseProduct(entry: unknown): Product | null {
     intro: parseIntro(value.intro),
     yearly: parseYearly(value.yearly),
     note: value.note === true,
-    ...(value.publication === true || value.publication === false ? { publication: value.publication } : {}),
+    // Beside a package whose call was turned off, the answer may be about what the product sold before: it is asked again (#6033).
+    ...((value.publication === true || value.publication === false) && (value.call || !value.callPackage) ? { publication: value.publication } : {}),
     shipping,
     ...(legal ? { legal } : {}),
     hidden: value.hidden === true,

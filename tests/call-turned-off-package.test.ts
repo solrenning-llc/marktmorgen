@@ -12,10 +12,12 @@ import { cartable } from "@/lib/cart-rules";
 import { readListing, readProduct } from "@/lib/catalog";
 import { boughtByToken, packageState, recordPackage } from "@/lib/call-packages";
 import type { CallSetup } from "@/lib/call-setup";
+import { BILLING_COUNTRY_FIELD } from "@/lib/eu-vat-evidence";
+import { consumerGate } from "@/lib/eu-vat-gate";
 import { euSupplyOf } from "@/lib/eu-vat-supply";
 import { preorderProblem } from "@/lib/preorder-rules";
 import { skipReason } from "@/lib/store-copy-rules";
-import { addProduct, claimHandle, ensureStatsId, ownerKey, setCallPackage, setProductCall, setProductLink, setSubscription, storeForEmail, storeRef } from "@/lib/store";
+import { addProduct, claimHandle, ensureStatsId, ownerKey, setCallPackage, setProductCall, setProductLink, setProductPublication, setSubscription, storeForEmail, storeRef } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
 import { store as redis } from "./redis-stub";
@@ -50,6 +52,22 @@ async function said(id: string) {
     copy: skipReason(record),
     vat: euSupplyOf(record),
   };
+}
+
+/** Leaves a package beside a product whose call is off, as a product saved before this change has it: on its own record and in the store's. */
+function leftBehind(id: string): void {
+  let places = 0;
+  for (const key of redis.keys()) {
+    if (!key.startsWith("nl:")) continue;
+    let value: { id?: unknown; catalog?: { head?: { id: string; callPackage: unknown }[] } } | null = null;
+    try { value = JSON.parse(String(redis.run(["GET", key]))); } catch { continue; }
+    const own = key.startsWith("nl:catalog:") && key.endsWith(`:l:${id}`) ? value : value?.catalog?.head?.find((one) => one.id === id);
+    if (!own) continue;
+    Object.assign(own, { callPackage: PACK });
+    redis.run(["SET", key, JSON.stringify(value)]);
+    places += 1;
+  }
+  is("control: the package is in both places", places, 2);
 }
 
 async function main(): Promise<void> {
@@ -98,12 +116,42 @@ async function main(): Promise<void> {
   is("what is kept holds the call and its package", [kept.call.kind, kept.callPackage], ["weekly", PACK]);
   await setProductCall(OWNER, id, null);
   await setProductLink(OWNER, id, "https://example.com/guide");
-  redis.run(["SET", key, JSON.stringify({ ...JSON.parse(String(redis.run(["GET", key]))), callPackage: PACK })]);
+  leftBehind(id);
   const before = redis.run(["GET", key]);
   is("its call off and its package left behind, it reads as an ordinary product", await said(id), plain);
   is("nothing was written to read it so", redis.run(["GET", key]), before);
   redis.run(["SET", key, JSON.stringify({ ...kept, call: { kind: "weekly" } })]);
   is("a call that is there and does not read is not one turned off: its package still reads, until the product is saved again without it", (await said(id)).pack, PACK);
+
+  part("For VAT in the EU and the UK (#6033)");
+  const other = await addProduct(OWNER, "Template", "", "30");
+  if (!other.ok) throw new Error("no template");
+  const two = other.product.id;
+  const now = async () => (await readListing((await storeForEmail(OWNER))!, two))!;
+  const link = async (at: string | null) => (await setProductLink(OWNER, two, at)).ok;
+  const answer = async (value: boolean) => (await setProductPublication(OWNER, two, value)).ok;
+  const buys = async (country: string) =>
+    consumerGate({ product: await now(), headers: new Headers({ "x-vercel-ip-country": country }), form: new URLSearchParams({ [BILLING_COUNTRY_FIELD]: country }) }).ok;
+  const everywhere = async () => [await buys("DE"), await buys("GB"), await buys("US")];
+  is("sold as a call and a package, it goes on from everywhere", [
+    (await setProductCall(OWNER, two, weekly)).ok, (await setCallPackage(OWNER, two, PACK)).ok, await everywhere()], [true, true, [true, true, true]]);
+  is("a download since then, it is refused there as any download is", [
+    (await setProductCall(OWNER, two, null)).ok, await link("https://example.com/template"), await everywhere()], [true, true, [false, false, true]]);
+  is("answered not to be a publication, it stays answered, also with a new link", [
+    await answer(false), await link("https://example.com/template-2"), (await now()).publication], [true, true, false]);
+  is("told again that it is no call, it keeps the answer", [(await setProductCall(OWNER, two, null)).ok, (await now()).publication], [true, false]);
+  is("a call again: the question is open again", [await link(null), (await setProductCall(OWNER, two, weekly)).ok, (await now()).publication], [true, true, undefined]);
+  is("answered as a call with a package, it is kept; then turned off: open again", [
+    (await setCallPackage(OWNER, two, PACK)).ok, await answer(false), (await now()).publication, (await setProductCall(OWNER, two, null)).ok, (await now()).publication], [true, true, false, true, undefined]);
+
+  part("A record saved before this change, answered before its call");
+  is("answered as a download", [await link("https://example.com/book"), await answer(false)], [true, true]);
+  const old = redis.keys().find((one) => one.startsWith("nl:catalog:") && one.endsWith(`:l:${two}`))!;
+  const saved = JSON.parse(String(redis.run(["GET", old])));
+  is("the answer is kept on its record", saved.publication, false);
+  leftBehind(two);
+  is("beside a package left behind, the answer is not read", [(await now()).publication, (await now()).callPackage], [undefined, null]);
+  is("answered now, it is", [await answer(false), (await now()).publication], [true, false]);
 }
 
 main().then(done, (error) => { console.error(error); process.exit(1); });

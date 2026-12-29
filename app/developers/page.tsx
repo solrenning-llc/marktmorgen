@@ -528,8 +528,8 @@ export default function DevelopersPage() {
         <p>
           {`With your Stripe account connected, it reads your newest ${n(BOOKINGS_READ)} completed checkouts of the last ${n(BOOKINGS_LOOKBACK_DAYS)} days, whatever they sold, so it counts as ${n(BOOKINGS_COUNT)} of your API requests, however many you have. Without Stripe connected, it counts as one.`}{" "}
           <code className="font-mono">has_more</code> is true when those days had more checkouts than that, so the list may not
-          have every booking. {`A booking paid for more than ${n(BOOKINGS_LOOKBACK_DAYS)} days ago is never in the list, whatever `}
-          <code className="font-mono">has_more</code> says. You can see its payment in your Stripe dashboard, with the time
+          have every booking. {`A booking made more than ${n(BOOKINGS_LOOKBACK_DAYS)} days ago is never in the list, whatever `}
+          <code className="font-mono">has_more</code> says. You can see its checkout in your Stripe dashboard, with the time
           first booked. The list also leaves out a booking refunded in full, and one whose payment went back to the buyer
           in a dispute. {`Each read asks Stripe about ${DISPUTE_READS_PER_READING} disputes at most: past that, or if Stripe does not answer, the disputed booking stays in the list.`}
         </p>

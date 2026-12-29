@@ -77,11 +77,12 @@ async function main(): Promise<void> {
   const page = renderToStaticMarkup(DevelopersPage() as ReactElement).split("<").map((piece, at) => (at === 0 ? piece : piece.slice(piece.indexOf(">") + 1))).join("").replace(/\s+/g, " ");
   is("it counts checkouts, never promising that many bookings", page.includes("it reads your newest 500 completed checkouts of the last 120 days, whatever they sold"), true);
   is("has_more: the list may not have every booking", page.includes("has_more is true when those days had more checkouts than that, so the list may not have every booking."), true);
-  is("a booking paid for before those days is never in it", page.includes("A booking paid for more than 120 days ago is never in the list, whatever has_more says."), true);
+  is("a booking made before those days is never in it", page.includes("A booking made more than 120 days ago is never in the list, whatever has_more says."), true);
 
-  is("where to see it, and that its time there is the first one: a move is kept by Marktmorgen, not by Stripe", page.includes("You can see its payment in your Stripe dashboard, with the time first booked."), true);
+  is("where to see it, and that its time there is the first one: a move is kept by Marktmorgen, not by Stripe", page.includes("You can see its checkout in your Stripe dashboard, with the time first booked."), true);
   is("the bookings whose payment went back are not in it", page.includes("The list also leaves out a booking refunded in full, and one whose payment went back to the buyer in a dispute."), true);
   is("and when such a disputed one can still be in it", page.includes(`Each read asks Stripe about ${DISPUTE_READS_PER_READING} disputes at most: past that, or if Stripe does not answer, the disputed booking stays in the list.`), true);
+  is("the sample answer has it too", page.includes("Pricing my first course&quot; }] } ], &quot;has_more&quot;: false }"), true);
 
   part("Kept with ?fields=, which shapes the rows, not the answer");
   pages = 0;
@@ -115,11 +116,11 @@ async function main(): Promise<void> {
   is("two more lost than a read asks about: those two are in the list", await disputed("lost", DISPUTE_READS_PER_READING + 2), [2, DISPUTE_READS_PER_READING]);
   [dispute, rowsEach] = ["none", 1];
 
-  part("A future booking paid 150 days ago is outside this window even when has_more is false");
+  part("A future booking made 150 days ago is outside this window even when has_more is false");
   olderOnly = true;
   pages = 0;
   const older = (await (await get("/api/v1/bookings")).json()) as { data?: unknown[]; has_more?: unknown };
-  is("false does not include bookings bought before the window", [older.data?.length, older.has_more, pages], [0, false, 1]);
+  is("false does not include bookings made before the window", [older.data?.length, older.has_more, pages], [0, false, 1]);
 
   done();
 }

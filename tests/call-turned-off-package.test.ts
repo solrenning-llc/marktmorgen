@@ -103,7 +103,7 @@ async function main(): Promise<void> {
   is("its call off and its package left behind, it reads as an ordinary product", await said(id), plain);
   is("nothing was written to read it so", redis.run(["GET", key]), before);
   redis.run(["SET", key, JSON.stringify({ ...kept, call: { kind: "weekly" } })]);
-  is("a call that is there and does not read is not one turned off: its package stays", (await said(id)).pack, PACK);
+  is("a call that is there and does not read is not one turned off: its package still reads, until the product is saved again without it", (await said(id)).pack, PACK);
 }
 
 main().then(done, (error) => { console.error(error); process.exit(1); });

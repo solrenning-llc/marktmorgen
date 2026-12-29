@@ -44,11 +44,11 @@ export const ZIP_END_BYTES = 22;
 const LEFT_OUT_LINE_MAX = 208 + 2 + 200 + 1;
 /** The text's own lines around the list, at the most. */
 const LEFT_OUT_FRAME_MAX = 800;
-/** not-included.txt at its largest: every sale counted left out. */
-export const LEFT_OUT_MAX_BYTES = LEFT_OUT_FRAME_MAX + RECEIPT_BATCH_MAX * LEFT_OUT_LINE_MAX;
+/** not-included.txt at its largest: every checkout listed left out, since one whose day could not be read is not counted toward the cap. */
+export const LEFT_OUT_MAX_BYTES = LEFT_OUT_FRAME_MAX + RECEIPT_LIST_PAGES * RECEIPT_LIST_PAGE_SIZE * LEFT_OUT_LINE_MAX;
 
-/** Why a sale counted in the days asked has no receipt in the download. */
-export type SkipReason = ReceiptRefusal | "undrawable" | "slow" | "stripe" | "full" | "heavy";
+/** Why a sale has no receipt in the download. */
+export type SkipReason = ReceiptRefusal | "undated" | "undrawable" | "slow" | "stripe" | "full" | "heavy";
 
 export const SKIP_WORDS: Record<SkipReason, string> = {
   unknown: "not found on this store's Stripe account.",
@@ -59,6 +59,7 @@ export const SKIP_WORDS: Record<SkipReason, string> = {
   disputed: "the payment is disputed. Its record stays in your Stripe dashboard until the dispute is closed.",
   too_many_lines: "more lines than a receipt here can hold. Open it in your Stripe dashboard.",
   unreadable: "some of Stripe's figures for this sale could not be read. Open it in your Stripe dashboard.",
+  undated: "the day it was paid could not be read, so it may not be from these days. Open it in your Stripe dashboard.",
   undrawable: "it has letters the PDF cannot draw. Its record is in your Stripe dashboard.",
   slow: "Stripe did not answer in time for this sale. Download its receipt on its own, or download fewer days.",
   stripe: "Stripe did not answer for this sale. Download its receipt on its own, or try again later.",
@@ -120,7 +121,7 @@ export function receiptRange(params: URLSearchParams): ReceiptRange {
   return { ok: true, from, to: last + DAY_SECONDS, label: `${longDay(from)} to ${longDay(last)}`, slug: `${isoDay(from)}-to-${isoDay(last)}` };
 }
 
-/** What not-included.txt says: every sale counted in the days and left out, by its Stripe reference, with its reason. */
+/** What not-included.txt says: every sale left out, by its Stripe reference, with its reason. */
 export function notIncludedText(label: string, skipped: { reference: string; why: SkipReason }[], included: number): string {
   const lines = [
     "Receipts not in this download",

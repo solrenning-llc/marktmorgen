@@ -19,6 +19,7 @@ import { NextRequest } from "next/server";
 import { PDFDocument } from "pdf-lib";
 import {
   LEFT_OUT_FILE,
+  LEFT_OUT_MAX_BYTES,
   RECEIPT_BATCH_MAX,
   RECEIPT_BATCH_READS_AT_ONCE,
   RECEIPT_BATCH_RESERVE_SECONDS,
@@ -184,6 +185,9 @@ async function main(): Promise<void> {
   is("the form starts with last month", [lastMonthDays(Date.UTC(2026, 10, 6, 3)), lastMonthDays(Date.UTC(2027, 0, 2))], [{ from: "2026-10-01", to: "2026-10-31" }, { from: "2026-12-01", to: "2026-12-31" }]);
 
   part("Its cost: counted and capped before anything is read");
+  const [longestWhy] = (Object.keys(SKIP_WORDS) as (keyof typeof SKIP_WORDS)[]).sort((a, b) => SKIP_WORDS[b].length - SKIP_WORDS[a].length);
+  const everyOne = notIncludedText("September 30, 2026 to September 30, 2026", Array.from({ length: RECEIPT_LIST_PAGES * RECEIPT_LIST_PAGE_SIZE }, () => ({ reference: `cs_live_${"a".repeat(200)}`, why: longestWhy })), 0);
+  is("not-included.txt holds every checkout listed, each with the longest reference and reason", new TextEncoder().encode(everyOne).byteLength <= LEFT_OUT_MAX_BYTES, true);
   is(`at most ${RECEIPT_BATCH_MAX} receipts a download`, RECEIPT_BATCH_MAX <= 50, true);
   is("the ZIP's ceiling holds every receipt at its heaviest", RECEIPT_BATCH_MAX_BYTES >= RECEIPT_BATCH_MAX * RECEIPT_PDF_MAX_BYTES, true);
   is("and stays under what a function may send back (4.5 MB)", RECEIPT_BATCH_MAX_BYTES < 4_500_000, true);
@@ -273,13 +277,32 @@ async function main(): Promise<void> {
   ];
   const mixed = unzip(new Uint8Array(await (await get(`store=${store.sid}&month=2026-10`)).arrayBuffer()));
   const mixedLeft = new TextDecoder().decode(mixed.find((e) => e.name === LEFT_OUT_FILE)?.data);
-  is("one receipt, and the two sales with another payment's charge named as unreadable", [
+  is("one receipt, and the two sales with another payment's charge named, their day not known", [
     mixed.length,
     [ref("foreign"), ref("foreignback")].map((r) => mixedLeft.includes(r)),
     /refunded in full/.test(mixedLeft),
-    mixedLeft.split("could not be read").length - 1,
+    mixedLeft.split("the day it was paid could not be read").length - 1,
   ], [2, [true, true], false, 2]);
   is("a sale whose own charge is of another month is still not this month's", mixedLeft.includes(ref("ownbefore")), false);
+  await refill();
+  listed = [
+    ...Array.from({ length: RECEIPT_BATCH_MAX }, (_, i) => sale(ref(`cap${String(i).padStart(4, "0")}`), OCT(1 + (i % 28)))),
+    sale(ref("dayforeign"), Date.UTC(2026, 8, 30, 12) / 1000, {}, { payment_intent: other }),
+    sale(ref("dayunnamed"), Date.UTC(2026, 8, 30, 12) / 1000, {}, { payment_intent: null }),
+    sale(ref("daynotime"), OCT(9), {}, { created: null }),
+  ];
+  calls.length = 0;
+  const full = await get(`store=${store.sid}&month=2026-10`);
+  const fullEntries = full.status === 200 ? unzip(new Uint8Array(await full.arrayBuffer())) : [];
+  const fullLeft = new TextDecoder().decode(fullEntries.find((e) => e.name === LEFT_OUT_FILE)?.data);
+  is("three sales whose day is not known take no place under the cap: 50 receipts, the three named, their lines not read", [
+    full.status, fullEntries.length, ["dayforeign", "dayunnamed", "daynotime"].map((name) => fullLeft.includes(ref(name))), fullLeft.split("the day it was paid could not be read").length - 1, calls.some((path) => path.includes("batchday")),
+  ], [200, RECEIPT_BATCH_MAX + 1, [true, true, true], 3, false]);
+  await refill();
+  listed = [sale(ref("dayalone"), Date.UTC(2026, 8, 30, 12) / 1000, {}, { payment_intent: other })];
+  const alone = await get(`store=${store.sid}&month=2026-10`);
+  const aloneEntries = alone.status === 200 ? unzip(new Uint8Array(await alone.arrayBuffer())) : [];
+  is("alone, it is still named: a file with no receipt that says so", [alone.status, aloneEntries.map((e) => e.name), new TextDecoder().decode(aloneEntries[0]?.data).includes("0 receipts are in this download")], [200, [LEFT_OUT_FILE], true]);
 
   part("Over the cap: refused with the count, before anything is read or numbered");
   await refill();

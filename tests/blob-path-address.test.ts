@@ -112,7 +112,7 @@ async function main() {
   is("and a buyer who downloads it gets it", [served.status, Buffer.from(await served.arrayBuffer()).equals(Buffer.from(bytes))], [200, true]);
 
   part("A signed address, as a larger file is sent by");
-  const names = ["plain.pdf", "My workbook.pdf", "Workbook #2.pdf", "Which one?.pdf", "Which?download=0&vercel-blob-signature=x.pdf", "100%.pdf", "50%20off.pdf", "Lições de inglês.pdf", "本 #1.pdf"];
+  const names = ["plain.pdf", "My workbook.pdf", "Workbook #2.pdf", "Which one?.pdf", "Which?download=0&vercel-blob-signature=x.pdf", "100%.pdf", "50%20off.pdf", "Part 1\\2.pdf", "Lições de inglês.pdf", "本 #1.pdf"];
   for (const name of names) {
     const path = `stores/${FOLDER}/p1/${name}`;
     const url = new URL((await fileUrl(path, 300, name)) ?? "https://none.example");

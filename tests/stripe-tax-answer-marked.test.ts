@@ -43,6 +43,10 @@ const third = passage(DECISION, "3. Há restrição a usar a taxa da plataforma"
 is("whether Stripe Tax works out the platform's own tax is answered too, and the rest is still being asked", [third.includes("respondeu em 25/11/2026 que não calcula"), third.includes("A primeira continua em consulta")], [true, true]);
 const asked = passage(DECISION, "**Pergunta enviada.**");
 is("the four questions sent say which are answered", [asked.includes("A resposta está pendente"), asked.includes("respondeu em 25/11/2026 à pergunta 4 e à segunda parte da 3")], [true, true]);
+const built = passage("docs/eu-vat-article-9a.md", "- **Built so far, called by nothing (13 Nov 2026).**");
+is("what was built and called by nothing says what the checkouts reach now, and how the VAT is to be collected",
+  [built.includes("still called by nothing"), built.includes("the cart now reach the decision"), built.includes("nothing calls the record, the refund or the quarterly figures yet"), built.includes("the owner decided on November 19, 2026 to collect this VAT through the platform's fee")],
+  [true, true, true, true]);
 
 part("The code's comments say what is decided and what the code does");
 const cost = comment("lib/eu-vat-collection-cost.ts");

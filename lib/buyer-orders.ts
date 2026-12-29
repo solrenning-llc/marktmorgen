@@ -24,7 +24,7 @@
  */
 import { windowCount, windowCountOf } from "@/lib/window-count";
 import { currentMeta } from "@/lib/tier-rules";
-import { packageReadCommands, packageState, readBought } from "@/lib/call-packages";
+import { PACKAGE_READ_COMMANDS, packageState, readBought } from "@/lib/call-packages";
 import { giftFrom } from "@/lib/gifts";
 import { readPreorder, soonOne } from "@/lib/preorders";
 import { readPreorderJob } from "@/lib/preorder-rules";
@@ -701,8 +701,8 @@ async function purchaseFromSession(
     const product = bought ? await find(meta.product) : null;
     if (!bought || !product) return null;
     if ((await refundedFor(account, session, meter)) !== false) return null;
-    // The most it may send: an EXISTS a hold, all of them in one, the record of paid sessions and one written down (packageReadCommands).
-    await meter?.take(packageReadCommands(bought));
+    // The most it may send: the record of paid sessions, the holds' marks and a seen session written down.
+    await meter?.take(PACKAGE_READ_COMMANDS);
     const state = await packageState(bought);
     return { customer: null, purchase: {
       reference: id,

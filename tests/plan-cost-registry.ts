@@ -53,6 +53,7 @@ import { paidStorageBytes } from "@/lib/storage-rules";
 import { EXIT_NOTICE_DAYS, EXIT_RELEASED_MAX_BYTES } from "@/lib/exit-redirect-rules";
 import { MAX_ADDRESSES } from "@/lib/store-field-rules";
 import { LANDINGS_FENCE_COMMANDS } from "@/lib/campaign-landing-store";
+import { PACKAGE_READ_COMMANDS } from "@/lib/call-packages";
 import { CARD_FENCE_COMMANDS } from "@/lib/creator-card";
 import { STORE_ALLOWANCES, NON_PAYING_ALLOWANCES, type AllowanceKind } from "@/lib/store-allowance-rules";
 import { ESSENTIAL_PER_DAY, STUDIO_PAGE_UNITS } from "@/lib/studio-allowance-rules";
@@ -887,16 +888,17 @@ export const BOOK_FEED_READING_BYTES = 65_536;
 export const BOOK_DIARY_ENTRY_BYTES = 512;
 export const BOOK_TIMES_SENT_BYTES = 100_000;
 /**
- * The commands of a reading besides its listings, counted from the code: coming soon (1); a package's token, its
- * record, its paid sessions and the marks of the rest (4, however many checkouts were left unpaid; a mark older than the
- * record of paid sessions is looked for and written down, once while that record can be read and written, and is not counted here); a draft's owner (2); the diary (HGETALL and the holds that ran out let go: 2); the creator's
+ * The commands of a reading besides its listings, counted from the code: coming soon (1); a package's token and
+ * record (2), and the most that what is left of it takes, however many checkouts were left unpaid (PACKAGE_READ_COMMANDS
+ * but one: the DEL sent once, when the package is deleted during the reading, after which none of this is read);
+ * a draft's owner (2); the diary (HGETALL and the holds that ran out let go: 2); the creator's
  * calendars (their settings and home zone, 2; all feeds' cached state in one MGET, 1; each admitted feed:
  * at most SET + GET for its claim, three reading writes and GET + DEL for its own release. One EVAL + config GET
  * wraps all commits and releases: 1 + MAX_FEEDS x 7 + FEED_READING_FENCE_COMMANDS); the bookings' moves (CALENDAR_CALLS / 100
  * MGET); the refunded entries let go (1); the catch-up (20 EXISTS and 20 listings); the team asked whether it is one (2).
  */
 export const BOOK_CATCH_UP_COMMANDS = 20 + 20;
-export const BOOK_TIMES_COMMANDS = 1 + 4 + 2 + 2 + 2 + 1 + MAX_FEEDS * 7 + FEED_READING_FENCE_COMMANDS + CALENDAR_CALLS / 100 + 1 + BOOK_CATCH_UP_COMMANDS + 2;
+export const BOOK_TIMES_COMMANDS = 1 + 2 + (PACKAGE_READ_COMMANDS - 1) + 2 + 2 + 2 + 1 + MAX_FEEDS * 7 + FEED_READING_FENCE_COMMANDS + CALENDAR_CALLS / 100 + 1 + BOOK_CATCH_UP_COMMANDS + 2;
 export function bookTimesRead(listings: number): number {
   return readShapeCost({
     // The calendars are read beside Stripe (readBusy starts them before readCallSessions and waits on both): only what

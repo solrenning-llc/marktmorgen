@@ -132,6 +132,42 @@ async function main() {
   is("its tally", await tally("p6"), ["2", "1"]);
   is("a poll closing in an hour", await vote(ID, "p7", poll(now() + 3_600), OTHER, ["1"], ROOM), true);
   is("its tally", await tally("p7"), ["1", "1"]);
+
+  part("the commands the script sends, each billed beside its EVAL (https://upstash.com/docs/redis/overall/billing)");
+  // Counted by hand from POLL_VOTE_SWAP: TIME (only with a close), HGET, one HINCRBY an option moved, HSET or HDEL, and SADD or SREM.
+  const twelve = Array.from({ length: 12 }, (_, i) => String(i + 1));
+  const many = (end: number): Poll => ({ options: twelve.map((one) => ({ id: one, text: one })), multi: true, ends: end, quiet: false });
+  const sent = async (run: () => Promise<unknown>) => {
+    const from = redis.scriptCalls;
+    await run();
+    return redis.scriptCalls - from;
+  };
+  // The poll's room is taken and given by scripts too: their own commands are left out by counting at the swap.
+  const swapCalls = async (post: string, end: number, picked: string[]) => {
+    let calls = 0;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (!commands.some((command) => command[1] === POLL_VOTE_SWAP)) return real(commands);
+      let answer: unknown[] = [];
+      calls += await sent(async () => { answer = await real(commands); });
+      return answer;
+    }) as Pipeline;
+    try {
+      await vote(ID, post, many(end), WHO, picked, ROOM);
+    } finally {
+      plain();
+    }
+    return calls;
+  };
+  const hour = () => now() + 7_200;
+  for (const [what, post, end, time] of [["no close", "p8", () => 0, 0], ["a close", "p9", hour, 1]] as const) {
+    is(`${what}: a first vote for six options (HGET, 6 HINCRBY, HSET, SADD)`, await swapCalls(post, end(), twelve.slice(0, 6)), 9 + time);
+    is(`${what}: all twelve options moved (HGET, 12 HINCRBY, HSET)`, await swapCalls(post, end(), twelve.slice(6)), 14 + time);
+    is(`${what}: the vote taken back (HGET, 6 HINCRBY, HDEL, SREM)`, await swapCalls(post, end(), []), 9 + time);
+    is(`${what}: a record that changed under all five tries`, await sent(async () => {
+      for (let i = 0; i < 5; i += 1) await real([["EVAL", POLL_VOTE_SWAP, 3, "t:v", "t:c", "t:t", WHO, "1", "2", "v:t", "0", String(end()), "1", -1, "2", 1]]);
+    }), 5 + 5 * time);
+  }
+  is("a vote past the close: the TIME alone", await sent(() => real([["EVAL", POLL_VOTE_SWAP, 3, "t:v", "t:c", "t:t", WHO, "", "2", "v:t", "1", "1", "2", 1]])), 1);
 }
 
 main().then(done, (error) => {

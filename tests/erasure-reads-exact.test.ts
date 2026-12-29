@@ -8,8 +8,7 @@
  *   - forgetServer (Discord): the people and their address links (HKEYS/HVALS);
  *   - forgetImportedPerson (imported purchases): the DEL and HDEL.
  *
- * (forgetHealthPerson in lib/mail-health.ts has the same shape; that file is reserved by Codex H2, so it is left to
- * its owner.)
+ * (forgetHealthPerson in lib/mail-health.ts has the same shape and is not corrected yet: #4476.)
  *
  * Synthetic data only.
  */

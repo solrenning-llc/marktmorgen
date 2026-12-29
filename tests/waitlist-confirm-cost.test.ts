@@ -17,6 +17,8 @@ import { addProduct, claimHandle, ensureListId, ensureStatsId, storeForEmail, st
 import { readListing } from "@/lib/catalog";
 import { CONTACT_COMMANDS_MOST, CONTACT_FENCED_WRITE_CALLS } from "@/lib/contacts";
 import { confirmSpot, joinWaitlist, readWaitToken, setSoon } from "@/lib/waitlist";
+import { PATH_LEAD_COMMANDS } from "@/lib/path-lead";
+import { suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { store as redis } from "./redis-stub";
 import { COMMANDS } from "./traffic-cost";
 import { done, is, part } from "./check";
@@ -80,8 +82,8 @@ async function main(): Promise<void> {
   await setSoon(store, product.id, true);
   const page = COMMANDS.laterPage + COMMANDS.laterCount;
 
-  /** One press as the route makes it: the link and the store, then confirmSpot. */
-  async function press(token: string) {
+  /** One press as the route makes it: the link and the store, then confirmSpot; `lost`, its sign-up never reaches Redis. */
+  async function press(token: string, lost = false) {
     let commands = 0;
     let taken = 0;
     let signUp = 0;
@@ -90,20 +92,24 @@ async function main(): Promise<void> {
       commands += b.commands;
       taken += b.taken;
       signUp += b.signUp;
+      if (lost && String(c[0]?.[1]).startsWith("-- marktmorgen:contact-fenced-write-if:")) throw new Error("synthetic network failure");
       return real(c);
     };
-    let ok: boolean;
+    let ok = false;
+    let first = false;
     try {
       const grant = await readWaitToken(token);
       const found = grant ? await storeForHandle(grant.h) : null;
-      ok = grant ? (await confirmSpot(token, found)).ok : false;
+      const result = grant ? await confirmSpot(token, found) : null;
+      ok = result?.ok === true;
+      first = result?.first === true;
     } finally {
       redis.pipeline = real;
     }
     // At its worst the sign-up's first round is CONTACT_COMMANDS_MOST.upsertPublic (the deleted mark's time read and
     // the read back of an answer in another shape, which a healthy run does not make); each round more pays first.
     const worst = commands - signUp + (signUp > 0 ? CONTACT_COMMANDS_MOST.upsertPublic : 0);
-    return { commands, taken, ok, worst, signUp };
+    return { commands, taken, ok, first, worst, signUp };
   }
   const join = async (email: string, consent: boolean) => {
     is(`(control) ${email} joins`, await joinWaitlist({ store, product, email, consent, ip: "4.4.4.4", origin: "https://marktmorgen.com" }), "sent");
@@ -129,6 +135,19 @@ async function main(): Promise<void> {
     const again = await press(token);
     is("(control) pressed again, still confirmed", again.ok, true);
     is(`a second press (${again.worst} at its worst) is inside what it pays for (${(1 + again.taken) * page})`, again.worst <= (1 + again.taken) * page, true);
+    // Somebody deleted from the store who comes back, when the press that confirmed the spot could not finish the list: the
+    // next one also asks for the lead (lib/path-lead.ts), which it pays for itself.
+    const back = "wait-cost-back@example.com";
+    await real([["HSET", suppressedKey(store.listId!), suppressionPrint(store.listId!, back), String(Math.floor(Date.now() / 1000) - 86_400)]]);
+    const link = await join(back, true);
+    is("(control) their first press is not finished", (await press(link, true)).ok, false);
+    const lifts = await press(link);
+    is("(control) the next one is, and asks for the lead", [lifts.ok, lifts.first], [true, true]);
+    is(`that press (${lifts.worst} and the lead's ${PATH_LEAD_COMMANDS}) is inside what it pays for (${(1 + lifts.taken) * page})`, lifts.worst + PATH_LEAD_COMMANDS <= (1 + lifts.taken) * page, true);
+    const other = "wait-cost-other@example.com";
+    await real([["HSET", suppressedKey(store.listId!), suppressionPrint(store.listId!, other), String(Math.floor(Date.now() / 1000) - 86_400)]]);
+    const once = await press(await join(other, true));
+    is("one that finishes at once asks too, and takes no more than anybody's first press", [once.ok, once.first, once.taken], [true, true, first.taken]);
     const quiet = await join("wait-cost-quiet@example.com", false);
     const plain = await press(quiet);
     is("(control) a press without the list's box confirms", plain.ok, true);

@@ -247,6 +247,14 @@ try {
   browser = await launch();
   // All helper contexts use intercepted synthetic APIs; workers must not bypass them.
   const createIsolatedContext = browser.newContext.bind(browser);
+  // No reading of the app's own still under way for 200 ms. One that failed as the page may be leaving is given 10
+  // seconds for the new document to come: a leave nobody awaited is then seen as one, and a page that stayed is not
+  // waited for until the minute runs out.
+  const readingsOver = () => {
+    if (window.__mmNavigationRsc?.some((entry) => !entry.done && !(performance.now() - entry.over >= 10_000))) { delete window.__mmRscIdleSince; return false; }
+    window.__mmRscIdleSince ??= performance.now();
+    return performance.now() - window.__mmRscIdleSince >= 200;
+  };
   browser.newContext = async (options = {}) => {
     const context = await createIsolatedContext({ ...options, serviceWorkers: "block" });
     await context.addInitScript(() => {
@@ -258,7 +266,8 @@ try {
       // beforeunload can be canceled (the page's own unload protection, which Playwright's dialog handling answers
       // by staying): a failure after it waits for the decision. pagehide is the real unload, and drops it. The document
       // stays when the harness says so (window.__mmStayed: a goto or reload that failed, a beforeunload dialog
-      // answered by staying, and the sweep over every open page before "no page threw"; a failed navigation request
+      // answered by staying, a page or its context closed with the document still there, and the sweep over every open
+      // page before "no page threw"; a failed navigation request
       // alone says nothing, since a navigation a newer one replaced fails its request while the page leaves), when a
       // second attempt to leave begins, or when pageshow restores it from the back/forward cache; then the failure is
       // thrown (Codex V's MEDIUM on #4844; Claude 4 AC on #5059: a leave canceled long ago must never swallow a
@@ -290,10 +299,12 @@ try {
         const entry = url.origin === location.origin && url.searchParams.has("_rsc") ? {done:false} : null;
         if (entry) window.__mmNavigationRsc.push(entry);
         // One of the app's own readings failed: whether the page left. One that stayed says so for the listener below.
-        // The reading itself is over: nothing that waits for the readings waits for that too (GPT-6.1 Terra on #6142).
+        // The reading itself is over, and says since when: what waits for the readings waits for that too, but only so
+        // long (readingsOver below; GPT-6.1 Terra on #6142).
         const left = async () => {
-          entry.done = true;
+          entry.over = performance.now();
           const didLeave = leaving || (pendingLeave ? await pendingLeave : false);
+          entry.done = true;
           if (!didLeave) console.error(`MM_RSC_FAILED_AND_STAYED ${url.href}`);
           return didLeave;
         };
@@ -314,18 +325,15 @@ try {
         // A no-script document cannot start fetch/RSC work or RAF polling.
         // Keep the full drain for every JavaScript-enabled helper context.
         if(options.javaScriptEnabled===false || page.isClosed() || page.url()==="about:blank")return;
-        await page.waitForFunction(()=>{
-          if(window.__mmNavigationRsc?.some(entry=>!entry.done)){delete window.__mmRscIdleSince;return false;}
-          window.__mmRscIdleSince??=performance.now();
-          return performance.now()-window.__mmRscIdleSince>=200;
-        },undefined,{timeout:60000});
+        await page.waitForFunction(readingsOver,undefined,{timeout:60000});
         await page.evaluate(()=>{delete window.__mmRscIdleSince;});
       };
       // The document stayed: a failure that waited for the leave is thrown now (window.__mmStayed above). A goto or
       // reload the harness itself saw fail says so, and so does a beforeunload dialog answered by staying; a failed
       // request of the main frame would also be reported for a navigation a newer one replaced (net::ERR_ABORTED),
       // where the page is in fact leaving, so it says nothing.
-      const stayed = () => page.isClosed() ? Promise.resolve() : page.evaluate(() => window.__mmStayed?.()).catch(() => undefined);
+      // A page with no document yet has nothing to say, and may never answer.
+      const stayed = () => page.isClosed() || page.url() === "about:blank" ? Promise.resolve() : page.evaluate(() => window.__mmStayed?.()).catch(() => undefined);
       const navigated = async (navigate) => {
         let response;
         try { response = await navigate(); } catch (error) { await stayed(); throw error; }
@@ -344,7 +352,7 @@ try {
       page.goto=async (...args)=>{await settle();return navigated(()=>goto(...args));};
       page.reload=async (...args)=>{await settle();return navigated(()=>reload(...args));};
       page.setViewportSize=async (...args)=>{await settle();const result=await resize(...args);await settle();return result;};
-      // A page closed while it is still there did not leave: what waited to know that is said before it goes.
+      // A page closed while its document is still there, once it had its time to leave, did not leave: what waited to know that is said before it goes.
       page.close=async (...args)=>{await settle();if(options.javaScriptEnabled!==false)await stayed();return close(...args);};
       return page;
     };
@@ -352,11 +360,7 @@ try {
     context.close=async (...args)=>{
       for(const page of context.pages()){
         if(options.javaScriptEnabled===false||page.isClosed()||page.url()==="about:blank")continue;
-        await page.waitForFunction(()=>{
-          if(window.__mmNavigationRsc?.some(entry=>!entry.done)){delete window.__mmRscIdleSince;return false;}
-          window.__mmRscIdleSince??=performance.now();
-          return performance.now()-window.__mmRscIdleSince>=200;
-        },undefined,{timeout:60000});
+        await page.waitForFunction(readingsOver,undefined,{timeout:60000});
         await page.evaluate(()=>{delete window.__mmRscIdleSince;window.__mmStayed?.();});
       }
       return closeContext(...args);

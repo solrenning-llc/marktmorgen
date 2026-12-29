@@ -27,9 +27,9 @@ const origin = "https://example.test";
 const failed = new TypeError("synthetic fetch failure");
 const idle = () => new Promise((resolve) => setImmediate(resolve));
 
-type Page = { said: string[]; window: { fetch: (input: string) => Promise<unknown>; __mmNavigationRsc?: { done: boolean }[]; __mmStayed?: () => void }; fire: (name: string, dispatched?: boolean) => void; advance: () => void };
+type Page = { said: string[]; window: { fetch: (input: string) => Promise<unknown>; __mmNavigationRsc?: { done: boolean; over?: number }[]; __mmStayed?: () => void }; fire: (name: string, dispatched?: boolean) => void; advance: () => void };
 
-function environment(answer?: () => Promise<string>): Page {
+function environment(answer?: () => Promise<string>, now = 0): Page {
   const events = new Map<string, (event: { isTrusted: boolean }) => void>();
   const timers = new Map<number, () => void>();
   let sequence = 0;
@@ -40,6 +40,7 @@ function environment(answer?: () => Promise<string>): Page {
     console: { error: (text: string) => said.push(text) },
     location: { origin, href: `${origin}/studio` },
     window,
+    performance: { now: () => now },
     addEventListener(name: string, handler: (event: { isTrusted: boolean }) => void) { events.set(name, handler); },
     setTimeout(callback: () => void) { const id = ++sequence; timers.set(id, callback); return id; },
     clearTimeout(id: number) { timers.delete(id); },
@@ -134,7 +135,7 @@ test("an answer cut off while it comes in: said on a page that stayed, dropped o
   going.fire("beforeunload");
   await going.window.fetch("/studio?_rsc=synthetic");
   await idle();
-  assert.deepEqual([going.said, going.window.__mmNavigationRsc?.[0]?.done], [[], true], "nothing to say yet, and the reading is over");
+  assert.deepEqual([going.said, going.window.__mmNavigationRsc?.[0]?.done], [[], false], "nothing to say yet");
   going.fire("pagehide");
   await idle();
   assert.deepEqual([going.said, going.window.__mmNavigationRsc?.[0]?.done], [[], true]);
@@ -144,17 +145,35 @@ test("an answer cut off while it comes in: said on a page that stayed, dropped o
   assert.deepEqual([whole.said, whole.window.__mmNavigationRsc?.[0]?.done], [[], true]);
 });
 
-test("a reading that failed is over at once, whatever the leave becomes: a reload or a close never waits a minute for it", async () => {
+/** What the harness waits for before a reload, a resize or a close, on one page at one moment. */
+const readingsOver = (window: Page["window"], now: number): boolean => {
+  const from = source.indexOf("const readingsOver = ");
+  const text = source.slice(from + "const readingsOver = ".length, source.indexOf("\n  };", from) + "\n  }".length);
+  return runInNewContext(`(${text})()`, { window, performance: { now: () => now } }) as boolean;
+};
+
+test("a reading that failed as the page may be leaving is waited for, for ten seconds and no longer", async () => {
   for (const answer of [undefined, async (): Promise<string> => { throw failed; }]) {
-    const page = environment(answer);
+    const page = environment(answer, 1_000);
     page.fire("beforeunload");
     void page.window.fetch("/studio?_rsc=synthetic").catch(() => undefined);
     await idle();
-    assert.deepEqual([page.said, page.window.__mmNavigationRsc?.[0]?.done], [[], true]);
+    // It failed at second 1. Until second 11 the new document may still come, and close or reload would say "stayed".
+    assert.deepEqual([1_000, 5_000, 10_999].map((now) => readingsOver(page.window, now)), [false, false, false]);
+    assert.deepEqual([readingsOver(page.window, 11_000), readingsOver(page.window, 11_199), readingsOver(page.window, 11_200)], [false, false, true]);
+    assert.deepEqual(page.said, []);
     page.window.__mmStayed?.();
     await idle();
     assert.deepEqual(page.said, [`MM_RSC_FAILED_AND_STAYED ${origin}/studio?_rsc=synthetic`], "and it is said once the page is known to have stayed");
   }
+  const flying = environment(() => new Promise<string>(() => {}), 1_000);
+  await flying.window.fetch("/studio?_rsc=synthetic");
+  assert.deepEqual([1_000, 50_000].map((now) => readingsOver(flying.window, now)), [false, false], "one still under way is waited for whole");
+  const answered = environment(async () => "answer", 1_000);
+  await answered.window.fetch("/studio?_rsc=synthetic");
+  await idle();
+  assert.deepEqual([1_000, 1_199, 1_200].map((now) => readingsOver(answered.window, now)), [false, false, true]);
+  assert.equal(source.split("page.waitForFunction(readingsOver,undefined,{timeout:60000})").length - 1, 2, "before a page moves on or closes, and before its context does");
 });
 
 test("a beforeunload that a step dispatches itself is no leave: a failure after it is reported at once", async () => {
@@ -164,9 +183,9 @@ test("a beforeunload that a step dispatches itself is no leave: a failure after 
   assert.equal(page.said.length, 1);
 });
 
-test("the harness says \"stayed\" where it knows it: a failed goto or reload, a beforeunload dialog answered by staying, and the sweep before \"no page threw\", never a failed navigation request", () => {
+test("the harness says \"stayed\" where it knows it: a failed goto or reload, a beforeunload dialog answered by staying, a page or a context closed, and the sweep before \"no page threw\", never a failed navigation request", () => {
   const harness = source.slice(last);
-  assert.match(harness, /const stayed = \(\) => page\.isClosed\(\) \? Promise\.resolve\(\) : page\.evaluate\(\(\) => window\.__mmStayed\?\.\(\)\)/);
+  assert.match(harness, /const stayed = \(\) => page\.isClosed\(\) \|\| page\.url\(\) === "about:blank" \? Promise\.resolve\(\) : page\.evaluate\(\(\) => window\.__mmStayed\?\.\(\)\)/);
   assert.match(harness, /catch \(error\) \{ await stayed\(\); throw error; \}/);
   assert.match(harness, /if \(response === null\) await stayed\(\);/);
   assert.match(harness, /page\.goto=async \(\.\.\.args\)=>\{await settle\(\);return navigated\(\(\)=>goto\(\.\.\.args\)\);\};/);

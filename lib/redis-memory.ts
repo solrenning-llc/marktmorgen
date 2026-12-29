@@ -4746,7 +4746,8 @@ export class MemoryRedis {
         // Its expiry goes with it, as in Redis: a key made again under the same name starts with none (C7 TTL hunt).
         for (const one of [key, ...args]) {
           // Nor is one whose end is past, which Redis takes away before it counts (issue #5998, item 2; live() saw to the
-          // first). One that ends in this very millisecond is still there, as in Redis.
+          // first). One that ends in this very millisecond is still there, as in Redis, but for the first, which live() has
+          // taken away already (issue #6022).
           const ends = this.until.exact(one);
           const there = this.data.has(one) && !MemoryRedis.empty(this.data.get(one)) && !(ends !== undefined && ends < this.clockMs());
           if (this.data.delete(one) && there) gone += 1;

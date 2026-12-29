@@ -122,7 +122,10 @@ async function main() {
     is("paid in part: the email names what is left ($19), not the whole ($29)", [/\$19\b/.test(part.text), /\$29\b/.test(part.text)], [true, false]);
     const renewal = failedPlanEmail(failedPlan(sub("sub_renewal01")) as NonNullable<ReturnType<typeof failedPlan>>);
     is("the subject names the plan", renewal.subject, "Your Marktmorgen payment did not go through");
-    is("it says the amount", renewal.text.includes("The payment of $29 for your Marktmorgen plan did not go through."), true);
+    // What is owed can be less than the try that failed asked for, so no amount is given to that payment (review of #6145).
+    is("it says which payment failed", renewal.text.includes("The payment for your Marktmorgen plan did not go through."), true);
+    is("and what is still owed", renewal.text.includes("Amount still owed: $29."), true);
+    is("paid in part: $19 is what is owed, not the payment that failed", [part.text.includes("Amount still owed: $19."), /payment of/i.test(part.text)], [true, false]);
     is("it gives the page that pays it", renewal.text.includes("https://invoice.stripe.com/i/sub_renewal01"), true);
     // 232 [CA1] unit 4: a renewal that failed stops what costs us to run; the email says so, and never that the store keeps selling.
     is("it no longer says the store keeps selling", renewal.text.includes("keeps taking payments"), false);
@@ -134,6 +137,7 @@ async function main() {
       afterTrial: true,
     });
     is("after a trial, the subject says the trial ended", first.subject, "Your Marktmorgen trial has ended: the first payment did not go through");
+    is("it says which payment failed, and what is still owed", first.text.includes("the first payment did not go through. Your bank may have declined it, or the card may have expired. Amount still owed: $29."), true);
     is("and it does not promise a grace there is not", first.text.includes("keeps taking payments"), false);
     is("it says the checkout has stopped", first.text.includes("Until it is paid, your checkout cannot take money."), true);
   }

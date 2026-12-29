@@ -164,22 +164,25 @@ export type FailedPlan = {
 
 const INVOICE_ID = /^in_[A-Za-z0-9]{6,64}$/;
 
-/** The failed payment a past-due subscription is waiting on, if it can be paid from an email. */
-export function failedPlan(subscription: Record<string, unknown>): FailedPlan | null {
+/**
+ * The failed payment a past-due subscription is waiting on, if it can be paid from an email. Its amount is what is
+ * still owed, which is what the page to pay on asks for (#4419): an invoice paid in part owes its balance. Read by
+ * `amount_due`, it is the invoice that failed, whatever its balance says: enough to write it down, not to ask for money.
+ */
+export function failedPlan(subscription: Record<string, unknown>, figure: "amount_remaining" | "amount_due" = "amount_remaining"): FailedPlan | null {
   const id = typeof subscription.id === "string" ? subscription.id : "";
   // An add-on whose payment failed simply stops answering: the plan's words ("your checkout stops") are not about it.
   if (!id || subscription.status !== "past_due" || isAddOn(subscription)) return null;
   const customer = subscription.customer as { email?: unknown } | string | null;
   const email = customer && typeof customer === "object" && typeof customer.email === "string" ? customer.email.trim() : "";
   const invoice = subscription.latest_invoice as
-    | { id?: unknown; status?: unknown; amount_remaining?: unknown; hosted_invoice_url?: unknown; next_payment_attempt?: unknown; billing_reason?: unknown }
+    | { id?: unknown; status?: unknown; amount_remaining?: unknown; amount_due?: unknown; hosted_invoice_url?: unknown; next_payment_attempt?: unknown; billing_reason?: unknown }
     | string
     | null;
   // Only the subscription's own invoice (#4449): another subscription's or customer's never gives this email its link.
   if (!invoice || typeof invoice !== "object" || !ownLatestInvoice(subscription, invoice as Record<string, unknown>)) return null;
   const invoiceId = typeof invoice.id === "string" && INVOICE_ID.test(invoice.id) ? invoice.id : "";
-  // What is still owed, which is what the page to pay on asks for (#4419): an invoice paid in part owes its balance.
-  const amountCents = Number.isSafeInteger(invoice.amount_remaining) ? (invoice.amount_remaining as number) : 0;
+  const amountCents = Number.isSafeInteger(invoice[figure]) ? (invoice[figure] as number) : 0;
   const payUrl = typeof invoice.hosted_invoice_url === "string" ? invoice.hosted_invoice_url : "";
   // Only an invoice still open, with money on it, a page to pay it on and an
   // address to write to. Anything else is Stripe's to settle.
@@ -195,7 +198,8 @@ export function failedPlan(subscription: Record<string, unknown>): FailedPlan | 
 /** The email itself, plain text. */
 export function failedPlanEmail(failed: FailedPlan): { subject: string; text: string } {
   const name = PLAN_NAMES[failed.tier];
-  const price = money(failed.amountCents);
+  // Said as what is owed, not as the payment that failed: part of the invoice may have been paid since.
+  const owed = `Amount still owed: ${money(failed.amountCents)}.`;
   const studio = `${SITE_URL}/studio#billing`;
   return {
     subject: failed.afterTrial
@@ -205,8 +209,8 @@ export function failedPlanEmail(failed: FailedPlan): { subject: string; text: st
       "Hello,",
       "",
       failed.afterTrial
-        ? `Your free trial of ${name} has ended, and the first payment of ${price} did not go through. Your bank may have declined it, or the card may have expired.`
-        : `The payment of ${price} for your ${name} plan did not go through. Your bank may have declined it, or the card may have expired.`,
+        ? `Your free trial of ${name} has ended, and the first payment did not go through. Your bank may have declined it, or the card may have expired. ${owed}`
+        : `The payment for your ${name} plan did not go through. Your bank may have declined it, or the card may have expired. ${owed}`,
       "",
       "Pay it here, with the same card or another one. It is Stripe's own page, and the card you use becomes the one your plan is charged on from now on:",
       failed.payUrl,
@@ -241,7 +245,16 @@ export async function sendFailedPlanNotices(): Promise<{ sent: number; failed: n
     for (const subscription of data) {
       counts.seen += 1;
       const due = failedPlan(subscription);
-      if (!due) continue;
+      if (!due) {
+        // No balance to ask for, so no email. A renewal Stripe calls unpaid is still written down as unpaid.
+        try {
+          if (failedPlan(subscription, "amount_due")) await recordUnpaidRenewal(subscription);
+        } catch (error) {
+          counts.failed += 1;
+          console.error("writing down an unpaid renewal did not work", error);
+        }
+        continue;
+      }
       // Claimed before anything is done, so a second run never writes twice.
       const key = `nl:remind:failed:${due.invoice}`;
       const [claimed] = await redisPipeline([["SET", key, "1", "NX", "EX", 90 * DAY]]);

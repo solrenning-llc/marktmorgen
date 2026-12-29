@@ -18,6 +18,7 @@
  */
 import { NO_SAVE, canOffer, parseSaveOffer, saveOn, saveWords } from "@/lib/save-offer";
 import { failedPaymentEmail } from "@/lib/payment-recovery";
+import { LANGUAGES, type LanguageCode } from "@/lib/store-language";
 import { done, is, part } from "./check";
 
 part("What is kept of an offer, and what reads as off");
@@ -68,9 +69,10 @@ is("the subject says what happened, from whom", member.subject, "Your payment to
 // The first draft read "your The Inner Circle Membership membership".
 is(
   "any product name reads right",
-  member.text.includes("The latest payment of $29 for The Inner Circle Membership didn't go through."),
+  member.text.includes("The latest payment for The Inner Circle Membership didn't go through."),
   true,
 );
+is("what is still owed is said as that, not as the payment that failed", [member.text.includes("Amount still owed: $29."), member.text.includes("payment of")], [true, false]);
 is("the link that pays it is in it", member.text.includes(base.payUrl), true);
 is("it says the card is kept for next time", member.text.includes("used for your next payments too"), true);
 is("it says exactly when the card is tried again", member.text.includes("the card on file is tried again on October 3"), true);
@@ -85,7 +87,27 @@ is("and it offers the way out", member.text.includes("To cancel instead"), true)
 
 const unknown = failedPaymentEmail({ ...base, title: null, isPlan: false });
 // The first draft read "your your membership".
-is("no product name still reads right", unknown.text.includes("The latest payment of $29 to Harbor Kitchen didn't go through."), true);
+is("no product name still reads right", unknown.text.includes("The latest payment to Harbor Kitchen didn't go through."), true);
+is("and says what is still owed", unknown.text.includes("Amount still owed: $29."), true);
+
+// $100 failed, $40 was paid since: $60 is what is owed, and no language may call it the payment that failed (review of #6145).
+const OWED: Record<LanguageCode, string> = {
+  en: "Amount still owed: $60.",
+  es: "Importe pendiente: $60.",
+  fr: "Montant restant à payer\u00a0: $60.",
+  de: "Noch offen: $60.",
+  it: "Importo ancora da pagare: $60.",
+  nl: "Nog te betalen: $60.",
+  pt: "Valor ainda por pagar: $60.",
+};
+for (const language of Object.keys(LANGUAGES) as LanguageCode[]) {
+  for (const title of ["The Inner Circle", null]) {
+    const mail = failedPaymentEmail({ ...base, amount: "$60", title, isPlan: false, language });
+    const line = mail.text.split("\n").find((l) => l.includes("$60")) ?? "";
+    is(`${language}, ${title ? "with" : "without"} the product's name: the amount is said once, last, as what is owed`,
+      [mail.text.split("$60").length - 1, line.endsWith(` ${OWED[language]}`), line.includes(title ?? "Harbor Kitchen")], [1, true, true]);
+  }
+}
 
 const plan = failedPaymentEmail({ ...base, title: "Pricing Course", isPlan: true });
 // A payment plan pays for something already handed over: there is no access

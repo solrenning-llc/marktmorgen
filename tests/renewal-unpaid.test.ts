@@ -237,6 +237,41 @@ async function main() {
     is("an unknown reply is refused even once the renewal is written down", refused, true);
     is("and the written day is kept", (await storeForEmail(owner))!.renewalUnpaidSince, recorded);
 
+    // A balance that does not read, or none left, sends no email (#4419). Stripe still says the renewal is unpaid, and
+    // that is written down all the same (review of #6145).
+    for (const [label, left] of [["no balance", undefined], ["a null balance", null], ["a balance as text", "44900"], ["a balance with a fraction", 0.5], ["a balance below zero", -1], ["nothing left", 0]] as const) {
+      await setup();
+      list = [subscription("past_due", {}, { amount_remaining: left })];
+      const quiet = await sendFailedPlanNotices();
+      const store = (await storeForEmail(owner))!;
+      is(`${label}: recorded unpaid, no longer paid up`, [(store.renewalUnpaidSince ?? 0) > 0, isPaidUp(store)], [true, false]);
+      is(`${label}: no email, no failure, no claim, nothing changed at Stripe`,
+        [quiet, emails.length, (await redis.pipeline([["GET", "nl:remind:failed:in_RenewalUnpaid01"]]))[0], asked.filter((a) => a.startsWith("POST")).length],
+        [{ sent: 0, failed: 0, seen: 1 }, 0, null, 0]);
+    }
+    const firstDay = (await storeForEmail(owner))!.renewalUnpaidSince;
+    list = [subscription("past_due")];
+    is("the balance reads on a later run: the one email goes, and the first day is kept",
+      [(await sendFailedPlanNotices()).sent, emails.length, (await storeForEmail(owner))!.renewalUnpaidSince], [1, 1, firstDay]);
+    // The same invoice when it is not one to record: paid, another subscription's, nothing billed, or after a trial.
+    for (const [label, over, invoice] of [
+      ["an invoice already paid", {}, { status: "paid", amount_remaining: 0 }],
+      ["another subscription's invoice", {}, { subscription: "sub_NotThisStore01", amount_remaining: undefined }],
+      ["an invoice with nothing on it", {}, { amount_due: 0, amount_remaining: 0 }],
+      ["the first payment after a trial", { trial_end: paidPeriod(NOW * 1_000).start }, { amount_remaining: undefined }],
+    ] as const) {
+      await setup();
+      list = [subscription("past_due", over, invoice)];
+      is(`${label}: no email and nothing recorded`, [await sendFailedPlanNotices(), emails.length, (await storeForEmail(owner))!.renewalUnpaidSince], [{ sent: 0, failed: 0, seen: 1 }, 0, 0]);
+    }
+    // A record that could not be made is counted, and the plans after it still get their turn.
+    await setup();
+    const unread = subscription("past_due", {}, { amount_remaining: undefined });
+    delete unread.cancel_at;
+    const other = "sub_RenewalUnpaid02";
+    list = [unread, subscription("past_due", { id: other }, { id: "in_RenewalUnpaid02", subscription: other })];
+    is("a record that fails is counted as failed, and the next plan is still read", [await sendFailedPlanNotices(), emails.length], [{ sent: 1, failed: 1, seen: 2 }, 1]);
+
     // Another store's subscription: nothing of this store is touched.
     await setup();
     is("a subscription the store did not write down is not recorded", await recordUnpaidRenewal({ ...subscription("past_due"), id: "sub_NotThisStore01" }), null);

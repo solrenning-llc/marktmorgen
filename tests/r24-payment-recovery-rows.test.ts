@@ -108,6 +108,7 @@ async function main(): Promise<void> {
   await run();
   const names = (n: string) => to(`fail${n}@example.com`).map((m) => [/\$60\b/.test(m.text), /\$100\b/.test(m.text)]);
   is("$40 of $100 paid: one email, for $60", names("0021"), [[true, false]]);
+  is("and says it is what is still owed, not the payment that failed", to("fail0021@example.com").map((m) => [m.text.includes("Amount still owed: $60."), m.text.includes("payment of")]), [[true, false]]);
   is("nothing left to pay: no email, no claim, nothing changed at Stripe", [names("0022"), await markOf("in_RtfFail0022"), saved.includes("sub_RtfFail0022")], [[], null, false]);
   is("nothing paid yet: one email, for the whole $100", names("0023"), [[false, true]]);
 

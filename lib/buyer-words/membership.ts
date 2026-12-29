@@ -359,10 +359,11 @@ const en = {
   // ---- A renewal that did not go through --------------------------------------------------------------
   failedSubject: (store: string) => `Your payment to ${store} didn't go through`,
   hi: "Hi,",
+  /** `amount` is what is still owed. It is not said of the payment that failed: part of it may have been paid since. */
   failedFor: (amount: string, title: string) =>
-    `The latest payment of ${amount} for ${title} didn't go through. This happens when a card expires, is replaced, or is declined by the bank.`,
+    `The latest payment for ${title} didn't go through. This happens when a card expires, is replaced, or is declined by the bank. Amount still owed: ${amount}.`,
   failedTo: (amount: string, store: string) =>
-    `The latest payment of ${amount} to ${store} didn't go through. This happens when a card expires, is replaced, or is declined by the bank.`,
+    `The latest payment to ${store} didn't go through. This happens when a card expires, is replaced, or is declined by the bank. Amount still owed: ${amount}.`,
   payHere: "Pay it here, with the same card or a new one:",
   cardKept: "The card you pay with is used for your next payments too, so this only has to be done once.",
   /** `date` is a day and month: "October 3". */
@@ -731,9 +732,9 @@ const es: MembershipWords = {
   failedSubject: (store) => `Tu pago a ${store} no se completó`,
   hi: "Hola,",
   failedFor: (amount, title) =>
-    `El último pago de ${amount} por ${title} no se completó. Esto pasa cuando una tarjeta expira, se sustituye o el banco la rechaza.`,
+    `El último pago por ${title} no se completó. Esto pasa cuando una tarjeta expira, se sustituye o el banco la rechaza. Importe pendiente: ${amount}.`,
   failedTo: (amount, store) =>
-    `El último pago de ${amount} a ${store} no se completó. Esto pasa cuando una tarjeta expira, se sustituye o el banco la rechaza.`,
+    `El último pago a ${store} no se completó. Esto pasa cuando una tarjeta expira, se sustituye o el banco la rechaza. Importe pendiente: ${amount}.`,
   payHere: "Págalo aquí, con la misma tarjeta o con una nueva:",
   cardKept: "La tarjeta con la que pagues se usa también para tus próximos pagos, así que solo tienes que hacerlo una vez.",
   triedAgainPlan: (date) => `Si no haces nada, se vuelve a intentar el cobro en la tarjeta registrada el ${date}.`,
@@ -1108,9 +1109,9 @@ const fr: MembershipWords = {
   failedSubject: (store) => `Votre paiement à ${store} n'a pas abouti`,
   hi: "Bonjour,",
   failedFor: (amount, title) =>
-    `Le dernier paiement de ${amount} pour ${title} n'a pas abouti. Cela arrive quand une carte expire, est remplacée ou est refusée par la banque.`,
+    `Le dernier paiement pour ${title} n'a pas abouti. Cela arrive quand une carte expire, est remplacée ou est refusée par la banque. Montant restant à payer${S}: ${amount}.`,
   failedTo: (amount, store) =>
-    `Le dernier paiement de ${amount} à ${store} n'a pas abouti. Cela arrive quand une carte expire, est remplacée ou est refusée par la banque.`,
+    `Le dernier paiement à ${store} n'a pas abouti. Cela arrive quand une carte expire, est remplacée ou est refusée par la banque. Montant restant à payer${S}: ${amount}.`,
   payHere: `Réglez-le ici, avec la même carte ou une nouvelle${S}:`,
   cardKept: "La carte avec laquelle vous payez sert aussi pour vos prochains paiements, vous n'avez donc à le faire qu'une fois.",
   triedAgainPlan: (date) => `Si vous ne faites rien, une nouvelle tentative sera faite sur la carte enregistrée le ${date}.`,
@@ -1491,9 +1492,9 @@ const de: MembershipWords = {
   failedSubject: (store) => `Ihre Zahlung an ${store} ist nicht durchgegangen`,
   hi: "Hallo,",
   failedFor: (amount, title) =>
-    `Die letzte Zahlung von ${amount} für ${title} ist nicht durchgegangen. Das passiert, wenn eine Karte abläuft, ersetzt wird oder von der Bank abgelehnt wird.`,
+    `Die letzte Zahlung für ${title} ist nicht durchgegangen. Das passiert, wenn eine Karte abläuft, ersetzt wird oder von der Bank abgelehnt wird. Noch offen: ${amount}.`,
   failedTo: (amount, store) =>
-    `Die letzte Zahlung von ${amount} an ${store} ist nicht durchgegangen. Das passiert, wenn eine Karte abläuft, ersetzt wird oder von der Bank abgelehnt wird.`,
+    `Die letzte Zahlung an ${store} ist nicht durchgegangen. Das passiert, wenn eine Karte abläuft, ersetzt wird oder von der Bank abgelehnt wird. Noch offen: ${amount}.`,
   payHere: "Bezahlen Sie sie hier, mit derselben oder einer neuen Karte:",
   cardKept: "Die Karte, mit der Sie bezahlen, wird auch für Ihre nächsten Zahlungen verwendet, Sie müssen das also nur einmal tun.",
   triedAgainPlan: (date) => `Wenn Sie nichts tun, wird am ${date} erneut versucht, die hinterlegte Karte zu belasten.`,
@@ -1869,9 +1870,9 @@ const it: MembershipWords = {
   failedSubject: (store) => `Il tuo pagamento a ${store} non è andato a buon fine`,
   hi: "Ciao,",
   failedFor: (amount, title) =>
-    `L'ultimo pagamento di ${amount} per ${title} non è andato a buon fine. Succede quando una carta scade, viene sostituita o viene rifiutata dalla banca.`,
+    `L'ultimo pagamento per ${title} non è andato a buon fine. Succede quando una carta scade, viene sostituita o viene rifiutata dalla banca. Importo ancora da pagare: ${amount}.`,
   failedTo: (amount, store) =>
-    `L'ultimo pagamento di ${amount} a ${store} non è andato a buon fine. Succede quando una carta scade, viene sostituita o viene rifiutata dalla banca.`,
+    `L'ultimo pagamento a ${store} non è andato a buon fine. Succede quando una carta scade, viene sostituita o viene rifiutata dalla banca. Importo ancora da pagare: ${amount}.`,
   payHere: "Pagalo qui, con la stessa carta o con una nuova:",
   cardKept: "La carta con cui paghi viene usata anche per i tuoi prossimi pagamenti, quindi basta farlo una volta.",
   triedAgainPlan: (date) => `Se non fai nulla, l'addebito sulla carta registrata verrà ritentato ${il(date)}.`,
@@ -2239,9 +2240,9 @@ const nl: MembershipWords = {
   failedSubject: (store) => `Je betaling aan ${store} is niet gelukt`,
   hi: "Hallo,",
   failedFor: (amount, title) =>
-    `De laatste betaling van ${amount} voor ${title} is niet gelukt. Dat gebeurt als een kaart verloopt, wordt vervangen of door de bank wordt geweigerd.`,
+    `De laatste betaling voor ${title} is niet gelukt. Dat gebeurt als een kaart verloopt, wordt vervangen of door de bank wordt geweigerd. Nog te betalen: ${amount}.`,
   failedTo: (amount, store) =>
-    `De laatste betaling van ${amount} aan ${store} is niet gelukt. Dat gebeurt als een kaart verloopt, wordt vervangen of door de bank wordt geweigerd.`,
+    `De laatste betaling aan ${store} is niet gelukt. Dat gebeurt als een kaart verloopt, wordt vervangen of door de bank wordt geweigerd. Nog te betalen: ${amount}.`,
   payHere: "Betaal hem hier, met dezelfde kaart of een nieuwe:",
   cardKept: "De kaart waarmee je betaalt, wordt ook voor je volgende betalingen gebruikt, dus dit hoeft maar één keer.",
   triedAgainPlan: (date) => `Als je niets doet, wordt op ${date} opnieuw geprobeerd de opgeslagen kaart te belasten.`,
@@ -2609,9 +2610,9 @@ const pt: MembershipWords = {
   failedSubject: (store) => `O seu pagamento a ${store} não foi concluído`,
   hi: "Olá,",
   failedFor: (amount, title) =>
-    `O último pagamento de ${amount} por ${title} não foi concluído. Isto acontece quando um cartão expira, é substituído ou é recusado pelo banco.`,
+    `O último pagamento por ${title} não foi concluído. Isto acontece quando um cartão expira, é substituído ou é recusado pelo banco. Valor ainda por pagar: ${amount}.`,
   failedTo: (amount, store) =>
-    `O último pagamento de ${amount} a ${store} não foi concluído. Isto acontece quando um cartão expira, é substituído ou é recusado pelo banco.`,
+    `O último pagamento a ${store} não foi concluído. Isto acontece quando um cartão expira, é substituído ou é recusado pelo banco. Valor ainda por pagar: ${amount}.`,
   payHere: "Pague-o aqui, com o mesmo cartão ou com um novo:",
   cardKept: "O cartão com que pagar é usado também nos seus próximos pagamentos, por isso só tem de fazer isto uma vez.",
   triedAgainPlan: (date) => `Se não fizer nada, a cobrança no cartão registado será tentada novamente a ${date}.`,

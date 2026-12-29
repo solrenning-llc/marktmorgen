@@ -3,7 +3,7 @@ sends one call, on throwaway git repositories and folders, fake replies and loca
 is touched and no network outside this machine is used.
 Run: python3 tooling/api-review/test_review.py; CI runs it in two shares (TEST_REVIEW_SHARE, share() below), in
 tests/api-review-tool.test.ts and tests/api-review-tool-2.test.ts."""
-import io, os, shutil, signal, stat, subprocess, sys, tempfile, threading, time, warnings
+import inspect, io, os, shutil, signal, stat, subprocess, sys, tempfile, threading, time, types, warnings
 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -3849,7 +3849,6 @@ def into_faked():
 def into_interrupted():
     """parse_stream with into, interrupted (KeyboardInterrupt, raised by a trace) as into is filled: whether the reply was
     closed."""
-    import inspect
     lines, first = inspect.getsourcelines(review.parse_stream)
     at = first + next(i for i, l in enumerate(lines) if "into.clear()" in l)
     reply, fired = Lines([COST]), []

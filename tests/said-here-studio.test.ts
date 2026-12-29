@@ -67,6 +67,16 @@ async function main(): Promise<void> {
   const other = away("https://marktmorgen.com", studioPath({ sid: "f".repeat(32) }, "billing=on")).headers.get("Location")!;
   is("not said of this one", (await shows(other))("You are subscribed"), false);
 
+  part("A site not set up yet: it has no key to sign with, and says why nothing happened");
+  const secrets = ["NIMBUS_DATA_KEY", "STRIPE_SECRET_KEY"].map((name) => [name, process.env[name]] as const);
+  for (const [name] of secrets) delete process.env[name];
+  for (const [query, title] of [
+    ["billing=unavailable", "Paying is not switched on yet"], ["stripe=unavailable", "Connecting is not switched on yet"],
+    ["paypal=unavailable#paypal", "PayPal is not switched on here yet"], ["assistant=unavailable", "unavailable"],
+  ]) is(`Was RED: ${query}`, (await shows(away("https://marktmorgen.com", studioPath(store, query)).headers.get("Location")!))(title), true);
+  is("and never that something did", (await shows(studioPath(store, "billing=on")))("You are subscribed"), false);
+  for (const [name, value] of secrets) if (value !== undefined) process.env[name] = value;
+
   part("Back from Stripe's payment page, which nothing of ours signs");
   const back = await shows(studioPath(store, "billing=canceled"));
   is("said without a claim about a charge", [back("You left the payment page"), back("Nothing was started")], [true, false]);

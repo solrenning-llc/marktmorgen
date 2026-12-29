@@ -994,7 +994,8 @@ export default async function StudioPage({
   // The writing help, and what is left of it this month: read once for the whole studio page.
   const ai = store && aiAvailableFor(store) ? aiOnValue(true, firstReads.aiLeft ? await firstReads.aiLeft : null) : aiOnValue(false, null);
   // What happened to money or to an account that takes it is said only when one of our routes just said it
-  // (lib/said-here.ts), never by the address alone (#4399).
+  // (lib/said-here.ts), never by the address alone (#4399). A site with no key to sign with
+  // is not set up: there the address says only what is not switched on.
   const said = saidHere(params, store?.sid ?? "");
   // Stripe itself sends the creator here when they leave its payment page: words that hold whatever happened there.
   const leftStripe = BILLING_ALIASES[String(params.billing)] ?? params.billing;

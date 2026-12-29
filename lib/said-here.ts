@@ -9,6 +9,9 @@
  * the same store, before that time. The signature is made only by a route that just acted on that store for somebody
  * allowed to, so what it says is true for whoever opens it. Without it the page shows no outcome and goes on reading
  * the store's real state. Nothing is stored for it.
+ *
+ * A site not set up yet has no key to sign with, and its Stripe is not set up either. There, the address alone may say
+ * only that: something is not switched on, or there is no store yet. Neither says that anything happened.
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { deriveKey } from "@/lib/secret-box";
@@ -45,17 +48,19 @@ export function withSaid(path: string, now = Date.now()): string {
 
 /**
  * The outcomes this address may say on a page drawn for `store` (its id, "" when it has none): all of them when they
- * are signed for that store and not too old, and none otherwise.
+ * are signed for that store and not too old, and none otherwise. With no key to sign with, only that something is not
+ * switched on, or that there is no store yet on a page that has none.
  */
 export function saidHere(query: Query, store: string, now = Date.now()): Said {
-  const proof = typeof query[SAID_PARAM] === "string" ? /^(\d{9,11})\.([0-9a-f]{40})$/.exec(query[SAID_PARAM]) : null;
-  const until = Number(proof?.[1]);
-  if (!proof || until < Math.floor(now / 1000)) return {};
+  const key = deriveKey("said-here");
   const said: Said = {};
   for (const name of SAID) {
     const value = query[name];
-    if (typeof value === "string") said[name] = value;
+    if (typeof value === "string" && (key || value === "unavailable" || (name === "stripe" && value === "nostore" && !store))) said[name] = value;
   }
-  const key = deriveKey("said-here");
-  return key && timingSafeEqual(Buffer.from(signed(key, store, said, until)), Buffer.from(proof[2])) ? said : {};
+  if (!key) return said;
+  const proof = typeof query[SAID_PARAM] === "string" ? /^(\d{9,11})\.([0-9a-f]{40})$/.exec(query[SAID_PARAM]) : null;
+  const until = Number(proof?.[1]);
+  if (!proof || until < Math.floor(now / 1000)) return {};
+  return timingSafeEqual(Buffer.from(signed(key, store, said, until)), Buffer.from(proof[2])) ? said : {};
 }

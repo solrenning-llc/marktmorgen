@@ -62,12 +62,17 @@ async function main(): Promise<void> {
   is("an earlier refund not settled yet: to look at", drawn(await page({ store: sid }), "refund"), ["notice-warn", "busy"]);
   is("a tab opened with no store in its address, and one signed", [(await title(queryOf(withSaid("/studio/refund?done=refunded")))).includes(words), (await title({ done: "refunded" })).includes(words)], [true, false]);
 
-  part("With no key to sign with, nothing is signed and nothing is believed");
+  part("With no key to sign with, nothing is signed, and nothing that says something happened is believed");
   const signedNow = queryOf(withSaid(`/studio?store=${sid}&billing=on`));
   const secrets = ["NIMBUS_DATA_KEY", "STRIPE_SECRET_KEY"].map((name) => [name, process.env[name]] as const);
   for (const [name] of secrets) delete process.env[name];
   is("the address goes out as it was, and a signature is not one", [withSaid(`/studio?store=${sid}&billing=on`), saidHere(signedNow, sid)], [`/studio?store=${sid}&billing=on`, {}]);
+  const alone = (path: string, store: string) => saidHere(queryOf(withSaid(path)), store);
+  is("Was RED: only that something is not switched on is said by the address alone", ["billing", "stripe", "assistant", "paypal"].map((name) => [alone(`/studio?store=${sid}&${name}=unavailable`, sid), alone(`/studio?store=${sid}&${name}=on`, sid)]), ["billing", "stripe", "assistant", "paypal"].map((name) => [{ [name]: "unavailable" }, {}]));
+  is("and that there is no store yet, on a page drawn with none", [alone("/studio?stripe=nostore", ""), alone(`/studio?store=${sid}&stripe=nostore`, sid), alone("/studio?billing=nostore", "")], [{ stripe: "nostore" }, {}, {}]);
+  is("one that says something happened is left out from beside them", alone(`/studio?store=${sid}&billing=unavailable&paypal=ready`, sid), { billing: "unavailable" });
   for (const [name, value] of secrets) if (value !== undefined) process.env[name] = value;
+  is("with a key they are signed too, and never believed without it", [alone(`/studio?store=${sid}&billing=unavailable`, sid), saidHere({ store: sid, billing: "unavailable" }, sid), saidHere({ stripe: "nostore" }, "")], [{ billing: "unavailable" }, {}, {}]);
   is("(control) with it again, believed", saidHere(signedNow, sid), { billing: "on" });
 
   part("What a signature holds for");

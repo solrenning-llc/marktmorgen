@@ -54,7 +54,7 @@ const toasts: string[] = [];
 const page = globalThis as unknown as { window?: unknown; CustomEvent: unknown };
 page.CustomEvent = class { constructor(readonly name: string, readonly init: { detail: string }) {} };
 
-async function order(answer: Record<string, unknown>): Promise<{ said: string[]; wrote: unknown[]; asked: unknown[] }> {
+async function order(answer: Record<string, unknown>): Promise<{ said: string[]; stays: unknown[]; wrote: unknown[]; asked: unknown[] }> {
   const course = {
     id: "c".repeat(32), certificate: false, startsAt: null,
     modules: [{ id: "module000006", title: "Module 1", dripDays: 0, lessons: [{ id: LESSON, title: "Knife skills", preview: false, video: { pathname: PATH, name: "Knife skills.mp4", bytes: 1, contentType: "video/mp4", addedAt: "2026-12-01T00:00:00.000Z" }, files: [], link: null, hasBody: false, quiz: null }] }],

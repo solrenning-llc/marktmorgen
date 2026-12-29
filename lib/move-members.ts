@@ -212,7 +212,7 @@ export async function inviteMembers(
   });
   // Taken before anything is written: an import past the store's room stops
   // with DataRoomError and says so (lib/imports.ts).
-  const { own, others } = await ownInvites(statsId, job, erased ? made.filter((m) => tried.has(m.row)) : []);
+  const { own, others } = await ownInvites(statsId, job, made.filter((m) => tried.has(m.row)));
   const asked = made.filter((m) => !own.has(m.field) && !others.has(m.field));
   if (!asked.length) return made.map((m) => (own.has(m.field) ? m.field : null));
   const longest = Math.max(...asked.map(({ row }) => linkSeconds(row.renews, now)));
@@ -234,41 +234,34 @@ export async function inviteMembers(
     });
   }
   const answers = await redisPipeline(made.map(({ field, value }) => ["HSETNX", invitesKey(statsId), field, value]));
+  const fresh = made.filter((_, i) => Number(answers[i]) === 1);
   // An address already invited to that membership was not written: its room goes back.
   const already = made.filter((_, i) => Number(answers[i]) !== 1).reduce((sum, m) => sum + m.bytes, 0);
   if (already > 0) await giveData(store, [{ slot: INVITES_SLOT, bytes: already }], now);
-  // One already invited by this same job and not kept was written by an earlier try of this step that failed before
-  // its link, its reminder or its email were seen to (issue #3957): its link and reminder are set again from its own
-  // record (the same token, the same renewal day) and it answers as new, so the import queues its email and counts it
-  // as added. Its room was taken by that earlier try, so it is given back above with the others not written now.
-  const { own: again } = await ownInvites(statsId, job, made.filter((_, i) => Number(answers[i]) === 0));
-  const fresh = [
-    ...made.filter((_, i) => Number(answers[i]) === 1).map(({ row, field, token }) => ({ renews: row.renews, field, token })),
-    ...[...again].map(([field, invite]) => ({ renews: invite.r, field, token: invite.t })),
-  ];
   if (fresh.length) {
-    const reminders = fresh.flatMap(({ renews, field }) => {
-      const when = reminderAt(renews, now);
+    const reminders = fresh.flatMap(({ row, field }) => {
+      const when = reminderAt(row.renews, now);
       return when ? [when, `${store.sid}|${field}`] : [];
     });
     await redisPipeline([
-      ...fresh.map(({ renews, field, token }) => ["SET", linkKey(token), JSON.stringify({ s: statsId, f: field }), "EX", linkSeconds(renews, now)]),
+      ...fresh.map(({ row, field, token }) => ["SET", linkKey(token), JSON.stringify({ s: statsId, f: field }), "EX", linkSeconds(row.renews, now)]),
       ...(reminders.length ? [["ZADD", DUE_KEY, ...reminders]] : []),
     ]);
   }
-  return made.map(({ field }, i) => (Number(answers[i]) === 1 || again.has(field) ? field : null));
+  return made.map(({ field }, i) => (Number(answers[i]) === 1 ? field : null));
 }
 
 /** ownInvites's one HMGET, in a members step done again (priced on every step). */
 export const INVITE_OWN_READ_COMMANDS = 1;
 
 /**
- * Of these invitations found already written, the ones this same job wrote and nobody has kept yet, by field, and
- * the fields of all the others: one HMGET, read exactly (CX-123 rule 24). A reply in any other shape throws, so the step is left as it was and done
- * again, never taken as somebody else's. Nothing is read when none was found already written.
+ * Of the invitations of these rows, which an earlier try of this step reached, the fields of the ones this same job
+ * wrote and nobody has kept yet, and the fields of all the others that are there: one HMGET, before anything is asked
+ * for, read exactly (CX-123 rule 24). A reply in any other shape throws, so the step is left as it was and done again,
+ * never taken as somebody else's. Nothing is read when no row was reached before.
  */
-async function ownInvites(statsId: string, job: string, found: { row: { email: string; productId: string }; field: string }[]): Promise<{ own: Map<string, Invite>; others: Set<string> }> {
-  const own = new Map<string, Invite>();
+async function ownInvites(statsId: string, job: string, found: { row: { email: string; productId: string }; field: string }[]): Promise<{ own: Set<string>; others: Set<string> }> {
+  const own = new Set<string>();
   const others = new Set<string>();
   if (!found.length) return { own, others };
   const replies: unknown = await redisPipeline([["HMGET", invitesKey(statsId), ...found.map((f) => f.field)]]);
@@ -279,7 +272,7 @@ async function ownInvites(statsId: string, job: string, found: { row: { email: s
   }
   found.forEach(({ row, field }, i) => {
     const invite = parseInvite(reply[i]);
-    if (invite && invite.job === job && !invite.kept && TOKEN_PATTERN.test(invite.t) && invite.e === normaliseEmail(row.email) && invite.p === row.productId) own.set(field, invite);
+    if (invite && invite.job === job && !invite.kept && TOKEN_PATTERN.test(invite.t) && invite.e === normaliseEmail(row.email) && invite.p === row.productId) own.add(field);
     else if (reply[i] !== null) others.add(field);
   });
   return { own, others };

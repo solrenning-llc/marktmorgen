@@ -139,9 +139,9 @@ const CHUNK: Record<ImportKind, number> = { contacts: 1_000, products: 50, purch
 export const IMPORT_STEP_ROWS: Readonly<Record<ImportKind, number>> = CHUNK;
 /**
  * What a step done again reads of what it may have written on the try that failed (issue #3957), priced on every
- * step, since any step can be one: a purchases step one HGET for each row it saw before that answered "already"
- * (grantedByThisImport, at most a step's rows), a members step one HMGET of the invitations found already written
- * (lib/move-members.ts ownInvites). Each record read is one this import wrote for one row, at most
+ * step, since any step can be one. Before it asks for anything, a purchases step reads one HGET for each row the
+ * earlier try reached (grantedByThisImport, at most a step's rows), and a members step one HMGET of the invitations of
+ * those rows (lib/move-members.ts ownInvites). A record this import wrote is of one row, at most
  * RETRY_OWN_ROW_BYTES (tests/import-mail-retry.test.ts measures both): a grant or an invitation alone, whatever else
  * a row of an import moves.
  */

@@ -8,12 +8,14 @@
  * known to be back keeps the copy there, so that the move is repaired: with its record naming the new address and the
  * account back at the old one, no list of the account had it.
  *
+ * Another store that is not read under its lock stops the move before anything is written; one that is gone stops nothing.
+ *
  * And the copy's own write, refused with its answer lost, was said as "taken" and left the copy at the new address.
  *
  * Synthetic accounts only; the in-memory Redis.
  */
 import { createHash } from "node:crypto";
-import { accountStores, claimHandle, createStore, moveAccount, storeForEmail } from "@/lib/store";
+import { accountStores, claimHandle, createStore, moveAccount, settleDoubledStore, storeForEmail } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -45,6 +47,11 @@ async function move(from: string, to: string, hook: (batch: Batch) => Promise<un
   }
 }
 const names = async (from: string, to: string) => [(await storeForEmail(from))?.name ?? null, (await storeForEmail(to))?.name ?? null];
+
+/** The names of the stores on this address's account. */
+const storesOf = async (address: string) => (await accountStores(address)).map((s) => s.name).sort();
+/** Where the account's other store is kept. */
+const otherKey = (stores: { extra: boolean; sid: string }[]) => ownerKey(`#${stores.find((s) => s.extra)!.sid}`);
 
 /** A change saved to the store at this address. */
 const edited = async (address: string) => {
@@ -80,7 +87,7 @@ async function main(): Promise<void> {
   {
     const { from, to } = await account();
     is("the edit and the old record are both there, for the repair", [await move(from, to, otherRefused(from, to, () => edited(to))), await names(from, to)], ["StoreBusyError", ["First", "Edited there"]]);
-    is("and it is said in the log", logged.filter((line) => line.includes("copy was not taken back")).length, 1);
+    is("and it is said in the log", logged.filter((line) => line.includes("copy is not known to be taken back")).length, 1);
   }
 
   part("The copy's own write not confirmed");
@@ -161,6 +168,50 @@ async function main(): Promise<void> {
       return undefined;
     };
     is("a record there that does not read: unknown, never taken", [await move(from, to, damaged), await names(from, to)], ["UnknownReplyError", ["First", null]]);
+  }
+
+  part("Another store that is not read under its lock stops the move before anything is written");
+  for (const [what, answer] of [["no reply", []], ["a record that does not read", ["{"]], ["no record", [null]]] as const) {
+    const { from, to } = await account();
+    const key = otherKey(await accountStores(from));
+    let locked = false;
+    let changes = 0;
+    const unread = async (batch: Batch) => {
+      if (batch[0][0] === "SET" && batch[0][1] === key.replace(":owner:", ":lock:")) locked = true;
+      if (batch.some((c) => c[0] === "DEL" || (c[0] === "EVAL" && String(c[1]).includes("fenced-set")))) changes += 1;
+      return locked && batch.length === 1 && batch[0][0] === "GET" && batch[0][1] === key ? [...answer] : undefined;
+    };
+    is(
+      `${what}: busy, nothing written or deleted, both stores on their account`,
+      [await move(from, to, unread), locked, changes, await names(from, to), await storesOf(from)],
+      ["StoreBusyError", true, 0, ["First", null], ["First", "Other"]],
+    );
+    is("and the next try moves both", [await move(from, to, async () => undefined), await storesOf(from), await storesOf(to)], ["ok", [], ["First", "Other"]]);
+  }
+
+  part("Another store that is gone, its id still in the account's list, stops neither a move nor a repair");
+  {
+    const { from, to } = await account();
+    await createStore(from, `goneshop${shops}`, "Gone", "");
+    await real([["DEL", ownerKey(`#${(await accountStores(from)).find((s) => s.name === "Gone")!.sid}`)]]);
+    is("the account moves with the stores it has", [await move(from, to, async () => undefined), await storesOf(from), await storesOf(to)], ["ok", [], ["First", "Other"]]);
+  }
+  {
+    const { from, to } = await account();
+    await createStore(from, `goneshop${shops}`, "Gone", "");
+    const gone = ownerKey(`#${(await accountStores(from)).find((s) => s.name === "Gone")!.sid}`);
+    let copy = "";
+    // The last step is lost: the first store is on both addresses, the other one names the new address.
+    redis.pipeline = (async (batch: Batch) => {
+      if (batch.some((c) => c[0] === "DEL" && c[1] === ownerKey(from))) throw new Error("connection lost");
+      return real(batch);
+    }) as typeof redis.pipeline;
+    await moveAccount(from, to, async (print) => void (copy = print)).catch(() => null);
+    await real([["DEL", gone]]);
+    redis.pipeline = (async (batch: Batch) => (batch.length === 1 && batch[0][0] === "GET" && batch[0][1] === gone ? [] : real(batch))) as typeof redis.pipeline;
+    is("no reply about it: the repair stops, the copy kept", [await settleDoubledStore(from, to, copy).catch((error) => (error as Error).constructor.name), await names(from, to)], ["StoreBusyError", ["First", "First"]]);
+    redis.pipeline = real;
+    is("known to be gone: the repair ends, with the stores there are back on the account", [await settleDoubledStore(from, to, copy).catch((error) => (error as Error).constructor.name), await names(from, to), await storesOf(from)], [from, ["First", null], ["First", "Other"]]);
   }
 
   part("The other store's own write, landed with its answer lost");

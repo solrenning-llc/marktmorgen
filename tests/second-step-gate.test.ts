@@ -719,7 +719,7 @@ async function main(): Promise<void> {
   }) as typeof redis.pipeline;
   const tAnswer = (await moveRoute(form(`${ORIGIN}/api/auth/move`, { token: tToken }))).headers.get("location");
   redis.pipeline = tPipe;
-  is("it says the move did not finish", tAnswer, `${ORIGIN}/signin?status=move-error`);
+  is("kept marked, so it says the account is in the middle of a move, not that nothing was changed", tAnswer, `${ORIGIN}/signin?status=move-busy`);
   is("but the store and the passkey stay together at the new address: nothing is split", [Boolean(await storeForEmail(TDST)), (await listPasskeys(TDST)).map((p) => p.id), (await listPasskeys(TMV)).length], [true, ["cred-tmv"], 0]);
 
   part("Locks lost midway leave nothing on two addresses");
@@ -803,7 +803,7 @@ async function main(): Promise<void> {
     return bPipe(commands);
   }) as typeof redis.pipeline;
   const brkAnswer = (await moveRoute(form(`${ORIGIN}/api/auth/move`, { token: brkToken }))).headers.get("location");
-  is("the move fails, and so does putting the passkeys back", brkAnswer, `${ORIGIN}/signin?status=move-error`);
+  is("the move fails, and so does putting the passkeys back: said as in the middle of a move", brkAnswer, `${ORIGIN}/signin?status=move-busy`);
   is("both addresses stay marked after the move returns", [await isMoving(BRK), await isMoving(BRD)], [true, true]);
   is("so nothing is added to the old address, even with the passkey away", await mayAddSecondStep(BRK, await openSession(BRK)), false);
   const tokenBrk = hex(String(Math.random()));
@@ -836,7 +836,7 @@ async function main(): Promise<void> {
   const bothAnswer = (await moveRoute(form(`${ORIGIN}/api/auth/move`, { token: bothToken }))).headers.get("location");
   redis.pipeline = oPipe;
   const bothStores = [Boolean(await storeForEmail(BOTH)), Boolean(await storeForEmail(BOTHD))];
-  is("a store left on both addresses", bothStores.every(Boolean) ? bothAnswer : "not on both", `${ORIGIN}/signin?status=move-error`);
+  is("a store left on both addresses", bothStores.every(Boolean) ? bothAnswer : "not on both", `${ORIGIN}/signin?status=move-busy`);
   const tokenBoth = hex(String(Math.random()));
   await redis.pipeline([["SET", `nl:auth:link:${hex(`nimbus-auth-link:${tokenBoth}`).slice(0, 40)}`, BOTH, "EX", 900]]);
   is("both are marked until the next login", [await isMoving(BOTH), await isMoving(BOTHD)], [true, true]);

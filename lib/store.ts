@@ -2241,9 +2241,11 @@ export async function withLiveStore<T>(
 
 /**
  * Holds the locks of several stores at once, one inside the other, and hands
- * `work` the stores as they are with all of them held. A key with no store
- * behind it is left out. Only for a change that has to write several stores
- * in one go: moving an account's stores to a new address.
+ * `work` the stores as they are with all of them held. A store that is not
+ * read under its lock stops the change as busy, before `work` runs: left out
+ * instead, a move took it off its account's list and it was on no list. Only
+ * for a change that has to write several stores in one go: moving an
+ * account's stores to a new address.
  */
 async function withStores<T>(
   refs: string[],
@@ -2253,7 +2255,8 @@ async function withStores<T>(
   if (refs.length === 0) return work(taken);
   const [first, ...rest] = refs;
   const inner = await withStore(first, (store, _save, held) => withStores(rest, work, [...taken, { store, held }]));
-  return inner === null ? withStores(rest, work, taken) : inner;
+  if (inner === null) throw new StoreBusyError();
+  return inner;
 }
 
 /** A write that changes the store record only. */
@@ -3153,6 +3156,8 @@ export async function settleDoubledStore(fromEmail: string, toEmail: string, cop
           if (extra.email.toLowerCase() === home) return true;
           return setIfHeld(held, await ownerKey(extraRef(sid)), recordJson({ ...extra, email: home }));
         });
+        // An id left in the list by a store deleted since has nothing to write back: only a record read as absent.
+        if (back === null && repliesFor(await redisPipeline([["GET", await ownerKey(extraRef(sid))]]), 1)?.[0] === null) continue;
         if (back !== true) throw new StoreBusyError();
       }
       if (home === to && extras.length) {
@@ -3260,7 +3265,7 @@ export async function moveAccount(
           // The copy goes only while it is still exactly what this move wrote (#4341, #4343): it is not under the new
           // address's own lock, so a change saved there meanwhile is kept, never deleted. The record is then on both
           // addresses, and the route keeps the move marked for a repair (app/api/auth/move, lib/move-repair.ts).
-          if (!(await takeCopyBack(copyKey, copy))) console.error("a stopped move's copy was not taken back: it was changed since, or the answer was lost; the move waits for a repair");
+          if (!(await takeCopyBack(copyKey, copy))) console.error("a stopped move's copy is not known to be taken back: it was changed since, or the answer was lost");
           throw new StoreBusyError();
         }
         written.push(one);

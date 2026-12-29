@@ -603,6 +603,9 @@ def main():
         from test_resend_command_observation import check_observer
         check_observer(client, port)
         print("PASS: exact application Lua, atomicity and observed Redis command counts")
+        # The waitlist's count, on this same Redis while it runs: CI's own, or the one started here.
+        from test_waitlist_count_redis import main as waitlist_count
+        waitlist_count(lambda: Redis(port))
     finally:
         try:
             cleanup = Redis(port)
@@ -622,6 +625,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-    # The waitlist's count, in the same dedicated service.
-    from test_waitlist_count_redis import main as waitlist_count
-    waitlist_count()

@@ -36,10 +36,10 @@ PLACES = [
 
 
 class WaitlistCount(unittest.TestCase):
+    connect = Redis
+
     @classmethod
     def setUpClass(cls):
-        if os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
-            raise RuntimeError("Dedicated disposable loopback Redis required")
         source = (Path(__file__).resolve().parents[1] / "lib/waitlist.ts").read_text(encoding="utf-8")
         match = re.search(r"export const WAITLIST_COUNT = `([^`]+)`;", source)
         if not match or "${" in match[1]:
@@ -47,7 +47,7 @@ class WaitlistCount(unittest.TestCase):
         cls.script = match[1]
 
     def setUp(self):
-        self.redis = Redis()
+        self.redis = type(self).connect()
         self.key = "marktmorgen:integration:waitlist-count:" + uuid.uuid4().hex
 
     def tearDown(self):
@@ -56,8 +56,8 @@ class WaitlistCount(unittest.TestCase):
         finally:
             self.redis.close()
 
-    def count(self):
-        return self.redis.command("EVAL", self.script, 1, self.key)
+    def count(self, *more):
+        return self.redis.command("EVAL", self.script, 1 + len(more), self.key, *more)
 
     def test_no_list_is_nobody(self):
         self.assertEqual(self.count(), [0, 0])
@@ -69,6 +69,16 @@ class WaitlistCount(unittest.TestCase):
                 self.redis.command("HSET", self.key, "one@example.com", value)
                 self.assertEqual(self.count(), [int(kind == "confirmed"), int(kind == "waiting")])
 
+    def test_several_lists_are_counted_apart_in_their_order(self):
+        others = [f"{self.key}:{n}" for n in range(4)]
+        try:
+            self.redis.command("HSET", self.key, "a@example.com", json.dumps({"t": "a", "ok": 5}))
+            self.redis.command("HSET", others[1], "a@example.com", json.dumps({"t": "a", "ok": 0}), "b@example.com", json.dumps({"t": "a", "ok": 0}))
+            self.redis.command("HSET", others[3], "a@example.com", json.dumps({"t": "a", "ok": 5}), "b@example.com", "{cut", "c@example.com", json.dumps({"t": "a", "ok": 0}))
+            self.assertEqual(self.count(*others), [1, 0, 0, 0, 0, 2, 0, 0, 1, 1])
+        finally:
+            self.redis.command("DEL", *others)
+
     def test_a_full_list_is_counted_whole(self):
         places = [(f"{n}@example.com", json.dumps({"t": "a", "ok": n % 3})) for n in range(10_000)]
         for start in range(0, len(places), 1_000):
@@ -76,7 +86,11 @@ class WaitlistCount(unittest.TestCase):
         self.assertEqual(self.count(), [6_666, 3_334])
 
 
-def main():
+def main(connect=None):
+    """`connect` opens a connection to the disposable Redis that a caller already runs; alone, CI's own on its fixed port."""
+    if connect is None and os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
+        raise RuntimeError("Dedicated disposable loopback Redis required")
+    WaitlistCount.connect = staticmethod(connect or Redis)
     result = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromTestCase(WaitlistCount))
     if not result.wasSuccessful():
         raise SystemExit(1)

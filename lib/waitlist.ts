@@ -26,7 +26,7 @@ import { withinLimit } from "@/lib/request-guard";
 import { fromLine, mailDay, releaseDay, render, reserveDay } from "@/lib/mail";
 import { upsertContact } from "@/lib/contacts";
 import { SITE_URL } from "@/lib/site-url";
-import { handleLeadsToStore, storeHandleKey, type Listing, type Store } from "@/lib/store";
+import { handleLeadsToStore, storeForIdExact, storeHandleKey, type Listing, type Store } from "@/lib/store";
 import { takePublicRequest } from "@/lib/traffic";
 import { listingSizes, productIds } from "@/lib/catalog";
 import { MAX_PRODUCTS } from "@/lib/catalog-rules";
@@ -557,7 +557,7 @@ function placeBytes(sid: string, productId: string, email: string, raw: string):
  * still kept (the launch email carries it), so what it takes moves to a
  * record that comes off by itself once the link has expired.
  */
-async function takeList(room: DataStore, sid: string, productId: string, at = Date.now()): Promise<boolean> {
+async function takeList(room: DataStore | null, sid: string, productId: string): Promise<boolean> {
   let places: [string, string][];
   try {
     const [taken] = await redisPipeline([["EVAL", HASH_TAKE_ALL, 1, listKey(sid, productId)]]);
@@ -569,6 +569,13 @@ async function takeList(room: DataStore, sid: string, productId: string, at = Da
     console.error("launching a waitlist: its deletion was not confirmed, so it is tried again next run", error);
     return false;
   }
+  if (room) await giveTaken(room, sid, productId, places);
+  return true;
+}
+
+/** What places just taken for a launch give back to the store's room, their links to leave counted until they expire. */
+async function giveTaken(room: DataStore, sid: string, productId: string, places: [string, string][]): Promise<void> {
+  const at = Date.now();
   const freed = places.reduce((sum, [email, raw]) => sum + placeBytes(sid, productId, email, raw), 0);
   const kept = places.reduce((sum, [email, raw]) => {
     const entry = parseEntry(raw);
@@ -577,7 +584,45 @@ async function takeList(room: DataStore, sid: string, productId: string, at = Da
   }, 0);
   if (freed > 0) await giveData(room, [{ slot: waitSlot(productId), bytes: freed }], at);
   if (kept > 0) await noteData(room, [{ until: at + WAIT_SECONDS * 1000, bytes: kept }], at);
-  return true;
+}
+
+/**
+ * Writes that a launch ended, then takes it off the queue: called only once the addresses it had to delete are confirmed
+ * gone. Until its record says so the product cannot be marked coming soon (openSoon), so nobody can join a list that is
+ * still to be deleted. The record is written only while it lives (a product's or store's deletion takes it). Not
+ * confirmed, the launch stays on the queue, and the next run finishes it.
+ */
+async function endLaunch(sid: string, pid: string, member: string, ended: LaunchJob): Promise<void> {
+  const replies = repliesFor(
+    await redisPipeline([
+      ["SET", jobKey(sid, pid), JSON.stringify(ended), "EX", 90 * 86_400, "XX"],
+      ["DEL", sendKey(sid, pid)],
+    ]).catch((error: unknown) => {
+      console.error("ending a waitlist launch answered no receipt", error);
+      return null;
+    }),
+    2,
+  );
+  if (!replies || (replies[0] !== "OK" && replies[0] !== null) || !within(replies[1], 1)) {
+    console.error("ending a waitlist launch: not confirmed, so it waits for the next run", new UnknownReplyError("the end of a waitlist launch"));
+    return;
+  }
+  await offQueue(sid, pid, member);
+}
+
+/**
+ * Takes an ended launch off the queue. The product may be launched again as soon as its record says that it ended, so
+ * the record is read after: anything but an ended launch, or none, puts it back.
+ */
+async function offQueue(sid: string, pid: string, member: string): Promise<void> {
+  const replies = repliesFor(
+    await redisPipeline([["SREM", JOBS, member], ["GET", jobKey(sid, pid)]]).catch((error: unknown) => {
+      console.error("taking an ended waitlist launch off the queue answered no receipt", error);
+      return null;
+    }),
+    2,
+  );
+  if (!replies || (replies[1] !== null && !parseJob(replies[1])?.finished)) await redisPipeline([["SADD", JOBS, member]]);
 }
 
 /**
@@ -629,11 +674,20 @@ export async function waitlistViews(store: Store, productIds: string[]): Promise
   const sid = store.statsId;
   const soon = await soonProducts(store);
   // Counted inside the database (WAITLIST_COUNT, #5010 row 149): the view shows two numbers, and the whole list at
-  // MAX_WAITLIST places is megabytes that one studio request does not pay for.
-  const rows = await redisPipeline(productIds.flatMap((p) => [["EVAL", WAITLIST_COUNT, 1, listKey(sid, p)], ["GET", jobKey(sid, p)]]));
+  // MAX_WAITLIST places is megabytes that one studio request does not pay for. A studio page asks for as many as 50
+  // products: their launches are read in one command and their lists counted WAITLIST_COUNT_LISTS to a script.
+  const groups: string[][] = [];
+  for (let from = 0; from < productIds.length; from += WAITLIST_COUNT_LISTS) groups.push(productIds.slice(from, from + WAITLIST_COUNT_LISTS));
+  const [read, ...counted] = await redisPipeline([
+    ["MGET", ...productIds.map((p) => jobKey(sid, p))],
+    ...groups.map((group) => ["EVAL", WAITLIST_COUNT, group.length, ...group.map((p) => listKey(sid, p))]),
+  ]);
+  const jobs = plainList(read);
+  if (!jobs || jobs.length !== productIds.length) throw new UnknownReply("the products' launches");
+  const all = groups.flatMap((group, i) => countsOf(counted[i], group.length));
   productIds.forEach((p, i) => {
-    const counts = countsOf(rows[i * 2]);
-    const launch = parseJob(rows[i * 2 + 1]);
+    const counts = all[i];
+    const launch = parseJob(jobs[i]);
     if (!soon.has(p) && !launch && counts.confirmed + counts.waiting === 0) return;
     out[p] = { soon: soon.has(p), ...counts, launch, switchedOff: Boolean(store.suspended) };
   });
@@ -641,36 +695,44 @@ export async function waitlistViews(store: Store, productIds: string[]): Promise
 }
 
 /**
- * A waitlist's places counted where they are kept (#5010 row 149): KEYS[1] the product's waitlist. Answers
- * {confirmed, waiting}, each place read as parseEntry reads it (lib/waitlist-rules.ts): a value that is not an
+ * Waitlists' places counted where they are kept (#5010 row 149): each of KEYS a product's waitlist. Answers
+ * {confirmed, waiting} for each, one after the other in one flat list, each place read as parseEntry reads it (lib/waitlist-rules.ts): a value that is not an
  * object with a text `t` is not a place and is counted in neither; `ok` is read as Number(ok) || 0, so above zero is
  * confirmed, zero (or not a number) is waiting and below zero is neither, as the view counted them (checked on a real
  * Redis against parseEntry; the two part only on an `ok` that no writer makes: a list, waiting here, while Number([5])
- * is 5, or a word that one of the two reads as a number, such as "inf"). Billed as one EVAL and the WAITLIST_COUNT_CALLS call inside it, in place of the HGETALL whose
- * whole reply the view used to read.
+ * is 5, or a word that one of the two reads as a number, such as "inf"). Billed as one EVAL and the WAITLIST_COUNT_CALLS call for each list inside it, in place of
+ * the HGETALL whose whole reply the view used to read.
  */
 export const WAITLIST_COUNT = `-- marktmorgen:waitlist-count:v1
-local all = redis.call("HGETALL", KEYS[1])
-local confirmed, waiting = 0, 0
-for i = 2, #all, 2 do
-  local decoded, place = pcall(cjson.decode, all[i])
-  if decoded and type(place) == "table" and type(place.t) == "string" then
-    local ok = place.ok
-    if ok == true then ok = 1 elseif type(ok) == "string" then ok = tonumber(ok) elseif type(ok) ~= "number" then ok = 0 end
-    if ok == nil or ok ~= ok then ok = 0 end
-    if ok > 0 then confirmed = confirmed + 1 elseif ok == 0 then waiting = waiting + 1 end
+local counts = {}
+for k = 1, #KEYS do
+  local all = redis.call("HGETALL", KEYS[k])
+  local confirmed, waiting = 0, 0
+  for i = 2, #all, 2 do
+    local decoded, place = pcall(cjson.decode, all[i])
+    if decoded and type(place) == "table" and type(place.t) == "string" then
+      local ok = place.ok
+      if ok == true then ok = 1 elseif type(ok) == "string" then ok = tonumber(ok) elseif type(ok) ~= "number" then ok = 0 end
+      if ok == nil or ok ~= ok then ok = 0 end
+      if ok > 0 then confirmed = confirmed + 1 elseif ok == 0 then waiting = waiting + 1 end
+    end
   end
+  counts[2 * k - 1] = confirmed
+  counts[2 * k] = waiting
 end
-return {confirmed, waiting}`;
+return counts`;
 
-/** The most redis.call one run of WAITLIST_COUNT makes: its HGETALL. */
+/** The most redis.call one run of WAITLIST_COUNT makes for each list: its HGETALL. */
 export const WAITLIST_COUNT_CALLS = 1;
 
-/** WAITLIST_COUNT's reply, read exactly: two whole counts; any other shape is unknown, never an empty list (rule 24). */
-function countsOf(raw: unknown): { confirmed: number; waiting: number } {
-  const whole = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-  if (!Array.isArray(raw) || raw.length !== 2 || !whole(raw[0]) || !whole(raw[1])) throw new UnknownReply("a waitlist's counts");
-  return { confirmed: raw[0] as number, waiting: raw[1] as number };
+/** The lists one run of WAITLIST_COUNT counts: few, as the database answers nothing else while it does. */
+export const WAITLIST_COUNT_LISTS = 5;
+
+/** WAITLIST_COUNT's reply, read exactly: two whole counts for each list; any other shape is unknown, never an empty list (rule 24). */
+function countsOf(raw: unknown, lists: number): { confirmed: number; waiting: number }[] {
+  const counts = plainList(raw)?.map(countOf);
+  if (!counts || counts.length !== 2 * lists || counts.includes(null)) throw new UnknownReply("a waitlist's counts");
+  return Array.from({ length: lists }, (_, i) => ({ confirmed: counts[2 * i] as number, waiting: counts[2 * i + 1] as number }));
 }
 
 function entriesOf(raw: unknown): [string, WaitEntry][] {
@@ -755,7 +817,7 @@ export async function launch(store: Store, product: Listing, input: { note: unkn
   if (total > 0 && !address) return { ok: false, reason: "address" };
   // The launch goes on the queue (JOBS) unfinished even with nobody to email, so a deletion of the list that is
   // not confirmed here is done by the next run (Claude 1 on #2576); it is finished here once it is.
-  const job: LaunchJob = { handle: store.handle, note, address, total, cursor: 0, sent: 0, started: now(), finished: 0, stopped: 0 };
+  const job: LaunchJob = { handle: store.handle, storeId: store.sid, note, address, total, cursor: 0, sent: 0, started: now(), finished: 0, stopped: 0 };
   await redisPipeline([
     ["SREM", soonKey(sid), product.id],
     ["SET", jobKey(sid, product.id), JSON.stringify(job), "EX", JOB_SECONDS],
@@ -765,10 +827,7 @@ export async function launch(store: Store, product: Listing, input: { note: unkn
   ]);
   // Nobody to email: a short waitlist goes now, and its room comes back.
   if (!total && pairs.length / 2 <= LAUNCH_TAKE_NOW && (await takeList(store, sid, product.id))) {
-    await redisPipeline([
-      ["SET", jobKey(sid, product.id), JSON.stringify({ ...job, finished: now() }), "EX", 90 * 86_400],
-      ["SREM", JOBS, `${sid}|${product.id}`],
-    ]);
+    await endLaunch(sid, product.id, `${sid}|${product.id}`, { ...job, finished: now() });
   }
   return { ok: true, total };
 }
@@ -839,14 +898,22 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
       continue;
     }
     if (job.finished) {
-      await redisPipeline([["SREM", JOBS, member]]);
+      // Its end was not done whole (endLaunch): the addresses it was sent to go now, if they are still there.
+      await redisPipeline([["DEL", sendKey(sid, pid)]]);
+      await offQueue(sid, pid, member);
       continue;
     }
     const target = await launchTarget(job.handle, sid, pid, load, readProduct);
     if (target === "gone") {
       // Its product may still be there, under another address of the store: left unfinished, the record would refuse
       // to mark it coming soon, and every press of a link of its list, for as long as it lives.
-      await stopLaunch(null, sid, pid, member, job);
+      // The store itself is found by its id, for the room its places give back; null only when it is known to be gone.
+      const home = await storeForIdExact(job.storeId ?? "").catch(() => undefined);
+      if (home === undefined) {
+        console.error("stopping a waitlist launch: its store was read in an unknown shape, so it waits", new UnknownReplyError("a waitlist launch's store"));
+        continue;
+      }
+      await stopLaunch(home?.statsId === sid ? home : null, sid, pid, member, job);
       continue;
     }
     if (target === "unknown") {
@@ -953,12 +1020,7 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
       // one that failed or answered in another shape is tried again next run,
       // with nothing sent again (the cursor is at the end) (Claude 1 on #2576).
       if (!(await takeList(store, sid, pid))) continue;
-      job.finished = now();
-      await redisPipeline([
-        ["SET", jobKey(sid, pid), JSON.stringify(job), "EX", 90 * 86_400],
-        ["DEL", sendKey(sid, pid)],
-        ["SREM", JOBS, member],
-      ]);
+      await endLaunch(sid, pid, member, { ...job, finished: now() });
     }
   }
   return sent;
@@ -1103,40 +1165,41 @@ async function holdLaunch(room: DataStore, sid: string, pid: string, member: str
 }
 
 /**
- * Ends a launch where it is (holdLaunch above, and one whose store or product is not there): its record says so, only
- * while it still lives (a store's deletion takes it), and who was emailed leaves the waitlist: with nobody left to email,
- * the whole of it goes, as at the end of any launch. With no `room` to give
- * their places back to, the store's room errs fuller.
+ * Ends a launch where it is (holdLaunch above, and one whose store or product is not there): who was emailed leaves
+ * the waitlist (with nobody left to email, the whole of it goes, as at the end of any launch), and only once that is
+ * confirmed does its record say that it ended (endLaunch). Not confirmed, it waits for the next run, which asks again:
+ * a place already gone answers none. With no `room` to give their places back to, the store's room errs fuller.
  */
 async function stopLaunch(room: DataStore | null, sid: string, pid: string, member: string, job: LaunchJob): Promise<void> {
-  const whole = job.cursor >= job.total;
-  const handled = !whole && job.cursor > 0 ? stringList(repliesFor(await redisPipeline([["LRANGE", sendKey(sid, pid), 0, job.cursor - 1]]), 1)?.[0]) : [];
+  const at = now();
+  if (job.cursor >= job.total) {
+    if (await takeList(room, sid, pid)) await endLaunch(sid, pid, member, { ...job, finished: at, stopped: 0 });
+    return;
+  }
+  const handled = job.cursor > 0 ? stringList(repliesFor(await redisPipeline([["LRANGE", sendKey(sid, pid), 0, job.cursor - 1]]), 1)?.[0]) : [];
   // An exact list of the cursor's length, or an exact empty one when the list is gone; anything else waits.
   if (!handled || (handled.length !== job.cursor && handled.length !== 0)) {
     console.error("stopping a waitlist launch: who it emailed was read in an unknown shape, so it waits", new UnknownReplyError("a stopped launch's handled addresses"));
     return;
   }
-  const at = now();
-  // Each handled address's place is read and taken in one step (merge of main into #2576): what it took comes back to
-  // the store's room once, and its link to leave, which the launch email carried, stays counted until it lapses, as
-  // takeList does. A reply that does not read gives nothing back, the room erring fuller.
-  const replies = await redisPipeline([
-    ["SET", jobKey(sid, pid), JSON.stringify({ ...job, finished: at, stopped: whole ? 0 : at }), "EX", 90 * 86_400, "XX"],
-    ...handled.map((email) => ["EVAL", HASH_TAKE_FIELD, 1, listKey(sid, pid), email]),
-    ["DEL", sendKey(sid, pid), ...(whole ? [listKey(sid, pid)] : [])],
-    ["SREM", JOBS, member],
-  ]);
-  if (!room) return;
-  const taken = Array.isArray(replies) && replies.length === handled.length + 3 ? replies.slice(1, 1 + handled.length) : [];
-  const places = handled.flatMap((email, i) => (typeof taken[i] === "string" ? [[email, taken[i] as string] as const] : []));
-  const freed = places.reduce((sum, [email, raw]) => sum + placeBytes(sid, pid, email, raw), 0);
-  const kept = places.reduce((sum, [email, raw]) => {
-    const entry = parseEntry(raw);
-    // An older place's link stays counted in the slot (placeBytes), so it is not counted again here.
-    return sum + (entry?.w ? leaveBytes(sid, pid, email, entry.t) : 0);
-  }, 0);
-  if (freed > 0) await giveData(room, [{ slot: waitSlot(pid), bytes: freed }], at * 1000);
-  if (kept > 0) await noteData(room, [{ until: at * 1000 + WAIT_SECONDS * 1000, bytes: kept }], at * 1000);
+  if (handled.length) {
+    // Each handled address's place is read and taken in one step (merge of main into #2576): what it took comes back to
+    // the store's room once, and its link to leave, which the launch email carried, stays counted until it lapses, as
+    // takeList does. A reply that does not read gives nothing back, the room erring fuller.
+    const taken = repliesFor(
+      await redisPipeline(handled.map((email) => ["EVAL", HASH_TAKE_FIELD, 1, listKey(sid, pid), email])).catch((error: unknown) => {
+        console.error("stopping a waitlist launch: taking the places it emailed answered no receipt", error);
+        return null;
+      }),
+      handled.length,
+    );
+    if (room && taken) await giveTaken(room, sid, pid, handled.flatMap((email, i): [string, string][] => (typeof taken[i] === "string" ? [[email, taken[i]]] : [])));
+    if (!taken || taken.some((place) => place !== null && typeof place !== "string")) {
+      console.error("stopping a waitlist launch: the places it emailed are not confirmed gone, so it waits", new UnknownReplyError("a stopped launch's places"));
+      return;
+    }
+  }
+  await endLaunch(sid, pid, member, { ...job, finished: at, stopped: at });
 }
 
 /**

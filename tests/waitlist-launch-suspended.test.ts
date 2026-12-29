@@ -27,10 +27,12 @@ import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { NextRequest } from "next/server";
-import { addProduct, claimHandle, ensureListId, ensureStatsId, noteTakedown, setSubscription, storeForEmail, storeForHandle } from "@/lib/store";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, noteTakedown, releaseHandle, renameHandle, setSubscription, storeForEmail, storeForHandle } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
 import { dataUsed, noteData } from "@/lib/store-data";
-import { confirmSpot, joinWaitlist, launch, openSoon, runLaunches, setSoon, waitlistViews } from "@/lib/waitlist";
+import { dataBytes } from "@/lib/store-data-rules";
+import { WAIT_SECONDS, parseJob } from "@/lib/waitlist-rules";
+import { LONGEST_HANDLE, confirmSpot, joinWaitlist, launch, openSoon, runLaunches, setSoon, waitlistViews } from "@/lib/waitlist";
 import { waitlistTokenKey } from "@/lib/waitlist-tokens";
 import { POST as confirmRoute } from "@/app/api/store/waitlist/confirm/route";
 import { WaitlistPanel } from "@/components/waitlist-panel";
@@ -582,6 +584,257 @@ async function main(): Promise<void> {
     await run();
     redis.pipeline = pipeline;
     is("a record deleted meanwhile stays deleted", redis.run(["GET", `${at}:job`]), null);
+  }
+
+  type Command = (string | number)[];
+  /**
+   * Runs `work` with every trip to the database done one command at a time, as it can be: `after` is called after each,
+   * and a command that `refuse` picks answers an error, which fails its trip once the others are done.
+   */
+  const oneByOne = async <T,>(work: () => Promise<T>, { refuse = () => false, after = async () => {} }: { refuse?: (command: Command) => boolean; after?: () => Promise<void> }): Promise<T> => {
+    const pipeline = redis.pipeline;
+    let looking = false;
+    redis.pipeline = (async (commands: Command[]) => {
+      if (looking) return pipeline.call(redis, commands);
+      const answers: unknown[] = [];
+      let failed = false;
+      for (const command of commands) {
+        if (refuse(command)) failed = true;
+        else answers.push(...(await pipeline.call(redis, [command])));
+        looking = true;
+        await after();
+        looking = false;
+      }
+      if (failed) throw new Error("Redis error: a stand-in for one command refused");
+      return answers;
+    }) as typeof redis.pipeline;
+    try {
+      return await work();
+    } finally {
+      redis.pipeline = pipeline;
+    }
+  };
+  /** A launch begun at an address that its store has since let go of, `cursor` of its two people emailed, a third never confirmed. */
+  const leftBehind = async (cursor: number, total = 2) => {
+    const s = await makeStore();
+    const at = `nl:wl:${s.sid}:${s.pid}`;
+    const everyone = [...people, "still@example.com"].slice(0, total + 1);
+    let bytes = 0;
+    for (const [i, email] of everyone.entries()) {
+      const raw = place(i, i < total ? 5 : 0);
+      redis.run(["HSET", at, email, raw]);
+      bytes += dataBytes([email, raw], 1) + linkBytes(s, email, i);
+    }
+    await noteData(await s.current(), [{ slot: `wl:${s.pid}`, bytes }]);
+    is(`(begun with ${total} to email)`, await launch(await s.current(), s.product, { note: "", address: ADDRESS }), { ok: true, total });
+    const job = JSON.parse(String(redis.run(["GET", `${at}:job`])));
+    redis.run(["SET", `${at}:job`, JSON.stringify({ ...job, cursor, sent: cursor })]);
+    is("(the store takes another address, and lets go of the one the launch began at)", [(await renameHandle(s.owner, `moved${stores}`)).ok, (await releaseHandle(s.owner, s.handle)).ok], [true, true]);
+    const room = `nl:data:${(await s.current()).sid}`;
+    return { ...s, at, room, job, slot: () => redis.run(["HGET", room, `wl:${s.pid}`]), ended: () => JSON.parse(String(redis.run(["GET", `${at}:job`]))) as { finished: number; stopped: number } };
+  };
+  /** What a place's link to leave is counted at (lib/waitlist.ts, leaveBytes). */
+  const linkBytes = (s: { sid: string; pid: string }, email: string, i: number) =>
+    dataBytes([waitlistTokenKey(String(i).repeat(48)), JSON.stringify({ s: s.sid, h: "x".repeat(LONGEST_HANDLE), p: s.pid, e: email, k: "leave" })], 1);
+
+  part("Review of #6140, finding 1: whoever joins a product marked coming soon again is not deleted by the launch before");
+  for (const [what, cursor, again] of [["every email went", 2, "new@example.com"], ["it stopped after the first, who joins again", 1, "dana@example.com"]] as const) {
+    const s = await leftBehind(cursor);
+    let joinedAgain = 0;
+    let refused = 0;
+    const back = place(7, 0);
+    await oneByOne(run, {
+      after: async () => {
+        if (joinedAgain) return;
+        if ((await openSoon(await s.current(), s.pid)) === "busy") {
+          refused += 1;
+          return;
+        }
+        joinedAgain += 1;
+        redis.run(["HSET", s.at, again, back]);
+      },
+    });
+    is(`${what}: refused until it ended, then marked, and the new place stays`, [refused > 0, joinedAgain, redis.run(["HGET", s.at, again])], [true, 1, back]);
+  }
+
+  part("Review of #6140, finding 2: a launch is not said ended until its addresses are confirmed gone");
+  const takes = (command: Command) => command[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:hash-take");
+  for (const [what, cursor, left] of [["every email went", 2, []], ["it stopped after the first", 1, ["hal@example.com", "still@example.com"]]] as const) {
+    for (const [how, refuse, shape] of [["refused", (command: Command) => takes(command) || (command[0] === "DEL" && command.length > 2), false], ["answered in another shape", () => false, true]] as const) {
+      const s = await leftBehind(cursor);
+      const pipeline = redis.pipeline;
+      if (shape) redis.pipeline = (async (commands: Command[]) => (commands.some(takes) ? commands.map(() => 42) : pipeline.call(redis, commands))) as typeof redis.pipeline;
+      is(`${what}, ${how}: the run goes on to the other launches`, await oneByOne(run, { refuse }).catch(() => "threw"), 0);
+      redis.pipeline = pipeline;
+      is("the launch still waits, its list whole, and the product cannot be marked coming soon", [inJobs(s.sid, s.pid), s.ended().finished, redis.run(["HLEN", s.at]), await openSoon(await s.current(), s.pid)], [1, 0, 3, "busy"]);
+      await run();
+      is("the next run ends it, and only who was not emailed is left", [inJobs(s.sid, s.pid), s.ended().finished > 0, redis.run(["HKEYS", s.at]), redis.run(["EXISTS", `${s.at}:send`])], [0, true, left, 0]);
+      is("and the product can be marked again", await openSoon(await s.current(), s.pid), "soon");
+    }
+  }
+  {
+    // One of two places taken, the other refused: the first gives its room back once, and the launch waits for the second.
+    const s = await leftBehind(2, 2);
+    redis.run(["SET", `${s.at}:job`, JSON.stringify({ ...s.job, handle: "nobody-here", total: 3, cursor: 2, sent: 2 })]);
+    redis.run(["RPUSH", `${s.at}:send`, "last@example.com"]);
+    const before = Number(s.slot());
+    const pipeline = redis.pipeline;
+    redis.pipeline = (async (commands: Command[]) => {
+      const answers = commands.some(takes) ? [...(await pipeline.call(redis, commands.slice(0, 1))), 42] : await pipeline.call(redis, commands);
+      return answers;
+    }) as typeof redis.pipeline;
+    await run();
+    redis.pipeline = pipeline;
+    is("one of two gone: it waits, and that one's room is back", [inJobs(s.sid, s.pid), s.ended().finished, redis.run(["HKEYS", s.at]), before - Number(s.slot())], [1, 0, ["hal@example.com", "still@example.com"], dataBytes(["dana@example.com", place(0, 5)], 1) + linkBytes(s, "dana@example.com", 0)]);
+    await run();
+    is("the next run takes the other", [inJobs(s.sid, s.pid), s.ended().finished > 0, redis.run(["HKEYS", s.at])], [0, true, ["still@example.com"]]);
+  }
+  /** Whether a command is the one, of those that write a launch's end, that `what` names. */
+  const ends = (what: "SET" | "DEL" | "SREM" | "GET", at: string, member: string, command: Command) =>
+    command[0] === what && (what === "SET" ? command[1] === `${at}:job` && /"finished":[1-9]/.test(String(command[2])) : what === "DEL" ? command[1] === `${at}:send` : what === "SREM" ? command[1] === JOBS && command[2] === member : command[1] === `${at}:job`);
+  const confirmedStore = async () => {
+    const s = await makeStore();
+    const at = `nl:wl:${s.sid}:${s.pid}`;
+    for (const [i, email] of people.entries()) redis.run(["HSET", at, email, place(i, 1)]);
+    return { ...s, at, job: () => JSON.parse(String(redis.run(["GET", `${at}:job`]))) as { started: number; finished: number; total: number } };
+  };
+  for (const what of ["SET", "DEL", "SREM", "GET"] as const) {
+    // The trips that write the end: one of its commands refused, the others done, and nothing can be added meanwhile.
+    const s = await confirmedStore();
+    const member = `${s.sid}|${s.pid}`;
+    is("(launched for both)", (await launch(await s.current(), s.product, { note: "", address: ADDRESS })).ok, true);
+    let ending = false;
+    let done = false;
+    const refuse = (command: Command) => {
+      if (ends("SET", s.at, member, command)) ending = true;
+      if (what === "SET" && command[0] === "SADD") return true;
+      if (!ending || done || !ends(what, s.at, member, command)) return false;
+      done = true;
+      return true;
+    };
+    batches.length = 0;
+    is(`its ${what} refused: both are emailed, and it is still on the queue`, [await oneByOne(run, { refuse }).catch(() => "threw"), done, inJobs(s.sid, s.pid)], [2, true, 1]);
+    await run();
+    is("the next run finishes it, with nothing sent again and nobody's address left", [inJobs(s.sid, s.pid), s.job().finished > 0, batches.flat().length, redis.run(["EXISTS", s.at]), redis.run(["EXISTS", `${s.at}:send`])], [0, true, 2, 0, 0]);
+    is("and the product can be marked coming soon again", await openSoon(await s.current(), s.pid), "soon");
+  }
+  for (const by of ["the end of its emails", "a run that finds it ended"] as const) {
+    // Launched again between the record that says it ended and its leaving the queue: the new launch keeps its place.
+    const s = await confirmedStore();
+    const member = `${s.sid}|${s.pid}`;
+    await launch(await s.current(), s.product, { note: "", address: ADDRESS });
+    if (by !== "the end of its emails") {
+      await run();
+      redis.run(["SADD", JOBS, member]);
+    }
+    const before = redis.run(["GET", `${s.at}:job`]);
+    let again: unknown = null;
+    const pipeline = redis.pipeline;
+    redis.pipeline = (async (commands: Command[]) => {
+      if (again === null && commands.some((command) => ends("SREM", s.at, member, command))) {
+        again = "started";
+        redis.run(["HSET", s.at, "new@example.com", place(8, 1)]);
+        again = await launch(await s.current(), s.product, { note: "", address: ADDRESS });
+      }
+      return pipeline.call(redis, commands);
+    }) as typeof redis.pipeline;
+    await run();
+    redis.pipeline = pipeline;
+    is(`launched again at ${by}: the new one is on the queue, unfinished`, [again, before !== redis.run(["GET", `${s.at}:job`]), s.job().finished, inJobs(s.sid, s.pid)], [{ ok: true, total: 1 }, true, 0, 1]);
+    batches.length = 0;
+    await run();
+    is("and the next run sends it and ends it", [batches.flat().flatMap((message) => message.to), s.job().finished > 0, inJobs(s.sid, s.pid)], [["new@example.com"], true, 0]);
+  }
+  {
+    // The same for a launch with nobody to email, ended at once.
+    const s = await makeStore();
+    const at = `nl:wl:${s.sid}:${s.pid}`;
+    const member = `${s.sid}|${s.pid}`;
+    const ended = () => Number(JSON.parse(String(redis.run(["GET", `${at}:job`]))).finished) > 0;
+    redis.run(["HSET", at, "still@example.com", place(1, 0)]);
+    is("nobody to email, and its end refused: launched, still on the queue", [await oneByOne(async () => launch(await s.current(), s.product, { note: "", address: "" }), { refuse: (command) => ends("SET", at, member, command) }).catch(() => "threw"), inJobs(s.sid, s.pid), ended()], [{ ok: true, total: 0 }, 1, false]);
+    await run();
+    is("the next run finishes it", [inJobs(s.sid, s.pid), ended()], [0, true]);
+    // Answers of another shape to the end, or to leaving the queue: not known, so it stays or goes back on.
+    const pipeline = redis.pipeline;
+    for (const [what, first, answers] of [
+      ["the end, no answers", "SET", []],
+      ["the end, a count that DEL cannot give", "SET", ["OK", 7]],
+      ["the end, a SET answered in another shape", "SET", ["QUEUED", 0]],
+      ["leaving the queue, no answers", "SREM", []],
+      ["leaving the queue, a record that does not read", "SREM", [1, 42]],
+    ] as const) {
+      redis.run(["DEL", `${at}:job`]);
+      redis.pipeline = (async (commands: Command[]) => {
+        const its = commands.length === 2 && ends(first, at, member, commands[0]);
+        const real = await pipeline.call(redis, commands);
+        return its ? [...answers] : real;
+      }) as typeof redis.pipeline;
+      await launch(await s.current(), s.product, { note: "", address: "" });
+      redis.pipeline = pipeline;
+      is(`${what}: on the queue`, inJobs(s.sid, s.pid), 1);
+      await run();
+      is("and off it in the next run", inJobs(s.sid, s.pid), 0);
+    }
+    // Its record gone while it was ending (the product was deleted): it is not made again, and it leaves the queue.
+    await launch(await s.current(), s.product, { note: "", address: "" });
+    redis.run(["DEL", `${at}:job`]);
+    redis.pipeline = (async (commands: Command[]) => {
+      if (commands.some((command) => ends("SET", at, member, command))) redis.run(["DEL", `${at}:job`]);
+      return pipeline.call(redis, commands);
+    }) as typeof redis.pipeline;
+    await launch(await s.current(), s.product, { note: "", address: "" });
+    redis.pipeline = pipeline;
+    is("its record deleted while it ended: not made again, and off the queue", [redis.run(["EXISTS", `${at}:job`]), inJobs(s.sid, s.pid)], [0, 0]);
+  }
+
+  part("Review of #6140, finding 4: a launch whose store let go of its address gives its places' room back");
+  for (const [what, cursor, stays] of [["every email went", 2, []], ["it stopped after the first", 1, [1, 2]]] as const) {
+    const s = await leftBehind(cursor);
+    const everyone = [...people, "still@example.com"];
+    const link = (i: number) => linkBytes(s, everyone[i], i);
+    const held = (i: number) => dataBytes([everyone[i], place(i, i < 2 ? 5 : 0)], 1) + link(i);
+    is("(their room is counted)", Number(s.slot()), held(0) + held(1) + held(2));
+    await run();
+    const gone = [0, 1, 2].filter((i) => !(stays as readonly number[]).includes(i));
+    const month = `~${new Date(Date.now() + WAIT_SECONDS * 1000).toISOString().slice(0, 7)}`;
+    is(`${what}: only the places left are counted`, Number(s.slot() ?? 0), stays.reduce<number>((sum, i) => sum + held(i), 0));
+    is("the links to leave, still in their emails, are counted until they expire", Number(redis.run(["HGET", s.room, month])), gone.reduce((sum, i) => sum + link(i), 0));
+  }
+  {
+    const s = await leftBehind(2);
+    const other = await makeStore();
+    redis.run(["SET", `${s.at}:job`, JSON.stringify({ ...s.job, handle: other.handle, cursor: 2, sent: 2 })]);
+    const taken = JSON.stringify(redis.run(["HGETALL", `nl:data:${(await other.current()).sid}`]));
+    await run();
+    is("another store has the address now: the room given back is the launch's own store's", [s.slot(), JSON.stringify(redis.run(["HGETALL", `nl:data:${(await other.current()).sid}`])) === taken], [null, true]);
+    // The id leads to a store with other lists: never that one's room.
+    const wrong = await leftBehind(2);
+    redis.run(["SET", `${wrong.at}:job`, JSON.stringify({ ...wrong.job, handle: "nobody-here", storeId: (await other.current()).sid, cursor: 2, sent: 2 })]);
+    await run();
+    is("an id of another store gives that one nothing", [wrong.ended().finished > 0, JSON.stringify(redis.run(["HGETALL", `nl:data:${(await other.current()).sid}`])) === taken], [true, true]);
+  }
+  {
+    const s = await leftBehind(2);
+    const pipeline = redis.pipeline;
+    const id = `nl:store:id:${(await s.current()).sid}`;
+    redis.pipeline = (async (commands: Command[]) => (commands[0]?.[0] === "GET" && commands[0][1] === id ? [42] : pipeline.call(redis, commands))) as typeof redis.pipeline;
+    await run();
+    redis.pipeline = pipeline;
+    is("its store read in an unknown shape: it waits, with nothing deleted", [inJobs(s.sid, s.pid), s.ended().finished, redis.run(["HLEN", s.at])], [1, 0, 3]);
+    // Deleted for good: its launch ends, and no room is made for it again.
+    redis.run(["DEL", id]);
+    redis.run(["DEL", s.room]);
+    await run();
+    is("its store gone: it ends, its addresses go, and no room is made again", [inJobs(s.sid, s.pid), s.ended().finished > 0, redis.run(["EXISTS", s.at]), redis.run(["EXISTS", s.room])], [0, true, 0, 0]);
+    // A record from before the id was kept in it.
+    const old = await leftBehind(2);
+    const { storeId, ...before } = old.job;
+    is("(the record keeps the store's id)", storeId, (await old.current()).sid);
+    is("(anything but a text there is no id)", [parseJob(JSON.stringify({ ...before, storeId: 42 }))?.storeId, parseJob(JSON.stringify(before))?.storeId], ["", ""]);
+    redis.run(["SET", `${old.at}:job`, JSON.stringify({ ...before, cursor: 2, sent: 2 })]);
+    await run();
+    is("a record without the id ends as well", [inJobs(old.sid, old.pid), old.ended().finished > 0, redis.run(["EXISTS", old.at])], [0, true, 0]);
   }
 
   part("The held runs' commands are in the cost registry");

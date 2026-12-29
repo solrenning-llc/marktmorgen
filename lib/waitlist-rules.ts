@@ -76,6 +76,8 @@ export function parseEntry(raw: unknown): WaitEntry | null {
 
 export type LaunchJob = {
   handle: string;
+  /** The store's own id (Store.sid), to find it when it is no longer at `handle`; "" when its record has none. */
+  storeId?: string;
   note: string;
   address: string;
   /** Confirmed addresses when it started, sorted, so batches never shift. */
@@ -96,6 +98,7 @@ export function parseJob(raw: unknown): LaunchJob | null {
     if (typeof v.handle !== "string") return null;
     return {
       handle: v.handle,
+      storeId: typeof v.storeId === "string" ? v.storeId : "",
       note: typeof v.note === "string" ? v.note : "",
       address: typeof v.address === "string" ? v.address : "",
       total: Number(v.total) || 0,

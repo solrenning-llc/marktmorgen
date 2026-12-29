@@ -16,7 +16,7 @@ import { afterTasks } from "./next-server-after-world";
 import { MAX_EMAIL_LENGTH, SESSION_COOKIE, openSession } from "@/lib/auth";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, storeForEmail, storeForHandle } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
-import { LAUNCH_PLACE_MOST_BYTES, LAUNCH_TAKE_NOW, WAITLIST_COUNT, WAITLIST_COUNT_CALLS, launchReadMostBytes, runLaunches, setSoon, waitlistViews } from "@/lib/waitlist";
+import { LAUNCH_PLACE_MOST_BYTES, LAUNCH_TAKE_NOW, WAITLIST_COUNT, WAITLIST_COUNT_CALLS, WAITLIST_COUNT_LISTS, launchReadMostBytes, runLaunches, setSoon, waitlistViews } from "@/lib/waitlist";
 import { allowanceUsed, forceAllowance, giveAllowance } from "@/lib/store-allowance";
 import { allowanceFor } from "@/lib/store-allowance-rules";
 import { MAX_WAITLIST, parseEntry } from "@/lib/waitlist-rules";
@@ -177,7 +177,7 @@ async function main(): Promise<void> {
   is(`the bound held before the read covers it: a place at most ${LAUNCH_PLACE_MOST_BYTES} bytes`, listBytes / MAX_WAITLIST <= LAUNCH_PLACE_MOST_BYTES, true);
 
   part("The count is one script and the calls it is billed for");
-  is("WAITLIST_COUNT makes exactly WAITLIST_COUNT_CALLS redis.call", (WAITLIST_COUNT.match(/redis\.call\(/g) ?? []).length, WAITLIST_COUNT_CALLS);
+  is("WAITLIST_COUNT makes exactly WAITLIST_COUNT_CALLS redis.call for each list", (WAITLIST_COUNT.match(/redis\.call\(/g) ?? []).length, WAITLIST_COUNT_CALLS);
 
   part("Each value a place may be kept as is counted as parseEntry reads it (the script itself: scripts/test_waitlist_count_redis.py)");
   for (const value of [`{"t":"a","ok":5}`, `{"t":"a","ok":true}`, `{"t":"a","ok":"12"}`, `{"t":"a","ok":0}`, `{"t":"a","ok":null}`, `{"t":"a","ok":"soon"}`, `{"t":"a","ok":{}}`, `{"t":"a"}`, `{"t":"a","ok":-1}`, `{"ok":5}`, `{"t":7,"ok":5}`, "{cut", "{}", "null", "7", ""]) {
@@ -197,6 +197,39 @@ async function main(): Promise<void> {
     is(`counts answered ${JSON.stringify(odd)} are not known, never an empty list`, threw, true);
   }
   is("confirmed and waiting, as the route answered", [views[product.id]?.confirmed, views[product.id]?.waiting], [MAX_WAITLIST / 2, MAX_WAITLIST / 2]);
+  part("Review of #6140, finding 3: a studio page of 50 products reads their waitlists in fewer commands than before");
+  for (const many of [50, WAITLIST_COUNT_LISTS + 1]) {
+    // Each product its own counts, so that one read in another's place is seen; every seventh with a launch.
+    const ids = Array.from({ length: many }, (_, n) => `page${n}`);
+    const at = (id: string) => `nl:wl:${store.statsId}:${id}`;
+    const want: Record<string, unknown> = {};
+    for (const [n, id] of ids.entries()) {
+      const places = Array.from({ length: n + 1 + (n % 3) }, (_, i) => [address(i), JSON.stringify({ at: 1, ok: i <= n ? 5 : 0, c: false, t: token(i), w: 1 })]).flat();
+      await real([["HSET", at(id), ...places]]);
+      if (n % 7 === 0) await real([["SET", `${at(id)}:job`, JSON.stringify({ handle: id, total: n, finished: 1 })]]);
+      want[id] = [n + 1, n % 3, n % 7 === 0 ? id : null];
+    }
+    const calls = redis.scriptCalls;
+    let sent = 0;
+    inject = (batch, answers) => {
+      sent += batch.length;
+      return answers;
+    };
+    const page = await waitlistViews(store, ids);
+    inject = null;
+    const billed = sent + redis.scriptCalls - calls;
+    is(`${many} products: each has its own counts and launch`, Object.fromEntries(Object.entries(page).map(([id, view]) => [id, [view.confirmed, view.waiting, view.launch?.handle ?? null]])), want);
+    // One SMEMBERS, one MGET, an EVAL for each WAITLIST_COUNT_LISTS lists and a call for each list; one SMEMBERS and two for each product before.
+    is(`${many} products: ${billed} commands`, [billed, billed < 1 + 2 * many], [2 + Math.ceil(many / WAITLIST_COUNT_LISTS) + many * WAITLIST_COUNT_CALLS, true]);
+    for (const [what, said] of [["none", null], ["one short", Array(many - 1).fill(null)], ["one more", Array(many + 1).fill(null)]] as const) {
+      inject = (batch, answers) => batch.map((c, i) => (c[0] === "MGET" ? said : answers[i]));
+      const threw = await waitlistViews(store, ids).then(() => null, (error: unknown) => (error as Error).name);
+      inject = null;
+      is(`launches answered ${what}: not known, never "no launch"`, threw, "UnknownReply");
+    }
+    for (const id of ids) await real([["DEL", at(id), `${at(id)}:job`]]);
+  }
+
   part("A product with nothing to show has no view; one coming soon with nobody yet has one");
   const bare = await addProduct(owner, "The Bare Book", "", "39", null);
   if (!bare.ok) throw new Error("no product");

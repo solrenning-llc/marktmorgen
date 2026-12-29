@@ -3874,14 +3874,15 @@ export const videoReadingBytes = (videos: number, written: number, gone = 0) => 
  */
 export const VIDEO_READINGS_PER_MONTH = 31 * 24 + Math.ceil((31 * 24) / 5);
 /**
- * The month's readings, whole: each at one call's figure and with every video the store's data room can keep, its own
- * record read with it. What further thousands add is bounded by the month and not by the reading: a video's total is
+ * The month's readings, whole: each at one call's figure and with every video the largest plan's data room can keep, its
+ * own record read with it: a store that moved to a smaller plan keeps the videos it has, and every one is read
+ * (GPT-6.1 Terra on #6095, A2). What further thousands add is bounded by the month and not by the reading: a video's total is
  * new only when a second or more of it was watched, or once when it comes, and it goes once. So the totals written are
  * counted as the plan's seconds and twice the videos kept, as if every one were replaced once in the month, and the
  * previews counted as the plan's seconds.
  */
 export const videoReadingsCost = (tier: Tier) => {
-  const videos = Math.min(WATCH_PAGES * 1000, Math.floor(DATA_ROOM_BYTES[tier] / VIDEO_RECORD_BYTES));
+  const videos = Math.min(WATCH_PAGES * 1000, Math.floor(Math.max(...Object.values(DATA_ROOM_BYTES)) / VIDEO_RECORD_BYTES));
   const watched = PAID_VIDEO_HOURS[tier] * 3600;
   const [written, gone] = [watched + 2 * videos, 2 * videos];
   const commands = VIDEO_READINGS_PER_MONTH * VIDEO_READING_COMMANDS + (3 * written + gone + 3 * watched) / 1000;

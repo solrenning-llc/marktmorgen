@@ -8,6 +8,7 @@
  * every CHECK_HOURS, and nothing is taken while Stripe cannot be reached.
  */
 import { readFileSync } from "node:fs";
+import { DISCORD_WORDS } from "@/lib/buyer-words/discord";
 import { CHECK_HOURS } from "@/lib/discord-rules";
 import { done, is, part } from "./check";
 
@@ -36,4 +37,6 @@ is("the studio's list of people: about every CHECK_HOURS", read("components/disc
 for (const [file, text] of [["components/discord-studio.tsx", read("components/discord-studio.tsx")], ["app/studio/discord/page.tsx", studio], ["lib/feature-pages.ts", feature], ["lib/help-content.ts", help], ["lib/discord-rules.ts", read("lib/discord-rules.ts")]] as const) {
   is(`${file}: no "within" a time for roles, and no flat "every six hours" for the checks`, [/taken back within|within (six|\$\{CHECK_HOURS\}) hours|within CHECK_HOURS/.test(text), /checked again every (six|\$\{limits\.hours\}) hours/.test(text)], [false, false]);
 }
+is("a join that did not work, or whose store disconnected meanwhile, may have changed something: no language says that nothing was",
+  Object.entries(DISCORD_WORDS).filter(([, w]) => [w.notices.failed, w.notices.off].some((said) => said.body.includes(w.notices.declined.title))).map(([language]) => language), []);
 done();

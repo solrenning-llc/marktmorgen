@@ -340,6 +340,40 @@ async function main(): Promise<void> {
     is(`whether they were deleted reads as ${JSON.stringify(reply)}: not kept, and to try again`, [unsure, await kept()], [false, { member: false, link: null }]);
   }
 
+  part("a buyer already in joins again: a deletion finds their account and waits for it, so nothing is taken for an answer that did not come");
+  const there = async (r: string[]) => { await ready(); await original([["HSET", memberKey, USER, JSON.stringify({ e: EMAIL, n: "buyer", p: [productId], r, at: 1, checked: 1 })]]); roles.length = 0; };
+  /** Whether they were deleted does not read, however often it is asked. */
+  let looks = 0;
+  const unreadable = async <T,>(work: () => Promise<T>): Promise<T> => {
+    looks = 0;
+    redis.pipeline = (async (commands: Command[]) => {
+      if (!commands.some((c) => String(c[1]).startsWith("-- marktmorgen:erased-within:"))) return original(commands);
+      looks += 1;
+      throw new Error("synthetic: no answer");
+    }) as typeof redis.pipeline;
+    try { return await work(); } finally { redis.pipeline = original as typeof redis.pipeline; }
+  };
+  await there([ROLE]);
+  is("with the same account: they stay, with their role", [(await unreadable(join)).ok, looks, await kept(), roles], [true, 1, { member: true, link: USER }, [`PUT ${ROLE}`]]);
+  await there([ROLE]);
+  refused = ROLE;
+  is("with another, and Discord does not take the earlier one's role: that one stays, with its role, for the next check", [(await unreadable(() => joinServer({ store, email: EMAIL, accessToken: "t", user: { id: "523456789012345678", name: "other" } }))).ok, looks, await kept(), roles], [false, 1, { member: true, link: USER }, [`DELETE ${ROLE}`]]);
+  refused = "";
+  await there([ROLE]);
+  const listKey = await ownerKey(storeRef(store));
+  redis.pipeline = (async (commands: Command[]) => {
+    if (commands[0][0] === "GET" && commands[0][1] === listKey) throw new Error("synthetic: no answer");
+    return original(commands);
+  }) as typeof redis.pipeline;
+  is("nor for a list of the store that does not read", [await joinOlder(older as Store), await kept()], [true, { member: true, link: USER }]);
+  redis.pipeline = original as typeof redis.pipeline;
+  await there([ROLE]);
+  whileGiven = async () => { whileGiven = null; after = erasePerson(store, EMAIL, { kind: "person" }).then((done) => done.ok); };
+  is("deleted while they do: the deletion waits for the join, and nothing of them is left", [(await join()).ok, await after, await kept(), roles], [false, true, { member: false, link: null }, [`PUT ${ROLE}`, `DELETE ${ROLE}`]]);
+  await there([ROLE]);
+  whileGiven = erasedMeanwhile;
+  is("and one that gave up waiting, and said that it did not finish: the join forgets them", [(await join()).ok, deleted, await kept(), roles], [false, false, { member: false, link: null }, [`PUT ${ROLE}`, `DELETE ${ROLE}`]]);
+
   part("another account comes in for the address before its lock is taken: nothing is done on the one read before");
   const OTHER = "523456789012345678";
   // The earlier account's role is taken back inside the join; a check of it asked for then is told to come later.

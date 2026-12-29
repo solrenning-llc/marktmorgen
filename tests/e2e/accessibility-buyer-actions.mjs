@@ -188,7 +188,10 @@ try{
     await page.locator("#library-email").fill("buyer@example.com");
     await page.locator('form[action="/api/library"] button[type="submit"]').focus();
     await page.keyboard.press("Enter");await page.waitForURL(url=>url.pathname==="/library"&&url.searchParams.get("status")==="sent");
-    const mail=services.emails().slice(beforeLibrary).filter(m=>[m.to].flat().includes("buyer@example.com")&&m.subject==="Your purchases on Marktmorgen");
+    // The email goes after the answer (lib/after-answer.ts), so it can come after the page.
+    const libraryMail=()=>services.emails().slice(beforeLibrary).filter(m=>[m.to].flat().includes("buyer@example.com")&&m.subject==="Your purchases on Marktmorgen");
+    for(let i=0;i<40&&!libraryMail().length;i++)await new Promise(wait=>setTimeout(wait,250));
+    const mail=libraryMail();
     if(mail.length!==1)throw Error("Captured synthetic library email missing");
     const match=String(mail[0].text??"").match(/https?:\/\/\S+\/library\?token=[0-9a-f]{64}/);
     if(!match)throw Error("Captured library link missing");
@@ -200,6 +203,8 @@ try{
    const purchases=await shelf.getByRole("link",{name:"Open your purchases",exact:true}).getAttribute("href");
    const orderLink=localLink(purchases??"");if(new URL(orderLink,origin).origin!==origin)throw Error("Orders escaped synthetic origin");
    phase="buyer-orders";await page.goto(new URL(orderLink,origin).href,{waitUntil:"networkidle"});await restoreDarkAfterNavigation();await audit("buyer-orders");
+   if(!/^\/@localshop\/orders\?token=[0-9a-f]{64}$/.test(new URL(page.url()).pathname+new URL(page.url()).search))throw Error("Library did not open that store's own purchases");
+   if(!await page.locator("h1",{hasText:"Your purchases"}).count())throw Error("The purchases page's heading is missing");
    if(!(await page.locator("main").innerText()).includes("Weeknight Dinners"))throw Error("Purchased product missing in buyer area");
    if(storeRouteReads!==0)throw Error("Store-home route was fetched before a buyer chose to visit it: "+JSON.stringify({count:storeRouteReads,pages:storeRouteReadPages}));
    const expected=libraryRequested?2:1;

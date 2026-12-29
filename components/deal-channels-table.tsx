@@ -21,15 +21,15 @@ export async function DealChannelsLoader({ store, deals, stages }: { store: Stor
   // about sales that could not all be read is left out, and it says nothing about these deals.
   if (!deals.some((deal) => deal.email.trim())) return <DealChannelsTable result={dealsByChannel(deals, stages, () => null)} currency={store.currency} />;
   const counting = countLedger(store);
-  let took = 0;
+  const took = { units: 0 };
   const count = async (units: number) => {
     const counted = await counting.count(units);
-    if (counted) took += units;
+    if (counted) took.units += units;
     return counted;
   };
   const ledger = await buyerLedger(store, count).catch(() => null);
   const result = ledger ? dealsByChannel(deals, stages, (email) => ledger.buyers.get(email)?.channel ?? null, ledger.partial) : null;
-  return <DealChannelsTable result={result} currency={store.currency} note={counting.said.message} took={took} />;
+  return <DealChannelsTable result={result} currency={store.currency} note={counting.said.message} took={took.units} />;
 }
 
 /** What the page shows while the ledger is read. */

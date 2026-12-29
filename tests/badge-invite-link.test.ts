@@ -52,7 +52,7 @@ async function main(): Promise<void> {
   // Absolute, so a store on its own domain still sends the visitor to Marktmorgen and not back to itself (Codex X6's
   // LOW on #3429, #5285 row #3429): "/" on a creator's domain is that creator's own page.
   is("the plain link is Marktmorgen's home page, absolute", BADGE_HOME, `${SITE_URL}/`);
-  // The browser journey of a new store looks for exactly this link; it runs only in the merge queue, so it is held here.
+  // The browser journey of a new store looks for exactly this link, and may not run on a pull request: held here too.
   is("the browser journey looks for this same link", readFileSync("tests/e2e/accessibility-signup-actions.mjs", "utf8").includes(`a.st-footer-link[href="${BADGE_HOME}"]`), true);
   const code = await inviteCode(SID);
   is("a synthetic store has a code", typeof code === "string", true);
@@ -93,8 +93,10 @@ async function main(): Promise<void> {
   is("the code is only read, never made, on the page", /\binviteCode\(/.test(page), false);
   is("the page reads the code through the locked helper", /badgeInviteCode\(store\.sid\)/.test(page), true);
 
-  part("5. The link is never prefetched");
+  part("5. The link the page draws is the one above, and is never prefetched");
+  is("the open page's badge takes its address from badgeHref, with the code read", [...page.matchAll(/\bbadgeLink = (.*)/g)].map((m) => m[1]), ["badgeHref(badgeRead ? await badgeRead : null);"]);
   is("the badge's link says prefetch={false}", /<Link href=\{badgeLink\} prefetch=\{false\}/.test(badge), true);
+  is("and so does a resting store's", /<Link href=\{BADGE_HOME\} prefetch=\{false\}/.test(readFileSync("components/store-resting.tsx", "utf8")), true);
 
   part("6. A store that may take the badge off and did shows nothing");
   is("the badge is shown only when kept on or when the plan does not allow it off", /\{showBadge \? \(/.test(badge), true);

@@ -207,6 +207,9 @@ try{
    await audit("anonymous-first-store-after-reload");
    const badge=page.locator('a.st-footer-link[href="https://marktmorgen.com/"]');
    if(await badge.count()!==1)throw Error("New store must preserve its Marktmorgen badge link");
+   // The badge itself is not measured by this check: it leads to https://marktmorgen.com, another site than this journey's
+   // https://localhost, and Next loads no other site ahead. That it asks for nothing ahead is read in the source by
+   // tests/badge-invite-link.test.ts. This holds the other links of the page.
    const unsolicited=network.slice(anonymousNetworkStart).filter(entry=>entry.event==="request"&&entry.method==="GET"&&["/","/demo"].includes(entry.path));
    console.log("SIGNUP_STORE_BADGE_REQUESTS:"+JSON.stringify({engine,width,mode,unsolicited}));
    if(unsolicited.length)throw Error("Anonymous store must not fetch the platform home or demo before the badge is chosen");

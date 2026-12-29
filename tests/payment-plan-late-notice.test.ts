@@ -16,6 +16,7 @@
 import { readFileSync } from "node:fs";
 import * as plans from "@/lib/plans";
 import { addPeriods, finishPlan, rememberPlan, settlePlans } from "@/lib/plans";
+import { LATE_REFUND_FAILURES_MOST, LATE_REFUNDS_PER_TRY } from "@/lib/plan-late-refunds";
 import { tellPlanOwed } from "@/lib/plan-stuck-notice";
 import { addProduct, claimHandle, ensureStatsId, setLanguage, setStripeAccount, storeForEmail } from "@/lib/store";
 import * as registry from "./plan-cost-registry";
@@ -300,8 +301,9 @@ async function main(): Promise<void> {
   const flat = (path: string) => readFileSync(path, "utf8").replace(/\s+/g, " ").replace(/&rsquo;/g, "'");
   const terms = flat("app/terms/page.tsx");
   const refundsPage = flat("app/refunds/page.tsx");
-  const termsPart = terms.slice(terms.indexOf('id="plan-past-end"'), terms.indexOf('id="plan-past-end"') + 1400);
-  const refundsPart = refundsPage.slice(refundsPage.indexOf('id="plan-past-end"'), refundsPage.indexOf('id="plan-past-end"') + 1400);
+  const partOf = (page: string) => page.slice(page.indexOf('id="plan-past-end"'), page.indexOf("</p>", page.indexOf('id="plan-past-end"')));
+  const termsPart = partOf(terms);
+  const refundsPart = partOf(refundsPage);
   is("the Terms tell the creator: the plan ended, the payment refunded from their own Stripe balance, told after PLAN_OWED_TELL_DAYS", [
     terms.includes('id="plan-past-end"'),
     /end the subscription/.test(termsPart),
@@ -325,6 +327,19 @@ async function main(): Promise<void> {
     /only while your Stripe account still lets us act on it/.test(termsPart),
     /you must refund it yourself/.test(termsPart),
   ], [true, true, true, true]);
+  // The review of #6119 (finding 3): both pages promised a try every day, whatever became of the refund.
+  is("the numbers in both pages are the code's: payments a try, days a refund is checked, refunds made", [LATE_REFUNDS_PER_TRY, plans.LATE_REFUND_WATCH_DAYS, LATE_REFUND_FAILURES_MOST], [3, 30, 2]);
+  for (const [page, text, stops] of [
+    ["the Terms", termsPart, "If that one fails too, we stop, and you must pay the buyer back yourself."],
+    ["the Refund Policy", refundsPart, "If that one fails too, we stop and tell the creator, who must pay you back another way."],
+  ]) {
+    is(`${page}: how many a day, how long a refund is checked, one more refund and then none, and what only the creator can do`, [
+      text.includes("If a plan has more than three of these payments, we try up to three a day, in turn."),
+      text.includes("We keep checking for 30 days. If a refund fails in that time, we make it one more time."),
+      text.includes(stops),
+      /We do not refund the rest of a payment that (your|the buyer's) bank took back in part:/.test(text),
+    ], [true, true, true, true]);
+  }
 
   part("Late invoices Stripe cannot list whole: tried once a day, the creator told once (#3367, LOW 2 of 6938631896)");
   {

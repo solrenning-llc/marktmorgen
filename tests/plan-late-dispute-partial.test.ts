@@ -73,6 +73,17 @@ test("a lost dispute the creator was not told of goes before those they were tol
   const out = await run((one) => one !== invoice);
   assert.deepEqual([out.short, out.refunded, out.unread?.length, out.unread?.includes(invoice)], [[invoice], 2, 1, false]);
 });
+test("a lost dispute the creator was told of has no place of its own each day, but takes its turn", async () => {
+  const realNow = Date.now; const reached: boolean[] = [];
+  try {
+    for (let day = 0; day < 3; day += 1) {
+      Date.now = () => realNow() + day * 86_400_000;
+      seed(); dispute.amount = 1_000; refunded = 4_000; refundRows = [refundRow("re_x5partshort001", 3_000, "succeeded")]; crowd = true; most = 3;
+      reached.push((await run(() => true)).short.includes(invoice));
+    }
+  } finally { Date.now = realNow; }
+  assert.deepEqual([...new Set(reached)].sort(), [false, true]);
+});
 // Claude 3's MEDIUM on #4893: a buyer refunded in part who then disputes the rest. The dispute covers only what was
 // left on the charge, so a lost dispute plus the refunds Stripe confirmed (never `amount_refunded`, which counts
 // pending ones) settles the whole late payment; a pending part keeps it owed, off `short`; too little stays short.

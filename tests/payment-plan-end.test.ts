@@ -24,6 +24,7 @@
  *     in its line of plans tried and asks again on its next pass.
  */
 import { addPeriods, finishPlan, rememberPlan, settlePlans } from "@/lib/plans";
+import { stopsBeforeSoldEnd } from "@/lib/fixed-end-rules";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -301,6 +302,13 @@ async function main(): Promise<void> {
   sessions[trialPlan] = checkout(trialPlan, { ends_after: "12", ends_interval: "month" }, { subscription: trialPlanSub });
   subscriptions[trialPlanSub] = { id: trialPlanSub, status: "trialing", billing_cycle_anchor: ANCHOR, trial_end: ANCHOR + 14 * DAY };
   is("a trial's end read whole keeps every payment agreed", [await finishPlan(ACCOUNT, trialPlan), Number(updates.at(-1)?.body.get("cancel_at"))], ["done", addPeriods(ANCHOR + 14 * DAY, "month", 12)]);
+
+  part("A membership stopped before the end it was sold with is a cancellation, also when its trial's end does not read");
+  // The webhook, the numbers and the members' health read this (lib/fixed-end-rules.ts) and take false for "completed".
+  for (const trial of [null, "unreadable", -1, {}]) {
+    const sold = { metadata: { ends_after: "3", ends_interval: "month" }, billing_cycle_anchor: ANCHOR, trial_end: trial };
+    is(`trial_end ${JSON.stringify(trial)}`, [stopsBeforeSoldEnd({ ...sold, ended_at: ANCHOR + DAY }), stopsBeforeSoldEnd({ ...sold, ended_at: addPeriods(ANCHOR, "month", 3) })], [true, false]);
+  }
 
   done();
 }

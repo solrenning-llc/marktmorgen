@@ -25,7 +25,7 @@
  */
 import { addPeriods, finishPlan, rememberPlan, settlePlans } from "@/lib/plans";
 import { owedPlanWords, stuckPlanWords } from "@/lib/plan-stuck-notice";
-import { LATE_REFUND_CALLS, LATE_REFUNDS_PER_TRY } from "@/lib/plan-late-refunds";
+import { LATE_REFUND_CALLS, LATE_REFUNDS_PER_TRY, refundLatePayments } from "@/lib/plan-late-refunds";
 import * as registry from "./plan-cost-registry";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -52,6 +52,8 @@ const posts: { key: string | null; body: URLSearchParams }[] = [];
 /** Idempotency keys already answered: a repeat gets the same refund, never a second. */
 const keyed = new Map<string, Refund>();
 const cancels: string[] = [];
+/** Every payment intent whose refunds were asked for. */
+const looked: string[] = [];
 const invoiceQueries: URLSearchParams[] = [];
 let balance = 1_000_000;
 let stripeCalls = 0;
@@ -101,6 +103,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (path === "/balance" && method === "GET") return answer({ object: "balance", available: [{ amount: balance, currency: "usd" }], pending: [] });
   if (path === "/refunds" && method === "GET") {
     const intent = url.searchParams.get("payment_intent") ?? "";
+    looked.push(intent);
     return answer({ object: "list", data: refunds[intent] ?? [], has_more: false, url: "/v1/refunds" });
   }
   if (path === "/refunds" && method === "POST") {
@@ -159,6 +162,20 @@ function plan(payments: number, ago: number, charged: number, over: Record<strin
     };
   });
   return { session, sub, end: addPeriods(anchor, "month", payments), invoices: invoices[sub] };
+}
+/** Makes a late payment one that stays owed, day after day, for the reason named. */
+function owedAs(row: Invoice, kind: "refused" | "part pending" | "disputed, part pending" | "given back, pending"): void {
+  const { charge } = row;
+  if (kind === "refused") {
+    refusedFor.set(charge.payment_intent, "charge_expired_for_refund");
+    return;
+  }
+  const back = kind === "given back, pending" ? charge.amount : 1_000;
+  charge.amount_refunded = back;
+  refunds[charge.payment_intent] = [{ id: `re_${charge.payment_intent.slice(3)}1`, object: "refund", payment_intent: charge.payment_intent, amount: back, currency: "usd", status: "pending", metadata: {} }];
+  if (kind !== "disputed, part pending") return;
+  charge.disputed = true;
+  charge.dispute = { id: `dp_${charge.payment_intent.slice(3)}`, object: "dispute", status: "lost", charge: charge.id, amount: charge.amount - back, currency: "usd" };
 }
 const madeFor = (row: Invoice) => refunds[row.charge.payment_intent] ?? [];
 const inALine = async (session: string) => {
@@ -735,25 +752,69 @@ async function main(): Promise<void> {
     Date.now = () => clock * 1000;
   }
 
-  part("Payments the creator was told of take turns: one that could be refunded is not kept waiting by those that cannot");
-  {
+  part("Payments take turns: one that could be refunded is not kept waiting by three others, whatever keeps them owed");
+  for (const others of ["refused for good", "refunded in full, the refunds still pending"]) for (const every of [1, 2]) {
     reset();
     redis.clear();
     Date.now = () => clock * 1000;
-    // Four after the end: Stripe refuses three for good, and the balance does not cover the fourth till day 10.
+    // Four after the end, and the balance does not cover the fourth till day 10.
     const four = plan(2, 170, 6);
     const late = four.invoices.slice(2);
-    for (const row of late.slice(0, 3)) refusedFor.set(row.charge.payment_intent, "charge_expired_for_refund");
+    for (const row of late.slice(0, 3)) owedAs(row, others === "refused for good" ? "refused" : "given back, pending");
     balance = 0;
     await rememberPlan(ACCOUNT, four.session);
     let refundedOn = -1;
-    for (let day = 0; day <= 20 && refundedOn < 0; day += 1) {
+    for (let day = 0; day <= 30 && refundedOn < 0; day += every) {
       Date.now = () => (clock + day * DAY) * 1000;
       if (day === 10) balance = 1_000_000;
       await finishPlan(ACCOUNT, four.session, { asked: () => day >= 4 } as unknown as Parameters<typeof finishPlan>[2]).catch(() => null);
       if (madeFor(late[3]).length) refundedOn = day;
     }
-    is("refunded within as many days as there are payments told of", refundedOn >= 10 && refundedOn < 14, true);
+    is(`${others}, a try every ${every} day(s): the fourth refunded by the third try once the balance covers it`, refundedOn >= 10 && refundedOn <= 10 + 2 * every, true);
+    Date.now = () => clock * 1000;
+  }
+
+  part("Any mix of payments that stay owed: each is looked at in its turn, inside the calls of one try");
+  {
+    // None, one or three of each kind; the last of each kind is one the creator was not told of yet.
+    const counts = [0, 1, 3];
+    const kinds = ["refused", "part pending", "disputed, part pending", "given back, pending"] as const;
+    const waited: unknown[] = [];
+    let mixes = 0;
+    let mostCalls = 0;
+    for (let n = 1; n < counts.length ** kinds.length; n += 1) {
+      const mix = kinds.map((_, k) => counts[Math.floor(n / counts.length ** k) % counts.length]);
+      const total = mix.reduce((sum, count) => sum + count, 0);
+      reset();
+      Date.now = () => clock * 1000;
+      const mixed = plan(2, 460, 2 + total);
+      const late = mixed.invoices.slice(2);
+      const untold = new Set<string>();
+      kinds.flatMap((kind, k) => Array.from({ length: mix[k] }, (_, at) => ({ kind, last: at === mix[k] - 1 }))).forEach(({ kind, last }, at) => {
+        owedAs(late[at], kind);
+        if (last) untold.add(late[at].id);
+      });
+      // The first two have a place each day; the others share the third: twice as many days as they are, less one, hold a turn of each.
+      const days = Math.max(1, 2 * (total - LATE_REFUNDS_PER_TRY + 1) - 1);
+      const lastLook = new Map<string, number>(late.map((row) => [row.charge.payment_intent, -1]));
+      let longest = 0;
+      for (let day = 0; day < 2 * days; day += 1) {
+        Date.now = () => (clock + day * DAY) * 1000;
+        looked.length = 0;
+        stripeCalls = 0;
+        await refundLatePayments(ACCOUNT, mixed.sub, mixed.end, (invoice) => !untold.has(invoice));
+        mostCalls = Math.max(mostCalls, stripeCalls);
+        for (const intent of looked) {
+          longest = Math.max(longest, day - (lastLook.get(intent) ?? -1));
+          lastLook.set(intent, day);
+        }
+      }
+      for (const day of lastLook.values()) longest = Math.max(longest, 2 * days - day);
+      if (longest > days) waited.push({ mix, longest, days });
+      mixes += 1;
+    }
+    is("none waits longer than its turn, in any mix", [mixes, waited], [80, []]);
+    is("and the most calls of one try are LATE_REFUND_CALLS", mostCalls, LATE_REFUND_CALLS);
     Date.now = () => clock * 1000;
   }
 

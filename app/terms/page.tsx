@@ -41,7 +41,7 @@ export const metadata: Metadata = {
 export default function TermsPage() {
   const domains = isDomainsConfigured();
   return (
-    <LegalPage title="Terms of Service" lastUpdated="November 10, 2026">
+    <LegalPage title="Terms of Service" lastUpdated="December 29, 2026">
       <p>
         These Terms of Service (“Terms”) govern your access to and use of the
         websites, products, and subscription services operated by Solrenning
@@ -179,7 +179,14 @@ export default function TermsPage() {
           balance, and email the buyer once to say so. If your balance does not
           cover it, or Stripe refuses the refund, we try again every day; if
           it is still owed 3 days later, we email you once with what to
-          refund. We can do this only while your Stripe account still lets us
+          refund. If a plan has more than three of these payments, we try up
+          to three a day, in turn. A refund can also fail after Stripe accepts
+          it, for example because the buyer&rsquo;s card was closed. We keep
+          checking for 30 days. If a refund fails in that time, we make it one
+          more time. If that one fails too, we stop, and you must pay the
+          buyer back yourself. We do not refund the rest of a payment that the
+          buyer&rsquo;s bank took back in part: that is also for you to do.
+          We can do this only while your Stripe account still lets us
           act on it; if it does not, you must refund it yourself. Marktmorgen
           never pays these refunds and never takes any part of them.
         </p>

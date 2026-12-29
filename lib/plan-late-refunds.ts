@@ -157,9 +157,9 @@ const OPEN_DISPUTE: ReadonlySet<string> = new Set(["warning_needs_response", "wa
  * whenever, for the buyer's email; `short` names the invoices this try could not give back because the balance did
  * not cover them, Stripe refused the refund or it failed twice (what only the creator can put right), never those merely
  * left for the next try or in an open dispute, which are in `unread`: nothing is known of them now. Those of `asked`
- * (their creator was told of them) go after the others, so a few that nothing can be done for never keep the rest from
- * being tried. `last` is when the newest refund of the payments given back was made, as Stripe says it: one whose
- * answer was lost is known by it on the next try. Anything that does not read throws.
+ * (their creator was told of them) go after the others; past what one try reaches, they take turns, a day each. `last`
+ * is when the newest refund of the payments given back was made, as Stripe says it: one whose answer was lost is known
+ * by it on the next try. Anything that does not read throws.
  */
 export async function refundLatePayments(account: string, subscription: string, end: number, asked: (invoice: string) => boolean = () => false): Promise<LateOutcome> {
   const query = new URLSearchParams({ subscription, status: "paid", "created[gte]": String(end), limit: "100" });
@@ -263,16 +263,19 @@ export async function refundLatePayments(account: string, subscription: string, 
   // dispute of what a partial refund left, read before them.
   const slots = LATE_REFUNDS_PER_TRY;
   if (owed.length + checks.length + lost.length > slots) left = true;
-  // Those the creator was told of go after all the others still to give back, and after the reads: each day the same ones
-  // would take every place. Among themselves they begin with another one each day, for the same reason.
+  // Those the creator was told of go after all the others still to give back, and after the reads. The first in line take
+  // all the places but one, and the rest take that one in turn, a day each: a payment of any kind can stay owed for long.
+  // The turn is the sum of the day's digits (in base rest.length), not the day itself, which could leave the same ones
+  // out for good when the run gets to the plan only every second day.
   const ranked = [
     ...owed.map((one) => ({ invoice: one.invoice, rank: asked(one.invoice) ? 3 : 0 })),
     ...lost.map((one) => ({ invoice: one.invoice, rank: asked(one.invoice) ? 4 : 1 })),
     ...checks.map((one) => ({ invoice: one.paid.invoice, rank: 2 })),
-  ].sort((a, b) => a.rank - b.rank);
-  const told = ranked.filter((one) => one.rank > 2);
-  const first = told.length ? Math.floor(Date.now() / 86_400_000) % told.length : 0;
-  const line = [...ranked.filter((one) => one.rank <= 2), ...told.slice(first), ...told.slice(0, first)].map((one) => one.invoice);
+  ].sort((a, b) => a.rank - b.rank).map((one) => one.invoice);
+  const rest = ranked.slice(slots - 1);
+  let first = 0;
+  if (rest.length > 1) for (let day = Math.floor(Date.now() / 86_400_000); day > 0; day = Math.floor(day / rest.length)) first = (first + day) % rest.length;
+  const line = [...ranked.slice(0, slots - 1), ...rest.slice(first), ...rest.slice(0, first)];
   const turn = new Set(line.slice(0, slots));
   const unread = [...line.slice(slots), ...contested];
   for (const one of lost.filter(({ invoice }) => turn.has(invoice))) {

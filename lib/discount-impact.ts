@@ -55,7 +55,7 @@ export type DiscountRow = {
   off: number;
   /** Of these sales, how many were refunded (in full or in part). */
   refunded: number;
-  /** Buyers among them, and how many of those bought something again afterward. */
+  /** Buyers among them, and how many of those bought again, as discountImpact counts it. */
   buyers: number;
   again: number;
 };
@@ -93,15 +93,17 @@ const emailOf = (row: Record<string, unknown>) => {
 /**
  * The table, from the sales read (newest first, as far back as they were
  * read) and the payments refunded. Only checkouts of the last `days` days in
- * the store's currency are grouped; a later sale of any product to the same
- * address, in any currency, counts as buying again, and a tip does not (#4702). Null when none of them had a discount, so
+ * the store's currency are grouped. Another sale to the same address more than
+ * an hour later, in any currency, counts as buying again. A tip does not
+ * (#4702), nor does a product taken with one click after paying: its row has
+ * no address that emailOf reads. Null when none of them had a discount, so
  * there is nothing to set beside full price. Pure.
  */
 export function discountImpact(sales: DiscountSale[], refunded: Set<string>, currency: string, now: number, days = 90): DiscountRow[] | null {
   const since = now - days * 86_400_000;
   const by = new Map<DiscountKind, DiscountRow & { emails: Set<string>; againEmails: Set<string> }>();
   const checkouts = sales.filter((s) => !s.upsell && s.currency === currency);
-  // Each address's purchases, of every kind but a tip, to see who came back.
+  // Each address's sales, to see who came back: tips are left out, and one-click products have no address here.
   const times = new Map<string, number[]>();
   for (const s of sales) {
     const email = emailOf(s.row);

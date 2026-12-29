@@ -33,7 +33,7 @@ export function DiscountImpact({ rows, refundsRead, currency, elsewhere = [], co
               <th scope="col" className="py-1 pl-3 text-right font-semibold">Revenue</th>
               <th scope="col" className="py-1 pl-3 text-right font-semibold">Given off</th>
               {refundsRead ? <th scope="col" className="py-1 pl-3 text-right font-semibold">Refunded</th> : null}
-              <th scope="col" className="py-1 pl-3 text-right font-semibold" title="Of these buyers, the share who bought something again afterward">
+              <th scope="col" className="py-1 pl-3 text-right font-semibold" title="Of these buyers, the share who bought again more than an hour later">
                 Bought again
               </th>
             </tr>

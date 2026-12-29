@@ -191,9 +191,10 @@ test("Redis 7 answers every case exactly as the stand-in does", { skip: !process
   assert.equal(version.status, 0);
   assert.match(version.stdout, /Redis server v=7\./);
   const dir = mkdtempSync(join(tmpdir(), "meet-redis-"));
-  const path = join(dir, "redis.sock");
-  const child = spawn(binary, ["--port", "0", "--unixsocket", path, "--unixsocketperm", "700", "--dir", dir, "--save", "", "--appendonly", "no"], { stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(binary, ["--port", "0", "--unixsocket", "redis.sock", "--unixsocketperm", "700", "--dir", dir, "--save", "", "--appendonly", "no"], { stdio: ["ignore", "pipe", "pipe"] });
   const closed = once(child, "close");
+  // By the server's own folder: a socket's whole path is held to 108 bytes on Linux, which a long temporary folder passes.
+  const path = process.platform === "linux" ? `/proc/${child.pid}/cwd/redis.sock` : join(dir, "redis.sock");
   try {
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(Error("Redis did not report readiness")), 5000);

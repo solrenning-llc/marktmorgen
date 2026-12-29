@@ -68,7 +68,7 @@ function world(overrides: Partial<DoorSteps> = {}) {
     reserveStoreUpload: async () => true,
     openReservedVault: async (input) => {
       n += 1;
-      return { ok: true, sessionId: "s", upload: { pathname: `vault/${input.folder}/${input.ownerId}/${String(n).padStart(16, "0")}-${input.name}`, pieces: 1, pieceBytes: 16 * MiB, multipart: true } };
+      return { ok: true, session: { uploadId: "s", bucket: "0".repeat(16), reservation: "0".repeat(32) }, upload: { pathname: `vault/${input.folder}/${input.ownerId}/${String(n).padStart(16, "0")}-${input.name}`, pieces: 1, pieceBytes: 16 * MiB, multipart: true } };
     },
     reserveUploadControl: async () => true,
     signPieces: async () => [],
@@ -143,10 +143,10 @@ async function main(): Promise<void> {
     const files: string[] = [];
     const measured = await commandsOf(() => forgetSubmissionsPerson(FOLDER, who, files, steps, SHOP));
     is("deleting a person at the cap deletes every one", measured.value, MAX_SUBMISSIONS_PER_PERSON);
-    // Each open upload given up at the real vault is four commands at most, its own record going with its door; giving
+    // Each open upload given up at the real vault is one command at most, its own record going with its door; giving
     // back what they all held is four, and three for each try before whose answer was lost.
     // tests/submission-erasure-vault.test.ts measures them all, and their bytes, with the real vault.
-    const atTheVault = 4 * MAX_SUBMISSIONS_PER_PERSON + 4 + 3 * (GIVE_BACK_TRIES - 1);
+    const atTheVault = MAX_SUBMISSIONS_PER_PERSON + 4 + 3 * (GIVE_BACK_TRIES - 1);
     is("and stays inside what the erasure counts for it, every one an open upload at its worst", measured.commands + atTheVault <= ERASE_SUBMISSIONS[0], true);
     is("and frees the buyer to send again", (await openSubmissionDoor(ask(who, lesson(199)), steps)).ok, true);
   }
@@ -525,7 +525,7 @@ async function main(): Promise<void> {
       openReservedVault: async (input) => {
         id = input.ownerId.slice(4);
         await forgetSubmissionsPerson(FOLDER, who, [], world().steps, SHOP);
-        return { ok: true, sessionId: "s", upload: { pathname: `vault/${input.folder}/${input.ownerId}/0000000000000001-${input.name}`, pieces: 1, pieceBytes: 16 * MiB, multipart: true } };
+        return { ok: true, session: { uploadId: "s", bucket: "0".repeat(16), reservation: "0".repeat(32) }, upload: { pathname: `vault/${input.folder}/${input.ownerId}/0000000000000001-${input.name}`, pieces: 1, pieceBytes: 16 * MiB, multipart: true } };
       },
     });
     is("the open is refused", await openSubmissionDoor(ask(who, lesson(42)), racing.steps), { ok: false, reason: "unavailable" });
@@ -647,7 +647,7 @@ async function main(): Promise<void> {
       (await redis.pipeline([["ZCARD", `nl:sub:live:${FOLDER}:${COURSE}:${lessonId}:${who}`], ["ZCARD", `nl:sub:who:${FOLDER}:${who}`]])) as [number, number];
     // A world that counts the vault sessions it opened: a refused open never asks the vault, so never writes a door.
     const counting = () => {
-      const w = world({ openReservedVault: async (input) => (w.calls.push("vault:open"), { ok: true, sessionId: "s", upload: { pathname: `vault/${input.folder}/${input.ownerId}/0-${input.name}`, pieces: 1, pieceBytes: 16 * MiB, multipart: true } }) });
+      const w = world({ openReservedVault: async (input) => (w.calls.push("vault:open"), { ok: true, session: { uploadId: "s", bucket: "0".repeat(16), reservation: "0".repeat(32) }, upload: { pathname: `vault/${input.folder}/${input.ownerId}/0-${input.name}`, pieces: 1, pieceBytes: 16 * MiB, multipart: true } }) });
       return w;
     };
     const nothing = async (who: string, lessonId: string) => [...(await left(who, lessonId))];

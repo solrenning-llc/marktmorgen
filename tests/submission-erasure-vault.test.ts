@@ -12,7 +12,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { VAULT_STEPS, type DoorSteps, openSubmissionDoor } from "@/lib/submission-store";
+import { VAULT_STEPS, type DoorSteps, abortSubmissionDoor, closeSubmissionDoor, openSubmissionDoor } from "@/lib/submission-store";
 import { ERASERS } from "@/lib/person-erasure";
 import { storeFolder, storeRef } from "@/lib/store";
 import { storeLiveFence } from "@/lib/store-live-cache";
@@ -20,7 +20,9 @@ import type { StoreLiveFence } from "@/lib/live-fence";
 import { takeDataCommands } from "@/lib/store-data";
 import { MAX_SUBMISSIONS_PER_PERSON, MAX_SUBMISSION_BYTES } from "@/lib/submission-rules";
 import { MAX_EMAIL_LENGTH } from "@/lib/auth";
+import { eraseVaultUpload } from "@/lib/vault";
 import { openReservedVault } from "@/lib/vault-storage";
+import { pieceCount } from "@/lib/vault-rules";
 import { GIVE_BACK_TRIES, giveStorageBack } from "@/lib/storage-reservations";
 import { ERASE_SUBMISSIONS } from "@/lib/erasure-rules";
 import { R2_CLASS_B_MICRO_USD_PER_MILLION, UPSTASH_MICRO_USD_PER_MILLION_COMMANDS } from "@/lib/spend-cost-table";
@@ -52,8 +54,11 @@ Object.assign(process.env, { R2_ACCOUNT_ID: "0123456789abcdef0123456789abcdef", 
 /** The longest session id of R2 that an upload's record is read with (lib/vault.ts UPLOAD_ID). */
 const LONGEST_SESSION = 1_024;
 let sessions = 0;
-/** The cancels asked of R2, and which of them it refuses (0: none). Nothing else is ever asked of it here. */
+/** The cancels asked of R2, and which of them it refuses (0: none). */
 let asked = 0, refuses = 0;
+/** The files R2 has, by path, with their bytes: a finished upload's. And how many bytes it finds in the next one finished. */
+const stored = new Map<string, number>();
+let arrives = 0;
 /** The sessions R2 has no more, canceled or finished: it answers 404 for them. */
 const over = new Set<string | null>();
 const NO_SESSION = '<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchUpload</Code><Message>The specified multipart upload does not exist.</Message></Error>';
@@ -66,13 +71,20 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     sessions += 1;
     return new Response(`<InitiateMultipartUploadResult><UploadId>${String(sessions).padStart(LONGEST_SESSION, "s")}</UploadId></InitiateMultipartUploadResult>`, { status: 200 });
   }
+  const path = decodeURIComponent(url.pathname).replace(/^\/sold-files\//, "");
+  if (init?.method === "POST") {
+    over.add(url.searchParams.get("uploadId"));
+    stored.set(path, arrives);
+    return new Response("<CompleteMultipartUploadResult/>", { status: 200 });
+  }
+  if (init?.method === "HEAD") return stored.has(path) ? new Response(null, { headers: { "content-length": String(stored.get(path)), "content-type": TYPE } }) : new Response(null, { status: 404 });
   if (init?.method === "DELETE") {
     asked += 1;
     await atDelete();
     if (asked === refuses) return new Response(null, { status: 503 });
     const session = url.searchParams.get("uploadId");
     if (over.has(session)) return new Response(missing, { status: 404 });
-    over.add(session);
+    if (session === null) stored.delete(path); else over.add(session);
     return new Response(null, { status: 204 });
   }
   throw new Error(`unexpected request ${init?.method} ${url.pathname}`);
@@ -118,46 +130,54 @@ async function main(): Promise<void> {
 
   const send = redis.pipeline.bind(redis);
   const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
-  /** Whether a pipeline writes down that R2 confirmed a cancel. */
-  const writesDown = (list: (string | number)[][]) => list.some((command) => command[0] === "SET" && /^nl:vault:ctl:.*:abort$/.test(String(command[1])) && String(command[2]).includes('"answered"'));
+  const doorKeys = () => redis.keys().filter((name) => name.startsWith("nl:sub:door:"));
+  /** Writes every door as `change` makes it, or as one from before its upload's session was kept on it. */
+  const doorsAs = (change: (door: Record<string, unknown>) => object = ({ session: _session, ...before }) => before) => {
+    for (const name of doorKeys()) redis.run(["SET", name, JSON.stringify(change(JSON.parse(String(redis.run(["GET", name]))) as Record<string, unknown>)), "KEEPTTL"]);
+  };
   const givesBack = (list: (string | number)[][]) => list.some((command) => command[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:storage-give-back:"));
-  let sent = 0, inside = 0, given = 0, moved = 0, retry = 0, finishes = 0;
-  asked = 0;
-  // R2 has none of their sessions any more: each was canceled by a press before this one that Redis wrote nothing of.
-  for (let n = 1; n <= sessions; n += 1) over.add(String(n).padStart(LONGEST_SESSION, "s"));
-  redis.pipeline = (async (list: (string | number)[][]) => {
-    const reply = await send(list);
-    sent += list.length;
-    moved += size(list) + size(reply);
-    for (const command of list) {
-      if (command[0] !== "EVAL") continue;
-      const priced = INSIDE.find(([name]) => String(command[1]).startsWith(name));
-      if (!priced) throw new Error(`a script this test does not price: ${String(command[1]).slice(0, 60)}`);
-      inside += priced[1];
-    }
-    if (givesBack(list)) { given += 1; retry = size(list) + size([-1]); }
-    finishes += list.filter((command) => command[0] === "GET" && /^nl:vault:ctl:.*:done$/.test(String(command[1]))).length;
-    return reply;
-  }) as typeof redis.pipeline;
-  const files: string[] = [];
-  try { await forget(files); } finally { redis.pipeline = send; }
-  // Each try before it did what it was asked, or found nothing left to do, and its answer was lost: its EVAL, and the
-  // EXISTS and the GET in it. More than one that finds the list's lock taken (its EVAL and the EXISTS).
-  // And R2's answer to each cancel, that it has no such session, which it may bill as a read: counted as one command more,
-  // since the erasure pays in commands, and pressed again it may ask for each once more (review of #5972).
-  const billed = sent + inside + 3 * (GIVE_BACK_TRIES - 1) + asked;
-  is("control: R2 was asked to cancel each of them, once for this press", asked, MAX_SUBMISSIONS_PER_PERSON);
-  is("and a read billed by R2 costs no more than a command", R2_CLASS_B_MICRO_USD_PER_MILLION <= UPSTASH_MICRO_USD_PER_MILLION_COMMANDS, true);
-  const all = moved + retry * (GIVE_BACK_TRIES - 1);
-  if (process.env.SHOW) console.error({ sent, inside, billed, moved, all });
-  is("control: for each of them it was asked too whether a finish took the session", finishes, MAX_SUBMISSIONS_PER_PERSON);
   const records = () => redis.keys().filter((name) => name.startsWith("nl:vault:up:")).length;
-  is("no record of an upload of theirs is left at the vault", records(), MOST_PENDING - MAX_SUBMISSIONS_PER_PERSON);
-  is("every file of theirs is handed to the erasure", files.length, MAX_SUBMISSIONS_PER_PERSON);
-  is("the store's list of uploads is changed once for all of them", given, 1);
-  is("and every byte they held is given back, nobody else's", [(await pending()).length, (await theirs()).length], [MOST_PENDING - MAX_SUBMISSIONS_PER_PERSON, 0]);
-  is(`it bills no more commands than it counts (${billed} of ${ERASE_SUBMISSIONS[0]})`, billed <= ERASE_SUBMISSIONS[0], true);
-  is(`nor moves more bytes (${all} of ${ERASE_SUBMISSIONS[1]})`, all <= ERASE_SUBMISSIONS[1], true);
+  // Doors that keep their upload's session, and doors from before they did, for which the upload's own record is read.
+  for (const what of ["doors of now", "doors from before"]) {
+    if (what === "doors from before") {
+      for (let i = 0; i < MAX_SUBMISSIONS_PER_PERSON; i += 1) await open(i);
+      doorsAs();
+    }
+    let sent = 0, inside = 0, given = 0, moved = 0, retry = 0;
+    asked = 0;
+    // R2 has none of their sessions any more: each was canceled by a press before this one that Redis wrote nothing of.
+    for (let n = 1; n <= sessions; n += 1) over.add(String(n).padStart(LONGEST_SESSION, "s"));
+    redis.pipeline = (async (list: (string | number)[][]) => {
+      const reply = await send(list);
+      sent += list.length;
+      moved += size(list) + size(reply);
+      for (const command of list) {
+        if (command[0] !== "EVAL") continue;
+        const priced = INSIDE.find(([name]) => String(command[1]).startsWith(name));
+        if (!priced) throw new Error(`a script this test does not price: ${String(command[1]).slice(0, 60)}`);
+        inside += priced[1];
+      }
+      if (givesBack(list)) { given += 1; retry = size(list) + size([-1]); }
+      return reply;
+    }) as typeof redis.pipeline;
+    const files: string[] = [];
+    try { await forget(files); } finally { redis.pipeline = send; }
+    // Each try before it did what it was asked, or found nothing left to do, and its answer was lost: its EVAL, and the
+    // EXISTS and the GET in it. More than one that finds the list's lock taken (its EVAL and the EXISTS).
+    // And R2's answer to each cancel, that it has no such session, which it may bill as a read: counted as one command more,
+    // since the erasure pays in commands, and pressed again it may ask for each once more (review of #5972).
+    const billed = sent + inside + 3 * (GIVE_BACK_TRIES - 1) + asked;
+    is(`control: ${what}: R2 was asked to cancel each of them, once for this press`, asked, MAX_SUBMISSIONS_PER_PERSON);
+    is("and a read billed by R2 costs no more than a command", R2_CLASS_B_MICRO_USD_PER_MILLION <= UPSTASH_MICRO_USD_PER_MILLION_COMMANDS, true);
+    const all = moved + retry * (GIVE_BACK_TRIES - 1);
+    if (process.env.SHOW) console.error(what, { sent, inside, billed, moved, all });
+    is("no record of an upload of theirs is left at the vault", records(), MOST_PENDING - MAX_SUBMISSIONS_PER_PERSON);
+    is("every file of theirs is handed to the erasure", files.length, MAX_SUBMISSIONS_PER_PERSON);
+    is("the store's list of uploads is changed once for all of them", given, 1);
+    is("and every byte they held is given back, nobody else's", [(await pending()).length, (await theirs()).length], [MOST_PENDING - MAX_SUBMISSIONS_PER_PERSON, 0]);
+    is(`${what}: it bills no more commands than it counts (${billed} of ${ERASE_SUBMISSIONS[0]})`, billed <= ERASE_SUBMISSIONS[0], true);
+    is(`nor moves more bytes (${all} of ${ERASE_SUBMISSIONS[1]})`, all <= ERASE_SUBMISSIONS[1], true);
+  }
 
   const left = MOST_PENDING - MAX_SUBMISSIONS_PER_PERSON;
   /** Runs the erasure while the script that gives storage back meets what `meet` does: a reply in its place, or null to let it run. */
@@ -186,81 +206,169 @@ async function main(): Promise<void> {
   is("the script is sent again, and the erasure finishes", await during(async (list) => { if ((lost += 1) > 1) return null; await send(list); throw new Error("connection reset"); }), ["done", 2]);
   is("with nothing of theirs left on the list", [await theirs(), (await pending()).length], [[], left]);
 
-  part("A cancel confirmed, and not written down");
-  /** Runs the erasure while `lost` says which pipelines Redis neither does nor answers. */
-  const without = async (lost: (list: (string | number)[][]) => boolean) => {
-    redis.pipeline = (async (list: (string | number)[][]) => { if (lost(list)) throw new Error("connection reset"); return send(list); }) as typeof redis.pipeline;
-    try { return await outcome(); } finally { redis.pipeline = send; }
-  };
+  part("A cancel confirmed, and what follows it not done");
   const recordGone = (list: (string | number)[][]) => list[0][0] === "DEL" && list.some((command) => command[0] === "ZADD" && command[1] === "nl:sub:due");
   const kept = records();
   for (let i = 0; i < 3; i += 1) await open(i);
   asked = 0;
   await send([["SET", `${PENDING}:lock`, "somebody", "EX", 120]]);
   const presses: unknown[] = [];
-  for (let press = 0; press < 5; press += 1) presses.push(await without(writesDown));
-  is("nor what they held given back, however many times it is pressed: the erasure is not finished", [presses, (await theirs()).length], [Array(5).fill(UNDONE), 3]);
+  for (let press = 0; press < 5; press += 1) presses.push(await outcome());
+  is("what they held is not given back, however many times it is pressed: the erasure is not finished", [presses, (await theirs()).length], [Array(5).fill(UNDONE), 3]);
   is("the provider was asked again each time, as it has to be", asked, 15);
   await send([["DEL", `${PENDING}:lock`]]);
-  is("pressed again, it finishes, though Redis still writes none of them down", [await without(writesDown), await theirs(), records()], ["done", [], kept]);
+  is("pressed again, it finishes", [await outcome(), await theirs(), records()], ["done", [], kept]);
   for (let i = 0; i < 3; i += 1) await open(i);
-  asked = 0;
-  is("written down, and a record then not deleted: not finished", await without(recordGone), "connection reset");
-  is("and pressed again, it finishes, the provider asked once for each", [await outcome(), await theirs(), asked, records()], ["done", [], 3, kept]);
-  for (let i = 0; i < 3; i += 1) await open(i);
-  let deleted = 0;
-  await without((list) => writesDown(list) || (recordGone(list) && (deleted += 1) === 3));
-  is("neither written down, nor the last record deleted: pressed again, it finishes", [await outcome(), await theirs(), records()], ["done", [], kept]);
+  redis.pipeline = (async (list: (string | number)[][]) => { if (recordGone(list)) throw new Error("connection reset"); return send(list); }) as typeof redis.pipeline;
+  is("a record not deleted: not finished", await outcome(), "connection reset");
+  redis.pipeline = send;
+  is("and pressed again, it finishes", [await outcome(), await theirs(), records()], ["done", [], kept]);
   // Redis refuses one command of a pipeline and runs the others: never the record of an upload gone and its door there.
-  const doors = () => redis.keys().filter((name) => name.startsWith("nl:sub:door:")).length;
+  const doors = () => doorKeys().length;
   for (let i = 0; i < 3; i += 1) await open(i);
   is("control: each has a door", doors(), 3);
   const doorRefused = async () => {
     redis.pipeline = (async (list: (string | number)[][]) => {
-      if (writesDown(list)) throw new Error("connection reset");
       if (!recordGone(list)) return send(list);
       await send(list.filter((command) => command[0] !== "DEL" || !String(command[1]).startsWith("nl:sub:door:")));
       throw new Error("ERR one command refused");
     }) as typeof redis.pipeline;
     try { return await outcome(); } finally { redis.pipeline = send; }
   };
-  is("a door not deleted, and the cancel not written down: not finished, and its record stays with it", [await doorRefused(), doors(), records()], ["ERR one command refused", 3, kept + 3]);
+  is("a door not deleted: not finished, and its record stays with it", [await doorRefused(), doors(), records()], ["ERR one command refused", 3, kept + 3]);
   is("pressed again, it finishes", [await outcome(), await theirs(), doors(), records()], ["done", [], 0, kept]);
 
   part("A cancel of the buyer's own under way, or never answered");
-  const claims = () => redis.keys().filter((name) => /^nl:vault:ctl:.*:abort$/.test(name));
   for (const [what, first] of [["under way", { state: "pending", at: Date.now() }], ["never answered", { state: "pending", at: 0 }], ["written down as no cancel", { state: "answered", answer: false }]] as const) {
     await open(0);
     const door = redis.keys().find((name) => name.startsWith("nl:vault:up:") && String(redis.run(["GET", name])).includes("/sub_"))!;
     const claim = door.replace("nl:vault:up:", "nl:vault:ctl:") + ":abort";
     await send([["SET", claim, JSON.stringify(first)]]);
     asked = 0;
-    is(`${what}: the provider is asked, and the erasure finishes`, [await outcome(), asked, await theirs(), JSON.parse(String(redis.run(["GET", claim]))), claims().includes(claim)], ["done", 1, [], { state: "answered", answer: true }, true]);
+    is(`${what}: the provider is asked, and the erasure finishes`, [await outcome(), asked, await theirs(), JSON.parse(String(redis.run(["GET", claim])))], ["done", 1, [], { state: "answered", answer: true }]);
+  }
+
+  const GIVEN_UP = "a submission upload could not be given up";
+  /** The record, the path and the session of the one upload of theirs that is open. */
+  const theOpen = () => {
+    const [record] = redis.keys().filter((name) => name.startsWith("nl:vault:up:") && String(redis.run(["GET", name])).includes("/sub_"));
+    return { record, ...(JSON.parse(String(redis.run(["GET", record]))) as { pathname: string; uploadId: string }) };
+  };
+
+  part("The buyer cancels an upload between two presses of the erasure (review of #6085)");
+  const where = { store: SHOP, data: SHOP, folder: FOLDER, courseId: COURSE, lessonId: "lesson0000ab", who: WHO } as Parameters<typeof abortSubmissionDoor>[0];
+  for (const door of ["a door of now", "a door from before"]) {
+    await open(0);
+    const { record, pathname, uploadId } = theOpen();
+    if (door === "a door from before") doorsAs();
+    await send([["SET", `${PENDING}:lock`, "somebody", "EX", 120]]);
+    is(`control: ${door}: its session is canceled, and its bytes are not given back yet`, [await outcome(), over.has(uploadId), await theirs()], [UNDONE, true, [pathname]]);
+    await send([["DEL", `${PENDING}:lock`]]);
+    is(`${door}: the buyer's cancel gives them back, and the erasure finishes`, [await abortSubmissionDoor(where, pathname), await theirs(), await outcome(), doors()], ["done", [], "done", 0]);
+    await send([["DEL", record]]); // It ends by itself within the day.
+  }
+
+  {
+    await open(0);
+    const { record } = theOpen();
+    doorsAs();
+    await send([["SET", `${PENDING}:lock`, "somebody", "EX", 120]]);
+    await outcome();
+    await send([["DEL", `${PENDING}:lock`], ["SET", record.replace("nl:vault:up:", "nl:vault:ctl:") + ":done", JSON.stringify({ state: "answered", answer: { ok: false, reason: "invalid" } })]]);
+    asked = 0;
+    is("a door from before whose cancel was confirmed: a finish tried since changes nothing, and R2 is not asked again", [await outcome(), asked, await theirs(), doors()], ["done", 0, [], 0]);
   }
 
   part("A session that R2 has no more");
-  await open(0);
-  const [mine] = redis.keys().filter((name) => name.startsWith("nl:vault:up:") && String(redis.run(["GET", name])).includes("/sub_"));
-  over.add((JSON.parse(String(redis.run(["GET", mine]))) as { uploadId: string }).uploadId);
-  const finish = mine.replace("nl:vault:up:", "nl:vault:ctl:") + ":done";
-  for (const [what, control] of [["being finished", { state: "pending", at: Date.now() }], ["finished", { state: "answered", answer: { ok: false, reason: "unavailable" } }]] as const) {
-    await send([["SET", finish, JSON.stringify(control)]]);
-    is(`${what}: that is no cancel, and its bytes stay held`, [await outcome(), (await theirs()).length], ["a submission upload could not be given up", 1]);
+  for (const [what, control] of [["being finished", { state: "pending", at: Date.now() }], ["finished, and the answer lost", { state: "answered", answer: { ok: false, reason: "unavailable" } }]] as const) {
+    await open(0);
+    const { record, pathname, uploadId } = theOpen();
+    const claim = record.replace("nl:vault:up:", "nl:vault:ctl:") + ":done";
+    over.add(uploadId);
+    stored.set(pathname, bytes);
+    await send([["SET", claim, JSON.stringify(control)]]);
+    // A door from before does not say in which bucket the session was opened: the one asked may be another, that is there
+    // and never had it, and the session still open in the first (GPT-6.1 Terra on #6085). A claimed finish is not a cancel.
+    const [now] = await send([["GET", doorKeys()[0]]]);
+    doorsAs();
+    is(`a door from before: ${what}: not finished, and its bytes stay held`, [await outcome(), doors(), await theirs()], [GIVEN_UP, 1, [pathname]]);
+    redis.run(["SET", doorKeys()[0], String(now), "KEEPTTL"]);
+    const handed: string[] = [];
+    await forget(handed);
+    is(`a door of now: ${what}: it is over, and the file it left is the erasure's to delete, now or with the day's sweep`,
+      [handed, (await send([["ZSCORE", "nl:sub:due", `${FOLDER}|${pathname}`]]))[0] !== null, doors(), await theirs()], [[pathname], true, 0, []]);
+    stored.clear();
   }
-  await send([["DEL", finish]]);
-  // A 404 of something else, as of a bucket that is not there once the settings name another, says nothing of the session.
+
+  part("An upload whose record is gone, and its door there (#5979)");
+  await open(0);
+  const wrong = theOpen().pathname;
+  arrives = 5;
+  is("control: a file of another size is refused, and what is left of it is the door", [
+    await closeSubmissionDoor({ store: SHOP, data: SHOP, folder: FOLDER, courseId: COURSE, lessonId: "lesson0000ab", who: WHO, note: "" } as Parameters<typeof closeSubmissionDoor>[0], wrong, Array(pieceCount(bytes)).fill("0".repeat(32)), Math.floor(Date.now() / 1000), steps),
+    stored.has(wrong), records(), doors(),
+  ], [{ ok: false, reason: "invalid" }, false, kept, 1]);
+  is("the person's erasure finishes", [await outcome(), doors(), await theirs()], ["done", 0, []]);
+  // The record ends a moment before the door, which is written after it, and the session may still hold what was sent.
+  await open(0);
+  const ended = theOpen();
+  await send([["DEL", ended.record]]);
+  refuses = asked + 1;
+  is("one whose session is still open is not finished while R2 does not cancel it", [await outcome(), over.has(ended.uploadId), doors(), await theirs()], [GIVEN_UP, false, 1, [ended.pathname]]);
+  refuses = 0;
+  is("once it is canceled, it finishes, and its bytes are given back", [await outcome(), over.has(ended.uploadId), doors(), await theirs()], ["done", true, 0, []]);
+  await open(0);
+  const old = theOpen();
+  const [text] = await send([["GET", old.record]]);
+  doorsAs();
+  await send([["DEL", old.record]]);
+  asked = 0;
+  is("with a door from before, nothing names its session: not finished, and nothing is asked of R2", [await outcome(), asked, doors(), await theirs()], [GIVEN_UP, 0, 1, [old.pathname]]);
+  await send([["SET", old.record, String(text)]]);
+  is("with its record there, it is canceled, and it finishes", [await outcome(), over.has(old.uploadId), await theirs()], ["done", true, []]);
+  is("what is no file of the vault's has nothing to give up", await eraseVaultUpload("file.pdf"), {});
+
+  part("An answer that is not about the session");
+  await open(0);
+  const strayed = theOpen();
+  over.add(strayed.uploadId);
+  // A 404 of something else, as of a bucket that is not there, says nothing of the session.
   for (const body of ["<Error><Code>NoSuchBucket</Code><Message>NoSuchUpload</Message></Error>", ""]) {
     missing = body;
-    is(`a 404 that does not name the session (${body ? "another bucket" : "no body"}) is no cancel, and its bytes stay held`, [await outcome(), (await theirs()).length], ["a submission upload could not be given up", 1]);
+    is(`a 404 that does not name the session (${body ? "another bucket" : "no body"}) is no cancel, and its bytes stay held`, [await outcome(), (await theirs()).length], [GIVEN_UP, 1]);
   }
   missing = NO_SESSION;
-  is("with no finish of it ever begun, it was canceled", [await outcome(), await theirs()], ["done", []]);
+  // Settings that name another bucket that is there: R2 says "no such session" of it, truly, and nothing of the one still
+  // open where it was made (GPT-6.1 Terra, #6005, A1). Whatever became of its record and of its row on the store's list.
+  await send([["DEL", strayed.record], ["SET", PENDING, JSON.stringify((await pending()).filter((row) => row.pathname !== strayed.pathname))]]);
+  const settings = { R2_BUCKET: process.env.R2_BUCKET, R2_ACCOUNT_ID: process.env.R2_ACCOUNT_ID };
+  for (const [what, elsewhere] of [["bucket", { R2_BUCKET: "another-bucket" }], ["account", { R2_ACCOUNT_ID: "f".repeat(32) }]] as const) {
+    Object.assign(process.env, elsewhere);
+    asked = 0;
+    is(`with the settings naming another ${what}, the erasure is not finished, and that one is not asked`, [await outcome(), asked, doors()], [GIVEN_UP, 0, 1]);
+    Object.assign(process.env, settings);
+  }
+  over.delete(strayed.uploadId);
+  is("with the settings right again, the session is canceled, and it finishes", [await outcome(), over.has(strayed.uploadId), doors()], ["done", true, 0]);
+  // A door whose session does not read is unknown, never one from before.
+  for (const [what, bent] of [["is none", null], ["has an id of no letters", { uploadId: "" }], ["has an id R2 never gives", { uploadId: "bad id" }], ["has no bucket", { bucket: undefined }],
+    ["has a bucket of another length", { bucket: "0" }], ["has no reservation", { reservation: undefined }], ["has a reservation of another length", { reservation: "0" }]] as const) {
+    await open(0);
+    const { pathname, uploadId } = theOpen();
+    const [good] = await send([["GET", doorKeys()[0]]]);
+    doorsAs((door) => ({ ...door, session: bent && { ...(door.session as object), ...bent } }));
+    asked = 0;
+    is(`a door whose session ${what} confirms nothing, and R2 is not asked`, [await outcome(), asked, await theirs()], ["Redis answered a submission upload in an unknown shape", 0, [pathname]]);
+    await send([["SET", doorKeys()[0], String(good)]]);
+    is("once it reads, that session is canceled", [await outcome(), over.has(uploadId), await theirs()], ["done", true, []]);
+  }
   // A file sent whole has no session: canceling it deletes its object, which R2 answers 204 to even when there is none.
   await open(0);
-  const [sentWhole] = redis.keys().filter((name) => name.startsWith("nl:vault:up:") && String(redis.run(["GET", name])).includes("/sub_"));
-  await send([["SET", sentWhole, JSON.stringify({ ...(JSON.parse(String(redis.run(["GET", sentWhole]))) as object), uploadId: "" })]]);
+  const sentWhole = theOpen();
+  doorsAs();
+  await send([["SET", sentWhole.record, JSON.stringify({ ...(JSON.parse(String(redis.run(["GET", sentWhole.record]))) as object), uploadId: "" })]]);
   over.add(null);
-  is("of a file sent whole, a 404 is no cancel", [await outcome(), (await theirs()).length], ["a submission upload could not be given up", 1]);
+  is("of a file sent whole, a 404 is no cancel", [await outcome(), (await theirs()).length], [GIVEN_UP, 1]);
   over.delete(null);
   is("and its object deleted is one", [await outcome(), await theirs()], ["done", []]);
 
@@ -310,11 +418,10 @@ async function main(): Promise<void> {
   await send([["SET", PENDING, list]]);
   is("pressed again once it can be, it finishes", await outcome(), "done");
   is("and nothing of theirs is left on the list", [await theirs(), (await pending()).length], [[], left]);
-  is("pressed more often than one upload may ask, each was still canceled at the provider only once", asked, 3);
+  is("and the provider was asked for each at every press, more often than one upload may ask", asked, 5 * 3);
 
   part("A cancel the provider does not confirm, however many times it is asked");
   await open(0);
-  const GIVEN_UP = "a submission upload could not be given up";
   const said: unknown[] = [];
   for (let press = 0; press < 4; press += 1) { refuses = asked + 1; said.push(await outcome()); }
   is("it is not taken for confirmed: the erasure is not finished, and the bytes are still held", [said, (await theirs()).length], [Array(4).fill(GIVEN_UP), 1]);
@@ -343,7 +450,7 @@ async function realRedis(binary: string) {
   const version = spawnSync(binary, ["--version"], { encoding: "utf8" });
   if (!/Redis server v=7\./.test(version.stdout ?? "")) throw new Error("REDIS_ARITY_SERVER is not a Redis 7");
   const folder = mkdtempSync(join(tmpdir(), "give-back-redis-"));
-  const child = spawn(binary, ["--port", "0", "--unixsocket", join(folder, "r.sock"), "--dir", folder, "--save", "", "--appendonly", "no"], { stdio: ["ignore", "pipe", "ignore"] });
+  const child = spawn(binary, ["--port", "0", "--unixsocket", "r.sock", "--dir", folder, "--save", "", "--appendonly", "no"], { stdio: ["ignore", "pipe", "ignore"] });
   const over = once(child, "close");
   const stop = async () => { child.kill(); await over; rmSync(folder, { recursive: true, force: true }); };
   try {
@@ -352,7 +459,8 @@ async function realRedis(binary: string) {
       child.once("exit", () => reject(new Error("Redis stopped before it was ready")));
       child.stdout.on("data", (chunk) => { if (/ready to accept connections/i.test(String(chunk))) resolve(); });
     });
-    const socket = createConnection({ path: join(folder, "r.sock") });
+    // By the server's own folder: a socket's whole path is held to 108 bytes on Linux, which a long temporary folder passes.
+    const socket = createConnection({ path: process.platform === "linux" ? `/proc/${child.pid}/cwd/r.sock` : join(folder, "r.sock") });
     await once(socket, "connect");
     const run = (command: (string | number)[]) =>
       new Promise<unknown>((resolve, reject) => {

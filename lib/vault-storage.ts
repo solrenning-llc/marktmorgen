@@ -1,6 +1,6 @@
 import { reserveStorage, bindStorage, releaseStorage, retireStorage } from "@/lib/storage-reservations";
 import { storageUsedToday, type StorageUse } from "@/lib/storage-quota";
-import { openVaultUpload, closeVaultUpload, abortVaultUpload, eraseVaultUpload, vaultReservationId, retireVaultSession, retireExpiredVaultSession, forgetVaultUploadRecord, headVault } from "@/lib/vault";
+import { openVaultUpload, closeVaultUpload, abortVaultUpload, eraseVaultUpload, vaultReservationId, retireVaultSession, retireExpiredVaultSession, forgetVaultUploadRecord, headVault, type VaultSession } from "@/lib/vault";
 import { readVaultPath, UPLOAD_SECONDS } from "@/lib/vault-rules";
 
 /**
@@ -33,13 +33,13 @@ export async function openReservedVault(input: Parameters<typeof openVaultUpload
     if (!(await admit())) { await releaseStorage(input.folder, entry.id, fence).catch(gone); return { ok: false as const, reason: "budget" as const }; }
     opened = await openVaultUpload({ ...input, multipart: true, reservation: entry.id });
     if (!opened.ok) { await releaseStorage(input.folder, entry.id, fence).catch(gone); return opened; }
-    await bindStorage(input.folder, entry.id, opened.upload.pathname, opened.sessionId, fence);
+    await bindStorage(input.folder, entry.id, opened.upload.pathname, opened.session.uploadId, fence);
     return opened;
   } catch (error) {
     // No path or signatures have reached the browser at this point. The record is forgotten only once the provider
     // retired the session: refused, the record is what an expired-session sweep would still find it by.
     if (opened?.ok) {
-      const retired = await retireVaultSession(opened.upload.pathname, opened.sessionId).catch(() => false);
+      const retired = await retireVaultSession(opened.upload.pathname, opened.session.uploadId).catch(() => false);
       if (retired) await forgetVaultUploadRecord(opened.upload.pathname).catch(() => undefined);
     }
     await releaseStorage(input.folder, entry.id, fence).catch(() => undefined);
@@ -74,13 +74,13 @@ export async function closeReservedVault(pathname: string, etags: string[]) {
   return result;
 }
 /**
- * Gives an upload up, and gives back what it reserved. With `owed`, for a person's erasure (eraseVaultUpload), that is
- * left to the caller: the id of what an upload whose cancel is confirmed reserved is added to it, for all of them to be
+ * Gives an upload up, and gives back what it reserved. With `owed`, for a person's erasure (eraseVaultUpload, by the
+ * session its door keeps), that is left to the caller: the id of what an upload whose cancel is confirmed reserved is added to it, for all of them to be
  * given back at once (giveStorageBack).
  */
-export async function abortReservedVault(pathname: string, owed?: string[]) {
+export async function abortReservedVault(pathname: string, owed?: string[], session?: VaultSession) {
   if (owed) {
-    const canceled = await eraseVaultUpload(pathname);
+    const canceled = await eraseVaultUpload(pathname, session);
     if (canceled && canceled.reservation) owed.push(canceled.reservation);
     return canceled !== false;
   }

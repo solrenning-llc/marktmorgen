@@ -95,8 +95,8 @@ export type ErasureSize = {
  * forgetSubmissionsPerson) at MAX_SUBMISSIONS_PER_PERSON (20): their index
  * read, each entry's door read and its record, door (with the upload's own record at
  * the vault) and place on the studio's list deleted and its file left due at once on the sweep's list, each open upload given
- * up at the vault (its first cancel, its record and its finish read, and its cancel
- * written down: four commands), what they
+ * up at the vault by the session its door keeps (its cancel written down, one command; for a door from before that also
+ * its record, its first cancel and its finish read, four in all), what they
  * all reserved given back in one script, sent again while somebody else holds the
  * list's lock or its answer is lost (lib/storage-reservations.ts, giveStorageBack),
  * their places' keys deleted in one DEL and their doors again in another after them

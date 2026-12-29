@@ -156,6 +156,25 @@ type Upload = {
 /** The shape of a session id the provider hands back and openVaultUpload keeps. */
 const UPLOAD_ID = /^[A-Za-z0-9._~+/=-]{1,1024}$/;
 
+/** What a caller keeps of an upload it opened, to give it up by whatever becomes of the upload's own record. */
+export type VaultSession = {
+  /** The store's id for the upload, as in its record. */
+  uploadId: string;
+  /** The bucket it was opened in (bucketPrint): another one answers that it has no such session. */
+  bucket: string;
+  /** The reservation of its bytes (lib/storage-reservations.ts). */
+  reservation?: string;
+};
+
+/** Whether a value read back is a session that openVaultUpload gave for an upload in pieces whose bytes are reserved. */
+export function isVaultSession(value: unknown): value is VaultSession {
+  const { uploadId, bucket, reservation } = (value ?? {}) as Partial<Record<keyof VaultSession, unknown>>;
+  return [[uploadId, UPLOAD_ID], [bucket, /^[0-9a-f]{16}$/], [reservation, /^[0-9a-f]{32}$/]].every(([said, shape]) => typeof said === "string" && (shape as RegExp).test(said));
+}
+
+/** Which bucket of which account the settings name, short enough to keep with what was opened there. */
+const bucketPrint = (config: Config): string => createHash("sha256").update(`${config.endpoint}/${config.bucket}`).digest("hex").slice(0, 16);
+
 const pathHash = (pathname: string) => createHash("sha256").update(pathname).digest("hex").slice(0, 40);
 const uploadKey = (pathname: string) => `nl:vault:up:${pathHash(pathname)}`;
 const controlKey = (pathname: string, part: "n" | ControlKind) => `nl:vault:ctl:${pathHash(pathname)}:${part}`;
@@ -333,7 +352,7 @@ export async function openVaultUpload(input: {
    * id) is then never written back, and the session made is retired (Codex L-20261120-0141).
    */
   fence?: StoreLiveFence;
-}): Promise<{ ok: true; upload: OpenedUpload; sessionId: string } | { ok: false; reason: "off" | "invalid" | "unavailable" }> {
+}): Promise<{ ok: true; upload: OpenedUpload; session: VaultSession } | { ok: false; reason: "off" | "invalid" | "unavailable" }> {
   const config = vaultConfig();
   if (!config || !isRedisConfigured()) return { ok: false, reason: "off" };
   if (!Number.isInteger(input.bytes) || input.bytes <= 0) return { ok: false, reason: "invalid" };
@@ -348,6 +367,7 @@ export async function openVaultUpload(input: {
     if (!uploadId || !UPLOAD_ID.test(uploadId)) return { ok: false, reason: "unavailable" };
   }
   const record: Upload = { reservation: input.reservation, pathname, uploadId, bytes: input.bytes, type: input.type, at: Date.now() };
+  const session: VaultSession = { uploadId, bucket: bucketPrint(config), reservation: input.reservation };
   if (input.fence) {
     const kept = await setIfStoreLive(input.fence, uploadKey(pathname), JSON.stringify(record), UPLOAD_SECONDS);
     if (kept !== "kept") {
@@ -356,7 +376,7 @@ export async function openVaultUpload(input: {
       if (kept === "gone") return { ok: false, reason: "unavailable" };
       throw new UnknownReplyError("a vault upload record's write");
     }
-    return { ok: true, sessionId: uploadId, upload: { pathname, pieces, pieceBytes: PIECE_BYTES, ...(input.multipart ? { multipart: true as const } : {}) } };
+    return { ok: true, session, upload: { pathname, pieces, pieceBytes: PIECE_BYTES, ...(input.multipart ? { multipart: true as const } : {}) } };
   }
   const written = repliesFor(await redisPipeline([["SET", uploadKey(pathname), JSON.stringify(record), "EX", UPLOAD_SECONDS]]), 1);
   if (written?.[0] !== "OK") {
@@ -364,7 +384,7 @@ export async function openVaultUpload(input: {
     if (uploadId) await retireVaultSession(pathname, uploadId).catch(() => false);
     throw new UnknownReplyError("a vault upload record's write");
   }
-  return { ok: true, sessionId: uploadId, upload: { pathname, pieces, pieceBytes: PIECE_BYTES, ...(input.multipart ? { multipart: true as const } : {}) } };
+  return { ok: true, session, upload: { pathname, pieces, pieceBytes: PIECE_BYTES, ...(input.multipart ? { multipart: true as const } : {}) } };
 }
 
 /**
@@ -550,35 +570,50 @@ export const vaultUploadRecordKey = (pathname: string): string => uploadKey(path
 
 /**
  * Gives an upload up for a person's erasure, which may be pressed again after any step of it failed. True only once R2
- * confirmed it. So R2 is asked again until that is written down, whatever other cancel is under way or was never
- * answered, and these are not counted among the requests one upload may make: a cancel is free at R2, and each press of
- * the erasure pays for its own commands. The upload's record is what R2 is asked again by, and what says which reservation
- * is its own (the answer here), so it stays there: the erasure deletes it with the door that leads to it
- * (lib/submission-store.ts).
+ * confirmed that its session is over. R2 is asked every time, whatever other cancel is under way, was never answered or
+ * was written down (for a door from before, not again once a cancel was confirmed and written down), and these are not
+ * counted among the requests one upload may make: a cancel is free at R2, and each press of the erasure pays for its own
+ * commands.
+ *
+ * `session` is what the upload's door keeps of it (lib/submission-store.ts), so it is known for as long as there is a
+ * door, whatever became of the upload's own record: a finish that finds a file of another size deletes the record and
+ * leaves the door (#5979). A door from before it was kept has the record alone to go by, and with none is not confirmed.
  *
  * R2 has no session left once it is canceled, and also once it is finished, and says so by name (404 NoSuchUpload:
- * docs.aws.amazon.com/AmazonS3/latest/API/API_AbortMultipartUpload.html, read 23 December 2026). A finish is claimed
- * before R2 is asked (closeVaultUpload), so with no claim of one, read after R2's answer, the session was canceled. Any
- * other 404 (a bucket that is not there, after a change of settings) says nothing of the session, and confirms nothing.
+ * docs.aws.amazon.com/AmazonS3/latest/API/API_AbortMultipartUpload.html, read 23 December 2026). Either way no byte can
+ * come in by it any more, and the file a finish may have left is the erasure's to delete, as every file of theirs is.
+ * Any other 404 (a bucket that is not there) says nothing of the session, and neither does a bucket that is not the
+ * session's own, after a change of settings: that one is not asked, and nothing is confirmed.
+ *
+ * A door from before does not say which bucket that is. For one, "no such session" is a cancel only with no finish
+ * claimed (a finish is claimed before R2 is asked: closeVaultUpload), as before doors kept a session. Doors last a day.
  */
-export async function eraseVaultUpload(pathname: string): Promise<{ reservation?: string } | false> {
+export async function eraseVaultUpload(pathname: string, session?: VaultSession): Promise<{ reservation?: string } | false> {
   const config = vaultConfig();
   if (!config || !isRedisConfigured()) return false;
   if (!isVaultPath(pathname)) return {};
-  const before = await readControl(pathname, "abort");
-  const upload = await readUpload(pathname);
-  if (before?.state === "answered" && before.answer === true) return { reservation: upload?.reservation };
-  if (!upload) return false;
-  const { status, text } = await askToCancel(config, upload);
-  const noSession = upload.uploadId !== "" && status === 404 && tag(text, "Code") === "NoSuchUpload";
-  const canceled = [200, 204].includes(status) || (noSession && (await readControl(pathname, "done")) === null);
-  // Not written down: the record is still there, and pressing again asks R2 again.
+  if (session && session.bucket !== bucketPrint(config)) return false;
+  const held = session ?? (await readUpload(pathname));
+  if (!held) return false;
+  const given = { reservation: held.reservation };
+  if (!session) {
+    const before = await readControl(pathname, "abort");
+    if (before?.state === "answered" && before.answer === true) return given;
+  }
+  const answer = await askToCancel(config, { pathname, uploadId: held.uploadId });
+  const over = held.uploadId !== "" && saysNoSession(answer);
+  const canceled = [200, 204].includes(answer.status) || (!session && over && (await readControl(pathname, "done")) === null);
+  // For the buyer's own cancel between this and the next press, which R2 would tell only that the session is not there.
+  // Not noted, that one goes without its answer; this erasure asks R2 again.
   if (canceled) await answerControl(pathname, "abort", true).catch((error) => console.error("a vault upload's cancel was not written down", error));
-  return canceled && { reservation: upload.reservation };
+  return (canceled || (session !== undefined && over)) && given;
 }
 
+/** Whether R2 says by name that it has no such session: any other 404, as of a bucket that is not there, does not. */
+const saysNoSession = (answer: Answer): boolean => answer.status === 404 && tag(answer.text, "Code") === "NoSuchUpload";
+
 /** Asks R2 to cancel an upload: its session, or the object of a file sent whole. */
-function askToCancel(config: Config, upload: Upload) {
+function askToCancel(config: Config, upload: Pick<Upload, "pathname" | "uploadId">) {
   const url = objectUrl(config, upload.pathname);
   return ask(config, "DELETE", upload.uploadId ? `${url}?uploadId=${encodeURIComponent(upload.uploadId)}` : url);
 }
@@ -790,8 +825,8 @@ export async function retireVaultSession(pathname: string, uploadId: string): Pr
  * Retires the session of an upload whose own record has expired (lib/vault-storage.ts). With the record confirmed
  * gone, nothing can be signed or joined for it any more, so a session the provider no longer has (aborted by its own
  * lifecycle rule for incomplete uploads, or already completed) holds nothing beyond what the store measures: whether
- * the object is there (measured with the store's files) or confirmed absent (nothing kept). An unreachable provider
- * or a record that cannot be read keeps every reserved byte.
+ * the object is there (measured with the store's files) or confirmed absent (nothing kept). An unreachable provider,
+ * a record that cannot be read or a 404 that does not name the session keeps every reserved byte.
  */
 export async function retireExpiredVaultSession(pathname: string, uploadId: string): Promise<boolean> {
   const config = vaultConfig();
@@ -803,6 +838,6 @@ export async function retireExpiredVaultSession(pathname: string, uploadId: stri
   }
   const answer = await ask(config, "DELETE", objectUrl(config, pathname) + "?uploadId=" + encodeURIComponent(uploadId));
   if ([200, 204].includes(answer.status)) return true;
-  if (answer.status !== 404) return false;
+  if (!saysNoSession(answer)) return false;
   return (await headVault(pathname)) !== "unreachable";
 }

@@ -25,12 +25,12 @@ test("an abandoned upload the provider already removed gives its reserved bytes 
   process.env.R2_BUCKET = "test-files";
   const folder = "cd".repeat(16);
   const saved = globalThis.fetch;
-  let sessionsGone = false;
+  let sessionsGone = false, code = "NoSuchBucket";
   globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
     if (!String(url).includes("r2.cloudflarestorage.com")) throw new Error("Unexpected provider request");
     if (init?.method === "POST") return new Response("<UploadId>session-1</UploadId>");
     // R2's lifecycle rule aborted the incomplete upload: the session is gone, and no object was ever completed.
-    if (init?.method === "DELETE") return new Response("<Error><Code>NoSuchUpload</Code></Error>", { status: sessionsGone ? 404 : 204 });
+    if (init?.method === "DELETE") return new Response(`<Error><Code>${code}</Code></Error>`, { status: sessionsGone ? 404 : 204 });
     if (init?.method === "HEAD") return new Response(null, { status: 404 });
     return new Response("<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>");
   }) as typeof fetch;
@@ -44,10 +44,15 @@ test("an abandoned upload the provider already removed gives its reserved bytes 
     // and R2's default rule has aborted the incomplete multipart upload (7 days).
     original(["DEL", `nl:vault:up:${createHash("sha256").update(opened.upload.pathname).digest("hex").slice(0, 40)}`]);
     const ledger = "nl:storage:pending:" + folder;
-    const rows = JSON.parse(String(original(["GET", ledger]))) as { at: number }[];
+    const rows = JSON.parse(String(original(["GET", ledger]))) as { at: number; uploadId?: string }[];
+    assert.deepEqual(rows.map((row) => row.uploadId), ["session-1"]);
     for (const row of rows) row.at -= 8 * 24 * 60 * 60 * 1000;
     original(["SET", ledger, JSON.stringify(rows)]);
     sessionsGone = true;
+    // While the settings name a bucket that is not there, its 404 says nothing of the session, which may be open yet.
+    await assert.rejects(openReservedVault(input, 100, empty, async () => true), /storage_/);
+    assert.equal((JSON.parse(String(original(["GET", ledger]))) as object[]).length, 1);
+    code = "NoSuchUpload";
     // Nothing is stored and nothing can be: the store's whole room must be usable again.
     const again = await openReservedVault(input, 100, empty, async () => true);
     assert.equal(again.ok, true);

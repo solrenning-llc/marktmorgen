@@ -5,8 +5,9 @@
  * someone who agreed and lifted the erasure print. The write is now fenced by its own link, as lib/waitlist.ts
  * confirmSpot: the erasure deletes the link (its erasure note), so a write that lands after it is refused in the same
  * step. A fresh yes, given by a link made after the erasure, still joins and lifts the print.
- * The app's clock runs 5 seconds ahead of Redis's here: the confirmation lands seconds after the erasure, as it does
- * for real, so its unfenced "given now" is later than the erasure print and the old code lifted it.
+ * The app's clock (new Date() and Date.now()) runs 5 seconds ahead of Redis's here: the confirmation lands seconds
+ * after the erasure, as it does for real, so its unfenced "given now" is later than the erasure print and the old code
+ * lifted it.
  * Synthetic only (in-memory Redis stand-in, no email sent).
  */
 import { advance, store as redis } from "./redis-stub";
@@ -23,9 +24,18 @@ import { ROOM } from "./data-room";
 const OWNER = "join-race-owner@example.com";
 const PERSON = "join-race-person@example.com";
 const sent: string[] = [];
-const realNow = Date.now;
+// The app's clock, moved for `new Date()` as well as for `Date.now()`: confirmJoin and upsertContact read the first.
+const RealDate = Date;
 let skew = 0;
-Date.now = () => realNow() + skew;
+globalThis.Date = class extends RealDate {
+  constructor(...args: unknown[]) {
+    if (args.length) super(...(args as [number]));
+    else super(RealDate.now() + skew);
+  }
+  static now(): number {
+    return RealDate.now() + skew;
+  }
+} as DateConstructor;
 /** Moves the app's clock and Redis's together, keeping the app 5 seconds ahead. */
 const later = (ms: number) => {
   skew += ms;
@@ -51,6 +61,8 @@ async function main(): Promise<void> {
   const store = (await storeForEmail(OWNER))!;
   // Redis's clock stops 5 seconds behind the app's (the stand-in's clock is set, not running, from here on).
   advance(-5_000);
+  const lead = () => { const ms = new Date().getTime() - redis.now(); return ms >= 5_000 && ms < 60_000 && Date.now() - redis.now() >= 5_000; };
+  is("(control) the app's clock is ahead of Redis's, by seconds, for new Date() and Date.now()", lead(), true);
   const leads = leadsKey(store.listId!);
   const print = () => redis.run(["HEXISTS", suppressedKey(store.listId!), suppressionPrint(store.listId!, PERSON)]);
   const tokenIn = (text: string) => text.match(/join\?token=([0-9a-f]{48})/)?.[1] ?? "";
@@ -194,7 +206,8 @@ async function main(): Promise<void> {
     redis.pipeline = line as typeof redis.pipeline;
     is(`${what}: thrown as unknown, never "expired"`, [words(first), odd], ["joined", "UnknownReplyError"]);
   }
-  Date.now = realNow;
+  is("(control) and still is, after every move of the clocks above", lead(), true);
+  globalThis.Date = RealDate;
   done();
 }
 main().catch((error) => { console.error(error); process.exit(1); });

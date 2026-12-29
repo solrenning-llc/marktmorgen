@@ -148,11 +148,12 @@ export function pricesFrom(invoices: Invoice[], subs: Map<string, Sub>): Map<str
   for (const invoice of invoices) {
     if (!invoice || typeof invoice !== "object") throw new UnreadInvoiceError("an invoice");
     // Only a paid invoice proves what a member was charged: a draft, a void one or one never paid changes no month from
-    // the first paid one on (#4695); before it, see `unpaid` above. A status Stripe does not document is unknown, never taken for unpaid.
-    if (typeof invoice.status !== "string" || !INVOICE_STATUSES.has(invoice.status)) throw new UnreadInvoiceError("an invoice's status");
+    // the first paid one on (#4695); before it, see `unpaid` above. A status Stripe does not document is unknown, never
+    // taken for unpaid: refused below, once a line is a member's. Another business's invoice on the account says nothing here.
+    const known = typeof invoice.status === "string" && INVOICE_STATUSES.has(invoice.status);
     const paid = invoice.status === "paid";
     // A period's own bill says the price the membership was at. One for a change (or by hand) says only what was asked.
-    if (!paid && (invoice.billing_reason !== "subscription_cycle" || invoice.lines?.has_more === true)) continue;
+    if (known && !paid && (invoice.billing_reason !== "subscription_cycle" || invoice.lines?.has_more === true)) continue;
     const fromInvoice = ref(invoice.subscription, "an invoice's subscription") || ref(obj(obj(invoice.parent, "an invoice's parent")?.subscription_details, "an invoice's subscription details")?.subscription, "an invoice's subscription");
     const lines = invoice.lines === undefined || invoice.lines === null ? [] : invoice.lines.data;
     if (!Array.isArray(lines)) throw new UnreadInvoiceError("an invoice's lines");
@@ -176,6 +177,7 @@ export function pricesFrom(invoices: Invoice[], subs: Map<string, Sub>): Map<str
       const id = ref(line.subscription, "an invoice line's subscription") || ref(details(line)?.subscription, "an invoice line's subscription") || fromInvoice;
       const sub = subs.get(id);
       if (!sub) continue;
+      if (!known) throw new UnreadInvoiceError("an invoice's status");
       const amount = num(line.amount, "an invoice line's amount");
       if (amount === null) throw new UnreadInvoiceError("an invoice line with no amount");
       if (amount < 0) continue;

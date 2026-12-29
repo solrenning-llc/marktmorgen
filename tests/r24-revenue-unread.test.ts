@@ -293,6 +293,15 @@ for (const [shape, v] of [["0", 0], ["negative", -2], ["fractional", 1.5], ["tex
   const withOther = (other: Record<string, unknown>): Invoice[] => [...beaInvoices(beaLine(at(2026, 7, 5), 3000)), other as Invoice];
   const others = { data: [{ ...line(at(2026, 7, 9)), subscription: "sub_someone_else", amount: 900 }, { ...line(at(2026, 7, 9)), subscription: null, amount: 100 }], has_more: true };
   is("another business's invoice with more lines: passed over, July still moves", beaMoves(withOther({ status: "paid", created: at(2026, 7, 9), subscription: null, customer: "cus_other", lines: others })), moved);
+  for (const status of [undefined, null, "settled", 7]) {
+    const theirs = { status, created: at(2026, 7, 9), subscription: null, customer: "cus_other" };
+    is(`another business's invoice with the status ${status}: passed over, with every line or with more to come`, [beaMoves(withOther({ ...theirs, lines: { ...others, has_more: false } })), beaMoves(withOther({ ...theirs, lines: others }))], [moved, moved]);
+    is(`one of the member's with the status ${status}: refused, known by its line or by the invoice, beside another's line, with every line or more to come`, [
+      beaMoves(withOther({ ...theirs, lines: { data: [...others.data, beaLine(at(2026, 7, 9), 3000)] } })),
+      beaMoves(withOther({ ...theirs, subscription: "sub_bea", lines: { data: [beaLine(at(2026, 7, 9), 3000, { subscription: null })] } })),
+      beaMoves(withOther({ ...theirs, subscription: "sub_bea", lines: others })),
+    ], ["refused", "refused", "refused"]);
+  }
   is("an invoice of the member's own subscription with more lines: refused", beaMoves(withOther({ status: "paid", created: at(2026, 7, 9), subscription: "sub_bea", lines: others })), "refused");
   is("an invoice of the member as customer with more lines: refused", beaMoves(withOther({ status: "paid", created: at(2026, 7, 9), subscription: null, customer: "cus_bea", lines: others })), "refused");
   is(

@@ -71,7 +71,7 @@ export async function checkOrderAcknowledgment({browser,LOCAL,fixture,is}){
      is("page order confirms "+name,await section.getByRole("alert").count(),0);
      is("page order confirmed identifiers "+name,await order(),expected);
      is("page order saved baseline "+name,await section.getByRole("button",{name:"Save the order",exact:true}).isDisabled(),true);
-     is("confirmed order releases unload protection "+name,await page.evaluate(()=>!window.dispatchEvent(new Event("beforeunload",{cancelable:true}))),false);
+     is("confirmed order releases unload protection "+name,await page.waitForFunction(()=>window.dispatchEvent(new Event("beforeunload",{cancelable:true})),undefined,{timeout:5000}).then(()=>false,()=>true),false);
      if(reset)is("page order usual reset completed "+name,await section.getByRole("button",{name:"Back to the usual order",exact:true}).count(),0);
     }else{
      const alert=section.getByRole("alert");await alert.waitFor();

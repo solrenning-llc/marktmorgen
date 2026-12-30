@@ -1,10 +1,10 @@
 import type { NextRequest } from "next/server";
 import { originFrom } from "@/lib/request-origin";
 import { pendingRemoval } from "@/lib/passkeys";
-import { DEVICE_COOKIE, SESSION_COOKIE, endSession, isMoving, noteSignIn, openSession, sessionCookie } from "@/lib/auth";
+import { DEVICE_COOKIE, SESSION_COOKIE, endSession, isMoving, noteSignIn, sessionCookie } from "@/lib/auth";
+import { openSessionWhile } from "@/lib/session-while";
 import { repairMove } from "@/lib/move-repair";
 import { HOLD_SECONDS, TWO_STEP_COOKIE, endRecoveryAccess, holdSignIn, resetIfDue, twoStepOn } from "@/lib/two-step";
-import { UnknownReplyError } from "@/lib/redis-reply";
 
 /**
  * What happens once an address has proved it holds its inbox: by the emailed
@@ -21,14 +21,15 @@ import { UnknownReplyError } from "@/lib/redis-reply";
  *   - A session this browser already held is closed, not kept alongside.
  *   - A browser the account has never used is worth an email (noteSignIn).
  *
- * `failed` is where to send the person when nothing could be opened.
+ * With no address (a link that was spent, or has expired), the person is told so. When the database did not answer
+ * here, or not in a way that reads, by whichever way they came, they are told that the login could not be confirmed.
+ * What the link itself said is read before this, by the route that calls it.
  */
 export async function finishProvenSignIn(
   request: NextRequest,
   owner: string | null,
   way: "link" | "code" | "google",
   next: string,
-  failed = "/signin?status=expired",
 ): Promise<Response> {
   const origin = originFrom(request);
   const redirect = (path: string) => new Response(null, { status: 303, headers: { Location: `${origin}${path}`, "Cache-Control": "no-store" } });
@@ -41,27 +42,30 @@ export async function finishProvenSignIn(
     // ends here); without it, it is refused.
     const blocked = owner ? (await isMoving(owner)) && !((await repairMove(owner)) && !(await isMoving(owner))) : false;
     if (owner && blocked && !(await twoStepOn(owner))) return redirect("/signin?status=move-busy");
-    if (owner && (await twoStepOn(owner)) && (blocked || !(await resetIfDue(owner)))) {
-      const held = await holdSignIn(owner, false, way === "google");
+    const toCode = async (address: string) => {
+      const held = await holdSignIn(address, false, way === "google");
       const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
       const response = redirect("/signin/code");
       response.headers.append("Set-Cookie", `${TWO_STEP_COOKIE}=${held}; Path=/; Max-Age=${HOLD_SECONDS}; HttpOnly; SameSite=Lax${secure}`);
       return response;
-    }
-    sessionId = owner ? await openSession(owner) : null;
+    };
+    if (owner && (await twoStepOn(owner)) && (blocked || !(await resetIfDue(owner)))) return await toCode(owner);
+    // Two-step login turned on in another browser while this login was being decided: the session just opened is
+    // taken back and the login waits for the app's code, as if the app had been on from the start (#4032).
+    sessionId = owner ? await openSessionWhile(owner, async () => !(await twoStepOn(owner))) : null;
+    if (owner && sessionId === null) return await toCode(owner);
     // A passkey removal whose days are over is applied at every login (lib/passkeys.ts).
     if (owner) await pendingRemoval(owner).catch(() => console.error("applying a passkey removal failed"));
     if (owner) await endRecoveryAccess(owner).catch(() => console.error("closing a recovery login failed"));
-  } catch (error) {
+  } catch {
     console.error("finishing a login failed");
-    // Whether the account asks for a second step could not be read (CX-123 rule 24): no session is opened on the
-    // link alone, and the person is told that, not that their link expired. One opened before the read failed goes.
-    if (error instanceof UnknownReplyError) {
-      if (sessionId) await endSession(sessionId).catch(() => console.error("closing a login that could not be finished failed"));
-      return redirect("/signin?status=login-unknown");
-    }
+    // Whether the account asks for a second step could not be read (CX-123 rule 24), or the database did not answer: no
+    // session is opened on the link alone, and the person is told that, not that their link expired. One opened
+    // before the read failed goes.
+    if (sessionId) await endSession(sessionId).catch(() => console.error("closing a login that could not be finished failed"));
+    return redirect("/signin?status=login-unknown");
   }
-  if (!sessionId || !owner) return redirect(failed);
+  if (!sessionId || !owner) return redirect("/signin?status=expired");
 
   const previous = request.cookies.get(SESSION_COOKIE)?.value;
   if (previous && previous !== sessionId) await endSession(previous);

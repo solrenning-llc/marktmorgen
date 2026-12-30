@@ -220,15 +220,15 @@ async function main(): Promise<void> {
   );
   is(
     "and the email asks for Log out of all devices, never says they were logged out",
-    [recoveryMail?.subject, recoveryMail?.text.includes(STILL_LOCKED), recoveryMail?.text.includes("were logged out")],
-    ["Log out of all devices to close what your recovery address opened", true, false],
+    [recoveryMail?.subject, recoveryMail?.text.includes("One may still be open. On one that is still locked, ") && recoveryMail.text.includes("passkeys and two-step login stay locked until it is logged out"), /\b(?:was|were) logged out/.test(recoveryMail?.text ?? "")],
+    ["Log out of all devices, so that no login through your recovery address stays open", true, false],
   );
   await alignRecoveryLock(LOST, Date.now() + 86_400_000);
   await endRecoveryAccess(LOST);
   is(
     "read in its shape: logged out, the set gone, and the email says so",
-    [await emailForSession(locked), await exists(lockedSet), lastTo(LOST)?.subject, lastTo(LOST)?.text.includes("were logged out")],
-    [null, false, "What your recovery address opened was closed", true],
+    [await emailForSession(locked), await exists(lockedSet), lastTo(LOST)?.subject, lastTo(LOST)?.text.includes("was logged out")],
+    [null, false, "Locked logins through your recovery address were logged out", true],
   );
   const extra = await openLockedSession(LOST, Date.now() + 86_400_000);
   is("(a locked session opened directly is listed too)", await exists(lockedSet), true);

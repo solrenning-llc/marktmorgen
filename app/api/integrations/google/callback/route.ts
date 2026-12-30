@@ -49,7 +49,7 @@ async function googleSignIn(request: NextRequest, state: string): Promise<Respon
     Boolean(request.nextUrl.searchParams.get("error")),
   );
   if (!result.ok) return back(result.reason === "expired" ? "google-expired" : `google-${result.reason}`);
-  const response = await finishProvenSignIn(request, result.email, "google", withPrefill("/studio", kept.handle), "/signin?status=google-error");
+  const response = await finishProvenSignIn(request, result.email, "google", withPrefill("/studio", kept.handle));
   response.headers.append("Set-Cookie", clearGoogleStateCookie());
   return response;
 }

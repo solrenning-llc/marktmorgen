@@ -301,6 +301,39 @@ async function main() {
     is("Month 2 opens after the new purchase's end: not sent, although the row's old stamp runs later", await run(second + 60 * DAY), []);
     current = course;
   }
+
+  part("A store switched off after notices about its content (Claude 6's LOW 2 on #3406, #5285 row): nothing read, nothing sent; back on, it goes out");
+  {
+    await fresh([session("cs_test_once", first, false)]);
+    await recordEnrollment(store, buyer, product.id, first);
+    await openedOn(first);
+    store.suspended = "2026-10-01T00:00:00.000Z";
+    let read = 0;
+    const written: string[] = [];
+    const plain = redis.pipeline;
+    redis.pipeline = async (commands) => {
+      read += commands.filter((c) => String(c[1] ?? "").startsWith(`nl:course:${courseId}`)).length;
+      written.push(...commands.filter((c) => !/^(GET|MGET|HGET|HMGET|HGETALL|HLEN|ZRANGE|ZSCORE|ZMSCORE|ZCARD|SMEMBERS|SISMEMBER|EXISTS|TTL)$/.test(String(c[0]))).map((c) => JSON.stringify(c)));
+      return plain(commands);
+    };
+    try {
+      is("switched off: no 'now open' email", await run(first + 30 * DAY), []);
+    } finally {
+      redis.pipeline = plain;
+    }
+    is("and none of its students is read", read, 0);
+    is("and nothing is written for it", written.filter((line) => line.includes(courseId)), []);
+    store.suspended = "";
+    is("back on inside the window: Month 1 goes out", await run(first + 31 * DAY), [subject("Month 1")]);
+
+    await fresh([session("cs_test_once", first, false)]);
+    await recordEnrollment(store, buyer, product.id, first);
+    await openedOn(first);
+    store.suspended = "2026-10-01T00:00:00.000Z";
+    is("switched off again", await run(first + 30 * DAY), []);
+    store.suspended = "";
+    is("back on more than three days after it opened: no late email", await run(first + 34 * DAY), []);
+  }
   done();
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

@@ -25,7 +25,8 @@
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { isAddOn, isBillingConfigured, onPlatformAt } from "@/lib/billing";
 import { type PlanDisputeStatus, coveredUntil, disputeStatusOf } from "@/lib/plan-dispute-rules";
-import { recordPlanDispute, storeForHandle, storeForId, storeRef } from "@/lib/store";
+import { recordPlanDispute, storeForId, storeRef } from "@/lib/store";
+import { storeOfSubscription } from "@/lib/subscription-store";
 import { type StripePage, readStripePage } from "@/lib/stripe-list";
 
 /** The version whose charge still names its invoice and whose invoice names its subscription. */
@@ -96,12 +97,12 @@ async function applyDispute(dispute: Record<string, unknown>, known: string | un
     await remember(id, known?.startsWith("unmatched:") ? known : `unmatched:${nowSeconds}`);
     return "unmatched";
   }
-  const subscription = await onPlatformAt(DISPUTE_VERSION, "GET", `/subscriptions/${encodeURIComponent(subscriptionId)}`);
+  const subscription = await onPlatformAt(DISPUTE_VERSION, "GET", `/subscriptions/${encodeURIComponent(subscriptionId)}?${new URLSearchParams({ "expand[]": "customer" })}`);
   // Another subscription's reply, or one with no id: neither written on a store nor remembered as unmatched. Counted as
   // failed, and the dispute is read again whole on the next run.
   if (!isOwnReply(subscription, subscriptionId)) throw new Error("Stripe answered for another subscription");
   const handle = objectOf(subscription.metadata)?.store;
-  const store = isAddOn(subscription) || typeof handle !== "string" || !handle ? null : await storeForHandle(handle);
+  const store = isAddOn(subscription) || typeof handle !== "string" || !handle ? null : await storeOfSubscription(subscription, handle, (one) => one.subscriptionId === subscriptionId);
   // Only a subscription this store wrote down as its plan, or one of the same Stripe customer.
   if (!store || (store.subscriptionId !== subscriptionId && !sameCustomer(store.stripeCustomerId, subscription))) {
     await remember(id, known?.startsWith("unmatched:") ? known : `unmatched:${nowSeconds}`);

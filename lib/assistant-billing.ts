@@ -20,7 +20,8 @@ import { ADD_ON_MARK, BillingError, onPlatform, onPlatformAt, setCancelAtPeriodE
 export { ADD_ON_MARK, isAddOn } from "@/lib/billing";
 import { standingOf } from "@/lib/plan-standing";
 import { askBillingAddress } from "@/lib/billing-address";
-import { CUSTOMER_PATTERN, SUBSCRIPTION_PATTERN, type Store, setAssistantPlan, storeForHandle, storeRef } from "@/lib/store";
+import { CUSTOMER_PATTERN, SUBSCRIPTION_PATTERN, type Store, setAssistantPlan, storeRef } from "@/lib/store";
+import { storeOfSubscription } from "@/lib/subscription-store";
 import { ASSISTANT_NAME, ASSISTANT_PRICE_CENTS, ASSISTANT_IN_PROGRESS_WAIT_MS, ASSISTANT_START_CUTOFF_MS, ASSISTANT_START_LIST_PAGES, type AssistantPlan } from "@/lib/store-assistant-rules";
 import { timeLeft, withCutoff } from "@/lib/fetch-timeout";
 import { StripeListUnreadable, type StripeRow, hasOwnField, ownField, plainObject, readStripePage } from "@/lib/stripe-list";
@@ -413,7 +414,7 @@ export async function applyListedAssistant(subscription: Record<string, unknown>
   const handle = meta?.assistant_for;
   const id = typeof subscription.id === "string" ? subscription.id : "";
   if (!handle || !SUBSCRIPTION_PATTERN.test(id)) return false;
-  const store = await storeForHandle(handle);
+  const store = await storeOfSubscription(subscription, handle, (one) => one.assistantPlan?.subscriptionId === id);
   if (!store) return false;
   const customer = typeof subscription.customer === "string" ? subscription.customer : (subscription.customer as { id?: unknown } | null)?.id;
   // Only on this store's own customer: an address let go may be another store's now.

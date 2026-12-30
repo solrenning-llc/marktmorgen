@@ -2243,9 +2243,11 @@ export async function withLiveStore<T>(
 
 /**
  * Holds the locks of several stores at once, one inside the other, and hands
- * `work` the stores as they are with all of them held. A key with no store
- * behind it is left out. Only for a change that has to write several stores
- * in one go: moving an account's stores to a new address.
+ * `work` the stores as they are with all of them held. A store that is not
+ * read under its lock stops the change as busy, before `work` runs: left out
+ * instead, a move took it off its account's list and it was on no list. Only
+ * for a change that has to write several stores in one go: moving an
+ * account's stores to a new address.
  */
 async function withStores<T>(
   refs: string[],
@@ -2255,7 +2257,8 @@ async function withStores<T>(
   if (refs.length === 0) return work(taken);
   const [first, ...rest] = refs;
   const inner = await withStore(first, (store, _save, held) => withStores(rest, work, [...taken, { store, held }]));
-  return inner === null ? withStores(rest, work, taken) : inner;
+  if (inner === null) throw new StoreBusyError();
+  return inner;
 }
 
 /** A write that changes the store record only. */

@@ -1,0 +1,79 @@
+/**
+ * An account's move holds the lock of each of its stores and reads it again (lib/store.ts withStores). A store that was
+ * not read then was left out, and the move went on: the old address's list was deleted, the move was answered as done,
+ * and that store was on neither address's list. Now the move stops as busy before anything is written.
+ *
+ * Synthetic accounts only; the in-memory Redis.
+ */
+import { createHash } from "node:crypto";
+import { accountStores, claimHandle, createStore, moveAccount, storeForEmail } from "@/lib/store";
+import { store as redis } from "./redis-stub";
+import { done, is, part } from "./check";
+
+type Batch = (string | number)[][];
+const real = redis.pipeline.bind(redis);
+const ownerKey = (email: string) => `nl:store:owner:${createHash("sha256").update(`nimbus-store:${email}`).digest("hex").slice(0, 40)}`;
+let shops = 0;
+/** An account with a first store and one more, and the free address it moves to. */
+async function account() {
+  shops += 1;
+  const from = `mover${shops}@example.com`;
+  const to = `moved${shops}@example.com`;
+  if (!(await claimHandle(from, `firstshop${shops}`, "First", "")).ok) throw new Error("no store");
+  if (!(await createStore(from, `othershop${shops}`, "Other", "")).ok) throw new Error("no other store");
+  return { from, to };
+}
+/** Moves with `hook` answering each pipeline first, or letting the stand-in answer when it returns undefined. */
+async function move(from: string, to: string, hook: (batch: Batch) => Promise<unknown[] | undefined>): Promise<string> {
+  redis.pipeline = (async (batch: Batch) => (await hook(batch)) ?? (await real(batch))) as typeof redis.pipeline;
+  try {
+    const result = await moveAccount(from, to);
+    return result.ok ? "ok" : result.reason;
+  } catch (error) {
+    return (error as Error).constructor.name;
+  } finally {
+    redis.pipeline = real;
+  }
+}
+const names = async (from: string, to: string) => [(await storeForEmail(from))?.name ?? null, (await storeForEmail(to))?.name ?? null];
+
+/** The names of the stores on this address's account. */
+const storesOf = async (address: string) => (await accountStores(address)).map((s) => s.name).sort();
+/** Where the account's other store is kept. */
+const otherKey = (stores: { extra: boolean; sid: string }[]) => ownerKey(`#${stores.find((s) => s.extra)!.sid}`);
+
+async function main(): Promise<void> {
+  redis.clear();
+  part("Another store that is not read under its lock stops the move before anything is written");
+  for (const [what, answer] of [["no reply", []], ["a record that does not read", ["{"]], ["no record", [null]]] as const) {
+    const { from, to } = await account();
+    const key = otherKey(await accountStores(from));
+    let locked = false;
+    let changes = 0;
+    const unread = async (batch: Batch) => {
+      if (batch[0][0] === "SET" && batch[0][1] === key.replace(":owner:", ":lock:")) locked = true;
+      if (batch.some((c) => c[0] === "DEL" || (c[0] === "EVAL" && String(c[1]).includes("fenced-set")))) changes += 1;
+      return locked && batch.length === 1 && batch[0][0] === "GET" && batch[0][1] === key ? [...answer] : undefined;
+    };
+    is(
+      `${what}: busy, nothing written or deleted, both stores on their account`,
+      [await move(from, to, unread), locked, changes, await names(from, to), await storesOf(from)],
+      ["StoreBusyError", true, 0, ["First", null], ["First", "Other"]],
+    );
+    is("and the next try moves both", [await move(from, to, async () => undefined), await storesOf(from), await storesOf(to)], ["ok", [], ["First", "Other"]]);
+  }
+
+  part("Another store that is gone, its id still in the account's list, does not stop a move");
+  {
+    const { from, to } = await account();
+    await createStore(from, `goneshop${shops}`, "Gone", "");
+    await real([["DEL", ownerKey(`#${(await accountStores(from)).find((s) => s.name === "Gone")!.sid}`)]]);
+    is("the account moves with the stores it has", [await move(from, to, async () => undefined), await storesOf(from), await storesOf(to)], ["ok", [], ["First", "Other"]]);
+  }
+  done();
+}
+
+main().catch((error) => {
+  console.info(error);
+  process.exit(1);
+});

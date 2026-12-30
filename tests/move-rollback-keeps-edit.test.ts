@@ -118,6 +118,20 @@ async function main(): Promise<void> {
     );
   }
   {
+    // That key cannot be written: the move stops before it writes anything, and the next try goes through.
+    const { from, to } = await account();
+    const idKey = `nl:store:id:${(await storeForEmail(from))!.sid}`;
+    await real([["DEL", idKey]]);
+    const setsId = (batch: Batch) => batch.length === 1 && batch[0][0] === "EVAL" && String(batch[0][1]).includes("fenced-set-new") && String(batch[0][4]) === idKey;
+    let copies = 0;
+    const refused = async (batch: Batch) => {
+      if (isWrite(batch, ownerKey(to))) copies += 1;
+      return setsId(batch) ? [0] : undefined;
+    };
+    is("the id's key cannot be written: busy, no copy made", [await move(from, to, refused), copies, await names(from, to)], ["StoreBusyError", 0, ["First", null]]);
+    is("and the next try moves it, the id leading to the new address", [await move(from, to, async () => undefined), await names(from, to), (await real([["GET", idKey]]))[0]], ["ok", [null, "First"], to]);
+  }
+  {
     // An old record with no id at all: no key is written for it, and the copy stays for a repair by a person.
     const { from, to } = await account();
     const record = JSON.parse(String((await real([["GET", ownerKey(from)]]))[0])) as object;

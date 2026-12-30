@@ -3088,10 +3088,8 @@ const SETTLE_MOVE_COPY = '-- marktmorgen:move-copy-settle:v1\nif redis.call("GET
  * Deletes a move's copy at the new address only while it is still exactly what the move wrote, the move still holds
  * the store's lock, and the store's address and id still lead to the old address: all asked in the step that deletes,
  * so a delete that reaches Redis late never takes the store of a move made since. True only when it is known gone.
- * An id that leads nowhere, its record saved and its own key not (ensureStoreId), is first given the old address.
  */
 async function takeCopyBack(held: Held, store: Store, from: string, key: string, copy: string): Promise<boolean> {
-  if (STORE_ID_PATTERN.test(store.sid)) await setIfHeld(held, storeIdKey(store.sid), from, { absent: true }).catch(() => false);
   return repliesFor(await redisPipeline([["EVAL", SETTLE_MOVE_COPY, 5,
     held.key, held.key, handleKey(store.handle), storeIdKey(store.sid), key,
     held.token, held.token, from, copy,
@@ -3202,10 +3200,12 @@ export async function moveAccount(
     // A store in its closing keeps its address until its records are erased, or its plan runs again and its members are let go; one with a break set, until the break is taken back or over (closingUnderway).
     if (await closingUnderway(store)) return { ok: false, reason: "closing" };
     // The address it is moving to must not already own a store of its own.
+    const named = STORE_ID_PATTERN.test(store.sid) ? [["GET", storeIdKey(store.sid)]] : [];
     const read = repliesFor(await redisPipeline([
       ["GET", await ownerKey(to)],
       ["SCARD", await accountKey(to)],
-    ]), 2);
+      ...named,
+    ]), 2 + named.length);
     // A count that does not read is unknown (rule 24), never NaN passed as "it owns no store".
     const theirs = read ? countOf(read[1]) : null;
     if (!read || theirs === null) throw new UnknownReplyError("the stores of the address moved to");
@@ -3213,6 +3213,9 @@ export async function moveAccount(
     if ((typeof existing === "string" && existing) || theirs > 0) {
       return { ok: false, reason: "taken" };
     }
+    // The store's id was saved and the id's own key was not (ensureStoreId): written before anything else, as a copy
+    // is taken back, and a stopped move repaired, only while that key leads to the store.
+    if (read[2] === null && !(await setIfHeld(held, storeIdKey(store.sid), from, { absent: true }))) throw new StoreBusyError();
 
     // The account's other stores go with it. Their keys do not contain the
     // address, so only the owner written inside each one changes — each read

@@ -16,7 +16,7 @@
  * Nobody chooses between them by hand. Which one sends is decided here, for
  * each email, from what Amazon last said.
  */
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { domainToASCII } from "node:url";
 import { currentResendFallbackProofIsMissing, guardedResendPost, type ResendTransportRuntime } from "@/lib/resend-fallback-transport";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
@@ -27,7 +27,8 @@ import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { type AllowanceStore, giveAllowance, takeAllowance } from "@/lib/store-allowance";
 import { allowanceWindow } from "@/lib/allowance-window";
 import type { ShipmentMailDispatch } from "@/lib/shipment-mail-outbox";
-import { repliesFor } from "@/lib/redis-reply";
+import { DELETE_IF_SAME } from "@/lib/redis-lock";
+import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { stopTags } from "@/lib/mail-health-rules";
 
 /**
@@ -346,6 +347,46 @@ function messageTags(message: OneMessage): { name: string; value: string }[] {
 const onceKey = (key: string) => `nl:ses:once:${createHash("sha256").update(key).digest("hex").slice(0, 40)}`;
 
 /**
+ * Claims an email for a day before it goes, for a caller whose reader may ask for the same one again: "ours" when it is
+ * this call's to send, "sent" when it is known to have gone (tellOnceSent), "held" when another call holds it (it may
+ * have gone, or is going). An answer lost on the way is read back by this call's own value, and one that is not
+ * there, or cannot be read, is let go of and throws. One of those that lands after that, or that the database answers
+ * nothing about, may hold an email nobody is sending until its day is over. Whichever sender takes it, and whichever is up at the second try,
+ * it goes once in that day. Let go of (letGoOnce) only when it is known not to have gone, or when it is not known to be
+ * ours. `own` is this call's value: it never lets go of another's.
+ */
+export async function claimOnce(name: string, own = randomUUID() as string): Promise<"ours" | "sent" | "held"> {
+  const claimed = await redisPipeline([["SET", onceKey(name), own, "NX", "EX", 86_400]]).then((replies) => repliesFor(replies, 1)?.[0]).catch(() => undefined);
+  if (claimed === "OK") return "ours";
+  const kept = await redisPipeline([["GET", onceKey(name)]]).then((replies) => repliesFor(replies, 1)?.[0]).catch(() => undefined);
+  // Another's claim for certain (NX), only not read whose: it may have gone, so never told as a failure.
+  if (kept === undefined && claimed === null) return "held";
+  // Not known to be ours, or not there yet while our own write may still land: let go of, so it holds nobody up.
+  if (kept === undefined || (kept === null && claimed === undefined)) await dropOwn(name, own).catch((error) => console.error("letting go of an email's claim that did not read failed; it holds until the day is over", error));
+  if (kept === own) return "ours";
+  if (kept === "sent") return "sent";
+  // "1": Amazon's own claim (viaAmazon), under this name from before this one was.
+  if (kept === "1" || (typeof kept === "string" && /^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(kept))) return "held";
+  throw new UnknownReplyError("an email's claim for the day");
+}
+
+/** The claimed email went: asked for again in the day, it is known to have. */
+export async function tellOnceSent(name: string): Promise<void> {
+  await redisPipeline([["SET", onceKey(name), "sent", "EX", 86_400]]);
+}
+
+/** Lets go of a claim only while it is still this call's own. */
+const dropOwn = (name: string, own: string) => redisPipeline([["EVAL", DELETE_IF_SAME, 1, onceKey(name), own]]);
+
+/**
+ * The claimed email is known not to have gone. Asked twice: a claim left there would hold it for the day. The second
+ * time only while it is still this call's own: the first may have let go of it, and another call taken it since.
+ */
+export async function letGoOnce(name: string, own: string): Promise<void> {
+  await redisPipeline([["DEL", onceKey(name)]]).catch(() => dropOwn(name, own));
+}
+
+/**
  * One email through Amazon, when Amazon may be used. True when Amazon took
  * it; false when fallback is allowed; null when claim ownership or SES
  * acceptance is unknown, including a pre-existing legacy claim. A claim is
@@ -428,7 +469,7 @@ async function viaAmazon(message: OneMessage, to: string, originalIdempotencyKey
  * attempt already reserved, dispatched or completed by another call (the
  * same body under the same idempotency key) answers "refused" (a blocked
  * post, or a stop before its own request) although that other call may have
- * been accepted. Both callers today (call reminders, checkout recovery) use
+ * been accepted. Call reminders, checkout recovery and the contact form use
  * an attempt of their own each time (a fresh key, or a new stop link in the
  * body); a caller that repeats a fixed key with the same body must not read
  * "refused" as "not sent" (Claude 2's LOW on #3377).

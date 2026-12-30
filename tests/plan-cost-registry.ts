@@ -2,7 +2,7 @@ import { CHAT_ADDRESS_FENCE_EXTRA_COMMANDS, CHAT_ADDRESS_FENCE_EXTRA_BYTES } fro
 import { CONTACT_LIVE_COMMANDS, INBOX_LIVE_BYTES, INBOX_OPEN_FENCE_COMMANDS } from "@/lib/inbox";
 import { INDEXNOW_BATCH, sitemapUrls } from "@/lib/indexnow";
 import { RELEASE } from "@/lib/redis-lock";
-import { MAX_PER_DAY as CONTACTS_PER_DAY } from "@/lib/store-contact";
+import { CONTACT_CLAIM_COMMANDS, MAX_PER_DAY as CONTACTS_PER_DAY } from "@/lib/store-contact";
 import { HELD_RECHECKS_PER_DAY, HELD_RETRY_COUNTER_SECONDS, HELD_MONTH_COUNT_SECONDS, heldRecheckMemoryUsd } from "@/lib/held-store-rules";
 import { CURRENT_MAIL_REPORT_ADMISSION } from "@/lib/mail-report";
 /**
@@ -2056,11 +2056,14 @@ export const TEAM_COMMANDS_PER_VIEW = 2;
 
 /** Windows of a counter that a 31-day month can touch. */
 export const DAY_WINDOWS = 32;
+/** One command of a contact message's claim: its key of 52 characters, its words and its answer. */
+export const CONTACT_CLAIM_BYTES = 256;
 /** The read-only contact admission is after the existing rolling-day store cap, before mail or an inbox unit.
  * Price every possible admission (sent, failed or gone), at 32 daily windows, including its own light compute.
+ * With it, the claim of the message for its day (lib/store-contact.ts CONTACT_CLAIM_COMMANDS), at CONTACT_CLAIM_BYTES a command.
  * Two possible store-limit identities are covered: handle before statsId, then the immutable statsId.
  * The inbox writer's two additional calls and bounded bytes are in UNIT_COST.inbox above. */
-export const CONTACT_LIVE_MONTH = 2 * CONTACTS_PER_DAY * DAY_WINDOWS * request("light", CONTACT_LIVE_COMMANDS, INBOX_LIVE_BYTES);
+export const CONTACT_LIVE_MONTH = 2 * CONTACTS_PER_DAY * DAY_WINDOWS * request("light", CONTACT_LIVE_COMMANDS + CONTACT_CLAIM_COMMANDS, INBOX_LIVE_BYTES + CONTACT_CLAIM_COMMANDS * CONTACT_CLAIM_BYTES);
 
 
 /**
@@ -3340,10 +3343,10 @@ export const COST_LINES: CostLine[] = [
     sources: [
       { file: "lib/store-allowance-rules.ts", names: ["STORE_ALLOWANCES", "inbox"] },
       { file: "lib/inbox.ts", names: ["takeAllowance", "INBOX_OPEN_FENCE_COMMANDS", "CONTACT_LIVE_COMMANDS", "INBOX_LIVE_BYTES", "INBOX_OPEN_WRITE", "INBOX_STORE_LIVE"] },
-      { file: "lib/store-contact.ts", names: ["MAX_PER_DAY", "contactStoreLive"] },
+      { file: "lib/store-contact.ts", names: ["MAX_PER_DAY", "contactStoreLive", "CONTACT_CLAIM_COMMANDS", "claimOnce", "tellOnceSent", "letGoOnce"] },
       { file: "lib/inbox-rules.ts", names: ["NEW_PER_DAY", "VISITOR_PER_HOUR"] },
     ],
-    basis: "Every message that arrives in the window, written with its index. Each new conversation checks the same live identity and the erasing field in its write: two extra inner Redis calls and INBOX_LIVE_BYTES extra wire bytes, priced on every inbox unit. The contact form also checks before mail: its EVAL plus those two reads and bounded wire bytes, at two store-counter identities times MAX_PER_DAY times DAY_WINDOWS, even if sending or filing fails and no inbox unit was taken (CONTACT_LIVE_MONTH). A trial carries that same contact admission cost. No raw legacy store record is returned across the database wire; GETRANGE bounds its JSON read inside Lua to MAX_STORE_BYTES plus one. The notices and replies are store emails (line store-email).",
+    basis: "Every message that arrives in the window, written with its index. Each new conversation checks the same live identity and the erasing field in its write: two extra inner Redis calls and INBOX_LIVE_BYTES extra wire bytes, priced on every inbox unit. The contact form also checks before mail: its EVAL plus those two reads, the claim of the message for its day (CONTACT_CLAIM_COMMANDS) and bounded wire bytes, at two store-counter identities times MAX_PER_DAY times DAY_WINDOWS, even if sending or filing fails and no inbox unit was taken (CONTACT_LIVE_MONTH). A trial carries that same contact admission cost. No raw legacy store record is returned across the database wire; GETRANGE bounds its JSON read inside Lua to MAX_STORE_BYTES plus one. The notices and replies are store emails (line store-email).",
   },
   {
     id: "integrations",

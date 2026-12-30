@@ -4,8 +4,8 @@ import { INBOX_OPEN_FENCE_COMMANDS, CONTACT_LIVE_COMMANDS, INBOX_LIVE_BYTES, INB
 import { claimHandle, ensureStatsId, setSubscription, storeForEmail } from "@/lib/store";
 import { store as redis } from "./redis-stub";
 import { paidPeriod } from "./billing-period-fixture";
-import { CONTACT_LIVE_MONTH, DAY_WINDOWS, UNIT_COST, request, nonPayingWorst, COST_LINES, figureCost } from "./plan-cost-registry";
-import { MAX_PER_DAY } from "@/lib/store-contact";
+import { CONTACT_CLAIM_BYTES, CONTACT_LIVE_MONTH, DAY_WINDOWS, UNIT_COST, request, nonPayingWorst, COST_LINES, figureCost } from "./plan-cost-registry";
+import { CONTACT_CLAIM_COMMANDS, MAX_PER_DAY } from "@/lib/store-contact";
 import { STORE_ALLOWANCES } from "@/lib/store-allowance-rules";
 
 test("actual fence scripts' inner calls and wire bytes are charged, including failed sends without inbox allowance", async () => {
@@ -38,7 +38,7 @@ test("actual fence scripts' inner calls and wire bytes are charged, including fa
   // A maximally escaped ref: liveFence caps it at 320 UTF-16 units. The legacy id is exactly 32 hex digits.
   const worst = ["EVAL", INBOX_STORE_LIVE, 2, "x".repeat(80), "nl:closed:erasing", "x".repeat(40), "\u0001".repeat(320), "a".repeat(32)];
   assert.ok(Buffer.byteLength(JSON.stringify(worst)) <= INBOX_LIVE_BYTES);
-  assert.equal(CONTACT_LIVE_MONTH, 2 * MAX_PER_DAY * DAY_WINDOWS * request("light", CONTACT_LIVE_COMMANDS, INBOX_LIVE_BYTES));
+  assert.equal(CONTACT_LIVE_MONTH, 2 * MAX_PER_DAY * DAY_WINDOWS * request("light", CONTACT_LIVE_COMMANDS + CONTACT_CLAIM_COMMANDS, INBOX_LIVE_BYTES + CONTACT_CLAIM_COMMANDS * CONTACT_CLAIM_BYTES));
   assert.equal(UNIT_COST.inbox, request("light", 12 + 4 + INBOX_OPEN_FENCE_COMMANDS, 4000 + INBOX_LIVE_BYTES));
   assert.equal(COST_LINES.find(x => x.id === "inbox")!.monthlyUsd("pro"), figureCost(STORE_ALLOWANCES.pro, "inbox") + CONTACT_LIVE_MONTH);
   assert.ok(Number.isFinite(nonPayingWorst()));

@@ -2713,7 +2713,9 @@ export const COST_LINES: CostLine[] = [
     feature: "Imports from another platform: rows, starts, steps, reports, and Store's emails to people brought over",
     monthlyUsd: (tier) => {
       const a = IMPORT_ALLOWANCES[tier];
-      const rows = a.rows * (IMPORT_WORST_COMMANDS_PER_ROW * COMMAND + IMPORT_WORST_BYTES_PER_ROW * DB_BYTE);
+      // A past buyer or a member that names a package also reads that product and the ones inside it, which the transfer
+      // ceiling does not measure (lib/import-limits.ts): priced for every row, each naming a package of its own.
+      const rows = a.rows * (IMPORT_WORST_COMMANDS_PER_ROW * COMMAND + (IMPORT_WORST_BYTES_PER_ROW + (1 + MAX_BUNDLE_ITEMS) * READ_LISTING_BYTES) * DB_BYTE);
       // An upload's batch and count are written only over the import as it was read (JOB_WRITE_IF).
       const uploads = (a.rows / IMPORT_MIN_ROWS_PER_UPLOAD) * request("heavy", 4 + JOB_WRITE_IF_EXTRA_COMMANDS, 0);
       // Every start priced as a members upload that holds the month's emails and is left until the five-minute job gives it up,

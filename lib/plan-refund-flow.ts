@@ -555,7 +555,9 @@ export async function refundAndEndPlan(store: Store, nowSeconds = Math.floor(Dat
     const finish = async (settled: boolean): Promise<boolean> => {
       if (!settled) return false;
       const ended = await endPlanNow(store, id);
-      if (ended) await dropNote(store.sid);
+      // The refund is made and the plan has ended whether or not this answers: told and emailed as such. A note left
+      // behind is dropped by the daily job, whose letter has the same key.
+      if (ended) await dropNote(store.sid).catch((error) => console.error("dropping the note of a finished plan refund failed", error));
       return ended;
     };
 

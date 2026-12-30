@@ -39,6 +39,7 @@ import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { onAccount } from "@/lib/stripe-account";
 import type { Listing, Store } from "@/lib/store";
+import { setWhileStoreLive } from "@/lib/store-live-cache";
 import { listingFinder, productIds, recordListings } from "@/lib/catalog";
 import { plainAmount } from "@/lib/money";
 import { csvCell as platformCsvCell } from "@/lib/csv";
@@ -468,7 +469,8 @@ export async function readToday(store: Store, now = Date.now()): Promise<Today> 
         return { sales: own.length, cents: own.reduce((n, sale) => n + sale.cents, 0) };
       })
       .catch(() => null);
-    if (sales) await redisPipeline([["SET", todaySalesKey(statsId, date), JSON.stringify(sales), "EX", TODAY_SALES_SECONDS]]);
+    // Only while the store is live: one erased while its sales were read gets no copy of them back (#5262).
+    if (sales && (await setWhileStoreLive(store, todaySalesKey(statsId, date), JSON.stringify(sales), TODAY_SALES_SECONDS).catch(() => "unknown")) === "gone") sales = null;
   }
   return {
     date,
@@ -2431,10 +2433,9 @@ export async function readAllTimeSales(store: Store): Promise<AllTimeSales | nul
   if (sales.length) out.since = dayKey(sales[sales.length - 1].created);
   out.together = togetherFrom(sales);
   // What each product's buyers bought later, and how long after (lib/next-bought.ts), kept a week for the studio.
-  await keepPaths(store.statsId, pathsFrom(sales)).catch(() => {});
-  if (store.statsId && isRedisConfigured()) {
-    await redisPipeline([["SET", allSalesKey(store.statsId), JSON.stringify(out), "EX", ALL_SALES_SECONDS]]).catch(() => {});
-  }
+  // Both only while the store is live: one erased while Stripe was read gets no copy back, and no figure (#5262).
+  await keepPaths(store, pathsFrom(sales)).catch(() => {});
+  if (store.statsId && isRedisConfigured() && (await setWhileStoreLive(store, allSalesKey(store.statsId), JSON.stringify(out), ALL_SALES_SECONDS).catch(() => "unknown")) === "gone") return null;
   return out;
 }
 

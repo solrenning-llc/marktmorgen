@@ -12,6 +12,9 @@ import { store as redis } from "./redis-stub";
 type Pipeline = typeof redis.pipeline;
 
 const creator = {
+  email: "evidence@example.com",
+  sid: "c".repeat(32),
+  extra: false,
   stripeAccountId: "synthetic-mail-revenue-evidence",
   statsId: "stats_MailRevenueEvidence",
   currency: "usd",
@@ -90,7 +93,7 @@ async function main(): Promise<void> {
   const fresh = Array.from({ length: 90 }, (_, day) => day === 89 ? [5, 0, 0, 7, 0, 0] : [0, 0, 0, 0, 0, 0]);
   is(
     "a valid cache missing a newer email is read afresh rather than hiding every count",
-    await withReplies([[JSON.stringify({ [cached]: 3 })], fresh, ["OK"]], () => readMailVisits(creator, [cached, newer])),
+    await withReplies([[JSON.stringify({ [cached]: 3 })], fresh, [1]], () => readMailVisits(creator, [cached, newer])),
     { value: { [cached]: 5, [newer]: 7 }, calls: 3 },
   );
 

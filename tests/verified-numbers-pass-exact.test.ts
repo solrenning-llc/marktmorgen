@@ -8,7 +8,8 @@
  *     any store or writes anything, so the position kept by the last pass is
  *     never overwritten by one counted from the start, and stores already
  *     read today are not read again from their creators' Stripe accounts.
- *   - A record kept counts as kept only when Redis answered "OK" to its SET;
+ *   - A record kept counts as kept only when its write, made only while the
+ *     store is live, answered 1; 0 says the store was erased meanwhile, and
  *     another reply throws, so the daily report never counts a store whose
  *     record may not be there.
  *   - Healthy controls: no position yet starts from the beginning and reads
@@ -37,9 +38,10 @@ const writes: string[] = [];
 redis.pipeline = async (commands) => {
   const [command, key] = [String(commands[0]?.[0] ?? ""), String(commands[0]?.[1] ?? "")];
   if (command === "GET" && key === CURSOR && cursorReply) return cursorReply.value as unknown[];
-  if (command === "SET" && (key === CURSOR || key === recordKey)) {
-    writes.push(key === CURSOR ? `cursor=${String(commands[0][2])}` : "record");
-    if (key === recordKey && keptReply) return keptReply.value as unknown[];
+  if (command === "SET" && key === CURSOR) writes.push(`cursor=${String(commands[0][2])}`);
+  if (command === "EVAL" && commands[0].includes(recordKey)) {
+    writes.push("record");
+    if (keptReply) return keptReply.value as unknown[];
   }
   return pipeline(commands);
 };
@@ -93,14 +95,14 @@ async function main(): Promise<void> {
     is(`${label}: refused, no store read again, the kept position untouched`, [said, writes, kept], ["threw UnknownReplyError", [], "0|1"]);
   }
 
-  part("A record counts as kept only when its SET answered OK");
-  keptReply = { value: ["OK"] };
-  is("OK: the record is returned", (await outcome(() => refreshVerified(store))).startsWith("ok {"), true);
+  part("A record counts as kept only when its write answered 1");
+  keptReply = { value: [1] };
+  is("1: the record is returned", (await outcome(() => refreshVerified(store))).startsWith("ok {"), true);
   for (const [label, value] of [
     ["no reply", []],
     ["a missing result", [undefined]],
     ["null (not set)", [null]],
-    ["a number", [0]],
+    ["a number that is neither 1 nor 0", [-1]],
     ["another word", ["QUEUED"]],
   ] as [string, unknown[]][]) {
     keptReply = { value };
@@ -108,6 +110,10 @@ async function main(): Promise<void> {
     await pipeline([["DEL", CURSOR]]);
     is(`${label}: the daily report does not count the store`, await outcome(() => sendVerified(deadline())), 'ok {"stores":0}');
   }
+  keptReply = { value: [0] };
+  is("0, the store erased meanwhile: no record", await outcome(() => refreshVerified(store)), "ok null");
+  await pipeline([["DEL", CURSOR]]);
+  is("0: the daily report does not count the store", await outcome(() => sendVerified(deadline())), 'ok {"stores":0}');
   keptReply = null;
 
   done();

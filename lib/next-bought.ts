@@ -26,6 +26,8 @@
  */
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { BUMP_KEYS } from "@/lib/bundle-rules";
+import type { Store } from "@/lib/store";
+import { setWhileStoreLive } from "@/lib/store-live-cache";
 
 /** Below this many buyers, a sequence is not said. */
 export const MIN_NEXT = 3;
@@ -156,9 +158,10 @@ export async function readPaths(statsId: string | null): Promise<BuyerPaths | nu
   }
 }
 
-export async function keepPaths(statsId: string | null, paths: BuyerPaths): Promise<void> {
-  if (!statsId || !isRedisConfigured()) return;
-  await redisPipeline([["SET", nextKey(statsId), JSON.stringify(paths), "EX", NEXT_KEEP_SECONDS]]);
+/** Kept only while the store is live: its sales are read from Stripe first, and the store may be erased meanwhile. */
+export async function keepPaths(store: Pick<Store, "email" | "sid" | "extra" | "statsId">, paths: BuyerPaths): Promise<void> {
+  if (!store.statsId || !isRedisConfigured()) return;
+  await setWhileStoreLive(store, nextKey(store.statsId), JSON.stringify(paths), NEXT_KEEP_SECONDS);
 }
 
 /** Whether the studio should have them read again. */

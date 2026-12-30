@@ -509,7 +509,7 @@ export function TopicPageView({ page }: { page: TopicPage }) {
       <RevealOnScroll />
       <SiteNav />
 
-      <main id="content" className="flex-1">
+      <main id="content" className="words-measure flex-1">
         <section
           className={
             light

@@ -26,7 +26,7 @@ export default function GrowWithoutSwitchingPage() {
   return (
     <div className={`${MORNING_FONTS} hm hm-page`}>
       <MorningHeader />
-      <main id="content" tabIndex={-1} className="mx-auto max-w-6xl px-4 pb-20 pt-8 sm:px-8">
+      <main id="content" tabIndex={-1} className="words-measure mx-auto max-w-6xl px-4 pb-20 pt-8 sm:px-8">
         <header className="max-w-3xl">
           <h1 className="t-h1">Grow without switching</h1>
           <p className="mt-3 text-lg">Start on Store. When your store needs more, move it to Studio or Scale. Your address, products, pages, buyers and their purchases stay exactly where they are: only your plan&apos;s allowances and features change.</p>
@@ -49,7 +49,7 @@ export default function GrowWithoutSwitchingPage() {
             <p className="mt-3">{`${step.toTitle} is ${step.toPrice.monthly}, or ${step.toPrice.annual}. Everything on ${step.fromTitle} stays; ${step.toTitle} adds to it.`}</p>
             {step.features.length ? (
               <ul className="mt-4 space-y-2">
-                {step.features.map((feature) => <li key={feature}>{feature}</li>)}
+                {step.features.map((feature) => <li key={feature} className="max-w-[46ch]">{feature}</li>)}
               </ul>
             ) : null}
             {/* In the pricing page's own groups, each with its heading (2.4.10). */}
@@ -59,7 +59,7 @@ export default function GrowWithoutSwitchingPage() {
                 {step.periods[group] ? <p className="mt-1 text-sm">{step.periods[group]}</p> : null}
                 <ul className="mt-3 space-y-2">
                   {step.lines.filter((line) => line.group === group).map((line) => (
-                    <li key={line.label}>
+                    <li key={line.label} className="max-w-[46ch]">
                       <span className="font-semibold">{line.label}</span>
                       {`: ${line.from} on ${step.fromTitle}, ${line.to} on ${step.toTitle}.`}
                       {line.note ? <span className="mt-1 block text-sm">{line.note}</span> : null}
@@ -82,8 +82,8 @@ export default function GrowWithoutSwitchingPage() {
         <section aria-labelledby="yours-title" className="mt-12 max-w-3xl">
           <h2 id="yours-title" className="t-h2">What stays yours</h2>
           <ul className="mt-4 space-y-3">
-            <li>{`Your buyers pay on your own Stripe account${paypalSalesConfigured() ? ", or your own PayPal account where you connect it" : ""}, so their payments and records are in your account, whatever plan you are on.`}</li>
-            <li>While your plan runs, the store&apos;s owner or an Admin can download its main data as one file from the studio: your products and their pages, courses, forms and their answers, contacts and a summary of your orders. Files and videos download from their own pages.</li>
+            <li className="max-w-[46ch]">{`Your buyers pay on your own Stripe account${paypalSalesConfigured() ? ", or your own PayPal account where you connect it" : ""}, so their payments and records are in your account, whatever plan you are on.`}</li>
+            <li className="max-w-[46ch]">While your plan runs, the store&apos;s owner or an Admin can download its main data as one file from the studio: your products and their pages, courses, forms and their answers, contacts and a summary of your orders. Files and videos download from their own pages.</li>
           </ul>
         </section>
 

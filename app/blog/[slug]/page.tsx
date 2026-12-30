@@ -234,7 +234,7 @@ export default async function BlogPostPage({
         {/* "Where should I start?" (562 [QZ1], unit 2): the same three questions as /start-here, answered in the browser. */}
         <section className="container-page py-14 sm:py-16" aria-labelledby="article-start-title" data-start-quiz>
           <h2 id="article-start-title" className="t-h2">Where should I start?</h2>
-          <p className="mt-3 max-w-2xl text-ink-soft">Three short questions about what you sell. The answer shows the pages to read, the template to start from and the plan that has it. No email needed; your answers stay in this browser.</p>
+          <p className="mt-3 max-w-[46ch] text-ink-soft">Three short questions about what you sell. The answer shows the pages to read, the template to start from and the plan that has it. No email needed; your answers stay in this browser.</p>
           <StartQuiz facts={quizFacts()} level={3} id="article-start" />
         </section>
 

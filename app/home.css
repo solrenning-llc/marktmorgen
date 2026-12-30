@@ -104,7 +104,8 @@
   color: var(--hm-text);
 }
 .hm-topbar p {
-  max-width: 77.5rem;
+  /* At most 80 characters a line (WCAG 1.4.8). */
+  max-width: 50ch;
   margin: 0 auto;
   padding: 0.625rem 1rem;
   text-align: center;

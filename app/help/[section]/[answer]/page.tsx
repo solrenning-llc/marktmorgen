@@ -74,7 +74,7 @@ export default async function HelpAnswerPage({ params }: Params) {
           ) : null}
           <div className="mt-6 space-y-4" data-help-answer>
             {found.a.map((paragraph) => (
-              <p key={paragraph} className="max-w-[80ch] leading-relaxed text-ink-soft">
+              <p key={paragraph} className="max-w-[46ch] leading-relaxed text-ink-soft">
                 {paragraph}
               </p>
             ))}
@@ -87,7 +87,7 @@ export default async function HelpAnswerPage({ params }: Params) {
                 {terms.map((t) => (
                   <div key={t.term}>
                     <dt className="font-semibold text-ink">{t.term}</dt>
-                    <dd className="mt-0.5 text-[0.9375rem] leading-relaxed text-ink-soft">{t.meaning}</dd>
+                    <dd className="mt-0.5 max-w-[46ch] text-[0.9375rem] leading-relaxed text-ink-soft">{t.meaning}</dd>
                   </div>
                 ))}
               </dl>
@@ -108,7 +108,7 @@ export default async function HelpAnswerPage({ params }: Params) {
                 </li>
               ))}
             </ul>
-            {links.studio.length ? <p className="mt-2 max-w-[80ch] text-sm text-ink-soft">The studio asks you to sign in first.</p> : null}
+            {links.studio.length ? <p className="mt-2 max-w-[46ch] text-sm text-ink-soft">The studio asks you to sign in first.</p> : null}
           </nav>
         ) : null}
         {others.length ? (

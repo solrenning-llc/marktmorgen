@@ -108,12 +108,30 @@ async function main(): Promise<void> {
   const other = await createRequest(store, { email: "other@example.com", name: "Alex", lines: [{ text: "Workshop seat", quantity: 1, cents: 9000 }], note: "", dueDate: "", autoReminders: 0, total: 9000 } as Parameters<typeof createRequest>[1]);
   if (!other.ok) throw new Error(`no second request: ${other.reason}`);
   if (typeof (await cancelRequest(store, other.request.id)) !== "object") throw new Error("not canceled");
-  for (const notice of ["abroad", "country"] as const) {
+  const ending = async () => {
+    const html = await page({ notice: "ending" });
+    const shown = (said: string) => html.includes(said.replace(/'/g, "&#x27;"));
+    return [shown(REQUEST_WORDS.en.notices.ending.title), html.includes('action="/api/store/pay-request"'), shown(REQUEST_WORDS.en.notices.closed.title)];
+  };
+  is("ending on a request with days left: not said, and it can be paid", await ending(), [false, true, false]);
+  // Both with ten minutes left: the one still open, and the one withdrawn.
+  for (const one of [id, other.request.id]) {
+    const key = redis.keys().find((name) => name.endsWith(one) && String(redis.run(["TYPE", name])) === "string")!;
+    redis.run(["SET", key, JSON.stringify({ ...JSON.parse(String(redis.run(["GET", key]))), expiresAt: Date.now() + 10 * 60_000 })]);
+  }
+  is("ending with ten minutes left: said, with no button that would only say it again, and nothing of the store being closed", await ending(), [true, false, false]);
+  is("without the notice, the button is there: a page opened earlier may still take it", (await page({})).includes('action="/api/store/pay-request"'), true);
+  for (const notice of ["abroad", "country", "ending"] as const) {
     const html = await markup(`https://marktmorgen.com/@${SHOP}/pay/${other.request.id}`, () =>
       PaymentRequestPage({ params: Promise.resolve({ handle: `@${SHOP}`, request: other.request.id }), searchParams: Promise.resolve({ notice }) } as Parameters<typeof PaymentRequestPage>[0]),
     );
     is(`${notice} on a withdrawn request: not said`, html.includes(REQUEST_WORDS.en.notices[notice].title.replace(/'/g, "&#x27;")), false);
   }
+
+  const closed = await markup(`https://marktmorgen.com/@${SHOP}/pay/${other.request.id}`, () =>
+    PaymentRequestPage({ params: Promise.resolve({ handle: `@${SHOP}`, request: other.request.id }), searchParams: Promise.resolve({ notice: "closed" }) } as Parameters<typeof PaymentRequestPage>[0]),
+  );
+  is("what is about the store is said on it all the same", closed.includes(REQUEST_WORDS.en.notices.closed.title.replace(/'/g, "&#x27;")), true);
 
   part("The refuse-consumers drafts name this path as gated");
   is("payment requests are no longer listed as open", REFUSE_CONSUMERS_OPEN.some((line) => line.startsWith("payment requests")), false);

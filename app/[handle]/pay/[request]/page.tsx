@@ -10,7 +10,7 @@ import { withinStore } from "@/lib/metered-limits";
 import { clientAddress } from "@/lib/request-guard";
 import { sellsInTestMode } from "@/lib/stripe-connect";
 import { SITE_URL } from "@/lib/site-url";
-import { ID_PATTERN, statusOf } from "@/lib/payment-request-rules";
+import { ID_PATTERN, MIN_OPEN_MS, statusOf } from "@/lib/payment-request-rules";
 import { requestOf } from "@/lib/payment-request-store";
 import { requestsOpen, settleFromReturn } from "@/lib/payment-requests";
 import { confirmPurchase } from "@/lib/purchase-email";
@@ -72,7 +72,10 @@ export default async function PaymentRequestPage({ params, searchParams }: Param
   // is then marked invalid and described by the notice, so a screen reader names the problem on reaching it (WCAG
   // 3.3.1, 3.3.3).
   const countryAnswer = query.notice === "abroad" || query.notice === "country";
-  const notice = typeof query.notice === "string" && (payable || !countryAnswer) ? w.notices[query.notice] : undefined;
+  // "Closes too soon to pay it now" is said only while it is true: never beside "Payment received", once it ended, or
+  // with time enough left. The button, which would only say it again, is then not drawn.
+  const tooLate = payable && query.notice === "ending" && request.expiresAt - now < MIN_OPEN_MS;
+  const notice = typeof query.notice === "string" && (query.notice === "ending" ? tooLate : payable || !countryAnswer) ? w.notices[query.notice] : undefined;
   const countryProblem = notice && countryAnswer ? "pay-request-notice" : undefined;
   const day = (d: string) => said.date(Date.parse(`${d}T12:00:00Z`));
   const total = said.money(request.total);
@@ -145,7 +148,7 @@ export default async function PaymentRequestPage({ params, searchParams }: Param
             </div>
           ) : null}
 
-          {payable ? (
+          {payable && !tooLate ? (
             <form action="/api/store/pay-request" method="post" target="_top" className="mt-7">
               <input type="hidden" name="handle" value={store.handle} />
               <input type="hidden" name="request" value={request.id} />
@@ -160,7 +163,7 @@ export default async function PaymentRequestPage({ params, searchParams }: Param
               <p className="st-muted mt-1 text-sm">{w.until(said.date(request.expiresAt))}</p>
               {rehearsal ? <p className="st-muted mt-1 text-sm font-semibold">{w.testMode}</p> : null}
             </form>
-          ) : status === "open" && !sessionId ? (
+          ) : status === "open" && !sessionId && !tooLate ? (
             <p className="st-muted mt-6 text-sm">{w.notices.closed.title}. {w.notices.closed.body}</p>
           ) : null}
 

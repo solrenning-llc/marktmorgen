@@ -39,7 +39,7 @@ import { fromStore, storeBase } from "@/lib/purchase-email";
 import { speechFor } from "@/lib/buyer-words";
 import { requestWords } from "@/lib/buyer-words/requests";
 import { type Store, saleHandles, storeForId, storeIdGone } from "@/lib/store";
-import { type CheckedRequest, type OutsideMethod, type PaymentRequest, statusOf, nextReminderAt, canSendAgain } from "@/lib/payment-request-rules";
+import { type CheckedRequest, type OutsideMethod, type PaymentRequest, CHECKOUT_LIFE_MS, MIN_OPEN_MS, statusOf, nextReminderAt, canSendAgain } from "@/lib/payment-request-rules";
 import { changeRequest, delayReminder, dropReminder, dueReminders, holdForCheckout, letGo, markPaid, reminderRequestOf, requestOf, requestRecordKey } from "@/lib/payment-request-store";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { countOf, repliesFor } from "@/lib/redis-reply";
@@ -53,8 +53,6 @@ const DISPLAY_NAME = "branding_settings[display_name]";
 const SESSION_ID = /^cs_(test|live)_[A-Za-z0-9]{10,200}$/;
 /** A checkout already opened for a request is offered again, rather than a second beside it, while it is this young. */
 const REUSE_SECONDS = 23 * 3_600;
-/** Stripe keeps a checkout open from 30 minutes to a day. */
-const MIN_OPEN_SECONDS = 31 * 60;
 
 /** Where a request is opened and paid: the store's own address or domain, /pay/<id>. */
 export function requestLink(store: Store, request: Pick<PaymentRequest, "id">): string {
@@ -211,7 +209,7 @@ export async function sendDueReminders(deadline: number, now = Date.now()): Prom
 }
 
 /** Why a payment page could not be opened, in the buyer's notice's words (lib/buyer-words/requests.ts, notices). */
-export type CheckoutRefusal = "closed" | "paused" | "error" | "busy" | "gone";
+export type CheckoutRefusal = "closed" | "paused" | "error" | "busy" | "ending" | "gone";
 
 /** The states Stripe documents for a Checkout Session (open, complete, expired): any other reply is not read. */
 const CHECKOUT_STATES: ReadonlySet<string> = new Set(["open", "complete", "expired"]);
@@ -238,6 +236,7 @@ export async function openRequestCheckout(store: Store, id: string, origin: stri
   if (!requestsOpen(store) || !store.stripeAccountId) return { ok: false, reason: "closed" };
   const request = await requestOf(store, id);
   if (!request || statusOf(request, now) !== "open") return { ok: false, reason: "gone" };
+  const ending = request.expiresAt - now < MIN_OPEN_MS;
   const held = await holdForCheckout(request.id);
   if (!held) return { ok: false, reason: "busy" };
   try {
@@ -255,8 +254,8 @@ export async function openRequestCheckout(store: Store, id: string, origin: stri
       // request or store is a read error, so the buyer is never sent to another request's page and this request is
       // never written down with another's payment.
       if (!ownRequestCheckout(known, request, store)) return { ok: false, reason: "error" };
-      // Within 23 hours, the same page again.
-      if (known.status === "open" && typeof known.url === "string" && known.url && now - request.sessionAt < REUSE_SECONDS * 1000) return { ok: true, url: known.url };
+      // Within 23 hours, the same page again; past them too when no other could open, since it closes with the request.
+      if (known.status === "open" && typeof known.url === "string" && known.url && (ending || now - request.sessionAt < REUSE_SECONDS * 1000)) return { ok: true, url: known.url };
       if (isSettled(known)) {
         await markPaid(store, request.id, known, now);
         return { ok: false, reason: "gone" };
@@ -264,13 +263,15 @@ export async function openRequestCheckout(store: Store, id: string, origin: stri
       // Being paid (a payment that settles later): no second checkout beside it.
       if (known.status === "complete") return { ok: false, reason: "busy" };
       // Still open but about to close: closed on Stripe before another opens, and nothing opens if it cannot be.
-      if (known.status === "open") {
+      if (known.status === "open" && !ending) {
         const closed = (await onAccount("POST", store.stripeAccountId, `/checkout/sessions/${encodeURIComponent(request.session)}/expire`, new URLSearchParams())) as Record<string, unknown>;
         // Closed only on Stripe's receipt for this very checkout (Codex L on #4455): an "expired" naming another
         // session says nothing about this one, which may still be paid.
         if (closed.id !== request.session || closed.status !== "expired") return { ok: false, reason: "error" };
       }
     }
+    // A new one would have to outlive the request, and could be paid after its page said it had expired (#4692).
+    if (ending) return { ok: false, reason: "ending" };
     const opened = await createRequestCheckout(store, request, origin, now);
     // Kept only on a request still open and still naming the checkout this press read: one paid or canceled while
     // Stripe was opening this checkout keeps what it became (MM-SA-02), and one where another press wrote its own
@@ -326,9 +327,8 @@ export async function createRequestCheckout(store: Store, request: PaymentReques
     body.set(`line_items[${i}][price_data][unit_amount]`, String(line.cents));
     body.set(`line_items[${i}][price_data][product_data][name]`, line.text.slice(0, 250));
   });
-  // Never open past the request's own last moment, nor for less than Stripe allows.
-  const closes = Math.floor(Math.min(request.expiresAt, now + 24 * 3_600_000 - 60_000) / 1000);
-  body.set("expires_at", String(Math.max(closes, Math.floor(now / 1000) + MIN_OPEN_SECONDS)));
+  // Never open past the request's own last moment; one with too little left for Stripe opens none (openRequestCheckout).
+  body.set("expires_at", String(Math.floor(Math.min(request.expiresAt, now + 24 * 3_600_000 - 60_000) / 1000)));
   onlyInstantMethods(body);
   inTheCurrencyShown(body);
   // A request is paid: the buyer's full billing address (790 [IV2]).
@@ -512,9 +512,6 @@ export async function refreshRefunds(store: Store, requests: PaymentRequest[], n
 
 /** Why a request could not be marked as paid outside Stripe. */
 export type OutsideRefusal = "gone" | "busy" | "paid_online" | "processing" | "error";
-
-/** Stripe keeps a checkout open a day at most: one opened longer ago than this cannot be paid any more. */
-const CHECKOUT_LIFE_MS = 25 * 3_600 * 1000;
 
 /** Why a request could not be withdrawn. */
 export type WithdrawRefusal = "gone" | "not_open" | "busy" | "paid_online" | "processing" | "error";

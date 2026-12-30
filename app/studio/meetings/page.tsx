@@ -44,8 +44,13 @@ function outcome(word: string, provider: string): { tone: "ok" | "warn" | "error
       return { tone: "error", text: `${name} did not complete the connection. Nothing was changed; try again in a moment.` };
     case "seal":
       return { tone: "error", text: "Access cannot be stored safely on this deployment yet, so nothing was connected." };
+    // An owner or Admin may have been connecting a calendar of their own, from its page, and may open this one too. Only
+    // Google's: Zoom has none.
     case "expired":
-      return { tone: "warn", text: "That connection attempt had expired or was started in another session. Start it again from this page." };
+      return {
+        tone: "warn",
+        text: `That connection attempt had expired or was started in another session. Start it again from ${provider === "zoom" ? "this page" : "the page where you started it: this one, or the one for your own calendar"}.`,
+      };
     // While it was connecting, the provider told us this account removed our app (lib/meet-connect.ts KEEP_UNLESS_GONE).
     // The give-back is asked for, never confirmed here (revoke(...).catch), so the words say "asked", not "gave back".
     case "removed":
@@ -82,6 +87,10 @@ export default async function StudioMeetingsPage({ searchParams }: Params) {
   const found = await studioView(jar, typeof query.store === "string" ? query.store : undefined, "settings");
   if (!found.ok) {
     if (found.reason === "signed_out") redirect("/signin");
+    // Google or Zoom sent somebody back and no consent was read (lib/meet-routes.ts): a member who may not open this
+    // page was connecting a calendar of their own, so the calendar page says what happened. Never Zoom: it has none.
+    const unread = query.p !== "zoom" && (query.meet === "limited" || query.meet === "expired") ? query.meet : null;
+    if (found.store && unread) redirect(studioPath(found.store, `cal=${unread}`, "calendar"));
     redirect(found.store ? studioPath(found.store, "team=forbidden") : "/studio");
   }
   const { view: access } = found;

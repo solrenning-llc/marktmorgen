@@ -15,6 +15,22 @@ export const MAX_REPORT_TEXT = 3_000;
 export const MAX_REPORT_NAME = 120;
 export const MAX_REPORT_CONTACT = 300;
 
+/**
+ * What a sender confirms, by the kind of notice: the form shows these words (components/report-form.tsx) and the
+ * email to whoever acts on the notice repeats them (lib/takedown.ts). Only a copyright notice is under penalty of
+ * perjury (17 U.S.C. § 512(c)(3)(A)(vi)).
+ */
+export const REPORT_STATEMENTS: Record<ReportKind, { goodFaith: string; accurate: string }> = {
+  copyright: {
+    goodFaith: "I believe in good faith that the use described above is not authorized by the copyright owner, its agent or the law.",
+    accurate: "The information in this notice is accurate, and, under penalty of perjury, I am the owner of the copyright or authorized to act on the owner's behalf.",
+  },
+  other: {
+    goodFaith: "I believe in good faith that the content described above is illegal, for the reasons I gave.",
+    accurate: "The information in this notice is accurate and complete to the best of my knowledge.",
+  },
+};
+
 export type ReportInput = {
   kind: ReportKind;
   /** Where on this site the content is. */
@@ -29,7 +45,7 @@ export type ReportInput = {
   contact: string;
   /** The typed name that signs it. */
   signature: string;
-  /** "I believe in good faith…" and "accurate, and under penalty of perjury, authorized…". */
+  /** The two statements of REPORT_STATEMENTS, each confirmed. */
   goodFaith: boolean;
   accurate: boolean;
 };

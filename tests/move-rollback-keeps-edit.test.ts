@@ -232,6 +232,27 @@ async function main(): Promise<void> {
     is("the late delete takes nothing: the store of the move made since stays", [(await real(late!))[0], await names(from, to), await storesOf(to)], [0, [null, "First"], ["First", "Other"]]);
   }
 
+  part("The other store's own write, never landed: its record is left exactly as it was");
+  for (const [what, answer] of [["refused", [0]], ["lost before Redis", null]] as const) {
+    const { from, to } = await account();
+    const key = otherKey(await accountStores(from));
+    const raw = JSON.stringify({ ...(JSON.parse(String((await real([["GET", key]]))[0])) as object), laterField: "keep me" });
+    await real([["SET", key, raw]]);
+    let writes = 0;
+    const never = async (batch: Batch) => {
+      if (!isWrite(batch, key)) return undefined;
+      writes += 1;
+      if (writes > 1) return undefined;
+      if (!answer) throw new Error("connection lost");
+      return [...answer];
+    };
+    is(
+      `${what}: stopped, the other store untouched, with a field this version does not know`,
+      [await move(from, to, never), writes, (await real([["GET", key]]))[0] === raw, await names(from, to), await storesOf(from)],
+      ["StoreBusyError", 1, true, ["First", null], ["First", "Other"]],
+    );
+  }
+
   part("The other store's own write, landed with its answer lost");
   {
     const { from, to } = await account();
@@ -261,6 +282,28 @@ async function main(): Promise<void> {
       return undefined;
     };
     is("one of two not taken back is enough to keep the copy", [await move(from, to, uneven), await names(from, to), new Set(order).size], ["StoreBusyError", ["First", "First"], 2]);
+  }
+  for (const then of ["it cannot be read", "the answer of its write back is lost"]) {
+    // Two other stores again: the first one is written and confirmed, the second one is refused.
+    const { from, to } = await account();
+    if (!(await createStore(from, `thirdshop${shops}`, "Third", "")).ok) throw new Error("no third store");
+    const order: string[] = [];
+    const confirmed = async (batch: Batch) => {
+      if (then === "it cannot be read" && order.length > 1 && batch.length === 1 && batch[0][0] === "GET" && batch[0][1] === order[0]) return [];
+      if (!writesOther(batch, from, to)) return undefined;
+      order.push(String(batch[0][4]));
+      if (order.length === 2) return [0];
+      if (order.length === 3 && then !== "it cannot be read") {
+        await real(batch);
+        throw new Error("connection lost");
+      }
+      return undefined;
+    };
+    is(
+      `the one confirmed is written back, and ${then}: known to be home, so the copy goes`,
+      [await move(from, to, confirmed), order.length, order[2] === order[0], await names(from, to), await storesOf(from)],
+      ["StoreBusyError", 3, true, ["First", null], ["First", "Other", "Third"]],
+    );
   }
   for (const then of ["its record is read at the new address", "nor can it be read", "nor is it known what it holds"]) {
     const { from, to } = await account();

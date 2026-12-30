@@ -3101,13 +3101,19 @@ type MovedStore = { before: Store; next: Store; lock: Held };
 
 /**
  * Writes one of a stopped move's other stores back as it was. True only when its record is known to name the old
- * address: written back, or read there (the move's own write never landed, or it was changed since).
+ * address: written back, or read there. One whose write was not confirmed (`landed` false) is read first and written
+ * only when it names the new address: a record the move never changed is left as it is, with any field that this
+ * version does not know.
  */
-async function putBack(one: MovedStore): Promise<boolean> {
+async function putBack(one: MovedStore, landed: boolean): Promise<boolean> {
   const key = await ownerKey(storeRef(one.before));
-  if (await setIfHeld(one.lock, key, recordJson(one.before)).catch(() => false)) return true;
-  const read = repliesFor(await redisPipeline([["GET", key]]).catch(() => null), 1);
-  return read !== null && parseStore(read[0])?.email.toLowerCase() === one.before.email.toLowerCase();
+  const owner = async () => parseStore(repliesFor(await redisPipeline([["GET", key]]).catch(() => null), 1)?.[0])?.email.toLowerCase();
+  const home = one.before.email.toLowerCase();
+  if (!landed) {
+    const now = await owner();
+    if (now !== one.next.email.toLowerCase()) return now === home;
+  }
+  return (await setIfHeld(one.lock, key, recordJson(one.before)).catch(() => false)) || (await owner()) === home;
 }
 
 /**
@@ -3266,7 +3272,7 @@ export async function moveAccount(
           // to be back at the old address would be on no list of this account (accountStores reads each one's owner),
           // so the copy stays and the move waits for a repair, which writes every one of them again.
           let back = true;
-          for (const done of [...written, one]) back = (await putBack(done)) && back;
+          for (const done of [...written, one]) back = (await putBack(done, done !== one)) && back;
           if (!back) {
             console.error("a stopped move's other stores were not all taken back; the move waits for a repair");
             throw new StoreBusyError();

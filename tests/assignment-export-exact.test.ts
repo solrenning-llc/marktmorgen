@@ -73,7 +73,14 @@ for (const [label, alter] of [
   test(`submissionsOf: ${label} throws, never nothing handed in`, async () => {
     redis.clear();
     redis.run(["SET", sub(LESSON), JSON.stringify(work(LESSON))]);
-    const result = await withReplies((_b, a) => alter(a), () => submissionsOf(COURSE, rows));
+    const result = await withReplies((_b, a) => [alter(a[0] as unknown[])], () => submissionsOf(COURSE, rows));
+    assert.ok(result.error, `rejected, not ${JSON.stringify(result.value)}`);
+  });
+}
+
+for (const [label, answer] of [["no reply at all", []], ["one more reply than was asked", [[null, null], null]], ["nil for the whole list", [null]]] as [string, unknown[]][]) {
+  test(`submissionsOf: ${label} throws, never nothing handed in`, async () => {
+    const result = await withReplies(() => answer, () => submissionsOf(COURSE, rows));
     assert.ok(result.error, `rejected, not ${JSON.stringify(result.value)}`);
   });
 }

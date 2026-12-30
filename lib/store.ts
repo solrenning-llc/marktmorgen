@@ -3089,8 +3089,10 @@ const SETTLE_MOVE_COPY = '-- marktmorgen:move-copy-settle:v1\nif redis.call("GET
  * Deletes a move's copy at the new address only while it is still exactly what the move wrote, the move still holds
  * the store's lock, and the store's address and id still lead to the old address: all asked in the step that deletes,
  * so a delete that reaches Redis late never takes the store of a move made since. True only when it is known gone.
+ * An id that leads nowhere, its record saved and its own key not (ensureStoreId), is first given the old address.
  */
 async function takeCopyBack(held: Held, store: Store, from: string, key: string, copy: string): Promise<boolean> {
+  await setIfHeld(held, storeIdKey(store.sid), from, { absent: true }).catch(() => false);
   return repliesFor(await redisPipeline([["EVAL", SETTLE_MOVE_COPY, 5,
     held.key, held.key, handleKey(store.handle), storeIdKey(store.sid), key,
     held.token, held.token, from, copy,
@@ -3163,6 +3165,9 @@ export async function settleDoubledStore(fromEmail: string, toEmail: string, cop
           if (extra.email.toLowerCase() === home) return true;
           return setIfHeld(held, await ownerKey(extraRef(sid)), recordJson({ ...extra, email: home }));
         });
+        // No record: a store erased with its id left on the list, or one being made (createStore). The old address's
+        // list stays as it is when the account stays there, so either is right as it stands; its new address's would not.
+        if (back === null && home === from && repliesFor(await redisPipeline([["GET", await ownerKey(extraRef(sid))]]), 1)?.[0] === null) continue;
         if (back !== true) throw new StoreBusyError();
       }
       if (home === to && extras.length) {

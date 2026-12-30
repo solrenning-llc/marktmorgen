@@ -1957,7 +1957,7 @@ export type ImportTrace = {
  * data-copy hunt): rows waiting to be brought in (RAW_DAYS) whose mapped email is the subject; secondary mentions are
  * unread traces, never copied rows. Also the report of rows
  * not brought in (KEEP_SECONDS), the note of which row it was seen on, and whether an email to it still waits. Only
- * reads, except deleting a report whose original keeping has ended. Each read in its exact shape (CX-123 rule 24): an unknown answer throws UnknownReplyError, so the copy fails
+ * reads: a report whose keeping has ended is left out, and left for its own expiry (issue #5125). Each read in its exact shape (CX-123 rule 24): an unknown answer throws UnknownReplyError, so the copy fails
  * rather than leave this out. What cannot be reached is said in `unread`, never left out in silence: a report line or
  * a batch of rows kept in an unreadable shape, and imports older than the store's last LIST_SIZE, which are kept for
  * KEEP_SECONDS but are no longer on its list.
@@ -1976,13 +1976,14 @@ export async function importTracesOf(store: Store, email: string, now = Date.now
   for (const job of jobs) {
     // Old jobs may still hold a pre-deploy sliding-TTL report. The copy must apply the same deadline as reportCsv.
     const reportExpired = now >= reportEndsAt(job) * 1000;
-    const reportRead: Command = reportExpired ? ["DEL", errorsKey(job.id)] : ["LRANGE", errorsKey(job.id), 0, MAX_REPORT_ROWS - 1];
-    const replies = repliesFor(await redisPipeline([reportRead, ["LLEN", rowsKey(job.id)], ["SMEMBERS", mailKey(job.id)]]), 3);
-    const deletedReport = reportExpired ? countOf(replies?.[0]) : 0;
-    if (deletedReport !== 0 && deletedReport !== 1) throw new UnknownReplyError("an expired import report deleted for a copy");
-    const errors = reportExpired ? [] : stringList(replies?.[0]);
-    const batches = countOf(replies?.[1]);
-    const mail = stringList(replies?.[2]);
+    // Nothing is read of such a report, and nothing is deleted: a person's data copy only reads (issue #5125). Its own
+    // expiry and reportCsv remove it.
+    const reads: Command[] = [["LLEN", rowsKey(job.id)], ["SMEMBERS", mailKey(job.id)]];
+    if (!reportExpired) reads.push(["LRANGE", errorsKey(job.id), 0, MAX_REPORT_ROWS - 1]);
+    const replies = repliesFor(await redisPipeline(reads), reads.length);
+    const batches = countOf(replies?.[0]);
+    const mail = stringList(replies?.[1]);
+    const errors = reportExpired ? [] : stringList(replies?.[2]);
     if (errors === null || batches === null || mail === null) throw new UnknownReplyError("an import's records about a person");
     const notBroughtIn: ImportTrace["notBroughtIn"] = [];
     for (const raw of errors) {

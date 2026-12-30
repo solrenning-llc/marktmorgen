@@ -273,8 +273,7 @@ async function main() {
     // A record already deployed with the old sliding TTL must also stop disclosing and be removed on read.
     await realPipeline([["DEL", reportKey], ["RPUSH", reportKey, row], ["EXPIRE", reportKey, IMPORT_KEEP_SECONDS]]);
     is("a personal copy also omits an expired legacy report", JSON.stringify((await imports.importTracesOf(ended, person)).records).includes(person), false);
-    is("the copy removes that legacy report", await realPipeline([["EXISTS", reportKey]]), [0]);
-    await realPipeline([["RPUSH", reportKey, row], ["EXPIRE", reportKey, IMPORT_KEEP_SECONDS]]);
+    is("and leaves it for the read below to remove: a copy only reads", await realPipeline([["EXISTS", reportKey]]), [1]);
     const legacyCsv = await imports.reportCsv(specimen);
     is("an old sliding-TTL report cannot return personal values after day 14", legacyCsv.includes(person), false);
     is("a deleted report says so, and a paused job's report gives no stop reason", [legacyCsv.includes(imports.REPORT_GONE_WORDS), legacyCsv.includes(imports.PAUSED_STOP_WORDS), /more rows like these/.test(legacyCsv)], [true, false, false]);

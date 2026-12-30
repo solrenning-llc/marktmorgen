@@ -2243,11 +2243,12 @@ export async function withLiveStore<T>(
 
 /**
  * Holds the locks of several stores at once, one inside the other, and hands
- * `work` the stores as they are with all of them held. A store that is not
- * read under its lock stops the change as busy, before `work` runs: left out
- * instead, a move took it off its account's list and it was on no list. Only
- * for a change that has to write several stores in one go: moving an
- * account's stores to a new address.
+ * `work` the stores as they are with all of them held. A store with no
+ * record under its lock, or one that does not read, stops the change as busy
+ * before `work` runs: left out instead, a move took it off its account's list
+ * and it was on no list. (No answer from Redis throws in withStore, before
+ * that.) Only for a change that has to write several stores in one go: moving
+ * an account's stores to a new address.
  */
 async function withStores<T>(
   refs: string[],

@@ -1,8 +1,8 @@
 /**
- * An account's move holds the lock of each of its stores and reads it again (lib/store.ts withStores). A store with no
- * record then, or with one that did not read, was left out, and the move went on: the old address's list was deleted,
- * the move was answered as done, and that store was on neither address's list. Now the move stops as busy before it
- * changes either address or list. Only a store deleted since the list was read is left out.
+ * An account's move holds the lock of each of its stores and reads it again (lib/store.ts withStores). A store
+ * whose record did not read then was left out, and the move went on: the old address's list was deleted, the move was
+ * answered as done, and that store was on neither address's list. Now the move stops as busy before it changes either
+ * address or list. Only a store deleted since the list was read is left out.
  *
  * Synthetic accounts only; the in-memory Redis.
  */
@@ -54,8 +54,8 @@ const otherKey = (stores: { extra: boolean; sid: string }[]) => ownerKey(`#${sto
 
 async function main(): Promise<void> {
   redis.clear();
-  part("Another store that is not read under its lock stops the move before it writes or deletes anything");
-  for (const [what, answer, listed] of [["a record that does not read", "{", 1], ["one that does not read, off the list", "{", 0], ["no record, still on the list", null, 1]] as const) {
+  part("Another store whose record does not read under its lock stops the move before it writes or deletes anything");
+  {
     const { from, to } = await account();
     const key = otherKey(await accountStores(from));
     let locked = false;
@@ -63,11 +63,10 @@ async function main(): Promise<void> {
     const unread = async (batch: Batch) => {
       if (batch[0][0] === "SET" && batch[0][1] === key.replace(":owner:", ":lock:")) locked = true;
       changes.push(...written(batch));
-      if (!locked || batch[0][0] !== "GET" || batch[0][1] !== key) return undefined;
-      return batch.length === 1 ? [answer] : [answer, listed];
+      return locked && batch.length === 1 && batch[0][0] === "GET" && batch[0][1] === key ? ["{"] : undefined;
     };
     is(
-      `${what}: busy, nothing written or deleted, both stores on their account`,
+      "busy, nothing written or deleted, both stores on their account",
       [await move(from, to, unread), locked, changes, await names(from, to), await storesOf(from)],
       ["StoreBusyError", true, [], ["First", null], ["First", "Other"]],
     );
@@ -90,7 +89,7 @@ async function main(): Promise<void> {
   }
 
   part("Another store deleted after the list was read does not stop a move");
-  {
+  for (const unsure of [undefined, true]) {
     const { from, to } = await account();
     const stores = await accountStores(from);
     const key = otherKey(stores);
@@ -99,12 +98,18 @@ async function main(): Promise<void> {
       if (deleted !== null || batch[0][0] !== "SET" || batch[0][1] !== key.replace(":owner:", ":lock:")) return undefined;
       deleted = false;
       const hooked = redis.pipeline;
-      redis.pipeline = real;
-      deleted = (await deleteStore(`#${stores.find((s) => s.extra)!.sid}`, async () => undefined)).ok;
+      // `unsure`: the record is gone, and the step that takes the store's id off the list is lost.
+      redis.pipeline = (async (step: Batch) => {
+        if (unsure && step.some((c) => c[0] === "SREM")) throw new Error("connection lost");
+        return real(step);
+      }) as typeof redis.pipeline;
+      deleted = await deleteStore(`#${stores.find((s) => s.extra)!.sid}`, async () => undefined);
       redis.pipeline = hooked;
       return undefined;
     };
-    is("the account moves with the store it has", [await move(from, to, meanwhile), deleted, await names(from, to), await storesOf(from), await storesOf(to)], ["ok", true, [null, "First"], [], ["First"]]);
+    const answer = await move(from, to, meanwhile);
+    const { ok, unsure: said } = deleted as unknown as { ok: boolean; unsure?: boolean };
+    is(`${unsure ? "its id still on the list" : "its id off the list"}: the account moves with the store it has`, [answer, ok, said, await names(from, to), await storesOf(from), await storesOf(to)], ["ok", true, unsure, [null, "First"], [], ["First"]]);
   }
 
   part("Another store that is gone, its id still in the account's list, does not stop a move");

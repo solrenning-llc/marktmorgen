@@ -2243,28 +2243,25 @@ export async function withLiveStore<T>(
 
 /**
  * Holds the locks of several stores at once, one inside the other, and hands
- * `work` the stores as they are with all of them held. A store with no
- * record under its lock, or one that does not read, stops the change as busy
- * before `work` runs: left out instead, a move took it off its account's list
- * and it was on no list. Only one deleted since the list was read is left out:
- * its record and its place on the list are both gone, as deleteStore takes
- * them under that lock. (No answer from Redis throws, before that.) Only for a
- * change that has to write several stores in one go: moving the other stores
- * of the account at `address` to a new one.
+ * `work` the stores as they are with all of them held. Each of `refs` had a
+ * record when the caller listed it, so one with none under its lock was
+ * deleted since, and is left out. A record that does not read stops the change
+ * as busy before `work` runs: left out instead, a move took that store off its
+ * account's list and it was on no list. (No answer from Redis throws, before
+ * that.) Only for a change that has to write several stores in one go: moving
+ * an account's stores to a new address.
  */
 async function withStores<T>(
-  address: string,
   refs: string[],
   work: (stores: { store: Store; held: Held }[]) => Promise<T>,
   taken: { store: Store; held: Held }[] = [],
 ): Promise<T> {
   if (refs.length === 0) return work(taken);
   const [first, ...rest] = refs;
-  const inner = await withStore(first, (store, _save, held) => withStores(address, rest, work, [...taken, { store, held }]));
+  const inner = await withStore(first, (store, _save, held) => withStores(rest, work, [...taken, { store, held }]));
   if (inner !== null) return inner;
-  const left = repliesFor(await redisPipeline([["GET", await ownerKey(first)], ["SISMEMBER", await accountKey(address), first.slice(1)]]), 2);
-  if (left?.[0] !== null || left[1] !== 0) throw new StoreBusyError();
-  return withStores(address, rest, work, taken);
+  if (repliesFor(await redisPipeline([["GET", await ownerKey(first)]]), 1)?.[0] !== null) throw new StoreBusyError();
+  return withStores(rest, work, taken);
 }
 
 /** A write that changes the store record only. */
@@ -3200,7 +3197,7 @@ export async function moveAccount(
     // and written under its own lock, taken inside this one, so a change
     // made to one of them in the same instant is neither lost nor undone.
     const refs = (await accountStores(from)).filter((other) => other.extra).map(storeRef);
-    return withStores(from, refs, async (others) => {
+    return withStores(refs, async (others) => {
       const next: Store = { ...store, email: to };
       const moved = others.map(({ store: other, held: lock }) => ({ before: other, next: { ...other, email: to }, lock }));
       // The same checks as every other write (guardRecord), before anything is

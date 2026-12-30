@@ -3148,6 +3148,7 @@ export async function settleDoubledStore(fromEmail: string, toEmail: string, cop
       // Rule 30: the same exact read as accountStores; an unknown member stops the repair before any write.
       const extras = read ? storeIdList(read[0]) : null;
       if (!extras) throw new UnknownReplyError("an account's stores");
+      const live: string[] = [];
       for (const sid of extras) {
         const back = await withStore(extraRef(sid), async (extra, _save, held) => {
           if (!extra.extra || extra.sid !== sid || ![from, to].includes(extra.email.toLowerCase())) {
@@ -3156,15 +3157,19 @@ export async function settleDoubledStore(fromEmail: string, toEmail: string, cop
           if (extra.email.toLowerCase() === home) return true;
           return setIfHeld(held, await ownerKey(extraRef(sid)), recordJson({ ...extra, email: home }));
         });
-        // An id left in the list by a store deleted since has nothing to write back: only a record read as absent.
+        // An id left in the list by a store deleted since has nothing to write back, and is not put on the new
+        // address's list, where it would count as a store: only a record read as absent.
         if (back === null && repliesFor(await redisPipeline([["GET", await ownerKey(extraRef(sid))]]), 1)?.[0] === null) continue;
         if (back !== true) throw new StoreBusyError();
+        live.push(sid);
       }
       if (home === to && extras.length) {
         // A pipeline is not a transaction: retain the source index until its destination is confirmed.
-        const added = repliesFor(await redisPipeline([["SADD", await accountKey(to), ...extras]]), 1);
-        const count = added ? countOf(added[0]) : null;
-        if (count === null || count > extras.length) throw new UnknownReplyError("a repaired account's destination index");
+        if (live.length) {
+          const added = repliesFor(await redisPipeline([["SADD", await accountKey(to), ...live]]), 1);
+          const count = added ? countOf(added[0]) : null;
+          if (count === null || count > live.length) throw new UnknownReplyError("a repaired account's destination index");
+        }
         const removed = repliesFor(await redisPipeline([["DEL", await accountKey(from)]]), 1);
         if (removed?.[0] !== 1) throw new UnknownReplyError("a repaired account's source index");
       }

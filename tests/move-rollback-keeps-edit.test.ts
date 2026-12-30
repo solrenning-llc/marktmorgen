@@ -46,6 +46,8 @@ async function move(from: string, to: string, hook: (batch: Batch) => Promise<un
     redis.pipeline = real;
   }
 }
+/** The list of the other stores of this address's account. */
+const listKey = (address: string) => `nl:account:stores:${createHash("sha256").update(`nimbus-account-stores:${address}`).digest("hex").slice(0, 40)}`;
 const names = async (from: string, to: string) => [(await storeForEmail(from))?.name ?? null, (await storeForEmail(to))?.name ?? null];
 
 /** The names of the stores on this address's account. */
@@ -212,6 +214,33 @@ async function main(): Promise<void> {
     is("no reply about it: the repair stops, the copy kept", [await settleDoubledStore(from, to, copy).catch((error) => (error as Error).constructor.name), await names(from, to)], ["StoreBusyError", ["First", "First"]]);
     redis.pipeline = real;
     is("known to be gone: the repair ends, with the stores there are back on the account", [await settleDoubledStore(from, to, copy).catch((error) => (error as Error).constructor.name), await names(from, to), await storesOf(from)], [from, ["First", null], ["First", "Other"]]);
+  }
+
+  part("The same, when the address of the store already points to the new address: a store that is gone is not counted there");
+  for (const everyOther of [false, true]) {
+    const { from, to } = await account();
+    await createStore(from, `goneshop${shops}`, "Gone", "");
+    const others = (await accountStores(from)).filter((s) => s.extra && (everyOther || s.name === "Gone"));
+    let copy = "";
+    // The last step landed in part: the store's address points to the new address, the old record is still there.
+    redis.pipeline = (async (batch: Batch) => {
+      if (!batch.some((c) => c[0] === "DEL" && c[1] === ownerKey(from))) return real(batch);
+      await real(batch.filter((c) => c[0] === "SET"));
+      throw new Error("connection lost");
+    }) as typeof redis.pipeline;
+    await moveAccount(from, to, async (print) => void (copy = print)).catch(() => null);
+    redis.pipeline = real;
+    await real(others.map((s) => ["DEL", ownerKey(`#${s.sid}`)]));
+    // The old record as every later write leaves it: the exact text its reader gives back.
+    await real([["SET", ownerKey(from), JSON.stringify({ ...(JSON.parse(String((await real([["GET", ownerKey(to)]]))[0])) as object), email: from })]]);
+    const ended = await settleDoubledStore(from, to, copy).catch((error) => (error as Error).constructor.name);
+    const lists = [(await real([["SCARD", listKey(from)]]))[0], (await real([["SCARD", listKey(to)]]))[0]];
+    const kept = everyOther ? [] : ["Other"];
+    is(
+      everyOther ? "every other store gone: the new address has none on its list, and the old list is gone" : "one of two gone: only the store there is comes on the new list, and the old list is gone",
+      [ended, await names(from, to), await storesOf(to), lists],
+      [to, [null, "First"], ["First", ...kept], [0, kept.length]],
+    );
   }
 
   part("The other store's own write, landed with its answer lost");

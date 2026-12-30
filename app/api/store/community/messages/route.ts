@@ -17,6 +17,7 @@ import {
 } from "@/lib/community-dm";
 import { restingAway, takeBuyerAction } from "@/lib/buyer-actions";
 import { DataRoomError } from "@/lib/store-data";
+import { cutWhole } from "@/lib/community-text";
 import { communityWords } from "@/lib/buyer-words/community";
 
 /** How far a request got before something failed: the store's language once read, and whether a write had begun. */
@@ -60,7 +61,7 @@ async function act(request: NextRequest, progress: Progress): Promise<Response> 
   // Read only as far as 32 KB (a message's 2,000 characters, written out as a form), whether or not a length was declared (MM-SA-10).
   const form = await limited(request, 32_000).then((r) => r.formData()).catch(() => null);
   if (!form) return new Response("Bad Request", { status: 400 });
-  const field = (name: string, max: number) => String(form.get(name) ?? "").trim().slice(0, max);
+  const field = (name: string, max: number) => cutWhole(String(form.get(name) ?? "").trim(), max);
   const handle = normaliseHandle(field("handle", 60));
   const store = handle ? await storeForHandle(handle) : null;
   if (!store || fromAnotherSite(request)) return new Response("Not Found", { status: 404 });

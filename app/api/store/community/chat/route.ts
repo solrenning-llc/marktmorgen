@@ -8,6 +8,7 @@ import { CREATOR, readMembers, within } from "@/lib/community";
 import { communityViewer } from "@/lib/community-access";
 import { MAX_CHAT_TEXT, clearRoom, lastSaid, room, say, unsay } from "@/lib/community-chat";
 import { wholeUnits } from "@/lib/community-chat-rules";
+import { cutWhole } from "@/lib/community-text";
 import { grantRoom } from "@/lib/chat-grant";
 import { isTalking } from "@/lib/chat-pace";
 import { takeBuyerAction } from "@/lib/buyer-actions";
@@ -87,9 +88,9 @@ async function act(request: NextRequest): Promise<Response> {
   if (!body) return Response.json({ ok: false, error: "bad" }, { status: 400 });
   // A lone half of a surrogate pair is made U+FFFD (wholeUnits): JSON sends
   // it escaped in 6 bytes, and a look at the room is priced at 3 a unit
-  // (lib/chat-pace.ts, LOOK_MOST_BYTES). Done after the cut, which can
-  // split a pair.
-  const text = (value: unknown, max: number) => (typeof value === "string" ? wholeUnits(value.trim().slice(0, max)) : "");
+  // (lib/chat-pace.ts, LOOK_MOST_BYTES). The cut itself
+  // never splits one (cutWhole).
+  const text = (value: unknown, max: number) => (typeof value === "string" ? wholeUnits(cutWhole(value.trim(), max)) : "");
 
   const handle = normaliseHandle(text(body.handle, 60));
   const store = handle ? await storeForHandle(handle) : null;

@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/store/community/chat/route";
-import { parseChatSetting, refusalWords, room, say } from "@/lib/community-chat";
+import { MAX_CHAT_TEXT, parseChatSetting, refusalWords, room, say } from "@/lib/community-chat";
 import { communityWords, roomWords } from "@/lib/buyer-words/community";
 import { freshConfig, saveConfig } from "@/lib/community";
 import { claimHandle, ensureStatsId, setCommunity, setSubscription, storeForEmail } from "@/lib/store";
@@ -80,6 +80,10 @@ async function main() {
     is("only one actual insertion attempt",inserted,1);
     is("the real room can recover that message without repeating the send",(await room(store.community!.id)).messages.map(m=>m.text),["Route message"]);
   }finally{redis.pipeline=original;}
+
+  part("A message cut in the middle of an emoji");
+  await POST(new NextRequest("https://marktmorgen.com/api/store/community/chat",{method:"POST",headers:{"content-type":"application/json",cookie},body:JSON.stringify({handle:store.handle,action:"say",text:"a".repeat(MAX_CHAT_TEXT-1)+"\u{1F680}"})}));
+  is("ends before it, with no broken character",(await room(store.community!.id)).messages.at(-1)?.text,"a".repeat(MAX_CHAT_TEXT-1));
   done();
 }
 void main();

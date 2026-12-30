@@ -27,6 +27,7 @@
  * waking their phone for, and nothing else is. What the phone is sent is
  * thinner still — who did what, and where to go, never the words.
  */
+import { cutWhole } from "@/lib/community-text";
 import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { type DataOwner, orderWrite } from "@/lib/order-data";
@@ -114,7 +115,7 @@ export async function tell(
     return;
   }
   if (!who.length) return;
-  const row = JSON.stringify({ ...notice, words: notice.words.slice(0, SNIP), at: now() } satisfies Notice);
+  const row = JSON.stringify({ ...notice, words: cutWhole(notice.words, SNIP), at: now() } satisfies Notice);
   try {
     // Each list that is not yet full grows by the notice; a full one lets its
     // oldest go, and none of its own room changes hands for it (each is

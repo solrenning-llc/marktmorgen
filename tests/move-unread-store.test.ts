@@ -42,6 +42,14 @@ const names = async (from: string, to: string) => [(await storeForEmail(from))?.
 
 /** The names of the stores on this address's account. */
 const storesOf = async (address: string) => (await accountStores(address)).map((s) => s.name).sort();
+const READS = ["GET", "MGET", "SMEMBERS", "SCARD", "SISMEMBER", "ZSCORE", "EXISTS"];
+/** Every key that these commands write or delete, a script's keys included; a store's lock is not one of them. */
+const written = (batch: Batch) =>
+  batch
+    .filter((c) => !READS.includes(String(c[0])))
+    .flatMap((c) => (c[0] === "EVAL" ? c.slice(3, 3 + Number(c[2])) : c[0] === "DEL" ? c.slice(1) : [c[1]]))
+    .map(String)
+    .filter((key) => !key.startsWith("nl:store:lock:"));
 /** Where the account's other store is kept. */
 const otherKey = (stores: { extra: boolean; sid: string }[]) => ownerKey(`#${stores.find((s) => s.extra)!.sid}`);
 
@@ -52,16 +60,16 @@ async function main(): Promise<void> {
     const { from, to } = await account();
     const key = otherKey(await accountStores(from));
     let locked = false;
-    let changes = 0;
+    const changes: string[] = [];
     const unread = async (batch: Batch) => {
       if (batch[0][0] === "SET" && batch[0][1] === key.replace(":owner:", ":lock:")) locked = true;
-      if (batch.some((c) => c[0] === "DEL" || (c[0] === "EVAL" && String(c[1]).includes("fenced-set")))) changes += 1;
+      changes.push(...written(batch));
       return locked && batch.length === 1 && batch[0][0] === "GET" && batch[0][1] === key ? [answer] : undefined;
     };
     is(
       `${what}: busy, nothing written or deleted, both stores on their account`,
       [await move(from, to, unread), locked, changes, await names(from, to), await storesOf(from)],
-      ["StoreBusyError", true, 0, ["First", null], ["First", "Other"]],
+      ["StoreBusyError", true, [], ["First", null], ["First", "Other"]],
     );
     is("and the next try moves both", [await move(from, to, async () => undefined), await storesOf(from), await storesOf(to)], ["ok", [], ["First", "Other"]]);
   }
@@ -71,12 +79,14 @@ async function main(): Promise<void> {
     const { from, to } = await account();
     const key = otherKey(await accountStores(from));
     let locked = false;
+    const changes: string[] = [];
     const lost = async (batch: Batch) => {
+      changes.push(...written(batch));
       if (batch[0][0] === "SET" && batch[0][1] === key.replace(":owner:", ":lock:")) locked = true;
       if (locked && batch.length === 1 && batch[0][0] === "GET" && batch[0][1] === key) throw new UnknownReplyError("a pipeline with a missing or extra reply");
       return undefined;
     };
-    is("the error goes up, both stores on their account", [await move(from, to, lost), locked, await names(from, to), await storesOf(from)], ["UnknownReplyError", true, ["First", null], ["First", "Other"]]);
+    is("the error goes up, nothing written or deleted, both stores on their account", [await move(from, to, lost), locked, changes, await names(from, to), await storesOf(from)], ["UnknownReplyError", true, [], ["First", null], ["First", "Other"]]);
   }
 
   part("A first store in the old form is given its catalog's records, and nothing of the move is written");
@@ -86,13 +96,17 @@ async function main(): Promise<void> {
     const { catalog: _catalog, ...old } = JSON.parse((await real([["GET", ownerKey(from)]]))[0] as string);
     await real([["SET", ownerKey(from), JSON.stringify({ ...old, products: [] })]]);
     let locked = false;
+    const changes: string[] = [];
     const unread = async (batch: Batch) => {
+      changes.push(...written(batch));
       if (batch[0][0] === "SET" && batch[0][1] === key.replace(":owner:", ":lock:")) locked = true;
       return locked && batch.length === 1 && batch[0][0] === "GET" && batch[0][1] === key ? [null] : undefined;
     };
     const catalogOf = async () => Boolean(JSON.parse(((await real([["GET", ownerKey(from)]]))[0] as string | null) ?? "null")?.catalog?.id);
     is("(it starts with no catalog of its own)", await catalogOf(), false);
     is("busy, the catalog made, both stores on their account", [await move(from, to, unread), await catalogOf(), await names(from, to), await storesOf(from)], ["StoreBusyError", true, ["First", null], ["First", "Other"]]);
+    const record = [ownerKey(from), ownerKey(from).replace(":owner:", ":before-catalog:")];
+    is("written: that store's record, its backup and its catalog's count, once each, and no key of the move", changes.map((k) => (k.startsWith("nl:catalog:") ? "catalog" : k)).sort(), ["catalog", ...record].sort());
     is("and the next try moves both", [await move(from, to, async () => undefined), await storesOf(from), await storesOf(to)], ["ok", [], ["First", "Other"]]);
   }
 

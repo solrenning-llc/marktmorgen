@@ -252,7 +252,9 @@ export async function deletionsPage(cursor: Cursor | null, options: { now?: () =
   const answer = (reason: BackupDeletionPage["reason"]) =>
     parseDeletionPage({ version: 1, kind: "deletions", records, cursor: encodeDeletionsCursor(at), complete: reason === "done", reason });
   for (let n = 0; n < DAYS_PER_PAGE; n++) {
-    if (now() >= options.stopAt) return answer("cutoff");
+    // Only once this call has read a day: one already past its cutoff before the first reading answered an empty page
+    // with the cursor it was given, and a Worker repeating it never moved (as in lib/backup-files-source.ts).
+    if (n > 0 && now() >= options.stopAt) return answer("cutoff");
     const room = BACKUP_FILES_PAGE_ENTRIES - records.length;
     const replies = repliesFor(await redisPipeline([["LRANGE", dayList(at.d), at.i, at.i + room - 1]]), 1);
     const items = replies ? stringList(replies[0]) : null;

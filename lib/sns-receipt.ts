@@ -16,7 +16,8 @@
  * finds a pending value younger than the lease is told to come back (503): a
  * run may still be acting on it. One that finds anything else there — a
  * pending value older than the lease, whose run ended without finishing (its
- * SET landed and the answer was lost, or it stopped before writing done), or
+ * SET landed and the answer was lost, or it stopped before writing done), one
+ * whose time is ahead of our clock by more than two servers' clocks differ, or
  * the bare "1" the route wrote before this protocol — takes it over, only
  * while it still holds what was read (one script), and acts on the notice
  * again. Acting twice is safe: recordSesEvent (lib/mail-report.ts) takes an
@@ -50,6 +51,16 @@ export type SnsReceipt =
   | { state: "busy" };
 
 const PENDING = /^([0-9]{13})\.[0-9]{9}$/;
+
+/**
+ * How far ahead of ours another run's clock may be and its pending value still be taken as live: five seconds. With
+ * no policy set, SNS tries a notice three more times, 20 seconds apart at the least, and then discards it
+ * (docs.aws.amazon.com/sns/latest/dg/sns-message-delivery-retries.html, read December 25, 2026; the live
+ * subscription's own policy is unread). A run that ended midway must be taken over inside those 60 seconds, whatever
+ * its clock said: one up to 25 seconds fast is past its lease by the third try, and one faster is more than this
+ * ahead at the first.
+ */
+export const SNS_CLOCK_SKEW_MS = 5_000;
 
 async function swap(key: string, from: string, to: string): Promise<boolean> {
   try {
@@ -87,7 +98,13 @@ export async function takeSnsReceipt(key: string, now = Date.now()): Promise<Sns
   }
   if (value === SNS_RECEIPT_DONE) return { state: "done" };
   const pending = PENDING.exec(value);
-  if (pending && Math.abs(now - Number(pending[1])) < SNS_RECEIPT_LEASE_MS) return { state: "busy" };
+  // Another run's pending value is busy until SNS_RECEIPT_LEASE_MS after its own time, and only while that time is at
+  // most SNS_CLOCK_SKEW_MS ahead of ours (another server's clock running fast). Math.abs held one up to the whole lease
+  // ahead, so a run ended midway on a clock some 30 seconds fast was still busy at SNS's last try and the notice was
+  // lost. Anything further ahead is taken over like any other value that is not a finished notice: acting twice is
+  // harmless, losing a bounce or complaint is not (Claude 2 lpgvy's LEVE on #5406).
+  const at = pending ? Number(pending[1]) : NaN;
+  if (pending && now - at < SNS_RECEIPT_LEASE_MS && at - now <= SNS_CLOCK_SKEW_MS) return { state: "busy" };
   // A pending value past its lease, the route's old "1" or anything else that is not a finished notice: taken over
   // only while it still holds what was read, so two late deliveries never both act on the same take-over.
   return (await swap(key, value, token)) ? { state: "ours", key, token } : { state: "busy" };

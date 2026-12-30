@@ -111,6 +111,9 @@ async function main(): Promise<void> {
   is("said plainly", unknown.ok ? [unknown.answer, unknown.known] : null, [unknownWords("Answer Shop"), false]);
   const missed = await missedQuestions(store);
   is("the question is kept for the creator, with the product and nothing about who asked", missed.map((m) => [m.productId, m.question, Object.keys(m).sort().join(",")]), [[product.id, "Does it include vegan dinners?", "at,productId,question"]]);
+  // Made of two parts, so no whole telephone number stands in the repository (scripts/check_public_data.py).
+  await ask(`Can you call me on ${["+49", "151 2345 6789"].join(" ")} about vegan dinners?`);
+  is("a phone number typed in one is not kept with it (#4118)", (await missedQuestions(store))[0].question, "Can you call me on [number] about vegan dinners?");
   reply = '{"known": true, "answer": "   "}';
   const empty = await ask("Is there a mobile app?");
   is("an answer with no words is not an answer", empty.ok ? empty.known : null, false);
@@ -128,7 +131,7 @@ async function main(): Promise<void> {
   reply = null;
   is("a model that is down gives no answer", (await ask("How many recipes?")).ok, false);
   is("and retains the started attempt", await answersUsed(store), before + 1);
-  is("a question too short to be one is not sent", [(await ask("?")).ok, asked.length], [false, 6]);
+  is("a question too short to be one is not sent", [(await ask("?")).ok, asked.length], [false, 7]);
 
   part("Past the month's number");
   is("a store on Studio gets its number, and Store none", [answersAllowance({ ...store, trialEnds: 0 }), answersAllowance({ ...store, tier: "creator", trialEnds: 0 })], [ANSWERS_MONTHLY.pro, 0]);
@@ -137,7 +140,7 @@ async function main(): Promise<void> {
   reply = '{"known": true, "answer": "Yes."}';
   const closed = await ask("Is there a second volume?", { now });
   is("the box is closed", closed.ok ? "answered" : closed.reason, "closed");
-  is("the model is not asked, and the count does not move", [asked.length, await answersUsed(store, now)], [6, answersAllowance(store, now)]);
+  is("the model is not asked, and the count does not move", [asked.length, await answersUsed(store, now)], [7, answersAllowance(store, now)]);
   const kept = await ask("Is it a PDF?", { now });
   is("an answer already in memory is still given", kept.ok, true);
 
@@ -152,6 +155,13 @@ async function main(): Promise<void> {
   redis.run(["SET", quotaKey, "-2"]);
   const invalid = await ask("A question with an invalid quota counter?", { now });
   is("negative counter does not authorize a paid call", [invalid.ok ? "answered" : invalid.reason, asked.length], ["closed", priorCalls + 1]);
+
+  part("What the model reads has no address, phone number or link the visitor typed");
+  redis.run(["DEL", quotaKey]);
+  await ask(`I am dana@example.com, call ${["+55", "85 99999-0000"].join(" ")} or see www.dana.example/x. Is it a PDF?`, { now });
+  is("each is taken out, and the question stays", asked.at(-1)!.messages[0].content.split("The visitor's question:\n")[1], "I am [email] call [number] or see [link] Is it a PDF?");
+  await ask(`${"Is it a PDF? ".repeat(30).slice(0, 286)}dana.longaddress@example.com`, { now });
+  is("one at the length's limit is not left in half", /dana|@/.test(asked.at(-1)!.messages[0].content.split("The visitor's question:\n")[1]), false);
 
   part("What the site says about it");
   const said = (n: number) => n.toLocaleString("en-US");

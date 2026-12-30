@@ -16,8 +16,8 @@
  */
 import { createHash } from "node:crypto";
 import { answerModel, askModel, jsonIn } from "@/lib/ai";
-import { STORE_PAGE, answersOn, deliveryWords, keepAnswer, keptAnswer, priceWords, takeAnswer } from "@/lib/answers";
-import { MAX_FACTS_CHARS, questionKey, readQuestion } from "@/lib/answers-rules";
+import { STORE_PAGE, answersOn, askedOf, deliveryWords, keepAnswer, keptAnswer, priceWords, takeAnswer } from "@/lib/answers";
+import { MAX_FACTS_CHARS, questionKey } from "@/lib/answers-rules";
 import { heldToFacts } from "@/lib/store-assistant-rules";
 import type { Listing, Store } from "@/lib/store";
 
@@ -85,7 +85,7 @@ export async function guideVisitor(input: { store: Store; products: Listing[]; g
   const now = input.now ?? Date.now();
   const products = input.products.filter((p) => !p.hidden).slice(0, GUIDE_PRODUCTS);
   if (!guideOn(store, products.length) || !store.statsId) return { ok: false, reason: "off" };
-  const goal = readQuestion(input.goal);
+  const goal = askedOf(input.goal);
   if (!goal) return { ok: false, reason: "question" };
 
   const facts = guideFacts(store, products);

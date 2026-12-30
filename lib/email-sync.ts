@@ -72,6 +72,8 @@ import { type EmailSyncRef, type Store, setEmailSyncRef, storeRef } from "@/lib/
 import { productIds } from "@/lib/catalog";
 import { SITE_URL } from "@/lib/site-url";
 import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
+import { keepIfStoreLive } from "@/lib/live-fence";
+import { storeLiveFence } from "@/lib/store-live-cache";
 
 /** Jobs a store's studio keeps. */
 export const LOG_SIZE = 50;
@@ -264,13 +266,65 @@ function refFor(config: Config | null): EmailSyncRef | null {
   return { buyers: config.buyers, products: config.buyers === "some" ? config.products : [] };
 }
 
-async function writeConfig(store: Store, config: Config | null): Promise<void> {
+type NotSaved = "gone" | "unsaved" | "partly" | "unknown";
+
+/**
+ * Keeps the platform's settings and sealed key, or forgets them (null). A key is written after a slow provider call
+ * (connect, saveSettings), and the store's erasure can begin or end meanwhile (Codex L-20261121-0237): it is written
+ * only while the store is live and is the one that asked, in one fenced step (keepIfStoreLive), and before anything
+ * else, so a save that is refused or never arrives changes none of them (a connect has already dropped the tag
+ * ids it had learned, which are learned again). The store's own reference follows it.
+ *
+ * "gone": the store was gone, being erased, moved or another by then, and nothing was written. "unsaved": the answer was
+ * lost and, read back, the settings are not the new ones: nothing was changed by then (a write that lands later than
+ * that is not seen). "partly": the settings and the key are
+ * kept, and the store's reference could not be changed after them; saving again puts both right, which reloading does
+ * not show. "unknown": nobody could read which are kept, or the store was not there any more for its reference; the save
+ * is not said to have worked, nor to have failed. Forgetting only deletes, which can never put an erased store's key back.
+ */
+async function writeConfig(store: Store, config: Config | null): Promise<"saved" | NotSaved> {
   const statsId = store.statsId as string;
-  if (config) await redisPipeline([["SET", cfgKey(statsId), JSON.stringify({ ...config, handle: store.handle })]]);
-  else await redisPipeline([["DEL", cfgKey(statsId), tagsKey(statsId), badKey(statsId)]]);
   // By the key the store is kept under: an account's other stores are not kept under the address.
-  await setEmailSyncRef(storeRef(store), refFor(config));
+  if (!config) {
+    await redisPipeline([["DEL", cfgKey(statsId), tagsKey(statsId), badKey(statsId)]]);
+    await setEmailSyncRef(storeRef(store), null, store);
+    return "saved";
+  }
+  const value = JSON.stringify({ ...config, handle: store.handle });
+  const answer = await keepIfStoreLive(await storeLiveFence(store), cfgKey(statsId), value).catch((error: unknown) => {
+    console.error("keeping an email platform's settings failed", error);
+    return "unknown" as const;
+  });
+  const kept = answer === "unknown" ? await readBack(statsId, value) : answer;
+  if (kept !== "kept") return kept;
+  // Null: the store was removed or moved to another address after its settings were kept.
+  try {
+    return (await setEmailSyncRef(storeRef(store), refFor(config), store)) ? "saved" : "unknown";
+  } catch (error) {
+    console.error("changing a store's email platform reference failed", error);
+    return "partly";
+  }
 }
+
+/**
+ * After a fenced write whose answer did not read or never came: the settings are read back, twice when the first
+ * reading fails. Exactly what was written is a save; anything else that reads, or none, is not; no reading, unknown.
+ */
+async function readBack(statsId: string, value: string): Promise<"kept" | "unsaved" | "unknown"> {
+  const read = async () => repliesFor(await redisPipeline([["GET", cfgKey(statsId)]]).catch(() => null), 1)?.[0];
+  const first = await read();
+  const held = first === undefined ? await read() : first;
+  if (held === value) return "kept";
+  return held === null || (typeof held === "string" && parseConfig(held)) ? "unsaved" : "unknown";
+}
+
+/** What the creator is told of a save that did not work, or that nobody could confirm. */
+const NOT_SAVED: Record<NotSaved, string> = {
+  gone: "The store changed while this was being saved, so nothing was saved. Open the studio and try again.",
+  unsaved: "This could not be saved just now, and your settings are as they were. Try again in a moment.",
+  partly: "Only part of this was saved. Press the same button again to finish.",
+  unknown: "We could not confirm whether this was saved. Reload the page, then save or connect again, even if your settings look right.",
+};
 
 /** `legacy`: opened with the key from before NIMBUS_DATA_KEY (lib/secret-box.ts); sealed again on the next save. */
 type OpenKey = { ok: true; key: string; legacy: boolean } | { ok: false; message: string };
@@ -879,7 +933,10 @@ async function viewAfterWrite(
   }
 }
 
-export type ConnectResult = { ok: true; view: SyncView; targets: Target[] } | { ok: false; message: string };
+/** `kept`: the new key is in place although the save did not finish, so the creator is still told of it (the route). */
+export type ConnectResult =
+  | { ok: true; view: SyncView; targets: Target[] }
+  | { ok: false; message: string; kept?: { provider: EmailProvider; last4: string } };
 
 function words(error: unknown, provider: EmailProvider): string {
   return error instanceof PlatformError ? error.message : `${PROVIDER_NAMES[provider]} could not be reached. Try again in a moment.`;
@@ -926,8 +983,15 @@ export async function connect(store: Store, rawProvider: unknown, rawKey: unknow
     since: same && existing ? existing.since : now,
     connectedAt: now,
   };
-  await redisPipeline([["DEL", tagsKey(store.statsId), badKey(store.statsId)]]);
-  await writeConfig(store, config);
+  // The ids of tags belong to the account of the key before, and are only learned again. They go before the new key is
+  // kept, or it could be used with them, and once more after, with what was wrong with the key before (never while that
+  // one stays): a person sent meanwhile with the key before learns its ids again.
+  await redisPipeline([["DEL", tagsKey(store.statsId)]]);
+  const wrote = await writeConfig(store, config);
+  const partly = wrote === "partly";
+  if (wrote !== "saved" && !partly) return { ok: false, message: NOT_SAVED[wrote] };
+  await redisPipeline([["DEL", badKey(store.statsId), tagsKey(store.statsId)]]).catch((error: unknown) => console.error("clearing an email platform's old problem failed", error));
+  if (partly) return { ok: false, message: NOT_SAVED.partly, kept: { provider, last4: config.last4 } };
   return { ok: true, view: await viewAfterWrite(store, config, null), targets };
 }
 
@@ -985,7 +1049,8 @@ export async function saveSettings(store: Store, input: Settings): Promise<{ ok:
     products: buyers === "some" ? products : [],
     tags,
   };
-  await writeConfig(store, next);
+  const wrote = await writeConfig(store, next);
+  if (wrote !== "saved") return { ok: false, message: NOT_SAVED[wrote] };
   return { ok: true, view: await viewAfterWrite(store, next) };
 }
 

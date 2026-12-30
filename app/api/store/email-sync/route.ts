@@ -3,7 +3,7 @@ import { type NextRequest, after } from "next/server";
 import { noticeCreator } from "@/lib/account-notice";
 import { ensureStatsId } from "@/lib/store";
 import { guardStoreWrite, text } from "@/lib/store-request";
-import { MAX_KEY_LENGTH, PROVIDER_NAMES } from "@/lib/email-platforms";
+import { type EmailProvider, MAX_KEY_LENGTH, PROVIDER_NAMES } from "@/lib/email-platforms";
 import { connect, disconnect, refreshTargets, saveSettings, syncView, testConnection } from "@/lib/email-sync";
 
 /** Settings with a few tags for every product fit well inside this. */
@@ -39,13 +39,18 @@ export async function POST(request: NextRequest) {
     if (action === "connect") {
       const before = (await syncView(store)).connected;
       const result = await connect(store, guarded.body.provider, text(guarded.body.key, MAX_KEY_LENGTH + 1));
-      if (!result.ok) return Response.json({ ok: false, error: "refused", message: result.message }, { status: 400 });
-      const now = result.view.connected;
       // Buyers' details can leave through it, so a new connection is reported
       // to the creator's inbox (lib/account-notice.ts), as a webhook is.
-      if (now && (!before || before.provider !== now.provider || before.last4 !== now.last4)) {
+      const report = (now: { provider: EmailProvider; last4: string } | null) => {
+        if (!now || (before && before.provider === now.provider && before.last4 === now.last4)) return;
         after(() => noticeCreator(store, { kind: "email-platform-connected", name: PROVIDER_NAMES[now.provider] }));
+      };
+      if (!result.ok) {
+        // The new key is in place, with the store's own record still to follow it: said as a finished one is.
+        report(result.kept ?? null);
+        return Response.json({ ok: false, error: "refused", message: result.message }, { status: 400 });
       }
+      report(result.view.connected);
       return Response.json({ ok: true, view: result.view, targets: result.targets });
     }
     if (action === "targets") {

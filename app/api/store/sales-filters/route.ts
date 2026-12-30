@@ -10,12 +10,13 @@ import { readSavedFilters, removeSalesFilter, renameSalesFilter, saveSalesFilter
  * of the sales list, and the list is theirs to see. Each request is one of the studio's (lib/studio-route.ts).
  *
  * A list that could not be read is said so (503), never answered as none; saves and renames then write nothing.
+ * One whose answer was lost is read back, and said as not confirmed (503) when the list does not show it.
  * Deletion by validated id does not parse the kept value first, so a damaged entry can still be removed.
  */
 const headers = { "Cache-Control": "private, no-store" };
 const unavailable = () => Response.json({ ok: false, error: "unavailable", message: SAVED_FILTER_REFUSALS.unavailable }, { status: 503, headers });
 const refuse = (reason: SavedFilterRefusal) =>
-  Response.json({ ok: false, error: reason, message: SAVED_FILTER_REFUSALS[reason] }, { status: reason === "gone" ? 404 : 400, headers });
+  Response.json({ ok: false, error: reason, message: SAVED_FILTER_REFUSALS[reason] }, { status: reason === "unconfirmed" ? 503 : reason === "gone" || reason === "erased" ? 404 : 400, headers });
 
 export async function GET(request: NextRequest) {
   const access = await jsonAccess(request, "orders");
@@ -65,8 +66,8 @@ export async function POST(request: NextRequest) {
     if (action === "save" && query.length > 2_000) return refuse("long");
     const result =
       action === "save"
-        ? await saveSalesFilter(statsId, body.name, filterFromQuery(query), filters)
-        : await renameSalesFilter(statsId, text(body.id, 20), body.name, filters);
+        ? await saveSalesFilter(store, body.name, filterFromQuery(query), filters)
+        : await renameSalesFilter(store, text(body.id, 20), body.name, filters);
     if (!result.ok) return refuse(result.reason);
     return Response.json({ ok: true, filter: result.filter, filters: result.filters }, { headers });
   } catch (error) {

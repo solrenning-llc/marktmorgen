@@ -44,6 +44,7 @@ const MESSAGES: Record<string, string> = {
   off: "License keys are off for this product.",
   signed_out: "Your session ended. Log in again.",
   store_full: "Your store has reached the most it can hold. Remove something, or shorten a long list of choices, first.",
+  waiting_unread: "We could not finish checking who is waiting for keys, or who was refunded. Your keys may already be saved, and some given. Send the same list again to finish.",
   server_error: "Something went wrong on our side. Nothing was changed; try again in a moment.",
 };
 
@@ -73,6 +74,11 @@ async function call(method: "GET" | "POST", url: string, body?: Record<string, u
 }
 
 const count = (n: number) => n.toLocaleString("en-US");
+/** Of the buyers an upload served, those whose sale is at a Stripe account the store no longer has (lib/licence-keys.ts, elsewhere). */
+const elsewhereNote = (n: number) =>
+  n
+    ? `${count(n)} of the buyers given a key paid through a Stripe account you used before, where we cannot look for refunds. If you gave the money back, find the key below and press Revoke.`
+    : null;
 const DAY = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 const quiet = "inline-flex min-h-11 min-w-11 items-center justify-center text-left text-sm font-bold text-ink-soft underline underline-offset-4 transition hover:text-violet-deep disabled:opacity-40";
 
@@ -129,7 +135,10 @@ export function LicenceKeyEditor({ product, handle }: { product: Product; handle
       return;
     }
     const data = await post({ action: "upload", text });
-    if (!data.ok) return;
+    if (!data.ok) {
+      setUploadNote(elsewhereNote(Number(data.elsewhere) || 0));
+      return;
+    }
     const added = Number(data.added) || 0;
     const skipped = [
       Number(data.known) ? `${count(Number(data.known))} already added or given before` : null,
@@ -139,10 +148,24 @@ export function LicenceKeyEditor({ product, handle }: { product: Product; handle
     ].filter(Boolean);
     toast(added === 1 ? "1 key added." : `${count(added)} keys added.`);
     const served = Number(data.served) || 0;
+    const unread = Number(data.unread) || 0;
+    const disconnected = Number(data.disconnected) || 0;
+    const leaving = Number(data.leaving) || 0;
     setUploadNote(
       [
         skipped.length ? `Skipped: ${skipped.join(", ")}.` : null,
         served ? `${count(served)} waiting ${served === 1 ? "buyer was" : "buyers were"} given a key and emailed it.` : null,
+        elsewhereNote(Number(data.elsewhere) || 0),
+        // Never a buyer left out without a word (#5285).
+        leaving
+          ? `${count(leaving)} waiting ${leaving === 1 ? "buyer" : "buyers"} got their money back, or a refund is on its way, so they have no key for now. If a refund does not go through, send the same list again. If this does not change, write to support@marktmorgen.com.`
+          : null,
+        unread
+          ? `${count(unread)} waiting ${unread === 1 ? "buyer's order" : "buyers' orders"} could not be read, so ${unread === 1 ? "that buyer has" : "those buyers have"} no key yet and ${unread === 1 ? "keeps their" : "keep their"} place in line. Send the same list again. If this does not change, write to support@marktmorgen.com.`
+          : null,
+        disconnected
+          ? `${count(disconnected)} waiting ${disconnected === 1 ? "buyer" : "buyers"} paid through Stripe, and we cannot ask Stripe about your account now, so we cannot tell who was refunded. If Stripe is not connected, connect it, then send the same list again. If it is, write to support@marktmorgen.com.`
+          : null,
       ]
         .filter(Boolean)
         .join(" ") || null,
@@ -389,7 +412,8 @@ export function LicenceKeyEditor({ product, handle }: { product: Product; handle
         <p className="mt-2 text-ink-soft">
           Your software can ask whether a key is one this product gave and is still good. It answers{" "}
           <code className="font-mono">valid</code>, <code className="font-mono">revoked</code> or{" "}
-          <code className="font-mono">unknown</code>, and nothing about the buyer. Up to 120 checks a minute from one IP address.
+          <code className="font-mono">unknown</code>, and nothing about the buyer. If it cannot check a key just now, it answers
+          with an error instead, so your app can ask again. Up to 120 checks a minute from one IP address.
         </p>
         <code className="mt-2 block break-all rounded-[var(--r-sm)] bg-sand px-3 py-2 font-mono text-xs text-ink">{`GET ${checkUrl}THE-KEY`}</code>
       </details>

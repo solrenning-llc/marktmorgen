@@ -55,7 +55,7 @@ import { MAX_UPLOAD_KEYS, MAX_POOL_KEYS, MIN_KEY_LENGTH, MAX_KEY_LENGTH, KEY_ALP
 export { MAX_UPLOAD_KEYS, MAX_POOL_KEYS, MIN_KEY_LENGTH, MAX_KEY_LENGTH, KEY_ALPHABET, MAX_KEY_FILE_BYTES, sampleKey, type IssuedKey, type KeyCounts } from "@/lib/licence-key-rules";
 import { saleHandles } from "@/lib/store";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, countWithin, repliesFor, stringList } from "@/lib/redis-reply";
 import { StripeListUnreadable, type StripeRow, hasOwnField, ownField, plainObject, readStripePage } from "@/lib/stripe-list";
 import { orderWrite } from "@/lib/order-data";
 import { giveData, needData } from "@/lib/store-data";
@@ -66,7 +66,8 @@ import { NIMBUS_FROM, sendEmail } from "@/lib/email";
 import { SITE_URL } from "@/lib/site-url";
 import type { Listing, Store } from "@/lib/store";
 import { StripeError, onAccount } from "@/lib/stripe-account";
-import { type LostRead, confirmLostRead, lostCursorKey, lostDisputesOrRetry, refundRowKnown, refundedInFull, rowGivesBack } from "@/lib/refunds";
+import { stripeFailure } from "@/lib/stripe-silence";
+import { type LostRead, confirmLostRead, lostCursorKey, lostDisputesOrRetry, purchaseRefunded, refundRowKnown, refundedInFull, rowGivesBack } from "@/lib/refunds";
 import { hasProduct, readListing, sellsAny } from "@/lib/catalog";
 import { deliveredIds } from "@/lib/bundle-rules";
 import { givingWords } from "@/lib/buyer-words/giving";
@@ -352,6 +353,9 @@ async function readSale(store: Store, product: Listing, reference: string): Prom
   return waiting === 1 && activeKeys(product) ? { state: "waiting" } : null;
 }
 
+/** Failures that came once a key had left the pool, or may have: it may have been given or not, so it is never put back for somebody else. */
+const tookAKey = new WeakSet<Error>();
+
 /**
  * The sale's key, giving it one if it has none yet. Safe to call from every
  * place that shows a key, as often as they like: a sale only ever gets one.
@@ -379,7 +383,11 @@ export async function keyForSale(store: Store, product: Listing, reference: stri
     throw new Error("could not make a unique license key");
   }
 
-  const [popped] = await redisPipeline([["LPOP", poolKey(store, product)]]);
+  const mayHaveTaken = (error: unknown): never => {
+    if (error instanceof Error) tookAKey.add(error);
+    throw error;
+  };
+  const [popped] = await redisPipeline([["LPOP", poolKey(store, product)]]).catch(mayHaveTaken);
   if (typeof popped !== "string" || !popped) {
     const [added] = await redisPipeline([
       ["HSETNX", waitingKey(store, product), reference, JSON.stringify({ e: email, at: Math.floor(Date.now() / 1000) })],
@@ -387,7 +395,7 @@ export async function keyForSale(store: Store, product: Listing, reference: stri
     if (Number(added) === 1) await tellCreatorEmpty(store, product, reference, email);
     return { state: "waiting" };
   }
-  const result = await settle(store, product, reference, email, popped, true);
+  const result = await settle(store, product, reference, email, popped, true).catch(mayHaveTaken);
   if (result?.state === "issued" && result.key === popped) await warnIfLow(store, product);
   return result;
 }
@@ -474,12 +482,29 @@ export type UploadResult = {
   left: number;
   /** Waiting buyers given a key by this upload. */
   served: number;
+  /** Waiting buyers whose record did not read: given nothing, they keep their place in the line (#5285, rule 24). */
+  unread: number;
+  /** Waiting buyers who paid at Stripe while no Stripe account that lets us ask about refunds is connected: they keep their place. */
+  disconnected: number;
+  /** Waiting buyers given no key for a refund: one on its way, or of a payment plan's first payment (by a dispute too), leaves them their place; any other that went through, or was lost to a dispute, takes them out of the line. */
+  leaving: number;
+  /** Buyers served who paid at another Stripe account than the one connected now: nobody could ask about their refunds. */
+  elsewhere: number;
 };
+
+/** The upload may already have kept keys, but its waiting buyers were not read. Repeating the same list resumes it. */
+export class WaitingKeysUnreadableError extends UnknownReplyError {
+  /** `elsewhere`: as in UploadResult, of those served before it stopped, who are out of the line when the list is sent again. */
+  constructor(readonly elsewhere = 0) {
+    super("the license keys' waiting buyers");
+    this.name = "WaitingKeysUnreadableError";
+  }
+}
 
 /**
  * Adds keys to the end of the pool, skipping any this product has ever had.
  * Then gives a key to every buyer who paid while the pool was empty, and
- * emails it to them.
+ * emails it to them. Repeating the same list also resumes that work when every key was already kept.
  */
 export async function addKeys(store: Store, product: Listing, keys: string[], origin: string = SITE_URL): Promise<UploadResult> {
   if (!store.statsId || !isRedisConfigured()) throw new Error("keys cannot be stored");
@@ -523,9 +548,11 @@ export async function addKeys(store: Store, product: Listing, keys: string[], or
   if (notKept.length) await giveData(store, [{ slot, bytes: weigh(notKept) }]);
   // A top-up means the next low pool is worth another warning.
   if (added > 0) await redisPipeline([["DEL", warnedKey(store, product)]]);
-  const served = added > 0 ? await serveWaiting(store, product, origin) : 0;
+  // A retry may contain only keys this first upload already kept. The waiting obligation still needs its turn.
+  const waiting = await serveWaiting(store, product, origin);
+  if (waiting.unknown) throw new WaitingKeysUnreadableError(waiting.elsewhere);
   const [after] = await redisPipeline([["LLEN", poolKey(store, product)]]);
-  return { added, known, overflow, left: Number(after) || 0, served };
+  return { added, known, overflow, left: Number(after) || 0, served: waiting.served, unread: waiting.unread, disconnected: waiting.disconnected, leaving: waiting.leaving, elsewhere: waiting.elsewhere };
 }
 
 /** Takes every key still in the pool out, so none of them is ever given. */
@@ -767,7 +794,7 @@ function wholeOnItsOwn(refund: Record<string, unknown>): boolean {
  * counts it in the charge's amount_refunded already), "through" when the ones that succeeded add up to the whole charge.
  * Anything else (no charge id, a row or a list in another shape, more than one page, or succeeded refunds that do not
  * add up although the charge reads refunded in full) throws StripeListUnreadable: never "nothing pending" (Claude 2's
- * focal money review of #2868 at 9fa5c95602, HIGH; CX-123 rule 24).
+ * focal money review of #2868 at 9fa5c95602, HIGH; CX-123 rule 24). A refund without its id: only its charge is asked about.
  */
 async function chargeRefundsSettled(account: string, refund: Record<string, unknown>): Promise<"held" | "through"> {
   const charge = refund.charge;
@@ -788,7 +815,7 @@ async function chargeRefundsSettled(account: string, refund: Record<string, unkn
   );
   if (listed.unreadable > 0 || listed.hasMore) throw new StripeListUnreadable("a charge's refunds");
   // The refund being read is one of them, as it now stands: if Stripe's list does not have it, the list proves nothing.
-  if (!listed.rows.some((row) => row.id === refund.id)) throw new StripeListUnreadable("a charge's refunds without the one read");
+  if (refund.id !== undefined && !listed.rows.some((row) => row.id === refund.id)) throw new StripeListUnreadable("a charge's refunds without the one read");
   if (listed.rows.some((row) => REFUND_ON_ITS_WAY.has(ownField(row, "status") as string))) return "held";
   const through = listed.rows.reduce((sum, row) => sum + (ownField(row, "status") === "succeeded" ? (ownField(row, "amount") as number) : 0), 0);
   if (through >= amount) return "through";
@@ -1019,8 +1046,17 @@ export async function revokeRefunded(store: Store, deadline: number): Promise<nu
             // A sale of a product set to hand out keys takes the refunded mark in the key's place when it has none yet,
             // with HSETNX, so it is never given one: settle's HSETNX of a key and this one cannot both win (Claude 2's
             // second money review of #2868, HIGH). A product never set up for keys gets no mark and keeps no data for it.
+            // One whose keys were switched off while this buyer was in line for one gets the mark too: switched on again,
+            // its next upload serves whoever is in line, and a refunded buyer was given a working key (Claude 5 ichw's
+            // MÉDIO on #5370). Nobody joins the line while they are off (keyForSale), so what is read here holds.
+            let inLine = false;
+            if (!product.keys) {
+              const waits = countOf(repliesFor(await redisPipeline([["HEXISTS", waitingKey(store, product), sale.reference]]), 1)?.[0]);
+              if (waits !== 0 && waits !== 1) throw new UnknownReplyError("HEXISTS of a buyer waiting for a license key");
+              inLine = waits === 1;
+            }
             let taken = true;
-            if (product.keys) {
+            if (product.keys || inLine) {
               // A pending refund writes its own mark, which denies the key the same way but can still be undone.
               const mark = pending ? PENDING_REFUND_SALE : REFUNDED_SALE;
               const marked = countOf(repliesFor(await orderWrite(store, [["HSETNX", saleKey(store, product), sale.reference, mark]]), 1)?.[0]);
@@ -1064,8 +1100,13 @@ export async function revokeRefunded(store: Store, deadline: number): Promise<nu
               held = true;
               continue;
             }
-            const dropped = countOf(repliesFor(await redisPipeline([["HDEL", waitingKey(store, product), sale.reference]]), 1)?.[0]);
-            if (dropped === null) throw new UnknownReplyError("HDEL of a buyer waiting for a license key");
+            const drop = ["HDEL", waitingKey(store, product), sale.reference];
+            // One field is named, so only 0 or 1 can come back (countWithin): any other count is an unknown shape
+            // (CX-123 rule 24), and the refund stays unread until the place is confirmed gone (Codex G-20261119-2127,
+            // #5010 row 91). The sale is already marked refunded here, so the buyer is never given a key either way;
+            // what an unchecked count left behind was a stale waiting place, counted in keyCounts' `waiting` until the
+            // next restock let it go (Claude 5 ichw's LEVE 1 on #5370).
+            if (countWithin(repliesFor(await redisPipeline([drop]), 1)?.[0], drop) === null) throw new UnknownReplyError("HDEL of a buyer waiting for a license key");
           }
         }
       } catch (error) {
@@ -1131,8 +1172,11 @@ export async function checkKey(store: Store, product: Listing, key: string): Pro
   if (!store.statsId || !isRedisConfigured()) return "unknown";
   if (key.length < MIN_KEY_LENGTH || key.length > MAX_KEY_LENGTH) return "unknown";
   const [raw] = await redisPipeline([["HGET", infoKey(store, product), key]]);
+  // No record at all: never given. A record that is there but does not read is not known, never "never given": it
+  // throws, and the check answers that it could not check right now (#5285, rule 24), as issuedKeys and readSale do.
+  if (raw === null) return "unknown";
   const info = parseInfo(key, raw);
-  if (!info) return "unknown";
+  if (!info) throw new UnknownReplyError("a license key's record");
   return info.revokedAt ? "revoked" : "valid";
 }
 
@@ -1219,22 +1263,157 @@ async function tellCreatorEmpty(store: Store, product: Listing, reference: strin
   }).catch((error) => console.error("telling a creator about a waiting buyer failed", error));
 }
 
-/** Gives every waiting buyer a key from a fresh upload, and emails it. */
-async function serveWaiting(store: Store, product: Listing, origin: string): Promise<number> {
-  const [raw] = await redisPipeline([["HGETALL", waitingKey(store, product)]]);
-  const flat = Array.isArray(raw) ? (raw as unknown[]) : [];
-  let served = 0;
-  for (let i = 0; i + 1 < flat.length; i += 2) {
-    const reference = String(flat[i]);
-    let email = "";
+/**
+ * A waiting buyer's address, as keyForSale writes their record (`{ e, at }`; an order with no address writes ""), or
+ * null when the record does not read: then they are given nothing, never a key on an empty address that would reach
+ * neither their email nor their orders page, which finds keys by the address (#5285, rule 24).
+ */
+function waitingAddress(raw: string): string | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const email = plainObject(value) ? ownField(value, "e") : undefined;
+  return typeof email === "string" ? email : null;
+}
+
+/** A sale paid at Stripe, by its checkout or its payment: only there can it be asked whether it was refunded. */
+const PAID_AT_STRIPE = /^(cs|pi)_/;
+
+/** How long one upload goes on giving keys to the line, so its answer always comes: the same list again goes on. */
+const SERVE_MS = 40_000;
+
+/**
+ * Whether a waiting sale's money is still the creator's, asked of Stripe now: "kept"; "leaving" while a refund of all
+ * of it is on its way, which may still fail, so the buyer keeps their place; "back" once it went through or was lost to
+ * a dispute. A payment plan is asked by its first payment, as the refund job does, and is only ever "leaving": that job
+ * settles it, while it still reads that refund (past its 30 days they keep their place, and are said again). "elsewhere" when this account does not have the sale at all: it was paid at the one the store had before,
+ * which nobody can ask any more. Throws when Stripe does not say, never "kept" (rule 24).
+ */
+async function moneyOfSale(account: string, reference: string): Promise<"kept" | "leaving" | "back" | "elsewhere"> {
+  const offer = reference.startsWith("pi_");
+  const at = encodeURIComponent(reference);
+  let read: unknown;
+  try {
+    read = await onAccount("GET", account, offer ? `/payment_intents/${at}?expand[]=latest_charge` : `/checkout/sessions/${at}?expand[]=payment_intent.latest_charge`);
+  } catch (error) {
+    if (error instanceof StripeError && error.status === 404 && error.code === "resource_missing") return "elsewhere";
+    throw error;
+  }
+  if (!plainObject(read) || ownField(read, "id") !== reference) throw new StripeReplyUnreadable("a waiting sale");
+  const payment = offer ? read : ownField(read, "payment_intent");
+  const charge = plainObject(payment) ? ownField(payment, "latest_charge") : undefined;
+  // No payment of its own only when Stripe says so: a payment plan, or an order that cost nothing.
+  const known = payment === null || (plainObject(charge) && ownField(charge, "id") && centsKnown(ownField(charge, "amount")) && centsKnown(ownField(charge, "amount_refunded")));
+  if (!known) throw new StripeReplyUnreadable("a waiting sale's payment");
+  if (!(await purchaseRefunded(account, offer ? { payment_intent: read } : read, undefined, true))) return "kept";
+  if (!plainObject(charge)) return "leaving";
+  if (!refundedInFull(payment)) return "back";
+  return (await chargeRefundsSettled(account, { charge })) === "held" ? "leaving" : "back";
+}
+
+/** Takes a buyer refunded in full out of the line: the sale gets its refunded mark, unless it has a key, which the refund job revokes. */
+async function letGo(store: Store, product: Listing, reference: string): Promise<void> {
+  const marked = countOf(repliesFor(await orderWrite(store, [["HSETNX", saleKey(store, product), reference, REFUNDED_SALE]]), 1)?.[0]);
+  if (marked !== 0 && marked !== 1) throw new UnknownReplyError("HSETNX of a refunded sale's mark");
+  if (marked === 0) await swapSale(store, product, reference, PENDING_REFUND_SALE, REFUNDED_SALE);
+  await refundedSale(store, product, reference, true);
+}
+
+type Served = Pick<UploadResult, "served" | "unread" | "disconnected" | "leaving" | "elsewhere"> & { unknown: boolean };
+
+/**
+ * Gives every waiting buyer a key from the uploaded pool, and emails it. A line that does not read is not "nobody waits"
+ * (unknown), and a buyer whose record does not read keeps their place, counted (unread), so the creator is told.
+ *
+ * Stripe is asked about each sale paid there first: the five-minute job reads refunds only while some product hands out
+ * keys (storeHasKeys), so with the only one switched off and on again, a buyer refunded in between was still in line,
+ * unmarked. One it does not answer about is given nothing, and the next upload goes on (unknown). With no Stripe
+ * account connected, or one that took our access away, it cannot be asked: who paid there keeps their place (disconnected). With another one connected, no
+ * upload could ever ask: they paid, so they are given their key, as before, and the creator, who can revoke it, is told
+ * (elsewhere).
+ */
+async function serveWaiting(store: Store, product: Listing, origin: string): Promise<Served> {
+  const raw = repliesFor(await redisPipeline([["HGETALL", waitingKey(store, product)]]).catch(() => null), 1)?.[0];
+  const flat = stringList(raw);
+  const line: Served = { served: 0, unread: 0, disconnected: 0, leaving: 0, elsewhere: 0, unknown: false };
+  if (!flat || flat.length % 2 !== 0) return { ...line, unknown: true };
+  let account = store.stripeAccountId;
+  const until = Date.now() + SERVE_MS;
+  for (let at = 0; at < flat.length; at += 2) {
+    const reference = flat[at];
+    const email = waitingAddress(flat[at + 1]);
+    if (email === null) {
+      line.unread += 1;
+      continue;
+    }
+    if (Date.now() >= until) return { ...line, unknown: true };
+    let elsewhere = false;
+    let kept = false;
+    if (PAID_AT_STRIPE.test(reference)) {
+      if (!account) {
+        line.disconnected += 1;
+        continue;
+      }
+      try {
+        const money = await moneyOfSale(account, reference);
+        if (money === "back") await letGo(store, product, reference);
+        if (money === "back" || money === "leaving") {
+          line.leaving += 1;
+          continue;
+        }
+        elsewhere = money === "elsewhere";
+        kept = money === "kept";
+      } catch (error) {
+        // Stripe lets us into no such account: the creator took our access away, or our own key is another account's
+        // (lib/stripe-silence.ts). No asking again now would tell: as with no account connected.
+        if (stripeFailure(error) === "refused") {
+          account = null;
+          line.disconnected += 1;
+          continue;
+        }
+        console.error("asking whether a waiting buyer was refunded failed", store.handle, error);
+        // One buyer Stripe says nothing about holds nobody else up.
+        line.unknown = true;
+        continue;
+      }
+    }
+    let given: SaleKey | null;
     try {
-      email = String((JSON.parse(String(flat[i + 1])) as { e?: unknown }).e ?? "");
-    } catch {}
-    const given = await keyForSale(store, product, reference, email);
+      // An answer lost on the way may have given the key, and taken the place in line with it: read back, so the buyer
+      // is still written to. One buyer who cannot be read holds nobody else up.
+      const give = () => keyForSale(store, product, reference, email).catch(async (error: unknown) => {
+        const found = await keyOfSale(store, product, reference).catch(() => null);
+        if (found?.state !== "issued") throw error;
+        return found;
+      });
+      given = await give();
+      // The refund job marked it while a refund was on its way, and Stripe says now that the money stayed: that refund
+      // failed, and the job has not taken its mark off yet.
+      if (!given && kept && (await swapSale(store, product, reference, PENDING_REFUND_SALE, ""))) given = await give();
+      // The refund job's mark is still there, on a sale Stripe did not say that of (it was paid at an account the store
+      // had before, or not at Stripe): said as being refunded, never passed over in silence.
+      if (!given && (await readSale(store, product, reference))?.state === "pending") {
+        line.leaving += 1;
+        continue;
+      }
+    } catch (error) {
+      console.error("giving a waiting buyer their key failed", store.handle, error);
+      // A key left the pool and is not known to have been given: the next buyer would take, and could lose, another one.
+      if (error instanceof Error && tookAKey.has(error)) return { ...line, unknown: true };
+      line.unread += 1;
+      continue;
+    }
     // A sale refunded while it waited is given nothing, and lets its place go: the next buyer is still served.
-    if (!given) continue;
+    if (!given) {
+      line.leaving += 1;
+      continue;
+    }
     if (given.state !== "issued") break;
-    served += 1;
+    line.served += 1;
+    if (elsewhere) line.elsewhere += 1;
     if (!email) continue;
     const g = givingWords(store.language);
     await sendEmail({ meter: { by: "order", store },
@@ -1255,5 +1434,5 @@ async function serveWaiting(store: Store, product: Listing, origin: string): Pro
       idempotencyKey: `nimbus-key:${store.statsId}:${product.id}:${reference}`,
     }).catch((error) => console.error("emailing a waiting buyer their key failed", error));
   }
-  return served;
+  return line;
 }

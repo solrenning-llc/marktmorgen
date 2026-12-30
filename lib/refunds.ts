@@ -503,12 +503,15 @@ const KNOWN_UNPAID: ReadonlySet<unknown> = new Set(["open", "canceled"]);
  * of its own, and close the doors on a buyer who paid. Each throws, and the
  * purchase reads as not refunded until Stripe answers for it.
  */
-async function planRefundedInFull(account: string, session: SessionLike, get: RefundRead): Promise<boolean> {
+async function planRefundedInFull(account: string, session: SessionLike, get: RefundRead, strict = false): Promise<boolean> {
   const meta = (session.metadata ?? {}) as Record<string, unknown>;
   if (session.mode !== "subscription" || meta.kind !== "plan") return false;
   const invoice =
     typeof session.invoice === "string" ? session.invoice : (session.invoice as { id?: unknown } | null)?.id;
-  if (typeof invoice !== "string" || !INVOICE_ID.test(invoice)) return false;
+  if (typeof invoice !== "string" || !INVOICE_ID.test(invoice)) {
+    if (strict) throw new Error("a payment plan's checkout names no invoice");
+    return false;
+  }
   try {
     // Whichever way this account's API version names it: on the invoice
     // itself (older versions), or as the invoice's payments (newer ones).
@@ -550,13 +553,16 @@ async function planRefundedInFull(account: string, session: SessionLike, get: Re
         if (charge && typeof charge === "object" && Object.hasOwn(charge, "payment_intent") && idOf((charge as { payment_intent?: unknown }).payment_intent) !== intent) {
           throw new Error("Stripe answered with another payment's charge");
         }
+        // A paid payment whose charge does not say what was taken and given back: not "kept".
+        const { id, amount, amount_refunded: gone } = (charge && typeof charge === "object" ? charge : {}) as { id?: unknown; amount?: unknown; amount_refunded?: unknown };
+        if (strict && (typeof id !== "string" || !id || !Number.isSafeInteger(amount) || !Number.isSafeInteger(gone))) throw new Error("a paid payment's charge could not be read");
         return givenBack(account, pi, get);
       }),
     );
     return checked.every(Boolean);
   } catch (error) {
     // Past its ceiling the answer is not known: never taken as "not refunded".
-    if (error instanceof RefundReadCapped) throw error;
+    if (strict || error instanceof RefundReadCapped) throw error;
     console.error("reading a payment plan's first payment failed", error);
     return false;
   }
@@ -566,14 +572,15 @@ async function planRefundedInFull(account: string, session: SessionLike, get: Re
  * Whether a checkout's purchase was given back in full: its payment, or for a
  * payment plan its first invoice's, refunded in full or lost to a dispute.
  * The one rule for every door. A plan's later instalments, refunded or lost,
- * close nothing here, as before.
+ * close nothing here, as before. `strict`: throws where a door would take an answer Stripe did not give as "not
+ * refunded", for whoever is about to give something that cannot be taken back (lib/licence-keys.ts).
  */
-export async function purchaseRefunded(account: string | null | undefined, session: SessionLike, limits?: RefundReadLimits): Promise<boolean> {
+export async function purchaseRefunded(account: string | null | undefined, session: SessionLike, limits?: RefundReadLimits, strict = false): Promise<boolean> {
   if (refundedInFull(session.payment_intent)) return true;
   if (!account) return false;
   // One ceiling for the whole question, when given (lib/community-access.ts): past it RefundReadCapped is thrown.
   const read = refundReader(account, limits);
   // As for a plan's first payment below: what Stripe did not answer closes nothing.
-  if (await keptUnlessLost(account, session.payment_intent, read)) return true;
-  return planRefundedInFull(account, session, read);
+  if (await (strict ? disputeLost : keptUnlessLost)(account, session.payment_intent, read)) return true;
+  return planRefundedInFull(account, session, read, strict);
 }

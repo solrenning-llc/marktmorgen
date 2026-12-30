@@ -44,7 +44,7 @@ globalThis.fetch = (async (input: string | URL | Request) => {
   return answer({ object: "list", data: [], has_more: false });
 }) as typeof fetch;
 
-const failedCharge = { id: "ch_TestWgFailed01", object: "charge", status: "failed", paid: false, captured: false, amount_captured: 0 };
+const failedCharge = { id: "ch_TestWgFailed01", object: "charge", status: "failed", paid: false, captured: false, amount_captured: 0, payment_intent: "pi_TestWgEight001" };
 const paidCharge = { id: "ch_TestWgPaid0001", object: "charge", status: "succeeded", paid: true, captured: true, amount_captured: 4900 };
 const declinedError = { type: "card_error", code: "card_declined", decline_code: "insufficient_funds" };
 
@@ -74,6 +74,25 @@ async function proofs(): Promise<void> {
     is(`a PaymentIntent ${status}: checking, never "not charged"`, unpaidProof(back({ payment_intent: intent(status) })), "checking");
   }
   is("a charge that went through: checking", unpaidProof(back({ payment_intent: intent("requires_payment_method", { latest_charge: paidCharge }) })), "checking");
+  for (const [name, change] of [
+    ["money captured", { captured: true, amount_captured: 4900 }],
+    ["the amount captured missing", { amount_captured: undefined }],
+    ["the amount captured as text", { amount_captured: "0" }],
+    ["another payment's", { payment_intent: "pi_TestWgOther001" }],
+    ["no payment named", { payment_intent: null }],
+    ["paid", { paid: true }],
+    ["still pending", { status: "pending" }],
+  ] as [string, Record<string, unknown>][]) {
+    const charge = { ...failedCharge, ...change };
+    is(`a failed charge, ${name}: checking, never "not charged" (#4700)`, [
+      unpaidProof(back({ status: "expired", payment_intent: intent("canceled", { latest_charge: charge }) })),
+      unpaidProof(back({ payment_intent: intent("requires_payment_method", { last_payment_error: declinedError, latest_charge: charge }) })),
+    ], ["checking", "checking"]);
+  }
+  for (const [how, id] of [["nowhere", undefined], ["with an empty id", ""], ["with a number", 1]] as [string, unknown][]) {
+    is(`a PaymentIntent that names itself ${how}, and its charge the same: checking`, unpaidProof(back({ payment_intent: { ...intent("canceled"), id, latest_charge: { ...failedCharge, payment_intent: id } } })), "checking");
+  }
+  is("its own failed charge with nothing captured, canceled: not charged", unpaidProof(back({ payment_intent: intent("canceled", { latest_charge: failedCharge }) })), "none");
   is("a charge in another shape: checking", unpaidProof(back({ payment_intent: intent("canceled", { latest_charge: "ch_TestWgOnlyAnId" }) })), "checking");
   is("a charge missing its own field: checking", unpaidProof(back({ payment_intent: { id: "pi_x", status: "canceled", last_payment_error: null } })), "checking");
   is("the PaymentIntent not expanded: checking", unpaidProof(back({ payment_intent: "pi_TestWgEight001" })), "checking");
@@ -116,6 +135,14 @@ async function orders(): Promise<void> {
     oneSession[id] = { id, ...session };
     const order = (await readOrder(store, id)) as { state: string; proof?: string };
     is(`${id.slice(11)}: ${state}${proof ? `, ${proof}` : ""}`, [order.state, order.proof], [state, proof]);
+  }
+  // An answer about another checkout of the same store, or one that names none, is not this order: neither "not charged"
+  // nor another buyer's order and address (#4686).
+  const asked = "cs_test_wg8000000another";
+  const paid = { ...back(meta), status: "complete", payment_status: "paid", amount_total: 4900, customer_details: { email: "somebody-else@example.com" } };
+  for (const [what, session] of [["another checkout, unpaid", { id: "cs_test_wg800000000none", ...back(meta) }], ["no id, unpaid", back(meta)], ["another checkout, paid", { id: "cs_test_wg800000000paid", ...paid }]] as const) {
+    oneSession[asked] = session;
+    is(`${what}: not this order`, await readOrder(store, asked), { state: "error" });
   }
 }
 

@@ -85,6 +85,13 @@ async function main(): Promise<void> {
   stripeSession = paid({ payment_status: "no_payment_required", amount_total: 0, currency: "usd" });
   is("zero with no payment required: kept as zero", await readTip(store, OPENED), { state: "paid", amount: 0, currency: "usd" });
 
+  part("An answer that is not about this checkout confirms nothing (#4686)");
+  for (const [label, id] of [["another checkout's", "cs_test_another000000000000000000"], ["one that names none", undefined], ["an empty name", ""], ["a list of names", [OPENED]]] as [string, unknown][]) {
+    stripeSession = paid({ amount_total: 500, currency: "usd", id });
+    is(`${label}: waiting`, await readTip(store, OPENED), { state: "waiting" });
+    is(`${label}: the page prints no figure`, (await bodyOfPage()).includes(formatMoney(500, "usd", locale)), false);
+  }
+
   part("An amount Stripe did not answer as a whole, safe, non-negative number is unknown, never zero");
   const amounts: [string, Record<string, unknown>][] = [
     ["missing", {}],

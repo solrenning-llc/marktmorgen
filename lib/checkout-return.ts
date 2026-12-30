@@ -7,10 +7,10 @@
  *   - "none": provably nothing was charged. The session is open or expired
  *     and unpaid, no subscription was made, and its PaymentIntent is absent,
  *     waiting for a payment method or canceled, with no charge or only a
- *     failed one.
+ *     failed one of its own with nothing captured.
  *   - "declined": the bank or card refused it. The PaymentIntent waits for
  *     another payment method after an error, with no charge or only a failed
- *     one: nothing was charged either, and the buyer is told what to do.
+ *     one of its own with nothing captured: nothing was charged either, and the buyer is told what to do.
  *   - "checking": anything else, an answer in another shape included. The page
  *     never says "not charged" on it (lib/call-series-billing.ts keeps the same
  *     rule): it asks the buyer not to pay again while it is checked.
@@ -29,12 +29,16 @@ function own(object: Plain, name: string): { value: unknown } | undefined {
   return slot && Object.hasOwn(slot, "value") ? { value: slot.value } : undefined;
 }
 
-/** No money moved by this charge: none at all, or one Stripe marks failed and unpaid. */
-function noMoneyCharge(charge: { value: unknown } | undefined): boolean {
+/**
+ * No money moved by this PaymentIntent's charge: none at all, or one of its own that Stripe marks failed and unpaid with
+ * nothing captured. One that says money was captured, or that is another payment's, proves nothing (#4700).
+ */
+function noMoneyCharge(charge: { value: unknown } | undefined, intent: unknown): boolean {
   if (!charge) return false;
   if (charge.value === null) return true;
   if (!plain(charge.value)) return false;
-  return own(charge.value, "status")?.value === "failed" && own(charge.value, "paid")?.value === false;
+  if (typeof intent !== "string" || !intent || own(charge.value, "payment_intent")?.value !== intent) return false;
+  return own(charge.value, "status")?.value === "failed" && own(charge.value, "paid")?.value === false && own(charge.value, "amount_captured")?.value === 0;
 }
 
 export function unpaidProof(session: unknown): UnpaidProof {
@@ -49,7 +53,7 @@ export function unpaidProof(session: unknown): UnpaidProof {
   if (intent.value === null) return "none";
   // Not expanded, or in another shape: not known.
   if (!plain(intent.value)) return "checking";
-  if (!noMoneyCharge(own(intent.value, "latest_charge"))) return "checking";
+  if (!noMoneyCharge(own(intent.value, "latest_charge"), own(intent.value, "id")?.value)) return "checking";
   const state = own(intent.value, "status")?.value;
   if (state === "canceled") return "none";
   if (state !== "requires_payment_method") return "checking";

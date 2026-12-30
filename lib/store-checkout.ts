@@ -1178,6 +1178,12 @@ export async function readOrder(
     console.error("order lookup failed", error);
     return { state: "error" };
   }
+  // Only an answer that names the very checkout asked about is this order (#4686): another one's would show its buyer's
+  // order and address here, or say "not charged" to somebody who paid.
+  if (session?.id !== sessionId) {
+    console.error("an order lookup answered about another checkout, or named none");
+    return { state: "error" };
+  }
 
   // A membership switched to another tier is read as the tier it is on now (lib/tier-rules.ts).
   const metadata = session.metadata ? currentMeta(session.metadata as Record<string, string>, session) : null;

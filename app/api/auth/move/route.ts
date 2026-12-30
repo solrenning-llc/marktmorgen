@@ -17,7 +17,7 @@ import {
   spendMoveLink,
   takeMoveRoom,
 } from "@/lib/auth";
-import { accountStoresExact, moveAccount, storeForEmail } from "@/lib/store";
+import { accountStoresExact, moveAccount, storeForRefExact } from "@/lib/store";
 import { costStandingOf } from "@/lib/plan-standing";
 import { dropMemberships, moveMemberships } from "@/lib/team";
 import type { Role } from "@/lib/team-roles";
@@ -263,10 +263,10 @@ async function finishMove(from: string, to: string, op: string, link: string, aw
     await pendingRemoval(to).catch(() => console.error("applying a passkey removal failed"));
   } catch {
     console.error("address move failed");
-    // Undone only when the store is known to be still at `from` alone: a passing error reading it never undoes
-    // a move whose store already landed at `to`. Known at `to` alone, the move stands with its ways in. Any
+    // Undone only when the store is known to be still at `from` alone, with no record at `to` rather than one that
+    // could not be read: a passing error reading it never undoes a move whose store already landed at `to`. Known at `to` alone, the move stands with its ways in. Any
     // other state (unknown, or on both addresses) is kept marked until it is repaired.
-    const [there, here] = await Promise.all([storeForEmail(to).catch(() => undefined), storeForEmail(from).catch(() => undefined)]);
+    const [there, here] = await Promise.all([storeForRefExact(to).catch(() => undefined), storeForRefExact(from).catch(() => undefined)]);
     let held = false;
     if (there === null && here) held = !(await undo());
     else if (!(there && here === null)) {

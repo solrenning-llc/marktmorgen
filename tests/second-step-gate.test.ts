@@ -837,6 +837,31 @@ async function main(): Promise<void> {
   redis.pipeline = oPipe;
   const bothStores = [Boolean(await storeForEmail(BOTH)), Boolean(await storeForEmail(BOTHD))];
   is("a store left on both addresses", bothStores.every(Boolean) ? bothAnswer : "not on both", `${ORIGIN}/signin?status=move-busy`);
+  for (const unknown of ["no reply", "a record that does not read"]) {
+    // The same, and then the new address's record cannot be read: that is never "no store there".
+    const n = unknown === "no reply" ? 1 : 2;
+    const UNK = `unk${n}-from@example.com`;
+    const UNKD = `unk${n}-dest@example.com`;
+    await claimHandle(UNK, `unk${n}-from`, "Unread", "");
+    await makePasskey(UNK, `cred-unk${n}`).keep();
+    const unkOwner = await openSession(UNK, "passkey", `cred-unk${n}`);
+    mails.length = 0;
+    await sendMoveLink(UNK, UNKD, ORIGIN, unkOwner);
+    const unkToken = /confirm-move\?token=([0-9a-f]{64})/.exec(mails.find((m) => m.to === UNKD)?.text ?? "")?.[1] ?? "";
+    const [fromKey, destKey] = [UNK, UNKD].map((address) => `nl:store:owner:${hex(`nimbus-store:${address}`).slice(0, 40)}`);
+    let failed = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands.some((x) => x[0] === "DEL" && x.includes(fromKey))) {
+        failed = true;
+        throw new Error("down for a moment");
+      }
+      if (failed && commands.length === 1 && commands[0][0] === "GET" && commands[0][1] === destKey) return n === 1 ? [] : ["{"];
+      return oPipe(commands);
+    }) as typeof redis.pipeline;
+    const unkAnswer = (await moveRoute(form(`${ORIGIN}/api/auth/move`, { token: unkToken }))).headers.get("location");
+    redis.pipeline = oPipe;
+    is(`${unknown} about the new address: the account stays marked for a repair`, [unkAnswer, await isMoving(UNK), await isMoving(UNKD)], [`${ORIGIN}/signin?status=move-busy`, true, true]);
+  }
   const tokenBoth = hex(String(Math.random()));
   await redis.pipeline([["SET", `nl:auth:link:${hex(`nimbus-auth-link:${tokenBoth}`).slice(0, 40)}`, BOTH, "EX", 900]]);
   is("both are marked until the next login", [await isMoving(BOTH), await isMoving(BOTHD)], [true, true]);

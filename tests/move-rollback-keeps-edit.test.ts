@@ -2,7 +2,7 @@
  * Issues #4341 and #4343 (Codex G): an account's move writes the store at the new address under the old address's lock,
  * and one that then could not write one of the account's other stores took that copy back with a plain DEL. A change
  * saved at the new address in between was deleted with it. The copy now goes only while it is still exactly what the
- * move wrote (lib/redis-lock.ts DELETE_IF_SAME); otherwise it stays, and the move is stopped as before.
+ * move wrote (lib/store.ts takeCopyBack); otherwise it stays, and the move is stopped as before.
  *
  * The other store is taken back as well, also when its own write landed and only the answer was lost. One that is not
  * known to be back keeps the copy there, so that the move is repaired: with its record naming the new address and the
@@ -23,6 +23,9 @@ type Batch = (string | number)[][];
 const real = redis.pipeline.bind(redis);
 const ownerKey = (email: string) => `nl:store:owner:${createHash("sha256").update(`nimbus-store:${email}`).digest("hex").slice(0, 40)}`;
 const isWrite = (batch: Batch, key: string) => batch.length === 1 && batch[0][0] === "EVAL" && String(batch[0][1]).includes("fenced-set") && String(batch[0][4]) === key;
+
+/** Whether this deletes the copy a move wrote at the new address. */
+const takesCopy = (batch: Batch, to: string) => batch.length === 1 && batch[0][0] === "EVAL" && String(batch[0][1]).startsWith("-- marktmorgen:move-copy-settle:v1") && String(batch[0][7]) === ownerKey(to);
 
 let shops = 0;
 /** An account with a first store and one more, and the free address it moves to. */
@@ -46,8 +49,6 @@ async function move(from: string, to: string, hook: (batch: Batch) => Promise<un
     redis.pipeline = real;
   }
 }
-/** The list of the other stores of this address's account. */
-const listKey = (address: string) => `nl:account:stores:${createHash("sha256").update(`nimbus-account-stores:${address}`).digest("hex").slice(0, 40)}`;
 const names = async (from: string, to: string) => [(await storeForEmail(from))?.name ?? null, (await storeForEmail(to))?.name ?? null];
 
 /** The names of the stores on this address's account. */
@@ -147,7 +148,7 @@ async function main(): Promise<void> {
         await real(batch);
         throw new Error("connection lost");
       }
-      if (batch.length === 1 && batch[0][0] === "EVAL" && String(batch[0][1]).includes("marktmorgen:release:v1") && String(batch[0][3]) === ownerKey(to)) throw new Error("connection lost");
+      if (takesCopy(batch, to)) throw new Error("connection lost");
       return undefined;
     };
     is("its own copy left there, not taken back: busy, never taken", [await move(from, to, lostTwice), await names(from, to)], ["StoreBusyError", ["First", "First"]]);
@@ -191,7 +192,7 @@ async function main(): Promise<void> {
     is("and the next try moves both", [await move(from, to, async () => undefined), await storesOf(from), await storesOf(to)], ["ok", [], ["First", "Other"]]);
   }
 
-  part("Another store that is gone, its id still in the account's list, stops neither a move nor a repair");
+  part("Another store that is gone, its id still in the account's list, does not stop a move; a repair waits");
   {
     const { from, to } = await account();
     await createStore(from, `goneshop${shops}`, "Gone", "");
@@ -213,34 +214,26 @@ async function main(): Promise<void> {
     redis.pipeline = (async (batch: Batch) => (batch.length === 1 && batch[0][0] === "GET" && batch[0][1] === gone ? [] : real(batch))) as typeof redis.pipeline;
     is("no reply about it: the repair stops, the copy kept", [await settleDoubledStore(from, to, copy).catch((error) => (error as Error).constructor.name), await names(from, to)], ["StoreBusyError", ["First", "First"]]);
     redis.pipeline = real;
-    is("known to be gone: the repair ends, with the stores there are back on the account", [await settleDoubledStore(from, to, copy).catch((error) => (error as Error).constructor.name), await names(from, to), await storesOf(from)], [from, ["First", null], ["First", "Other"]]);
+    is("no record: it may be a store being made, so the repair stops too, and what it deletes and lists is as it was", [await settleDoubledStore(from, to, copy).catch((error) => (error as Error).constructor.name), await names(from, to), await storesOf(from)], ["StoreBusyError", ["First", "First"], ["First", "Other"]]);
   }
 
-  part("The same, when the address of the store already points to the new address: a store that is gone is not counted there");
-  for (const everyOther of [false, true]) {
+  part("A delete of the copy that reaches Redis late");
+  {
     const { from, to } = await account();
-    await createStore(from, `goneshop${shops}`, "Gone", "");
-    const others = (await accountStores(from)).filter((s) => s.extra && (everyOther || s.name === "Gone"));
+    let late: Batch | null = null;
+    const refused = otherRefused(from, to, async () => undefined);
+    const delayed = async (batch: Batch) => {
+      if (!takesCopy(batch, to)) return refused(batch);
+      late = batch;
+      throw new Error("timed out");
+    };
     let copy = "";
-    // The last step landed in part: the store's address points to the new address, the old record is still there.
-    redis.pipeline = (async (batch: Batch) => {
-      if (!batch.some((c) => c[0] === "DEL" && c[1] === ownerKey(from))) return real(batch);
-      await real(batch.filter((c) => c[0] === "SET"));
-      throw new Error("connection lost");
-    }) as typeof redis.pipeline;
-    await moveAccount(from, to, async (print) => void (copy = print)).catch(() => null);
+    redis.pipeline = (async (batch: Batch) => (await delayed(batch)) ?? (await real(batch))) as typeof redis.pipeline;
+    const first = await moveAccount(from, to, async (print) => void (copy = print)).catch((error) => (error as Error).constructor.name);
     redis.pipeline = real;
-    await real(others.map((s) => ["DEL", ownerKey(`#${s.sid}`)]));
-    // The old record as every later write leaves it: the exact text its reader gives back.
-    await real([["SET", ownerKey(from), JSON.stringify({ ...(JSON.parse(String((await real([["GET", ownerKey(to)]]))[0])) as object), email: from })]]);
-    const ended = await settleDoubledStore(from, to, copy).catch((error) => (error as Error).constructor.name);
-    const lists = [(await real([["SCARD", listKey(from)]]))[0], (await real([["SCARD", listKey(to)]]))[0]];
-    const kept = everyOther ? [] : ["Other"];
-    is(
-      everyOther ? "every other store gone: the new address has none on its list, and the old list is gone" : "one of two gone: only the store there is comes on the new list, and the old list is gone",
-      [ended, await names(from, to), await storesOf(to), lists],
-      [to, [null, "First"], ["First", ...kept], [0, kept.length]],
-    );
+    is("the move stops with the copy kept", [first, late !== null, await names(from, to)], ["StoreBusyError", true, ["First", "First"]]);
+    is("it is repaired, and the next move goes through", [await settleDoubledStore(from, to, copy), await move(from, to, async () => undefined), await names(from, to)], [from, "ok", [null, "First"]]);
+    is("the late delete takes nothing: the store of the move made since stays", [(await real(late!))[0], await names(from, to), await storesOf(to)], [0, [null, "First"], ["First", "Other"]]);
   }
 
   part("The other store's own write, landed with its answer lost");

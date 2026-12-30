@@ -48,7 +48,11 @@ export async function POST(request: NextRequest) {
     if (body.action === "remove") {
       await dropCreatorCard(statsId, store, await storeLiveFence(store));
       // Removed only when no card is kept now; a card saved meanwhile is kept and said so (`removed: false`).
-      const after = await readCreatorCardHeld(statsId);
+      // The deletion was already asked for: a card that cannot be read now is a deletion not confirmed, never "nothing was changed".
+      const after = await readCreatorCardHeld(statsId).catch((error) => {
+        console.error("reading the business card after its deletion failed", error);
+        throw new CardSaveUnconfirmed("deleted");
+      });
       return Response.json({ ok: true, removed: !after.held, card: after.card }, { headers: NO_STORE });
     }
     return Response.json({ ok: false, error: "unknown" }, { status: 400 });

@@ -231,10 +231,17 @@ export class CardStoreGone extends Error {
 }
 const isStoreGone = (reply: unknown): boolean => Array.isArray(reply) && reply.length === 2 && reply[0] === -4 && reply[1] === 0;
 
-/** A card save whose answer could not be confirmed: it may or may not have been written. */
+/**
+ * A card save or removal whose answer could not be confirmed: it may or may not have been done. The route's 503 JSON
+ * message names the attempted action. The editor uses its neutral CARD_UNCONFIRMED for either 503, not this message.
+ */
 export class CardSaveUnconfirmed extends Error {
-  constructor() {
-    super("We could not confirm your business card was saved. Reload the page to see what it is now, then save again if it is not what you saved.");
+  constructor(what: "saved" | "deleted" = "saved") {
+    super(
+      what === "deleted"
+        ? "We could not confirm your business card was deleted. Reload the page to see what it is now, then delete it again if it is still there."
+        : "We could not confirm your business card was saved. Reload the page to see what it is now, then save again if it is not what you saved.",
+    );
     this.name = "CardSaveUnconfirmed";
   }
 }
@@ -250,7 +257,11 @@ export async function saveCreatorCard(statsId: string, raw: Record<string, unkno
   const key = dataKey(room);
   if (!key || !isRedisConfigured()) throw new Error("the store's data room could not be counted");
   const now = Date.now();
-  const replies: unknown = await redisPipeline([["EVAL", SAVE_CARD, 4, key, cardKey(statsId), fence.live, fence.erasing, contentRoomFor(room, now / 1000), monthOf(now), dataBytes([json], 1), json, fence.field, fence.ref, fence.statsId]]);
+  const replies: unknown = await redisPipeline([["EVAL", SAVE_CARD, 4, key, cardKey(statsId), fence.live, fence.erasing, contentRoomFor(room, now / 1000), monthOf(now), dataBytes([json], 1), json, fence.field, fence.ref, fence.statsId]]).catch((error) => {
+    // Lost on the way back it is as unknown: the card may be saved.
+    console.error("saving the business card was not confirmed", error);
+    throw new CardSaveUnconfirmed();
+  });
   // The one script's answer, exactly: anything else does not show the card and its room were written, nor that they
   // were not; it is said as not confirmed, and what was counted stays (Codex G2, #1961).
   if (Array.isArray(replies) && replies.length === 1 && isStoreGone(replies[0])) throw new CardStoreGone();
@@ -268,14 +279,18 @@ export async function saveCreatorCard(statsId: string, raw: Record<string, unkno
 export async function dropCreatorCard(statsId: string | null, room: DataStore, fence: CreatorCardFence | null): Promise<void> {
   const key = dataKey(room);
   if (!statsId || !key || !isRedisConfigured()) return;
-  if (!fence || fence.statsId === null) throw new CardSaveUnconfirmed();
+  if (!fence || fence.statsId === null) throw new CardSaveUnconfirmed("deleted");
   const [held] = await redisPipeline([["GET", cardKey(statsId)]]);
   const now = Date.now();
-  const replies = await redisPipeline([["EVAL", DROP_CARD, 4, key, cardKey(statsId), fence.live, fence.erasing, contentRoomFor(room, now / 1000), monthOf(now), typeof held === "string" ? held : "", "", fence.field, fence.ref, fence.statsId]]);
+  // Its answer lost on the way back is the same unknown: the card may be gone.
+  const replies = await redisPipeline([["EVAL", DROP_CARD, 4, key, cardKey(statsId), fence.live, fence.erasing, contentRoomFor(room, now / 1000), monthOf(now), typeof held === "string" ? held : "", "", fence.field, fence.ref, fence.statsId]]).catch((error) => {
+    console.error("deleting the business card was not confirmed", error);
+    throw new CardSaveUnconfirmed("deleted");
+  });
   const reply = Array.isArray(replies) && replies.length === 1 ? replies[0] : null;
   if (isStoreGone(reply)) throw new CardStoreGone();
   if (Array.isArray(reply) && reply.length === 2 && reply[0] === 2 && reply[1] === 0) return;
-  if (!dataTakenOf(room, reply, now / 1000)?.ok) throw new CardSaveUnconfirmed();
+  if (!dataTakenOf(room, reply, now / 1000)?.ok) throw new CardSaveUnconfirmed("deleted");
 }
 
 /** The data room's own steps (TAKE_DATA) for the card's slot, set to `size`, inside a script whose KEYS[1] is the room. */

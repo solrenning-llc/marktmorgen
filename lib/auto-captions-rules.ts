@@ -18,8 +18,10 @@
  *   - the price is shown before the button is pressed, and charged at once
  *     on the card the plan is paid with (lib/billing.ts, chargeNow), so
  *     nothing is ever owed afterward;
- *   - what the service does not deliver within GIVE_UP_HOURS is refunded,
- *     language by language.
+ *   - what the service does not deliver is refunded, language by language:
+ *     at once when it refuses the request, and after GIVE_UP_HOURS once it
+ *     says what it delivered (an answer that stays unknown is kept for a
+ *     person).
  *
  * At its dearest a minute costs us ten cents for each language asked, and a
  * dime more should the service count the spoken language on its own as well,

@@ -71,7 +71,7 @@ export function CourseAccessCheck({
       ) : null}
       {check.writing > 0 ? (
         <p className="mt-4 max-w-[80ch] text-sm text-ink" data-course-captions-writing={check.writing}>
-          {check.writing === 1 ? "Captions for 1 lesson video are being written. They appear in its lesson when they are done." : `Captions for ${check.writing} lesson videos are being written. They appear in each lesson when they are done.`}
+          {check.writing === 1 ? "AI captions are ordered for 1 lesson video. They appear in its lesson when they arrive." : `AI captions are ordered for ${check.writing} lesson videos. They appear in each lesson when they arrive.`}
         </p>
       ) : null}
       {check.notReady > 0 ? (

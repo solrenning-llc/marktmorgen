@@ -41,7 +41,7 @@ export const metadata: Metadata = {
 export default function TermsPage() {
   const domains = isDomainsConfigured();
   return (
-    <LegalPage title="Terms of Service" lastUpdated="November 10, 2026">
+    <LegalPage title="Terms of Service" lastUpdated="December 28, 2026">
       <p>
         These Terms of Service (“Terms”) govern your access to and use of the
         websites, products, and subscription services operated by Solrenning
@@ -553,10 +553,14 @@ export default function TermsPage() {
           minute of the video, the minutes rounded up, for each language
           asked, and never less than {dollars(MIN_CENTS)} for one request. The
           price is shown before you confirm and is charged at once to the card
-          your plan is paid with, on an invoice of its own. If the captions in
-          a language are not delivered within {GIVE_UP_HOURS} hours, what was
-          paid for that language is refunded automatically. A refund counts as
-          made only once Stripe confirms it. Until then we check it again on
+          your plan is paid with, on an invoice of its own. If the video
+          service refuses the request, all of it is refunded at once. If the
+          captions in a language are not delivered, what was paid for that
+          language is refunded automatically once the video service confirms
+          it, usually {GIVE_UP_HOURS} hours after the request. If the
+          service still gives no clear answer after weeks of checking, nothing
+          is refunded on its own: the lesson says that the captions could not
+          be confirmed, and where to write to us. A refund counts as made only once Stripe confirms it. Until then we check it again on
           our own for about ten days, and the course&apos;s page in your studio
           shows the refund as not confirmed yet; if it is still not confirmed
           after that, the page says we have stopped checking on our own and

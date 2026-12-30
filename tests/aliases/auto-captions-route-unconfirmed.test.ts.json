@@ -1,0 +1,5 @@
+{
+  "@/lib/auto-captions": "auto-captions-route-world.ts",
+  "next/headers": "security/next-headers.ts",
+  "next/server": "next-server-after-world.ts"
+}

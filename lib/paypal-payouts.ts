@@ -37,7 +37,7 @@ import { type Affiliate, type Book, BOOK_STRIPE_PAGES, addPayoutOnce, bookSizes,
 import { type BookSizes, bookWork } from "@/lib/api-read-rules";
 import { type BatchLine, batchTotal, owedLinesWhere, payoutNote } from "@/lib/affiliate-payouts";
 import { plainAmount } from "@/lib/money";
-import { takeAllowance } from "@/lib/store-allowance";
+import { giveAllowance, takeAllowance } from "@/lib/store-allowance";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { LockBusyError, holdLock, withLock } from "@/lib/redis-lock";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
@@ -98,7 +98,13 @@ export const PAYPAL_READING_MS = 40_000;
 export const PAYPAL_READING_BASE_UNITS = 7;
 export const PAYPAL_READING_UNIT_COMMANDS = 30;
 export const PAYPAL_READING_BATCH_COMMANDS = 6;
-export const PAYPAL_READING_LINE_COMMANDS = 3;
+/**
+ * A line PayPal says is paid, at the most (#6048): the older mark of its item read, its affiliate read, the book asked
+ * whether it holds the payout, its room in the store's data taken (one script and the five commands it runs), and the
+ * payout written: ten. When a view and a press write it at the same moment, the one that comes second gives that room
+ * back: six more. A line PayPal does not say is paid has none of this, and its part is given back once the reading ends.
+ */
+export const PAYPAL_READING_LINE_COMMANDS = 16;
 export function paypalReadingUnits(batches: number, lines: number): number {
   return PAYPAL_READING_BASE_UNITS + Math.ceil((batches * PAYPAL_READING_BATCH_COMMANDS + lines * PAYPAL_READING_LINE_COMMANDS) / PAYPAL_READING_UNIT_COMMANDS);
 }
@@ -828,6 +834,16 @@ async function earlierItemMark(item: string): Promise<boolean> {
  * until the next reading or the daily job (which is never paced). A pace mark that cannot be confirmed asks nothing.
  */
 export async function settlePayPal(store: Store, options: { paced?: boolean; press?: boolean } = {}): Promise<Settled> {
+  const end: { giveBack?: () => Promise<void> } = {};
+  try {
+    return await settleOpen(store, options, end);
+  } finally {
+    // Also when the reading failed halfway: what its lines did not use is not left taken.
+    await end.giveBack?.();
+  }
+}
+
+async function settleOpen(store: Store, options: { paced?: boolean; press?: boolean }, end: { giveBack?: () => Promise<void> }): Promise<Settled> {
   const out: Settled = { paid: 0, released: 0, waiting: 0 };
   if (!store.statsId || !isRedisConfigured()) return out;
   const statsId = store.statsId;
@@ -857,9 +873,13 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
   if (claimed === "taken") return onTheirWayNow();
   if (claimed !== "ours") return { ...onTheirWayNow(), unavailable: true, retryNow: false };
   // A view's or a press's reading is counted first, at its worst (PAYPAL_READING_BASE_UNITS): refused or not known,
-  // nothing is asked of PayPal and the mark is let go, as with no token below.
+  // nothing is asked of PayPal and the mark is let go, as with no token below. Counted for every line as if PayPal said
+  // it is paid; the part of those it did not say so of is given back below, or a batch that waits for weeks would take
+  // it at every look at the page.
+  const lines = [...open.values()].reduce((n, b) => n + b.lines.length, 0);
+  const countedAt = Date.now();
+  let paidLines = 0;
   if (pace) {
-    const lines = [...open.values()].reduce((n, b) => n + b.lines.length, 0);
     const taken = await takeAllowance(store, "studio", paypalReadingUnits(open.size, lines)).catch(() => null);
     if (!taken?.ok) {
       const released = await releaseMark(pace.key, mark);
@@ -867,6 +887,7 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
       const limit = taken?.reason === "used";
       return { ...onTheirWayNow(), unavailable: true, retryNow: released && (taken === null || taken.reason === "unknown"), ...(limit ? { limit: true } : {}) };
     }
+    end.giveBack = () => giveAllowance(store, "studio", paypalReadingUnits(open.size, lines) - paypalReadingUnits(open.size, paidLines), countedAt);
   }
   const deadline = pace ? Date.now() + PAYPAL_READING_MS : Number.POSITIVE_INFINITY;
   const inTime = () => Date.now() + TIMEOUT_MS <= deadline;
@@ -941,6 +962,7 @@ export async function settlePayPal(store: Store, options: { paced?: boolean; pre
         continue;
       }
       if (status === PAID && got?.item) {
+        paidLines += 1;
         // The line leaves the open batch only when the book is confirmed to hold its payout (Claude 2 on #3272,
         // finding 1): a line dropped with nothing in the book is owed again, and the next payday pays it twice.
         // Anything not known (a reply of another shape, an outage, a full data room) keeps it on its way: never sent

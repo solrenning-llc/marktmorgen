@@ -10,6 +10,7 @@
 import { readFileSync } from "node:fs";
 import { claimHandle, ensureListId, ensureStatsId, setSubscription, storeForEmail } from "@/lib/store";
 import { IMPORT_KEEP_SECONDS, runImport, type ImportJob } from "@/lib/imports";
+import { startRamp } from "@/lib/mail-health";
 import { PERSON_DATA } from "@/lib/person-data";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -76,6 +77,39 @@ async function main(): Promise<void> {
   is("still mailing, the same three addresses queued again", [after?.state, (await real([["SCARD", mail]]))[0]], ["mailing", 3]);
   const ttl = Number((await real([["TTL", mail]]))[0]);
   is("the queue put back expires, within the 14 days promised", ttl > 0 && ttl <= IMPORT_KEEP_SECONDS, true);
+
+  // No postal address: nobody of a members' import is emailed, and the portion they took is given back. Before, a
+  // giving back whose answer did not read threw here, and what the step had counted was never saved.
+  part("A portion that cannot be given back loses nothing that the step counted");
+  const ramp = `nl:mail:ramp:${sid}`;
+  for (const [what, name] of [["the reading", "GET"], ["the writing", "SET"]] as const) {
+    await real([["DEL", mail], ["DEL", ramp]]);
+    await real([
+      ["SET", `nl:import:${id}`, JSON.stringify({ ...job, kind: "members" }), "EX", IMPORT_KEEP_SECONDS],
+      ["SADD", "nl:imports:active", id],
+      ["SADD", mail, "one", "two", "three"],
+      ["EXPIRE", mail, IMPORT_KEEP_SECONDS],
+      ["SET", `nl:imports:busy:${sid}`, id, "EX", 3600],
+    ]);
+    await startRamp(sid, 1_000);
+    let taken = false;
+    let odd = 0;
+    redis.pipeline = (async (commands: Command[]) => {
+      const replies = await real(commands);
+      if (commands[0][0] === "SREM" && commands[0][1] === mail) taken = true;
+      if (!taken || commands[0][0] !== name || commands[0][1] !== ramp) return replies;
+      odd += 1;
+      return [{ unexpected: true }];
+    }) as typeof redis.pipeline;
+    const said: string[] = [];
+    const quiet = console.error;
+    console.error = (...words: unknown[]) => { said.push(String(words[0])); };
+    await runImport(id, Date.now() + 30_000);
+    console.error = quiet;
+    redis.pipeline = real;
+    const saved = JSON.parse(String((await real([["GET", `nl:import:${id}`]]))[0])) as ImportJob;
+    is(`${what} of the portion does not read: the three are counted as not emailed, and it is logged`, [odd, saved.counts.unmailed, said.includes("giving back an import's portion failed")], [1, 3, true]);
+  }
   done();
 }
 

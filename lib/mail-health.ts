@@ -77,6 +77,7 @@ import { stopWriting } from "@/lib/contacts";
 import { normaliseEmail } from "@/lib/auth";
 import type { Store } from "@/lib/store";
 import { BOUNCE_FLOOR, BOUNCE_RATE, COMPLAINT_FLOOR, COMPLAINT_RATE, HEALTH_WINDOW_DAYS, PAUSE_DAYS, RAMP_FIRST, RAMP_GAP_MINUTES, RAMP_LAST, RAMP_TRIGGER, STOP_TAG, stopTags } from "@/lib/mail-health-rules";
+import { UnknownReplyError } from "@/lib/redis-reply";
 
 export { BOUNCE_FLOOR, BOUNCE_RATE, COMPLAINT_FLOOR, COMPLAINT_RATE, HEALTH_WINDOW_DAYS, PAUSE_DAYS, STOP_TAG, stopTags };
 
@@ -397,11 +398,14 @@ export async function rampRoom(id: string, want: number, now = Date.now()): Prom
 export async function rampBack(id: string, n: number): Promise<void> {
   if (!id || n <= 0 || !isRedisConfigured()) return;
   const key = rampKey(id);
-  const [raw] = await redisPipeline([["GET", key]]);
-  const ramp = parseRamp(raw);
-  if (!ramp) return;
+  const kept = rampReply(await redisPipeline([["GET", key]]));
+  if (kept?.value === null) return;
+  const ramp = parseRamp(kept?.value);
+  // Not read, or the write below not confirmed: thrown, so the caller says that the portion may stay smaller.
+  if (!ramp) throw new UnknownReplyError("a list's portion, to give back what did not go");
   const after: Ramp = { size: ramp.size, left: Math.min(ramp.size, ramp.left + n), opens: 0 };
-  await redisPipeline([["SET", key, JSON.stringify(after), "EX", RAMP_KEPT_SECONDS]]);
+  const saved = rampReply(await redisPipeline([["SET", key, JSON.stringify(after), "EX", RAMP_KEPT_SECONDS]]));
+  if (saved?.value !== "OK") throw new UnknownReplyError("a list's portion, given back");
 }
 
 /** What an email waiting for its next portion says in the studio. */

@@ -18,14 +18,14 @@ import { emailTheme } from "@/lib/email-theme";
 import { NIMBUS_FROM, type BatchMessage, hasResend, sendListBatch, sendEmail, sentThisMonth } from "@/lib/email";
 import { isSesConfigured, sesBulkRoom, sesReady } from "@/lib/ses";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
 import { TRIAL_MONTHLY_EMAILS, canUse, monthlyEmails } from "@/lib/plan";
 import { stopWriting, tokensFor } from "@/lib/contacts";
 import { SITE_URL } from "@/lib/site-url";
 import { SUPPORT_EMAIL } from "@/lib/creator-research";
 import { calendarWindow, windowId } from "@/lib/allowance-window";
 import { reservePaidResourceWindow } from '@/lib/contract-resource-window';
-import { admitNonPaying } from "@/lib/free-pool";
+import { admitNonPaying, poolPlace } from "@/lib/free-pool";
 import type { Store } from "@/lib/store";
 import { creatorAddress } from "@/lib/mail-from";
 import { type MailTag, taggedLink } from "@/lib/mail-links";
@@ -309,6 +309,12 @@ export async function releaseDay(n: number, day: MailDay): Promise<void> {
   await redisPipeline([["DECRBY", day(), n]]);
 }
 
+/** Gives back what reserve() just took, confirmed: logged when it is not, and the counts may stay higher by it. */
+async function giveBackNow(month: string, day: string, n: number): Promise<void> {
+  const replies = repliesFor(await redisPipeline([["DECRBY", month, n], ["DECRBY", day, n]]), 2);
+  if (!replies || replies.some((reply) => countOf(reply) === null)) console.error("giving back a batch's place in the month's emails answered in an unknown shape; not tried again");
+}
+
 /** Takes `n` from the month (and the company's day), or nothing when that would pass either. */
 export async function reserve(store: Store, n: number, listOnly = false, day: MailDay = mailDay()): Promise<Reserved> {
   if (!Number.isSafeInteger(n) || n<0) return "month";
@@ -333,7 +339,7 @@ export async function reserve(store: Store, n: number, listOnly = false, day: Ma
       if(total===null || today===null)return "unavailable";
       const overMonth=total>allowance,overDay=cap>0 && today>cap;
       if(!overMonth && !overDay)return "ok";
-      await redisPipeline([["DECRBY",key,n],["DECRBY",reservedDay,n]]);
+      await giveBackNow(key,reservedDay,n);
       return overMonth?"month":"day";
     }
     // No SES setup is a known sender wait and needs no temporary ledger work.
@@ -352,16 +358,20 @@ export async function reserve(store: Store, n: number, listOnly = false, day: Ma
     if(total===null || today===null)return "unavailable";
     const overMonth=total>allowance,overDay=cap>0 && today>cap;
     if(overMonth || overDay) {
-      await redisPipeline([["DECRBY",key,n],["DECRBY",reservedDay,n]]);
+      await giveBackNow(key,reservedDay,n);
       return overMonth?"month":"day";
     }
     if(!(await senderTakes(n, true))) {
       // No provider was attempted, so the confirmed reservation returns.
-      await redisPipeline([["DECRBY",key,n],["DECRBY",reservedDay,n]]);
+      await giveBackNow(key,reservedDay,n);
       return "sender";
     }
     return "ok";
-  } catch { return "unavailable"; }
+  } catch (error) {
+    // What was taken before this stays taken: nothing went, and the counts are higher by this batch.
+    console.error("taking a batch's emails from the month, or giving them back, failed", error);
+    return "unavailable";
+  }
 }
 
 /**
@@ -385,22 +395,24 @@ export async function takeFromMonth(store: Store, n: number): Promise<number> {
 }
 
 /**
- * takeFromMonth for a caller that refuses on an unknown answer (a members import's start, lib/imports.ts): the same
- * rules and the same counter, but a count whose reply has another shape throws UnknownReplyError (CX-123 rule 24)
- * instead of answering 0. What that reply may have taken is not given back, as in takeFromMonth.
+ * takeFromMonth for a caller that refuses on an unknown answer (an import's start or its emails, lib/imports.ts): the
+ * same rules and the same counter, but a count whose reply has another shape, or a trial's place that is not known,
+ * throws UnknownReplyError (CX-123 rule 24) instead of answering 0. What that reply may have taken is not given back, as in takeFromMonth.
  */
 export async function takeFromMonthExact(store: Store, n: number): Promise<number> {
-  const month = await monthToTake(store, n);
+  const month = await monthToTake(store, n, true);
   return month ? takeCounted(month.key, n, month.allowance) : 0;
 }
 
 /** The month takeFromMonth takes from, or null when it can send none: no allowance, window, list or place, or a funded period not reserved. */
-async function monthToTake(store: Store, n: number): Promise<{ key: string; allowance: number } | null> {
+async function monthToTake(store: Store, n: number, exact = false): Promise<{ key: string; allowance: number } | null> {
   if (!Number.isSafeInteger(n) || n <= 0 || !store.listId || !isRedisConfigured()) return null;
   const allowance = monthlyAllowance(store);
   const window = windowOf(store);
   if (!Number.isSafeInteger(allowance) || allowance <= 0 || !window) return null;
-  if (!(await admitNonPaying(store))) return null;
+  const place = await poolPlace(store);
+  if (exact && place === "unknown") throw new UnknownReplyError("a trial's place this month");
+  if (place !== "in") return null;
   if (store.period?.funded===true && !(await reservePaidResourceWindow(store))) return null;
   return { key: usedKey(store.listId, window), allowance };
 }
@@ -638,6 +650,15 @@ export async function sendTo(
   if (pause === undefined) return { done, rest: emails, stopped: "retry" };
   if (pause) return { done, rest: emails, stopped: "paused", pause };
   const tags = healthTags(store, true, tag?.campaign);
+  // What was taken for a batch that is known not to have gone, given back. A give-back that fails in the same short
+  // outage leaves the counts higher by this batch, and never turns a known no-send into an unknown one (issue #4112).
+  const emailsBack = (n: number, day: MailDay) =>
+    release(store, n, day).then((back) => { if (!back) throw new UnknownReplyError("a batch's emails, given back"); }).catch((error) => console.error("giving back a batch's emails failed", error));
+  const portionBack = (n: number) => rampBack(watched, n).catch((error) => console.error("giving back a batch's portion failed", error));
+  const handBack = async (n: number, day: MailDay) => {
+    await emailsBack(n, day);
+    await portionBack(n);
+  };
   for (let i = 0; i < emails.length; ) {
     const room = await dailyRoom();
     if (room <= 0) return told({ done, rest: emails.slice(i), stopped: "day" });
@@ -649,7 +670,7 @@ export async function sendTo(
     const day = mailDay();
     const reserved = await reserve(store, chunk.length, true, day);
     if (reserved !== "ok") {
-      await rampBack(watched, chunk.length);
+      await portionBack(chunk.length);
       return told({ done, rest: emails.slice(i), stopped: reserved === "month" ? "allowance" : reserved === "unavailable" ? "retry" : reserved });
     }
     // In a sequence, those who allowed their link use to be seen get links that say so (lib/mail-clicks.ts).
@@ -661,11 +682,19 @@ export async function sendTo(
     try {
       tokens = await tokensFor(store.listId as string, chunk, store.handle, counting);
     } catch {
-      await release(store, chunk.length, day);
-      await rampBack(watched, chunk.length);
+      await handBack(chunk.length, day);
       return told({ done, rest: emails.slice(i), stopped: "retry" });
     }
-    const keys = counting?.size ? await rememberLinkKeys(store.listId as string, [...counting].map((email) => ({ email, token: tokens.get(email) ?? "" }))) : new Map<string, string>();
+    // The consented link keys are written before anything goes to the provider (lib/mail-clicks.ts): a write that
+    // failed is a known no-send, like an unknown token read above, so what was taken for the batch is given back and
+    // the batch is tried again later (issue #4107: it threw out of here with the month, the day and the portion taken).
+    let keys: Map<string, string>;
+    try {
+      keys = counting?.size ? await rememberLinkKeys(store.listId as string, [...counting].map((email) => ({ email, token: tokens.get(email) ?? "" }))) : new Map<string, string>();
+    } catch {
+      await handBack(chunk.length, day);
+      return told({ done, rest: emails.slice(i), stopped: "retry" });
+    }
     const messages: BatchMessage[] = chunk
       .filter((email) => tokens.has(email))
       .map((email) => {
@@ -678,8 +707,7 @@ export async function sendTo(
     if (outcome === "waiting") {
       // This invocation made no provider send. Existing allowance/portion
       // reservations may be returned; unknown acceptance never uses this path.
-      await release(store, chunk.length, day);
-      await rampBack(watched, chunk.length);
+      await handBack(chunk.length, day);
       return told({ done, rest: emails.slice(i), stopped: "sender" });
     }
     const refusedHere: { email: string; removed: boolean }[] = [];
@@ -712,7 +740,8 @@ export async function sendTo(
     const refusedTo = new Set(refusedHere.map((r) => r.email));
     const accepted = messages.filter((m) => !refusedTo.has(m.to));
     refused.push(...refusedHere);
-    if (messages.length < chunk.length) await release(store, chunk.length - messages.length, day);
+    // Whoever left the list since was not written to: their share of the month, the day and the portion goes back.
+    if (messages.length < chunk.length) await handBack(chunk.length - messages.length, day);
     // What a bounce or a complaint is later measured against.
     await noteSent(watched, accepted.length);
     for (const m of accepted) done.push(m.to);

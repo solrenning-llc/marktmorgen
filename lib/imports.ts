@@ -166,7 +166,7 @@ export async function reserveMoved(store: Store, n: number, now = Date.now()): P
 }
 
 /**
- * reserveMoved for a caller that refuses on an unknown answer (a members import's start): the same rules and the same
+ * reserveMoved for a caller that refuses on an unknown answer (an import's start or its emails): the same rules and the same
  * counter, but a count whose reply has another shape throws UnknownReplyError (CX-123 rule 24) instead of answering 0.
  * What that reply may have taken is not given back.
  */
@@ -1732,6 +1732,13 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   // written to. A portion not yet open is waited for; nobody is dropped.
   const portion = paused ? MAIL_CHUNK : await rampRoom(job.sid, Math.min(MAIL_CHUNK, waiting));
   if (portion <= 0) return "retry";
+  /**
+   * What was taken from the portion and did not go is given back to it. Never thrown: what went by then is counted and
+   * saved whatever this answers, and one that fails leaves the portion smaller until the next one opens.
+   */
+  const unsent = (n: number) => rampBack(job.sid, n).catch((error) => console.error("giving back an import's portion failed", error));
+  /** The day's or the month's figure not given back: it stays counted, and the step goes on, its own counts saved. */
+  const keptTaken = (error: unknown) => console.error("giving back the emails an import did not send failed", error);
   // The portion is read first and taken off by name after (independent review on #2881, L3): SPOP took addresses
   // on the server even when its reply came back unreadable, and nobody knew which, so they were neither emailed
   // nor counted. SRANDMEMBER changes nothing: an answer in any shape but a list of addresses gives the portion back
@@ -1740,7 +1747,7 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   const read = repliesFor(await redisPipeline([["SRANDMEMBER", mailKey(job.id), portion]]), 1);
   const emails = read ? stringList(read[0]) : null;
   if (emails === null || emails.length === 0) {
-    if (!paused) await rampBack(job.sid, portion);
+    if (!paused) await unsent(portion);
     if (emails === null) throw new UnknownReplyError("the addresses an import took to email");
     return "retry";
   }
@@ -1750,18 +1757,17 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   // Then SREM of exactly those, in its exact shape: all of them gone. Any other answer, or a reply lost on the way
   // back, puts the same addresses back (SADD of one still there changes nothing), gives the portion back and
   // throws, so the step is left as it was, still mailing (runImport), with every address queued.
-  const taken = countOf(repliesFor(await redisPipeline([["SREM", mailKey(job.id), ...emails]]), 1)?.[0]);
+  const putBack = () => redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]).catch((error) => console.error("putting back the addresses an import did not email failed", error));
+  const taken = countOf(repliesFor(await redisPipeline([["SREM", mailKey(job.id), ...emails]]).catch(() => null), 1)?.[0]);
   if (taken !== emails.length) {
-    await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
-    if (!paused) await rampBack(job.sid, portion);
+    await putBack();
+    if (!paused) await unsent(portion);
     throw new UnknownReplyError("the addresses an import took to email");
   }
   if (paused) {
     job.counts.unmailed += emails.length;
     return "more";
   }
-  /** What was taken from the portion and did not go is given back to it. */
-  const unsent = (n: number) => rampBack(job.sid, n);
   const members = job.kind === "members";
   // A member's email carries its store's stats id as well (moveTags), so a bounce for good or a spam report keeps
   // their no as the stop mark of that store's reminders, which their reminder reads (review of #3476, MEDIUM 2).
@@ -1782,7 +1788,7 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
     // For members, what waits is the invitation's field; the address is in it.
     for (const email of emails) letters.push(members ? await inviteEmail(store, email) : await movedEmail(store, job, email));
   } catch (error) {
-    await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
+    await putBack();
     await unsent(portion);
     throw error;
   }
@@ -1824,7 +1830,7 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
       refused = await leftListAmong(listId, tos);
       if (members) for (const stopped of await remindersStoppedAmong(store, tos)) refused.add(stopped);
     } catch (error) {
-      await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
+      await putBack();
       await unsent(portion);
       throw error;
     }
@@ -1844,31 +1850,38 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   // The company's day first: over it, the same buyers wait for tomorrow.
   const day = mailDay();
   if (!(await reserveDay(messages.length, day))) {
-    await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
+    await putBack();
     await unsent(portion);
     return "retry";
   }
   // Then the store's month (its plan's emails, or Store's own figure): past it, the rest are not emailed. A members
   // import sends from what it took for the whole file when it started (ImportJob.held), saved as taken before the
   // send, so an email that may have gone is never given back; one started before that takes from the month here.
+  // A count, or a trial's place, that is not known is no "none left" (holdMoved): nothing is sent, the addresses wait again, and the day's and the
+  // list's go back. What the month may have counted by then stays counted.
   const held = job.held;
-  const room = held ? Math.min(messages.length, Math.max(0, held.n)) : await reserveMoved(store, messages.length);
+  const room = held ? Math.min(messages.length, Math.max(0, held.n)) : await holdMoved(store, messages.length).catch(async (error: unknown): Promise<never> => {
+    await putBack();
+    await releaseDay(messages.length, day).catch(keptTaken);
+    await unsent(portion);
+    throw error;
+  });
   const sending = messages.slice(0, room);
   if (held && room > 0) {
     held.n -= room;
     // That save confirmed in its exact shape before anything is sent (CX-123 rule 24; second review on #3384, LOW 1):
     // on any other reply nothing is sent, the addresses wait again, and nothing is given back on it, since the
     // import may have saved the smaller hold; those then stay counted, never given back for emails that may go.
-    const saved = repliesFor(await redisPipeline([saveJob(job)]), 1)?.[0];
+    const saved = repliesFor(await redisPipeline([saveJob(job)]).catch(() => null), 1)?.[0];
     if (saved !== "OK") {
       held.n += room;
-      await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
-      await releaseDay(messages.length, day);
+      await putBack();
+      await releaseDay(messages.length, day).catch(keptTaken);
       await unsent(portion);
       throw new UnknownReplyError("an import's hold saved before its send");
     }
   }
-  if (sending.length < messages.length) await releaseDay(messages.length - sending.length, day);
+  if (sending.length < messages.length) await releaseDay(messages.length - sending.length, day).catch(keptTaken);
   if (sending.length === 0) {
     job.counts.unmailed += messages.length + refusedCount;
     await unsent(portion);
@@ -1880,10 +1893,10 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   // not confirmed written sends nothing: the same addresses go back, what was taken for them is given back as for a
   // send tried again, and the step is tried again, the job saved with its hold as it was.
   const giveBack = async () => {
-    await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
+    await putBack();
     if (held) held.n += sending.length;
-    else await releaseMoved(store, sending.length);
-    await releaseDay(sending.length, day);
+    else await releaseMoved(store, sending.length).catch(keptTaken);
+    await releaseDay(sending.length, day).catch(keptTaken);
     await unsent(portion);
   };
   if (members) {

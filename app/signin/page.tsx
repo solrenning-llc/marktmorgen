@@ -93,7 +93,7 @@ const NOTICES: Record<string, { title: string; body: string; tone?: "success" }>
   },
   "move-error": {
     title: "The move did not finish",
-    body: "Nothing was changed. Log in and try again.",
+    body: "Log in and try again. If your store is not there, the address was changed: log in with the new one.",
   },
   // The company handles a set number of address changes a calendar month in UTC, paying stores apart from the others (#2271).
   "move-paused": {

@@ -234,6 +234,14 @@ async function main(): Promise<void> {
   const fullTap = { ...seen, locks: new Map(seen.locks) };
   is(`its commands, the scripts' own included (${fullTap.commands}), are within MOVE_TAP_COMMANDS_UNCONTENDED`, fullTap.commands <= num("MOVE_TAP_COMMANDS_UNCONTENDED"), true);
   is(`its pipelines (${fullTap.pipelines}) are within MOVE_TAP_PIPELINES`, fullTap.pipelines <= num("MOVE_TAP_PIPELINES"), true);
+  // The same account back at its first address, the key of its first store's id missing: the move writes that key first.
+  const id = (await storeForEmail(TO))!.sid;
+  await realPipeline([["DEL", `nl:store:id:${id}`]]);
+  is("the full account moves with its id's key missing", await tap(TO, FROM), "moved");
+  is("and that key leads to the new address", (await realPipeline([["GET", `nl:store:id:${id}`]]))[0], FROM);
+  is(`its commands then (${seen.commands}) are within MOVE_TAP_COMMANDS_UNCONTENDED`, seen.commands <= num("MOVE_TAP_COMMANDS_UNCONTENDED"), true);
+  is(`its pipelines then (${seen.pipelines}) are within MOVE_TAP_PIPELINES, and are the most`, seen.pipelines === num("MOVE_TAP_PIPELINES"), true);
+  is(`its bytes then (${seen.bytes}) are within MOVE_TAP_BYTES_UNCONTENDED`, seen.bytes <= num("MOVE_TAP_BYTES_UNCONTENDED"), true);
   // Each byte of a record may be escaped once on the wire (a quote or a backslash in its text: two bytes), so the
   // bytes measured with plain text count twice in the bound.
   is(`its bytes both ways (${fullTap.bytes}) are within MOVE_TAP_BYTES_UNCONTENDED`, fullTap.bytes <= num("MOVE_TAP_BYTES_UNCONTENDED"), true);

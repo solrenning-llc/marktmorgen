@@ -696,7 +696,10 @@ export default function DevelopersPage() {
           whether the buyer disputed it. For a membership or payment plan, and when nothing was charged, both are{" "}
           <code className="font-mono">null</code>: not read here, which is not the same as none. Add the{" "}
           <code className="font-mono">refund.issued</code> and <code className="font-mono">dispute.opened</code> webhooks in
-          your studio to be told of each one, or read them in Stripe&apos;s own API with your own Stripe key.
+          your studio to be told of each one, or read them in Stripe&apos;s own API with your own Stripe key. In{" "}
+          <code className="font-mono">refund.issued</code>, <code className="font-mono">total_refunded_cents</code> is all
+          that was refunded so far, and <code className="font-mono">amount_refunded_cents</code> is this refund alone, or{" "}
+          <code className="font-mono">null</code> if Stripe did not say how much was refunded before it.
         </p>
         <p>
           The list is in the order Stripe keeps checkouts: newest first by{" "}

@@ -2,12 +2,12 @@
  * An account's move holds the lock of each of its stores and reads it again (lib/store.ts withStores). A store with no
  * record then, or with one that did not read, was left out, and the move went on: the old address's list was deleted,
  * the move was answered as done, and that store was on neither address's list. Now the move stops as busy before it
- * changes either address or list.
+ * changes either address or list. Only a store deleted since the list was read is left out.
  *
  * Synthetic accounts only; the in-memory Redis.
  */
 import { createHash } from "node:crypto";
-import { accountStores, claimHandle, createStore, moveAccount, storeForEmail } from "@/lib/store";
+import { accountStores, claimHandle, createStore, deleteStore, moveAccount, storeForEmail } from "@/lib/store";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -55,7 +55,7 @@ const otherKey = (stores: { extra: boolean; sid: string }[]) => ownerKey(`#${sto
 async function main(): Promise<void> {
   redis.clear();
   part("Another store that is not read under its lock stops the move before it writes or deletes anything");
-  for (const [what, answer] of [["a record that does not read", "{"], ["no record", null]] as const) {
+  for (const [what, answer, listed] of [["a record that does not read", "{", 1], ["one that does not read, off the list", "{", 0], ["no record, still on the list", null, 1]] as const) {
     const { from, to } = await account();
     const key = otherKey(await accountStores(from));
     let locked = false;
@@ -63,7 +63,8 @@ async function main(): Promise<void> {
     const unread = async (batch: Batch) => {
       if (batch[0][0] === "SET" && batch[0][1] === key.replace(":owner:", ":lock:")) locked = true;
       changes.push(...written(batch));
-      return locked && batch.length === 1 && batch[0][0] === "GET" && batch[0][1] === key ? [answer] : undefined;
+      if (!locked || batch[0][0] !== "GET" || batch[0][1] !== key) return undefined;
+      return batch.length === 1 ? [answer] : [answer, listed];
     };
     is(
       `${what}: busy, nothing written or deleted, both stores on their account`,
@@ -86,6 +87,24 @@ async function main(): Promise<void> {
       return undefined;
     };
     is("the error goes up, nothing written or deleted, both stores on their account", [await move(from, to, lost), locked, changes, await names(from, to), await storesOf(from)], ["UnknownReplyError", true, [], ["First", null], ["First", "Other"]]);
+  }
+
+  part("Another store deleted after the list was read does not stop a move");
+  {
+    const { from, to } = await account();
+    const stores = await accountStores(from);
+    const key = otherKey(stores);
+    let deleted: unknown = null;
+    const meanwhile = async (batch: Batch) => {
+      if (deleted !== null || batch[0][0] !== "SET" || batch[0][1] !== key.replace(":owner:", ":lock:")) return undefined;
+      deleted = false;
+      const hooked = redis.pipeline;
+      redis.pipeline = real;
+      deleted = (await deleteStore(`#${stores.find((s) => s.extra)!.sid}`, async () => undefined)).ok;
+      redis.pipeline = hooked;
+      return undefined;
+    };
+    is("the account moves with the store it has", [await move(from, to, meanwhile), deleted, await names(from, to), await storesOf(from), await storesOf(to)], ["ok", true, [null, "First"], [], ["First"]]);
   }
 
   part("Another store that is gone, its id still in the account's list, does not stop a move");

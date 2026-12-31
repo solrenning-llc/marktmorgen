@@ -20,11 +20,16 @@ export const SUPPORT_ADDRESS = "support@marktmorgen.com";
 
 export const moneyOf = (cents: number, currency: string): string => formatMoney(cents, currency.toUpperCase());
 
-/** What happens to the store once the refund is made, in the order it happens. */
-export function refundEffects(o: { assistant: boolean }): string[] {
+/**
+ * What happens to the store once the refund is made, in the order it happens. `over`: the plan has ended already, today
+ * or, after a refund that took its time, at the end of its period: the days are counted from then (#6302).
+ */
+export function refundEffects(o: { assistant: boolean; over?: boolean }): string[] {
   return [
-    "Your plan ends today. Your checkout stops taking payments today, and the other paid features of your plan stop with it.",
-    `Your store stays as it is for ${CLOSING_DAYS} days: its page, products, files, courses, community, contacts and orders, and your buyers go on reaching what they bought. Then it closes.`,
+    o.over
+      ? "Your plan has ended. Your checkout and the other paid features of your plan stopped with it."
+      : "Your plan ends today. Your checkout stops taking payments today, and the other paid features of your plan stop with it.",
+    `Your store stays as it is for ${CLOSING_DAYS} days${o.over ? " from the day your plan ended" : ""}: its page, products, files, courses, community, contacts and orders, and your buyers go on reaching what they bought. Then it closes.`,
     `We email you when your plan ends, ${WARN_MONTH_DAYS} days before your store closes and ${WARN_WEEK_DAYS} days before it, each time with the date. Starting a plan again before then keeps your store.`,
     "When it closes, its files are removed, and the renewals of the memberships and payment plans you sold through it are stopped at Stripe, each at the end of the period already paid.",
     `Within ${ERASE_WITHIN_DAYS} days of closing, usually the same day, everything else it keeps with us is deleted, your buyers' access to what they bought from it included. Every sale, refund and payout stays on your own Stripe account.`,
@@ -77,7 +82,7 @@ export function planRefundLetter(o: { store: string; cents: number; currency: st
     `We refunded ${moneyOf(o.cents, o.currency)} for your Marktmorgen plan for ${store}, to the card or account you paid with.`,
     o.pending ? "Your bank is still processing it, and it may take a few days to show." : "Your bank may take a few days to show it.",
     "",
-    ...refundEffects({ assistant: o.assistant }),
+    ...refundEffects({ assistant: o.assistant, over: true }),
     "",
     "If you have a question, reply to this email.",
     "",
@@ -130,7 +135,7 @@ export function planRefundPartLetter(o: { store: string }): { subject: string; t
     text: [
       `Only part of the refund you asked for on your Marktmorgen plan for ${store} went through; our payment provider did not take the rest.`,
       "",
-      "Your plan is set to stop at the end of the period you paid for, and nothing more will be charged for it.",
+      "Your plan does not renew, and nothing more will be charged for it.",
       `Reply to this email or write to ${SUPPORT_ADDRESS}, and we will settle the rest of your refund.`,
       "",
       "Marktmorgen",

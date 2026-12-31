@@ -52,7 +52,7 @@ async function main() {
   is("one refund, for the amount shown; the plan ended", [a.refunds().map((r) => r.amount), a.sub().status, (await a.store()).subscriptionActive], [[6_900], "canceled", false]);
   is("one email, to the store's own address", world.emails.map((e) => e.to), [who.store.email]);
   const letter = world.emails[0];
-  is("it says the amount and that the plan ended", [letter.text.includes("We refunded $69 for your Marktmorgen plan"), letter.text.includes("Your plan ends today"), letter.subject.endsWith("your plan payment was refunded")], [true, true, true]);
+  is("it says the amount and that the plan ended", [letter.text.includes("We refunded $69 for your Marktmorgen plan"), letter.text.includes("Your plan has ended."), letter.subject.endsWith("your plan payment was refunded")], [true, true, true]);
   is("sent under the refund's own key, so a retry never sends it twice", letter.key.includes(`plan-refund-told:${a.refunds()[0].id}`), true);
   is("the same pass again: nothing more", [(await post(pass)).done, a.refunds().length, world.emails.length], ["review", 1, 1]);
 
@@ -124,6 +124,26 @@ async function main() {
     if (first !== "succeeded") is(`${first}: with the whole amount`, mine()[0].text.includes("We refunded $138 for your Marktmorgen plan"), true);
   }
 
+  // The plan reaches the end of its paid period while the first refund is pending: the emails of the daily job say what is true then.
+  for (const late of ["succeeded", "failed"] as const) {
+    const m = await paidShop({ at: NOW - 2 * DAY });
+    const next = m.addPayment(NOW - DAY);
+    who.store = await m.store();
+    const one = world.charges.slice(-2)[0];
+    const waiting = { id: `re_late${late}`, object: "refund", charge: one.id, payment_intent: one.payment_intent, amount: 6_900, currency: "usd", status: "pending", created: NOW, metadata: { plan_refund: who.store.sid } };
+    world.refunds.push(waiting);
+    one.amount_refunded = 6_900;
+    m.sub().cancel_at_period_end = true;
+    await redis.pipeline([["HSET", ENDING_KEY, who.store.sid, JSON.stringify({ s: m.subId, at: NOW - 60, t: NOW - 60, m: 1, p: [{ c: one.id, a: 6_900 }, { c: next, a: 6_900 }] })]]);
+    await post(await issueReview(who.store.sid, 6_900));
+    m.sub().status = "canceled";
+    waiting.status = late;
+    world.emails = [];
+    await finishPlanRefunds(Date.now() + 10_000, NOW + 8 * DAY);
+    const [sent, ...more] = world.emails.filter((e) => e.to === who.store!.email).map((e) => e.text);
+    is(`${late} after the plan's own end: one email, and the note goes`, [typeof sent, more.length, await m.note()], ["string", 0, null]);
+    is(`${late} after the plan's own end: nothing is said to end today or to stop later`, [/ends today|taking payments today|set to stop/.test(sent), sent.includes(late === "succeeded" ? "for 30 days from the day your plan ended" : "Your plan does not renew, and nothing more will be charged for it.")], [false, true]);
+  }
   is("the notice of a refund on its way never says that nothing would be refunded", [REFUND_DONE.ending.body.includes("nothing is refunded"), REFUND_DONE.ending.body.includes("all or part of the refund did not go through")], [false, true]);
 
   part("Another amount than the page showed");

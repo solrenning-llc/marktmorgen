@@ -7,9 +7,16 @@ import { NewTab } from "@/components/new-tab";
 import { toast } from "@/components/toast";
 import { type CrmField, crmUrl, fieldValue, MAX_FIELD_VALUE, severalPicked, whatsappLink } from "@/lib/crm-rules";
 
-/** What a field's box holds when the person changed it since the page was sent; null when they did not. */
+/**
+ * What a field's box holds when the person changed it since the page was sent; null when they did not. A saved value that
+ * the box cannot show, such as words in what is a date now, is not a change: it is compared with what the box makes of it.
+ */
 function heldEarly(box: Element | null | undefined, options: string[]): string | null {
-  if (box instanceof HTMLInputElement) return box.value === box.defaultValue ? null : box.value;
+  if (box instanceof HTMLInputElement) {
+    const untouched = box.cloneNode() as HTMLInputElement;
+    untouched.value = box.defaultValue;
+    return box.value === untouched.value ? null : box.value;
+  }
   if (box instanceof HTMLSelectElement) return box.selectedIndex === Math.max(0, [...box.options].findIndex((one) => one.defaultSelected)) ? null : box.value;
   const ticks = [...(box?.querySelectorAll("input") ?? [])];
   return ticks.some((one) => one.checked !== one.defaultChecked) ? options.filter((_, i) => ticks[i]?.checked).join("\n") : null;

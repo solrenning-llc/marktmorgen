@@ -32,7 +32,19 @@ const says = (status: number, body: unknown) => async () => new Response(JSON.st
 
 /** What the page asks of a box as it becomes ready: what it holds, and what it was sent with. */
 class HTMLInputElement {
-  constructor(readonly value: string, readonly defaultValue: string, readonly checked = false, readonly defaultChecked = false) {}
+  private held = "";
+  constructor(value: string, readonly defaultValue: string, readonly checked = false, readonly defaultChecked = false, readonly shows = (text: string) => text) {
+    this.value = value;
+  }
+  get value() {
+    return this.held;
+  }
+  set value(text: string) {
+    this.held = this.shows(text);
+  }
+  cloneNode() {
+    return new HTMLInputElement(this.held, this.defaultValue, this.checked, this.defaultChecked, this.shows);
+  }
 }
 class HTMLSelectElement {
   readonly options: { defaultSelected: boolean }[];
@@ -132,6 +144,19 @@ async function main() {
   await page.settle();
   is("the one that is left is saved, the others stay, and are still said as not saved", [sent, holds(), words(page.tree()).includes("4 contact fields have unsaved changes")], [["New city"], now, true]);
   page.unmount();
+
+  part("Saved values that their boxes cannot show, as after the kind of a field was changed");
+  sent = [];
+  const day = (text: string) => (/^\d{4}-\d{2}-\d{2}$/.test(text) ? text : "");
+  const line = (text: string) => text.replace(/\n/g, "");
+  const odd = { day: "next week", line: "Mail\nPhone" };
+  const kinds = [several("day", "date"), several("line", "text")];
+  const still = await drawn(kinds, odd, { day: new HTMLInputElement(odd.day, odd.day, false, false, day), line: new HTMLInputElement(odd.line, odd.line, false, false, line) });
+  is("untouched, neither is said as not saved nor sent", [words(still.tree()).includes("Contact fields match the last confirmed values."), sent], [true, []]);
+  still.unmount();
+  const put = await drawn(kinds, odd, { day: new HTMLInputElement("2027-01-05", odd.day, false, false, day), line: new HTMLInputElement("Mail", odd.line, false, false, line) });
+  is("changed, both are", words(put.tree()).includes("2 contact fields have unsaved changes"), true);
+  put.unmount();
 
   part("Left as it was");
   const old = await opened("text", "Saved  long ago");

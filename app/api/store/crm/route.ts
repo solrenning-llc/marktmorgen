@@ -5,7 +5,7 @@ import { refusedJson } from "@/lib/studio-route";
 import { lockedFor } from "@/lib/two-step";
 import { lockRead } from "@/lib/two-step-unknown";
 import { ensureStatsId } from "@/lib/store";
-import { type Deal, DEAL_ID, FIRST_PIPELINE_ID, newCrmId, pipelineLimit, readFollowUp, parseDeal, parseFields, parseStages } from "@/lib/crm-rules";
+import { type Deal, DEAL_ID, FIRST_PIPELINE_ID, fieldValue, newCrmId, pipelineLimit, readFollowUp, parseDeal, parseFields, parseStages } from "@/lib/crm-rules";
 import { type AccessMap, PIPELINE_ACCESS_REFUSAL, accessOf, pipelineOfStage, visiblePipelines } from "@/lib/pipeline-access-rules";
 import { readPipelineAccess } from "@/lib/pipeline-access";
 import { dealEnteredStage } from "@/lib/deal-stage-trigger";
@@ -90,7 +90,8 @@ export async function POST(request: NextRequest) {
       const generation = readPageMark(statsId, person, body.mark);
       if (generation === null) return refuse("stale", 409);
       const ok = await setValue(statsId, person, field, body.value, store, generation);
-      return ok ? Response.json({ ok: true }) : refuse("value");
+      // In the form it was kept in, which the page shows.
+      return ok ? Response.json({ ok: true, value: fieldValue(field, body.value) }) : refuse("value");
     }
     if (body.action === "stages") {
       // Whatever pipeline is first now is the one these stages replace: that one is checked, and writeStages

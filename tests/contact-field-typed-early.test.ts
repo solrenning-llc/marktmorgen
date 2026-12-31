@@ -5,7 +5,7 @@
  * next leaving of the field sent back to the store (the WebKit run of #6142, 29 December 2026: growth-contact.mjs).
  */
 import { PersonFields } from "@/components/person-fields";
-import type { CrmField } from "@/lib/crm-rules";
+import { type CrmField, fieldValue } from "@/lib/crm-rules";
 import { done, is, part } from "./check";
 import { mount } from "./client-hooks";
 
@@ -23,12 +23,18 @@ Object.assign(globalThis, { window: nobody, document: nobody });
 /** A made-up number, built in parts so no file holds a phone number (scripts/check_public_data.py). */
 const PHONE = ["+1", "555", "010", "0199"];
 let sent: string[] = [];
-let answer: () => Promise<Response>;
+let answer: (value: string) => Promise<Response>;
 globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
   sent.push(JSON.parse(String(init?.body)).value);
-  return answer();
+  return answer(sent[sent.length - 1]);
 }) as typeof fetch;
 const says = (status: number, body: unknown) => async () => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+/** The server as it is: it keeps a value in the field's own form, by the field's kind as it is now, and says which. */
+const keeps = (type: string) => async (value: string) => {
+  const kept = fieldValue({ ...field, type } as CrmField, value);
+  return kept === null ? says(400, { ok: false, error: "value" })() : says(200, { ok: true, value: kept })();
+};
 
 /** What the page asks of a box as it becomes ready: what it holds, and what it was sent with. */
 class HTMLInputElement {
@@ -112,16 +118,40 @@ async function main() {
   for (const heard of [false, true]) {
     part(`What the store keeps is what the box shows, typed ${heard ? "when" : "before"} the page was ready`);
     for (const [type, typed, kept] of [["text", "  Acme   West  ", "Acme West"], ["number", "0012", "12"], ["url", "example.com", "https://example.com/"], ["phone", PHONE.join(" "), PHONE.join("")]]) {
-      answer = says(200, { ok: true });
+      answer = keeps(type);
       let person = await opened(type, "Old name", heard ? undefined : typed);
       await person.leave(typed, heard);
-      is(`${type}: sent, shown and said as saved in that form`, [sent, person.box(), person.text().includes("Contact fields match the last confirmed values.")], [[kept], kept, true]);
+      is(`${type}: sent as typed, shown and said as saved in that form`, [sent, person.box(), person.text().includes("Contact fields match the last confirmed values.")], [[typed], kept, true]);
+      await person.leave(String(person.box()));
+      is(`${type}: and not sent again`, sent, [typed]);
       person.page.unmount();
       person = await opened(type, kept, heard ? undefined : typed);
       await person.leave(typed, heard);
-      is(`${type}: when that is what is saved already, nothing is sent and nothing is said as not saved`, [sent, person.box(), person.text().includes("Contact fields match the last confirmed values.")], [[], kept, true]);
+      is(`${type}: the same when that is what is saved already`, [sent, person.box(), person.text().includes("Contact fields match the last confirmed values.")], [[typed], kept, true]);
       person.page.unmount();
     }
+  }
+
+  part("The field became of another kind since the page was opened: the server's form is what counts");
+  for (const heard of [false, true]) {
+    for (const [was, is_, before, kept] of [["text", "number", "Old name", "12"], ["number", "text", "12", "0012"]]) {
+      answer = keeps(is_);
+      const person = await opened(was, before, heard ? undefined : "0012");
+      await person.leave("0012", heard);
+      is(`${was} then, ${is_} now, typed ${heard ? "when" : "before"} the page was ready: the box shows what was kept`, [sent, person.box(), person.text().includes("Contact fields match the last confirmed values.")], [["0012"], kept, true]);
+      person.page.unmount();
+    }
+  }
+
+  part("Filled in by the browser once the page was ready, which React does not hear");
+  for (const refused of [true, false]) {
+    answer = refused ? says(400, { ok: false, error: "value" }) : keeps("text");
+    const person = await opened();
+    await person.leave("New name");
+    is(refused ? "refused: the entry is still in its box" : "saved: it stays", [sent, person.box()], [["New name"], "New name"]);
+    await person.leave(String(person.box()));
+    is(refused ? "left again, it is tried again, never the value of before" : "left again, nothing is sent", sent, refused ? ["New name", "New name"] : ["New name"]);
+    person.page.unmount();
   }
 
   part("Several fields changed before the page was ready, of every kind");

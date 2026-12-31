@@ -5,7 +5,7 @@ import { useLeaveGuard } from "@/components/leave-guard";
 import { crmAnswer, crmRefusalMessage } from "@/lib/crm-response";
 import { NewTab } from "@/components/new-tab";
 import { toast } from "@/components/toast";
-import { type CrmField, crmUrl, fieldValue, MAX_FIELD_VALUE, severalPicked, whatsappLink } from "@/lib/crm-rules";
+import { type CrmField, crmUrl, MAX_FIELD_VALUE, severalPicked, whatsappLink } from "@/lib/crm-rules";
 
 /**
  * What a field's box holds when the person changed it since the page was sent; null when they did not. A saved value that
@@ -58,15 +58,9 @@ export function PersonFields({ person, fields, initial, mark }: { person: string
 
   async function save(field: CrmField, typed: string) {
     if (writing.current || uncertain.current) return;
-    const before = saved[field.id] ?? "";
-    if (typed === before) return;
-    // Sent, and shown once saved, in the form the store keeps it (lib/crm.ts, setValue), so what the page says is saved is.
-    const value = fieldValue(field, typed) ?? typed;
-    const show = () => setValues((v) => (v[field.id] === typed ? { ...v, [field.id]: value } : v));
-    if (value === before) {
-      setMessage("");
-      return show();
-    }
+    if ((saved[field.id] ?? "") === typed) return;
+    // What the box holds, though React may not have heard it change: kept there whatever the answer is.
+    setValues((v) => ({ ...v, [field.id]: typed }));
     writing.current = true;
     setPending(true);
     setMessage("");
@@ -74,12 +68,14 @@ export function PersonFields({ person, fields, initial, mark }: { person: string
       const response = await fetch("/api/store/crm", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "value", person, field: field.id, value, mark }),
+        body: JSON.stringify({ action: "value", person, field: field.id, value: typed, mark }),
       });
       const answer = crmAnswer(response.ok, await response.json().catch(() => null));
       if (answer.ok) {
-        setSaved((s) => ({ ...s, [field.id]: value }));
-        show();
+        // Shown in the form that the store kept it in, which the server says: the field may have changed since this page.
+        const kept = answer.value ?? typed;
+        setSaved((s) => ({ ...s, [field.id]: kept }));
+        setValues((v) => (v[field.id] === typed ? { ...v, [field.id]: kept } : v));
         toast(`${field.name} saved.`);
         return;
       }

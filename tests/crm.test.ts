@@ -113,6 +113,8 @@ async function main(): Promise<void> {
   is("a field sent twice by name, refused", (await call_({ action: "fields", fields: [{ id: "aaaaaa", name: "A", type: "text" }, { id: "bbbbbb", name: "a", type: "text" }] })).error, "fields");
   const person = personKey(store.statsId!, "dana@example.com");
   is("an answer kept", (await call_({ action: "value", person, field: "offer1", value: "Coaching", mark: pageMark(store.statsId!, person, 0) })).ok, true);
+  is("the page is told the form that an answer was kept in", (await call_({ action: "value", person, field: "seats1", value: " 0012 ", mark: pageMark(store.statsId!, person, 0) })).value, "12");
+  is("and that one taken off is kept as empty", (await call_({ action: "value", person, field: "seats1", value: "", mark: pageMark(store.statsId!, person, 0) })).value, "");
   is("an answer the field does not keep, refused", (await call_({ action: "value", person, field: "seats1", value: "lots", mark: pageMark(store.statsId!, person, 0) })).ok, false);
   is("an unknown field, refused", (await call_({ action: "value", person, field: "nope00", value: "x", mark: pageMark(store.statsId!, person, 0) })).error, "unknown");
   is("read back for the person", await readValues(store.statsId, person, await readFields(store.statsId)), { offer1: "Coaching" });

@@ -47,18 +47,33 @@ one = [run(T), run(G, verdict=CH)]
 check("the answer gets the conference of the first reviewer, from the head reviewed to the new one, and the other one's only when that is READY",
       [step(pr(B), one + rs, [answer(A, B)]) for rs in ([], [run(T, B, A)], [run(T, B, A, CH)])],
       [("run", [ask(T, B, A)]), ("run", [ask(G, B, A)]), ("wait", f"the author's answer to the reviews at {B}")])
-check("an answer that changed no file is for a person, in either round, whatever was run after it",
+check("an answer that changed no file gets the conference of who left something open at that head, and of nobody else (DC (e))",
       [step(pr(A), rs, [answer(A, A)]) for rs in (one, one + [run(G, A, A)], one + [run(T, A, A), run(G, A, A)])]
       + [step(pr(B), one + [run(T, B, A), run(G, B, A, CH)], [answer(A, B), answer(B, B)])],
-      [("person", f"answer {n} changed no file, so who owes its conference is read in the reviews (DC (e))") for n in (1, 1, 1, 2)])
-check("so is one that left another head with the same files",
+      [("run", [ask(G, A, A)]), ("done", A), ("person", f"not of the PR's reviews and answers: first conference of {T} at {A}"), ("run", [ask(G, B, B, n=2)])])
+check("one that left another commit with the same files is for a person",
       [step(pr(B), one, [answer(A, B, False)]), step(pr(C), one + [run(T, B, A), run(G, B, A, CH)], [answer(A, B), answer(B, C, False)])],
-      [("person", f"answer {n} changed no file, so who owes its conference is read in the reviews (DC (e))") for n in (1, 2)])
-old = [run(T, found=True), run(G, found=True)]
-check("READY with a defect that was in the base already keeps nothing waiting: the second reviewer is asked, and then no other run is owed",
-      [step(pr(), old[:1]), step(pr(), old)], [("run", [ask(G)]), ("done", A)])
-check("an answer that corrects it all the same gets its conferences", [step(pr(B), old, [answer(A, B)]), step(pr(B), old + [run(T, B, A), run(G, B, A)], [answer(A, B)])],
-      [("run", [ask(T, B, A)]), ("done", B)])
+      [("person", f"answer {n} changed no file and leaves another commit, {x}, which no review is of") for n, x in ((1, B), (2, C))])
+said = [run(T, found=True), run(T, A, A, found=True)]
+check("a defect that the first reviewer says was in the base has its situation written by it, and only then is the other one called, at the same head",
+      [step(pr(), said[:1]), step(pr(), said[:1], [answer(A, A)]), step(pr(), said, [answer(A, A)]), step(pr(), said + [run(G)], [answer(A, A)])],
+      [("wait", f"the author's answer to the reviews at {A}"), ("run", [ask(T, A, A)]), ("run", [ask(G)]), ("done", A)])
+check("and one that the other one says so has it written by that one alone",
+      [step(pr(), [run(T), run(G, found=True)] + rs, [answer(A, A)]) for rs in ([], [run(G, A, A, found=True)])], [("run", [ask(G, A, A)]), ("done", A)])
+check("each by its own when both have one, the first reviewer's first, in a PR whose reviewers were called at once",
+      [step(pr(at_once=True), [run(T, found=True), run(G, found=True)] + rs, [answer(A, A)]) for rs in ([], [run(T, A, A)], [run(T, A, A), run(G, A, A)])],
+      [("run", [ask(T, A, A), ask(G, A, A)])] + [("run", [ask(G, A, A)]), ("done", A)])
+check("and by one alone when only it has one, wherever the other one's review counts already",
+      [step(pr(at_once=True), [run(T, found=True), run(G)] + rs, [answer(A, A)]) for rs in ([], [run(T, A, A)])], [("run", [ask(T, A, A)]), ("done", A)])
+later = said + [run(G, verdict=CH), run(T, B, A, n=2), run(G, B, A, CH, n=2)]
+check("an answer that the first reviewer had before the other one was called is not one of the two rounds after it",
+      [step(pr(C), later + rs, [answer(A, A), answer(A, B), answer(B, C)]) for rs in ([], [run(T, C, B, n=3), run(G, C, B, CH, n=3)])],
+      [("run", [ask(T, C, B, n=3)]), ("ended", f"the second round ended with CHANGES at {C} (DC (i) and (m))")])
+check("nor is it called while what the first one said again is open", step(pr(), [run(T, verdict=CH), run(T, A, A, CH)], [answer(A, A)]), ("wait", f"the author's answer to the reviews at {A}"))
+old = [run(T, found=True), run(G)]
+check("READY with a defect that was in the base waits for the answer, and then for the situation of it",
+      [step(pr(), old), step(pr(B), old, [answer(A, B)]), step(pr(B), old + [run(T, B, A), run(G, B, A)], [answer(A, B)])],
+      [("wait", f"the author's answer to the reviews at {A}"), ("run", [ask(T, B, A)]), ("done", B)])
 two = one + [run(T, B, A), run(G, B, A)]
 check("nor after two READY conferences at the head", step(pr(B), two, [answer(A, B)]), ("done", B))
 check("and so when one of them has a finding in its text, which has its situation there",

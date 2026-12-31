@@ -58,10 +58,10 @@ def answer_made(a):
 
 
 def leaves(r):
-    """Whether a run that counts leaves something open for the author. A READY one does not: a defect that a complete review
-    says was in the base already is no fault of the PR, and one of a conference has its situation written there (DC (f) and
-    (g)). The proof and the issue of each such defect are owed before the queue (DC (c), (d) and (j)), not before a run."""
-    return r["verdict"] != "READY"
+    """Whether a run that counts leaves something open for the author: CHANGES, or, in a complete review, a defect that
+    already was in the base, which has no situation yet. In a conference, DC (f) and (g) have each one's
+    situation written, and READY is given with none open; that it was written is read before the queue (DC (j))."""
+    return r["verdict"] != "READY" or r["round"] == 0 and r["found"]
 
 
 def next_step(pr, runs, answers):
@@ -104,26 +104,37 @@ def next_step(pr, runs, answers):
     heads = [next((r["head"] for r in runs if r["counts"]), pr["head"])]
     for n, a in enumerate(answers, 1):
         if a["reviewed"] != heads[-1]: return "person", f"answer {n} is to the head {a['reviewed']}, and the reviews are of {heads[-1]}"
-        if not a["changed"]: return "person", f"answer {n} changed no file, so who owes its conference is read in the reviews (DC (e))"
+        if not a["changed"] and a["head"] != a["reviewed"]:
+            return "person", f"answer {n} changed no file and leaves another commit, {a['head']}, which no review is of"
         heads.append(a["head"])
 
     first, second = REVIEWERS
     kept = {(r["who"], r["round"], r["head"], r["reviewed"]): r for r in runs if r["counts"]}
     refused = lambda *key: any(r["refused"] for r in runs if (r["who"], r["round"], r["head"], r["reviewed"]) == key)
-    whole = next((n for n, h in enumerate(heads) if (second, 0, h, None) in kept), None)   # where the second one's complete review is
+    at_once = pr["at_once"] or not pr["redis"] and any(r["refused"] and (r["who"], r["round"]) == (first, 0) for r in runs)
+
+    # What each reviewer's run at each head is: (who, round, head, reviewed). The second one's is a complete review until it
+    # has one, and then a conference from the last head it reviewed. An answer that changes no file is for the conference of
+    # who left something open at that head, and what the other one did there goes on standing (DC (e)). whole is after which
+    # answer the second one's complete review is: at a head with more than one, the first where nothing of the first
+    # reviewer was open, which is when it is called.
+    slots, seen, whole = [], None, None
+    for n, h in enumerate(heads):
+        mine = (first, n, h, heads[n - 1] if n else None)
+        its = (second, 0, h, None) if seen is None else (second, n, h, seen)
+        if n and h == heads[n - 1]:
+            was, it_was = slots[-1]
+            if was in kept and not leaves(kept[was]): mine = was
+            if it_was in kept and not leaves(kept[it_was]): its = it_was
+        slots.append((mine, its))
+        if its not in kept: continue
+        if seen is None and not at_once and h in heads[n + 1:] and mine in kept and leaves(kept[mine]): continue
+        if seen is None: whole = n
+        seen = h
     before = whole if whole is not None else len(answers)
     if before > ROUNDS or whole is not None and len(answers) - whole > ROUNDS:
         return "person", (f"{len(answers)} answers of the author, {before} of them before the complete review of {second},"
                           f" and DC (m) has at most {ROUNDS} before it and {ROUNDS} after")
-
-    # What each reviewer's run at each head is: (who, round, head, reviewed). The second one's is a complete review until it
-    # has one, and then a conference from the last head it reviewed.
-    slots, seen = [], None
-    for n, h in enumerate(heads):
-        mine = (first, n, h, heads[n - 1] if n else None)
-        its = (second, 0, h, None) if seen is None else (second, n, h, seen)
-        slots.append((mine, its))
-        if its in kept: seen = h
 
     # A run that counts is one of those, and is never made again. Only a complete review that does not count may be of a
     # head since left: it is asked for at the new one (RA (c)).
@@ -142,7 +153,6 @@ def next_step(pr, runs, answers):
     if bare: return "person", f"without tests, and none with them was refused (RA (f)): {named(bare)}"
     loose = [r for r in runs if not r["counts"] and r["found"]]   # their findings stand, though they do not count (RA (c))
 
-    at_once = pr["at_once"] or not pr["redis"] and any(r["refused"] and (r["who"], r["round"]) == (first, 0) for r in runs)
     for n, (mine, its) in enumerate(slots):
         last, head = n == len(slots) - 1, heads[n]
         twins = mine[1:] == its[1:]   # the same run of the two reviewers: one with tests lets the other count without them

@@ -35,7 +35,7 @@
  */
 import { personKey } from "@/lib/person-key";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
 import { type Held, LockBusyError, releaseLock, takeLock, withLock } from "@/lib/redis-lock";
 import { type Store } from "@/lib/store";
 import { dataBytes } from "@/lib/store-data-rules";
@@ -559,20 +559,8 @@ export async function storesWithRequests(): Promise<Set<string>> {
   if (!isRedisConfigured()) return new Set();
   const replies = repliesFor(await redisPipeline([["SMEMBERS", STORES]]), 1);
   const stores = replies ? stringList(replies[0]) : null;
-  if (!stores || stores.some((sid) => sid === "")) throw new UnknownReplyError("the stores with open payment requests (SMEMBERS)");
+  if (!stores) throw new UnknownReplyError("the stores with open payment requests (SMEMBERS)");
   return new Set(stores);
-}
-
-/**
- * Which of these stores have an open request by their own count, for a run of that job whose list did not read. A count
- * that did not read is a store that may have one, so it is in the answer. Requests whose link ended stay counted until
- * openCount clears them, which is what the job needs: one may have been paid just before.
- */
-export async function storesWithOpenRequests(sids: string[]): Promise<Set<string>> {
-  const known = sids.filter(Boolean);
-  if (!known.length) return new Set();
-  const counts = await redisPipeline(known.map((sid) => ["ZCARD", openKey(sid)])).then((replies) => repliesFor(replies, known.length), () => null);
-  return new Set(known.filter((_, i) => !counts || countOf(counts[i]) !== 0));
 }
 
 /** Leaves a store off that list once it has no open request. */

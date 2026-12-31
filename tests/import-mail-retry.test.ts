@@ -282,6 +282,27 @@ async function main(): Promise<void> {
     is("the report counts the member as added, not already", [after?.counts.added, after?.counts.already], [1, 0]);
   }
 
+  part("Members: one who kept their membership before the step is done again is there already");
+  {
+    const before = emails.length;
+    const field = inviteField("kept-member@example.com", club.product.id);
+    const id = await members(store, OWNER, "kept-member@example.com", renews);
+    const failure = failOnce((c) => {
+      if (!queues(id)(c)) return false;
+      const invite = JSON.parse(String(redis.run(["HGET", `nl:mv:${store.statsId}`, field]))) as object;
+      redis.run(["HSET", `nl:mv:${store.statsId}`, field, JSON.stringify({ ...invite, kept: Math.floor(Date.now() / 1000) })]);
+      return true;
+    });
+    let after;
+    try {
+      after = await run(id);
+    } finally {
+      restore();
+    }
+    is("the step was done again", failure.fired(), true);
+    is("not emailed a link they no longer need, and counted as already there", [after?.state, sentTo("kept-member@example.com", before), after?.counts.added, after?.counts.already], ["done", 0, 0, 1]);
+  }
+
   part("Was RED (read before review), members: the same with no room left in the store for the rows a second time");
   {
     const before = emails.length;

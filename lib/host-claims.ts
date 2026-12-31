@@ -53,7 +53,8 @@ local e = tonumber(ARGV[3])
 local claim = ARGV[4]
 local hold = tonumber(ARGV[5])
 local ref = ARGV[6]
-local own = "," .. (ARGV[7] or "") .. ","
+local own = {}
+for id in string.gmatch(ARGV[7] or "", "[^,]+") do own[id] = true end
 if not now or not s or not e or e <= s or not hold or claim == "" or #ARGV ~= 7 + 4 * #KEYS or #KEYS == 0 then return {-3, 0} end
 for i = 1, #KEYS do
   local kind = redis.call("TYPE", KEYS[i]).ok
@@ -81,7 +82,7 @@ for i = 1, #KEYS do
       stale[#stale + 1] = rows[j]
     elseif rows[j] == claim then
       if u == 0 then paid[i] = true end
-    elseif not string.find(own, "," .. rows[j] .. ",", 1, true) then
+    elseif not own[rows[j]] then
       if s < b + gap and e + gap > a then return {-1, i} end
       if a >= d0 and a < d1 then count = count + 1 end
     end

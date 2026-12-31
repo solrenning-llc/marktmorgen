@@ -408,6 +408,14 @@ async function main(): Promise<void> {
   is("control: later the same day, the day is full", await take(moved, start + 7_200_000, 1), { ok: false, reason: "cap", host: 0 });
   is("named as its own, neither refuses it", (await take(moved, start + 1_800_000, 1, [other, mine])).ok, true);
   is("and both times stay taken", (await readClaims([HOST], now)).get(HOST)?.map((c) => c.claim).sort(), [mine, moved].sort());
+  for (const odd of ["", `${mine},${other}`]) {
+    redis.clear();
+    await redis.pipeline([["HSET", claimsKey(HOST), odd, `${start}|${end}|0|callsA:p1`]]);
+    is(`an entry named "${odd ? "two ids" : ""}" is nobody's own: its time stays taken`, [await take(moved, start, 9), await take(moved, start, 9, [mine, other])], [{ ok: false, reason: "taken", host: 0 }, { ok: false, reason: "taken", host: 0 }]);
+  }
+  redis.clear();
+  await take(mine, start, 9);
+  await take(moved, start + 1_800_000, 9, [mine]);
   is("somebody else's booking is refused all the same", await take(other, start + 1_800_000, 9, [mine]), { ok: false, reason: "taken", host: 0 });
 
   part("the step itself refuses what is not whole, and writes nothing (scripts/test_host_claims_redis.py asks a real Redis the same)");

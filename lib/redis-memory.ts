@@ -5781,7 +5781,7 @@ export class MemoryRedis {
     const [now, s, e] = argv.slice(0, 3).map(Number);
     const claim = argv[3];
     const hold = Number(argv[4]);
-    const [ref, own] = [argv[5], (argv[6] ?? "").split(",")];
+    const [ref, own] = [argv[5], (argv[6] ?? "").split(",").filter(Boolean)];
     if (!Number.isFinite(now) || !Number.isFinite(s) || !Number.isFinite(e) || e <= s || !Number.isFinite(hold) || claim === "" || argv.length !== 7 + 4 * keys.length || keys.length === 0) return [-3, 0];
     for (let i = 0; i < keys.length; i += 1) {
       this.live(keys[i]);

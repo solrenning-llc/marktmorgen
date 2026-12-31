@@ -117,9 +117,11 @@ test("a checkout's id as Stripe gives it, live or test, is bound; anything else 
     input.session.id = id;
     assert.equal(bindStripeDisputePurchase(input)?.purchase, id);
   }
-  for (const id of ["cs_fixture", "cs_live_", "cs_live_short", "cs_other_a1SyntheticCheckout01", "cs_live_a1Synthetic_Checkout01", "cs_live_a1SyntheticCheckout01\n", "pi_a1SyntheticCheckout01", "", null, 7, { id: "cs_live_a1SyntheticCheckout01" }]) {
+  for (const id of ["cs_fixture", "cs_live_", "cs_live_short", "cs_other_a1SyntheticCheckout01", "cs_live_a1Synthetic_Checkout01", "cs_live_a1SyntheticCheckout01\n", "pi_a1SyntheticCheckout01", "", null, 7, ["cs_live_a1SyntheticCheckout01"], { id: "cs_live_a1SyntheticCheckout01" }]) {
     const input = fixture();
     (input.session as { id: unknown }).id = id;
     assert.equal(bindStripeDisputePurchase(input), null, String(id));
   }
+  const listed = fixture();
+  assert.equal(bindStripeDisputePurchase({ ...listed, dispute: { ...listed.dispute, id: [listed.dispute.id] } }), null, "a dispute's id in a list");
 });

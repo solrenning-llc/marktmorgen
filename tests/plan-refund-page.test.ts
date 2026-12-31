@@ -69,6 +69,10 @@ async function main() {
   // refund never promise the plan goes on (Claude 1 on #3190, LEVE).
   is("an undecided refund never promises the plan goes on", ["unsure", "error-stop", "busy"].every((k) => !/plan goes on/.test(REFUND_DONE[k].body) && /ended/.test(REFUND_DONE[k].body)), true);
   is("a refund that may have been made is never 'Nothing was refunded'", ["unsure", "error-stop", "busy", "review", "changed", "ending"].every((k) => !REFUND_DONE[k].title.startsWith("Nothing was refunded")), true);
+  const c = await paidShop();
+  who.store = await c.store();
+  const made = await page({ done: "made" });
+  is("a refund that was made: said as made, and no second one offered", [made.includes(REFUND_DONE.made.title), made.includes("and end the plan"), await pass(who.store.sid)], [true, false, null]);
   is("a pending refund is not called refunded", REFUND_DONE.ending.title, "Your refund is on its way");
   is("the days said are the daily job's", REFUND_CHECK_DAYS, GIVE_UP_DAYS);
   done();

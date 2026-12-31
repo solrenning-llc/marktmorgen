@@ -112,7 +112,7 @@ export const presignUrl: typeof sdk.presignUrl = async (token, options) => {
   const made = await sdk.presignUrl({ ...token, delegationToken: asciiToken(token.delegationToken) }, options);
   const signed = new URL(made.presignedUrl);
   const sooner = options.validUntil !== undefined && Math.trunc(options.validUntil) < Math.trunc((JSON.parse(tokenSays(token.delegationToken)) as { validUntil: number }).validUntil);
-  const added = [...(options.useCache === false && options.access === "private" ? ["cache"] : []), ...(sooner ? ["vercel-blob-valid-until"] : []), "vercel-blob-signature"];
+  const added = [...("useCache" in options && options.useCache === false && options.access === "private" ? ["cache"] : []), ...(sooner ? ["vercel-blob-valid-until"] : []), "vercel-blob-signature"];
   const url = new URL(`${signed.origin}/${inAddress(pathname)}`);
   for (const key of added) url.searchParams.set(key, signed.searchParams.get(key) ?? "");
   url.searchParams.set("vercel-blob-delegation", token.delegationToken);

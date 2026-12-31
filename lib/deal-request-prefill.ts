@@ -20,10 +20,9 @@ export async function dealRequestPrefill(statsId: string | null, role: Role, id:
     // A record that is there and does not read as this deal is not "no such deal": as the board has it, one that names
     // another deal is not read, and never fills in the other deal's person. Nor is an address that does not read "no person".
     if (!deal || deal.id !== id) throw new Error("a deal's record does not read");
-    if (!deal.email) {
-      if ((JSON.parse(raw) as { email?: unknown }).email) throw new Error("a deal's address does not read");
-      return "gone";
-    }
+    const kept = (JSON.parse(raw) as { email?: unknown }).email;
+    if (kept !== undefined && (typeof kept !== "string" || kept.trim().toLowerCase() !== deal.email)) throw new Error("a deal's address does not read");
+    if (!deal.email) return "gone";
     return { email: deal.email, text: deal.title, cents: deal.cents };
   } catch (error) {
     console.error("reading a deal to fill a payment request in failed", error);

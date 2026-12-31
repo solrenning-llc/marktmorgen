@@ -47,8 +47,8 @@ async function main(): Promise<void> {
   is("a deal named twice is none", (await page({ deal: [deal.id, deal.id] })).filled, [false, false, false]);
 
   part("A deal that is no longer there (read before review)");
-  await redis.pipeline([["HSET", `nl:crm:deals:${statsId}`, "d000000003", JSON.stringify({ ...deal, id: "d000000003", email: "" })]]);
-  for (const [name, id] of [["taken off the board", "d00000000f"], ["its person taken off since", "d000000003"]]) {
+  await redis.pipeline([["HSET", `nl:crm:deals:${statsId}`, "d000000003", JSON.stringify({ ...deal, id: "d000000003", email: "" }), "d000000004", JSON.stringify({ ...deal, id: "d000000004", email: " " })]]);
+  for (const [name, id] of [["taken off the board", "d00000000f"], ["its person taken off since", "d000000003"], ["only a space in its person's place", "d000000004"]]) {
     const gone = await page({ deal: id });
     is(`${name}: said, over an empty form, and never that it could not be read`, [gone.gone, gone.unread, gone.form, gone.filled], [true, false, true, [false, false, false]]);
   }
@@ -81,7 +81,7 @@ async function main(): Promise<void> {
   await redis.pipeline([["HSET", `nl:crm:deals:${statsId}`, deal.id, "{"]]);
   const broken = await page({ deal: deal.id });
   is("nor is a record that does not read a deal that is gone", [broken.unread, broken.gone, lost.gone], [true, false, false]);
-  for (const [name, record] of [["that names another deal", { ...deal, id: "d000000002", email: "another@example.test" }], ["whose address is not one", { ...deal, email: "not an address" }], ["whose address is not text", { ...deal, email: 7 }]] as [string, object][]) {
+  for (const [name, record] of [["that names another deal", { ...deal, id: "d000000002", email: "another@example.test" }], ["whose address is not one", { ...deal, email: "not an address" }], ["whose address is not text", { ...deal, email: 7 }], ["whose address is 0", { ...deal, email: 0 }], ["whose address is longer than one can be", { ...deal, email: `person@${"a".repeat(260)}.test` }]] as [string, object][]) {
     await redis.pipeline([["HSET", `nl:crm:deals:${statsId}`, deal.id, JSON.stringify(record)]]);
     const odd = await page({ deal: deal.id });
     is(`a record ${name}: not read, over an empty form`, [odd.unread, odd.gone, odd.form, odd.filled], [true, false, true, [false, false, false]]);

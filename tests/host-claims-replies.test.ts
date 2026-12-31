@@ -415,6 +415,10 @@ async function main(): Promise<void> {
   }
   redis.clear();
   await take(mine, start, 9);
+  for (const odd of ["", "legacy", `${mine},${other}`]) {
+    is(`its own claims named as "${odd ? odd.replace(mine, "one").replace(other, "two") : ""}", which is no claim's id: refused before anything is asked`, await take(moved, start, 9, [mine, odd]), { ok: false, reason: "invalid", host: 0 });
+  }
+  is("and nothing was taken", (await readClaims([HOST], now)).get(HOST)?.map((c) => c.claim), [mine]);
   await take(moved, start + 1_800_000, 9, [mine]);
   is("somebody else's booking is refused all the same", await take(other, start + 1_800_000, 9, [mine]), { ok: false, reason: "taken", host: 0 });
 

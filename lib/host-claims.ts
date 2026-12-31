@@ -200,7 +200,7 @@ export async function claimHosts(input: {
   now?: number;
 }): Promise<ClaimResult> {
   const now = input.now ?? Date.now();
-  if (!input.hosts.length || !isClaimId(input.claim) || !/^[A-Za-z0-9:_-]{1,120}$/.test(input.ref)) return { ok: false, reason: "invalid", host: 0 };
+  if (!input.hosts.length || ![input.claim, ...(input.own ?? [])].every(isClaimId) || !/^[A-Za-z0-9:_-]{1,120}$/.test(input.ref)) return { ok: false, reason: "invalid", host: 0 };
   const args: (string | number)[] = [now, input.start, input.end, input.claim, input.until, input.ref, (input.own ?? []).join(",")];
   for (const h of input.hosts) args.push(Math.max(0, Math.round(h.gapMs)), h.day[0], h.day[1], h.cap);
   const replies = repliesFor(await redisPipeline([["EVAL", CLAIM_HOST_TIMES, input.hosts.length, ...input.hosts.map((h) => claimsKey(h.id)), ...args]]), 1);

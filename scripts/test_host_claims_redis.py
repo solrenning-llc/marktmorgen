@@ -104,13 +104,13 @@ def main():
         redis.command("DEL", *both)
         print("PASS: a booking's own claims never refuse its move nor count for the day, stay until let go, and another's still refuses it")
 
-        # An entry with no id of a claim is nobody's own, whatever the booking names: its time stays taken.
+        # An entry with an empty name, or one named like two ids, is nobody's own: its time stays taken.
         for odd in ("", first + "," + other):
             redis.command("HSET", keys[5], odd, f"{start}|{start + HOUR}|0|calls1:prod1")
             for own in ("", first + "," + other, ",,"):
                 assert claim(redis, [keys[5]], start, start + HOUR, moved, own=own) == -1, (odd, own)
             redis.command("DEL", keys[5])
-        print("PASS: an entry without a claim's id keeps its time taken")
+        print("PASS: an entry with an empty name, or one named like two ids, keeps its time taken")
 
         assert claim(redis, [keys[3]], start + 4 * HOUR, start + 5 * HOUR, "k" + "a" * 24) == 1
         assert claim(redis, [keys[3]], start + 4 * HOUR, start + 5 * HOUR, "k" + "a" * 24, hold=now + 60_000) == 1

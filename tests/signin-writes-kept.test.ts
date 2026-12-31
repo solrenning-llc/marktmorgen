@@ -67,14 +67,14 @@ async function main(): Promise<void> {
     const replies = await send(batch.filter((_, i) => i !== slot));
     return [...replies.slice(0, slot), null, ...replies.slice(slot)];
   };
-  const markMoved = (batch: Batch) => batch.length === 1 && ["SET", "DEL"].includes(String(batch[0][0])) && String(batch[0][1]).startsWith("nl:auth:lastcode:");
   const cases: [string, (batch: Batch) => Promise<unknown[]>][] = [
     ["the link", without(0)],
     ["the code", without(1)],
     ["part of the code", async (batch) => (await send(batch)).map((reply, i) => (i === 1 ? 6 : reply))],
     ["how long the code lasts", without(2)],
     ["which code the link spends", without(3)],
-    ["a reply is missing", async (batch) => (await send(batch)).slice(0, 3)],
+    ["which code is the newest", without(4)],
+    ["a reply is missing", async (batch) => (await send(batch)).slice(0, 4)],
     ["the store did not answer", async (batch) => { await send(batch); throw new Error("synthetic: no answer"); }],
   ];
   for (const [what, how] of cases) {
@@ -85,23 +85,39 @@ async function main(): Promise<void> {
     is(`${what}: nothing of the request stays`, ["link", "code", "linkcode"].flatMap((kind) => under(`nl:auth:${kind}:`)).concat(redis.keys().filter((key) => ttl(key) < 0)), []);
   }
 
-  part("Which code is the newest is not confirmed");
-  for (const [what, how] of [["no reply", without(0)], ["the store did not answer", async () => { throw new Error("synthetic: no answer"); }]] as [string, (batch: Batch) => Promise<unknown[]>][]) {
-    redis.clear();
-    mails.length = 0;
-    const { out, hits } = await changed(markMoved, how, () => sendSignInLink(LIA, ORIGIN));
-    is(`${what}: nothing is emailed, and nothing of the request stays`, [hits, out.sent, mails.length, ["link", "code", "linkcode"].flatMap((kind) => under(`nl:auth:${kind}:`))], [1, false, 0, []]);
-  }
-
-  part("A request that fails leaves the code before it working");
+  part("A request that fails leaves the link before it working");
   for (const [what, how] of cases) {
     redis.clear();
     mails.length = 0;
-    const first = await sendSignInLink(LIA, ORIGIN);
-    const code = /\b\d{6}\b/.exec(mails[0]?.text ?? "")?.[0] ?? "";
-    is(`${what}: refused`, (await changed(wholeRequest, how, () => sendSignInLink(LIA, ORIGIN))).out.sent, false);
-    is(`${what}: the earlier code still opens`, await takeSignInCode(first.request, code), { owner: LIA });
+    await sendSignInLink(LIA, ORIGIN);
+    is(`${what}: refused, and the earlier link still opens`, [(await changed(wholeRequest, how, () => sendSignInLink(LIA, ORIGIN))).out.sent, await takeSignInLink(linkOf(mails[0]?.text ?? ""))], [false, LIA]);
   }
+
+  part("Its removal is not confirmed either");
+  for (const [reply, words] of [[null, "a login link was not sent: keeping it was not confirmed, nor was removing it"], [3, "a login link was not sent: keeping it was not confirmed"]] as [unknown, string][]) {
+    redis.clear();
+    mails.length = 0;
+    const said: string[] = [];
+    const quiet = console.error;
+    console.error = (line: unknown) => void said.push(String(line));
+    redis.pipeline = (async (batch: Batch) => (wholeRequest(batch) ? without(2)(batch) : batch[0][0] === "DEL" ? (await send(batch), [reply]) : send(batch))) as typeof redis.pipeline;
+    const { sent } = await sendSignInLink(LIA, ORIGIN);
+    redis.pipeline = send as typeof redis.pipeline;
+    console.error = quiet;
+    is(`answered ${reply}: said in the log, with no address`, [sent, mails.length, said], [false, 0, [words]]);
+  }
+
+  part("Two requests at once");
+  redis.clear();
+  mails.length = 0;
+  const pair = await Promise.all([sendSignInLink(LIA, ORIGIN), sendSignInLink(LIA, ORIGIN)]);
+  const opened = [];
+  for (const [n, one] of pair.entries()) {
+    const code = /\b\d{6}\b/.exec(mails.find((mail) => mail.text.includes(linkOf(mails[n].text)))?.text ?? "")?.[0] ?? "";
+    const taken = await takeSignInCode(one.request, code);
+    opened.push(typeof taken === "object" && taken !== null && "owner" in taken);
+  }
+  is("both are sent, and only one code opens", [pair.map((one) => one.sent), opened.filter(Boolean).length], [[true, true], 1]);
 
   part("What the page is told");
   redis.clear();
@@ -119,7 +135,7 @@ async function main(): Promise<void> {
   mails.length = 0;
   const alone = await sendSignInLink(LIA, ORIGIN);
   is("sent, with no code", [alone.sent, mails.length, /\b\d{6}\b/.test(mails[0]?.text ?? ""), under("nl:auth:code:")], [true, 1, false, []]);
-  is("not confirmed: not sent", [(await changed(markMoved, without(0), () => sendSignInLink(LIA, ORIGIN))).out.sent, mails.length], [false, 1]);
+  is("not confirmed: not sent", [(await changed(wholeRequest, without(1), () => sendSignInLink(LIA, ORIGIN))).out.sent, mails.length], [false, 1]);
   process.env.NIMBUS_DATA_KEY = secret;
 
   part("A browser is remembered with its days");
@@ -146,8 +162,16 @@ async function main(): Promise<void> {
   mails.length = 0;
   await noteSignIn(LIA, "a".repeat(64), "link", "Firefox");
   await changed(never, async (batch) => { if (noting(batch)) await send(batch.slice(0, 1)); throw new Error("synthetic: no answer"); }, () => noteSignIn(LIA, "b".repeat(64), "link", "Safari"));
-  is("the first is still remembered with its days, the second is not", [redis.run(["SCARD", devices]), ttl(devices) > 0], [1, true]);
+  is("both are remembered, with the days the first had", [redis.run(["SCARD", devices]), ttl(devices) > 0], [2, true]);
   is("and the owner is told of the new one", [mails.length, mails[0]?.to, mails[0]?.text.includes("from a browser that had not been used with it before")], [1, LIA, true]);
+  await noteSignIn(LIA, "b".repeat(64), "link", "Safari");
+  is("once: its next login is not said to be new", mails.length, 1);
+
+  part("Another login of the same browser noted it first");
+  redis.clear();
+  // Its own login read no browsers; the other one's was kept before this one's writes, whose expiry is then lost.
+  const same = await changed(never, async (batch) => { if (noting(batch)) await send([...batch, batch[0]]); return noting(batch) ? [0, null] : [null]; }, () => noteSignIn(LIA, "a".repeat(64), "link", "Firefox"));
+  is("what it noted is not taken away", [same.hits, redis.run(["SCARD", devices]), ttl(devices) > 0], [2, 1, true]);
   done();
 }
 main().catch((error) => { console.error(error); process.exit(1); });

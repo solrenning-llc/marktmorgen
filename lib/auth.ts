@@ -730,32 +730,29 @@ export async function sendSignInLink(
 
   const pointer = await linkCodeKey(token);
   const newest = await lastCodeKey(address);
-  const written = await redisPipeline([
-    ["SET", link, address, "EX", LINK_TTL_SECONDS],
-    ...(verifier
-      ? [
-          ["HSET", record, "k", link, "p", pointer, "a", newest, "t", await codeTriesKey(address), "d", await codeDayKey(address), "h", verifier, "n", 0],
-          ["EXPIRE", record, LINK_TTL_SECONDS],
-          ["SET", pointer, record, "EX", LINK_TTL_SECONDS],
-        ]
-      : []),
-  ]).catch(() => null);
+  const written = repliesFor(
+    await redisPipeline([
+      ["SET", link, address, "EX", LINK_TTL_SECONDS],
+      ...(verifier
+        ? [
+            ["HSET", record, "k", link, "p", pointer, "a", newest, "t", await codeTriesKey(address), "d", await codeDayKey(address), "h", verifier, "n", 0],
+            ["EXPIRE", record, LINK_TTL_SECONDS],
+            ["SET", pointer, record, "EX", LINK_TTL_SECONDS],
+            // Only the newest code of an address opens (Claude 4 on 652 [WG12]): an older one is refused by this mark.
+            ["SET", newest, record, "EX", LINK_TTL_SECONDS],
+          ]
+        : [["DEL", newest]]),
+    ]).catch(() => null),
+    verifier ? 5 : 2,
+  );
   // Each write confirmed in its exact shape before anything is sent (CX-123 rule 24, #4231): a link that was not kept
-  // would open nothing, and a code whose expiry was not kept would stay for good when nobody uses it. Otherwise all of
-  // this request goes and nothing is sent; the page says to try again, and that try starts from nothing.
-  const replies = repliesFor(written, verifier ? 4 : 1);
-  let kept = replies?.[0] === "OK" && (!verifier || (replies[1] === 7 && replies[2] === 1 && replies[3] === "OK"));
-  if (kept) {
-    // Only the newest code of an address opens (Claude 4 on 652 [WG12]): an older one is refused by this mark, moved
-    // only once this request's own link and code are kept, so a request that fails before that leaves the code before it
-    // working. When only the answer to this last step is lost, the mark may have moved: that code may be refused then,
-    // its link still opens, and the page says to ask again.
-    const moved = repliesFor(await redisPipeline([verifier ? ["SET", newest, record, "EX", LINK_TTL_SECONDS] : ["DEL", newest]]).catch(() => null), 1);
-    kept = verifier ? moved?.[0] === "OK" : countOf(moved?.[0]) !== null;
-  }
+  // would open nothing, and a code whose expiry was not kept would stay for good when nobody uses it. Otherwise this
+  // request's link and code are removed and nothing is sent; the page says to try again. The code before it may be
+  // refused from then on, as it is after any newer request; its link still opens.
+  const kept = written?.[0] === "OK" && (verifier ? written[1] === 7 && written[2] === 1 && written[3] === "OK" && written[4] === "OK" : countOf(written[1]) !== null);
   if (!kept) {
-    console.error("a login link was not sent: keeping it was not confirmed");
-    await redisPipeline([["DEL", link, record, pointer]]).catch(() => console.error("removing a login link that was not confirmed failed"));
+    const removed = repliesFor(await redisPipeline([["DEL", link, record, pointer]]).catch(() => null), 1);
+    console.error(`a login link was not sent: keeping it was not confirmed${countOf(removed?.[0]) === null ? ", nor was removing it" : ""}`);
     return { sent: false, request };
   }
 
@@ -1181,11 +1178,12 @@ export async function noteSignIn(
         ["SADD", key, seen],
         ["EXPIRE", key, DEVICE_TTL_SECONDS],
       ]).catch(() => null), 2);
-      // Never kept past its days (#4228): an expiry that is not confirmed (exactly 1) is asked for once more, and the
-      // browser is forgotten when it is not either, so the next login from it is new again.
+      // Never kept past its days (#4228): an expiry that is not confirmed (exactly 1) is asked for once more. When it is
+      // not either, a browser that began the set is forgotten, and the next login from it is new again. A set that was
+      // there before keeps the days it had, so nothing of it is taken away; nor is what another login noted just now.
       if (noted?.[1] !== 1) {
         const again = repliesFor(await redisPipeline([["EXPIRE", key, DEVICE_TTL_SECONDS]]).catch(() => null), 1);
-        if (again?.[0] !== 1) await redisPipeline([["SREM", key, seen]]).catch(() => console.error("forgetting a browser whose expiry was not kept failed"));
+        if (again?.[0] !== 1 && count === 0 && noted?.[0] !== 0) await redisPipeline([["SREM", key, seen]]).catch(() => console.error("forgetting a browser whose expiry was not kept failed"));
       }
     }
     if ((count === null || count > 0) && !options.quiet && isSenderConfigured()) {

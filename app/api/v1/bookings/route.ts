@@ -6,7 +6,7 @@ import { BOOKING_FIELDS, bookings } from "@/lib/api-read";
  * GET /api/v1/bookings — paid calls and session seats, each at the time it is booked for now. With
  * Stripe connected it takes the further API requests its most costs, before reading (lib/api-read-rules.ts).
  * Only completed checkouts created within LOOKBACK_DAYS (lib/calls.ts) are read. `has_more` reports a page cut
- * within that window, not whether bookings paid for before it exist (issue #4049).
+ * within that window, not whether bookings paid for before it exist (issue #4049), and is left out when Stripe is not connected.
  */
 export async function GET(request: Request) {
   const store = await apiStore(request);

@@ -526,7 +526,8 @@ export default function DevelopersPage() {
           its new time.
         </Endpoint>
         <p>
-          {`With your Stripe account connected, it reads your newest ${n(BOOKINGS_READ)} completed checkouts of the last ${n(BOOKINGS_LOOKBACK_DAYS)} days, whatever they sold, so it counts as ${n(BOOKINGS_COUNT)} of your API requests, however many you have. Without Stripe connected, it counts as one.`}{" "}
+          {`With your Stripe account connected, it reads your newest ${n(BOOKINGS_READ)} completed checkouts of the last ${n(BOOKINGS_LOOKBACK_DAYS)} days, whatever they sold, so it counts as ${n(BOOKINGS_COUNT)} of your API requests, however many you have. Without Stripe connected, it counts as one and reads no checkout: the list is empty, and `}
+          <code className="font-mono">has_more</code> is not in the answer. With Stripe connected,{" "}
           <code className="font-mono">has_more</code> is true when those days had more checkouts than that, so the list may not
           have every booking. {`A booking made more than ${n(BOOKINGS_LOOKBACK_DAYS)} days ago is never in the list, whatever `}
           <code className="font-mono">has_more</code> says. You can see its checkout in your Stripe dashboard, with the time

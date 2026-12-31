@@ -409,9 +409,10 @@ export async function numbersUnits(store: Store, also: Partial<ReadWork> = {}): 
  * requests its most (lib/api-read-rules.ts, bookingsWork) are taken before;
  * a store without Stripe connected reads nothing and takes none.
  * Completed checkouts created within LOOKBACK_DAYS only (lib/calls.ts, paidCallsRead). `hasMore` reports a page cut
- * within that window; false says nothing about bookings made before it (issue #4049).
+ * within that window; false says nothing about bookings made before it (issue #4049). It is left out when Stripe is not connected: nothing
+ * was read, and an empty list is not a whole one.
  */
-export async function bookings(store: Store, charge: Charge): Promise<{ rows: Record<string, unknown>[]; hasMore: boolean } | Response> {
+export async function bookings(store: Store, charge: Charge): Promise<{ rows: Record<string, unknown>[]; hasMore?: boolean } | Response> {
   const refused = await charge(apiReadUnits(bookingsWork(Boolean(store.stripeAccountId))));
   if (refused) return refused;
   const { paid, partial } = await paidCallsRead(store);
@@ -430,5 +431,5 @@ export async function bookings(store: Store, charge: Charge): Promise<{ rows: Re
     currency: c.currency || store.currency,
     answers: c.answers,
   }));
-  return { rows, hasMore: partial };
+  return store.stripeAccountId ? { rows, hasMore: partial } : { rows };
 }

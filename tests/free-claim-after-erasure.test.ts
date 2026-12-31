@@ -6,8 +6,9 @@
 import { readListing, type Listing } from "@/lib/catalog";
 import { forgetNoted } from "@/lib/erasure-index";
 import { CLAIM_TTL_SECONDS, requestCopy } from "@/lib/free";
-import { liftCommand, suppressCommand } from "@/lib/suppression";
+import { suppressCommand } from "@/lib/suppression";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, setProductLink, setSubscription, storeForEmail, type Store } from "@/lib/store";
+import { ERASURE_SECONDS } from "@/lib/waitlist";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
 import { store as redis } from "./redis-stub";
@@ -27,7 +28,7 @@ const has = (commands: Commands, name: string, key: string) => commands.some((c)
 const isWrite = (c: Commands) => has(c, "SET", "nl:free:claim:");
 const isKeep = (c: Commands) => has(c, "EXPIRE", "nl:free:claim:");
 const isDelete = (c: Commands) => has(c, "DEL", "nl:free:claim:");
-const isMark = (c: Commands) => has(c, "HGET", "nl:erased:");
+const isMark = (c: Commands) => c.some((one) => one[0] === "EVAL" && String(one[1]).startsWith("-- marktmorgen:erased-within:"));
 const keys = (start: string) => [...(redis as unknown as { data: Map<string, unknown> }).data.keys()].filter((k) => k.startsWith(start));
 const claims = () => keys("nl:free:claim:");
 const notes = () => keys("nl:erase:");
@@ -62,9 +63,12 @@ async function ask(at: { store: Store; product: Listing }, email: string): Promi
   }
 }
 
+/** A deletion's mark, as written that many seconds ago. */
+const mark = (store: Store, email: string, ago = 0) => real([suppressCommand(store.listId!, email, Math.floor(Date.now() / 1000) - ago)]);
+
 /** The whole of a deletion as far as it reaches this: the mark first, then the records noted. */
 async function erase(store: Store, email: string): Promise<number> {
-  await real([suppressCommand(store.listId!, email)]);
+  await mark(store, email);
   return forgetNoted(store.statsId, email);
 }
 
@@ -90,15 +94,28 @@ async function main(): Promise<void> {
     once(when, () => erase(at.store, BUYER));
     is(`${label}: nothing is sent, and the month's place is given back`, [...(await ask(at, BUYER)), await held()], ["error", 0, false]);
     is(`${label}: no record, no note of one, and nothing for a second deletion to find`, [claims(), notes().length, await forgetNoted(at.store.statsId, BUYER)], [[], 0, 0]);
-    is(`${label}: they may ask again`, [await ask(at, BUYER), claims().length], [["sent", 1], 1]);
+  }
+  {
+    const at = await shop();
+    await mark(at.store, BUYER, 5);
+    once(isWrite, () => forgetNoted(at.store.statsId, BUYER));
+    is("a request that began after the deletion's mark, and before its end: nothing is sent or left", [...(await ask(at, BUYER)), claims()], ["error", 0, []]);
+    await mark(at.store, BUYER, ERASURE_SECONDS - 60);
+    is("they ask while a deletion may still be running: the same", [...(await ask(at, BUYER)), claims()], ["error", 0, []]);
+    await mark(at.store, BUYER, ERASURE_SECONDS - 10);
+    const clock = Date.now;
+    once(isWrite, async () => { Date.now = () => clock() + 30_000; });
+    is("a request that takes half a minute, begun while it may still be running: the same", [...(await ask(at, BUYER)), claims()], ["error", 0, []]);
+    Date.now = clock;
+    await mark(at.store, BUYER, ERASURE_SECONDS + 60);
+    is("and after that: sent, and kept", [await ask(at, BUYER), claims().length], [["sent", 1], 1]);
   }
 
   part("An answer that does not come");
-  const lost = async (when: (c: Commands) => boolean, skip = 0) => {
+  const lost = async (when: (c: Commands) => boolean) => {
     const at = await shop();
-    let left = skip;
     meet = async (commands) => {
-      if (when(commands) && (left -= 1) < 0) throw new Error("synthetic Redis timeout");
+      if (when(commands)) throw new Error("synthetic Redis timeout");
       return undefined;
     };
     const answer = await ask(at, BUYER);
@@ -107,12 +124,15 @@ async function main(): Promise<void> {
     const life = claim ? ((await real([["TTL", claim]]))[0] as number) : 0;
     return [...answer, life <= 60];
   };
-  is("the mark, as the request begins: nothing written or sent", await lost(isMark), ["threw", 0, true]);
-  is("the mark, once the record is written: nothing sent, and the record goes in a minute", await lost(isMark, 1), ["threw", 0, true]);
+  is("the mark: nothing sent, and the record goes in a minute", await lost(isMark), ["threw", 0, true]);
   {
     const at = await shop();
-    meet = async (commands) => (isMark(commands) ? [12] : undefined);
-    is("a mark that is no second: nothing written or sent", [...(await ask(at, BUYER)), claims()], ["threw", 0, []]);
+    for (const answer of [[-1], [null], ["0"], []]) {
+      meet = async (commands) => (isMark(commands) ? answer : undefined);
+      is(`the mark answered ${JSON.stringify(answer)}: nothing sent or left`, [...(await ask(at, BUYER)), claims()], ["error", 0, []]);
+    }
+    meet = async (commands) => (isKeep(commands) ? real(commands).then(() => [null]) : undefined);
+    is("the record kept, and that answered with nothing: nothing sent or left", [...(await ask(at, BUYER)), claims()], ["error", 0, []]);
     meet = null;
   }
   is("the keeping of the record: the same", await lost(isKeep), ["threw", 0, true]);
@@ -129,10 +149,6 @@ async function main(): Promise<void> {
   const at = await shop();
   is("the link is sent, and its record kept for its seven days", [await ask(at, BUYER), await real([["TTL", claims()[0]]])], [["sent", 1], [CLAIM_TTL_SECONDS]]);
   is("a deletion that comes later finds it by its note", [await erase(at.store, BUYER), claims()], [1, []]);
-  is("somebody deleted before asks again: sent, and kept", [await ask(at, BUYER), claims().length], [["sent", 1], 1]);
-  await erase(at.store, BUYER);
-  once(isWrite, () => real([liftCommand(at.store.listId!, BUYER)]));
-  is("their earlier deletion is lifted meanwhile, by their yes at another link: sent, and kept", [await ask(at, BUYER), claims().length], [["sent", 1], 1]);
   done();
 }
 

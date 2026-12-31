@@ -54,14 +54,15 @@ import {
 } from "@/lib/contacts";
 import { noteForErasure } from "@/lib/erasure-index";
 import { personReturned } from "@/lib/crm";
-import { suppressedAtCommand } from "@/lib/suppression";
+import { erasedWithinCommand } from "@/lib/suppression";
+import { ERASURE_SECONDS } from "@/lib/waitlist";
 import { contactOpen } from "@/lib/store-contact";
 
 export { MAX_LEADS };
 
 /** How long the emailed link keeps working. */
 export const CLAIM_TTL_SECONDS = 7 * 24 * 60 * 60;
-/** How long it is kept before the person is known not to have been deleted meanwhile (requestCopy). */
+/** How long it is kept until the person is known not to have just been deleted (requestCopy). */
 const CLAIM_CHECK_SECONDS = 60;
 
 /**
@@ -209,14 +210,13 @@ export async function requestCopy(input: {
   lead?: string | null;
 }): Promise<RequestResult> {
   const { store, product, consent, ip, origin } = input;
+  const startedAt = Date.now();
   const raw = input.email.trim();
   if (!raw || raw.length > MAX_EMAIL_LENGTH || !EMAIL_PATTERN.test(raw)) {
     return "email";
   }
   const email = normaliseEmail(raw);
   if (!canGiveProduct(store, product)) return "unavailable";
-  // When the person was last deleted from this store, if ever, as this request began (#4683).
-  const before = await deletedAt(store.listId, email);
 
   const byConnection = await within(await ipKey(ip, store.handle), IP_LIMIT);
   if (byConnection === null) return "error";
@@ -247,18 +247,18 @@ export async function requestCopy(input: {
   const claimed = await claimKey(token);
   const note = noteForErasure(store.statsId, email, claimed);
   await redisPipeline([["SET", claimed, JSON.stringify(claim), "EX", CLAIM_CHECK_SECONDS], ...note]);
-  // Kept only once nobody deleted the person while this request ran (#4683): a deletion writes its mark first, so one
-  // that had passed the claim by is seen here, and one that comes later finds the claim by its note. The claim has a
-  // minute to live until then, so a request cut short here leaves nothing for longer. Somebody deleted before this
-  // request may ask again: only a mark that is new counts.
-  const after = await deletedAt(store.listId, email);
-  const gone = after !== null && after !== before;
-  const kept = gone ? 0 : repliesFor(await redisPipeline([["EXPIRE", claimed, CLAIM_TTL_SECONDS]]), 1)?.[0];
-  if (kept === 0) {
+  // Kept only while no deletion of the person may still be running (#4683), as a place on a waitlist is (lib/waitlist.ts,
+  // ERASURE_SECONDS): a deletion writes its mark first, so one that had passed the claim by is seen here, on Redis's own
+  // clock, and one that begins later finds the claim by its note. Until then the claim has a minute to live, so a
+  // request cut short here leaves nothing for longer. Somebody deleted before that may ask again.
+  const ran = Math.max(0, Math.ceil((Date.now() - startedAt) / 1000));
+  const recent = repliesFor(await redisPipeline([erasedWithinCommand(store.listId!, email, ERASURE_SECONDS + ran)]), 1)?.[0];
+  const kept = recent === 0 ? repliesFor(await redisPipeline([["EXPIRE", claimed, CLAIM_TTL_SECONDS]]), 1)?.[0] : 0;
+  if (kept !== 1) {
     await redisPipeline([["DEL", claimed], ...note.slice(0, 1).map(([, notes]) => ["ZREM", notes, claimed])]);
     await settleAdmitted(store, admitted.hour);
+    return "error";
   }
-  if (kept !== 1) return "error";
 
   const name = store.name;
   const g = givingWords(store.language);
@@ -290,14 +290,6 @@ export async function requestCopy(input: {
   const tally = sent ? await countOrder(store, `free:${token}`, 0) : false;
   if (tally !== "unknown") await settleAdmitted(store, admitted.hour);
   return sent ? "sent" : "error";
-}
-
-/** The second at which this address was last deleted from this store, or null. Throws when the reply is neither. */
-async function deletedAt(listId: string | null | undefined, email: string): Promise<string | null> {
-  if (!listId) return null;
-  const replies = repliesFor(await redisPipeline([suppressedAtCommand(listId, email)]), 1);
-  if (!replies || (replies[0] !== null && typeof replies[0] !== "string")) throw new UnknownReplyError("the mark of a deleted address");
-  return replies[0];
 }
 
 /** What an emailed link names, without spending anything. For the page. */

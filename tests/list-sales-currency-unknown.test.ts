@@ -6,8 +6,8 @@ import { paidPeriod } from "./billing-period-fixture";
 // creator's Stripe account (lib/store-checkout.ts, listSales). A paid checkout whose currency is missing, empty or not
 // text was shown as US dollars: a sale in another currency appeared as money the creator never saw (#5010 row 95, Codex
 // X8-20261119-1617, MEDIUM, money). Any other text was taken as it came, with no check that it is a code as Stripe
-// writes them, three lowercase letters. Now all of these are unknown and the list
-// says it could not be read, as it already does for an offer's payment with no readable currency (rule 24). Not
+// writes them, three lowercase letters. Now one that is missing, empty, not text or no such code is unknown and the
+// list says it could not be read, as it already does for an offer's payment with no readable currency (rule 24). Not
 // replaced by the store's currency either: a sale made before a change of currency was not paid in today's.
 // Synthetic Stripe replies only; nothing leaves this process.
 

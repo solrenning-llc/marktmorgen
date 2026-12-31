@@ -140,15 +140,16 @@ async function main(): Promise<void> {
   is("and trying again sends one that opens", [again.status, mails.length, await takeSignInLink(linkOf(mails[0]?.text ?? ""))], [200, 1, LIA]);
 
   part("With no deployment secret, the email carries the link alone");
-  const secret = process.env.NIMBUS_DATA_KEY;
-  delete process.env.NIMBUS_DATA_KEY;
+  // Either of the two is one (lib/secret-box.ts), and the test takes the environment it is run in.
+  const secrets = ["NIMBUS_DATA_KEY", "STRIPE_SECRET_KEY"].map((name) => [name, process.env[name]] as const);
+  for (const [name] of secrets) delete process.env[name];
   redis.clear();
   mails.length = 0;
   const alone = await sendSignInLink(LIA, ORIGIN);
   is("sent, with no code", [alone.sent, mails.length, /\b\d{6}\b/.test(mails[0]?.text ?? ""), under("nl:auth:code:")], [true, 1, false, []]);
   is("not confirmed: not sent", [(await changed(wholeRequest, without(1), () => sendSignInLink(LIA, ORIGIN))).out.sent, mails.length], [false, 1]);
   is("nor on a count that one key cannot give", [(await changed(wholeRequest, async (batch) => [(await send(batch))[0], 2], () => sendSignInLink(LIA, ORIGIN))).out.sent, mails.length], [false, 1]);
-  process.env.NIMBUS_DATA_KEY = secret;
+  for (const [name, value] of secrets) if (value !== undefined) process.env[name] = value;
   done();
 }
 main().catch((error) => { console.error(error); process.exit(1); });

@@ -171,7 +171,7 @@ async function main(): Promise<void> {
   /** The ledger of one contract, with these fields over it, copied, sealed, opened and restored. */
   const drill = async (fields: Record<string, string | null>, read?: RestoreTarget["read"]) => {
     redis.clear();
-    const ledger = { reserved: "50", carried: "0", "pending:one": "ctr_one", terms: `${digest} `, [`terms:${digest}`]: terms, ...fields };
+    const ledger = { reserved: "50", carried: "0", "pending:one": "ctr_one", "grant:ctr_one": "receipt", "cites:ctr_one": digest, terms: `${digest} `, [`terms:${digest}`]: terms, ...fields };
     redis.run(["HSET", COMMERCIAL_TERMS_LEDGER, ...Object.entries(ledger).filter(([, value]) => value !== null).flat() as string[]]);
     const copy = await exportSnapshot({ maxRows: 10, maxCommands: 100, batch: 1, maxBytes: 4_000_000, now: T0 + 5 });
     if (!copy.ok) throw new Error(copy.reason);
@@ -182,17 +182,19 @@ async function main(): Promise<void> {
   };
   const refused = (reason: string, cited = true) => ({ ok: false, reason, ...(cited ? { digest } : {}), keys: 1 });
   is("the text whole: restored", await drill({}), { ok: true, keys: 1 });
-  is("a ledger with no contract yet, so no terms: restored", await drill({ terms: null, [`terms:${digest}`]: null, reserved: "0" }), { ok: true, keys: 1 });
-  is("only money carried from before, so no contract and no terms: restored", await drill({ terms: null, [`terms:${digest}`]: null, reserved: "100", carried: "100" }), { ok: true, keys: 1 });
-  is("carried money and one contract over it, no terms: refused", await drill({ terms: null, [`terms:${digest}`]: null, reserved: "150", carried: "100" }), refused("terms_unknown", false));
+  is("a ledger with no contract yet, so no terms: restored", await drill({ "grant:ctr_one": null, "cites:ctr_one": null, terms: null, [`terms:${digest}`]: null, reserved: "0" }), { ok: true, keys: 1 });
+  is("only money carried from before, so no contract and no terms: restored", await drill({ "grant:ctr_one": null, "cites:ctr_one": null, terms: null, [`terms:${digest}`]: null, reserved: "100", carried: "100" }), { ok: true, keys: 1 });
+  is("carried money and one contract over it, no terms: refused", await drill({ "grant:ctr_one": null, "cites:ctr_one": null, terms: null, [`terms:${digest}`]: null, reserved: "150", carried: "100" }), refused("terms_unknown", false));
   is("one letter of the text changed: refused", await drill({ [`terms:${digest}`]: terms.replace("ação", "acão") }), refused("terms_digest_mismatch"));
   is("the same with only money carried from before: a listed text is still checked", await drill({ [`terms:${digest}`]: terms.replace("ação", "acão"), reserved: "100", carried: "100" }), refused("terms_digest_mismatch"));
   is("the text missing: refused", await drill({ [`terms:${digest}`]: null }), refused("terms_unknown"));
   is("the text and its place in the list missing, with a contract: refused", await drill({ [`terms:${digest}`]: null, terms: null }), refused("terms_unknown", false));
+  is("a version lost whole while another is kept, and a contract cites it: refused", await drill({ "cites:ctr_two": digest.replace("v7", "v6") }), { ...refused("terms_unknown"), digest: digest.replace("v7", "v6") });
+  is("the list cut short: refused", await drill({ terms: digest }), refused("terms_digest_invalid", false));
   is("the list holds words, not a digest: refused, and the words are not repeated", await drill({ terms: "words " }), refused("terms_digest_invalid", false));
   is("the database gives no answer to the read: refused as not read, not as changed", await drill({}, async () => { throw new Error("no answer"); }), refused("terms_unread", false));
   let reads = 0;
-  is("no answer to the second read: the same", await drill({}, async () => { if (reads++) throw new Error("no answer"); return [`${digest} `, "50", "0"]; }), refused("terms_unread", false));
+  is("no answer to the second read: the same", await drill({}, async () => { if (reads++) throw new Error("no answer"); return ["7", ["terms", `${digest} `]]; }), refused("terms_unread", false));
   done();
 }
 

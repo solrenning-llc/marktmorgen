@@ -142,8 +142,8 @@ export type RestoreResult = { ok: true; keys: number; skipped?: number } | { ok:
  * A write that fails stops it (`keys`: how many were written before it); a target that cannot say which keys are
  * there is a failure; a key whose end passed meanwhile is counted apart (`skipped`), never as written.
  * When the contract ledger is among the rows, the commercial terms it keeps are read back from the target and each
- * digest recomputed, after the rows were written. A text missing (`terms_unknown`) or changed (`terms_digest_mismatch`)
- * is a failure, with its digest when the list still names it, never its text; a read with no usable answer is another one (`terms_unread`).
+ * digest recomputed, after the rows were written. A text missing, or one a contract cites that is not kept (`terms_unknown`),
+ * or a text changed (`terms_digest_mismatch`) is a failure, with its digest when it is known, never its text; a read with no usable answer is another one (`terms_unread`).
  */
 export async function restoreSnapshot(snapshot: BackupSnapshot, target: RestoreTarget, now: number): Promise<RestoreResult> {
   const rows = restoreRows(snapshot, now);

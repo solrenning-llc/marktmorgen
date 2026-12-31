@@ -113,9 +113,9 @@ def main():
         redis.command('HSET', key, 'review', 'review', 'policy', 'binding', 'reserved', carried, 'carried', carried, 'slots:creator_month', 2, 'slots:creator_year', 2)
     terms_text = '{"schemaVersion":1,"words":"ação — | ' + 'x' * 20000 + '"}'
     terms_digest = 'v1:sha256:' + hashlib.sha256(terms_text.encode()).hexdigest()
-    def take(client, key, store='one', nonce='ctr_one', choice='creator_month', charge=50, limit=100, carry=0, binding='binding', action='checkout', source_subscription='', now=1800000001, submission=300, digest=terms_digest, terms=terms_text):
+    def take(client, key, store='one', nonce='ctr_one', choice='creator_month', charge=50, limit=100, carry=0, binding='binding', action='checkout', source_subscription='', now=1800000001, submission=300, digest=terms_digest, terms=terms_text, versions=64):
         receipt = '|'.join(map(str, ['review', store, choice, action, charge, 1800000300, 1800003600, 1800086400, 2000000000000]))
-        return client.command('EVAL', script, 1, key, binding, 'review', store, choice, charge, limit, carry, 2, nonce, receipt, action, source_subscription, now, submission if action == 'restart' else '', digest, terms)
+        return client.command('EVAL', script, 1, key, binding, 'review', store, choice, charge, limit, carry, 2, nonce, receipt, action, source_subscription, now, submission if action == 'restart' else '', digest, terms, versions)
     def parallel(key, store, nonce):
         client = Redis()
         try:
@@ -197,6 +197,7 @@ def main():
         assert redis.command('HGET', keys[11], 'terms') == terms_digest + ' ' + other_digest + ' '
         assert redis.command('HGET', keys[11], field) == terms_text
         assert redis.command('HGET', keys[11], 'terms:' + other_digest) == other_text
+        assert redis.command('HMGET', keys[11], 'cites:ctr_one', 'cites:ctr_other') == [terms_digest, other_digest]
         redis.command('HSET', keys[11], 'slots:creator_month', 2)
         third = dict(store='third', nonce='ctr_third', limit=150)
         changes_to_refuse = [('HSET', field, terms_text + ' '), ('HSET', field, ''), ('HDEL', field), ('HDEL', 'terms'),
@@ -212,12 +213,15 @@ def main():
             assert take(redis, keys[11], **third) == -1, change
             assert snapshot(keys[11]) == before
             redis.command('HSET', keys[11], field, terms_text, 'terms', terms_digest + ' ' + other_digest + ' ')
+        before = snapshot(keys[11])
+        assert take(redis, keys[11], **third, digest='v3:sha256:' + 'c' * 64, terms='one more', versions=2) == -2
+        assert snapshot(keys[11]) == before
         kept = snapshot(keys[11])
-        measured_ack, changes = measured_command(redis, lambda: take(redis, keys[11], **third))
+        measured_ack, changes = measured_command(redis, lambda: take(redis, keys[11], **third, versions=2))
         assert measured_ack == 1 and sum(changes.values()) == 14, changes
         after = dict(snapshot(keys[11]))
         assert all(after[name] == value for name, value in kept if name.startswith('terms'))
-        print('PASS: each version of the terms is kept once with its first contract; a changed or missing text refuses')
+        print('PASS: each version of the terms is kept once with its first contract; each contract names its own; a changed or missing text, or one version too many, refuses')
         # Activation runs the actual application Lua, not the TypeScript double.
         instant = 1800000000
         def funded_activation(key, action='checkout'):
@@ -308,7 +312,7 @@ def main():
         seed(keys[20])
         before = snapshot(keys[20])
         forged_receipt = 'review|one|creator_month|checkout|50|1800000300|1800003600|1800086400|2000000000000'
-        assert redis.command('EVAL', script, 1, keys[20], 'binding', 'review', 'one', 'creator_month', 50, 100, 0, 2, 'ctr_wrong_action', forged_receipt, 'switch', '', 0, '', terms_digest, terms_text) == 0
+        assert redis.command('EVAL', script, 1, keys[20], 'binding', 'review', 'one', 'creator_month', 50, 100, 0, 2, 'ctr_wrong_action', forged_receipt, 'switch', '', 0, '', terms_digest, terms_text, 64) == 0
         assert snapshot(keys[20]) == before
         measured_ack, changes = measured_command(redis, lambda: take(redis, keys[20]))
         assert measured_ack == 1

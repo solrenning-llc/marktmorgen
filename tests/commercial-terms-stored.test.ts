@@ -7,8 +7,9 @@
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { CURRENT_PRICE_AND_RIGHTS_SNAPSHOT as TEXT, CURRENT_TERMS_DIGEST } from '@/lib/commercial-margin';
-import { COMMERCIAL_TERMS_LEDGER, COMMERCIAL_TERMS_MAX_BYTES, COMMERCIAL_TERMS_STORED, commercialTermsDigest, readKeptTerms } from '@/lib/commercial-terms-digest';
+import { COMMERCIAL_TERMS_LEDGER, COMMERCIAL_TERMS_MAX_BYTES, COMMERCIAL_TERMS_STORED, COMMERCIAL_TERMS_VERSIONS_MOST, commercialTermsDigest, readKeptTerms } from '@/lib/commercial-terms-digest';
 import { canonicalFinancialSnapshot, CONTRACT_FUNDING_RULES, contractFundingConfiguration } from '@/lib/contract-funding-rules';
+import { BACKUP_KEY_MAX_BYTES } from '@/lib/backup-codec';
 import { RESERVE_CONTRACT, reserveContractFunding } from '@/lib/contract-funding';
 import { contractFixture } from './contract-funding-fixture';
 import { calls, ledger, reset, seed, settings } from './contract-funding-redis';
@@ -26,9 +27,11 @@ function start(f = contractFixture()) {
   return { ...f, admit, hash: ledger.get(COMMERCIAL_TERMS_LEDGER)! };
 }
 /** The kept terms as the database would answer them, from the ledger's own fields. */
-const read = async ([command, key, ...fields]: string[]): Promise<unknown> => {
-  assert.equal(command, 'HMGET');
-  return fields.map((field) => ledger.get(key)?.get(field) ?? null);
+const read = async ([command, key, cursor]: string[]): Promise<unknown> => {
+  assert.equal(command, 'HSCAN');
+  // Two fields to a page, so every read here takes several.
+  const all = [...(ledger.get(key) ?? [])], at = Number(cursor);
+  return [at + 2 < all.length ? String(at + 2) : '0', all.slice(at, at + 2).flat()];
 };
 
 test('the terms are kept in the contract ledger, which is a single key', () => {
@@ -46,6 +49,7 @@ test('the first contract writes the text of its terms, and the next one leaves i
   assert.ok(await f.admit('two'));
   assert.equal(f.hash.get(FIELD), TEXT);
   assert.equal(f.hash.get('terms'), `${DIGEST} `);
+  assert.deepEqual([f.hash.get('cites:ctr_one'), f.hash.get('cites:ctr_two')], [DIGEST, DIGEST], 'each contract names the text it cites');
   assert.deepEqual(await readKeptTerms(read), { ok: true, texts: new Map([[DIGEST, TEXT]]) });
 });
 
@@ -98,6 +102,21 @@ test('a text that is not the one cited, or a listed one that is gone, refuses th
   }
 });
 
+test('one version more than the ledger may keep is refused, said once, and changes nothing; one it keeps already is not', async () => {
+  const others = (n: number) => Array.from({ length: n }, (_, i) => `v${i + 1}:sha256:${'0'.repeat(64)}`);
+  for (const [listed, admitted] of [[others(COMMERCIAL_TERMS_VERSIONS_MOST), false], [others(COMMERCIAL_TERMS_VERSIONS_MOST - 1), true], [[...others(COMMERCIAL_TERMS_VERSIONS_MOST - 1), DIGEST], true]] as const) {
+    const f = start();
+    f.hash.set('terms', `${listed.join(' ')} `);
+    if (listed.includes(DIGEST)) f.hash.set(FIELD, TEXT);
+    const before = [...f.hash], said = mock.method(console, 'error', () => {});
+    assert.equal((await f.admit('one')) !== null, admitted);
+    assert.deepEqual(said.mock.calls.map((call) => call.arguments[1]), admitted ? [] : [COMMERCIAL_TERMS_VERSIONS_MOST]);
+    said.mock.restore();
+    if (!admitted) assert.deepEqual([...f.hash], before);
+  }
+  assert.ok(COMMERCIAL_TERMS_VERSIONS_MOST * COMMERCIAL_TERMS_MAX_BYTES < BACKUP_KEY_MAX_BYTES / 2, 'under half of what a backup copies of one key');
+});
+
 test('terms over the ceiling, counted in bytes, are refused before any request, and those in force fit', async () => {
   assert.equal(COMMERCIAL_TERMS_MAX_BYTES, 65_536, 'the ceiling tests/plan-cost-registry.ts prices');
   assert.ok(Buffer.byteLength(TEXT) <= COMMERCIAL_TERMS_MAX_BYTES);
@@ -118,21 +137,32 @@ test('terms over the ceiling, counted in bytes, are refused before any request, 
 
 test('the reader refuses, with the reason, whatever is not the kept terms', async () => {
   const other = '{"schemaVersion":1}', otherDigest = commercialTermsDigest(other)!;
-  const answers = (listed: unknown, texts: unknown, reserved: unknown = '150', carried: unknown = '0') => {
-    let n = 0;
-    return readKeptTerms(async () => (n++ ? texts : [listed, reserved, carried]));
+  const two = { reserved: '150', carried: '0', terms: `${DIGEST} ${otherDigest} `, [FIELD]: TEXT, [`terms:${otherDigest}`]: other,
+    'grant:ctr_a': 'a', 'cites:ctr_a': DIGEST, 'grant:ctr_b': 'b', 'cites:ctr_b': otherDigest };
+  /** That ledger with these fields over it; null takes one out. */
+  const kept = (change: Record<string, string | null> = {}) => {
+    ledger.set(COMMERCIAL_TERMS_LEDGER, new Map(Object.entries({ ...two, ...change }).filter((entry): entry is [string, string] => entry[1] !== null)));
+    return readKeptTerms(read);
   };
-  assert.deepEqual(await answers(`${DIGEST} ${otherDigest} `, [TEXT, other]), { ok: true, texts: new Map([[DIGEST, TEXT], [otherDigest, other]]) });
-  assert.deepEqual(await answers(`${DIGEST} ${otherDigest} `, [TEXT, TEXT]), { ok: false, reason: 'terms_digest_mismatch', digest: otherDigest });
-  assert.deepEqual(await answers(`${DIGEST} ${otherDigest} `, [TEXT, null]), { ok: false, reason: 'terms_unknown', digest: otherDigest });
-  assert.deepEqual(await answers('v29:sha256:xyz ', [TEXT]), { ok: false, reason: 'terms_digest_invalid' }, 'what is not a digest is not repeated');
-  assert.deepEqual(await answers(null, [], '0'), { ok: true, texts: new Map() }, 'no contract was admitted');
-  assert.deepEqual(await answers(null, []), { ok: false, reason: 'terms_unknown' }, 'a contract was, and no terms are listed');
-  assert.deepEqual(await answers(null, [], '100', '100'), { ok: true, texts: new Map() }, 'only money carried from before');
-  assert.deepEqual(await answers(null, [], '150', '100'), { ok: false, reason: 'terms_unknown' }, 'a contract over the carried money');
-  for (const odd of [null, '', '-1', '01', 0]) assert.deepEqual(await answers(null, [], odd, odd), { ok: false, reason: 'terms_unknown' }, `no ledger, or not its money: ${odd}`);
-  for (const listed of [`${DIGEST}`, '', 1]) assert.equal((await answers(listed, [TEXT])).ok, false, String(listed));
-  for (const texts of [null, [], [TEXT, TEXT], 'x']) assert.deepEqual(await answers(`${DIGEST} `, texts), { ok: false, reason: 'terms_unread' });
-  for (const head of [null, [null, '0'], [null, '0', '0', '0'], 'x']) assert.deepEqual(await readKeptTerms(async () => head), { ok: false, reason: 'terms_unread' });
+  const only = (fields: Record<string, string>) => { ledger.set(COMMERCIAL_TERMS_LEDGER, new Map(Object.entries(fields))); return readKeptTerms(read); };
+  assert.deepEqual(await kept(), { ok: true, texts: new Map([[DIGEST, TEXT], [otherDigest, other]]) });
+  assert.deepEqual(await kept({ [`terms:${otherDigest}`]: TEXT }), { ok: false, reason: 'terms_digest_mismatch', digest: otherDigest });
+  assert.deepEqual(await kept({ [`terms:${otherDigest}`]: null }), { ok: false, reason: 'terms_unknown', digest: otherDigest });
+  assert.deepEqual(await kept({ terms: `${DIGEST} `, [`terms:${otherDigest}`]: null }), { ok: false, reason: 'terms_unknown', digest: otherDigest }, 'a whole version lost, text and place in the list, and a contract cites it');
+  assert.deepEqual(await kept({ terms: `${DIGEST} `, [`terms:${otherDigest}`]: 'x' }), { ok: false, reason: 'terms_digest_mismatch', digest: otherDigest }, 'a text the list does not name is read too');
+  assert.deepEqual(await kept({ 'cites:ctr_b': null }), { ok: false, reason: 'terms_unknown' }, 'a contract that cites none');
+  assert.deepEqual(await kept({ 'grant:ctr_b': null, 'cites:ctr_b': `v2:sha256:${'c'.repeat(64)}` }), { ok: false, reason: 'terms_unknown', digest: `v2:sha256:${'c'.repeat(64)}` });
+  assert.deepEqual(await kept({ 'cites:ctr_b': 'words' }), { ok: false, reason: 'terms_unknown' }, 'what is not a digest is not repeated');
+  assert.deepEqual(await kept({ terms: 'v29:sha256:xyz ' }), { ok: false, reason: 'terms_digest_invalid' }, 'nor here');
+  for (const listed of [`${DIGEST} ${otherDigest}`, `${DIGEST} ${otherDigest}X`, `${DIGEST}  ${otherDigest} `, '', ' ']) assert.deepEqual(await kept({ terms: listed }), { ok: false, reason: 'terms_digest_invalid' }, `a list cut short or altered: ${listed.slice(-3)}`);
+  assert.deepEqual(await only({ reserved: '0', carried: '0' }), { ok: true, texts: new Map() }, 'no contract was admitted');
+  assert.deepEqual(await only({ reserved: '100', carried: '100' }), { ok: true, texts: new Map() }, 'only money carried from before');
+  assert.deepEqual(await only({ reserved: '150', carried: '100' }), { ok: false, reason: 'terms_unknown' }, 'a contract over the carried money, and no terms are listed');
+  assert.deepEqual(await only({ reserved: '100', carried: '100', 'grant:ctr_a': 'a' }), { ok: false, reason: 'terms_unknown' }, 'a contract is there whatever the money says');
+  for (const odd of [undefined, '', '-1', '01']) assert.deepEqual(await only(odd === undefined ? {} : { reserved: odd, carried: odd }), { ok: false, reason: 'terms_unknown' }, `no ledger, or not its money: ${odd}`);
+  for (const page of [null, 'x', [], ['0'], ['0', []  , '0'], ['x', []], ['0', null], ['0', ['terms']], ['0', ['terms', 1]], ['0', [['terms', 'x']]]]) assert.deepEqual(await readKeptTerms(async () => page), { ok: false, reason: 'terms_unread' });
+  let pages = 0;
+  assert.deepEqual(await readKeptTerms(async () => [String(1 + (pages++ % 3)), []]), { ok: false, reason: 'terms_unread' }, 'a walk that comes round again ends');
+  assert.equal(pages, 4);
   await assert.rejects(readKeptTerms(async () => { throw new Error('no answer'); }), /no answer/);
 });

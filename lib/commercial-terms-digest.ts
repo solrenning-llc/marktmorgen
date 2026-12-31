@@ -98,35 +98,59 @@ export function expandCommercialReview(review: CommercialMarginReview, text: unk
 /**
  * Step 2 of OWNER-20261121-0000-COMMERCIAL-TERMS-STORAGE: each version of the terms is kept once, by its digest and with
  * no expiry, in the company's contract ledger. The script that admits a contract (lib/contract-funding.ts,
- * RESERVE_CONTRACT) writes the text in the same step as the first contract that cites it, so a refused admission writes
- * nothing and a contract is not admitted without its terms. The ledger is one key: a backup copies both together.
+ * RESERVE_CONTRACT) writes the text in the same step as the first contract that cites it, and with each contract the digest it cites,
+ * so a refused admission writes nothing and a contract is not admitted without its terms. The ledger is one key: a backup copies both together.
  */
 export const COMMERCIAL_TERMS_STORED = true;
 export const COMMERCIAL_TERMS_LEDGER = 'nl:contract-reserve:v1';
 /** The largest terms text a contract may cite. Version 29 has 18,311 bytes. */
 export const COMMERCIAL_TERMS_MAX_BYTES = 64 * 1024;
+/** The most versions the ledger keeps: at most 4 MB of texts, under half of what a backup copies of one key
+ * (BACKUP_KEY_MAX_BYTES, lib/backup-codec.ts). A contract that would bring one more is refused. */
+export const COMMERCIAL_TERMS_VERSIONS_MOST = 64;
 
 export type KeptTerms = { ok: true; texts: Map<string, string> } | { ok: false; reason: 'terms_unread' | Extract<TermsRead, { ok: false }>['reason']; digest?: string };
 
+/** The ledger's fields, a page at a time; null when a page has no usable answer or the walk does not end. */
+async function ledgerFields(read: (command: string[]) => Promise<unknown>): Promise<Map<string, string> | null> {
+  const fields = new Map<string, string>(), seen = new Set<string>();
+  for (let cursor = '0'; !seen.has(cursor); ) {
+    seen.add(cursor);
+    const page = await read(['HSCAN', COMMERCIAL_TERMS_LEDGER, cursor, 'COUNT', '500']);
+    if (!Array.isArray(page) || page.length !== 2 || !/^\d+$/.test(String(page[0]))) return null;
+    const pairs: unknown = page[1];
+    if (!Array.isArray(pairs) || pairs.length % 2 || pairs.some((item) => typeof item !== 'string')) return null;
+    for (let i = 0; i < pairs.length; i += 2) fields.set(pairs[i], pairs[i + 1]);
+    if (String(page[0]) === '0') return fields;
+    cursor = String(page[0]);
+  }
+  return null;
+}
+
 /** Every version of the terms the ledger keeps, each digest recomputed from its text; refused whole, with the reason
- * and the digest, when one is missing or does not match. `read` sends one command to the database that holds the ledger. */
+ * and the digest, when one is missing or does not match, or when a contract cites none or one that is not kept.
+ * `read` sends one command to the database that holds the ledger. */
 export async function readKeptTerms(read: (command: string[]) => Promise<unknown>): Promise<KeptTerms> {
-  const head = await read(['HMGET', COMMERCIAL_TERMS_LEDGER, 'terms', 'reserved', 'carried']);
-  if (!Array.isArray(head) || head.length !== 3) return { ok: false, reason: 'terms_unread' };
-  const [listed, reserved, carried] = head;
+  const fields = await ledgerFields(read);
+  if (!fields) return { ok: false, reason: 'terms_unread' };
+  const named = (prefix: string) => [...fields.keys()].filter((name) => name.startsWith(prefix)).map((name) => name.slice(prefix.length));
+  const listed = fields.get('terms'), reserved = fields.get('reserved');
   // A ledger starts with the carried money already in 'reserved'. Each contract adds more and nothing gives it back, so
   // the two are equal only while the ledger has admitted no contract: only then may it list no terms.
-  if (listed === null && typeof reserved === 'string' && /^(0|[1-9]\d*)$/.test(reserved) && reserved === carried) return { ok: true, texts: new Map() };
-  if (typeof listed !== 'string') return { ok: false, reason: 'terms_unknown' };
-  const digests = listed.slice(0, -1).split(' ');
-  const found = await read(['HMGET', COMMERCIAL_TERMS_LEDGER, ...digests.map((digest) => `terms:${digest}`)]);
-  if (!Array.isArray(found) || found.length !== digests.length) return { ok: false, reason: 'terms_unread' };
+  const none = reserved !== undefined && /^(0|[1-9]\d*)$/.test(reserved) && reserved === fields.get('carried');
+  if (listed === undefined && !none) return { ok: false, reason: 'terms_unknown' };
+  // Each name with the space after it: one cut short is not a list.
+  if (listed !== undefined && !/^(\S+ )+$/.test(listed)) return { ok: false, reason: 'terms_digest_invalid' };
   const texts = new Map<string, string>();
-  for (const [i, digest] of digests.entries()) {
-    const terms = termsTextFor(digest, found[i]);
+  for (const digest of new Set([...(listed?.trimEnd().split(' ') ?? []), ...named('terms:')])) {
+    const terms = termsTextFor(digest, fields.get(`terms:${digest}`));
     // A listed name that is not a digest is not repeated: only a digest ever leaves here with the reason.
     if (!terms.ok) return isCommercialTermsDigest(digest) ? { ...terms, digest } : terms;
     texts.set(digest, terms.text);
+  }
+  for (const grant of new Set([...named('grant:'), ...named('cites:')])) {
+    const cited = fields.get(`cites:${grant}`);
+    if (cited === undefined || !texts.has(cited)) return { ok: false, reason: 'terms_unknown', ...(isCommercialTermsDigest(cited) ? { digest: cited } : {}) };
   }
   return { ok: true, texts };
 }

@@ -4,7 +4,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {isRedisConfigured,redisPipeline} from '@/lib/redis';
 import {commercialMarginReady,CURRENT_COMMERCIAL_MARGIN_REVIEW,CURRENT_PRICE_AND_RIGHTS_SNAPSHOT} from '@/lib/commercial-margin';
 import {CONTRACT_FUNDING_RULES,CONTRACT_ADMISSION_COVERAGE,CONTRACT_KEYS,CURRENT_CONTRACT_FUNDING_POLICY,canonicalFinancialSnapshot,contractFundingConfiguration,type ContractKey,type ContractFundingPolicy,type ContractFundingContext,type ContractFundingConfiguration} from '@/lib/contract-funding-rules';
-import {COMMERCIAL_TERMS_MAX_BYTES,commercialTermsDigest} from '@/lib/commercial-terms-digest';
+import {COMMERCIAL_TERMS_MAX_BYTES,COMMERCIAL_TERMS_VERSIONS_MOST,commercialTermsDigest} from '@/lib/commercial-terms-digest';
 import type {Tier,Cycle} from '@/lib/plan';
 export const contractFundingBinding=(c:ContractFundingConfiguration)=>createHash('sha256').update(c.binding).digest('hex');
 /** Require a single own data entry before interpreting a financial ACK. */
@@ -26,13 +26,15 @@ local function amount(value)
 end
 if redis.call('TYPE',KEYS[1]).ok~='hash' or redis.call('TTL',KEYS[1])~=-1 then return 0 end
 -- The terms a contract cites are kept in this same hash, written with the first contract that cites them:
--- 'terms:<digest>' is the text and 'terms' lists each digest kept. Another text there, or a text and a list that do not agree, refuses with -1.
+-- 'terms:<digest>' is the text, 'terms' lists each digest kept, a space after each, and 'cites:<grant>' is the digest that grant cites.
+-- Another text there, or a text and a list that do not agree, refuses with -1; one version more than the ledger may keep, with -2.
 local termsField='terms:'..ARGV[15]
 local head=redis.call('HMGET',KEYS[1],'policy','review',termsField,'terms')
 if head[1]~=ARGV[1] or head[2]~=ARGV[2] then return 0 end
 local listed=head[4] or ''
 local kept=string.find(listed,ARGV[15]..' ',1,true)~=nil
 if kept and head[3]~=ARGV[16] or not kept and head[3] then return -1 end
+if not kept and select(2,string.gsub(listed,' ',''))>=tonumber(ARGV[17]) then return -2 end
 local firstTerms=kept and {} or {termsField,ARGV[16],'terms',listed..ARGV[15]..' '}
 if ARGV[11]~='checkout' and ARGV[11]~='switch' and ARGV[11]~='restart' then return 0 end
 local receiptPrefix=ARGV[2]..'|'..ARGV[3]..'|'..ARGV[4]..'|'..ARGV[11]..'|'
@@ -92,7 +94,7 @@ if redis.call('HEXISTS',KEYS[1],'pending:'..ARGV[3])==1 or redis.call('HEXISTS',
 if charge>limit-reserved or (sourceCharge and sourceCharge>reserved-carried) then return 0 end
 redis.call('HINCRBY',KEYS[1],slot,-1)
 redis.call('HINCRBY',KEYS[1],'reserved',ARGV[5])
-redis.call('HSET',KEYS[1],'pending:'..ARGV[3],ARGV[9],unpack(firstTerms))
+redis.call('HSET',KEYS[1],'pending:'..ARGV[3],ARGV[9],'cites:'..ARGV[9],ARGV[15],unpack(firstTerms))
 redis.call('HSET',KEYS[1],'grant:'..ARGV[9],ARGV[10]..(sourceGrant and '|'..sourceGrant or ''))
 return 1
 `;
@@ -118,9 +120,10 @@ export async function reserveContractFunding(statsId:string,tier:Tier,cycle:Cycl
  const seconds=Math.floor(reservedAt.getTime()/1000),submitUntilSeconds=seconds+CONTRACT_FUNDING_RULES.submissionSeconds,checkoutExpiresAtSeconds=seconds+CONTRACT_FUNDING_RULES.checkoutLifetimeSeconds,activationUntilSeconds=seconds+CONTRACT_FUNDING_RULES.activationDelayDays*86400;
  const charge=config.grantCents[key],receipt=[config.reviewId,statsId,key,action,charge,submitUntilSeconds,checkoutExpiresAtSeconds,activationUntilSeconds,config.liabilitiesThroughMs].join('|');
  try{
-  const result=await redisPipeline([['EVAL',RESERVE_CONTRACT,1,'nl:contract-reserve:v1',contractFundingBinding(config),config.reviewId,statsId,key,charge,config.cashLimitCents,config.carryForwardCents,config.fundedGrants[key],nonce,receipt,action,sourceSubscriptionId??'',seconds,action==='restart'?CONTRACT_FUNDING_RULES.submissionSeconds:'',termsDigest,terms]]);
+  const result=await redisPipeline([['EVAL',RESERVE_CONTRACT,1,'nl:contract-reserve:v1',contractFundingBinding(config),config.reviewId,statsId,key,charge,config.cashLimitCents,config.carryForwardCents,config.fundedGrants[key],nonce,receipt,action,sourceSubscriptionId??'',seconds,action==='restart'?CONTRACT_FUNDING_RULES.submissionSeconds:'',termsDigest,terms,COMMERCIAL_TERMS_VERSIONS_MOST]]);
   const ack=singleOwnContractAcknowledgement(result);
   if(ack?.value===-1)console.error('contract refused: the commercial terms the ledger keeps for this digest are not the ones cited, or its list does not agree',termsDigest);
+  if(ack?.value===-2)console.error('contract refused: the ledger keeps as many versions of the commercial terms as it may',COMMERCIAL_TERMS_VERSIONS_MOST);
   const current=contractFundingConfiguration(policy,context,new Date()),ready=commercialMarginReady(context.review);
   const checkedAt=Date.now();
   const acknowledged=current!==null&&current.binding===config.binding&&ready&&checkedAt>=reservedAt.getTime()&&checkedAt<=config.admissionsUntilMs&&new Date(checkedAt).toISOString().slice(0,7)===context.review?.fundedExposure?.month&&ack!==null&&ack.value===1&&checkedAt<=submitUntilSeconds*1000;

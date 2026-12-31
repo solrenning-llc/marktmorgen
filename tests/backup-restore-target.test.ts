@@ -57,7 +57,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
         db.delete(key);
         return { result: 1 };
       }
-      if (name === "HMGET") return { result: ["a", null] };
+      if (name === "HSCAN") return { result: ["0", ["f", "a"]] };
       return { error: "ERR unknown" };
     }));
   }
@@ -149,7 +149,7 @@ async function main(): Promise<void> {
   answer = null;
 
   part("One read from the restored database: its answer, or a failure, never an error taken as an answer");
-  is("the command's own answer", await target.read(["HMGET", "nl:a", "f", "g"]), ["a", null]);
+  is("the command's own answer", await target.read(["HSCAN", "nl:a", "0"]), ["0", ["f", "a"]]);
   is("an error answer is a failure", await target.read(["HGETNONE", "nl:a"]).then(() => "answered", () => "failed"), "failed");
 
   part("A whole snapshot, through restoreSnapshot, into an empty database");

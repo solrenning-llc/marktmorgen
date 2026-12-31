@@ -12,10 +12,13 @@ import { done, is, part } from "./check";
 type Commands = (string | number)[][];
 const original = redis.pipeline.bind(redis);
 
-/** The team record's SET answered `answer` (and not written), while `work` runs. */
-async function setAnswered<T>(sid: string, answer: unknown[], work: () => Promise<T>): Promise<T> {
-  redis.pipeline = (async (commands: Commands) =>
-    commands.length === 1 && commands[0][0] === "SET" && commands[0][1] === `nl:team:${sid}` ? answer : original(commands)) as typeof redis.pipeline;
+/** The team record's SET answered `answer`, not written unless `made`, while `work` runs. */
+async function setAnswered<T>(sid: string, answer: unknown[], work: () => Promise<T>, made = false): Promise<T> {
+  redis.pipeline = (async (commands: Commands) => {
+    if (commands.length !== 1 || commands[0][0] !== "SET" || commands[0][1] !== `nl:team:${sid}`) return original(commands);
+    if (made) await original(commands);
+    return answer;
+  }) as typeof redis.pipeline;
   try {
     return await work();
   } finally {
@@ -47,6 +50,11 @@ async function main(): Promise<void> {
 
   part("Another change to the team, with the same answer");
   is("a role: unknown, and the member keeps the one they had", [await setAnswered(store.sid, [null], () => setMemberRole(store, MATE, "support")).then(() => "said done", (error: unknown) => error instanceof UnknownReplyError), (await readTeam(store.sid)).members.map((m) => m.role)], [true, ["editor"]]);
+
+  part("The write made, and answered in another shape");
+  const lines = await logLines(store.sid);
+  is("read back, so said as done, and logged once", [await setAnswered(store.sid, [null], () => setRequireTwoStep(store, true, OWNER), true), (await readTeam(store.sid)).requireTwoStep, await logLines(store.sid) - lines], [true, true, 1]);
+  await setRequireTwoStep(store, false, OWNER);
 
   part("Control: an exact answer");
   is("turned on, and read back on", [await setRequireTwoStep(store, true, OWNER), (await readTeam(store.sid)).requireTwoStep], [true, true]);

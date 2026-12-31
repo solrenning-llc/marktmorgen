@@ -327,8 +327,8 @@ export const STOCK_CONFIRM_SHARE_OF_ORDER_COMPUTE = 0.12;
  * What is left of ORDER_COMPUTE is more than the offer's own answer takes, measured there too.
  */
 export const OFFER_WATCH_LOOKS_MOST = 11;
-export const OFFER_WATCH_LOOK_COMMANDS_MOST = 10;
-export const OFFER_WATCH_SHARE_OF_ORDER_COMPUTE = 0.75;
+export const OFFER_WATCH_LOOK_COMMANDS_MOST = 11;
+export const OFFER_WATCH_SHARE_OF_ORDER_COMPUTE = 0.82;
 /**
  * The access emails a plan's window holds (lib/store-allowance-rules.ts):
  * since 17 October 2026 counted and refused past the figure, before sending

@@ -15,9 +15,12 @@
  *     read that keeps failing stays inside the same looks and the same seven days; an answer that was read and
  *     is about another offer is still let go.
  */
+import { storeFolder } from "@/lib/store";
+import { ordersIn } from "@/lib/orders";
+import { allowanceWindow } from "@/lib/allowance-window";
 import { TEST_CONSENT } from "./digital-consent-fixture";
 import { addProduct, storeForHandle, claimHandle, ensureStatsId, setProductFunnel, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
-import { readUpsell, settlePendingOffers, takeUpsell, newUpsellKey } from "@/lib/upsell";
+import { readUpsell, settlePendingOffers, takeUpsell, newUpsellKey, settleUpsells } from "@/lib/upsell";
 import { shownRef } from "./upsell-ref-fixture";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -203,8 +206,41 @@ async function main(): Promise<void> {
   is("the same, the card declined", await settledIn("cs_test_settlelate000016", unwritten("failed"), "declined"), ["failed", "pending", true]);
   is("the next look writes it down too", await later("cs_test_settlelate000016"), ["failed", 0, null]);
 
+  part("The thanks page and the job at once, and the first one's count is not answered: the other counts it");
+  for (const other of ["paid", "left waiting"] as const) {
+    const both = other === "paid" ? "cs_test_settlelate000018" : "cs_test_settlelate000019";
+    ahead = 0;
+    nextCharge = "processing";
+    redis.run(["DEL", "nl:upsell:pending"]);
+    sessions[both] = paidCheckout(both, front, browser.fingerprint);
+    await take(both, "kit001", "yes");
+    made[made.length - 1].status = "succeeded";
+    ahead = 60 * 60_000;
+    const orders = async () => ordersIn(await storeFolder(OWNER), allowanceWindow(store)!.id);
+    const [from, counted] = [emails.length, await orders()];
+    let first = true;
+    redis.pipeline = async (list: (string | number)[][]) => {
+      if (first && String(list[0]?.[1]).startsWith("-- marktmorgen:upsell-write-if-read:")) {
+        first = false;
+        redis.pipeline = async (own: (string | number)[][]) => {
+          if (own.some((command) => String(command[1]).includes("marktmorgen:orders-count:"))) throw new Error("synthetic: not counted");
+          return answered(own);
+        };
+        if (other === "paid") await settleUpsells(store, both);
+        else redis.run(["SET", `nl:upsell:${both}`, JSON.stringify({ ...(await readUpsell(both)), waiting: undefined })]);
+        redis.pipeline = answered;
+      }
+      return answered(list);
+    };
+    await job();
+    redis.pipeline = answered;
+    is(`${other} meanwhile: ${other === "paid" ? "counted once, one email, off the list" : "nothing done, still on the list"}`,
+      [first, (await readUpsell(both))?.state, (await orders()) - counted, emails.length - from, (await listed(both)) === null], other === "paid" ? [false, "paid", 1, 1, true] : [false, "pending", 0, 0, false]);
+  }
+
   part("What one lost look costs");
   ahead = 0;
+  redis.run(["DEL", "nl:upsell:pending"]);
   nextCharge = "processing";
   sessions.cs_test_settlelate000004 = paidCheckout("cs_test_settlelate000004", front, browser.fingerprint);
   await take("cs_test_settlelate000004", "kit001", "yes");
@@ -221,12 +257,36 @@ async function main(): Promise<void> {
   await settlePendingOffers(storeForHandle, Date.now() + 60_000);
   redis.pipeline = plain;
   is("one late look, with the store's record read and the run's read of the list, is within its declared commands", commands <= OFFER_WATCH_LOOK_COMMANDS_MOST, true);
+  // The dearest look: how it went is written, and the answer to that is lost, so the record is read back.
+  ahead = 0;
+  sessions.cs_test_settlelate000024 = paidCheckout("cs_test_settlelate000024", front, browser.fingerprint);
+  redis.run(["DEL", "nl:upsell:pending"]);
+  await take("cs_test_settlelate000024", "kit001", "yes");
+  made[made.length - 1].status = "canceled";
+  ahead = 60 * 60_000;
+  commands = 0;
+  redis.pipeline = async (list: (string | number)[][]) => {
+    const inside = redis.scriptCalls;
+    const reply = await plain(list);
+    commands += list.length + redis.scriptCalls - inside;
+    if (String(list[0]?.[1]).startsWith("-- marktmorgen:upsell-write-if-read:")) throw new Error("synthetic: the answer was lost");
+    return reply;
+  };
+  await settlePendingOffers(storeForHandle, Date.now() + 60_000);
+  redis.pipeline = plain;
+  is("and so is one whose write's answer is lost", [(await readUpsell("cs_test_settlelate000024"))?.state, commands > 7, commands <= OFFER_WATCH_LOOK_COMMANDS_MOST], ["failed", true, true]);
+  console.log(`        ${commands} commands`);
+  ahead = 0;
+  sessions.cs_test_settlelate000025 = paidCheckout("cs_test_settlelate000025", front, browser.fingerprint);
+  await take("cs_test_settlelate000025", "kit001", "yes");
+  ahead = 3 * DAY;
+  await job();
   const id = String(made[made.length - 1].id);
   const looksBefore = stripeReads.filter((path) => path.endsWith(id)).length;
   for (ahead = 3 * DAY; ahead <= 8 * DAY; ahead += 60 * 60 * 1000) await job();
   const looks = stripeReads.filter((path) => path.endsWith(id)).length - looksBefore + 1;
   is("still processing all week: looked at no more than its declared number of times after the second day", looks <= OFFER_WATCH_LOOKS_MOST, true);
-  is("and let go by the eighth day", await listed("cs_test_settlelate000004"), null);
+  is("and let go by the eighth day", await listed("cs_test_settlelate000025"), null);
 
   part("RED: every look at one waiting offer, from its first minute to its last day, inside a declared cost");
   ahead = 0;

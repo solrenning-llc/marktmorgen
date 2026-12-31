@@ -868,8 +868,9 @@ async function settleOne(
     // it (UNREAD to the job, which never takes the status of a write that was lost for an offer with nothing left to
     // settle); one that lost to a "paid" or "failed" leaves the unwatching to the settle that wrote it.
     if (pi.status === "succeeded") {
-      // Another settle that wrote first also hands the purchase over: this one stops here.
-      if (!(await rewriteUpsell(session, slot, record, { ...record, pi: id, state: "paid" }))) return UNREAD;
+      // Another settle that wrote it paid first hands the purchase over, and so does this one, as before: no step is
+      // done twice, and what one of them could not do, the other may. Written as anything else meanwhile, it stays watched.
+      if (!(await rewriteUpsell(session, slot, record, { ...record, pi: id, state: "paid" })) && (await readUpsell(session, slot))?.state !== "paid") return UNREAD;
       await unwatchPending(store, session, slot);
       const target = await readListing(store, record.product);
       const email = typeof pi.receipt_email === "string" ? pi.receipt_email : "";

@@ -17,7 +17,7 @@ def check(name, got, expected):
     if got != expected: FAILED += 1; print(f"FAIL {name}\n  expected {expected!r}\n  got      {got!r}")
 
 
-def pr(head=A, **kw): return {"number": 7, "open": True, "draft": False, "base": "main", "head": head, "ci": "green", "redis": False, **kw}
+def pr(head=A, **kw): return {"number": 7, "open": True, "draft": False, "base": "main", "head": head, "ci": "green", "redis": False, "at_once": False, **kw}
 def run(who, head=A, reviewed=None, verdict="READY", n=1, **kw):
     return {"who": who, "round": 0 if reviewed is None else n, "head": head, "reviewed": reviewed, "tests": True,
             "ran": kw.get("tests", True), "redis": kw.get("ran", kw.get("tests", True)), "counts": True, "verdict": verdict, "refused": False, "found": verdict == "CHANGES", **kw}
@@ -135,6 +135,22 @@ def unsaid(p):
     """next_step of a PR of which nothing says whether it changes one of those scripts."""
     try: return step(p, [])
     except ValueError as e: return str(e)
+new = [run(T), run(G, verdict=CH)]
+check("one opened in the place of a PR that ended for a refused run has the two reviewers at once, in every round, so that a refused one can count",
+      [step(pr(at_once=True)), step(pr(at_once=True), [run(T, verdict=CH)]), step(pr(B, at_once=True), new, [answer(A, B)]), step(pr(B, at_once=True), new + [refused(T, B, A)], [answer(A, B)]),
+       step(pr(B, at_once=True), new + [refused(T, B, A), run(T, B, A, tests=False), run(G, B, A)], [answer(A, B)])[1][:4]],
+      [("run", [ask(T), ask(G)]), ("run", [ask(G)]), ("run", [ask(T, B, A), ask(G, B, A)]), ("run", [ask(T, B, A, tests=False), ask(G, B, A)]), "READ"])
+check("whether it is one has to be said", [unsaid(pr(at_once=None)), unsaid({k: v for k, v in pr().items() if k != "at_once"})],
+      ["whether the PR takes the place of one that ended for a refused run is not said"] * 2)
+check("a first review alone with CHANGES waits for the answer, though it ran no test, and a person decides once nothing else is owed",
+      [step(pr(), [run(T, verdict=CH, ran=False)]), step(pr(B), [run(T, verdict=CH, ran=False)], [answer(A, B)]),
+       step(pr(B), [run(T, verdict=CH, ran=False), run(T, B, A), run(G, B)], [answer(A, B)])[0]],
+      [("wait", f"the author's answer to the reviews at {A}"), ("run", [ask(T, B, A)]), "person"])
+said = lost(T, found=True)
+check("the second reviewer is not asked while a finding of a run that does not count has no situation",
+      [step(pr(), [said]), step(pr(), [said, run(T)]), step(pr(ci="waiting"), [said, run(T)]), step(pr(at_once=True), [said, run(T)])],
+      [("run", [ask(T, more=True)]), ("person", f"before the complete review of {G}, a finding of a run that does not count needs its situation read: complete review of {T} at {A}"),
+       ("wait", "the CI, green at the head"), ("run", [ask(G)])])
 check("a PR of which that is not said is refused, with nothing in its place or without the word for it",
       [unsaid(pr(redis=None)), unsaid({k: v for k, v in pr().items() if k != "redis"})], [f"whether the PR changes {READ} is not said"] * 2)
 check("a run lost after a refusal is asked for again without tests",

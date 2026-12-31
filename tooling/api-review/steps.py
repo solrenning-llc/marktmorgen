@@ -13,7 +13,8 @@ It decides only the plain course of a PR, and gives every other case to a person
   scripts/test_*_redis.py reads, a run without tests does not count, so one refused is not asked for again; and there
   what was tried at the heads since left counts too, so a run is asked for again once in all, and one refused at any of
   them is for a person (RA (f)).
-A PR whose first complete review was refused so follows DC without (m): the two reviewers at once, in both rounds.
+A PR whose first complete review was refused so follows DC without (m): the two reviewers at once, in both rounds. So does
+one opened in the place of a PR that ended for a refused run, which the facts have to say (at_once).
 Where the last of them end in READY, a person still decides when a run that does not count, of any round, left a finding,
 whose situation has to be read, or when a review that counts, of any round, ran no test. At each head reviewed one of them
 has to run them, save where every test there is to run is a browser one that a CI job proves (RA (e)), which these facts do
@@ -67,7 +68,8 @@ def next_step(pr, runs, answers):
     that head ("green" or "waiting"), and whether its whole diff, from the base, changes a script of Redis that a
     scripts/test_*_redis.py reads, itself or by a file it runs, such as a journey of tests/security/ (redis: True, when
     in doubt too, as RA (f) counts it; False when none of them reads it, and then a refused run is made again without
-    tests where the other reviewer made or owes the same one with them). runs: every run made for it, in order, each with
+    tests where the other reviewer made or owes the same one with them), and whether it takes the place of a PR that ended
+    for a refused run (at_once: DC (m), item 4). runs: every run made for it, in order, each with
     its reviewer (who), its round (0 for a complete review, n for the conference of the author's answer n, counted in the
     whole PR), its head, the head reviewed (None in a complete review), whether it
     could run tests, whether it ran any, whether it ran every scripts/test_*_redis.py that RA (f) asks of a PR with redis
@@ -89,6 +91,7 @@ def next_step(pr, runs, answers):
     if not pr["open"] or pr["draft"] or pr["base"] != "main":
         return "wait", "an open PR to main that is not a draft"
     if type(pr.get("redis")) is not bool: raise ValueError(f"whether the PR changes {READ} is not said")
+    if type(pr.get("at_once")) is not bool: raise ValueError("whether the PR takes the place of one that ended for a refused run is not said")
     strange = sorted({r["who"] for r in runs} - set(REVIEWERS))
     if strange: return "person", f"a run of a reviewer that is not one of the two: {', '.join(strange)}"
     named = lambda rs: "; ".join(f"{NAMES[r['round']]} of {r['who']} at {r['head']}" for r in rs)
@@ -138,7 +141,7 @@ def next_step(pr, runs, answers):
     if bare: return "person", f"without tests, and none with them was refused (RA (f)): {named(bare)}"
     loose = [r for r in runs if not r["counts"] and r["found"]]   # their findings stand, though they do not count (RA (c))
 
-    at_once = not pr["redis"] and any(r["refused"] and (r["who"], r["round"]) == (first, 0) for r in runs)
+    at_once = pr["at_once"] or not pr["redis"] and any(r["refused"] and (r["who"], r["round"]) == (first, 0) for r in runs)
     for n, (mine, its) in enumerate(slots):
         last, head = n == len(slots) - 1, heads[n]
         twins = mine[1:] == its[1:]   # the same run of the two reviewers: one with tests lets the other count without them
@@ -150,6 +153,9 @@ def next_step(pr, runs, answers):
             if not last: return "person", f"the author answered with {still}"
             if head != pr["head"]: return "person", f"the head is {pr['head']}, with {still}"
             if pr["ci"] != "green": return "wait", "the CI, green at the head"
+            if loose and mine not in due and not at_once:   # the first one still has something to decide (DC (m), item 1)
+                return "person", (f"before the {name} of {second}, a finding of a run that does not count needs its situation"
+                                  f" read: {named(loose)}")
             # Only what was tried at this head: a refusal, or two runs lost, at one since left says nothing of the run owed here.
             # But in a PR that changes a script that these tests read, what was tried at the heads since left counts too (RA (f)).
             tried = [[r for r in runs if (r["who"], r["round"]) == x[:2] and (pr["redis"] or (r["head"], r["reviewed"]) == x[2:])]
@@ -169,7 +175,7 @@ def next_step(pr, runs, answers):
         made = [r for r in done if r]
         lone = [r for r in made if not r["tests"] and not twins]
         if lone: return "person", f"without tests, and the other reviewer has not the same one with them (RA (f)): {named(lone)}"
-        if not any(r["ran"] for r in made): return "person", f"no review at {head} ran a test, and whether one had to is read (RA (e) and (f))"
+        if len(made) == 2 and not any(r["ran"] for r in made): return "person", f"no review at {head} ran a test, and whether one had to is read (RA (e) and (f))"
         if not last: continue
         if any(leaves(r) for r in made):
             if n - (0 if whole is None else whole) == ROUNDS: return "ended", f"the second round ended with CHANGES at {head} (DC (i) and (m))"

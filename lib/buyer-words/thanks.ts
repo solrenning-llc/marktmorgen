@@ -1454,7 +1454,7 @@ const pt: ThanksWords = {
   upToBefore: (hours) => `, até ${plural(hours, "1 hora", `${hours} horas`)} antes do início.`,
 
   bundleDownloads: (hours, store) =>
-    `As transferências aqui funcionam durante mais ${plural(hours, "1 hora", `${hours} horas`)}, aproximadamente; os cursos e as ligações continuam a funcionar. Depois disso nada se perde: escolha «Receber de novo» no fundo da página de ${store}, escreva o endereço com que pagou, e uma ligação para tudo é-lhe enviada por email.`,
+    `Os ficheiros daqui podem ser descarregados durante mais ${plural(hours, "1 hora", `${hours} horas`)}, aproximadamente; os cursos e as ligações continuam a funcionar. Depois disso nada se perde: escolha «Receber de novo» no fundo da página de ${store}, escreva o endereço com que pagou, e uma ligação para tudo é-lhe enviada por email.`,
   addPodcastApp: "Adicionar à sua aplicação de podcasts",
   podcastFeedNote: (store, email) =>
     `Recebe um feed próprio, para Apple Podcasts, Overcast, Pocket Casts ou a maioria das outras aplicações. Noutro dispositivo, abra a loja de ${store}, encontre o podcast e peça-o por email: vai para ${email}.`,

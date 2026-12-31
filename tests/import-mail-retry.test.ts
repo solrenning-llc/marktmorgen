@@ -13,7 +13,9 @@
 import { addProduct, claimHandle, ensureListId, ensureStatsId, setMailSettings, setProductLink, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { IMPORT_STEP_ROWS, RETRY_OWN_READ_BYTES, RETRY_OWN_READ_COMMANDS, RETRY_OWN_ROW_BYTES, addRows, finishUpload, runImport, startImport } from "@/lib/imports";
 import { importedFor, importedKey } from "@/lib/imported-purchases";
-import { INVITE_OWN_READ_COMMANDS, linkKey, readInvite, inviteField } from "@/lib/move-members";
+import { INVITE_OWN_READ_COMMANDS, inviteMembers, linkKey, readInvite, inviteField } from "@/lib/move-members";
+import { MAX_EMAIL_LENGTH } from "@/lib/auth";
+import { MAX_BUNDLE_ITEMS } from "@/lib/bundle-rules";
 import { dataKey } from "@/lib/store-data";
 import { dataRoomFor } from "@/lib/store-data-rules";
 import { store as redis } from "./redis-stub";
@@ -530,6 +532,24 @@ async function main(): Promise<void> {
     is("every record read is within a row's bytes, and a full step's records within the priced bytes",
       [buy.worstRecord > 0, join.worstRecord > 0, Math.max(buy.worstRecord, join.worstRecord) <= RETRY_OWN_ROW_BYTES, RETRY_OWN_READ_BYTES >= Math.max(IMPORT_STEP_ROWS.purchases, IMPORT_STEP_ROWS.members) * RETRY_OWN_ROW_BYTES],
       [true, true, true, true]);
+    // The longest an address, a bundle and the ids can be, each character of the address at three bytes.
+    const address = "@example.co".padStart(MAX_EMAIL_LENGTH, "€"), id = "f".repeat(24);
+    const bytes = (record: unknown) => Buffer.byteLength(JSON.stringify(record));
+    is("nor is the largest one either can write past them", [address.length, bytes({ e: address, p: id, o: id, r: 9_999_999_999, job: id, at: 9_999_999_999, t: "f".repeat(40), kept: 0 }) <= RETRY_OWN_ROW_BYTES, bytes({ at: 9_999_999_999, job: id, items: Array(MAX_BUNDLE_ITEMS).fill(id) }) <= RETRY_OWN_ROW_BYTES], [MAX_EMAIL_LENGTH, true, true]);
+  }
+
+  part("Rows of a step done again, invited without the check of who was deleted: the same, and no room is given back that was not taken");
+  {
+    store = await fresh();
+    const rows = ["again-a@example.com", "again-b@example.com"].map((email) => ({ email, productId: club.product.id, option: "", renews: Math.floor(Date.now() / 1000) + 20 * 86_400 }));
+    const mine = await inviteMembers(store, "job_again", rows.slice(0, 1));
+    const used = async () => (await original([["HGET", dataKey(store)!, "#"]]))[0];
+    const alone = Number(await used());
+    const both = await inviteMembers(store, "job_again", rows, Date.now(), null, new Set(rows));
+    is("the first answers as this job's own, and the second is invited", [both[0] === mine[0], typeof both[1], Number(await used()) > alone], [true, "string", true]);
+    const full = Number(await used());
+    is("again: both its own, and the room as it was", [(await inviteMembers(store, "job_again", rows, Date.now(), null, new Set(rows))).join() === both.join(), Number(await used())], [true, full]);
+    is("another job's rows: already there, and the room as it was", [await inviteMembers(store, "job_other", rows, Date.now(), null, new Set(rows)), Number(await used())], [[null, null], full]);
   }
 
   done();

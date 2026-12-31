@@ -38,14 +38,17 @@ const GUARDS: [string, (c: (string | number)[]) => boolean][] = [
   // Written only while its erasure note is there (#5010 row 103): one EVAL, billed with its HEXISTS, its ZSCORE and its SET.
   ["the stop link", (c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:move-stop-link-if-noted:v2\n")],
 ];
-/** The calls a guard's script makes inside Redis, billed one by one as Upstash bills a script (its HEXISTS, ZSCORE and SET). */
-const INNER: Record<string, number> = { "the stop link": 3 };
+/** The calls the stop link's script makes inside Redis, billed one by one as Upstash bills a script (its HEXISTS, ZSCORE and SET), counted by the stand-in. */
+const INNER: Record<string, number> = { "the stop link": 0 };
 const original = redis.pipeline.bind(redis);
 async function recorded<T>(run: () => Promise<T>): Promise<{ result: T; commands: (string | number)[][] }> {
   const commands: (string | number)[][] = [];
   redis.pipeline = async (batch: (string | number)[][]) => {
     commands.push(...batch);
-    return original(batch);
+    const before = redis.scriptCalls;
+    const replies = await original(batch);
+    if (batch.length === 1 && GUARDS[4][1](batch[0])) INNER["the stop link"] = redis.scriptCalls - before;
+    return replies;
   };
   try {
     return { result: await run(), commands };

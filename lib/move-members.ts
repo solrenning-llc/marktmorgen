@@ -233,10 +233,10 @@ export async function inviteMembers(
       return answer === 1 ? m.field : answer === -1 ? false : answer === -2 ? "gone" : null;
     });
   }
-  const answers = await redisPipeline(made.map(({ field, value }) => ["HSETNX", invitesKey(statsId), field, value]));
-  const fresh = made.filter((_, i) => Number(answers[i]) === 1);
+  const answers = await redisPipeline(asked.map(({ field, value }) => ["HSETNX", invitesKey(statsId), field, value]));
+  const fresh = asked.filter((_, i) => Number(answers[i]) === 1);
   // An address already invited to that membership was not written: its room goes back.
-  const already = made.filter((_, i) => Number(answers[i]) !== 1).reduce((sum, m) => sum + m.bytes, 0);
+  const already = asked.filter((_, i) => Number(answers[i]) !== 1).reduce((sum, m) => sum + m.bytes, 0);
   if (already > 0) await giveData(store, [{ slot: INVITES_SLOT, bytes: already }], now);
   if (fresh.length) {
     const reminders = fresh.flatMap(({ row, field }) => {
@@ -248,7 +248,7 @@ export async function inviteMembers(
       ...(reminders.length ? [["ZADD", DUE_KEY, ...reminders]] : []),
     ]);
   }
-  return made.map(({ field }, i) => (Number(answers[i]) === 1 ? field : null));
+  return made.map((m) => (fresh.includes(m) || own.has(m.field) ? m.field : null));
 }
 
 /** ownInvites's one HMGET, in a members step done again (priced on every step). */

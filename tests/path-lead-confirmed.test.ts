@@ -26,11 +26,13 @@ import { NextRequest } from "next/server";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, setProductLink, storeForEmail, type Store } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
 import { setSoon } from "@/lib/waitlist";
+import { CONFIRM_SECONDS } from "@/lib/waitlist-rules";
 import { newWaitlistToken, waitlistTokenKey } from "@/lib/waitlist-tokens";
 import { LIFE_WRITE_MAX, readLifeRecord } from "@/lib/stats";
 import { countsFrom } from "@/lib/path-facts";
 import { forgetNoted, noteForErasure } from "@/lib/erasure-index";
-import { suppressCommand } from "@/lib/suppression";
+import { leadsKey, noteProduct } from "@/lib/contacts";
+import { suppressCommand, suppressedKey } from "@/lib/suppression";
 import { PATH_LEAD_COMMANDS, countConfirmedLead } from "@/lib/path-lead";
 import { POST as joinConfirm } from "@/app/api/store/join/confirm/route";
 import { POST as waitConfirm } from "@/app/api/store/waitlist/confirm/route";
@@ -75,11 +77,12 @@ async function atOnce<T>(a: () => Promise<T>, b: () => Promise<T>, meet?: (comma
   }
 }
 
-/** A waitlist spot as joinWaitlist leaves it (lib/waitlist.ts): asked, not yet confirmed; set here so no email has to go. */
-function waitSpot(store: Store, productId: string, email: string): string {
+/** A waitlist spot as joinWaitlist leaves it (lib/waitlist.ts): asked, not yet confirmed; set here so no email has to go.
+ * With `list`, asking for the store's emails too; `ok`, when it was confirmed before, in seconds. */
+function waitSpot(store: Store, productId: string, email: string, list = false, ok = 0): string {
   const token = newWaitlistToken();
-  redis.run(["HSET", `nl:wl:${store.statsId}:${productId}`, email, JSON.stringify({ at: Date.now(), ok: 0, c: false, t: newWaitlistToken() })]);
-  redis.run(["SET", waitlistTokenKey(token), JSON.stringify({ s: store.statsId, h: store.handle, p: productId, e: email, k: "confirm" }), "EX", 3_600]);
+  redis.run(["HSET", `nl:wl:${store.statsId}:${productId}`, email, JSON.stringify({ at: Date.now(), ok, c: list, t: newWaitlistToken() })]);
+  redis.run(["SET", waitlistTokenKey(token), JSON.stringify({ s: store.statsId, h: store.handle, p: productId, e: email, k: "confirm" }), "EX", CONFIRM_SECONDS]);
   return token;
 }
 /** A sign-up link as askToJoin leaves it (lib/store-join.ts). */
@@ -161,6 +164,42 @@ async function main(): Promise<void> {
   is("an address confirmed on a waitlist, joining the list after: none either", await leads(), 3);
   await waitConfirm(press("/api/store/waitlist/confirm", waitSpot(store, soon, "erin@example.com")));
   is("an address that joined the list, confirming a waitlist after: none either", await leads(), 3);
+
+  part("Somebody deleted who comes back is a lead though the answer that put them back is lost (review of #6021)");
+  {
+    const { store: back, soon: later } = await makeStore("back@example.com", "pathback");
+    const ivy = "ivy@example.com", at = Date.now(), Real = Date;
+    await waitConfirm(press("/api/store/waitlist/confirm", waitSpot(back, later, ivy, true)));
+    is("(control) they were a lead", await leads(back), 1);
+    // A deletion of an hour ago that stopped part way: its mark is there, the lead's mark is gone, the row and the place stay.
+    redis.run(suppressCommand(back.listId!, ivy, Math.floor(at / 1000) - 3_600));
+    await forgetNoted(back.statsId, ivy);
+    // A purchase touches the row in the same millisecond as the press, so the row the press writes is the one it read.
+    globalThis.Date = class extends Real {
+      constructor(...given: [] | [string | number]) {
+        super(...((given.length ? given : [at]) as [number]));
+      }
+      static now() {
+        return at;
+      }
+    } as DateConstructor;
+    const listed = () => redis.run(["HGET", leadsKey(back.listId!), ivy]);
+    await noteProduct(back.listId!, ivy, "prod_ivy", "Synthetic guide", back);
+    const row = listed(), pipeline = redis.pipeline.bind(redis), link = waitSpot(back, later, ivy, true, Math.floor(at / 1000));
+    let lost = 0;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const replies = await pipeline(commands);
+      if (String(commands[0]?.[1]).startsWith("-- marktmorgen:contact-fenced-write-if:") && ++lost === 1) throw new Error("synthetic network failure");
+      return replies;
+    }) as typeof redis.pipeline;
+    await waitConfirm(press("/api/store/waitlist/confirm", link));
+    redis.pipeline = pipeline;
+    globalThis.Date = Real;
+    is("the answer was lost, the row is the same, and the deleted mark is gone", [lost, listed() === row, redis.run(["HLEN", suppressedKey(back.listId!)])], [1, true, 0]);
+    is("they are a lead again", await leads(back), 2);
+    await waitConfirm(press("/api/store/waitlist/confirm", link));
+    is("and once, however often the link is pressed", await leads(back), 2);
+  }
 
   part("A lead is kept by a one-way mark, never the address, and the mark goes with the person");
   const marks = () => (redis.run(["SCAN", "0", "MATCH", `nl:pathlead:${store.statsId}:*`, "COUNT", 1_000]) as [string, string[]])[1];

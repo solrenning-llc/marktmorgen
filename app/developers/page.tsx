@@ -117,8 +117,9 @@ export default function DevelopersPage() {
         <p>
           Every answer is JSON. A list comes as <code className="font-mono">data</code>, and a long list comes a page at a
           time with <code className="font-mono">next</code>: send it back as <code className="font-mono">?cursor=</code> for
-          the next page, until it is <code className="font-mono">null</code>. A cursor a list did not give is answered 400{" "}
-          <code className="font-mono">invalid_cursor</code>: start again without one.
+          the next page, until it is <code className="font-mono">null</code>. A cursor that such a list
+          did not give, or sent twice, is answered 400{" "}
+          <code className="font-mono">invalid_cursor</code>: send it once, or start again without one.
           {` A page holds about ${API_PAGE} rows. Products never has more; your list, your members and a course's students can have a few more on a page, and a page can come back empty before the last one, so keep asking until next is null. Times are ISO 8601, in UTC. Amounts are in the currency's smallest unit — cents for dollars.`}
         </p>
         <p>
@@ -716,7 +717,7 @@ export default function DevelopersPage() {
         </p>
         <p>
           A <code className="font-mono">cursor</code> this list did not give, or sent twice, is answered 400{" "}
-          <code className="font-mono">invalid_cursor</code>: start again without one. If Stripe is busy with your account,
+          <code className="font-mono">invalid_cursor</code>: send it once, or start again without one. If Stripe is busy with your account,
           the answer is 503 with <code className="font-mono">Retry-After</code>. If Stripe&apos;s answer cannot be read
           whole, the answer is 502 <code className="font-mono">unavailable</code>, never a page with guessed amounts.
         </p>

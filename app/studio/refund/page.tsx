@@ -76,7 +76,7 @@ export default async function StudioRefundPage({ searchParams }: Params) {
   const back = `${studioPath(store)}#billing`;
   const owner = view.role === "owner";
   const done = !owner ? REFUND_DONE.owner : refundDoneOf(query.done);
-  const finished = query.done === "refunded" || query.done === "ending";
+  const finished = query.done === "refunded" || query.done === "made" || query.done === "ending";
   // A refund still being settled: no new confirmation until it is decided.
   const underway = owner && !finished ? await refundUnderway(store.sid).catch(() => true) : false;
   const settling = underway && !done ? REFUND_DONE.busy : null;

@@ -1,8 +1,8 @@
 /**
  * The five-minute checkout sweep (lib/checkout-sweep.ts) and the list of stores with open payment requests (#4729):
  * when that list did not read, it was taken for "no store", so a store that only takes requests was passed over and the
- * sweep's place moved on. The list is now asked for once more, and a run that cannot read it sweeps the other stores,
- * says that it failed, and leaves the place at the first store it could not tell about.
+ * sweep's place moved on. A run that cannot read it now sweeps the other stores, counts a failure, and leaves the
+ * place at the first store it could not tell about, once.
  *
  * Checked against stand-ins for Stripe, the mail and Redis; nothing real is reached.
  */
@@ -63,14 +63,14 @@ async function fresh(): Promise<void> {
   mail.ses.length = 0;
 }
 
-/** One run, with the first `times` readings of the list of stores answered by `reply`, when given. */
-async function run(reply?: () => unknown, times = Infinity) {
+/** One run, with the list of stores answered by `reply`, when given. */
+async function run(reply?: () => unknown) {
   let read = 0;
   const errors = console.error;
   console.error = () => {};
   lists = [];
   redis.pipeline = (async (commands: (string | number)[][]) => {
-    if (commands[0]?.[0] === "SMEMBERS" && commands[0]?.[1] === INDEX && (read += 1) <= times && reply) return [reply()];
+    if (commands[0]?.[0] === "SMEMBERS" && commands[0]?.[1] === INDEX && (read += 1) && reply) return [reply()];
     return real(commands);
   }) as typeof redis.pipeline;
   try {
@@ -129,29 +129,33 @@ async function twoStores(): Promise<{ only: Store; request: string }> {
 async function main(): Promise<void> {
   process.env.STRIPE_SECRET_KEY = "sk_test_sweep_index_only_a_stand_in";
 
-  part("The list of stores with open payment requests not read: no store is passed over, and no other waits");
+  part("The list of stores with open payment requests not read: no store is passed over");
   for (const [label, reply] of UNREAD) {
     const { only, request } = await twoStores();
     const { said, read, asked } = await run(reply);
-    is(`${label}, twice: the ordinary store's payment confirmed, one failure said, and the list as it was`, [counted(said), read, asked, letters("buyer@example.com"), [...(await storesWithRequests())]], [[1, 1, 1], 2, [ORDINARY], 1, [only.sid]]);
+    is(`${label}: the ordinary store's payment confirmed, one failure said, and the list as it was`, [counted(said), read, asked, letters("buyer@example.com"), [...(await storesWithRequests())]], [[1, 1, 1], 1, [ORDINARY], 1, [only.sid]]);
     const from = await place();
     const next = await run();
-    is(`${label}: the next run starts at the store with the request, and confirms it`, [from, counted(next.said)[1], next.read, letters("client@example.com"), letters("buyer@example.com"), (await readRequest(request))?.state, await place()], ["0|1", 1, 1, 1, 1, "paid", "0|0"]);
+    is(`${label}: the next run starts at the store with the request, and confirms it`, [from, counted(next.said)[1], next.read, letters("client@example.com"), letters("buyer@example.com"), (await readRequest(request))?.state, await place()], ["0|1|held", 1, 1, 1, 1, "paid", "0|0"]);
   }
-  for (const [label, reply] of UNREAD) {
-    await twoStores();
-    const { said, read, asked } = await run(reply, 1);
-    is(`${label}, once: read at the second asking, and both confirmed in that run`, [counted(said), read, asked, await place()], [[2, 2, 0], 2, [ORDINARY, ONLY], "0|0"]);
-  }
+
+  part("The list not read run after run: an ordinary store's later payments are confirmed all the same");
+  await twoStores();
+  await run(() => 12);
+  const first = sessions.get(ORDINARY)![0];
+  sessions.set(ORDINARY, [{ ...first, id: "cs_test_ordinarypaid0002", customer_details: { email: "later@example.com" } }, first]);
+  const places = [];
+  for (let i = 0; i < 4; i += 1) { await run(() => 12); places.push([await place(), letters("later@example.com")]); }
+  is("a run that started at the kept place keeps none: the next one starts from the top, and confirms it", places, [["0|0", 0], ["0|1|held", 1], ["0|0", 1], ["0|1|held", 1]]);
 
   part("Two stores that could have a request, and a run that starts at the second");
   await twoStores();
   await newStore("third", "acct_1ThirdStore1");
   await run(() => 12);
-  is("the place is the first one's", await place(), "0|1");
+  is("the place is the first one's", await place(), "0|1|held");
   await real([["SET", CURSOR, "0|2"]]);
   await run(() => 12);
-  is("and then the second's, which that run started at", await place(), "0|2");
+  is("and then the second's, which that run started at, but not as a kept place", await place(), "0|2|held");
   await run();
   is("control: with the list read, the lap ends", await place(), "0|0");
   const course = await addProduct("third@example.com", "Weekend Course", "Ten dinners.", "29", null);
@@ -160,7 +164,7 @@ async function main(): Promise<void> {
   await newStore("fourth", "acct_1FourthStor1");
   slow = "acct_1ThirdStore1";
   await run(() => 12);
-  is("a run whose time ends past it: the same place", [lists.some((q) => q.startsWith(slow)), await place()], [true, "0|1"]);
+  is("a run whose time ends past it: the same place", [lists.some((q) => q.startsWith(slow)), await place()], [true, "0|1|held"]);
   await real([["SET", CURSOR, "0|1"]]);
   await run();
   is("control: with the list read, the place is where it stopped", await place(), "0|3");

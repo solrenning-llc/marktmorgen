@@ -868,7 +868,7 @@ export async function sweepCheckouts(deadline: number, taxPolicyValue: unknown =
   const taxPass = { policy: taxPolicyValue, pagesLeft: MAX_PAGES_PER_STORE };
 
   const [saved] = await redisPipeline([["GET", CURSOR_KEY]]);
-  const [savedCursor, savedDone] = typeof saved === "string" ? saved.split("|") : ["0", "0"];
+  const [savedCursor, savedDone, savedHeld] = typeof saved === "string" ? saved.split("|") : ["0", "0"];
   let cursor = /^\d+$/.test(savedCursor ?? "") ? savedCursor : "0";
   let skip = Number(savedDone) || 0;
   // The buyers' notices of canceled PayPal orders the sender refused, tried again once a run, for every store
@@ -880,14 +880,16 @@ export async function sweepCheckouts(deadline: number, taxPolicyValue: unknown =
     console.error("reading the pending affiliate links' list failed", describe(error));
     return 0;
   });
-  // The stores with open payment requests, read once a run, and asked for once more when they do not read. Not read, they
-  // are not "none" (#4729): the run says that it failed, and `held` is the place of the first store it could not tell
-  // about, one with nothing to ask for but a request. The other stores are swept, and the next run starts at that place.
-  const requesting = await storesWithRequests().catch(() => storesWithRequests()).catch((error: unknown) => {
+  // The stores with open payment requests, read once a run. Not read, they are not "none" (#4729): `held` is then the
+  // place of the first store this run could not tell about, one with nothing to ask for but a request. The other stores
+  // are swept, and the next run starts at that place. A run that started at one keeps none, so while the list does not
+  // read, the place still moves on every second run.
+  const requesting = await storesWithRequests().catch((error: unknown) => {
     counts.failed += 1;
     console.error("the list of stores with open payment requests did not read", describe(error));
     return null;
   });
+  const startedHeld = savedHeld === "held";
   let held = "";
   // Redis's SCAN may hand back the same key on more than one page (and a store
   // moving between addresses is seen under both), so each store is swept at
@@ -914,7 +916,7 @@ export async function sweepCheckouts(deadline: number, taxPolicyValue: unknown =
       swept.add(id);
       const reviewed = Boolean(store.stripeAccountId) && (await storeHasReviews(store).catch(() => false));
       const asks = Boolean(store.sid) && requesting !== null && requesting.has(store.sid);
-      if (!requesting && !held && !worthAsking(store) && worthAsking(store, true)) held = `${cursor}|${done}`;
+      if (!requesting && !startedHeld && !held && !worthAsking(store) && worthAsking(store, true)) held = `${cursor}|${done}|held`;
       if (worthAsking(store, asks) || reviewed || store.paypalSeller || store.paypalPast) {
         counts.stores += 1;
         try {

@@ -79,8 +79,8 @@ async function main() {
     `<li><a href="${own}#billing">What you pay us</a><span aria-hidden="true">/</span></li>`,
     '<li aria-current="page">Refund your payment</li></ol></nav></div>',
     `<div><h1>Refund your payment for ${who.store.name}</h1>`,
-    '<div role="status" data-refund-done="made"><p>Your payment was refunded</p>',
-    "<p>Your plan has ended. Something went wrong on our side as we finished, so our email with the amount may not reach you. Your bank may take a few days to show the refund. Questions: support@marktmorgen.com.</p></div>",
+    '<div role="status" data-refund-done="made"><p>A refund was made</p>',
+    "<p>Your plan has ended. Something went wrong on our side as we finished, so our email with the amount may not reach you. Your bank may take a few days to show the refund. If more than one payment was to be refunded, another refund may still be on its way. Questions: support@marktmorgen.com.</p></div>",
     `<p><a href="${own}#billing">Back to the studio</a></p></div></main></div>`,
   ].join(""));
   is("and no new pass", await pass(who.store.sid), null);

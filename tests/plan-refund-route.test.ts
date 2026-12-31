@@ -70,7 +70,7 @@ async function main() {
     }) as typeof redis.pipeline;
     const said = (await post(again)).done;
     redis.pipeline = real;
-    is(`${lost}: said as refunded`, [said, m.refunds().map((r) => r.amount), m.sub().status], ["made", [6_900], "canceled"]);
+    is(`${lost}: said as made`, [said, m.refunds().map((r) => r.amount), m.sub().status], ["made", [6_900], "canceled"]);
     if (lost === "its answer") continue;
     await finishPlanRefunds(Date.now() + 10_000);
     is("the note is left, and the daily job emails and drops it", [world.emails.map((e) => e.subject.endsWith("your plan payment was refunded")), m.refunds().length, await m.note()], [[true], 1, null]);
@@ -83,8 +83,7 @@ async function main() {
     who.store = await m.store();
     // The earlier request: both payments in its note, the first one's refund pending, the second one's failed.
     const [first, second] = world.charges.slice(-2);
-    const waiting = { id: `re_earlier${lost === "its answer" ? "A" : "B"}`, object: "refund", charge: first.id, payment_intent: first.payment_intent, amount: 6_900, currency: "usd", status: "pending", created: NOW, metadata: { plan_refund: who.store.sid } };
-    world.refunds.push(waiting);
+    world.refunds.push({ id: `re_earlier${lost === "its answer" ? "A" : "B"}`, object: "refund", charge: first.id, payment_intent: first.payment_intent, amount: 6_900, currency: "usd", status: "pending", created: NOW, metadata: { plan_refund: who.store.sid } });
     first.amount_refunded = 6_900;
     await redis.pipeline([["HSET", ENDING_KEY, who.store.sid, JSON.stringify({ s: m.subId, at: NOW - 60, t: NOW - 60, m: 1, p: [{ c: first.id, a: 6_900 }, { c: second.id, a: 6_900 }] })]]);
     const again = await issueReview(who.store.sid, 6_900);
@@ -97,12 +96,8 @@ async function main() {
     }) as typeof redis.pipeline;
     const said = (await post(again)).done;
     redis.pipeline = real;
-    is(`${lost}: never said as refunded`, [said, m.allRefunds().map((r) => [r.charge === first.id ? "first" : "second", r.status])], ["unsure", [["first", "pending"], ["second", "succeeded"]]]);
-    await finishPlanRefunds(Date.now() + 10_000);
-    is("while it is pending the note stays, and nothing is emailed", [(await m.note()) !== null, world.emails.length], [true, 0]);
-    waiting.status = "succeeded";
-    await finishPlanRefunds(Date.now() + 10_000);
-    is("once it is made: one email, with both, and the note goes", [world.emails.map((e) => e.text.includes("We refunded $138 for your Marktmorgen plan")), await m.note()], [[true], null]);
+    is(`${lost}: said as made, and the notice says that another may still be on its way`, [said, REFUND_DONE.made.body.includes("another refund may still be on its way"), m.allRefunds().map((r) => [r.charge === first.id ? "first" : "second", r.status]), m.sub().status], ["made", true, [["first", "pending"], ["second", "succeeded"]], "canceled"]);
+    is("the note and the email are as the removal left them", [(await m.note()) === null, world.emails.length], [lost === "its answer", 0]);
   }
 
   part("Another amount than the page showed");

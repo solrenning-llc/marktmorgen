@@ -138,5 +138,10 @@ export function backupRestoreTarget(config: RestoreTargetConfig, now: () => numb
       await pipeline([["DEL", temp]]).catch(() => {});
       return false;
     },
+    read: async (command) => {
+      const [reply] = await pipeline([command]);
+      if (reply.error) throw new Error("Restore database refused a read");
+      return reply.result;
+    },
   };
 }

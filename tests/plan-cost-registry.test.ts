@@ -9,6 +9,7 @@ import { checkUnits, searchUnits, walkUnits } from "@/lib/community-read-rules";
 import { MAX_UNLOCK_PRODUCTS } from "@/lib/community-locked";
 import { SEARCH_CONVERSATIONS } from "@/lib/community-dm";
 import { ACCESS_CHECK_READ, searchRead, walkRead } from "./plan-cost-registry";
+import { COMMERCIAL_TERMS_KEPT_MONTH, COMMERCIAL_TERMS_SENT } from "./plan-cost-registry";
 import { PATH_GROWTH_READ } from "./plan-cost-registry";
 import { CRM_VALUE_SAVE, CRM_VALUE_SAVE_SECONDS, SHAPES } from "./plan-cost-registry";
 import { COMPANIES_PAGE_READ, COMPANIES_REQUEST, STUDIO_UNIT_SENT } from "./plan-cost-registry";
@@ -163,6 +164,11 @@ test("every counter in the code is classified: counted in a line, an account or 
   // A scope that left the code leaves the registry too, so it stays a list of what is there.
   const gone = Object.keys(SCOPES).filter((scope) => !found.has(scope));
   assert.deepEqual(gone, [], "remove scopes no longer in the code");
+});
+
+test("the commercial terms kept with the contracts have a priced ceiling, a version's month and an admission's request", () => {
+  // 64 KB at Upstash's paid rates, no free quota counted: a version's month and an admission are each under a hundredth of a cent.
+  for (const usd of [COMMERCIAL_TERMS_KEPT_MONTH, COMMERCIAL_TERMS_SENT]) assert.ok(usd > 0 && usd < 0.0001, String(usd));
 });
 
 test("every exported limit or cost constant in lib/ is cited by a line, an open item or NOT_A_COST", () => {

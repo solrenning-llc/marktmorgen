@@ -96,12 +96,38 @@ export function expandCommercialReview(review: CommercialMarginReview, text: unk
 }
 
 /**
- * Step 2 of OWNER-20261121-0000-COMMERCIAL-TERMS-STORAGE: each version of the terms stored once in Redis, by its
- * SHA-256, with no expiry, the first time a contract that cites it is admitted. It does not exist yet, so no contract
- * may be admitted: assertContractAdmissionAllowed refuses a contract funding policy in force until this is true, and
- * the PR that builds the store is the only one that may set it.
+ * Step 2 of OWNER-20261121-0000-COMMERCIAL-TERMS-STORAGE: each version of the terms is kept once, by its digest and with
+ * no expiry, in the company's contract ledger. The script that admits a contract (lib/contract-funding.ts,
+ * RESERVE_CONTRACT) writes the text in the same step as the first contract that cites it, so a refused admission writes
+ * nothing and a contract is not admitted without its terms. The ledger is one key: a backup copies both together.
  */
-export const COMMERCIAL_TERMS_STORED = false;
+export const COMMERCIAL_TERMS_STORED = true;
+export const COMMERCIAL_TERMS_LEDGER = 'nl:contract-reserve:v1';
+/** The largest terms text a contract may cite. Version 29 has 18,311 bytes. */
+export const COMMERCIAL_TERMS_MAX_BYTES = 64 * 1024;
+
+export type KeptTerms = { ok: true; texts: Map<string, string> } | { ok: false; reason: 'terms_unread' | Extract<TermsRead, { ok: false }>['reason']; digest?: string };
+
+/** Every version of the terms the ledger keeps, each digest recomputed from its text; refused whole, with the reason,
+ * when one is missing or does not match. `read` sends one command to the database that holds the ledger. */
+export async function readKeptTerms(read: (command: string[]) => Promise<unknown>): Promise<KeptTerms> {
+  const head = await read(['HMGET', COMMERCIAL_TERMS_LEDGER, 'terms', 'reserved']);
+  if (!Array.isArray(head) || head.length !== 2) return { ok: false, reason: 'terms_unread' };
+  const [listed, reserved] = head;
+  // Each contract reserves money and nothing gives it back: only a ledger with none reserved may list no terms.
+  if (listed === null && reserved === '0') return { ok: true, texts: new Map() };
+  if (typeof listed !== 'string') return { ok: false, reason: 'terms_unknown' };
+  const digests = listed.slice(0, -1).split(' ');
+  const found = await read(['HMGET', COMMERCIAL_TERMS_LEDGER, ...digests.map((digest) => `terms:${digest}`)]);
+  if (!Array.isArray(found) || found.length !== digests.length) return { ok: false, reason: 'terms_unread' };
+  const texts = new Map<string, string>();
+  for (const [i, digest] of digests.entries()) {
+    const terms = termsTextFor(digest, found[i]);
+    if (!terms.ok) return { ...terms, digest };
+    texts.set(digest, terms.text);
+  }
+  return { ok: true, texts };
+}
 
 /** Throws when a contract funding policy is in force while the terms it would cite cannot be stored. Called where the
  * policy in force is defined (lib/contract-funding-rules.ts), so the code refuses to load with one. */

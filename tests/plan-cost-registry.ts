@@ -110,6 +110,7 @@ import { CLAIM_HOST_COMMANDS, CONFIRM_HOST_COMMANDS, CONFIRM_HOST_COMMANDS_MOST 
 import { HOST_LOCK_OWNER_COMMANDS, HOST_READING_FENCE_BYTES, HOST_READING_FENCE_COMMANDS, SYNC_SECONDS } from "@/lib/host-calendar";
 import { MAX_TEAM, MEMBER_STORES_READ, TEAM_LOG_FENCE_COMMANDS } from "@/lib/team";
 import { MAX_ANSWER_TEXT, MAX_FEEDBACK, MAX_TASK_FILE_BYTES, TASK_ROOM_BYTES, TRIAL_TASK_ROOM_BYTES } from "@/lib/assignment-rules";
+import { COMMERCIAL_TERMS_MAX_BYTES } from "@/lib/commercial-terms-digest";
 import { COMMUNITY_PICTURES, PICTURE_BYTES, TRIAL_COMMUNITY_PICTURES } from "@/lib/community-picture-rules";
 import { MAX_IMAGE_BYTES } from "@/lib/product-image";
 import { MAX_STORE_LINKS } from "@/lib/store-link";
@@ -4050,6 +4051,14 @@ export const MOVES_MONTH_KEPT = MOVE_BROKEN_OPEN_MOST * (2 * MOVE_BROKEN_RECORD_
  * cent, passes it. MOVE_COST_UNKNOWNS are outside that approval.
  */
 export const MOVES_MONTH_COST = MOVES_PER_MONTH * MOVE_TAP_COST + MOVES_MONTH_KEPT;
+/**
+ * The commercial terms kept in the company's contract ledger (lib/contract-funding.ts, RESERVE_CONTRACT), in dollars, each
+ * text at its ceiling: a month of storage for one version, and what one admission sends (the text is JSON, so sending it
+ * inside JSON at most doubles it). The admission sends no command of its own for them: its script reads them with the
+ * policy in one HMGET. The backup copies them in the ledger's own DUMP, inside the byte cap lib/backup-cost.ts prices.
+ */
+export const COMMERCIAL_TERMS_KEPT_MONTH = COMMERCIAL_TERMS_MAX_BYTES * DB_BYTE_MONTH;
+export const COMMERCIAL_TERMS_SENT = 2 * COMMERCIAL_TERMS_MAX_BYTES * DB_BYTE;
 /** What MOVES_MONTH_COST does not bound, each open, never zero: while any is, the fixed-cost line's reviewed ceiling stays unknown. */
 export const MOVE_COST_UNKNOWNS: readonly string[] = [
   "Sessions: the tap logs out every session of both addresses (lib/auth.ts endAllSessions: one SMEMBERS, then two DEL a session); no count of an account's sessions bounds them. Priced with the one session the move was asked from.",

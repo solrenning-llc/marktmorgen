@@ -1,7 +1,8 @@
 /**
  * Asking for a login link (sendSignInLink in lib/auth.ts, #4231): the link, the code and how long each lasts are all
- * kept, or nothing is emailed, neither the link nor the code stays and the page says to try again. Until then an email could
- * carry a link that opens nothing, and a code nobody used could stay with no expiry.
+ * confirmed as kept, or nothing is emailed, the page says to try again and the link and the code are asked to be removed;
+ * when that is not confirmed either, they may stay and the log says so. Until then an email could carry a link that opens
+ * nothing.
  *
  * Synthetic addresses; no email leaves.
  */
@@ -13,16 +14,16 @@ import { store as redis } from "./redis-stub";
 
 process.env.NIMBUS_DATA_KEY ??= "tests-only-not-a-real-deployment-secret";
 process.env.RESEND_API_KEY = "re_test_second_step_gate_only";
-const mails: { to: string; text: string }[] = [];
-/** How many of the next emails are handed over late, after the ones that follow them. */
-let late = 0;
+/** The emails handed over, in the order they were; `asked` is the order they were asked for in. */
+const mails: { to: string; text: string; asked: number }[] = [];
+let asked = 0;
+/** Holds the first email asked for until another one was handed over (10 seconds at the longest; the order is checked). */
+let firstIsHeld = false;
 globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
   const body = JSON.parse(String(init?.body ?? "{}")) as { to?: string | string[]; text?: string };
-  if (late > 0) {
-    late -= 1;
-    await new Promise((over) => setTimeout(over, 50));
-  }
-  mails.push({ to: String([body.to].flat()[0]), text: String(body.text) });
+  const mine = (asked += 1);
+  if (firstIsHeld && mine === 1) for (let i = 0; i < 2000 && mails.length === 0; i += 1) await new Promise((over) => setTimeout(over, 5));
+  mails.push({ to: String([body.to].flat()[0]), text: String(body.text), asked: mine });
   return new Response(JSON.stringify({ id: "email_1" }), { status: 200 });
 }) as typeof fetch;
 
@@ -81,7 +82,7 @@ async function main(): Promise<void> {
     mails.length = 0;
     const { out, hits } = await changed(wholeRequest, how, () => sendSignInLink(LIA, ORIGIN));
     is(`${what}: nothing is emailed`, [hits, out.sent, mails.length], [1, false, 0]);
-    is(`${what}: neither the link nor the code stays`, ["link", "code", "linkcode"].flatMap((kind) => under(`nl:auth:${kind}:`)).concat(redis.keys().filter((key) => ttl(key) < 0)), []);
+    is(`${what}: once the removal is confirmed, neither the link nor the code stays`, ["link", "code", "linkcode"].flatMap((kind) => under(`nl:auth:${kind}:`)).concat(redis.keys().filter((key) => ttl(key) < 0)), []);
   }
 
   part("A request that fails leaves the link before it working");
@@ -106,12 +107,15 @@ async function main(): Promise<void> {
     is(`answered ${reply}: said in the log, with no address`, [sent, mails.length, said], [false, 0, [words]]);
   }
 
-  for (const [order, behind] of [["as they go", 0], ["the first one's late", 1]] as [string, number][]) {
+  for (const [order, held, handed] of [["as they go", false, [1, 2]], ["the first one held until the second went", true, [2, 1]]] as [string, boolean, number[]][]) {
     part(`Two requests at once, their emails ${order}`);
     redis.clear();
     mails.length = 0;
-    late = behind;
+    asked = 0;
+    firstIsHeld = held;
     const pair = await Promise.all([sendSignInLink(LIA, ORIGIN), sendSignInLink(LIA, ORIGIN)]);
+    firstIsHeld = false;
+    is("the emails are handed over in that order", mails.map((mail) => mail.asked), handed);
     // An email does not say whose request it answers, so each request is tried with both codes.
     const codes = mails.map((mail) => /\b\d{6}\b/.exec(mail.text)?.[0] ?? "");
     const opened: boolean[] = [];

@@ -17,7 +17,8 @@ const deal: Deal = { id: "d000000001", title: "Synthetic coaching", email: "pers
 
 async function main(): Promise<void> {
   part("Codex X4's reproduction: the Request payment link");
-  const html = renderToStaticMarkup(createElement(DealsBoard, { deals: [deal], stages: DEFAULT_STAGES, pipelines, pipelineMax: 5, fields: [], currency: "usd", assignees: ["owner@example.com"], today: "2026-10-17", requestHref: "/studio/requests?store=s1" }));
+  const board = { deals: [deal], stages: DEFAULT_STAGES, pipelines, pipelineMax: 5, fields: [], currency: "usd", assignees: ["owner@example.com"], today: "2026-10-17", requestHref: "/studio/requests?store=s1" };
+  const html = renderToStaticMarkup(createElement(DealsBoard, board));
   const link = html.match(/<a[^>]*href="([^"]*)"[^>]*>(?:(?!<\/a>)[\s\S])*Request payment/)?.[1]?.replace(/&amp;/g, "&") ?? "";
   const url = decodeURIComponent(link.replace(/\+/g, " "));
   is("control: the link was found and points to the payment requests page", link.startsWith("/studio/requests?store=s1"), true);
@@ -25,6 +26,9 @@ async function main(): Promise<void> {
   is("the deal's text is not in the URL", url.includes("Synthetic coaching"), false);
   is("the amount is not in the URL", /125(\.00)?\b/.test(url), false);
   is("it names the deal by its opaque id only", link, "/studio/requests?store=s1&deal=d000000001");
+
+  const first = renderToStaticMarkup(createElement(DealsBoard, { ...board, requestHref: "/studio/requests" }));
+  is("a first store's page has no store in its address: the id is still its query", first.includes('href="/studio/requests?deal=d000000001"'), true);
 
   part("The page fills the form in from the deal read on the server");
   redis.clear();

@@ -14,8 +14,8 @@ import { done, is, part } from "./check";
 process.env.STRIPE_SECRET_KEY = "sk_test_synthetic_only";
 const OWNER = "requests-page@example.com";
 const deal = { id: "d000000001", title: "Synthetic coaching", email: "person@example.test", cents: 12500, stage: "lead00", note: "", createdAt: 100, updatedAt: 200 };
-const UNREAD = "This deal could not be read right now, so nothing below is filled in.";
-const GONE = "This deal is no longer on your board, or no longer names a person, so nothing below is filled in.";
+const UNREAD = "This deal could not be read right now, so a request could not be filled in from it.";
+const GONE = "This deal is no longer on your board, or no longer names a person, so a request cannot be filled in from it.";
 
 async function main(): Promise<void> {
   redis.clear();
@@ -30,7 +30,7 @@ async function main(): Promise<void> {
   const page = async (query: Record<string, string | string[]>) => {
     const html = renderToStaticMarkup(await StudioRequestsPage({ searchParams: Promise.resolve(query) }));
     const typed = [...html.matchAll(/<input[^>]*\bvalue="([^"]*)"/g)].map((m) => m[1]);
-    return { byHand: html.includes(", or type it yourself"), filled: [deal.email, deal.title, "125"].map((value) => typed.includes(value)), typed, unread: html.includes(UNREAD), gone: html.includes(`<p role="status" class="notice mt-8">${GONE}</p>`), form: html.includes('id="pr-email"') };
+    return { byHand: html.includes("If the form below is empty, reload the page to try again, or type it yourself."), filled: [deal.email, deal.title, "125"].map((value) => typed.includes(value)), typed, unread: html.includes(UNREAD), gone: html.includes(`<p role="status" class="notice mt-8">${GONE}</p>`), form: html.includes('id="pr-email"') };
   };
 
   part("Opened from a deal");
@@ -58,14 +58,22 @@ async function main(): Promise<void> {
   const quiet = console.error;
   console.error = () => {};
   let whole = false;
+  let count = false;
+  let list = false;
   redis.pipeline = (async (commands: (string | number)[][]) => {
-    if (commands.some((c) => String(c[1]).startsWith("nl:crm:") || (whole && /^nl:payreq/.test(String(c[1]))))) throw new Error("Redis request timed out");
+    if (commands.some((c) => String(c[1]).startsWith("nl:crm:") || ((whole || (list && !commands.some((one) => one[0] === "ZCARD"))) && /^nl:payreq/.test(String(c[1]))) || (count && c[0] === "ZCARD" && String(c[1]).startsWith("nl:payreq:")))) throw new Error("Redis request timed out");
     return real.call(redis, commands);
   }) as typeof redis.pipeline;
   const lost = await page({ deal: deal.id });
   whole = true;
   const nothing = await page({ deal: deal.id });
   whole = false;
+  count = true;
+  const uncounted = await page({ deal: deal.id });
+  count = false;
+  list = true;
+  const unlisted = await page({ deal: deal.id });
+  list = false;
   // Its Stripe account no longer takes payments: the form is there, and no request can be sent.
   who.store = { ...(who.store as Store), stripeChargesEnabled: false } as Store;
   const closed = await page({ deal: deal.id });
@@ -75,7 +83,7 @@ async function main(): Promise<void> {
   is("nor is a record that does not read a deal that is gone", [broken.unread, broken.gone, lost.gone], [true, false, false]);
   console.error = quiet;
   is("the page says so, over an empty form", [lost.unread, lost.form, lost.filled], [true, true, [false, false, false]]);
-  is("to type it by hand is offered only where the form is there and open", [lost, nothing, closed].map((one) => [one.unread, one.form, one.byHand]), [[true, true, true], [true, false, false], [true, true, false]]);
+  is("to type it by hand is offered only where the form is there and open", [lost, nothing, uncounted, unlisted, closed].map((one) => [one.unread, one.form, one.byHand]), [[true, true, true], [true, false, false], [true, false, false], [true, false, false], [true, true, false]]);
   done();
 }
 

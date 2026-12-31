@@ -466,8 +466,9 @@ export const CONTACT_WRITE_CALLS = 9;
 
 /**
  * The most redis.call one run of CONTACT_FENCED_WRITE_IF makes: CONTACT_WRITE_CALLS, and the fence's PTTL and, to
- * place a print to lift in time, Redis's TIME (#4268). The sign-ups confirmed from an email, a waitlist's and
- * the store page's, run it, so a sign-up's round is priced at this, the dearer of the two. Held against the script's text in tests/contacts-write-cost.test.ts.
+ * place a print to lift in time, Redis's TIME (#4268). The sign-ups confirmed from an email, a waitlist's and the store
+ * page's, run it, so a sign-up's round is priced at this, the dearer of the two. Held against the script's text in
+ * tests/contacts-write-cost.test.ts.
  */
 export const CONTACT_FENCED_WRITE_CALLS = CONTACT_WRITE_CALLS + 2;
 

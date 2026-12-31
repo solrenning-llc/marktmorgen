@@ -19,10 +19,9 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { DataRoomError } from "@/lib/store-data";
 import { withinLimit } from "@/lib/request-guard";
 import { isPaidUp } from "@/lib/billing";
-import { type AddResult, leadsKey, mailable, parseContact, upsertContact } from "@/lib/contacts";
+import { type AddResult, upsertContact } from "@/lib/contacts";
 import { ERASING_KEY, STORE_ID_PATTERN, erasingField, ownerKey, storeIdCommand, storeRef, type Store } from "@/lib/store";
-import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
-import { suppressedCommand, wasSuppressed } from "@/lib/suppression";
+import { repliesFor } from "@/lib/redis-reply";
 import { takePublicRequest } from "@/lib/traffic";
 import { isHouseStore } from "@/lib/house-store";
 import { joinWords } from "@/lib/buyer-words/join";
@@ -176,7 +175,14 @@ export async function readJoinToken(token: string): Promise<Grant | null> {
   }
 }
 
-export type ConfirmResult = { ok: true; grant: Grant; added: AddResult } | { ok: false; reason: "expired" | "full" };
+export type ConfirmResult = { ok: true; grant: Grant; added: AddResult } | { ok: false; reason: "expired" | "full" | "busy" };
+
+/**
+ * Public requests of the store's a press takes before it writes anything, as lib/waitlist.ts WAIT_CONFIRM_UNITS: the
+ * page the button is on pays one, and the press does more than that one pays for. Held over the whole route in
+ * tests/join-confirm-cost.test.ts and named in tests/plan-cost-registry.ts.
+ */
+export const JOIN_CONFIRM_UNITS = 1;
 
 /**
  * Presses the button: the address joins the list as someone who asked to
@@ -186,24 +192,20 @@ export type ConfirmResult = { ok: true; grant: Grant; added: AddResult } | { ok:
 export async function confirmJoin(token: string, store: Store | null): Promise<ConfirmResult> {
   const grant = await readJoinToken(token);
   if (!grant || !store || store.statsId !== grant.s || !store.listId) return { ok: false, reason: "expired" };
+  // Refused for want of a request: nothing is written and the link is left as it is, so the page says to press it again
+  // later, not that it expired.
+  if (!(await takePublicRequest(store, "public", Date.now(), JOIN_CONFIRM_UNITS))) return { ok: false, reason: "busy" };
   // The list's room in the store's data room is its room too: past it, the address is not added, as on a full list.
   // Fenced by its own link (#4268, as lib/waitlist.ts confirmSpot): the person's erasure deletes the link (its erasure
   // note) and writes the erasure print, so a confirmation whose link was read before the erasure and whose write lands
   // after it is refused in the same step as the write, never putting the erased address back on the list as agreed.
-  const added = await upsertContact(store.listId, grant.e, { agreed: true, explicit: true, clicks: grant.k === true, source: "free", at: new Date().toISOString(), sid: store.sid, fence: { key: tokenKey(token), seconds: JOIN_SECONDS } }, store, () => takePublicRequest(store, "public")).catch((error) => {
+  const added = await upsertContact(store.listId, grant.e, { agreed: true, explicit: true, clicks: grant.k === true, source: "free", at: new Date().toISOString(), sid: store.sid, fence: { key: tokenKey(token), seconds: JOIN_SECONDS } }, store, () => takePublicRequest(store, "public")).catch((error): AddResult => {
     if (error instanceof DataRoomError) return { joined: false, gotProduct: false, full: true };
     throw error;
   });
-  if ("gone" in added && added.gone) {
-    // Another press of the same button may have written the address and used the link up in between: the person is on
-    // the list, and is told so. For a person being deleted, whose mark is written before their row goes, or deleted
-    // since, the link has expired. An answer that does not read is thrown, never taken for either.
-    const seen = repliesFor(await redisPipeline([["HGET", leadsKey(store.listId), grant.e], suppressedCommand(store.listId, grant.e)]), 2);
-    if (!seen || (seen[0] !== null && typeof seen[0] !== "string")) throw new UnknownReplyError("a sign-up's second press");
-    const contact = parseContact(seen[0]);
-    if (wasSuppressed(seen[1]) || !contact || !mailable(contact)) return { ok: false, reason: "expired" };
-    return { ok: true, grant, added: { joined: false, gotProduct: false, full: false } };
-  }
+  // The link went while it was being used (an erasure, its seven days, or another press that used it up), or the
+  // person is being deleted: this press wrote nothing, so it says what a link already gone says.
+  if (added.gone) return { ok: false, reason: "expired" };
   if (added.full) return { ok: false, reason: "full" };
   await redisPipeline([["DEL", tokenKey(token)]]);
   // A confirmed sign-up: they came back on their own, so the CRM may keep fields about them again (lib/crm.ts, personReturned; C3-125).

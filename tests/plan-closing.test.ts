@@ -544,11 +544,12 @@ async function main(): Promise<void> {
   process.env.RESEND_API_KEY = "re_test_a_stand_in_key_for_tests_only";
   // A file another store left in the same folder is not hers: it stays, and its size does not hold her removal back (removeStored).
   const elder = `vault/${ivy.folder}/elder.pdf`;
+  await redis.pipeline([["ZADD", `nl:store:left:${ivy.folder}`, 1, `${(await storeForEmail(ana.email))!.sid}:1`]]);
   const ivyHands: Hands = {
     ...hands,
     measure: async (folder) => (await hands.measure(folder)) + (folder === ivy.folder ? 900 * GB : 0),
-    list: async (prefix, since) => {
-      if (elder.startsWith(prefix)) since?.other();
+    list: async (prefix, another) => {
+      if (elder.startsWith(prefix)) another?.left();
       return hands.list(prefix);
     },
   };

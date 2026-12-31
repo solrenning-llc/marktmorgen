@@ -71,7 +71,7 @@ import { readAllListings } from "@/lib/catalog";
 import { editCourse, filesInCourse, readCourse, saveCourse } from "@/lib/course";
 import { bytesWords } from "@/lib/delivery";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
-import { type Since, deleteFile, listFiles } from "@/lib/file-store";
+import { type Another, deleteFile, listFiles } from "@/lib/file-store";
 import { CLOSING_DAYS, ENDED_STORE_EXPORTS, ERASE_EVERY_DAYS, ERASE_WITHIN_DAYS, RECHECK_DAYS, WARN_MONTH_DAYS, WARN_WEEK_DAYS, closesStore, keptRoomFor } from "@/lib/plan-closing-rules";
 import { type Batched, deleteSalesTraces, markDue, stopRenewals, unmarkDue } from "@/lib/closed-store-data";
 import { communityFolder } from "@/lib/community-image";
@@ -80,12 +80,12 @@ import { PICTURE_BYTES } from "@/lib/community-picture-rules";
 import { ENDED_INDEX, SETUP_STORAGE_BYTES, standingOf } from "@/lib/plan-standing";
 import { editPodcast, readPodcast, savePodcast } from "@/lib/podcast";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { onBreak, pauseView } from "@/lib/plan-pause";
 import { withLock } from "@/lib/redis-lock";
 import { SITE_URL } from "@/lib/site-url";
 import { storageUsed, storageWords } from "@/lib/storage-quota";
-import { type Store, heldSince, imageFolder, setExitNoticeDay, setPodcastEpisodes, setProductFile, setSubscription, storeFolder, storeForRefExact, storeRef } from "@/lib/store";
+import { type Store, imageFolder, leftBehind, leftKey, setExitNoticeDay, setPodcastEpisodes, setProductFile, setSubscription, storeFolder, storeForRefExact, storeRef } from "@/lib/store";
 import { dropAllStreams, dropStream } from "@/lib/stream";
 import { readStreamPath } from "@/lib/stream-rules";
 import { SUPPORT_EMAIL } from "@/lib/creator-research";
@@ -766,8 +766,8 @@ export type Hands = {
    * not have.
    */
   measure: (folder: string) => Promise<number>;
-  /** Every path kept under a prefix, or those put there `since` a time (lib/file-store.ts, listFiles). Throws when it cannot be read. */
-  list: (prefix: string, since?: Since) => Promise<string[]>;
+  /** Every path kept under a prefix, but for what is `another` store's (lib/file-store.ts, listFiles). Throws when it cannot be read. */
+  list: (prefix: string, another?: Another) => Promise<string[]>;
   /** Deletes files. Throws when one could not be. */
   remove: (pathnames: string[]) => Promise<void>;
   /** The bytes a community's pictures are counted at (lib/community-files.ts), which sit outside the store's folders. */
@@ -777,7 +777,7 @@ export type Hands = {
 const HANDS: Hands = {
   measure: async (folder) => (await storageUsed(folder, SETUP_STORAGE_BYTES)).bytes,
   pictures: async (community) => (await picturesKept(communityFolder(community))) * PICTURE_BYTES,
-  list: (prefix, since) => listFiles(prefix, undefined, since),
+  list: (prefix, another) => listFiles(prefix, undefined, another),
   remove: deleteFile,
 };
 
@@ -795,8 +795,8 @@ const HANDS: Hands = {
  * Safe to run again: what is already gone is passed over.
  *
  * The folders of an account's first store are named from its address, so a store that moved away from that address,
- * alive, can have files in them still. There only what was put since this store came to the address goes, and `others`
- * says that something older was left: the folders' size then says nothing of this store.
+ * alive, can have files in them still. Those stay (lib/store.ts, leftBehind), and `others` says that some did: the
+ * folders' size then says nothing of this store.
  *
  * A store that keeps thousands of files is more than one run can delete.
  * Past `until` this stops where it is and says it was not seen through, and
@@ -806,20 +806,19 @@ export async function removeStored(key: string, hands: Pick<Hands, "list" | "rem
   // Only a record Redis says is not there (nil) has nothing left to remove. One that does not read (a failed request,
   // a record that does not parse, or one under that key for another owner) is unknown (rule 24): nothing is deleted
   // and it is not seen through, so the store is not written down as done and this runs again the next day.
+  // The same for the stores that left its address.
   let store: Store | null;
+  let left: Awaited<ReturnType<typeof leftBehind>>;
   try {
     store = await storeForRefExact(key);
+    if (!store) return { files: 0, clean: true };
+    left = await leftBehind(store);
   } catch (error) {
-    console.error("removing what a store kept: its record could not be read; it is tried again tomorrow", error);
+    console.error("removing what a store kept: its record, or who left its address, could not be read; it is tried again tomorrow", error);
     return { files: 0, clean: false };
   }
-  if (!store) return { files: 0, clean: true };
   let others = false;
-  const since: Since | undefined = store.extra ? undefined : { from: heldSince(store), other: () => { others = true; } };
-  if (since && Number.isNaN(since.from)) {
-    console.error("removing what a store kept: when it was opened could not be read; it is tried again tomorrow");
-    return { files: 0, clean: false };
-  }
+  const another: Another | undefined = left.another ? { put: left.another, left: () => { others = true; } } : undefined;
   const folder = await storeFolder(key);
   const gone: string[] = [];
   let clean = true;
@@ -916,13 +915,18 @@ export async function removeStored(key: string, hands: Pick<Hands, "list" | "rem
   const images = closing ? `images/${await imageFolder(key)}/` : "";
   for (const prefix of [`vault/${folder}/`, `stores/${folder}/`, ...(pictures ? [pictures] : []), ...(images ? [images] : [])]) {
     try {
-      await removeAll(await hands.list(prefix, prefix === pictures ? undefined : since));
+      await removeAll(await hands.list(prefix, prefix === pictures ? undefined : another));
       if (prefix === pictures && store.community) await forgetPictures(communityFolder(store.community.id));
     } catch (error) {
       failed(`what was left under ${prefix.split("/")[0]}/`, error);
     }
   }
-  if ((await dropAllStreams(folder, until, since).catch(() => null)) === null) failed("the video service could not be read to its end", folder);
+  if ((await dropAllStreams(folder, until, another).catch(() => null)) === null) failed("the video service could not be read to its end", folder);
+  // Nobody else's is there any more, its pictures' folder read too: who left the address no longer matters.
+  if (closing && clean && !others && left.any) {
+    const dropped = repliesFor(await redisPipeline([["DEL", await leftKey(store.email)]]), 1);
+    if (countOf(dropped?.[0]) === null) failed("the list of who left its address could not be deleted", folder);
+  }
   return { files: gone.length, clean, ...(others ? { others } : {}) };
 }
 

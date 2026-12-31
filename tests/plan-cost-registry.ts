@@ -3991,8 +3991,9 @@ export const MOVE_TAP_LOCKS: Record<string, { takes: number; waitMs: number; sou
   "nl:2fa:lock:": { takes: 2, waitMs: 4_000, source: { file: "lib/two-step.ts", text: "return withLock(lockKey(email), 5, 4_000, work);" } },
 };
 /**
- * Commands a tap runs when no lock is waited on, every EVAL's own commands included: measured 235 (tests/move-cost.test.ts),
- * and 243 when the account moves back and the key of its first store's id is missing. It was 234 before that key was
+ * Commands a tap runs when no lock is waited on, every EVAL's own commands included: measured 236 (tests/move-cost.test.ts),
+ * and 244 when the account moves back and the key of its first store's id is missing. It was 235 before the leaving of
+ * the address was written down (nl:store:left:, #6025), 234 before that key was
  * read, 226 before main's per-store pace (lib/move-pace.ts takeMove reads the store and takes its count first; the
  * owner's decision of 18 November 2026 on #2271), and 213 before #2271's place among the open broken moves and the
  * exact read of every store of the account.

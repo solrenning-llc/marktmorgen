@@ -1234,6 +1234,7 @@ export const FAMILIES: Record<string, Family> = {
   "nl:store:id:@lib/discount-schedule.ts": { what: "Where the store is kept, read exactly so a scheduled code is dropped only for a store confirmed gone", parts: [capped(0, "Read only: counted with lib/store.ts.")] },
   "nl:store:id:@lib/store.ts": { what: "Where the store is kept", parts: [capped(KEY, "One a store.")] },
   "nl:store:id:@lib/store-exact.ts": { what: "Where the store is kept, read exactly to tell a store that is gone from one that did not answer", parts: [capped(0, "Read only: counted with lib/store.ts.")] },
+  "nl:store:left:@lib/store.ts": company("The first stores that left an address (#6025)", "One sorted set for each address a first store left, named by the address's folder (a hash): a store's id and when it left, at most 48 bytes a move, written by moveAccount, so at most MOVES_PER_MONTH a month (lib/auth.ts), all stores together. Never an address or a person. Kept while a store that left can have files there: a store that closes at the address with nothing of another living store left in its folders deletes it (removeStored in lib/plan-closing.ts)."),
   "nl:store:lock:@lib/store.ts": short("The store's lock while one change is written", "studio", 1, 128),
   "nl:store:owner:*@lib/store.ts": company("The pattern the daily job reads every store by", "Not a key: a pattern."),
   "nl:store:owner:@lib/store.ts": { what: "The store record", parts: [capped(MAX_STORE_BYTES + KB, "At most MAX_STORE_BYTES, refused past it.", src("lib/store.ts", "MAX_STORE_BYTES"))] },

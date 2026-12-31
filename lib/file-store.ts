@@ -130,8 +130,8 @@ function copyOf(pathname: string): string {
   return /^[^/]+\/[^/]+\/stamped\/([0-9a-f]{24})\//.exec(pathname)?.[1] ?? "";
 }
 
-/** Only what was put there from this instant on (ms); `other` is told of each thing left out for being older. */
-export type Since = { from: number; other: () => void };
+/** What in a folder is another store's: by when it was put there (ms), and told of each thing left out for it. */
+export type Another = { put: (at: number) => boolean; left: () => void };
 
 /**
  * Every path kept under a prefix, in the store the prefix belongs to. Throws when it cannot be read, or when a
@@ -140,19 +140,20 @@ export type Since = { from: number; other: () => void };
  * folder, so a caller deleting what is listed never takes a partial folder for the whole one. `maxPages` (a
  * thousand paths a page) bounds what one listing may ask: a folder with more throws, never read further.
  *
- * `since` leaves out the files written before it, by the file store's own date; a date that does not read throws. The
- * copies of a file left out are left out too, whenever they were made: a store that moved away still sells, and
- * stamps, the files it left in its old folder.
+ * `another` leaves out another store's files, by the file store's own date; a date that does not read throws. A copy
+ * goes with the file it was made from, whenever it was made: a store that moved away still sells, and stamps, the
+ * files it left in its old folder. One whose file is gone is listed.
  */
-export async function listFiles(prefix: string, maxPages = Number.POSITIVE_INFINITY, since?: Since): Promise<string[]> {
-  const older = new Set<string>();
+export async function listFiles(prefix: string, maxPages = Number.POSITIVE_INFINITY, another?: Another): Promise<string[]> {
+  const theirs = new Set<string>();
   const add = (pathname: string, at: number) => {
-    if (since && !(at > 0)) throw new Error("when a stored file was written could not be read");
-    if (!since || at >= since.from) return void out.push(pathname);
-    older.add(copiesOf(pathname));
-    since.other();
+    if (!another || copyOf(pathname)) return void out.push(pathname);
+    if (!(at > 0)) throw new Error("when a stored file was written could not be read");
+    if (!another.put(at)) return void out.push(pathname);
+    theirs.add(copiesOf(pathname));
+    another.left();
   };
-  const listed = () => out.filter((pathname) => !older.has(copyOf(pathname)));
+  const listed = () => out.filter((pathname) => !theirs.has(copyOf(pathname)));
   const out: string[] = [];
   const seen = new Set<string>();
   let pages = 0;

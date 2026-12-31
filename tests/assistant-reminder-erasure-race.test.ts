@@ -7,6 +7,8 @@
  * What is checked, with synthetic data, an in-memory Redis and stand-ins for Stripe and the email service:
  *   - the deletion after the daily count, and after each of the commands the yes is written with: no yes is left;
  *   - a yes kept first is taken by the deletion that follows;
+ *   - a deletion, and then the person's own way back, between the note and the yes: the earlier yes is not written;
+ *   - a note written some seconds before its yes does not end before it;
  *   - the person, or the store, erased while a checkout still open is read at Stripe: nothing is written back;
  *   - a note that fails: the yes is never sent to be written;
  *   - a deleted person who checks the box again: no email while the store's print of them stands, one once they lifted it;
@@ -156,6 +158,47 @@ async function main(): Promise<void> {
     is(`after command ${after}: it ran, and no yes and no note is left`, [ran, held.yes, held.noted], [1, null, 0]);
   }
 
+  part("Deleted and back between the note and the yes (the store's print lifted by a newer yes)");
+  {
+    const store = await shop(), session = sessionId(), newer = sessionId();
+    let came = 0;
+    const outcome = await through(async (commands) => {
+      if (writesYes(commands) && !came) {
+        came = 1;
+        redis.pipeline = real;
+        await erasePerson(store, BUYER, { kind: "team", who: OWNER, role: "owner" });
+        await real([liftCommand(store.listId as string, BUYER)]);
+        await keep(store, newer);
+      }
+      return real(commands);
+    }, () => keep(store, session));
+    is("it ran, and the yes from before the deletion is not kept", [came, outcome, (await left(session)).yes], [1, "closed", null]);
+    is("the newer one is", String((await left(newer)).yes).includes(BUYER), true);
+    await erasePerson(store, BUYER, { kind: "team", who: OWNER, role: "owner" });
+    const held = await left(newer);
+    is("and a second deletion finds it", [held.yes, held.noted], [null, 0]);
+  }
+
+  part("The same yes sent again while the deletion is on its way: its print written, the note not yet taken");
+  {
+    const store = await shop(), session = sessionId();
+    await keep(store, session);
+    await real([suppressCommand(store.listId as string, BUYER)]);
+    is("not kept, and the earlier yes goes with its note", [await keep(store, session), await left(session)], ["closed", NOTHING]);
+  }
+
+  part("Five seconds between the note and the yes");
+  {
+    const store = await shop(), session = sessionId();
+    await through(async (commands) => {
+      if (writesYes(commands)) redis.advance(5_000);
+      return real(commands);
+    }, () => keep(store, session));
+    const who = ((await real([["SCAN", "0", "MATCH", "nl:assist:remindwho:*", "COUNT", 100_000]]))[0] as [string, string[]])[1][0];
+    const ends = await real([["PEXPIRETIME", who], ["PEXPIRETIME", `nl:assist:remind:${session}`]]);
+    is("the note ends no earlier than the yes", [Number(ends[1]) > 0, Number(ends[0]) >= Number(ends[1])], [true, true]);
+  }
+
   part("A yes kept first is taken by the deletion that follows");
   {
     const store = await shop(), session = sessionId();
@@ -195,7 +238,7 @@ async function main(): Promise<void> {
     const odd: [string, typeof writesNote, number, unknown[]][] = [
       ["the note", writesNote, 0, [null, "1", 2, "OK"]],
       ["its three days", writesNote, 1, [null, "1", 0, "OK"]],
-      ["the yes", writesYes, 0, [null, "OK", 0, 1, [0], [2], [1, 1], ["1"], [null], {}]],
+      ["the yes", writesYes, 0, [null, "OK", 0, "1", 2, -1, [1], {}]],
       ["the queue", writesYes, 1, [null, "1", 2, "OK"]],
     ];
     const sent: string[] = [];
@@ -246,6 +289,12 @@ async function main(): Promise<void> {
     };
     const still = await open();
     is("control, nobody erased: once more, the yes kept and queued", [await remindFromConsent(still.store, still.session, later), (await left(still.session)).queued, String((await left(still.session)).yes).includes('"r":1')], ["open", 1, true]);
+    const ended = await open();
+    const end = async () => (await real([["PEXPIRETIME", `nl:assist:remind:${ended.session}`]]))[0];
+    const before = await end();
+    whileRead = async () => redis.advance(3_000);
+    await remindFromConsent(ended.store, ended.session, later);
+    is("and its end stays as it was", [typeof before, await end()], ["number", before]);
     const gone = await open();
     whileRead = () => erasePerson(gone.store, BUYER, { kind: "team", who: OWNER, role: "owner" });
     is("the person deleted: not put back", await remindFromConsent(gone.store, gone.session, later), "skip");
@@ -258,7 +307,7 @@ async function main(): Promise<void> {
     is("the store being erased: not put back", await remindFromConsent(closed.store, closed.session, later), "skip");
     const held = await left(closed.session);
     is("no yes and nothing queued", [held.yes, held.queued], [null, 0]);
-    for (const [what, falls] of [["the queue", (c: Commands[number]) => c[0] === "ZADD"], ["the yes", (c: Commands[number]) => c[0] === "EVAL"]] as const) {
+    for (const [what, falls] of [["the queue", (c: Commands[number]) => c[0] === "ZADD"], ["the yes", (c: Commands[number]) => c[0] === "SET"]] as const) {
       for (const lost of [false, true, "unread"] as const) {
         const failed = await open();
         let fell = 0;
@@ -324,7 +373,7 @@ async function main(): Promise<void> {
       billed += commands.length + redis.scriptCalls - inside;
       return replies;
     }, () => keep(store, sessionId()));
-    is("three trips to the database: the daily count (2), the note (2) and the yes (4)", [trips, billed], [3, 8]);
+    is("three trips to the database: the daily count (2), the note (2) and the yes (6)", [trips, billed], [3, 10]);
   }
 
   done();

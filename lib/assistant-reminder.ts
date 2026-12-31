@@ -19,9 +19,8 @@
  */
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, countOf, repliesFor, replyList, stringList } from "@/lib/redis-reply";
-import { KEEP_UNLESS_ERASED, suppressedKey, suppressionPrint } from "@/lib/suppression";
-import { keepUnlessErasedWhileLive } from "@/lib/store-live-copy";
+import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
+import { suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { isSenderConfigured } from "@/lib/email";
 import { withinEssentialLimit } from "@/lib/request-guard";
 import { createHash } from "node:crypto";
@@ -117,6 +116,26 @@ function parseConsent(raw: unknown): Consent | null {
 export type KeepOutcome = "kept" | "email" | "version" | "limited" | "closed";
 
 /**
+ * Writes a buyer's yes only while their note still names its checkout and the store has no print of them (issue #4381).
+ * A deletion takes the note, and nothing puts this checkout back on it: so a yes from before a deletion is refused even
+ * once the person came back and lifted the print. The note's days begin again in the same step as the yes's, so while
+ * the address is kept, the note finds it. KEYS[1] the yes, KEYS[2] the note, KEYS[3] the store's prints; ARGV[1] the yes,
+ * ARGV[2] its seconds, ARGV[3] the print, ARGV[4] the checkout. Answers 1 written, 0 nothing written; with a print, an
+ * earlier yes for the checkout goes with its place in the note, so neither is left without the other. Billed 1 + 4 when
+ * written. lib/redis-memory.ts runs it the same way.
+ */
+const KEEP_YES = `-- marktmorgen:assist-reminder-keep:v1
+if redis.call("HEXISTS", KEYS[3], ARGV[3]) == 1 then
+  redis.call("DEL", KEYS[1])
+  redis.call("SREM", KEYS[2], ARGV[4])
+  return 0
+end
+if redis.call("SISMEMBER", KEYS[2], ARGV[4]) == 0 then return 0 end
+redis.call("SET", KEYS[1], ARGV[1], "EX", ARGV[2])
+redis.call("EXPIRE", KEYS[2], ARGV[2])
+return 1`;
+
+/**
  * Keeps the buyer's yes for one checkout just opened, and puts its reminder
  * in the queue. Only from the checkout routes, only when the box was offered
  * and checked; `version` is the one the page showed. Never throws: a yes
@@ -125,8 +144,8 @@ export type KeepOutcome = "kept" | "email" | "version" | "limited" | "closed";
  * The person may be deleted from the store while this runs (issue #4381). A deletion writes the store's print of the
  * address first (lib/suppression.ts) and only then takes what their note names (forgetAssistReminderPerson). So the
  * checkout is noted first, and only once the note is confirmed is the yes, the one value that holds the address, written,
- * while there is no print and in one step with that check (KEEP_UNLESS_ERASED). A deletion that began before that step
- * leaves no yes; one that begins after it finds the note.
+ * in one step with a look at both (KEEP_YES). A deletion that began before that step leaves no yes; one that begins
+ * after it finds the note.
  */
 export async function keepAssistReminder(input: { store: Store; session: string; email: unknown; version: unknown; now?: number }): Promise<KeepOutcome> {
   const { store } = input;
@@ -150,18 +169,17 @@ export async function keepAssistReminder(input: { store: Store; session: string;
     const [noted, ends] = repliesFor(await redisPipeline([["SADD", who, input.session], ["EXPIRE", who, ASSIST_REMIND_KEEP_SECONDS]]), 2) ?? [];
     // A trip of its own: a pipeline runs on past a failed command, and a yes without its note is found by no deletion.
     if (![0, 1].includes(noted as number) || ends !== 1) throw new UnknownReplyError("the note of a checkout reminder's yes");
-    const [erased, queued] = repliesFor(await redisPipeline([
-      ["EVAL", KEEP_UNLESS_ERASED, 2, assistRemindKey(input.session), suppressedKey(listId), JSON.stringify(consent), ASSIST_REMIND_KEEP_SECONDS, suppressionPrint(listId, email)],
+    const [written, queued] = repliesFor(await redisPipeline([
+      ["EVAL", KEEP_YES, 3, assistRemindKey(input.session), who, suppressedKey(listId), JSON.stringify(consent), ASSIST_REMIND_KEEP_SECONDS, suppressionPrint(listId, email), input.session],
       ["ZADD", QUEUE, due, member],
     ]), 2) ?? [];
-    const places = replyList(erased);
-    if (places?.length === 1 && places[0] === 1) {
-      // Deleted from the store: no yes was written. The note and the queue's entry, which hold no address, go too.
-      await redisPipeline([["SREM", who, input.session], ["ZREM", QUEUE, member]]);
+    if (written === 0) {
+      // Deleted from the store: no yes was written, and the queue's entry, which holds no address, goes too.
+      await redisPipeline([["ZREM", QUEUE, member]]);
       return "closed";
     }
     // Said kept only when each answered as it does when it is written (rule 24).
-    if (places?.length !== 0 || ![0, 1].includes(queued as number)) {
+    if (written !== 1 || ![0, 1].includes(queued as number)) {
       throw new UnknownReplyError("a checkout reminder's yes where it is kept");
     }
     return "kept";
@@ -376,15 +394,15 @@ export async function remindFromConsent(store: Store, session: string, now = Dat
     // Still open (Stripe kept it longer than asked): once more, an hour after it closes, while the consent is kept.
     const due = closes + ASSIST_REMIND_AFTER_SECONDS;
     if (!consent.r && closes > seconds && due - seconds < Number(ttl)) {
-      // The store or the person may have been erased during the read at Stripe: written only if neither was.
-      const listId = store.listId ?? (await ensureListId(storeRef(store)))?.listId;
-      if (!listId) return "skip";
       // Queued first: once the yes says it was put back (`r`), a try after a failure would not queue it again.
       const again = JSON.stringify([consent.s, store.handle, session, due]);
       const queued = repliesFor(await redisPipeline([["ZADD", QUEUE, due, again]]), 1);
       if (!queued || countOf(queued[0]) === null) throw new UnknownReplyError("a reminder put back in the queue");
-      const gone = await keepUnlessErasedWhileLive(store, key, listId, JSON.stringify({ ...consent, r: 1 }), Math.max(1, Number(ttl)), [consent.e]);
-      if (gone.size) {
+      // The person may have been deleted during the read at Stripe, and the yes with them: written only over the yes still
+      // there, whose end stays as it was.
+      const put = repliesFor(await redisPipeline([["SET", key, JSON.stringify({ ...consent, r: 1 }), "XX", "KEEPTTL"]]), 1);
+      if (!put || (put[0] !== null && put[0] !== "OK")) throw new UnknownReplyError("a checkout reminder's yes put back");
+      if (put[0] === null) {
         await redisPipeline([["ZREM", QUEUE, again]]); // It holds no address, and is dropped when it comes due if this fails.
         return "skip";
       }

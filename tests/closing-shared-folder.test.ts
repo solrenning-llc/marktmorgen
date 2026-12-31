@@ -53,7 +53,7 @@ let deletes = true;
 let vault: [string, string][] = [];
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
-  if (url.hostname.endsWith("r2.cloudflarestorage.com")) {
+  if (url.hostname.endsWith(".r2.cloudflarestorage.com")) {
     if (init?.method === "DELETE") {
       vault = vault.filter(([key]) => !url.pathname.endsWith(`/${key}`));
       return new Response(null, { status: 204 });

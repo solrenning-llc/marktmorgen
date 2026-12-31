@@ -7,12 +7,14 @@
  * What is checked, with synthetic data, an in-memory Redis and stand-ins for Stripe and the email service:
  *   - the deletion after the daily count, and after each of the commands the yes is written with: no yes is left;
  *   - a yes kept first is taken by the deletion that follows;
+ *   - the person, or the store, erased while a checkout still open is read at Stripe: nothing is written back;
+ *   - a note that fails: the yes is never sent to be written;
  *   - a deleted person who checks the box again: no email while the store's print of them stands, one once they lifted it;
  *   - an answer that does not read, for each command, and two failures in a row: not said to be kept, nothing thrown;
  *   - the same yes sent twice: one yes, one email; a store from before lists still keeps it;
  *   - what a kept yes is billed.
  */
-import { addProduct, claimHandle, ensureListId, ensureStatsId, ownerKey, setAssistReminder, setAssistantPlan, setProductLink, setRecovery, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
+import { ERASING_KEY, addProduct, claimHandle, ensureListId, ensureStatsId, erasingField, ownerKey, setAssistReminder, setAssistantPlan, setProductLink, setRecovery, setStripeAccount, setSubscription, storeForEmail, storeRef, type Store } from "@/lib/store";
 import { ASSIST_REMIND_VERSION } from "@/lib/assistant-reminder-rules";
 import { forgetAssistReminderPerson, keepAssistReminder, remindFromConsent } from "@/lib/assistant-reminder";
 import { erasePerson } from "@/lib/person-erasure";
@@ -30,6 +32,8 @@ const BUYER = "ana-remind-race@example.com";
 type Commands = (string | number)[][];
 const emails: string[] = [];
 const sessions: Record<string, unknown> = {};
+/** What happens while a checkout is read at Stripe, once. */
+let whileRead: (() => Promise<unknown>) | null = null;
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
@@ -39,7 +43,12 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     return answer({ id: `email_${emails.length}` });
   }
   const one = sessions[url.pathname.split("/").at(-1) ?? ""];
-  if (one) return answer(one);
+  if (one) {
+    const during = whileRead;
+    whileRead = null;
+    await during?.();
+    return answer(one);
+  }
   if ((init?.method ?? "GET") === "GET") return answer({ object: "list", data: [], has_more: false });
   return answer({ error: { message: `no stand-in for ${url.pathname}` } }, 404);
 }) as typeof fetch;
@@ -47,6 +56,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 const real = redis.pipeline.bind(redis);
 let n = 0;
 const sessionId = () => `cs_test_remindrace${String((n += 1)).padStart(6, "0")}`;
+/** The first pipeline that writes anything of a yes: its note. */
+const writesNote = (commands: Commands) => commands.some((c) => c[0] === "SADD" && String(c[1]).startsWith("nl:assist:remindwho:"));
 /** The pipeline the yes is written with, told by the consent's own key. */
 const writesYes = (commands: Commands) => commands.some((c) => c.some((v) => String(v).startsWith("nl:assist:remind:cs_")) && (c[0] === "SET" || c[0] === "EVAL"));
 /** Every key and every kept value that holds the address, and what is noted and queued. */
@@ -111,7 +122,7 @@ async function main(): Promise<void> {
     const store = await shop(), session = sessionId();
     let erased: unknown = null;
     const outcome = await through(async (commands) => {
-      if (erased === null && writesYes(commands)) {
+      if (erased === null && writesNote(commands)) {
         erased = "running";
         redis.pipeline = real;
         erased = (await erasePerson(store, BUYER, { kind: "team", who: OWNER, role: "owner" })).ok;
@@ -127,13 +138,13 @@ async function main(): Promise<void> {
   part("The deletion between any two commands of the writes");
   for (let after = 1; after <= 4; after += 1) {
     const store = await shop(), session = sessionId();
-    let ran = 0;
+    let ran = 0, sent = 0;
     await through(async (commands) => {
-      if (!writesYes(commands)) return real(commands);
+      if (!writesNote(commands) && !writesYes(commands)) return real(commands);
       const replies: unknown[] = [];
-      for (const [i, command] of commands.entries()) {
+      for (const command of commands) {
         replies.push((await real([command]))[0]);
-        if (i + 1 === after) {
+        if ((sent += 1) === after) {
           ran += 1;
           await real([suppressCommand(store.listId as string, BUYER)]);
           await forgetAssistReminderPerson(store.statsId, BUYER);
@@ -181,20 +192,20 @@ async function main(): Promise<void> {
   part("An answer that does not read is not said to be kept, and nothing is thrown");
   {
     const store = await shop();
-    const odd: [string, unknown[]][] = [
-      ["the note", [null, "1", 2, "OK"]],
-      ["its three days", [null, "1", 0, "OK"]],
-      ["the yes", [null, "OK", 0, 1, [0], [2], [1, 1], ["1"], [null], {}]],
-      ["the queue", [null, "1", 2, "OK"]],
+    const odd: [string, typeof writesNote, number, unknown[]][] = [
+      ["the note", writesNote, 0, [null, "1", 2, "OK"]],
+      ["its three days", writesNote, 1, [null, "1", 0, "OK"]],
+      ["the yes", writesYes, 0, [null, "OK", 0, 1, [0], [2], [1, 1], ["1"], [null], {}]],
+      ["the queue", writesYes, 1, [null, "1", 2, "OK"]],
     ];
     const sent: string[] = [];
-    for (const [i, [what, answers]] of odd.entries()) {
+    for (const [what, which, i, answers] of odd) {
       const got: string[] = [];
       for (const answer of answers) {
         sent.push(sessionId());
         got.push(await through(async (commands) => {
           const replies = await real(commands);
-          return writesYes(commands) ? replies.map((r, at) => (at === i ? answer : r)) : replies;
+          return which(commands) ? replies.map((r, at) => (at === i ? answer : r)) : replies;
         }, () => keep(store, sent.at(-1) as string)));
       }
       is(`${what}: ${JSON.stringify(answers)}`, [...new Set(got)], ["closed"]);
@@ -202,10 +213,51 @@ async function main(): Promise<void> {
     await forgetAssistReminderPerson(store.statsId, BUYER);
     is("a yes that was written all the same is still noted, so a deletion takes it", (await real(sent.map((id) => ["EXISTS", `nl:assist:remind:${id}`]))).filter((v) => v !== 0), []);
     const whole: string[] = [];
-    for (const cut of [(r: unknown[]) => r.slice(0, 3), (r: unknown[]) => [...r, 1], () => [], () => null as unknown as unknown[]]) {
-      whole.push(await through(async (commands) => (writesYes(commands) ? cut(await real(commands)) : real(commands)), () => keep(store, sessionId())));
+    for (const which of [writesNote, writesYes]) {
+      for (const cut of [(r: unknown[]) => r.slice(0, 1), (r: unknown[]) => [...r, 1], () => [], () => null as unknown as unknown[]]) {
+        whole.push(await through(async (commands) => (which(commands) ? cut(await real(commands)) : real(commands)), () => keep(store, sessionId())));
+      }
     }
-    is("an answer missing, one too many, or none", whole, ["closed", "closed", "closed", "closed"]);
+    is("an answer missing, one too many, or none, of either trip", [whole.length, ...new Set(whole)], [8, "closed"]);
+  }
+
+  part("A note that fails, in a pipeline that runs on past it: the yes is never sent");
+  for (const [what, fails, noted] of [["the note", "SADD", 0], ["its three days", "EXPIRE", 1]] as const) {
+    const store = await shop(), session = sessionId();
+    let yesSent = 0;
+    const outcome = await through(async (commands) => {
+      if (writesYes(commands)) yesSent += 1;
+      if (!writesNote(commands)) return real(commands);
+      for (const command of commands) if (command[0] !== fails) await real([command]);
+      throw new Error("synthetic: one command of the pipeline failed");
+    }, () => keep(store, session));
+    is(`${what}: not kept, and the yes not sent`, [outcome, yesSent], ["closed", 0]);
+    is(`${what}: no yes and nothing queued`, await left(session), { yes: null, noted, queued: 0 });
+  }
+
+  part("Erased while a checkout still open is read at Stripe");
+  {
+    const open = async () => {
+      const store = await shop(), session = sessionId(), opened = Math.floor(now / 1000);
+      is("kept", await keep(store, session), "kept");
+      sessions[session] = { id: session, object: "checkout.session", status: "open", payment_status: "unpaid", created: opened, expires_at: opened + 14_400, consent: null, customer_details: null, metadata: { store: "racereminders", product } };
+      await real([["ZREMRANGEBYSCORE", "nl:assist:remindq", "-inf", "+inf"]]);
+      return { store, session };
+    };
+    const still = await open();
+    is("control, nobody erased: once more, the yes kept and queued", [await remindFromConsent(still.store, still.session, later), (await left(still.session)).queued, String((await left(still.session)).yes).includes('"r":1')], ["open", 1, true]);
+    const gone = await open();
+    whileRead = () => erasePerson(gone.store, BUYER, { kind: "team", who: OWNER, role: "owner" });
+    is("the person deleted: not put back", await remindFromConsent(gone.store, gone.session, later), "skip");
+    is("no yes, no note and nothing queued", await left(gone.session), NOTHING);
+    const stale = await open();
+    whileRead = () => erasePerson(stale.store, BUYER, { kind: "team", who: OWNER, role: "owner" });
+    is("a copy of the store with no list reads it again, and puts nothing back", [await remindFromConsent({ ...stale.store, listId: null }, stale.session, later), await left(stale.session)], ["skip", NOTHING]);
+    const closed = await open();
+    whileRead = async () => real([["HSET", ERASING_KEY, await erasingField(storeRef(closed.store)), "1"], ["DEL", `nl:assist:remind:${closed.session}`]]);
+    is("the store being erased: not put back", await remindFromConsent(closed.store, closed.session, later), "skip");
+    const held = await left(closed.session);
+    is("no yes and nothing queued", [held.yes, held.queued], [null, 0]);
   }
 
   part("Two failures in a row: the deletion was found, and then the database does not answer");
@@ -256,7 +308,7 @@ async function main(): Promise<void> {
       billed += commands.length + redis.scriptCalls - inside;
       return replies;
     }, () => keep(store, sessionId()));
-    is("two trips to the database, as before: the daily count (2) and the yes (6)", [trips, billed], [2, 8]);
+    is("three trips to the database: the daily count (2), the note (2) and the yes (4)", [trips, billed], [3, 8]);
   }
 
   done();

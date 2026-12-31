@@ -21,6 +21,7 @@ import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, replyList, stringList } from "@/lib/redis-reply";
 import { KEEP_UNLESS_ERASED, suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { keepUnlessErasedWhileLive } from "@/lib/store-live-copy";
 import { isSenderConfigured } from "@/lib/email";
 import { withinEssentialLimit } from "@/lib/request-guard";
 import { createHash } from "node:crypto";
@@ -123,9 +124,9 @@ export type KeepOutcome = "kept" | "email" | "version" | "limited" | "closed";
  *
  * The person may be deleted from the store while this runs (issue #4381). A deletion writes the store's print of the
  * address first (lib/suppression.ts) and only then takes what their note names (forgetAssistReminderPerson). So the
- * checkout is noted first, and the yes, the one value that holds the address, is written only while there is no print,
- * in one step with that check (KEEP_UNLESS_ERASED). A deletion that began before that step leaves no yes; one that
- * begins after it finds the note.
+ * checkout is noted first, and only once the note is confirmed is the yes, the one value that holds the address, written,
+ * while there is no print and in one step with that check (KEEP_UNLESS_ERASED). A deletion that began before that step
+ * leaves no yes; one that begins after it finds the note.
  */
 export async function keepAssistReminder(input: { store: Store; session: string; email: unknown; version: unknown; now?: number }): Promise<KeepOutcome> {
   const { store } = input;
@@ -146,20 +147,21 @@ export async function keepAssistReminder(input: { store: Store; session: string;
     const due = Math.floor(now / 1000) + RECOVERY_OPEN_SECONDS + ASSIST_REMIND_AFTER_SECONDS;
     const who = whoKey(statsId, email);
     const member = JSON.stringify([statsId, store.handle, input.session, due]);
-    const [noted, ends, erased, queued] = repliesFor(await redisPipeline([
-      ["SADD", who, input.session],
-      ["EXPIRE", who, ASSIST_REMIND_KEEP_SECONDS],
+    const [noted, ends] = repliesFor(await redisPipeline([["SADD", who, input.session], ["EXPIRE", who, ASSIST_REMIND_KEEP_SECONDS]]), 2) ?? [];
+    // A trip of its own: a pipeline runs on past a failed command, and a yes without its note is found by no deletion.
+    if (![0, 1].includes(noted as number) || ends !== 1) throw new UnknownReplyError("the note of a checkout reminder's yes");
+    const [erased, queued] = repliesFor(await redisPipeline([
       ["EVAL", KEEP_UNLESS_ERASED, 2, assistRemindKey(input.session), suppressedKey(listId), JSON.stringify(consent), ASSIST_REMIND_KEEP_SECONDS, suppressionPrint(listId, email)],
       ["ZADD", QUEUE, due, member],
-    ]), 4) ?? [];
+    ]), 2) ?? [];
     const places = replyList(erased);
     if (places?.length === 1 && places[0] === 1) {
       // Deleted from the store: no yes was written. The note and the queue's entry, which hold no address, go too.
       await redisPipeline([["SREM", who, input.session], ["ZREM", QUEUE, member]]);
       return "closed";
     }
-    // Said kept only when all four answered as they do when they are written (rule 24).
-    if (places?.length !== 0 || ![0, 1].includes(noted as number) || ends !== 1 || ![0, 1].includes(queued as number)) {
+    // Said kept only when each answered as it does when it is written (rule 24).
+    if (places?.length !== 0 || ![0, 1].includes(queued as number)) {
       throw new UnknownReplyError("a checkout reminder's yes where it is kept");
     }
     return "kept";
@@ -374,10 +376,12 @@ export async function remindFromConsent(store: Store, session: string, now = Dat
     // Still open (Stripe kept it longer than asked): once more, an hour after it closes, while the consent is kept.
     const due = closes + ASSIST_REMIND_AFTER_SECONDS;
     if (!consent.r && closes > seconds && due - seconds < Number(ttl)) {
-      await redisPipeline([
-        ["SET", key, JSON.stringify({ ...consent, r: 1 }), "EX", Math.max(1, Number(ttl))],
-        ["ZADD", QUEUE, due, JSON.stringify([consent.s, store.handle, session, due])],
-      ]);
+      // The store or the person may have been erased during the read at Stripe: written only if neither was.
+      const listId = store.listId ?? (await ensureListId(storeRef(store)))?.listId;
+      if (!listId) return "skip";
+      const gone = await keepUnlessErasedWhileLive(store, key, listId, JSON.stringify({ ...consent, r: 1 }), Math.max(1, Number(ttl)), [consent.e]);
+      if (gone.size) return "skip";
+      await redisPipeline([["ZADD", QUEUE, due, JSON.stringify([consent.s, store.handle, session, due])]]);
     }
     return "open";
   }

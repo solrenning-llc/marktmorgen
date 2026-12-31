@@ -16,7 +16,7 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const product = (params.get("product") ?? "").slice(0, 60);
   if (!product) return apiError(400, "product_required", "Say which course: ?product=<the course product's id>, from /api/v1/products.");
-  // A cursor sent twice is refused before anything is read or taken (#4363).
+  // A cursor sent twice is refused before any further request is taken or any row is read (#4363).
   const cursor = sentCursor(params);
   if (!cursor.ok) return cursor.refused;
   try {

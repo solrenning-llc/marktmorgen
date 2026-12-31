@@ -85,7 +85,7 @@ export function storeInfo(store: Store) {
 /**
  * The one `cursor` a list request sent, read from its query: none, or exactly one value, which the list then checks
  * (listCursor). Sent twice (a query builder repeating it, a checkpoint added to a URL that had one) is not one cursor
- * the list gave: answered 400 invalid_cursor before anything is read or taken, as /api/v1/sales does (lib/api-sales.ts,
+ * the list gave: answered 400 invalid_cursor before any further request is taken or any row is read, as /api/v1/sales does (lib/api-sales.ts,
  * cursorOf), never the first value taken in silence (#4363).
  */
 export function sentCursor(params: URLSearchParams): { ok: true; cursor: string | null } | { ok: false; refused: Response } {
@@ -96,7 +96,7 @@ export function sentCursor(params: URLSearchParams): { ok: true; cursor: string 
 
 /**
  * A list's cursor as it was sent: none (absent or empty) starts the list, one this list could have given is read, and
- * anything else is answered 400 invalid_cursor before anything is read or taken, as /api/v1/sales does, never a
+ * anything else is answered 400 invalid_cursor before any further request is taken or any row is read, as /api/v1/sales does, never a
  * silent first page that a sync would loop on (tests/api-cursor-invalid.test.ts).
  */
 function listCursor(cursor: string | null, given: RegExp): { ok: true; cursor: string | null } | { ok: false; refused: Response } {

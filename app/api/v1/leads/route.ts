@@ -15,7 +15,7 @@ export async function GET(request: Request) {
   const bad = badFields(request, LEAD_FIELDS);
   if (bad) return bad;
   const params = new URL(request.url).searchParams;
-  // A cursor sent twice is refused before anything is read or taken (#4363).
+  // A cursor sent twice is refused before any further request is taken or any row is read (#4363).
   const cursor = sentCursor(params);
   if (!cursor.ok) return cursor.refused;
   try {

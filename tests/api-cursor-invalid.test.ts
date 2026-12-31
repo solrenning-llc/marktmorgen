@@ -77,7 +77,7 @@ async function main(): Promise<void> {
   const page = readFileSync("app/developers/page.tsx", "utf8");
   is("the example is the message, word for word", page.includes(`{"error": "fields", "message": "${asWritten}"}`), true);
   is("and nowhere names the old words", page.includes("Use letters, digits and underscores, at most 30 fields."), false);
-  is("a cursor the list did not give, or sent twice, is said, for every list", page.replace(/\s+/g, " ").includes("A cursor a list did not give, or sent twice, is answered 400"), true);
+  is("a cursor the list did not give, or sent twice, is said, for every list with pages", page.replace(/\s+/g, " ").includes("A cursor that such a list did not give, or sent twice, is answered 400"), true);
   done();
 }
 

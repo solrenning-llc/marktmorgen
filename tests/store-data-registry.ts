@@ -249,7 +249,7 @@ export const FAMILIES: Record<string, Family> = {
   "nl:mail:lock@app/api/cron/mail/route.ts": lock("The mail job"),
   "nl:monthly:lock@app/api/cron/monthly/route.ts": lock("The monthly job"),
   "nl:plans:lock@app/api/cron/plans/route.ts": lock("The plans job"),
-  "nl:quiet:done:@app/api/cron/quiet/route.ts": company("Which stores the quiet-sales job reached each day", "One set a day of store folders, the company's job, kept two days."),
+  "nl:quiet:done:@app/api/cron/quiet/route.ts": company("Which stores the quiet-sales job reached each day", "One set a day of store folders, the company's job, kept until two days after that day's last run; a closed store's folder is taken out by its walk (lib/closed-store-data.ts, walkPage)."),
   "nl:quiet:lock@app/api/cron/quiet/route.ts": lock("The quiet-sales job"),
   "nl:recount:lock@app/api/cron/recount/route.ts": lock("The one-time count of what stores keep"),
   "nl:remind:lock@app/api/cron/reminders/route.ts": lock("The reminders job"),

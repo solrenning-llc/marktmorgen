@@ -8,7 +8,8 @@
  *    wherever it sorts (issue #4005). A store that cannot be read is tried
  *    again at once; if it still cannot be, it is counted as failed and said in
  *    the log, never passed over as "no store", and the stores after it are
- *    still looked at in the same pass. The next day's walk tries it again.
+ *    still looked at in the same pass. The next day's walk tries it again. A
+ *    closed store's name leaves the day's list with the rest of its data.
  * 2. The sweep of community pictures never put in a post
  *    (lib/community-files.ts): a ZREM answered in another shape than 0 or 1
  *    may have taken the picture off the list; it is put back, so a later
@@ -26,6 +27,7 @@ import { rememberFolderOwner } from "@/lib/delivery";
 import { claimHandle, storeFolder, storeForEmail, storeRef } from "@/lib/store";
 import { communityFolder } from "@/lib/community-image";
 import { noteCommunityUpload, picturesKept, sweepCommunityUploads, takePicturePlace } from "@/lib/community-files";
+import { type Batched, walkPage } from "@/lib/closed-store-data";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -219,9 +221,22 @@ async function pictures(): Promise<void> {
   is("an empty list (confirmed): none to sweep", await sweepCommunityUploads(now), 0);
 }
 
+/** The day's list names stores, so the walk that removes a closed store's data (walkPage) takes that store out of it. */
+async function closedStoreLeaves(): Promise<void> {
+  part("Quiet sales: a closed store's name leaves the day's list, and the others stay");
+  redis.clear();
+  const [closed, open] = [await storeFolder("closed@example.com"), await storeFolder("open@example.com")];
+  const day = `nl:quiet:done:${new Date().toISOString().slice(0, 10)}`;
+  await redis.pipeline([["SADD", day, closed, open]]);
+  const entry = { ref: "ref-closed", email: "", sid: "", statsId: null, name: "", handle: "closed", handles: [], marks: [closed], endedAt: 0, at: 0 } as Batched;
+  await walkPage([day], new Map([[entry.ref, entry]]), { byMark: new Map([[closed, entry.ref]]), byHandle: new Map(), byRef: new Map([[entry.ref, entry.ref]]) });
+  is("only the open store is named", await redis.pipeline([["SMEMBERS", day]]), [[open]]);
+}
+
 async function main(): Promise<void> {
   redis.clear();
   await quietPass();
+  await closedStoreLeaves();
   await pictures();
   done();
 }

@@ -72,8 +72,13 @@ async function main() {
   const c = await paidShop();
   who.store = await c.store();
   const made = await page({ done: "made" });
-  is("a refund that was made: said as made, and no second one offered", [made.includes("Your payment was refunded"), made.includes("Your plan has ended."), made.includes("Nothing was refunded"), made.includes("and end the plan"), await pass(who.store.sid)], [true, true, false, false, null]);
-  is("and its email is not promised", [made.includes("our email with the amount may not reach you"), /We sent you an email|and email you/.test(made)], [true, false]);
+  is("a refund that was made: every word of the page, with no email promised and no second refund offered", made.split("<").map((piece) => piece.slice(piece.indexOf(">") + 1)).filter(Boolean), [
+    "Studio", "/", "What you pay us", "/", "Refund your payment", `Refund your payment for ${who.store.name}`,
+    "Your payment was refunded",
+    "Your plan has ended. Something went wrong on our side as we finished, so our email with the amount may not reach you. Your bank may take a few days to show the refund. Questions: support@marktmorgen.com.",
+    "Back to the studio",
+  ]);
+  is("and no new pass", await pass(who.store.sid), null);
   is("a pending refund is not called refunded", REFUND_DONE.ending.title, "Your refund is on its way");
   is("the days said are the daily job's", REFUND_CHECK_DAYS, GIVE_UP_DAYS);
   done();

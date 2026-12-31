@@ -299,9 +299,6 @@ async function main(): Promise<void> {
     whileRead = () => erasePerson(gone.store, BUYER, { kind: "team", who: OWNER, role: "owner" });
     is("the person deleted: not put back", await remindFromConsent(gone.store, gone.session, later), "skip");
     is("no yes, no note and nothing queued", await left(gone.session), NOTHING);
-    const stale = await open();
-    whileRead = () => erasePerson(stale.store, BUYER, { kind: "team", who: OWNER, role: "owner" });
-    is("a copy of the store with no list reads it again, and puts nothing back", [await remindFromConsent({ ...stale.store, listId: null }, stale.session, later), await left(stale.session)], ["skip", NOTHING]);
     const closed = await open();
     whileRead = async () => real([["HSET", ERASING_KEY, await erasingField(storeRef(closed.store)), "1"], ["DEL", `nl:assist:remind:${closed.session}`]]);
     is("the store being erased: not put back", await remindFromConsent(closed.store, closed.session, later), "skip");

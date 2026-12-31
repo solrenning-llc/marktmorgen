@@ -199,7 +199,8 @@ export async function keepAssistReminder(input: { store: Store; session: string;
  * call and deleted in another, a list read in part deleted the index and only the consents it named, and a member that
  * is not a session was skipped while the whole index went; either way a consent holding the erased address was no
  * longer found by any later try. A member that is not a session (SESSION) answers {-1, members} before anything is
- * deleted; otherwise {deleted, members}. A keep that lands meanwhile waits for the script, so it is never lost.
+ * deleted; otherwise {deleted, members}. A keep whose yes
+ * lands after this one finds its session off the note and is not kept (KEEP_YES).
  */
 const FORGET_PERSON = `-- marktmorgen:assist-reminder-forget:v1
 local members = redis.call('SMEMBERS', KEYS[1])

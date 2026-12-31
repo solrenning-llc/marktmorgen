@@ -81,6 +81,11 @@ async function main(): Promise<void> {
   await redis.pipeline([["HSET", `nl:crm:deals:${statsId}`, deal.id, "{"]]);
   const broken = await page({ deal: deal.id });
   is("nor is a record that does not read a deal that is gone", [broken.unread, broken.gone, lost.gone], [true, false, false]);
+  for (const [name, record] of [["that names another deal", { ...deal, id: "d000000002", email: "another@example.test" }], ["whose address is not one", { ...deal, email: "not an address" }], ["whose address is not text", { ...deal, email: 7 }]] as [string, object][]) {
+    await redis.pipeline([["HSET", `nl:crm:deals:${statsId}`, deal.id, JSON.stringify(record)]]);
+    const odd = await page({ deal: deal.id });
+    is(`a record ${name}: not read, over an empty form`, [odd.unread, odd.gone, odd.form, odd.filled], [true, false, true, [false, false, false]]);
+  }
   console.error = quiet;
   is("the page says so, over an empty form", [lost.unread, lost.form, lost.filled], [true, true, [false, false, false]]);
   is("to reload is said of an empty form only where there is one, and to type it by hand only where it is open", [lost, nothing, uncounted, unlisted, closed].map((one) => [one.unread, one.form, one.next]), [[true, true, 2], [true, false, 0], [true, false, 0], [true, false, 0], [true, true, 1]]);

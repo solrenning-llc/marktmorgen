@@ -258,6 +258,22 @@ async function main(): Promise<void> {
     is("the store being erased: not put back", await remindFromConsent(closed.store, closed.session, later), "skip");
     const held = await left(closed.session);
     is("no yes and nothing queued", [held.yes, held.queued], [null, 0]);
+    for (const [what, falls] of [["the queue", (c: Commands[number]) => c[0] === "ZADD"], ["the yes", (c: Commands[number]) => c[0] === "EVAL"]] as const) {
+      for (const lost of [false, true, "unread"] as const) {
+        const failed = await open();
+        let fell = 0;
+        const first = await through(async (commands) => {
+          if (fell || !commands.some(falls)) return real(commands);
+          fell += 1;
+          if (lost) await real(commands);
+          if (lost === "unread") return commands.map(() => "soon");
+          throw new Error("no answer");
+        }, () => remindFromConsent(failed.store, failed.session, later).catch(() => "thrown"));
+        await real([["ZREMRANGEBYSCORE", "nl:assist:remindq", "-inf", String(Math.floor(later / 1000))]]);
+        await remindFromConsent(failed.store, failed.session, later).catch(() => null);
+        is(`${what} fails once${lost === "unread" ? ", its answer unread" : lost ? ", its answer lost" : ""}: tried again, it is queued, once`, [first, fell, (await left(failed.session)).queued], ["thrown", 1, 1]);
+      }
+    }
   }
 
   part("Two failures in a row: the deletion was found, and then the database does not answer");

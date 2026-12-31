@@ -379,9 +379,15 @@ export async function remindFromConsent(store: Store, session: string, now = Dat
       // The store or the person may have been erased during the read at Stripe: written only if neither was.
       const listId = store.listId ?? (await ensureListId(storeRef(store)))?.listId;
       if (!listId) return "skip";
+      // Queued first: once the yes says it was put back (`r`), a try after a failure would not queue it again.
+      const again = JSON.stringify([consent.s, store.handle, session, due]);
+      const queued = repliesFor(await redisPipeline([["ZADD", QUEUE, due, again]]), 1);
+      if (!queued || countOf(queued[0]) === null) throw new UnknownReplyError("a reminder put back in the queue");
       const gone = await keepUnlessErasedWhileLive(store, key, listId, JSON.stringify({ ...consent, r: 1 }), Math.max(1, Number(ttl)), [consent.e]);
-      if (gone.size) return "skip";
-      await redisPipeline([["ZADD", QUEUE, due, JSON.stringify([consent.s, store.handle, session, due])]]);
+      if (gone.size) {
+        await redisPipeline([["ZREM", QUEUE, again]]); // It holds no address, and is dropped when it comes due if this fails.
+        return "skip";
+      }
     }
     return "open";
   }

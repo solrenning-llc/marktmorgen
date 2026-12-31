@@ -122,7 +122,7 @@ is("the subject has no shouting and no figures", [full.subject === full.subject.
 
 part("Plain American English, measured words only");
 is("the source has no British spelling", britishCopyHits("lib/ad-weekly-report.ts", readFileSync(join(process.cwd(), "lib/ad-weekly-report.ts"), "utf8")), []);
-is("it says the figures are not profit and not a forecast", [full.text.includes("not profit"), full.text.includes("not a forecast")], [true, true]);
+is("it says the figures are not profit and not a forecast, and what two columns mean, in the text and in the HTML", [full.text.replace(/\s+/g, " "), full.html].map((form) => ["They are not profit and not a forecast.", "Cost per sale kept is", "Days to pay back count"].every((words) => form.includes(words))), [true, true]);
 const check = checkAdText({ headline: full.subject, text: full.text, description: "", button: "" }, { priceCents: null, currency: "usd", ownHosts: [], realDeadline: false, realStockLimit: false, verifiedReviews: [] });
 is("its words promise no earnings, results, urgency or scarcity", check.refusals.map((r) => r.rule), []);
 is("no warnings either", check.warnings.map((r) => r.rule), []);
@@ -186,7 +186,7 @@ part("A long week stays readable");
 const many: CampaignResults = { ...big, rows: Array.from({ length: WEEKLY_AD_MAX_ROWS + 5 }, (_, i) => ({ ...big.rows[0], campaign: `c${i}`, ads: 1000 - i })) };
 const manyReport = weeklyAdReport({ results: many, currency: "usd" });
 is("at most the set number of rows is listed", bodyRows(manyReport.html).length, WEEKLY_AD_MAX_ROWS);
-is("the rest are counted, never dropped silently", manyReport.text.includes("5 more campaigns are not listed here"), true);
+is("the rest are counted, never dropped silently, in the text and in the HTML", [manyReport.text, manyReport.html].map((form) => form.includes("5 more campaigns are not listed here")), [true, true]);
 is("totals still count every campaign", manyReport.totals.spend, many.rows.reduce((s, r) => s + (r.ads ?? 0), 0));
 
 done();

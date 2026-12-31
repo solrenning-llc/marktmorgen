@@ -1,6 +1,7 @@
 /**
  * Every code sample on /developers can be scrolled with the keyboard (#4155; WCAG 2.2 SC 2.1.1 and 2.1.3). A long line
- * scrolls sideways inside its block, and a block that takes no focus could be scrolled only with a mouse or a finger.
+ * scrolls sideways inside its block. Some browsers give no focus by themselves to a block that scrolls: there, one with
+ * no tabindex could be scrolled only with a mouse or a finger.
  * The real page, drawn to HTML.
  */
 import { renderToStaticMarkup } from "react-dom/server";

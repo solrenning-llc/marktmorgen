@@ -79,6 +79,25 @@ async function main(): Promise<void> {
   ]);
   is("nothing to set beside full price, nothing shown", discountImpact([checkout("ana@example.com", 5, 2000, 0)], new Set(), "usd", NOW), null);
 
+  part("Who bought again: a product, never a tip (#4702)");
+  const again = (later: DiscountSale) => discountImpact([later, checkout("pat@example.com", 10, 1500, 500, { code: "SPRING" })], new Set(), "usd", NOW)?.find((one) => one.kind === "code")?.again;
+  is(
+    "a tip days later is not; a product is, in another currency too",
+    [
+      again(checkout("pat@example.com", 5, 500, 0, { kind: "tip" })),
+      again(checkout("pat@example.com", 5, 2000, 0)),
+      again({ ...checkout("pat@example.com", 5, 2000, 0), currency: "eur" }),
+    ],
+    [0, 1, 1],
+  );
+  const HOUR = 3_600_000;
+  const first = NOW - 10 * DAY;
+  const at = (created: number, over: Partial<DiscountSale> = {}): DiscountSale => ({ ...checkout("pat@example.com", 0, 2000, 0), created, ...over });
+  is("another purchase counts only when it is more than an hour later", [again(at(first)), again(at(first + HOUR)), again(at(first + HOUR + 1000))], [0, 0, 1]);
+  // As lib/upsell.ts charges it: a PaymentIntent, with the buyer's address in receipt_email.
+  const oneClick = { object: "payment_intent", receipt_email: "pat@example.com", metadata: { store: "harbor", product: "guide", kind: "upsell" } };
+  is("a product taken with one click after paying does not, even hours later", again(at(first + 5 * HOUR, { upsell: true, row: oneClick })), 0);
+
   part("Sales in another currency: totals per currency, never converted (22 [E5] unit 2)");
   const abroad: DiscountSale[] = [
     ...sales,

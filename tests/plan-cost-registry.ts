@@ -3991,14 +3991,18 @@ export const MOVE_TAP_LOCKS: Record<string, { takes: number; waitMs: number; sou
   "nl:2fa:lock:": { takes: 2, waitMs: 4_000, source: { file: "lib/two-step.ts", text: "return withLock(lockKey(email), 5, 4_000, work);" } },
 };
 /**
- * Commands a tap runs when no lock is waited on, every EVAL's own commands included: measured 234 (tests/move-cost.test.ts)
- * since the merge of main's per-store pace (lib/move-pace.ts takeMove reads the store and takes its count first; the
- * owner's decision of 18 November 2026 on #2271), 226 before it, 213 before #2271's place among the open broken moves
- * and the exact read of every store of the account.
+ * Commands a tap runs when no lock is waited on, every EVAL's own commands included: measured 235 (tests/move-cost.test.ts),
+ * and 243 when the account moves back and the key of its first store's id is missing. It was 234 before that key was
+ * read, 226 before main's per-store pace (lib/move-pace.ts takeMove reads the store and takes its count first; the
+ * owner's decision of 18 November 2026 on #2271), and 213 before #2271's place among the open broken moves and the
+ * exact read of every store of the account.
  */
-export const MOVE_TAP_COMMANDS_UNCONTENDED = 240;
-/** Pipelines a tap sends, each a trip to the database one after another: measured 101 (tests/move-cost.test.ts). */
-export const MOVE_TAP_PIPELINES = 105;
+export const MOVE_TAP_COMMANDS_UNCONTENDED = 245;
+/**
+ * Pipelines a tap sends, each a trip to the database one after another: measured 105, and 106 when the key of the first
+ * store's id is missing and the move writes it (tests/move-cost.test.ts).
+ */
+export const MOVE_TAP_PIPELINES = 106;
 /**
  * Bytes a tap moves through the database both ways, as the REST API carries them, with every store at MAX_STORE_BYTES:
  * measured 26,374,335 since main's per-store pace reads the store once more (takeMove), 25,372,214 before it, 21,369,012

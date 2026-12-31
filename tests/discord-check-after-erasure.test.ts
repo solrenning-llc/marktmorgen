@@ -531,6 +531,23 @@ async function main(): Promise<void> {
   await shared();
   await original([["HSET", memberKey, USER, holds], ["DEL", secondLink], ["SET", `nl:dc:ok:${room}:${emailKey(SECOND)}:${productId}`, JSON.stringify({ v: "1", ok: true })]]);
   is("the second joins with the first one's account: the first one's link goes", [(await joinServer({ store, email: SECOND, accessToken: "t", user: { id: USER, name: "second" } })).ok, (JSON.parse(String((await second())[0])) as { e?: string } | null)?.e, (await second()).slice(1).filter((_, i) => i !== 1), await line()], [true, SECOND, [USER, null], 1]);
+  // The first, deleted ten minutes ago, joins with the second's account, and their record is not written: the second's was never replaced.
+  for (const [how, wrote] of [["not written: the second's record and role stay", false], ["written, and its answer lost: the first's record goes", true]] as const) {
+    await shared();
+    await original([["DEL", addressKey], suppressCommand(store.listId as string, EMAIL, Math.floor(Date.now() / 1000) - 600)]);
+    redis.pipeline = (async (commands: Command[]) => {
+      if (!commands.some((c) => c[0] === "EVAL" && c.includes(memberKey) && c.includes("HSET"))) return original(commands);
+      if (wrote) await original(commands);
+      throw new UnknownReplyError("synthetic: no answer to the record");
+    }) as typeof redis.pipeline;
+    const ok = (await join().finally(() => { redis.pipeline = original as typeof redis.pipeline; })).ok;
+    is(how, [ok, (await second())[0], roles], [false, wrote ? null : theirs, [`PUT ${ROLE}`, ...(wrote ? [`DELETE ${ROLE}`] : [])]]);
+  }
+
+  part("the same buyer joins with the same account twice at once");
+  await ready();
+  await original([["DEL", addressKey], ["HDEL", memberKey, USER], ["SET", heldKey, JSON.stringify({ v: "1", ok: true })]]);
+  is("both are told that they are in, and are kept once", [(await Promise.all([join(), join()])).map((one) => one.ok), (await second())[3], await original([["HLEN", memberKey]])], [[true, true], USER, [1]]);
   await original([["DEL", secondLink]]);
 
   part("a run that puts back who it did not check: never somebody deleted since it read the line");

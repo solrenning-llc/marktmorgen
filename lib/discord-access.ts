@@ -166,6 +166,9 @@ async function keepJoined(store: Store, room: string, serverId: string, userId: 
   });
   if (written === false) return "off";
   if (await deletedMeanwhile(store, member.e, before !== userId)) {
+    // One whose answer did not come may not have been written: another buyer's record found there stays, with its roles.
+    const there = written === null ? await readMember(room, userId).catch(() => null) : null;
+    if (there && !isOf(there, member.e)) throw unsaid;
     // Forgotten first: if that fails and the row is still there, nothing is taken that a check of it would give back.
     // An answer that did not come may be of a row already deleted: looked for, and its roles are then nobody else's to take.
     // Asked again until it answers, twice at the most, since the row can go and the link from their address stay: their deletion is over, so nothing would forget them before their access ends, or they join or are deleted again.
@@ -209,7 +212,8 @@ async function placeMember(input: {
   store: Store; email: string; accessToken: string; user: { id: string; name: string }; now?: number;
   sid: string; room: string; server: NonNullable<Awaited<ReturnType<typeof readServer>>>; held: string[]; wanted: string[]; before: string | null;
 }): Promise<Joined> {
-  const { store, email, accessToken, user, sid, room, server, held, wanted, before } = input;
+  const { store, email, accessToken, user, sid, room, server, held, wanted } = input;
+  let { before } = input;
   const reason = `Marktmorgen: bought from ${store.name}`.slice(0, 200);
 
   // One Discord account per address: one brought in before gives its roles up. Every account is read before anything
@@ -218,8 +222,11 @@ async function placeMember(input: {
   let old: Member | null = null;
   let mine: Member | null;
   try {
-    // Another account came in for this address since it was read, and is not held here.
-    if ((await accountOf(room, email)) !== before) return { ok: false, reason: "failed" };
+    const linked = await accountOf(room, email);
+    // Another account came in for this address since it was read, and is not held here. This one is, when the same buyer
+    // came in with it twice at once.
+    if (linked !== before && linked !== user.id) return { ok: false, reason: "failed" };
+    before = linked;
     if (before && before !== user.id) old = await readMember(room, before);
     // Another buyer joined with that earlier account since: its row and roles are theirs, and only this address's link
     // to it goes.

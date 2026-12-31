@@ -132,6 +132,6 @@ export const HELP_DATES: Readonly<Record<string, HelpDates>> = {
   "what-do-you-store-about-me": { created: "2026-09-18", updated: "2026-10-10", digest: "5143228bda99" },
   "how-are-my-store-and-my-buyers-protected": { created: "2026-09-27", updated: "2026-11-04", digest: "6f7d3e90ba31" },
   "can-i-have-it-deleted": { created: "2026-09-18", updated: "2026-12-26", digest: "a46a5aa538b3" },
-  "someone-asked-me-to-delete-their-data-what-do-i-do": { created: "2026-10-17", updated: "2026-12-26", digest: "59e7d11cfb65" },
+  "someone-asked-me-to-delete-their-data-what-do-i-do": { created: "2026-10-17", updated: "2026-12-31", digest: "894b55126d98" },
   "do-you-sell-or-share-it": { created: "2026-09-18", updated: "2026-09-28", digest: "94d418e55fb5" },
 };

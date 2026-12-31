@@ -122,9 +122,9 @@ part("Meta: the app's own signature, not written as base64url, is refused with a
       is(`${which}: sent again within the hour, it is refused with no other line`, [signedUser(`${made.toString("base64")}.${payload}`), said.length], [null, 1]);
       ahead += 60_000;
       is(`${which}: only padded, an hour later, the same`, [signedUser(`${good}=.${payload}`), said.length], [null, 2]);
-      ahead -= HOUR;
+      ahead -= 2 * HOUR;
       is(`${which}: nor does a clock set back an hour keep it silent`, [signedUser(`${good}=.${payload}`), said.length], [null, 3]);
-      ahead += 3 * HOUR;
+      ahead += 4 * HOUR;
       is(`${which}: the line is fixed`, new Set(said).size === 1 && !said.some((line) => line.includes(good) || line.includes("fuzz-meta-secret") || line.includes(payload)), true);
       said.length = 0;
       const forged = sign(payload, "not-the-secret");

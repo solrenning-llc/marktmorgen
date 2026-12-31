@@ -10,7 +10,7 @@
  * allowed to, so what it says is true for whoever opens it. Without it the page shows no outcome and goes on reading
  * the store's real state. Nothing is stored for it.
  *
- * A site not set up yet has no key to sign with, and its Stripe is not set up either. There, the address alone may say
+ * A site not set up yet has no key to sign with, and neither its Stripe nor its PayPal is set up. There, the address alone may say
  * only that: something is not switched on, or there is no store yet. Neither says that anything happened.
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -23,6 +23,15 @@ export type Said = Partial<Record<(typeof SAID)[number], string>>;
 export const SAID_SECONDS = 600;
 /** The parameter the signature travels in: when it ends, in seconds, and the signature. */
 export const SAID_PARAM = "said";
+
+/**
+ * The site's own key for this. Where PayPal is set up before the site's secrets are, one made from PayPal's own secret:
+ * so with no key at all, neither Stripe nor PayPal is set up (lib/paypal-sales.ts partner).
+ */
+function signingKey(): Buffer | null {
+  const paypal = process.env.PAYPAL_PARTNER_SECRET?.trim();
+  return deriveKey("said-here") ?? (paypal ? createHmac("sha256", paypal).update("said-here").digest() : null);
+}
 
 type Query = { [key: string]: string | string[] | undefined };
 
@@ -39,7 +48,7 @@ export function withSaid(path: string, now = Date.now()): string {
     const value = query.get(name);
     if (value !== null) said[name] = value;
   }
-  const key = deriveKey("said-here");
+  const key = signingKey();
   if (!key || !Object.keys(said).length) return path;
   const until = Math.floor(now / 1000) + SAID_SECONDS;
   const hash = rest.length ? `#${rest.join("#")}` : "";
@@ -52,7 +61,7 @@ export function withSaid(path: string, now = Date.now()): string {
  * switched on, or that there is no store yet on a page that has none.
  */
 export function saidHere(query: Query, store: string, now = Date.now()): Said {
-  const key = deriveKey("said-here");
+  const key = signingKey();
   const said: Said = {};
   for (const name of SAID) {
     const value = query[name];

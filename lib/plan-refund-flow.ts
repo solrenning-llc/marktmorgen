@@ -506,7 +506,7 @@ const refundOf = (r: RefundRow, earlier: boolean, ended: boolean): PlanRefundFlo
   earlier,
 });
 
-/** Thrown once the refund was made and the plan has ended, when only the note's removal was not answered (#6296). */
+/** Thrown once the whole refund was made and the plan has ended, when only the note's removal was not answered (#6296). */
 export class PlanRefundMadeError extends Error {}
 
 /** The creator asked for their plan refund: the whole of it, in the safe order above. */
@@ -562,6 +562,12 @@ export async function refundAndEndPlan(store: Store, nowSeconds = Math.floor(Dat
         try {
           await dropNote(store.sid);
         } catch (error) {
+          // An earlier request's refund may still be pending: this one's is not the whole. The note stays (written
+          // again: it may be gone), so the daily job reads every part before anything is said as made.
+          if (kept) {
+            await writeNote(store.sid, note);
+            throw error;
+          }
           throw new PlanRefundMadeError("the refund was made and the plan ended; the note's removal was not answered", { cause: error });
         }
       }

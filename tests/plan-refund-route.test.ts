@@ -22,7 +22,7 @@ import { CLOSING_DAYS } from "@/lib/plan-closing-rules";
 import { REFUND_DAYS } from "@/lib/plan";
 import { REFUND_DONE, SUPPORT_ADDRESS, planRefundLetter, refundEffects, refusalWords } from "@/lib/plan-refund-words";
 import { who } from "./plan-refund-route-world";
-import { NOW, paidShop, world } from "./plan-refund-stripe-world";
+import { DAY, NOW, paidShop, world } from "./plan-refund-stripe-world";
 
 const post = async (review: string) => {
   const response = await POST(new NextRequest("https://local.example/api/billing/refund", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: `review=${encodeURIComponent(review)}` }));
@@ -74,6 +74,35 @@ async function main() {
     if (lost === "its answer") continue;
     await finishPlanRefunds(Date.now() + 10_000);
     is("the note is left, and the daily job emails and drops it", [world.emails.map((e) => e.subject.endsWith("your plan payment was refunded")), m.refunds().length, await m.note()], [[true], 1, null]);
+  }
+
+  part("The same, with another payment's refund still pending from an earlier request");
+  for (const lost of ["its answer", "the request"] as const) {
+    const m = await paidShop({ at: NOW - 2 * DAY });
+    m.addPayment(NOW - DAY);
+    who.store = await m.store();
+    // The earlier request: both payments in its note, the first one's refund pending, the second one's failed.
+    const [first, second] = world.charges.slice(-2);
+    const waiting = { id: `re_earlier${lost === "its answer" ? "A" : "B"}`, object: "refund", charge: first.id, payment_intent: first.payment_intent, amount: 6_900, currency: "usd", status: "pending", created: NOW, metadata: { plan_refund: who.store.sid } };
+    world.refunds.push(waiting);
+    first.amount_refunded = 6_900;
+    await redis.pipeline([["HSET", ENDING_KEY, who.store.sid, JSON.stringify({ s: m.subId, at: NOW - 60, t: NOW - 60, m: 1, p: [{ c: first.id, a: 6_900 }, { c: second.id, a: 6_900 }] })]]);
+    const again = await issueReview(who.store.sid, 6_900);
+    world.emails = [];
+    const real = redis.pipeline;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0][0] !== "HDEL" || commands[0][1] !== ENDING_KEY) return real.call(redis, commands);
+      if (lost === "its answer") await real.call(redis, commands);
+      throw new Error("a stand-in lost connection");
+    }) as typeof redis.pipeline;
+    const said = (await post(again)).done;
+    redis.pipeline = real;
+    is(`${lost}: never said as refunded`, [said, m.allRefunds().map((r) => [r.charge === first.id ? "first" : "second", r.status])], ["unsure", [["first", "pending"], ["second", "succeeded"]]]);
+    await finishPlanRefunds(Date.now() + 10_000);
+    is("while it is pending the note stays, and nothing is emailed", [(await m.note()) !== null, world.emails.length], [true, 0]);
+    waiting.status = "succeeded";
+    await finishPlanRefunds(Date.now() + 10_000);
+    is("once it is made: one email, with both, and the note goes", [world.emails.map((e) => e.text.includes("We refunded $138 for your Marktmorgen plan")), await m.note()], [[true], null]);
   }
 
   part("Another amount than the page showed");

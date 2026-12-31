@@ -6,8 +6,8 @@
  * reads the workflows and the contact for each of two moments (joining, and the form it was asked from), and, after
  * its answer, the webhooks' and the email platform's settings.
  *
- * The page the button is on pays one public request (COMMANDS.laterPage + laterCount); each one the press takes pays
- * as much again. A script is one command and every redis.call it makes, as Upstash bills them. The sign-up counts at
+ * Each public request the press takes pays for a page's commands (COMMANDS.laterPage + laterCount); the page the button
+ * is on takes none. A script is one command and every redis.call it makes, as Upstash bills them. The sign-up counts at
  * its figure, CONTACT_COMMANDS_MOST.upsertPublic. Not measured here: the data room's charge scripts and the Path lead,
  * each with a line of its own in tests/plan-cost-registry.ts; an affiliate's lead, which takes a request of its own
  * (tests/affiliate-leads.test.ts); and what starting each workflow spends, from every moment that starts one alike. Of
@@ -118,7 +118,7 @@ async function main(): Promise<void> {
   /** Deleted an hour ago: the print on the list, which the press's own yes lifts. */
   const deleted = (email: string) => void redis.run(suppressCommand(store.listId!, email, Math.floor(Date.now() / 1000) - 3_600));
 
-  part("a press stays inside what pays for it: the page's request and each one the press takes");
+  part("a press stays inside what pays for it: the requests it takes");
   const fenced = (commands: Commands) => String(commands[0]?.[1]).startsWith("-- marktmorgen:contact-fenced-write-if:");
   const odd = (commands: Commands, replies: unknown[]) => (fenced(commands) ? ["odd"] : replies);
   const nothing = () => {};
@@ -137,9 +137,9 @@ async function main(): Promise<void> {
     answering(null);
     redis.run(["DEL", ...redis.keys().filter((key) => key.startsWith("nl:traffic:r:"))]);
     const bill = await press(token, answered);
-    const paid = (1 + bill.taken) * page;
+    const paid = bill.taken * page;
     is(`(control) ${what}: joined, on the list, with both workflows started`, [bill.status, row(email)?.agreed, bill.runs > 0], ["joined", true, true]);
-    is(`${what}: the press takes one request more, counted at its dearest`, [bill.taken, bill.counting], [1, 4]);
+    is(`${what}: the press takes two requests, counted at their dearest`, [bill.taken, bill.counting], [2, 4]);
     is(`${what}: the sign-up (${bill.signUp}) is inside its figure`, bill.signUp <= CONTACT_COMMANDS_MOST.upsertPublic, true);
     const worst = bill.press + CONTACT_COMMANDS_MOST.upsertPublic;
     is(`${what}: at its worst (${worst} commands, the sign-up at its ${CONTACT_COMMANDS_MOST.upsertPublic}) it is inside ${paid}`, worst <= paid, true);
@@ -154,7 +154,7 @@ async function main(): Promise<void> {
       changes -= 1;
       redis.run(["HSET", leadsKey(store.listId!), email, JSON.stringify({ ...row(email), lastAt: `2026-01-0${changes + 1}T00:00:00.000Z` })]);
     });
-    is(`a row changed twice meanwhile: joined at the third, each round more paid by a request of its own (${bill.press + bill.signUp} against ${(1 + bill.taken) * page})`, [bill.status, changes, bill.taken, bill.press + bill.signUp <= (1 + bill.taken) * page], ["joined", 0, 3, true]);
+    is(`a row changed twice meanwhile: joined at the third, each round more paid by a request of its own (${bill.press + bill.signUp} against ${bill.taken * page})`, [bill.status, changes, bill.taken, bill.press + bill.signUp <= bill.taken * page], ["joined", 0, 4, true]);
   }
 
   part("the request is taken before anything is written: refused, the link still works and the page says so");
@@ -177,7 +177,7 @@ async function main(): Promise<void> {
     const { busy, expired, error } = joinWords(language).notices;
     is(`${language}: the busy notice is there, apart from the others`, [Boolean(busy?.title && busy.body), new Set([busy?.title, expired.title, error.title]).size], [true, 3]);
   }
-  is("in English", joinWords("en").notices.busy, { title: "We could not confirm your sign-up just now", body: "Your link still works. Press it again in a little while." });
+  is("in English", joinWords("en").notices.busy, { title: "We could not confirm your sign-up just now", body: "Your link works for 7 days from when you signed up. Press it again later." });
   is("the page shows the notice its status names", readFileSync("app/[handle]/join/page.tsx", "utf8").includes("const notice = w.notices[status] ?? w.notices.error;"), true);
   const registry = readFileSync("tests/plan-cost-registry.ts", "utf8");
   is("tests/plan-cost-registry.ts names JOIN_CONFIRM_UNITS for lib/store-join.ts", /file: "lib\/store-join\.ts", names: \[[^\]]*"JOIN_CONFIRM_UNITS"/.test(registry), true);

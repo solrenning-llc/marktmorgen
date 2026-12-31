@@ -178,11 +178,11 @@ export async function readJoinToken(token: string): Promise<Grant | null> {
 export type ConfirmResult = { ok: true; grant: Grant; added: AddResult } | { ok: false; reason: "expired" | "full" | "busy" };
 
 /**
- * Public requests of the store's a press takes before it writes anything, as lib/waitlist.ts WAIT_CONFIRM_UNITS: the
- * page the button is on pays one, and the press does more than that one pays for. Held over the whole route in
- * tests/join-confirm-cost.test.ts and named in tests/plan-cost-registry.ts.
+ * Public requests of the store's a press takes before it writes anything: they pay for the whole press, for the page the
+ * button is on takes none. Held over the whole route in tests/join-confirm-cost.test.ts and named in
+ * tests/plan-cost-registry.ts.
  */
-export const JOIN_CONFIRM_UNITS = 1;
+export const JOIN_CONFIRM_UNITS = 2;
 
 /**
  * Presses the button: the address joins the list as someone who asked to

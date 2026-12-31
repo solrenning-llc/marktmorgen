@@ -3053,7 +3053,7 @@ export const COST_LINES: CostLine[] = [
       // most JOIN_GRANT_CALLS inside it, in place of the plain four-command pipeline, inside the join's own request
       // (withinStore "join-ip"); a store whose erasure began writes nothing and sends no email.
       { file: "lib/store-join.ts", names: ["SAVE_GRANT_IF_LIVE", "JOIN_GRANT_CALLS", "withinStore(\"join-ip\""] },
-      // Its confirm press (app/api/store/join/confirm/route.ts) does more than its page's one request pays for, so it takes JOIN_CONFIRM_UNITS more of the store's requests before it writes, or writes nothing (review of #6147), as a waitlist's (WAIT_CONFIRM_UNITS): at most 36 commands against the two requests' 36, starting a workflow apart, held over the whole route in tests/join-confirm-cost.test.ts; each round more after a row changed meanwhile takes a request of its own.
+      // Its confirm press (app/api/store/join/confirm/route.ts) takes JOIN_CONFIRM_UNITS of the store's requests before it writes, or writes nothing (review of #6147), as its page takes none: at most 36 commands against the two requests' 36, starting a workflow apart, held over the whole route in tests/join-confirm-cost.test.ts; each round more after a row changed meanwhile takes a request of its own.
       { file: "lib/store-join.ts", names: ["JOIN_CONFIRM_UNITS", "takePublicRequest(store, \"public\", Date.now(), JOIN_CONFIRM_UNITS)"] },
       { file: "lib/vault.ts", names: ["for (let page = 0; page < VAULT_LIST_PAGES; page += 1)"] },
       // A waitlist's confirm press writes its entry back in WAIT_CONFIRM (#4268), one EVAL and WAIT_CONFIRM_CALLS inside it, and takes WAIT_CONFIRM_UNITS more of the store's requests before it writes (#4404).

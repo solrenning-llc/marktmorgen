@@ -30,13 +30,16 @@ export function usedAsBefore(known: unknown, error: unknown): boolean {
  */
 export const noteOurs = (key: string, noted: boolean): string[] => ["SET", key, COUPON_OURS, ...(noted ? ["XX"] : [])];
 
-/** What an offer needs at Stripe (its coupon, or the member's customer) was not had: no checkout was asked for there. */
-export class OfferNotReady extends Error {
-  constructor(cause: unknown) {
-    super(cause instanceof Error ? cause.message : "The offer could not be used", { cause });
-    this.name = "OfferNotReady";
-  }
+/**
+ * What an offer needs at Stripe (its coupon, or the member's customer) was not had, so no checkout was asked for there.
+ * The failure goes on as it is, for all that reads why Stripe refused; this only remembers where it was.
+ */
+const before = new WeakSet<object>();
+export function beforeCheckout(failure: unknown): unknown {
+  if (typeof failure === "object" && failure !== null) before.add(failure);
+  return failure;
 }
+export const wasBeforeCheckout = (failure: unknown): boolean => typeof failure === "object" && failure !== null && before.has(failure);
 
 /** What the coupon has to say to be used: what it takes off, and for how long. */
 export type CouponTerms = { percent_off: number } | { amount_off: number; currency: string };

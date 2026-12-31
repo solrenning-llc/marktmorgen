@@ -25,7 +25,7 @@ import { fairCoupon, memberCoupon, memberCustomer } from "@/lib/fair-coupon";
 import { isMemberPercent, memberKeepsFloor } from "@/lib/member-price-rules";
 import { currencyRule } from "@/lib/money";
 import { introCoupon } from "@/lib/intro-coupon";
-import { OfferNotReady } from "@/lib/coupon-terms";
+import { beforeCheckout } from "@/lib/coupon-terms";
 import { activeIntro } from "@/lib/intro-price";
 import { activeYearly } from "@/lib/yearly-price";
 import { shippingNow, shipsNowhere } from "@/lib/physical-legal-ship";
@@ -608,7 +608,7 @@ export async function createCheckout(
   // place goes back.
   const notReady = async (error: unknown): Promise<never> => {
     await settleAdmitted(store, admitted.hour, places, items);
-    throw new OfferNotReady(error);
+    throw beforeCheckout(error);
   };
   if (extras.coupon && !pwyw && extras.welcome) {
     // A welcome offer with a deadline of the person's own (lib/welcome-offer.ts).

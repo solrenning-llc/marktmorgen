@@ -11,6 +11,8 @@ import { addProduct, claimHandle, ensureStatsId, setFair, setProductIntro, setPr
 import { readProduct } from "@/lib/catalog";
 import { stockLeft, withStockHold } from "@/lib/stock";
 import { createCheckout } from "@/lib/store-checkout";
+import { StripeError } from "@/lib/stripe-account";
+import { wasBeforeCheckout } from "@/lib/coupon-terms";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
@@ -180,6 +182,8 @@ async function main(): Promise<void> {
   const early = places();
   refuseCustomer = true;
   is("refused, nothing asked, and the count as before", [await open(planner.product.id, { member: { percent: 20, email: "member@example.com" } }), sent.length, places()], ["refused", 0, early]);
+  const why = await createCheckout((await storeForEmail(OWNER))!, (await readProduct((await storeForEmail(OWNER))!, planner.product.id))!, "https://marktmorgen.com", "", { member: { percent: 20, email: "member@example.com" }, digitalConsent: TEST_CONSENT }).catch((error: unknown) => error);
+  is("what Stripe said goes on as it is, for the count of refusals and the creator's email", [why instanceof StripeError, (why as StripeError).status, wasBeforeCheckout(why), wasBeforeCheckout(new Error("another"))], [true, 500, true, false]);
   refuseCustomer = false;
 
   part("A limited product, the coupon deleted and not made again: Stripe made no checkout, so its unit goes back");

@@ -1,6 +1,6 @@
 /**
  * Asking for a login link (sendSignInLink in lib/auth.ts, #4231): the link, the code and how long each lasts are all
- * kept, or nothing is emailed, nothing of the request stays and the page says to try again. Until then an email could
+ * kept, or nothing is emailed, neither the link nor the code stays and the page says to try again. Until then an email could
  * carry a link that opens nothing, and a code nobody used could stay with no expiry.
  *
  * Synthetic addresses; no email leaves.
@@ -81,7 +81,7 @@ async function main(): Promise<void> {
     mails.length = 0;
     const { out, hits } = await changed(wholeRequest, how, () => sendSignInLink(LIA, ORIGIN));
     is(`${what}: nothing is emailed`, [hits, out.sent, mails.length], [1, false, 0]);
-    is(`${what}: nothing of the request stays`, ["link", "code", "linkcode"].flatMap((kind) => under(`nl:auth:${kind}:`)).concat(redis.keys().filter((key) => ttl(key) < 0)), []);
+    is(`${what}: neither the link nor the code stays`, ["link", "code", "linkcode"].flatMap((kind) => under(`nl:auth:${kind}:`)).concat(redis.keys().filter((key) => ttl(key) < 0)), []);
   }
 
   part("A request that fails leaves the link before it working");

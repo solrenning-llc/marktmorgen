@@ -491,26 +491,20 @@ async function mail(store: Store, letter: { subject: string; text: string }, key
   return sent;
 }
 
-/** The confirmation, once the plan has ended; keyed by the refund, so a retry never sends it twice. */
-async function tell(store: Store, r: { cents: number; currency: string; refundId: string; status: "succeeded" | "pending" }): Promise<void> {
-  await mail(store, planRefundLetter({ store: store.name || store.handle, cents: r.cents, currency: r.currency, pending: r.status === "pending", assistant: Boolean(store.assistantPlan?.active) }), `plan-refund-told:${r.refundId}`);
+type Told = { cents: number; currency: string; status: "succeeded" | "pending" };
+/** The confirmation, once the plan has ended; keyed by the request's note (`at`), so the page and the daily job never send two. */
+async function tell(store: Store, r: Told, at: number): Promise<void> {
+  await mail(store, planRefundLetter({ store: store.name || store.handle, cents: r.cents, currency: r.currency, pending: r.status === "pending", assistant: Boolean(store.assistantPlan?.active) }), `plan-refund-told:${store.sid}:${at}`);
 }
 
 /**
- * Drops the note of a refund that is decided, asking again when the first answer was lost (#6296). The creator is
- * emailed only once this is true. False: the note may still be there, and the daily job decides it again and emails
- * them, so one refund never has two letters.
+ * The last of a refund that is made and whose plan has ended: the creator is emailed, and only then the note goes, so a
+ * run cut short, or a removal whose answer was lost, never leaves them with no email (#6296). A note that is still
+ * there is the daily job's: it finds the same refund and comes here again, with the same key.
  */
-async function noteGone(sid: string): Promise<boolean> {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      await dropNote(sid);
-      return true;
-    } catch (error) {
-      console.error("dropping the note of a decided plan refund failed", error);
-    }
-  }
-  return false;
+async function tellAndDrop(store: Store, r: Told, at: number): Promise<void> {
+  await tell(store, r, at);
+  await dropNote(store.sid).catch((error) => console.error("dropping the note of a finished plan refund failed", error));
 }
 
 const refundOf = (r: RefundRow, earlier: boolean, ended: boolean): PlanRefundFlow => ({
@@ -568,10 +562,10 @@ export async function refundAndEndPlan(store: Store, nowSeconds = Math.floor(Dat
       await writeNote(store.sid, note);
       return { ok: false, reason, stopLeft: note.m === 1 };
     };
-    // Ends the plan only on a refund Stripe says succeeded; a pending one, or a note that may still be there, is the daily job's.
+    // Ends the plan only on a refund Stripe says succeeded; a pending one leaves the note (and the stop) for the daily job.
     const finish = async (settled: boolean): Promise<boolean> => {
       if (!settled) return false;
-      return (await endPlanNow(store, id)) && (await noteGone(store.sid));
+      return endPlanNow(store, id);
     };
 
     if (weStop) {
@@ -588,14 +582,14 @@ export async function refundAndEndPlan(store: Store, nowSeconds = Math.floor(Dat
     });
     if (made.ok) {
       const ended = await finish(made.status === "succeeded");
-      if (ended) await tell(store, made);
+      if (ended) await tellAndDrop(store, made, note.at);
       return { ok: true, cents: made.cents, currency: made.currency, refundId: made.refundId, status: made.status, ended, earlier: false };
     }
     // Not made now: one made before (an earlier request, or this one whose answer was lost) is looked for.
     const found = note.p ? await partsOutcome(store.sid, note.p) : await findPlanRefund(store.sid, note.at, nowSeconds);
     if (found.kind === "found") {
       const result = refundOf(found.refund, made.reason !== "failed", await finish(found.settled));
-      if (result.ok && result.ended) await tell(store, result);
+      if (result.ok && result.ended) await tellAndDrop(store, result, note.at);
       return result;
     }
     // "failed" may hide a refund Stripe makes after we stopped waiting, and an earlier note one we have not seen.
@@ -714,9 +708,9 @@ export async function finishPlanRefunds(deadline: number, nowSeconds = Math.floo
       const found = note.p ? await partsOutcome(sid, note.p) : await findPlanRefund(sid, note.at, note.t + SETTLE_SECONDS);
       if (found.kind === "found") {
         // Still pending: looked at again tomorrow, the stop kept, so nothing renews meanwhile.
-        if (found.settled && (await endPlanNow(store, note.s)) && (await noteGone(sid))) {
+        if (found.settled && (await endPlanNow(store, note.s))) {
           const result = refundOf(found.refund, false, true);
-          if (result.ok) await tell(store, result);
+          if (result.ok) await tellAndDrop(store, result, note.at);
           counts.ended += 1;
         } else counts.left += 1;
         continue;
@@ -765,13 +759,11 @@ export async function finishPlanRefunds(deadline: number, nowSeconds = Math.floo
         // (Codex Y on #3740). An ended plan has no stop left for a later run to take back.
         await writeNote(sid, { ...note, m: 0 });
       }
-      if (!(await noteGone(sid))) {
-        counts.left += 1;
-        continue;
-      }
       // Read and none was made: the creator saw "nothing was refunded" or "we check every day", so it reaches them by email.
       const letter = back === "ended" ? planRefundNotMadeEndedLetter : planRefundNotMadeLetter;
+      // Before the note goes, so a lost removal never leaves them with no email; the key is the note's.
       await mail(store, letter({ store: store.name || store.handle }), `plan-refund-none:${sid}:${note.at}`);
+      await dropNote(sid);
       counts.dropped += 1;
     } catch (error) {
       console.error(`plan-refund: the note for store ${sid} is not decided yet; tried again tomorrow`, error);

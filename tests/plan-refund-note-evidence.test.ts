@@ -119,13 +119,24 @@ await t.test("an unconfirmed HDEL cannot claim the finished recovery note is gon
   world.emails = [];
   redis.pipeline = async (commands) => isNote(commands, "HDEL") ? [] : original(commands);
   const told = await refundAndEndPlan(store, NOW).finally(() => { redis.pipeline = original; });
-  // Made, and still to be finished by the daily job (#6296): "nothing was refunded" is what a throw here was told as.
-  assert.deepEqual(told.ok && [told.ended, told.cents], [false, 6_900]);
-  assert.equal(world.emails.length, 0, "the letter is the daily job's, as the note is");
+  // Made and ended (#6296): "nothing was refunded" is what a throw here was told as.
+  assert.deepEqual(told.ok && [told.ended, told.cents], [true, 6_900]);
   assert.equal(shop.refunds().length, 1, "the refund itself stays idempotently recorded");
   assert.equal(typeof (await original([["HGET", ENDING_KEY, store.sid]]))[0], "string", "an unconfirmed deletion keeps the recovery note");
   assert.deepEqual(await finishPlanRefunds(Date.now() + 10_000, NOW + 60), { ended: 1, dropped: 0, left: 0 }, "the daily job lets the note go");
-  assert.deepEqual([shop.refunds().length, world.emails.map((letter) => letter.subject.endsWith("was refunded")), await shop.note()], [1, [true], null], "with no second refund, and one letter");
+  assert.deepEqual([shop.refunds().length, world.emails.map((letter) => letter.subject.endsWith("was refunded")), await shop.note()], [1, [true], null], "with no second refund and no second letter");
+
+  // Two payments, one given back by an earlier request: the page tells the rest and the daily job the whole, under one key, which the sender takes once.
+  await reset();
+  world.emails = [];
+  const two = await paidShop({ at: NOW - 20 * DAY });
+  two.addPayment(NOW - 2 * DAY);
+  world.refundsLeft = 1;
+  await refundAndEndPlan(await two.store(), NOW).finally(() => { world.refundsLeft = null; });
+  redis.pipeline = async (commands) => isNote(commands, "HDEL") ? [] : original(commands);
+  await refundAndEndPlan(await two.store(), NOW + 60).finally(() => { redis.pipeline = original; });
+  await finishPlanRefunds(Date.now() + 10_000, NOW + 120);
+  assert.deepEqual([new Set(world.emails.map((letter) => letter.key)).size, await two.note()], [1, null]);
   delete process.env.RESEND_API_KEY;
 });
 

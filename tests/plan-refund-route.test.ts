@@ -53,7 +53,7 @@ async function main() {
   is("one email, to the store's own address", world.emails.map((e) => e.to), [who.store.email]);
   const letter = world.emails[0];
   is("it says the amount and that the plan ended", [letter.text.includes("We refunded $69 for your Marktmorgen plan"), letter.text.includes("Your plan ends today"), letter.subject.endsWith("your plan payment was refunded")], [true, true, true]);
-  is("sent under the refund's own key, so a retry never sends it twice", letter.key.includes(`plan-refund-told:${a.refunds()[0].id}`), true);
+  is("sent under the request's own key, so a retry never sends it twice", /plan-refund-told:[^:]+:\d+/.test(letter.key) && letter.key.includes(who.store.sid), true);
   is("the same pass again: nothing more", [(await post(pass)).done, a.refunds().length, world.emails.length], ["review", 1, 1]);
 
   part("Another amount than the page showed");

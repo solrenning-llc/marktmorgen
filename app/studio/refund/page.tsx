@@ -78,8 +78,10 @@ export default async function StudioRefundPage({ searchParams }: Params) {
   const done = !owner ? REFUND_DONE.owner : refundDoneOf(query.done);
   const finished = query.done === "refunded" || query.done === "ending";
   // A refund still being settled: no new confirmation until it is decided.
-  const underway = owner && !finished ? await refundUnderway(store.sid).catch(() => true) : false;
-  const settling = underway && (!done || query.done === "unchecked") ? REFUND_DONE.busy : null;
+  const read = owner && !finished ? await refundUnderway(store.sid).catch(() => null) : false;
+  const underway = read ?? true;
+  // After an answer that nothing could be checked, a reading that fails again is not told as a refund underway.
+  const settling = (done ? query.done === "unchecked" && read === true : underway) ? REFUND_DONE.busy : null;
   const notice = settling ?? done;
   // A withdrawal from the plan (588 [KB9] unit 3): once recorded, it is said and never offered again. A record that
   // cannot be read is not taken for "not withdrawn": the form may still show, and the route reads it exactly.

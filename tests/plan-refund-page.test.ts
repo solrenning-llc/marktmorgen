@@ -64,6 +64,11 @@ async function main() {
   const settling = await page();
   const unchecked = await page({ done: "unchecked" });
   is("and so when a new confirmation could not be checked", [unchecked.includes(REFUND_DONE.busy.title), unchecked.includes(REFUND_DONE.unchecked.title)], [true, false]);
+  const real = redis.pipeline.bind(redis);
+  redis.pipeline = async (commands) => { if (commands[0][0] === "HEXISTS") throw new Error("down"); return real(commands); };
+  const unread = await page({ done: "unchecked" });
+  redis.pipeline = real;
+  is("but not when that cannot be read either: no button, and no refund said to be underway", [unread.includes(REFUND_DONE.unchecked.title), unread.includes(REFUND_DONE.busy.title), unread.includes("and end the plan")], [true, false, false]);
   is("told it is being handled, with no button and no new pass", [settling.includes(REFUND_DONE.busy.title), settling.includes("and end the plan"), await pass(who.store.sid)], [true, false, null]);
 
   part("The answers");

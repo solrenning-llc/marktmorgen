@@ -69,6 +69,9 @@ async function main() {
   const clean = await run(0, "refused");
   part(`No failure: ${clean.steps.length} steps`);
   is("refunded once, ended and told", [clean.wrong, clean.answer], [[], "refunded"]);
+  // A request cut short between the two leaves the note, so the daily job still emails (lib/plan-refund-flow.ts tellAndDrop).
+  const lettersFirst = (steps: string[]) => steps.indexOf("POST api.resend.com/emails") > 0 && steps.indexOf("POST api.resend.com/emails") < steps.findIndex((step) => step.startsWith("redis HDEL"));
+  is("emailed before the note goes", lettersFirst(clean.steps), true);
   for (const how of FAILURES) {
     part(`Each step ${how}`);
     for (let at = 1; at <= clean.steps.length; at += 1) {
@@ -102,7 +105,7 @@ async function main() {
   for (const made of [true, false]) {
     const day = await job(made, 0, "refused");
     part(`The daily job, the refund ${made ? "made" : "not made"}, no failure: ${day.steps.length} steps`);
-    is("decided and told", day.wrong, []);
+    is("decided and told, before the note goes", [day.wrong, lettersFirst(day.steps)], [[], true]);
     for (const how of FAILURES) {
       part(`The same, each step ${how}`);
       for (let at = 1; at <= day.steps.length; at += 1) {

@@ -1043,7 +1043,7 @@ export default async function ThanksPage({ params, searchParams }: Params) {
                   <form action="/api/store/course/start" method="post">
                     <input type="hidden" name="handle" value={store.handle} />
                     <input type="hidden" name="session_id" value={sessionId ?? ""} />
-                    <button type="submit" className="btn st-btn btn-lg mt-7">{t.startCourse}<span className="sr-only">: {order.product.title}</span></button>
+                    <button type="submit" className="btn st-btn btn-lg mt-7">{t.startCourse}<span className="sr-only">, {order.product.title}</span></button>
                   </form>
                   <p className="st-muted mt-5 text-sm">
                     {t.courseDeviceNote(store.name, order.email ?? t.theAddressYouPaidWith)}
@@ -1077,7 +1077,7 @@ export default async function ThanksPage({ params, searchParams }: Params) {
                     className="btn st-btn btn-lg mt-7"
                   >
                     {t.openWhatYouBought}
-                    <span className="sr-only">: {order.product.title}</span>
+                    <span className="sr-only">, {order.product.title}</span>
                   <NewTab language={store.language} /></a>
                   <p className="st-muted mt-5 text-sm">
                     {t.keptOnBy(linkHost(order.link), store.name)}
@@ -1159,7 +1159,7 @@ export default async function ThanksPage({ params, searchParams }: Params) {
                       <input type="hidden" name="session_id" value={sessionId ?? ""} />
                       <input type="hidden" name="product" value={added.product.id} />
                       {/* Several courses in one cart: each button is told apart by its course's title, in its own name. */}
-                      <button type="submit" className="btn st-btn mt-3">{t.startCourse}<span className="sr-only">: {added.product.title}</span></button>
+                      <button type="submit" className="btn st-btn mt-3">{t.startCourse}<span className="sr-only">, {added.product.title}</span></button>
                       {/* How to open it on another device, said once, unless the product bought already said it. */}
                       {!order.product.course && order.bumps.find((other) => other.product.course && !other.items)?.key === added.key ? (
                         <p className="st-muted mt-3 text-sm">{t.courseDeviceNote(store.name, order.email ?? t.theAddressYouPaidWith)}</p>
@@ -1560,7 +1560,7 @@ async function PayPalThanks({ store, order }: { store: Store; order: string }) {
               {link ? (
                 <a href={link} className="btn st-btn btn-lg mt-7">
                   {product.course ? t.openCourse : t.openWhatYouBought}
-                  <span className="sr-only">: {product.title}</span>
+                  <span className="sr-only">, {product.title}</span>
                 </a>
               ) : (
                 <Link href={`/@${store.handle}/orders`} className="btn st-btn btn-lg mt-7">

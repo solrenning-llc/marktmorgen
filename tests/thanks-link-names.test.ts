@@ -1,5 +1,5 @@
 /**
- * On the page after paying, every link that opens or downloads something says which product it is (#4593, WCAG 2.4.9).
+ * On the page after paying, every link to a purchase or its file says which product it is (#4593, WCAG 2.4.9).
  * A cart with several products drew "Open it" and "Download it" once for each: heard one after another in a screen
  * reader's list of links, or said aloud to press one, nothing told them apart.
  *
@@ -118,7 +118,7 @@ async function main(): Promise<void> {
   {
     const { read, link } = await world("en");
     order(await read(0), { link: link("glaze") });
-    is("the button keeps its words, and says the product after them", (await links()).map((l) => l.name.startsWith("Open what you bought: Glaze Book")), [true]);
+    is("the button keeps its words, and says the product after them", (await links()).map((l) => l.name.startsWith("Open what you bought, Glaze Book")), [true]);
   }
 
   part("Read before review: courses, each with a button that starts it");
@@ -131,7 +131,7 @@ async function main(): Promise<void> {
         { key: "bump3", product: await read(3), file: null, link: null, items: { items: [await read(4, course), await read(5, course)], missing: 0 } },
       ],
     });
-    is(`${language}: each button names its own course`, await starts(), [0, 1, 4, 5].map((at) => `${ordersWords(language).startCourse}: ${TITLES[at]}`));
+    is(`${language}: each button names its own course`, await starts(), [0, 1, 4, 5].map((at) => `${ordersWords(language).startCourse}, ${TITLES[at]}`));
   }
 
   part("What one price of a course includes besides it");

@@ -93,7 +93,7 @@ async function main(): Promise<void> {
     is(`${what}: refused, and the earlier link still opens`, [(await changed(wholeRequest, how, () => sendSignInLink(LIA, ORIGIN))).out.sent, await takeSignInLink(linkOf(mails[0]?.text ?? ""))], [false, LIA]);
   }
 
-  part("Its removal is not confirmed either");
+  part("What the log says of its removal, confirmed or not");
   for (const [reply, words] of [[null, "a login link was not sent: keeping it was not confirmed, nor was removing it"], [4, "a login link was not sent: keeping it was not confirmed, nor was removing it"], [3, "a login link was not sent: keeping it was not confirmed"]] as [unknown, string][]) {
     redis.clear();
     mails.length = 0;

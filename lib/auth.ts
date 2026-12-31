@@ -748,7 +748,7 @@ export async function sendSignInLink(
   // Each write confirmed in its exact shape before anything is sent (CX-123 rule 24, #4231): a link that was not kept
   // would open nothing, and a code whose expiry was not kept would stay for good when nobody uses it. Otherwise nothing
   // is sent, the page says to try again, and this request's link and code are asked to be removed. When that is not
-  // confirmed either, they may stay, the code with no expiry; the log says so. The code before it may be refused from
+  // confirmed either, they may stay, the code possibly with no expiry; the log says so. The code before it may be refused from
   // then on, as it is after any newer request; its link still opens.
   const kept = written?.[0] === "OK" && (verifier ? written[1] === 7 && written[2] === 1 && written[3] === "OK" && written[4] === "OK" : countWithin(written[1], ["DEL", newest]) !== null);
   if (!kept) {

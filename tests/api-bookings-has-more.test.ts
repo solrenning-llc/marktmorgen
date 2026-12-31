@@ -3,7 +3,8 @@
  * checkouts (lib/calls.ts, readCallSessions), which says `partial` when the last page read still had more behind it.
  * The API read through paidCalls, which drops that, and answered 200 with the bookings it reached as the whole list:
  * an integration synchronising bookings could miss paid ones without any sign. Now the answer says `has_more`, as
- * GET /api/v1/codes does for its newest page: true when Stripe holds older checkouts this read did not reach.
+ * GET /api/v1/codes does for its newest page: true when Stripe holds older checkouts of the last 120 days that this
+ * read did not reach.
  *
  * Synthetic store, key and Stripe answers only.
  */

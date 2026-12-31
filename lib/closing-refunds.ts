@@ -678,7 +678,8 @@ export async function giveBackUnused(
     };
 
     // Whether anything was sent by now: then a failure that stops the run is not thrown over it, or the creator would read
-    // that the refunds could not be made; those not reached are counted, and the run is not finished.
+    // that the refunds could not be made; those not reached are counted, and the run is not finished. What a single
+    // payment gave on the closing day of more that was owed (`unmade`) is not looked at: no creator reads that answer.
     const sentAny = () => out.done.length + out.partly.length + out.pending > 0;
     const stopped = (row: UnusedRow, error: unknown) => {
       console.error("a closing's refunds stopped with some made; the rest are tried again", error);

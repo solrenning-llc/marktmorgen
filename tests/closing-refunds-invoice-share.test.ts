@@ -417,6 +417,8 @@ async function main() {
     else poor = true;
     run = await closing({ tot: 2000, final: true, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 300, null)] });
     is(`${how}: the member is told of the whole $10, not only of the $7 that would have been sent`, [posts, made.length, run.saved.r, run.saved.want, run.out.short.map((s) => s.amount)], [how.startsWith("read") ? [] : [[A, 700]], 1, "short", 1000, [1000]]);
+    run = await closing({ tot: 2000, final: true, charges: [[A, { amount: 8000, share: 1000 }], [B, { amount: 1000, share: 1000 }]], made: [refund(A, 300, null)] });
+    is(`${how}: the same of an invoice paid in two parts`, [made.length, run.saved.r, run.saved.want, run.out.short.map((s) => s.amount)], [1, "short", 1000, [1000]]);
     balance = 100_000;
     poor = false;
   }

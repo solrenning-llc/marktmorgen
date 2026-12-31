@@ -55,6 +55,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     const body = new URLSearchParams(String(init.body));
     if (refunds.length === late) return Response.json({ error: { type: "invalid_request_error", code: "charge_disputed", message: "This charge has been charged back." } }, { status: 400 });
     refunds.push({ pi: String(body.get("payment_intent")), amount: Number(body.get("amount")), inv: body.get("metadata[closing_refund]") });
+    if (down) return Response.json({ error: { type: "api_error", message: "An unknown error occurred." } }, { status: 500 });
     return Response.json(read(refunds[refunds.length - 1], refunds.length - 1));
   }
   if (path === "/refunds") return Response.json({ object: "list", has_more: false, data: refunds.map(read).filter((r) => r.payment_intent === url.searchParams.get("payment_intent")) });
@@ -66,6 +67,8 @@ let disputed = false;
 let balance = 100_000;
 let slow = false;
 let late = -1;
+/** Whether Stripe makes a refund and answers with an error of its own. */
+let down = false;
 
 type Node = { type?: unknown; props?: { children?: unknown; onClick?: () => unknown } };
 const all = (node: unknown, type: string): Node[] =>
@@ -129,6 +132,12 @@ async function main(): Promise<void> {
   disputed = false;
   is("nor is it counted twice when the member is done", await press(), ["Nothing was refunded.", "Waiting at Stripe: 1. Stripe sends them as soon as it can."]);
   slow = false;
+
+  part("A refund that Stripe did not say it had made");
+  refunds = [];
+  down = true;
+  is("may have been made, so it is not said that nothing was", (await press())[0], "No refund was confirmed.");
+  down = false;
 
   part("Control: all of it goes back");
   refunds = [];

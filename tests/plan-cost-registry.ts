@@ -4055,7 +4055,8 @@ export const MOVES_MONTH_COST = MOVES_PER_MONTH * MOVE_TAP_COST + MOVES_MONTH_KE
  * The commercial terms kept in the company's contract ledger (lib/contract-funding.ts, RESERVE_CONTRACT), in dollars, each
  * text at its ceiling: a month of storage for one version, and what one admission sends (the text is JSON, so sending it
  * inside JSON at most doubles it). The admission sends no command of its own for them: its script reads them with the
- * policy in one HMGET. The backup copies them in the ledger's own DUMP, inside the byte cap lib/backup-cost.ts prices.
+ * policy in one HMGET. The daily backup, off today,
+ * copies them in the ledger's own DUMP, inside the byte cap lib/backup-cost.ts prices.
  */
 export const COMMERCIAL_TERMS_KEPT_MONTH = COMMERCIAL_TERMS_MAX_BYTES * DB_BYTE_MONTH;
 export const COMMERCIAL_TERMS_SENT = 2 * COMMERCIAL_TERMS_MAX_BYTES * DB_BYTE;

@@ -108,14 +108,15 @@ export const COMMERCIAL_TERMS_MAX_BYTES = 64 * 1024;
 
 export type KeptTerms = { ok: true; texts: Map<string, string> } | { ok: false; reason: 'terms_unread' | Extract<TermsRead, { ok: false }>['reason']; digest?: string };
 
-/** Every version of the terms the ledger keeps, each digest recomputed from its text; refused whole, with the reason,
- * when one is missing or does not match. `read` sends one command to the database that holds the ledger. */
+/** Every version of the terms the ledger keeps, each digest recomputed from its text; refused whole, with the reason
+ * and the digest, when one is missing or does not match. `read` sends one command to the database that holds the ledger. */
 export async function readKeptTerms(read: (command: string[]) => Promise<unknown>): Promise<KeptTerms> {
-  const head = await read(['HMGET', COMMERCIAL_TERMS_LEDGER, 'terms', 'reserved']);
-  if (!Array.isArray(head) || head.length !== 2) return { ok: false, reason: 'terms_unread' };
-  const [listed, reserved] = head;
-  // Each contract reserves money and nothing gives it back: only a ledger with none reserved may list no terms.
-  if (listed === null && reserved === '0') return { ok: true, texts: new Map() };
+  const head = await read(['HMGET', COMMERCIAL_TERMS_LEDGER, 'terms', 'reserved', 'carried']);
+  if (!Array.isArray(head) || head.length !== 3) return { ok: false, reason: 'terms_unread' };
+  const [listed, reserved, carried] = head;
+  // A ledger starts with the carried money already in 'reserved'. Each contract adds more and nothing gives it back, so
+  // the two are equal only while the ledger has admitted no contract: only then may it list no terms.
+  if (listed === null && typeof reserved === 'string' && /^(0|[1-9]\d*)$/.test(reserved) && reserved === carried) return { ok: true, texts: new Map() };
   if (typeof listed !== 'string') return { ok: false, reason: 'terms_unknown' };
   const digests = listed.slice(0, -1).split(' ');
   const found = await read(['HMGET', COMMERCIAL_TERMS_LEDGER, ...digests.map((digest) => `terms:${digest}`)]);
@@ -123,7 +124,8 @@ export async function readKeptTerms(read: (command: string[]) => Promise<unknown
   const texts = new Map<string, string>();
   for (const [i, digest] of digests.entries()) {
     const terms = termsTextFor(digest, found[i]);
-    if (!terms.ok) return { ...terms, digest };
+    // A listed name that is not a digest is not repeated: only a digest ever leaves here with the reason.
+    if (!terms.ok) return isCommercialTermsDigest(digest) ? { ...terms, digest } : terms;
     texts.set(digest, terms.text);
   }
   return { ok: true, texts };

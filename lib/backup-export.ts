@@ -28,7 +28,7 @@
  * which stops the restore there.
  */
 import { redisPipeline, redisPipelineBase64 } from "@/lib/redis";
-import { COMMERCIAL_TERMS_LEDGER, readKeptTerms } from "@/lib/commercial-terms-digest";
+import { COMMERCIAL_TERMS_LEDGER, readKeptTerms, type KeptTerms } from "@/lib/commercial-terms-digest";
 import { restoreRows, type BackupRow, type BackupSnapshot } from "@/lib/backup-codec";
 
 /** Every key of ours starts with it (lib/data-families.ts). */
@@ -134,7 +134,7 @@ export type RestoreTarget = {
   read: (command: string[]) => Promise<unknown>;
 };
 
-export type RestoreResult = { ok: true; keys: number; skipped?: number } | { ok: false; reason: "exists" | "failed" | "terms"; keys: number };
+export type RestoreResult = { ok: true; keys: number; skipped?: number } | { ok: false; reason: "exists" | "failed"; keys: number } | (Extract<KeptTerms, { ok: false }> & { keys: number });
 
 /**
  * A snapshot written into an empty database: every row still alive at `now` (lib/backup-codec.ts, restoreRows),
@@ -142,7 +142,8 @@ export type RestoreResult = { ok: true; keys: number; skipped?: number } | { ok:
  * A write that fails stops it (`keys`: how many were written before it); a target that cannot say which keys are
  * there is a failure; a key whose end passed meanwhile is counted apart (`skipped`), never as written.
  * When the contract ledger is among the rows, the commercial terms it keeps are read back from the target and each
- * digest recomputed: a text missing or changed is a failure (`terms`), after the rows were written.
+ * digest recomputed, after the rows were written. A text missing (`terms_unknown`) or changed (`terms_digest_mismatch`)
+ * is a failure, with its digest when the list still names it, never its text; a read with no usable answer is another one (`terms_unread`).
  */
 export async function restoreSnapshot(snapshot: BackupSnapshot, target: RestoreTarget, now: number): Promise<RestoreResult> {
   const rows = restoreRows(snapshot, now);
@@ -165,8 +166,8 @@ export async function restoreSnapshot(snapshot: BackupSnapshot, target: RestoreT
     else written += 1;
   }
   if (rows.some((row) => row.key === COMMERCIAL_TERMS_LEDGER)) {
-    const terms = await readKeptTerms(target.read).catch(() => null);
-    if (!terms?.ok) return { ok: false, reason: "terms", keys: written };
+    const terms = await readKeptTerms(target.read).catch((): KeptTerms => ({ ok: false, reason: "terms_unread" }));
+    if (!terms.ok) return { ...terms, keys: written };
   }
   return skipped ? { ok: true, keys: written, skipped } : { ok: true, keys: written };
 }

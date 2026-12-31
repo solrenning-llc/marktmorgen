@@ -26,7 +26,7 @@ local function amount(value)
 end
 if redis.call('TYPE',KEYS[1]).ok~='hash' or redis.call('TTL',KEYS[1])~=-1 then return 0 end
 -- The terms a contract cites are kept in this same hash, written with the first contract that cites them:
--- 'terms:<digest>' is the text and 'terms' lists each digest kept. Another text there, or a listed one gone, refuses with -1.
+-- 'terms:<digest>' is the text and 'terms' lists each digest kept. Another text there, or the cited one listed but gone, refuses with -1.
 local termsField='terms:'..ARGV[15]
 local head=redis.call('HMGET',KEYS[1],'policy','review',termsField,'terms')
 if head[1]~=ARGV[1] or head[2]~=ARGV[2] then return 0 end

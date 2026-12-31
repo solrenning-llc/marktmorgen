@@ -118,19 +118,21 @@ test('terms over the ceiling, counted in bytes, are refused before any request, 
 
 test('the reader refuses, with the reason, whatever is not the kept terms', async () => {
   const other = '{"schemaVersion":1}', otherDigest = commercialTermsDigest(other)!;
-  const answers = (listed: unknown, texts: unknown, reserved: unknown = '150') => {
+  const answers = (listed: unknown, texts: unknown, reserved: unknown = '150', carried: unknown = '0') => {
     let n = 0;
-    return readKeptTerms(async () => (n++ ? texts : [listed, reserved]));
+    return readKeptTerms(async () => (n++ ? texts : [listed, reserved, carried]));
   };
   assert.deepEqual(await answers(`${DIGEST} ${otherDigest} `, [TEXT, other]), { ok: true, texts: new Map([[DIGEST, TEXT], [otherDigest, other]]) });
   assert.deepEqual(await answers(`${DIGEST} ${otherDigest} `, [TEXT, TEXT]), { ok: false, reason: 'terms_digest_mismatch', digest: otherDigest });
   assert.deepEqual(await answers(`${DIGEST} ${otherDigest} `, [TEXT, null]), { ok: false, reason: 'terms_unknown', digest: otherDigest });
-  assert.deepEqual(await answers('v29:sha256:xyz ', [TEXT]), { ok: false, reason: 'terms_digest_invalid', digest: 'v29:sha256:xyz' });
+  assert.deepEqual(await answers('v29:sha256:xyz ', [TEXT]), { ok: false, reason: 'terms_digest_invalid' }, 'what is not a digest is not repeated');
   assert.deepEqual(await answers(null, [], '0'), { ok: true, texts: new Map() }, 'no contract was admitted');
   assert.deepEqual(await answers(null, []), { ok: false, reason: 'terms_unknown' }, 'a contract was, and no terms are listed');
-  assert.deepEqual(await answers(null, [], null), { ok: false, reason: 'terms_unknown' }, 'no ledger');
+  assert.deepEqual(await answers(null, [], '100', '100'), { ok: true, texts: new Map() }, 'only money carried from before');
+  assert.deepEqual(await answers(null, [], '150', '100'), { ok: false, reason: 'terms_unknown' }, 'a contract over the carried money');
+  for (const odd of [null, '', '-1', '01', 0]) assert.deepEqual(await answers(null, [], odd, odd), { ok: false, reason: 'terms_unknown' }, `no ledger, or not its money: ${odd}`);
   for (const listed of [`${DIGEST}`, '', 1]) assert.equal((await answers(listed, [TEXT])).ok, false, String(listed));
   for (const texts of [null, [], [TEXT, TEXT], 'x']) assert.deepEqual(await answers(`${DIGEST} `, texts), { ok: false, reason: 'terms_unread' });
-  for (const head of [null, [null], [null, '0', '0'], 'x']) assert.deepEqual(await readKeptTerms(async () => head), { ok: false, reason: 'terms_unread' });
+  for (const head of [null, [null, '0'], [null, '0', '0', '0'], 'x']) assert.deepEqual(await readKeptTerms(async () => head), { ok: false, reason: 'terms_unread' });
   await assert.rejects(readKeptTerms(async () => { throw new Error('no answer'); }), /no answer/);
 });

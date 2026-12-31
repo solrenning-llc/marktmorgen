@@ -10,7 +10,7 @@
  *   - a snapshot handed back when the command budget or the row cap ran out
  *     (never a partial copy that looks whole);
  *   - a restore that writes over a key the target already has;
- *   - a restored contract ledger whose terms are missing or changed taken as good;
+ *   - a restored contract ledger whose terms are missing, changed or not read taken as good, or one told as another;
  *   - the commands spent not counted (each SCAN, and a DUMP and a PEXPIRETIME
  *     per key), or a DUMP sent when the budget was already short;
  *   - a walk that stops at its first page, or loops on a cursor that does not
@@ -180,13 +180,19 @@ async function main(): Promise<void> {
     const target = into(empty);
     return restoreSnapshot(openBackup(sealBackup(copy.snapshot, key), key), read ? { ...target, read } : target, T0 + 5);
   };
-  const refused = { ok: false, reason: "terms", keys: 1 };
+  const refused = (reason: string, cited = true) => ({ ok: false, reason, ...(cited ? { digest } : {}), keys: 1 });
   is("the text whole: restored", await drill({}), { ok: true, keys: 1 });
   is("a ledger with no contract yet, so no terms: restored", await drill({ terms: null, [`terms:${digest}`]: null, reserved: "0" }), { ok: true, keys: 1 });
-  is("one letter of the text changed: refused", await drill({ [`terms:${digest}`]: terms.replace("ação", "acão") }), refused);
-  is("the text missing: refused", await drill({ [`terms:${digest}`]: null }), refused);
-  is("the text and its place in the list missing, with a contract: refused", await drill({ [`terms:${digest}`]: null, terms: null }), refused);
-  is("the database gives no answer to the read: refused, not taken as good", await drill({}, async () => { throw new Error("no answer"); }), refused);
+  is("only money carried from before, so no contract and no terms: restored", await drill({ terms: null, [`terms:${digest}`]: null, reserved: "100", carried: "100" }), { ok: true, keys: 1 });
+  is("carried money and one contract over it, no terms: refused", await drill({ terms: null, [`terms:${digest}`]: null, reserved: "150", carried: "100" }), refused("terms_unknown", false));
+  is("one letter of the text changed: refused", await drill({ [`terms:${digest}`]: terms.replace("ação", "acão") }), refused("terms_digest_mismatch"));
+  is("the same with only money carried from before: a listed text is still checked", await drill({ [`terms:${digest}`]: terms.replace("ação", "acão"), reserved: "100", carried: "100" }), refused("terms_digest_mismatch"));
+  is("the text missing: refused", await drill({ [`terms:${digest}`]: null }), refused("terms_unknown"));
+  is("the text and its place in the list missing, with a contract: refused", await drill({ [`terms:${digest}`]: null, terms: null }), refused("terms_unknown", false));
+  is("the list holds words, not a digest: refused, and the words are not repeated", await drill({ terms: "words " }), refused("terms_digest_invalid", false));
+  is("the database gives no answer to the read: refused as not read, not as changed", await drill({}, async () => { throw new Error("no answer"); }), refused("terms_unread", false));
+  let reads = 0;
+  is("no answer to the second read: the same", await drill({}, async () => { if (reads++) throw new Error("no answer"); return [`${digest} `, "50", "0"]; }), refused("terms_unread", false));
   done();
 }
 

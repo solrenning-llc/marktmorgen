@@ -21,6 +21,7 @@ import { ENDING_KEY, finishPlanRefunds, issueReview } from "@/lib/plan-refund-fl
 import { CLOSING_DAYS } from "@/lib/plan-closing-rules";
 import { REFUND_DAYS } from "@/lib/plan";
 import { REFUND_DONE, SUPPORT_ADDRESS, planRefundLetter, refundEffects, refusalWords } from "@/lib/plan-refund-words";
+import { setAssistantPlan, setSubscription } from "@/lib/store";
 import { who } from "./plan-refund-route-world";
 import { DAY, NOW, paidShop, world } from "./plan-refund-stripe-world";
 
@@ -153,6 +154,79 @@ async function main() {
   redis.pipeline = pipeline;
   is("the store fails before any money moves: told nothing was done, never a raw error", [thrown.page, thrown.done, g.refunds().length], ["/studio/refund", "error", 0]);
 
+  part("The emails of the daily job, for the plan as it is by then (#6303)");
+  const before = "The plan this refund is for had already ended. Open your studio to see your store's plan now and, if your store is closing, the day it closes.";
+  for (const [plan, says] of [
+    ["still running", "Your plan ends today."],
+    ["ended by itself since", before],
+    ["replaced by another plan since", before],
+  ] as const) {
+    const m = await paidShop({ at: NOW - DAY });
+    who.store = await m.store();
+    world.refundStatus = "pending";
+    const answer = await post(await issueReview(who.store.sid, 6_900));
+    world.refundStatus = "succeeded";
+    m.refunds()[0].status = "succeeded";
+    if (plan !== "still running") {
+      m.sub().status = "canceled";
+      await setSubscription(who.store.email, { active: false, period: null });
+    }
+    if (plan === "replaced by another plan since") await setSubscription(who.store.email, { subscriptionId: `${m.subId}next`, active: true, tier: "creator", cycle: "month", trialEnds: 0 });
+    world.emails = [];
+    await finishPlanRefunds(Date.now() + 10_000, NOW + DAY);
+    const sent = world.emails.filter((e) => e.to === who.store!.email).map((e) => e.text);
+    const now = await m.store();
+    is(`a refund pending, then made, the plan ${plan}: one email, true of the plan`, [answer.done, sent.length, sent[0].includes("We refunded $69"), sent[0].includes(says), /ends today|stops taking payments today|for 30 days/.test(sent[0]), now.subscriptionActive, await m.note()], ["ending", 1, true, true, plan === "still running", plan === "replaced by another plan since", null]);
+  }
+  // The Store assistant add-on, as Stripe has it by the time the plan ends: at once, or after its stop was refused at first.
+  const stops = "Your Store assistant add-on stops at the end of the month you already paid for, and nothing more is charged for it.";
+  const check = "Check your Store assistant add-on in your studio.";
+  for (const [when, status, says] of [["at once", "active", stops], ["at once", "past_due", check], ["at once", "past_due, set to stop", check], ["at once", "canceled", check], ["by the daily job", "active", stops], ["by the daily job", "past_due", check], ["by the daily job", "canceled", check]] as const) {
+    const m = await paidShop({ at: NOW - DAY });
+    const addOn = `${m.subId}addon`;
+    const row = { id: addOn, customer: m.sub().customer, status: "active" as string, cancel_at: null, cancel_at_period_end: false, items: { object: "list", data: [{ quantity: 1, price: { unit_amount: 6_900, currency: "usd", recurring: { interval: "month", interval_count: 1 } }, current_period_start: NOW - DAY, current_period_end: NOW + 29 * DAY }] } };
+    world.subs.set(addOn, row);
+    await setAssistantPlan((await m.store()).email, { subscriptionId: addOn, active: true, period: null, cancelsAtEnd: false, disputedAt: "" });
+    who.store = await m.store();
+    world.emails = [];
+    // Once the note is gone nothing reads the store again: what the email says was known by then.
+    const real = redis.pipeline;
+    let dropped = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (dropped && commands.some((c) => c[0] === "GET" && String(c[1]).startsWith("nl:store:"))) throw new Error("a stand-in store failure");
+      const out = await real.call(redis, commands);
+      if (commands[0][0] === "HDEL" && commands[0][1] === ENDING_KEY) dropped = true;
+      return out;
+    }) as typeof redis.pipeline;
+    if (when === "at once") row.status = status.split(",")[0];
+    else world.postDownFor.add(addOn);
+    if (status.endsWith("set to stop")) row.cancel_at_period_end = true;
+    await post(await issueReview(who.store.sid, 6_900));
+    if (when === "by the daily job") {
+      is(`the add-on's stop refused at first (then ${status}): the plan has ended and no email goes yet`, [(await m.store()).subscriptionActive, world.emails.length], [false, 0]);
+      world.postDownFor.delete(addOn);
+      row.status = status;
+      await finishPlanRefunds(Date.now() + 10_000, NOW + DAY);
+    }
+    redis.pipeline = real;
+    const sent = world.emails.filter((e) => e.to === who.store!.email).map((e) => e.text.split("\n"));
+    is(`the plan's end taken ${when}, the add-on ${status}: one email, with the add-on as it is`, [sent.length, sent[0].filter((line) => line.includes("Store assistant")), sent[0].includes(before), row.cancel_at_period_end, await m.note()], [1, [says], when === "by the daily job", says === stops || status.endsWith("set to stop"), null]);
+  }
+  for (const plan of ["set to stop", "kept by its creator", "ended by itself since"] as const) {
+    const m = await paidShop({ at: NOW - 2 * DAY });
+    m.addPayment(NOW - DAY);
+    who.store = await m.store();
+    world.refundsLeft = 1;
+    const answer = await post(await issueReview(who.store.sid, 13_800));
+    world.refundsLeft = null;
+    if (plan === "kept by its creator") m.sub().cancel_at_period_end = false;
+    if (plan === "ended by itself since") m.sub().status = "canceled";
+    world.emails = [];
+    await finishPlanRefunds(Date.now() + 10_000, NOW + 8 * DAY);
+    const sent = world.emails.filter((e) => e.to === who.store!.email).map((e) => e.text);
+    is(`a part not made, the plan ${plan}: one email, which leaves the plan to the studio`, [answer.done, sent.length, sent[0].includes("Only part of the refund"), sent[0].includes("\n\nCheck your plan in your studio to see whether it renews.\nReply to this email"), /set to stop|nothing more will be charged/.test(sent[0]), await m.note()], ["partial", 1, true, true, false, null]);
+  }
+
   part("The words");
   const reasons = ["no_plan_payment", "not_paid", "nothing_paid", "dispute_open", "dispute_returned", "already_refunded", "guarantee_used", "outside_window", "renewal", "switch_charge", "months_used", "fee_kept"];
   is("every reason is said in plain words, with the way to support", reasons.every((reason) => {
@@ -172,7 +246,7 @@ async function main() {
   is("not decidable: support, never a no", ["customer_credit", "stripe_unread", "unreadable"].every((reason) => refusalWords({ refund: { kind: "unknown", reason } as never }).body.includes(SUPPORT_ADDRESS)), true);
   is("what happens to the store uses the closing rules' own days", refundEffects({ assistant: false }).some((line) => line.includes(`${CLOSING_DAYS} days`)), true);
   is("the add-on is mentioned only when the store has it", [refundEffects({ assistant: true }).length - refundEffects({ assistant: false }).length], [1]);
-  is("the letter's pending wording", planRefundLetter({ store: "Maya", cents: 6_900, currency: "usd", pending: true, assistant: false }).text.includes("still processing"), true);
+  is("the letter's pending wording", planRefundLetter({ store: "Maya", cents: 6_900, currency: "usd", pending: true, addOn: "none", ends: true }).text.includes("still processing"), true);
   is("what happens says closing stops the renewals sold on the creator's own Stripe, never that it is untouched", [refundEffects({ assistant: false }).some((line) => line.includes("stopped at Stripe")), refundEffects({ assistant: false }).some((line) => /not touched/.test(line))], [true, false]);
   done();
 }

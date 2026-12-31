@@ -37,7 +37,7 @@ async function main(): Promise<void> {
   part("Control: a page that reads, with one open invoice");
   openPage = { object: "list", data: [{ id: "in_Open00000001", object: "invoice", status: "open" }], has_more: false };
   calls.length = 0;
-  is("ended, its open invoice voided", [await endPlanNow(store, SUB), voids()], [true, 1]);
+  is("ended, its open invoice voided", [(await endPlanNow(store, SUB)) !== null, voids()], [true, 1]);
 
   part("A page of open invoices that does not read is unknown: not ended");
   const bad: [string, unknown][] = [
@@ -49,7 +49,7 @@ async function main(): Promise<void> {
   for (const [what, page] of bad) {
     openPage = page;
     calls.length = 0;
-    is(`${what}: not taken as ended, nothing voided`, [await endPlanNow(store, SUB), voids()], [false, 0]);
+    is(`${what}: not taken as ended, nothing voided`, [(await endPlanNow(store, SUB)) !== null, voids()], [false, 0]);
   }
   done();
 }

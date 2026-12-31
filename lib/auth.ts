@@ -752,7 +752,8 @@ export async function sendSignInLink(
   const kept = written?.[0] === "OK" && (verifier ? written[1] === 7 && written[2] === 1 && written[3] === "OK" && written[4] === "OK" : countOf(written[1]) !== null);
   if (!kept) {
     const removed = repliesFor(await redisPipeline([["DEL", link, record, pointer]]).catch(() => null), 1);
-    console.error(`a login link was not sent: keeping it was not confirmed${countOf(removed?.[0]) === null ? ", nor was removing it" : ""}`);
+    if (countOf(removed?.[0]) === null) console.error("a login link was not sent: keeping it was not confirmed, nor was removing it");
+    else console.error("a login link was not sent: keeping it was not confirmed");
     return { sent: false, request };
   }
 
@@ -1180,7 +1181,7 @@ export async function noteSignIn(
       ]).catch(() => null), 2);
       // Never kept past its days (#4228): an expiry that is not confirmed (exactly 1) is asked for once more. When it is
       // not either, a browser that began the set is forgotten, and the next login from it is new again. A set that was
-      // there before keeps the days it had, so nothing of it is taken away; nor is what another login noted just now.
+      // there before keeps the days it had, so nothing of it is taken away; nor what the answer says another login noted.
       if (noted?.[1] !== 1) {
         const again = repliesFor(await redisPipeline([["EXPIRE", key, DEVICE_TTL_SECONDS]]).catch(() => null), 1);
         if (again?.[0] !== 1 && count === 0 && noted?.[0] !== 0) await redisPipeline([["SREM", key, seen]]).catch(() => console.error("forgetting a browser whose expiry was not kept failed"));

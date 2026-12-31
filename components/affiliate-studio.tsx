@@ -82,7 +82,7 @@ const MESSAGES: Record<string, string> = {
   bonus: `A bonus needs a number of sales from 1 to ${MAX_BONUS_SALES} and an amount from 1 to 10,000, each number of sales once.`,
   amount: "Type the amount you paid, like 25 or 25.50.",
   date: "Pick the day you paid it.",
-  file: "This payout file can no longer be checked, so no new payout was recorded. If you already paid it, check each affiliate’s recorded payments and use their payout form to record only any missing amounts from that file. Do not pay it again or confirm a new file for that payment. If you have not paid it, download a new file.",
+  file: "This payout file is no longer in the list, so no new payout was recorded. If you paid it, do not pay it again. If you downloaded the same amounts again later, pick that file. Otherwise, check each affiliate’s recorded payments and use Mark as paid to record only the amounts from that file that are missing. If you have not paid it, download a new file.",
   busy: "Payments to your affiliates are being written down right now, so nothing was saved. Try again in a minute.",
   newer: "Another payout file was downloaded after this list was made, so nothing was written down. It is in the list now: pick the file you paid.",
   stale: "That file is out of date, so no new payout was recorded: another payment overlaps the balance in the file. If you paid this file too, check each affiliate’s recorded payments and record only any missing amounts from that file by hand. Otherwise, download a new file.",
@@ -183,7 +183,7 @@ type FileWritten = { written: number; others: number };
 export function writtenNote({ others }: FileWritten): string {
   if (!others) return "";
   const [which, it, was] = others === 1 ? ["Another downloaded file", "it", "was"] : [`${others} other downloaded files`, "them", "were"];
-  return `${which} paid some of the same people for the same commission and ${was} taken off the list. Do not pay ${it}: download a new file for what is still owed.`;
+  return `${which} paid some of the same people and ${was} taken off the list. If you have not paid ${it}, do not pay ${it}: download a new file for what is still owed. If you also paid ${it}, check each affiliate’s recorded payments first, and use Mark as paid to record the amounts from ${it} that are missing.`;
 }
 
 /** Said beside the downloads and where a file is written down: the oldest file goes when a newer one needs its place (MAX_PAY_FILES, lib/affiliate-payouts.ts). */
@@ -233,7 +233,7 @@ export function AffiliateStudio({
   payPanel = null,
   leads = [],
   leadsTotal = 0,
-  payFiles = [],
+  payFiles,
   unconfirmed = [],
   unconfirmedTotal = 0,
   unconfirmedDays = 14,
@@ -272,7 +272,7 @@ export function AffiliateStudio({
   leads?: LeadRow[];
   leadsTotal?: number;
   /** Payout files downloaded and not yet written down, newest first (lib/affiliate-payouts.ts heldPayFiles); null when they could not be read. */
-  payFiles?: HeldPayFile[] | null;
+  payFiles: HeldPayFile[] | null;
   /** Second-level lines waiting as "buyer not confirmed" (newest first, some), how many in all, and the days the job keeps looking. */
   unconfirmed?: WaitingLine[];
   unconfirmedTotal?: number;
@@ -514,9 +514,9 @@ export function AffiliateStudio({
                     </label>
                   </div>
                   {files.length > 0 ? (
-                    <label className="mt-3 block" htmlFor="batch-f">
-                      <span className="field-label">File you paid</span>
-                      <select id="batch-f" value={chosenFile?.id ?? ""} onChange={(e) => setBatchFileId(e.target.value)} className="field" disabled={readingFiles} required>
+                    <div className="mt-3">
+                      <label className="field-label" htmlFor="batch-f">File you paid</label>
+                      <select id="batch-f" aria-describedby="batch-f-help" value={chosenFile?.id ?? ""} onChange={(e) => setBatchFileId(e.target.value)} className="field" disabled={readingFiles} required>
                         {files.length > 1 || !chosenFile ? <option value="" disabled>Pick the file you paid</option> : null}
                         {files.map((file) => (
                           <option key={file.id} value={file.id}>
@@ -524,11 +524,13 @@ export function AffiliateStudio({
                           </option>
                         ))}
                       </select>
-                      <span className="mt-1 block text-xs text-ink-soft">Each one is how the name of the file you downloaded ends. If you downloaded the same amounts again, only the last download is listed: pick that one. If the file you paid is not listed, do not pick another one: record what it paid each affiliate with Mark as paid.</span>
-                    </label>
+                      <p id="batch-f-help" className="mt-1 text-xs text-ink-soft">Each one is how the name of the file you downloaded ends. If you downloaded the same amounts again, only the last download is listed: pick that one. If the file you paid is not listed, do not pick another one: record what it paid each affiliate with Mark as paid.</p>
+                    </div>
                   ) : (
                     <p className="mt-3 text-sm text-ink-soft" role="status">
-                      {payFiles === null
+                      {readingFiles
+                        ? "Reading your files…"
+                        : payFiles === null
                         ? "Your downloaded payout files could not be read just now, so nothing can be written down. Reload the page in a minute."
                         : "No payout file is waiting to be written down. If you already paid one, do not pay it again: check each affiliate’s recorded payments. To pay what is owed now, download a new file."}
                     </p>

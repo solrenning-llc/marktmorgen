@@ -64,6 +64,9 @@ async function main(): Promise<void> {
   is("the reading was asked for", refreshes.length, 1);
   is("the picker and the button are off, and the button says why", [picker().props?.disabled, send().props?.disabled, words(send())], [true, true, "Reading your files…"]);
   await read([file("b"), file("a")]);
+  const label = all((n) => n.type === "label" && n.props?.htmlFor === "batch-f")[0];
+  const help = all((n) => n.props?.id === picker().props?.["aria-describedby"])[0];
+  is("the picker's name is its label alone, and its help is its description", [words(label), words(help).startsWith("Each one is how the name"), help.type], ["File you paid", true, "p"]);
   is("read: both on, two files listed and none picked", [picker().props?.disabled, send().props?.disabled, picker().props?.value], [false, false, ""]);
   await submit();
   is("nothing is sent until one is picked", sent.length, 0);
@@ -105,7 +108,7 @@ async function main(): Promise<void> {
   await submit();
   is("that file was sent", sent.map((one) => one.file), [file("c").id]);
   const said = all((n) => n.type === "p" && n.props?.role === "status").map(words).join(" ");
-  is("the file let go is said, the form is closed", [said.includes("Do not pay it: download a new file"), form() === undefined], [true, true]);
+  is("the file let go is said, the form is closed", [said.includes("do not pay it: download a new file"), form() === undefined], [true, true]);
   is("and the files are read again", refreshes.length, 1);
 
   part("Refused: said in place, the form stays, and the files are read again");
@@ -127,6 +130,15 @@ async function main(): Promise<void> {
   await submit();
   await read([file("f"), file("e")]);
   is("said, with the form open and the pick asked again", [all((n) => n.props?.role === "alert").map(words).join(" ").includes("pick the file you paid"), picker().props?.value], [true, ""]);
+
+  part("Refused for a file that left the list, as when the same amounts were downloaded again in another tab: that one is what to pick");
+  (picker().props!.onChange as (e: unknown) => void)({ target: { value: file("e").id } });
+  await view.settle();
+  reply = () => Response.json({ ok: false, error: "file" }, { status: 409 });
+  await submit();
+  const left = all((n) => n.props?.role === "alert").map(words).join(" ");
+  is("said, and never told not to", [left.includes("If you downloaded the same amounts again later, pick that file."), left.includes("confirm a new file")], [true, false]);
+  await read([file("f"), file("e")]);
 
   part("The list says what it holds, and asks for a pick only when there is one to make");
   /** The page drawn again with these, while the form is open: something typed in it does it. */
@@ -158,12 +170,12 @@ async function main(): Promise<void> {
   answer(Response.json({ ok: true, written: 1, others: 1 }));
   await sending;
   const note = () => all((n) => n.type === "p" && n.props?.role === "status").map(words).join(" ");
-  is("its answer is on the page", note().includes("Do not pay it: download a new file"), true);
+  is("its answer is on the page", note().includes("do not pay it: download a new file"), true);
 
   part("Opening it again starts clean");
   await read([file("a")]);
   await open();
-  is("what the last file said is gone, and no empty notice is left in its place", [note().includes("Do not pay it"), all((n) => n.type === "p" && String(n.props?.className).startsWith("notice") && words(n) === "").length], [false, 0]);
+  is("what the last file said is gone, and no empty notice is left in its place", [note().includes("taken off the list"), all((n) => n.type === "p" && String(n.props?.className).startsWith("notice") && words(n) === "").length], [false, 0]);
   await read([file("a")]);
   reply = () => Response.json({ ok: false, error: "stale" }, { status: 409 });
   await submit();
@@ -178,6 +190,14 @@ async function main(): Promise<void> {
     await redraw(files);
     is(files ? "none is waiting" : "the files not read", [note().includes(said), picker() === undefined, send().props?.disabled], [true, true, true]);
   }
+  props.rows = [row] as never;
+  await redraw([]);
+  (button("Cancel").props!.onClick as () => void)();
+  await view.settle();
+  await open();
+  is("while the files are read again, an empty list is not said to be all", [note().includes("Reading your files…"), note().includes("No payout file is waiting")], [true, false]);
+  await read([]);
+  is("and then it is", note().includes("No payout file is waiting to be written down."), true);
   const cancel = async () => {
     (button("Cancel").props!.onClick as () => void)();
     await view.settle();

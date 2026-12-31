@@ -13,7 +13,7 @@ function render(checked: boolean) {
   return renderToStaticMarkup(createElement(AppRouterContext.Provider, {value: {} as never},
     createElement(AffiliateStudio, {
       handle:"example",setting:parseAffiliateSetting({enabled:true}),products:[],
-      rows:[row] as never,lines:[],payouts:[],refundsChecked:true,today:"2026-10-17",
+      rows:[row] as never,lines:[],payouts:[],refundsChecked:true,payFiles:[],today:"2026-10-17",
       pendingPayoutsChecked:checked,payPanel:createElement("span",null,"Provider controls"),
     })));
 }

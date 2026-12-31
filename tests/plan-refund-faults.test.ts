@@ -34,8 +34,9 @@ async function run(at: number, how: (typeof FAILURES)[number]) {
   const to = who.store.email;
   const pass = await issueReview(who.store.sid, CENTS);
   const { answer, threw, steps } = await withFailure(at, how, () => post(pass));
-  const mailFailed = at > 0 && (steps[at - 1] ?? "").includes("api.resend.com") || how === "outage";
+  const mailFailed = steps[at - 1] === "POST api.resend.com/emails" || how === "outage";
   if (threw) wrong.push(`the page failed: ${String(threw)}`);
+  if ((steps[at - 1] ?? "").includes("take-review") && answer !== "unchecked") wrong.push(`told "${answer}" with the pass not read`);
   if (given(shop) > CENTS) wrong.push(`refunded ${given(shop)}`);
   if (answer === "refunded" && (given(shop) !== CENTS || shop.sub().status !== "canceled" || (await shop.store()).subscriptionActive)) wrong.push("told refunded, and it is not all done");
   if (answer === "refunded" && !mailFailed && letters(shop, to) !== 1) wrong.push(`told refunded, with ${letters(shop, to)} letters`);
@@ -55,7 +56,7 @@ async function run(at: number, how: (typeof FAILURES)[number]) {
   if (shop.sub().status !== "canceled" || (await shop.store()).subscriptionActive) wrong.push(`told "${answer}": in the end the plan is ${String(shop.sub().status)}, the store ${(await shop.store()).subscriptionActive ? "on it" : "off it"}`);
   if (await shop.note()) wrong.push("the note is left");
   // The letter is asked of Resend once, after the page's own answer is known (`mail` in lib/plan-refund-flow.ts): Resend down is no letter.
-  if (letters(shop, to) < 1 && !(answer === "refunded" && mailFailed)) wrong.push(`told "${answer}": in the end no letter says it was refunded`);
+  if (letters(shop, to) !== 1 && !(answer === "refunded" && mailFailed)) wrong.push(`told "${answer}": in the end ${letters(shop, to)} letters say it was refunded`);
   return { wrong, steps, answer };
 }
 
@@ -75,36 +76,39 @@ async function main() {
       is(`${at}. ${steps[at - 1] ?? "not reached"}`, wrong, []);
     }
   }
-  // A refund after which nothing answered any more is the daily job's to finish.
-  const after = clean.steps.indexOf("POST api.stripe.com/v1/refunds") + 2;
-  const job = async (at: number, how: (typeof FAILURES)[number]) => {
+  // A request after which nothing answered any more is the daily job's to finish: with the refund made, or not.
+  const asked = clean.steps.indexOf("POST api.stripe.com/v1/refunds") + 1;
+  const job = async (made: boolean, at: number, how: (typeof FAILURES)[number]) => {
     world.refunds.length = 0;
     world.emails.length = 0;
     const shop = await paidShop();
     who.store = await shop.store();
     const to = who.store.email;
     const pass = await issueReview(who.store.sid, CENTS);
-    const { answer: told } = await withFailure(after, "outage", () => post(pass));
+    const { answer: told } = await withFailure(asked + (made ? 1 : 0), "outage", () => post(pass));
     redis.advance((FLOW_LOCK_SECONDS + 1) * 1000);
     const now = Math.floor(Date.now() / 1000);
     const { steps } = await withFailure(at, how, () => finishPlanRefunds(Date.now() + 60_000, now + SETTLE_SECONDS + 60));
-    const mailFailed = (steps[at - 1] ?? "").includes("api.resend.com") || how === "outage";
+    const mailFailed = steps[at - 1] === "POST api.resend.com/emails" || how === "outage";
     redis.advance((FLOW_LOCK_SECONDS + 1) * 1000);
     await finishPlanRefunds(Date.now() + 60_000, now + DAY);
     const wrong: string[] = [];
     if (told === "refunded" || NOTHING.has(told ?? "")) wrong.push(`told "${told}" before the job`);
-    if (shop.refunds().length !== 1 || shop.sub().status !== "canceled" || (await shop.store()).subscriptionActive || (await shop.note())) wrong.push("not finished");
-    if (letters(shop, to) !== 1 && !mailFailed) wrong.push(`${letters(shop, to)} letters`);
+    if (shop.refunds().length !== (made ? 1 : 0) || shop.sub().status !== (made ? "canceled" : "active") || shop.sub().cancel_at_period_end || (await shop.store()).subscriptionActive === made || (await shop.note())) wrong.push("not finished");
+    const sent = [...new Map(world.emails.filter((e) => e.to === to).map((e) => [e.key, e.subject.endsWith("was refunded")])).values()];
+    if (!mailFailed && (sent.length !== 1 || sent[0] !== made)) wrong.push(`${sent.length} letters: ${sent.join(", ")}`);
     return { wrong, steps };
   };
-  const day = await job(0, "refused");
-  part(`The daily job, no failure: ${day.steps.length} steps`);
-  is("ended and told", day.wrong, []);
-  for (const how of FAILURES) {
-    part(`The daily job, each step ${how}`);
-    for (let at = 1; at <= day.steps.length; at += 1) {
-      const { wrong, steps } = await job(at, how);
-      is(`${at}. ${steps[at - 1] ?? "not reached"}`, wrong, []);
+  for (const made of [true, false]) {
+    const day = await job(made, 0, "refused");
+    part(`The daily job, the refund ${made ? "made" : "not made"}, no failure: ${day.steps.length} steps`);
+    is("decided and told", day.wrong, []);
+    for (const how of FAILURES) {
+      part(`The same, each step ${how}`);
+      for (let at = 1; at <= day.steps.length; at += 1) {
+        const { wrong, steps } = await job(made, at, how);
+        is(`${at}. ${steps[at - 1] ?? "not reached"}`, wrong, []);
+      }
     }
   }
   console.error = say;

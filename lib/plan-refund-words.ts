@@ -156,6 +156,7 @@ export const REFUND_DONE: Record<string, { tone: "success" | "warn"; title: stri
   ending: { tone: "success", title: "Your refund is on its way", body: "Our payment provider is still processing it. We end your plan once it goes through and email you then. If it does not go through, nothing is refunded, your plan goes on, and we email you to say so." },
   busy: { tone: "warn", title: "Your refund is already being handled", body: `An earlier request for it has not finished yet, so there is nothing to confirm here now. ${DECIDED_LATER}` },
   review: { tone: "warn", title: "This confirmation was not used", body: "It was used already, or a newer copy of this page was opened. Check the amount below and confirm again if you still want the refund." },
+  unchecked: { tone: "warn", title: "This confirmation was not used", body: "We could not check it just now. Open this page again in a few minutes, check what it says, and confirm again if you still want the refund." },
   changed: { tone: "warn", title: "The amount changed", body: "The amount our refund policy gives changed since you opened this page, so nothing was refunded. The new amount is below; confirm again if you still want it." },
   later: { tone: "warn", title: "Nothing was refunded", body: `You asked many times today. Try again tomorrow, or email ${SUPPORT_ADDRESS}.` },
   // How many times it was asked today could not be read (rule 24): never said as asked too many times.

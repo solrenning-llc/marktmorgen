@@ -115,16 +115,18 @@ await t.test("an unconfirmed HDEL cannot claim the finished recovery note is gon
   await reset();
   const shop = await paidShop();
   const store = await shop.store();
+  process.env.RESEND_API_KEY = "re_a_stand_in_key_for_tests_only";
+  world.emails = [];
   redis.pipeline = async (commands) => isNote(commands, "HDEL") ? [] : original(commands);
-  const told = await refundAndEndPlan(store, NOW);
-  // Said as it is, made and ended (#6296): "nothing was refunded" is what a throw here was told as.
-  assert.deepEqual(told.ok && [told.ended, told.cents], [true, 6_900]);
+  const told = await refundAndEndPlan(store, NOW).finally(() => { redis.pipeline = original; });
+  // Made, and still to be finished by the daily job (#6296): "nothing was refunded" is what a throw here was told as.
+  assert.deepEqual(told.ok && [told.ended, told.cents], [false, 6_900]);
+  assert.equal(world.emails.length, 0, "the letter is the daily job's, as the note is");
   assert.equal(shop.refunds().length, 1, "the refund itself stays idempotently recorded");
   assert.equal(typeof (await original([["HGET", ENDING_KEY, store.sid]]))[0], "string", "an unconfirmed deletion keeps the recovery note");
-  redis.pipeline = original;
-  const letters = new Set(world.emails.map((letter) => letter.key));
   assert.deepEqual(await finishPlanRefunds(Date.now() + 10_000, NOW + 60), { ended: 1, dropped: 0, left: 0 }, "the daily job lets the note go");
-  assert.deepEqual([shop.refunds().length, new Set(world.emails.map((letter) => letter.key)), await shop.note()], [1, letters, null], "with no second refund, and no letter under another key");
+  assert.deepEqual([shop.refunds().length, world.emails.map((letter) => letter.subject.endsWith("was refunded")), await shop.note()], [1, [true], null], "with no second refund, and one letter");
+  delete process.env.RESEND_API_KEY;
 });
 
 await t.test("an unknown HGETALL is not an empty recovery job", async () => {

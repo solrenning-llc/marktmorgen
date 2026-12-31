@@ -54,9 +54,9 @@ export async function POST(request: NextRequest) {
   try {
     shown = await takeReview(store.sid, token);
   } catch (error) {
-    // Nothing was asked of Stripe yet: the review page is opened again, with a new pass.
+    // Nothing was asked of Stripe. The page is opened again: with a new pass, or saying that an earlier request is still settling.
     console.error("plan-refund: the review page's pass could not be taken", error);
-    return told((await underway()) ? "busy" : "unread");
+    return told("unchecked");
   }
   if (shown === null) return told((await underway()) ? "busy" : "review");
 

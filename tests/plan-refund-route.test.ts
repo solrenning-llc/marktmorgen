@@ -15,6 +15,8 @@
  */
 import { NextRequest } from "next/server";
 import { store as redis } from "./redis-stub";
+import { setPlanEndedAt } from "./closed-for-erasure";
+import { setSubscription } from "@/lib/store";
 import { done, is, part } from "./check";
 import { POST } from "@/app/api/billing/refund/route";
 import { ENDING_KEY, finishPlanRefunds, issueReview } from "@/lib/plan-refund-flow";
@@ -124,25 +126,37 @@ async function main() {
     if (first !== "succeeded") is(`${first}: with the whole amount`, mine()[0].text.includes("We refunded $138 for your Marktmorgen plan"), true);
   }
 
-  // The plan reaches the end of its paid period while the first refund is pending: the emails of the daily job say what is true then.
-  for (const late of ["succeeded", "failed"] as const) {
+  // While the first refund is pending the plan ends by itself, or is kept by its creator: the emails of the daily job say how it is then.
+  for (const [late, plan, says] of [
+    ["succeeded", "ended", "Your plan ended on December 20, 2026 (UTC). Your checkout and the other paid features of your plan stopped with it.\nYour store stays as it is for 30 days from December 20, 2026 (UTC): its page"],
+    ["succeeded", "ended, not recorded", "Your plan has ended. Your checkout and the other paid features of your plan stopped with it.\nYour store stays as it is for 30 days from today: its page"],
+    ["failed", "ended", "Your plan has ended, and nothing more will be charged for it."],
+    ["failed", "stops", "Your plan is set to stop at the end of the period you paid for, and nothing more will be charged for it."],
+    ["failed", "renews", "Your plan goes on and renews as usual unless you cancel it in your studio."],
+    ["failed", "unknown", "We could not read your plan just now, so check your plan in your studio to see whether it renews."],
+  ] as const) {
     const m = await paidShop({ at: NOW - 2 * DAY });
     const next = m.addPayment(NOW - DAY);
     who.store = await m.store();
     const one = world.charges.slice(-2)[0];
-    const waiting = { id: `re_late${late}`, object: "refund", charge: one.id, payment_intent: one.payment_intent, amount: 6_900, currency: "usd", status: "pending", created: NOW, metadata: { plan_refund: who.store.sid } };
+    const waiting = { id: `re_late${world.refunds.length}`, object: "refund", charge: one.id, payment_intent: one.payment_intent, amount: 6_900, currency: "usd", status: "pending", created: NOW, metadata: { plan_refund: who.store.sid } };
     world.refunds.push(waiting);
     one.amount_refunded = 6_900;
     m.sub().cancel_at_period_end = true;
     await redis.pipeline([["HSET", ENDING_KEY, who.store.sid, JSON.stringify({ s: m.subId, at: NOW - 60, t: NOW - 60, m: 1, p: [{ c: one.id, a: 6_900 }, { c: next, a: 6_900 }] })]]);
     await post(await issueReview(who.store.sid, 6_900));
-    m.sub().status = "canceled";
+    if (plan.startsWith("ended")) m.sub().status = "canceled";
+    if (plan === "ended") {
+      await setSubscription(who.store.email, { active: false, period: null });
+      await setPlanEndedAt(who.store.email, Date.parse("2026-12-20T10:00:00.000Z"));
+    }
+    if (plan === "renews") m.sub().cancel_at_period_end = false;
+    if (plan === "unknown") m.sub().cancel_at_period_end = "a new word";
     waiting.status = late;
     world.emails = [];
     await finishPlanRefunds(Date.now() + 10_000, NOW + 8 * DAY);
     const [sent, ...more] = world.emails.filter((e) => e.to === who.store!.email).map((e) => e.text);
-    is(`${late} after the plan's own end: one email, and the note goes`, [typeof sent, more.length, await m.note()], ["string", 0, null]);
-    is(`${late} after the plan's own end: nothing is said to end today or to stop later`, [/ends today|taking payments today|set to stop/.test(sent), sent.includes(late === "succeeded" ? "for 30 days from the day your plan ended" : "Your plan does not renew, and nothing more will be charged for it.")], [false, true]);
+    is(`${late}, the plan ${plan}: one email, with the plan as it is, and the note goes`, [sent.includes(says), /ends today|taking payments today|when your plan ends/.test(sent), more.length, await m.note()], [true, false, 0, null]);
   }
   is("the notice of a refund on its way never says that nothing would be refunded", [REFUND_DONE.ending.body.includes("nothing is refunded"), REFUND_DONE.ending.body.includes("all or part of the refund did not go through")], [false, true]);
 
@@ -218,7 +232,7 @@ async function main() {
   is("not decidable: support, never a no", ["customer_credit", "stripe_unread", "unreadable"].every((reason) => refusalWords({ refund: { kind: "unknown", reason } as never }).body.includes(SUPPORT_ADDRESS)), true);
   is("what happens to the store uses the closing rules' own days", refundEffects({ assistant: false }).some((line) => line.includes(`${CLOSING_DAYS} days`)), true);
   is("the add-on is mentioned only when the store has it", [refundEffects({ assistant: true }).length - refundEffects({ assistant: false }).length], [1]);
-  is("the letter's pending wording", planRefundLetter({ store: "Maya", cents: 6_900, currency: "usd", pending: true, assistant: false }).text.includes("still processing"), true);
+  is("the letter's pending wording", planRefundLetter({ store: "Maya", cents: 6_900, currency: "usd", pending: true, assistant: false, endedAt: "" }).text.includes("still processing"), true);
   is("what happens says closing stops the renewals sold on the creator's own Stripe, never that it is untouched", [refundEffects({ assistant: false }).some((line) => line.includes("stopped at Stripe")), refundEffects({ assistant: false }).some((line) => /not touched/.test(line))], [true, false]);
   done();
 }

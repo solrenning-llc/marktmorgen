@@ -18,19 +18,32 @@ import type { PlanRefundReading } from "@/lib/plan-refund";
 
 export const SUPPORT_ADDRESS = "support@marktmorgen.com";
 
+const dayWords = (ms: number) => new Date(ms).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
+
+/** A plan as Stripe shows it when an email about its refund is written, never as a note remembers it. */
+type PlanSaid = "stops" | "renews" | "ended" | "unknown";
+const planSaid = (plan: PlanSaid): string => ({
+  stops: "Your plan is set to stop at the end of the period you paid for, and nothing more will be charged for it.",
+  renews: "Your plan goes on and renews as usual unless you cancel it in your studio.",
+  ended: "Your plan has ended, and nothing more will be charged for it.",
+  unknown: "We could not read your plan just now, so check your plan in your studio to see whether it renews.",
+})[plan];
+
 export const moneyOf = (cents: number, currency: string): string => formatMoney(cents, currency.toUpperCase());
 
 /**
- * What happens to the store once the refund is made, in the order it happens. `over`: the plan has ended already, today
- * or, after a refund that took its time, at the end of its period: the days are counted from then (#6302).
+ * What happens to the store once the refund is made, in the order it happens. `endedAt`: the plan has ended already, on
+ * the day its store has recorded, or just now when it has none; the days are counted from then (#6302).
  */
-export function refundEffects(o: { assistant: boolean; over?: boolean }): string[] {
+export function refundEffects(o: { assistant: boolean; endedAt?: string }): string[] {
+  const at = Date.parse(o.endedAt ?? "");
+  const on = Number.isFinite(at) ? `${dayWords(at)} (UTC)` : "";
   return [
-    o.over
-      ? "Your plan has ended. Your checkout and the other paid features of your plan stopped with it."
+    o.endedAt !== undefined
+      ? `Your plan ${on ? `ended on ${on}` : "has ended"}. Your checkout and the other paid features of your plan stopped with it.`
       : "Your plan ends today. Your checkout stops taking payments today, and the other paid features of your plan stop with it.",
-    `Your store stays as it is for ${CLOSING_DAYS} days${o.over ? " from the day your plan ended" : ""}: its page, products, files, courses, community, contacts and orders, and your buyers go on reaching what they bought. Then it closes.`,
-    `We email you when your plan ends, ${WARN_MONTH_DAYS} days before your store closes and ${WARN_WEEK_DAYS} days before it, each time with the date. Starting a plan again before then keeps your store.`,
+    `Your store stays as it is for ${CLOSING_DAYS} days${o.endedAt === undefined ? "" : ` from ${on || "today"}`}: its page, products, files, courses, community, contacts and orders, and your buyers go on reaching what they bought. Then it closes.`,
+    `We email you ${o.endedAt === undefined ? "when your plan ends, " : ""}${WARN_MONTH_DAYS} days before your store closes and ${WARN_WEEK_DAYS} days before it, each time with the date. Starting a plan again before then keeps your store.`,
     "When it closes, its files are removed, and the renewals of the memberships and payment plans you sold through it are stopped at Stripe, each at the end of the period already paid.",
     `Within ${ERASE_WITHIN_DAYS} days of closing, usually the same day, everything else it keeps with us is deleted, your buyers' access to what they bought from it included. Every sale, refund and payout stays on your own Stripe account.`,
     `Before then, you can download your store's main data as one file from the notice at the top of your studio, ${ENDED_STORE_EXPORTS === 1 ? "once" : `up to ${ENDED_STORE_EXPORTS} times`}. Nothing else is in it. For example, files, videos, community posts, email sequences and broadcasts, reviews, coupons, affiliates, the times of booked calls (their payments are in your orders), funnels and CRM deals and tasks are not in it, and are deleted after your store closes, within the time above.`,
@@ -75,14 +88,14 @@ export function refusalWords(reading: { refund: { kind: Refusal; reason: string 
   };
 }
 
-/** The confirmation email, once the money is on its way and the plan has ended. */
-export function planRefundLetter(o: { store: string; cents: number; currency: string; pending: boolean; assistant: boolean }): { subject: string; text: string } {
+/** The confirmation email, once the money is on its way and the plan has ended. `endedAt`: Store.planEndedAt as read before the plan was ended. */
+export function planRefundLetter(o: { store: string; cents: number; currency: string; pending: boolean; assistant: boolean; endedAt: string }): { subject: string; text: string } {
   const store = o.store || "your store";
   const lines = [
     `We refunded ${moneyOf(o.cents, o.currency)} for your Marktmorgen plan for ${store}, to the card or account you paid with.`,
     o.pending ? "Your bank is still processing it, and it may take a few days to show." : "Your bank may take a few days to show it.",
     "",
-    ...refundEffects({ assistant: o.assistant, over: true }),
+    ...refundEffects({ assistant: o.assistant, endedAt: o.endedAt }),
     "",
     "If you have a question, reply to this email.",
     "",
@@ -128,14 +141,14 @@ export function planRefundNotMadeEndedLetter(o: { store: string }): { subject: s
 }
 
 /** When only part of a refund went through and the rest could not be made in GIVE_UP_DAYS: the plan stops at its period's end, support settles the rest. */
-export function planRefundPartLetter(o: { store: string }): { subject: string; text: string } {
+export function planRefundPartLetter(o: { store: string; plan: PlanSaid }): { subject: string; text: string } {
   const store = o.store || "your store";
   return {
     subject: `${store}: part of your refund was not made`,
     text: [
       `Only part of the refund you asked for on your Marktmorgen plan for ${store} went through; our payment provider did not take the rest.`,
       "",
-      "Your plan does not renew, and nothing more will be charged for it.",
+      planSaid(o.plan),
       `Reply to this email or write to ${SUPPORT_ADDRESS}, and we will settle the rest of your refund.`,
       "",
       "Marktmorgen",
@@ -179,20 +192,14 @@ export const REFUND_DONE: Record<string, { tone: "success" | "warn"; title: stri
  * much went through, so the letter says only that, the plan as Stripe shows it (or to check the studio when it cannot
  * be read), and who settles it (Claude 4 on #2692 and #3585).
  */
-export function planRefundUnknownLetter(o: { store: string; plan: "stops" | "renews" | "ended" | "unknown" }): { subject: string; text: string } {
+export function planRefundUnknownLetter(o: { store: string; plan: PlanSaid }): { subject: string; text: string } {
   const store = o.store || "your store";
   return {
     subject: `${store}: we could not confirm your refund`,
     text: [
       `We could not confirm how much of the refund you asked for on your Marktmorgen plan for ${store} went through.`,
       "",
-      o.plan === "stops"
-        ? "Your plan is set to stop at the end of the period you paid for, and nothing more will be charged for it."
-        : o.plan === "renews"
-          ? "Your plan goes on and renews as usual unless you cancel it in your studio."
-          : o.plan === "ended"
-            ? "Your plan has ended, and nothing more will be charged for it."
-            : "We could not read your plan just now, so check your plan in your studio to see whether it renews.",
+      planSaid(o.plan),
       `Reply to this email or write to ${SUPPORT_ADDRESS}, and we will check your refund and settle anything still owed.`,
       "",
       "Marktmorgen",

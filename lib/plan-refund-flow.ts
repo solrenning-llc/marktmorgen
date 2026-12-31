@@ -495,7 +495,7 @@ async function mail(store: Store, letter: { subject: string; text: string }, key
 
 /** The confirmation, once the plan has ended; keyed by the refund, so a retry never sends it twice. */
 async function tell(store: Store, r: { cents: number; currency: string; refundId: string; status: "succeeded" | "pending" }): Promise<void> {
-  await mail(store, planRefundLetter({ store: store.name || store.handle, cents: r.cents, currency: r.currency, pending: r.status === "pending", assistant: Boolean(store.assistantPlan?.active) }), `plan-refund-told:${r.refundId}`);
+  await mail(store, planRefundLetter({ store: store.name || store.handle, cents: r.cents, currency: r.currency, pending: r.status === "pending", assistant: Boolean(store.assistantPlan?.active), endedAt: store.planEndedAt }), `plan-refund-told:${r.refundId}`);
 }
 
 const refundOf = (r: RefundRow, earlier: boolean, ended: boolean): PlanRefundFlow => ({
@@ -733,7 +733,7 @@ export async function finishPlanRefunds(deadline: number, nowSeconds = Math.floo
           continue;
         }
         // The note is the only way to retry this notice. Keep it until the sender confirms, as for a damaged note.
-        if (!(await mail(store, planRefundPartLetter({ store: store.name || store.handle }), `plan-refund-part:${sid}:${note.at}`))) {
+        if (!(await mail(store, planRefundPartLetter({ store: store.name || store.handle, plan: planState(await subscriptionOf(note.s)) }), `plan-refund-part:${sid}:${note.at}`))) {
           counts.left += 1;
           continue;
         }

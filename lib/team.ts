@@ -248,7 +248,10 @@ async function saveTeam(sid: string, team: Team): Promise<void> {
     required = parseTeam(await teamRecord(sid)).requireTwoStep === true;
   }
   const kept: Team = { members: team.members, invites: team.invites, ...(required ? { requireTwoStep: true } : {}) };
-  await redisPipeline([["SET", teamKey(sid), JSON.stringify(kept)]]);
+  // Kept only on an exact "OK" (#4188): any other answer is not known to be kept, and throws, so nobody is told of a
+  // change to the team, the two-step rule above all, that may not have been written.
+  const written = repliesFor(await redisPipeline([["SET", teamKey(sid), JSON.stringify(kept)]]), 1);
+  if (!written || written[0] !== "OK") throw new UnknownReplyError("a team's record write");
 }
 
 /**

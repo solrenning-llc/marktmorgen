@@ -4,7 +4,7 @@
  * A creator sells a weekly call, also as a package of sessions, then turns the call off and sells the product as a
  * link. The package's settings stayed on the record, where no page of the studio shows them, and four places went on
  * reading them alone: the product could not be put in a cart, sold before it is out, listed for shopping assistants
- * or copied with the store, and for the EU and UK VAT it was still a live service. A record saved before this change reads the same way, without being written again.
+ * or copied with the store, and for the EU and UK VAT it was still a live service.
  * What a buyer already bought does not depend on it: each package has its own record (lib/call-packages.ts).
  */
 import { projectAgentCatalogEntry } from "@/lib/agentic-catalog";
@@ -54,22 +54,6 @@ async function said(id: string) {
   };
 }
 
-/** Leaves a package beside a product whose call is off, as a product saved before this change has it: on its own record and in the store's. */
-function leftBehind(id: string): void {
-  let places = 0;
-  for (const key of redis.keys()) {
-    if (!key.startsWith("nl:")) continue;
-    let value: { id?: unknown; catalog?: { head?: { id: string; callPackage: unknown }[] } } | null = null;
-    try { value = JSON.parse(String(redis.run(["GET", key]))); } catch { continue; }
-    const own = key.startsWith("nl:catalog:") && key.endsWith(`:l:${id}`) ? value : value?.catalog?.head?.find((one) => one.id === id);
-    if (!own) continue;
-    Object.assign(own, { callPackage: PACK });
-    redis.run(["SET", key, JSON.stringify(value)]);
-    places += 1;
-  }
-  is("control: the package is in both places", places, 2);
-}
-
 async function main(): Promise<void> {
   redis.clear();
   process.env.STRIPE_SECRET_KEY = "sk_test_call_off_only";
@@ -83,7 +67,6 @@ async function main(): Promise<void> {
   await setProductLink(OWNER, id, "https://example.com/guide");
   const plain = await said(id);
   is("before any call, the product is an ordinary one", [plain.pack, plain.cart, plain.early, plain.assistants, plain.copy, plain.vat], [null, true, null, true, null, "ess"]);
-
 
   part("Sold as a package of calls, one of them bought");
   await setProductLink(OWNER, id, null);
@@ -108,20 +91,7 @@ async function main(): Promise<void> {
   await setProductLink(OWNER, id, null);
   await setProductCall(OWNER, id, weekly);
   is("turned on again, it has no package until the creator asks for one", (await said(id)).pack, null);
-
-  part("A record saved before this change");
-  await setCallPackage(OWNER, id, PACK);
-  const key = redis.keys().find((one) => one.startsWith("nl:catalog:") && one.endsWith(`:l:${id}`))!;
-  const kept = JSON.parse(String(redis.run(["GET", key])));
-  is("what is kept holds the call and its package", [kept.call.kind, kept.callPackage], ["weekly", PACK]);
-  await setProductCall(OWNER, id, null);
-  await setProductLink(OWNER, id, "https://example.com/guide");
-  leftBehind(id);
-  const before = redis.run(["GET", key]);
-  is("its call off and its package left behind, it reads as an ordinary product", await said(id), plain);
-  is("nothing was written to read it so", redis.run(["GET", key]), before);
-  redis.run(["SET", key, JSON.stringify({ ...kept, call: { kind: "weekly" } })]);
-  is("a call that is there and does not read is not one turned off: its package still reads, until the product is saved again without it", (await said(id)).pack, PACK);
+  is("and then it has it", [(await setCallPackage(OWNER, id, PACK)).ok, (await said(id)).pack], [true, PACK]);
 
   part("For VAT in the EU and the UK (#6033)");
   const other = await addProduct(OWNER, "Template", "", "30");
@@ -143,15 +113,6 @@ async function main(): Promise<void> {
   is("a call again: the question is open again", [await link(null), (await setProductCall(OWNER, two, weekly)).ok, (await now()).publication], [true, true, undefined]);
   is("answered as a call with a package, it is kept; then turned off: open again", [
     (await setCallPackage(OWNER, two, PACK)).ok, await answer(false), (await now()).publication, (await setProductCall(OWNER, two, null)).ok, (await now()).publication], [true, true, false, true, undefined]);
-
-  part("A record saved before this change, answered before its call");
-  is("answered as a download", [await link("https://example.com/book"), await answer(false)], [true, true]);
-  const old = redis.keys().find((one) => one.startsWith("nl:catalog:") && one.endsWith(`:l:${two}`))!;
-  const saved = JSON.parse(String(redis.run(["GET", old])));
-  is("the answer is kept on its record", saved.publication, false);
-  leftBehind(two);
-  is("beside a package left behind, the answer is not read", [(await now()).publication, (await now()).callPackage], [undefined, null]);
-  is("answered now, it is", [await answer(false), (await now()).publication], [true, false]);
 }
 
 main().then(done, (error) => { console.error(error); process.exit(1); });

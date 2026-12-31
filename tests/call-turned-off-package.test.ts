@@ -7,6 +7,10 @@
  * or copied with the store, and for the EU and UK VAT it was still a live service.
  * What a buyer already bought does not depend on it: each package has its own record (lib/call-packages.ts).
  */
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { CallEditor } from "@/components/call-editor";
 import { projectAgentCatalogEntry } from "@/lib/agentic-catalog";
 import { cartable } from "@/lib/cart-rules";
 import { readListing, readProduct } from "@/lib/catalog";
@@ -81,6 +85,13 @@ async function main(): Promise<void> {
 
   part("A setting of the call saved again keeps the package");
   is("other minutes, same package", [(await setProductCall(OWNER, id, { ...weekly, minutes: 45 } as CallSetup)).ok, (await said(id)).pack], [true, PACK]);
+  const screen = async () => {
+    const product = (await readProduct((await storeForEmail(OWNER))!, id))!;
+    return renderToStaticMarkup(createElement(AppRouterContext.Provider, { value: {} as never }, createElement(CallEditor, { product, email: OWNER }))).replace(/<!-- -->/g, "");
+  };
+  const says = /<p id="(call-off-[^"]+)"[^>]*>Its package is erased if you stop selling it as a call\. Buyers keep the sessions they already bought\.<\/p>/;
+  const told = await screen();
+  is("the studio says what goes with it, on the button's own description", [says.test(told), told.includes(`aria-describedby="${says.exec(told)?.[1]}"`)], [true, true]);
 
   part("Turned off");
   const off = await setProductCall(OWNER, id, null);
@@ -91,6 +102,7 @@ async function main(): Promise<void> {
   await setProductLink(OWNER, id, null);
   await setProductCall(OWNER, id, weekly);
   is("turned on again, it has no package until the creator asks for one", (await said(id)).pack, null);
+  is("with no package, the studio says nothing of one", (await screen()).includes("call-off-"), false);
   is("and then it has it", [(await setCallPackage(OWNER, id, PACK)).ok, (await said(id)).pack], [true, PACK]);
 
   part("For VAT in the EU and the UK (#6033)");

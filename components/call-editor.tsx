@@ -668,6 +668,11 @@ export function CallEditor({ product, email, meetings = [] }: { product: Product
             </p>
           </>
         )}
+        {product.callPackage ? (
+          <p id={`call-off-${product.id}`} className="mt-1 text-sm text-ink-soft">
+            Its package is erased if you stop selling it as a call. Buyers keep the sessions they already bought.
+          </p>
+        ) : null}
         <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-sm font-bold">
           <button
             type="button"
@@ -682,6 +687,7 @@ export function CallEditor({ product, email, meetings = [] }: { product: Product
           <button
             type="button"
             aria-busy={busy} disabled={busy}
+            aria-describedby={product.callPackage ? `call-off-${product.id}` : undefined}
             onClick={() => send({ id: product.id, remove: true }, live ? "It's no longer sold as live sessions." : "It's no longer sold as a call.")}
             className="inline-flex min-h-11 -my-2.5 items-center text-ink-soft underline underline-offset-4 transition hover:text-danger"
           >

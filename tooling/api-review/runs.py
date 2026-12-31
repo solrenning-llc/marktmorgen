@@ -150,9 +150,10 @@ def changed(c, pr, given):
 def redis_scripts(c, base, head, files):
     """Which of the product's files have a script of Redis that the files changed from base to head change, and which of
     those files are tests of one. A script is a text of the code that calls Redis, a comment too. It changes when its
-    words do, or when something that it takes in (${NAME}) does: a name on a changed line of its own file, or, in any
-    file, one declared at the margin whose declaration changed, or takes in another one that did. A changed file with a
-    call outside such a text, and one of REDIS_TESTS, count whole. What is put in a script any other way is not seen."""
+    words do, or when something that it takes in (${NAME}) does: a name on a changed line of its own file, or one
+    declared at the margin of any file whose declaration changed, or takes in another one that did; in a file that the
+    PR leaves as it is, only one that begins its ${...}. A changed file with a call outside such a text, and one of
+    REDIS_TESTS, count whole. What is put in a script any other way is not seen."""
     ours = [p for p in files if p.endswith((".ts", ".tsx", ".mjs", ".js")) and not p.startswith("tests/")]
     held = {p for p in files if any(fnmatch.fnmatchcase(p, t) for t in REDIS_TESTS)}
     texts, changed = {p: [shown(c, at, p) for at in (base, head)] for p in ours}, set()

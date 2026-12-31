@@ -116,9 +116,15 @@ await t.test("an unconfirmed HDEL cannot claim the finished recovery note is gon
   const shop = await paidShop();
   const store = await shop.store();
   redis.pipeline = async (commands) => isNote(commands, "HDEL") ? [] : original(commands);
-  await assert.rejects(() => refundAndEndPlan(store, NOW));
+  const told = await refundAndEndPlan(store, NOW);
+  // Said as it is, made and ended (#6296): "nothing was refunded" is what a throw here was told as.
+  assert.deepEqual(told.ok && [told.ended, told.cents], [true, 6_900]);
   assert.equal(shop.refunds().length, 1, "the refund itself stays idempotently recorded");
   assert.equal(typeof (await original([["HGET", ENDING_KEY, store.sid]]))[0], "string", "an unconfirmed deletion keeps the recovery note");
+  redis.pipeline = original;
+  const letters = new Set(world.emails.map((letter) => letter.key));
+  assert.deepEqual(await finishPlanRefunds(Date.now() + 10_000, NOW + 60), { ended: 1, dropped: 0, left: 0 }, "the daily job lets the note go");
+  assert.deepEqual([shop.refunds().length, new Set(world.emails.map((letter) => letter.key)), await shop.note()], [1, letters, null], "with no second refund, and no letter under another key");
 });
 
 await t.test("an unknown HGETALL is not an empty recovery job", async () => {

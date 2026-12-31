@@ -496,6 +496,13 @@ async function tell(store: Store, r: { cents: number; currency: string; refundId
   await mail(store, planRefundLetter({ store: store.name || store.handle, cents: r.cents, currency: r.currency, pending: r.status === "pending", assistant: Boolean(store.assistantPlan?.active) }), `plan-refund-told:${r.refundId}`);
 }
 
+/**
+ * Drops the note of a refund that is made and whose plan has ended. That is so whether or not this answers, and is told
+ * and emailed as such (#6296): a note left behind is read again by the daily job, whose letter has the same key.
+ */
+const dropDone = (sid: string): Promise<void> =>
+  dropNote(sid).catch((error) => console.error("dropping the note of a finished plan refund failed", error));
+
 const refundOf = (r: RefundRow, earlier: boolean, ended: boolean): PlanRefundFlow => ({
   ok: true,
   cents: r.amount,
@@ -555,7 +562,7 @@ export async function refundAndEndPlan(store: Store, nowSeconds = Math.floor(Dat
     const finish = async (settled: boolean): Promise<boolean> => {
       if (!settled) return false;
       const ended = await endPlanNow(store, id);
-      if (ended) await dropNote(store.sid);
+      if (ended) await dropDone(store.sid);
       return ended;
     };
 
@@ -700,7 +707,7 @@ export async function finishPlanRefunds(deadline: number, nowSeconds = Math.floo
       if (found.kind === "found") {
         // Still pending: looked at again tomorrow, the stop kept, so nothing renews meanwhile.
         if (found.settled && (await endPlanNow(store, note.s))) {
-          await dropNote(sid);
+          await dropDone(sid);
           const result = refundOf(found.refund, false, true);
           if (result.ok) await tell(store, result);
           counts.ended += 1;

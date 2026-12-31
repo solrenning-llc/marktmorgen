@@ -50,7 +50,14 @@ export async function POST(request: NextRequest) {
   if (room === "unknown") return told("unread");
   if (!room) return told("later");
   // The pass is taken before anything else: a second click or an old tab has none.
-  const shown = await takeReview(store.sid, token);
+  let shown: number | null;
+  try {
+    shown = await takeReview(store.sid, token);
+  } catch (error) {
+    // Nothing was asked of Stripe yet: the review page is opened again, with a new pass.
+    console.error("plan-refund: the review page's pass could not be taken", error);
+    return told((await underway()) ? "busy" : "unread");
+  }
   if (shown === null) return told((await underway()) ? "busy" : "review");
 
   let done;

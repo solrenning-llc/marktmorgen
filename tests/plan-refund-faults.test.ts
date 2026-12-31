@@ -1,0 +1,113 @@
+/**
+ * The plan refund (app/api/billing/refund/route.ts, lib/plan-refund-flow.ts) with a failure at each of its steps in
+ * turn (tests/fault-sim.ts), then what follows it for real: the daily job, and the creator asking again when nothing
+ * was given back. Stripe and Resend are the stand-ins of tests/plan-refund-stripe-world.ts; nothing real is reached.
+ */
+import { NextRequest } from "next/server";
+import { store as redis } from "./redis-stub";
+import { done, is, part } from "./check";
+import { FAILURES, withFailure } from "./fault-sim";
+import { POST } from "@/app/api/billing/refund/route";
+import { FLOW_LOCK_SECONDS, SETTLE_SECONDS, finishPlanRefunds, issueReview } from "@/lib/plan-refund-flow";
+import { who } from "./plan-refund-route-world";
+import { DAY, paidShop, world } from "./plan-refund-stripe-world";
+
+const CENTS = 6_900;
+const post = async (review: string) => {
+  const response = await POST(new NextRequest("https://local.example/api/billing/refund", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: `review=${encodeURIComponent(review)}` }));
+  return new URL(response.headers.get("location")!).searchParams.get("done");
+};
+type Shop = Awaited<ReturnType<typeof paidShop>>;
+const given = (s: Shop) => s.refunds().reduce((sum, r) => sum + Number(r.amount), 0);
+/** The letters that say the refund was made, once for each of Resend's keys: it sends one key once. */
+const letters = (s: Shop, to: string) => new Set(world.emails.filter((e) => e.to === to && e.subject.endsWith("was refunded")).map((e) => e.key)).size;
+/** Answers whose page says that nothing was refunded. */
+const NOTHING = new Set(["error", "none", "changed", "review", "later", "unread"]);
+
+async function run(at: number, how: (typeof FAILURES)[number]) {
+  const wrong: string[] = [];
+  // Only this shop's: Stripe's own page holds 100 at most, and the stand-in gives them all in one.
+  world.refunds.length = 0;
+  world.emails.length = 0;
+  const shop = await paidShop();
+  who.store = await shop.store();
+  const to = who.store.email;
+  const pass = await issueReview(who.store.sid, CENTS);
+  const { answer, threw, steps } = await withFailure(at, how, () => post(pass));
+  const mailFailed = at > 0 && (steps[at - 1] ?? "").includes("api.resend.com") || how === "outage";
+  if (threw) wrong.push(`the page failed: ${String(threw)}`);
+  if (given(shop) > CENTS) wrong.push(`refunded ${given(shop)}`);
+  if (answer === "refunded" && (given(shop) !== CENTS || shop.sub().status !== "canceled" || (await shop.store()).subscriptionActive)) wrong.push("told refunded, and it is not all done");
+  if (answer === "refunded" && !mailFailed && letters(shop, to) !== 1) wrong.push(`told refunded, with ${letters(shop, to)} letters`);
+  if (NOTHING.has(answer ?? "") && given(shop) > 0) wrong.push(`told "${answer}", and ${given(shop)} was refunded`);
+  // The daily job, on two days, once the lock a stopped request left has gone.
+  redis.advance((FLOW_LOCK_SECONDS + 1) * 1000);
+  const now = Math.floor(Date.now() / 1000);
+  for (const later of [SETTLE_SECONDS + 60, DAY]) await finishPlanRefunds(Date.now() + 60_000, now + later);
+  if (given(shop) === 0) {
+    if (shop.sub().cancel_at_period_end) wrong.push(`told "${answer}": nothing refunded, and the plan is left to stop`);
+    if (shop.sub().status !== "active") wrong.push("nothing refunded, and the plan ended");
+    who.store = await shop.store();
+    const again = await post(await issueReview(who.store.sid, CENTS));
+    if (again !== "refunded") wrong.push(`asked again: ${again}`);
+  }
+  if (given(shop) !== CENTS || shop.refunds().length !== 1) wrong.push(`in the end ${shop.refunds().length} refunds of ${given(shop)}`);
+  if (shop.sub().status !== "canceled" || (await shop.store()).subscriptionActive) wrong.push(`told "${answer}": in the end the plan is ${String(shop.sub().status)}, the store ${(await shop.store()).subscriptionActive ? "on it" : "off it"}`);
+  if (await shop.note()) wrong.push("the note is left");
+  // The letter is asked of Resend once, after the page's own answer is known (`mail` in lib/plan-refund-flow.ts): Resend down is no letter.
+  if (letters(shop, to) < 1 && !(answer === "refunded" && mailFailed)) wrong.push(`told "${answer}": in the end no letter says it was refunded`);
+  return { wrong, steps, answer };
+}
+
+async function main() {
+  redis.clear();
+  process.env.STRIPE_SECRET_KEY = "sk_test_a_stand_in_key_for_tests_only";
+  process.env.RESEND_API_KEY = "re_a_stand_in_key_for_tests_only";
+  const say = console.error;
+  console.error = () => undefined;
+  const clean = await run(0, "refused");
+  part(`No failure: ${clean.steps.length} steps`);
+  is("refunded once, ended and told", [clean.wrong, clean.answer], [[], "refunded"]);
+  for (const how of FAILURES) {
+    part(`Each step ${how}`);
+    for (let at = 1; at <= clean.steps.length; at += 1) {
+      const { wrong, steps } = await run(at, how);
+      is(`${at}. ${steps[at - 1] ?? "not reached"}`, wrong, []);
+    }
+  }
+  // A refund after which nothing answered any more is the daily job's to finish.
+  const after = clean.steps.indexOf("POST api.stripe.com/v1/refunds") + 2;
+  const job = async (at: number, how: (typeof FAILURES)[number]) => {
+    world.refunds.length = 0;
+    world.emails.length = 0;
+    const shop = await paidShop();
+    who.store = await shop.store();
+    const to = who.store.email;
+    const pass = await issueReview(who.store.sid, CENTS);
+    const { answer: told } = await withFailure(after, "outage", () => post(pass));
+    redis.advance((FLOW_LOCK_SECONDS + 1) * 1000);
+    const now = Math.floor(Date.now() / 1000);
+    const { steps } = await withFailure(at, how, () => finishPlanRefunds(Date.now() + 60_000, now + SETTLE_SECONDS + 60));
+    const mailFailed = (steps[at - 1] ?? "").includes("api.resend.com") || how === "outage";
+    redis.advance((FLOW_LOCK_SECONDS + 1) * 1000);
+    await finishPlanRefunds(Date.now() + 60_000, now + DAY);
+    const wrong: string[] = [];
+    if (told === "refunded" || NOTHING.has(told ?? "")) wrong.push(`told "${told}" before the job`);
+    if (shop.refunds().length !== 1 || shop.sub().status !== "canceled" || (await shop.store()).subscriptionActive || (await shop.note())) wrong.push("not finished");
+    if (letters(shop, to) !== 1 && !mailFailed) wrong.push(`${letters(shop, to)} letters`);
+    return { wrong, steps };
+  };
+  const day = await job(0, "refused");
+  part(`The daily job, no failure: ${day.steps.length} steps`);
+  is("ended and told", day.wrong, []);
+  for (const how of FAILURES) {
+    part(`The daily job, each step ${how}`);
+    for (let at = 1; at <= day.steps.length; at += 1) {
+      const { wrong, steps } = await job(at, how);
+      is(`${at}. ${steps[at - 1] ?? "not reached"}`, wrong, []);
+    }
+  }
+  console.error = say;
+  done();
+}
+main().catch((error) => { console.error(error); process.exit(1); });

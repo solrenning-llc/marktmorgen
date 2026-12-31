@@ -14,8 +14,12 @@ export type Failure =
   /** Done, and answered 200 with an object that says nothing. The database, which has no such answer, throws. */
   | "empty"
   /** From this step on nothing answers, until the flow is over. */
-  | "outage";
-export const FAILURES: readonly Failure[] = ["refused", "lost", "empty", "outage"];
+  | "outage"
+  /** Two in a row: the answer lost, and the next step, which often asks what became of it, refused. */
+  | "lost, the next refused"
+  /** The answer lost, and from the next step on nothing answers. */
+  | "lost, then outage";
+export const FAILURES: readonly Failure[] = ["refused", "lost", "empty", "outage", "lost, the next refused", "lost, then outage"];
 
 type Commands = (string | number)[][];
 
@@ -24,25 +28,28 @@ export async function withFailure<T>(at: number, how: Failure, flow: () => Promi
   const pipeline = redis.pipeline;
   const real = globalThis.fetch;
   const steps: string[] = [];
-  const failsNow = (step: string): boolean => {
+  /** How this step fails, or null. */
+  const failing = (step: string): "refused" | "lost" | "empty" | null => {
     steps.push(step);
-    return at > 0 && (steps.length === at || (how === "outage" && steps.length > at));
+    const past = steps.length - at;
+    if (at === 0 || past < 0) return null;
+    if (past === 0) return how === "empty" || how === "refused" ? how : how === "outage" ? "refused" : "lost";
+    return how.endsWith("outage") || (past === 1 && how === "lost, the next refused") ? "refused" : null;
   };
-  const before = how === "refused" || how === "outage";
   redis.pipeline = (async (commands: Commands) => {
-    const fails = failsNow(`redis ${commands.map((c) => `${c[0]} ${c[0] === "EVAL" ? String(c[1]).split("\n")[0].slice(0, 60) : c[1]}`).join(", ").slice(0, 140)}`);
-    if (fails && before) throw new Error("a stand-in database failure");
+    const fails = failing(`redis ${commands.map((c) => `${c[0]} ${c[0] === "EVAL" ? String(c[1]).split("\n")[0].slice(0, 60) : c[1]}`).join(", ").slice(0, 140)}`);
+    if (fails === "refused") throw new Error("a stand-in database failure");
     const replies = await pipeline.call(redis, commands);
     if (fails) throw new Error("a stand-in lost database answer");
     return replies;
   }) as typeof redis.pipeline;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input instanceof Request ? input.url : input));
-    const fails = failsNow(`${init?.method ?? "GET"} ${url.hostname}${url.pathname}`);
-    if (fails && before) return new Response(JSON.stringify({ error: { message: "down", type: "api_error" } }), { status: 500, headers: { "content-type": "application/json" } });
+    const fails = failing(`${init?.method ?? "GET"} ${url.hostname}${url.pathname}`);
+    if (fails === "refused") return new Response(JSON.stringify({ error: { message: "down", type: "api_error" } }), { status: 500, headers: { "content-type": "application/json" } });
     const answer = await real(input, init);
     if (!fails) return answer;
-    if (how === "lost") throw new TypeError("fetch failed");
+    if (fails === "lost") throw new TypeError("fetch failed");
     return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
   }) as typeof fetch;
   try {

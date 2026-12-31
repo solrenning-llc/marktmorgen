@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { away, creatorFrom, studioPath } from "@/lib/studio-route";
 import { limited, withinLimit, unknownLimit } from "@/lib/request-guard";
-import { refundAndEndPlan, takeReview } from "@/lib/plan-refund-flow";
+import { PlanRefundMadeError, refundAndEndPlan, takeReview } from "@/lib/plan-refund-flow";
 import { refundUnderway } from "@/lib/plan-refund-underway";
 
 /**
@@ -65,8 +65,9 @@ export async function POST(request: NextRequest) {
     done = await refundAndEndPlan(store, undefined, shown);
   } catch (error) {
     // The note is written before any money moves, so with none nothing was done; with one, the daily job decides.
+    // A refund that was made is never told as nothing refunded, whatever became of its note.
     console.error("plan-refund: the refund request failed part way", error);
-    return told((await underway()) ? "unsure" : "error");
+    return told(error instanceof PlanRefundMadeError || (await underway()) ? "unsure" : "error");
   }
   if (done.ok) return told(done.ended ? "refunded" : "ending");
   if (done.reason === "busy") return told("busy");

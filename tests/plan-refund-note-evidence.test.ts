@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ENDING_KEY, GIVE_UP_DAYS, finishPlanRefunds, refundAndEndPlan } from "@/lib/plan-refund-flow";
+import { PlanRefundMadeError, ENDING_KEY, GIVE_UP_DAYS, finishPlanRefunds, refundAndEndPlan } from "@/lib/plan-refund-flow";
 import { redisPipeline } from "@/lib/redis";
 import { setCancelAtPeriodEnd } from "@/lib/billing";
 import { store as redis } from "./redis-stub";
@@ -115,28 +115,53 @@ await t.test("an unconfirmed HDEL cannot claim the finished recovery note is gon
   await reset();
   const shop = await paidShop();
   const store = await shop.store();
-  process.env.RESEND_API_KEY = "re_a_stand_in_key_for_tests_only";
-  world.emails = [];
   redis.pipeline = async (commands) => isNote(commands, "HDEL") ? [] : original(commands);
-  const told = await refundAndEndPlan(store, NOW).finally(() => { redis.pipeline = original; });
-  // Made and ended (#6296): "nothing was refunded" is what a throw here was told as.
-  assert.deepEqual(told.ok && [told.ended, told.cents], [true, 6_900]);
+  await assert.rejects(() => refundAndEndPlan(store, NOW));
   assert.equal(shop.refunds().length, 1, "the refund itself stays idempotently recorded");
   assert.equal(typeof (await original([["HGET", ENDING_KEY, store.sid]]))[0], "string", "an unconfirmed deletion keeps the recovery note");
-  assert.deepEqual(await finishPlanRefunds(Date.now() + 10_000, NOW + 60), { ended: 1, dropped: 0, left: 0 }, "the daily job lets the note go");
-  assert.deepEqual([shop.refunds().length, world.emails.map((letter) => letter.subject.endsWith("was refunded")), await shop.note()], [1, [true], null], "with no second refund and no second letter");
+});
 
-  // Two payments, one given back by an earlier request: the page tells the rest and the daily job the whole, under one key, which the sender takes once.
+await t.test("a removal with its answer lost and its email refused puts the note back, and the daily job emails once (#6296)", async () => {
   await reset();
+  process.env.RESEND_API_KEY = "re_a_stand_in_key_for_tests_only";
   world.emails = [];
-  const two = await paidShop({ at: NOW - 20 * DAY });
-  two.addPayment(NOW - 2 * DAY);
+  const shop = await paidShop();
+  let lost = false;
+  redis.pipeline = async (commands) => {
+    const answer = await original(commands);
+    if (lost || !isNote(commands, "HDEL")) return answer;
+    lost = true;
+    return [];
+  };
+  // Refused for certain (a 500 may have been taken, and is never sent again under its key).
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
+    new URL(String(input instanceof Request ? input.url : input)).hostname === "api.resend.com"
+      ? new Response(JSON.stringify({ name: "validation_error", message: "no" }), { status: 422, headers: { "content-type": "application/json" } })
+      : real(input, init)) as typeof fetch;
+  // Thrown, so a withdrawal still tells support (lib/plan-withdrawal.ts), and the page never says that nothing was refunded.
+  await assert.rejects(async () => refundAndEndPlan(await shop.store(), NOW), PlanRefundMadeError);
+  globalThis.fetch = real;
+  redis.pipeline = original;
+  assert.notEqual(await shop.note(), null, "the note is back");
+  assert.deepEqual(await finishPlanRefunds(Date.now() + 10_000, NOW + 60), { ended: 1, dropped: 0, left: 0 });
+  assert.deepEqual([shop.refunds().length, world.emails.map((letter) => letter.subject.endsWith("was refunded")), await shop.note()], [1, [true], null]);
+  delete process.env.RESEND_API_KEY;
+});
+
+await t.test("two payments given back by two requests, and a note that stays: one email, of the whole", async () => {
+  await reset();
+  process.env.RESEND_API_KEY = "re_a_stand_in_key_for_tests_only";
+  world.emails = [];
+  const shop = await paidShop({ at: NOW - 20 * DAY });
+  shop.addPayment(NOW - 2 * DAY);
   world.refundsLeft = 1;
-  await refundAndEndPlan(await two.store(), NOW).finally(() => { world.refundsLeft = null; });
+  await refundAndEndPlan(await shop.store(), NOW).finally(() => { world.refundsLeft = null; });
   redis.pipeline = async (commands) => isNote(commands, "HDEL") ? [] : original(commands);
-  await refundAndEndPlan(await two.store(), NOW + 60).finally(() => { redis.pipeline = original; });
+  await assert.rejects(async () => refundAndEndPlan(await shop.store(), NOW + 60), PlanRefundMadeError);
+  redis.pipeline = original;
   await finishPlanRefunds(Date.now() + 10_000, NOW + 120);
-  assert.deepEqual([new Set(world.emails.map((letter) => letter.key)).size, await two.note()], [1, null]);
+  assert.deepEqual(world.emails.map((letter) => letter.text.includes("$138")), [true]);
   delete process.env.RESEND_API_KEY;
 });
 

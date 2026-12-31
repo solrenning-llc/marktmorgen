@@ -153,7 +153,7 @@ const DECIDED_LATER = "We check it again every day and email you once it is deci
  */
 export const REFUND_DONE: Record<string, { tone: "success" | "warn"; title: string; body: string }> = {
   refunded: { tone: "success", title: "Your payment was refunded", body: "Your plan has ended. We sent you an email with the amount and what happens next. Your bank may take a few days to show the refund." },
-  ending: { tone: "success", title: "Your refund is on its way", body: "Our payment provider is still processing it. We end your plan once it goes through and email you then. If it does not go through, nothing is refunded, your plan goes on, and we email you to say so." },
+  ending: { tone: "success", title: "Your refund is on its way", body: "It is not finished yet. We check it every day and email you once it is: to say that you were refunded and your plan has ended, or that the refund did not go through and what happens with your plan." },
   busy: { tone: "warn", title: "Your refund is already being handled", body: `An earlier request for it has not finished yet, so there is nothing to confirm here now. ${DECIDED_LATER}` },
   review: { tone: "warn", title: "This confirmation was not used", body: "It was used already, or a newer copy of this page was opened. Check the amount below and confirm again if you still want the refund." },
   unchecked: { tone: "warn", title: "This confirmation was not used", body: "We could not check it just now. Open this page again in a few minutes, check what it says, and confirm again if you still want the refund." },

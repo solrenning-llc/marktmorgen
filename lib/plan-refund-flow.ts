@@ -491,21 +491,30 @@ async function mail(store: Store, letter: { subject: string; text: string }, key
   return sent;
 }
 
-type Told = { cents: number; currency: string; status: "succeeded" | "pending" };
-/** The confirmation, once the plan has ended; keyed by the request's note (`at`), so the page and the daily job never send two. */
-async function tell(store: Store, r: Told, at: number): Promise<void> {
-  await mail(store, planRefundLetter({ store: store.name || store.handle, cents: r.cents, currency: r.currency, pending: r.status === "pending", assistant: Boolean(store.assistantPlan?.active) }), `plan-refund-told:${store.sid}:${at}`);
+/** The confirmation, once the plan has ended; keyed by the refund, so a retry never sends it twice. */
+async function tell(store: Store, r: { cents: number; currency: string; refundId: string; status: "succeeded" | "pending" }): Promise<boolean> {
+  return mail(store, planRefundLetter({ store: store.name || store.handle, cents: r.cents, currency: r.currency, pending: r.status === "pending", assistant: Boolean(store.assistantPlan?.active) }), `plan-refund-told:${r.refundId}`);
 }
 
 /**
- * The last of a refund that is made and whose plan has ended: the creator is emailed, and only then the note goes, so a
- * run cut short, or a removal whose answer was lost, never leaves them with no email (#6296). A note that is still
- * there is the daily job's: it finds the same refund and comes here again, with the same key.
+ * Drops the note of a refund that is decided, then sends its letter. A removal whose answer was lost is read again: the
+ * note gone, the letter goes as if it had been answered (#6296). When it may still be there, or that letter is not
+ * taken, the note is put back for the daily job, which finishes and emails, and this throws, as nothing is settled yet.
  */
-async function tellAndDrop(store: Store, r: Told, at: number): Promise<void> {
-  await tell(store, r, at);
-  await dropNote(store.sid).catch((error) => console.error("dropping the note of a finished plan refund failed", error));
+async function dropThenMail(sid: string, note: Note, letter: () => Promise<boolean>): Promise<void> {
+  try {
+    await dropNote(sid);
+  } catch (error) {
+    const gone = await noteOf(sid).then((left) => left === null, () => false);
+    if (gone && (await letter())) return;
+    await writeNote(sid, note);
+    throw error;
+  }
+  await letter();
 }
+
+/** The refund was made and the plan has ended, but the last of it threw (dropThenMail): never told as "nothing was refunded". */
+export class PlanRefundMadeError extends Error {}
 
 const refundOf = (r: RefundRow, earlier: boolean, ended: boolean): PlanRefundFlow => ({
   ok: true,
@@ -567,6 +576,13 @@ export async function refundAndEndPlan(store: Store, nowSeconds = Math.floor(Dat
       if (!settled) return false;
       return endPlanNow(store, id);
     };
+    const close = async (r: Parameters<typeof tell>[1]): Promise<void> => {
+      try {
+        await dropThenMail(store.sid, note, () => tell(store, r));
+      } catch (error) {
+        throw new PlanRefundMadeError("the refund was made and the plan ended; its note or its email is not settled", { cause: error });
+      }
+    };
 
     if (weStop) {
       try {
@@ -582,14 +598,14 @@ export async function refundAndEndPlan(store: Store, nowSeconds = Math.floor(Dat
     });
     if (made.ok) {
       const ended = await finish(made.status === "succeeded");
-      if (ended) await tellAndDrop(store, made, note.at);
+      if (ended) await close(made);
       return { ok: true, cents: made.cents, currency: made.currency, refundId: made.refundId, status: made.status, ended, earlier: false };
     }
     // Not made now: one made before (an earlier request, or this one whose answer was lost) is looked for.
     const found = note.p ? await partsOutcome(store.sid, note.p) : await findPlanRefund(store.sid, note.at, nowSeconds);
     if (found.kind === "found") {
       const result = refundOf(found.refund, made.reason !== "failed", await finish(found.settled));
-      if (result.ok && result.ended) await tellAndDrop(store, result, note.at);
+      if (result.ok && result.ended) await close(result);
       return result;
     }
     // "failed" may hide a refund Stripe makes after we stopped waiting, and an earlier note one we have not seen.
@@ -710,7 +726,7 @@ export async function finishPlanRefunds(deadline: number, nowSeconds = Math.floo
         // Still pending: looked at again tomorrow, the stop kept, so nothing renews meanwhile.
         if (found.settled && (await endPlanNow(store, note.s))) {
           const result = refundOf(found.refund, false, true);
-          if (result.ok) await tellAndDrop(store, result, note.at);
+          if (result.ok) await dropThenMail(sid, note, () => tell(store, result));
           counts.ended += 1;
         } else counts.left += 1;
         continue;
@@ -752,18 +768,18 @@ export async function finishPlanRefunds(deadline: number, nowSeconds = Math.floo
         counts.left += 1;
         continue;
       }
+      let kept: Note = note;
       if (note.m === 1 && back === "live") {
         // Our stop is gone: the note says so before it is dropped, so a lost removal never lets a later run take back
         // a stop the creator set themselves since (comment 6807195181 on #3585). Not when the plan has ended: the note
         // keeps m: 1, so a run after a lost removal reads the plan again and says it ended, never that it renews
         // (Codex Y on #3740). An ended plan has no stop left for a later run to take back.
-        await writeNote(sid, { ...note, m: 0 });
+        kept = { ...note, m: 0 };
+        await writeNote(sid, kept);
       }
       // Read and none was made: the creator saw "nothing was refunded" or "we check every day", so it reaches them by email.
       const letter = back === "ended" ? planRefundNotMadeEndedLetter : planRefundNotMadeLetter;
-      // Before the note goes, so a lost removal never leaves them with no email; the key is the note's.
-      await mail(store, letter({ store: store.name || store.handle }), `plan-refund-none:${sid}:${note.at}`);
-      await dropNote(sid);
+      await dropThenMail(sid, kept, () => mail(store, letter({ store: store.name || store.handle }), `plan-refund-none:${sid}:${note.at}`));
       counts.dropped += 1;
     } catch (error) {
       console.error(`plan-refund: the note for store ${sid} is not decided yet; tried again tomorrow`, error);

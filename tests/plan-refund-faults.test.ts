@@ -8,7 +8,7 @@ import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { FAILURES, withFailure } from "./fault-sim";
 import { POST } from "@/app/api/billing/refund/route";
-import { FLOW_LOCK_SECONDS, SETTLE_SECONDS, finishPlanRefunds, issueReview } from "@/lib/plan-refund-flow";
+import { ENDING_KEY, FLOW_LOCK_SECONDS, SETTLE_SECONDS, finishPlanRefunds, issueReview } from "@/lib/plan-refund-flow";
 import { who } from "./plan-refund-route-world";
 import { DAY, paidShop, world } from "./plan-refund-stripe-world";
 
@@ -21,6 +21,9 @@ type Shop = Awaited<ReturnType<typeof paidShop>>;
 const given = (s: Shop) => s.refunds().reduce((sum, r) => sum + Number(r.amount), 0);
 /** The letters that say the refund was made, once for each of Resend's keys: it sends one key once. */
 const letters = (s: Shop, to: string) => new Set(world.emails.filter((e) => e.to === to && e.subject.endsWith("was refunded")).map((e) => e.key)).size;
+/** Whether the email itself was asked of a sender that failed: it is asked once (#6299). */
+const noMail = (steps: string[], at: number, how: (typeof FAILURES)[number]) =>
+  how.endsWith("outage") || [at, how === "lost, the next refused" ? at + 1 : at].some((step) => steps[step - 1] === "POST api.resend.com/emails");
 /** Answers whose page says that nothing was refunded. */
 const NOTHING = new Set(["error", "none", "changed", "review", "later", "unread"]);
 
@@ -34,7 +37,7 @@ async function run(at: number, how: (typeof FAILURES)[number]) {
   const to = who.store.email;
   const pass = await issueReview(who.store.sid, CENTS);
   const { answer, threw, steps } = await withFailure(at, how, () => post(pass));
-  const mailFailed = steps[at - 1] === "POST api.resend.com/emails" || how === "outage";
+  const mailFailed = noMail(steps, at, how);
   if (threw) wrong.push(`the page failed: ${String(threw)}`);
   if ((steps[at - 1] ?? "").includes("take-review") && answer !== "unchecked") wrong.push(`told "${answer}" with the pass not read`);
   if (given(shop) > CENTS) wrong.push(`refunded ${given(shop)}`);
@@ -56,7 +59,9 @@ async function run(at: number, how: (typeof FAILURES)[number]) {
   if (shop.sub().status !== "canceled" || (await shop.store()).subscriptionActive) wrong.push(`told "${answer}": in the end the plan is ${String(shop.sub().status)}, the store ${(await shop.store()).subscriptionActive ? "on it" : "off it"}`);
   if (await shop.note()) wrong.push("the note is left");
   // The letter is asked of Resend once, after the page's own answer is known (`mail` in lib/plan-refund-flow.ts): Resend down is no letter.
-  if (letters(shop, to) !== 1 && !(answer === "refunded" && mailFailed)) wrong.push(`told "${answer}": in the end ${letters(shop, to)} letters say it was refunded`);
+  // The note removed, and then nothing answered: nobody can put it back, on `main` neither. The page says "unsure".
+  const noNoteNoAnswer = how === "lost, then outage" && (steps[at - 1] ?? "").startsWith("redis HDEL") && answer === "unsure";
+  if (letters(shop, to) !== 1 && !noNoteNoAnswer && !(answer === "refunded" && mailFailed)) wrong.push(`told "${answer}": in the end ${letters(shop, to)} letters say it was refunded`);
   return { wrong, steps, answer };
 }
 
@@ -69,9 +74,6 @@ async function main() {
   const clean = await run(0, "refused");
   part(`No failure: ${clean.steps.length} steps`);
   is("refunded once, ended and told", [clean.wrong, clean.answer], [[], "refunded"]);
-  // A request cut short between the two leaves the note, so the daily job still emails (lib/plan-refund-flow.ts tellAndDrop).
-  const lettersFirst = (steps: string[]) => steps.indexOf("POST api.resend.com/emails") > 0 && steps.indexOf("POST api.resend.com/emails") < steps.findIndex((step) => step.startsWith("redis HDEL"));
-  is("emailed before the note goes", lettersFirst(clean.steps), true);
   for (const how of FAILURES) {
     part(`Each step ${how}`);
     for (let at = 1; at <= clean.steps.length; at += 1) {
@@ -92,7 +94,7 @@ async function main() {
     redis.advance((FLOW_LOCK_SECONDS + 1) * 1000);
     const now = Math.floor(Date.now() / 1000);
     const { steps } = await withFailure(at, how, () => finishPlanRefunds(Date.now() + 60_000, now + SETTLE_SECONDS + 60));
-    const mailFailed = steps[at - 1] === "POST api.resend.com/emails" || how === "outage";
+    const mailFailed = noMail(steps, at, how);
     redis.advance((FLOW_LOCK_SECONDS + 1) * 1000);
     await finishPlanRefunds(Date.now() + 60_000, now + DAY);
     const wrong: string[] = [];
@@ -105,7 +107,7 @@ async function main() {
   for (const made of [true, false]) {
     const day = await job(made, 0, "refused");
     part(`The daily job, the refund ${made ? "made" : "not made"}, no failure: ${day.steps.length} steps`);
-    is("decided and told, before the note goes", [day.wrong, lettersFirst(day.steps)], [[], true]);
+    is("decided and told", day.wrong, []);
     for (const how of FAILURES) {
       part(`The same, each step ${how}`);
       for (let at = 1; at <= day.steps.length; at += 1) {
@@ -114,6 +116,24 @@ async function main() {
       }
     }
   }
+  part("The removal's answer lost, and the note neither read nor put back");
+  const shop = await paidShop();
+  who.store = await shop.store();
+  const pass = await issueReview(who.store.sid, CENTS);
+  const real = redis.pipeline;
+  let removed = false;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    const [name, key] = commands[0];
+    if (key !== ENDING_KEY || name === "HEXISTS") return real.call(redis, commands);
+    if (removed) throw new Error("a stand-in database failure");
+    removed = name === "HDEL";
+    const replies = await real.call(redis, commands);
+    if (removed) throw new Error("a stand-in lost database answer");
+    return replies;
+  }) as typeof redis.pipeline;
+  const told = await post(pass);
+  redis.pipeline = real;
+  is("a refund that was made is not told as nothing refunded", [told, given(shop), await shop.note()], ["unsure", CENTS, null]);
   console.error = say;
   done();
 }

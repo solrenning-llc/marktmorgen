@@ -796,9 +796,9 @@ export type Paid = {
   b?: string[];
 };
 /**
- * The products inside what a PayPal order bought: those its bundle held when the order was opened, as a card checkout
- * writes them on its session (lib/bundle-rules.ts bundleMeta). An order opened before they were kept has the bundle as
- * it is now; null for a product that is no bundle.
+ * The products inside what a PayPal order bought: every one its bundle held when the order was opened. (A card checkout
+ * writes them on its session too, less any that had nothing to hand over: lib/store-checkout.ts.) An order opened before
+ * they were kept has the bundle as it is now; null for a product that is no bundle.
  */
 export function insideOrder(paid: Pick<Paid, "b">, product: Pick<Listing, "bundle">): string[] | null {
   const items = Array.isArray(paid.b) ? paid.b : (product.bundle ?? []);

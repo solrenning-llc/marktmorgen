@@ -5,7 +5,7 @@ import { useLeaveGuard } from "@/components/leave-guard";
 import { crmAnswer, crmRefusalMessage } from "@/lib/crm-response";
 import { NewTab } from "@/components/new-tab";
 import { toast } from "@/components/toast";
-import { type CrmField, crmPhone, crmUrl, MAX_FIELD_VALUE, severalPicked, whatsappLink } from "@/lib/crm-rules";
+import { type CrmField, crmUrl, fieldValue, MAX_FIELD_VALUE, severalPicked, whatsappLink } from "@/lib/crm-rules";
 
 /**
  * The store's own fields for one person (lib/crm-rules.ts), each saved as
@@ -31,9 +31,12 @@ export function PersonFields({ person, fields, initial, mark }: { person: string
     // What the box holds, when it was typed before the page was ready and no change was heard: never drawn over.
     setValues((v) => ({ ...v, [field.id]: typed }));
     if (writing.current || uncertain.current) return;
-    // A phone number or a web address is sent and kept in the form the store keeps it, so the link below matches it.
-    const value = !typed.trim() ? typed : field.type === "phone" ? crmPhone(typed) ?? typed : field.type === "url" ? crmUrl(typed) ?? typed : typed;
-    if ((saved[field.id] ?? "") === value) return;
+    const before = saved[field.id] ?? "";
+    if (typed === before) return;
+    // Sent, and shown once saved, in the form the store keeps it (lib/crm.ts, setValue), so what the page says is saved is.
+    const value = fieldValue(field, typed) ?? typed;
+    const show = () => setValues((v) => (v[field.id] === typed ? { ...v, [field.id]: value } : v));
+    if (value === before) return show();
     writing.current = true;
     setPending(true);
     setMessage("");
@@ -46,7 +49,7 @@ export function PersonFields({ person, fields, initial, mark }: { person: string
       const answer = crmAnswer(response.ok, await response.json().catch(() => null));
       if (answer.ok) {
         setSaved((s) => ({ ...s, [field.id]: value }));
-        setValues((v) => (v[field.id] === typed ? { ...v, [field.id]: value } : v));
+        show();
         toast(`${field.name} saved.`);
         return;
       }

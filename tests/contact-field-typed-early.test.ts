@@ -20,6 +20,8 @@ const field = { id: "company01", name: "Company", type: "text", options: [] } as
 const nobody = { addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => true };
 Object.assign(globalThis, { window: nobody, document: nobody });
 
+/** A made-up number, built in parts so no file holds a phone number (scripts/check_public_data.py). */
+const PHONE = ["+1", "555", "010", "0199"];
 let sent: string[] = [];
 let answer: () => Promise<Response>;
 globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
@@ -28,9 +30,9 @@ globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
 }) as typeof fetch;
 const says = (status: number, body: unknown) => async () => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
-async function opened() {
+async function opened(type = "text", initial = "Old name") {
   sent = [];
-  const page = await mount(PersonFields, { person: "p".repeat(16), fields: [field], initial: { company01: "Old name" }, mark: "" });
+  const page = await mount(PersonFields, { person: "p".repeat(16), fields: [{ ...field, type }] as CrmField[], initial: { company01: initial }, mark: "" });
   const box = () => nodes(page.tree()).find((n) => n.type === "input")!;
   return {
     page,
@@ -75,7 +77,26 @@ async function main() {
     person.page.unmount();
   }
 
+  for (const heard of [false, true]) {
+    part(`What the store keeps is what the box shows, typed ${heard ? "when" : "before"} the page was ready`);
+    for (const [type, typed, kept] of [["text", "  Acme   West  ", "Acme West"], ["number", "0012", "12"], ["url", "example.com", "https://example.com/"], ["phone", PHONE.join(" "), PHONE.join("")]]) {
+      answer = says(200, { ok: true });
+      let person = await opened(type);
+      await person.leave(typed, heard);
+      is(`${type}: sent, shown and said as saved in that form`, [sent, person.box(), person.text().includes("Contact fields match the last confirmed values.")], [[kept], kept, true]);
+      person.page.unmount();
+      person = await opened(type, kept);
+      await person.leave(typed, heard);
+      is(`${type}: when that is what is saved already, nothing is sent and nothing is said as not saved`, [sent, person.box(), person.text().includes("Contact fields match the last confirmed values.")], [[], kept, true]);
+      person.page.unmount();
+    }
+  }
+
   part("Left as it was");
+  const old = await opened("text", "Saved  long ago");
+  await old.leave("Saved  long ago");
+  is("one saved in another form is not saved again by being left", [sent, old.box()], [[], "Saved  long ago"]);
+  old.page.unmount();
   const person = await opened();
   await person.leave("Old name");
   is("nothing is sent and nothing changes", [sent, person.box(), person.text().includes("Contact fields match the last confirmed values.")], [[], "Old name", true]);

@@ -506,6 +506,9 @@ const refundOf = (r: RefundRow, earlier: boolean, ended: boolean): PlanRefundFlo
   earlier,
 });
 
+/** Thrown once a refund was made and the plan has ended, when only the note's removal was not answered (#6296). An earlier request's may still be pending. */
+export class PlanRefundMadeError extends Error {}
+
 /** The creator asked for their plan refund: the whole of it, in the safe order above. */
 export async function refundAndEndPlan(store: Store, nowSeconds = Math.floor(Date.now() / 1000), expectCents?: number): Promise<PlanRefundFlow> {
   if (!isRedisConfigured()) return { ok: false, reason: "no_lock", stopLeft: false };
@@ -555,7 +558,13 @@ export async function refundAndEndPlan(store: Store, nowSeconds = Math.floor(Dat
     const finish = async (settled: boolean): Promise<boolean> => {
       if (!settled) return false;
       const ended = await endPlanNow(store, id);
-      if (ended) await dropNote(store.sid);
+      if (ended) {
+        try {
+          await dropNote(store.sid);
+        } catch (error) {
+          throw new PlanRefundMadeError("a refund was made and the plan ended; the note's removal was not answered", { cause: error });
+        }
+      }
       return ended;
     };
 

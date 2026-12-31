@@ -17,12 +17,12 @@ import { NextRequest } from "next/server";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { POST } from "@/app/api/billing/refund/route";
-import { ENDING_KEY, issueReview } from "@/lib/plan-refund-flow";
+import { ENDING_KEY, finishPlanRefunds, issueReview } from "@/lib/plan-refund-flow";
 import { CLOSING_DAYS } from "@/lib/plan-closing-rules";
 import { REFUND_DAYS } from "@/lib/plan";
 import { REFUND_DONE, SUPPORT_ADDRESS, planRefundLetter, refundEffects, refusalWords } from "@/lib/plan-refund-words";
 import { who } from "./plan-refund-route-world";
-import { NOW, paidShop, world } from "./plan-refund-stripe-world";
+import { DAY, NOW, paidShop, world } from "./plan-refund-stripe-world";
 
 const post = async (review: string) => {
   const response = await POST(new NextRequest("https://local.example/api/billing/refund", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: `review=${encodeURIComponent(review)}` }));
@@ -55,6 +55,50 @@ async function main() {
   is("it says the amount and that the plan ended", [letter.text.includes("We refunded $69 for your Marktmorgen plan"), letter.text.includes("Your plan ends today"), letter.subject.endsWith("your plan payment was refunded")], [true, true, true]);
   is("sent under the refund's own key, so a retry never sends it twice", letter.key.includes(`plan-refund-told:${a.refunds()[0].id}`), true);
   is("the same pass again: nothing more", [(await post(pass)).done, a.refunds().length, world.emails.length], ["review", 1, 1]);
+
+  part("Refunded and ended, and the last answer of the database lost (#6296)");
+  for (const lost of ["its answer", "the request"] as const) {
+    const m = await paidShop();
+    who.store = await m.store();
+    const again = await issueReview(who.store.sid, 6_900);
+    world.emails = [];
+    const real = redis.pipeline;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0][0] !== "HDEL" || commands[0][1] !== ENDING_KEY) return real.call(redis, commands);
+      if (lost === "its answer") await real.call(redis, commands);
+      throw new Error("a stand-in lost connection");
+    }) as typeof redis.pipeline;
+    const said = (await post(again)).done;
+    redis.pipeline = real;
+    is(`${lost}: said as made`, [said, m.refunds().map((r) => r.amount), m.sub().status], ["made", [6_900], "canceled"]);
+    if (lost === "its answer") continue;
+    await finishPlanRefunds(Date.now() + 10_000);
+    is("the note is left, and the daily job emails and drops it", [world.emails.map((e) => e.subject.endsWith("your plan payment was refunded")), m.refunds().length, await m.note()], [[true], 1, null]);
+  }
+
+  part("The same, with another payment's refund still pending from an earlier request");
+  for (const lost of ["its answer", "the request"] as const) {
+    const m = await paidShop({ at: NOW - 2 * DAY });
+    m.addPayment(NOW - DAY);
+    who.store = await m.store();
+    // The earlier request: both payments in its note, the first one's refund pending, the second one's failed.
+    const [first, second] = world.charges.slice(-2);
+    world.refunds.push({ id: `re_earlier${lost === "its answer" ? "A" : "B"}`, object: "refund", charge: first.id, payment_intent: first.payment_intent, amount: 6_900, currency: "usd", status: "pending", created: NOW, metadata: { plan_refund: who.store.sid } });
+    first.amount_refunded = 6_900;
+    await redis.pipeline([["HSET", ENDING_KEY, who.store.sid, JSON.stringify({ s: m.subId, at: NOW - 60, t: NOW - 60, m: 1, p: [{ c: first.id, a: 6_900 }, { c: second.id, a: 6_900 }] })]]);
+    const again = await issueReview(who.store.sid, 6_900);
+    world.emails = [];
+    const real = redis.pipeline;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0][0] !== "HDEL" || commands[0][1] !== ENDING_KEY) return real.call(redis, commands);
+      if (lost === "its answer") await real.call(redis, commands);
+      throw new Error("a stand-in lost connection");
+    }) as typeof redis.pipeline;
+    const said = (await post(again)).done;
+    redis.pipeline = real;
+    is(`${lost}: said as made, and the notice says that another may still be on its way`, [said, REFUND_DONE.made.body.includes("another refund may still be on its way"), m.allRefunds().map((r) => [r.charge === first.id ? "first" : "second", r.status]), m.sub().status], ["made", true, [["first", "pending"], ["second", "succeeded"]], "canceled"]);
+    is("the note and the email are as the removal left them", [(await m.note()) === null, world.emails.length], [lost === "its answer", 0]);
+  }
 
   part("Another amount than the page showed");
   const b = await paidShop();

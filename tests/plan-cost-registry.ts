@@ -3709,6 +3709,9 @@ export const PREPARE_COMMANDS = (1 + MAX_TEAM) * (2 * CLAIM_PAGES + SERVED_COMMA
  * on it (stateSaver's check: one GET, also before the lost-day branch stops renewals), its start or a save, the hold
  * line and its work's counts. A review ceiling over every visit of a whole closing measured in
  * tests/closing-visit-cost.test.ts, the lost-day branch's included (Claude 7 on #3501, 6891502895 and 6892785667).
+ * Reading who left its address (nl:store:left:, #6025) is inside it. Each store on that list adds up to four commands
+ * and its record, up to MAX_STORE_BYTES, on a day the files go: US$0.00004 at the most. Each address the closing store
+ * left adds a read and a write, once. A store is on a list only after a move, inside MOVES_PER_MONTH for all stores.
  */
 export const CLOSING_VISIT_COMMANDS = 16;
 /** What one such visit reads back at the most: its record at MAX_STORE_BYTES, and 128 KB for its state, its marks and its work's counts (as HELD_EXPOSURE's retry). */

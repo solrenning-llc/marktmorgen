@@ -87,6 +87,7 @@ async function main(): Promise<void> {
   is("three files, thirty days, as the store keeps them", [MAX_PAY_FILES, PAY_FILE_SECONDS], [3, 30 * 86_400]);
   const cardWith = (heading: string) => all((n) => n.type === "div" && (n.props?.children as { type?: unknown }[] | undefined)?.[0]?.type === "h3" && words((n.props!.children as Host[])[0]) === heading)[0];
   is("beside the downloads, and where a file is written down", ["Pay everyone at once", "Write down a file you paid"].map((heading) => words(cardWith(heading)).includes(KEPT)), [true, true]);
+  is("two files of the same amounts, both paid: the second by hand", words(form()).includes("If you paid both, record the other payment with Mark as paid."), true);
   is("a file that is not listed: no other is picked for it", words(form()).includes("If the file you paid is not listed, do not pick another one"), true);
 
   part("A download closes the form");
@@ -137,7 +138,7 @@ async function main(): Promise<void> {
   reply = () => Response.json({ ok: false, error: "file" }, { status: 409 });
   await submit();
   const left = all((n) => n.props?.role === "alert").map(words).join(" ");
-  is("said, and never told not to", [left.includes("If you downloaded the same amounts again later, pick that file."), left.includes("confirm a new file")], [true, false]);
+  is("said, after what is recorded is checked, so a later file that was not paid is not written down for it", [/check each affiliate’s recorded payments first.*with a later file of the same amounts/.test(left), left.includes("If that payment is there, nothing more is needed."), left.includes("and you have not paid that one too")], [true, true, true]);
   await read([file("f"), file("e")]);
 
   part("The list says what it holds, and asks for a pick only when there is one to make");

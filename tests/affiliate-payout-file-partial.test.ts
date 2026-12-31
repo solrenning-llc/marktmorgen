@@ -109,7 +109,7 @@ async function main(): Promise<void> {
 
   part("What the studio says after a file is written down");
   is("whole: nothing more to say", writtenNote({ written: 2, others: 0 }), "");
-  is("other files let go: not to be paid, and what to do with one already paid", writtenNote({ written: 1, others: 2 }), "2 other downloaded files paid some of the same people and were taken off the list. If you have not paid them, do not pay them: download a new file for what is still owed. If you also paid them, check each affiliate’s recorded payments first, and use Mark as paid to record the amounts from them that are missing.");
+  is("other files let go: not to be paid, and what to do with one already paid", writtenNote({ written: 1, others: 2 }), "2 other downloaded files paid some of the same people and were taken off the list. If you have not paid them, do not pay them: download a new file for what is still owed. If you also paid them, use Mark as paid to record everything they paid. If you picked the wrong file, undo the payouts just written down first.");
 
   part("An answer that did not arrive never reads as nothing written");
   const realFetch = globalThis.fetch;

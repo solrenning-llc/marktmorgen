@@ -54,10 +54,11 @@ check("an answer that changed no file is for a person, in either round, whatever
 check("so is one that left another head with the same files",
       [step(pr(B), one, [answer(A, B, False)]), step(pr(C), one + [run(T, B, A), run(G, B, A, CH)], [answer(A, B), answer(B, C, False)])],
       [("person", f"answer {n} changed no file, so who owes its conference is read in the reviews (DC (e))") for n in (1, 2)])
-old = [run(T, found=True), run(G)]
-check("READY with a defect that was in the base waits for the answer, and then for the situation of it",
-      [step(pr(), old), step(pr(B), old, [answer(A, B)]), step(pr(B), old + [run(T, B, A), run(G, B, A)], [answer(A, B)])],
-      [("wait", f"the author's answer to the reviews at {A}"), ("run", [ask(T, B, A)]), ("done", B)])
+old = [run(T, found=True), run(G, found=True)]
+check("READY with a defect that was in the base already keeps nothing waiting: the second reviewer is asked, and then no other run is owed",
+      [step(pr(), old[:1]), step(pr(), old)], [("run", [ask(G)]), ("done", A)])
+check("an answer that corrects it all the same gets its conferences", [step(pr(B), old, [answer(A, B)]), step(pr(B), old + [run(T, B, A), run(G, B, A)], [answer(A, B)])],
+      [("run", [ask(T, B, A)]), ("done", B)])
 two = one + [run(T, B, A), run(G, B, A)]
 check("nor after two READY conferences at the head", step(pr(B), two, [answer(A, B)]), ("done", B))
 check("and so when one of them has a finding in its text, which has its situation there",

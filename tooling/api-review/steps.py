@@ -58,10 +58,10 @@ def answer_made(a):
 
 
 def leaves(r):
-    """Whether a run that counts leaves something open for the author: CHANGES, or, in a complete review, a defect that
-    already was in the base, which has no situation yet. In a conference, DC (f) and (g) have each one's
-    situation written, and READY is given with none open; that it was written is read before the queue (DC (j))."""
-    return r["verdict"] != "READY" or r["round"] == 0 and r["found"]
+    """Whether a run that counts leaves something open for the author. A READY one does not: a defect that a complete review
+    says was in the base already is no fault of the PR, and one of a conference has its situation written there (DC (f) and
+    (g)). The proof and the issue of each such defect are owed before the queue (DC (c), (d) and (j)), not before a run."""
+    return r["verdict"] != "READY"
 
 
 def next_step(pr, runs, answers):

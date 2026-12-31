@@ -21,7 +21,7 @@ import { ENDING_KEY, finishPlanRefunds, issueReview } from "@/lib/plan-refund-fl
 import { CLOSING_DAYS } from "@/lib/plan-closing-rules";
 import { REFUND_DAYS } from "@/lib/plan";
 import { REFUND_DONE, SUPPORT_ADDRESS, planRefundLetter, refundEffects, refusalWords } from "@/lib/plan-refund-words";
-import { setSubscription } from "@/lib/store";
+import { setAssistantPlan, setSubscription } from "@/lib/store";
 import { who } from "./plan-refund-route-world";
 import { DAY, NOW, paidShop, world } from "./plan-refund-stripe-world";
 
@@ -177,6 +177,21 @@ async function main() {
     const sent = world.emails.filter((e) => e.to === who.store!.email).map((e) => e.text);
     const now = await m.store();
     is(`a refund pending, then made, the plan ${plan}: one email, true of the plan`, [answer.done, sent.length, sent[0].includes("We refunded $69"), sent[0].includes(says), /ends today|stops taking payments today|for 30 days/.test(sent[0]), now.subscriptionActive, await m.note()], ["ending", 1, true, true, plan === "still running", plan === "replaced by another plan since", null]);
+  }
+  {
+    const m = await paidShop({ at: NOW - DAY });
+    const addOn = `${m.subId}addon`;
+    world.subs.set(addOn, { id: addOn, customer: m.sub().customer, status: "active", cancel_at: null, cancel_at_period_end: false, items: { object: "list", data: [{ quantity: 1, price: { unit_amount: 6_900, currency: "usd", recurring: { interval: "month", interval_count: 1 } }, current_period_start: NOW - DAY, current_period_end: NOW + 29 * DAY }] } });
+    await setAssistantPlan((await m.store()).email, { subscriptionId: addOn, active: true, period: null, cancelsAtEnd: false, disputedAt: "" });
+    who.store = await m.store();
+    world.postDownFor.add(addOn);
+    world.emails = [];
+    await post(await issueReview(who.store.sid, 6_900));
+    const first = [(await m.store()).subscriptionActive, m.refunds().length, world.emails.length];
+    world.postDownFor.delete(addOn);
+    await finishPlanRefunds(Date.now() + 10_000, NOW + DAY);
+    const sent = world.emails.filter((e) => e.to === who.store!.email).map((e) => e.text);
+    is("the plan ended, the add-on's stop refused at first and taken by the daily job: one email, with the add-on's stop", [first, world.subs.get(addOn)!.cancel_at_period_end, sent.length, sent[0].includes(`${before}\nYour Store assistant add-on stops at the end of the month you already paid for, and nothing more is charged for it.`), await m.note()], [[false, 1, 0], true, 1, true, null]);
   }
   for (const plan of ["set to stop", "kept by its creator", "ended by itself since"] as const) {
     const m = await paidShop({ at: NOW - 2 * DAY });

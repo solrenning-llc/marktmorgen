@@ -62,6 +62,8 @@ async function main() {
   who.store = await b.store();
   await redisPipeline([["HSET", ENDING_KEY, who.store.sid, JSON.stringify({ s: b.subId, at: NOW, t: NOW, m: 1 })]]);
   const settling = await page();
+  const unchecked = await page({ done: "unchecked" });
+  is("and so when a new confirmation could not be checked", [unchecked.includes(REFUND_DONE.busy.title), unchecked.includes(REFUND_DONE.unchecked.title)], [true, false]);
   is("told it is being handled, with no button and no new pass", [settling.includes(REFUND_DONE.busy.title), settling.includes("and end the plan"), await pass(who.store.sid)], [true, false, null]);
 
   part("The answers");

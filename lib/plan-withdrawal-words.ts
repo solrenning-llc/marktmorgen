@@ -48,7 +48,7 @@ export const PLAN_WITHDRAW_WORDS = {
   supportGiveUp: (subscription: string) => `We could not pass your withdrawal to our support team. Your withdrawal is recorded with its date and time; email ${SUPPORT} with your subscription ${subscription}, and they check your payment and any refund owed to you.`,
   notices: {
     refunded: { tone: "success", title: "Your withdrawal was received and your payment was refunded", body: "Your plan has ended. We sent you an email with the amount. Your bank may take a few days to show the refund." },
-    ending: { tone: "success", title: "Your withdrawal was received and your refund is on its way", body: "We end your plan once the refund goes through and email you then." },
+    ending: { tone: "success", title: "Your withdrawal was received and your refund is on its way", body: "We email you once the refund has gone through and your plan has ended." },
     // Said in every case that reaches support, a payment Stripe could not read among them, where nothing may be owed:
     // none promises a refund; each says support checks the payment and any refund owed (Claude 5's LEVE B on #2849).
     handled: { tone: "success", title: "Your withdrawal was received", body: "We could not finish it at once. Our support team checks your payment and any refund owed to you. They end your plan and write to you." },

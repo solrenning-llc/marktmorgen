@@ -79,8 +79,8 @@ export default async function StudioRefundPage({ searchParams }: Params) {
   const finished = query.done === "refunded" || query.done === "ending";
   // A refund still being settled: no new confirmation until it is decided.
   const underway = owner && !finished ? await refundUnderway(store.sid).catch(() => true) : false;
-  const settling = underway && !done ? REFUND_DONE.busy : null;
-  const notice = done ?? settling;
+  const settling = underway && (!done || query.done === "unchecked") ? REFUND_DONE.busy : null;
+  const notice = settling ?? done;
   // A withdrawal from the plan (588 [KB9] unit 3): once recorded, it is said and never offered again. A record that
   // cannot be read is not taken for "not withdrawn": the form may still show, and the route reads it exactly.
   const subscription = store.subscriptionId ?? "";
@@ -136,7 +136,7 @@ export default async function StudioRefundPage({ searchParams }: Params) {
               <p className="mt-4"><a href="#withdraw" className="btn btn-secondary inline-flex min-h-[44px] items-center justify-center" data-withdraw-link="">{W.link}</a></p>
             ) : null}
             {notice ? (
-              <div className={`mt-5 notice ${notice.tone === "success" ? "notice-success" : "notice-warn"}`} role="status" data-refund-done={done ? (owner ? query.done : "owner") : "busy"}>
+              <div className={`mt-5 notice ${notice.tone === "success" ? "notice-success" : "notice-warn"}`} role="status" data-refund-done={settling ? "busy" : owner ? query.done : "owner"}>
                 <p className="font-semibold">{notice.title}</p>
                 <p className="mt-1">{notice.body}</p>
               </div>

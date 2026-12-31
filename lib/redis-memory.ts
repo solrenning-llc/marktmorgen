@@ -2223,6 +2223,13 @@ export class MemoryRedis {
           for (const target of targets) this.run(["DEL", target]);
           return 1;
         }
+        // lib/paypal-payouts.ts UNWATCH_IF_NONE_OPEN: a store out of the settling's set only while it has no open batch.
+        if (key.startsWith("-- marktmorgen:paypal-unwatch-if-none:v1\n") && args[0] === "2" && args.length === 4) {
+          this.scriptCalls += 1;
+          if (Number(this.run(["HLEN", args[1]])) > 0) return 0;
+          this.scriptCalls += 1;
+          return this.run(["SREM", args[2], args[3]]);
+        }
         // lib/paypal-sales.ts PAYPAL_WATCH_IF_LIVE: an order put back on a store's refund watch only while the store is live.
         if (key.startsWith("-- marktmorgen:paypal-watch-if-live:v1\n") && args[0] === "3" && args.length === 7) {
           const [, storeId, erasing, watch, field, score, order] = args;
@@ -2787,6 +2794,48 @@ export class MemoryRedis {
           this.scriptCalls += 1;
           this.run(["SET", link, value]);
           return 1;
+        }
+        // lib/paypal-payouts.ts MARK_MANUAL_IF_LIVE: a batch marked for the creator's own check and counted for the
+        // month, in one step, only while the store is live (-1, nothing written); {0, 0} when it already carries the mark
+        // or is there no more, otherwise {HSET's answer, 1} with the month's "manual" count gone up (Claude 5 idCF's MEDIUM on #5074).
+        if (key.startsWith("-- marktmorgen:paypal-manual-mark:v1\n") && args[0] === "4" && args.length === 11) {
+          const [, live, erasing, open, month, field, batch, value, statsId, ref, seconds] = args;
+          this.scriptCalls += 1;
+          if (this.run(["HGET", erasing, field]) !== null) return -1;
+          this.scriptCalls += 1;
+          if (statsId === "") {
+            if (this.run(["GET", live]) !== ref) return -1;
+          } else {
+            const raw = this.run(["GET", live]);
+            if (raw === null) return -1;
+            let record: unknown;
+            try {
+              record = JSON.parse(String(raw));
+            } catch {
+              return -1;
+            }
+            if (!record || typeof record !== "object" || Array.isArray(record) || (record as { statsId?: unknown }).statsId !== statsId) return -1;
+          }
+          this.scriptCalls += 1;
+          const kept = this.run(["HGET", open, batch]);
+          if (kept === null) return [0, 0];
+          {
+            let marked = false;
+            try {
+              const parsed = JSON.parse(String(kept)) as unknown;
+              marked = Boolean(parsed) && typeof parsed === "object" && !Array.isArray(parsed) && (parsed as { m?: unknown }).m === 1;
+            } catch {
+              marked = false;
+            }
+            if (marked) return [0, 0];
+          }
+          this.scriptCalls += 1;
+          const held = this.run(["HSET", open, batch, value]);
+          this.scriptCalls += 1;
+          this.run(["HINCRBY", month, "manual", "1"]);
+          this.scriptCalls += 1;
+          this.run(["EXPIRE", month, seconds]);
+          return [held, 1];
         }
         // lib/paypal-payouts.ts KEEP_OPEN_IF_LIVE: an open PayPal batch written (and its store watched) only while the
         // store is live; -1, nothing written, when it is gone, being erased or (from before ids) its owner's record is

@@ -493,7 +493,10 @@ async function mail(store: Store, letter: { subject: string; text: string }, key
 
 /** The confirmation, once the plan `id` has ended; keyed by the refund, so a retry never sends it twice. `store` as it was before. */
 async function tell(store: Store, id: string, r: { cents: number; currency: string; refundId: string; status: "succeeded" | "pending" }): Promise<void> {
-  await mail(store, planRefundLetter({ store: store.name || store.handle, cents: r.cents, currency: r.currency, pending: r.status === "pending", assistant: Boolean(store.assistantPlan?.active), ends: store.subscriptionActive && store.subscriptionId === id }), `plan-refund-told:${r.refundId}`);
+  // Read again after the ending, which may have found the add-on canceled or unpaid at Stripe: its stop is said only when it is set.
+  const after = store.assistantPlan?.active ? (await storeForId(store.sid).catch(() => null))?.assistantPlan : null;
+  const addOn = !store.assistantPlan?.active ? "none" : after?.active && after.cancelsAtEnd ? "stops" : "check";
+  await mail(store, planRefundLetter({ store: store.name || store.handle, cents: r.cents, currency: r.currency, pending: r.status === "pending", addOn, ends: store.subscriptionActive && store.subscriptionId === id }), `plan-refund-told:${r.refundId}`);
 }
 
 const refundOf = (r: RefundRow, earlier: boolean, ended: boolean): PlanRefundFlow => ({

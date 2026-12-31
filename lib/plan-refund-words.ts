@@ -20,9 +20,13 @@ export const SUPPORT_ADDRESS = "support@marktmorgen.com";
 
 export const moneyOf = (cents: number, currency: string): string => formatMoney(cents, currency.toUpperCase());
 
-/** The add-on's stop, which is confirmed before a plan is taken as ended (endPlanNow in lib/plan-refund-flow.ts). */
-const addOnStops = (assistant: boolean): string[] =>
-  assistant ? ["Your Store assistant add-on stops at the end of the month you already paid for, and nothing more is charged for it."] : [];
+/** The Store assistant add-on of a store whose plan is refunded: set to stop at the end of its month, not known to be, or none. */
+type AddOnSaid = "stops" | "check" | "none";
+const addOnWords: Record<AddOnSaid, string[]> = {
+  stops: ["Your Store assistant add-on stops at the end of the month you already paid for, and nothing more is charged for it."],
+  check: ["Check your Store assistant add-on in your studio."],
+  none: [],
+};
 
 /** What happens to the store once the refund is made, in the order it happens. */
 export function refundEffects(o: { assistant: boolean }): string[] {
@@ -33,7 +37,7 @@ export function refundEffects(o: { assistant: boolean }): string[] {
     "When it closes, its files are removed, and the renewals of the memberships and payment plans you sold through it are stopped at Stripe, each at the end of the period already paid.",
     `Within ${ERASE_WITHIN_DAYS} days of closing, usually the same day, everything else it keeps with us is deleted, your buyers' access to what they bought from it included. Every sale, refund and payout stays on your own Stripe account.`,
     `Before then, you can download your store's main data as one file from the notice at the top of your studio, ${ENDED_STORE_EXPORTS === 1 ? "once" : `up to ${ENDED_STORE_EXPORTS} times`}. Nothing else is in it. For example, files, videos, community posts, email sequences and broadcasts, reviews, coupons, affiliates, the times of booked calls (their payments are in your orders), funnels and CRM deals and tasks are not in it, and are deleted after your store closes, within the time above.`,
-    ...addOnStops(o.assistant),
+    ...(o.assistant ? addOnWords.stops : []),
   ];
 }
 
@@ -76,18 +80,19 @@ export function refusalWords(reading: { refund: { kind: Refusal; reason: string 
 
 /**
  * The confirmation email, once the money is on its way and the plan has ended. `ends`: this refund is what ends the
- * store's plan, now. When it had ended before, or the store has another plan since, the email says that, where
- * to look and the add-on's stop (#6303).
+ * store's plan, now. When it had ended before, or the store has another plan since, the email says that and
+ * where to look (#6303). `addOn`: as the store has it once the plan has ended.
  */
-export function planRefundLetter(o: { store: string; cents: number; currency: string; pending: boolean; assistant: boolean; ends: boolean }): { subject: string; text: string } {
+export function planRefundLetter(o: { store: string; cents: number; currency: string; pending: boolean; addOn: AddOnSaid; ends: boolean }): { subject: string; text: string } {
   const store = o.store || "your store";
   const lines = [
     `We refunded ${moneyOf(o.cents, o.currency)} for your Marktmorgen plan for ${store}, to the card or account you paid with.`,
     o.pending ? "Your bank is still processing it, and it may take a few days to show." : "Your bank may take a few days to show it.",
     "",
     ...(o.ends
-      ? refundEffects({ assistant: o.assistant })
-      : ["The plan this refund is for had already ended. Open your studio to see your store's plan now and, if your store is closing, the day it closes.", ...addOnStops(o.assistant)]),
+      ? refundEffects({ assistant: false })
+      : ["The plan this refund is for had already ended. Open your studio to see your store's plan now and, if your store is closing, the day it closes."]),
+    ...addOnWords[o.addOn],
     "",
     "If you have a question, reply to this email.",
     "",

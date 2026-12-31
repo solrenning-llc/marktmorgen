@@ -178,20 +178,29 @@ async function main() {
     const now = await m.store();
     is(`a refund pending, then made, the plan ${plan}: one email, true of the plan`, [answer.done, sent.length, sent[0].includes("We refunded $69"), sent[0].includes(says), /ends today|stops taking payments today|for 30 days/.test(sent[0]), now.subscriptionActive, await m.note()], ["ending", 1, true, true, plan === "still running", plan === "replaced by another plan since", null]);
   }
-  {
+  // The Store assistant add-on, as Stripe has it by the time the plan ends: at once, or after its stop was refused at first.
+  const stops = "Your Store assistant add-on stops at the end of the month you already paid for, and nothing more is charged for it.";
+  const check = "Check your Store assistant add-on in your studio.";
+  for (const [when, status, says] of [["at once", "active", stops], ["at once", "past_due", check], ["at once", "past_due, set to stop", check], ["at once", "canceled", check], ["by the daily job", "active", stops], ["by the daily job", "past_due", check], ["by the daily job", "canceled", check]] as const) {
     const m = await paidShop({ at: NOW - DAY });
     const addOn = `${m.subId}addon`;
-    world.subs.set(addOn, { id: addOn, customer: m.sub().customer, status: "active", cancel_at: null, cancel_at_period_end: false, items: { object: "list", data: [{ quantity: 1, price: { unit_amount: 6_900, currency: "usd", recurring: { interval: "month", interval_count: 1 } }, current_period_start: NOW - DAY, current_period_end: NOW + 29 * DAY }] } });
+    const row = { id: addOn, customer: m.sub().customer, status: "active" as string, cancel_at: null, cancel_at_period_end: false, items: { object: "list", data: [{ quantity: 1, price: { unit_amount: 6_900, currency: "usd", recurring: { interval: "month", interval_count: 1 } }, current_period_start: NOW - DAY, current_period_end: NOW + 29 * DAY }] } };
+    world.subs.set(addOn, row);
     await setAssistantPlan((await m.store()).email, { subscriptionId: addOn, active: true, period: null, cancelsAtEnd: false, disputedAt: "" });
     who.store = await m.store();
-    world.postDownFor.add(addOn);
     world.emails = [];
+    if (when === "at once") row.status = status.split(",")[0];
+    else world.postDownFor.add(addOn);
+    if (status.endsWith("set to stop")) row.cancel_at_period_end = true;
     await post(await issueReview(who.store.sid, 6_900));
-    const first = [(await m.store()).subscriptionActive, m.refunds().length, world.emails.length];
-    world.postDownFor.delete(addOn);
-    await finishPlanRefunds(Date.now() + 10_000, NOW + DAY);
-    const sent = world.emails.filter((e) => e.to === who.store!.email).map((e) => e.text);
-    is("the plan ended, the add-on's stop refused at first and taken by the daily job: one email, with the add-on's stop", [first, world.subs.get(addOn)!.cancel_at_period_end, sent.length, sent[0].includes(`${before}\nYour Store assistant add-on stops at the end of the month you already paid for, and nothing more is charged for it.`), await m.note()], [[false, 1, 0], true, 1, true, null]);
+    if (when === "by the daily job") {
+      is(`the add-on's stop refused at first (then ${status}): the plan has ended and no email goes yet`, [(await m.store()).subscriptionActive, world.emails.length], [false, 0]);
+      world.postDownFor.delete(addOn);
+      row.status = status;
+      await finishPlanRefunds(Date.now() + 10_000, NOW + DAY);
+    }
+    const sent = world.emails.filter((e) => e.to === who.store!.email).map((e) => e.text.split("\n"));
+    is(`the plan's end taken ${when}, the add-on ${status}: one email, with the add-on as it is`, [sent.length, sent[0].filter((line) => line.includes("Store assistant")), sent[0].includes(before), row.cancel_at_period_end, await m.note()], [1, [says], when === "by the daily job", says === stops || status.endsWith("set to stop"), null]);
   }
   for (const plan of ["set to stop", "kept by its creator", "ended by itself since"] as const) {
     const m = await paidShop({ at: NOW - 2 * DAY });
@@ -227,7 +236,7 @@ async function main() {
   is("not decidable: support, never a no", ["customer_credit", "stripe_unread", "unreadable"].every((reason) => refusalWords({ refund: { kind: "unknown", reason } as never }).body.includes(SUPPORT_ADDRESS)), true);
   is("what happens to the store uses the closing rules' own days", refundEffects({ assistant: false }).some((line) => line.includes(`${CLOSING_DAYS} days`)), true);
   is("the add-on is mentioned only when the store has it", [refundEffects({ assistant: true }).length - refundEffects({ assistant: false }).length], [1]);
-  is("the letter's pending wording", planRefundLetter({ store: "Maya", cents: 6_900, currency: "usd", pending: true, assistant: false, ends: true }).text.includes("still processing"), true);
+  is("the letter's pending wording", planRefundLetter({ store: "Maya", cents: 6_900, currency: "usd", pending: true, addOn: "none", ends: true }).text.includes("still processing"), true);
   is("what happens says closing stops the renewals sold on the creator's own Stripe, never that it is untouched", [refundEffects({ assistant: false }).some((line) => line.includes("stopped at Stripe")), refundEffects({ assistant: false }).some((line) => /not touched/.test(line))], [true, false]);
   done();
 }

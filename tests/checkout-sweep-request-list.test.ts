@@ -139,6 +139,15 @@ async function main(): Promise<void> {
     is(`${label}: the next run starts at the store with the request, and confirms it`, [from, counted(next.said)[1], next.read, letters("client@example.com"), letters("buyer@example.com"), (await readRequest(request))?.state, await place()], ["0|1|unread", 1, 1, 1, 1, "paid", "0|0"]);
   }
 
+  part("A run that cannot read the list and goes through no store it could not tell about");
+  await twoStores();
+  slow = ORDINARY;
+  await run(() => 12);
+  slow = "";
+  is("the place is where it stopped, and nothing is said to be kept", await place(), "0|1");
+  await run(() => 12);
+  is("so the next one, which does, keeps it", await place(), "0|1|unread");
+
   part("The list not read run after run: an ordinary store's later payments are confirmed all the same");
   await twoStores();
   await run(() => 12);

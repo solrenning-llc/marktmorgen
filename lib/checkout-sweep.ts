@@ -882,15 +882,15 @@ export async function sweepCheckouts(deadline: number, taxPolicyValue: unknown =
   });
   // The stores with open payment requests, read once a run. Not read, they are not "none" (#4729): `held` is then the
   // place of the first store this run could not tell about, one with nothing to ask for but a request. The other stores
-  // are swept, and the next run starts at that place. Once: while the list goes on not reading, the place moves on as
-  // ever, with "unread" beside it, so the other stores wait one run more at the most and never again for the same cause.
+  // are swept, and the next run starts at that place. One place is kept until the list reads again: "unread" beside
+  // the cursor says that it was, and the cursor then moves on as ever, so the other stores wait about one run more, once.
   const requesting = await storesWithRequests().catch((error: unknown) => {
     counts.failed += 1;
     console.error("the list of stores with open payment requests did not read", describe(error));
     return null;
   });
   let held = "";
-  const place = (at: string) => held || (requesting ? at : `${at}|unread`);
+  const place = (at: string) => held || (unread && !requesting ? `${at}|unread` : at);
   // Redis's SCAN may hand back the same key on more than one page (and a store
   // moving between addresses is seen under both), so each store is swept at
   // most once a run: the job's per-store figures (PAYPAL_WATCH_RANGES and

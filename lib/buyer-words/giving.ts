@@ -67,7 +67,7 @@ const en = {
     },
     error: {
       title: "We could not send it just now",
-      body: "Nothing was kept. Try again in a moment.",
+      body: "Nothing was kept. Try again later.",
     },
   } as Record<string, Notice>,
   alsoFrom: (store: string) => `Also from ${store}`,
@@ -440,7 +440,7 @@ const es: GivingWords = {
     },
     error: {
       title: "No hemos podido enviarlo ahora mismo",
-      body: "No se ha guardado nada. Vuelve a intentarlo en un momento.",
+      body: "No se ha guardado nada. Vuelve a intentarlo más tarde.",
     },
   },
   alsoFrom: (store) => `También de ${store}`,
@@ -783,7 +783,7 @@ const fr: GivingWords = {
     },
     error: {
       title: "Nous n'avons pas pu l'envoyer pour le moment",
-      body: "Rien n'a été conservé. Réessayez dans un instant.",
+      body: "Rien n'a été conservé. Réessayez plus tard.",
     },
   },
   alsoFrom: (store) => `Également chez ${store}`,
@@ -1123,7 +1123,7 @@ const de: GivingWords = {
     },
     error: {
       title: "Wir konnten es gerade nicht senden",
-      body: "Es wurde nichts gespeichert. Versuchen Sie es gleich noch einmal.",
+      body: "Es wurde nichts gespeichert. Versuchen Sie es später noch einmal.",
     },
   },
   alsoFrom: (store) => `Auch von ${store}`,
@@ -1463,7 +1463,7 @@ const it: GivingWords = {
     },
     error: {
       title: "Non siamo riusciti a inviarlo in questo momento",
-      body: "Non è stato conservato nulla. Riprova tra un momento.",
+      body: "Non è stato conservato nulla. Riprova più tardi.",
     },
   },
   alsoFrom: (store) => `Anche da ${store}`,
@@ -1807,7 +1807,7 @@ const nl: GivingWords = {
     },
     error: {
       title: "We konden het nu niet versturen",
-      body: "Er is niets bewaard. Probeer het zo opnieuw.",
+      body: "Er is niets bewaard. Probeer het later opnieuw.",
     },
   },
   alsoFrom: (store) => `Ook van ${store}`,
@@ -2144,7 +2144,7 @@ const pt: GivingWords = {
     },
     error: {
       title: "Não foi possível enviá-lo neste momento",
-      body: "Nada foi guardado. Tente novamente daqui a pouco.",
+      body: "Nada foi guardado. Tente novamente mais tarde.",
     },
   },
   alsoFrom: (store) => `Também de ${store}`,

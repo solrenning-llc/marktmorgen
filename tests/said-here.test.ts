@@ -53,6 +53,8 @@ async function main(): Promise<void> {
   const sent = async (query: string) => page(queryOf(withSaid(studioPath(who.store!, query, "refund"))));
   const [ending, changed] = [await sent("done=ending"), await sent("done=changed")];
   is("a refund on its way: done, and none offered again", [drawn(ending, "refund"), ending.includes("and end the plan")], [["notice-success", "ending"], false]);
+  const made = await sent("done=made");
+  is("a refund made whose email may not come: done, and none offered again", [drawn(made, "refund"), made.includes("and end the plan")], [["notice-success", "made"], false]);
   is("an amount that changed: to look at, with the new one offered", [drawn(changed, "refund"), changed.includes("and end the plan")], [["notice-warn", "changed"], true]);
   for (const [outcome, { tone }] of Object.entries(PLAN_WITHDRAW_WORDS.notices)) is(`a withdrawal, ${outcome}`, drawn(await sent(`withdraw=${outcome}`), "withdraw"), [tone === "success" ? "notice-success" : "notice-warn", outcome]);
   who.role = "admin";

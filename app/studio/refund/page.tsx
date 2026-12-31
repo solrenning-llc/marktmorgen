@@ -82,7 +82,7 @@ export default async function StudioRefundPage({ searchParams }: Params) {
   // page says nothing happened and reads what is owed, as on any visit.
   const said = saidHere(query, store.sid);
   const done = !owner ? REFUND_DONE.owner : refundDoneOf(said.done);
-  const finished = said.done === "refunded" || said.done === "ending";
+  const finished = said.done === "refunded" || said.done === "made" || said.done === "ending";
   // A refund still being settled: no new confirmation until it is decided.
   const underway = owner && !finished ? await refundUnderway(store.sid).catch(() => true) : false;
   const settling = underway && !done ? REFUND_DONE.busy : null;

@@ -17,12 +17,13 @@ import { NextRequest } from "next/server";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { POST } from "@/app/api/billing/refund/route";
-import { ENDING_KEY, issueReview } from "@/lib/plan-refund-flow";
+import { ENDING_KEY, finishPlanRefunds, issueReview } from "@/lib/plan-refund-flow";
 import { CLOSING_DAYS } from "@/lib/plan-closing-rules";
 import { REFUND_DAYS } from "@/lib/plan";
 import { REFUND_DONE, SUPPORT_ADDRESS, planRefundLetter, refundEffects, refusalWords } from "@/lib/plan-refund-words";
+import { setAssistantPlan, setSubscription } from "@/lib/store";
 import { who } from "./plan-refund-route-world";
-import { NOW, paidShop, world } from "./plan-refund-stripe-world";
+import { DAY, NOW, paidShop, world } from "./plan-refund-stripe-world";
 
 const post = async (review: string) => {
   const response = await POST(new NextRequest("https://local.example/api/billing/refund", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: `review=${encodeURIComponent(review)}` }));
@@ -55,6 +56,50 @@ async function main() {
   is("it says the amount and that the plan ended", [letter.text.includes("We refunded $69 for your Marktmorgen plan"), letter.text.includes("Your plan ends today"), letter.subject.endsWith("your plan payment was refunded")], [true, true, true]);
   is("sent under the refund's own key, so a retry never sends it twice", letter.key.includes(`plan-refund-told:${a.refunds()[0].id}`), true);
   is("the same pass again: nothing more", [(await post(pass)).done, a.refunds().length, world.emails.length], ["review", 1, 1]);
+
+  part("Refunded and ended, and the last answer of the database lost (#6296)");
+  for (const lost of ["its answer", "the request"] as const) {
+    const m = await paidShop();
+    who.store = await m.store();
+    const again = await issueReview(who.store.sid, 6_900);
+    world.emails = [];
+    const real = redis.pipeline;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0][0] !== "HDEL" || commands[0][1] !== ENDING_KEY) return real.call(redis, commands);
+      if (lost === "its answer") await real.call(redis, commands);
+      throw new Error("a stand-in lost connection");
+    }) as typeof redis.pipeline;
+    const said = (await post(again)).done;
+    redis.pipeline = real;
+    is(`${lost}: said as made`, [said, m.refunds().map((r) => r.amount), m.sub().status], ["made", [6_900], "canceled"]);
+    if (lost === "its answer") continue;
+    await finishPlanRefunds(Date.now() + 10_000);
+    is("the note is left, and the daily job emails, with nothing said to end today, and drops it", [world.emails.map((e) => [e.subject.endsWith("your plan payment was refunded"), e.text.includes("The plan this refund is for has ended."), e.text.includes("today")]), m.refunds().length, await m.note()], [[[true, true, false]], 1, null]);
+  }
+
+  part("The same, with another payment's refund still pending from an earlier request");
+  for (const lost of ["its answer", "the request"] as const) {
+    const m = await paidShop({ at: NOW - 2 * DAY });
+    m.addPayment(NOW - DAY);
+    who.store = await m.store();
+    // The earlier request: both payments in its note, the first one's refund pending, the second one's failed.
+    const [first, second] = world.charges.slice(-2);
+    world.refunds.push({ id: `re_earlier${lost === "its answer" ? "A" : "B"}`, object: "refund", charge: first.id, payment_intent: first.payment_intent, amount: 6_900, currency: "usd", status: "pending", created: NOW, metadata: { plan_refund: who.store.sid } });
+    first.amount_refunded = 6_900;
+    await redis.pipeline([["HSET", ENDING_KEY, who.store.sid, JSON.stringify({ s: m.subId, at: NOW - 60, t: NOW - 60, m: 1, p: [{ c: first.id, a: 6_900 }, { c: second.id, a: 6_900 }] })]]);
+    const again = await issueReview(who.store.sid, 6_900);
+    world.emails = [];
+    const real = redis.pipeline;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0][0] !== "HDEL" || commands[0][1] !== ENDING_KEY) return real.call(redis, commands);
+      if (lost === "its answer") await real.call(redis, commands);
+      throw new Error("a stand-in lost connection");
+    }) as typeof redis.pipeline;
+    const said = (await post(again)).done;
+    redis.pipeline = real;
+    is(`${lost}: said as made, and the notice says that another may still be on its way`, [said, REFUND_DONE.made.body.includes("another refund may still be on its way"), m.allRefunds().map((r) => [r.charge === first.id ? "first" : "second", r.status]), m.sub().status], ["made", true, [["first", "pending"], ["second", "succeeded"]], "canceled"]);
+    is("the note and the email are as the removal left them", [(await m.note()) === null, world.emails.length], [lost === "its answer", 0]);
+  }
 
   part("Another amount than the page showed");
   const b = await paidShop();
@@ -109,6 +154,110 @@ async function main() {
   redis.pipeline = pipeline;
   is("the store fails before any money moves: told nothing was done, never a raw error", [thrown.page, thrown.done, g.refunds().length], ["/studio/refund", "error", 0]);
 
+  part("The emails of the daily job, for the plan as it is by then (#6303)");
+  const before = "The plan this refund is for has ended. Open your studio to see your store's plan now and, if your store is closing, the day it closes and how to download its data.";
+  for (const [plan, says] of [
+    ["still running", "Your plan ends today."],
+    ["ended by itself since", before],
+    ["replaced by another plan since", before],
+  ] as const) {
+    const m = await paidShop({ at: NOW - DAY });
+    who.store = await m.store();
+    world.refundStatus = "pending";
+    const answer = await post(await issueReview(who.store.sid, 6_900));
+    world.refundStatus = "succeeded";
+    m.refunds()[0].status = "succeeded";
+    if (plan !== "still running") {
+      m.sub().status = "canceled";
+      await setSubscription(who.store.email, { active: false, period: null });
+    }
+    if (plan === "replaced by another plan since") await setSubscription(who.store.email, { subscriptionId: `${m.subId}next`, active: true, tier: "creator", cycle: "month", trialEnds: 0 });
+    world.emails = [];
+    await finishPlanRefunds(Date.now() + 10_000, NOW + DAY);
+    const sent = world.emails.filter((e) => e.to === who.store!.email).map((e) => e.text);
+    const now = await m.store();
+    is(`a refund pending, then made, the plan ${plan}: one email, true of the plan`, [answer.done, sent.length, sent[0].includes("We refunded $69"), sent[0].includes(says), /ends today|stops taking payments today|for 30 days/.test(sent[0]), sent[0].includes("Store assistant"), now.subscriptionActive, await m.note()], ["ending", 1, true, true, plan === "still running", false, plan === "replaced by another plan since", null]);
+  }
+  {
+    const m = await paidShop({ at: NOW - DAY });
+    who.store = await m.store();
+    world.refundStatus = "pending";
+    await post(await issueReview(who.store.sid, 6_900));
+    world.refundStatus = "succeeded";
+    m.refunds()[0].status = "succeeded";
+    // The store is read as having no plan, and has it again by the time its refund has been read.
+    await setSubscription(who.store.email, { active: false, period: null });
+    const real = globalThis.fetch;
+    let again = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input instanceof Request ? input.url : input).includes("/refunds") && again++ === 0) await setSubscription(who.store!.email, { subscriptionId: m.subId, active: true, tier: "creator", cycle: "month", trialEnds: 0 });
+      return real(input, init);
+    }) as typeof fetch;
+    world.emails = [];
+    await finishPlanRefunds(Date.now() + 10_000, NOW + DAY);
+    globalThis.fetch = real;
+    const sent = world.emails.filter((e) => e.to === who.store!.email).map((e) => e.text);
+    is("the plan running again while its refund is read: one email, which says that it ends today", [again > 0, sent.length, sent[0].includes("Your plan ends today."), sent[0].includes(before), (await m.store()).subscriptionActive], [true, 1, true, false, false]);
+  }
+  // The Store assistant add-on, as Stripe has it by the time the plan ends: at once, or after its stop was refused at first.
+  const stops = "Your Store assistant add-on stops at the end of the month you already paid for, and nothing more is charged for it.";
+  const unsure = "We could not confirm that nothing more will be charged for your Store assistant add-on. Reply to this email and we will check it for you.";
+  for (const [when, status, says] of [
+    ["at once", "active", stops],
+    ["at once", "past_due", unsure],
+    ["at once", "past_due, set to stop", unsure],
+    ["at once", "past_due, recorded before", unsure],
+    ["at once", "disputed, recorded before", unsure],
+    ["at once", "canceled", null],
+    ["by the daily job", "active", stops],
+    ["by the daily job", "past_due", unsure],
+    ["by the daily job", "canceled", null],
+  ] as const) {
+    const m = await paidShop({ at: NOW - DAY });
+    const addOn = `${m.subId}addon`;
+    const row = { id: addOn, customer: m.sub().customer, status: "active" as string, cancel_at: null, cancel_at_period_end: false, items: { object: "list", data: [{ quantity: 1, price: { unit_amount: 6_900, currency: "usd", recurring: { interval: "month", interval_count: 1 } }, current_period_start: NOW - DAY, current_period_end: NOW + 29 * DAY }] } };
+    world.subs.set(addOn, row);
+    await setAssistantPlan((await m.store()).email, { subscriptionId: addOn, active: !status.endsWith("recorded before"), period: null, cancelsAtEnd: false, ...(status.startsWith("disputed") ? { terminal: true, disputedAt: "2026-12-20T10:00:00.000Z" } : { disputedAt: "" }) });
+    who.store = await m.store();
+    world.emails = [];
+    // Once the note is gone nothing reads the store again: what the email says was known by then.
+    const real = redis.pipeline;
+    let dropped = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (dropped && commands.some((c) => c[0] === "GET" && String(c[1]).startsWith("nl:store:"))) throw new Error("a stand-in store failure");
+      const out = await real.call(redis, commands);
+      if (commands[0][0] === "HDEL" && commands[0][1] === ENDING_KEY) dropped = true;
+      return out;
+    }) as typeof redis.pipeline;
+    if (when === "at once") row.status = status.startsWith("disputed") ? "active" : status.split(",")[0];
+    else world.postDownFor.add(addOn);
+    if (status.endsWith("set to stop")) row.cancel_at_period_end = true;
+    await post(await issueReview(who.store.sid, 6_900));
+    if (when === "by the daily job") {
+      is(`the add-on's stop refused at first (then ${status}): the plan has ended and no email goes yet`, [(await m.store()).subscriptionActive, world.emails.length], [false, 0]);
+      world.postDownFor.delete(addOn);
+      row.status = status;
+      await finishPlanRefunds(Date.now() + 10_000, NOW + DAY);
+    }
+    redis.pipeline = real;
+    const sent = world.emails.filter((e) => e.to === who.store!.email).map((e) => e.text.split("\n"));
+    is(`the plan's end taken ${when}, the add-on ${status}: one email, with the add-on as it is`, [sent.length, sent[0].filter((line) => line.includes("Store assistant")), sent[0].includes(before), row.cancel_at_period_end, await m.note()], [1, says ? [says] : [], when === "by the daily job", says === stops || status.endsWith("set to stop"), null]);
+  }
+  for (const plan of ["set to stop", "kept by its creator", "ended by itself since"] as const) {
+    const m = await paidShop({ at: NOW - 2 * DAY });
+    m.addPayment(NOW - DAY);
+    who.store = await m.store();
+    world.refundsLeft = 1;
+    const answer = await post(await issueReview(who.store.sid, 13_800));
+    world.refundsLeft = null;
+    if (plan === "kept by its creator") m.sub().cancel_at_period_end = false;
+    if (plan === "ended by itself since") m.sub().status = "canceled";
+    world.emails = [];
+    await finishPlanRefunds(Date.now() + 10_000, NOW + 8 * DAY);
+    const sent = world.emails.filter((e) => e.to === who.store!.email).map((e) => e.text);
+    is(`a part not made, the plan ${plan}: one email, which leaves the plan to the studio`, [answer.done, sent.length, sent[0].includes("Only part of the refund"), sent[0].includes("\n\nCheck your plan in your studio to see whether it renews.\nReply to this email"), /set to stop|nothing more will be charged/.test(sent[0]), await m.note()], ["partial", 1, true, true, false, null]);
+  }
+
   part("The words");
   const reasons = ["no_plan_payment", "not_paid", "nothing_paid", "dispute_open", "dispute_returned", "already_refunded", "guarantee_used", "outside_window", "renewal", "switch_charge", "months_used", "fee_kept"];
   is("every reason is said in plain words, with the way to support", reasons.every((reason) => {
@@ -128,7 +277,7 @@ async function main() {
   is("not decidable: support, never a no", ["customer_credit", "stripe_unread", "unreadable"].every((reason) => refusalWords({ refund: { kind: "unknown", reason } as never }).body.includes(SUPPORT_ADDRESS)), true);
   is("what happens to the store uses the closing rules' own days", refundEffects({ assistant: false }).some((line) => line.includes(`${CLOSING_DAYS} days`)), true);
   is("the add-on is mentioned only when the store has it", [refundEffects({ assistant: true }).length - refundEffects({ assistant: false }).length], [1]);
-  is("the letter's pending wording", planRefundLetter({ store: "Maya", cents: 6_900, currency: "usd", pending: true, assistant: false }).text.includes("still processing"), true);
+  is("the letter's pending wording", planRefundLetter({ store: "Maya", cents: 6_900, currency: "usd", pending: true, addOn: "none", ends: true }).text.includes("still processing"), true);
   is("what happens says closing stops the renewals sold on the creator's own Stripe, never that it is untouched", [refundEffects({ assistant: false }).some((line) => line.includes("stopped at Stripe")), refundEffects({ assistant: false }).some((line) => /not touched/.test(line))], [true, false]);
   done();
 }

@@ -543,11 +543,36 @@ async function main(): Promise<void> {
     const ok = (await join().finally(() => { redis.pipeline = original as typeof redis.pipeline; })).ok;
     is(how, [ok, (await second())[0], roles], [false, wrote ? null : theirs, [`PUT ${ROLE}`, ...(wrote ? [`DELETE ${ROLE}`] : [])]]);
   }
+  for (const [how, unread, takes] of [["and a role that only the first was given is taken back", false, true], ["and when what is there does not read either, nothing is taken away", true, false]] as const) {
+    await shared();
+    const without = JSON.stringify({ ...JSON.parse(theirs), r: [] });
+    await original([["HSET", memberKey, USER, without], ["DEL", addressKey], suppressCommand(store.listId as string, EMAIL, Math.floor(Date.now() / 1000) - 600)]);
+    let refusedOnce = false;
+    const said = console.error;
+    console.error = () => {};
+    redis.pipeline = (async (commands: Command[]) => {
+      if (refusedOnce && unread && commands.some((c) => c[0] === "HGET" && c[1] === memberKey)) throw new UnknownReplyError("synthetic: no answer");
+      if (!commands.some((c) => c[0] === "EVAL" && c.includes(memberKey) && c.includes("HSET"))) return original(commands);
+      refusedOnce = true;
+      throw new TypeError("synthetic: no answer to the record");
+    }) as typeof redis.pipeline;
+    const ok = (await join().finally(() => { redis.pipeline = original as typeof redis.pipeline; console.error = said; })).ok;
+    is(how, [ok, (await second())[0], roles], [false, without, [`PUT ${ROLE}`, ...(takes ? [`DELETE ${ROLE}`] : [])]]);
+  }
 
   part("the same buyer joins with the same account twice at once");
   await ready();
   await original([["DEL", addressKey], ["HDEL", memberKey, USER], ["SET", heldKey, JSON.stringify({ v: "1", ok: true })]]);
   is("both are told that they are in, and are kept once", [(await Promise.all([join(), join()])).map((one) => one.ok), (await second())[3], await original([["HLEN", memberKey]])], [[true, true], USER, [1]]);
+  await ready();
+  await original([["DEL", memberKey], ["HSET", memberKey, ANOTHER, JSON.stringify({ e: EMAIL, n: "buyer", p: [productId], r: [ROLE], at: 1, checked: 1 })], ["SET", addressKey, ANOTHER], ["SET", heldKey, JSON.stringify({ v: "1", ok: true })]]);
+  let lookedUp = 0;
+  redis.pipeline = (async (commands: Command[]) => {
+    if (commands.some((c) => String(c[1]).startsWith("-- marktmorgen:erased-within:")) && (lookedUp += 1) === 2) throw new Error("synthetic: no answer");
+    return original(commands);
+  }) as typeof redis.pipeline;
+  const both = (await Promise.all([join(), join()]).finally(() => { redis.pipeline = original as typeof redis.pipeline; })).map((one) => one.ok);
+  is("the same from an earlier account, also when the second cannot read whether they were deleted: it is the account a deletion finds by then", [both, lookedUp, (await second())[3], await original([["HKEYS", memberKey]])], [[true, true], 2, USER, [[USER]]]);
   await original([["DEL", secondLink]]);
 
   part("a run that puts back who it did not check: never somebody deleted since it read the line");

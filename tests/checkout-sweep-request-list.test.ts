@@ -136,7 +136,7 @@ async function main(): Promise<void> {
     is(`${label}: the ordinary store's payment confirmed, one failure said, and the list as it was`, [counted(said), read, asked, letters("buyer@example.com"), [...(await storesWithRequests())]], [[1, 1, 1], 1, [ORDINARY], 1, [only.sid]]);
     const from = await place();
     const next = await run();
-    is(`${label}: the next run starts at the store with the request, and confirms it`, [from, counted(next.said)[1], next.read, letters("client@example.com"), letters("buyer@example.com"), (await readRequest(request))?.state, await place()], ["0|1|held", 1, 1, 1, 1, "paid", "0|0"]);
+    is(`${label}: the next run starts at the store with the request, and confirms it`, [from, counted(next.said)[1], next.read, letters("client@example.com"), letters("buyer@example.com"), (await readRequest(request))?.state, await place()], ["0|1|unread", 1, 1, 1, 1, "paid", "0|0"]);
   }
 
   part("The list not read run after run: an ordinary store's later payments are confirmed all the same");
@@ -146,16 +146,18 @@ async function main(): Promise<void> {
   sessions.set(ORDINARY, [{ ...first, id: "cs_test_ordinarypaid0002", customer_details: { email: "later@example.com" } }, first]);
   const places = [];
   for (let i = 0; i < 4; i += 1) { await run(() => 12); places.push([await place(), letters("later@example.com")]); }
-  is("a run that started at the kept place keeps none: the next one starts from the top, and confirms it", places, [["0|0", 0], ["0|1|held", 1], ["0|0", 1], ["0|1|held", 1]]);
+  is("the place is kept once: the second run ends the lap, and each one after it goes from the top", places, [["0|0|unread", 0], ["0|0|unread", 1], ["0|0|unread", 1], ["0|0|unread", 1]]);
+  await run();
+  is("read again: the store with the request is confirmed, and the next time that the list does not read, the place is kept once more", [letters("client@example.com"), await place(), (await run(() => 12)).said !== "stopped", await place()], [1, "0|0", true, "0|1|unread"]);
 
   part("Two stores that could have a request, and a run that starts at the second");
   await twoStores();
   await newStore("third", "acct_1ThirdStore1");
   await run(() => 12);
-  is("the place is the first one's", await place(), "0|1|held");
+  is("the place is the first one's", await place(), "0|1|unread");
   await real([["SET", CURSOR, "0|2"]]);
   await run(() => 12);
-  is("and then the second's, which that run started at, but not as a kept place", await place(), "0|2|held");
+  is("and then the second's, which that run started at, but not as a kept place", await place(), "0|2|unread");
   await run();
   is("control: with the list read, the lap ends", await place(), "0|0");
   const course = await addProduct("third@example.com", "Weekend Course", "Ten dinners.", "29", null);
@@ -164,7 +166,7 @@ async function main(): Promise<void> {
   await newStore("fourth", "acct_1FourthStor1");
   slow = "acct_1ThirdStore1";
   await run(() => 12);
-  is("a run whose time ends past it: the same place", [lists.some((q) => q.startsWith(slow)), await place()], [true, "0|1|held"]);
+  is("a run whose time ends past it: the same place", [lists.some((q) => q.startsWith(slow)), await place()], [true, "0|1|unread"]);
   await real([["SET", CURSOR, "0|1"]]);
   await run();
   is("control: with the list read, the place is where it stopped", await place(), "0|3");

@@ -729,6 +729,10 @@ const NOTICE_AHEAD_MS = 10 * 60_000;
 /** Clock room between Meta and this server when a notice is set against a connection's time. */
 export const NOTICE_SKEW_MS = 60_000;
 
+/** How often one server process says that a signature came written another way (signedNotice), and when it last did. */
+const WRITTEN_SAID_MS = 60 * 60_000;
+let writtenSaidAt = Number.NEGATIVE_INFINITY;
+
 /**
  * A signed_request from Meta whose signature is the app's: the user, and when Meta issued it (ms). A notice
  * without an integer issued_at, or issued well in the future, is refused. An old one is still believed, so
@@ -748,8 +752,13 @@ export function signedNotice(raw: unknown): { user: string; issuedAt: number } |
   if (given.toString("base64url") !== sig) {
     // Still refused, but said (#4429): if Meta ever writes its signature as plain base64, every notice would be refused
     // with nothing to show why. A fixed line, never the signature, the payload or the secret, and only for the app's
-    // own signature, so a forged one sent to the public route writes nothing.
-    console.warn("a Meta notice was refused: its signature is right, but is not written as base64url");
+    // own signature, so a forged one sent to the public route writes nothing. At most once an hour from one process: an
+    // old notice of Meta's can be written another way by whoever has it, and sent again and again.
+    const now = Date.now();
+    if (Math.abs(now - writtenSaidAt) >= WRITTEN_SAID_MS) {
+      writtenSaidAt = now;
+      console.warn("a Meta notice was refused: its signature is right, but is not written as base64url");
+    }
     return null;
   }
   try {

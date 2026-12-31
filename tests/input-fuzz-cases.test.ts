@@ -93,12 +93,16 @@ part("Meta: a signed_request is believed only with its exact base64url signature
 part("Meta: the app's own signature, not written as base64url, is refused with a log line");
 {
   // #4429: if Meta ever writes its signature as plain base64 ("+", "/", "="), every notice is refused and nothing says
-  // why. It stays refused (only the exact base64url is believed), with one fixed line.
+  // why. It stays refused (only the exact base64url is believed), with one fixed line, at most once an hour.
   process.env.META_APP_SECRET = "fuzz-meta-secret";
   const sign = (payload: string, secret: string) => createHmac("sha256", secret).update(payload).digest();
   const said: string[] = [];
   const warn = console.warn;
   console.warn = (...args: unknown[]) => void said.push(args.map(String).join(" "));
+  const real = Date.now;
+  let ahead = 2 * 60 * 60_000;
+  Date.now = () => real() + ahead;
+  const HOUR = 60 * 60_000;
   try {
     // One payload whose signature has a character that plain base64 writes otherwise, and one whose has none.
     for (const other of [true, false]) {
@@ -114,7 +118,13 @@ part("Meta: the app's own signature, not written as base64url, is refused with a
       said.length = 0;
       is(`${which}: the exact one is believed, with no line`, [signedUser(`${good}.${payload}`), said.length], ["123456", 0]);
       is(`${which}: written as plain base64, it is refused, with one line`, [signedUser(`${made.toString("base64")}.${payload}`), said.length], [null, 1]);
-      is(`${which}: only padded, the same`, [signedUser(`${good}=.${payload}`), said.length], [null, 2]);
+      ahead += HOUR - 60_000;
+      is(`${which}: sent again within the hour, it is refused with no other line`, [signedUser(`${made.toString("base64")}.${payload}`), said.length], [null, 1]);
+      ahead += 60_000;
+      is(`${which}: only padded, an hour later, the same`, [signedUser(`${good}=.${payload}`), said.length], [null, 2]);
+      ahead -= HOUR;
+      is(`${which}: nor does a clock set back an hour keep it silent`, [signedUser(`${good}=.${payload}`), said.length], [null, 3]);
+      ahead += 3 * HOUR;
       is(`${which}: the line is fixed`, new Set(said).size === 1 && !said.some((line) => line.includes(good) || line.includes("fuzz-meta-secret") || line.includes(payload)), true);
       said.length = 0;
       const forged = sign(payload, "not-the-secret");
@@ -122,6 +132,7 @@ part("Meta: the app's own signature, not written as base64url, is refused with a
     }
   } finally {
     console.warn = warn;
+    Date.now = real;
   }
 }
 

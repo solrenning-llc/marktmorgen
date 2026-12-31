@@ -186,6 +186,9 @@ export function writtenNote({ others }: FileWritten): string {
   return `${which} paid some of the same people for the same commission and ${was} taken off the list. Do not pay ${it}: download a new file for what is still owed.`;
 }
 
+/** Said beside the downloads and where a file is written down: the oldest file goes when a newer one needs its place (MAX_PAY_FILES, lib/affiliate-payouts.ts). */
+const KEPT_FILES_NOTE = "Only your last three downloads can be written down, each for 30 days. If you paid a file, write it down before you download again.";
+
 const BATCH_UNKNOWN = "We could not confirm that this file was written down. Do not pay it again. Reload the page and check each affiliate’s recorded payments. A file that is no longer in the list may not have been written down: files also leave it after 30 days, or when newer ones take their place.";
 
 /**
@@ -452,13 +455,14 @@ export function AffiliateStudio({
                 worksheet into that template — and fill in the name column yourself: Wise wants the name on your affiliate&rsquo;s
                 bank account, and we never asked them for it.
               </p>
+              <p className="mt-2 text-xs leading-relaxed text-ink-soft">{KEPT_FILES_NOTE}</p>
             </div>
           ) : null}
           {batchNote ? <p className="notice mt-4 text-sm" role="status">{batchNote}</p> : null}
           {owedNow.length || files.length || payFiles === null || batchOpen ? (
             <div className="mt-5 rounded-2xl border border-line bg-paper p-4">
               <h3 className="font-semibold text-ink">Write down a file you paid</h3>
-              <p className="mt-1 text-sm leading-relaxed text-ink-soft">Once you have paid a downloaded file in PayPal, Wise or your bank, write it down here so nobody is paid twice.</p>
+              <p className="mt-1 text-sm leading-relaxed text-ink-soft">Once you have paid a downloaded file in PayPal, Wise or your bank, write it down here so nobody is paid twice. {KEPT_FILES_NOTE}</p>
               {batchOpen ? (
                 <form
                   className="mt-4 rounded-xl border-2 border-violet-brand/30 bg-white p-3"
@@ -520,7 +524,7 @@ export function AffiliateStudio({
                           </option>
                         ))}
                       </select>
-                      <span className="mt-1 block text-xs text-ink-soft">Each one is how the name of the file you downloaded ends. If you downloaded the same amounts again, only the last download is listed: pick that one.</span>
+                      <span className="mt-1 block text-xs text-ink-soft">Each one is how the name of the file you downloaded ends. If you downloaded the same amounts again, only the last download is listed: pick that one. If the file you paid is not listed, do not pick another one: record what it paid each affiliate with Mark as paid.</span>
                     </label>
                   ) : (
                     <p className="mt-3 text-sm text-ink-soft" role="status">

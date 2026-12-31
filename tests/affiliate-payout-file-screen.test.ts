@@ -10,6 +10,7 @@
  * Real component (through tests/client-hooks.ts), its refresh ended by the test; nothing is sent.
  */
 import { AffiliateStudio } from "@/components/affiliate-studio";
+import { MAX_PAY_FILES, PAY_FILE_SECONDS } from "@/lib/affiliate-payouts";
 import { parseAffiliateSetting } from "@/lib/affiliate-setting";
 import { refreshes } from "./affiliate-payout-file-router";
 import { find, mount, texts } from "./client-hooks";
@@ -77,6 +78,13 @@ async function main(): Promise<void> {
   is("the picker is empty, with one file listed", [picker().props?.value, all((n) => n.type === "option" && String(n.props?.value).length === 24).length], ["", 1]);
   await submit();
   is("and nothing is sent", sent.length, 0);
+
+  part("Before another download, that only the last three are kept is said (a paid file let go of was confirmed as a later one)");
+  const KEPT = "Only your last three downloads can be written down, each for 30 days. If you paid a file, write it down before you download again.";
+  is("three files, thirty days, as the store keeps them", [MAX_PAY_FILES, PAY_FILE_SECONDS], [3, 30 * 86_400]);
+  const cardWith = (heading: string) => all((n) => n.type === "div" && (n.props?.children as { type?: unknown }[] | undefined)?.[0]?.type === "h3" && words((n.props!.children as Host[])[0]) === heading)[0];
+  is("beside the downloads, and where a file is written down", ["Pay everyone at once", "Write down a file you paid"].map((heading) => words(cardWith(heading)).includes(KEPT)), [true, true]);
+  is("a file that is not listed: no other is picked for it", words(form()).includes("If the file you paid is not listed, do not pick another one"), true);
 
   part("A download closes the form");
   const downloads = all((n) => n.type === "form" && n.props?.action === "/api/store/affiliates/payout-batch");

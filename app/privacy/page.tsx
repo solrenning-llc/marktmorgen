@@ -32,7 +32,7 @@ export default function PrivacyPage() {
   // Named only while the files creators sell are kept there (lib/vault.ts).
   const cloudflare = isVaultConfigured();
   return (
-    <LegalPage title="Privacy Policy" lastUpdated="December 21, 2026">
+    <LegalPage title="Privacy Policy" lastUpdated="December 31, 2026">
       <p>
         Marktmorgen (“Marktmorgen,” “we,” “us,” or “our”) is operated by
         Solrenning, an independent software studio. This Privacy Policy
@@ -1217,7 +1217,10 @@ export default function PrivacyPage() {
           address they choose to be paid at, if they give one (we email the
           address they joined with whenever it changes), their clicks
           and sales, and the payments the creator records to them with the
-          date and reference the creator types. An affiliate who signs in to
+          date and reference the creator types. When a creator downloads a file
+          to pay affiliates, we keep which affiliates it pays and how much,
+          with no email or PayPal address, until the creator records it as paid
+          or until 30 days after the last such file they download. An affiliate who signs in to
           their page keeps a cookie named <code>nl_aff_</code> followed by the
           store&apos;s address, for 30 days. Where a creator chooses to take
           out affiliates with no sale and no lead for a time they set, we keep

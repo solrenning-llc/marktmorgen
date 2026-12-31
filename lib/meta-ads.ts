@@ -754,8 +754,8 @@ export function signedNotice(raw: unknown): { user: string; issuedAt: number } |
     // with nothing to show why. A fixed line, never the signature, the payload or the secret, and only for the app's
     // own signature, so a forged one sent to the public route writes nothing. At most once an hour from one process: an
     // old notice of Meta's can be written another way by whoever has it, and sent again and again.
-    const now = Date.now();
-    if (Math.abs(now - writtenSaidAt) >= WRITTEN_SAID_MS) {
+    const now = performance.now(); // never set back or forward, as the clock can be
+    if (now - writtenSaidAt >= WRITTEN_SAID_MS) {
       writtenSaidAt = now;
       console.warn("a Meta notice was refused: its signature is right, but is not written as base64url");
     }

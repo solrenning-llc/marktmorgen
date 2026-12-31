@@ -27,7 +27,7 @@ def full(findings, before): return {"ACHADOS": findings, "PREEXISTENTES": before
 def numbers(n, opened=1): return {"ABERTOS": opened, "INDEFINIDOS": n, "NOVOS": 0, "FORA": 0}
 
 check("a complete review that counts", facts.run_facts(record()), fact())
-check("and next_step takes its facts", steps.next_step({"number": 1, "open": True, "draft": False, "base": "main", "head": A, "ci": "green", "redis": False},
+check("and next_step takes its facts", steps.next_step({"number": 1, "open": True, "draft": False, "base": "main", "head": A, "ci": "green", "redis": False, "at_once": False},
       [facts.run_facts(record(model=m)) for m in steps.REVIEWERS], []), ("done", A))
 check("CHANGES has a finding", facts.run_facts(record(verdict="CHANGES", numbers=full(2, 0))), fact(verdict="CHANGES", found=True))
 check("so has READY with a defect that already was in the base", facts.run_facts(record(numbers=full(0, 1))), fact(found=True))

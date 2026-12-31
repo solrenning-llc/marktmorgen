@@ -76,14 +76,14 @@ async function main() {
     is("the note is left, and the daily job emails and drops it", [world.emails.map((e) => e.subject.endsWith("your plan payment was refunded")), m.refunds().length, await m.note()], [[true], 1, null]);
   }
 
-  part("The same, with another payment's refund still pending from an earlier request");
+  part("The same, after an earlier request whose own refund was made");
   for (const lost of ["its answer", "the request"] as const) {
     const m = await paidShop({ at: NOW - 2 * DAY });
     m.addPayment(NOW - DAY);
     who.store = await m.store();
-    // The earlier request: both payments in its note, the first one's refund pending, the second one's failed.
+    // The earlier request: both payments in its note, the first one refunded, the second one not.
     const [first, second] = world.charges.slice(-2);
-    world.refunds.push({ id: `re_earlier${lost === "its answer" ? "A" : "B"}`, object: "refund", charge: first.id, payment_intent: first.payment_intent, amount: 6_900, currency: "usd", status: "pending", created: NOW, metadata: { plan_refund: who.store.sid } });
+    world.refunds.push({ id: `re_earlier${lost === "its answer" ? "A" : "B"}`, object: "refund", charge: first.id, payment_intent: first.payment_intent, amount: 6_900, currency: "usd", status: "succeeded", created: NOW, metadata: { plan_refund: who.store.sid } });
     first.amount_refunded = 6_900;
     await redis.pipeline([["HSET", ENDING_KEY, who.store.sid, JSON.stringify({ s: m.subId, at: NOW - 60, t: NOW - 60, m: 1, p: [{ c: first.id, a: 6_900 }, { c: second.id, a: 6_900 }] })]]);
     const again = await issueReview(who.store.sid, 6_900);
@@ -96,9 +96,35 @@ async function main() {
     }) as typeof redis.pipeline;
     const said = (await post(again)).done;
     redis.pipeline = real;
-    is(`${lost}: said as made, and the notice says that another may still be on its way`, [said, REFUND_DONE.made.body.includes("another refund may still be on its way"), m.allRefunds().map((r) => [r.charge === first.id ? "first" : "second", r.status]), m.sub().status], ["made", true, [["first", "pending"], ["second", "succeeded"]], "canceled"]);
+    is(`${lost}: said as made, in words that do not count the payments`, [said, REFUND_DONE.made.body.includes("another refund may still be on its way"), m.allRefunds().map((r) => [r.charge === first.id ? "first" : "second", r.status]), m.sub().status], ["made", true, [["first", "succeeded"], ["second", "succeeded"]], "canceled"]);
     is("the note and the email are as the removal left them", [(await m.note()) === null, world.emails.length], [lost === "its answer", 0]);
   }
+
+  part("Another payment's refund, from an earlier request (#6302)");
+  // The earlier request asked for both payments and only the first one's refund was made; now the second one's is.
+  for (const [first, told] of [["pending", "ending"], ["failed", "partial"], ["succeeded", "refunded"], ["unread", "ending"]] as const) {
+    const m = await paidShop({ at: NOW - 2 * DAY });
+    const next = m.addPayment(NOW - DAY);
+    who.store = await m.store();
+    const [one, two] = world.charges.slice(-2);
+    const waiting = { id: `re_earlier${first}`, object: "refund", charge: one.id, payment_intent: one.payment_intent, amount: 6_900, currency: "usd", status: first === "unread" ? "a new word" : first, created: NOW, metadata: { plan_refund: who.store.sid } };
+    world.refunds.push(waiting);
+    one.amount_refunded = 6_900;
+    m.sub().cancel_at_period_end = true;
+    await redis.pipeline([["HSET", ENDING_KEY, who.store.sid, JSON.stringify({ s: m.subId, at: NOW - 60, t: NOW - 60, m: 1, p: [{ c: one.id, a: 6_900 }, { c: next, a: 6_900 }] })]]);
+    world.emails = [];
+    const mine = () => world.emails.filter((e) => e.to === who.store!.email);
+    is(`${first}: what is told`, (await post(await issueReview(who.store.sid, 6_900))).done, told);
+    const whole = ["succeeded", 1, true];
+    is(`${first}: the plan ends, the email goes and the note is dropped only when both are made`, [m.allRefunds().find((r) => r.charge === two.id)?.status, mine().length, m.sub().status === "canceled" && (await m.note()) === null], first === "succeeded" ? whole : ["succeeded", 0, false]);
+    is(`${first}: until then the stop stays, so nothing renews`, m.sub().status === "canceled" || m.sub().cancel_at_period_end === true, true);
+    waiting.status = "succeeded";
+    await finishPlanRefunds(Date.now() + 10_000);
+    is(`${first}: once both are made: ended, one email in all`, [m.sub().status, mine().length, await m.note(), m.allRefunds().length], ["canceled", 1, null, 2]);
+    if (first !== "succeeded") is(`${first}: with the whole amount`, mine()[0].text.includes("We refunded $138 for your Marktmorgen plan"), true);
+  }
+
+  is("the notice of a refund on its way never says that nothing would be refunded", [REFUND_DONE.ending.body.includes("nothing is refunded"), REFUND_DONE.ending.body.includes("all or part of the refund did not go through")], [false, true]);
 
   part("Another amount than the page showed");
   const b = await paidShop();

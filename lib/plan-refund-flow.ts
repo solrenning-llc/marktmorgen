@@ -31,7 +31,9 @@
  *      concludes none was made (SETTLE_SECONDS after the last try).
  * The plan is ended only on a refund Stripe says succeeded: a pending one
  * (it may still fail and give the money back to the charge) keeps the note
- * and the stop for the daily job. A refund whose answer was lost is found by
+ * and the stop for the daily job. That holds for every payment in the note,
+ * the ones of an earlier request too.
+ * A refund whose answer was lost is found by
  * its metadata (`plan_refund` = the store's id) among the platform's refunds
  * made between the note and SETTLE_SECONDS after its last try. Undecidable
  * (rule 24: a reply that does not read is never "none"): the note and the
@@ -580,6 +582,13 @@ export async function refundAndEndPlan(store: Store, nowSeconds = Math.floor(Dat
       note = { ...note, p: mergeParts(note.p, parts.map((part) => ({ c: part.chargeId, a: part.cents }))) };
       await writeNote(store.sid, note);
     });
+    // An earlier request's payments are part of this refund too: with one still pending, or not read, nothing is ended
+    // and the note stays for the daily job, exactly as when this request's own refund is pending (#6302).
+    if (made.ok && made.status === "succeeded" && kept?.p && note.p) {
+      const whole = await partsOutcome(store.sid, note.p);
+      if (whole.kind === "partial") return notMade("partial", true);
+      if (whole.kind !== "found" || !whole.settled) return { ok: true, cents: made.cents, currency: made.currency, refundId: made.refundId, status: "pending", ended: false, earlier: false };
+    }
     if (made.ok) {
       const ended = await finish(made.status === "succeeded");
       if (ended) await tell(store, made);

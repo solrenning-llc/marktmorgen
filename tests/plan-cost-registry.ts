@@ -322,14 +322,14 @@ export const STOCK_CONFIRM_SHARE_OF_ORDER_COMPUTE = 0.12;
  * said written over the record read: a script and its two calls, read back when that was not answered; the
  * store's record and the run's share of reading the list), and Stripe reads of the creator's account, which bill no API
  * call. Measured in tests/upsell-settle-late.test.ts and held to a declared share of ORDER_COMPUTE, an offer being its
- * own order (line orders). A look that hands a paid offer over sends what a one-click payment sends when it is paid at
- * once, which that order already carries, and at most OFFER_HANDOVER_LOOK_COMMANDS_MOST with the look's own; it is handed
- * over again while it stays on the watch: not counted, its email refused or still being sent, its product not read, or
- * its write or its removal from the watch not confirmed. What is left of ORDER_COMPUTE is more than the offer's own answer takes, measured there too.
+ * own order (line orders). The look that hands a paid offer over takes at most OFFER_HANDOVER_LOOK_COMMANDS_MOST, its own
+ * among them. While a step of that is not known to be done (the count, the email, the product's record), each look after
+ * it tries again, and is one like any other, since what is done is not done twice. Taking the offer, one such look and
+ * all the others are inside one ORDER_COMPUTE, measured there too.
  */
 export const OFFER_WATCH_LOOKS_MOST = 11;
 export const OFFER_WATCH_LOOK_COMMANDS_MOST = 10;
-export const OFFER_HANDOVER_LOOK_COMMANDS_MOST = 13;
+export const OFFER_HANDOVER_LOOK_COMMANDS_MOST = 20;
 export const OFFER_WATCH_SHARE_OF_ORDER_COMPUTE = 0.75;
 /**
  * The access emails a plan's window holds (lib/store-allowance-rules.ts):

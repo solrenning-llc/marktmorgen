@@ -422,6 +422,46 @@ async function main(): Promise<void> {
     true,
   );
 
+  part("What a week of handing over costs, when one step of it fails at every look");
+  for (const [what, session, fails] of [
+    ["its email refused", "cs_test_settlelate000029", () => false],
+    ["its count not answered", "cs_test_settlelate000030", isCount],
+  ] as const) {
+    ahead = 0;
+    nextCharge = "processing";
+    sessions[session] = paidCheckout(session, front, browser.fingerprint);
+    await take(session, "kit001", "yes");
+    made[made.length - 1].status = "succeeded";
+    const paidId = String(made[made.length - 1].id);
+    const paidReads = () => stripeReads.filter((path) => path.endsWith(paidId)).length;
+    refused = what === "its email refused";
+    const runs: number[] = [];
+    for (ahead = 60_000; ahead <= 8 * DAY; ahead += 5 * 60_000) {
+      const seen = paidReads();
+      let run = 0;
+      redis.pipeline = async (list: (string | number)[][]) => {
+        const inside = redis.scriptCalls;
+        const reply = await plainTake(list);
+        run += list.length + redis.scriptCalls - inside;
+        if (fails(list)) throw new Error("synthetic: not counted");
+        return reply;
+      };
+      await job();
+      redis.pipeline = plainTake;
+      if (paidReads() > seen) runs.push(run);
+    }
+    refused = false;
+    console.log(`        ${what}: ${runs.join(", ")} commands, and ${taking} to take it`);
+    is(`${what}: let go by the eighth day`, await listed(session), null);
+    is("the first look hands it all over, within its declared commands", [runs.length > 1, runs[0] <= OFFER_HANDOVER_LOOK_COMMANDS_MOST], [true, true]);
+    is("the ones after are looks like any other", [runs.length <= OFFER_WATCH_LOOKS_MOST, runs.slice(1).every((n) => n <= OFFER_WATCH_LOOK_COMMANDS_MOST)], [true, true]);
+  }
+  is(
+    "taking an offer, one look that hands it all over and every other look fit in an order's compute",
+    (taking + OFFER_HANDOVER_LOOK_COMMANDS_MOST + (OFFER_WATCH_LOOKS_MOST - 1) * OFFER_WATCH_LOOK_COMMANDS_MOST) * COMMAND <= ORDER_COMPUTE,
+    true,
+  );
+
   part("Not processing: an offer waiting on the buyer's bank page is still let go after two days");
   ahead = 0;
   nextCharge = "requires_action";

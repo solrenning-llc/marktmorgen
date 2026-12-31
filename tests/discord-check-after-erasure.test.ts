@@ -442,10 +442,10 @@ async function main(): Promise<void> {
       if (!once && commands.some((c) => c[0] === "GET" && c[1] === addressKey)) { once = true; await original([["DEL", addressKey], ...(row === null ? [] : [["HSET", memberKey, USER, row]])]); }
       return out;
     }) as typeof redis.pipeline;
-    try { return [(await forgetDiscordPerson(store, EMAIL, [productId])).rolesLeft, [...roles], (await original([["HGET", memberKey, USER]]))[0], await heldAnswer()]; } finally { redis.pipeline = original as typeof redis.pipeline; }
+    try { const said = await forgetDiscordPerson(store, EMAIL, [productId]); return [said.records, said.rolesLeft, [...roles], (await original([["HGET", memberKey, USER]]))[0], await heldAnswer()]; } finally { redis.pipeline = original as typeof redis.pipeline; }
   };
-  is("the account is somebody else's now: their row and their role stay", await unlinked(NEIGHBOR), [false, [], NEIGHBOR, 0]);
-  is("the link alone is gone: the row is still the deleted person's, and goes with its role", await unlinked(null), [false, [`DELETE ${ROLE}`], null, 0]);
+  is("the account is somebody else's now: their row and their role stay, and only the answer kept is counted as deleted", await unlinked(NEIGHBOR), [1, false, [], NEIGHBOR, 0]);
+  is("the link alone is gone: the row is still the deleted person's, and goes with its role", await unlinked(null), [2, false, [`DELETE ${ROLE}`], null, 0]);
 
   part("a lock whose letting go fails names nobody, and is counted in the store's records");
   const unreleased = async (work: () => Promise<unknown>) => {
@@ -522,6 +522,11 @@ async function main(): Promise<void> {
   const ANOTHER = "523456789012345678";
   is("the first joins with another account of theirs", (await joinServer({ store, email: EMAIL, accessToken: "t", user: { id: ANOTHER, name: "first" } })).ok, true);
   is("the second keeps the row, the link, the line and the role", [(await second()).map(String), roles], [[theirs, USER, "1", ANOTHER], [`PUT ${ROLE}`]]);
+  await original([["HDEL", memberKey, ANOTHER], ["ZREM", "nl:dc:due", `${store.sid}|${ANOTHER}`]]);
+  await shared();
+  await original([["HSET", memberKey, USER, holds, ANOTHER, theirs], ["SET", secondLink, ANOTHER], ["SET", `nl:dc:ok:${room}:${emailKey(SECOND)}:${productId}`, JSON.stringify({ v: "1", ok: true })]]);
+  const swap = await Promise.all([[EMAIL, ANOTHER], [SECOND, USER]].map(async ([email, id]) => (await joinServer({ store, email, accessToken: "t", user: { id, name: "swapped" } })).ok));
+  is("each joins with the other's account at once: one is in, and only the other, whose account it changed, is asked to try again", swap, [true, false]);
   await original([["HDEL", memberKey, ANOTHER], ["ZREM", "nl:dc:due", `${store.sid}|${ANOTHER}`]]);
   await shared();
   await original([["HSET", memberKey, USER, holds], ["DEL", secondLink], ["SET", `nl:dc:ok:${room}:${emailKey(SECOND)}:${productId}`, JSON.stringify({ v: "1", ok: true })]]);

@@ -55,7 +55,7 @@ import { storeForIdExactly } from "@/lib/store-exact";
 import { EMAIL_PATTERN, normaliseEmail } from "@/lib/auth";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { SUPPORT_EMAIL } from "@/lib/creator-research";
-import { planRefundLetter, planRefundNotMadeEndedLetter, planRefundNotMadeLetter, planRefundPartLetter, planRefundUnknownLetter } from "@/lib/plan-refund-words";
+import { type AddOnSaid, planRefundLetter, planRefundNotMadeEndedLetter, planRefundNotMadeLetter, planRefundPartLetter, planRefundUnknownLetter } from "@/lib/plan-refund-words";
 import { randomBytes } from "node:crypto";
 import { types } from "node:util";
 import { UnknownReplyError } from "@/lib/redis-reply";
@@ -403,11 +403,15 @@ export async function findPlanRefund(sid: string, at: number, until: number): Pr
   return { kind: "unknown" };
 }
 
+/** What ending a refunded plan did, for its email: whether this run is what took it
+ * from the store (not one before it, nor the plan's own end), and what became of the add-on. */
+type PlanEnding = { ends: boolean; addOn: AddOnSaid };
+
 /**
- * Ends the plan now and writes the store down as having none. True once all of it is done; false leaves the note
+ * Ends the plan now and writes the store down as having none. What it did, once all of it is done; null leaves the note
  * for the daily job. Safe to repeat: a second DELETE is refused and Stripe is asked instead.
  */
-export async function endPlanNow(store: Store, id: string): Promise<boolean> {
+export async function endPlanNow(store: Store, id: string): Promise<PlanEnding | null> {
   try {
     let sub: Row | null = null;
     try {
@@ -416,16 +420,16 @@ export async function endPlanNow(store: Store, id: string): Promise<boolean> {
       if (!(error instanceof BillingError)) throw error;
     }
     if (!sub || sub.id !== id || !ENDED.includes(String(sub.status))) sub = await subscriptionOf(id);
-    if (!sub || !ENDED.includes(String(sub.status))) return false;
+    if (!sub || !ENDED.includes(String(sub.status))) return null;
     for (const status of ["open", "draft"] as const) {
       const listed = await onPlatform("GET", `/invoices?${new URLSearchParams({ subscription: id, status, limit: "10" })}`, undefined, { version: AT });
       // An unnamed or differently named reply cannot prove that no invoice remains payable.
-      if (ownValue(listed, "object") !== "list") return false;
+      if (ownValue(listed, "object") !== "list") return null;
       // Read exactly (rule 24): a page that is not a list, a row with no id of its own or of another status than the one
-      // asked for proves nothing about what is still payable, so the plan is not taken as ended (false; the daily job
-      // tries again). readStripePage throws on a page that does not read, caught below as false too.
+      // asked for proves nothing about what is still payable, so the plan is not taken as ended (null; the daily job
+      // tries again). readStripePage throws on a page that does not read, caught below as null too.
       const page = readStripePage(listed, (row) => row.status === status, OBJECT_ID);
-      if (page.hasMore || page.unreadable > 0) return false;
+      if (page.hasMore || page.unreadable > 0) return null;
       for (const invoice of page.rows) {
         const invoiceId = invoice.id as string;
         if (status === "open") await onPlatform("POST", `/invoices/${encodeURIComponent(invoiceId)}/void`, new URLSearchParams(), { version: AT, idempotencyKey: `plan-refund-void:${invoiceId}` });
@@ -434,21 +438,20 @@ export async function endPlanNow(store: Store, id: string): Promise<boolean> {
     }
     // Only the subscription this store still names: a plan started since is not this one's to end.
     const fresh = (await storeForId(store.sid)) ?? store;
-    if (fresh.subscriptionId === id && fresh.subscriptionActive) {
+    const ends = fresh.subscriptionId === id && fresh.subscriptionActive;
+    if (ends) {
       const saved = await setSubscription(storeRef(fresh), { active: false, period: null });
-      if (!saved || saved.subscriptionActive) return false;
+      if (!saved || saved.subscriptionActive) return null;
     }
     await dropPause(fresh).catch((error) => console.error("dropping a break after a refund failed", error));
     const now = (await storeForId(store.sid)) ?? fresh;
-    if (now.assistantPlan?.active) {
-      // The add-on is set to stop at the end of its paid month (its own policy); not confirmed means not done yet.
-      const synced = await syncAssistant(now);
-      if (synced.assistantPlan?.active && !synced.assistantPlan.cancelsAtEnd) return false;
-    }
-    return true;
+    // The add-on is set to stop at the end of its paid month (its own policy); not confirmed means not done yet.
+    const addOn = (now.assistantPlan?.active ? await syncAssistant(now) : now).assistantPlan;
+    if (addOn?.active && !addOn.cancelsAtEnd) return null;
+    return { ends, addOn: addOn?.active ? "stops" : addOn && (!addOn.terminal || addOn.disputedAt) ? "unsure" : "none" };
   } catch (error) {
     console.error("ending a refunded plan failed", error);
-    return false;
+    return null;
   }
 }
 
@@ -492,8 +495,8 @@ async function mail(store: Store, letter: { subject: string; text: string }, key
 }
 
 /** The confirmation, once the plan has ended; keyed by the refund, so a retry never sends it twice. */
-async function tell(store: Store, r: { cents: number; currency: string; refundId: string; status: "succeeded" | "pending" }): Promise<void> {
-  await mail(store, planRefundLetter({ store: store.name || store.handle, cents: r.cents, currency: r.currency, pending: r.status === "pending", assistant: Boolean(store.assistantPlan?.active) }), `plan-refund-told:${r.refundId}`);
+async function tell(store: Store, ending: PlanEnding, r: { cents: number; currency: string; refundId: string; status: "succeeded" | "pending" }): Promise<void> {
+  await mail(store, planRefundLetter({ store: store.name || store.handle, cents: r.cents, currency: r.currency, pending: r.status === "pending", ...ending }), `plan-refund-told:${r.refundId}`);
 }
 
 const refundOf = (r: RefundRow, earlier: boolean, ended: boolean): PlanRefundFlow => ({
@@ -555,8 +558,8 @@ export async function refundAndEndPlan(store: Store, nowSeconds = Math.floor(Dat
       return { ok: false, reason, stopLeft: note.m === 1 };
     };
     // Ends the plan only on a refund Stripe says succeeded; a pending one leaves the note (and the stop) for the daily job.
-    const finish = async (settled: boolean): Promise<boolean> => {
-      if (!settled) return false;
+    const finish = async (settled: boolean): Promise<PlanEnding | null> => {
+      if (!settled) return null;
       const ended = await endPlanNow(store, id);
       if (ended) {
         try {
@@ -582,14 +585,15 @@ export async function refundAndEndPlan(store: Store, nowSeconds = Math.floor(Dat
     });
     if (made.ok) {
       const ended = await finish(made.status === "succeeded");
-      if (ended) await tell(store, made);
-      return { ok: true, cents: made.cents, currency: made.currency, refundId: made.refundId, status: made.status, ended, earlier: false };
+      if (ended) await tell(store, ended, made);
+      return { ok: true, cents: made.cents, currency: made.currency, refundId: made.refundId, status: made.status, ended: ended !== null, earlier: false };
     }
     // Not made now: one made before (an earlier request, or this one whose answer was lost) is looked for.
     const found = note.p ? await partsOutcome(store.sid, note.p) : await findPlanRefund(store.sid, note.at, nowSeconds);
     if (found.kind === "found") {
-      const result = refundOf(found.refund, made.reason !== "failed", await finish(found.settled));
-      if (result.ok && result.ended) await tell(store, result);
+      const ended = await finish(found.settled);
+      const result = refundOf(found.refund, made.reason !== "failed", ended !== null);
+      if (result.ok && ended) await tell(store, ended, result);
       return result;
     }
     // "failed" may hide a refund Stripe makes after we stopped waiting, and an earlier note one we have not seen.
@@ -708,10 +712,11 @@ export async function finishPlanRefunds(deadline: number, nowSeconds = Math.floo
       const found = note.p ? await partsOutcome(sid, note.p) : await findPlanRefund(sid, note.at, note.t + SETTLE_SECONDS);
       if (found.kind === "found") {
         // Still pending: looked at again tomorrow, the stop kept, so nothing renews meanwhile.
-        if (found.settled && (await endPlanNow(store, note.s))) {
+        const ended = found.settled ? await endPlanNow(store, note.s) : null;
+        if (ended) {
           await dropNote(sid);
           const result = refundOf(found.refund, false, true);
-          if (result.ok) await tell(store, result);
+          if (result.ok) await tell(store, ended, result);
           counts.ended += 1;
         } else counts.left += 1;
         continue;

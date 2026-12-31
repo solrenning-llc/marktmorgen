@@ -50,7 +50,7 @@
  *
  *   nl:ses:state            what Amazon last said the account may do (JSON)
  *   nl:ses:h:<YYYY-MM-DDTHH> emails Amazon took in that hour
- *   nl:ses:did:<hash>       an email of a batch Amazon already took
+ *   nl:ses:did:<hash>       an email of a batch Amazon already took (two days; as long as its list for an email to one)
  */
 import { createHash } from "node:crypto";
 import { type AwsKey, signV4 } from "@/lib/aws-sign";
@@ -546,7 +546,17 @@ export async function sesSend(config: SesConfig, message: SesMessage): Promise<{
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const didKey = (batchKey: string, to: string) => `nl:ses:did:${createHash("sha256").update(`${batchKey}\n${to}`).digest("hex").slice(0, 40)}`;
-const DID_SECONDS = 2 * 86_400;
+/**
+ * The days a person's marks (`did` here, and `maybe` below, which only a product's update and a waitlist's launch
+ * write among these) are kept, by what the batch's key begins with. An email to a creator's list
+ * (lib/broadcasts.ts), a community's announcement (lib/community-mail.ts), a product's update
+ * (lib/product-updates.ts), an event's notice (lib/community-event-mail.ts) and a waitlist's launch (lib/waitlist.ts)
+ * can each wait for the month to turn, or for the store to be back on, between an interrupted batch and its retry. So
+ * their marks last as long as the list of who they go to is first kept: without the list there is no retry (#4282). A
+ * waitlist's launch keeps its list for as many days again with each batch, so one held longer than that outlives them.
+ */
+export const LIST_MARK_DAYS = new Map([["bc", 60], ["cm", 60], ["upd", 60], ["cmev", 30], ["waitlist", 120]]);
+const didSeconds = (batchKey: string) => (LIST_MARK_DAYS.get(batchKey.split(":", 1)[0]) ?? 2) * 86_400;
 /**
  * A recipient whose acceptance was lost on the way back (sesSend's `uncertain`): Amazon may already have taken the
  * email. Kept apart from the `did` mark, which only a confirmed acceptance earns, and read by the sender before a
@@ -618,7 +628,7 @@ async function markMaybe(batchKey: string, wave: { to: string }[], held: Set<str
   const keys = [...new Set(wave.map((m) => maybeKey(batchKey, m.to)))].filter((key) => !held.has(key));
   if (!keys.length) return true;
   try {
-    const replies = repliesFor(await redisPipeline(keys.map((key) => ["SET", key, "1", "NX", "EX", DID_SECONDS])), keys.length);
+    const replies = repliesFor(await redisPipeline(keys.map((key) => ["SET", key, "1", "NX", "EX", didSeconds(batchKey)])), keys.length);
     if (replies && replies.every((reply) => reply === "OK")) {
       for (const key of keys) held.add(key);
       return true;
@@ -725,7 +735,7 @@ export async function sesBatch<T extends SesMessage>(
         taken.push(...done);
         // Written down at once, so a batch cut short here and tried again
         // leaves these people out.
-        await redisPipeline(done.map((m) => ["SET", didKey(batchKey, m.to), "1", "EX", DID_SECONDS])).catch(() => {});
+        await redisPipeline(done.map((m) => ["SET", didKey(batchKey, m.to), "1", "EX", didSeconds(batchKey)])).catch(() => {});
       }
       // Amazon said for certain it did not take these: their marks go, so a retry may send them. One that cannot be
       // taken off leaves that person out of a retry, as an answer that was lost does.

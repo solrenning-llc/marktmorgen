@@ -895,6 +895,8 @@ async function dispatchBatch(
     // figure given back (this PR); anything else is main's: held as "retry", given back only when Amazon took nobody.
     if (only === "amazon") return listOnly && throttledNoneTaken ? nothingSent("waiting") : nothingYet();
     if (!toResend) {
+      // Two days for every batch, never as long as a list's own marks (lib/ses.ts, didSeconds): it is written before
+      // Resend is asked, and while Resend takes nobody, a batch it names waits for it to end before Amazon is asked.
       try {
         const reply: unknown = await redisPipeline([["SET", handed, "1", "EX", 2 * 86_400]]);
         if (!Array.isArray(reply)) return nothingYet();

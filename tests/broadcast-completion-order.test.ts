@@ -45,7 +45,7 @@ async function main() {
   const seed = async () => {
     mail.clearCaptured();
     mail.setSesOutcome("ok");
-    mail.clearBatch(`bc:${id}:0:0:2`, emails.slice(0, 2));
+    mail.clearBatch(`bc:${id}`, emails.slice(0, 2));
     terminalStatus = "sent"; events.length = 0; applyFinal = false;
     await original.call(redis, [["SET", key, JSON.stringify(base)], ["DEL", toKey], ["RPUSH", toKey, ...emails.slice(0, 2)], ["SADD", "nl:mail:queue", id]]);
   };

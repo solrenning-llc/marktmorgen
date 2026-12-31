@@ -633,14 +633,10 @@ export async function takeUpsell(input: {
       return { kind: "checking" };
     }
     if (pi.status === "succeeded") {
-      const written = await writeUpsell(session, slot, { state: "paid", product: target.id, ...extra, pi: id, customer, at: Date.now() });
+      if (await writeUpsell(session, slot, { state: "paid", product: target.id, ...extra, pi: id, customer, at: Date.now() })) await unwatchPending(store, session, slot);
       // Its place is given back only once the offer is counted (or covered by its share): a count not confirmed
       // keeps it held until its hours end, never given back as if counted (lib/orders.ts, countOrder).
-      if ((await afterPaid(store, session, slot, target, pi, email)) !== "unknown") {
-        await settleAdmitted(store, admitted.hour);
-        // Off the job's watch only now, written down and handed over: cut off before this, the job hands it over (settleOne).
-        if (written) await unwatchPending(store, session, slot);
-      }
+      if ((await afterPaid(store, session, slot, target, pi, email)) !== "unknown") await settleAdmitted(store, admitted.hour);
       return { kind: "done" };
     }
     const next = pi.next_action as { redirect_to_url?: { url?: unknown } } | null;
@@ -692,14 +688,15 @@ export async function takeUpsell(input: {
 }
 
 /**
- * What follows an offer being paid, wherever that is learned: it is one of the month's orders, whether or not it has an
- * email to go to or its product is still in the store (`target` null), the affiliate the order came through is credited,
- * the buyer gets its confirmation, and the creator's phone hears of the sale (lib/sale-events.ts). None can undo the
- * payment, so none failing is passed on. Answers what counting it answered (lib/orders.ts, countOrder). It comes first,
- * and "unknown", when it is not confirmed, leaves the rest for the job's next look, which does it all: so looks that
- * find the count unanswered cost a count each, and the rest is done once. Done again, nothing is given twice.
+ * What follows an offer being paid, wherever that is learned: the affiliate
+ * the order came through is credited, the buyer gets its confirmation, it is
+ * one of the month's orders, and the creator's phone hears of the sale
+ * (lib/sale-events.ts). None can undo the payment, so none failing is passed
+ * on. Answers what counting it answered (lib/orders.ts, countOrder). `target` is null when the product is no longer in
+ * the store: with no listing there is no email and no notice, and the paid offer is still counted (#4738).
  */
 async function afterPaid(store: Store, session: string, slot: string, target: Listing | null, pi: Record<string, unknown>, email: string): Promise<boolean | "unknown"> {
+  await creditCharge(store, session, slot, pi);
   const reference = typeof pi.id === "string" ? pi.id : "";
   // What Stripe charged, read exactly (CX-123 rule 24; audit R48): a whole number of cents, never below zero, in a
   // three-letter currency. Anything else is null, and the confirmation leaves its "Paid" line out (lib/purchase-email.ts
@@ -707,20 +704,18 @@ async function afterPaid(store: Store, session: string, slot: string, target: Li
   const exact = Number.isSafeInteger(pi.amount) && Number(pi.amount) >= 0 && typeof pi.currency === "string" && /^[a-z]{3}$/.test(pi.currency);
   const amountCents = exact ? Number(pi.amount) : null;
   const currency = exact ? String(pi.currency) : null;
-  // An amount not read exactly is counted as an order no share covered (this branch, audit R48): while COMMISSION_LIVE
-  // is false no store's sales pay a share, so every order is counted whatever it paid (lib/orders.ts coveredByShare).
-  const counted = await countOrder(store, `offer:${reference}`, amountCents ?? 0);
-  if (counted === "unknown") return counted;
-  await creditCharge(store, session, slot, pi);
-  if (!target) return counted;
   // A bundle added this way: its products, from the list on its own payment.
   const listed = bundleFromMeta(pi.metadata as Record<string, string> | null, "bundle");
   const items = listed.length ? (await contentsOf(store, listed).catch(() => null))?.items : undefined;
   const metadata = (pi.metadata as Record<string, string> | null) ?? null;
-  await confirmOffer(store, { reference, parent: session, product: target, email, amountCents, currency, items, metadata }).catch((error) =>
+  if (target) await confirmOffer(store, { reference, parent: session, product: target, email, amountCents, currency, items, metadata }).catch((error) =>
     console.error("sending an offer's confirmation failed", error),
   );
-  await noteOfferSale(store, target, pi).catch((error) => console.error("telling about an offer's sale failed", error));
+  // One of the month's orders, by its own payment, whether or not it has an email to go to: it was paid (#4738).
+  // An amount not read exactly is counted as an order no share covered (this branch, audit R48): while COMMISSION_LIVE
+  // is false no store's sales pay a share, so every order is counted whatever it paid (lib/orders.ts coveredByShare).
+  const counted = await countOrder(store, `offer:${reference}`, amountCents ?? 0);
+  if (target) await noteOfferSale(store, target, pi).catch((error) => console.error("telling about an offer's sale failed", error));
   return counted;
 }
 
@@ -793,8 +788,8 @@ return 1`;
 /**
  * Writes the offer's new record over the one read: true when written, false when another settle changed it first.
  * An answer that was lost, or in another shape, is unknown (rule 24): the record is read back, and holding what was to
- * be written it is written, so a paid offer is still handed over (each step of that is done once: afterPaid). Holding
- * anything else, or not read, it throws: settleOne answers UNREAD and the offer is looked at again, paid or not.
+ * be written it is written, so a paid offer is still handed over (afterPaid). Holding anything else, or not read, it
+ * throws: settleOne answers UNREAD, and an offer still pending is looked at again.
  */
 async function rewriteUpsell(session: string, slot: string, read: UpsellRecord, next: UpsellRecord): Promise<boolean> {
   const key = recordKey(session, slot);
@@ -827,8 +822,7 @@ return 0`;
 const UNREAD = Symbol("unread");
 
 /**
- * Settles one offer still waiting on an answer, or paid and still on the job's watch: written down, and what follows
- * (afterPaid) not known to be done. Nothing is ever charged here.
+ * Settles one offer still waiting on an answer. Nothing is ever charged here.
  * Answers the payment's status as Stripe gave it, null when there was no status to read for this offer (no payment
  * found, or a reply about another offer), or UNREAD when Stripe could not be read.
  */
@@ -839,8 +833,7 @@ async function settleOne(
   record: UpsellRecord,
   pages: number,
 ): Promise<string | null | typeof UNREAD> {
-  const paid = record.state === "paid" && Boolean(record.pi);
-  if ((record.state !== "pending" && !paid) || !store.stripeAccountId) return null;
+  if (record.state !== "pending" || !store.stripeAccountId) return null;
   try {
     let pi: Record<string, unknown> | null;
     if (record.pi) {
@@ -869,20 +862,19 @@ async function settleOne(
     // A status in another shape is unknown, never "not processing" (#5285 row #4537, Codex X6): nothing is written and
     // the job keeps watching the offer.
     if (typeof pi.status !== "string") return UNREAD;
-    if (paid && pi.status !== "succeeded") return null;
     const id = typeof pi.id === "string" ? pi.id : record.pi;
     // The offer leaves the job's watch only once its write landed (Claude 2 lpgvy's MEDIUM on #5343): a settle that
     // lost the race to a write that left it pending (the job's "processing") keeps it watched, so the next look settles
     // it (UNREAD to the job, which never takes the status of a write that was lost for an offer with nothing left to
     // settle); one that lost to a "paid" or "failed" leaves the unwatching to the settle that wrote it.
     if (pi.status === "succeeded") {
-      const target = await readListing(store, record.product);
       // Another settle that wrote first also hands the purchase over: this one stops here.
-      if (!paid && !(await rewriteUpsell(session, slot, record, { ...record, pi: id, state: "paid" }))) return UNREAD;
-      const email = typeof pi.receipt_email === "string" ? pi.receipt_email : "";
-      // Under the id it was asked for by, so an answer that leaves its own out is still counted once.
-      if ((await afterPaid(store, session, slot, target, { ...pi, id }, email)) === "unknown") return UNREAD;
+      if (!(await rewriteUpsell(session, slot, record, { ...record, pi: id, state: "paid" }))) return UNREAD;
       await unwatchPending(store, session, slot);
+      const target = await readListing(store, record.product);
+      const email = typeof pi.receipt_email === "string" ? pi.receipt_email : "";
+      // Under the id it was asked for by, so an answer that leaves its own out is still counted.
+      await afterPaid(store, session, slot, target, { ...pi, id }, email);
     } else if (pi.status === "requires_payment_method" || pi.status === "canceled") {
       if (!(await rewriteUpsell(session, slot, record, { ...record, pi: id, state: "failed" }))) return UNREAD;
       await unwatchPending(store, session, slot);
@@ -964,8 +956,7 @@ export async function settlePendingOffers(
     counts.checked += 1;
     try {
       const record = await readUpsell(session, slot);
-      // One paid and still here is not known to be handed over, so it is handed over again (afterPaid).
-      if (!record || (record.state !== "pending" && record.state !== "paid")) {
+      if (!record || record.state !== "pending") {
         await drop();
         continue;
       }
@@ -978,9 +969,7 @@ export async function settlePendingOffers(
       }
       const status = await settleOne(store, session, slot, record, OFFER_PAGES_IN_JOB);
       const after = await readUpsell(session, slot);
-      // Paid, it leaves the list only when this look saw it paid and handed it over: another settle may have written it
-      // meanwhile and still be handing it over, or have been cut off.
-      if (!after || (after.state === "paid" ? status === "succeeded" : after.state !== "pending")) {
+      if (!after || after.state !== "pending") {
         counts.settled += 1;
         await drop();
       } else {

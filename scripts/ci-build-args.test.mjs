@@ -9,17 +9,21 @@ test("the synthetic build applies the platform-specific Node environment", async
   assert.match(source, /\.\.\.ciBuildNodeEnvironment\(process\.platform, process\.env\.NODE_OPTIONS\),/);
 });
 
-test("only macOS gets an inherited heap option and preserves existing options", async () => {
+test("macOS and Linux get an inherited heap option and keep the existing options", async () => {
   const { ciBuildNodeEnvironment } = await import("./ci-build-args.mjs");
   assert.deepEqual(ciBuildNodeEnvironment("darwin"), { NODE_OPTIONS: "--max-old-space-size=4096" });
   assert.deepEqual(ciBuildNodeEnvironment("darwin", "--trace-warnings"), {
     NODE_OPTIONS: "--trace-warnings --max-old-space-size=4096",
   });
-  assert.deepEqual(ciBuildNodeEnvironment("linux"), {});
+  assert.deepEqual(ciBuildNodeEnvironment("linux"), { NODE_OPTIONS: "--max-old-space-size=6144" });
+  assert.deepEqual(ciBuildNodeEnvironment("linux", "--trace-warnings"), {
+    NODE_OPTIONS: "--trace-warnings --max-old-space-size=6144",
+  });
+  assert.deepEqual(ciBuildNodeEnvironment("toString"), {});
   assert.deepEqual(ciBuildNodeEnvironment("win32"), {});
 });
 
-test("the macOS environment gives a descendant a heap above the exhausted default", async () => {
+for (const [platform, above] of [["darwin", 3], ["linux", 5]]) test(`the ${platform} environment gives a descendant a heap above the exhausted default`, async () => {
   const { ciBuildNodeEnvironment } = await import("./ci-build-args.mjs");
   const descendantScript = [
     "import {spawnSync} from 'node:child_process';",
@@ -38,8 +42,8 @@ test("the macOS environment gives a descendant a heap above the exhausted defaul
     descendantScript,
   ], {
     encoding: "utf8",
-    env: { ...process.env, ...ciBuildNodeEnvironment("darwin", process.env.NODE_OPTIONS) },
+    env: { ...process.env, ...ciBuildNodeEnvironment(platform, process.env.NODE_OPTIONS) },
   });
   assert.equal(intermediary.status, 0, intermediary.stderr);
-  assert.ok(Number(intermediary.stdout.trim()) > 3 * 1024 ** 3);
+  assert.ok(Number(intermediary.stdout.trim()) > above * 1024 ** 3);
 });

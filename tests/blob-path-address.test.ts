@@ -148,6 +148,9 @@ async function main() {
     }
   }
 
+  const open = new URL((await presignUrl(plainScope, { operation: "get", pathname: "a?cache=5&x=.pdf", access: "public", useCache: false })).presignedUrl);
+  is("a public file has no word about the cache, as the client signs it, whatever its name says", [checks(open.toString(), "get"), open.searchParams.get("cache")], [true, null]);
+
   part("What needs no escaping goes to the host's client as it is");
   const address = `https://${STORE_ID}.private.blob.vercel-storage.com/${original.split("/").map(encodeURIComponent).join("/")}`;
   is("a whole address is read as it was given, never escaped twice", await whole(await get(address, { access: "private" })), true);

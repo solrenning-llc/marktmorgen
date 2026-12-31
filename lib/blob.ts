@@ -34,7 +34,10 @@ import { BLOB_PUT_TOKEN_MAX_MS, talliedFolder, tallyBlobWrite } from "@/lib/blob
 
 type Options<F extends (...args: never[]) => unknown, I extends number> = NonNullable<Parameters<F>[I]>;
 
-/** The characters of a path that would change its meaning inside an address. Any other is escaped by the address itself. */
+/**
+ * The characters of a path that would change its meaning inside an address. An address escapes the others itself, but
+ * not a tab, a line break, a space at the end or a "." or ".." part: a path with one leads to another, as before.
+ */
 const IN_ADDRESS = /[%#?\\]/g;
 const isAddress = (path: string) => /^https?:\/\//.test(path);
 const inAddress = (path: string) => (isAddress(path) ? path : path.replace(IN_ADDRESS, encodeURIComponent));
@@ -109,7 +112,7 @@ export const presignUrl: typeof sdk.presignUrl = async (token, options) => {
   const made = await sdk.presignUrl({ ...token, delegationToken: asciiToken(token.delegationToken) }, options);
   const signed = new URL(made.presignedUrl);
   const sooner = options.validUntil !== undefined && Math.trunc(options.validUntil) < Math.trunc((JSON.parse(tokenSays(token.delegationToken)) as { validUntil: number }).validUntil);
-  const added = [...(options.useCache === false ? ["cache"] : []), ...(sooner ? ["vercel-blob-valid-until"] : []), "vercel-blob-signature"];
+  const added = [...(options.useCache === false && options.access === "private" ? ["cache"] : []), ...(sooner ? ["vercel-blob-valid-until"] : []), "vercel-blob-signature"];
   const url = new URL(`${signed.origin}/${inAddress(pathname)}`);
   for (const key of added) url.searchParams.set(key, signed.searchParams.get(key) ?? "");
   url.searchParams.set("vercel-blob-delegation", token.delegationToken);

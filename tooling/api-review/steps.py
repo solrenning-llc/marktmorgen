@@ -3,9 +3,10 @@
 already done, and does nothing itself: no request, no file, no clock. The same facts always give the same step.
 
 It decides only the plain course of a PR, and gives every other case to a person, saying why. One reviewer at a time (DC (m)):
-- the first one's complete review, and after each answer of the author that changed a file, its conference (DC (e));
+- the first one's complete review, and after each answer of the author, its conference (DC (e));
 - once it left nothing open at the head, the second one's complete review there, and after each answer to that, the first
   one's conference, and the second one's where the first one's is READY, from the last head the second one reviewed;
+- an answer that changed no file gets only the conference of who left something open at that head;
 - at most two answers before the second one's complete review, and two after it (DC (i) and (m));
 - a run that does not count asked for again, once at that head (RA (c)); and one the provider refused asked for once
   there without tests where the other reviewer made or owes the same one with tests, which is what lets it count. Where
@@ -116,8 +117,9 @@ def next_step(pr, runs, answers):
     # What each reviewer's run at each head is: (who, round, head, reviewed). The second one's is a complete review until it
     # has one, and then a conference from the last head it reviewed. An answer that changes no file is for the conference of
     # who left something open at that head, and what the other one did there goes on standing (DC (e)). whole is after which
-    # answer the second one's complete review is: at a head with more than one, the first where nothing of the first
-    # reviewer was open, which is when it is called.
+    # answer the second one's complete review is: at a head with more than one, the last whose conference of the first
+    # reviewer was made before it.
+    made_at = {(r["who"], r["round"], r["head"], r["reviewed"]): i for i, r in enumerate(runs) if r["counts"]}
     slots, seen, whole = [], None, None
     for n, h in enumerate(heads):
         mine = (first, n, h, heads[n - 1] if n else None)
@@ -128,7 +130,7 @@ def next_step(pr, runs, answers):
             if it_was in kept and not leaves(kept[it_was]): its = it_was
         slots.append((mine, its))
         if its not in kept: continue
-        if seen is None and not at_once and h in heads[n + 1:] and mine in kept and leaves(kept[mine]): continue
+        if seen is None and made_at.get((first, n + 1, h, h), len(runs)) < made_at[its]: continue
         if seen is None: whole = n
         seen = h
     before = whole if whole is not None else len(answers)
@@ -157,6 +159,10 @@ def next_step(pr, runs, answers):
         last, head = n == len(slots) - 1, heads[n]
         twins = mine[1:] == its[1:]   # the same run of the two reviewers: one with tests lets the other count without them
         done = kept.get(mine), kept.get(its)
+        tried_here = any(r["ran"] for r in kept.values() if r["head"] == heads[n])   # whether any review that counts ran a test at it
+        def other(x):   # whether the other reviewer has, or owes here, the same run with tests, so x counts without them
+            same = kept.get((second if x[0] == first else first, *x[1:]))
+            return twins or same is not None and same["ran"]
         turn = at_once or done[0] is not None and not leaves(done[0]) or twins and not pr["redis"] and refused(*mine)
         due = [x for x, r in zip((mine, its), done) if r is None and (x is mine or turn)]
         if due:   # two of them are the same run, so one name says both
@@ -178,17 +184,18 @@ def next_step(pr, runs, answers):
             if stuck:
                 where = " and ".join(dict.fromkeys(r["head"] for rs in tried for r in rs))
                 return "person", f"the {name} at {where} does not count, and is not asked for again: " + "; ".join(stuck)
-            if not twins and not plans[0][0]:   # refused at this head: again() asks for no tests for nothing else
-                return "ended", (f"the provider refused the {name} of {due[0][0]} at {head}, which does not count without tests:"
+            alone = [x[0] for x, (tests, _) in zip(due, plans) if not tests and not other(x)]
+            if alone:   # refused at this head: again() asks for no tests for nothing else
+                return "ended", (f"the provider refused the {name} of {alone[0]} at {head}, which does not count without tests:"
                                  " the other reviewer has not the same one with them (DC (m), item 4)")
-            if not any(tests for tests, _ in plans) and not any(r and r["ran"] for r in done):
+            if not any(tests for tests, _ in plans) and not tried_here:
                 return "person", f"no review at {head} can run the tests, and whether one has to is read (RA (e) and (f))"
             return "run", [{"who": x[0], "round": x[1], "head": head, "reviewed": x[3], "tests": tests,
                             "more": any(not r["refused"] for r in runs if (r["who"], r["round"]) == x[:2])} for x, (tests, _) in zip(due, plans)]
         made = [r for r in done if r]
-        lone = [r for r in made if not r["tests"] and not twins]
+        lone = [r for x, r in zip((mine, its), done) if r and not r["tests"] and not other(x)]
         if lone: return "person", f"without tests, and the other reviewer has not the same one with them (RA (f)): {named(lone)}"
-        if len(made) == 2 and not any(r["ran"] for r in made):
+        if len(made) == 2 and not tried_here:
             return "person", f"no review at {head} ran a test, and whether one had to is read (RA (e) and (f))"
         if not last: continue
         if any(leaves(r) for r in made):

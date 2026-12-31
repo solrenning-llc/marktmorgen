@@ -69,6 +69,20 @@ later = said + [run(G, verdict=CH), run(T, B, A, n=2), run(G, B, A, CH, n=2)]
 check("an answer that the first reviewer had before the other one was called is not one of the two rounds after it",
       [step(pr(C), later + rs, [answer(A, A), answer(A, B), answer(B, C)]) for rs in ([], [run(T, C, B, n=3), run(G, C, B, CH, n=3)])],
       [("run", [ask(T, C, B, n=3)]), ("ended", f"the second round ended with CHANGES at {C} (DC (i) and (m))")])
+bare = run(G, tests=False)
+check("refused there, the other one's is made without tests, since the first one's of that head has them; and it counts, as after any refusal, in the answers after it too",
+      [step(pr(), said + [refused(G)], [answer(A, A)]), step(pr(), said + [refused(G), bare], [answer(A, A)]),
+       step(pr(B), said + [refused(G), {**bare, "verdict": CH, "found": True}], [answer(A, A), answer(A, B)])],
+      [("run", [ask(G, tests=False)]), ("person", f"READY, and whether the tests that were run are enough is read (RA (e) and (f)): complete review of {G} at {A} ran none"),
+       ("run", [ask(T, B, A, n=2)])])
+check("not when the first one's ran none", [step(pr(), [run(T, found=True, ran=False), run(T, A, A)] + rs, [answer(A, A)]) for rs in ([refused(G)], [refused(G), bare])],
+      [("ended", f"the provider refused the complete review of {G} at {A}, which does not count without tests: the other reviewer has not the same one with them (DC (m), item 4)"),
+       ("person", f"without tests, and the other reviewer has not the same one with them (RA (f)): complete review of {G} at {A}")])
+before = [run(T, verdict=CH), run(G, verdict=CH)]   # both at once, as before (m)
+check("an answer to both that changed no file gets both conferences, and is one of the two rounds of the second stage",
+      [step(pr(A), before + rs, [answer(A, A)]) for rs in ([], [run(T, A, A)], [run(T, A, A), run(G, A, A)])]
+      + [step(pr(C), before + [run(T, A, A), run(G, A, A, CH), run(T, C, A, n=2), run(G, C, A, CH, n=2)], [answer(A, A), answer(A, C)])],
+      [("run", [ask(T, A, A)]), ("run", [ask(G, A, A)]), ("done", A), ("ended", f"the second round ended with CHANGES at {C} (DC (i) and (m))")])
 check("nor is it called while what the first one said again is open", step(pr(), [run(T, verdict=CH), run(T, A, A, CH)], [answer(A, A)]), ("wait", f"the author's answer to the reviews at {A}"))
 old = [run(T, found=True), run(G)]
 check("READY with a defect that was in the base waits for the answer, and then for the situation of it",

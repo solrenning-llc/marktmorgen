@@ -120,8 +120,8 @@ export default async function StudioPeoplePage({ searchParams }: Params) {
   }
   const asked = Boolean(token || sale || who);
   // The person's generation, read before anything about them (lib/crm.ts, readGeneration): a field saved from this page
-  // is refused if they are deleted after, even once they come back. One that could not be read signs no mark, so a save
-  // from this page is refused and says to reload, and the page still opens.
+  // is refused if they are deleted after, even once they come back. One that could not be read signs no mark: a field
+  // saved from this page is refused and says to reload, and the page still opens.
   const generation = email && store.statsId ? await readGeneration(store.statsId, personKey(store.statsId, email)).catch((error) => {
     console.error("a person's generation could not be read", error);
     return -1;

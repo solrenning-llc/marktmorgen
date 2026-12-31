@@ -86,7 +86,7 @@ async function main(): Promise<void> {
   is("an overlong envelope leaves every one unknown, never read by position", [await many([null, "5", "99"]), await many(["5", null, null])], [[-1, -1], [-1, -1]]);
 
   part("The page is told to reload when its mark cannot save");
-  is("a stale page: reload, not check your access", crmRefusalMessage("stale"), "This page was opened too long ago to save from. Copy your entry, then reload the page and try again.");
+  is("a stale page: reload, not check your access", crmRefusalMessage("stale"), "This page cannot save that: it was opened too long ago, or this person could not be read in full. Copy your entry, then reload the page and try again.");
   is("a value the field cannot keep is as before", crmRefusalMessage("value"), "This field cannot keep that value. Your entry is still here; correct it and try again.");
   is("any other refusal is as before", crmRefusalMessage("forbidden"), "This change was refused. Your entry is still here; check your access and try again.");
 

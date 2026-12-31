@@ -681,11 +681,6 @@ export const BLOB_ADVANCED_OPERATION = 10 / 1e6;
  */
 export const COMMERCIAL_TERMS_KEPT_MONTH = COMMERCIAL_TERMS_VERSIONS_MOST * COMMERCIAL_TERMS_MAX_BYTES * DB_BYTE_MONTH;
 export const COMMERCIAL_TERMS_SENT = 2 * COMMERCIAL_TERMS_MAX_BYTES * DB_BYTE;
-/** What the contract ledger costs with no bound yet, never zero: while any is, no contract may be admitted (tests/plan-cost-registry.test.ts). */
-export const CONTRACT_LEDGER_COST_UNKNOWNS: readonly string[] = [
-  "Contracts: each keeps its receipt, its proof and the digest of the terms it cites with no expiry, in one hash, and no count bounds them: their storage, the copy of them in each daily backup, and the size past which a backup leaves the ledger out (BACKUP_KEY_MAX_BYTES, lib/backup-codec.ts).",
-  "Reading the kept terms back after a restore (lib/commercial-terms-digest.ts readKeptTerms): the whole ledger, a page of about 500 fields at a time. The texts are bounded, the contracts are not.",
-];
 /**
  * The daily sweep's commands for one community picture door never used (lib/community-files.ts,
  * sweepCommunityUploads): its share of the list read, the ZREM, the GET of its note, the DECR that gives its place
@@ -2075,6 +2070,11 @@ export const DAY_WINDOWS = 32;
  * Two possible store-limit identities are covered: handle before statsId, then the immutable statsId.
  * The inbox writer's two additional calls and bounded bytes are in UNIT_COST.inbox above. */
 export const CONTACT_LIVE_MONTH = 2 * CONTACTS_PER_DAY * DAY_WINDOWS * request("light", CONTACT_LIVE_COMMANDS, INBOX_LIVE_BYTES);
+/** What the contract ledger costs with no bound yet, never zero: while any is, no contract may be admitted (tests/plan-cost-registry.test.ts). */
+export const CONTRACT_LEDGER_COST_UNKNOWNS: readonly string[] = [
+  "Contracts: each keeps its receipt, its proof and the digest of the terms it cites with no expiry, in one hash, and no count bounds them: their storage, the copy of them in each daily backup, and the size past which a backup leaves the ledger out (BACKUP_KEY_MAX_BYTES, lib/backup-codec.ts).",
+  "Reading the kept terms back after a restore (lib/commercial-terms-digest.ts readKeptTerms): the whole ledger, a page of about 500 fields at a time. The texts are bounded, the contracts are not.",
+];
 
 
 /**

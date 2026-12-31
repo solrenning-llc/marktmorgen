@@ -149,7 +149,9 @@ test('the reader refuses, with the reason, whatever is not the kept terms', asyn
   assert.deepEqual(await kept({ [`terms:${otherDigest}`]: TEXT }), { ok: false, reason: 'terms_digest_mismatch', digest: otherDigest });
   assert.deepEqual(await kept({ [`terms:${otherDigest}`]: null }), { ok: false, reason: 'terms_unknown', digest: otherDigest });
   assert.deepEqual(await kept({ terms: `${DIGEST} `, [`terms:${otherDigest}`]: null }), { ok: false, reason: 'terms_unknown', digest: otherDigest }, 'a whole version lost, text and place in the list, and a contract cites it');
-  assert.deepEqual(await kept({ terms: `${DIGEST} `, [`terms:${otherDigest}`]: 'x' }), { ok: false, reason: 'terms_digest_mismatch', digest: otherDigest }, 'a text the list does not name is read too');
+  assert.deepEqual(await kept({ terms: `${DIGEST} ` }), { ok: false, reason: 'terms_unknown', digest: otherDigest }, 'a text the list does not name, cited or not');
+  assert.deepEqual(await kept({ terms: `${DIGEST} `, 'grant:ctr_b': null, 'cites:ctr_b': null }), { ok: false, reason: 'terms_unknown', digest: otherDigest });
+  assert.deepEqual(await kept({ 'terms:words': 'x' }), { ok: false, reason: 'terms_unknown' }, 'and a name that is not a digest is not repeated');
   assert.deepEqual(await kept({ 'cites:ctr_b': null }), { ok: false, reason: 'terms_unknown' }, 'a contract that cites none');
   assert.deepEqual(await kept({ 'grant:ctr_b': null, 'cites:ctr_b': `v2:sha256:${'c'.repeat(64)}` }), { ok: false, reason: 'terms_unknown', digest: `v2:sha256:${'c'.repeat(64)}` });
   assert.deepEqual(await kept({ 'cites:ctr_b': 'words' }), { ok: false, reason: 'terms_unknown' }, 'what is not a digest is not repeated');

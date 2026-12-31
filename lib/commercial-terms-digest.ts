@@ -128,7 +128,7 @@ async function ledgerFields(read: (command: string[]) => Promise<unknown>): Prom
 }
 
 /** Every version of the terms the ledger keeps, each digest recomputed from its text; refused whole, with the reason
- * and the digest, when one is missing or does not match, or when a contract cites none or one that is not kept.
+ * and the digest, when one is missing, is not in the list or does not match, or when a contract cites none or one that is not kept.
  * `read` sends one command to the database that holds the ledger. */
 export async function readKeptTerms(read: (command: string[]) => Promise<unknown>): Promise<KeptTerms> {
   const fields = await ledgerFields(read);
@@ -142,12 +142,15 @@ export async function readKeptTerms(read: (command: string[]) => Promise<unknown
   // Each name with the space after it: one cut short is not a list.
   if (listed !== undefined && !/^(\S+ )+$/.test(listed)) return { ok: false, reason: 'terms_digest_invalid' };
   const texts = new Map<string, string>();
-  for (const digest of new Set([...(listed?.trimEnd().split(' ') ?? []), ...named('terms:')])) {
+  for (const digest of listed?.trimEnd().split(' ') ?? []) {
     const terms = termsTextFor(digest, fields.get(`terms:${digest}`));
     // A listed name that is not a digest is not repeated: only a digest ever leaves here with the reason.
     if (!terms.ok) return isCommercialTermsDigest(digest) ? { ...terms, digest } : terms;
     texts.set(digest, terms.text);
   }
+  // A text the list does not name: the admission script would refuse every contract that cites it.
+  const apart = named('terms:').find((digest) => !texts.has(digest));
+  if (apart !== undefined) return { ok: false, reason: 'terms_unknown', ...(isCommercialTermsDigest(apart) ? { digest: apart } : {}) };
   for (const grant of new Set([...named('grant:'), ...named('cites:')])) {
     const cited = fields.get(`cites:${grant}`);
     if (cited === undefined || !texts.has(cited)) return { ok: false, reason: 'terms_unknown', ...(isCommercialTermsDigest(cited) ? { digest: cited } : {}) };

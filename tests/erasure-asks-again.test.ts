@@ -157,7 +157,7 @@ async function main(): Promise<void> {
   const theirs = await ask(eve, HANDLE);
   fails = inboxDelete;
   is("the deletion is not finished", [Boolean(theirs), (await confirmErasure(theirs)).state], [true, "more"]);
-  is("eve is off the list, in no library, and the store has noted that it owes her a deletion", [await onList(store, eve), await inLibrary(store, eve), await note(eve)], [false, false, 1]);
+  is("eve is off the list, a request for every store finds it, and the store has noted that it owes her a deletion", [await onList(store, eve), await inLibrary(store, eve), await note(eve)], [false, true, 1]);
   is("pressed again, it is noted still", [(await confirmErasure(theirs)).state, await note(eve)], ["more", 1]);
   fails = null;
   // After the second it was deleted in, and by one clock: this one of Redis's has been moved on, the app's has not.
@@ -480,12 +480,12 @@ async function main(): Promise<void> {
     const unsure = await byHand(zed);
     redis.pipeline = line;
     fails = null;
-    is(`the answer that it is noted ${what}: it stays in the library, so it is found, and that is said`, [!unsure.ok && unsure.reason === "incomplete" && unsure.failed, await shown(zed)], [["lib/inbox.ts", "lib/buyer-library.ts"], true]);
+    is(`the answer that it is noted ${what}: it stays in the library, so it is found, and that is said`, [!unsure.ok && unsure.reason === "incomplete" && unsure.failed, await shown(zed)], [["lib/buyer-library.ts", "lib/inbox.ts"], true]);
     is("and the next one finishes", [(await byHand(zed)).ok, await inLibrary(store, zed)], [true, false]);
   }
   await buys();
   {
-    // Another deletion of theirs finishes between the look into the library and the note.
+    // Another deletion of theirs begins and finishes just before this one notes the store.
     fails = inboxDelete;
     let inside: boolean | null = null;
     const line = redis.pipeline;
@@ -499,7 +499,43 @@ async function main(): Promise<void> {
     }) as typeof redis.pipeline;
     const late = await byHand(zed);
     redis.pipeline = line;
-    is("one that finished meanwhile leaves nothing, and the late one notes nothing", [inside, late.ok, await shown(zed), await inLibrary(store, zed)], [true, false, false, false]);
+    is("one that finished meanwhile leaves nothing, nor does the late one", [inside, late.ok, await shown(zed), await inLibrary(store, zed)], [true, true, false, false]);
+  }
+  await buys();
+  {
+    // Another of theirs, not finished either, runs between this one's note of the store and its look into the library.
+    fails = inboxDelete;
+    let inside: boolean | null = null;
+    const line = redis.pipeline;
+    redis.pipeline = (async (batch: (string | number)[][]) => {
+      const reply = await line.call(redis, batch);
+      if (inside === null && batch.some(joinedNote)) {
+        inside = true;
+        inside = (await byHand(zed)).ok;
+      }
+      return reply;
+    }) as typeof redis.pipeline;
+    const late = await byHand(zed);
+    redis.pipeline = line;
+    is("two at once, neither finished: not shown, and still found", [inside, late.ok, await shown(zed), await inLibrary(store, zed)], [false, false, false, true]);
+    fails = null;
+    is("and the next one finishes", [(await byHand(zed)).ok, await inLibrary(store, zed)], [true, false]);
+  }
+  await buys();
+  {
+    // Seen from inside: what is slow has not begun yet.
+    let seen: boolean | null = null;
+    const line = redis.pipeline;
+    redis.pipeline = (async (batch: (string | number)[][]) => {
+      if (seen === null && batch.some((command) => command[0] === "SMEMBERS" && String(command[1]).startsWith("nl:erase:files:"))) {
+        seen = true;
+        seen = await shown(zed);
+      }
+      return line.call(redis, batch);
+    }) as typeof redis.pipeline;
+    const done = await byHand(zed);
+    redis.pipeline = line;
+    is("cut off as it reaches the files, the library shows it no more", [done.ok, seen], [true, false]);
   }
 
   part("The room of the notes");
@@ -525,8 +561,10 @@ async function main(): Promise<void> {
   await byHand(uma);
   is("until it is", [await roomOf(), await note(uma)], [start, 0]);
   await fileContact({ store, email: uma, name: "Uma", text: "Hi" });
+  await answer([["HDEL", suppressedKey(store.listId as string), suppressionPrint(store.listId as string, uma)]]);
   fails = (command) => command[0] === "EVAL" && command.includes(OWED_SLOT);
   is("not counted: nothing is noted nor deleted", [await byHand(uma), await note(uma), (await inbox(uma)) > 0], [{ ok: false, reason: "unavailable" }, 0, true]);
+  is("and they are still never written to again", (await answer([["HEXISTS", suppressedKey(store.listId as string), suppressionPrint(store.listId as string, uma)]]))[0], 1);
   fails = null;
   await byHand(uma);
 

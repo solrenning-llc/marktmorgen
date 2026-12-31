@@ -110,23 +110,17 @@ export async function forgetLibraryPerson(sid: string, email: string): Promise<n
 }
 
 /**
- * While a person's deletion from this store is not finished (lib/person-erasure.ts): the store is out of their library,
- * which would make them new links to it, and among those they joined, which nothing shows and which asking to be
- * deleted from every store finds it by. Noted there first, confirmed, then taken out; any other reply throws (rule 24).
- * The note is taken back when there was nothing to take out: they had not bought there, or another deletion, finished
- * meanwhile, took it. One that they made themselves, by joining, stays.
+ * As a person's deletion from this store begins (lib/person-erasure.ts): the store is out of their library, which would
+ * make them new links to it, and among those they joined, which nothing shows and which asking to be deleted from every
+ * store finds it by. Noted there first, confirmed, then taken out; any other reply throws (rule 24). The note is never
+ * taken back here: a finished deletion takes it (forgetLibraryPerson), and one that is not finished owes it.
  */
 export async function hideLibraryPerson(sid: string, email: string): Promise<void> {
   if (!STORE_ID.test(sid) || !isRedisConfigured()) return;
-  const send = async (commands: (string | number)[][]) => {
+  for (const commands of [joinedCommands(sid, email), forgetBoughtCommands(sid, email)]) {
     const counts = repliesFor(await redisPipeline(commands), commands.length)?.map(countOf);
     if (!counts || counts.some((n) => n === null || n > 1)) throw new UnknownReplyError("the hiding of a store from a person's library");
-    return counts as number[];
-  };
-  const note = joinedCommands(sid, email);
-  const [added] = await send(note);
-  const taken = await send(forgetBoughtCommands(sid, email));
-  if (added === 1 && !taken.includes(1)) await send([["SREM", note[0][1], sid]]);
+  }
 }
 
 /**

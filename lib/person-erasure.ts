@@ -129,8 +129,8 @@ export type ErasureNote = "discord-roles" | "email-platform";
  * store in the library, a one-way hash of the address that nothing writes to
  * them by, waits for everything else and for the files, and for a deletion
  * that they asked for themselves and is not finished, so one asking for
- * every store is sent a link again; meanwhile they are not shown it
- * (hideLibraryPerson). The row does not: it would go on being
+ * every store is sent a link again; from the start of the first, they are
+ * not shown it (hideLibraryPerson). The row does not: it would go on being
  * written to, exported and advertised to. It waits only for the module that
  * finds the key of their links by it. Once it is gone, a new link from the
  * store is sent by the note that the deletion is not finished
@@ -408,7 +408,11 @@ export async function erasePerson(
   // Its room is counted first, and given back when it was there already or is let go: a note is never kept uncounted.
   const mark = owedErasureMark();
   const noteRoom = [{ slot: OWED_SLOT, bytes: owedErasureBytes(scope.listId as string, email, by.kind, mark) }];
-  if (!(await countData(store, noteRoom)).ok) return { ok: false, reason: "unavailable" };
+  if (!(await countData(store, noteRoom)).ok) {
+    // Not counted, nothing is deleted; they are still never written to again.
+    await redisPipeline([suppressCommand(scope.listId as string, email)]);
+    return { ok: false, reason: "unavailable" };
+  }
   const begun = repliesFor(await redisPipeline([suppressCommand(scope.listId as string, email), owedErasureHeldCommand(scope.listId as string, email), owedErasureCommand(scope.listId as string, email, by.kind, mark)]), 3);
   const owedBefore = repliesFor(begun?.[1], 2);
   const teams = owedBefore?.[1];
@@ -432,7 +436,7 @@ export async function erasePerson(
   const erase = async (eraser: Eraser) => {
     if (eraser.only && eraser.only !== by.kind) return;
     if (eraser.waits === "all" ? failed.length : eraser.waits?.some((module) => failed.includes(module))) {
-      waiting.push(eraser.module);
+      if (!failed.includes(eraser.module)) waiting.push(eraser.module);
       return;
     }
     try {
@@ -442,6 +446,14 @@ export async function erasePerson(
       failed.push(eraser.module);
     }
   };
+  // The store leaves the library that they are shown before anything slow: opened while this runs, or after a run cut
+  // off, it would make them new links to a store that is deleting them. A request for every store still finds it.
+  try {
+    await hideLibraryPerson(scope.sid, email);
+  } catch (error) {
+    console.error("deleting a person: the store could not be taken out of their library", error);
+    failed.push("lib/buyer-library.ts");
+  }
   for (const eraser of ERASERS) if (!eraser.waits) await erase(eraser);
   // Before the files, whose store may take longer than this run has: nobody stays on the list for a slow one.
   for (const eraser of ERASERS) if (eraser.waits && eraser.waits !== "all") await erase(eraser);
@@ -481,7 +493,7 @@ export async function erasePerson(
       if ((count === null || count > unique.length) && !failed.includes(FILES_PART)) failed.push(FILES_PART);
     }
   }
-  // Their library keeps the store while a deletion they asked for themselves is not finished: one for every store, asked
+  // The store stays among those they joined while a deletion they asked for themselves is not finished: one for every store, asked
   // for again, finds this one by it (lib/erasure-request.ts), and a team's leaves what only theirs takes. Theirs, once
   // done, takes it. Read here, not as this began, so one they asked for since counts; not known, this waits.
   let theirsOwed = false;
@@ -491,15 +503,6 @@ export async function erasePerson(
     theirsOwed = typeof held === "string";
   }
   if (!theirsOwed) for (const eraser of ERASERS) if (eraser.waits === "all") await erase(eraser);
-  // Kept for that, it is not shown: opened, their library would make them new links to a store that is deleting them.
-  if (theirsOwed || failed.length) {
-    try {
-      await hideLibraryPerson(scope.sid, email);
-    } catch (error) {
-      console.error("deleting a person: the store could not be taken out of their library", error);
-      if (!failed.includes("lib/buyer-library.ts")) failed.push("lib/buyer-library.ts");
-    }
-  }
   // All of it done: the note that it is not goes last. The deletion is finished whether or not that is confirmed: nothing
   // of theirs is left, and a note that stays only has a new link sent when they ask again, which lets it go. Each lets go
   // only what it wrote itself: one begun since has written its own, and may not finish. A person's own takes all that a

@@ -3400,7 +3400,7 @@ export async function setProductCall(
       const rest: Product = setup ? { ...product, call: setup } : { ...product, call: null, callPackage: null };
       // What it answered about being an e-publication (lib/catalog.ts) was not about this call, nor about what comes after
       // it, and VAT is never collected on a guess: the question is asked again.
-      if (setup || product.call) delete rest.publication;
+      if (setup || product.call || product.callUnread) delete rest.publication;
       return rest;
     },
     (store) => ({ callsId: store.callsId ?? (setup ? newListId() : null) }),

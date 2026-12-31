@@ -136,7 +136,7 @@ async function main(): Promise<void> {
   await ensureListId(OWNER);
   is("also after the store and the product are saved again, twice", [
     await link("https://example.com/three"), await link("https://example.com/four"), (await said(two)).pack, (await now()).publication, (await said(two)).vat], [true, true, PACK, false, "human"]);
-  is("turned off by the creator then, its package goes", [(await setProductCall(OWNER, two, null)).ok, (await said(two)).pack, (await said(two)).vat], [true, null, "ess"]);
+  is("turned off by the creator then, its package and its answer go", [(await setProductCall(OWNER, two, null)).ok, (await said(two)).pack, (await now()).publication, (await said(two)).vat], [true, null, undefined, "ess"]);
 }
 
 main().then(done, (error) => { console.error(error); process.exit(1); });

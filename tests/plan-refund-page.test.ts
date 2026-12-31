@@ -11,6 +11,7 @@
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { store as redis } from "./redis-stub";
+import { saidQuery } from "./said-query";
 import { done, is, part } from "./check";
 import StudioRefundPage from "@/app/studio/refund/page";
 import { ENDING_KEY, GIVE_UP_DAYS, reviewKeyOf } from "@/lib/plan-refund-flow";
@@ -71,7 +72,7 @@ async function main() {
   is("a refund that may have been made is never 'Nothing was refunded'", ["unsure", "error-stop", "busy", "review", "changed", "ending"].every((k) => !REFUND_DONE[k].title.startsWith("Nothing was refunded")), true);
   const c = await paidShop();
   who.store = await c.store();
-  const made = await page({ done: "made" });
+  const made = await page(saidQuery({ done: "made" }, who.store.sid));
   const own = `/studio?store=${who.store.sid}`;
   is("a refund that was made: the page is this and nothing else, but for its class names", made.replace(/ class="[^"]*"/g, ""), [
     '<div><main id="content" tabindex="-1"><div><nav aria-label="Breadcrumb"><ol>',

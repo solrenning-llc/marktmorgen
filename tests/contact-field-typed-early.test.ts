@@ -154,7 +154,7 @@ async function main() {
       (boxes()[i].props!.onChange as (e: unknown) => void)({ target: { checked: true, value } });
       await page.settle();
     };
-    is("the group that is asked for what was ticked early is named so", nodes(page.tree()).some((n) => n.type === "fieldset" && n.props?.id === "pf-company01"), true);
+    is("the group that is asked for what was picked early is named so", nodes(page.tree()).some((n) => n.type === "fieldset" && n.props?.id === "pf-company01"), true);
     await pick(0);
     await pick(1);
     is("they stay picked once saved", boxes().map((n) => n.props!.checked), [true, true, false]);

@@ -90,6 +90,62 @@ part("Meta: a signed_request is believed only with its exact base64url signature
   }
 }
 
+part("Meta: the app's own signature, not written as base64url, is refused with a log line");
+{
+  // #4429: if Meta ever writes its signature as plain base64 ("+", "/", "="), every notice is refused and nothing says
+  // why. It stays refused (only the exact base64url is believed), with one fixed line, at most once an hour.
+  process.env.META_APP_SECRET = "fuzz-meta-secret";
+  const sign = (payload: string, secret: string) => createHmac("sha256", secret).update(payload).digest();
+  const said: string[] = [];
+  const warn = console.warn;
+  console.warn = (...args: unknown[]) => void said.push(args.map(String).join(" "));
+  const real = Date.now;
+  const steady = performance.now.bind(performance);
+  const HOUR = 60 * 60_000;
+  let clock = 0; // how far the machine's clock was set ahead, and how long the process has run since
+  let run = HOUR; // an earlier part may have written the line already
+  Date.now = () => real() + clock;
+  performance.now = () => steady() + run;
+  try {
+    // One payload whose signature has a character that plain base64 writes otherwise, and one whose has none.
+    for (const other of [true, false]) {
+      let payload = "";
+      let made = Buffer.alloc(0);
+      for (let n = 0; ; n += 1) {
+        payload = Buffer.from(JSON.stringify({ algorithm: "HMAC-SHA256", user_id: "123456", n, issued_at: Math.floor(Date.now() / 1000) })).toString("base64url");
+        made = sign(payload, "fuzz-meta-secret");
+        if (/[-_]/.test(made.toString("base64url")) === other) break;
+      }
+      const good = made.toString("base64url");
+      const which = other ? "with - or _" : "with neither";
+      said.length = 0;
+      is(`${which}: the exact one is believed, with no line`, [signedUser(`${good}.${payload}`), said.length], ["123456", 0]);
+      is(`${which}: written as plain base64, it is refused, with one line`, [signedUser(`${made.toString("base64")}.${payload}`), said.length], [null, 1]);
+      run += HOUR - 60_000;
+      is(`${which}: sent again within the hour, it is refused with no other line`, [signedUser(`${made.toString("base64")}.${payload}`), said.length], [null, 1]);
+      run += 60_000;
+      is(`${which}: only padded, an hour later, the same`, [signedUser(`${good}=.${payload}`), said.length], [null, 2]);
+      clock += 2 * HOUR;
+      const jumped = signedUser(`${good}=.${payload}`);
+      clock -= 2 * HOUR;
+      is(`${which}: a clock set two hours ahead, and then back, brings no other line`, [jumped, signedUser(`${good}=.${payload}`), said.length], [null, null, 2]);
+      clock -= 2 * HOUR;
+      run += HOUR;
+      is(`${which}: nor does one set back keep the next hour's silent`, [signedUser(`${good}=.${payload}`), said.length], [null, 3]);
+      clock = 0;
+      run += HOUR;
+      is(`${which}: the line is fixed`, new Set(said).size === 1 && !said.some((line) => line.includes(good) || line.includes("fuzz-meta-secret") || line.includes(payload)), true);
+      said.length = 0;
+      const forged = sign(payload, "not-the-secret");
+      is(`${which}: a forged one, or one of another length, writes nothing however it is written`, [forged.toString("base64"), forged.toString("base64url"), `${forged.toString("base64url")}=`, "QUJD=", "="].map((sig) => signedUser(`${sig}.${payload}`)).concat(String(said.length)), [null, null, null, null, null, "0"]);
+    }
+  } finally {
+    console.warn = warn;
+    Date.now = real;
+    performance.now = steady;
+  }
+}
+
 part("Sealed values: open only in their exact base64url");
 {
   const sealed = seal("fuzz-value", "fuzz-context");

@@ -37,7 +37,7 @@ const noteSent = () => sent.some((command) => command[0] === "EVAL" && String(co
 /**
  * What one tap of a store with no other stores sends, measured here: 81 commands since the broken-move stock of #2271
  * (markBrokenMove's EVAL and the exact read of the account's stores; 76 before). The registry prices a tap at
- * MOVE_TAP_COMMANDS_UNCONTENDED (tests/plan-cost-registry.ts, 240), which holds it.
+ * MOVE_TAP_COMMANDS_UNCONTENDED (tests/plan-cost-registry.ts, 245), which holds it.
  */
 const MOVE_TAP_COMMANDS = 84;
 const where = (location: string) => location.replace(/^.*[?&](status|address)=/, "");

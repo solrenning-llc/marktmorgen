@@ -87,7 +87,7 @@ async function main(): Promise<void> {
     ["a cart", (store: typeof plain, extras: object) => createCartCheckout(store, products, ORIGIN, extras)],
   ] as const;
   for (const [name, door] of doors) {
-    /** Opened `hours` before the rate ends: what came of it, and when each body sent to Stripe closes, in minutes from then. */
+    /** Opened `minutes` before the rate ends: what came of it, and when each body sent to Stripe closes, in minutes from then. */
     const open = async (store: typeof plain, minutes: number, { country = "DE", vat = true, ...extras }: Extras, replies: (() => Response)[] = []) => {
       clock = ends - minutes * 60_000;
       const from = clock;

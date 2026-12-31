@@ -4,6 +4,7 @@
  * for as long. Its name is not compared: Stripe lets the creator change it, and it changes nothing of what is paid.
  */
 import { onAccount } from "@/lib/stripe-account";
+import { NEXT_OFFER_REQUEST_UNITS } from "@/lib/next-offer-rules";
 import { stripeSilent } from "@/lib/stripe-silence";
 
 /**
@@ -40,6 +41,14 @@ export function beforeCheckout(failure: unknown): unknown {
   return failure;
 }
 export const wasBeforeCheckout = (failure: unknown): boolean => typeof failure === "object" && failure !== null && before.has(failure);
+
+/**
+ * Public requests of the store a try that stops there counts as, taken before its place among the month's orders goes
+ * back (lib/store-checkout.ts): a place given back holds the next try off no more, so this count does. Its commands and
+ * calls to Stripe are fewer than those of a next product after a purchase, whose units it takes
+ * (tests/offer-coupon-made-again.test.ts).
+ */
+export const COUPON_TRY_REQUEST_UNITS = NEXT_OFFER_REQUEST_UNITS;
 
 /** What the coupon has to say to be used: what it takes off, and for how long. */
 export type CouponTerms = { percent_off: number } | { amount_off: number; currency: string };

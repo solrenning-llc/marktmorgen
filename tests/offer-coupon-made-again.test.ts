@@ -12,7 +12,9 @@ import { readProduct } from "@/lib/catalog";
 import { stockLeft, withStockHold } from "@/lib/stock";
 import { createCheckout } from "@/lib/store-checkout";
 import { StripeError } from "@/lib/stripe-account";
-import { wasBeforeCheckout } from "@/lib/coupon-terms";
+import { COUPON_TRY_REQUEST_UNITS, wasBeforeCheckout } from "@/lib/coupon-terms";
+import { NEXT_OFFER_COMMANDS } from "@/lib/next-offer-rules";
+import { givePublicRequests, holdPublicRequests } from "@/lib/traffic";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
@@ -185,6 +187,39 @@ async function main(): Promise<void> {
   const why = await createCheckout((await storeForEmail(OWNER))!, (await readProduct((await storeForEmail(OWNER))!, planner.product.id))!, "https://marktmorgen.com", "", { member: { percent: 20, email: "member@example.com" }, digitalConsent: TEST_CONSENT }).catch((error: unknown) => error);
   is("what Stripe said goes on as it is, for the count of refusals and the creator's email", [why instanceof StripeError, (why as StripeError).status, wasBeforeCheckout(why), wasBeforeCheckout(new Error("another"))], [true, 500, true, false]);
   refuseCustomer = false;
+
+  part("Each try that stops there is counted before its place goes back, so none is free");
+  {
+    const real = redis.pipeline.bind(redis);
+    let commands = 0;
+    /** One try, and how many commands Redis ran for it, those inside its scripts too. */
+    const billed = async () => {
+      commands = 0;
+      redis.pipeline = (async (all: (string | number)[][]) => {
+        const inside = redis.scriptCalls;
+        const replies = await real(all);
+        commands += all.length + redis.scriptCalls - inside;
+        return replies;
+      }) as typeof redis.pipeline;
+      try {
+        return await open(planner.product.id, { country: "MX" });
+      } finally {
+        redis.pipeline = real;
+      }
+    };
+    redis.run(["SET", fairNote, "1"]);
+    const start = places();
+    is("a try that stops: its place goes back", [await billed(), sent.length, places()], ["refused", 0, start]);
+    console.log(`        a try that stops: ${commands} commands`);
+    is("its commands are inside what those units pay for", commands > 0 && commands <= NEXT_OFFER_COMMANDS, true);
+    const store = (await storeForEmail(OWNER))!;
+    for (let size = 1 << 22; size >= 1; size /= 2) while (await holdPublicRequests(store, size, Date.now(), "buyer", { shared: true }));
+    is("control: none is left", await holdPublicRequests(store, 1, Date.now(), "buyer", { shared: true }), false);
+    await givePublicRequests(store, COUPON_TRY_REQUEST_UNITS, Date.now());
+    const stops = async () => [await open(planner.product.id, { country: "MX" }), sent.length, String(places()) === String(start)];
+    is("with one try's left, the place goes back once; then it stays held", [await stops(), await stops()], [["refused", 0, true], ["refused", 0, false]]);
+    redis.run(["SET", fairNote, "2"]);
+  }
 
   part("A limited product, the coupon deleted and not made again: Stripe made no checkout, so its unit goes back");
   await setProductExtras(OWNER, planner.product.id, { stock: 1 });

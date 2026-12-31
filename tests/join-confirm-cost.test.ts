@@ -45,11 +45,14 @@ const returnedCalls = ((readFileSync("lib/crm.ts", "utf8").match(/export const M
 const WORKFLOW_RUN = /^nl:(mail:enr:|wf:)/;
 
 /** Commands as Upstash bills them, each kind apart. */
-type Bill = { press: number; signUp: number; taken: number; counting: number; runs: number };
+type Bill = { press: number; signUp: number; taken: number; counting: number; runs: number; started: string[] };
 function add(bill: Bill, commands: Commands): void {
   for (const c of commands) {
     const head = String(c[1] ?? "");
     if (c[0] === "INCRBY" && head.startsWith("nl:traffic:r:")) bill.taken += Number(c[2]);
+    // A workflow's run for one person, written once when it starts: which workflow it is of.
+    const run = c[0] === "SET" || c[0] === "HSET" ? /^nl:wf:run:([^:]+):/.exec(head) : null;
+    if (run && !bill.started.includes(run[1])) bill.started.push(run[1]);
     if (head.startsWith("nl:traffic:")) bill.counting += 1; // also in `press`, below
     if (head.startsWith("nl:store:leads:") && c.length === 3 && commands.length === 1) bill.press += 1;
     else if (head.startsWith("nl:store:leads:") || head.startsWith("nl:erased:")) bill.signUp += 1;
@@ -78,7 +81,7 @@ function asked(token: string): NextRequest {
 
 /** One press through the real route, with the work it leaves for after its answer. */
 async function press(token: string, answered: (commands: Commands, replies: unknown[]) => unknown[] = (_, replies) => replies, meanwhile: (commands: Commands) => void = () => {}): Promise<Bill & { status: string }> {
-  const bill: Bill = { press: 0, signUp: 0, taken: 0, counting: 0, runs: 0 };
+  const bill: Bill = { press: 0, signUp: 0, taken: 0, counting: 0, runs: 0, started: [] };
   redis.pipeline = (async (commands: Commands) => {
     add(bill, commands);
     meanwhile(commands);
@@ -112,6 +115,7 @@ async function main(): Promise<void> {
   // The same again, started by the form the links below were asked from.
   const flows = JSON.parse(String(redis.run(["GET", `nl:mail:flows:${store.listId}`]))) as Record<string, unknown>[];
   redis.run(["SET", `nl:mail:flows:${store.listId}`, JSON.stringify([flows[0], { ...flows[0], id: "costflow02", name: "Form", trigger: "form", formId: FORM }])]);
+  const both = [String(flows[0].id), "costflow02"].sort();
   store = (await storeForEmail(OWNER))!;
   const page = COMMANDS.laterPage + COMMANDS.laterCount;
   const row = (email: string) => parseContact(redis.run(["HGET", leadsKey(store.listId!), email]));
@@ -138,7 +142,7 @@ async function main(): Promise<void> {
     redis.run(["DEL", ...redis.keys().filter((key) => key.startsWith("nl:traffic:r:"))]);
     const bill = await press(token, answered);
     const paid = bill.taken * page;
-    is(`(control) ${what}: joined, on the list, with both workflows started`, [bill.status, row(email)?.agreed, bill.runs > 0], ["joined", true, true]);
+    is(`(control) ${what}: joined, on the list, with both workflows started`, [bill.status, row(email)?.agreed, [...bill.started].sort()], ["joined", true, both]);
     is(`${what}: the press takes two requests, counted at their dearest`, [bill.taken, bill.counting], [2, 4]);
     is(`${what}: the sign-up (${bill.signUp}) is inside its figure`, bill.signUp <= CONTACT_COMMANDS_MOST.upsertPublic, true);
     const worst = bill.press + CONTACT_COMMANDS_MOST.upsertPublic;

@@ -103,13 +103,13 @@ export function CourseOutline({
                           <Link
                             href={`${base}/${lesson.id}`}
                             aria-current={here ? "page" : undefined}
-                            className={`inline-block min-h-11 min-w-11 break-words py-3 underline-offset-2 hover:underline ${here ? "font-bold underline" : ""}`}
+                            className={`inline-block min-h-11 min-w-11 py-3 [overflow-wrap:anywhere] underline-offset-2 hover:underline ${here ? "font-bold underline" : ""}`}
                             style={{ color: "var(--st-text)" }}
                           >
                             {label}
                           </Link>
                         ) : (
-                          <span className="st-muted inline-block break-words py-3">{label}</span>
+                          <span className="st-muted inline-block py-3 [overflow-wrap:anywhere]">{label}</span>
                         )}
                         {isDone ? <span className="sr-only">{w.doneHidden}</span> : null}
                         {lesson.quiz ? (

@@ -423,7 +423,7 @@ export default async function LessonPage({ params, searchParams }: Params) {
                     <>
                       <span className="text-sm font-semibold" style={{ color: "var(--st-text)" }}>{w.doneMark}</span>
                       <input type="hidden" name="done" value="0" />
-                      <button type="submit" className="st-footer-link text-sm font-semibold">{w.markNotDone}</button>
+                      <button type="submit" className="st-footer-link inline-flex min-h-11 items-center text-sm font-semibold">{w.markNotDone}</button>
                     </>
                   ) : (
                     <>

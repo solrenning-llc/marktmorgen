@@ -13,7 +13,9 @@ import test from "node:test";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setSubscription, storeForEmail } from "@/lib/store";
 import { ORDER_WRITE_IF_HELD, orderWriteIfHeld } from "@/lib/order-data";
 import { feedToken, forgetPodcastPerson, tokenKey } from "@/lib/podcast-access";
-import { ORDERS_FEED_COMMANDS } from "@/lib/buyer-orders-rules";
+import { ORDERS_FEED_COMMANDS, ORDERS_FEED_MADE_COMMANDS } from "@/lib/buyer-orders-rules";
+import { type OrdersMeter, OrdersBusy, type Purchase } from "@/lib/buyer-orders";
+import { extrasFor } from "@/lib/purchase-cards";
 import { store as redis } from "./redis-stub";
 import { paidPeriod } from "./billing-period-fixture";
 
@@ -124,7 +126,46 @@ test("one feed, new, handed out again or repaired, asks no more than the buyer's
     return original(commands);
   }) as Pipeline;
   try { said.raced = await asked(async () => assert.ok(await feedToken(raced.store, raced.id, EMAIL))); } finally { redis.pipeline = original; }
-  assert.equal(Math.max(...Object.values(said)), ORDERS_FEED_COMMANDS, JSON.stringify(said));
+  assert.equal(Math.max(...Object.values(said)), ORDERS_FEED_COMMANDS + ORDERS_FEED_MADE_COMMANDS, JSON.stringify(said));
+  assert.ok(said.again <= ORDERS_FEED_COMMANDS, JSON.stringify(said));
+});
+
+test("what making a feed takes is asked for once, before it is written, and only when one is made or repaired", async () => {
+  const { id, store } = await world();
+  let asks = 0;
+  const making = async () => { asks += 1; };
+  const refused = async () => { throw new Error("no room"); };
+  await assert.rejects(feedToken(store, id, EMAIL, refused), /no room/);
+  assert.equal(grants().length, 0, "refused: the missing grant is not written");
+  assert.ok(await feedToken(store, id, EMAIL, making));
+  assert.equal(asks, 1, "repaired");
+  assert.ok(await feedToken(store, id, EMAIL, making));
+  assert.equal(asks, 1, "handed out again");
+  await assert.rejects(feedToken(store, id, "another@example.test", refused), /no room/);
+  assert.deepEqual([indexes().length, grants().length], [1, 1], "refused: no new one is written");
+  assert.ok(await feedToken(store, id, "another@example.test", making));
+  assert.equal(asks, 2, "a new one");
+});
+
+test("the page of purchases takes that only for a feed it makes, and ends as for any read when the store has no room", async () => {
+  const { id, store } = await world();
+  const listed = [{ reference: "cs_test_A", productId: id, title: "Synthetic Radio", kind: "payment", paidAt: 1, courseProduct: null, podcastProduct: id, added: [], items: null, main: null, ended: false, option: null }] as unknown as Purchase[];
+  const opening = async (refuse = -1) => {
+    const takes: number[] = [];
+    let ended = false;
+    const meter = {
+      take: async (commands: number) => { takes.push(commands); if (commands === refuse) { ended = true; throw new OrdersBusy(); } },
+      alive: () => { if (ended) throw new OrdersBusy(); },
+    } as unknown as OrdersMeter;
+    const read = await extrasFor(store, EMAIL, listed, meter).catch((error: unknown) => error);
+    return { takes: takes.slice(0, 2), feed: read instanceof Error ? read.constructor : read && Boolean((read as { feeds: Map<string, string> }).feeds.get(id)) };
+  };
+  assert.deepEqual(await opening(ORDERS_FEED_MADE_COMMANDS), { takes: [ORDERS_FEED_COMMANDS, ORDERS_FEED_MADE_COMMANDS], feed: OrdersBusy });
+  assert.equal(grants().length, 0);
+  assert.deepEqual(await opening(), { takes: [ORDERS_FEED_COMMANDS, ORDERS_FEED_MADE_COMMANDS], feed: true });
+  const again = await opening();
+  assert.equal(again.feed, true);
+  assert.deepEqual(again.takes.filter((n) => n === ORDERS_FEED_MADE_COMMANDS), []);
 });
 
 test("a held write needs its key and the value, and an answer nobody knows is never a write", async () => {

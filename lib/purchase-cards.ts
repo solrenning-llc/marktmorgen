@@ -40,6 +40,7 @@ import {
   bundleFor,
   olderFor,
   ORDERS_FEED_COMMANDS,
+  ORDERS_FEED_MADE_COMMANDS,
   ORDERS_KEY_COMMANDS,
   ORDERS_LISTING_COMMANDS,
   ORDERS_PROGRESS_COMMANDS,
@@ -100,7 +101,9 @@ export async function extrasFor(store: Store, email: string, listed: Purchase[],
   const podcasts = [...new Set(listed.filter((p) => p.podcastProduct && !p.ended).map((p) => p.podcastProduct as string))];
   await meter.take(podcasts.length * ORDERS_FEED_COMMANDS);
   for (const pid of podcasts) {
-    const feed = await feedToken(store, pid, email).catch(() => null);
+    const feed = await feedToken(store, pid, email, () => meter.take(ORDERS_FEED_MADE_COMMANDS)).catch(() => null);
+    // No room to make one, or no time: the opening ends there, as for any other read.
+    meter.alive();
     if (feed) feeds.set(pid, feed);
   }
 

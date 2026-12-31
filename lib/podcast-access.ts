@@ -61,15 +61,19 @@ const pidsKey = (sid: string) => `nl:pod:pids:${sid}`;
 
 export type FeedGrant = { s: string; h: string; p: string; e: string };
 
-/** The feed token for this address and product: the one it already has, or a new one. */
-export async function feedToken(store: Store, productId: string, email: string): Promise<string | null> {
+/**
+ * The feed token for this address and product: the one it already has, or a new one. `making` is waited on before a new
+ * one, or a grant that is missing, is written: what it throws is thrown, and nothing is written.
+ */
+export async function feedToken(store: Store, productId: string, email: string, making: () => Promise<void> = async () => {}): Promise<string | null> {
   if (!store.statsId || !isRedisConfigured()) return null;
   const sid = store.statsId;
   // An unknown read of the index is not "no feed yet" (CX-123 rule 24): nothing is written on it.
   const existing = await indexedToken(sid, productId, email);
   if (existing === undefined) return null;
   const grant: FeedGrant = { s: sid, h: store.handle, p: productId, e: normaliseEmail(email) };
-  if (existing !== null && FEED_TOKEN.test(existing)) return handedAgain(store, existing, grant);
+  if (existing !== null && FEED_TOKEN.test(existing)) return handedAgain(store, existing, grant, making);
+  await making();
   const token = randomBytes(24).toString("hex");
   // A listener's access is kept for good: counted in the store's room at what it adds (lib/order-data.ts).
   // The index, the product's note and the grant that holds the address are written in one script behind the index's
@@ -82,7 +86,7 @@ export async function feedToken(store: Store, productId: string, email: string):
     ["SET", tokenKey(token), JSON.stringify(grant), "NX"],
   ]);
   // Another call kept a token first: that one is handed out, once its grant is there.
-  if ("held" in wrote) return FEED_TOKEN.test(wrote.held) ? handedAgain(store, wrote.held, grant) : null;
+  if ("held" in wrote) return FEED_TOKEN.test(wrote.held) ? handedAgain(store, wrote.held, grant, making) : null;
   // Only "OK" wrote the grant: on any other reply no link is given to a feed that may not open.
   return wrote.replies[2] === "OK" ? token : null;
 }
@@ -94,9 +98,9 @@ export async function feedToken(store: Store, productId: string, email: string):
  * already there charges nothing) and read exactly: orderWrite throws on any reply but 0 or 1, and no link is handed
  * out then. Feeds nobody asks for again are noted by the walk below (notePodcastProducts).
  */
-async function handedAgain(store: Store, token: string, grant: FeedGrant): Promise<string | null> {
+async function handedAgain(store: Store, token: string, grant: FeedGrant, making: () => Promise<void>): Promise<string | null> {
   await orderWrite(store, [["SADD", pidsKey(grant.s), grant.p]]);
-  return withGrant(store, token, grant);
+  return withGrant(store, token, grant, making);
 }
 
 /**
@@ -105,10 +109,11 @@ async function handedAgain(store: Store, token: string, grant: FeedGrant): Promi
  * again (SET NX, so a concurrent write is never overwritten), which keeps the buyer's existing feed address working.
  * An unknown reply, or a grant for another store, product or address, hands out nothing.
  */
-async function withGrant(store: Store, token: string, grant: FeedGrant): Promise<string | null> {
+async function withGrant(store: Store, token: string, grant: FeedGrant, making: () => Promise<void>): Promise<string | null> {
   const held = await grantOf(token);
   if (held === undefined) return null;
   if (held !== null) return sameGrant(held, grant) ? token : null;
+  await making();
   // Written again only while its index still names this token (ORDER_WRITE_IF_HELD, #3968): the index was read before
   // this write, and a person's deletion in between takes the index and the grant in one step (FORGET_FEEDS). A grant written after it
   // would hold their address with no index leading to it, out of reach of any later deletion, also when they bought

@@ -136,7 +136,9 @@ export const ERASE_SUBMISSIONS: readonly [number, number] = [301, 140_000];
 // ERASE_SUBMISSIONS: 575 before them.
 // And (review of #3929) the read of the note of the carts the person was reminded of (lib/checkout-recovery.ts,
 // forgetRecoveryPerson), one SMEMBERS, the note deleted inside the marks' one DEL: 576 before ERASE_SUBMISSIONS.
-export const ERASE_FIXED_COMMANDS = 576 + ERASE_SUBMISSIONS[0];
+// And (#3968) the private feeds of the products in the catalog go in one script (lib/podcast-access.ts, FORGET_FEEDS: its
+// EVAL, an MGET and a DEL) where one DEL was sent: two more.
+export const ERASE_FIXED_COMMANDS = 578 + ERASE_SUBMISSIONS[0];
 /**
  * Bytes every erasure moves whatever the store: keys, small records, a sync log's jobs, the store's own record read
  * again, and those commands; 310,000 before (Claude 3 on #3473) the memberships whose invitations wait to be deleted
@@ -170,8 +172,8 @@ export const ERASE_PER: Record<keyof ErasureSize, [number, number]> = {
   // tests/erasure-dropped-list-budget.test.ts.
   droppedRecords: [1, 16_000],
   // A noted podcast product (#4471, lib/podcast-access.ts): the GET of the person's index for it, and in the deletion's
-  // script (FORGET_FEEDS: its EVAL, an MGET and a DEL for up to a thousand keys, counted here for each product) its
-  // index's and cached answer's names and the index's token; its member in the set read (an id of at most 80 bytes),
+  // script (FORGET_FEEDS: an EVAL, an MGET and a DEL more for each product, though one of each takes up to a thousand
+  // keys) its index's and cached answer's names and the index's token; its member in the set read (an id of at most 80 bytes),
   // its index's name in a SCAN page (at most 204 bytes) and the index's reply (a 48-character token): counted at 1,000 bytes. A
   // product still in the catalog is counted here too, over what it costs.
   podcastProducts: [4, 1_000],

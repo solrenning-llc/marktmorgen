@@ -14,6 +14,9 @@ import { store as redis } from "./redis-stub";
 
 process.env.NIMBUS_DATA_KEY = "tests-only-not-a-real-deployment-secret";
 process.env.RESEND_API_KEY = "re_test_second_step_gate_only";
+// The other mail keys change what is asked of the sender: this test has the first alone, whatever the environment has.
+delete process.env.RESEND_CREATORS_API_KEY;
+delete process.env.RESEND_READ_API_KEY;
 /** The emails handed over, in the order they were; `asked` is the order they were asked for in. */
 const mails: { to: string; text: string; asked: number }[] = [];
 let asked = 0;

@@ -11,7 +11,7 @@
  */
 import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, setJoin, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { askToJoin, confirmJoin } from "@/lib/store-join";
-import { MAX_LIBRARY_STORES, rememberBuyers, storesKnownFor } from "@/lib/buyer-library";
+import { MAX_LIBRARY_STORES, rememberBuyers, storesBoughtFrom, storesKnownFor } from "@/lib/buyer-library";
 import { importContacts, leadsKey, tokensFor } from "@/lib/contacts";
 import { grantImported, importedKey } from "@/lib/imported-purchases";
 import { listAsCsv } from "@/lib/free";
@@ -19,7 +19,8 @@ import { fileContact } from "@/lib/inbox";
 import { confirmErasure, requestErasureLink } from "@/lib/erasure-request";
 import { erasePerson, erasureScope, filesKeyOf } from "@/lib/person-erasure";
 import { ALSO_COPIERS } from "@/lib/person-copy";
-import { liftCommand, suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { OWED_SLOT, liftCommand, owedErasureBytes, owedErasureMark, suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { roomSlots } from "@/lib/store-data";
 import { paidPeriod } from "./billing-period-fixture";
 import { afterEnded } from "./erasure-timing-after-world";
 import { advance, store as redis } from "./redis-stub";
@@ -452,6 +453,82 @@ async function main(): Promise<void> {
   is("the team's is done, and their library keeps the store", [(await byTeam()).ok, await onList(store, cy), await inLibrary(store, cy), await note(cy)], [true, false, true, 1]);
   const every = await ask(cy);
   is("so asked again for every store, a new link finishes theirs, and the library lets go", [Boolean(every), (await confirmErasure(every)).state, await inLibrary(store, cy), await note(cy)], [true, "done", false, 0]);
+
+  part("The library while a deletion is not finished (GPT-6.1 Terra on #6072)");
+  await answer([["DEL", ...redis.keys().filter((key) => key.startsWith("nl:allow:"))]]);
+  const sid = store.sid as string;
+  const shown = async (email: string) => (await storesBoughtFrom(email)).includes(sid);
+  const byHand = (email: string) => erasePerson(store, email, { kind: "person" });
+  const zed = "zed@example.com";
+  const buys = async () => {
+    await rememberBuyers(sid, [zed]);
+    await fileContact({ store, email: zed, name: "Zed", text: "Hi" });
+  };
+  await buys();
+  fails = inboxDelete;
+  is("Was RED: not finished, the library does not show the store, and asking for every store finds it", [(await byHand(zed)).ok, await shown(zed), await inLibrary(store, zed)], [false, false, true]);
+  fails = null;
+  await rememberBuyers(sid, [zed]);
+  is("nor after a purchase since, and a deletion by the store's team", [(await erasePerson(store, zed, { kind: "team", who: owner, role: "owner" })).ok, await shown(zed), await inLibrary(store, zed)], [true, false, true]);
+  is("finished, none does", [(await byHand(zed)).ok, await shown(zed), await inLibrary(store, zed)], [true, false, false]);
+  const joinedNote: Which = (command) => command[0] === "SADD" && String(command[1]).startsWith("nl:lib:joined:");
+  for (const [what, reply] of [["is lost", undefined], ["is not one", "1"]] as [string, unknown][]) {
+    await buys();
+    fails = inboxDelete;
+    const line = redis.pipeline;
+    redis.pipeline = (async (batch: (string | number)[][]) => (batch.some(joinedNote) ? [reply, 1] : line.call(redis, batch))) as typeof redis.pipeline;
+    const unsure = await byHand(zed);
+    redis.pipeline = line;
+    fails = null;
+    is(`the answer that it is noted ${what}: it stays in the library, so it is found, and that is said`, [!unsure.ok && unsure.reason === "incomplete" && unsure.failed, await shown(zed)], [["lib/inbox.ts", "lib/buyer-library.ts"], true]);
+    is("and the next one finishes", [(await byHand(zed)).ok, await inLibrary(store, zed)], [true, false]);
+  }
+  await buys();
+  {
+    // Another deletion of theirs finishes between the look into the library and the note.
+    fails = inboxDelete;
+    let inside: boolean | null = null;
+    const line = redis.pipeline;
+    redis.pipeline = (async (batch: (string | number)[][]) => {
+      if (inside === null && batch.some(joinedNote)) {
+        inside = false;
+        fails = null;
+        inside = (await byHand(zed)).ok;
+      }
+      return line.call(redis, batch);
+    }) as typeof redis.pipeline;
+    const late = await byHand(zed);
+    redis.pipeline = line;
+    is("one that finished meanwhile leaves nothing, and the late one notes nothing", [inside, late.ok, await shown(zed), await inLibrary(store, zed)], [true, false, false, false]);
+  }
+
+  part("The room of the notes");
+  const roomOf = async () => (await roomSlots(store, [OWED_SLOT]))?.[0];
+  await answer([["DEL", ...redis.keys().filter((key) => key.startsWith("nl:allow:"))]]);
+  const start = (await roomOf()) as number;
+  const uma = "uma@example.com";
+  await fileContact({ store, email: uma, name: "Uma", text: "Hi" });
+  const bytes = (by: "person" | "team") => owedErasureBytes(store.listId as string, uma, by, owedErasureMark());
+  const byStore = () => erasePerson(store, uma, { kind: "team", who: owner, role: "owner" });
+  fails = inboxDelete;
+  const [t1, t2] = [(await byStore()).ok, await roomOf()];
+  await byStore();
+  is("Was RED: counted while it is kept, and once however often it is tried", [t1, t2, await roomOf()], [false, start + bytes("team"), start + bytes("team")]);
+  await byHand(uma);
+  is("the person's own beside it", await roomOf(), start + bytes("team") + bytes("person"));
+  fails = null;
+  is("given back once both are let go", [(await byHand(uma)).ok, await roomOf(), await note(uma)], [true, start, 0]);
+  fails = isNoteGone;
+  await byHand(uma);
+  is("one that is not let go stays counted", [await roomOf(), await note(uma)], [start + bytes("person"), 1]);
+  fails = null;
+  await byHand(uma);
+  is("until it is", [await roomOf(), await note(uma)], [start, 0]);
+  await fileContact({ store, email: uma, name: "Uma", text: "Hi" });
+  fails = (command) => command[0] === "EVAL" && command.includes(OWED_SLOT);
+  is("not counted: nothing is noted nor deleted", [await byHand(uma), await note(uma), (await inbox(uma)) > 0], [{ ok: false, reason: "unavailable" }, 0, true]);
+  fails = null;
+  await byHand(uma);
 
   // Last: the library's keys end by this clock, thirteen quarters on.
   part("Four years later");

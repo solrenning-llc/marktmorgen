@@ -25,7 +25,8 @@
  *
  * The last (added 17 October 2026) is not shown anywhere: it is how a person
  * asking to be deleted from every store (lib/erasure-request.ts) is found in
- * the stores they joined without buying, by the same one-way hash.
+ * the stores they joined without buying, and in those whose deletion of them
+ * is not finished (hideLibraryPerson), by the same one-way hash.
  *
  * Since 18 October 2026 each quarter's set ends QUARTERS_KEPT quarters after
  * the one it was written in, so a store is in a library for at least three
@@ -46,7 +47,7 @@ import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-
 import { orderWrite } from "@/lib/order-data";
 import { essentialLimitState } from "@/lib/request-guard";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
-import { joinedKeys, personKeys, personWrite } from "@/lib/joined-stores";
+import { joinedCommands, joinedKeys, personKeys, personWrite } from "@/lib/joined-stores";
 
 export const LIBRARY_LINK_SECONDS = 24 * 60 * 60;
 export const LIBRARY_TOKEN = /^[0-9a-f]{64}$/;
@@ -106,6 +107,26 @@ export async function forgetLibraryPerson(sid: string, email: string): Promise<n
   const counts = repliesFor(await redisPipeline(commands), commands.length)?.map(countOf);
   if (!counts || counts.some((n) => n === null || n > 1)) throw new UnknownReplyError("the deletion of a person's library notes");
   return (counts as number[]).reduce((sum, n) => sum + n, 0);
+}
+
+/**
+ * While a person's deletion from this store is not finished (lib/person-erasure.ts): the store is out of their library,
+ * which would make them new links to it, and among those they joined, which nothing shows and which asking to be
+ * deleted from every store finds it by. Noted there first, confirmed, then taken out; any other reply throws (rule 24).
+ * The note is taken back when there was nothing to take out: they had not bought there, or another deletion, finished
+ * meanwhile, took it. One that they made themselves, by joining, stays.
+ */
+export async function hideLibraryPerson(sid: string, email: string): Promise<void> {
+  if (!STORE_ID.test(sid) || !isRedisConfigured()) return;
+  const send = async (commands: (string | number)[][]) => {
+    const counts = repliesFor(await redisPipeline(commands), commands.length)?.map(countOf);
+    if (!counts || counts.some((n) => n === null || n > 1)) throw new UnknownReplyError("the hiding of a store from a person's library");
+    return counts as number[];
+  };
+  const note = joinedCommands(sid, email);
+  const [added] = await send(note);
+  const taken = await send(forgetBoughtCommands(sid, email));
+  if (added === 1 && !taken.includes(1)) await send([["SREM", note[0][1], sid]]);
 }
 
 /**

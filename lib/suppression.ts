@@ -31,6 +31,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { normaliseEmail } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { dataBytes } from "@/lib/store-data-rules";
 import { HDEL_IF_EQUAL, UnknownReplyError, replyList, repliesFor } from "@/lib/redis-reply";
 
 type Command = (string | number)[];
@@ -115,6 +116,10 @@ const owedErasureField = (listId: string, email: string, by: OwedBy) => `owed:${
 export function owedErasureCommand(listId: string, email: string, by: OwedBy, mark: string): Command {
   return ["HSET", suppressedKey(listId), owedErasureField(listId, email, by), mark];
 }
+
+/** What a note takes of the store's data room, and the slot that it is counted in there (lib/store-data.ts). */
+export const owedErasureBytes = (listId: string, email: string, by: OwedBy, mark: string): number => dataBytes([owedErasureField(listId, email, by), mark]);
+export const OWED_SLOT = "er:owed";
 
 /** What one deletion writes in its note: when it began (seconds), and 16 characters of its own, so no two are the same. */
 export const owedErasureMark = (nowSeconds = Math.floor(Date.now() / 1000)): string => `${nowSeconds}:${randomBytes(8).toString("hex")}`;

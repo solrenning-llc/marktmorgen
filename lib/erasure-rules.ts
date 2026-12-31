@@ -142,7 +142,10 @@ export const ERASE_SUBMISSIONS: readonly [number, number] = [301, 140_000];
 // forgetRecoveryPerson), one SMEMBERS, the note deleted inside the marks' one DEL: 576 before ERASE_SUBMISSIONS.
 // And (#4601) the four that the note of an unfinished deletion takes past the EXPIREs no longer sent, and the one read before
 // the library: 576 before them.
-export const ERASE_FIXED_COMMANDS = 581 + ERASE_SUBMISSIONS[0];
+// And (GPT-6.1 Terra on #6072) that note's room, counted, given back when it was there already, and given back once let go
+// (three TAKE_DATA of ten commands each, lib/store-data.ts takeDataCommands), and the store taken out of the library of
+// somebody whose deletion is not finished (an SADD, an EXPIREAT and fifteen SREM): 581 before them.
+export const ERASE_FIXED_COMMANDS = 628 + ERASE_SUBMISSIONS[0];
 /**
  * Bytes every erasure moves whatever the store: keys, small records, a sync log's jobs, the store's own record read
  * again, and those commands; 310,000 before (Claude 3 on #3473) the memberships whose invitations wait to be deleted

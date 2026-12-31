@@ -2,7 +2,8 @@
  * The stores whose list an address joined by its own yes (added 17 October
  * 2026), under a one-way hash of the address, for lib/buyer-library.ts:
  * how a person asking to be deleted from every store is found in the stores
- * they joined without buying. Its own small module, so the list's code
+ * they joined without buying, and in the stores that have not finished
+ * deleting them (hideLibraryPerson there). Its own small module, so the list's code
  * (lib/contacts.ts) can note it without loading the library's.
  *
  *   nl:lib:joined:<quarter>:<hash of the address>   a set of store ids, until QUARTERS_KEPT quarters from the one written in

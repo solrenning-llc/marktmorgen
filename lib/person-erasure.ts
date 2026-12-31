@@ -46,8 +46,9 @@ import { readKindExact } from "@/lib/catalog";
 import { readCoursesExact } from "@/lib/course";
 import { emailKey, forgetLearnerPerson, learnerProbes, storeKey } from "@/lib/learn";
 import { personKey } from "@/lib/person-key";
-import { owedErasureCommand, owedErasureDoneCommand, owedErasureHeldCommand, owedErasureMark, ownErasureCommand, suppressCommand, suppressionPrint } from "@/lib/suppression";
+import { OWED_SLOT, owedErasureBytes, owedErasureCommand, owedErasureDoneCommand, owedErasureHeldCommand, owedErasureMark, ownErasureCommand, suppressCommand, suppressionPrint } from "@/lib/suppression";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
+import { countData, giveData } from "@/lib/store-data";
 import { takeAllowance } from "@/lib/store-allowance";
 import { logTeam } from "@/lib/team";
 import type { Role } from "@/lib/team-roles";
@@ -101,7 +102,7 @@ import { forgetBenefitPerson } from "@/lib/tier-benefits";
 import { forgetReviewsPerson } from "@/lib/reviews";
 import { dropReviewQuotes, keepStoreQuotes } from "@/lib/store-quotes";
 import { forgetVoicePerson } from "@/lib/customer-voice";
-import { forgetLibraryPerson } from "@/lib/buyer-library";
+import { forgetLibraryPerson, hideLibraryPerson } from "@/lib/buyer-library";
 import { forgetNoted } from "@/lib/erasure-index";
 import { forgetRequestsPerson } from "@/lib/payment-request-store";
 import { forgetAgreementsPerson } from "@/lib/agreement-store";
@@ -128,7 +129,8 @@ export type ErasureNote = "discord-roles" | "email-platform";
  * store in the library, a one-way hash of the address that nothing writes to
  * them by, waits for everything else and for the files, and for a deletion
  * that they asked for themselves and is not finished, so one asking for
- * every store is sent a link again. The row does not: it would go on being
+ * every store is sent a link again; meanwhile they are not shown it
+ * (hideLibraryPerson). The row does not: it would go on being
  * written to, exported and advertised to. It waits only for the module that
  * finds the key of their links by it. Once it is gone, a new link from the
  * store is sent by the note that the deletion is not finished
@@ -403,11 +405,15 @@ export async function erasePerson(
   // With it, the note that this deletion is not finished (#4601): whatever stops it, the store still knows whom it owes
   // one. Its reply read exactly: not confirmed, nothing is deleted, so what a new link is sent by never goes without it.
   // The notes there before are read first: a person's own deletion, once done, lets go of the team's that it found.
+  // Its room is counted first, and given back when it was there already or is let go: a note is never kept uncounted.
   const mark = owedErasureMark();
+  const noteRoom = [{ slot: OWED_SLOT, bytes: owedErasureBytes(scope.listId as string, email, by.kind, mark) }];
+  if (!(await countData(store, noteRoom)).ok) return { ok: false, reason: "unavailable" };
   const begun = repliesFor(await redisPipeline([suppressCommand(scope.listId as string, email), owedErasureHeldCommand(scope.listId as string, email), owedErasureCommand(scope.listId as string, email, by.kind, mark)]), 3);
   const owedBefore = repliesFor(begun?.[1], 2);
   const teams = owedBefore?.[1];
   if ((begun?.[2] !== 0 && begun?.[2] !== 1) || (teams !== null && typeof teams !== "string")) return { ok: false, reason: "unavailable" };
+  if (begun?.[2] === 0) await giveData(store, noteRoom);
   // A person's own deletion is noted as theirs too, before anything is deleted (lib/suppression.ts ownErasureCommand):
   // it takes their purchases and a team's does not, so a PayPal order still owed to them is then not handed over
   // (lib/paypal-delivery.ts). Its reply read exactly (CX-123 rule 24): not confirmed, the deletion still runs and
@@ -485,15 +491,27 @@ export async function erasePerson(
     theirsOwed = typeof held === "string";
   }
   if (!theirsOwed) for (const eraser of ERASERS) if (eraser.waits === "all") await erase(eraser);
+  // Kept for that, it is not shown: opened, their library would make them new links to a store that is deleting them.
+  if (theirsOwed || failed.length) {
+    try {
+      await hideLibraryPerson(scope.sid, email);
+    } catch (error) {
+      console.error("deleting a person: the store could not be taken out of their library", error);
+      if (!failed.includes("lib/buyer-library.ts")) failed.push("lib/buyer-library.ts");
+    }
+  }
   // All of it done: the note that it is not goes last. The deletion is finished whether or not that is confirmed: nothing
   // of theirs is left, and a note that stays only has a new link sent when they ask again, which lets it go. Each lets go
   // only what it wrote itself: one begun since has written its own, and may not finish. A person's own takes all that a
   // team's takes, so it lets go of the team's too, the one it found as it began; a team's leaves what the person bought
   // elsewhere (lib/imported-purchases.ts), so it never lets go of what a person's own still owes.
   if (!failed.length) {
-    const done = [owedErasureDoneCommand(scope.listId as string, email, by.kind, mark)];
-    if (by.kind === "person" && teams !== null) done.push(owedErasureDoneCommand(scope.listId as string, email, "team", teams));
-    await redisPipeline(done).catch(() => console.error("the note of a finished deletion could not be let go"));
+    const letGo: ["person" | "team", string][] = [[by.kind, mark]];
+    if (by.kind === "person" && teams !== null) letGo.push(["team", teams]);
+    const gone = await redisPipeline(letGo.map(([whose, held]) => owedErasureDoneCommand(scope.listId as string, email, whose, held))).catch(() => null);
+    if (!gone) console.error("the note of a finished deletion could not be let go");
+    const freed = letGo.reduce((sum, [whose, held], i) => sum + (gone?.[i] === 1 ? owedErasureBytes(scope.listId as string, email, whose, held) : 0), 0);
+    if (freed) await giveData(store, [{ slot: OWED_SLOT, bytes: freed }]);
   }
   const records = parts.reduce((sum, p) => sum + p.records, 0);
   // The team's own deletions go in its activity log; a person's own is told to the owner by email (lib/erasure-request.ts).

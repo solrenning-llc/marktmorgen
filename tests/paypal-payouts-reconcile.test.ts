@@ -261,9 +261,9 @@ async function main(): Promise<void> {
       ["the store gone", [-1]],
       ["already marked, or there no more", [[0, 0]]],
       ["marked over the entry", [[0, 1]]],
-      ["marked as a new field", [[1, 1]]],
+      ["marked as a new field, though the entry was there", [[1, 1]]],
     ] as const) {
-      const known = ["the store gone", "already marked, or there no more", "marked over the entry", "marked as a new field"].includes(what);
+      const known = ["the store gone", "already marked, or there no more", "marked over the entry"].includes(what);
       await seed(store);
       next = "drop-before";
       await payWithPayPal(store);
@@ -298,19 +298,21 @@ async function main(): Promise<void> {
     // The mark's write, whichever script carries it (the entry written with m: 1), so the same case runs on the code
     // before this fix, where the mark landed, its answer was refused and the next runs never counted it.
     const isMark = (c: (string | number)[] | undefined) => c?.[0] === "EVAL" && /paypal-(manual-mark|open-live)/.test(String(c[1])) && /"m":1/.test(c.slice(3).map(String).join(" "));
-    for (const [what, answer] of [["an empty envelope", [[]]], ["no slot", []], ["text", ["OK"]]] as const) {
+    // On the code before this fix, only the call that failed after it ran was left uncounted: any other answer was taken for a mark.
+    for (const [what, answer, ran] of [["the call failed after it ran", null, true], ["an empty envelope", [[]], true], ["no slot", [], true], ["text", ["OK"], true], ["an impossible pair, though it did not run", [[1, 1]], false]] as const) {
       await seed(store);
       next = "drop-before";
       await payWithPayPal(store);
       await age("at", 7 * DAY);
-      // The script runs for real (the mark and its count land); only its answer comes back in another shape.
+      // The script runs for real (the mark and its count land), save where said; its answer is lost or in another shape.
       redis.pipeline = (async (commands: (string | number)[][]) => {
         if (!isMark(commands[0])) return real(commands);
-        await real(commands);
+        if (ran) await real(commands);
+        if (answer === null) throw new Error("the connection was lost");
         return answer;
       }) as typeof redis.pipeline;
       try {
-        await settlePayPal(store);
+        await settlePayPal(store).catch(() => {});
       } finally {
         redis.pipeline = real;
       }

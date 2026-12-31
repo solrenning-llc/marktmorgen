@@ -616,7 +616,7 @@ async function promoteBatch(statsId: string, field: string, batch: string, entry
   return true;
 }
 
-/** The one command that takes a store out of the settling's set, only while it holds no open batch (UNWATCH_IF_NONE_OPEN). */
+/** The command that takes a store settled now out of the daily job's set, only while it holds no open batch (UNWATCH_IF_NONE_OPEN). A store that is gone leaves it in settleAllPayPal. */
 const unwatchCommand = (store: Store): (string | number)[] => ["EVAL", UNWATCH_IF_NONE_OPEN, 2, openKey(store.statsId as string), STORES, store.sid];
 
 /** The one command that writes an open batch only while its store is live (KEEP_OPEN_IF_LIVE); `watch` puts it in the settling's set too. */
@@ -1038,11 +1038,11 @@ async function needsManualCheck(store: Store, field: string, sent: OpenBatch): P
   // The mark and the month's count in one step (MARK_MANUAL_IF_LIVE; Codex G-20261121-0346, Claude 5 idCF's MEDIUM on
   // #5074): a batch is counted once, whether the answer comes back or not. An answer in any other shape (rule 24) is
   // not known and throws: the mark either ran (marked and counted; the next run reads m and counts nothing more) or did
-  // not (the next run marks and counts it).
+  // not (the next run marks and counts it). HSET answers 0 here, for the entry was there a call before in the same step.
   const reply = repliesFor(await redisPipeline([await markManualCommand(store, field, JSON.stringify({ ...sent, m: 1 }))]), 1);
   if (reply?.[0] === -1) return "manual";
   const written = reply ? repliesFor(reply[0], 2) : null;
-  const shape = written !== null && ((written[0] === 0 && written[1] === 0) || ((written[0] === 0 || written[0] === 1) && written[1] === 1));
+  const shape = written !== null && written[0] === 0 && (written[1] === 0 || written[1] === 1);
   if (!shape) throw new UnknownReplyError("marking a PayPal batch for a manual check");
   return "manual";
 }

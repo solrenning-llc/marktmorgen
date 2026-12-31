@@ -2829,9 +2829,11 @@ export class MemoryRedis {
             }
             if (marked) return [0, 0];
           }
-          this.scriptCalls += 3;
+          this.scriptCalls += 1;
           const held = this.run(["HSET", open, batch, value]);
+          this.scriptCalls += 1;
           this.run(["HINCRBY", month, "manual", "1"]);
+          this.scriptCalls += 1;
           this.run(["EXPIRE", month, seconds]);
           return [held, 1];
         }

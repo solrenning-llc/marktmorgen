@@ -18,7 +18,7 @@ import type { CallSetup } from "@/lib/call-setup";
 import { putMember } from "@/lib/team";
 import type { TeamHost } from "@/lib/team-scheduling-rules";
 import { movedKey } from "@/lib/call-records";
-import { CLAIM_MARGIN_MS, claimsKey, hostId, readClaims } from "@/lib/host-claims";
+import { CLAIM_MARGIN_MS, CONFIRM_HOST_CLAIM, claimsKey, hostId, readClaims } from "@/lib/host-claims";
 import { HOLD_SECONDS } from "@/lib/stripe-account";
 import { writeTeam } from "@/lib/team-booking";
 import { advance, store as redis } from "./redis-stub";
@@ -333,7 +333,7 @@ async function main(): Promise<void> {
     let permanentAtWrite = false;
     let blockedPromotions = 0;
     redis.pipeline = async (commands) => {
-      if (commands.some((c) => c[0] === "HSET" && c[1] === claimKey && String(c[3]).startsWith(`${after}|${after + HOUR}|0|`))) {
+      if (commands.some((c) => c[1] === CONFIRM_HOST_CLAIM && c[3] === claimKey && String(c[5]).startsWith(`${after}|${after + HOUR}|0|`))) {
         blockedPromotions += 1;
         // Neither write applies; read-back sees the original temporary claim.
         return commands.map(() => "unknown");

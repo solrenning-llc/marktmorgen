@@ -6,7 +6,9 @@ import { reservations } from "../scripts/reservation-check.mjs";
 // #3206 kept Codex N's SG2(17) row while N still held hunks of lib/store-join.ts. Codex only reads the
 // repository since 12/11/2026, so Claude 2, its releaser (READ_ONLY_AGENTS), removed that stalled row
 // (#4954, on the coordinator's request for #2287) and Codex A3's row for its closed #2338 (for #3817).
-// These checks keep the released files free and the rows that a live unit still needs in place.
+// On 28/12/2026 the owner approved the release of every row that was left: nobody works as Codex any more. Eleven of the
+// fifteen branches they named are in main. Whoever takes up one of the four still open (#2352, #2430, #2435, #2757)
+// reserves what it needs in that agent's own file. These checks keep the released files free.
 const text = readFileSync("docs/reservations/codex.md", "utf8");
 const rows = reservations(text);
 const held = (item: string) => rows.filter((r) => r.item.startsWith(item)).map((r) => r.file);
@@ -28,8 +30,6 @@ test("Codex N's #2674 extension row is released, and lib/inbound-mail.ts is no l
 
 test("Codex H2's SES row, whose port went to #3067 on 09/11 (C1-20261109-1603-TODOS-71), is released", () => {
   assert.deepEqual(held("SES/CX123(24): require exact deduplication claim evidence"), []);
-  // Codex H2's other SES rows (codex/h-sns-recipient-shape) are another unit and stay.
-  assert.ok(held("SES/CX123(24): recipient list must be exact").includes("lib/sns.ts"));
   assert.equal(rows.some((r) => r.file === "tests/ses-dedup-ack-world.ts"), false, "tests/ses-dedup-ack-world.ts is still reserved in codex.md");
 });
 
@@ -38,8 +38,13 @@ test("Codex A3's row for the closed #2338 (codex/a3-c97a-email) is released", ()
   assert.equal(text.includes("codex/a3-c97a-email"), false);
 });
 
-test("Codex A3's open #2352 row (codex/a3-c97b-mail-readiness) stays", () => {
-  assert.ok(held("CX-101(3) / CX-102(c)").includes("lib/email.ts"));
+test("no row is left: Codex reserves no file", () => {
+  assert.deepEqual(rows, []);
+  // The table stays, whole and empty, for the check that reads it: nothing follows its separator, so no row is hidden
+  // under another heading or in a second table.
+  const table = "## Reservations before code\n\n| Agent | Item | Branch | Files (exact paths) | Since (Fortaleza) |\n| --- | --- | --- | --- | --- |";
+  assert.equal(text.split(table).length, 2);
+  assert.equal(text.split(table)[1].trim(), "");
 });
 
 test("no row records lib/inbox.ts as a hunk lease, since main released it on 09/11", () => {

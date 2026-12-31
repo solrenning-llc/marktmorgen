@@ -19,7 +19,8 @@
  */
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, repliesFor, replyList, stringList } from "@/lib/redis-reply";
+import { KEEP_UNLESS_ERASED, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { isSenderConfigured } from "@/lib/email";
 import { withinEssentialLimit } from "@/lib/request-guard";
 import { createHash } from "node:crypto";
@@ -38,7 +39,7 @@ import { pool } from "@/lib/store-assistant";
 import { type RemindOutcome, remindAssisted } from "@/lib/checkout-recovery";
 import { REMINDER_RETRIES, reminderRetryAfter, retriesOf } from "@/lib/reminder-retry";
 import type { SessionRecord } from "@/lib/purchase-email";
-import type { Listing, Store } from "@/lib/store";
+import { type Listing, type Store, ensureListId, storeRef } from "@/lib/store";
 import { LANGUAGES } from "@/lib/store-language";
 import { assistReminderWords } from "@/lib/buyer-words/assistant-reminder";
 import {
@@ -119,6 +120,12 @@ export type KeepOutcome = "kept" | "email" | "version" | "limited" | "closed";
  * in the queue. Only from the checkout routes, only when the box was offered
  * and checked; `version` is the one the page showed. Never throws: a yes
  * that cannot be kept leaves the checkout as it is, with no reminder.
+ *
+ * The person may be deleted from the store while this runs (issue #4381). A deletion writes the store's print of the
+ * address first (lib/suppression.ts) and only then takes what their note names (forgetAssistReminderPerson). So the
+ * checkout is noted first, and the yes, the one value that holds the address, is written only while there is no print,
+ * in one step with that check (KEEP_UNLESS_ERASED). A deletion that began before that step leaves no yes; one that
+ * begins after it finds the note.
  */
 export async function keepAssistReminder(input: { store: Store; session: string; email: unknown; version: unknown; now?: number }): Promise<KeepOutcome> {
   const { store } = input;
@@ -132,15 +139,29 @@ export async function keepAssistReminder(input: { store: Store; session: string;
   try {
     if (!(await withinEssentialLimit("assist-remind-store", statsId, ASSIST_REMINDERS_PER_STORE_DAY, 86_400))) return "limited";
     const consent: Consent = { s: statsId, e: email, t: assistReminderWords(store.language).box, v: ASSIST_REMIND_VERSION, l: store.language, at: now };
-    const key = assistRemindKey(input.session);
+    // The store's prints are under its list: a store without one gets it here, as in lib/checkout-ask.ts.
+    const listId = store.listId ?? (await ensureListId(storeRef(store)))?.listId;
+    if (!listId) return "closed";
     // Due an hour after the checkout closes, which it does an hour after it opened (lib/store-checkout.ts).
     const due = Math.floor(now / 1000) + RECOVERY_OPEN_SECONDS + ASSIST_REMIND_AFTER_SECONDS;
-    await redisPipeline([
-      ["SET", key, JSON.stringify(consent), "EX", ASSIST_REMIND_KEEP_SECONDS],
-      ["ZADD", QUEUE, due, JSON.stringify([statsId, store.handle, input.session, due])],
-      ["SADD", whoKey(statsId, email), input.session],
-      ["EXPIRE", whoKey(statsId, email), ASSIST_REMIND_KEEP_SECONDS],
-    ]);
+    const who = whoKey(statsId, email);
+    const member = JSON.stringify([statsId, store.handle, input.session, due]);
+    const [noted, ends, erased, queued] = repliesFor(await redisPipeline([
+      ["SADD", who, input.session],
+      ["EXPIRE", who, ASSIST_REMIND_KEEP_SECONDS],
+      ["EVAL", KEEP_UNLESS_ERASED, 2, assistRemindKey(input.session), suppressedKey(listId), JSON.stringify(consent), ASSIST_REMIND_KEEP_SECONDS, suppressionPrint(listId, email)],
+      ["ZADD", QUEUE, due, member],
+    ]), 4) ?? [];
+    const places = replyList(erased);
+    if (places?.length === 1 && places[0] === 1) {
+      // Deleted from the store: no yes was written. The note and the queue's entry, which hold no address, go too.
+      await redisPipeline([["SREM", who, input.session], ["ZREM", QUEUE, member]]);
+      return "closed";
+    }
+    // Said kept only when all four answered as they do when they are written (rule 24).
+    if (places?.length !== 0 || ![0, 1].includes(noted as number) || ends !== 1 || ![0, 1].includes(queued as number)) {
+      throw new UnknownReplyError("a checkout reminder's yes where it is kept");
+    }
     return "kept";
   } catch (error) {
     console.error("keeping a checkout reminder's consent failed", error);

@@ -172,6 +172,20 @@ async function main(): Promise<void> {
       }
     }
   }
+  for (const [key, make, id] of notes) {
+    for (const [what, note] of [["a store deleted since, whose note did not read: no note", null], ["control: the note that did not read is written over", "1"]] as const) {
+      redis.clear();
+      if (note) redis.run(["SET", key, note]);
+      instead = { POST: () => new Response(JSON.stringify({ id }), { status: 200 }) };
+      const real = redis.pipeline;
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        if (commands[0]?.[0] === "GET" && commands[0][1] === key) throw new Error("synthetic Redis timeout");
+        return real.call(redis, commands);
+      }) as typeof redis.pipeline;
+      const made = await make(false).finally(() => { redis.pipeline = real; });
+      is(`${key.split(":")[1]}, ${what}`, [made, redis.run(["GET", key])], [id, note && "2"]);
+    }
+  }
   instead = {};
   done();
 }

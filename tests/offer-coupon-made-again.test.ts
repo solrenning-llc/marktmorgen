@@ -25,6 +25,7 @@ let customers = 0;
 /** What Stripe says of a coupon it does not have. */
 let missing: (id: string) => { status: number; code?: string; message: string };
 let refuseMaking = false;
+let refuseCustomer = false;
 let deleteAtOnce = false;
 const noSuch = (id: string) => ({ status: 400, code: "resource_missing", message: `No such coupon: '${id}'` });
 
@@ -53,6 +54,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   }
   if (path === "/customers" && method === "POST") {
     customers += 1;
+    if (refuseCustomer) return answer({ error: { type: "api_error", message: "synthetic outage" } }, 500);
     return answer({ id: "cus_OfferCoupon01", email: body.get("email") });
   }
   if (method === "GET") return answer({ object: "list", data: [], has_more: false });
@@ -150,6 +152,35 @@ async function main(): Promise<void> {
     refuseMaking = false;
     is("Stripe answers again: made, used and noted", [await open(c.product, c.more), made, redis.run(["GET", c.note])], ["opened", [c.id], "2"]);
   }
+
+  part("What goes back is what was taken: four places for a group of three, the bytes of two products with a box checked");
+  const box = await addProduct(OWNER, "Shopping list", "", "10", null);
+  if (!box.ok) throw new Error("no product");
+  await setProductLink(OWNER, box.product.id, "https://example.com/list");
+  const boxed = await setProductExtras(OWNER, planner.product.id, { bump: { productId: box.product.id, priceCents: 500, pitch: "Add it." }, slot: 0 });
+  is("the box is on the product", boxed.ok, true);
+  const places = () => redis.keys().filter((key) => key.startsWith("nl:orders:open:")).sort().map((key) => JSON.stringify(redis.run(["HGETALL", key])));
+  const fairNote = `nl:fair:c:${ACCOUNT}:30`;
+  const seen = new Set<string>();
+  for (const [what, more] of [
+    ["a group of three", { country: "MX", group: { id: `grp_${"a".repeat(24)}`, people: 3 } }],
+    ["a box checked", { country: "MX", bumps: ["yes"] }],
+  ] as const) {
+    const start = places();
+    redis.run(["SET", fairNote, "1"]);
+    is(`${what}: the coupon is not ours, nothing asked, and the count and the bytes are as before`, [await open(planner.product.id, more as never), sent.length, places()], ["refused", 0, start]);
+    redis.run(["SET", fairNote, "2"]);
+    is(`${what}: control, an open checkout holds them`, [await open(planner.product.id, more as never), String(places()) === String(start)], ["opened", false]);
+    seen.add(String(places()));
+  }
+  is("control: the two hold different counts", seen.size, 2);
+  await setProductExtras(OWNER, planner.product.id, { bump: null, slot: 0 });
+
+  part("The member's customer not made at Stripe: no checkout was asked for, so the place goes back");
+  const early = places();
+  refuseCustomer = true;
+  is("refused, nothing asked, and the count as before", [await open(planner.product.id, { member: { percent: 20, email: "member@example.com" } }), sent.length, places()], ["refused", 0, early]);
+  refuseCustomer = false;
 
   part("A limited product, the coupon deleted and not made again: Stripe made no checkout, so its unit goes back");
   await setProductExtras(OWNER, planner.product.id, { stock: 1 });

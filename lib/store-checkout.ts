@@ -25,6 +25,7 @@ import { fairCoupon, memberCoupon, memberCustomer } from "@/lib/fair-coupon";
 import { isMemberPercent, memberKeepsFloor } from "@/lib/member-price-rules";
 import { currencyRule } from "@/lib/money";
 import { introCoupon } from "@/lib/intro-coupon";
+import { OfferNotReady } from "@/lib/coupon-terms";
 import { activeIntro } from "@/lib/intro-price";
 import { activeYearly } from "@/lib/yearly-price";
 import { shippingNow, shipsNowhere } from "@/lib/physical-legal-ship";
@@ -603,10 +604,11 @@ export async function createCheckout(
   const mayComeOff: MayComeOff[] = [];
   // A coupon of ours (an introductory, a member's or a country's price) made again when its creator deleted it at Stripe.
   let couponAgain: (() => Promise<string>) | null = null;
-  // Such a coupon that cannot be used stops the buyer here: Stripe was asked for no checkout, so the place goes back.
-  const noCoupon = async (error: unknown): Promise<never> => {
+  // Such a coupon, or the member's customer, not had stops the buyer here: Stripe was asked for no checkout, so the
+  // place goes back.
+  const notReady = async (error: unknown): Promise<never> => {
     await settleAdmitted(store, admitted.hour, places, items);
-    throw error;
+    throw new OfferNotReady(error);
   };
   if (extras.coupon && !pwyw && extras.welcome) {
     // A welcome offer with a deadline of the person's own (lib/welcome-offer.ts).
@@ -620,7 +622,7 @@ export async function createCheckout(
     mayComeOff.push(extras.coupon === store.winback.coupon ? { kind: "percent", percent: store.winback.percent } : { kind: "unknown" });
   } else if (intro) {
     const coupon = (again: boolean) => introCoupon(store.stripeAccountId as string, store.currency, product.priceCents - intro.cents, intro.count, again);
-    body.set("discounts[0][coupon]", await coupon(false).catch(noCoupon));
+    body.set("discounts[0][coupon]", await coupon(false).catch(notReady));
     couponAgain = () => coupon(true);
     // What the order says it was: the thanks page and the email read these (lib/purchase-email.ts).
     body.set("metadata[intro]", String(intro.count));
@@ -632,15 +634,15 @@ export async function createCheckout(
     // address, which Stripe's page shows and the buyer cannot change. customer_email would be only a prefill,
     // typed over for somebody else (Codex X4 on #2999). No address proved, no member price: refused.
     if (!extras.member?.email) throw new Error("The payment page could not be opened");
-    body.set("customer", await memberCustomer(store.stripeAccountId, extras.member.email));
+    body.set("customer", await memberCustomer(store.stripeAccountId, extras.member.email).catch(notReady));
     const coupon = (again: boolean) => memberCoupon(store.stripeAccountId as string, memberOffNow, again);
-    body.set("discounts[0][coupon]", await coupon(false).catch(noCoupon));
+    body.set("discounts[0][coupon]", await coupon(false).catch(notReady));
     couponAgain = () => coupon(true);
     body.set("metadata[member]", String(memberOffNow));
     mayComeOff.push({ kind: "percent", percent: memberOffNow });
   } else if (fairOffNow > saleOffNow) {
     const coupon = (again: boolean) => fairCoupon(store.stripeAccountId as string, fairOffNow, again);
-    body.set("discounts[0][coupon]", await coupon(false).catch(noCoupon));
+    body.set("discounts[0][coupon]", await coupon(false).catch(notReady));
     couponAgain = () => coupon(true);
     body.set("metadata[fair]", `${extras.country}:${fairOffNow}`);
     mayComeOff.push({ kind: "percent", percent: fairOffNow });

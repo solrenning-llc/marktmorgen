@@ -5,7 +5,7 @@
  * gone, a membership Stripe already shows live opens nothing more. Stripe is a stand-in; nothing real is charged.
  */
 import { TEST_CONSENT } from "./digital-consent-fixture";
-import { addOption, addProduct, claimHandle, ensureStatsId, setProductLink, setRecovery, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
+import { addOption, addProduct, claimHandle, ensureStatsId, setProductIntro, setProductLink, setRecovery, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { readProduct } from "@/lib/catalog";
 import { inviteMembers, openMove, readInvite } from "@/lib/move-members";
 import { store as redis, advance } from "./redis-stub";
@@ -23,6 +23,7 @@ let refusedByStripe = false;
 let sessionUnreadable = false;
 /** Stripe answers the creation with the checkout's own expires_at, as the API does; off to play an answer without it. */
 let postSaysCloses = true;
+let otherCoupon = false;
 /** GET /checkout/sessions/:id reads, to show none is needed when the creation said when it closes. */
 let sessionReads = 0;
 /** The emails Stripe shows a live membership to this product for. */
@@ -35,6 +36,10 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   const path = url.pathname.replace(/^\/v1/, "");
   const method = init?.method ?? "GET";
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  // A coupon with the introductory price's id is there, and it is not the store's own (another discount).
+  if (path === "/coupons" && method === "POST" && otherCoupon) return json({ error: { code: "resource_already_exists", message: "Coupon already exists." } }, 400);
+  if (path.startsWith("/coupons/")) return json({ id: path.slice(9), object: "coupon", valid: true, duration: "once", percent_off: 90, amount_off: null, currency: null });
+  if (path === "/coupons" && method === "POST") return json({ id: new URLSearchParams(String(init?.body)).get("id") });
   if (path === "/checkout/sessions" && method === "POST") {
     if (refusedByStripe) {
       refusedByStripe = false;
@@ -159,6 +164,23 @@ async function main(): Promise<void> {
   const d1 = await press("dee");
   const d2 = await press("dee");
   is("Stripe refused to make it: nothing made, so the next press opens one", [d1.ok, d2.ok, checkouts.length - before], [false, true, 2]);
+
+  part("The introductory price's coupon is not the store's own: no checkout is asked for, so the mark is let go");
+  const supper = await addProduct(OWNER, "Supper Club", "", "20", { interval: "month", trialDays: 0, payments: 0 });
+  if (!supper.ok) throw new Error("no product");
+  await setProductLink(OWNER, supper.product.id, "https://example.com/supper");
+  await setProductIntro(OWNER, supper.product.id, { cents: 500, count: 3 });
+  store = (await storeForEmail(OWNER))!;
+  const [jan] = await inviteMembers(store, "job_moveopenintro", [{ email: "jan@example.com", productId: supper.product.id, option: "", renews: nowS + 20 * 86_400 }]);
+  const janInvite = (await readInvite(statsId, String(jan)))!;
+  const pressJan = () => openMove(store, supper.product.id, janInvite.t, "https://marktmorgen.com", Date.now(), TEST_CONSENT);
+  const asksBefore = checkouts.length;
+  otherCoupon = true;
+  const j1 = await pressJan();
+  is("the press is refused, not said to be still checked, and nothing is left behind", [j1.ok ? "opened" : j1.reason, checkouts.length - asksBefore, redis.run(["GET", `nl:mv:open:${statsId}:${jan}`])], ["refused", 0, null]);
+  otherCoupon = false;
+  const j2 = await pressJan();
+  is("with the coupon put right, the next press opens it, at the introductory price", [j2.ok, checkouts.at(-1)!.get("discounts[0][coupon]")], [true, "mm_intro_usd_1500_3"]);
 
   part("B4: once the mark is gone, a membership Stripe shows live opens nothing more");
   const c1 = await press("cy");

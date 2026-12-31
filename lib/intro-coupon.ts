@@ -21,7 +21,7 @@ const madeKey = (account: string, id: string) => `nl:intro:c:${account}:${id}`;
  */
 export async function introCoupon(account: string, currency: string, offCents: number, count: number, again = false): Promise<string> {
   const id = introCouponId(currency, offCents, count);
-  const [known] = again ? [null] : await redisPipeline([["GET", madeKey(account, id)]]).catch(() => [null]);
+  const [known] = again ? [null] : await redisPipeline([["GET", madeKey(account, id)]]).catch(() => [undefined]);
   if (known === COUPON_OURS) return id;
   try {
     const made: unknown = await onAccount(

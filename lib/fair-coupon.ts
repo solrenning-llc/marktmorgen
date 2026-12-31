@@ -39,7 +39,7 @@ export async function memberCoupon(account: string, percent: number, again = fal
 }
 
 async function percentCoupon(account: string, percent: number, id: string, key: string, name: string, purpose: string, what: string, again: boolean): Promise<string> {
-  const [known] = again ? [null] : await redisPipeline([["GET", key]]).catch(() => [null]);
+  const [known] = again ? [null] : await redisPipeline([["GET", key]]).catch(() => [undefined]);
   if (known === COUPON_OURS) return id;
   try {
     const made: unknown = await onAccount(

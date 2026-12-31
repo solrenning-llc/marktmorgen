@@ -24,10 +24,19 @@ export function usedAsBefore(known: unknown, error: unknown): boolean {
 }
 
 /**
- * The note of a coupon that is ours. Where a note was there already (an older one, or `again`), only that one is written
- * over: a store deleted while Stripe was asked took its notes away, and none comes back.
+ * The note of a coupon that is ours. Where a note was there already (an older one, or `again`), or may have been (it did
+ * not read), only one that is there is written over: a store deleted while Stripe was asked took its notes away, and none
+ * comes back.
  */
 export const noteOurs = (key: string, noted: boolean): string[] => ["SET", key, COUPON_OURS, ...(noted ? ["XX"] : [])];
+
+/** What an offer needs at Stripe (its coupon, or the member's customer) was not had: no checkout was asked for there. */
+export class OfferNotReady extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : "The offer could not be used", { cause });
+    this.name = "OfferNotReady";
+  }
+}
 
 /** What the coupon has to say to be used: what it takes off, and for how long. */
 export type CouponTerms = { percent_off: number } | { amount_off: number; currency: string };

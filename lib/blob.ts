@@ -94,23 +94,24 @@ export async function issueSignedToken(options: Options<typeof sdk.issueSignedTo
   return timed(BLOB_TIMEOUT_MS, (abortSignal) => sdk.issueSignedToken({ ...options, abortSignal }));
 }
 
-/** A signed token whose first part, plain JSON, says every character as ASCII: the SDK reads it as if each byte were one. */
-const asciiToken = (token: string): string => {
-  const dot = token.indexOf(".");
-  const said = Buffer.from(token.slice(0, Math.max(dot, 0)), "base64url").toString("utf8");
-  return Buffer.from(said.replace(/[^\0-\x7f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)).toString("base64url") + token.slice(dot);
-};
+/** The first part of a signed token, plain JSON. */
+const tokenSays = (token: string) => Buffer.from(token.slice(0, Math.max(token.indexOf("."), 0)), "base64url").toString("utf8");
+/** The same token with every character of that part said as ASCII: the SDK reads it as if each byte were one. */
+const asciiToken = (token: string): string =>
+  Buffer.from(tokenSays(token).replace(/[^\0-\x7f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)).toString("base64url") + token.slice(token.indexOf("."));
 
 export const presignUrl: typeof sdk.presignUrl = async (token, options) => {
   const { pathname, operation } = options;
   if ((operation !== "get" && operation !== "head") || isAddress(pathname) || /^[^%#?\\\x80-\uffff]*$/.test(pathname)) return sdk.presignUrl(token, options);
-  // Signed for the path itself, and put at its escaped address: only what the signing added goes along, never what
-  // followed a "?" in the name. The token sent is the one Blob gave.
+  // Signed for the path itself, and put at its escaped address with what the SDK added, by name: what followed a "?" in
+  // the path is in the SDK's address too, under any name it likes. The SDK says until when only when that is sooner than
+  // the token's own end. The token sent is the one Blob gave.
   const made = await sdk.presignUrl({ ...token, delegationToken: asciiToken(token.delegationToken) }, options);
   const signed = new URL(made.presignedUrl);
-  const unescaped = new URL(`${signed.origin}/${pathname}`).searchParams;
+  const sooner = options.validUntil !== undefined && Math.trunc(options.validUntil) < Math.trunc((JSON.parse(tokenSays(token.delegationToken)) as { validUntil: number }).validUntil);
+  const added = [...(options.useCache === false ? ["cache"] : []), ...(sooner ? ["vercel-blob-valid-until"] : []), "vercel-blob-signature"];
   const url = new URL(`${signed.origin}/${inAddress(pathname)}`);
-  for (const [key, value] of signed.searchParams) if (!unescaped.getAll(key).includes(value)) url.searchParams.set(key, value);
+  for (const key of added) url.searchParams.set(key, signed.searchParams.get(key) ?? "");
   url.searchParams.set("vercel-blob-delegation", token.delegationToken);
   return { ...made, presignedUrl: url.toString() };
 };

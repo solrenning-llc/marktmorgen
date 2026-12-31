@@ -8,6 +8,7 @@
  * the buyer could not download the file at all. A signed address, for a larger file, had the same fault, and was
  * refused for a name with an accent. lib/blob.ts escapes the path. The real client, against a stand-in of the service.
  */
+import { createHmac } from "node:crypto";
 import * as sdk from "@vercel/blob";
 import { MockAgent, setGlobalDispatcher } from "undici";
 import { PDFDocument } from "pdf-lib";
@@ -127,9 +128,24 @@ async function main() {
   const keys = [...new URL((await presignUrl(plainScope, { operation: "get", pathname: "a.pdf", access: "private", validUntil: at })).presignedUrl).searchParams.keys()].sort();
   is("and nothing of the name is taken for a part of the signature", [...odd.searchParams.keys()].sort().filter((key) => !keys.includes(key)), []);
 
-  for (const name of ["a?x=1&x=2.pdf", "a?vercel-blob-valid-until=1&vercel-blob-valid-until=2.pdf"]) {
-    const url = new URL((await presignUrl(plainScope, { operation: "get", pathname: `stores/${FOLDER}/p1/${name}`, access: "private" })).presignedUrl);
-    is(`${name}: nor of a name that says one thing twice`, [...url.searchParams].filter(([, value]) => value === "1" || value === "2.pdf"), []);
+  // As Blob checks an address: the signature is of the operation, the path and every other word of the signing in it.
+  const checks = (address: string, operation: string) => {
+    const url = new URL(address);
+    const words = [...url.searchParams].filter(([key]) => key.startsWith("vercel-blob-") && !["vercel-blob-signature", "vercel-blob-delegation"].includes(key)).map(([key, value]) => `${key}=${value}`);
+    const said = [`operation=${operation}`, `pathname=${decodeURIComponent(url.pathname.slice(1))}`, ...words].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))).join("\n");
+    return createHmac("sha256", plainScope.clientSigningToken).update(said).digest("base64url") === url.searchParams.get("vercel-blob-signature");
+  };
+  const end = scope.validUntil;
+  for (const [when, validUntil] of [["the token's end", undefined], ["the token's own end, asked for", end], ["a time after it", end + 60_000], ["a time before it", end - 60_000]] as [string, number | undefined][]) {
+    const asked = [`vercel-blob-valid-until=${validUntil ?? end}`, `vercel-blob-valid-until=${end}`, "vercel-blob-if-match=x", "vercel-blob-signature=x", "vercel-blob-delegation=x", "cache=0"];
+    for (const name of ["plain.pdf", "Workbook #2? 100% más.pdf", "a?x=1&x=2.pdf", ...asked.map((word) => `a?${word}&x=.pdf`), `a?${asked.join("&")}`]) {
+      for (const useCache of [undefined, false]) {
+        const { presignedUrl } = await presignUrl(plainScope, { operation: "get", pathname: `stores/${FOLDER}/p1/${name}`, access: "private", ...(validUntil === undefined ? {} : { validUntil }), ...(useCache === undefined ? {} : { useCache }) });
+        const words = [...new URL(presignedUrl).searchParams.keys()].sort();
+        const wanted = [...(useCache === false ? ["cache"] : []), "vercel-blob-delegation", "vercel-blob-signature", ...(validUntil !== undefined && validUntil < end ? ["vercel-blob-valid-until"] : [])];
+        is(`until ${when}${useCache === false ? ", past the cache" : ""}, ${name.slice(0, 60)}: the signature holds, and nothing of the name is beside it`, [checks(presignedUrl, "get"), words], [true, wanted]);
+      }
+    }
   }
 
   part("What needs no escaping goes to the host's client as it is");

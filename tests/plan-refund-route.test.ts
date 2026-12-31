@@ -17,7 +17,7 @@ import { NextRequest } from "next/server";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { POST } from "@/app/api/billing/refund/route";
-import { ENDING_KEY, issueReview } from "@/lib/plan-refund-flow";
+import { ENDING_KEY, finishPlanRefunds, issueReview } from "@/lib/plan-refund-flow";
 import { CLOSING_DAYS } from "@/lib/plan-closing-rules";
 import { REFUND_DAYS } from "@/lib/plan";
 import { REFUND_DONE, SUPPORT_ADDRESS, planRefundLetter, refundEffects, refusalWords } from "@/lib/plan-refund-words";
@@ -55,6 +55,26 @@ async function main() {
   is("it says the amount and that the plan ended", [letter.text.includes("We refunded $69 for your Marktmorgen plan"), letter.text.includes("Your plan ends today"), letter.subject.endsWith("your plan payment was refunded")], [true, true, true]);
   is("sent under the refund's own key, so a retry never sends it twice", letter.key.includes(`plan-refund-told:${a.refunds()[0].id}`), true);
   is("the same pass again: nothing more", [(await post(pass)).done, a.refunds().length, world.emails.length], ["review", 1, 1]);
+
+  part("Refunded and ended, and the last answer of the database lost (#6296)");
+  for (const lost of ["its answer", "the request"] as const) {
+    const m = await paidShop();
+    who.store = await m.store();
+    const again = await issueReview(who.store.sid, 6_900);
+    world.emails = [];
+    const real = redis.pipeline;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0][0] !== "HDEL" || commands[0][1] !== ENDING_KEY) return real.call(redis, commands);
+      if (lost === "its answer") await real.call(redis, commands);
+      throw new Error("a stand-in lost connection");
+    }) as typeof redis.pipeline;
+    const said = (await post(again)).done;
+    redis.pipeline = real;
+    is(`${lost}: said as refunded`, [said, m.refunds().map((r) => r.amount), m.sub().status], ["made", [6_900], "canceled"]);
+    if (lost === "its answer") continue;
+    await finishPlanRefunds(Date.now() + 10_000);
+    is("the note is left, and the daily job emails and drops it", [world.emails.map((e) => e.subject.endsWith("your plan payment was refunded")), m.refunds().length, await m.note()], [[true], 1, null]);
+  }
 
   part("Another amount than the page showed");
   const b = await paidShop();

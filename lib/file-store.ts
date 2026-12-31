@@ -11,6 +11,7 @@
  * does it through here. A caller that went to one store directly would be
  * right for the files of that store and silently wrong for the rest.
  */
+import { createHash } from "node:crypto";
 import { recordDeletions } from "@/lib/backup-deletions";
 import type { BackupDeletionReason } from "@/lib/backup-files-contract";
 import * as blob from "@/lib/blob";
@@ -119,14 +120,39 @@ export async function writeFileWhole(pathname: string, bytes: Uint8Array, conten
   await blob.put(pathname, Buffer.from(bytes), { access: "private", contentType, addRandomSuffix: false, allowOverwrite: true });
 }
 
+/** The folder a file's stamped copies and its preview are kept in, inside `stamped/` (lib/pdf-stamp.ts, copyFolder). */
+export function copiesOf(pathname: string): string {
+  return createHash("sha256").update(pathname).digest("hex").slice(0, 24);
+}
+
+/** Which file's copy a path is, as copiesOf names it; "" when it is no copy. */
+function copyOf(pathname: string): string {
+  return /^[^/]+\/[^/]+\/stamped\/([0-9a-f]{24})\//.exec(pathname)?.[1] ?? "";
+}
+
+/** Only what was put there from this instant on (ms); `other` is told of each thing left out for being older. */
+export type Since = { from: number; other: () => void };
+
 /**
  * Every path kept under a prefix, in the store the prefix belongs to. Throws when it cannot be read, or when a
  * page is not in its exact shape (CX-123 rule 24): "has more" without a new cursor, a cursor handed out twice, a
  * page that does not say whether more follows, or a path outside the prefix is unknown, never the end of the
  * folder, so a caller deleting what is listed never takes a partial folder for the whole one. `maxPages` (a
  * thousand paths a page) bounds what one listing may ask: a folder with more throws, never read further.
+ *
+ * `since` leaves out the files written before it, by the file store's own date; a date that does not read throws. The
+ * copies of a file left out are left out too, whenever they were made: a store that moved away still sells, and
+ * stamps, the files it left in its old folder.
  */
-export async function listFiles(prefix: string, maxPages = Number.POSITIVE_INFINITY): Promise<string[]> {
+export async function listFiles(prefix: string, maxPages = Number.POSITIVE_INFINITY, since?: Since): Promise<string[]> {
+  const older = new Set<string>();
+  const add = (pathname: string, at: number) => {
+    if (since && !(at > 0)) throw new Error("when a stored file was written could not be read");
+    if (!since || at >= since.from) return void out.push(pathname);
+    older.add(copiesOf(pathname));
+    since.other();
+  };
+  const listed = () => out.filter((pathname) => !older.has(copyOf(pathname)));
   const out: string[] = [];
   const seen = new Set<string>();
   let pages = 0;
@@ -140,12 +166,12 @@ export async function listFiles(prefix: string, maxPages = Number.POSITIVE_INFIN
       nextPage();
       const page = await listVault(prefix, cursor);
       if (!page) throw new Error("the file store could not be listed");
-      out.push(...page.files.map((file) => file.pathname));
+      for (const file of page.files) add(file.pathname, file.at);
       cursor = page.cursor ?? undefined;
       if (cursor !== undefined && seen.has(cursor)) throw new Error("incomplete file store listing");
       if (cursor !== undefined) seen.add(cursor);
     } while (cursor);
-    return out;
+    return listed();
   }
   let cursor: string | undefined;
   for (;;) {
@@ -154,9 +180,9 @@ export async function listFiles(prefix: string, maxPages = Number.POSITIVE_INFIN
     if (!page || !Array.isArray(page.blobs) || typeof page.hasMore !== "boolean") throw new Error("invalid storage listing");
     for (const entry of page.blobs) {
       if (!entry || typeof entry.pathname !== "string" || !entry.pathname.startsWith(prefix)) throw new Error("invalid storage entry");
-      out.push(entry.pathname);
+      add(entry.pathname, entry.uploadedAt?.getTime());
     }
-    if (!page.hasMore) return out;
+    if (!page.hasMore) return listed();
     if (typeof page.cursor !== "string" || !page.cursor || seen.has(page.cursor)) throw new Error("incomplete storage listing");
     seen.add(page.cursor);
     cursor = page.cursor;

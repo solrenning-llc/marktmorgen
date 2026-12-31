@@ -374,6 +374,8 @@ export type Store = {
    */
   extra: boolean;
   createdAt: string;
+  /** When the store was last moved to another address (ms, moveAccount): the files it had stay in the old one's folders. */
+  movedAt?: number;
   /** First explicit draft publication observed after activation tracking began; absent for older stores. */
   firstOfferPublishedAt?: string;
   /** True only for stores registered after activation tracking was installed. */
@@ -1030,6 +1032,14 @@ export async function imageFolder(email: string): Promise<string> {
   return (await sha256Hex(`nimbus-images:${email.toLowerCase()}`)).slice(0, 24);
 }
 
+/**
+ * Since when (ms) a store is kept under its key: its opening, or its last move to another address. NaN when its opening
+ * does not read. A store that moved before `movedAt` was written down answers its opening.
+ */
+export function heldSince(store: Pick<Store, "createdAt" | "movedAt">): number {
+  return Math.max(Date.parse(store.createdAt), store.movedAt ?? 0);
+}
+
 /** A record's held links, and the entries it could not read, kept as they are (lib/takedown-hold.ts). */
 function heldOf(value: Record<string, unknown>): Pick<Store, "heldLinks" | "heldUnread"> {
   const all = [...(Array.isArray(value.heldLinks) ? value.heldLinks : []), ...(Array.isArray(value.heldUnread) ? value.heldUnread : [])];
@@ -1229,6 +1239,8 @@ function parseStore(raw: unknown): Store | null {
       // Stores written before this existed were never disconnected after it.
       paypalStoppedAt: Number.isSafeInteger(value.paypalStoppedAt) && (value.paypalStoppedAt as number) > 0 ? (value.paypalStoppedAt as number) : 0,
       paypalPast: parsePayPalSeller(value.paypalPast),
+      // Last, where a move writes it: what a broken move left is compared as text (settleDoubledStore).
+      ...(Number.isSafeInteger(value.movedAt) && (value.movedAt as number) > 0 ? { movedAt: value.movedAt as number } : {}),
     };
   } catch {
     return null;
@@ -2029,12 +2041,12 @@ function recordJson(store: Store): string {
 }
 
 /**
- * A store record's fingerprint without its address: what a move writes at its
+ * A store record's fingerprint without its address and the time it came to it: what a move writes at its
  * new address, so that a copy left behind by a broken move can be known for
  * one nobody edited since (settleDoubledStore).
  */
 export async function copyPrint(store: Store): Promise<string> {
-  return sha256Hex(`nimbus-move-copy:${recordJson({ ...store, email: "" })}`);
+  return sha256Hex(`nimbus-move-copy:${recordJson({ ...store, email: "", movedAt: undefined })}`);
 }
 
 function byteLength(text: string): number {
@@ -3154,7 +3166,7 @@ export async function settleDoubledStore(fromEmail: string, toEmail: string, cop
       if (!record) throw new UnknownReplyError("a doubled store's losing copy");
       const untouched = record[0] === recordJson(left) && (copy
         ? (await copyPrint(left)) === copy
-        : recordJson({ ...a, email: "" }) === recordJson({ ...b, email: "" }));
+        : recordJson({ ...a, email: "", movedAt: undefined }) === recordJson({ ...b, email: "", movedAt: undefined }));
       if (!untouched) return null;
       const read = repliesFor(await redisPipeline([["SMEMBERS", await accountKey(from)]]), 1);
       // Rule 30: the same exact read as accountStores; an unknown member stops the repair before any write.
@@ -3229,7 +3241,7 @@ export async function moveAccount(
     // made to one of them in the same instant is neither lost nor undone.
     const refs = (await accountStores(from)).filter((other) => other.extra).map(storeRef);
     return withStores(refs, async (others) => {
-      const next: Store = { ...store, email: to };
+      const next: Store = { ...store, email: to, movedAt: Date.now() };
       const moved = others.map(({ store: other, held: lock }) => ({ before: other, next: { ...other, email: to }, lock }));
       // The same checks as every other write (guardRecord), before anything is
       // written: each record keeps its catalog and every product in it.

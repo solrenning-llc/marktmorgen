@@ -71,7 +71,7 @@ import { readAllListings } from "@/lib/catalog";
 import { editCourse, filesInCourse, readCourse, saveCourse } from "@/lib/course";
 import { bytesWords } from "@/lib/delivery";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
-import { deleteFile, listFiles } from "@/lib/file-store";
+import { type Since, deleteFile, listFiles } from "@/lib/file-store";
 import { CLOSING_DAYS, ENDED_STORE_EXPORTS, ERASE_EVERY_DAYS, ERASE_WITHIN_DAYS, RECHECK_DAYS, WARN_MONTH_DAYS, WARN_WEEK_DAYS, closesStore, keptRoomFor } from "@/lib/plan-closing-rules";
 import { type Batched, deleteSalesTraces, markDue, stopRenewals, unmarkDue } from "@/lib/closed-store-data";
 import { communityFolder } from "@/lib/community-image";
@@ -85,7 +85,7 @@ import { onBreak, pauseView } from "@/lib/plan-pause";
 import { withLock } from "@/lib/redis-lock";
 import { SITE_URL } from "@/lib/site-url";
 import { storageUsed, storageWords } from "@/lib/storage-quota";
-import { type Store, imageFolder, setExitNoticeDay, setPodcastEpisodes, setProductFile, setSubscription, storeFolder, storeForRefExact, storeRef } from "@/lib/store";
+import { type Store, heldSince, imageFolder, setExitNoticeDay, setPodcastEpisodes, setProductFile, setSubscription, storeFolder, storeForRefExact, storeRef } from "@/lib/store";
 import { dropAllStreams, dropStream } from "@/lib/stream";
 import { readStreamPath } from "@/lib/stream-rules";
 import { SUPPORT_EMAIL } from "@/lib/creator-research";
@@ -766,8 +766,8 @@ export type Hands = {
    * not have.
    */
   measure: (folder: string) => Promise<number>;
-  /** Every path kept under a prefix. Throws when it cannot be read. */
-  list: (prefix: string) => Promise<string[]>;
+  /** Every path kept under a prefix, or those put there `since` a time (lib/file-store.ts, listFiles). Throws when it cannot be read. */
+  list: (prefix: string, since?: Since) => Promise<string[]>;
   /** Deletes files. Throws when one could not be. */
   remove: (pathnames: string[]) => Promise<void>;
   /** The bytes a community's pictures are counted at (lib/community-files.ts), which sit outside the store's folders. */
@@ -777,7 +777,7 @@ export type Hands = {
 const HANDS: Hands = {
   measure: async (folder) => (await storageUsed(folder, SETUP_STORAGE_BYTES)).bytes,
   pictures: async (community) => (await picturesKept(communityFolder(community))) * PICTURE_BYTES,
-  list: listFiles,
+  list: (prefix, since) => listFiles(prefix, undefined, since),
   remove: deleteFile,
 };
 
@@ -794,11 +794,15 @@ const HANDS: Hands = {
  * store is not written down as done, and this is run again the next day.
  * Safe to run again: what is already gone is passed over.
  *
+ * The folders of an account's first store are named from its address, so a store that moved away from that address,
+ * alive, can have files in them still. There only what was put since this store came to the address goes, and `others`
+ * says that something older was left: the folders' size then says nothing of this store.
+ *
  * A store that keeps thousands of files is more than one run can delete.
  * Past `until` this stops where it is and says it was not seen through, and
  * the next day's run carries on from what is left in the folders.
  */
-export async function removeStored(key: string, hands: Pick<Hands, "list" | "remove"> = HANDS, until = Number.POSITIVE_INFINITY, closing = false): Promise<{ files: number; clean: boolean }> {
+export async function removeStored(key: string, hands: Pick<Hands, "list" | "remove"> = HANDS, until = Number.POSITIVE_INFINITY, closing = false): Promise<{ files: number; clean: boolean; others?: true }> {
   // Only a record Redis says is not there (nil) has nothing left to remove. One that does not read (a failed request,
   // a record that does not parse, or one under that key for another owner) is unknown (rule 24): nothing is deleted
   // and it is not seen through, so the store is not written down as done and this runs again the next day.
@@ -810,6 +814,12 @@ export async function removeStored(key: string, hands: Pick<Hands, "list" | "rem
     return { files: 0, clean: false };
   }
   if (!store) return { files: 0, clean: true };
+  let others = false;
+  const since: Since | undefined = store.extra ? undefined : { from: heldSince(store), other: () => { others = true; } };
+  if (since && Number.isNaN(since.from)) {
+    console.error("removing what a store kept: when it was opened could not be read; it is tried again tomorrow");
+    return { files: 0, clean: false };
+  }
   const folder = await storeFolder(key);
   const gone: string[] = [];
   let clean = true;
@@ -906,14 +916,14 @@ export async function removeStored(key: string, hands: Pick<Hands, "list" | "rem
   const images = closing ? `images/${await imageFolder(key)}/` : "";
   for (const prefix of [`vault/${folder}/`, `stores/${folder}/`, ...(pictures ? [pictures] : []), ...(images ? [images] : [])]) {
     try {
-      await removeAll(await hands.list(prefix));
+      await removeAll(await hands.list(prefix, prefix === pictures ? undefined : since));
       if (prefix === pictures && store.community) await forgetPictures(communityFolder(store.community.id));
     } catch (error) {
       failed(`what was left under ${prefix.split("/")[0]}/`, error);
     }
   }
-  if ((await dropAllStreams(folder, until).catch(() => null)) === null) failed("the video service could not be read to its end", folder);
-  return { files: gone.length, clean };
+  if ((await dropAllStreams(folder, until, since).catch(() => null)) === null) failed("the video service could not be read to its end", folder);
+  return { files: gone.length, clean, ...(others ? { others } : {}) };
 }
 
 /** What a member whose refund could not be made is told it was: the unused part, less what was given back already. */
@@ -1403,7 +1413,7 @@ async function closeStore(key: string, now: number, hands: Hands, until: number,
 
   const done = await removeStored(key, hands, until);
   if (!done.clean) return { key, state: "held", note: `removed ${done.files}, and something could not be removed` };
-  const after = (await hands.measure(folder)) + (store.community && hands.pictures ? await hands.pictures(store.community.id) : 0);
+  const after = (done.others ? 0 : await hands.measure(folder)) + (store.community && hands.pictures ? await hands.pictures(store.community.id) : 0);
   if (after > keptRoomFor(endedAt)) return { key, state: "held", note: `removed ${done.files} and it still keeps ${bytesWords(after)}` };
   await save({ ...state, removed: now });
   if (await send("removed", now, 0)) await save({ ...state, removed: now, said: now });
@@ -1670,7 +1680,7 @@ async function closingSteps(store: Store, key: string, state: State, endedAt: nu
   }
   const done = await removeStored(key, hands, until, true);
   if (!done.clean) return { key, state: "held", note: `removed ${done.files}, and something could not be removed` };
-  const after = (await hands.measure(folder)) + (store.community && hands.pictures ? await hands.pictures(store.community.id) : 0);
+  const after = (done.others ? 0 : await hands.measure(folder)) + (store.community && hands.pictures ? await hands.pictures(store.community.id) : 0);
   if (after > keptRoomFor(endedAt)) return { key, state: "held", note: `removed ${done.files} and it still keeps ${bytesWords(after)}` };
   if (lapsed) {
     // The case, written down before anything else goes (MÉDIO-2 of the second pre-review): on its dated record (kept

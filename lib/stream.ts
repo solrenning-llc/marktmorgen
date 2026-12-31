@@ -84,6 +84,7 @@
  */
 import { VIDEO_RECORD_BYTES } from "@/lib/stream-rules";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import type { Since } from "@/lib/file-store";
 import { STREAM_PEEK_TIMEOUT_MS, STREAM_TIMEOUT_MS, timed } from "@/lib/fetch-timeout";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
@@ -392,21 +393,37 @@ export async function streamWatched(folder: string): Promise<{ id: string; secon
  * is kept in line, as a single video is (dropStream). Past `until` it stops
  * and answers null as well: a store with hundreds of videos is more than
  * one run can take away.
+ *
+ * `since` leaves the videos whose door was opened before it, as listFiles does files (lib/file-store.ts). One with no
+ * record here goes, whoever put it there: a page plays a video only from its record. A record that does not read, or
+ * does not say when, is unknown, and nothing is touched.
  */
-export async function dropAllStreams(folder: string, until = Number.POSITIVE_INFINITY): Promise<number | null> {
+export async function dropAllStreams(folder: string, until = Number.POSITIVE_INFINITY, since?: Since): Promise<number | null> {
   const videos = await streamWatched(folder);
   if (videos === null) return null;
   if (!videos.length) return 0;
   const config = streamConfig();
   if (!config) return null;
-  for (const { id } of videos) {
+  const own: string[] = since ? [] : videos.map(({ id }) => id);
+  for (let first = 0; since && first < videos.length; first += 200) {
+    const some = videos.slice(first, first + 200).map(({ id }) => id);
+    const records = repliesFor(await redisPipeline([["MGET", ...some.map(recordKey)]]), 1)?.[0];
+    if (!Array.isArray(records) || records.length !== some.length) return null;
+    for (const [i, raw] of records.entries()) {
+      const opened = raw === null ? since.from : parseRecord(raw)?.at;
+      if (!opened) return null;
+      if (opened >= since.from) own.push(some[i]);
+      else since.other();
+    }
+  }
+  for (const id of own) {
     // Out of time: not seen through, and said so. The rest is there to be
     // listed the next time.
     if (Date.now() > until) return null;
     await removeProviderVideo(config, id);
     await redisPipeline([["DEL", recordKey(id), captionsKey(id)], ["ZREM", DUE, id]]);
   }
-  return videos.length;
+  return own.length;
 }
 
 export type UploadDoor = {

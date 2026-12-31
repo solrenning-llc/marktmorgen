@@ -113,6 +113,26 @@ async function main(): Promise<void> {
   is("a call again: the question is open again", [await link(null), (await setProductCall(OWNER, two, weekly)).ok, (await now()).publication], [true, true, undefined]);
   is("answered as a call with a package, it is kept; then turned off: open again", [
     (await setCallPackage(OWNER, two, PACK)).ok, await answer(false), (await now()).publication, (await setProductCall(OWNER, two, null)).ok, (await now()).publication], [true, true, false, true, undefined]);
+
+  part("Turned off before this, so its package and its old answer are still on the record");
+  /** Writes these fields on the saved product, in the store's own record and in the product's, as another day left them. */
+  const old = async (fields: Record<string, unknown>) => {
+    const own = await ownerKey(storeRef((await storeForEmail(OWNER))!));
+    const listing = redis.keys().find((key) => key.endsWith(`:l:${two}`))!;
+    const [store, product] = [own, listing].map((key) => JSON.parse(String(redis.run(["GET", key]))));
+    const head = store.catalog.head as { id: string }[];
+    if (!head.some((one) => one.id === two)) throw new Error("the store's record does not hold the product");
+    store.catalog.head = head.map((one) => (one.id === two ? { ...one, ...fields } : one));
+    redis.run(["SET", own, JSON.stringify(store)]);
+    redis.run(["SET", listing, JSON.stringify({ ...product, ...fields })]);
+  };
+  await link("https://example.com/template");
+  await old({ call: null, callPackage: PACK, publication: false });
+  is("read as the ordinary product it is: no package, no answer, and refused in the EU and the UK until it is asked again", [
+    (await said(two)).pack, (await now()).publication, (await said(two)).cart, (await said(two)).vat, await everywhere()], [null, undefined, true, "ess", [false, false, true]]);
+  is("answered again, the answer is kept", [await answer(false), (await now()).publication], [true, false]);
+  await old({ call: { kind: "weekly", minutes: "sixty" }, callPackage: PACK, publication: false });
+  is("a call that does not read is not one turned off: its package and its answer stay", [(await said(two)).pack, (await now()).publication], [PACK, false]);
 }
 
 main().then(done, (error) => { console.error(error); process.exit(1); });

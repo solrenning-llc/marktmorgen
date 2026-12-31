@@ -413,6 +413,10 @@ export function parseProduct(entry: unknown): Product | null {
   if (value.shipping !== undefined && value.shipping !== null && !shipping) return null;
   // Unreadable legal fields read as not filled, so every EU/EEA gap stays open; the product itself still reads.
   const legal = readPhysicalLegal(value.legal);
+  // A call turned off before that took its package with it (#6042) left the package on the record, and an answer about
+  // being an e-publication that was given for something else: neither is read. A call that does not read is not one
+  // turned off (null): its package stays.
+  const leftPackage = value.call === null && Boolean(value.callPackage);
   return {
     id: value.id,
     title: value.title.slice(0, MAX_TITLE_LENGTH),
@@ -434,7 +438,7 @@ export function parseProduct(entry: unknown): Product | null {
     plan: parsePlan(value.plan),
     course: parseCourseRef(value.course),
     podcast: parsePodcastRef(value.podcast),
-    callPackage: parseCallPackage(value.callPackage),
+    callPackage: leftPackage ? null : parseCallPackage(value.callPackage),
     image: parseProductImage(value.image),
     display: parseDisplay(value.display),
     fields: parseFields(value.fields),
@@ -452,7 +456,7 @@ export function parseProduct(entry: unknown): Product | null {
     intro: parseIntro(value.intro),
     yearly: parseYearly(value.yearly),
     note: value.note === true,
-    ...(value.publication === true || value.publication === false ? { publication: value.publication } : {}),
+    ...(!leftPackage && (value.publication === true || value.publication === false) ? { publication: value.publication } : {}),
     shipping,
     ...(legal ? { legal } : {}),
     hidden: value.hidden === true,

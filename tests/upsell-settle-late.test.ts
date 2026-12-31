@@ -17,14 +17,14 @@
  */
 import { TEST_CONSENT } from "./digital-consent-fixture";
 import { addProduct, storeForHandle, claimHandle, ensureStatsId, setProductFunnel, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
-import { readUpsell, settlePendingOffers, takeUpsell, newUpsellKey } from "@/lib/upsell";
+import { readUpsell, settlePendingOffers, takeUpsell, newUpsellKey, settleUpsells } from "@/lib/upsell";
 import { ordersIn } from "@/lib/orders";
 import { allowanceWindow } from "@/lib/allowance-window";
 import { storeFolder } from "@/lib/store";
 import { shownRef } from "./upsell-ref-fixture";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
-import { COMMAND, OFFER_HANDOVER_LOOK_COMMANDS_MOST, OFFER_WATCH_LOOK_COMMANDS_MOST, OFFER_WATCH_LOOKS_MOST, OFFER_WATCH_SHARE_OF_ORDER_COMPUTE, ORDER_COMPUTE } from "./plan-cost-registry";
+import { COMMAND, OFFER_WATCH_LOOK_COMMANDS_MOST, OFFER_WATCH_LOOKS_MOST, OFFER_WATCH_SHARE_OF_ORDER_COMPUTE, ORDER_COMPUTE } from "./plan-cost-registry";
 import { paidPeriod } from "./billing-period-fixture";
 
 process.env.STRIPE_SECRET_KEY = "sk_test_upsell_settle_late_only";
@@ -44,10 +44,6 @@ const sessions: Record<string, Record<string, unknown>> = {};
 const emails: string[] = [];
 /** How many offers the job still watched when the last email went. */
 let watchedAtEmail = 0;
-/** Whether the email service refuses. */
-let refused = false;
-/** Whether the email service takes an email and its answer is lost. */
-let answerLost = false;
 const stripeReads: string[] = [];
 /** Payments whose GET Stripe answers with an error, as a 500 or a timeout would. */
 const unreadable = new Set<string>();
@@ -61,10 +57,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   const url = new URL(String(input));
   const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   if (url.hostname === "api.resend.com") {
-    if (refused) return answer({ message: "stand-in for a refusal" }, 422);
     emails.push(String(init?.body ?? ""));
     watchedAtEmail = Number(redis.run(["ZCARD", "nl:upsell:pending"]));
-    if (answerLost) throw new TypeError("fetch failed");
     return answer({ id: "email_1" });
   }
   const path = url.pathname.replace(/^\/v1/, "");
@@ -248,44 +242,23 @@ async function main(): Promise<void> {
   const orders = async () => ordersIn(await storeFolder(OWNER), allowanceWindow(store)!.id);
   const later = async (session: string) => {
     const from = emails.length;
-    let run = 0;
-    redis.pipeline = async (list: (string | number)[][]) => {
-      const inside = redis.scriptCalls;
-      const reply = await answered(list);
-      run += list.length + redis.scriptCalls - inside;
-      return reply;
-    };
     ahead = 60 * 60_000;
     await job();
-    redis.pipeline = answered;
-    return [(await readUpsell(session))?.state, emails.length - from, await listed(session), run <= OFFER_HANDOVER_LOOK_COMMANDS_MOST];
+    return [(await readUpsell(session))?.state, emails.length - from, await listed(session)];
   };
   const isCount = (list: (string | number)[][]) => list.some((command) => command[0] === "EVAL" && String(command[1]).includes("marktmorgen:orders-count:"));
   is("paid, the count never answered: still on the list", await settledIn("cs_test_settlelate000012", (list) => { if (isCount(list)) throw new Error("synthetic: not counted"); }, "succeeded"), ["done", "paid", true]);
   const countedBefore = await orders();
-  is("the next look counts it, sends no second email, and lets it go", [...(await later("cs_test_settlelate000012")), (await orders()) - countedBefore], ["paid", 0, null, true, 1]);
-  refused = true;
-  is("paid, the email refused: still on the list", await settledIn("cs_test_settlelate000013", () => undefined, "succeeded"), ["done", "paid", true]);
-  refused = false;
-  is("the next look sends it, and lets it go", await later("cs_test_settlelate000013"), ["paid", 1, null, true]);
-  is("(on its way at the bank)", await settledIn("cs_test_settlelate000017", () => undefined, "processing"), ["checking", "pending", true]);
-  made[made.length - 1].status = "succeeded";
-  refused = true;
-  const refusedLook = await later("cs_test_settlelate000017");
-  refused = false;
-  is("paid at the bank later, and the email refused at that look: still on the list", [refusedLook[0], refusedLook[1], refusedLook[2] !== null], ["paid", 0, true]);
-  redis.run(["ZADD", "nl:upsell:pending", 1, "harbor|cs_test_settlelate000017|"]);
-  is("the look after sends it, and lets it go", await later("cs_test_settlelate000017"), ["paid", 1, null, true]);
+  is("the next look counts it, sends its email, and lets it go", [...(await later("cs_test_settlelate000012")), (await orders()) - countedBefore], ["paid", 1, null, 1]);
   const unwritten = (state: string) => (list: (string | number)[][]) => (list[0]?.[0] === "SET" && String(list[0][2]).startsWith(`{"state":"${state}"`) ? ["NO"] : undefined);
   is("the write of \"paid\" not confirmed: still on the list", await settledIn("cs_test_settlelate000014", unwritten("paid"), "succeeded"), ["done", "pending", true]);
-  is("the next look writes it down, and no second email", (await later("cs_test_settlelate000014")).slice(0, 3), ["paid", 0, null]);
+  is("the next look writes it down, and no second email", await later("cs_test_settlelate000014"), ["paid", 0, null]);
   is("the write of \"failed\" not confirmed, the card not taken: still on the list", await settledIn("cs_test_settlelate000015", unwritten("failed"), "requires_payment_method"), ["failed", "pending", true]);
-  is("the next look writes it down", (await later("cs_test_settlelate000015")).slice(0, 3), ["failed", 0, null]);
+  is("the next look writes it down", await later("cs_test_settlelate000015"), ["failed", 0, null]);
   is("the same, the card declined", await settledIn("cs_test_settlelate000016", unwritten("failed"), "declined"), ["failed", "pending", true]);
-  is("the next look writes it down too", (await later("cs_test_settlelate000016")).slice(0, 3), ["failed", 0, null]);
+  is("the next look writes it down too", await later("cs_test_settlelate000016"), ["failed", 0, null]);
 
-  part("Another send of this email still on its way, or cut off: still on the list, and never two emails");
-  const mark = () => `nl:confirm:${String(made[made.length - 1].id)}`;
+  part("Paid by the thanks page while the job asks Stripe, and not counted there: the job keeps it on its list");
   const paidAndListed = async (session: string) => {
     ahead = 0;
     nextCharge = "processing";
@@ -295,63 +268,30 @@ async function main(): Promise<void> {
     made[made.length - 1].status = "succeeded";
     ahead = 60 * 60_000;
   };
-  await paidAndListed("cs_test_settlelate000018");
-  redis.run(["SET", mark(), "sending", "EX", 900]);
-  let from = emails.length;
-  await job();
-  is("being sent elsewhere: nothing sent, still on the list", [emails.length - from, (await listed("cs_test_settlelate000018")) !== null], [0, true]);
-  redis.run(["DEL", mark()]);
-  redis.run(["ZADD", "nl:upsell:pending", 1, "harbor|cs_test_settlelate000018|"]);
-  await job();
-  is("that send never finished: sent once, and off the list", [emails.length - from, await listed("cs_test_settlelate000018")], [1, null]);
-  await paidAndListed("cs_test_settlelate000019");
-  from = emails.length;
-  redis.pipeline = async (list: (string | number)[][]) => {
-    if (list[0]?.[0] === "SET" && list[0][2] === "sending") redis.run(["SET", String(list[0][1]), "sending", "EX", 900]);
-    return answered(list);
-  };
-  await job();
-  redis.pipeline = answered;
-  is("taken by another send between the read and the claim: still on the list", [emails.length - from, (await listed("cs_test_settlelate000019")) !== null], [0, true]);
-
-  part("An email that may have gone is not sent again");
-  await paidAndListed("cs_test_settlelate000020");
-  from = emails.length;
-  answerLost = true;
-  redis.pipeline = async (list: (string | number)[][]) => {
-    if (isCount(list)) throw new Error("synthetic: not counted");
-    return answered(list);
-  };
-  await job();
-  redis.pipeline = answered;
-  answerLost = false;
-  is("kept for its count, its mark never read as sent", [emails.length - from, (await listed("cs_test_settlelate000020")) !== null, redis.run(["GET", mark()])], [1, true, "unknown"]);
-  redis.run(["ZADD", "nl:upsell:pending", 1, "harbor|cs_test_settlelate000020|"]);
-  await job();
-  is("counted at the next look, no second email, off the list", [emails.length - from, await listed("cs_test_settlelate000020")], [1, null]);
-
-  await paidAndListed("cs_test_settlelate000023");
-  from = emails.length;
-  answerLost = true;
-  await job();
-  answerLost = false;
-  is("counted and its answer lost: off the list at once", [emails.length - from, await listed("cs_test_settlelate000023")], [1, null]);
-
-  part("A product record that does not read is unknown, never removed");
-  const held = { ...store, catalog: { ...store.catalog, id: store.catalog.id ?? "c".repeat(32), inline: null, head: [] } };
-  const heldJob = () => settlePendingOffers(async () => held, Date.now() + 60_000);
-  for (const [session, record] of [["cs_test_settlelate000021", "not a listing"], ["cs_test_settlelate000022", null]] as const) {
+  for (const [session, seen] of [["cs_test_settlelate000018", "processing"], ["cs_test_settlelate000019", "requires_action"]] as const) {
     await paidAndListed(session);
-    from = emails.length;
+    const from = emails.length;
     const counted = await orders();
-    redis.pipeline = async (list: (string | number)[][]) => (list[0]?.[0] === "GET" && String(list[0][1]).endsWith(`:l:${upsell}`) ? [record] : answered(list));
-    await heldJob();
+    made[made.length - 1].status = seen;
+    let page = true;
+    // The job has read the record as pending and Stripe's older answer; the page settles the offer before the job looks again.
+    redis.pipeline = async (list: (string | number)[][]) => {
+      if (page && ahead > 0 && stripeReads[stripeReads.length - 1]?.endsWith(String(made[made.length - 1].id)) && list[0]?.[0] === "GET" && String(list[0][1]).startsWith(`nl:upsell:${session}`)) {
+        page = false;
+        made[made.length - 1].status = "succeeded";
+        redis.pipeline = async (own: (string | number)[][]) => { if (isCount(own)) throw new Error("synthetic: not counted"); return answered(own); };
+        await settleUpsells(store, session);
+        redis.pipeline = answered;
+      }
+      return answered(list);
+    };
+    stripeReads.length = 0;
+    await job();
     redis.pipeline = answered;
-    is(record === null ? "confirmed absent: counted, off the list" : "unreadable: counted, still on the list", [emails.length - from, (await orders()) - counted, (await listed(session)) !== null], [0, 1, record !== null]);
-    if (record === null) continue;
+    is(`${seen}: written paid, nothing handed over yet, still on the list`, [page, (await readUpsell(session))?.state, emails.length - from, (await listed(session)) !== null], [false, "paid", 0, true]);
     redis.run(["ZADD", "nl:upsell:pending", 1, `harbor|${session}|`]);
     await job();
-    is("read at a later look: its email goes, once counted", [emails.length - from, (await orders()) - counted, await listed(session)], [1, 1, null]);
+    is("the next look counts it and sends its email, once", [(await orders()) - counted, emails.length - from, await listed(session)], [1, 1, null]);
   }
 
   part("What one lost look costs");
@@ -422,45 +362,33 @@ async function main(): Promise<void> {
     true,
   );
 
-  part("What a week of handing over costs, when one step of it fails at every look");
-  for (const [what, session, fails] of [
-    ["its email refused", "cs_test_settlelate000029", () => false],
-    ["its count not answered", "cs_test_settlelate000030", isCount],
-  ] as const) {
-    ahead = 0;
-    nextCharge = "processing";
-    sessions[session] = paidCheckout(session, front, browser.fingerprint);
-    await take(session, "kit001", "yes");
-    made[made.length - 1].status = "succeeded";
-    const paidId = String(made[made.length - 1].id);
-    const paidReads = () => stripeReads.filter((path) => path.endsWith(paidId)).length;
-    refused = what === "its email refused";
-    const runs: number[] = [];
-    for (ahead = 60_000; ahead <= 8 * DAY; ahead += 5 * 60_000) {
-      const seen = paidReads();
-      let run = 0;
-      redis.pipeline = async (list: (string | number)[][]) => {
-        const inside = redis.scriptCalls;
-        const reply = await plainTake(list);
-        run += list.length + redis.scriptCalls - inside;
-        if (fails(list)) throw new Error("synthetic: not counted");
-        return reply;
-      };
-      await job();
-      redis.pipeline = plainTake;
-      if (paidReads() > seen) runs.push(run);
-    }
-    refused = false;
-    console.log(`        ${what}: ${runs.join(", ")} commands, and ${taking} to take it`);
-    is(`${what}: let go by the eighth day`, await listed(session), null);
-    is("the first look hands it all over, within its declared commands", [runs.length > 1, runs[0] <= OFFER_HANDOVER_LOOK_COMMANDS_MOST], [true, true]);
-    is("the ones after are looks like any other", [runs.length <= OFFER_WATCH_LOOKS_MOST, runs.slice(1).every((n) => n <= OFFER_WATCH_LOOK_COMMANDS_MOST)], [true, true]);
+  part("What a week of looks at a paid offer costs, its count not answered at any of them");
+  const uncounted = "cs_test_settlelate000029";
+  ahead = 0;
+  nextCharge = "processing";
+  sessions[uncounted] = paidCheckout(uncounted, front, browser.fingerprint);
+  await take(uncounted, "kit001", "yes");
+  made[made.length - 1].status = "succeeded";
+  const paidId = String(made[made.length - 1].id);
+  const paidReads = () => stripeReads.filter((path) => path.endsWith(paidId)).length;
+  const runs: number[] = [];
+  const unsent = emails.length;
+  for (ahead = 60_000; ahead <= 8 * DAY; ahead += 5 * 60_000) {
+    const seen = paidReads();
+    let run = 0;
+    redis.pipeline = async (list: (string | number)[][]) => {
+      const inside = redis.scriptCalls;
+      const reply = await plainTake(list);
+      run += list.length + redis.scriptCalls - inside;
+      if (isCount(list)) throw new Error("synthetic: not counted");
+      return reply;
+    };
+    await job();
+    redis.pipeline = plainTake;
+    if (paidReads() > seen) runs.push(run);
   }
-  is(
-    "taking an offer, one look that hands it all over and every other look fit in an order's compute",
-    (taking + OFFER_HANDOVER_LOOK_COMMANDS_MOST + (OFFER_WATCH_LOOKS_MOST - 1) * OFFER_WATCH_LOOK_COMMANDS_MOST) * COMMAND <= ORDER_COMPUTE,
-    true,
-  );
+  console.log(`        ${runs.join(", ")} commands, and ${taking} to take it`);
+  is("each a look like any other, and let go by the eighth day", [runs.length > 1 && runs.length <= OFFER_WATCH_LOOKS_MOST, runs.every((n) => n <= OFFER_WATCH_LOOK_COMMANDS_MOST), emails.length - unsent, await listed(uncounted)], [true, true, 0, null]);
 
   part("Not processing: an offer waiting on the buyer's bank page is still let go after two days");
   ahead = 0;

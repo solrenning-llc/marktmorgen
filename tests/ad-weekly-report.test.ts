@@ -101,9 +101,12 @@ part("The table is accessible HTML and the plain text says the same");
 is("the table has a caption naming the dates", /<caption>Ads by campaign, October 11, 2026 to October 13, 2026<\/caption>/.test(full.html), true);
 is("every column header is a th with scope col", headers(full.html), [...WEEKLY_AD_COLUMNS]);
 is("column headers are marked as such", (full.html.match(/<th scope="col">/g) ?? []).length, WEEKLY_AD_COLUMNS.length);
-is("each row is headed by its campaign with scope row", (full.html.match(/<th scope="row">/g) ?? []).length, full.rows.length);
+is("each row is headed by its campaign with scope row", (full.html.match(/<th scope="row"/g) ?? []).length, full.rows.length);
+is("the table is at 14px, so that its eight columns fit the email's 560px column", /<table style="font-size:14px"><caption>/.test(full.html), true);
+is("each campaign's name may break inside a word", (full.html.match(/<th scope="row" style="overflow-wrap:anywhere">/g) ?? []).length, full.rows.length);
+is("and nothing else may, so no figure is cut in two", (full.html.match(/overflow-wrap|word-break/g) ?? []).length, full.rows.length);
 is("the report says its language", full.html.includes('lang="en-US"'), true);
-is("headings and words come before the table", full.html.indexOf("<h2>") >= 0 && full.html.indexOf("<h2>") < full.html.indexOf("<table"), true);
+is("headings and words come before the table", full.html.indexOf("<h1>") >= 0 && full.html.indexOf("<h1>") < full.html.indexOf("<table"), true);
 for (const report of [full, noSpend, partialReport, bigReport]) {
   const rows = bodyRows(report.html);
   is("the table has every row", rows.length, report.rows.length);
@@ -119,7 +122,7 @@ is("the subject has no shouting and no figures", [full.subject === full.subject.
 
 part("Plain American English, measured words only");
 is("the source has no British spelling", britishCopyHits("lib/ad-weekly-report.ts", readFileSync(join(process.cwd(), "lib/ad-weekly-report.ts"), "utf8")), []);
-is("it says the figures are not profit and not a forecast", [full.text.includes("not profit"), full.text.includes("not a forecast")], [true, true]);
+is("it says the figures are not profit and not a forecast, and what two columns mean, in the text and in the HTML", [full.text.replace(/\s+/g, " "), full.html].map((form) => ["They are not profit and not a forecast.", "Cost per sale kept is", "Days to pay back count"].every((words) => form.includes(words))), [true, true]);
 const check = checkAdText({ headline: full.subject, text: full.text, description: "", button: "" }, { priceCents: null, currency: "usd", ownHosts: [], realDeadline: false, realStockLimit: false, verifiedReviews: [] });
 is("its words promise no earnings, results, urgency or scarcity", check.refusals.map((r) => r.rule), []);
 is("no warnings either", check.warnings.map((r) => r.rule), []);
@@ -183,7 +186,7 @@ part("A long week stays readable");
 const many: CampaignResults = { ...big, rows: Array.from({ length: WEEKLY_AD_MAX_ROWS + 5 }, (_, i) => ({ ...big.rows[0], campaign: `c${i}`, ads: 1000 - i })) };
 const manyReport = weeklyAdReport({ results: many, currency: "usd" });
 is("at most the set number of rows is listed", bodyRows(manyReport.html).length, WEEKLY_AD_MAX_ROWS);
-is("the rest are counted, never dropped silently", manyReport.text.includes("5 more campaigns are not listed here"), true);
+is("the rest are counted, never dropped silently, in the text and in the HTML", [manyReport.text, manyReport.html].map((form) => form.includes("5 more campaigns are not listed here")), [true, true]);
 is("totals still count every campaign", manyReport.totals.spend, many.rows.reduce((s, r) => s + (r.ads ?? 0), 0));
 
 done();

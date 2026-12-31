@@ -12,8 +12,8 @@ import { readProduct } from "@/lib/catalog";
 import { stockLeft, withStockHold } from "@/lib/stock";
 import { createCheckout } from "@/lib/store-checkout";
 import { StripeError } from "@/lib/stripe-account";
-import { COUPON_TRY_REQUEST_UNITS, wasBeforeCheckout } from "@/lib/coupon-terms";
-import { NEXT_OFFER_COMMANDS } from "@/lib/next-offer-rules";
+import { wasBeforeCheckout } from "@/lib/coupon-terms";
+import { NEXT_OFFER_COMMANDS, NEXT_OFFER_REQUEST_UNITS } from "@/lib/next-offer-rules";
 import { givePublicRequests, holdPublicRequests } from "@/lib/traffic";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -192,14 +192,13 @@ async function main(): Promise<void> {
   {
     const real = redis.pipeline.bind(redis);
     let commands = 0;
-    /** One try, and how many commands Redis ran for it, those inside its scripts too. */
+    /** One try, and how many commands Redis is asked for at the most: each one sent, and every call in the text of each
+     * script sent (lib/redis-memory.ts does not count those of the admission). An old hour taken off is one more, once. */
     const billed = async () => {
       commands = 0;
       redis.pipeline = (async (all: (string | number)[][]) => {
-        const inside = redis.scriptCalls;
-        const replies = await real(all);
-        commands += all.length + redis.scriptCalls - inside;
-        return replies;
+        for (const command of all) commands += 1 + (command[0] === "EVAL" ? String(command[1]).split("redis.call(").length - 1 : 0);
+        return real(all);
       }) as typeof redis.pipeline;
       try {
         return await open(planner.product.id, { country: "MX" });
@@ -215,9 +214,11 @@ async function main(): Promise<void> {
     const store = (await storeForEmail(OWNER))!;
     for (let size = 1 << 22; size >= 1; size /= 2) while (await holdPublicRequests(store, size, Date.now(), "buyer", { shared: true }));
     is("control: none is left", await holdPublicRequests(store, 1, Date.now(), "buyer", { shared: true }), false);
-    await givePublicRequests(store, COUPON_TRY_REQUEST_UNITS, Date.now());
+    await givePublicRequests(store, NEXT_OFFER_REQUEST_UNITS, Date.now());
     const stops = async () => [await open(planner.product.id, { country: "MX" }), sent.length, String(places()) === String(start)];
-    is("with one try's left, the place goes back once; then it stays held", [await stops(), await stops()], [["refused", 0, true], ["refused", 0, false]]);
+    is("with one try's left, the place goes back", await stops(), ["refused", 0, true]);
+    is("and that try took them all", await holdPublicRequests(store, 1, Date.now(), "buyer", { shared: true }), false);
+    is("then it stays held", await stops(), ["refused", 0, false]);
     redis.run(["SET", fairNote, "2"]);
   }
 

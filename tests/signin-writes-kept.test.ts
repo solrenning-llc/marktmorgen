@@ -12,7 +12,7 @@ import { sendSignInLink, takeSignInCode, takeSignInLink } from "@/lib/auth";
 import { done, is, part } from "./check";
 import { store as redis } from "./redis-stub";
 
-process.env.NIMBUS_DATA_KEY ??= "tests-only-not-a-real-deployment-secret";
+process.env.NIMBUS_DATA_KEY = "tests-only-not-a-real-deployment-secret";
 process.env.RESEND_API_KEY = "re_test_second_step_gate_only";
 /** The emails handed over, in the order they were; `asked` is the order they were asked for in. */
 const mails: { to: string; text: string; asked: number }[] = [];

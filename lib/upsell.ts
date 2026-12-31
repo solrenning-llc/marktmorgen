@@ -63,7 +63,7 @@ import { noteOfferSale } from "@/lib/sale-events";
 import { givenBack } from "@/lib/refunds";
 import { methodId, reusableMethod } from "@/lib/instant-pay";
 import type { Listing, Product, Store } from "@/lib/store";
-import { listingFinder, readListing, readListings, readProduct } from "@/lib/catalog";
+import { listingFinder, readListing, readListingExactly, readListings, readProduct } from "@/lib/catalog";
 import { funnelProductIds } from "@/lib/funnel";
 import type { ProductFile } from "@/lib/product-file";
 import { type ProductImage, picturedFrom } from "@/lib/product-image";
@@ -638,8 +638,8 @@ export async function takeUpsell(input: {
       // keeps it held until its hours end, never given back as if counted (lib/orders.ts, countOrder).
       const { counted, whole } = await afterPaid(store, session, slot, target, pi, email);
       if (counted !== "unknown") await settleAdmitted(store, admitted.hour);
-      // Off the job's watch only now, written down and handed over whole: cut off before this, or with the write, the
-      // count or the email not confirmed, the job sees to what is missing (settleOne).
+      // Off the job's watch only now, written down and handed over whole: cut off before this, the write or the
+      // count not confirmed, or the email refused or still being sent, the job sees to what is missing (settleOne).
       if (written && whole) await unwatchPending(store, session, slot);
       return { kind: "done" };
     }
@@ -697,11 +697,12 @@ export async function takeUpsell(input: {
  * one of the month's orders, and the creator's phone hears of the sale
  * (lib/sale-events.ts). None can undo the payment, so none failing is passed
  * on. Answers what counting it answered (lib/orders.ts, countOrder), and whether it is `whole`: false when the count was
- * not confirmed or the email did not go, so the offer stays on the job's watch and is handed over again, each step once.
- * `target` is null when the creator removed the product since: with no listing there is no email and no notice, and the
- * paid offer is still counted.
+ * not confirmed, the email was refused or is still being sent, or the product did not read. An offer on the job's watch
+ * then stays on it, inside the watch's own days, and is handed over again. An email whose answer is not known is marked
+ * so that a later look does not send it (confirmOffer). `target` is null when the creator removed the product since: with no listing there is no email and no notice,
+ * and the paid offer is still counted. "unknown" when its record did not read: counted now, told at a later look.
  */
-async function afterPaid(store: Store, session: string, slot: string, target: Listing | null, pi: Record<string, unknown>, email: string): Promise<{ counted: boolean | "unknown"; whole: boolean }> {
+async function afterPaid(store: Store, session: string, slot: string, target: Listing | null | "unknown", pi: Record<string, unknown>, email: string): Promise<{ counted: boolean | "unknown"; whole: boolean }> {
   await creditCharge(store, session, slot, pi);
   const reference = typeof pi.id === "string" ? pi.id : "";
   // What Stripe charged, read exactly (CX-123 rule 24; audit R48): a whole number of cents, never below zero, in a
@@ -714,19 +715,20 @@ async function afterPaid(store: Store, session: string, slot: string, target: Li
   const listed = bundleFromMeta(pi.metadata as Record<string, string> | null, "bundle");
   const items = listed.length ? (await contentsOf(store, listed).catch(() => null))?.items : undefined;
   const metadata = (pi.metadata as Record<string, string> | null) ?? null;
-  let told = true;
-  if (target) {
-    const sent = await confirmOffer(store, { reference, parent: session, product: target, email, amountCents, currency, items, metadata }).catch((error) => {
+  const listing = target === "unknown" ? null : target;
+  let told = target !== "unknown";
+  if (listing) {
+    const sent = await confirmOffer(store, { reference, parent: session, product: listing, email, amountCents, currency, items, metadata }).catch((error) => {
       console.error("sending an offer's confirmation failed", error);
       return "failed" as const;
     });
-    told = sent !== "failed";
+    told = sent !== "failed" && sent !== "sending";
   }
   // One of the month's orders, by its own payment, whether or not it has an email to go to: it was paid (#4738).
   // An amount not read exactly is counted as an order no share covered (this branch, audit R48): while COMMISSION_LIVE
   // is false no store's sales pay a share, so every order is counted whatever it paid (lib/orders.ts coveredByShare).
   const counted = await countOrder(store, `offer:${reference}`, amountCents ?? 0);
-  if (target) await noteOfferSale(store, target, pi).catch((error) => console.error("telling about an offer's sale failed", error));
+  if (listing) await noteOfferSale(store, listing, pi).catch((error) => console.error("telling about an offer's sale failed", error));
   return { counted, whole: told && counted !== "unknown" };
 }
 
@@ -884,7 +886,7 @@ async function settleOne(
     if (pi.status === "succeeded") {
       // Another settle that wrote first also hands the purchase over: this one stops here.
       if (!paid && !(await rewriteUpsell(session, slot, record, { ...record, pi: id, state: "paid" }))) return UNREAD;
-      const target = await readListing(store, record.product);
+      const target = await readListingExactly(store, record.product);
       const email = typeof pi.receipt_email === "string" ? pi.receipt_email : "";
       // Under the id it was asked for by, so an answer that leaves its own out is still counted once.
       if (!(await afterPaid(store, session, slot, target, { ...pi, id }, email)).whole) return UNREAD;
@@ -970,7 +972,7 @@ export async function settlePendingOffers(
     counts.checked += 1;
     try {
       const record = await readUpsell(session, slot);
-      // One paid and still here was cut off before it was handed over, so it is now: each step of that is done once.
+      // One paid and still here is not known to be handed over whole, so it is handed over again (afterPaid).
       if (!record || (record.state !== "pending" && record.state !== "paid")) {
         await drop();
         continue;

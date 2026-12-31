@@ -324,7 +324,8 @@ export const STOCK_CONFIRM_SHARE_OF_ORDER_COMPUTE = 0.12;
  * call. Measured in tests/upsell-settle-late.test.ts and held to a declared share of ORDER_COMPUTE, an offer being its
  * own order (line orders). A look that hands a paid offer over sends what a one-click payment sends when it is paid at
  * once, which that order already carries, and at most OFFER_HANDOVER_LOOK_COMMANDS_MOST with the look's own; it is handed
- * over again only while the count was not answered or the email was refused. What is left of ORDER_COMPUTE is more than the offer's own answer takes, measured there too.
+ * over again while it stays on the watch: not counted, its email refused or still being sent, its product not read, or
+ * its write or its removal from the watch not confirmed. What is left of ORDER_COMPUTE is more than the offer's own answer takes, measured there too.
  */
 export const OFFER_WATCH_LOOKS_MOST = 11;
 export const OFFER_WATCH_LOOK_COMMANDS_MOST = 10;

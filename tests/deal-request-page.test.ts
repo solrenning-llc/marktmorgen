@@ -14,7 +14,7 @@ import { done, is, part } from "./check";
 process.env.STRIPE_SECRET_KEY = "sk_test_synthetic_only";
 const OWNER = "requests-page@example.com";
 const deal = { id: "d000000001", title: "Synthetic coaching", email: "person@example.test", cents: 12500, stage: "lead00", note: "", createdAt: 100, updatedAt: 200 };
-const UNREAD = "This deal could not be read right now, so a request could not be filled in from it.";
+const UNREAD = "This deal could not be read right now, so a request cannot be filled in from it.";
 const GONE = "This deal is no longer on your board, or no longer names a person, so a request cannot be filled in from it.";
 
 async function main(): Promise<void> {
@@ -30,7 +30,7 @@ async function main(): Promise<void> {
   const page = async (query: Record<string, string | string[]>) => {
     const html = renderToStaticMarkup(await StudioRequestsPage({ searchParams: Promise.resolve(query) }));
     const typed = [...html.matchAll(/<input[^>]*\bvalue="([^"]*)"/g)].map((m) => m[1]);
-    return { byHand: html.includes("If the form below is empty, reload the page to try again, or type it yourself."), filled: [deal.email, deal.title, "125"].map((value) => typed.includes(value)), typed, unread: html.includes(UNREAD), gone: html.includes(`<p role="status" class="notice mt-8">${GONE}</p>`), form: html.includes('id="pr-email"') };
+    return { next: [" Reload the page to try again.", " If the form below is empty, reload the page to try again.", " If the form below is empty, reload the page to try again, or type it yourself."].findIndex((words) => html.includes(`${UNREAD}${words}</p>`)), filled: [deal.email, deal.title, "125"].map((value) => typed.includes(value)), typed, unread: html.includes(UNREAD), gone: html.includes(`<p role="status" class="notice mt-8">${GONE}</p>`), form: html.includes('id="pr-email"') };
   };
 
   part("Opened from a deal");
@@ -83,7 +83,7 @@ async function main(): Promise<void> {
   is("nor is a record that does not read a deal that is gone", [broken.unread, broken.gone, lost.gone], [true, false, false]);
   console.error = quiet;
   is("the page says so, over an empty form", [lost.unread, lost.form, lost.filled], [true, true, [false, false, false]]);
-  is("to type it by hand is offered only where the form is there and open", [lost, nothing, uncounted, unlisted, closed].map((one) => [one.unread, one.form, one.byHand]), [[true, true, true], [true, false, false], [true, false, false], [true, false, false], [true, true, false]]);
+  is("to reload is said of an empty form only where there is one, and to type it by hand only where it is open", [lost, nothing, uncounted, unlisted, closed].map((one) => [one.unread, one.form, one.next]), [[true, true, 2], [true, false, 0], [true, false, 0], [true, false, 0], [true, true, 1]]);
   done();
 }
 

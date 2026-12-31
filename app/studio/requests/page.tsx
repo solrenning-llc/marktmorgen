@@ -70,7 +70,7 @@ export default async function StudioRequestsPage({ searchParams }: Params) {
             sale here: on your own Stripe account, listed with your sales, and refunded from Stripe the same way.
           </p>
           {can(view.role, "export") ? <p className="mt-6"><Link prefetch={false} href={studioPath(store, "", "disputes")} className="link inline-flex min-h-11 items-center">Review a disputed purchase</Link></p> : null}
-          {deal === "unread" ? <p role="status" className="notice mt-8">This deal could not be read right now, so a request could not be filled in from it. {open && listed !== null && openNow !== null ? "If the form below is empty, reload the page to try again, or type it yourself." : "Reload the page to try again."}</p> : null}
+          {deal === "unread" ? <p role="status" className="notice mt-8">This deal could not be read right now, so a request cannot be filled in from it. {listed === null || openNow === null ? "Reload the page to try again." : `If the form below is empty, reload the page to try again${open ? ", or type it yourself" : ""}.`}</p> : null}
           {deal === "gone" ? <p role="status" className="notice mt-8">This deal is no longer on your board, or no longer names a person, so a request cannot be filled in from it.</p> : null}
           {listed === null || openNow === null ? <div role="status" className="notice mt-8">Payment requests and their open count could not be verified. Reload to check them; an unavailable list does not mean there are no requests.</div> : <PaymentRequestsStudio
             rows={requests.map((r) => ({ ...r, link: requestLink(store, r) }))}

@@ -143,6 +143,31 @@ async function main() {
     }
   }
 
+  part("Choices picked in a field that is of another kind by now");
+  {
+    sent = [];
+    answer = keeps("text");
+    const ways = { ...field, type: "several", options: ["Mail", "Phone", "Chat"] } as unknown as CrmField;
+    let page = await drawn([ways], { company01: "" }, {});
+    const boxes = () => nodes(page.tree()).filter((n) => n.type === "input" || n.type === "select");
+    const pick = async (i: number, value = "") => {
+      (boxes()[i].props!.onChange as (e: unknown) => void)({ target: { checked: true, value } });
+      await page.settle();
+    };
+    is("the group that is asked for what was ticked early is named so", nodes(page.tree()).some((n) => n.type === "fieldset" && n.props?.id === "pf-company01"), true);
+    await pick(0);
+    await pick(1);
+    is("they stay picked once saved", boxes().map((n) => n.props!.checked), [true, true, false]);
+    await pick(2);
+    is("so the next pick is sent with them", sent[sent.length - 1], "Mail\nPhone\nChat");
+    page.unmount();
+    answer = keeps("number");
+    page = await drawn([{ ...field, type: "choice", options: ["0012", "0013"] }] as unknown as CrmField[], { company01: "" }, {});
+    await pick(0, "0012");
+    is("one of a list stays picked too", [sent[sent.length - 1], boxes()[0].props!.value], ["0012", "0012"]);
+    page.unmount();
+  }
+
   part("Filled in by the browser once the page was ready, which React does not hear");
   for (const refused of [true, false]) {
     answer = refused ? says(400, { ok: false, error: "value" }) : keeps("text");

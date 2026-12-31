@@ -73,7 +73,8 @@ export function PersonFields({ person, fields, initial, mark }: { person: string
       const answer = crmAnswer(response.ok, await response.json().catch(() => null));
       if (answer.ok) {
         // Shown in the form that the store kept it in, which the server says: the field may have changed since this page.
-        const kept = answer.value ?? typed;
+        // A list of choices can show only its own: there, what was picked stays, or the next pick would be sent without it.
+        const kept = field.type === "several" || field.type === "choice" ? typed : (answer.value ?? typed);
         setSaved((s) => ({ ...s, [field.id]: kept }));
         setValues((v) => (v[field.id] === typed ? { ...v, [field.id]: kept } : v));
         toast(`${field.name} saved.`);

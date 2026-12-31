@@ -60,6 +60,6 @@ is("it opens in a new tab and says so", /target="_blank"/.test(saved) && /rel="n
 const source = readFileSync("components/person-fields.tsx", "utf8");
 const route = readFileSync("app/api/store/crm/route.ts", "utf8");
 is("nothing is sent: the page only links, no fetch to WhatsApp", /fetch\([^)]*wa\.me/.test(source) || /api\.whatsapp|graph\.facebook/.test(source), false);
-is("the page shows the number in the form it was kept in, as the server says it", [route.includes("value: fieldValue(field, body.value)"), source.includes("const kept = answer.value ?? typed;")], [true, true]);
+is("the page shows the number in the form it was kept in, as the server says it", [route.includes("value: fieldValue(field, body.value)"), source.includes("typed : (answer.value ?? typed);")], [true, true]);
 
 done();

@@ -85,44 +85,41 @@ part("Meta: a signed_request is believed only with its exact base64url signature
   is("the exact signature is believed", signedUser(`${good}.${payload}`), "123456");
   // Node's decoder skips characters outside the alphabet, takes "+" and "/" for "-" and "_", and ignores padding.
   const swapped = good.replace(/-/g, "+").replace(/_/g, "/");
-  // One with base64 padding is refused too, with a line in the log: the next part.
-  for (const garbled of [`${good.slice(0, 9)}!${good.slice(9)}`, `*${good}`, ...(swapped !== good ? [swapped] : [])]) {
+  for (const garbled of [`${good.slice(0, 9)}!${good.slice(9)}`, `${good}=`, `*${good}`, ...(swapped !== good ? [swapped] : [])]) {
     is(`a garbled signature ${JSON.stringify(garbled.slice(-6))} is refused`, signedUser(`${garbled}.${payload}`), null);
   }
 }
 
-part("Meta: a signature refused only for its base64 padding is refused with a log line");
+part("Meta: the app's own signature, not written as base64url, is refused with a log line");
 {
-  // Claude 3's LEVE on #4429 @b5343fe8d8 (6872606480): if Meta ever pads its signature with "=", every notice is
-  // refused and nothing says why. It stays refused (only the exact base64url is believed), with one fixed line.
+  // #4429: if Meta ever writes its signature as plain base64 ("+", "/", "="), every notice is refused and nothing says
+  // why. It stays refused (only the exact base64url is believed), with one fixed line.
   process.env.META_APP_SECRET = "fuzz-meta-secret";
-  const payload = Buffer.from(JSON.stringify({ algorithm: "HMAC-SHA256", user_id: "123456", issued_at: Math.floor(Date.now() / 1000) })).toString("base64url");
-  const good = createHmac("sha256", "fuzz-meta-secret").update(payload).digest("base64url");
+  const sign = (payload: string, secret: string) => createHmac("sha256", secret).update(payload).digest();
   const said: string[] = [];
   const warn = console.warn;
   console.warn = (...args: unknown[]) => void said.push(args.map(String).join(" "));
   try {
-    const padded = signedUser(`${good}=.${payload}`);
-    const exact = signedUser(`${good}.${payload}`);
-    const other = signedUser(`*${good}.${payload}`);
-    is("the padded signature is still refused", padded, null);
-    is("the exact one is still believed", exact, "123456");
-    is("one line says a padded signature was refused, and the other garbled one says nothing", said.filter((line) => /padding/i.test(line)).length, 1);
-    is("the line names neither the signature nor the secret", said.some((line) => line.includes(good) || line.includes("fuzz-meta-secret") || line.includes(payload)), false);
-    void other;
-    // Claude 1's NIT on #5366 @bfe1f724a4: the line comes only when the signature without its padding is the app's
-    // own, so a forged padded signature sent to the public route never writes it.
-    said.length = 0;
-    const forged = createHmac("sha256", "not-the-secret").update(payload).digest("base64url");
-    is("a forged padded signature is refused", signedUser(`${forged}=.${payload}`), null);
-    is("and writes no line", said.filter((line) => /padding/i.test(line)).length, 0);
-    is("nor one of another length, padded", [signedUser(`QUJD=.${payload}`), said.filter((line) => /padding/i.test(line)).length], [null, 0]);
-    // The last character of 43 carries two bits nothing reads: the next one decodes to the same bytes, but it is garbled.
-    const digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    const garbled = good.slice(0, -1) + digits[digits.indexOf(good.slice(-1)) + 1];
-    is("control: the garbled one decodes to the app's own bytes", Buffer.from(garbled, "base64url").equals(Buffer.from(good, "base64url")), true);
-    is("a garbled signature that is padded too is refused", signedUser(`${garbled}=.${payload}`), null);
-    is("and is never said to be refused only for its padding", said.filter((line) => /padding/i.test(line)).length, 0);
+    // One payload whose signature has a character that plain base64 writes otherwise, and one whose has none.
+    for (const other of [true, false]) {
+      let payload = "";
+      let made = Buffer.alloc(0);
+      for (let n = 0; ; n += 1) {
+        payload = Buffer.from(JSON.stringify({ algorithm: "HMAC-SHA256", user_id: "123456", n, issued_at: Math.floor(Date.now() / 1000) })).toString("base64url");
+        made = sign(payload, "fuzz-meta-secret");
+        if (/[-_]/.test(made.toString("base64url")) === other) break;
+      }
+      const good = made.toString("base64url");
+      const which = other ? "with - or _" : "with neither";
+      said.length = 0;
+      is(`${which}: the exact one is believed, with no line`, [signedUser(`${good}.${payload}`), said.length], ["123456", 0]);
+      is(`${which}: written as plain base64, it is refused, with one line`, [signedUser(`${made.toString("base64")}.${payload}`), said.length], [null, 1]);
+      is(`${which}: only padded, the same`, [signedUser(`${good}=.${payload}`), said.length], [null, 2]);
+      is(`${which}: the line is fixed`, new Set(said).size === 1 && !said.some((line) => line.includes(good) || line.includes("fuzz-meta-secret") || line.includes(payload)), true);
+      said.length = 0;
+      const forged = sign(payload, "not-the-secret");
+      is(`${which}: a forged one, or one of another length, writes nothing however it is written`, [forged.toString("base64"), forged.toString("base64url"), `${forged.toString("base64url")}=`, "QUJD=", "="].map((sig) => signedUser(`${sig}.${payload}`)).concat(String(said.length)), [null, null, null, null, null, "0"]);
+    }
   } finally {
     console.warn = warn;
   }

@@ -118,7 +118,7 @@ async function main(): Promise<void> {
     for (const one of pair) {
       let open = false;
       for (const code of codes) {
-        const taken = open ? null : await takeSignInCode(one.request, code);
+        const taken: Awaited<ReturnType<typeof takeSignInCode>> | null = open ? null : await takeSignInCode(one.request, code);
         open ||= typeof taken === "object" && taken !== null && "owner" in taken;
       }
       opened.push(open);

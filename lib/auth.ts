@@ -55,7 +55,7 @@ import { windowCount, windowCountOf } from "@/lib/window-count";
 import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import { deriveKey } from "@/lib/secret-box";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, countWithin, repliesFor, stringList } from "@/lib/redis-reply";
 import { deleteIfHeldOnly } from "@/lib/redis-lock";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { isHouseAddress } from "@/lib/house-store";
@@ -749,10 +749,11 @@ export async function sendSignInLink(
   // would open nothing, and a code whose expiry was not kept would stay for good when nobody uses it. Otherwise this
   // request's link and code are removed and nothing is sent; the page says to try again. The code before it may be
   // refused from then on, as it is after any newer request; its link still opens.
-  const kept = written?.[0] === "OK" && (verifier ? written[1] === 7 && written[2] === 1 && written[3] === "OK" && written[4] === "OK" : countOf(written[1]) !== null);
+  const kept = written?.[0] === "OK" && (verifier ? written[1] === 7 && written[2] === 1 && written[3] === "OK" && written[4] === "OK" : countWithin(written[1], ["DEL", newest]) !== null);
   if (!kept) {
-    const removed = repliesFor(await redisPipeline([["DEL", link, record, pointer]]).catch(() => null), 1);
-    if (countOf(removed?.[0]) === null) console.error("a login link was not sent: keeping it was not confirmed, nor was removing it");
+    const forget = ["DEL", link, record, pointer];
+    const removed = repliesFor(await redisPipeline([forget]).catch(() => null), 1);
+    if (countWithin(removed?.[0], forget) === null) console.error("a login link was not sent: keeping it was not confirmed, nor was removing it");
     else console.error("a login link was not sent: keeping it was not confirmed");
     return { sent: false, request };
   }
@@ -1175,17 +1176,10 @@ export async function noteSignIn(
     // A browser surely new with an unknown count is told about in the doubt, once, and not noted (Claude 4, second
     // review of #2717): unnoted, the next login from it is new again, as it would be past MAX_DEVICES.
     if (count !== null && count < MAX_DEVICES) {
-      const noted = repliesFor(await redisPipeline([
+      await redisPipeline([
         ["SADD", key, seen],
         ["EXPIRE", key, DEVICE_TTL_SECONDS],
-      ]).catch(() => null), 2);
-      // Never kept past its days (#4228): an expiry that is not confirmed (exactly 1) is asked for once more. When it is
-      // not either, a browser that began the set is forgotten, and the next login from it is new again. A set that was
-      // there before keeps the days it had, so nothing of it is taken away; nor what the answer says another login noted.
-      if (noted?.[1] !== 1) {
-        const again = repliesFor(await redisPipeline([["EXPIRE", key, DEVICE_TTL_SECONDS]]).catch(() => null), 1);
-        if (again?.[0] !== 1 && count === 0 && noted?.[0] !== 0) await redisPipeline([["SREM", key, seen]]).catch(() => console.error("forgetting a browser whose expiry was not kept failed"));
-      }
+      ]);
     }
     if ((count === null || count > 0) && !options.quiet && isSenderConfigured()) {
       const when = new Date().toISOString().replace("T", " ").slice(0, 16);

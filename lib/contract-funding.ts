@@ -26,7 +26,7 @@ local function amount(value)
 end
 if redis.call('TYPE',KEYS[1]).ok~='hash' or redis.call('TTL',KEYS[1])~=-1 then return 0 end
 -- The terms a contract cites are kept in this same hash, written with the first contract that cites them:
--- 'terms:<digest>' is the text and 'terms' lists each digest kept. Another text there, or the cited one listed but gone, refuses with -1.
+-- 'terms:<digest>' is the text and 'terms' lists each digest kept. Another text there, or a text and a list that do not agree, refuses with -1.
 local termsField='terms:'..ARGV[15]
 local head=redis.call('HMGET',KEYS[1],'policy','review',termsField,'terms')
 if head[1]~=ARGV[1] or head[2]~=ARGV[2] then return 0 end
@@ -120,7 +120,7 @@ export async function reserveContractFunding(statsId:string,tier:Tier,cycle:Cycl
  try{
   const result=await redisPipeline([['EVAL',RESERVE_CONTRACT,1,'nl:contract-reserve:v1',contractFundingBinding(config),config.reviewId,statsId,key,charge,config.cashLimitCents,config.carryForwardCents,config.fundedGrants[key],nonce,receipt,action,sourceSubscriptionId??'',seconds,action==='restart'?CONTRACT_FUNDING_RULES.submissionSeconds:'',termsDigest,terms]]);
   const ack=singleOwnContractAcknowledgement(result);
-  if(ack?.value===-1)console.error('contract refused: the commercial terms kept in the ledger are not the ones cited',termsDigest);
+  if(ack?.value===-1)console.error('contract refused: the commercial terms the ledger keeps for this digest are not the ones cited, or its list does not agree',termsDigest);
   const current=contractFundingConfiguration(policy,context,new Date()),ready=commercialMarginReady(context.review);
   const checkedAt=Date.now();
   const acknowledged=current!==null&&current.binding===config.binding&&ready&&checkedAt>=reservedAt.getTime()&&checkedAt<=config.admissionsUntilMs&&new Date(checkedAt).toISOString().slice(0,7)===context.review?.fundedExposure?.month&&ack!==null&&ack.value===1&&checkedAt<=submitUntilSeconds*1000;

@@ -146,8 +146,11 @@ check("a first review alone with CHANGES waits for the answer, though it ran no 
       [step(pr(), [run(T, verdict=CH, ran=False)]), step(pr(B), [run(T, verdict=CH, ran=False)], [answer(A, B)]),
        step(pr(B), [run(T, verdict=CH, ran=False), run(T, B, A), run(G, B)], [answer(A, B)])[0]],
       [("wait", f"the author's answer to the reviews at {A}"), ("run", [ask(T, B, A)]), "person"])
+check("but it is asked once a conference of the first one's was READY since, and again when the finding was its own",
+      [step(pr(B), [run(T, verdict=CH), lost(T, B, A, found=True), run(T, B, A)], [answer(A, B)]), step(pr(), [run(T), lost(G, found=True)])],
+      [("run", [ask(G, B)]), ("run", [ask(G, more=True)])])
 said = lost(T, found=True)
-check("the second reviewer is not asked while a finding of a run that does not count has no situation",
+check("the second reviewer is not asked while a finding of a complete review of the first one that does not count has no situation",
       [step(pr(), [said]), step(pr(), [said, run(T)]), step(pr(ci="waiting"), [said, run(T)]), step(pr(at_once=True), [said, run(T)])],
       [("run", [ask(T, more=True)]), ("person", f"before the complete review of {G}, a finding of a run that does not count needs its situation read: complete review of {T} at {A}"),
        ("wait", "the CI, green at the head"), ("run", [ask(G)])])

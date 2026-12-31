@@ -192,6 +192,8 @@ export type Product = {
    * (lib/call-package-rules.ts). Absent or null when it offers none.
    */
   callPackage?: CallPackage | null;
+  /** A call that did not read, on a product with a package: saved as no call, it is told from one turned off. */
+  callUnread?: true;
   /** The product's picture, shown on the store page and its own page. */
   image: ProductImage | null;
   /** How its card is drawn on the store page. */
@@ -415,8 +417,10 @@ export function parseProduct(entry: unknown): Product | null {
   const legal = readPhysicalLegal(value.legal);
   // A call turned off before that took its package with it (#6042) left the package on the record, and an answer about
   // being an e-publication that was given for something else: neither is read. A call that does not read is not one
-  // turned off (null): its package stays.
-  const leftPackage = value.call === null && Boolean(value.callPackage);
+  // turned off (null): its package stays, and the product says so (callUnread), since it is saved with no call.
+  const call = parseSetup(value.call);
+  const callUnread = !call && Boolean(value.callPackage) && (value.callUnread === true || value.call !== null);
+  const leftPackage = !call && !callUnread && Boolean(value.callPackage);
   return {
     id: value.id,
     title: value.title.slice(0, MAX_TITLE_LENGTH),
@@ -429,7 +433,7 @@ export function parseProduct(entry: unknown): Product | null {
     link: typeof value.link === "string" && value.link ? value.link.slice(0, MAX_LINK_LENGTH) : null,
     recurring: parseRecurring(value.recurring),
     options: parseOptions(value.options),
-    call: parseSetup(value.call),
+    call,
     stock,
     // A record from when a product offered one box reads as a list of one.
     bumps: parseBumps(value.bumps, value.bump),
@@ -439,6 +443,7 @@ export function parseProduct(entry: unknown): Product | null {
     course: parseCourseRef(value.course),
     podcast: parsePodcastRef(value.podcast),
     callPackage: leftPackage ? null : parseCallPackage(value.callPackage),
+    ...(callUnread ? { callUnread } : {}),
     image: parseProductImage(value.image),
     display: parseDisplay(value.display),
     fields: parseFields(value.fields),
@@ -492,6 +497,7 @@ export function listingOf(product: Listing): Listing {
     course: product.course,
     podcast: product.podcast ?? null,
     callPackage: product.callPackage ?? null,
+    ...(product.callUnread ? { callUnread: product.callUnread } : {}),
     image: product.image,
     display: product.display,
     pwyw: product.pwyw,

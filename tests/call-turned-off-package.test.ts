@@ -17,7 +17,7 @@ import { consumerGate } from "@/lib/eu-vat-gate";
 import { euSupplyOf } from "@/lib/eu-vat-supply";
 import { preorderProblem } from "@/lib/preorder-rules";
 import { skipReason } from "@/lib/store-copy-rules";
-import { addProduct, claimHandle, ensureStatsId, ownerKey, setCallPackage, setProductCall, setProductLink, setProductPublication, setSubscription, storeForEmail, storeRef } from "@/lib/store";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, ownerKey, setCallPackage, setProductCall, setProductLink, setProductPublication, setSubscription, storeForEmail, storeRef } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
 import { store as redis } from "./redis-stub";
@@ -133,6 +133,10 @@ async function main(): Promise<void> {
   is("answered again, the answer is kept", [await answer(false), (await now()).publication], [true, false]);
   await old({ call: { kind: "weekly", minutes: "sixty" }, callPackage: PACK, publication: false });
   is("a call that does not read is not one turned off: its package and its answer stay", [(await said(two)).pack, (await now()).publication], [PACK, false]);
+  await ensureListId(OWNER);
+  is("also after the store and the product are saved again, twice", [
+    await link("https://example.com/three"), await link("https://example.com/four"), (await said(two)).pack, (await now()).publication, (await said(two)).vat], [true, true, PACK, false, "human"]);
+  is("turned off by the creator then, its package goes", [(await setProductCall(OWNER, two, null)).ok, (await said(two)).pack, (await said(two)).vat], [true, null, "ess"]);
 }
 
 main().then(done, (error) => { console.error(error); process.exit(1); });

@@ -144,7 +144,7 @@ export const ERASE_SUBMISSIONS: readonly [number, number] = [301, 140_000];
 // the library: 576 before them.
 // And (GPT-6.1 Terra on #6072) that note's room, counted, given back when it was there already, and given back once let go
 // (three TAKE_DATA of ten commands each, lib/store-data.ts takeDataCommands), and the store taken out of the
-// library that the person is shown, as it begins (an SADD, an EXPIREAT and fifteen SREM): 581 before them.
+// library that the person is shown, as it begins (an SADD, an EXPIREAT and at most fifteen SREM): 581 before them.
 export const ERASE_FIXED_COMMANDS = 628 + ERASE_SUBMISSIONS[0];
 /**
  * Bytes every erasure moves whatever the store: keys, small records, a sync log's jobs, the store's own record read

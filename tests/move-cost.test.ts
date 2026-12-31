@@ -28,7 +28,7 @@ import { readFileSync } from "node:fs";
 import { NextRequest } from "next/server";
 import { MAX_EMAIL_LENGTH, MAX_OPEN_BROKEN_MOVES, MOVES_PER_MONTH, markBrokenMove, openSession } from "@/lib/auth";
 import { POST as moveRoute } from "@/app/api/auth/move/route";
-import { MAX_STORES_PER_ACCOUNT, MAX_STORE_BYTES, claimHandle, createStore, ensureStatsId, ensureStoreId, renameHandle, storeForEmail } from "@/lib/store";
+import { MAX_STORES_PER_ACCOUNT, MAX_STORE_BYTES, claimHandle, createStore, ensureStatsId, ensureStoreId, moveAccount, ownerKey, renameHandle, storeFolder, storeForEmail } from "@/lib/store";
 import { MAX_ADDRESSES } from "@/lib/store-field-rules";
 import { MAX_PASSKEYS } from "@/lib/passkeys";
 import { keepRecoveryAddress } from "@/lib/recovery-address";
@@ -185,8 +185,9 @@ async function main(): Promise<void> {
   const recordBytes = num("MOVE_BROKEN_RECORD_BYTES");
   const roomBytes = num("MOVE_ROOM_KEY_BYTES");
   // The broken moves' records are at most MAX_OPEN_BROKEN_MOVES moves' at any time, each with its place (#2271).
-  const kept = MAX_OPEN_BROKEN_MOVES * (2 * recordBytes + num("MOVE_BROKEN_PLACE_BYTES")) * DB_BYTE_MONTH + 2 * (MOVES_PER_MONTH + 2) * roomBytes * DB_BYTE_MONTH;
-  is("the month's records are priced: two broken-move records and a place for every open move, the counts kept into the next month", Math.abs(num("MOVES_MONTH_KEPT") - kept) < 1e-12, true);
+  const kept = MAX_OPEN_BROKEN_MOVES * (2 * recordBytes + num("MOVE_BROKEN_PLACE_BYTES")) * DB_BYTE_MONTH + 2 * (MOVES_PER_MONTH + 2) * roomBytes * DB_BYTE_MONTH
+    + 60 * MOVES_PER_MONTH * num("MOVE_LEFT_BYTES") * DB_BYTE_MONTH;
+  is("the month's records are priced: two broken-move records and a place for every open move, the counts kept into the next month, and what five years of moves leave for a closing day", Math.abs(num("MOVES_MONTH_KEPT") - kept) < 1e-12, true);
   is("the month: MOVES_PER_MONTH taps and what they keep", Math.abs(num("MOVES_MONTH_COST") - (MOVES_PER_MONTH * tapCost + kept)) < 1e-9, true);
   is("the month is a positive dollar figure, never zero", num("MOVES_MONTH_COST") > 0, true);
   is("MOVES_PER_MONTH's line names its priced month", String(registry.NOT_A_COST.MOVES_PER_MONTH ?? "").includes("MOVES_MONTH_COST"), true);
@@ -277,6 +278,20 @@ async function main(): Promise<void> {
   await realPipeline([["SET", `nl:auth:moving:${sha(`nimbus-auth-moving:${C}`).slice(0, 40)}`, "another", "EX", 300]]);
   is("another move of an address with a broken move waits", await tap(C, E), "move-error");
   is("and leaves no record of its own", brokenKeys(), before);
+
+  // What a move leaves for a closing day (#6025): a list of its own with one entry, its score too, and the address's
+  // folder on the store's record, as they are sent.
+  await claimHandle("left-from@example.com", "move-cost-left", "Left", "");
+  // Written once since it opened, so what the move adds is only its own.
+  await renameHandle("left-from@example.com", "move-cost-leaving");
+  const size = async (email: string) => Buffer.byteLength(String((await realPipeline([["GET", await ownerKey(email)]]))[0]));
+  const atFirst = await size("left-from@example.com");
+  is("a store moves", (await moveAccount("left-from@example.com", "left-ends@example.com")).ok, true);
+  const listKey = `nl:store:left:${await storeFolder("left-from@example.com")}`;
+  const entry = (await realPipeline([["ZRANGE", listKey, 0, -1, "WITHSCORES"]]))[0] as (string | number)[];
+  const leaves = [(await size("left-ends@example.com")) - atFirst, Buffer.byteLength(listKey + entry.join(""))];
+  is(`what it leaves on its record and in the list (${leaves.join(" and ")} bytes) is there, and within MOVE_LEFT_BYTES with half as much for what the database keeps beside it`,
+    [entry.length, leaves.every((n) => n > 40), leaves[0] + leaves[1] <= (num("MOVE_LEFT_BYTES") * 2) / 3], [2, true, true]);
 
   part("4. what the code does not bound is named, and the move is a line of the LLC fixed costs");
   const unknowns = Array.isArray(r.MOVE_COST_UNKNOWNS) ? (r.MOVE_COST_UNKNOWNS as string[]) : [];

@@ -4035,15 +4035,29 @@ export const MOVE_BROKEN_OPEN_MOST = MAX_OPEN_BROKEN_MOVES;
 /** One place in the index of open broken moves (nl:auth:move-broken:open): its token of 64 hex, its score and the set's own bytes, at the most. */
 export const MOVE_BROKEN_PLACE_BYTES = 128;
 /**
+ * What a move leaves for the day a store closes at the address (#6025), at the most: a list of its own, of one entry
+ * (nl:store:left:), and the address's folder on the store's record (leftFolders, lib/store.ts), 164 bytes as sent
+ * (tests/move-cost.test.ts), and what the database keeps beside them.
+ */
+export const MOVE_LEFT_BYTES = 256;
+/**
+ * The months of those kept at once: they have no expiry and go when the store that moved closes, so the worst is every
+ * store that ever moved still open. Priced as five years with every month at MOVES_PER_MONTH, 120,000 moves. A longer
+ * stock at that pace is not priced: another 15 months of it would pass the approved ceiling.
+ */
+export const MOVE_LEFT_MONTHS = 60;
+/**
  * What the month's moves keep: the broken-move records of every move holding a place, two a move, at most
  * MOVE_BROKEN_OPEN_MOST of them at any time, each with its place, kept the whole month (they have no expiry: they are
  * the evidence that keeps a split account from a login without its second step until it is repaired, and a new move
  * is refused, writing nothing, while every place is held, #2271); and a count a store that moved and the company's
  * two, each kept 32 days, so into the next month too. Since the owner's decision of 18 November 2026 on #2271 this
  * file writes only the company's two (the per-store count is main's lib/move-pace.ts); the count a store is kept here
- * as an upper bound, so this never says less than before.
+ * as an upper bound, so this never says less than before. And what every move leaves for a closing day, for
+ * MOVE_LEFT_MONTHS of them.
  */
-export const MOVES_MONTH_KEPT = MOVE_BROKEN_OPEN_MOST * (2 * MOVE_BROKEN_RECORD_BYTES + MOVE_BROKEN_PLACE_BYTES) * DB_BYTE_MONTH + 2 * (MOVES_PER_MONTH + 2) * MOVE_ROOM_KEY_BYTES * DB_BYTE_MONTH;
+export const MOVES_MONTH_KEPT = MOVE_BROKEN_OPEN_MOST * (2 * MOVE_BROKEN_RECORD_BYTES + MOVE_BROKEN_PLACE_BYTES) * DB_BYTE_MONTH + 2 * (MOVES_PER_MONTH + 2) * MOVE_ROOM_KEY_BYTES * DB_BYTE_MONTH
+  + MOVE_LEFT_MONTHS * MOVES_PER_MONTH * MOVE_LEFT_BYTES * DB_BYTE_MONTH;
 /**
  * The month's moves in dollars: MOVES_PER_MONTH taps at their worst and what they keep. The "account-moves" line of the
  * LLC fixed costs, whose bounded part the owner approved at US$17 a month (11/11/2026 11:32 Fortaleza,

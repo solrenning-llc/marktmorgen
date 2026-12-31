@@ -9,6 +9,8 @@
 import { addProduct, claimHandle, closeStoreRecord, createStore, imageFolder, moveAccount, ownerKey, setCommunity, setProductFile, storeFolder, storeForEmail, storeRef } from "@/lib/store";
 import { communityFolder } from "@/lib/community-image";
 import { copyFolder } from "@/lib/pdf-stamp";
+import { marksOf } from "@/lib/closed-store-data";
+import { idsIn } from "@/lib/data-recount";
 import { removeStored } from "@/lib/plan-closing";
 import { readProduct } from "@/lib/catalog";
 import { streamPath } from "@/lib/stream-rules";
@@ -164,7 +166,7 @@ async function main(): Promise<void> {
     is("with only a video left, that is said too", (await close()).others, true);
     is("who left is still written down", (await list()).length, 1);
     videos.clear();
-    is("nothing of it left: seen through, and the list goes", [await close(), await list()], [{ files: 0, clean: true }, []]);
+    is("nothing of it left: seen through, and who left, still open, stays on the list", [await close(), (await list()).length], [{ files: 0, clean: true }, 1]);
   }
 
   part("a store that leaves and comes back, nobody in between, takes everything, whatever its dates");
@@ -194,14 +196,14 @@ async function main(): Promise<void> {
   await work(1);
   let sent = 0;
   await answering((c) => c.some((word) => word.startsWith("nl:store:left:")), (real) => ((sent += 1), real), () => close());
-  is("a store at an address nobody left asks that once, and deletes no list", [sent, kept()], [1, []]);
+  is("a store at an address nobody left asks twice, and changes no list", [sent, kept()], [2, []]);
 
   part("the store that moved closed before the next one: nothing at the address is anybody's");
   for (const arrives of [false, true]) {
     const { first, next } = await shared(arrives);
     await closeStoreRecord((await storeForEmail(NEW))!);
     is("(the first store is gone, its files are not)", [await storeForEmail(NEW), kept()], [null, [...first.all, ...next.all].sort()]);
-    is("all of it goes, and the list", [(await close()).clean, kept(), await list()], [true, [], []]);
+    is("all of it goes", [(await close()).clean, kept()], [true, []]);
   }
 
   part("the first store comes back after the next one moved away, and closes: only the other's stay");
@@ -216,7 +218,7 @@ async function main(): Promise<void> {
     put(copy(first.loose, "0123456789abcdef01234567/1.pdf"), written.get(next.loose)!);
     if (!alive) await closeStoreRecord((await storeForEmail(OTHER))!);
     is("(all of it is there)", kept().length, first.all.length + next.all.length + again.all.length + 2);
-    is(`the other one ${alive ? "lives" : "is gone"}`, [(await close()).clean, kept(), (await list()).length], [true, alive ? [...next.all, theirs].sort() : [], alive ? 2 : 0]);
+    is(`the other one ${alive ? "lives" : "is gone"}`, [(await close()).clean, kept(), (await list()).length], [true, alive ? [...next.all, theirs].sort() : [], 1]);
   }
 
   part("the other file store, one file to a page: the copy comes before its original, or after");
@@ -295,7 +297,7 @@ async function main(): Promise<void> {
   for (const at of [Number.NaN, 0]) {
     const undated = await shared();
     written.set(undated.next.loose, at);
-    is(`a file dated ${at}: not seen through, and the other's stay`, [(await close()).clean, undated.first.all.every((path) => kept().includes(path))], [false, true]);
+    is(`a file dated ${at}: not seen through; it stays with the other's, and the store's product file, picture and video still go`, [(await close()).clean, kept()], [false, [...undated.first.all, undated.next.loose].sort()]);
   }
   for (const when of ["", "not a date"]) {
     const undated = await shared();
@@ -305,7 +307,7 @@ async function main(): Promise<void> {
   for (const [what, record] of [["damaged", "{cut"], ["with no time", { id: video(3), path: streamPath("f".repeat(32), LESSON, video(3)), name: "a", type: "", bytes: 1, state: "ready" }]] as const) {
     const at = await shared();
     await film(at.folder, 3, record);
-    is(`a video whose record is ${what}: not seen through, and none is touched`, [(await close()).clean, videos.size], [false, 3]);
+    is(`a video whose record is ${what}: not seen through, and none is touched; the store's files still go`, [(await close()).clean, kept()], [false, [...at.first.all, video(2), video(3)].sort()]);
   }
   await shared();
   is("records that did not all answer: none is touched", [await answering((c) => c[0] === "MGET" && c[1].startsWith("nl:stream:v:"), () => [null], async () => (await close()).clean), videos.size], [false, 2]);
@@ -313,7 +315,7 @@ async function main(): Promise<void> {
   await film(bare.folder, 3, null);
   is("a video with no record, which no page plays, goes", [(await close()).clean, [...videos]], [true, [video(1)]]);
 
-  part("a store that stays after its plan ended keeps the list, for the day it closes");
+  part("a store that stays after its plan ended keeps the other one's files, for the day it closes");
   const stays = await shared();
   for (const path of files.keys()) if (path.startsWith("stores/")) files.delete(path);
   videos.clear();
@@ -324,11 +326,39 @@ async function main(): Promise<void> {
   const day = await close();
   is("read the next day, they stay, and that is said", [day.clean, day.others, kept()], [true, true, stays.first.all.filter((path) => path.startsWith("images/"))]);
 
-  part("the list could not be deleted: not seen through, and tried again");
-  await shared();
-  await closeStoreRecord((await storeForEmail(NEW))!);
-  is("the first run", (await answering((c) => c[0] === "DEL" && c[1].startsWith("nl:store:left:"), () => null, () => close())).clean, false);
-  is("the second", (await close()).clean, true);
+  part("a store that closes leaves its id on no list, whatever addresses it left; the others' ids stay");
+  const [THIRD, FOURTH] = ["maker-third@example.test", "maker-fourth@example.test"];
+  const { next: held } = await shared();
+  is("(a store that never moved has nothing of it on its record)", String(await one("GET", await ownerKey(OLD))).includes("leftFolders"), false);
+  await move(OLD, OTHER);
+  for (const [from, to] of [[NEW, THIRD], [THIRD, NEW], [NEW, FOURTH]]) await move(from, to);
+  is("(a move that stops, at the address it is at)", (await moveAccount(FOURTH, OTHER)).ok, false);
+  if (!(await addProduct(FOURTH, "Later", "", "5", null)).ok) throw new Error("no product");
+  const mover = (await storeForEmail(FOURTH))!;
+  const folders = await Promise.all([OLD, NEW, THIRD].map(storeFolder));
+  is("each address it left is on its record once, after a later change too", mover.leftFolders, folders.map((folder) => `left-${folder}`));
+  const lists = async () => (await Promise.all([OLD, NEW, THIRD, FOURTH].map(async (at) => (await one("ZRANGE", `nl:store:left:${await storeFolder(at)}`, 0, -1)) as string[]))).map((all) => all.map((member) => (member.startsWith(mover.sid) ? "its own" : member.slice(0, 32))));
+  const nextId = (await storeForEmail(OTHER))!.sid;
+  const whole = [["its own", nextId], ["its own", "its own"], ["its own"], ["its own"]];
+  is("(on the lists)", await lists(), whole);
+  is("a store that stays after its plan ended stays on them", [(await removeStored(FOURTH)).clean, await lists()], [true, whole]);
+  // Its product's file, which was in the first folder, is off its records by now.
+  const stripped = (await storeForEmail(FOURTH))!;
+  is("no folder it left is taken for an id of its own", [(await marksOf(stripped)).marks, idsIn(JSON.stringify(stripped))].map((ids) => folders.filter((folder) => ids.includes(folder))), [[], []]);
+  state.listFailing = true;
+  is("and so does one whose files are not seen through", [(await close(FOURTH)).clean, await lists()], [false, whole]);
+  state.listFailing = false;
+  const atNew = `nl:store:left:${folders[1]}`;
+  for (const [what, op, reply] of [["is not read", "ZRANGE", null], ["is not confirmed changed", "ZREM", null], ["answers more than was asked", "ZREM", 3]] as const) {
+    // Its entry is there again, whatever the run before took off.
+    await one("ZADD", atNew, 1, `${mover.sid}:1`);
+    is(`a list that ${what}: not seen through`, (await answering((c) => c[0] === op && c[1] === atNew, () => reply, () => close(FOURTH))).clean, false);
+  }
+  is("the next run takes it off the rest, and only it", [(await close(FOURTH)).clean, await lists()], [true, [[nextId], [], [], []]]);
+  is("and the other store closes the same way", [(await close(OTHER)).clean, await lists(), kept().includes(held.sold)], [true, [[], [], [], []], false]);
+  const plain = String(await one("GET", await ownerKey(OTHER)));
+  await one("SET", await ownerKey(OTHER), JSON.stringify({ ...JSON.parse(plain), leftFolders: ["left-short", [`left-${folders[0]}`], folders[0]] }));
+  is("what is not such a folder is not read as one", (await storeForEmail(OTHER))!.leftFolders, undefined);
 
   part("two runs that fail in a row, and the third one");
   const again = await shared();

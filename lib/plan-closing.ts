@@ -80,12 +80,12 @@ import { PICTURE_BYTES } from "@/lib/community-picture-rules";
 import { ENDED_INDEX, SETUP_STORAGE_BYTES, standingOf } from "@/lib/plan-standing";
 import { editPodcast, readPodcast, savePodcast } from "@/lib/podcast";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
 import { onBreak, pauseView } from "@/lib/plan-pause";
 import { withLock } from "@/lib/redis-lock";
 import { SITE_URL } from "@/lib/site-url";
 import { storageUsed, storageWords } from "@/lib/storage-quota";
-import { type Store, imageFolder, leftBehind, leftKey, setExitNoticeDay, setPodcastEpisodes, setProductFile, setSubscription, storeFolder, storeForRefExact, storeRef } from "@/lib/store";
+import { type Store, forgetLeaving, imageFolder, leftBehind, setExitNoticeDay, setPodcastEpisodes, setProductFile, setSubscription, storeFolder, storeForRefExact, storeRef } from "@/lib/store";
 import { dropAllStreams, dropStream } from "@/lib/stream";
 import { readStreamPath } from "@/lib/stream-rules";
 import { SUPPORT_EMAIL } from "@/lib/creator-research";
@@ -818,7 +818,7 @@ export async function removeStored(key: string, hands: Pick<Hands, "list" | "rem
     return { files: 0, clean: false };
   }
   let others = false;
-  const another: Another | undefined = left.another ? { put: left.another, left: () => { others = true; } } : undefined;
+  const another: Another | undefined = left ? { put: left, left: () => { others = true; } } : undefined;
   const folder = await storeFolder(key);
   const gone: string[] = [];
   let clean = true;
@@ -922,11 +922,8 @@ export async function removeStored(key: string, hands: Pick<Hands, "list" | "rem
     }
   }
   if ((await dropAllStreams(folder, until, another).catch(() => null)) === null) failed("the video service could not be read to its end", folder);
-  // Nobody else's is there any more, its pictures' folder read too: who left the address no longer matters.
-  if (closing && clean && !others && left.any) {
-    const dropped = repliesFor(await redisPipeline([["DEL", await leftKey(store.email)]]), 1);
-    if (countOf(dropped?.[0]) === null) failed("the list of who left its address could not be deleted", folder);
-  }
+  // Its files are gone: its id leaves the lists of the addresses it left. The other stores' stay.
+  if (closing && clean) await forgetLeaving(store).catch((error) => failed("it could not be taken off the lists of the addresses it left", error));
   return { files: gone.length, clean, ...(others ? { others } : {}) };
 }
 

@@ -20,11 +20,15 @@ export const SUPPORT_ADDRESS = "support@marktmorgen.com";
 
 export const moneyOf = (cents: number, currency: string): string => formatMoney(cents, currency.toUpperCase());
 
-/** The Store assistant add-on of a store whose plan is refunded: set to stop at the end of its month, not known to be, or none. */
-type AddOnSaid = "stops" | "check" | "none";
+/**
+ * The Store assistant add-on of a store whose plan is refunded: active and set to stop at the end of its month; not
+ * active and not known to be over at Stripe (a payment of it is due, #6307, or it was disputed and its ending there may
+ * have been refused); or none, or over.
+ */
+export type AddOnSaid = "stops" | "unsure" | "none";
 const addOnWords: Record<AddOnSaid, string[]> = {
   stops: ["Your Store assistant add-on stops at the end of the month you already paid for, and nothing more is charged for it."],
-  check: ["Check your Store assistant add-on in your studio."],
+  unsure: ["We could not confirm that nothing more will be charged for your Store assistant add-on. Reply to this email and we will check it for you."],
   none: [],
 };
 
@@ -79,9 +83,10 @@ export function refusalWords(reading: { refund: { kind: Refusal; reason: string 
 }
 
 /**
- * The confirmation email, once the money is on its way and the plan has ended. `ends`: this refund is what ends the
- * store's plan, now. When it had ended before, or the store has another plan since, the email says that and
- * where to look (#6303). `addOn`: as endPlanNow left it.
+ * The confirmation email, once the money is on its way and the plan has ended. `ends`: this very run took the plan
+ * from the store. When the plan had ended before (by itself, or in an earlier run that stopped part way) or the store
+ * has another plan since, "today" may be false, so the email says only that it has ended and where to look (#6303).
+ * Both facts come from endPlanNow.
  */
 export function planRefundLetter(o: { store: string; cents: number; currency: string; pending: boolean; addOn: AddOnSaid; ends: boolean }): { subject: string; text: string } {
   const store = o.store || "your store";
@@ -91,7 +96,7 @@ export function planRefundLetter(o: { store: string; cents: number; currency: st
     "",
     ...(o.ends
       ? refundEffects({ assistant: false })
-      : ["The plan this refund is for had already ended. Open your studio to see your store's plan now and, if your store is closing, the day it closes."]),
+      : ["The plan this refund is for has ended. Open your studio to see your store's plan now and, if your store is closing, the day it closes and how to download its data."]),
     ...addOnWords[o.addOn],
     "",
     "If you have a question, reply to this email.",

@@ -416,7 +416,14 @@ async function main(): Promise<void> {
   redis.clear();
   await take(mine, start, 9);
   for (const odd of ["", "legacy", `${mine},${other}`]) {
-    is(`its own claims named as "${odd ? odd.replace(mine, "one").replace(other, "two") : ""}", which is no claim's id: refused before anything is asked`, await take(moved, start, 9, [mine, odd]), { ok: false, reason: "invalid", host: 0 });
+    const asked: unknown[] = [];
+    const real = redis.pipeline;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      asked.push(...commands);
+      return real.call(redis, commands);
+    }) as typeof redis.pipeline;
+    const answer = await take(moved, start, 9, [mine, odd]).finally(() => { redis.pipeline = real; });
+    is(`its own claims named as "${odd ? odd.replace(mine, "one").replace(other, "two") : ""}", which is no claim's id: refused before anything is asked`, [answer, asked], [{ ok: false, reason: "invalid", host: 0 }, []]);
   }
   is("and nothing was taken", (await readClaims([HOST], now)).get(HOST)?.map((c) => c.claim), [mine]);
   await take(moved, start + 1_800_000, 9, [mine]);

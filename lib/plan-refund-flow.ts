@@ -491,9 +491,9 @@ async function mail(store: Store, letter: { subject: string; text: string }, key
   return sent;
 }
 
-/** The confirmation, once the plan has ended; keyed by the refund, so a retry never sends it twice. */
-async function tell(store: Store, r: { cents: number; currency: string; refundId: string; status: "succeeded" | "pending" }): Promise<void> {
-  await mail(store, planRefundLetter({ store: store.name || store.handle, cents: r.cents, currency: r.currency, pending: r.status === "pending", assistant: Boolean(store.assistantPlan?.active) }), `plan-refund-told:${r.refundId}`);
+/** The confirmation, once the plan `id` has ended; keyed by the refund, so a retry never sends it twice. `store` as it was before. */
+async function tell(store: Store, id: string, r: { cents: number; currency: string; refundId: string; status: "succeeded" | "pending" }): Promise<void> {
+  await mail(store, planRefundLetter({ store: store.name || store.handle, cents: r.cents, currency: r.currency, pending: r.status === "pending", assistant: Boolean(store.assistantPlan?.active), ends: store.subscriptionActive && store.subscriptionId === id }), `plan-refund-told:${r.refundId}`);
 }
 
 const refundOf = (r: RefundRow, earlier: boolean, ended: boolean): PlanRefundFlow => ({
@@ -582,14 +582,14 @@ export async function refundAndEndPlan(store: Store, nowSeconds = Math.floor(Dat
     });
     if (made.ok) {
       const ended = await finish(made.status === "succeeded");
-      if (ended) await tell(store, made);
+      if (ended) await tell(store, id, made);
       return { ok: true, cents: made.cents, currency: made.currency, refundId: made.refundId, status: made.status, ended, earlier: false };
     }
     // Not made now: one made before (an earlier request, or this one whose answer was lost) is looked for.
     const found = note.p ? await partsOutcome(store.sid, note.p) : await findPlanRefund(store.sid, note.at, nowSeconds);
     if (found.kind === "found") {
       const result = refundOf(found.refund, made.reason !== "failed", await finish(found.settled));
-      if (result.ok && result.ended) await tell(store, result);
+      if (result.ok && result.ended) await tell(store, id, result);
       return result;
     }
     // "failed" may hide a refund Stripe makes after we stopped waiting, and an earlier note one we have not seen.
@@ -711,7 +711,7 @@ export async function finishPlanRefunds(deadline: number, nowSeconds = Math.floo
         if (found.settled && (await endPlanNow(store, note.s))) {
           await dropNote(sid);
           const result = refundOf(found.refund, false, true);
-          if (result.ok) await tell(store, result);
+          if (result.ok) await tell(store, note.s, result);
           counts.ended += 1;
         } else counts.left += 1;
         continue;

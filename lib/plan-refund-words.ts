@@ -70,14 +70,20 @@ export function refusalWords(reading: { refund: { kind: Refusal; reason: string 
   };
 }
 
-/** The confirmation email, once the money is on its way and the plan has ended. */
-export function planRefundLetter(o: { store: string; cents: number; currency: string; pending: boolean; assistant: boolean }): { subject: string; text: string } {
+/**
+ * The confirmation email, once the money is on its way and the plan has ended. `ends`: this refund is what ends the
+ * store's plan, now. When it had ended before, or the store has another plan since, the email says only that and where
+ * to look (#6303).
+ */
+export function planRefundLetter(o: { store: string; cents: number; currency: string; pending: boolean; assistant: boolean; ends: boolean }): { subject: string; text: string } {
   const store = o.store || "your store";
   const lines = [
     `We refunded ${moneyOf(o.cents, o.currency)} for your Marktmorgen plan for ${store}, to the card or account you paid with.`,
     o.pending ? "Your bank is still processing it, and it may take a few days to show." : "Your bank may take a few days to show it.",
     "",
-    ...refundEffects({ assistant: o.assistant }),
+    ...(o.ends
+      ? refundEffects({ assistant: o.assistant })
+      : ["The plan this refund is for had already ended. Open your studio to see your store's plan now and, if your store is closing, the day it closes."]),
     "",
     "If you have a question, reply to this email.",
     "",
@@ -130,7 +136,7 @@ export function planRefundPartLetter(o: { store: string }): { subject: string; t
     text: [
       `Only part of the refund you asked for on your Marktmorgen plan for ${store} went through; our payment provider did not take the rest.`,
       "",
-      "Your plan is set to stop at the end of the period you paid for, and nothing more will be charged for it.",
+      "Check your plan in your studio to see whether it renews.",
       `Reply to this email or write to ${SUPPORT_ADDRESS}, and we will settle the rest of your refund.`,
       "",
       "Marktmorgen",

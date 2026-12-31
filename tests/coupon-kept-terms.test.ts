@@ -155,6 +155,24 @@ async function main(): Promise<void> {
     existing = answer as Record<string, unknown>;
     is(`${JSON.stringify(answer)}: not used, not noted`, await tried(() => fairCoupon("acct_fixture", 20)), REFUSED);
   }
+
+  part("A store deleted while Stripe was asked: the note that went with it does not come back");
+  const notes: [string, (again: boolean) => Promise<string>, string][] = [
+    [`nl:fair:c:acct_fixture:20`, (again) => fairCoupon("acct_fixture", 20, again), fairCouponId(20)],
+    [`nl:member:c:acct_fixture:20`, (again) => memberCoupon("acct_fixture", 20, again), memberCouponId(20)],
+    [`nl:intro:c:acct_fixture:${introCouponId("usd", 1000, 2)}`, (again) => introCoupon("acct_fixture", "usd", 1000, 2, again), introCouponId("usd", 1000, 2)],
+  ];
+  for (const [key, make, id] of notes) {
+    for (const [what, note, again] of [["an older note", "1", false], ["its coupon made again", "2", true]] as const) {
+      for (const gone of [true, false]) {
+        redis.clear();
+        redis.run(["SET", key, note]);
+        instead = { POST: () => { if (gone) redis.run(["DEL", key]); return new Response(JSON.stringify({ id }), { status: 200 }); } };
+        is(`${key.split(":")[1]}, ${what}, ${gone ? "the store deleted meanwhile: no note" : "control: noted as ours"}`, [await make(again), redis.run(["GET", key])], [id, gone ? null : "2"]);
+      }
+    }
+  }
+  instead = {};
   done();
 }
 main().catch((error) => {

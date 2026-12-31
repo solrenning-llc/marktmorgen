@@ -122,6 +122,7 @@ async function main(): Promise<void> {
       ["another coupon", { status: 400, code: "resource_missing", message: "No such coupon: 'mm_other_1'" }],
       ["something else missing", { status: 400, code: "resource_missing", message: `No such price: '${c.id}'` }],
       ["no code", { status: 400, message: `No such coupon: '${c.id}'` }],
+      ["Stripe failing with those very words, which proves nothing", { status: 500, code: "resource_missing", message: `No such coupon: '${c.id}'` }],
       ["Stripe down", { status: 500, code: "api_error", message: "synthetic outage" }],
     ] as const) {
       missing = () => answer;
@@ -129,6 +130,15 @@ async function main(): Promise<void> {
     }
     missing = noSuch;
     is("then made again", [await open(c.product, c.more), made], ["opened", [c.id]]);
+
+    part(`${c.name}: a coupon that cannot be used, before any checkout is asked for`);
+    const held = () => redis.keys().filter((key) => key.startsWith("nl:orders:open:")).sort().map((key) => JSON.stringify(redis.run(["HGETALL", key])));
+    const before = held();
+    redis.run(["SET", c.note, "1"]);
+    is("one that is there and is not ours: refused, and nothing asked", [await open(c.product, c.more), sent.length], ["refused", 0]);
+    is("the place among the month's orders, and its room, went back", held(), before);
+    redis.run(["SET", c.note, "2"]);
+    is("control: an open checkout holds one", [await open(c.product, c.more), String(held()) === String(before)], ["opened", false]);
 
     part(`${c.name}, noted before December 2026, while Stripe gives no answer about coupons`);
     is("control: it is noted as ours", redis.run(["GET", c.note]), "2");

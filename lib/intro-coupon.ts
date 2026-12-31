@@ -8,7 +8,7 @@
  * coupon rather than making another. Its name is what Stripe shows the buyer
  * beside the amount taken off.
  */
-import { COUPON_OURS, couponKept, usedAsBefore } from "@/lib/coupon-terms";
+import { COUPON_OURS, couponKept, noteOurs, usedAsBefore } from "@/lib/coupon-terms";
 import { redisPipeline } from "@/lib/redis";
 import { StripeError, onAccount } from "@/lib/stripe-account";
 import { introCouponId } from "@/lib/intro-price";
@@ -57,6 +57,6 @@ export async function introCoupon(account: string, currency: string, offCents: n
     if (kept === null) return id;
     if (!kept) throw new Error(`coupon ${id} is not the introductory price it should be`);
   }
-  await redisPipeline([["SET", madeKey(account, id), COUPON_OURS]]).catch(() => undefined);
+  await redisPipeline([noteOurs(madeKey(account, id), again || known !== null)]).catch(() => undefined);
   return id;
 }

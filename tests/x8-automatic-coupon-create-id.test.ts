@@ -1,6 +1,6 @@
 /**
  * Codex X8-20261119-0917 (money, MEDIUM): an automatic coupon (introductory, fair or member price) is used at checkout
- * and kept as made ("1") only when Stripe's answer to its creation is the coupon itself, with the id that was asked
+ * and kept as made ("2") only when Stripe's answer to its creation is the coupon itself, with the id that was asked
  * for. An empty answer, another coupon's, or an id that is not that text is unknown: the checkout gets an error and
  * nothing is kept, so the next checkout asks again. Synthetic only: an in-memory provider, no network.
  */

@@ -15,7 +15,7 @@ import { askBillingAddress } from "@/lib/billing-address";
 import { CURRENT_SHIPMENT_MAIL_LIFECYCLE } from "@/lib/shipment-record";
 import { confirmationBodyDigest, openConfirmationOrigin, reserveConfirmationOrigin, type ConfirmationOriginRuntime } from "@/lib/order-confirmation-outbox";
 import { itemsHandedOver } from "@/lib/store-data-rules";
-import { ADMITTED_FIELD, OrdersPausedError, admitOrders, holdCheckout } from "@/lib/order-admission";
+import { ADMITTED_FIELD, OrdersPausedError, admitOrders, holdCheckout, settleAdmitted } from "@/lib/order-admission";
 import { firstCharge } from "@/lib/move-rules";
 import { rememberPlan } from "@/lib/plan-remember";
 import { currentMeta } from "@/lib/tier-rules";
@@ -179,9 +179,9 @@ export class ReturningCodeRefused extends Error {
   }
 }
 
-/** Whether Stripe refused a checkout because it has no coupon of this very id. */
+/** Whether Stripe refused a checkout (400: none was made) because it has no coupon of this very id. */
 const saysNoCoupon = (error: unknown, coupon: string | null): boolean =>
-  Boolean(coupon) && error instanceof StripeError && error.code === "resource_missing" && /^No such coupon\b/i.test(error.stripeMessage) && error.stripeMessage.includes(`'${coupon}'`);
+  Boolean(coupon) && error instanceof StripeError && error.status === 400 && error.code === "resource_missing" && /^No such coupon\b/i.test(error.stripeMessage) && error.stripeMessage.includes(`'${coupon}'`);
 
 /**
  * Opens a checkout for one product and returns where to send the buyer.
@@ -561,7 +561,9 @@ export async function createCheckout(
   // is read from or made on the creator's Stripe account for this checkout (its
   // coupons and codes, below): a checkout the store cannot take reads nothing
   // (rule MR; audit G2).
-  const admitted = await admitOrders(store, 1 + (extras.group ? extras.group.people : 0), Date.now(), itemsHandedOver([product, ...added.map((offer) => offer.target)]));
+  const places = 1 + (extras.group ? extras.group.people : 0);
+  const items = itemsHandedOver([product, ...added.map((offer) => offer.target)]);
+  const admitted = await admitOrders(store, places, Date.now(), items);
   if (!admitted.ok) throw new OrdersPausedError(admitted.reason);
   if (admitted.hour !== null) body.set(`metadata[${ADMITTED_FIELD}]`, String(admitted.hour));
 
@@ -601,6 +603,11 @@ export async function createCheckout(
   const mayComeOff: MayComeOff[] = [];
   // A coupon of ours (an introductory, a member's or a country's price) made again when its creator deleted it at Stripe.
   let couponAgain: (() => Promise<string>) | null = null;
+  // Such a coupon that cannot be used stops the buyer here: Stripe was asked for no checkout, so the place goes back.
+  const noCoupon = async (error: unknown): Promise<never> => {
+    await settleAdmitted(store, admitted.hour, places, items);
+    throw error;
+  };
   if (extras.coupon && !pwyw && extras.welcome) {
     // A welcome offer with a deadline of the person's own (lib/welcome-offer.ts).
     body.set("discounts[0][coupon]", extras.coupon);
@@ -613,7 +620,7 @@ export async function createCheckout(
     mayComeOff.push(extras.coupon === store.winback.coupon ? { kind: "percent", percent: store.winback.percent } : { kind: "unknown" });
   } else if (intro) {
     const coupon = (again: boolean) => introCoupon(store.stripeAccountId as string, store.currency, product.priceCents - intro.cents, intro.count, again);
-    body.set("discounts[0][coupon]", await coupon(false));
+    body.set("discounts[0][coupon]", await coupon(false).catch(noCoupon));
     couponAgain = () => coupon(true);
     // What the order says it was: the thanks page and the email read these (lib/purchase-email.ts).
     body.set("metadata[intro]", String(intro.count));
@@ -627,13 +634,13 @@ export async function createCheckout(
     if (!extras.member?.email) throw new Error("The payment page could not be opened");
     body.set("customer", await memberCustomer(store.stripeAccountId, extras.member.email));
     const coupon = (again: boolean) => memberCoupon(store.stripeAccountId as string, memberOffNow, again);
-    body.set("discounts[0][coupon]", await coupon(false));
+    body.set("discounts[0][coupon]", await coupon(false).catch(noCoupon));
     couponAgain = () => coupon(true);
     body.set("metadata[member]", String(memberOffNow));
     mayComeOff.push({ kind: "percent", percent: memberOffNow });
   } else if (fairOffNow > saleOffNow) {
     const coupon = (again: boolean) => fairCoupon(store.stripeAccountId as string, fairOffNow, again);
-    body.set("discounts[0][coupon]", await coupon(false));
+    body.set("discounts[0][coupon]", await coupon(false).catch(noCoupon));
     couponAgain = () => coupon(true);
     body.set("metadata[fair]", `${extras.country}:${fairOffNow}`);
     mayComeOff.push({ kind: "percent", percent: fairOffNow });

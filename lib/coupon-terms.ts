@@ -23,6 +23,12 @@ export function usedAsBefore(known: unknown, error: unknown): boolean {
   return known === NOTED_BEFORE && stripeSilent(error);
 }
 
+/**
+ * The note of a coupon that is ours. Where a note was there already (an older one, or `again`), only that one is written
+ * over: a store deleted while Stripe was asked took its notes away, and none comes back.
+ */
+export const noteOurs = (key: string, noted: boolean): string[] => ["SET", key, COUPON_OURS, ...(noted ? ["XX"] : [])];
+
 /** What the coupon has to say to be used: what it takes off, and for how long. */
 export type CouponTerms = { percent_off: number } | { amount_off: number; currency: string };
 

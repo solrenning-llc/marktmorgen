@@ -13,7 +13,7 @@
  * address (memberCustomer), so the buyer cannot type another one over it.
  */
 import { createHash } from "node:crypto";
-import { COUPON_OURS, couponKept, usedAsBefore } from "@/lib/coupon-terms";
+import { COUPON_OURS, couponKept, noteOurs, usedAsBefore } from "@/lib/coupon-terms";
 import { redisPipeline } from "@/lib/redis";
 import { StripeError, onAccount } from "@/lib/stripe-account";
 import { fairCouponId } from "@/lib/fair-price";
@@ -72,7 +72,7 @@ async function percentCoupon(account: string, percent: number, id: string, key: 
     if (kept === null) return id;
     if (!kept) throw new Error(`coupon ${id} is not the ${what} it should be`);
   }
-  await redisPipeline([["SET", key, COUPON_OURS]]).catch(() => undefined);
+  await redisPipeline([noteOurs(key, again || known !== null)]).catch(() => undefined);
   return id;
 }
 

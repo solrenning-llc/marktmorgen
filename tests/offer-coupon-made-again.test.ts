@@ -193,7 +193,7 @@ async function main(): Promise<void> {
     const real = redis.pipeline.bind(redis);
     let commands = 0;
     /** One try, and how many commands Redis is asked for at the most: each one sent, and every call in the text of each
-     * script sent (lib/redis-memory.ts does not count those of the admission). An old hour taken off is one more, once. */
+     * script sent (lib/redis-memory.ts does not count those of the admission). An old hour taken off is two more, once. */
     const billed = async () => {
       commands = 0;
       redis.pipeline = (async (all: (string | number)[][]) => {

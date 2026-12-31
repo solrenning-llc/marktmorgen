@@ -278,7 +278,7 @@ async function main(): Promise<void> {
         redis.pipeline = real;
         console.error = quiet;
       }
-      // The last four are answers of the script: nothing is left to say about the batch.
+      // The three known ones are answers of the script: nothing is left to say about the batch.
       is(`${what}: ${known ? "known, nothing said" : "said as not known, never taken for done"}`, said.some((line) => line.includes("marking a PayPal batch for a manual check")), !known);
       const [raw] = await redis.pipeline([["HGETALL", OPEN]]);
       const kept = JSON.parse(String((raw as string[])[1])) as { m?: unknown };

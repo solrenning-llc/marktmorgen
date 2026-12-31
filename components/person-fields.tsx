@@ -1,11 +1,19 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLeaveGuard } from "@/components/leave-guard";
 import { crmAnswer, crmRefusalMessage } from "@/lib/crm-response";
 import { NewTab } from "@/components/new-tab";
 import { toast } from "@/components/toast";
 import { type CrmField, crmUrl, fieldValue, MAX_FIELD_VALUE, severalPicked, whatsappLink } from "@/lib/crm-rules";
+
+/** What a field's box holds when the person changed it since the page was sent; null when they did not. */
+function heldEarly(box: Element | null | undefined, options: string[]): string | null {
+  if (box instanceof HTMLInputElement) return box.value === box.defaultValue ? null : box.value;
+  if (box instanceof HTMLSelectElement) return box.selectedIndex === Math.max(0, [...box.options].findIndex((one) => one.defaultSelected)) ? null : box.value;
+  const ticks = [...(box?.querySelectorAll("input") ?? [])];
+  return ticks.some((one) => one.checked !== one.defaultChecked) ? options.filter((_, i) => ticks[i]?.checked).join("\n") : null;
+}
 
 /**
  * The store's own fields for one person (lib/crm-rules.ts), each saved as
@@ -19,6 +27,20 @@ export function PersonFields({ person, fields, initial, mark }: { person: string
   const [values, setValues] = useState(initial);
   const [saved, setSaved] = useState(initial);
 
+  // What was typed or picked before the page was ready is in the boxes, and React hears no change for it: taken in as
+  // soon as the page is, so no box is drawn back to the value of before and all of it is said as not saved.
+  const boxes = useRef<HTMLFieldSetElement>(null);
+  useEffect(() => {
+    const early: Record<string, string> = {};
+    for (const field of fields) {
+      const held = heldEarly(boxes.current?.querySelector(`#pf-${field.id}`), field.options);
+      if (held !== null) early[field.id] = held;
+    }
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (Object.keys(early).length) setValues((v) => ({ ...v, ...early }));
+    // Once, when the page is ready: from then on each change is heard.
+  }, []);
+
   const writing = useRef(false);
   const uncertain = useRef(false);
   const [pending, setPending] = useState(false);
@@ -28,15 +50,16 @@ export function PersonFields({ person, fields, initial, mark }: { person: string
   useLeaveGuard(pending || writeUnconfirmed || changed.length > 0);
 
   async function save(field: CrmField, typed: string) {
-    // What the box holds, when it was typed before the page was ready and no change was heard: never drawn over.
-    setValues((v) => ({ ...v, [field.id]: typed }));
     if (writing.current || uncertain.current) return;
     const before = saved[field.id] ?? "";
     if (typed === before) return;
     // Sent, and shown once saved, in the form the store keeps it (lib/crm.ts, setValue), so what the page says is saved is.
     const value = fieldValue(field, typed) ?? typed;
     const show = () => setValues((v) => (v[field.id] === typed ? { ...v, [field.id]: value } : v));
-    if (value === before) return show();
+    if (value === before) {
+      setMessage("");
+      return show();
+    }
     writing.current = true;
     setPending(true);
     setMessage("");
@@ -74,7 +97,7 @@ export function PersonFields({ person, fields, initial, mark }: { person: string
     <div className="mt-4">
       {message ? <p className="notice notice-warn mb-4" role="status">{message}</p> : null}
       <p role="status" className="mb-2 text-sm">{pending ? "Saving contact field…" : changed.length ? `${changed.length} contact field${changed.length === 1 ? " has" : "s have"} unsaved changes.` : "Contact fields match the last confirmed values."}</p>
-      <fieldset disabled={pending} aria-busy={pending} className="grid min-w-0 gap-4 sm:grid-cols-2">
+      <fieldset ref={boxes} disabled={pending} aria-busy={pending} className="grid min-w-0 gap-4 sm:grid-cols-2">
         <legend className="sr-only">Contact fields</legend>
         {fields.map((field) => {
           const id = `pf-${field.id}`;
@@ -83,7 +106,7 @@ export function PersonFields({ person, fields, initial, mark }: { person: string
           return (
             field.type === "several" ? (
               // Several of a few choices (639 [GL7](2)): one box each, saved as it is ticked.
-              <fieldset key={field.id} className="block min-w-0">
+              <fieldset key={field.id} id={id} className="block min-w-0">
                 <legend className="field-label">{field.name}</legend>
                 <div className="mt-2 grid gap-1">
                   {field.options.map((option) => {

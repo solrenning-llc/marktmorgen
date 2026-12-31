@@ -197,7 +197,6 @@ function meterRefusing(refuse: (commands: number, nth: number) => boolean): { me
       takes.push(commands);
       if (refuse(commands, takes.length)) throw new OrdersBusy();
     },
-    alive: () => {},
   } as unknown as OrdersMeter;
   return { meter, takes };
 }

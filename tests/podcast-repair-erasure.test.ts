@@ -130,7 +130,7 @@ test("one feed, new, handed out again or repaired, asks no more than the buyer's
   assert.ok(said.again <= ORDERS_FEED_COMMANDS, JSON.stringify(said));
 });
 
-test("what making a feed takes is asked for once, before it is written, and only when one is made or repaired", async () => {
+test("what making a feed takes is asked for before it is written, and only when one is made or repaired", async () => {
   const { id, store } = await world();
   let asks = 0;
   const making = async () => { asks += 1; };
@@ -150,17 +150,16 @@ test("what making a feed takes is asked for once, before it is written, and only
 test("the page of purchases takes that only for a feed it makes, and ends as for any read when the store has no room", async () => {
   const { id, store } = await world();
   const listed = [{ reference: "cs_test_A", productId: id, title: "Synthetic Radio", kind: "payment", paidAt: 1, courseProduct: null, podcastProduct: id, added: [], items: null, main: null, ended: false, option: null }] as unknown as Purchase[];
-  const opening = async (refuse = -1) => {
+  const opening = async (refuse = -1, why = new OrdersBusy()) => {
     const takes: number[] = [];
-    let ended = false;
     const meter = {
-      take: async (commands: number) => { takes.push(commands); if (commands === refuse) { ended = true; throw new OrdersBusy(); } },
-      alive: () => { if (ended) throw new OrdersBusy(); },
+      take: async (commands: number) => { takes.push(commands); if (commands === refuse) throw why; },
     } as unknown as OrdersMeter;
     const read = await extrasFor(store, EMAIL, listed, meter).catch((error: unknown) => error);
     return { takes: takes.slice(0, 2), feed: read instanceof Error ? read.constructor : read && Boolean((read as { feeds: Map<string, string> }).feeds.get(id)) };
   };
   assert.deepEqual(await opening(ORDERS_FEED_MADE_COMMANDS), { takes: [ORDERS_FEED_COMMANDS, ORDERS_FEED_MADE_COMMANDS], feed: OrdersBusy });
+  assert.equal((await opening(ORDERS_FEED_MADE_COMMANDS, new TypeError("no answer"))).feed, TypeError, "nor when the store does not answer: never a page without the feed that says nothing");
   assert.equal(grants().length, 0);
   assert.deepEqual(await opening(), { takes: [ORDERS_FEED_COMMANDS, ORDERS_FEED_MADE_COMMANDS], feed: true });
   const again = await opening();

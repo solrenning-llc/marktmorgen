@@ -60,7 +60,7 @@ export const ORDERS_IMPORTED_COMMANDS = 4;
 export const ORDERS_IMPORTED_ENTRY_COMMANDS = 2;
 /** Commands one call's room makes at the most (lib/call-rooms.ts, roomsFor): four reads, and a video room not made yet made and read back. */
 export const ORDERS_ROOM_COMMANDS = 6;
-/** Commands one private podcast feed handed out again makes at the most (lib/podcast-access.ts, feedToken), its note's write and the room it is counted in included. */
+/** Commands one private podcast feed handed out again makes at the most (lib/podcast-access.ts, feedToken), its note's write and the room it is counted in included; one from before the products were noted (13 November 2026) makes 11, once. */
 export const ORDERS_FEED_COMMANDS = 8;
 /**
  * What one not there yet makes past those, taken as it is made: the first feed made for a product, which also notes the

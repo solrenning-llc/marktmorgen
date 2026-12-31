@@ -101,9 +101,11 @@ export async function extrasFor(store: Store, email: string, listed: Purchase[],
   const podcasts = [...new Set(listed.filter((p) => p.podcastProduct && !p.ended).map((p) => p.podcastProduct as string))];
   await meter.take(podcasts.length * ORDERS_FEED_COMMANDS);
   for (const pid of podcasts) {
-    const feed = await feedToken(store, pid, email, () => meter.take(ORDERS_FEED_MADE_COMMANDS)).catch(() => null);
-    // No room to make one, or no time: the opening ends there, as for any other read.
-    meter.alive();
+    // What making one takes, refused or not answered, ends the opening as for any other read; a feed that fails is left out.
+    let untaken: unknown = null;
+    const making = () => meter.take(ORDERS_FEED_MADE_COMMANDS).catch((error: unknown) => { untaken = error; throw error; });
+    const feed = await feedToken(store, pid, email, making).catch(() => null);
+    if (untaken) throw untaken;
     if (feed) feeds.set(pid, feed);
   }
 

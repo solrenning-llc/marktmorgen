@@ -6,6 +6,7 @@
  * MemoryRedis, synthetic figures.
  */
 import { giveBackUnused } from "@/lib/closing-refunds";
+import { madeWords } from "@/components/closing-refunds-confirm";
 import { paidKey, workKey } from "@/lib/closing-holds";
 import { claimHandle, storeFolder, storeForEmail, type Store } from "@/lib/store";
 import { store as redis } from "./redis-stub";
@@ -144,6 +145,9 @@ async function main() {
   run = await closing({ charges: SPLIT });
   is("all of it on its way is settled as waiting, as before", [posts, run.saved.r, run.saved.back], [[[A, 1000], [B, 4000]], "pending", 5000]);
   answers = "succeeded";
+
+  part("What the studio says of them");
+  is("never that nothing was refunded while a member waits for the rest", [madeWords([], 1), madeWords([], 0), madeWords([{ amount: 5000, cur: "usd" }], 1)], ["No refund was finished.", "Nothing was refunded.", "Refunded: 1 member, $50 in all."]);
 
   part("As before");
   run = await closing({ tot: 2000, charges: [[A, { amount: 8000, share: 2000 }]] });

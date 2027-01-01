@@ -47,6 +47,8 @@ import { stringList } from "@/lib/redis-reply";
 
 const base = (id: string) => `nl:cm:${id}`;
 const roomKey = (id: string) => `${base(id)}:ch`;
+/** The community's members, by key (lib/community.ts). */
+const membersKey = (id: string) => `${base(id)}:m`;
 const countKey = (id: string) => `${base(id)}:chn`;
 const spokeKey = (id: string, who: string) => `${base(id)}:chs:${who}`;
 const CHAT_AUTHOR = /^(?:creator|[0-9a-f]{32})$/;
@@ -189,7 +191,19 @@ function copyArray(raw: unknown): unknown[] {
 
 export type SaidResult =
   | { ok: true; message: ChatMessage }
-  | { ok: false; reason: "off" | "empty" | "links" | "slow" | "creatorOnly" | "unknown"; wait?: number };
+  | { ok: false; reason: "off" | "empty" | "links" | "slow" | "creatorOnly" | "out" | "unknown"; wait?: number };
+
+/**
+ * A member's room message, written only while their record is there, in one step (#4670): a person's deletion takes the
+ * record and then what they said in the room (lib/community-erasure.ts), so a message written before the record went is
+ * found and deleted, and none is written after it. KEYS: the members, the room. ARGV: the member, the message's number,
+ * the message, and the room's last rank to let go. Answers -1 with nothing written when the record is not there, else
+ * what the ZADD and the ZREMRANGEBYRANK answered. Billed as the EVAL and the calls inside: four commands.
+ */
+export const CHAT_SAY_IF_MEMBER = `-- marktmorgen:chat-say-if-member:v1
+if redis.call("HEXISTS", KEYS[1], ARGV[1]) == 0 then return -1 end
+local added = redis.call("ZADD", KEYS[2], ARGV[2], ARGV[3])
+return {added, redis.call("ZREMRANGEBYRANK", KEYS[2], 0, ARGV[4])}`;
 
 function singleReply(reply: unknown): unknown {
   return Array.isArray(reply) && reply.length === 1 ? reply[0] : undefined;
@@ -200,6 +214,7 @@ function singleReply(reply: unknown): unknown {
  *
  * `owner` skips the cooldown and the creator-only gate, and nothing else: the
  * creator of a community is not a person their own room needs protecting from.
+ * They are no member either, so nothing looks for their record.
  */
 export async function say(
   id: string,
@@ -234,11 +249,12 @@ export async function say(
     if (typeof n !== "number" || !Number.isSafeInteger(n) || n <= 0) return { ok: false, reason: "unknown" };
     const said = cleanText(name, 80);
     const message: ChatMessage = { i: n, a: who, text, at: now(), ...(said ? { n: said } : {}) };
-    const written = await redisPipeline([
-      ["ZADD", roomKey(id), message.i, JSON.stringify(message)],
-      // The room keeps its last MAX_CHAT_KEPT and forgets the rest.
-      ["ZREMRANGEBYRANK", roomKey(id), 0, -(MAX_CHAT_KEPT + 1)],
-    ]);
+    // The room keeps its last MAX_CHAT_KEPT and forgets the rest.
+    const past = -(MAX_CHAT_KEPT + 1);
+    const written = owner
+      ? await redisPipeline([["ZADD", roomKey(id), n, JSON.stringify(message)], ["ZREMRANGEBYRANK", roomKey(id), 0, past]])
+      : singleReply(await redisPipeline([["EVAL", CHAT_SAY_IF_MEMBER, 2, membersKey(id), roomKey(id), who, n, JSON.stringify(message), past]]));
+    if (written === -1) return { ok: false, reason: "out" };
     if (!Array.isArray(written) || written.length !== 2 || written[0] !== 1
       || typeof written[1] !== "number" || !Number.isSafeInteger(written[1]) || written[1] < 0) return { ok: false, reason: "unknown" };
     return { ok: true, message };

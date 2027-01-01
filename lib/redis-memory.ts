@@ -1284,6 +1284,14 @@ export class MemoryRedis {
           this.run(["DEL", pass]);
           return 1;
         }
+        // lib/community-chat.ts CHAT_SAY_IF_MEMBER: a member's room message, written only while their record is there.
+        if (key.startsWith("-- marktmorgen:chat-say-if-member:v1\n") && args[0] === "2" && args.length === 7) {
+          const [, members, room, who, number, message, past] = args;
+          this.scriptCalls += 1;
+          if (this.run(["HEXISTS", members, who]) === 0) return -1;
+          this.scriptCalls += 2;
+          return [this.run(["ZADD", room, number, message]), this.run(["ZREMRANGEBYRANK", room, 0, past])];
+        }
         // lib/community-push.ts STILL_IN: one mark per member key, "y" in, "r" taken out, "n" no record, "?" any other shape.
         if (key.startsWith("-- marktmorgen:community-still-in:v1\n") && args[0] === "1" && args.length >= 3) {
           const [, members, ...keys] = args;
